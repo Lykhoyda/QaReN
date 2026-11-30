@@ -919,6 +919,19 @@ export async function probeIosExternalRunnerAdmission(
             return busy(pid, driverCheck ? 'xcodebuild_test' : undefined);
           return undefined;
         }
+        // A runner inside a simulator whose path has a space reaches this list: the process table cuts the
+        // path at the space. Its kernel executable proves its device and class as in the driver loop.
+        if (driverCheck && !controller && executable && SIMULATOR_CONTAINER.test(executable)) {
+          const devices = observedDriverDevices(observation, line, scanStartedAt);
+          if (performance.now() >= deadline) return unknown('deadline_exceeded', pid);
+          if (!devices) return unknown('driver_identity_unproven', pid);
+          if (!devices.some((device) => device.toLowerCase() === udid.toLowerCase()))
+            return undefined;
+          const driver = provenIosDriverClass(observation, line, scanStartedAt);
+          if (driver === 'own') return undefined;
+          if (!driver) return unknown('driver_identity_unproven', pid);
+          return busy(pid, driver);
+        }
         if (
           !(
             identityProvesMcpControl(observation, line, scanStartedAt) ||

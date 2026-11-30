@@ -2135,6 +2135,8 @@ const inSimulator = (pid: number, name: string, device = UDID) =>
   `${pid} ${simulatorPath(name, device)}\n`;
 const simulatorPath = (name: string, device = UDID) =>
   `/Users/test/Library/Developer/CoreSimulator/Devices/${device}/data/Containers/Bundle/Application/9D2C/${name}.app/${name}`;
+const spacedPath = (name: string, device = UDID, root = '/Users/test') =>
+  `${root}/Library/Developer/CoreSimulator/Devices/${device}/data/Containers/Bundle/Application/9D2C/${name}.app/${name}`;
 const XCODEBUILD = '/Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild';
 // What the kernel observer returns for each pid; a pid it does not know is a failed read.
 const kernel = (argvByPid: Record<number, string[]>, asked: number[] = []) =>
@@ -2195,6 +2197,74 @@ test('AI-469: the driver check names a runner inside the simulator from its kern
       evidence: { reason: 'driver_on_selected_device', pid: 4242 },
     });
   }
+});
+
+test('AI-469: a runner whose path has a space is judged by its kernel executable', async (t) => {
+  const appRunner = 'My AppUITests-Runner';
+  const appExecutable = spacedPath(appRunner);
+  const appRow = `4242 ${appExecutable}\n`;
+  const spacedHome = '/Users/Test User';
+
+  await t.test('G1: reports the runner class and host pid without exposing its path', async () => {
+    for (const [executable, driver] of [
+      [appExecutable, 'xctest_runner'],
+      [spacedPath('maestro-driver-iosUITests-Runner', UDID, spacedHome), 'maestro_ios_runner'],
+      [spacedPath('WebDriverAgentRunner-Runner', UDID, spacedHome), 'webdriveragent'],
+    ]) {
+      const answer = await driverCheck(`4242 ${executable}\n`, kernel({ 4242: [executable] }));
+      assert.deepEqual(answer, found(4242, driver), driver);
+      assert.doesNotMatch(JSON.stringify(answer), /My App|Test User|CoreSimulator|9D2C/);
+    }
+  });
+
+  await t.test('G2: skips the runner when the kernel places it on another simulator', async () => {
+    assert.deepEqual(await driverCheck(appRow, kernel({ 4242: [spacedPath(appRunner, OTHER)] })), {
+      status: 'clear',
+    });
+  });
+
+  await t.test("G3: skips QaReN's own runner", async () => {
+    for (const name of ['QarenIosRunnerUITests-Runner', 'QaReN-Runner']) {
+      const executable = spacedPath(name, UDID, spacedHome);
+      assert.deepEqual(
+        await driverCheck(`4242 ${executable}\n`, kernel({ 4242: [executable] })),
+        { status: 'clear' },
+        name,
+      );
+    }
+  });
+
+  await t.test('G4: an ordinary simulator app leaves the driver identity unproven', async () => {
+    assert.deepEqual(await driverCheck(appRow, kernel({ 4242: [spacedPath('My App')] })), {
+      status: 'unknown',
+      evidence: { reason: 'driver_identity_unproven', pid: 4242 },
+    });
+  });
+
+  await t.test(
+    'G5: strict admission still reports the executable identity as unproven',
+    async () => {
+      assert.deepEqual(await strict(appRow, kernel({ 4242: [appExecutable] })), {
+        status: 'unknown',
+        evidence: { reason: 'executable_identity_unproven', pid: 4242 },
+      });
+    },
+  );
+
+  await t.test('G6: an earlier unreadable runner does not hide the proven runner', async () => {
+    const earlierRow = inSimulator(4241, 'maestro-driver-iosUITests-Runner');
+    assert.deepEqual(
+      await driverCheck(earlierRow + appRow, kernel({ 4242: [appExecutable] })),
+      found(4242, 'xctest_runner'),
+    );
+  });
+
+  await t.test('G7: a failed kernel read leaves the runner unproven', async () => {
+    assert.deepEqual(await driverCheck(appRow, kernel({})), {
+      status: 'unknown',
+      evidence: { reason: 'observer_failed', pid: 4242 },
+    });
+  });
 });
 
 test("AI-469: the driver check never refuses QaReN's own runner app", async () => {
