@@ -267,11 +267,13 @@ const RN_FAST_RUNNER_RE = /QarenIosRunner|QaReN-Runner/i;
 
 const IOS_PS_OPTIONS = { timeout: 2_000, encoding: 'utf8' as const };
 const MAX_ADMISSION_CANDIDATES = 64;
-// The driver check: once a runner app is kept, the rest of the table gets at most this long. Naming a host session
-// beside a runner app is worth a short wait, never the CLI's time for the whole scan.
+// The driver check: once a runner app is kept, the rest of the table gets at most this long, and never past
+// HOST_SESSION_READ_MS from the scan's start. Naming a host session beside a runner app is worth a short wait,
+// never the CLI's time for the whole scan.
 const KEPT_DRIVER_EXTRA_MS = 1_500;
-// The driver check: with only a host session kept, the scan reads on for its runner app until this long after it
-// began, safely inside the CLI's time for the first scan.
+// The driver check reads on for a second driver only until this long after the scan began; a driver found later is
+// answered at once. With one row of at most 1 s in progress, the answer comes within 7 s, inside the CLI's 10 s for
+// a first scan.
 const HOST_SESSION_READ_MS = 6_000;
 
 async function readIosProcesses(
@@ -778,10 +780,11 @@ export async function probeIosExternalRunnerAdmission(
   };
   // Set when the first runner app is kept.
   let keptUntil: number | undefined;
-  const keep = () => {
-    keptUntil ??= performance.now() + KEPT_DRIVER_EXTRA_MS;
-  };
   let hostReadUntil = Number.POSITIVE_INFINITY;
+  const keep = () => {
+    // Never past the scan's own read-on bound: a runner app found after it is answered at once.
+    keptUntil ??= Math.min(performance.now() + KEPT_DRIVER_EXTRA_MS, hostReadUntil);
+  };
   // A kept runner app is answered once a host session is also kept or its extra time is over; a host session
   // alone once the scan has read for HOST_SESSION_READ_MS.
   const enough = (): IosAdmissionProbeResult | undefined => {

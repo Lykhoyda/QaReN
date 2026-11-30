@@ -3508,8 +3508,9 @@ same words as the first.
 In this check a scan reads on after the first driver it finds, so that a
 runner app it finds is named before a host session: once it has found a
 runner app it reads the rest of the process table for at most 1.5 seconds more
-(less when it also finds a host session), and with only a host session found it
-reads on until 6 seconds after the scan began.
+(less when it also finds a host session), and never past 6 seconds after the
+scan began; with only a host session found it reads on until 6 seconds after
+the scan began. A driver first found after those 6 seconds is answered at once.
 
 When a check finds a UI driver that stays and it is a runner app inside the
 simulator (`maestro_ios_runner`, `webdriveragent` or `xctest_runner`), QaReN

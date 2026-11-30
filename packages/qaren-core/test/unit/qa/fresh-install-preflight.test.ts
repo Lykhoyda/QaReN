@@ -2709,6 +2709,16 @@ test('AI-468: once the driver check keeps a driver, the rest of the scan is shor
     evidence: { reason: 'driver_on_selected_device', pid: 4100, driver: 'xcodebuild_test' },
   });
   assert.deepEqual(capped.asked, [4100, ...many.slice(0, 15)]);
+  // A runner app first found after the 6 s bound is answered at once: nothing after it is observed.
+  const slowRow = (pid: number) => `${pid} ${unscoped(pid).join(' ')}\n`;
+  const tail = `${slowRow(4616)}${slowRow(4617)}${slowRow(4618)}4100 ${session.join(' ')}\n`;
+  const lateRunner = await scan(many.slice(0, 16).map(slowRow).join('') + runner + tail, argv);
+  assert.deepEqual(lateRunner.answer, late.answer);
+  assert.deepEqual(lateRunner.asked, [...many.slice(0, 16), 4242]);
+  // One found just before the bound reads on only to the bound.
+  const nearBound = await scan(many.slice(0, 14).map(slowRow).join('') + runner + tail, argv);
+  assert.deepEqual(nearBound.answer, late.answer);
+  assert.deepEqual(nearBound.asked, [...many.slice(0, 14), 4242, 4616]);
   // Control: with no driver kept, every row is observed.
   const none = await scan(otherRows, argv);
   assert.equal(none.answer.status, 'unknown');
