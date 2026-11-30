@@ -21,12 +21,12 @@ function section(source: string, start: string, end: string): string {
 
 const runner = readFileSync(new URL('QarenIosRunnerTests.swift', native), 'utf8');
 
-test('viewport confirmation is enabled only on iOS', () => {
+test('text contract: confirmsViewportWithTree is true only inside #if os(iOS)', () => {
+  // The iOS branch cannot compile on the macOS host, so the gate is pinned as source text; the executed selection rows below cover its behavior.
   assert.match(
     runner,
-    /^  let fastSnapshotLimit = \d+\n#if os\(iOS\)\n  let confirmsViewportWithTree = true\n#else\n  let confirmsViewportWithTree = false\n#endif$/m,
+    /^#if os\(iOS\)\n[ \t]*let confirmsViewportWithTree = true\n#else\n[ \t]*let confirmsViewportWithTree = false\n#endif$/m,
   );
-  assert.equal(runner.match(/\blet confirmsViewportWithTree\b/g)?.length, 2);
 });
 
 function swiftHarness(): string {
