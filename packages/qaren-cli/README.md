@@ -4153,8 +4153,8 @@ It never terminates a configurable app bundle. Each matching constant is termina
 at most once, followed by bounded absence probes and a durable host checkpoint.
 Before taking a device lease, a later run or `prepare` uses those checks to
 reclaim a host the dead run recorded as its own. In every host cleanup path, a
-terminate that reports "found nothing to terminate" proceeds to the settle
-probes. Cleanup counts the host as gone once those probes prove absence.
+terminate that finishes within its limit but reports "found nothing to
+terminate" proceeds to the settle probes. Cleanup counts the host as gone once those probes prove absence.
 Other termination errors retain the lease, as do unreadable inventory, foreign
 runner candidates, or lost ownership.
 The core starts the runner's `xcodebuild` driver in its own
