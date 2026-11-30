@@ -5137,6 +5137,12 @@ Covered-target refusal exits also emit this decision diagnostic when a cover loo
 ran: a bound target still off screen, a refused clearance scroll after native
 occlusion, a refused Fill overlay probe or strict focus, and repeated native
 occlusion. Runtime-input suppression follows the contract above.
+Predicate-bearing decisions write the branch and three nullable coverage flags to
+`logs/core-diagnostics.jsonl` in both input-free and runtime-input runs. The file
+omits geometry, element identifiers and screen values from these decisions. An
+Android refusal decided by the keyboard branch names the keyboard and suggests an
+in-app close control or a layout that exposes the target above it.
+
 The [walker cover result type](../qaren-core/src/qa/walker.ts) owns the fixed gap values.
 `no-native-presence` means the capture carried no native presence, so no React host
 could be tied to a native node. Quoted presses use ordinary captures without native
