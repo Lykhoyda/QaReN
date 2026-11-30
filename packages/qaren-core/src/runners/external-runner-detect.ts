@@ -267,6 +267,12 @@ const RN_FAST_RUNNER_RE = /QarenIosRunner|QaReN-Runner/i;
 
 const IOS_PS_OPTIONS = { timeout: 2_000, encoding: 'utf8' as const };
 const MAX_ADMISSION_CANDIDATES = 64;
+// The driver check: once a runner app is kept, the rest of the table gets at most this long. Naming a host session
+// beside a runner app is worth a short wait, never the CLI's time for the whole scan.
+const KEPT_DRIVER_EXTRA_MS = 1_500;
+// The driver check: with only a host session kept, the scan reads on for its runner app until this long after it
+// began, safely inside the CLI's time for the first scan.
+const HOST_SESSION_READ_MS = 6_000;
 
 async function readIosProcesses(
   execFileImpl: typeof execFile,
@@ -664,7 +670,14 @@ export interface IosAdmissionProbeEvidence {
   candidates?: number;
   // Only from the check before dependencies: the class of the process `pid` names.
   driver?: ForeignDriverClass;
+  // Only from the driver check, for a runner app inside the simulator: the kernel birth of `pid`, and the
+  // first host session (a test or Maestro command) whose kernel arguments target the same simulator.
+  birth?: { seconds: number; micros: number };
+  host?: { pid: number; driver: IosHostSessionClass };
 }
+
+// The driver classes that are a host process targeting the simulator, not an app inside it.
+export type IosHostSessionClass = 'xcodebuild_test' | 'maestro_cli';
 
 // The scheme and test of QaReN's own iOS runner (qaren-ios-runner-client.ts).
 // QaReN's runner launcher passes these; renaming them changes which runners the driver check
@@ -741,6 +754,41 @@ export async function probeIosExternalRunnerAdmission(
     status: 'busy',
     evidence: { reason: 'driver_on_selected_device', pid, ...(driver ? { driver } : {}) },
   });
+  // The driver check reads on after the first driver it finds (within the read windows below): a runner app it
+  // finds is named before a host session that targets it, and carries that session.
+  let runnerApp:
+    | { pid: number; driver: ForeignDriverClass; birth: { seconds: number; micros: number } }
+    | undefined;
+  let hostSession: { pid: number; driver: IosHostSessionClass } | undefined;
+  const proven = (): IosAdmissionProbeResult | undefined => {
+    if (runnerApp) {
+      const { pid, driver, birth } = runnerApp;
+      return {
+        status: 'busy',
+        evidence: {
+          reason: 'driver_on_selected_device',
+          pid,
+          driver,
+          birth,
+          ...(hostSession ? { host: hostSession } : {}),
+        },
+      };
+    }
+    return hostSession ? busy(hostSession.pid, hostSession.driver) : undefined;
+  };
+  // Set when the first runner app is kept.
+  let keptUntil: number | undefined;
+  const keep = () => {
+    keptUntil ??= performance.now() + KEPT_DRIVER_EXTRA_MS;
+  };
+  let hostReadUntil = Number.POSITIVE_INFINITY;
+  // A kept runner app is answered once a host session is also kept or its extra time is over; a host session
+  // alone once the scan has read for HOST_SESSION_READ_MS.
+  const enough = (): IosAdmissionProbeResult | undefined => {
+    if (keptUntil !== undefined)
+      return hostSession || performance.now() >= keptUntil ? proven() : undefined;
+    return hostSession && performance.now() >= hostReadUntil ? proven() : undefined;
+  };
   const observationFailure = (value: unknown): IosAdmissionProbeReason | undefined => {
     const reason = (value as { observationFailure?: unknown } | null)?.observationFailure;
     return [
@@ -768,6 +816,7 @@ export async function probeIosExternalRunnerAdmission(
   if (!udid || !isIosSimulatorUdid(udid)) return unknown('invalid_device');
   const scanStartedAt = Date.now();
   const deadline = performance.now() + 20_000;
+  hostReadUntil = performance.now() + HOST_SESSION_READ_MS;
   try {
     let rowFailure: IosAdmissionProbeReason | undefined;
     let corrupt = false;
@@ -823,6 +872,8 @@ export async function probeIosExternalRunnerAdmission(
       return true;
     };
     for (const line of drivers) {
+      const settled = enough();
+      if (settled) return settled;
       const verdict = await (async (): Promise<IosAdmissionProbeResult | undefined> => {
         const remaining = Math.floor(deadline - performance.now());
         if (remaining <= 0) return unknown('deadline_exceeded');
@@ -837,22 +888,35 @@ export async function probeIosExternalRunnerAdmission(
         if (!devices) return unknown('driver_identity_unproven', pid);
         if (devices.some((device) => device.toLowerCase() === udid.toLowerCase())) {
           if (!driverCheck) return busy(pid);
-          const proven = provenIosDriverClass(observation, line, scanStartedAt);
-          if (proven === 'own') return undefined;
-          if (!proven) return unknown('driver_identity_unproven', pid);
-          return busy(pid, proven);
+          const driver = provenIosDriverClass(observation, line, scanStartedAt);
+          if (driver === 'own') return undefined;
+          if (!driver) return unknown('driver_identity_unproven', pid);
+          if (driver === 'xcodebuild_test' || driver === 'maestro_cli')
+            hostSession ??= { pid, driver };
+          else {
+            const { seconds, micros } = (
+              observation as { birth: { seconds: number; micros: number } }
+            ).birth;
+            runnerApp ??= { pid, driver, birth: { seconds, micros } };
+            keep();
+          }
+          return undefined;
         }
         return undefined;
       })();
       if (verdict === undefined || defer(verdict)) continue;
-      return verdict;
+      return proven() ?? verdict;
     }
-    if (performance.now() >= deadline) return unknown('deadline_exceeded');
-    if (!unresolved.length) return firstUnproven ?? { status: 'clear' };
+    if (performance.now() >= deadline) return proven() ?? unknown('deadline_exceeded');
+    if (!unresolved.length) return proven() ?? firstUnproven ?? { status: 'clear' };
     let build: number | undefined;
     if (!observeIdentity)
-      return firstUnproven ?? unknown('observer_unavailable', undefined, unresolved.length);
+      return (
+        proven() ?? firstUnproven ?? unknown('observer_unavailable', undefined, unresolved.length)
+      );
     for (const line of unresolved) {
+      const settled = enough();
+      if (settled) return settled;
       const verdict = await (async (): Promise<IosAdmissionProbeResult | undefined> => {
         const candidateStartedAt = performance.now();
         const candidateDeadline = Math.min(deadline, candidateStartedAt + 1_000);
@@ -915,8 +979,10 @@ export async function probeIosExternalRunnerAdmission(
           const devices = observedDriverDevices(exact, line, scanStartedAt);
           if (performance.now() >= deadline) return unknown('deadline_exceeded', pid);
           if (!devices) return unknown('executable_identity_unproven', pid);
-          if (devices.some((device) => device.toLowerCase() === udid.toLowerCase()))
-            return busy(pid, driverCheck ? 'xcodebuild_test' : undefined);
+          if (devices.some((device) => device.toLowerCase() === udid.toLowerCase())) {
+            if (!driverCheck) return busy(pid);
+            hostSession ??= { pid, driver: 'xcodebuild_test' };
+          }
           return undefined;
         }
         // A runner inside a simulator whose path has a space reaches this list: the process table cuts the
@@ -930,7 +996,12 @@ export async function probeIosExternalRunnerAdmission(
           const driver = provenIosDriverClass(observation, line, scanStartedAt);
           if (driver === 'own') return undefined;
           if (!driver) return unknown('driver_identity_unproven', pid);
-          return busy(pid, driver);
+          const { seconds, micros } = (
+            observation as { birth: { seconds: number; micros: number } }
+          ).birth;
+          runnerApp ??= { pid, driver, birth: { seconds, micros } };
+          keep();
+          return undefined;
         }
         if (
           !(
@@ -943,11 +1014,15 @@ export async function probeIosExternalRunnerAdmission(
         return undefined;
       })();
       if (verdict === undefined || defer(verdict)) continue;
-      return verdict;
+      return proven() ?? verdict;
     }
-    // Every candidate was resolved and no driver was found: a build is all that names the simulator.
-    if (firstUnproven) return firstUnproven;
-    return build === undefined ? { status: 'clear' } : busy(build, 'xcodebuild_build');
+    // Every candidate was resolved: a proven driver, else the first process it could not judge, else a
+    // build is all that names the simulator.
+    return (
+      proven() ??
+      firstUnproven ??
+      (build === undefined ? { status: 'clear' } : busy(build, 'xcodebuild_build'))
+    );
   } catch (error) {
     const failure = error as NodeJS.ErrnoException & { killed?: boolean };
     if (failure?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER')

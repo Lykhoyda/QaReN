@@ -3456,14 +3456,16 @@ refuses without another scan. No answer is read more than 12 seconds
 after the check began; stopping a scan that does not answer can take a few
 seconds more. A later complete scan without a driver lets the run continue. An
 answer that establishes nothing does not: the driver that was found has not
-been proven gone. The run then refuses `DEVICE_BUSY` with `failure.phase`
+been proven gone. On an iOS simulator QaReN then tries to
+[reclaim the device](#reclaiming-the-simulator-from-a-foreign-runner-app)
+first; on Android, and when the reclaim cannot act or does not clear the
+device, the run refuses `DEVICE_BUSY` with `failure.phase`
 `preflight` and `failure.subreason` `foreign-driver`. It has installed and
 built nothing, and its normal teardown releases what it holds: the device
 lease when the release succeeds, a USB phone's claim, and a `pr` run's
-worktree. QaReN does not stop
-the driver and does not restart the device. The refusal uses the
-wait-for-owner recovery of a busy strict admission (`action: wait-owner`,
-`next_rung: 0`).
+worktree. QaReN never stops a host process and does not restart the device.
+The refusal uses the wait-for-owner recovery of a busy strict admission
+(`action: wait-owner`, `next_rung: 0`).
 
 `failure.detail` says which driver was found, in words and as
 `driver=<class>`, with `driver_pid=<host process id>` on iOS, and what the
@@ -3487,6 +3489,111 @@ path, argument, bundle identifier or package name is put into the receipt or
 | `xcodebuild_build` | `xcodebuild` without a test action whose arguments name this simulator; reported as `build_only`, never refused |
 | `uiautomator` | an Android process named `uiautomator` or `io.appium.uiautomator2.server` (also with `.test`) |
 | `maestro_android` | an Android process named `dev.mobile.maestro` (also with `.test`) |
+
+### Reclaiming the simulator from a foreign runner app
+
+On an iOS simulator this run leases, `qaren check` and `qaren pr` take the
+device back from another session's UI-test runner app instead of refusing at
+once. The same driver check runs twice: right after the lease (unless the run
+makes its own strict admission, as above) and again after the launch, just
+before the walk begins, because a driver can arrive while dependencies, the
+build and the launch take their minutes. The second check runs on every iOS
+`check` and `pr`, also with `--fresh-install` or a lifecycle flag; its notes
+are `outcomes.driver_attach` and `outcomes.driver_attach_detail`, with the
+same words as the first.
+
+In this check a scan reads on after the first driver it finds, so that a
+runner app it finds is named before a host session: once it has found a
+runner app it reads the rest of the process table for at most 1.5 seconds more
+(less when it also finds a host session), and with only a host session found it
+reads on until 6 seconds after the scan began.
+
+When a check finds a UI driver that stays and it is a runner app inside the
+simulator (`maestro_ios_runner`, `webdriveragent` or `xctest_runner`), QaReN
+acts, at most twice in the whole run:
+
+1. It asks the simulator to stop that app (`xcrun simctl terminate`).
+2. If a later check finds the same app again, it asks the simulator to stop it
+   and to remove it (`xcrun simctl terminate`, then
+   `xcrun simctl uninstall`). The tool that uses a test runner app usually
+   installs it again for its next session; the app's own data container goes
+   with it. A runner app that QaReN has not stopped before is stopped, not
+   removed.
+
+After each action the check waits 5 seconds, so that an owner that starts its
+runner app again in that time is seen, and then runs again, with its usual
+re-scans; its notes say what happened. A signal during that wait ends the run
+when the wait is over, as during the driver check's own 2-second pause.
+`outcomes.driver_preflight` (or `driver_attach`) is
+`clear_after_recheck` when a complete scan then found no UI driver, and
+`outcomes.driver_preflight_reclaim` (or `driver_attach_reclaim`) is
+`reclaimed`: the run goes on. When the scan after the action established
+nothing, both are `unproven` and the run goes on, as for any check that
+establishes nothing. The `_reclaim_detail` note gives `reclaim` (the actions
+of the run so far, for example `terminate,uninstall`), `reclaim_results` (`ok`
+or `failed` for each, from its exit status), `reclaim_targets` (the runner
+app of each action, as `<class>:<host process id>`) and `host_session`. A
+refusal or a cancellation after an action keeps the same note, with
+`_reclaim` `refused` or `cancelled`. The other session's test on that
+simulator ends.
+
+Before each action QaReN proves what it acts on, and acts only when every
+proof holds:
+
+- the app is the one job the simulator's launchd lists with the runner's
+  process id (`xcrun simctl spawn <simulator> launchctl list`), and its bundle
+  identifier ends in `.xctrunner` (a UI-test runner app) and is neither the app
+  under test nor QaReN's own runner;
+- the process is still the one the scan judged: the same process id and kernel
+  start time, with its executable inside this simulator;
+- this run still holds the device lease.
+
+A driver that stays and is not a runner app (a host `xcodebuild` test or a
+`maestro` command), a runner app found after two actions, or a proof that
+does not hold, refuses `DEVICE_BUSY` with subreason `foreign-driver`, as
+above, in phase `preflight` or, for the check before the walk, `attach`.
+`failure.detail` then ends with the reclaim fields: `host_session` (for a
+runner app), `reclaim` (`none` or the actions taken), `reclaim_results` and
+`reclaim_targets` once QaReN acted, and `reclaim_reason`:
+
+| `reclaim_reason` | Meaning |
+|---|---|
+| `host_session` | the driver that stayed is a host process; QaReN never stops one |
+| `came_back` | a runner app was found again after two actions |
+| `bundle_unproven` | launchd did not list exactly one app with that process id, or the app is not a UI-test runner app, or it is the app under test or QaReN's runner |
+| `identity_unproven` | the process's kernel identity could not be read again or had changed |
+| `lease_unproven` | the device lease no longer names this run |
+| `device_ineligible` | the selected device id is not a simulator id |
+
+The recovery block is the same for every `reclaim_reason` (rung 0,
+`wait-owner`); for `lease_unproven` the next action is the step to take.
+
+`host_session=<class>; host_session_pid=<host process id>` names the first
+host session (`xcodebuild_test` or `maestro_cli`) whose kernel arguments target
+the same simulator; `host_session=none` means the scan found none among the
+processes it read. Like the
+driver, it is reported as seen at scan time; QaReN cannot prove that the
+session started the runner app. When such a session is still running, stopping
+its runner app usually ends that session's test, and the check then finds the
+session, or the runner app started again, and refuses: the other session
+loses its test and this run still waits for it. Once QaReN acted, the next
+action says what QaReN asked the simulator to do, and that a UI driver was
+found again. For `lease_unproven` the next action is to run the same command
+again: the run lost its own lease, so QaReN took no further action (the next
+action also says what QaReN had asked the simulator to do earlier in the run,
+if anything).
+
+A UI-test runner app that QaReN itself left on the simulator from an earlier
+run, other than its own runner, is treated like any other: it is stopped, and
+removed if it comes back; its next session installs it again.
+
+QaReN never acts on a device it does not lease, on Android devices or USB
+phones, on a host process, or on the app under test; it never restarts or
+erases the simulator, and the output of the launchd read, the identity read
+and the stop and removal commands is never put into the receipt, `run.json`
+or logs: like every foreign-driver fact, the reclaim fields are fixed words
+and numbers. After a stop before the walk, the walk's own start proves the app
+under test is ready as it always does.
 
 ### iOS simulator lifecycle
 
