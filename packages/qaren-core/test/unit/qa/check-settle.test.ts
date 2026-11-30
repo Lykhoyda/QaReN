@@ -630,7 +630,11 @@ test('C29: a pause the host stretches leaves too little time, so the wait starts
   let stretchedAt: number | undefined;
   device.deps.sleep = async (ms) => {
     const start = device.startOf(2);
-    if (stretchedAt === undefined && start !== undefined && device.clock() + ms > start + WAIT_BUDGET_MS - 1_000) {
+    if (
+      stretchedAt === undefined &&
+      start !== undefined &&
+      device.clock() + ms > start + WAIT_BUDGET_MS - 1_000
+    ) {
       await exact(ms + 450);
       stretchedAt = device.clock();
       return;
