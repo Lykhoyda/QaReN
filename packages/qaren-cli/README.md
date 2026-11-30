@@ -5139,9 +5139,14 @@ occlusion, a refused Fill overlay probe or strict focus, and repeated native
 occlusion. Runtime-input suppression follows the contract above.
 Predicate-bearing decisions write the branch and three nullable coverage flags to
 `logs/core-diagnostics.jsonl` in both input-free and runtime-input runs. The file
-omits geometry, element identifiers and screen values from these decisions. An
-Android refusal decided by the keyboard branch names the keyboard and suggests an
-in-app close control or a layout that exposes the target above it.
+omits geometry, element identifiers and screen values from these decisions. In an
+input-free run such a decision goes to that file instead of `logs/core.log`, so
+the rest of its `clearanceDiagnostic` is not retained; a decision without a
+predicate keeps the `core.log` route. An Android post-scroll refusal decided by the
+keyboard branch says "covered by keyboard" in place of a cover name, with the
+suggestion "Dismiss the keyboard with an in-app control before this step, or make
+the target accessible above it." Viewport and unknown-geometry refusals keep their
+wording.
 
 The [walker cover result type](../qaren-core/src/qa/walker.ts) owns the fixed gap values.
 `no-native-presence` means the capture carried no native presence, so no React host
