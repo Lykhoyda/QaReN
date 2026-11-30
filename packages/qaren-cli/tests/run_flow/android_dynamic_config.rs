@@ -524,11 +524,23 @@ fn cache_record(repo: &Path) -> PathBuf {
     buildplan::state_path(repo, "android", "com.rndevagent.testapp")
 }
 
-fn assert_readonly_regeneration_stops(repo: &Path, req: &RunRequest) {
+fn assert_readonly_regeneration_stops(repo: &Path, req: &RunRequest, retain_lease: bool) {
     let mut mock = android_mock();
     script_android_preflight(&mut mock, repo, ONE_EMULATOR, EMULATOR);
     mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
     script_fingerprint(&mut mock, CHANGED);
+    if retain_lease {
+        use std::os::unix::fs::PermissionsExt;
+        let runs_root = req.runs_root.clone();
+        mock.observe = Some(Box::new(move |spec| {
+            if spec.label == "git-ls-files" {
+                let record = RunRecord::load(&runs_root, &run_id()).unwrap();
+                let holder = record.resources.lease.unwrap().lock_dir.join("holder.json");
+                // Leave the lease in place but make its owner unreadable during teardown.
+                std::fs::set_permissions(holder, std::fs::Permissions::from_mode(0o000)).unwrap();
+            }
+        }));
+    }
 
     let receipt = run(&mut mock, req);
 
@@ -540,7 +552,19 @@ fn assert_readonly_regeneration_stops(repo: &Path, req: &RunRequest) {
         failure.detail.as_str(),
         "QaReN could not update its native build record for this worktree, so it did not regenerate android/ and did not build."
     );
-    let next = "Make `.qaren/native-cache` in this worktree writable for this user, or remove it, then run again.";
+    let record = RunRecord::load(&req.runs_root, &receipt.run_id).unwrap();
+    assert_eq!(record.resources.lease.is_some(), retain_lease);
+    let remedy = "Make `.qaren/native-cache` in this worktree writable for this user, or remove it, then run again.";
+    let next = if retain_lease {
+        assert!(receipt.cleanup["device_lease"].contains("no readable holder record"));
+        format!(
+            "qaren cleanup {} --json; only after cleanup completes: {remedy}",
+            receipt.run_id
+        )
+    } else {
+        assert_eq!(receipt.cleanup["device_lease"], "removed");
+        remedy.to_string()
+    };
     assert_eq!(failure.next_action.as_str(), next);
     assert_eq!(receipt.next_action, next);
     assert!(receipt.outcomes["native_cache_state_withdrawal"]
@@ -570,10 +594,24 @@ fn native_cache_readonly_stops_before_regenerating_and_preserves_bytes() {
     common::set_native_cache_writable(&repo, false);
     req.runs_root = repo.join("runs-readonly");
 
-    assert_readonly_regeneration_stops(&repo, &req);
+    assert_readonly_regeneration_stops(&repo, &req, false);
 
     assert_eq!(buildplan::hash_artifact(&android).unwrap(), android_before);
     assert_eq!(std::fs::read(state_path).unwrap(), state_before);
+}
+
+#[test]
+fn native_cache_readonly_names_cleanup_when_teardown_retains_the_lease() {
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let (repo, app) = dynamic_app();
+    let mut req = android_request(&repo, &app);
+    seed_build(&repo, &app, &req, STABLE, STABLE);
+    common::set_native_cache_writable(&repo, false);
+    req.runs_root = repo.join("runs-readonly-retained-lease");
+
+    assert_readonly_regeneration_stops(&repo, &req, true);
 }
 
 #[test]
@@ -586,7 +624,7 @@ fn native_cache_readonly_regenerates_after_write_access_is_restored() {
     seed_build(&repo, &app, &req, STABLE, STABLE);
     common::set_native_cache_writable(&repo, false);
     req.runs_root = repo.join("runs-readonly");
-    assert_readonly_regeneration_stops(&repo, &req);
+    assert_readonly_regeneration_stops(&repo, &req, false);
 
     common::set_native_cache_writable(&repo, true);
     req.runs_root = repo.join("runs-restored");

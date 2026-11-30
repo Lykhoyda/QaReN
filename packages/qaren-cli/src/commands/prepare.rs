@@ -148,7 +148,6 @@ impl<'a> Ctx<'a> {
         let cache_withdrawal_failed =
             failure.subreason.as_deref() == Some(ANDROID_CACHE_WITHDRAWAL_FAILED);
         if self.record.resources.any_owned()
-            && !(cache_withdrawal_failed && self.verb != "prepare")
             && !matches!(
                 failure.code,
                 FailureCode::ArtifactInstallFailed | FailureCode::BuildContended
