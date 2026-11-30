@@ -34,8 +34,8 @@ const DECLINE_FORMS = [
   ...new Set(
     DECLINE_LABELS.flatMap((label) => [
       label,
-      label.replace("'", '&apos;'),
-      label.replace('’', '&#8217;'),
+      label.replaceAll("'", '&apos;'),
+      label.replaceAll('’', '&#8217;'),
     ]),
   ),
 ];
