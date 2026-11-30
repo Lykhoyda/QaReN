@@ -9,6 +9,9 @@ pub const LANE_HEADROOM: u64 = 4 * GIB;
 pub const MEMORY_WAIT_MS: u64 = 600_000;
 pub const MEMORY_POLL_MS: u64 = 5_000;
 
+pub(crate) const BUILD_HOST_SAMPLE_MS: u64 = 5_000;
+pub(crate) const BUILD_HOST_PEAK_PREFIX: &str = "build_host_peak:";
+
 pub struct Memory {
     pub free: u64,
     pub available: u64,
@@ -38,12 +41,109 @@ impl Cpu {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Pressure {
     Normal,
     Warning,
     Critical,
+}
+
+impl Pressure {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Warning => "warning",
+            Self::Critical => "critical",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct HostReading {
+    pub load_1m: Option<f64>,
+    pub cores: Option<usize>,
+    pub pressure: Option<Pressure>,
+    pub swap_used_bytes: Option<u64>,
+}
+
+impl HostReading {
+    fn has_measurements(self) -> bool {
+        self.load_1m.is_some() || self.pressure.is_some() || self.swap_used_bytes.is_some()
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct BuildHostPeak {
+    load: Option<f64>,
+    cores: Option<usize>,
+    worst: Option<Pressure>,
+    baseline_swap: Option<u64>,
+    swap_growth: Option<u64>,
+    pressure: Option<Pressure>,
+    observed_at: u64,
+    warning_ms: u64,
+    critical_ms: u64,
+}
+
+impl BuildHostPeak {
+    pub(crate) fn start(now_ms: u64, reading: Option<HostReading>) -> Self {
+        let mut peak = Self {
+            observed_at: now_ms,
+            baseline_swap: reading.and_then(|sample| sample.swap_used_bytes),
+            ..Self::default()
+        };
+        peak.observe(now_ms, reading);
+        peak
+    }
+
+    pub(crate) fn observe(&mut self, now_ms: u64, reading: Option<HostReading>) {
+        self.record_elapsed(now_ms);
+        let reading = reading.unwrap_or_default();
+        self.pressure = reading.pressure;
+        if let Some(load) = reading.load_1m {
+            self.load = Some(self.load.map_or(load, |previous| previous.max(load)));
+        }
+        self.cores = self.cores.or(reading.cores);
+        self.worst = self.worst.max(reading.pressure);
+        if let Some((swap, baseline)) = reading.swap_used_bytes.zip(self.baseline_swap) {
+            self.swap_growth = self.swap_growth.max(Some(swap.saturating_sub(baseline)));
+        }
+    }
+
+    fn record_elapsed(&mut self, now_ms: u64) {
+        // Attribute each interval to its starting sample. A missed read leaves
+        // the next interval unknown.
+        let elapsed_ms = now_ms.saturating_sub(self.observed_at);
+        self.observed_at = now_ms;
+        match self.pressure {
+            Some(Pressure::Warning) => self.warning_ms += elapsed_ms,
+            Some(Pressure::Critical) => self.critical_ms += elapsed_ms,
+            _ => {}
+        }
+    }
+
+    pub(crate) fn finish(mut self, now_ms: u64) -> Option<String> {
+        self.record_elapsed(now_ms);
+        if self.load.is_none() && self.worst.is_none() && self.swap_growth.is_none() {
+            return None;
+        }
+        let load = self
+            .load
+            .map_or("unavailable".into(), |load| format!("{load:.1}"));
+        let cores = self
+            .cores
+            .map_or("unavailable".into(), |cores| cores.to_string());
+        let pressure = self.worst.map_or("unavailable", Pressure::as_str);
+        let swap = self.swap_growth.map_or("unavailable".into(), |swap| {
+            format!("+{:.1} GiB", swap as f64 / GIB as f64)
+        });
+        Some(format!(
+            "load {load} on {cores} cores, pressure {pressure} ({} s warning, {} s critical), swap {swap}",
+            self.warning_ms / 1000,
+            self.critical_ms / 1000
+        ))
+    }
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -109,12 +209,7 @@ impl Sample {
             .load_1m
             .map_or("unavailable".into(), |v| format!("{v:.1}"));
         let cores = self.cores.map_or("unavailable".into(), |v| v.to_string());
-        let pressure = match self.pressure {
-            Some(Pressure::Normal) => "normal",
-            Some(Pressure::Warning) => "warning",
-            Some(Pressure::Critical) => "critical",
-            None => "unavailable",
-        };
+        let pressure = self.pressure.map_or("unavailable", Pressure::as_str);
         format!(
             "load {load} on {cores} cores, {} free, {} available, pressure {pressure}, swap {}",
             gib(self.free_bytes),
@@ -256,6 +351,108 @@ fn swap_bytes(text: &str) -> Option<u64> {
     (bytes.is_finite() && bytes >= 0.0 && bytes < u64::MAX as f64).then_some(bytes as u64)
 }
 
+fn macos_pressure(level: u64) -> Option<Pressure> {
+    match level {
+        1 => Some(Pressure::Normal),
+        2 => Some(Pressure::Warning),
+        4 => Some(Pressure::Critical),
+        _ => None,
+    }
+}
+
+fn linux_mem_bytes(meminfo: &str, key: &str) -> Option<u64> {
+    field(meminfo, key)?.checked_mul(1024)
+}
+
+fn linux_swap_used(meminfo: &str) -> Option<u64> {
+    linux_mem_bytes(meminfo, "SwapTotal")?.checked_sub(linux_mem_bytes(meminfo, "SwapFree")?)
+}
+
+fn linux_pressure(available: Option<u64>, total: Option<u64>) -> Option<Pressure> {
+    let (available, total) = available.zip(total)?;
+    if total == 0 || available > total {
+        return None;
+    }
+    Some(if available < total / 10 {
+        Pressure::Warning
+    } else {
+        Pressure::Normal
+    })
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn online_cores() -> Option<usize> {
+    // SAFETY: sysconf takes a selector and writes no caller memory.
+    let count = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
+    usize::try_from(count).ok().filter(|count| *count > 0)
+}
+
+/// Read host counters inside the build loop without spawning probe commands.
+#[cfg(target_os = "macos")]
+pub(crate) fn read_host() -> Option<HostReading> {
+    use std::ffi::CStr;
+
+    // SAFETY: callers supply the SDK type of the named sysctl, for which
+    // kernel-written bytes are valid. The buffer is initialized for failure.
+    unsafe fn read_sysctl<T>(name: &CStr, mut value: T) -> Option<T> {
+        let mut size = std::mem::size_of::<T>();
+        let result = unsafe {
+            libc::sysctlbyname(
+                name.as_ptr(),
+                std::ptr::from_mut(&mut value).cast(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        (result == 0 && size == std::mem::size_of::<T>()).then_some(value)
+    }
+
+    let mut load = 0.0;
+    // SAFETY: getloadavg writes at most one double into this buffer.
+    let count = unsafe { libc::getloadavg(&mut load, 1) };
+    // SAFETY: the named sysctls return an integer and the SDK swap-usage
+    // structure respectively. The swap-usage fields are all integers.
+    let (pressure, swap) = unsafe {
+        (
+            read_sysctl(c"kern.memorystatus_vm_pressure_level", 0 as libc::c_int),
+            read_sysctl(c"vm.swapusage", std::mem::zeroed::<libc::xsw_usage>()),
+        )
+    };
+    let reading = HostReading {
+        load_1m: (count == 1 && load.is_finite() && load >= 0.0).then_some(load),
+        cores: online_cores(),
+        pressure: pressure
+            .and_then(|level| u64::try_from(level).ok())
+            .and_then(macos_pressure),
+        swap_used_bytes: swap.map(|value| value.xsu_used),
+    };
+    reading.has_measurements().then_some(reading)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn read_host() -> Option<HostReading> {
+    let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let reading = HostReading {
+        load_1m: std::fs::read_to_string("/proc/loadavg")
+            .ok()
+            .and_then(|text| loads(&text))
+            .map(|load| load[0]),
+        cores: online_cores(),
+        pressure: linux_pressure(
+            linux_mem_bytes(&meminfo, "MemAvailable"),
+            linux_mem_bytes(&meminfo, "MemTotal"),
+        ),
+        swap_used_bytes: linux_swap_used(&meminfo),
+    };
+    reading.has_measurements().then_some(reading)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub(crate) fn read_host() -> Option<HostReading> {
+    None
+}
+
 pub fn sample(runner: &mut dyn Runner, os: &str) -> Sample {
     sample_as(runner, os, "host-sample")
 }
@@ -291,12 +488,8 @@ fn sample_as(runner: &mut dyn Runner, os: &str, label: &str) -> Sample {
                     .and_then(|v| usize::try_from(v).ok())
                     .filter(|c| *c > 0);
                 sample.total_bytes = field(sys, "hw.memsize").filter(|v| *v > 0);
-                sample.pressure = match field(sys, "kern.memorystatus_vm_pressure_level") {
-                    Some(1) => Some(Pressure::Normal),
-                    Some(2) => Some(Pressure::Warning),
-                    Some(4) => Some(Pressure::Critical),
-                    _ => None,
-                };
+                sample.pressure =
+                    field(sys, "kern.memorystatus_vm_pressure_level").and_then(macos_pressure);
                 sample.swap_used_bytes = sys
                     .lines()
                     .find_map(|l| l.strip_prefix("vm.swapusage:"))
@@ -327,26 +520,13 @@ fn sample_as(runner: &mut dyn Runner, os: &str, label: &str) -> Sample {
             let mem = probe(runner, label, "cat", &["/proc/meminfo"]);
             let cpu = probe(runner, label, "cat", &["/proc/loadavg", "/proc/stat"]);
             if let Some(mem) = successful(&mem) {
-                let bytes = |key| field(mem, key).and_then(|v| v.checked_mul(1024));
-                sample.total_bytes = bytes("MemTotal").filter(|v| *v > 0);
-                sample.free_bytes = bytes("MemFree")
+                sample.total_bytes = linux_mem_bytes(mem, "MemTotal").filter(|v| *v > 0);
+                sample.free_bytes = linux_mem_bytes(mem, "MemFree")
                     .filter(|free| sample.total_bytes.is_none_or(|total| *free <= total));
-                sample.available_bytes = bytes("MemAvailable")
+                sample.available_bytes = linux_mem_bytes(mem, "MemAvailable")
                     .filter(|available| sample.total_bytes.is_none_or(|total| *available <= total));
-                sample.pressure =
-                    sample
-                        .available_bytes
-                        .zip(sample.total_bytes)
-                        .map(|(available, total)| {
-                            if available < total / 10 {
-                                Pressure::Warning
-                            } else {
-                                Pressure::Normal
-                            }
-                        });
-                sample.swap_used_bytes = bytes("SwapTotal")
-                    .zip(bytes("SwapFree"))
-                    .and_then(|(total, free)| total.checked_sub(free));
+                sample.pressure = linux_pressure(sample.available_bytes, sample.total_bytes);
+                sample.swap_used_bytes = linux_swap_used(mem);
             }
             if let Some(cpu) = successful(&cpu) {
                 sample.load = cpu.lines().next().and_then(loads);
@@ -422,6 +602,16 @@ mod tests {
 
     const VM: &str = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 65536.\nPages speculative: 65536.\nPages inactive: 131072.\nPages occupied by compressor: 1.\n";
     const SYS: &str = "hw.logicalcpu: 8\nvm.loadavg: { 1.0 2.0 3.0 }\nhw.memsize: 25769803776\nkern.memorystatus_vm_pressure_level: 4\nvm.swapusage: total = 2048.00M used = 1024.00M free = 1024.00M (encrypted)\n";
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn finite_build_host_peak_uses_no_runner_commands() {
+        let mut runner = crate::exec::RealRunner::new();
+        let before = runner.commands_executed();
+        let reading = runner.host_reading();
+        assert_eq!(runner.commands_executed(), before);
+        assert!(reading.and_then(|sample| sample.load_1m).is_some());
+    }
 
     #[test]
     fn build_jobs_follow_cores_and_memory_and_never_drop_under_two() {

@@ -55,12 +55,10 @@ fn script_prepare(
     mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
     script_fingerprint(mock, evaluation);
     if build {
-        if app.join("android").exists() {
-            mock.expect_run(PREBUILD, CmdOutput::success(""));
-        } else {
+        if !app.join("android").exists() {
             mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
-            script_android_finite_build(mock, PREBUILD, 5000, 0);
         }
+        script_android_finite_build(mock, PREBUILD, 5000, 0);
         script_android_finite_build(mock, GRADLE, 5001, 0);
     }
     script_android_launch(mock, 0);
@@ -168,6 +166,10 @@ fn dynamic_android_build_is_reused_then_a_ci_config_change_rebuilds() {
     req.runs_root = repo.join("runs-3");
     let changed = Evaluation::Hashes("aaaa", "cccc");
     let third = seed_build(&repo, &app, &req, changed, changed);
+    assert_eq!(
+        third.outcomes["build_policy:expo-prebuild"],
+        "priority nice 10; jobs none"
+    );
     let plan = third.build.unwrap();
     assert_eq!(plan.decision, BuildDecision::Clean);
     assert!(plan.regenerate_native_dir);
@@ -258,12 +260,10 @@ fn script_phone_prepare(mock: &mut MockRunner, repo: &Path, app: &Path) {
     script_android_after_borrow(mock, repo);
     mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
     script_fingerprint(mock, STABLE);
-    if app.join("android").exists() {
-        mock.expect_run(PREBUILD, CmdOutput::success(""));
-    } else {
+    if !app.join("android").exists() {
         mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
-        script_android_finite_build(mock, PREBUILD, 5000, 0);
     }
+    script_android_finite_build(mock, PREBUILD, 5000, 0);
     script_android_finite_build(mock, GRADLE_ARM64, 5001, 0);
     script_android_launch(mock, 0);
     script_android_app_tick(mock, CmdOutput::success("4242\n"));

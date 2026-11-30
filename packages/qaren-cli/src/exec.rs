@@ -1,3 +1,4 @@
+use crate::host_capacity::HostReading;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -337,6 +338,10 @@ pub trait Runner {
         self.now_epoch_ms()
     }
     fn commands_executed(&self) -> u64;
+    // A read within a finite build's poll loop. Implementations must stay in-process.
+    fn host_reading(&mut self) -> Option<HostReading> {
+        None
+    }
     // The host whose probes the run reads; fixtures override it to script another host.
     fn host_os(&self) -> &'static str {
         std::env::consts::OS
@@ -480,6 +485,9 @@ impl Runner for DeadlineRunner<'_> {
     fn child_exited(&mut self, pid: i32) -> bool {
         self.inner.child_exited(pid)
     }
+    fn host_reading(&mut self) -> Option<HostReading> {
+        self.inner.host_reading()
+    }
     fn adb_server_version(&self, port: u16) -> Result<u32, String> {
         self.inner.adb_server_version(port)
     }
@@ -544,6 +552,9 @@ impl Runner for CleanupRunner<'_> {
     fn child_exited(&mut self, pid: i32) -> bool {
         self.0.child_exited(pid)
     }
+    fn host_reading(&mut self) -> Option<HostReading> {
+        self.0.host_reading()
+    }
     fn adb_server_version(&self, port: u16) -> Result<u32, String> {
         self.0.adb_server_version(port)
     }
@@ -598,6 +609,9 @@ impl Default for RealRunner {
 }
 
 impl Runner for RealRunner {
+    fn host_reading(&mut self) -> Option<HostReading> {
+        crate::host_capacity::read_host()
+    }
     fn env_var_os(&self, name: &str) -> Option<OsString> {
         std::env::var_os(name)
     }
@@ -1177,6 +1191,8 @@ pub struct MockRunner {
     pub adb_devices: Vec<(u16, String)>,
     // Answers to log_lines in read order; once empty, the real count file answers.
     pub scripted_log_lines: VecDeque<Option<u64>>,
+    pub scripted_host_readings: VecDeque<Option<HostReading>>,
+    pub host_read_times: Vec<u64>,
     // (pid, clock ms): spawn_group children the kernel reports as exited from that time on; every other
     // pid is not known to have exited.
     pub exited_children: Vec<(i32, u64)>,
@@ -1209,6 +1225,8 @@ impl MockRunner {
             adb_servers: Vec::new(),
             adb_devices: Vec::new(),
             scripted_log_lines: VecDeque::new(),
+            scripted_host_readings: VecDeque::new(),
+            host_read_times: Vec::new(),
             exited_children: Vec::new(),
             child_reads: Vec::new(),
             refusing_ports: Vec::new(),
@@ -1500,6 +1518,10 @@ impl Runner for MockRunner {
 
     fn commands_executed(&self) -> u64 {
         self.calls.len() as u64
+    }
+    fn host_reading(&mut self) -> Option<HostReading> {
+        self.host_read_times.push(self.monotonic_ms());
+        self.scripted_host_readings.pop_front().flatten()
     }
 
     fn cancellation(&self) -> Option<String> {

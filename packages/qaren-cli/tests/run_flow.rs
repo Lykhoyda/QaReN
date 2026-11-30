@@ -17,6 +17,7 @@ use common::IosBuildRunner as MockRunner;
 use qaren::core::Budgets;
 use qaren::exec::{CmdOutput, CmdSpec, HoldStdout, PipedChild, Runner, Spawned};
 use qaren::failure::FailureCode;
+use qaren::host_capacity::{HostReading, Pressure};
 use qaren::receipt::ReceiptResult;
 use qaren::run::{run, RunRequest};
 use qaren::runrecord::{Phase, RunRecord};
@@ -5562,6 +5563,88 @@ const GRADLE: &str =
     "./gradlew :app:assembleDebug -PreactNativeArchitectures=x86_64 --no-daemon --console=plain";
 
 #[test]
+fn android_finite_build_host_peak_samples_each_command_in_process() {
+    const GIB: u64 = 1 << 30;
+    let (repo, app) = app_repo();
+    let req = android_request(&repo, &app);
+    let mut mock = android_mock();
+    mock.scripted_host_readings = [
+        (2.0, Pressure::Normal, 0),
+        (3.0, Pressure::Normal, GIB),
+        (16.5, Pressure::Warning, 3 * GIB),
+        (11.0, Pressure::Critical, 2 * GIB),
+    ]
+    .into_iter()
+    .map(|(load, pressure, swap)| {
+        Some(HostReading {
+            load_1m: Some(load),
+            cores: Some(8),
+            pressure: Some(pressure),
+            swap_used_bytes: Some(swap),
+        })
+    })
+    .collect();
+    script_android_preflight(&mut mock, &repo, ONE_EMULATOR, EMULATOR);
+    mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
+    mock.expect_run("ls-files", CmdOutput::success(""));
+    mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
+    script_android_finite_build(&mut mock, PREBUILD, 5000, 0);
+    mock.expect_spawn_piped_exiting_after(GRADLE, 5001, 0, 12_300);
+    mock.expect_run("ps", CmdOutput::success(LSTART));
+    mock.expect_run("ps", CmdOutput::success("qaren-build"));
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+    script_android_launch_walk_teardown(&mut mock);
+
+    let receipt = run(&mut mock, &req);
+
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    assert_eq!(
+        receipt.outcomes["build_host_peak:expo-prebuild"],
+        "load 2.0 on 8 cores, pressure normal (0 s warning, 0 s critical), swap +0.0 GiB"
+    );
+    let peak = "load 16.5 on 8 cores, pressure critical (5 s warning, 2 s critical), swap +2.0 GiB";
+    assert_eq!(receipt.outcomes["build_host_peak:gradle-assemble"], peak);
+    let report = std::fs::read_to_string(&receipt.artifacts["report"]).unwrap();
+    assert!(report.contains(&format!("Host during gradle-assemble: peak {peak}.")));
+    assert!(mock.scripted_host_readings.is_empty());
+    let [_, start, warning, critical] = mock.host_read_times.as_slice() else {
+        panic!("expected a prebuild baseline and three Gradle readings");
+    };
+    assert_eq!(warning - start, 5000);
+    assert_eq!(critical - warning, 5000);
+    assert_eq!(mock.remaining(), 0);
+}
+
+#[test]
+fn ios_finite_build_host_peak_reaches_the_receipt_through_the_deadline() {
+    let (repo, app) = app_repo();
+    let mut mock = MockRunner::new();
+    mock.scripted_host_readings.push_back(Some(HostReading {
+        load_1m: Some(4.5),
+        cores: Some(8),
+        pressure: Some(Pressure::Warning),
+        swap_used_bytes: Some(0),
+    }));
+    script_preflight(&mut mock, &repo);
+    script_provision(&mut mock);
+    script_drift_status(&mut mock);
+    script_host_probe(&mut mock, UDID, hosts_absent());
+    mock.expect_spawn_piped("walk.js", 9000, &pass_stdout(), Some(0));
+    script_core_identity(&mut mock);
+    script_teardown(&mut mock);
+
+    let receipt = run(&mut mock, &request(&repo, &app, 30));
+
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    assert_eq!(
+        receipt.outcomes["build_host_peak:expo-run-ios"],
+        "load 4.5 on 8 cores, pressure warning (0 s warning, 0 s critical), swap +0.0 GiB"
+    );
+    assert_eq!(mock.host_read_times.len(), 1);
+    assert_eq!(mock.remaining(), 0);
+}
+
+#[test]
 fn android_check_does_not_cache_an_apk_replaced_after_install() {
     let (repo, app) = app_repo();
     let req = android_request(&repo, &app);
@@ -5578,6 +5661,11 @@ fn android_check_does_not_cache_an_apk_replaced_after_install() {
     let receipt = run(&mut mock, &req);
     assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
     assert_eq!(mock.remaining(), 0);
+    assert!(!receipt
+        .outcomes
+        .keys()
+        .any(|key| key.starts_with("build_host_peak:")));
+    assert_eq!(mock.host_read_times.len(), 2);
     assert!(mock.apk_replacement_after_install.is_none());
     let record = RunRecord::load(&req.runs_root, &receipt.run_id).unwrap();
     let installed = record.resources.app_install.unwrap().artifact;
