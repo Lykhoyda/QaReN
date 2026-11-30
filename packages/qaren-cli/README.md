@@ -3033,7 +3033,8 @@ unchanged) that lists the next rungs: re-run; restart the simulator or emulator
 `failure.code` is `CORE_REFUSED` and its detail starts with the runner code. The
 same app process on both sides of a restart is recorded as an uncounted
 `runner-recovery` continuity event; a different or missing app process, read
-after a restart or after a failed start, is `APP_PROCESS_CHANGED` rather than
+after a restart or after a failed start, or on iOS read before a restart and
+differing from the last capture, is `APP_PROCESS_CHANGED` rather than
 runner-down, and a failed start records no `runner-recovery` event; on Android,
 a restart whose app process could not be read is counted as an interruption. A
 step that has sent anything is never sent again: a runner that dies after a
