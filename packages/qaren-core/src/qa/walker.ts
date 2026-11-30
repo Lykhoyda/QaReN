@@ -804,6 +804,15 @@ const NEAR_MISS: Record<LiteralNearMiss, string> = {
     ' (not-literal-kind: a node with this text exists but is not counted as literal text)',
 };
 
+// Fixed words for what ended a literal check's wait in front of the app.
+const SETTLE_ENDED_BY: Record<Exclude<Screen['front'], 'app'>, string> = {
+  dialog: 'a system dialog',
+  'dev-menu': 'the development menu',
+  'dev-fab': 'the development floating button',
+  'dev-redbox': 'a development error overlay',
+  picker: 'a picker',
+};
+
 // Retry a mutation once only when read-back failed and the screen provably did not move.
 // Each block, including a nested login replay, gets its own declared-echo scope.
 export function walkBlock(
@@ -4368,6 +4377,8 @@ async function walkBlockScoped(
       if (item.kind === 'fill' && !typed.includes(fillText(item))) typed.push(fillText(item));
       try {
         if (item.kind === 'check') {
+          // This attempt's start: the step's, or the moment recovery or a runner restart started it again.
+          const checkStartedAt = deps.now();
           const next = block.items[block.items.indexOf(item) + 1];
           const nextStep =
             !item.literal && next && next.kind !== 'check' && stepTarget(next)?.quoted === undefined
@@ -4410,7 +4421,7 @@ async function walkBlockScoped(
             item.literal && decision.check === 'fail'
               ? literalEvidence(before.screen, item.text, 'contains').nearMiss
               : undefined;
-          const reason =
+          let reason =
             decision.check === 'unsure'
               ? 'CHECK_UNSURE: the expectation remained uncertain after a fresh-screen re-ask'
               : `"${item.text}" is not satisfied on screen${nearMiss ? NEAR_MISS[nearMiss] : ''}`;
@@ -4432,16 +4443,110 @@ async function walkBlockScoped(
                   )
                 : undefined;
           } catch {
-            // Diagnostics cannot change the check's outcome.
+            // A diagnosis that fails leaves the check to its wait below.
+          }
+          // Recovery found nothing to act on: a failed literal check read on the app reads the screen
+          // again, sending nothing, until its text appears or 15 s from this attempt's start. Text the
+          // app hides from accessibility is already mounted, so waiting cannot make it readable.
+          let failShot = shot;
+          // The failure's text and screenshot describe the newest read the wait admitted.
+          let failScreen = before.screen;
+          // The wait's last admitted read could not decide the check either.
+          let undecided = false;
+          if (
+            !hidden &&
+            item.literal &&
+            decision.check === 'fail' &&
+            before.screen.front === 'app' &&
+            opts.recover !== false &&
+            deps.hideDevMenu
+          ) {
+            const deadline = checkStartedAt + WAIT_BUDGET_MS;
+            const settleStartedAt = deps.now();
+            let ended: Exclude<Screen['front'], 'app'> | undefined;
+            let reads = 0;
+            let admitted = 0;
+            // A read is started only with as long left as the latest completed read took.
+            let readMs = before.timing.completedAt - before.timing.startedAt;
+            // A read the allowance cut short; the wait then ends.
+            let cut = false;
+            // The wait's last admitted read, and whether its decision was unsure.
+            let lastRead: Observation | undefined;
+            let unsure = false;
+            // The last read the wait took decides how it ends, as a Wait's last read does.
+            let incomplete: NativeSnapshotIncomplete | undefined;
+            try {
+              // The poll count bounds the wait too, so a clock that does not advance cannot hold it open.
+              for (let polls = 0; polls <= WAIT_BUDGET_MS / WAIT_POLL_MS; polls += 1) {
+                const pauseMs = Math.min(WAIT_POLL_MS, deadline - deps.now());
+                if (deadline - deps.now() - pauseMs <= Math.max(0, readMs)) break;
+                await pause(pauseMs);
+                if (deadline - deps.now() <= Math.max(0, readMs)) break;
+                reads += 1;
+                let read: Observation;
+                try {
+                  read = await captureOnce(undefined, false, false, 'resolve', deadline);
+                } catch (error) {
+                  if (!(error instanceof NativeSnapshotIncomplete)) throw error;
+                  sequence.captureUnknown = true;
+                  incomplete = error;
+                  continue;
+                }
+                admitted += 1;
+                incomplete = undefined;
+                readMs = read.timing.completedAt - read.timing.startedAt;
+                const late = await decide(read, item);
+                lastRead = read;
+                unsure = late.check === 'unsure';
+                if (late.check === 'pass') {
+                  implicitWaitMs = deps.now() - settleStartedAt;
+                  const lateShot = await shoot(item);
+                  const lateLabel = literalEvidence(read.screen, item.text, 'contains').label;
+                  emit({
+                    ...base(item, 1),
+                    ...(lateShot ? { screenshot: lateShot } : {}),
+                    ...(lateLabel ? { reason: 'matched an accessibility label' } : {}),
+                    outcome: 'pass',
+                  });
+                  continue items;
+                }
+                if (read.screen.front !== 'app') {
+                  ended = read.screen.front;
+                  break;
+                }
+              }
+            } catch (error) {
+              if (!(error instanceof CaptureDeadline)) throw error;
+              cut = true;
+            } finally {
+              implicitWaitMs = deps.now() - settleStartedAt;
+            }
+            if (incomplete) throw incomplete.withReads(reads, Math.round(implicitWaitMs));
+            if (lastRead) failScreen = lastRead.screen;
+            undecided = unsure && !ended;
+            reason = undecided
+              ? 'CHECK_UNSURE: the expectation remained uncertain after a fresh-screen re-ask'
+              : reason +
+                (admitted > 0
+                  ? ended
+                    ? `; the check stopped looking for it when ${SETTLE_ENDED_BY[ended]} came in front`
+                    : `; the check did not find it within its ${WAIT_BUDGET_MS / 1000} s allowance`
+                  : cut
+                    ? `; the check's next read of the screen did not finish within its ${WAIT_BUDGET_MS / 1000} s allowance`
+                    : `; the check had too little of its ${WAIT_BUDGET_MS / 1000} s allowance left to read the screen again`);
+            // The failure's screenshot shows the newest read, as its screen does, when that read was the last.
+            if (admitted > 0 && !cut) failShot = await shoot(item);
           }
           const checkFailure = failed(
             item,
             1,
             hidden ? reason + hiddenTextClause(hidden, item.text, privacy) : reason,
-            before.screen,
-            shot,
+            failScreen,
+            failShot,
           );
-          return decision.check === 'fail' ? judged(checkFailure, before.screen) : checkFailure;
+          return decision.check === 'fail' && !undecided
+            ? judged(checkFailure, before.screen)
+            : checkFailure;
         }
 
         if (item.kind === 'wait') {
