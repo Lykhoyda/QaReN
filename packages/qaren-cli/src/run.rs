@@ -5608,6 +5608,69 @@ mod uncertain_reason_tests {
             }
         });
     }
+
+    // AI-786: `back-left-app` is a plain step failure; the core's fixed next action is the receipt's,
+    // no uncertain explanation, review or recovery is added, and it repeats like a target failure.
+    const LEFT_SEEN: &str = "Back left the app: its window was no longer in front afterwards; front: launcher (com.google.android.apps.nexuslauncher); last observed on screen: PRIVATE-screen-label";
+    const LEFT_NEXT: &str = "Back on this screen closes the app. Close it with its own control in the plan, or fix the app's Back handling.";
+
+    fn left() -> core::LedgerFailure {
+        serde_json::from_value(json!({
+            "step": 2,
+            "seen": LEFT_SEEN,
+            "subreason": "back-left-app",
+            "suggestion": LEFT_NEXT,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn l9_back_left_app_is_a_plain_step_failure_with_its_fixed_next_action() {
+        let none = Path::new("/nonexistent-qaren-runs");
+        let record = record("check-1", "android");
+        let failure = walk(&left(), none, &record, false);
+        assert_eq!(failure.code, FailureCode::PlanStepFailed);
+        assert_eq!(failure.step, Some(2));
+        assert_eq!(failure.subreason.as_deref(), Some("back-left-app"));
+        assert_eq!(failure.detail.as_str(), format!("line 2: {LEFT_SEEN}"));
+        assert_eq!(failure.next_action.as_str(), LEFT_NEXT);
+        assert_eq!(failure.suggestion.as_deref(), Some(LEFT_NEXT));
+        assert!(failure.recovery.is_none() && failure.repeat.is_none());
+        // The final writer of uncertain steps leaves it as it is.
+        let mut receipt = Receipt::new(
+            "check",
+            &record.run_id,
+            ReceiptResult::Fail,
+            "cleaned",
+            "2026-10-30T08:15:00Z".into(),
+        );
+        receipt.next_action = failure.next_action.to_string();
+        receipt.failure = Some(failure);
+        settle_uncertain(&mut receipt, &Owed::read(&record, true));
+        assert_eq!(receipt.next_action, LEFT_NEXT);
+        assert!(receipt.recovery.is_none());
+        let failure = receipt.failure.unwrap();
+        assert_eq!(failure.next_action.as_str(), LEFT_NEXT);
+        assert!(failure.recovery.is_none());
+    }
+
+    #[test]
+    fn l10_an_identical_earlier_back_left_app_is_a_repeat() {
+        let root = runs_root("back-left-app-repeat");
+        let mut first = record("check-20261030T081500Z", "android");
+        first.failure = Some(walk(&left(), &root, &first, false));
+        first.save(&root).unwrap();
+        let again = walk(
+            &left(),
+            &root,
+            &record("check-20261030T082000Z", "android"),
+            false,
+        );
+        assert_eq!(again.subreason.as_deref(), Some("back-left-app"));
+        assert!(again.repeat.is_some());
+        assert!(again.next_action.as_str().contains(LEFT_NEXT));
+        let _ = std::fs::remove_dir_all(root);
+    }
 }
 
 // AI-703: the owner's whole table (names the new owner, so it builds only with the change).

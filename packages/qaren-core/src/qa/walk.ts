@@ -61,6 +61,7 @@ import {
   iosAppProcessId,
   isAppRunning,
 } from '../handlers/device-session.js';
+import { readAndroidFrontAfterBack } from './android-front.js';
 import { relaunchIosDevClient } from '../handlers/app-lifecycle.js';
 import {
   createDeviceAcceptSystemDialogHandler,
@@ -1188,6 +1189,11 @@ export async function openSession(
         false,
       ),
     back: (qaContext) => act(() => back({ qaContext }), false),
+    ...(platform === 'android'
+      ? {
+          frontAfterBack: () => stop.track(() => readAndroidFrontAfterBack(target.deviceId, appId)),
+        }
+      : {}),
     dialog: (action, qaContext) =>
       act(
         () =>

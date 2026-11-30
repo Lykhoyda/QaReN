@@ -1,0 +1,99 @@
+/**
+ * What is in front of an Android device once the app's own window has left it, as one closed word,
+ * and what a planned Back that ended there means. Pure: the adb reads are qa/android-front.ts.
+ * Nothing here keeps a window title or any text; a package is kept only when it is the device's own
+ * resolved home activity.
+ */
+import { isPlayProtectPrompt, type FocusRead } from './play-protect-prompt.js';
+
+export type FrontWord = 'launcher' | 'system-dialog' | 'other-app';
+
+// The device's home activity, as the package manager resolves the HOME intent.
+export interface HomeActivity {
+  packageName: string;
+  // The class's simple name, as parseFocusedWindow reports a focused activity.
+  activity: string;
+}
+
+// `app`: the app's window has focus; `unknown`: nothing a word can be proven for.
+export type FrontRead =
+  | { front: 'app' }
+  | { front: 'unknown' }
+  | { front: FrontWord; homePackage?: string };
+
+export type BackFront = FrontRead & { appAlive?: boolean };
+
+export const BACK_LEFT_APP = 'back-left-app';
+export const BACK_LEFT_APP_WORDS =
+  'Back left the app: its window was no longer in front afterwards';
+export const BACK_LEFT_APP_NEXT =
+  "Back on this screen closes the app. Close it with its own control in the plan, or fix the app's Back handling.";
+
+// Owners whose focused activity is the system's own dialog (Android's own and the permission
+// controllers, as the runner's system dialog owners); the Play Protect prompt is matched by activity.
+const SYSTEM_WINDOW_OWNERS = new Set([
+  'android',
+  'com.android.systemui',
+  'com.google.android.permissioncontroller',
+  'com.android.permissioncontroller',
+]);
+
+// `cmd package resolve-activity --brief` for the HOME intent ends with `<package>/<class>`. A device
+// with no default home resolves to the system's chooser, which proves no home activity.
+export function parseHomeActivity(output: string): HomeActivity | undefined {
+  const last = output
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .at(-1);
+  const component = last === undefined ? null : /^([A-Za-z][\w.]*)\/([\w.$]+)$/.exec(last);
+  if (!component || component[1] === 'android') return undefined;
+  const cls = component[2];
+  return { packageName: component[1], activity: cls.slice(cls.lastIndexOf('.') + 1) };
+}
+
+// Only a foreign window with a component needs the home activity to be told apart.
+export function frontNeedsHome(focus: FocusRead, appId: string): boolean {
+  return focus.state === 'window' && focus.packageName !== undefined && focus.packageName !== appId;
+}
+
+/**
+ * One focus line read after the app's window left: the app itself, the device's launcher (with its
+ * package only when the focused activity is the resolved home activity), a system dialog, another
+ * app, or unknown. A window without a component, and any foreign window while the home activity is
+ * unresolved, prove no word.
+ */
+export function classifyFront(
+  focus: FocusRead,
+  appId: string,
+  home: HomeActivity | undefined,
+): FrontRead {
+  if (focus.state !== 'window' || focus.packageName === undefined) return { front: 'unknown' };
+  if (focus.packageName === appId) return { front: 'app' };
+  if (isPlayProtectPrompt(focus) || SYSTEM_WINDOW_OWNERS.has(focus.packageName))
+    return { front: 'system-dialog' };
+  if (home === undefined) return { front: 'unknown' };
+  if (focus.packageName !== home.packageName) return { front: 'other-app' };
+  return focus.activity === home.activity
+    ? { front: 'launcher', homePackage: home.packageName }
+    : { front: 'launcher' };
+}
+
+export type BackVerdict =
+  | { kind: 'left'; seen: string }
+  | { kind: 'named'; clause: string }
+  | { kind: 'unchanged' };
+
+/**
+ * A planned Back whose dispatch context was lost afterwards. The home activity in front with the
+ * app's process alive is a known outcome: Back left the app. Any other proven word is only added to
+ * the uncertain step; the app in front, or nothing proven, keeps today's step unchanged.
+ */
+export function judgeBackFront(read: BackFront | undefined): BackVerdict {
+  if (read === undefined || read.front === 'app' || read.front === 'unknown')
+    return { kind: 'unchanged' };
+  const named = `; front: ${read.front}${read.homePackage ? ` (${read.homePackage})` : ''}`;
+  if (read.front === 'launcher' && read.homePackage !== undefined && read.appAlive === true)
+    return { kind: 'left', seen: `${BACK_LEFT_APP_WORDS}${named}` };
+  return { kind: 'named', clause: named };
+}
