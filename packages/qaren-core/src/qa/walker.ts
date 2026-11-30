@@ -4377,7 +4377,7 @@ async function walkBlockScoped(
       if (item.kind === 'fill' && !typed.includes(fillText(item))) typed.push(fillText(item));
       try {
         if (item.kind === 'check') {
-          // This attempt's start: the step's, or the moment recovery or a runner restart started it again.
+          // This attempt's start: the step's, or the moment recovery started it again.
           const checkStartedAt = deps.now();
           const next = block.items[block.items.indexOf(item) + 1];
           const nextStep =
