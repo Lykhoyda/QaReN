@@ -5972,6 +5972,61 @@ fn android_prepare_removes_the_state_when_atomic_withdrawal_cannot_rewrite_it() 
         .contains("removed the native cache state instead"));
 }
 
+// Prepare does not tear down before failing: the receipt names this run's cleanup before the
+// native-cache remedy, because the build lock and the allocated emulator are still owned.
+#[test]
+fn android_prepare_names_cleanup_before_the_remedy_when_withdrawal_and_removal_fail() {
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let repo = common::temp_repo();
+    let scenario = write_scenario(&repo, &common::android_scenario_yaml(8792));
+    let sdk = android_sdk(&repo);
+    let app = repo.join("test-app");
+    std::fs::create_dir_all(app.join("android")).unwrap();
+    std::fs::write(app.join("android/original"), b"original native inputs").unwrap();
+    let state_path = common::seed_generated_native_state(&repo, "android", "rnfp1:previous");
+    let state_before = std::fs::read(&state_path).unwrap();
+    common::set_native_cache_writable(&repo, false);
+    let mut mock = MockRunner::new();
+    script_android_through_farm_allocation(&mut mock, &repo);
+
+    let receipt = prepare(
+        &mut mock,
+        &prepare_args(&scenario, false, Some(sdk.to_string_lossy().into_owned())),
+    );
+
+    common::set_native_cache_writable(&repo, true);
+    assert_eq!(mock.remaining(), 0);
+    assert_eq!(receipt.result, ReceiptResult::Failed);
+    let failure = receipt.failure.unwrap();
+    assert_eq!(failure.code, FailureCode::BuildFailed);
+    assert_eq!(
+        failure.detail.as_str(),
+        "QaReN could not update its native build record for this worktree, so it did not regenerate android/ and did not build."
+    );
+    let next = format!(
+        "qaren cleanup {} --json; only after cleanup completes: Make `.qaren/native-cache` in this worktree writable for this user, or remove it, then run again.",
+        receipt.run_id
+    );
+    assert_eq!(failure.next_action.as_str(), next);
+    assert_eq!(receipt.next_action, next);
+    assert!(receipt.outcomes["native_cache_state_withdrawal"]
+        .contains("the state could not be removed either"));
+    let record = RunRecord::load(&repo, &receipt.run_id).unwrap();
+    assert!(record.resources.build_lock.is_some());
+    assert!(record.resources.any_owned());
+    assert!(!mock.calls.iter().any(|call| matches!(
+        call.label.as_str(),
+        "expo-prebuild" | "expo-run-android"
+    )));
+    assert_eq!(
+        std::fs::read(app.join("android/original")).unwrap(),
+        b"original native inputs"
+    );
+    assert_eq!(std::fs::read(&state_path).unwrap(), state_before);
+}
+
 // A clean regeneration, expo run:android to a ready app, and the candidate and fingerprint recheck.
 fn script_android_clean_farm_build_to_ready(mock: &mut MockRunner) {
     mock.expect_spawn_piped(

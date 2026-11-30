@@ -145,8 +145,10 @@ impl<'a> Ctx<'a> {
             } else {
                 None
             };
+        let cache_withdrawal_failed =
+            failure.subreason.as_deref() == Some(ANDROID_CACHE_WITHDRAWAL_FAILED);
         if self.record.resources.any_owned()
-            && failure.subreason.as_deref() != Some(ANDROID_CACHE_WITHDRAWAL_FAILED)
+            && !(cache_withdrawal_failed && self.verb != "prepare")
             && !matches!(
                 failure.code,
                 FailureCode::ArtifactInstallFailed | FailureCode::BuildContended
@@ -180,6 +182,7 @@ impl<'a> Ctx<'a> {
                                 && failure.code == FailureCode::BuildFailed
                         })
                         .map(|(_, value)| value.as_str())
+                        .or_else(|| cache_withdrawal_failed.then(|| failure.next_action.as_str()))
                 }) {
                     Some(remedy) => format!("{cleanup}; only after cleanup completes: {remedy}"),
                     None => cleanup,
