@@ -622,3 +622,35 @@ test('C28: when recovery records nothing, the failure text shows the newest read
   assert.ok(seen.includes('Still saving'), seen);
   assert.equal(rowsOf(ledger, 2).at(-1)?.interruption, undefined, 'recovery recorded nothing');
 });
+
+// C29 · fails on: no allowance check after the pause (IR-3)
+test('C29: a pause the host stretches leaves too little time, so the wait starts no read after it', async () => {
+  const device = app(slowSave(60_000));
+  const exact = device.deps.sleep;
+  let stretchedAt: number | undefined;
+  device.deps.sleep = async (ms) => {
+    const start = device.startOf(2);
+    if (stretchedAt === undefined && start !== undefined && device.clock() + ms > start + WAIT_BUDGET_MS - 1_000) {
+      await exact(ms + 450);
+      stretchedAt = device.clock();
+      return;
+    }
+    await exact(ms);
+  };
+  const reads: number[] = [];
+  const inner = device.deps.captureScreen;
+  device.deps.captureScreen = async (options) => {
+    reads.push(device.clock());
+    return inner(options);
+  };
+  const ledger = await ledgerOf(PLAN, device.deps);
+  assert.equal(ledger.verdict, 'FAIL');
+  assert.ok(seenOf(ledger).includes(ALLOWANCE), seenOf(ledger));
+  assert.ok(stretchedAt !== undefined, 'the host stretched a pause during the wait');
+  assert.deepEqual(
+    reads.filter((t) => t >= stretchedAt!),
+    [],
+    'no read is started after the stretched pause',
+  );
+  assert.ok(device.clock() - device.startOf(2)! <= WAIT_BUDGET_MS);
+});
