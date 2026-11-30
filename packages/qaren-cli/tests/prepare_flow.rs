@@ -5860,54 +5860,8 @@ fn unproven_or_unpersisted_build_group_absence_retains_run_output() {
     }
 }
 
-#[test]
-fn android_build_route_records_install_provenance_from_the_hashed_apk() {
-    let repo = common::temp_repo();
-    let scenario_path = write_scenario(
-        &repo,
-        &format!(
-            "{}deps:\n  registry_auth_env: [PRIVATE_REGISTRY_TOKEN]\n",
-            common::android_scenario_yaml(8792)
-        ),
-    );
-    let sdk = android_sdk(&repo);
-    let retained_caches = [
-        "test-app/android/build/cached",
-        "test-app/android/app/build/cached",
-        "test-app/android/.gradle/cached",
-        "gradle-cache/cached",
-    ];
-    for cache in retained_caches {
-        let path = repo.join(cache);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, b"retained cache").unwrap();
-    }
-    let apk = repo
-        .join("test-app")
-        .join("android")
-        .join("app")
-        .join("build")
-        .join("outputs")
-        .join("apk")
-        .join("debug")
-        .join("app-debug.apk");
-    std::fs::create_dir_all(apk.parent().unwrap()).unwrap();
-    std::fs::write(&apk, b"apk bits").unwrap();
-
-    let mut mock = MockRunner::new();
-    script_validation(&mut mock, &repo, ANDROID_TOOLS);
-    mock.expect_run("lsof", free_port());
-    mock.expect_run("lsof", free_port());
-    mock.expect_run("ps", CmdOutput::success("Wed Aug 12 15:59:00 2026\n"));
-    mock.expect_run("ps", CmdOutput::success("qaren prepare\n"));
-    mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
-    mock.expect_run("ls-files", CmdOutput::success(""));
-    mock.expect_run(
-        "~/bin/android-farm status",
-        CmdOutput::success(
-            "slot=1 avd=Pixel_10a serial=emulator-5554 adb_port=5555 lease=free state=down\n",
-        ),
-    );
+fn script_android_through_farm_allocation(mock: &mut MockRunner, repo: &std::path::Path) {
+    script_android_through_farm_status(mock, repo, FREE_SLOT_LINE);
     mock.expect_run("lsof", free_port());
     let expected_holder = format!(
         "qaren-nuc-android-{}",
@@ -5956,6 +5910,104 @@ fn android_build_route_records_install_provenance_from_the_hashed_apk() {
         "-s 127.0.0.1:5555 get-state",
         CmdOutput::success("device\n"),
     );
+}
+
+#[test]
+fn android_prepare_withdraws_an_absent_generated_dir_before_expo_run() {
+    let repo = common::temp_repo();
+    let scenario = write_scenario(&repo, &common::android_scenario_yaml(8792));
+    let sdk = android_sdk(&repo);
+    assert!(!repo.join("test-app/android").exists());
+    let state_path = common::seed_generated_native_state(&repo, "android", "rnfp1:previous");
+    let mut mock = MockRunner::new();
+    script_android_through_farm_allocation(&mut mock, &repo);
+    mock.expect_spawn_failure("expo run:android", "scripted build spawn failure");
+
+    let receipt = prepare(
+        &mut mock,
+        &prepare_args(&scenario, false, Some(sdk.to_string_lossy().into_owned())),
+    );
+
+    let failure = receipt.failure.unwrap();
+    assert_eq!(failure.code, FailureCode::BuildFailed);
+    assert!(failure.detail.contains("scripted build spawn failure"));
+    assert_eq!(mock.remaining(), 0);
+    assert!(common::native_cache_state(&state_path)
+        .generated_native_dirs
+        .is_empty());
+}
+
+#[test]
+fn android_prepare_removes_the_state_when_atomic_withdrawal_cannot_rewrite_it() {
+    let repo = common::temp_repo();
+    // The state filename fits the filesystem limit, while save_json's staging suffix exceeds it.
+    let app_id = format!("com.{}", "a".repeat(238));
+    let yaml = common::android_scenario_yaml(8792).replace("com.rndevagent.testapp", &app_id);
+    let scenario = write_scenario(&repo, &yaml);
+    let sdk = android_sdk(&repo);
+    let seeded = common::seed_generated_native_state(&repo, "android", "rnfp1:previous");
+    let mut state = common::native_cache_state(&seeded);
+    state.app_id = app_id.clone();
+    let state_path = qaren::buildplan::state_path(&repo, "android", &app_id);
+    std::fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
+    assert_eq!(
+        qaren::buildplan::save_json(&state_path, &state)
+            .unwrap_err()
+            .raw_os_error(),
+        Some(libc::ENAMETOOLONG)
+    );
+    let mut mock = MockRunner::new();
+    script_android_through_farm_allocation(&mut mock, &repo);
+    mock.expect_spawn_failure("expo run:android", "scripted build spawn failure");
+
+    let receipt = prepare(
+        &mut mock,
+        &prepare_args(&scenario, false, Some(sdk.to_string_lossy().into_owned())),
+    );
+
+    assert_eq!(receipt.failure.unwrap().code, FailureCode::BuildFailed);
+    assert_eq!(mock.remaining(), 0);
+    assert!(!state_path.exists());
+    assert!(receipt.outcomes["native_cache_state_withdrawal"]
+        .contains("removed the native cache state instead"));
+}
+
+#[test]
+fn android_build_route_records_install_provenance_from_the_hashed_apk() {
+    let repo = common::temp_repo();
+    let scenario_path = write_scenario(
+        &repo,
+        &format!(
+            "{}deps:\n  registry_auth_env: [PRIVATE_REGISTRY_TOKEN]\n",
+            common::android_scenario_yaml(8792)
+        ),
+    );
+    let sdk = android_sdk(&repo);
+    let retained_caches = [
+        "test-app/android/build/cached",
+        "test-app/android/app/build/cached",
+        "test-app/android/.gradle/cached",
+        "gradle-cache/cached",
+    ];
+    for cache in retained_caches {
+        let path = repo.join(cache);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"retained cache").unwrap();
+    }
+    let apk = repo
+        .join("test-app")
+        .join("android")
+        .join("app")
+        .join("build")
+        .join("outputs")
+        .join("apk")
+        .join("debug")
+        .join("app-debug.apk");
+    std::fs::create_dir_all(apk.parent().unwrap()).unwrap();
+    std::fs::write(&apk, b"apk bits").unwrap();
+
+    let mut mock = MockRunner::new();
+    script_android_through_farm_allocation(&mut mock, &repo);
     // The android/ dir is generated (untracked), so a clean build regenerates it.
     mock.expect_spawn_piped(
         "expo prebuild --platform android --clean",
@@ -8884,6 +8936,59 @@ fn a_contended_ios_build_waits_for_the_holder_then_builds_and_releases_before_in
 }
 
 #[test]
+fn ios_prepare_regenerates_when_provenance_is_withdrawn_during_the_build_lock_wait() {
+    let repo = common::temp_repo();
+    let scenario = write_scenario(&repo, &ios_scenario_yaml(8791));
+    let app = repo.join("test-app");
+    std::fs::create_dir(app.join("ios")).unwrap();
+    let mut fingerprint_runner = qaren::exec::MockRunner::new();
+    fingerprint_runner.expect_run("ls-files", CmdOutput::success(""));
+    common::script_xcode(&mut fingerprint_runner);
+    let fingerprint =
+        qaren::fingerprint::compute(&mut fingerprint_runner, &repo, &app, "ios").unwrap();
+    let state_path = common::seed_generated_native_state(&repo, "ios", &fingerprint.value);
+    let lock = seed_build_holder(&repo);
+    let mut mock = MockRunner::new();
+    script_ios_prepare_to_claim(&mut mock, &repo);
+    script_live_idle_holder_polls(&mut mock, 1);
+    mock.expect_spawn_piped("expo prebuild --platform ios --clean", 5000, "", Some(1));
+    mock.expect_run("ps", CmdOutput::success(LSTART));
+    mock.expect_run("ps", CmdOutput::success("qaren-build"));
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+    let runs_root = repo.to_path_buf();
+    let mut withdrew = false;
+    mock.observe = Some(Box::new(move |spec| {
+        if spec.label != "ps-groups" || withdrew {
+            return;
+        }
+        let run_id = std::fs::read_dir(&runs_root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .find(|name| name.starts_with("ios-simulator-"))
+            .unwrap();
+        let record = RunRecord::load(&runs_root, &run_id).unwrap();
+        assert_eq!(
+            record.build.unwrap().decision,
+            qaren::buildplan::BuildDecision::Incremental
+        );
+        let mut state = common::native_cache_state(&state_path);
+        state.generated_native_dirs.clear();
+        qaren::buildplan::save_json(&state_path, &state).unwrap();
+        std::fs::remove_dir_all(&lock).unwrap();
+        withdrew = true;
+    }));
+
+    let receipt = prepare(&mut mock, &prepare_args(&scenario, false, None));
+
+    assert_eq!(receipt.failure.unwrap().code, FailureCode::BuildFailed);
+    assert_eq!(mock.remaining(), 0);
+    assert_eq!(receipt.build_lock.unwrap().waited_s, 1);
+    let plan = receipt.build.unwrap();
+    assert_eq!(plan.decision, qaren::buildplan::BuildDecision::Clean);
+    assert!(plan.regenerate_native_dir);
+}
+
+#[test]
 fn holder_probes_stop_at_the_shared_build_deadline() {
     let repo = common::temp_repo();
     let scenario = write_scenario(
@@ -9874,7 +9979,8 @@ fn android_reuse_dry_run_plans_the_request_probe_before_the_manifest() {
     );
     let scenario_path = write_scenario(&repo, &yaml);
     let sdk = android_sdk(&repo);
-    common::seed_cached_apk(&repo, &repo.join("test-app"));
+    // A prepare scenario borrows no device, so its fingerprint carries no ABI.
+    common::seed_cached_apk_for(&repo, &repo.join("test-app"), None);
 
     let mut mock = MockRunner::new();
     script_validation(&mut mock, &repo, ANDROID_TOOLS);

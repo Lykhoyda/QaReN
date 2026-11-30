@@ -24,6 +24,8 @@ use crate::timefmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+const ANDROID_CACHE_WITHDRAWAL_FAILED: &str = "android-cache-withdrawal-failed";
+
 pub struct PrepareArgs {
     pub scenario_path: PathBuf,
     pub dry_run: bool,
@@ -144,6 +146,7 @@ impl<'a> Ctx<'a> {
                 None
             };
         if self.record.resources.any_owned()
+            && failure.subreason.as_deref() != Some(ANDROID_CACHE_WITHDRAWAL_FAILED)
             && !matches!(
                 failure.code,
                 FailureCode::ArtifactInstallFailed | FailureCode::BuildContended
@@ -2417,7 +2420,7 @@ pub(crate) fn plan_build(ctx: &mut Ctx) -> Result<BuildPlan, Failure> {
     let project_root = ctx.record.candidate.project_root.clone();
     let fp = fingerprint::compute(ctx.runner, &repo_root, &project_root, platform)?
         .with_ios_workspace(ctx.record.scenario.build.ios_workspace.as_ref())
-        .with_android_abi(phone_abi(ctx).as_deref());
+        .with_android_abi(device_abi(ctx).as_deref());
     record_fingerprint_timings(ctx, "plan", &fp);
     let state = buildplan::load_state(&repo_root, platform, &ctx.record.candidate.app_id);
     if let Some(compiler) = &fp.ios_compiler {
@@ -2456,27 +2459,62 @@ pub(crate) fn plan_build(ctx: &mut Ctx) -> Result<BuildPlan, Failure> {
     } else {
         None
     };
-    let scheme = ctx.record.scenario.candidate.dev_client_scheme.clone();
-    let native_dir_exists = project_root.join(platform).is_dir();
-    let inputs = buildplan::DecisionInputs {
+    ctx.notes.extend(fingerprint_notes(&fp));
+    let plan = buildplan::decide(&build_decision_inputs(ctx, &fp), &state, store);
+    ctx.plan_fingerprint = Some(fp);
+    Ok(plan)
+}
+
+fn build_decision_inputs<'a>(
+    ctx: &'a Ctx,
+    fp: &'a NativeFingerprint,
+) -> buildplan::DecisionInputs<'a> {
+    let platform = platform_dir(ctx.record.scenario.platform);
+    let candidate = &ctx.record.candidate;
+    buildplan::DecisionInputs {
         platform,
-        app_id: &ctx.record.candidate.app_id,
-        worktree_root: &repo_root,
-        candidate_sha: &ctx.record.candidate.git_sha,
+        app_id: &candidate.app_id,
+        worktree_root: &candidate.repo_root,
+        candidate_sha: &candidate.git_sha,
         fingerprint: &fp.value,
         fingerprint_parts: &fp.parts,
         fingerprint_complete: fp.complete,
         incompleteness: &fp.incompleteness,
         expo_unavailable: fp.expo_unavailable.as_deref(),
-        scheme: scheme.as_deref(),
+        scheme: ctx.record.scenario.candidate.dev_client_scheme.as_deref(),
         force_clean: ctx.record.scenario.build.strategy == BuildStrategy::Clean,
-        native_dir_exists,
+        native_dir_exists: candidate.project_root.join(platform).is_dir(),
         native_dir_in_candidate: fp.native_dir_in_candidate,
+    }
+}
+
+// A former lock holder may have regenerated the dir since planning. Reuse installs a
+// verified artifact without reading that dir. Before compiling in it, reprove provenance.
+fn revalidate_generated_dir_plan(ctx: &mut Ctx) -> Result<Option<BuildPlan>, Failure> {
+    let Some(plan) = &ctx.record.build else {
+        return Ok(None);
     };
-    ctx.notes.extend(fingerprint_notes(&fp));
-    let plan = buildplan::decide(&inputs, &state, store);
-    ctx.plan_fingerprint = Some(fp);
-    Ok(plan)
+    if plan.decision != BuildDecision::Incremental {
+        return Ok(None);
+    }
+    let fp = ctx.plan_fingerprint.as_ref().expect("fingerprint planned");
+    let inputs = build_decision_inputs(ctx, fp);
+    if inputs.native_dir_in_candidate || !inputs.native_dir_exists {
+        return Ok(None);
+    }
+    let state = buildplan::load_state(inputs.worktree_root, inputs.platform, inputs.app_id);
+    let mut refreshed = buildplan::decide(&inputs, &state, None);
+    if !refreshed.regenerate_native_dir {
+        return Ok(None);
+    }
+    refreshed
+        .evidence
+        .push(crate::redact::OutputText::from_output(
+            "generated native dir compatibility was lost before the build lock was acquired",
+        ));
+    ctx.record.build = Some(refreshed.clone());
+    ctx.save()?;
+    Ok(Some(refreshed))
 }
 
 fn record_fingerprint_timings(ctx: &mut Ctx, prefix: &str, fp: &NativeFingerprint) {
@@ -3413,7 +3451,22 @@ pub(crate) fn run_clean_preparation(ctx: &mut Ctx, plan: &BuildPlan) -> Result<(
     ensure_running(ctx.runner, "build")?;
     let platform = platform_dir(ctx.record.scenario.platform);
     let project_root = ctx.record.candidate.project_root.clone();
-    if plan.regenerate_native_dir {
+    let appeared_while_waiting = !plan.regenerate_native_dir
+        && ctx
+            .plan_fingerprint
+            .as_ref()
+            .is_some_and(|fp| !fp.native_dir_in_candidate)
+        && project_root.join(platform).is_dir();
+    if plan.regenerate_native_dir || appeared_while_waiting {
+        if appeared_while_waiting {
+            ctx.record
+                .build
+                .as_mut()
+                .expect("build planned")
+                .regenerate_native_dir = true;
+            ctx.save()?;
+        }
+        withdraw_generated_dir(ctx, platform)?;
         let spec = native_prebuild_spec(
             &project_root,
             platform,
@@ -3455,6 +3508,41 @@ pub(crate) fn run_clean_preparation(ctx: &mut Ctx, plan: &BuildPlan) -> Result<(
             format!("removed build outputs: {}", removed.join(", "))
         },
     ));
+    Ok(())
+}
+
+fn withdraw_generated_dir(ctx: &mut Ctx, platform: &str) -> Result<(), Failure> {
+    let repo_root = ctx.record.candidate.repo_root.clone();
+    let app_id = ctx.record.candidate.app_id.clone();
+    let Err(e) = buildplan::withdraw_generated_dir(&repo_root, platform, &app_id) else {
+        return Ok(());
+    };
+    let path = buildplan::state_path(&repo_root, platform, &app_id);
+    let removal = match std::fs::remove_file(&path) {
+        Ok(()) => None,
+        Err(removal) if removal.kind() == std::io::ErrorKind::NotFound => None,
+        Err(removal) => Some(removal),
+    };
+    let outcome = match &removal {
+        None => "removed the native cache state instead".to_string(),
+        Some(removal) => format!("the state could not be removed either: {removal}"),
+    };
+    let detail =
+        format!("could not withdraw the generated {platform}/ dir's provenance: {e}; {outcome}");
+    ctx.notes
+        .push(("native_cache_state_withdrawal".to_string(), detail));
+    // iOS continues with the outcome note. Its reuse ignores this record's provenance
+    // and it has no ABI-only decision that could trust a stale generated directory.
+    if platform == "android" && removal.is_some() {
+        let mut failure = Failure::new(
+            "build",
+            FailureCode::BuildFailed,
+            "QaReN could not update its native build record for this worktree, so it did not regenerate android/ and did not build.",
+            "Make `.qaren/native-cache` in this worktree writable for this user, or remove it, then run again.",
+        );
+        failure.subreason = Some(ANDROID_CACHE_WITHDRAWAL_FAILED.to_string());
+        return Err(failure);
+    }
     Ok(())
 }
 
@@ -4596,13 +4684,13 @@ fn wake_and_unlock(ctx: &mut Ctx, adb: &Path, port: u16, serial: &str) -> Result
     Ok(())
 }
 
-// Only a phone's ABI enters the fingerprint, so no emulator user rebuilds.
-fn phone_abi(ctx: &Ctx) -> Option<String> {
+// The ABI a borrowed device's build targets enters the fingerprint, on an emulator as on a phone:
+// an APK cached for one ABI is reused on any borrowed device of that ABI and never on another.
+fn device_abi(ctx: &Ctx) -> Option<String> {
     ctx.record
         .resources
         .borrowed_android()
-        .filter(|borrowed| borrowed.physical)
-        .map(|phone| phone.abi)
+        .map(|device| device.abi)
 }
 
 pub(crate) fn recheck_fingerprint(
@@ -4612,7 +4700,7 @@ pub(crate) fn recheck_fingerprint(
     let platform = platform_dir(ctx.record.scenario.platform);
     let repo_root = ctx.record.candidate.repo_root.clone();
     let project_root = ctx.record.candidate.project_root.clone();
-    let abi = phone_abi(ctx);
+    let abi = device_abi(ctx);
     let mut fp = fingerprint::compute(ctx.runner, &repo_root, &project_root, platform)?
         .with_ios_workspace(ctx.record.scenario.build.ios_workspace.as_ref())
         .with_android_abi(abi.as_deref());
@@ -5729,6 +5817,24 @@ pub(crate) fn build_ios_locked(
     claim_build_lock(ctx, lock_root)?;
     let result = with_build_window(ctx, |ctx| {
         ensure_build_budget(ctx)?;
+        let refreshed = revalidate_generated_dir_plan(ctx)?;
+        if refreshed.is_some() && ctx.verb != "prepare" {
+            crate::events::stage("build_decision", StageState::Passed, Some("clean"), None);
+            let (kb, path) = crate::run::tightest_volume(
+                ctx.runner,
+                &[&ctx.runs_root, &ctx.record.candidate.project_root],
+            )?;
+            if let Some(detail) = crate::run::clean_ios_build_shortfall(kb, path) {
+                let fix = crate::run::FREE_DISK_FIX;
+                return Err(Failure::new(
+                    "build",
+                    FailureCode::DiskBudgetExceeded,
+                    format!("{detail}; {fix}"),
+                    fix,
+                ));
+            }
+        }
+        let plan = refreshed.as_ref().unwrap_or(plan);
         if plan.decision == BuildDecision::Clean {
             crate::events::stage("prebuild", StageState::Running, None, None);
             run_clean_preparation(ctx, plan)?;
@@ -5737,6 +5843,9 @@ pub(crate) fn build_ios_locked(
             crate::events::stage("prebuild", StageState::Skipped, None, None);
         }
         ensure_build_budget(ctx)?;
+        if ctx.ios_generated_native && !ctx.record.candidate.project_root.join("ios").is_dir() {
+            withdraw_generated_dir(ctx, "ios")?;
+        }
         crate::events::stage("native_build", StageState::Running, None, None);
         build_ios(ctx)?;
         crate::events::stage("native_build", StageState::Passed, None, None);
@@ -5973,12 +6082,23 @@ fn ensure_build_budget(ctx: &mut Ctx) -> Result<(), Failure> {
 
 pub(crate) fn build_and_ready(ctx: &mut Ctx) -> Result<(), Failure> {
     ensure_running(ctx.runner, "build")?;
+    if let Some(plan) = revalidate_generated_dir_plan(ctx)? {
+        crate::events::stage("build_decision", StageState::Passed, Some("clean"), None);
+        crate::events::stage("prebuild", StageState::Running, None, None);
+        run_clean_preparation(ctx, &plan)?;
+        crate::events::stage("prebuild", StageState::Passed, None, None);
+        crate::events::stage("native_build", StageState::Running, None, None);
+    }
     let port = qaren_metro_port(&ctx.record.scenario);
     let deadline = ctx.record.scenario.deadlines.build_seconds;
     let project_root = ctx.record.candidate.project_root.clone();
     let spec = match ctx.record.scenario.platform {
         Platform::Ios => unreachable!("iOS builds run under build_ios_locked"),
         Platform::Android => {
+            // Both routes generate an absent android/ (prebuild below, or expo run:android itself).
+            if !project_root.join("android").is_dir() {
+                withdraw_generated_dir(ctx, "android")?;
+            }
             if let Some(emulator) = ctx.record.resources.borrowed_android() {
                 if !project_root.join("android").is_dir() {
                     // Keep the slash so dir-only ignore patterns protect against mid-run candidate drift.

@@ -752,15 +752,21 @@ See [iOS simulator lifecycle](#ios-simulator-lifecycle) for power options and
 `ANDROID_HOME` must name
 the SDK whose `platform-tools/adb` reaches that server. The build is a Gradle
 `:app:assembleDebug` limited to the device's ABI, preceded by
-`expo prebuild --platform android --clean` when `android/` is absent. A phone's
-ABI is part of the native build fingerprint, so a cached build for another ABI
-is rebuilt rather than installed; an emulator build is never reused on a phone,
-even with the same ABI. Emulator fingerprints are unchanged. An absent
-`android/` must be git-ignored: one git would track would change the candidate's
-native inputs mid-run, so the build fails with `BUILD_FAILED` before generating
-it. Add `android/` to `.gitignore`, or generate and commit it before the run.
-The APK is installed with `adb -s <serial>`, and a fingerprint-matched cached APK is reused
-the same way. The run keeps the app and the device. An install refused with
+`expo prebuild --platform android --clean` when `android/` is absent.
+With automatic build selection, a borrowed emulator and phone targeting the
+same ABI can share a cached APK, including after `--fresh-install`. Reuse
+requires state for the same worktree, platform and app, a matching complete
+native fingerprint (including the ABI),
+an APK whose SHA-256 matches the recorded hash, and a configured dev-client
+scheme. If the ABI differs, QaReN compiles incrementally over an existing
+QaReN-generated `android/` when the fingerprint is complete and all recorded
+native input parts match. An older emulator cache without an ABI can use that
+same incremental path on its first run after upgrading.
+An absent `android/` must be git-ignored. If Git would track it, the build fails
+with `BUILD_FAILED` before generating it, since generation would change the
+candidate's native inputs. Add `android/` to `.gitignore`, or generate and commit
+it before the run. The APK is installed with `adb -s <serial>`. The run keeps
+the app and the device. An install refused with
 `INSTALL_FAILED_UPDATE_INCOMPATIBLE` means the device holds the app from another
 signer; the next step names `--fresh-install`, which deletes that app's data.
 
@@ -7143,10 +7149,14 @@ runs still need the same correctly configured `QAREN_LOCK_ROOT` independently.
 Per-worktree cache state lives at
 `<worktree>/.qaren/native-cache/<platform>-<app_id>.json`
 (`qaren-native-cache/2`; a state with an older schema is invalid), bound to the
-exact worktree, platform, app id, fingerprint, and building candidate sha; it
-records whether qaren generated the native directory, which decides incremental
-versus clean. Android never reads or writes the machine store: its state also
-holds the cached APK, kept under this worktree's `.qaren/native-cache/artifacts/`.
+exact worktree, platform, app id, fingerprint, and building candidate sha.
+Incremental compilation in a generated native directory requires a passing
+build to have recorded its provenance and the record to remain valid when the
+build lock is held. When QaReN must generate or regenerate `android/` and can
+neither update nor remove the build record that names it, it stops before
+generation and explains how to restore write access.
+Android's worktree state also holds the cached APK, kept under
+`.qaren/native-cache/artifacts/` in that worktree.
 
 1. **Reuse** — on iOS, the machine store holds a build of this complete
    fingerprint whose content hash verifies against its record, its kind matches
@@ -7164,10 +7174,11 @@ holds the cached APK, kept under this worktree's `.qaren/native-cache/artifacts/
    records which candidate built the binary and which serves JS — native
    compatibility is proven by the fingerprint, never inferred from the sha.
 2. **Incremental** — reuse is invalid (committed native inputs changed, stored
-   artifact stale/missing/unverified, no scheme, incomplete fingerprint) but the
-   worktree-keyed caches are provably this project's: the state binds this
+   artifact stale/missing/unverified, no scheme, incomplete fingerprint or
+   different Android target ABI) but the worktree-keyed caches are provably this
+   project's. The state binds this
    exact worktree/app and any generated native dir was created by a
-   recorded qaren build with unchanged, completely fingerprinted inputs.
+   recorded QaReN build with unchanged, completely fingerprinted inputs.
    Committed native directories keep incremental builds for changed or
    incomplete fingerprints. iOS follows the
    [CLI-owned build routes](#cli-owned-ios-build-routes); borrowed Android
@@ -7175,8 +7186,9 @@ holds the cached APK, kept under this worktree's `.qaren/native-cache/artifacts/
    `prepare` recompiles with `expo run:android` over the existing Gradle caches.
 3. **Clean** — `build.strategy: clean` always bypasses reuse. Otherwise, mandatory
    whenever compatibility is unprovable and no verified
-   stored build exists: no/corrupt state, cross-worktree state, unproven generated-dir provenance, changed or
-   incomplete fingerprints for an existing generated native directory.
+   stored build exists: missing or invalid state, cross-worktree state,
+   unproven generated-dir provenance, changed native inputs or an incomplete
+   fingerprint for an existing generated native directory.
    A generated (git-ignored) native dir is regenerated
    using only `expo prebuild --platform <platform> --clean`, which deletes the
    directory with its installed native dependencies and build outputs; build
@@ -7198,9 +7210,10 @@ run-specific generation and atomically saving cache state with the
 readiness-rechecked fingerprint, retaining the Android plan-time fingerprint when
 plan-time Expo evaluation was unavailable. Native-input drift during the build
 fails the run as `CANDIDATE_DRIFTED`.
-Cancellation before that publication removes staging and preserves the previous
-state without rebinding installation ownership. A failed state save removes the
-new generation and retains the previous state. On iOS a complete fingerprint then
+Cancellation before publication removes staging without changing cache state or
+installation ownership. A failed state save removes the new generation and
+leaves cache state as it stood after any earlier provenance withdrawal.
+On iOS a complete fingerprint then
 publishes `artifact.json` (`path` relative to the entry, `sha256`, `kind`, `built_at`, `candidate_sha`)
 create-new: the first build of a fingerprint wins, a concurrent or later build of
 the same fingerprint keeps its own generation and never rewrites the record, and
