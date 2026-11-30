@@ -5360,11 +5360,15 @@ For exact Android taps in supported React Native dev clients, QaReN can blur the
 runtime's focused input once when the keyboard covers the target's centre. This
 sends no Back key. After a short settle, QaReN checks that the app is in front,
 the keyboard is hidden, the content is unchanged, and the same target is
-uncovered. Without that proof or an accessible focused editor, QaReN refuses the
-tap. Native-only editors can use an in-app close control in the plan.
+uncovered, then records `keyboardCleared: js` and sends the ordinary exact tap.
+An ineligible target, no accessible focused editor, or a keyboard still shown
+refuses the tap with `TARGET_NOT_FOUND` and subreason `keyboard-covered`.
+Native-only editors can use an in-app close control in the plan.
+`RN_KEYBOARD_GUARD=0` disables this blur.
 
 If another window takes the front during the blur, the input can still lose
-focus. QaReN refuses the tap when the fresh read shows that change. The app can
+focus. QaReN refuses the tap with `ACTION_CONTEXT_CHANGED` when the fresh read
+shows that change, changed content or a lost target. The app can
 change between that read and the exact tap, as it can for any tap.
 
 The [walker cover result type](../qaren-core/src/qa/walker.ts) owns the fixed gap values.
