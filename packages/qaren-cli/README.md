@@ -3032,10 +3032,12 @@ unchanged) that lists the next rungs: re-run; restart the simulator or emulator
 `qaren cleanup` and a fresh `qaren prepare` (ask the user first). The receipt's
 `failure.code` is `CORE_REFUSED` and its detail starts with the runner code. The
 same app process on both sides of a restart is recorded as an uncounted
-`runner-recovery` continuity event; a different or missing app process is
-`APP_PROCESS_CHANGED`; on Android, a restart whose app process could not be read
-is counted as an interruption. A step that has sent anything is never sent again:
-a runner that dies after a dispatch keeps the existing outcome. Paths that return
+`runner-recovery` continuity event; a different or missing app process, read
+after a restart or after a failed start, is `APP_PROCESS_CHANGED` rather than
+runner-down, and a failed start records no `runner-recovery` event; on Android,
+a restart whose app process could not be read is counted as an interruption. A
+step that has sent anything is never sent again: a runner that dies after a
+dispatch keeps the existing outcome. Paths that return
 without the step catch—pre-dispatch refusals from an iOS live-hit probe that
 reported `unavailable`, a Wait poll cut off by its deadline after the first read,
 and a nested interruption or dev-overlay recovery that fails before authorization—
