@@ -4207,9 +4207,10 @@ cannot be added afterward to a released run. A dead lease holder is reclaimed
 through that run's cleanup with the recorded-driver and recorded-host recovery
 above. A live or unprovable holder refuses `DEVICE_BUSY`. When reclaim stops
 short, the refusal's `next_action` names the remaining step. On a borrowed
-simulator, it names the holder's cleanup for a host the dead run could not claim.
-If the runner recovery requires shutdown to prove the host gone, it names that
-simulator's shutdown, cleanup, and boot in that order. Otherwise it gives the
+simulator, it names the holder's cleanup for a host the dead run could not claim,
+unless the dead run has unproven driver evidence. In that case, or if the runner
+recovery requires shutdown to prove the host gone, it names that simulator's
+shutdown, cleanup, and boot in that order. Otherwise it gives the
 runner recovery's own next step when available. When the refusal uses runner
 recovery guidance, `failure.recovery` carries the recovery details. A `prepare`
 pool claim lists just the refusal detail among its skip reasons.

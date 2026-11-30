@@ -1399,6 +1399,37 @@ fn next_run_reclaim_of_an_owner_that_died_mid_walk_never_terminates_its_host() {
     assert!(record.resources.lease.unwrap().lock_dir.exists());
 }
 
+// The same owner left a host it never recorded on a borrowed simulator: the mark already refuses every host cleanup,
+// so the refusal names the simulator sequence rather than a cleanup that would refuse.
+#[test]
+fn next_run_reclaim_of_a_mid_walk_death_beside_an_unrecorded_host_names_the_shutdown() {
+    use qaren::adapters::ios::{RUNNER_HOST_BUNDLE_ID, RUNNER_TEST_HOST_BUNDLE_ID};
+    let (root, mut record, mut fake) = fixture("QarenIosRunner");
+    fake.alive = false;
+    fake.host_bundles = vec![RUNNER_HOST_BUNDLE_ID, RUNNER_TEST_HOST_BUNDLE_ID];
+    assert!(record.resources.runner_host.is_none() && record.resources.device_borrowed);
+    record.resources.core = Some(qaren::runrecord::CoreResource {
+        pgid: 8000,
+        identity: Some(common::identity(8000, BIRTH)),
+    });
+    let busy = dead_holder_busy(&root, &mut record, &mut fake);
+    let failure = qaren::commands::cleanup::reclaim_dead_holder(&mut fake, &root, &busy).unwrap_err();
+    assert_eq!(failure.code, FailureCode::DeviceBusy);
+    assert!(fake.host_terminations.is_empty() && fake.signals.is_empty());
+    assert_eq!(
+        failure.next_action.as_str(),
+        format!("shut down only simulator {DEVICE} (xcrun simctl shutdown {DEVICE}; ask its owner first if it is lent), then run `qaren cleanup orphan-run` once, then boot it again (xcrun simctl boot {DEVICE}, or pass --boot-device with --device {DEVICE}) before the next run")
+    );
+    assert!(RunRecord::load(&root, "orphan-run").unwrap().resources.runner_driver_unproven);
+    let lease = record.resources.lease.clone().unwrap();
+    assert!(lease.lock_dir.exists());
+    fake.simulator_shutdown = true;
+    let cleaned = fake.run_cleanup(RunnerCleanupPolicy::ReapRecordedDriver);
+    assert_eq!(cleaned.result, ReceiptResult::Cleaned, "{}", cleaned.to_json());
+    assert!(fake.host_terminations.is_empty());
+    assert!(!lease.lock_dir.exists());
+}
+
 // A simulator the dead run created is cleanup's to delete, so no step keeps it: the refusal gives the runner
 // recovery's own step, not the borrowed-simulator texts.
 #[test]

@@ -140,7 +140,7 @@ pub fn reclaim_dead_holder_with_runtime(
             ),
         )
     };
-    let record = RunRecord::load(runs_root, &run_id)
+    let mut record = RunRecord::load(runs_root, &run_id)
         .map_err(|f| refuse(format!("its run record is not readable here: {}", f.detail)))?;
     let owned_by_holder = matches!(
         (&record.prepare, &holder.identity),
@@ -161,9 +161,8 @@ pub fn reclaim_dead_holder_with_runtime(
         && record.resources.core.is_some()
         && !record.resources.runner_driver_unproven
     {
-        let mut marked = record.clone();
-        marked.resources.runner_driver_unproven = true;
-        if let Err(f) = marked.save(runs_root) {
+        record.resources.runner_driver_unproven = true;
+        if let Err(f) = record.save(runs_root) {
             return Err(refuse(format!(
                 "its run record could not be marked before cleanup: {}",
                 f.detail
@@ -215,18 +214,22 @@ pub fn reclaim_dead_holder_with_runtime(
             && receipt.cleanup.get("runner_host").map(String::as_str)
                 == Some("unresolved: runner host present without exact process ownership; left untouched");
         // QaReN already ran that run's runner recovery here, so it names the step that recovery left, not a rerun.
+        let shutdown_sequence = |udid: &str| {
+            busy(format!(
+                "shut down only simulator {udid} (xcrun simctl shutdown {udid}; ask its owner first if it is lent), then run {cleanup} once, then boot it again (xcrun simctl boot {udid}, or pass --boot-device with --device {udid}) before the next run"
+            ))
+        };
+        let driver_unproven = record.resources.runner_driver_unproven;
         return Err(match (udid, receipt.recovery.clone()) {
-            (Some(udid), _) if unrecorded_host => busy(format!(
+            (Some(udid), _) if unrecorded_host && !driver_unproven => busy(format!(
                 "QaReN's runner app is running on simulator {udid} and run {run_id} did not prove it absent before its walk started, so QaReN does not stop it on its own; if no other tool is driving that simulator, run {cleanup} once (it stops only QaReN's own runner apps there; if it refuses, follow its next_action), then run this command again"
             )),
             (Some(udid), Some(recovery))
                 if recovery.action == crate::failure::RecoveryAction::RequestExactSimulatorShutdown =>
             {
-                busy(format!(
-                    "shut down only simulator {udid} (xcrun simctl shutdown {udid}; ask its owner first if it is lent), then run {cleanup} once, then boot it again (xcrun simctl boot {udid}, or pass --boot-device with --device {udid}) before the next run"
-                ))
-                .with_recovery(recovery)
+                shutdown_sequence(&udid).with_recovery(recovery)
             }
+            (Some(udid), _) if unrecorded_host => shutdown_sequence(&udid),
             (_, Some(recovery)) if recovery.key.as_deref() == Some("ios_runner_cleanup") => {
                 busy(recovery.runner_next_action(&run_id)).with_recovery(recovery)
             }
