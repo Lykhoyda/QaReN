@@ -80,6 +80,15 @@ export function createRunnerRecovery(deps: RunnerRecoveryDeps): RunnerRecoveryPo
       relaunches += 1;
       const outcome = await deps.runner(true);
       if (outcome !== 'relaunched') {
+        // A failed start can coincide with an app exit or restart. Record no runner relaunch.
+        const after = await appProcess();
+        if (
+          (after.known && after.pid === undefined) ||
+          (before.pid !== undefined && after.pid !== undefined && before.pid !== after.pid)
+        ) {
+          note(`runner-recovery=app-changed relaunches=${relaunches} restart=${outcome}`);
+          return 'app-changed';
+        }
         note(`runner-recovery=${outcome} relaunches=${relaunches}`);
         return outcome;
       }

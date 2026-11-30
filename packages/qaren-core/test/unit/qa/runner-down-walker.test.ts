@@ -6,6 +6,7 @@ import { join } from '../../../dist/qa/screen.js';
 import type { Element, NativeNode, Screen } from '../../../dist/qa/screen.js';
 import type { Ledger, LedgerRow } from '../../../dist/qa/ledger.js';
 import { CaptureDeadline, NativeCaptureError } from '../../../dist/qa/capture.js';
+import { createRunnerRecovery } from '../../../dist/qa/runner-recovery.js';
 import type { QaDispatchContext } from '../../../dist/domain/qa-dispatch.js';
 import { WAIT_BUDGET_MS, runPlan, type WalkerDeps } from '../../../dist/qa/walker.js';
 import { element, scriptedJudge } from './judgment-fixtures.ts';
@@ -160,10 +161,10 @@ const tapScreens = (_t: number, sent: string[]): Screen =>
   sent.includes('press @profile') ? view([settings]) : view([home, profile]);
 
 // A press whose target qualifies for the pixel pre-check: one hittable native button, a point scale.
-function option(label: string): Screen {
+function option(label: string, ref = '@option'): Screen {
   const nodes: NativeNode[] = [
     {
-      ref: '@option',
+      ref,
       index: 0,
       type: 'Button',
       label,
@@ -228,6 +229,44 @@ test('W2b without the port, the W2 fixture reaches the pixel pre-check and ends 
   assert.equal(ledger.verdict, 'FAIL', text(ledger));
   assert.match(text(ledger), /TARGET_MOVED_BEFORE_DISPATCH/);
   assert.deepEqual(d.sent, []);
+});
+
+test('W16d a completed containment retries a moved target from a fresh capture', async () => {
+  const probes: boolean[] = [];
+  let replacementReady = false;
+  const d = device({
+    render: (_t, sent) =>
+      replacementReady
+        ? option(sent.length ? 'Chosen' : 'Option', '@replacement')
+        : option('Option'),
+    dies: ({ capture }) => capture === 2,
+    withoutRecovery: true,
+    extra: pixels,
+  });
+  const recovery = createRunnerRecovery({
+    async runner(relaunch) {
+      probes.push(relaunch);
+      assert.equal(relaunch, false);
+      assert.equal(d.runner.down, true);
+      assert.deepEqual(d.sent, []);
+      d.runner.down = false;
+      replacementReady = true;
+      return 'relaunched';
+    },
+    async appProcess() {
+      return 100;
+    },
+    relaunched() {},
+  });
+  d.deps.recoverRunner = () => recovery.recover();
+  const ledger = await ledgerOf('1. Tap "option"\n', d.deps);
+  assert.equal(ledger.verdict, 'PASS', text(ledger));
+  const retries = ledger.steps.filter((row) => row.outcome === 'retry');
+  assert.equal(retries.length, 1);
+  assert.match(String(retries[0]?.reason), /restarted its own device runner/);
+  assert.equal(recovery.relaunches, 1);
+  assert.deepEqual(probes, [false]);
+  assert.deepEqual(d.sent, ['press @replacement']);
 });
 
 test('W3 a send refused because the runner is gone sends nothing, restarts it and presses once', async () => {

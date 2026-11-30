@@ -69,7 +69,7 @@ test('R5 an unreadable app process still allows the relaunch, recorded as unprov
 });
 
 test('R6 a relaunch that does not come back is down', async () => {
-  const p = port({ runner: ['down', 'down'], pids: [41] });
+  const p = port({ runner: ['down', 'down'], pids: [41, 41] });
   assert.equal(await p.recovery.recover(), 'down');
   assert.deepEqual(p.relaunched, []);
 });
@@ -131,4 +131,36 @@ test('R11 a containment restart past the limit refuses as down without reading t
     p.notes.at(-1),
     `runner-recovery=down relaunches=${RUNNER_RELAUNCH_LIMIT} limit=reached by=containment`,
   );
+});
+
+test('R12 an app that exits during a failed restart is reported as changed', async () => {
+  const p = port({ runner: ['down', 'down'], pids: [100, undefined] });
+  assert.equal(await p.recovery.recover(), 'app-changed');
+  assert.deepEqual(p.relaunched, []);
+  assert.equal(p.recovery.relaunches, 1);
+});
+
+test('R13 a different app process after a failed restart is reported as changed', async () => {
+  const p = port({ runner: ['down', 'down'], pids: [100, 200] });
+  assert.equal(await p.recovery.recover(), 'app-changed');
+  assert.deepEqual(p.relaunched, []);
+});
+
+test('R14 a failed restart beside the same app process is down', async () => {
+  const p = port({ runner: ['down', 'down'], pids: [100, 100] });
+  assert.equal(await p.recovery.recover(), 'down');
+  assert.deepEqual(p.calls, ['probe', 'app', 'relaunch', 'app']);
+  assert.deepEqual(p.notes, ['runner-recovery=down relaunches=1']);
+});
+
+test('R15 a failed restart with an unreadable app process is down', async () => {
+  const p = port({ runner: ['down', 'down'], pids: [100, new Error('read')] });
+  assert.equal(await p.recovery.recover(), 'down');
+  assert.deepEqual(p.calls, ['probe', 'app', 'relaunch', 'app']);
+});
+
+test('R16 an app that exits before the second probe found the runner alive is reported as changed', async () => {
+  const p = port({ runner: ['down', 'alive'], pids: [100, undefined] });
+  assert.equal(await p.recovery.recover(), 'app-changed');
+  assert.deepEqual(p.relaunched, []);
 });
