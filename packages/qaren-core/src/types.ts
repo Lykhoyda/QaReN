@@ -251,6 +251,7 @@ export type ToolErrorCode =
   | 'CDP_TARGET_AUTHORITY_MISMATCH'
   | 'RUNNER_OWNERSHIP_MISMATCH'
   | 'RUNNER_INSTALL_BLOCKED' // runner apps from another signer or version could not be replaced
+  | 'ANDROID_PLAY_PROTECT_PROMPT' // a Play Protect prompt held the runner install and was not answered
   | 'RUNNER_ADOPTION_REQUIRED'
   | 'ANDROID_API_UNSUPPORTED' // GH #741: device API below the pinned engine's minimum
   | 'EXACT_ANDROID_DEVICE_REQUIRED'

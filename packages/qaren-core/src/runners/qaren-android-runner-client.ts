@@ -40,6 +40,12 @@ import {
   type FlatNode,
 } from '../fast-runner-ref-map.js';
 import { findFreePort } from './free-port.js';
+import { PlayProtectGuard } from './play-protect-guard.js';
+import {
+  PLAY_PROTECT_REFUSAL,
+  PlayProtectPromptError,
+  playProtectRefusalText,
+} from '../domain/play-protect-prompt.js';
 import { withAndroidRunnerApkLock } from './android-runner-apk-lock.js';
 import { join } from 'node:path';
 import { withKeyboardGuard } from './keyboard-guard.js';
@@ -573,7 +579,8 @@ async function replaceBlockedRunnerApps(
       return result;
     } catch (error) {
       throwIfCancelled(signal);
-      if (isAbort(error)) throw error;
+      // The reinstall is a fresh install, so Play Protect may hold it too: keep that refusal's own name.
+      if (isAbort(error) || error instanceof PlayProtectPromptError) throw error;
       throw refuse(`${what}: ${adbReason(error)}`, error);
     }
   };
@@ -669,6 +676,10 @@ async function ensureAndroidRunnerInstalled(
     if (isAbort(error)) throw error;
     // adb/pm unavailable → treat as not registered; the install/adb step below surfaces the real error.
   }
+  // Android holds each install below until a Play Protect prompt is answered; QaReN's runner cannot
+  // read the screen until it is installed, so this guard answers "Don't send" from adb.
+  const playProtect = deviceId ? new PlayProtectGuard(deviceId) : undefined;
+  await playProtect?.check(opts.signal);
   return withAndroidRunnerApkLock(
     ANDROID_APK_LOCK,
     async () => {
@@ -728,22 +739,24 @@ async function ensureAndroidRunnerInstalled(
       });
       if (action === 'reuse') return provenance;
 
+      const install = (apk: string) => {
+        const run = (signal?: AbortSignal) =>
+          execFileAsync('adb', buildAdbInstallArgs(deviceId, apk), {
+            timeout: ADB_INSTALL_TIMEOUT_MS,
+            signal,
+          });
+        return playProtect ? playProtect.during(run, opts.signal) : run(opts.signal);
+      };
       const installPair = async () => {
-        await execFileAsync('adb', buildAdbInstallArgs(deviceId, artifacts.appApk), {
-          timeout: ADB_INSTALL_TIMEOUT_MS,
-          signal: opts.signal,
-        });
+        await install(artifacts.appApk);
         throwIfCancelled(opts.signal);
-        await execFileAsync('adb', buildAdbInstallArgs(deviceId, artifacts.testApk), {
-          timeout: ADB_INSTALL_TIMEOUT_MS,
-          signal: opts.signal,
-        });
+        await install(artifacts.testApk);
       };
       try {
         await installPair();
       } catch (err) {
         throwIfCancelled(opts.signal);
-        if (isAbort(err)) throw err;
+        if (isAbort(err) || err instanceof PlayProtectPromptError) throw err;
         const block = runnerInstallBlock(adbFailureText(err));
         if (!block || !deviceId) {
           throw new Error(
@@ -2402,6 +2415,8 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
       });
     }
     if (m.startsWith('RUNNER_INSTALL_BLOCKED')) return failResult(m, 'RUNNER_INSTALL_BLOCKED');
+    const playProtect = playProtectRefusalText(m);
+    if (playProtect !== undefined) return failResult(playProtect, PLAY_PROTECT_REFUSAL);
     // GH#243: a connection failure (runner just restarted after a flow, or can't bind
     // its port) must surface as a structured, retryable error — never a bare
     // "fetch failed". RUNNER_TIMEOUT (a wedged-but-bound instrument) is NOT a connection
@@ -2429,6 +2444,8 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
       if (isAbort(err)) throw err;
       const m = errMessage(err);
       if (m.startsWith('RUNNER_INSTALL_BLOCKED')) return failResult(m, 'RUNNER_INSTALL_BLOCKED');
+      const playProtect = playProtectRefusalText(m);
+      if (playProtect !== undefined) return failResult(playProtect, PLAY_PROTECT_REFUSAL);
       throw err;
     }
     ({ resp, recovery } = await postCommandWithRecovery(

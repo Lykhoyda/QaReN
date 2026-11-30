@@ -833,6 +833,9 @@ impl Failure {
             // Replacement could not complete; manual removal requires the user's device coordination.
             "RUNNER_INSTALL_BLOCKED" =>
                 "QaReN could not replace its own runner apps on the device (adb's reason is in the detail); only if nothing else is using the device, remove them with `adb -s <serial> uninstall dev.lykhoyda.rndevagent.androidrunner` and the same for `dev.lykhoyda.rndevagent.androidrunner.test`, then re-run",
+            // The device's own prompt: QaReN answers "Don't send" only; the detail says why it did not.
+            "ANDROID_PLAY_PROTECT_PROMPT" =>
+                "QaReN answers the Google Play Protect prompt that holds its runner install with \"Don't send\" only, and the detail says why it did not this time; re-run once; if it refuses again, report the code with the run id. QaReN never sends the app, presses no other control and changes no Play Protect setting",
             "INSTALLED_APP_OPEN_TIMEOUT" =>
                 "re-run once: a first start on a simulator builds or downloads QaReN's runner, and a later start is faster; if it repeats, report the code with the run id",
             "INSTALLED_APP_PROCESS_UNPROVEN" =>
@@ -865,7 +868,11 @@ impl Failure {
 
     // A core refusal that is a device cause carries it as a machine-readable subreason.
     pub fn core_refusal_subreason(code: &str) -> Option<String> {
-        (code == "RUNNER_INSTALL_BLOCKED").then(|| "runner-install-blocked".to_string())
+        match code {
+            "RUNNER_INSTALL_BLOCKED" => Some("runner-install-blocked".to_string()),
+            "ANDROID_PLAY_PROTECT_PROMPT" => Some("play-protect-prompt".to_string()),
+            _ => None,
+        }
     }
 
     // The candidate could not be read; nothing is known to have changed, so no recovery ladder applies.

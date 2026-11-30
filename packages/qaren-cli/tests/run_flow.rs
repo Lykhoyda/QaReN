@@ -3915,6 +3915,57 @@ fn a_blocked_runner_install_is_a_device_refusal_with_its_cause_and_next_step() {
     assert_eq!(mock.remaining(), 0);
 }
 
+#[test]
+fn a_play_protect_prompt_refusal_is_a_device_refusal_named_by_its_code_and_next_step() {
+    // The runner install is held inside session-open, so no `admitted` line precedes the result and
+    // no admission facts travel: the refusal keeps its own code, cause and next step.
+    let (repo, app) = app_repo();
+    let mut mock = MockRunner::new();
+    script_preflight(&mut mock, &repo);
+    script_provision(&mut mock);
+    script_drift_status(&mut mock);
+    script_host_probe(&mut mock, UDID, hosts_absent());
+    let refusal = serde_json::json!({
+        "verdict": "REFUSED",
+        "code": "ANDROID_PLAY_PROTECT_PROMPT",
+        "message": "a Google Play Protect prompt to send an app for a security check was in front while QaReN prepared its device runner, and Android waits for its answer; QaReN could not prove which control of the prompt is \"Don't send\" (another language, layout or kind of Play Protect prompt, or the device could not be read), so it pressed nothing"
+    });
+    mock.expect_spawn_piped(
+        "walk.js",
+        9000,
+        &format!("{}\n", envelope(2, "result", &refusal.to_string())),
+        Some(4),
+    );
+    script_core_identity(&mut mock);
+    script_teardown(&mut mock);
+
+    let receipt = run(&mut mock, &request(&repo, &app, 30));
+
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(failure.code, FailureCode::DeviceUnavailable);
+    assert_eq!(failure.subreason.as_deref(), Some("play-protect-prompt"));
+    assert_eq!(failure.phase, "prove");
+    assert!(
+        failure.detail.starts_with(
+            "ANDROID_PLAY_PROTECT_PROMPT: a Google Play Protect prompt to send an app for a security check was in front"
+        ),
+        "{}",
+        failure.detail
+    );
+    assert!(
+        !failure.detail.contains("CDP_NOT_CONNECTED"),
+        "{}",
+        failure.detail
+    );
+    assert_eq!(
+        failure.next_action,
+        "QaReN answers the Google Play Protect prompt that holds its runner install with \"Don't send\" only, and the detail says why it did not this time; re-run once; if it refuses again, report the code with the run id. QaReN never sends the app, presses no other control and changes no Play Protect setting"
+    );
+    assert_eq!(receipt.cleanup["device_lease"], "removed");
+    assert_eq!(mock.remaining(), 0);
+}
+
 // Teardown after a Metro exit: the drift report, the core group's inventory, then a Metro that cleanup
 // finds already gone (its launcher is an uncollected zombie with the recorded birth, the port is free, the
 // group is empty), so no signal is sent; last, the runner hosts on the leased simulator.
