@@ -4138,6 +4138,7 @@ async function walkBlockScoped(
     let confirming = false;
     let confirmingRead = false;
     let readEndedAt = opened;
+    let windowEnded = false;
     const report = (outcome: PressRetryDiagnostic['outcome']): void => {
       assertActive();
       try {
@@ -4172,7 +4173,7 @@ async function walkBlockScoped(
       if (confirming) confirmingRead = true;
     };
     while (!confirming) {
-      if (readsStarted >= PRESS_RETRY_READS || deps.now() >= until) {
+      if (readsStarted >= PRESS_RETRY_READS || deps.now() >= until || windowEnded) {
         // The window's last read cast the first vote: one more read, at the same cadence, may confirm it.
         if (evidence.proofReads !== 1) break;
         const now = deps.now();
@@ -4289,8 +4290,11 @@ async function walkBlockScoped(
       }
       readEndedAt = deps.now();
       const remaining = until - readEndedAt;
-      if (!confirming && readsStarted < PRESS_RETRY_READS && remaining > 0)
+      if (!confirming && readsStarted < PRESS_RETRY_READS && remaining > 0) {
         await pause(Math.min(PRESS_RETRY_POLL_MS, remaining));
+        // A pause aimed at the window's end ends the window, even when the timer wakes a moment early.
+        windowEnded = remaining <= PRESS_RETRY_POLL_MS;
+      }
     }
     const reason = evidence.failure();
     report(reason);

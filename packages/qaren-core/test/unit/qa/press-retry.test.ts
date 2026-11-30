@@ -999,26 +999,22 @@ test('C4 an iOS planned Dialog first seen in the last slot is confirmed and then
 });
 
 test('C5 a read that cannot start at the window end still leaves the confirming read', async () => {
+  // The voting read ends at 4099, so its full 500 ms pause stops 1 ms short of the window end (4600).
   // The loop top sees 4599 and the capture sees 4600: the old early exit skipped the confirming read.
   const screens = [draft, draft, draft, draft, draft, draft, review, review];
   let tick = false;
-  let shifted = false;
   const f = rig((index) => screens[Math.min(index, screens.length - 1)]());
   let time = 0;
   f.deps.now = () => (tick ? time++ : time);
   f.deps.sleep = async (ms) => {
     time += ms;
-    if (tick && !shifted) {
-      shifted = true;
-      time = 4599;
-    }
+    if (f.reads.length === 7) tick = true;
   };
   f.deps.captureScreen = async () => {
     const index = f.reads.length;
     f.reads.push(time);
     const screen = screens[Math.min(index, screens.length - 1)]();
-    time += 300;
-    if (index === 6) tick = true;
+    time += index === 6 ? 299 : 300;
     return screen;
   };
   const ledger = await runPlan(plan(), f.deps);
@@ -1026,6 +1022,59 @@ test('C5 a read that cannot start at the window end still leaves the confirming 
   assert.deepEqual(f.sends, ['@old']);
   assert.equal(f.events[0].confirmingRead, true);
   assert.equal(f.events[0].readsStarted, 6);
+});
+
+// 300 ms reads: the voting read ends at 4100 and the pause aimed at the window end (4600) wakes at 4599.
+function earlyWake(screens: (() => Screen)[]) {
+  const f = queued(screens);
+  const read = f.deps.captureScreen;
+  f.deps.captureScreen = async (options) => {
+    const screen = await read(options);
+    f.advance(300);
+    return screen;
+  };
+  let woke = false;
+  const sleep = f.deps.sleep;
+  f.deps.sleep = async (ms) => {
+    await sleep(ms);
+    if (!woke && f.deps.now() === 4600) {
+      woke = true;
+      f.advance(-1);
+    }
+  };
+  return f;
+}
+
+test('C6 a pause aimed at the window end that wakes early still leaves the confirming read', async () => {
+  const f = earlyWake([draft, draft, draft, draft, draft, draft, review, review]);
+  const ledger = await runPlan(plan(), f.deps);
+  assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger.failure));
+  assert.deepEqual(f.sends, ['@old']);
+  assert.deepEqual(f.reads, [0, 300, 600, 1400, 2200, 3000, 3800, 4600, 4900]);
+  const { outcome, readsStarted, readsAdmitted, confirmingRead, readOverran } = f.events[0];
+  assert.deepEqual(
+    { outcome, readsStarted, readsAdmitted, confirmingRead, readOverran },
+    {
+      outcome: 'passed-late',
+      readsStarted: 6,
+      readsAdmitted: 6,
+      confirmingRead: true,
+      readOverran: false,
+    },
+  );
+});
+
+test('C7 a pause aimed at the window end that wakes early ends a window without a vote on time', async () => {
+  const f = earlyWake(drafts(8));
+  const ledger = await runPlan(plan(), f.deps);
+  assert.equal(ledger.verdict, 'FAIL');
+  assert.equal(ledger.failure?.subreason, 'press-retry-no-effect');
+  assert.deepEqual(f.sends, ['@old']);
+  assert.deepEqual(f.reads, [0, 300, 600, 1400, 2200, 3000, 3800]);
+  assert.equal(f.events[0].readOverran, false);
+  assert.equal(f.events[0].readsStarted, 5);
+  assert.equal(f.events[0].readsAdmitted, 5);
+  assert.notEqual(ledger.videoPublication, 'unknown');
 });
 
 test('C2 a process change on the confirming read ends as process-ended', async () => {
