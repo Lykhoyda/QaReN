@@ -7378,6 +7378,7 @@ async function walkBlockScoped(
             pixelBaseline = undefined;
             enrichment = undefined;
             pressVetoed = undefined;
+            recoveryVeto = undefined;
             if (interruptions.get(item.line)?.outcome !== 'dismissed')
               interruptions.delete(item.line);
             continue attempts;
