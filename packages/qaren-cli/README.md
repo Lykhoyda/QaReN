@@ -3375,7 +3375,8 @@ unavailable reason; iOS QA never falls back to unrestricted simulator capture.
 
 ```text
 plan preflight -> device selection -> lease + durable run record
-               -> driver check -> app preparation -> screen proof -> walk -> teardown
+               -> driver check -> app preparation -> driver check (iOS)
+               -> screen proof -> walk -> teardown
 ```
 
 ### Fresh install
@@ -3471,8 +3472,10 @@ The refusal uses the wait-for-owner recovery of a busy strict admission
 `driver=<class>`, with `driver_pid=<host process id>` on iOS, and what the
 scans saw: `scans`, `driver_scans` (how many of them found a driver),
 `last_answer` and `observed_ms`. It reports what was found at scan time; the
-process may have ended since. It does not name the session or program that
-started the driver. An Android driver is a process of the device and has no
+process may have ended since. It does not prove which session or program
+started the driver; on an iOS simulator a runner app's refusal names a host
+session that targets it ([below](#reclaiming-the-simulator-from-a-foreign-runner-app)).
+An Android driver is a process of the device and has no
 host process id.
 
 A class is one of these fixed words. For a foreign driver, no process name,
