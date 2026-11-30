@@ -5356,6 +5356,17 @@ suggestion "Dismiss the keyboard with an in-app control before this step, or mak
 the target accessible above it." Viewport and unknown-geometry refusals keep their
 wording.
 
+For exact Android taps in supported React Native dev clients, QaReN can blur the
+runtime's focused input once when the keyboard covers the target's centre. This
+sends no Back key. After a short settle, QaReN checks that the app is in front,
+the keyboard is hidden, the content is unchanged, and the same target is
+uncovered. Without that proof or an accessible focused editor, QaReN refuses the
+tap. Native-only editors can use an in-app close control in the plan.
+
+If another window takes the front during the blur, the input can still lose
+focus. QaReN refuses the tap when the fresh read shows that change. The app can
+change between that read and the exact tap, as it can for any tap.
+
 The [walker cover result type](../qaren-core/src/qa/walker.ts) owns the fixed gap values.
 `no-native-presence` means the capture carried no native presence, so no React host
 could be tied to a native node. Quoted presses use ordinary captures without native

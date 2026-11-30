@@ -142,6 +142,7 @@ export interface LedgerFailure {
     | 'ambiguous'
     | 'previous-plan-press'
     | 'duplicate-id'
+    | 'keyboard-covered'
     | UncertainReason;
   // Why a scroll step failed; set only by the walker, never read from reason prose.
   cause?:

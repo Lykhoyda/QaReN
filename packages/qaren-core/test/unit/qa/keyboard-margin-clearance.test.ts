@@ -45,6 +45,7 @@ interface Shape {
   listRect?: Rect;
   type?: string;
   target?: boolean;
+  title?: string;
 }
 
 function screen({
@@ -55,6 +56,7 @@ function screen({
   listRect = { x: 0, y: 100, width: 400, height: 700 },
   type = 'Button',
   target = true,
+  title,
 }: Shape = {}): Screen {
   const all: NativeNode[] = [
     { ref: '@app', type: 'Application', rect: { x: 0, y: 0, width: 400, height: 800 } },
@@ -93,6 +95,17 @@ function screen({
             identifier: 'bar',
             hittable: true,
             rect: overlay,
+          },
+        ]
+      : []),
+    ...(title
+      ? [
+          {
+            ref: '@title',
+            type: 'android.widget.TextView',
+            parentIndex: 1,
+            label: title,
+            rect: { x: 20, y: 120, width: 100, height: 48 },
           },
         ]
       : []),
@@ -678,18 +691,16 @@ test('V5: a target moved below its viewport by the covered clearance refuses wit
   assert.equal(count(f, 'press'), 0);
 });
 
-for (const shape of ['fill', 'android', 'no keyboard guard'] as const) {
+for (const shape of ['fill', 'no keyboard guard'] as const) {
   test(`V5: ${shape} with the centre inside the keyboard keeps today: one scroll, then the refusal`, async () => {
     const f = device(screen({ rect: UNDER, type: shape === 'fill' ? 'TextField' : 'Button' }));
-    if (shape === 'android') f.deps.platform = 'android';
     if (shape === 'no keyboard guard') delete f.deps.dismissKeyboard;
     const plan = shape === 'fill' ? parsePlan('1. Fill "submit" with "1"\n').blocks![0] : tap();
     const outcome = await walkBlock(plan, f.deps);
     assert.equal(outcome.block.outcome, 'fail');
     assert.equal(count(f, 'dismiss'), 0);
     assert.equal(count(f, 'scroll'), 1);
-    if (shape === 'android') assert.match(seen(outcome), /covered by keyboard/);
-    else assert.doesNotMatch(seen(outcome), COVERED);
+    assert.doesNotMatch(seen(outcome), COVERED);
   });
 }
 
@@ -831,8 +842,8 @@ test('T5: a hidden keyboard presses the target plainly', async () => {
 });
 
 for (const scrollSucceeds of [true, false]) {
-  test(`AI-796 C0 names the deciding Android keyboard cover after a ${scrollSucceeds ? 'sent' : 'refused'} scroll`, async () => {
-    const f = device(screen({ rect: UNDER }));
+  test(`AI-796 C0 Fill names the deciding Android keyboard cover after a ${scrollSucceeds ? 'sent' : 'refused'} scroll`, async () => {
+    const f = device(screen({ rect: UNDER, type: 'android.widget.EditText' }));
     f.deps.platform = 'android';
     if (!scrollSucceeds)
       f.deps.scroll = async () => {
@@ -846,7 +857,7 @@ for (const scrollSucceeds of [true, false]) {
       observe(event);
       routeWalkDiagnostic(event, false, writer.diagnostic, () => {});
     };
-    const result = await walkBlock(tap(), f.deps);
+    const result = await walkBlock(parsePlan('1. Fill "submit" with "1"\n').blocks![0], f.deps);
     assert.equal(result.block.outcome, 'fail');
     assert.match(seen(result), /covered by keyboard/);
     assert.doesNotMatch(seen(result), /no cover named/);
@@ -856,7 +867,7 @@ for (const scrollSucceeds of [true, false]) {
     );
     assert.equal(count(f, 'scroll'), 1);
     assert.equal(count(f, 'dismiss'), 0);
-    assert.equal(count(f, 'press'), 0);
+    assert.equal(count(f, 'fill'), 0);
     const decision = f.events.find((event) => event.code === 'CENTRE_COVERED');
     assert.equal(decision?.clearanceDiagnostic?.predicate?.branch, 'keyboard');
     assert.equal(decision?.clearanceDiagnostic?.predicate?.centreInsideKeyboard, true);
@@ -875,3 +886,101 @@ for (const scrollSucceeds of [true, false]) {
     );
   });
 }
+
+test('AI-796 A1 refuses missing native type before touching focus', async () => {
+  const shape = screen({ rect: UNDER, type: '' });
+  const button = shape.elements.find((node) => node.testID === 'submit')!;
+  button.kind = 'button';
+  const f = device(shape);
+  f.deps.platform = 'android';
+  f.deps.dismissAndroidKeyboard = async () => {
+    f.calls.push('dismiss');
+    return 'none';
+  };
+  const out = await walkBlock(tap(), f.deps);
+  assert.equal(out.failure?.subreason, 'keyboard-covered');
+  assert.equal(count(f, 'dismiss'), 0);
+  assert.deepEqual(dispatched(f), []);
+});
+
+test('AI-796 A1 clears once and presses the ordinary exact target from its fresh read', async () => {
+  const resolved = screen({ keyboard: false, rect: FOOTER });
+  const f = device(screen({ rect: UNDER }), resolved);
+  f.deps.platform = 'android';
+  f.deps.dismissAndroidKeyboard = f.deps.dismissKeyboard as NonNullable<
+    WalkerDeps['dismissAndroidKeyboard']
+  >;
+  const press = f.deps.press;
+  f.deps.press = (ref, context, options) => {
+    assert.equal(count(f, 'capture'), 2);
+    assert.deepEqual(options, { deferKeyboardDismissal: true, requireExactAndroid: true });
+    return press(ref, context, options);
+  };
+  f.deps.comparisonScreenshot = async () => {
+    assert.fail('the optional baseline cannot replace the cleared observation');
+  };
+  const result = await walkBlock(tap(), f.deps);
+  assert.equal(result.block.outcome, 'pass', JSON.stringify(result.failure));
+  assert.deepEqual(dispatched(f), ['dismiss-keyboard', 'press']);
+  assert.equal(count(f, 'dismiss'), 1);
+  assert.equal(count(f, 'scroll'), 0);
+  assert.equal(count(f, 'press'), 1);
+});
+
+for (const shape of [
+  'no-runtime',
+  'no-focus',
+  'still-shown',
+  'changed-front',
+  'changed-content',
+  'lost-reply',
+] as const) {
+  test(`AI-796 A1 covered tap refuses ${shape} with zero scroll or tap`, async () => {
+    const f = device(screen({ rect: UNDER }));
+    f.deps.platform = 'android';
+    let blurSends = 0;
+    if (shape !== 'no-runtime') {
+      f.deps.dismissAndroidKeyboard = async (context) => {
+        if (shape === 'no-focus') return 'none';
+        context.authorize();
+        blurSends++;
+        if (shape === 'lost-reply') return context.invalidate();
+        if (shape === 'changed-front') f.show({ ...screen({ keyboard: false }), front: 'dialog' });
+        if (shape === 'changed-content')
+          f.show(screen({ keyboard: false, title: 'Different content' }));
+        return 'js';
+      };
+    }
+    const result = await walkBlock(tap(), f.deps);
+    assert.equal(result.block.outcome, 'fail');
+    if (shape === 'no-runtime' || shape === 'no-focus' || shape === 'still-shown') {
+      assert.equal(result.failure?.subreason, 'keyboard-covered');
+      assert.match(seen(result), /covered by keyboard/);
+      assert.match(result.failure?.suggestion ?? '', /Dismiss the keyboard with an in-app control/);
+    } else {
+      assert.match(seen(result), /ACTION_CONTEXT_CHANGED|ACTION_OUTCOME_UNCERTAIN/);
+    }
+    assert.equal(blurSends, shape === 'no-runtime' || shape === 'no-focus' ? 0 : 1);
+    assert.equal(count(f, 'scroll'), 0);
+    assert.equal(count(f, 'press'), 0);
+    assert.equal(count(f, 'dialog'), 0);
+  });
+}
+
+test('AI-796 A1 viewport routes through one ordinary scroll with no keyboard clearance', async () => {
+  const f = device(
+    screen({ rect: UNDER, list: true, listRect: { x: 0, y: 120, width: 400, height: 370 } }),
+  );
+  f.deps.platform = 'android';
+  f.deps.dismissAndroidKeyboard = async () => assert.fail('viewport does not clear IME');
+  f.deps.scroll = async (_direction, context) => {
+    context.authorize();
+    f.calls.push('scroll');
+    f.show(
+      screen({ rect: ABOVE, list: true, listRect: { x: 0, y: 120, width: 400, height: 370 } }),
+    );
+    return { ok: true, proven: true };
+  };
+  assert.equal((await walkBlock(tap(), f.deps)).block.outcome, 'pass');
+  assert.deepEqual(dispatched(f), ['scroll', 'press']);
+});

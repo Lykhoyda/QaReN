@@ -1838,6 +1838,7 @@ export async function runNative(
     ) => Promise<{ matches: boolean; actual?: string | null }>;
     /** GH #581: exact input identity attached to type/verifyInput dispatches. */
     exactTarget?: ExactTargetOpts;
+    requireExactAndroid?: true;
     /** Type into the already focused field; skip exact-target decoration. */
     focusedType?: boolean;
     focusedProof?: (focusOnly?: boolean) => Promise<boolean>;
@@ -2109,6 +2110,16 @@ export async function runNative(
     const outsideApp = androidOutsideAppWindowRefusal(cliArgs, appId);
     if (outsideApp) return outsideAppWindowFailResult(outsideApp);
     let android = buildRunAndroidArgs(cliArgs, appId);
+    if (
+      opts.requireExactAndroid &&
+      (android.command !== 'tap' ||
+        android._staleRef ||
+        !android.exactIdentifier?.trim() ||
+        !android.exactType?.trim())
+    ) {
+      opts.qaContext?.invalidate(true);
+      throw new QaDispatchError('ACTION_CONTEXT_CHANGED');
+    }
     android.qaContext = opts.qaContext;
     android.qaReadOnly = opts.qaReadOnly;
     if (android.platformPresence) android.presenceBudgetMs = opts.presenceBudgetMs;
