@@ -765,6 +765,27 @@ export function protectionLapses(passed: Screen): boolean {
   );
 }
 
+const DECLINE_WORDS: ReadonlySet<string> = new Set([...DECLINE_LABELS].map(normaliseLabel));
+
+// The planned press's tapped label, read from its dispatch capture, is a decline label.
+export function isDeclinePress(record: PressRecord | undefined): boolean {
+  return record?.label !== undefined && DECLINE_WORDS.has(record.label);
+}
+
+// A planned press on a decline control closes what it was pressed on rather than opening a
+// screen. When its own read-back already satisfies the lapse rule and no longer shows the tapped
+// label anywhere, the press arms no protection.
+export function declinePressClosed(record: PressRecord | undefined, readback: Screen): boolean {
+  return (
+    isDeclinePress(record) &&
+    protectionLapses(readback) &&
+    // The tapped control is gone in any spelling, offscreen and static text included.
+    !readback.elements.some(
+      (e) => e.label !== undefined && normaliseLabel(e.label) === record!.label,
+    )
+  );
+}
+
 export function surfaceGone(screen: Screen, surface: PlannedSurface): boolean {
   if (screen.front !== 'app' || !completeCapture(screen) || !surface.container) return false;
   const containers = modalContainers(screen);
