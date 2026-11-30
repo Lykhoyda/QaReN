@@ -4134,7 +4134,15 @@ or owner proof selects retain-and-report advice, never simulator shutdown.
 
 When the leased simulator had no runner host as the
 core started, the run records the host as its own. Cleanup observes host absence
-after core and driver cleanup. Automatic teardown only observes host absence.
+after core and driver cleanup. When the run's own host is still listed after
+those observations, teardown uses the explicit host cleanup checks below. Its
+saved owner must match the qaren process running teardown. A held run or a run
+that could not claim the host only observes it during teardown. All host
+termination paths require the CLI to account for its runner driver announcements.
+QaReN records unproven driver evidence when it cannot prove an announced driver,
+when the core ends without a result or breaks the wire contract, or when
+dead-holder reclaim finds the core still recorded. An unresolved host on a
+borrowed simulator can then require the shutdown step below.
 Explicit cleanup may terminate the fixed runner host and test-host bundles only
 with a freshly matching exact-device lease and saved token, durable driver retirement,
 and a complete scoped host inventory without foreign runner candidates.
@@ -4143,14 +4151,20 @@ has a bundle ID ending in `.xctrunner` or starting with the QaReN runner host
 bundle ID without exactly matching either fixed runner bundle ID.
 It never terminates a configurable app bundle. Each matching constant is terminated
 at most once, followed by bounded absence probes and a durable host checkpoint.
-Any failed command, unreadable inventory or foreign runner candidate, or lost ownership retains the lease.
+Before taking a device lease, a later run or `prepare` uses those checks to
+reclaim a host the dead run recorded as its own. In every host cleanup path, a
+terminate that reports "found nothing to terminate" proceeds to the settle
+probes. Cleanup counts the host as gone once those probes prove absence.
+Other termination errors retain the lease, as do unreadable inventory, foreign
+runner candidates, or lost ownership.
 The core starts the runner's `xcodebuild` driver in its own
 process group and announces it; the CLI records that group with the driver's
 identity and interrupts that driver alone only while that identity still
-matches. Automatic teardown, dead-holder reclaim and native-suite cancellation
-send only INT and wait up to 30 one-second polls. Explicit `qaren cleanup <run-id> --json`
-may then send TERM to that positive recorded PID, wait 1500 ms, and, if fresh proof
-still matches, send KILL and wait 300 ms. Each explicit signal requires a fresh
+matches. Automatic teardown and native-suite cancellation send only INT and
+wait up to 30 one-second polls. Both explicit `qaren cleanup <run-id> --json`
+and dead-holder reclaim may then send TERM to the recorded positive PID and
+wait 1500 ms. If fresh proof still matches, they can send KILL and wait 300 ms.
+Each explicit signal requires a fresh
 same-birth, non-zombie process, the exact lossless recorded command and native argv,
 a matching complete runner invocation for the recorded simulator, the run's held
 device lease, and proven owner/core exit. Current and legacy runner commands are
@@ -4159,7 +4173,7 @@ truncated or ambiguous identities refuse. Unknown or foreign processes and helpe
 groups are never escalation targets.
 
 Refused or unresolved core or driver cleanup leaves the host untouched
-and retains the lease. Automatic teardown also retains any present or unknown host.
+and retains the lease. Automatic teardown also retains any present or unknown host it may not terminate.
 Explicit cleanup retains it unless the host recovery proof above succeeds.
 Automatic teardown rechecks an unknown host observation up to three times,
 200 ms apart, keeping the inventory and scoped process-list commands' own 30- and
@@ -4189,9 +4203,17 @@ and lease, and the next cleanup of the same run retries the removal. A pending s
 recorded by an older QaReN, which did not record the removal request, gets the shutdown
 and keeps the log. Missing
 runtime or candidate-directory evidence also leaves the stop unresolved. Exit shutdown
-cannot be added afterward to a released run. A dead lease
-holder is reclaimed only through that run's cleanup; a live or unprovable holder
-refuses `DEVICE_BUSY`. `check --installed-app` also refuses `DEVICE_BUSY`, instead
+cannot be added afterward to a released run. A dead lease holder is reclaimed
+through that run's cleanup with the recorded-driver and recorded-host recovery
+above. A live or unprovable holder refuses `DEVICE_BUSY`. When reclaim stops
+short, the refusal's `next_action` names the remaining step. On a borrowed
+simulator, it names the holder's cleanup for a host the dead run could not claim.
+If the runner recovery requires shutdown to prove the host gone, it names that
+simulator's shutdown, cleanup, and boot in that order. Otherwise it gives the
+runner recovery's own next step when available. When the refusal uses runner
+recovery guidance, `failure.recovery` carries the recovery details. A `prepare`
+pool claim lists just the refusal detail among its skip reasons.
+`check --installed-app` also refuses `DEVICE_BUSY`, instead
 of reclaiming, a dead holder whose run created the simulator, because that run's
 cleanup can delete the simulator and the installed app. Every holder records its HOME, and the refusal names
 `HOME='<holder home>' qaren cleanup <run-id>`, which recovers it from any session.

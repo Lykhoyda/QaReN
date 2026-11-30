@@ -414,6 +414,10 @@ pub struct Resources {
     pub runner_drivers: Vec<RunnerDriverResource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner_driver_cleanup: Option<RunnerDriverCleanup>,
+    // The core announced a runner driver this run could not prove as its own, or the wire may have lost such an
+    // announcement (a contract violation or a missing result), so a driver may still be driving XCTest.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub runner_driver_unproven: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner_cleanup_cause: Option<crate::failure::RecoveryReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

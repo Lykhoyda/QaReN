@@ -9,6 +9,8 @@ mod host_numbers;
 mod installed_app;
 #[path = "run_flow/non_development_notice.rs"]
 mod non_development_notice;
+#[path = "run_flow/own_runner_host.rs"]
+mod own_runner_host;
 use common::seed_cached_apk;
 use common::IosBuildRunner as MockRunner;
 
