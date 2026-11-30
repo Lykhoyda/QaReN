@@ -160,7 +160,17 @@ export function postAdmissionSnapshots<A>(
       if (proven) {
         // Only a platform whose snapshots carry the app's process keeps a baseline (iOS); on Android
         // a baseline the snapshots never confirm would read as an unresolved interruption at finish.
-        if (appProcess !== undefined) appProcess = toPid;
+        if (appProcess !== undefined) {
+          // The app changed after the last snapshot and before recovery first read it.
+          if (fromPid !== appProcess)
+            record({
+              signal: 'app-process-changed',
+              atMs,
+              counted: true,
+              detail: { fromPid: appProcess, toPid: fromPid },
+            });
+          appProcess = toPid;
+        }
         return;
       }
       if (admitted) {

@@ -64,3 +64,51 @@ test('C5 Android: an unproven relaunch is counted at the end, never assumed cont
   await snapshots.snapshot({});
   assert.equal(snapshots.interrupted(), true);
 });
+
+test('C6 iOS: an app restart before recovery reads the process is counted', async () => {
+  const snapshots = postAdmissionSnapshots(async () => iosSnapshot(41), 'com.test');
+  await snapshots.snapshot({});
+  snapshots.admit();
+  snapshots.runnerRelaunched(77, 77);
+
+  assert.equal(snapshots.interrupted(), true);
+  const events = snapshots.events();
+  assert.equal(events.length, 2);
+  const changed = events.find((event) => event.signal === 'app-process-changed');
+  assert.equal(changed?.counted, true);
+  assert.deepEqual(changed?.detail, { fromPid: 41, toPid: 77 });
+  const recovery = events.find((event) => event.signal === 'runner-recovery');
+  assert.equal(recovery?.counted, false);
+  assert.deepEqual(recovery?.detail, { recoveryTier: 'runner-relaunch', fromPid: 77, toPid: 77 });
+});
+
+test('C7 confirming the replacement process on the next snapshot counts the change once', async () => {
+  const observations = [iosSnapshot(41), iosSnapshot(77)];
+  const snapshots = postAdmissionSnapshots(async () => observations.shift()!, 'com.test');
+  await snapshots.snapshot({});
+  snapshots.admit();
+  snapshots.runnerRelaunched(77, 77);
+  await snapshots.snapshot({});
+
+  assert.deepEqual(
+    snapshots
+      .events()
+      .filter((event) => event.counted)
+      .map((event) => event.signal),
+    ['app-process-changed'],
+  );
+});
+
+test('C8 a process change before admission is recorded without interrupting the run', async () => {
+  const observations = [iosSnapshot(41), iosSnapshot(77)];
+  const snapshots = postAdmissionSnapshots(async () => observations.shift()!, 'com.test');
+  await snapshots.snapshot({});
+  snapshots.runnerRelaunched(77, 77);
+  snapshots.admit();
+  await snapshots.snapshot({});
+
+  assert.equal(snapshots.interrupted(), false);
+  const changed = snapshots.events().find((event) => event.signal === 'app-process-changed');
+  assert.equal(changed?.counted, false);
+  assert.equal(changed?.beforeAdmission, true);
+});
