@@ -134,7 +134,8 @@ export interface LedgerFailure {
   // Set only when a plan step's own judgment failed; no other failure may mark a saved plan broken.
   kind?: 'step';
   // The last observed screen, one suggested plan edit and the miss reason of a target-class failure;
-  // subreason is also the reason of a step that ended ACTION_OUTCOME_UNCERTAIN.
+  // subreason is also the reason of a step that ended ACTION_OUTCOME_UNCERTAIN, or `back-left-app`
+  // for an Android Back after which the device's home activity was in front.
   screen?: ScreenNow;
   suggestion?: string;
   subreason?:
@@ -142,6 +143,7 @@ export interface LedgerFailure {
     | 'ambiguous'
     | 'previous-plan-press'
     | 'duplicate-id'
+    | 'back-left-app'
     | UncertainReason;
   // Why a scroll step failed; set only by the walker, never read from reason prose.
   cause?:

@@ -252,6 +252,12 @@ import {
   type UncertainReason,
 } from '../domain/qa-dispatch.js';
 import {
+  BACK_LEFT_APP,
+  BACK_LEFT_APP_NEXT,
+  judgeBackFront,
+  type BackFront,
+} from '../domain/front-window.js';
+import {
   admitObservation,
   CAPTURE_BUDGET_MS,
   observationDeadline,
@@ -406,6 +412,8 @@ export interface WalkerDeps {
     endAtRest?: boolean,
   ): Promise<ActResult>;
   back(context: QaDispatchContext): Promise<ActResult>;
+  // Android only: what is in front after a planned Back lost its dispatch context; read-only, never resends.
+  frontAfterBack?(): Promise<BackFront>;
   dialog(action: 'accept' | 'dismiss', context: QaDispatchContext): Promise<ActResult>;
   screenshot(name: string): Promise<string | undefined>;
   comparisonScreenshot?(): Promise<Uint8Array | undefined>;
@@ -7304,11 +7312,40 @@ async function walkBlockScoped(
                   : error.message,
               }
             : undefined;
+        // Android: a planned Back whose dispatch context was lost afterwards is judged from one
+        // read of what is in front; nothing is sent again and the app is not reopened.
+        const backFront =
+          item.kind === 'back' &&
+          error instanceof QaDispatchError &&
+          error.code === 'ACTION_OUTCOME_UNCERTAIN' &&
+          error.uncertainReason === 'context-unverified' &&
+          deps.frontAfterBack &&
+          !deps.cancelled?.()
+            ? judgeBackFront(
+                await deps.frontAfterBack().catch((frontError: unknown) => {
+                  if (isAbort(frontError)) throw frontError;
+                  return undefined;
+                }),
+              )
+            : undefined;
+        if (backFront?.kind === 'left') {
+          const left = failed(item, currentAttempt, backFront.seen, latest, shot);
+          return left.failure
+            ? {
+                ...left,
+                failure: {
+                  ...left.failure,
+                  subreason: BACK_LEFT_APP,
+                  suggestion: BACK_LEFT_APP_NEXT,
+                },
+              }
+            : left;
+        }
         const caughtOutcome = withSubreason(
           failed(
             item,
             currentAttempt,
-            error.message,
+            backFront?.kind === 'named' ? `${error.message}${backFront.clause}` : error.message,
             latest,
             shot,
             undefined,

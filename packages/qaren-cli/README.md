@@ -1782,6 +1782,40 @@ An unchanged screen and a covered target keep their own failures and get none
 of these reasons. Retries, captures, `failure.seen`, the trace and `report.md`
 do not change.
 
+<a id="back-left-app"></a>
+On Android, a planned `Go back` that ends `ACTION_OUTCOME_UNCERTAIN` with
+`context-unverified` (for example, the app's window was no longer in front
+when QaReN read the screen after the Back) is judged from one read of what is
+in front: the device's focused window (`dumpsys window`, the same focus line the
+Play Protect guard reads); when that window belongs to another package, the
+device's home activity (the package manager's answer for the HOME intent, read
+at most once per run); and, only when that home activity is in front, whether
+the app's process is still running. With the home activity in front and the
+app's process running, the outcome is known: the step is a plain
+`PLAN_STEP_FAILED` with `subreason` `back-left-app`, its `failure.seen` starts
+"Back left the app: its window was no longer in front afterwards; front:
+launcher (<home package>)" (the receipt detail is `line <n>: ` followed by it),
+and its next action is "Back on this screen closes the app. Close it with its
+own control in the plan, or fix the app's Back handling."
+This is the app's Back handling, for example a main activity that moves its
+task to the background on Back; a plan step after it cannot run. Such a failure
+is matched as a repeat like other step failures. Any other window in front
+keeps the uncertain step above and adds `; front: system-dialog` (Android's own
+windows, the permission controllers, the Play Protect prompt),
+`; front: other-app` or `; front: launcher` to `failure.seen` and the detail;
+the launcher's package is printed only when the device's resolved home
+activity is in front, and no other package, window title or text is read into
+the receipt or `core.log`. When the home activity cannot be resolved (no
+default home, or the read fails), only a system dialog is still named; another
+app and the launcher cannot be told apart and add nothing. A launcher whose
+HOME entry is an activity alias can resolve to the alias while the focused
+window names the real class; the step then stays uncertain with
+`; front: launcher` and no package, and is not named `back-left-app`. With the
+app's own window in front, or when the focused window cannot be read or has no
+component, the step is exactly as before. QaReN sends no second Back and does
+not reopen the app inside the step; the next run launches the app as usual.
+iOS has no system Back and is unchanged.
+
 <a id="covered-target-recovery"></a>
 
 Before dispatch, the walker also treats a press or fill target, including a
