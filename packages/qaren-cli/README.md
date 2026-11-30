@@ -3054,8 +3054,8 @@ ordinary runner start, without the stale-artifact rebuild, after force-stopping 
 untracked runner's packages on the device—when reaped, `forceReinstall` reinstalls
 the runner APKs without touching the app), reads the app's process again, and
 starts the step again on fresh reads, with its time budgets, including a first
-step's launch allowance, resumed where they stood. A Wait whose first read
-outlasted its deadline asks before it reports the timeout (if the runner answers,
+step's launch allowance or the wait a passed Tap armed, resumed where they
+stood. A Wait whose first read outlasted its deadline asks before it reports the timeout (if the runner answers,
 `TARGET_WAIT_TIMEOUT` keeps its fields and `elapsed_ms` may include the probe).
 The ledger shows a `retry` row naming the restart. At most two restarts are made
 or adopted by this port per run. When the restart fails, or the limit is reached,
