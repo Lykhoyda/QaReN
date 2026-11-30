@@ -24,12 +24,18 @@ import {
   markStalePrebuiltRunner,
   consumePendingFastRunnerArtifactNote,
   getRunnerPostMortem,
+  describeRunnerStart,
+  READY_TIMEOUT_MS,
+  RUNNER_START_SETTLE_MS,
+  seconds,
 } from './runners/qaren-ios-runner-client.js';
 export { ensureFastRunner } from './runners/qaren-ios-runner-client.js';
 import { getPluginVersion } from './runners/protocol.js';
 import type {
   FastRunnerLiveness,
   FastRunnerLivenessDetail,
+  FastRunnerStartOptions,
+  RunnerStartReport,
 } from './runners/qaren-ios-runner-client.js';
 import type { ToolErrorCode } from './types.js';
 import type { SettleProbes, SettleOutcome, waitForSettle } from './lifecycle/settle.js';
@@ -1040,8 +1046,11 @@ export interface EnsureRunnerDeps {
   ensure?: (
     deviceId: string,
     bundleId: string,
-    opts?: { forceLocalBuild?: boolean; attachOnly?: boolean },
-  ) => Promise<void>;
+    opts?: FastRunnerStartOptions,
+  ) => Promise<RunnerStartReport | void>;
+  /** AI-523: performance.now() ms by which both starts and the wait between them end. */
+  readyDeadline?: number;
+  now?: () => number;
   prebuilt?: () => boolean;
   adopt?: (deviceId: string | undefined) => void;
   /** GH #418: open-path only — permits DerivedData invalidation + cold rebuild. */
@@ -1053,7 +1062,7 @@ export interface EnsureRunnerDeps {
   acquireBuildLock?: () => boolean;
   /** GH #629: bounded wait for the failed first spawn to exit before the retry;
    * resolves false (retry refused) when the process survives escalation. */
-  awaitSpawnExit?: () => Promise<boolean>;
+  awaitSpawnExit?: (graceMs: number) => Promise<boolean>;
   /** GH #629: monotonic launch-child count; the retry needs it to advance. */
   launchCount?: () => number;
   releaseBuildLock?: () => void;
@@ -1064,7 +1073,30 @@ export interface EnsureRunnerDeps {
 
 export type EnsureRunnerResult =
   | { ok: true; note?: string }
-  | { ok: false; message: string; code?: ToolErrorCode };
+  // settled: false - a start QaReN interrupted has not been seen to exit; nothing may wait on it again.
+  | { ok: false; message: string; code?: ToolErrorCode; settled?: false };
+
+// AI-523: value-free; names each start's slow stage with the times QaReN measured.
+function runnerStartRefusal(
+  first: RunnerStartReport | undefined,
+  second: RunnerStartReport | undefined,
+  retried: boolean,
+  unsettledMs: number | undefined,
+): string {
+  const ended = (report: RunnerStartReport | undefined) =>
+    report ? describeRunnerStart(report) : 'it ended before it was ready';
+  const parts = [
+    "QaReN's own iOS runner did not finish starting; the app and the plan are not the cause.",
+    `Start 1: ${ended(first)}.`,
+  ];
+  if (retried) parts.push(`Start 2: ${ended(second)}.`);
+  else if (unsettledMs !== undefined)
+    parts.push(
+      `QaReN did not start it again: the interrupted start had not exited ${seconds(unsettledMs)} s after its interrupt.`,
+    );
+  else parts.push("No time was left in this run's attach budget to start it again.");
+  return parts.join(' ');
+}
 
 const PROTOCOL_STALE_REASONS = new Set([
   'legacy',
@@ -1232,11 +1264,18 @@ export async function ensureRunnerForCommand(
   }
 
   const spawnDeviceId = decision.action === 'spawn' ? decision.deviceId : deviceId!;
-  const spawnOpts = deps.attachOnly === true ? { attachOnly: true } : {};
+  const now = deps.now ?? (() => performance.now());
+  const deadline = deps.readyDeadline ?? Infinity;
+  const spawnOpts: FastRunnerStartOptions = {
+    ...(deps.attachOnly === true ? { attachOnly: true } : {}),
+    ...(deps.readyDeadline !== undefined ? { readyDeadline: deps.readyDeadline } : {}),
+  };
   const launchCount = deps.launchCount ?? getRunnerLaunchCount;
   const launchesBefore = launchCount();
+  let firstStart: RunnerStartReport | undefined;
   try {
-    await ensure(spawnDeviceId, bundleId, spawnOpts);
+    firstStart =
+      (await ensure(spawnDeviceId, bundleId, { ...spawnOpts, restartable: true })) ?? undefined;
   } catch (err) {
     if (err instanceof RunnerArtifactMismatchError) {
       return { ok: false, code: 'RUNNER_VERSION_MISMATCH', message: err.message };
@@ -1250,16 +1289,38 @@ export async function ensureRunnerForCommand(
   // step (ensureFastRunner swallows artifact/cold-build failures, and re-paying
   // a multi-minute build that failed deterministically helps nobody) and on
   // that launch child having provably exited.
+  // AI-523: an overrun start is ended for this retry only when a second start fits before the
+  // deadline (startFastRunner's restart rule); otherwise it keeps the time and is not started again.
+  // An interrupted XCTest start can take long to exit, so the wait is the settle bound.
   let firstStartRetried = false;
+  let secondStart: RunnerStartReport | undefined;
+  let unsettledMs: number | undefined;
   const launchesAfter = launchCount();
-  if (after.liveness === 'dead' && !after.staleReason && launchesAfter > launchesBefore) {
-    const firstSpawnGone = await (
-      deps.awaitSpawnExit ?? (() => awaitSpawnedRunnerExit(undefined, launchesAfter))
-    )();
-    if (firstSpawnGone) {
-      firstStartRetried = true;
-      await ensure(spawnDeviceId, bundleId, spawnOpts);
-      after = await probe();
+  if (
+    after.liveness === 'dead' &&
+    !after.staleReason &&
+    launchesAfter > launchesBefore &&
+    firstStart?.restart !== false
+  ) {
+    // The wait leaves the second start at least one window before the deadline.
+    const graceMs = Math.min(RUNNER_START_SETTLE_MS, deadline - now() - READY_TIMEOUT_MS);
+    if (graceMs > 0) {
+      const waitedFrom = now();
+      const firstSpawnGone = await (
+        deps.awaitSpawnExit ?? ((ms: number) => awaitSpawnedRunnerExit(ms, launchesAfter))
+      )(graceMs);
+      const waitedMs = now() - waitedFrom;
+      console.error(
+        `Fast runner start 1 ${firstSpawnGone ? 'exited' : 'had not exited'} ${seconds(waitedMs)} s into a ${seconds(graceMs)} s wait`,
+      );
+      // A cancel during the wait never reaches a second start.
+      throwIfCancelled();
+      if (!firstSpawnGone) unsettledMs = waitedMs;
+      else if (deadline - now() >= READY_TIMEOUT_MS) {
+        firstStartRetried = true;
+        secondStart = (await ensure(spawnDeviceId, bundleId, spawnOpts)) ?? undefined;
+        after = await probe();
+      }
     }
   }
   if (after.liveness === 'alive') {
@@ -1332,11 +1393,19 @@ export async function ensureRunnerForCommand(
         `and re-open the device session (cold build), or run xcodebuild build-for-testing (see plugin Prerequisites).`,
     };
   }
+  if (firstStart || secondStart)
+    return {
+      ok: false,
+      code: 'RN_FAST_RUNNER_START_TIMEOUT',
+      message: runnerStartRefusal(firstStart, secondStart, firstStartRetried, unsettledMs),
+      settled: false,
+    };
   return {
     ok: false,
     message:
       `qaren-ios-runner did not become ready after auto-spawn${firstStartRetried ? ' (one internal retry included)' : ''}. ` +
       'Retry, or run `device_snapshot action=open appId=<your.app.id> platform=ios` to surface the build error.',
+    ...(unsettledMs !== undefined ? { settled: false as const } : {}),
   };
 }
 

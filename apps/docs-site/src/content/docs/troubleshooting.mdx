@@ -93,6 +93,7 @@ The screen layer's own codes appear at the start of `failure.detail` or in the r
 | `VISIBILITY_UNSURE`          | A wait ended with the target's visibility still unsure                        |
 | `SCREEN_EVIDENCE_INCOMPLETE` | The captured screen was not complete enough to act on safely                  |
 | `APP_PROCESS_CHANGED`        | The app crashed or restarted between iOS captures or around a runner restart  |
+| `RN_FAST_RUNNER_START_TIMEOUT` | QaReN's own iOS runner did not finish starting, after one restart when the attach budget had room; the message names the slow stage and times. Follow `next_action` and the [runner start contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#ios-admission-and-cleanup) |
 | `CDP_NOT_CONNECTED`          | Runtime attachment or readiness could not be established; see the [admission and recovery contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#check-a-plan) for typed causes, deadlines and diagnostic fields |
 | `REACT_COVERAGE_LOST`        | The JS/React connection remained lost at the end of an otherwise passing walk; the walk saves no new blocks. See the [React coverage contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#check-a-plan) |
 

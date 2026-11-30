@@ -4237,6 +4237,44 @@ the driver to exit before falling back to `SIGTERM`, then `SIGKILL` after a
 can skip the request or interrupt these waits. Unknown process identity refuses
 termination with `RUNNER_ADOPTION_REQUIRED` rather than authorizing signals.
 
+An iOS runner start waits in two stages, each with its own `READY_TIMEOUT_MS`
+window (30 seconds; `RN_FAST_RUNNER_READY_TIMEOUT_MS` is a calibration setting,
+not a fix): XCTest starting the runner's test, seen as XCTest's
+`testCommand]' started` line or the runner's first `RN_FAST_RUNNER_DESIRED_PORT=`
+line, then the runner's listener reporting ready. A session open fits its runner
+start inside the open's attach deadline, leaving 15 seconds for the app launch,
+bind and bundle proof, and never less than one window from the open's start. When a
+window ends and a second start still fits before that deadline (30 seconds for
+the interrupted `xcodebuild` to exit, then both windows), QaReN interrupts only the
+`xcodebuild` driver, waits up to 30 seconds for it to exit (never past one window
+before the deadline) and starts the runner once more. When a second start does not fit, as with the default 120-second attach
+budget after a missed window, the start in progress keeps waiting until the
+deadline instead. A start whose `xcodebuild` ends by itself keeps its one retry
+while a whole window remains, and its stage facts when a window had already passed. QaReN
+never starts a second driver while the first is alive, never sends `SIGKILL` and
+never signals the XCTest helpers; at the attach deadline the existing cancellation
+still sends the driver `SIGTERM`. A start that is still not ready refuses the run
+with `RN_FAST_RUNNER_START_TIMEOUT` (exit 4; the receipt's `failure.code` is
+`CORE_REFUSED`). Its message names each start's slow stage and the seconds
+measured, for example `Start 1: XCTest had not started the runner's test after
+30.0 s.`, and says when the interrupted start had not exited; the next action lists
+the next rungs: re-run; on a busy machine, raise `deadlines.attach_seconds` in
+`.qaren/config.yaml` (the user's setting); restart the simulator (ask the user first: it ends the app's
+session); rebuilding the app does not help; `qaren cleanup` and a fresh
+`qaren prepare` (ask the user first). The open does not wait on an interrupted start
+again: in a run, teardown interrupts its recorded driver and keeps the lease until
+it exits; outside a run (the MCP device tools) the driver's exit clears it, and a
+start asked for before then does not launch and is refused `RN_FAST_RUNNER_DOWN`. `core.log` records each start that becomes ready
+(`Fast runner ready after … s (runner test started after … s)`) and each wait for
+an interrupted start to exit; with secret runtime inputs the core log and the
+message are withheld and the code still selects the next action. The Android
+runner start is unchanged: one 30-second `/health` window from the instrumentation
+start. Owners: [`startFastRunner`](../qaren-core/src/runners/qaren-ios-runner-client.ts)
+and [`ensureRunnerForCommand`](../qaren-core/src/agent-device-wrapper.ts);
+regressions in
+[ios-runner-staged-start](../qaren-core/test/unit/runners/ios-runner-staged-start.test.ts)
+and [ios-runner-start-restart](../qaren-core/test/unit/runners/ios-runner-start-restart.test.ts).
+
 Before runner readiness, graceful cleanup interrupts only the `xcodebuild` driver and
 waits for its exit without force-killing its initializing XCTest helpers. The
 native iOS suite and automatic recorded-driver teardown use the same driver-only
