@@ -2339,7 +2339,8 @@ carry `failure.screen` from the newest admitted observation, without target-miss
 `subreason` or `suggestion`; a previous-planned-press veto may supply the
 [recovery suggestion](#step-recovery). Other non-target causes, including render
 errors and scroll dispatches that returned a failed result, carry none of these three
-failure fields. A step that ended `ACTION_OUTCOME_UNCERTAIN`, a scroll included, adds
+failure fields, except an Android [Back that left the app](#back-left-app), which
+sets `subreason` and `suggestion`. A step that ended `ACTION_OUTCOME_UNCERTAIN`, a scroll included, adds
 only `subreason`, one of the [uncertain-outcome reasons](#uncertain-outcome-reasons);
 its `screen` and `suggestion` keep their existing sources (a rejected check's screen
 and the interruption-ownership suggestion). The exception is
@@ -2356,7 +2357,8 @@ for the miss reason; target-miss suggestions carry no app text and point to
 the walk's `next_action`, subject to the [cleanup precedence](#ios-admission-and-cleanup).
 It describes what was observed and never
 proposes a Wait for an enabled state, because a quoted Wait passes on a disabled control.
-Repeat matching applies only to target-class failures carrying a `subreason`; a
+Repeat matching applies only to target-class failures and
+[`back-left-app`](#back-left-app) failures carrying a `subreason`; a
 failure with one of the uncertain-outcome reasons is not target-class and is
 not matched as a repeat.
 When one of the last 20 `check` runs failed the same plan line with the same code and
