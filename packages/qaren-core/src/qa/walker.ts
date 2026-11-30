@@ -7,6 +7,7 @@ import {
   isFixedPressRetryDetail,
   LATE_PRESS_PASS,
   LOGIN_BLOCK_FAILED,
+  PRESS_RETRY_CONFIRM_LIMIT_MS,
   PRESS_RETRY_POLL_MS,
   PRESS_RETRY_READS,
   PRESS_RETRY_WINDOW_MS,
@@ -4109,8 +4110,15 @@ async function walkBlockScoped(
     maxAttempts: number,
     first?: Observation,
   ): Promise<'pass' | { lateInterruption: Observation } | WalkOutcome> => {
+    const opened = deps.now();
     const until = Math.min(
-      deps.now() + PRESS_RETRY_WINDOW_MS,
+      opened + PRESS_RETRY_WINDOW_MS,
+      itemDeadline ?? Infinity,
+      deps.walkDeadlineMs ?? Infinity,
+    );
+    // The one confirming read after the window ends by the settle budget, the item and the walk.
+    const confirmUntil = Math.min(
+      opened + PRESS_RETRY_CONFIRM_LIMIT_MS,
       itemDeadline ?? Infinity,
       deps.walkDeadlineMs ?? Infinity,
     );
@@ -4127,6 +4135,9 @@ async function walkBlockScoped(
     let readsStarted = 0;
     let readsAdmitted = 0;
     let readOverran = false;
+    let confirming = false;
+    let confirmingRead = false;
+    let readEndedAt = opened;
     const report = (outcome: PressRetryDiagnostic['outcome']): void => {
       assertActive();
       try {
@@ -4143,6 +4154,7 @@ async function walkBlockScoped(
           initialUnchanged: evidence.initialUnchanged,
           initialDialog: evidence.initialDialog,
           readOverran,
+          confirmingRead,
           firstDisposition: disposition,
           networkIdle: 'unknown',
         });
@@ -4157,8 +4169,20 @@ async function walkBlockScoped(
     };
     const startRead = (): void => {
       readsStarted++;
+      if (confirming) confirmingRead = true;
     };
-    while (readsStarted < PRESS_RETRY_READS && deps.now() < until) {
+    while (!confirming) {
+      if (readsStarted >= PRESS_RETRY_READS || deps.now() >= until) {
+        // The window's last read cast the first vote: one more read, at the same cadence, may confirm it.
+        if (evidence.proofReads !== 1) break;
+        const now = deps.now();
+        const startAt = Math.max(now, readEndedAt + PRESS_RETRY_POLL_MS);
+        if (startAt >= confirmUntil) break;
+        if (startAt > now) await pause(startAt - now);
+        if (deps.now() >= confirmUntil) break;
+        confirming = true;
+      }
+      const readUntil = confirming ? confirmUntil : until;
       const previousReads = readsStarted;
       try {
         const observation = await captureOnce(
@@ -4166,10 +4190,10 @@ async function walkBlockScoped(
           false,
           true,
           before.platformPresence ? 'provenance' : 'resolve',
-          until,
+          readUntil,
           startRead,
         );
-        usable(observation, item, until);
+        usable(observation, item, readUntil);
         const observedPid = observation.screen.appProcessIdentifier;
         const beforePid = before.screen.appProcessIdentifier;
         if (beforePid && observedPid && beforePid !== observedPid) {
@@ -4198,12 +4222,13 @@ async function walkBlockScoped(
           );
         }
         evidence.admit(observation.screen);
-        if (evidence.interrupted && mayPass) {
+        // A dialog first seen after the window is not handed to the next item.
+        if (evidence.interrupted && mayPass && !confirming) {
           report('dialog-interrupted');
           return { lateInterruption: observation };
         }
         if (evidence.proofReads === 2) {
-          if (deps.now() >= until) {
+          if (deps.now() >= readUntil) {
             evidence.resetRead();
             break;
           }
@@ -4219,7 +4244,8 @@ async function walkBlockScoped(
       } catch (error) {
         if (isAbort(error)) throw error;
         assertActive();
-        if (readsStarted === previousReads && error instanceof CaptureDeadline) break;
+        // A read that could not start leaves the proof pair to the confirming-read check.
+        if (readsStarted === previousReads && error instanceof CaptureDeadline) continue;
         evidence.resetRead();
         if (error instanceof PrivateInputCaptureError) {
           sequence.captureUnknown = true;
@@ -4253,7 +4279,7 @@ async function walkBlockScoped(
         if (
           error instanceof CaptureDeadline ||
           (error instanceof EvidenceExpired && error.itemExpired) ||
-          deps.now() >= until
+          deps.now() >= readUntil
         ) {
           readOverran = true;
           sequence.captureUnknown = true;
@@ -4261,8 +4287,9 @@ async function walkBlockScoped(
         }
         sequence.captureUnknown = true;
       }
-      const remaining = until - deps.now();
-      if (readsStarted < PRESS_RETRY_READS && remaining > 0)
+      readEndedAt = deps.now();
+      const remaining = until - readEndedAt;
+      if (!confirming && readsStarted < PRESS_RETRY_READS && remaining > 0)
         await pause(Math.min(PRESS_RETRY_POLL_MS, remaining));
     }
     const reason = evidence.failure();

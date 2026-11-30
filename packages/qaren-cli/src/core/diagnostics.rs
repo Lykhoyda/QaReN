@@ -343,7 +343,7 @@ const ADMISSION_KEYS: &[&str] = &[
 ];
 
 fn clean_press_retry(fields: &Map<String, Value>) -> Option<Value> {
-    if fields.len() != 14
+    if fields.len() != 15
         || !(1..=MAX_NUMBER as u64).contains(&fields.get("line")?.as_u64()?)
         || !(1..=MAX_NUMBER as u64).contains(&fields.get("operationId")?.as_u64()?)
     {
@@ -353,7 +353,8 @@ fn clean_press_retry(fields: &Map<String, Value>) -> Option<Value> {
     let admitted = fields.get("readsAdmitted")?.as_u64()?;
     let proof = fields.get("proofReads")?.as_u64()?;
     let outcome = fields.get("outcome")?.as_str()?;
-    if started > 8 || admitted > started || proof > admitted || proof > 2
+    let confirming = fields.get("confirmingRead")?.as_bool()?;
+    if started > 8 + u64::from(confirming) || admitted > started || proof > admitted || proof > 2
         || (outcome == "passed-late" && proof != 2)
         || !matches!(outcome, "passed-late" | "dialog-interrupted" | "capture-refused" | "process-ended" | "render-error"
             | "press-retry-screen-changed" | "press-retry-target-changed"
@@ -790,17 +791,30 @@ mod tests {
             "kind": "press-retry", "line": 1, "operationId": 1, "outcome": "passed-late",
             "readsStarted": 3, "readsAdmitted": 2, "proofReads": 2, "screenChanged": true,
             "targetChanged": false, "initialUnchanged": true, "initialDialog": false,
-            "readOverran": false, "firstDisposition": "possible", "networkIdle": "unknown"
+            "readOverran": false, "confirmingRead": false, "firstDisposition": "possible",
+            "networkIdle": "unknown"
         });
         assert_eq!(clean(&event), Some(event.clone()));
         let mut interrupted = event.clone();
         interrupted["outcome"] = json!("dialog-interrupted");
         interrupted["proofReads"] = json!(0);
         assert_eq!(clean(&interrupted), Some(interrupted.clone()));
+        let mut confirmed = event.clone();
+        confirmed["confirmingRead"] = json!(true);
+        confirmed["readsStarted"] = json!(9);
+        confirmed["readsAdmitted"] = json!(9);
+        assert_eq!(clean(&confirmed), Some(confirmed.clone()));
+        let mut over = confirmed.clone();
+        over["readsStarted"] = json!(10);
+        assert_eq!(clean(&over), None);
+        let mut legacy = event.clone();
+        legacy.as_object_mut().unwrap().remove("confirmingRead");
+        assert_eq!(clean(&legacy), None);
         for (key, value) in [
             ("line", json!(0)), ("operationId", json!(0)), ("readsStarted", json!(1.5)),
             ("readsStarted", json!(9)), ("readsAdmitted", json!(4)), ("proofReads", json!(1)),
             ("initialDialog", json!("false")), ("outcome", json!("retry")), ("extra", json!("data")),
+            ("confirmingRead", json!("true")),
         ] {
             let mut invalid = event.clone();
             invalid[key] = value;

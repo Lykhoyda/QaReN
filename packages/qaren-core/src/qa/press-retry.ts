@@ -12,6 +12,9 @@ import { elementFrame, screenSignature, type Element, type Screen } from './scre
 export const PRESS_RETRY_WINDOW_MS = 4_000;
 export const PRESS_RETRY_READS = 8;
 export const PRESS_RETRY_POLL_MS = 500;
+// From window entry: the window and its one confirming read stay inside the post-act settle budget
+// (`SETTLE_DEFAULT_BUDGET_MS`, kept local so this module does not load the runner clients).
+export const PRESS_RETRY_CONFIRM_LIMIT_MS = 6_000;
 export const LATE_PRESS_PASS = 'The planned transition appeared after the first readback.';
 export const LOGIN_BLOCK_FAILED = 'the login block did not pass: ';
 
