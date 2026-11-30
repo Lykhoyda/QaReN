@@ -1096,15 +1096,17 @@ prompt's controls with `uiautomator dump` and presses "Don't send" once, only
 when exactly one control carries that label and a send control sits beside it.
 In the same command as the tap, the device checks that the same prompt window
 is still in front and reads it again, and taps the centre of the "Don't send"
-label only if it is still the one such label and in the same place. QaReN then waits up to 3 seconds for the
-prompt to go. It never presses a send control or any other control, changes no Play
-Protect setting, takes no screenshot and keeps none of the prompt's text; the
-dump file is removed from the device at once. It never presses one prompt
-window twice, meets at most four prompts per device in a run, and writes
+label only if it is still the one such label and in the same place. QaReN then
+waits up to 3 seconds for the prompt to go. It never presses a send control or
+any other control, changes no Play Protect setting, takes no screenshot and
+keeps none of the prompt's text; the dump file is removed from the device at
+once. It never presses one prompt window twice, answers at most four prompts
+per device in a run, and writes
 `play-protect: pressed prompt=<n> at=<x>,<y> during=<look|install>` and
-`play-protect: declined prompt=<n>` to `core.log`. A prompt it cannot answer (labels in another language, another kind
-of Play Protect prompt, a press the device rejects, or a prompt that stays)
-while it holds the runner install stops that install at once and refuses
+`play-protect: declined prompt=<n>` to `core.log`. A prompt it cannot answer
+(labels in another language, another kind of Play Protect prompt, a device it
+cannot read, a press the device rejects, a prompt that stays, or a fifth
+prompt) while it holds the runner install stops that install at once and refuses
 `DEVICE_UNAVAILABLE` with `subreason: play-protect-prompt` and the reason in the
 detail, instead of running out the attach deadline as `CDP_NOT_CONNECTED`. One
 that holds no install is left in front and logged as `play-protect: left
