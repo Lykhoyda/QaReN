@@ -1477,15 +1477,23 @@ const b0Read = (budgetMs: number | null = null, platformPresence = false) => [
   budgetMs,
 ];
 const b0Polls = Array.from({ length: 30 }, (_, i) => b0Read(15_000 - 500 * i));
+// A failed literal check reads again every 500 ms within its 15 s allowance.
+const b0CheckPolls = Array.from({ length: 29 }, (_, i) => b0Read(14_500 - 500 * i));
 // Recorded from the walker before the keyboard-covered diagnosis existed: a miss adds no read,
 // action or screenshot.
 const B0_CALLS = {
-  'sole check': [b0Read(), ['screenshot'], b0Read(null, true)],
+  'sole check': [b0Read(), ['screenshot'], b0Read(null, true), ...b0CheckPolls, ['screenshot']],
   'sole wait': [...b0Polls, b0Read(null, true), ['screenshot']],
-  'zero-height under IME': [b0Read(), ['screenshot'], b0Read(null, true)],
+  'zero-height under IME': [
+    b0Read(),
+    ['screenshot'],
+    b0Read(null, true),
+    ...b0CheckPolls,
+    ['screenshot'],
+  ],
   'unframed text still passes': [b0Read(), ['screenshot']],
   '550 ms deadline': [b0Read(15_000), b0Read(50), b0Read(null, true)],
-  'composed replacement': [b0Read(), ['screenshot'], b0Read(null, true)],
+  'composed replacement': [b0Read(), ['screenshot'], b0Read(null, true), ...b0CheckPolls],
   'ordinary LogBox recovery': [
     b0Read(),
     ['screenshot'],
@@ -1495,7 +1503,7 @@ const B0_CALLS = {
     b0Read(),
     ['screenshot'],
   ],
-  'iOS check': [b0Read(), ['screenshot'], b0Read(null, true)],
+  'iOS check': [b0Read(), ['screenshot'], b0Read(null, true), ...b0CheckPolls, ['screenshot']],
   'iOS wait': [...b0Polls, b0Read(null, true), ['screenshot']],
 };
 
