@@ -1724,6 +1724,7 @@ one of the fixed reasons below.
 | `keyboard-visible` | the iOS runner refused a tap because of the keyboard | The device runner refused the tap because of the on-screen keyboard |
 | `alert-blocked` | the iOS runner refused a drag with `APP_ALERT_INTERRUPTION` and mutation `none` | An app alert was open over the gesture point and the device runner did not perform the drag |
 | `dispatch-unconfirmed` | any other send whose outcome was not confirmed: a runner timeout or transport error, an unconfirmed drag or alert tap, a Maestro flow that threw | QaReN could not confirm the outcome of the action |
+| `fill-delivery-unverified` | a Fill may have delivered its value and its text entry is unverified; QaReN sends no further delivery | QaReN could not verify text entry and the value may have been delivered |
 | `context-unverified` | the dispatch context could no longer be validated after the action was authorized | QaReN could no longer validate the dispatch context after the action was authorized |
 | `deadline-expired` | the action's deadline passed after it was authorized | The time allowed for the action ran out after it was authorized |
 | `scroll-unverified` | a scroll towards the target was not confirmed and the capture after it was unusable | A scroll towards the target was not confirmed and the capture after it could not be used |
@@ -1734,7 +1735,9 @@ one of the fixed reasons below.
 | `unknown` | no classified reason; any other value is recorded as `unknown` | QaReN recorded no classified reason for the uncertain outcome |
 
 The first refusal of an action decides the reason; a cancellation keeps
-`RUN_CANCELLED`. On Android, `keyboard-visible` and `alert-blocked` do not
+`RUN_CANCELLED`. `fill-delivery-unverified` can also mark a Fill step that failed
+`TEXT_ENTRY_UNVERIFIED` or a typed core refusal (`CORE_REFUSED`); the final
+receipt rules below apply to it in each case. On Android, `keyboard-visible` and `alert-blocked` do not
 occur. No input value, screen label or app text reaches the word, its
 explanation or a diagnostic that carries the reason; existing fields such as
 `failure.screen` keep their own masking rules. When the final receipt's failure is this `PLAN_STEP_FAILED`, it keeps that
@@ -1745,7 +1748,8 @@ final state. Both next actions start with the explanation and `; ` (subject to
 [input value masking](#input-value-masking), like any receipt text) and go on
 in complete sentences. Nothing in them comes from the app or the plan: a ledger
 `suggestion` stays in `failure.suggestion` and is not repeated in them
-(`report.md` still shows it as a suggested plan edit).
+(`report.md` still shows it as a suggested plan edit), except that
+`fill-delivery-unverified` drops it.
 
 | Final state | After the explanation | `recovery` |
 | --- | --- | --- |
