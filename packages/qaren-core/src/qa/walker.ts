@@ -484,6 +484,8 @@ interface Observation {
 const FILL_LADDER_BUDGET_MS = 120_000;
 const ITEM_DEADLINE_EXCEEDED = 'VISIBILITY_UNSURE: ITEM_DEADLINE_EXCEEDED';
 const KEYBOARD_DISMISSED = '; the keyboard was dismissed before this tap';
+const KEYBOARD_COVER_SUGGESTION =
+  'Dismiss the keyboard with an in-app control before this step, or make the target accessible above it.';
 const OFF_SCREEN_AFTER_SCROLL =
   'stayed off screen after one scroll: its centre is past the visible area or under the keyboard';
 const REACT_ONLY_UNSEEN = 'is known to React but has no element on the visible screen';
@@ -5782,16 +5784,20 @@ async function walkBlockScoped(
                     (resolution.origin === 'named-offscreen' || (!result.ok && !result.proven)) &&
                     screenSignature(before.screen) === signature
                   ) {
+                    const namedCover = await coverText(item);
+                    const keyboard = deps.platform === 'android' && insideKeyboard(clearing);
                     outcome = failed(
                       item,
                       attempt,
-                      `${scrollError ? `${scrollError}; ` : ''}"${item.target.phrase}" stayed off screen after ${scrolled === 1 ? 'one scroll' : `${scrolled} scrolls`}${await coverText(item)}${cutterText(clearing)}${unaskedLiveHit(item.kind, deps.platform, clearing)}`,
+                      `${scrollError ? `${scrollError}; ` : ''}"${item.target.phrase}" stayed off screen after ${scrolled === 1 ? 'one scroll' : `${scrolled} scrolls`}${keyboard ? '; covered by keyboard' : namedCover}${cutterText(clearing)}${unaskedLiveHit(item.kind, deps.platform, clearing)}`,
                       before.screen,
                       await shoot(item),
                       undefined,
                       false,
                       'TARGET_NOT_FOUND',
                     );
+                    if (keyboard && outcome.failure)
+                      outcome.failure.suggestion = KEYBOARD_COVER_SUGGESTION;
                     if (clearing)
                       diagnostic(
                         item,
@@ -6027,16 +6033,22 @@ async function walkBlockScoped(
                   break;
                 }
                 if (scrolled || withheldDrag) {
+                  const namedCover = await coverText(item);
+                  const keyboard = deps.platform === 'android' && insideKeyboard(centreDiagnostic);
                   outcome = failed(
                     item,
                     attempt,
-                    `${withheldDrag ? stayedCovered(item.target.phrase, withheldDrag) : `"${item.target.phrase}" ${OFF_SCREEN_AFTER_SCROLL}`}${await coverText(item)}${cutterText(centreDiagnostic)}${unaskedLiveHit(item.kind, deps.platform, centreDiagnostic)}`,
+                    keyboard
+                      ? `"${item.target.phrase}" stayed off screen after one scroll; covered by keyboard`
+                      : `${withheldDrag ? stayedCovered(item.target.phrase, withheldDrag) : `"${item.target.phrase}" ${OFF_SCREEN_AFTER_SCROLL}`}${namedCover}${cutterText(centreDiagnostic)}${unaskedLiveHit(item.kind, deps.platform, centreDiagnostic)}`,
                     before.screen,
                     await shoot(item),
                     ref,
                     false,
                     'TARGET_NOT_FOUND',
                   );
+                  if (keyboard && outcome.failure)
+                    outcome.failure.suggestion = KEYBOARD_COVER_SUGGESTION;
                   diagnostic(
                     item,
                     before,

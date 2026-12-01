@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { AppProcessGoneError, captureScreen } from '../../../dist/qa/capture.js';
 import { parsePlan } from '../../../dist/qa/plan.js';
+import { routeWalkDiagnostic } from '../../../dist/qa/diagnostics.js';
+import { createWriter, parseEnvelope } from '../../../dist/qa/wire.js';
 import { coverOwner } from '../../../dist/qa/resolve.js';
 import {
   join,
@@ -686,7 +688,8 @@ for (const shape of ['fill', 'android', 'no keyboard guard'] as const) {
     assert.equal(outcome.block.outcome, 'fail');
     assert.equal(count(f, 'dismiss'), 0);
     assert.equal(count(f, 'scroll'), 1);
-    assert.doesNotMatch(seen(outcome), COVERED);
+    if (shape === 'android') assert.match(seen(outcome), /covered by keyboard/);
+    else assert.doesNotMatch(seen(outcome), COVERED);
   });
 }
 
@@ -826,3 +829,49 @@ test('T5: a hidden keyboard presses the target plainly', async () => {
   assert.equal(count(f, 'scroll'), 0);
   assert.equal(count(f, 'press'), 1);
 });
+
+for (const scrollSucceeds of [true, false]) {
+  test(`AI-796 C0 names the deciding Android keyboard cover after a ${scrollSucceeds ? 'sent' : 'refused'} scroll`, async () => {
+    const f = device(screen({ rect: UNDER }));
+    f.deps.platform = 'android';
+    if (!scrollSucceeds)
+      f.deps.scroll = async () => {
+        f.calls.push('scroll');
+        return { ok: false, proven: false, mutation: 'none' };
+      };
+    const lines: string[] = [];
+    const writer = createWriter((line) => lines.push(line), 'check-1');
+    const observe = f.deps.diagnostic!;
+    f.deps.diagnostic = (event) => {
+      observe(event);
+      routeWalkDiagnostic(event, false, writer.diagnostic, () => {});
+    };
+    const result = await walkBlock(tap(), f.deps);
+    assert.equal(result.block.outcome, 'fail');
+    assert.match(seen(result), /covered by keyboard/);
+    assert.doesNotMatch(seen(result), /no cover named/);
+    assert.equal(
+      result.failure?.suggestion,
+      'Dismiss the keyboard with an in-app control before this step, or make the target accessible above it.',
+    );
+    assert.equal(count(f, 'scroll'), 1);
+    assert.equal(count(f, 'dismiss'), 0);
+    assert.equal(count(f, 'press'), 0);
+    const decision = f.events.find((event) => event.code === 'CENTRE_COVERED');
+    assert.equal(decision?.clearanceDiagnostic?.predicate?.branch, 'keyboard');
+    assert.equal(decision?.clearanceDiagnostic?.predicate?.centreInsideKeyboard, true);
+    assert.ok(
+      lines.some((line) => {
+        const event = parseEnvelope(line)?.payload as Record<string, unknown> | undefined;
+        return (
+          event?.code === 'CENTRE_COVERED' &&
+          event?.branch === 'keyboard' &&
+          event?.keyboardVisible === true &&
+          event?.centreInsideKeyboard === true &&
+          event?.viewportOutside === false
+        );
+      }),
+      JSON.stringify(lines),
+    );
+  });
+}

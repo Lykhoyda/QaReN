@@ -1,3 +1,4 @@
+import { routeWalkDiagnostic } from './diagnostics.js';
 import { androidStartGate } from './android-start-gate.js';
 import { androidStartSteps } from './android-start-steps.js';
 import {
@@ -1217,10 +1218,8 @@ export async function openSession(
     },
     now,
     cancelled: () => stop.stopping,
-    diagnostic: (event) => {
-      if (currentInputs()?.hasInputs) diagnostic({ kind: 'timing', ...event });
-      else log(`timing ${JSON.stringify(event)}`);
-    },
+    diagnostic: (event) =>
+      routeWalkDiagnostic(event, currentInputs()?.hasInputs === true, diagnostic, log),
     blockOutcome: diagnostic,
     interruptionRejected: diagnostic,
     targetMiss: diagnostic,

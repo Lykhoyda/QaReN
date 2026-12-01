@@ -534,6 +534,10 @@ fn clean(value: &Value) -> Option<Value> {
                 "action",
                 "ok",
                 "resultCode",
+                "branch",
+                "keyboardVisible",
+                "centreInsideKeyboard",
+                "viewportOutside",
             ],
         ),
         "block-outcome" => (&["line", "outcome"], &[]),
@@ -542,6 +546,15 @@ fn clean(value: &Value) -> Option<Value> {
         _ => return None,
     };
     if required.iter().any(|key| !fields.contains_key(*key)) {
+        return None;
+    }
+    let centre_fields = ["branch", "keyboardVisible", "centreInsideKeyboard", "viewportOutside"];
+    if centre_fields.iter().any(|key| fields.contains_key(*key))
+        && (kind != "timing"
+            || fields.get("code")?.as_str()? != "CENTRE_COVERED"
+            || fields.get("stage")?.as_str()? != "decision"
+            || !centre_fields.iter().all(|key| fields.contains_key(*key)))
+    {
         return None;
     }
     let mut clean = Map::new();
@@ -591,7 +604,15 @@ fn clean(value: &Value) -> Option<Value> {
             clean.insert(key.clone(), value.as_bool()?.into());
             continue;
         }
+        if ["keyboardVisible", "centreInsideKeyboard", "viewportOutside"].contains(&key.as_str()) {
+            if !value.is_null() && !value.is_boolean() {
+                return None;
+            }
+            clean.insert(key.clone(), value.clone());
+            continue;
+        }
         let words: Option<&[&str]> = match key.as_str() {
+            "branch" => Some(&["none", "viewport", "keyboard", "overlay"]),
             "stage" if kind == "metric" => Some(STAGES),
             "stage" => Some(&["decision", "dispatch"]),
             "relaunch" if kind == "metric" => Some(&["attempted", "ready", "failed", "timeout"]),
@@ -730,7 +751,10 @@ impl Sink {
                 Some(
                     "target-miss" | "media-withheld" | "label-provenance" | "interruption-rejected" | "press-retry"
                 )
-            ) || (event["kind"] == "metric"
+            ) || (event["kind"] == "timing"
+                && event["code"] == "CENTRE_COVERED"
+                && event.get("branch").is_some())
+                || (event["kind"] == "metric"
                 && matches!(
                     event["stage"].as_str(),
                     Some("native-reread" | "manifest-probe" | "dev-client-relaunch")
@@ -847,6 +871,39 @@ mod tests {
             json!({"kind": "metric", "stage": "settle", "edge": "end", "outcome": "ok", "at": 1});
         elsewhere["relaunchBlocked"] = "driver_busy".into();
         assert_eq!(clean(&elsewhere), None);
+    }
+
+    #[test]
+    fn ai796_centre_covered_facts_are_value_free_and_decision_scoped() {
+        let event = json!({
+            "kind": "timing", "stage": "decision", "code": "CENTRE_COVERED",
+            "line": 2, "at": 20, "acquisitionMs": 1, "observationAgeMs": 3,
+            "branch": "viewport", "viewportOutside": true,
+            "keyboardVisible": null, "centreInsideKeyboard": null
+        });
+        assert_eq!(clean(&event), Some(event.clone()));
+        for (key, wrong) in [
+            ("branch", json!("private-test-value")),
+            ("viewportOutside", json!("true")),
+            ("keyboardVisible", json!(0)),
+            ("centreInsideKeyboard", json!({"value": "private-test-value"})),
+            ("code", json!("ACCEPTED")),
+            ("stage", json!("dispatch")),
+            ("text", json!("private-test-value")),
+        ] {
+            let mut forged = event.clone();
+            forged[key] = wrong;
+            assert_eq!(clean(&forged), None, "accepted invalid {key}");
+        }
+        let dir = crate::test_tmp::TestDir::new("qaren-ai796-cover");
+        let mut sink = super::Sink::new(&dir.join("core.log"));
+        assert!(!dir.join("core-diagnostics.jsonl").exists());
+        sink.accept(&event);
+        let text = std::fs::read_to_string(dir.join("core-diagnostics.jsonl")).unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(text.trim()).unwrap(), event);
+        let mut partial = event;
+        partial.as_object_mut().unwrap().remove("branch");
+        assert_eq!(clean(&partial), None);
     }
 
     #[test]

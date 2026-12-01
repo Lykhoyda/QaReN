@@ -413,6 +413,11 @@ export function createWriter(write: (line: string) => void, runId: string): Wire
         if (!clean) return;
         if (
           !currentInputs()?.hasInputs &&
+          !(
+            clean.kind === 'timing' &&
+            clean.code === 'CENTRE_COVERED' &&
+            clean.branch !== undefined
+          ) &&
           ![
             'target-miss',
             'media-withheld',

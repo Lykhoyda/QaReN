@@ -168,6 +168,24 @@ const DISPATCH_CODES = [
   'SCREEN_EVIDENCE_INCOMPLETE',
 ];
 
+export function routeWalkDiagnostic(
+  event: import('./walker.js').WalkerTimingDiagnostic,
+  privateInputs: boolean,
+  diagnostic: (payload: unknown) => void,
+  log: (message: string) => void,
+): void {
+  if (
+    privateInputs ||
+    (event.stage === 'decision' &&
+      event.code === 'CENTRE_COVERED' &&
+      event.clearanceDiagnostic?.predicate)
+  ) {
+    diagnostic({ kind: 'timing', ...event });
+  } else {
+    log(`timing ${JSON.stringify(event)}`);
+  }
+}
+
 export function cleanDiagnostic(value: unknown): Record<string, unknown> | undefined {
   if (!isRecord(value)) return undefined;
   if (value.kind === 'label-provenance') {
@@ -288,6 +306,20 @@ export function cleanDiagnostic(value: unknown): Record<string, unknown> | undef
     if (value[key] === undefined && ['authorizations', 'observation'].includes(key)) continue;
     if (!number(key)) return undefined;
     event[key] = value[key];
+  }
+  if (value.stage === 'decision' && value.code === 'CENTRE_COVERED') {
+    const clearance = value.clearanceDiagnostic;
+    const facts = isRecord(clearance) ? clearance.predicate : undefined;
+    if (isRecord(facts)) {
+      const { branch, keyboardVisible, centreInsideKeyboard, viewportOutside } = facts;
+      if (
+        ['none', 'viewport', 'keyboard', 'overlay'].some((word) => word === branch) &&
+        [keyboardVisible, centreInsideKeyboard, viewportOutside].every(
+          (flag) => flag === null || typeof flag === 'boolean',
+        )
+      )
+        Object.assign(event, { branch, keyboardVisible, centreInsideKeyboard, viewportOutside });
+    }
   }
   if (DISPATCH_ACTIONS.some((action) => action === value.action)) event.action = value.action;
   if (typeof value.ok === 'boolean') event.ok = value.ok;
