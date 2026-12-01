@@ -857,6 +857,7 @@ place. Add those screens to the plan, including any sign-in steps.
 | The selected app is one of QaReN's own runner apps | `CORE_REFUSED` | Choose another app. |
 | The launched app exited or its process identity cannot be proven | `CORE_REFUSED` with `INSTALLED_APP_PROCESS_UNPROVEN` | Start the app by hand on the simulator and check that it stays open, then rerun. |
 | The runner cannot bind or read the app | `CORE_REFUSED` with `INSTALLED_APP_BIND_FAILED` or `INSTALLED_APP_READ_FAILED` | Rerun once. If it repeats, report the code and run ID. |
+| QaReN's own iOS runner does not finish starting within the start deadline | `CORE_REFUSED` with `RN_FAST_RUNNER_START_TIMEOUT` | Follow `next_action`; see [iOS admission and cleanup](#ios-admission-and-cleanup). |
 | Startup exhausts the attach budget (120 seconds by default) or the remaining walk budget | `CORE_REFUSED` with `INSTALLED_APP_OPEN_TIMEOUT` | Rerun once. A first start may build or download the runner. If it repeats, report the code and run ID. |
 | A quoted target is visible only to React | `PLAN_STEP_FAILED` | Give the control a `testID` or exact visible label. |
 | An unplanned app screen or login wall covers the target | `PLAN_STEP_FAILED` | Add the missing steps to the plan. |
@@ -4242,7 +4243,8 @@ window (30 seconds; `RN_FAST_RUNNER_READY_TIMEOUT_MS` is a calibration setting,
 not a fix): XCTest starting the runner's test, seen as XCTest's
 `testCommand]' started` line or the runner's first `RN_FAST_RUNNER_DESIRED_PORT=`
 line, then the runner's listener reporting ready. A session open fits its runner
-start inside the open's attach deadline, leaving 15 seconds for the app launch,
+start inside the open's attach deadline (an `--installed-app` start, its start
+deadline), leaving 15 seconds for the app launch,
 bind and bundle proof, and never less than one window from the open's start. When a
 window ends and a second start still fits before that deadline (30 seconds for
 the interrupted `xcodebuild` to exit, then both windows), QaReN interrupts only the
