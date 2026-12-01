@@ -43,6 +43,7 @@ export interface PressRetryDiagnostic {
   initialUnchanged: boolean;
   initialDialog: boolean;
   readOverran: boolean;
+  confirmingRead: boolean;
   firstDisposition: PressDisposition;
   networkIdle: 'unknown';
 }
@@ -50,7 +51,7 @@ export interface PressRetryDiagnostic {
 function cleanPressRetry(value: Record<string, unknown>): Record<string, unknown> | undefined {
   const { line, operationId, readsStarted, readsAdmitted, proofReads } = value;
   if (
-    Object.keys(value).length !== 14 ||
+    Object.keys(value).length !== 15 ||
     typeof line !== 'number' ||
     !Number.isSafeInteger(line) ||
     line <= 0 ||
@@ -60,7 +61,7 @@ function cleanPressRetry(value: Record<string, unknown>): Record<string, unknown
     typeof readsStarted !== 'number' ||
     !Number.isSafeInteger(readsStarted) ||
     readsStarted < 0 ||
-    readsStarted > PRESS_RETRY_READS ||
+    readsStarted > PRESS_RETRY_READS + (value.confirmingRead === true ? 1 : 0) ||
     typeof readsAdmitted !== 'number' ||
     !Number.isSafeInteger(readsAdmitted) ||
     readsAdmitted < 0 ||
@@ -74,9 +75,14 @@ function cleanPressRetry(value: Record<string, unknown>): Record<string, unknown
     !PRESS_RETRY_OUTCOMES.includes(value.outcome as never) ||
     !PRESS_DISPOSITIONS.includes(value.firstDisposition as never) ||
     value.networkIdle !== 'unknown' ||
-    !['screenChanged', 'targetChanged', 'initialUnchanged', 'initialDialog', 'readOverran'].every(
-      (key) => typeof value[key] === 'boolean',
-    )
+    ![
+      'screenChanged',
+      'targetChanged',
+      'initialUnchanged',
+      'initialDialog',
+      'readOverran',
+      'confirmingRead',
+    ].every((key) => typeof value[key] === 'boolean')
   )
     return;
   const clean = {
@@ -92,6 +98,7 @@ function cleanPressRetry(value: Record<string, unknown>): Record<string, unknown
     initialUnchanged: value.initialUnchanged,
     initialDialog: value.initialDialog,
     readOverran: value.readOverran,
+    confirmingRead: value.confirmingRead,
     firstDisposition: value.firstDisposition,
     networkIdle: 'unknown',
   };

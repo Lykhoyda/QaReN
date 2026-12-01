@@ -1386,12 +1386,18 @@ live frame equals that owner's frame; the tap goes to the unchanged point. A lat
 screen change cannot turn a proven no-mutation refusal into a passing action.
 
 For a planned Tap whose first readback leaves its effect unproven, QaReN can
-observe the screen for up to four seconds and eight extra captures within the
-remaining run budget. The generic path sends one Tap request. This includes a
+observe the screen for up to four seconds and eight extra captures, plus in the
+case below one confirming capture, within the remaining run budget. The generic
+path sends one Tap request. This includes a
 runner refusal that proved the target moved before it tapped. If the Tap could
 have taken effect, two consecutive observations of the immediate next plan
 item's marker can pass the original Tap with “The planned transition appeared
-after the first readback.” The marker can be a newly visible literal Check or
+after the first readback.” When the window's last capture is the first of
+those two observations, one more capture at the same 500 ms spacing can complete
+the pair. It must finish within six seconds of the window's start (the
+post-action settle budget) and within the remaining run budget. Unlike a capture
+inside the window, it never passes the Tap on an unplanned system dialog: that
+ends the Tap as described below. The marker can be a newly visible literal Check or
 quoted Wait, an eligible exact native testID for a quoted Tap or Fill, or a
 stable planned system dialog with positive app-process continuity. The next
 item takes its own observation and runs independently. A proven Tap, or a Tap
@@ -1409,7 +1415,8 @@ block, the retried step reports that detail after
 `the login block did not pass:`. The receipt records whether the first action
 could have taken effect or the runner confirmed it never sent the action. Review the evidence before deciding whether the action
 took effect. The `press-retry` diagnostic contains closed outcomes, counts,
-and evidence flags. Network idle is recorded as unknown.
+and evidence flags; `confirmingRead` records whether the capture after the
+window started. Network idle is recorded as unknown.
 
 For an iOS native-backed button outside an alert, not reported selected, inside
 a scroll container no taller than three times the target's height and with a visible enabled button

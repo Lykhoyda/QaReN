@@ -8,7 +8,9 @@ import { CaptureDeadline, captureScreen } from '../../../dist/qa/capture.js';
 import { NativeSnapshotIncomplete } from '../../../dist/qa/private-input.js';
 import { RunInputs, withInputs } from '../../../dist/qa/inputs.js';
 import { cleanDiagnostic } from '../../../dist/qa/diagnostics.js';
+import * as pressRetry from '../../../dist/qa/press-retry.js';
 import { pressRetryDetail } from '../../../dist/qa/press-retry.js';
+import { SETTLE_DEFAULT_BUDGET_MS } from '../../../dist/lifecycle/settle.js';
 import type { LedgerRow } from '../../../dist/qa/ledger.js';
 import { HandlerError } from '../../../dist/qa/adapt.js';
 import { attested } from './platform-presence-fixtures.ts';
@@ -488,6 +490,7 @@ const diagnostic = {
   initialUnchanged: true,
   initialDialog: false,
   readOverran: false,
+  confirmingRead: false,
   firstDisposition: 'possible',
   networkIdle: 'unknown',
 };
@@ -499,6 +502,8 @@ test('H6 diagnostic is closed and eligible without runtime inputs', () => {
     { operationId: 0 },
     { readsStarted: 1.5 },
     { readsStarted: 9 },
+    { readsStarted: 10, readsAdmitted: 9, confirmingRead: true },
+    { confirmingRead: 'true' },
     { readsAdmitted: 4 },
     { proofReads: 1 },
     { initialDialog: 'false' },
@@ -507,6 +512,10 @@ test('H6 diagnostic is closed and eligible without runtime inputs', () => {
     { extra: 'rejected' },
   ])
     assert.equal(cleanDiagnostic({ ...diagnostic, ...invalid }), undefined);
+  const confirmed = { ...diagnostic, readsStarted: 9, readsAdmitted: 9, confirmingRead: true };
+  assert.deepEqual(cleanDiagnostic(confirmed), confirmed);
+  const { confirmingRead: _omitted, ...legacy } = diagnostic;
+  assert.equal(cleanDiagnostic(legacy), undefined);
   const wire: string[] = [];
   createWriter((line) => wire.push(line), 'press-test').diagnostic(diagnostic);
   assert.ok(wire.some((line) => line.includes('"press-retry"')));
@@ -783,3 +792,344 @@ for (const arrives of [true, false]) {
     );
   });
 }
+
+// AI-567 follow-up: one confirming read after the window when its last read cast the first vote.
+const drafts = (count: number) => Array.from({ length: count }, () => draft);
+const lastSlot = (confirm: () => Screen) => [draft, draft, ...drafts(7), review, confirm];
+const windowReads = [0, 500, 1000, 1500, 2000, 2500, 3000, 3500];
+
+for (const [platform, result] of [
+  ['ios', ios],
+  ['android', android],
+] as const) {
+  test(`C1 ${platform} a last-slot first vote is confirmed by one read after the window`, async () => {
+    const f = queued(lastSlot(review), result);
+    f.deps.platform = platform;
+    const ledger = await runPlan(plan(), f.deps);
+    assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger.failure));
+    assert.deepEqual(f.sends, ['@old']);
+    assert.equal(f.deliveries(), 1);
+    assert.deepEqual(
+      f.rows.map(({ attempt, outcome }) => [attempt, outcome]),
+      [
+        [1, 'pass'],
+        [1, 'pass'],
+      ],
+    );
+    assert.equal(ledger.steps[0].reason, late);
+    // Two captures before the window, eight in it, one confirming read, then the Check's own capture.
+    assert.deepEqual(f.reads.slice(2, 11), [...windowReads, 4000]);
+    assert.equal(f.reads.length, 12);
+    assert.equal(f.events.length, 1);
+    assert.deepEqual(
+      {
+        outcome: f.events[0].outcome,
+        readsStarted: f.events[0].readsStarted,
+        readsAdmitted: f.events[0].readsAdmitted,
+        proofReads: f.events[0].proofReads,
+        confirmingRead: f.events[0].confirmingRead,
+        readOverran: f.events[0].readOverran,
+      },
+      {
+        outcome: 'passed-late',
+        readsStarted: 9,
+        readsAdmitted: 9,
+        proofReads: 2,
+        confirmingRead: true,
+        readOverran: false,
+      },
+    );
+    assert.deepEqual(cleanDiagnostic(f.events[0]), f.events[0]);
+  });
+}
+
+// 300 ms reads: the window (600-4600) ends on a full pause. 330 ms reads: the pause after the vote is
+// cut at the window end (4660) and the confirming read waits the rest of the 500 ms (until 4810).
+for (const [ms, starts] of [
+  [300, [0, 300, 600, 1400, 2200, 3000, 3800, 4600, 4900]],
+  [330, [0, 330, 660, 1490, 2320, 3150, 3980, 4810, 5140]],
+] as const) {
+  test(`C1 ${ms} ms reads end the window by time and keep the 500 ms cadence for the confirming read`, async () => {
+    const screens = [draft, draft, draft, draft, draft, draft, review, review];
+    const f = rig((index) => screens[Math.min(index, screens.length - 1)]());
+    const read = f.deps.captureScreen;
+    f.deps.captureScreen = async (options) => {
+      const screen = await read(options);
+      f.advance(ms);
+      return screen;
+    };
+    const ledger = await runPlan(plan(), f.deps);
+    assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger.failure));
+    assert.deepEqual(f.sends, ['@old']);
+    assert.deepEqual(f.reads, starts);
+    assert.equal(f.events[0].readsStarted, 6);
+    assert.equal(f.events[0].confirmingRead, true);
+  });
+}
+
+test('C1 the confirming limit is the settle budget and leaves room after the window', () => {
+  // A namespace read keeps the file loadable on a build without the constant.
+  const limit = (pressRetry as Record<string, unknown>).PRESS_RETRY_CONFIRM_LIMIT_MS;
+  assert.equal(limit, SETTLE_DEFAULT_BUDGET_MS);
+  assert.ok((limit as number) > pressRetry.PRESS_RETRY_WINDOW_MS + pressRetry.PRESS_RETRY_POLL_MS);
+});
+
+for (const [name, confirm, expected] of [
+  ['the old screen', draft, 'press-retry-screen-changed'],
+  ['a different screen', () => page('Interrupted', 'save', '@wrong'), 'press-retry-screen-changed'],
+  ['an unplanned system dialog', () => prompt('Allow access', 123), 'press-retry-screen-changed'],
+  ['a replaced target', () => page('Draft', 'copy', '@wrong'), 'press-retry-target-changed'],
+] as const) {
+  test(`C2 a confirming read that shows ${name} keeps the refusal and reads once`, async () => {
+    // A build that took more than one read after the window would reach the later Review reads.
+    const f = queued([...lastSlot(confirm), review, review]);
+    const ledger = await runPlan(plan(), f.deps);
+    assert.equal(ledger.verdict, 'FAIL');
+    assert.equal(ledger.failure?.subreason, expected);
+    assert.equal(ledger.failure?.seen, pressRetryDetail(expected, 'possible'));
+    assert.deepEqual(f.sends, ['@old']);
+    assert.deepEqual(f.actions, []);
+    assert.deepEqual(
+      f.rows.map(({ attempt, outcome }) => [attempt, outcome]),
+      [[1, 'fail']],
+    );
+    assert.deepEqual(f.reads.slice(2), [...windowReads, 4000]);
+    assert.equal(f.events[0].outcome, expected);
+    assert.equal(f.events[0].readsStarted, 9);
+    assert.equal(f.events[0].proofReads, 0);
+    assert.equal(f.events[0].confirmingRead, true);
+  });
+}
+
+for (const [name, failure] of [
+  ['incomplete', () => new NativeSnapshotIncomplete(0, ['unattested'])],
+  ['overrun', () => new CaptureDeadline()],
+] as const) {
+  test(`C2 an ${name} confirming read keeps the refusal and withholds media`, async () => {
+    const f = queued(
+      lastSlot(() => {
+        throw failure();
+      }),
+    );
+    const ledger = await runPlan(plan(), f.deps);
+    assert.equal(ledger.verdict, 'FAIL');
+    assert.equal(ledger.failure?.subreason, 'press-retry-screen-changed');
+    assert.deepEqual(f.sends, ['@old']);
+    assert.equal(f.reads.length, 11);
+    assert.equal(f.events[0].confirmingRead, true);
+    assert.equal(f.events[0].readsStarted, 9);
+    assert.equal(f.events[0].readsAdmitted, 8);
+    assert.equal(f.events[0].proofReads, 0);
+    assert.equal(f.events[0].readOverran, name === 'overrun');
+    assert.equal(ledger.videoPublication, 'unknown');
+  });
+}
+
+test('C2 a confirming read that returns after the settle budget cannot confirm', async () => {
+  const f = queued(lastSlot(review));
+  const read = f.deps.captureScreen;
+  f.deps.captureScreen = async (options) => {
+    const index = f.reads.length;
+    const screen = await read(options);
+    // Window opens at 0; the confirming read starts at 4000 and its result lands at 6000.
+    if (index === 10) f.advance(2000);
+    return screen;
+  };
+  const ledger = await runPlan(plan(), f.deps);
+  assert.equal(ledger.verdict, 'FAIL');
+  assert.equal(ledger.failure?.subreason, 'press-retry-screen-changed');
+  assert.deepEqual(f.sends, ['@old']);
+  assert.equal(f.events[0].readOverran, true);
+  assert.equal(f.events[0].confirmingRead, true);
+});
+
+for (const [name, screens, verdict, reads] of [
+  ['an earlier first vote without a second', [...drafts(6), review, draft], 'FAIL', 8],
+  ['two in-window votes', [...drafts(6), review, review], 'PASS', 8],
+  ['no vote', drafts(8), 'FAIL', 8],
+] as const) {
+  test(`C3 ${name} takes no confirming read`, async () => {
+    const f = queued([draft, draft, ...screens, review, review]);
+    const ledger = await runPlan(plan(), f.deps);
+    assert.equal(ledger.verdict, verdict);
+    assert.deepEqual(f.sends, ['@old']);
+    assert.deepEqual(f.reads.slice(2, 2 + reads), windowReads.slice(0, reads));
+    assert.equal(f.events[0].readsStarted, reads);
+    assert.equal(f.events[0].confirmingRead, false);
+    if (verdict === 'FAIL') assert.equal(f.reads.length, 2 + reads);
+  });
+}
+
+for (const [deadline, verdict] of [
+  [4000, 'FAIL'],
+  [3600, 'FAIL'],
+  [4001, 'PASS'],
+] as const) {
+  test(`C4 a walk deadline at ${deadline} ms bounds the confirming read`, async () => {
+    const f = queued(lastSlot(review));
+    f.deps.walkDeadlineMs = deadline;
+    let slept = 0;
+    const sleep = f.deps.sleep;
+    f.deps.sleep = async (ms) => {
+      slept += ms;
+      await sleep(ms);
+    };
+    const ledger = await runPlan(plan(), f.deps);
+    if (verdict === 'FAIL') assert.equal(slept, 3500);
+    assert.equal(ledger.verdict, verdict);
+    assert.deepEqual(f.sends, ['@old']);
+    assert.equal(f.events[0].confirmingRead, verdict === 'PASS');
+    assert.equal(f.reads.length, verdict === 'PASS' ? 12 : 10);
+    if (verdict === 'FAIL') {
+      assert.equal(ledger.failure?.subreason, 'press-retry-screen-changed');
+      assert.equal(f.events[0].proofReads, 1);
+    }
+  });
+}
+
+test('C4 an iOS planned Dialog first seen in the last slot is confirmed and then acts once', async () => {
+  const pid = 123;
+  const app = () => ({ ...draft(), appProcessIdentifier: pid });
+  const f = queued([app, app, ...Array(7).fill(app), () => prompt('Allow access', pid)]);
+  const ledger = await runPlan(plan(`${save}\n2. Dismiss the system dialog`), f.deps);
+  assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger.failure));
+  assert.deepEqual(f.sends, ['@old']);
+  assert.equal(f.actions.filter((action) => action.startsWith('dialog ')).length, 1);
+  assert.equal(f.events[0].confirmingRead, true);
+});
+
+test('C5 a read that cannot start at the window end still leaves the confirming read', async () => {
+  // The voting read ends at 4099, so its full 500 ms pause stops 1 ms short of the window end (4600).
+  // The loop top sees 4599 and the capture sees 4600: the old early exit skipped the confirming read.
+  const screens = [draft, draft, draft, draft, draft, draft, review, review];
+  let tick = false;
+  const f = rig((index) => screens[Math.min(index, screens.length - 1)]());
+  let time = 0;
+  f.deps.now = () => (tick ? time++ : time);
+  f.deps.sleep = async (ms) => {
+    time += ms;
+    if (f.reads.length === 7) tick = true;
+  };
+  f.deps.captureScreen = async () => {
+    const index = f.reads.length;
+    f.reads.push(time);
+    const screen = screens[Math.min(index, screens.length - 1)]();
+    time += index === 6 ? 299 : 300;
+    return screen;
+  };
+  const ledger = await runPlan(plan(), f.deps);
+  assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger.failure));
+  assert.deepEqual(f.sends, ['@old']);
+  assert.equal(f.events[0].confirmingRead, true);
+  assert.equal(f.events[0].readsStarted, 6);
+});
+
+// 300 ms reads: the voting read ends at 4100 and the pause aimed at the window end (4600) wakes at 4599.
+function earlyWake(screens: (() => Screen)[]) {
+  const f = queued(screens);
+  const read = f.deps.captureScreen;
+  f.deps.captureScreen = async (options) => {
+    const screen = await read(options);
+    f.advance(300);
+    return screen;
+  };
+  let woke = false;
+  const sleep = f.deps.sleep;
+  f.deps.sleep = async (ms) => {
+    await sleep(ms);
+    if (!woke && f.deps.now() === 4600) {
+      woke = true;
+      f.advance(-1);
+    }
+  };
+  return f;
+}
+
+test('C6 a pause aimed at the window end that wakes early still leaves the confirming read', async () => {
+  const f = earlyWake([draft, draft, draft, draft, draft, draft, review, review]);
+  const ledger = await runPlan(plan(), f.deps);
+  assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger.failure));
+  assert.deepEqual(f.sends, ['@old']);
+  assert.deepEqual(f.reads, [0, 300, 600, 1400, 2200, 3000, 3800, 4600, 4900]);
+  const { outcome, readsStarted, readsAdmitted, confirmingRead, readOverran } = f.events[0];
+  assert.deepEqual(
+    { outcome, readsStarted, readsAdmitted, confirmingRead, readOverran },
+    {
+      outcome: 'passed-late',
+      readsStarted: 6,
+      readsAdmitted: 6,
+      confirmingRead: true,
+      readOverran: false,
+    },
+  );
+});
+
+test('C7 a pause aimed at the window end that wakes early ends a window without a vote on time', async () => {
+  const f = earlyWake(drafts(8));
+  const ledger = await runPlan(plan(), f.deps);
+  assert.equal(ledger.verdict, 'FAIL');
+  assert.equal(ledger.failure?.subreason, 'press-retry-no-effect');
+  assert.deepEqual(f.sends, ['@old']);
+  assert.deepEqual(f.reads, [0, 300, 600, 1400, 2200, 3000, 3800]);
+  assert.equal(f.events[0].readOverran, false);
+  assert.equal(f.events[0].readsStarted, 5);
+  assert.equal(f.events[0].readsAdmitted, 5);
+  assert.notEqual(ledger.videoPublication, 'unknown');
+});
+
+test('C2 a process change on the confirming read ends as process-ended', async () => {
+  const app = (screen: () => Screen, pid: number) => () => ({
+    ...screen(),
+    appProcessIdentifier: pid,
+  });
+  const f = queued([
+    app(draft, 123),
+    app(draft, 123),
+    ...Array(7).fill(app(draft, 123)),
+    app(review, 123),
+    app(review, 456),
+  ]);
+  f.deps.appProcess = { expected: 123 };
+  const ledger = await runPlan(plan(), f.deps);
+  assert.equal(ledger.verdict, 'FAIL');
+  assert.match(ledger.failure?.seen ?? '', /APP_PROCESS_CHANGED/);
+  assert.deepEqual(f.sends, ['@old']);
+  assert.deepEqual(f.actions, []);
+  assert.equal(f.events[0].outcome, 'process-ended');
+  assert.equal(f.events[0].confirmingRead, true);
+  assert.equal(f.events[0].readsAdmitted, 8);
+});
+
+test('C2 a RedBox on the confirming read refuses without a dismissal', async () => {
+  const overlay = (): Screen => ({
+    ...page('Error', 'dismiss', '@dismiss'),
+    front: 'dev-redbox',
+    devError: { variant: 'redbox', dismissRef: '@dismiss' },
+  });
+  const f = queued(lastSlot(overlay));
+  const result = await walkBlock(plan()[0], f.deps);
+  assert.equal(result.block.outcome, 'fail');
+  assert.equal(result.refusal?.code, 'DEV_REDBOX_ACTION_UNCERTAIN');
+  assert.deepEqual(f.sends, ['@old']);
+  assert.deepEqual(f.actions, []);
+  assert.equal(f.events[0].outcome, 'capture-refused');
+  assert.equal(f.events[0].confirmingRead, true);
+});
+
+test('C2 a stop during the confirming pause preempts the decision', async () => {
+  const f = queued(lastSlot(review));
+  let cancelled = false;
+  let sleeps = 0;
+  const sleep = f.deps.sleep;
+  f.deps.cancelled = () => cancelled;
+  f.deps.sleep = async (ms) => {
+    await sleep(ms);
+    // Seven pauses inside the window, then the confirming pause.
+    if (++sleeps === 8) cancelled = true;
+  };
+  const result = await runPlan(plan(), f.deps);
+  assert.match(result.failure?.seen ?? '', /RUN_CANCELLED/);
+  assert.deepEqual(f.sends, ['@old']);
+  assert.deepEqual(f.events, []);
+  assert.equal(f.reads.length, 10);
+});
