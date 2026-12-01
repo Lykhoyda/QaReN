@@ -263,6 +263,9 @@ interface ReaderRelaunch {
 let readerRelaunch: ReaderRelaunch | undefined;
 let readerRelaunchCompletedAt = -Infinity;
 let readerRelaunchState: FastRunnerState | null = null;
+// The runner whose snapshot fed the ref map, and the containment restart recovery already counted.
+let refsRunnerState: FastRunnerState | null = null;
+let adoptedRelaunchState: FastRunnerState | null = null;
 let readerRelaunchTiming: TimingContext | undefined;
 
 export function observeRunnerRelaunches(timing: TimingContext | undefined): void {
@@ -366,6 +369,8 @@ export function _setFastRunnerStateForTest(state: FastRunnerState | null): void 
   lastRunnerPostMortem = null;
   readerRelaunch = undefined;
   readerRelaunchState = null;
+  refsRunnerState = null;
+  adoptedRelaunchState = null;
   readerRelaunchCompletedAt = -Infinity;
   relaunchCapturePending = false;
 }
@@ -2157,7 +2162,10 @@ async function postCommand(
   return (await postCommandWithRecovery(body, qaContext)).resp;
 }
 
-async function reapAndRelaunchFastRunner(state: FastRunnerState): Promise<RunnerPostMortem> {
+async function reapAndRelaunchFastRunner(
+  state: Pick<FastRunnerState, 'deviceId' | 'bundleId'>,
+  reapDisposition: 'reaped' | 'already-absent' = 'reaped',
+): Promise<RunnerPostMortem> {
   poisonReap ??= (async () => {
     relaunchCapturePending = true;
     await reapStaleFastRunner();
@@ -2173,7 +2181,7 @@ async function reapAndRelaunchFastRunner(state: FastRunnerState): Promise<Runner
       outcome: 'ok',
       at: timingStarted,
       relaunch: 'attempted',
-      reapDisposition: 'reaped',
+      reapDisposition,
     });
     try {
       await ensureFastRunner(state.deviceId, state.bundleId, {
@@ -2211,12 +2219,78 @@ async function reapAndRelaunchFastRunner(state: FastRunnerState): Promise<Runner
         at: timing?.now() ?? 0,
         ms: readerRelaunch.ms,
         relaunch: readerRelaunch.outcome,
-        reapDisposition: 'reaped',
+        reapDisposition,
       });
     }
     return postMortem;
   })();
   return poisonReap;
+}
+
+// A QA step that sent nothing found the runner not answering. Probes it; with `relaunch`, a runner that
+// stopped (never one refused for its identity, version or credential) gets the one bounded attach-only
+// start that a timeout containment uses, under the same single-flight guard.
+export async function recoverDownFastRunner(
+  deviceId: string,
+  bundleId: string,
+  relaunch: boolean,
+): Promise<'alive' | 'relaunched' | 'down'> {
+  // A timeout containment owns the runner until its own reap and relaunch have finished: wait for
+  // that one bounded relaunch (READY window), then judge the runner it left.
+  const owned = poisonReap;
+  const stateBefore = runnerState;
+  if (owned) {
+    try {
+      await owned;
+    } catch (error) {
+      if (isAbort(error)) throw error;
+    }
+  }
+  // Its reap is done; its own bookkeeping may still hold the poison for a tick. A new reap is not ours.
+  if (owned ? poisonReap !== null && poisonReap !== owned : runnerPoisoned) return 'down';
+  const first = await probeFastRunnerLivenessDetailed();
+  // A runner that answers is not down. One that answers for another identity, version or
+  // credential is not QaReN's to restart (a relaunch cannot fix it and could end another driver's
+  // runner): the step's own failure stands, as it does for a live one.
+  if (first.liveness === 'alive') {
+    const ready = readerRelaunch?.outcome === 'ready';
+    const waitedFor = owned !== null && runnerState !== stateBefore && ready;
+    // A finished containment can leave the step holding refs from the old runner.
+    const finishedBefore =
+      owned === null &&
+      ready &&
+      runnerState !== null &&
+      runnerState === readerRelaunchState &&
+      refsRunnerState !== null &&
+      refsRunnerState !== runnerState &&
+      adoptedRelaunchState !== runnerState;
+    if (waitedFor || finishedBefore) {
+      adoptedRelaunchState = runnerState;
+      return 'relaunched';
+    }
+    return 'alive';
+  }
+  if (
+    first.liveness === 'stale' &&
+    (first.staleReason !== 'health' || first.healthDetail === 'http-4xx')
+  )
+    return 'alive';
+  if (!relaunch || runnerPoisoned || poisonReap) return 'down';
+  try {
+    await reapAndRelaunchFastRunner(
+      { deviceId, bundleId },
+      runnerState ? 'reaped' : 'already-absent',
+    );
+  } catch (error) {
+    if (isAbort(error)) throw error;
+    return 'down';
+  } finally {
+    if (poisonHolders === 0) poisonReap = null;
+  }
+  if (readerRelaunch?.outcome !== 'ready') return 'down';
+  // This start is counted by the caller now; a later question must not count it again.
+  adoptedRelaunchState = runnerState;
+  return 'relaunched';
 }
 
 async function containTypeTimeout(
@@ -2960,7 +3034,7 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
     };
     if (!Array.isArray(data.nodes)) return false;
     const flat = mapRunnerNodesToFlat(data.nodes);
-    updateRefMapFromFlat(flat, {
+    const outcome = updateRefMapFromFlat(flat, {
       ...(typeof data.snapshotGeneration === 'number'
         ? { snapshotGeneration: data.snapshotGeneration }
         : {}),
@@ -2968,6 +3042,7 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
         ? { keyboardVisible: data.keyboardVisible }
         : {}),
     });
+    if (outcome.applied) refsRunnerState = runnerState;
     if (!signature) return false;
     const refreshed = refreshRef(signature, flat);
     if (refreshed.kind === 'ambiguous') {
@@ -3298,6 +3373,7 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
               ? { keyboardVisible: data.keyboardVisible }
               : {}),
           });
+      if (outcome.applied) refsRunnerState = runnerState;
       const snapshotVerdict = buildSnapshotVerdict('qaren-ios-runner', flat.length, outcome);
       if (
         qaReadOnly &&
