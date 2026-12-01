@@ -1404,14 +1404,36 @@ fn run_inner(
                             driver_notes.push(format!("runner driver {pid} not persisted: {}", f.detail));
                         }
                     }
-                    None => driver_notes.push(format!(
-                        "runner driver {pid} is not a proven xcodebuild group leader for this simulator; not recorded"
-                    )),
+                    None => {
+                        if req.platform == Platform::Ios {
+                            // A surviving driver can still use the runner host.
+                            record.resources.runner_driver_unproven = true;
+                            if let Err(f) = record.save(runs_root) {
+                                driver_notes.push(format!("runner driver {pid} not persisted: {}", f.detail));
+                            }
+                        }
+                        driver_notes.push(format!(
+                            "runner driver {pid} is not a proven xcodebuild group leader for this simulator; not recorded"
+                        ));
+                    }
                 }
             })
         };
         for note in driver_notes {
             ctx.notes.push(("runner_driver".to_string(), note));
+        }
+        // A wire violation, or a core that ended without a result line, can hide a runner driver announcement.
+        if req.platform == Platform::Ios
+            && !outcome.announcements_complete
+            && !ctx.record.resources.runner_driver_unproven
+        {
+            ctx.record.resources.runner_driver_unproven = true;
+            if let Err(f) = ctx.save() {
+                ctx.notes.push((
+                    "runner_driver".to_string(),
+                    format!("unproven runner driver not persisted: {}", f.detail),
+                ));
+            }
         }
         // The core has ended: a refused target list may now be named for a Metro that is proven gone.
         // A look that proved nothing leaves the core's refusal and says what it found.
@@ -2589,6 +2611,7 @@ mod block_start_tests {
                 group_survived,
                 admitted: true,
                 first_step_start_ms: None,
+                announcements_complete: true,
             };
             assert_eq!(
                 springboard_scan_wait_seconds(&outcome),
@@ -2974,7 +2997,7 @@ fn teardown(
         outcomes.push(("runner_driver".to_string(), outcome));
     }
     if let Some(outcome) =
-        crate::commands::cleanup::cleanup_runner_host(ctx.runner, &mut ctx.record, &ctx.runs_root)
+        crate::commands::cleanup::cleanup_runner_host(ctx.runner, &mut ctx.record, &ctx.runs_root, !hold)
     {
         outcomes.push(("runner_host".to_string(), outcome));
     }
@@ -5813,7 +5836,7 @@ mod uncertain_ladder_tests {
             }
         }
         let outcome = if matches!(driver, Driver::HostStorageFailed) {
-            crate::commands::cleanup::cleanup_runner_host(&mut mock, &mut record, &save_root).unwrap()
+            crate::commands::cleanup::cleanup_runner_host(&mut mock, &mut record, &save_root, true).unwrap()
         } else {
             crate::commands::cleanup::cleanup_runner_drivers(&mut mock, &mut record, &save_root).unwrap()
         };

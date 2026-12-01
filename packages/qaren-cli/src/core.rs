@@ -1506,6 +1506,9 @@ pub struct CoreOutcome {
     // The child sent its admitted envelope: the bundle, dev overlays and any warm-lane first screen were proven.
     pub admitted: bool,
     pub first_step_start_ms: Option<u64>,
+    // The CLI read a result line and no wire contract violation, so it received every runner driver announcement
+    // the core wrote before its result.
+    pub announcements_complete: bool,
 }
 
 pub fn spawn_spec(
@@ -2749,6 +2752,7 @@ pub fn wait(
     }
     let admitted = inbox.admitted;
     let first_step_start_ms = inbox.first_step_start_ms;
+    let announcements_complete = inbox.violation.is_none() && inbox.result.is_some();
     let (ledger, verdict, failure) = interpret(inbox, exit, deadline_failure, killed_after_result);
     CoreOutcome {
         pid,
@@ -2759,6 +2763,7 @@ pub fn wait(
         group_survived,
         admitted,
         first_step_start_ms,
+        announcements_complete,
     }
 }
 
