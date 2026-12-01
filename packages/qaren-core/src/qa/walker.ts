@@ -172,8 +172,10 @@ import {
   FIXED_CONTROL_WORDS,
   OPT_IN_ASKED_AGAIN,
   completeCapture,
+  declinePressClosed,
   dismissCandidate,
   isDeclineLabel,
+  isDeclinePress,
   plannedSurface,
   optInDecision,
   optInShaped,
@@ -2138,12 +2140,23 @@ async function walkBlockScoped(
       if (
         opts.recover !== false &&
         block.items.some((item) => item.line === row.line && item.kind === 'press')
-      )
-        sequence.plannedPress = {
-          ...plannedSurface(latest, pressBase),
-          line: row.line,
-          ...(pressDispatch ? { record: pressDispatch } : {}),
-        };
+      ) {
+        // A decline that left its own read-back free of decline controls opened nothing to protect.
+        const closed = declinePressClosed(pressDispatch, latest);
+        sequence.plannedPress = closed
+          ? undefined
+          : {
+              ...plannedSurface(latest, pressBase),
+              line: row.line,
+              ...(pressDispatch ? { record: pressDispatch } : {}),
+            };
+        try {
+          if (isDeclinePress(pressDispatch))
+            deps.note?.(`decline-press=${JSON.stringify({ line: row.line, protected: !closed })}`);
+        } catch {
+          /* Diagnostics cannot change protection. */
+        }
+      }
     }
     rows.push(timed);
     deps.row(valueFree(timed));

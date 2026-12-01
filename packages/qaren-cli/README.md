@@ -5000,7 +5000,8 @@ and React capture with complete host structure proving the identified container
 absent can expire protection that way. Protection also lapses once a later planned
 item passes on its own complete capture with no decline control on screen; an interruption
 appearing after that point is eligible for bounded recovery. Until a later item
-passes, protection holds, so a screen the tap opens late stays protected, and a
+passes, protection holds, so a screen the tap opens late stays protected (except
+after a planned decline that armed no protection, below), and a
 later item passing while a decline control or a strict permission opt-in shape (below)
 is still on screen keeps it. After the
 lapse, a later step targeting the interruption still keeps it through the later-target
@@ -5013,13 +5014,25 @@ destination, even when it closes an identified modal. If that destination has no
 identifiable container, protection remains on, including against later sheets,
 until it lapses. When an identified destination is proven gone, later unsolicited
 sheets can be dismissed. Recovery's decline presses and login presses never arm it.
+A planned press on a decline control does not arm it either when its own read-back
+already meets the lapse rule above: the tapped label, read from the capture it was
+dispatched from and folded for case, spacing and apostrophes, is one of the decline
+labels recovery uses (`Close`, `Not now`, `Maybe later`, `Later`, `Skip`, `No thanks`,
+`Dismiss`, `Cancel`, `Don't allow`), and the read-back is a complete capture with the
+app in front, no decline control, no strict permission opt-in shape and no element
+carrying the tapped label in any spelling, offscreen or as text. Such a press closed what
+it was pressed on, so a cover that arrives after it, such as a promotion over the next
+screen or another opt-in, follows the ordinary rules below, and any earlier protection
+ends with it as it does after a later item's decline-free pass. A read-back that still
+shows a decline control or the tapped label, or is incomplete, arms protection as before.
 While protected, recovery dismisses no app screen except a strict permission opt-in
 (below): neither a looser opt-in shape, a screen absent at press readback, nor a newly
 identified modal proves independence from the planned tap. Any other opt-in arriving
-right after a planned tap, before a later item passes, must be answered explicitly by
-the plan. Opt-ins and intro sheets
-at launch, after login replay, after an identified destination departs, or after
-protection lapses remain eligible for bounded recovery.
+right after a planned tap that armed protection, before a later item passes, must be
+answered explicitly by the plan. Opt-ins and intro sheets
+at launch, after login replay, after an identified destination departs, after
+protection lapses, or after a planned decline that armed no protection remain eligible
+for bounded recovery.
 Outside protection, a permission opt-in shape labels an otherwise permitted
 one-decline dismissal as `screenClass: permission-opt-in`; it grants no extra dismissal.
 The shape has exactly two proven controls and no input: a soft decline and a visible,
@@ -5149,6 +5162,9 @@ or a guard change before dispatch records `not-dispatched`. A dismissal stays on
 the row through the step's retry. A no-candidate veto also reports
 each decline-labelled element's first failed predicate; press capability failures
 include the existing host association identity when available.
+`logs/core.log` also has `decline-press` for each passed planned press whose tapped
+label is a decline label: its plan `line` and whether it armed planned-press protection
+(`protected`). It is not written to `core-diagnostics.jsonl`.
 `presence-system-modal` reports an unrecognized SpringBoard modal's
 app state, alert/sheet counts and structural geometry and descendant counts.
 `system-dialog-stage` reports local dialog context failures. The structured events
