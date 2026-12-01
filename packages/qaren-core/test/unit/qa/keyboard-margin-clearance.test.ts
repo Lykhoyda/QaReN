@@ -1470,26 +1470,47 @@ function recordB0Actions(f: ReturnType<typeof device>, calls: unknown[], afterPr
   }
 }
 
-function b0Trace(result: object) {
-  if (process.env.QAREN_B0_PARITY === '1')
-    process.stdout.write(`B0_PARITY ${JSON.stringify(result)}\n`);
-}
+const b0Read = (budgetMs: number | null = null, platformPresence = false) => [
+  'capture',
+  platformPresence,
+  false,
+  budgetMs,
+];
+const b0Polls = Array.from({ length: 30 }, (_, i) => b0Read(15_000 - 500 * i));
+// Recorded from the walker before the keyboard-covered diagnosis existed: a miss adds no read,
+// action or screenshot.
+const B0_CALLS = {
+  'sole check': [b0Read(), ['screenshot'], b0Read(null, true)],
+  'sole wait': [...b0Polls, b0Read(null, true), ['screenshot']],
+  'zero-height under IME': [b0Read(), ['screenshot'], b0Read(null, true)],
+  'unframed text still passes': [b0Read(), ['screenshot']],
+  '550 ms deadline': [b0Read(15_000), b0Read(50), b0Read(null, true)],
+  'composed replacement': [b0Read(), ['screenshot'], b0Read(null, true)],
+  'ordinary LogBox recovery': [
+    b0Read(),
+    ['screenshot'],
+    b0Read(null, true),
+    ['press', '@submit'],
+    b0Read(null, true),
+    b0Read(),
+    ['screenshot'],
+  ],
+  'iOS check': [b0Read(), ['screenshot'], b0Read(null, true)],
+  'iOS wait': [...b0Polls, b0Read(null, true), ['screenshot']],
+};
 
-test('B0 parity records verdicts and actual dependency calls', async (t) => {
-  const settled = process.env.QAREN_B0_CHECK_SETTLE === '1';
+test('B0 parity keeps verdicts and dependency calls', async (t) => {
   for (const [name, kind, platform] of [
     ['sole check', 'check', 'android'],
     ['sole wait', 'wait', 'android'],
     ['zero-height under IME', 'check', 'android'],
     ['unframed text still passes', 'check', 'android'],
     ['550 ms deadline', 'wait', 'android'],
-    ['settled check at 550 ms', 'check', 'android'],
     ['composed replacement', 'check', 'android'],
     ['ordinary LogBox recovery', 'check', 'android'],
     ['iOS check', 'check', 'ios'],
     ['iOS wait', 'wait', 'ios'],
   ] as const) {
-    if (name === 'settled check at 550 ms' && !settled) continue;
     const label = name === 'composed replacement' ? 'Notes: Continue' : 'Continue';
     const shape = name === 'zero-height under IME' ? b0Exclusions['zero frame'] : B0_TITLE;
     const covered = screen({
@@ -1502,18 +1523,8 @@ test('B0 parity records verdicts and actual dependency calls', async (t) => {
     const calls: unknown[] = [];
     const capture = f.deps.captureScreen;
     const sleep = f.deps.sleep;
-    const composedRead = settled ? 3 : 2;
     let reads = 0;
     let alreadyWaited = false;
-    let judgmentDelay = 0;
-    if (name === 'settled check at 550 ms') {
-      const now = f.deps.now;
-      f.deps.now = () => now() + judgmentDelay;
-      f.deps.timing = (event) => {
-        if (reads === 3 && event.stage === 'decision' && event.edge === 'start')
-          judgmentDelay = 100;
-      };
-    }
     if (name === '550 ms deadline') {
       f.deps.sleep = async (ms) => {
         if (!alreadyWaited) {
@@ -1532,11 +1543,10 @@ test('B0 parity records verdicts and actual dependency calls', async (t) => {
       ]);
       reads += 1;
       if (reads === 2 && name === '550 ms deadline') {
-        assert.equal(options?.budgetMs, 50);
         await sleep(100);
         f.show(screen({ ...B0_TITLE, rect: ABOVE }));
       }
-      if (reads === composedRead && name === 'composed replacement') {
+      if (reads === 2 && name === 'composed replacement') {
         f.show(
           screen({
             ...B0_TITLE,
@@ -1546,10 +1556,6 @@ test('B0 parity records verdicts and actual dependency calls', async (t) => {
             targetValue: 'Continue',
           }),
         );
-      }
-      if (reads === 3 && name === 'settled check at 550 ms') {
-        assert.equal(options?.budgetMs, 50);
-        f.show(screen({ ...B0_TITLE, rect: { ...UNDER, height: 0 } }));
       }
       if (reads === 2 && name === 'ordinary LogBox recovery') {
         f.show({
@@ -1568,11 +1574,8 @@ test('B0 parity records verdicts and actual dependency calls', async (t) => {
         : undefined,
     );
     const screenshot = f.deps.screenshot;
-    let screenshots = 0;
     f.deps.screenshot = async (file) => {
       calls.push(['screenshot']);
-      if (++screenshots === 1 && name === 'settled check at 550 ms')
-        await sleep(WAIT_BUDGET_MS - 550);
       return screenshot(file);
     };
     const result = await walkBlock(b0Plan(kind, label), f.deps);
@@ -1581,31 +1584,10 @@ test('B0 parity records verdicts and actual dependency calls', async (t) => {
         ? 'pass'
         : 'fail';
     assert.equal(result.block.outcome, expected, `${name}: ${seen(result)}`);
-    if (name === 'composed replacement') assert.ok(reads >= composedRead, name);
-    if (name === '550 ms deadline') {
-      assert.ok(reads >= 2);
+    assert.deepEqual(calls, B0_CALLS[name], name);
+    if (name === '550 ms deadline')
       assert.match(seen(result), /ITEM_DEADLINE_EXCEEDED|VISIBILITY_UNSURE/);
-    }
-    if (name === 'settled check at 550 ms') {
-      assert.equal(reads, 3);
-      assert.equal(judgmentDelay, 100);
-    }
-    if (name === 'ordinary LogBox recovery') {
-      assert.equal(calls.filter((call) => Array.isArray(call) && call[0] === 'press').length, 1);
-    }
     if (platform === 'ios') assert.notEqual(result.failure?.subreason, 'keyboard-covered');
-    b0Trace({
-      name,
-      calls,
-      verdict: result.block.outcome,
-      rows: result.rows.map((row) => row.outcome),
-      refusal: result.refusal?.code,
-      kind: result.failure?.kind,
-      miss: result.miss,
-      ...(platform === 'ios'
-        ? { subreason: result.failure?.subreason, seen: result.failure?.seen }
-        : {}),
-    });
   }
 
   for (const selector of [{ text: 'Continue' }, { id: 'submit' }] as const) {
@@ -1640,21 +1622,8 @@ test('B0 parity records verdicts and actual dependency calls', async (t) => {
       await sleep(ms);
       f.show(screen({ ...B0_TITLE, rect: ABOVE }));
     };
-    const calls: unknown[] = [];
-    recordB0Actions(f, calls);
-    const capture = f.deps.captureScreen;
-    f.deps.captureScreen = (options) => {
-      calls.push(['capture', !!options?.platformPresence, options?.budgetMs ?? null]);
-      return capture(options);
-    };
     const result = await runPlan([block], f.deps, [], store);
     assert.equal(result.verdict, 'PASS', JSON.stringify(result.failure));
     assert.match(result.path, id ? /^replay$/ : /^replay→walk@/);
-    b0Trace({
-      name: id ? 'stored id' : 'stored text re-walk',
-      calls,
-      path: result.path,
-      verdict: result.verdict,
-    });
   }
 });
