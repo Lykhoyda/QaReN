@@ -5219,6 +5219,8 @@ async function walkBlockScoped(
           let within: NativeNode['rect'];
           let scrollNeedsReadback = false;
           let scrollError: string | undefined;
+          const keyboardAfterScroll = (phrase: string) =>
+            `${scrollError ? `${scrollError}; ` : ''}"${phrase}" stayed off screen after ${scrolled === 1 ? 'one scroll' : `${scrolled} scrolls`}; covered by keyboard`;
           let scrollPresenceRead = false;
           let keyboardMarginPresenceRead = false;
           // The target that settled after this attempt's keyboard dismissal; the tap goes to it or nowhere.
@@ -6018,7 +6020,7 @@ async function walkBlockScoped(
                       item,
                       attempt,
                       scrolled
-                        ? `"${item.target.phrase}" stayed off screen after one scroll; covered by keyboard`
+                        ? keyboardAfterScroll(item.target.phrase)
                         : `"${item.target.phrase}" was not pressed; covered by keyboard`,
                       before.screen,
                       await shoot(item),
@@ -6159,7 +6161,7 @@ async function walkBlockScoped(
                     item,
                     attempt,
                     keyboard
-                      ? `"${item.target.phrase}" stayed off screen after one scroll; covered by keyboard`
+                      ? keyboardAfterScroll(item.target.phrase)
                       : `${withheldDrag ? stayedCovered(item.target.phrase, withheldDrag) : `"${item.target.phrase}" ${OFF_SCREEN_AFTER_SCROLL}`}${namedCover}${cutterText(centreDiagnostic)}${unaskedLiveHit(item.kind, deps.platform, centreDiagnostic)}`,
                     before.screen,
                     await shoot(item),

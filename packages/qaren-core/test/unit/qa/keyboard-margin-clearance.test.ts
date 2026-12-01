@@ -1091,6 +1091,12 @@ for (const state of ['no focus', 'no hook', 'no focus after known-unsent scroll'
     assert.equal(result.block.outcome, 'fail');
     assert.equal(result.failure?.subreason, 'keyboard-covered');
     assert.match(seen(result), ANDROID_COVER_REFUSAL);
+    if (unsent)
+      assert.match(
+        seen(result),
+        /scroll was not dispatched; .*submit.* stayed off screen after one scroll/,
+      );
+    else assert.doesNotMatch(seen(result), /scroll was not dispatched/);
     assert.equal(result.failure?.suggestion, ANDROID_COVER_SUGGESTION);
     assert.deepEqual(androidActions(f), {
       scrolls: 1,
@@ -1132,6 +1138,29 @@ test('F7: two bring-into-view scrolls spend the scroll allowance', async () => {
   assert.equal(result.block.outcome, 'pass', seen(result));
   assert.deepEqual(androidActions(f), { scrolls: 2, helpers: 1, blurs: 1, presses: 1, backs: 0 });
   assert.equal(result.rows.at(-1)?.keyboardCleared, 'js');
+});
+
+test('F7: two spent scrolls with no focused input name both scrolls', async () => {
+  const f = androidDevice(screen({ android: true, rect: { ...UNDER, y: 860 }, list: true }));
+  f.deps.judge = scriptedJudge((questions) => ({ target_1: choice(questions.target_1) }));
+  f.deps.dismissAndroidKeyboard = async () => {
+    f.calls.push('helper');
+    return 'none';
+  };
+  const positions = [{ ...UNDER, y: 820 }, UNDER];
+  const scroll = f.deps.scroll;
+  f.deps.scroll = async (direction, context) => {
+    const result = await scroll(direction, context);
+    const rect = positions.shift();
+    assert.ok(rect, 'no additional clearance scroll');
+    f.show(screen({ android: true, rect, list: true, title: 'Further down' }));
+    return result;
+  };
+  const result = await walkBlock(parsePlan('1. Tap Continue\n').blocks![0], f.deps);
+  assert.equal(result.block.outcome, 'fail');
+  assert.equal(result.failure?.subreason, 'keyboard-covered');
+  assert.match(seen(result), /stayed off screen after 2 scrolls; covered by keyboard/);
+  assert.deepEqual(androidActions(f), { scrolls: 2, helpers: 1, blurs: 0, presses: 0, backs: 0 });
 });
 
 for (const edge of ['dispatch throws', 'settled read expires'] as const) {
