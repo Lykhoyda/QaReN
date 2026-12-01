@@ -936,6 +936,22 @@ extension QarenIosRunnerTests {
     app: XCUIApplication,
     options: SnapshotOptions
   ) -> SnapshotTraversalContext? {
+    if confirmsViewportWithTree, options.scope == nil, let frame = singleReadWindowFrame(app: app) {
+      guard let rootSnapshot = try? app.snapshot() else { return nil }
+      let windowFrame = rootSnapshot.children.first {
+        $0.elementType == .window && !$0.frame.isNull && !$0.frame.isEmpty
+      }?.frame
+      if windowFrame == frame {
+        return SnapshotTraversalContext(
+          queryRoot: app,
+          rootSnapshot: rootSnapshot,
+          viewport: frame,
+          viewportSource: .firstNonemptyWindow,
+          maxDepth: options.depth ?? Int.max
+        )
+      }
+    }
+
     let viewport = snapshotViewport(app: app)
     let queryRoot = options.scope.flatMap { findScopeElement(app: app, scope: $0) } ?? app
 
@@ -1017,6 +1033,14 @@ extension QarenIosRunnerTests {
       return (appFrame, .app)
     }
     return (.infinite, .unbounded)
+  }
+
+  private func singleReadWindowFrame(app: XCUIApplication) -> CGRect? {
+    for window in app.windows.allElementsBoundByIndex where window.exists {
+      let frame = window.frame
+      if !frame.isNull && !frame.isEmpty { return frame }
+    }
+    return nil
   }
 
   func aggregatedLabel(for snapshot: XCUIElementSnapshot, depth: Int = 0) -> String? {

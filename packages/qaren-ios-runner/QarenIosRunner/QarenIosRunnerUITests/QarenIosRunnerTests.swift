@@ -63,6 +63,11 @@ class QarenIosRunnerTests: XCTestCase {
   let maxRequestBytes = 2 * 1024 * 1024
   let maxSnapshotElements = 600
   let fastSnapshotLimit = 600
+#if os(iOS)
+  let confirmsViewportWithTree = true
+#else
+  let confirmsViewportWithTree = false
+#endif
   let mainThreadExecutionTimeout: TimeInterval = 30
   let appExistenceTimeout: TimeInterval = 30
   let retryCooldown: TimeInterval = 0.2
