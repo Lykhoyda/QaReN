@@ -14,13 +14,22 @@ import {
   _setFetchForTest,
 } from '../../../dist/runners/qaren-ios-runner-client.js';
 import {
+  REQUIRED_ANDROID_COMMANDS,
+  REQUIRED_ANDROID_FEATURES,
   REQUIRED_IOS_COMMANDS,
   REQUIRED_IOS_FEATURES,
   RUNNER_PROTOCOL_VERSION,
   getPluginVersion,
 } from '../../../dist/runners/protocol.js';
+import {
+  runAndroid,
+  _setAndroidRunnerStateForTest,
+  _setFetchForTest as setAndroidFetch,
+} from '../../../dist/runners/qaren-android-runner-client.js';
+import { join as projectScreen, type NativeNode } from '../../../dist/qa/screen.js';
 import { runInNewContext } from 'node:vm';
 import {
+  createDevicePressHandler,
   entryMismatchOf,
   extractMutationDisposition,
   performExactFill,
@@ -801,3 +810,132 @@ for (const [kind, plan, dispatches] of [
     assert.ok(!JSON.stringify(timing).includes('PRIVATE-'));
   });
 }
+
+test('AI-796 A1 refuses terminally through the action adapter and never calls runner dismissal', async () => {
+  const appId = 'qa.app';
+  const deviceId = 'qa-device';
+  const screenWithKeyboard = (keyboard: boolean, afterRefusal = false) => {
+    const nodes: NativeNode[] = [
+      { ref: '@app', type: 'Application', rect: { x: 0, y: 0, width: 400, height: 800 } },
+      {
+        ref: '@window',
+        type: 'Window',
+        parentIndex: 0,
+        rect: { x: 0, y: 0, width: 400, height: 800 },
+      },
+      {
+        ref: '@submit',
+        type: 'android.widget.Button',
+        identifier: 'submit',
+        label: 'Continue',
+        parentIndex: 1,
+        hittable: true,
+        rect: { x: 20, y: 650, width: 100, height: 48 },
+      },
+      ...(keyboard
+        ? [
+            {
+              ref: '@keyboard',
+              type: 'Keyboard',
+              parentIndex: 0,
+              rect: { x: 0, y: 500, width: 400, height: 300 },
+            },
+          ]
+        : []),
+      ...(afterRefusal
+        ? [
+            {
+              ref: '@next',
+              type: 'android.widget.Button',
+              identifier: 'next',
+              label: 'Next',
+              parentIndex: 1,
+              hittable: true,
+              rect: { x: 20, y: 100, width: 100, height: 48 },
+            },
+          ]
+        : []),
+    ];
+    return {
+      ...projectScreen(nodes, [], 'app', { native: 'complete', react: 'complete' }),
+      keyboardVisible: keyboard,
+    };
+  };
+  setActiveSessionInMemoryForTest({ name: 'qa', platform: 'android', appId, deviceId });
+  _setAndroidRunnerStateForTest({
+    schemaVersion: 1,
+    hostPort: 12345,
+    devicePort: 12345,
+    pid: process.pid,
+    deviceId,
+    bundleId: appId,
+    startedAt: '',
+    protocolVersion: RUNNER_PROTOCOL_VERSION,
+  });
+  const commands: string[] = [];
+  setAndroidFetch(async (url, init) => {
+    if (String(url).endsWith('/health'))
+      return Response.json({
+        ok: true,
+        protocolVersion: RUNNER_PROTOCOL_VERSION,
+        runnerVersion: getPluginVersion(),
+        commands: REQUIRED_ANDROID_COMMANDS,
+        capabilities: [...REQUIRED_ANDROID_FEATURES, 'QA_READ_ONLY_V1'],
+      });
+    const body = JSON.parse(String(init?.body));
+    commands.push(body.command);
+    return Response.json({ ok: true, data: {} });
+  });
+  updateRefMapFromFlat(
+    [
+      {
+        ref: '@submit',
+        type: 'android.widget.Button',
+        rect: { x: 20, y: 650, width: 100, height: 48 },
+      },
+    ] as never,
+    { snapshotGeneration: 1, keyboardVisible: false },
+  );
+  try {
+    const covered = screenWithKeyboard(true);
+    const f = walker(
+      [covered, covered, covered, screenWithKeyboard(false), screenWithKeyboard(false, true)],
+      scriptedJudge(() => assert.fail('literal only')),
+    );
+    f.deps.platform = 'android';
+    f.deps.dismissAndroidKeyboard = async (context) => {
+      context.authorize();
+      return 'js';
+    };
+    f.deps.dismissKeyboard = async (context) => {
+      await runAndroid({
+        command: 'dismissKeyboard',
+        bundleId: appId,
+        deviceId,
+        qaContext: context,
+      });
+      return 'native-control';
+    };
+    const handler = createDevicePressHandler(() => {
+      throw new Error('unexpected CDP action');
+    });
+    let calls = 0;
+    f.deps.press = (ref, qaContext, options) => {
+      calls++;
+      if (calls > 1) return Promise.resolve({ ok: true, proven: true });
+      return fixture().act(() => handler({ ...options, ref, qaContext }), false);
+    };
+    const result = await runPlan(parsePlan('1. Tap "submit"\n2. Tap "next"\n').blocks!, f.deps);
+    assert.deepEqual(commands, []);
+    assert.equal(result.verdict, 'FAIL');
+    assert.match(JSON.stringify(result.failure?.seen), /ACTION_CONTEXT_CHANGED/);
+    assert.equal(f.actions.length, 1);
+    assert.match(f.actions[0], /^scroll /);
+    assert.equal(calls, 1);
+  } finally {
+    clearRefMap();
+    resetActiveSessionInMemoryForTest();
+    _setAndroidRunnerStateForTest(null);
+    setAndroidFetch(fetch);
+  }
+});

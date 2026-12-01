@@ -54,6 +54,7 @@ import { MIN_SCROLL_BAND_HEIGHT } from '../domain/scroll-gesture.js';
 import { fillLabels, type Block, type Item, type Target } from './plan.js';
 import {
   type Element,
+  nativeTypeOf,
   type Screen,
   type NativeNode,
   type VisibilityBlockerDiagnostic,
@@ -350,7 +351,7 @@ export interface WalkerDeps {
   press(
     ref: string,
     context: QaDispatchContext,
-    options?: { requireLiveHit?: true; deferKeyboardDismissal?: true },
+    options?: { requireLiveHit?: true; deferKeyboardDismissal?: true; requireExactAndroid?: true },
   ): Promise<ActResult>;
   fill(
     ref: string,
@@ -383,6 +384,7 @@ export interface WalkerDeps {
   reactFocused?(testID: string): Promise<boolean>;
   // iOS only: hides a visible keyboard, native tier then JS tier; none when neither proved it hidden.
   dismissKeyboard?(context: QaDispatchContext): Promise<'native-control' | 'js' | 'none'>;
+  dismissAndroidKeyboard?(context: QaDispatchContext, screen: Screen): Promise<'js' | 'none'>;
   // iOS only: blur the focused input even when the native keyboard is hidden.
   blurFocusedInput?(context: QaDispatchContext): Promise<boolean>;
   // iOS only: Fill ladder rung 3, the input's change handler receives the whole value, then it is verified.
@@ -4394,6 +4396,7 @@ async function walkBlockScoped(
     let redecide: 'unused' | ResolutionError | 'spent' = 'unused';
     // Set by either keyboard clearance of a covered press; no scroll may follow it on this step.
     let keyboardClearedOnStep = false;
+    let androidClearance: Observation | 'spent' | undefined;
     lineRead = undefined;
     hiddenTried = false;
     hiddenTap = undefined;
@@ -5216,6 +5219,8 @@ async function walkBlockScoped(
           let within: NativeNode['rect'];
           let scrollNeedsReadback = false;
           let scrollError: string | undefined;
+          const keyboardAfterScroll = (phrase: string) =>
+            `${scrollError ? `${scrollError}; ` : ''}"${phrase}" stayed off screen after ${scrolled === 1 ? 'one scroll' : `${scrolled} scrolls`}; covered by keyboard`;
           let scrollPresenceRead = false;
           let keyboardMarginPresenceRead = false;
           // The target that settled after this attempt's keyboard dismissal; the tap goes to it or nowhere.
@@ -5764,17 +5769,38 @@ async function walkBlockScoped(
                     throw new EvidenceExpired(false);
                   const clearing = scrollOrigin === 'centre-covered' ? clearanceCoverage : null;
                   // A refused clearance drag moved nothing; an inferred iOS overlay goes to the live hit read, a keyboard to its clearance.
+                  const androidStillUnderKeyboard = (): boolean => {
+                    const target = refusedIdentity;
+                    if (
+                      deps.platform !== 'android' ||
+                      !deps.dismissAndroidKeyboard ||
+                      itemKeyboardAttempted ||
+                      before.screen.front !== 'app' ||
+                      before.screen.keyboardVisible !== true ||
+                      !target
+                    )
+                      return false;
+                    const bound = before.screen.elements.filter((e) => sameIdentity(e, target));
+                    if (bound.length !== 1 || bound[0].semantic?.visibility === 'unknown')
+                      return false;
+                    let facts: Readonly<CentreCoverageDiagnostic> | null = null;
+                    return (
+                      centreCovered(bound[0], before.screen, (value) => (facts = value)) &&
+                      insideKeyboard(facts)
+                    );
+                  };
                   if (
                     !result.ok &&
                     result.mutation === 'none' &&
                     item.kind === 'press' &&
-                    deps.platform === 'ios' &&
-                    (inferredOverlay(clearing) ||
-                      (deps.dismissKeyboard &&
-                        before.screen.keyboardVisible === true &&
-                        insideKeyboard(clearing) &&
-                        !itemKeyboardAttempted &&
-                        !keyboardAttempted))
+                    ((deps.platform === 'ios' &&
+                      (inferredOverlay(clearing) ||
+                        (deps.dismissKeyboard &&
+                          before.screen.keyboardVisible === true &&
+                          insideKeyboard(clearing) &&
+                          !itemKeyboardAttempted &&
+                          !keyboardAttempted))) ||
+                      androidStillUnderKeyboard())
                   ) {
                     scrollNeedsReadback = false;
                     continue;
@@ -5975,6 +6001,102 @@ async function walkBlockScoped(
               )
                 liveHit = overlay;
               else if (centreIsCovered && element !== undefined) {
+                if (
+                  (scrolled || withheldDrag) &&
+                  deps.platform === 'android' &&
+                  item.kind === 'press' &&
+                  insideKeyboard(centreDiagnostic)
+                ) {
+                  const prior = before.screen;
+                  const target = element;
+                  coverDecision(item, before, {
+                    predicate: centreDiagnostic,
+                    scrollOrigin,
+                    requestedDirection: scrollDirection,
+                    targetCentreChanged: centreChanged(element),
+                  });
+                  const refuseKeyboard = async () => {
+                    const failure = failed(
+                      item,
+                      attempt,
+                      scrolled
+                        ? keyboardAfterScroll(item.target.phrase)
+                        : `"${item.target.phrase}" was not pressed; covered by keyboard`,
+                      before.screen,
+                      await shoot(item),
+                      ref,
+                      false,
+                      'TARGET_NOT_FOUND',
+                    );
+                    if (failure.failure) {
+                      failure.failure.subreason = 'keyboard-covered';
+                      failure.failure.suggestion = KEYBOARD_COVER_SUGGESTION;
+                    }
+                    return failure;
+                  };
+                  if (
+                    itemKeyboardAttempted ||
+                    !deps.dismissAndroidKeyboard ||
+                    prior.front !== 'app' ||
+                    prior.keyboardVisible !== true ||
+                    !target.testID?.trim() ||
+                    !nativeTypeOf(target)?.trim() ||
+                    target.ref.startsWith('react:')
+                  ) {
+                    outcome = await refuseKeyboard();
+                    break;
+                  }
+                  itemKeyboardAttempted = true;
+                  androidClearance = 'spent';
+                  const dismissal: { via: 'js' | 'none' } = { via: 'none' };
+                  await mutate(item, before, 'dismiss-keyboard', async (context) => {
+                    dismissal.via = await deps.dismissAndroidKeyboard!(context, prior);
+                    return { ok: true, proven: false };
+                  });
+                  if (dismissal.via === 'none') {
+                    outcome = await refuseKeyboard();
+                    break;
+                  }
+                  const until = Math.min(itemDeadline ?? Infinity, deps.walkDeadlineMs ?? Infinity);
+                  if (until - deps.now() <= WAIT_POLL_MS) throw new EvidenceExpired(true);
+                  await pause(WAIT_POLL_MS);
+                  before = await captureOnce(item, false, false, 'resolve', until);
+                  const next = before.screen;
+                  const matches = next.elements.filter((candidate) =>
+                    sameIdentity(candidate, target),
+                  );
+                  const match = matches.length === 1 ? matches[0] : undefined;
+                  const rect = match && elementFrame(match);
+                  if (
+                    next.front !== 'app' ||
+                    alertPressEffect(prior, next) !== 'unchanged' ||
+                    alertPressEffect(next, prior) !== 'unchanged' ||
+                    !match ||
+                    !rect ||
+                    !Object.values(rect).every(Number.isFinite) ||
+                    rect.width <= 0 ||
+                    rect.height <= 0 ||
+                    match.ref.startsWith('react:')
+                  )
+                    throw new QaDispatchError('ACTION_CONTEXT_CHANGED');
+                  if (next.keyboardVisible !== false || next.keyboardFrame) {
+                    outcome = await refuseKeyboard();
+                    break;
+                  }
+                  keyboardCleared = 'js';
+                  keyboardClearedOnStep = true;
+                  if (centreCovered(match, next) || 'owner' in coverOwner(match, next)) {
+                    outcome = await marginScrollRefusal();
+                    break;
+                  }
+                  // Optional pixel comparison must not replace the settled read used by this press.
+                  pixelBaselineTaken = true;
+                  pixelBaseline = undefined;
+                  keyboardBound = { target, frame: frameKey(match)!, scrolled };
+                  androidClearance = before;
+                  initial = undefined;
+                  continue;
+                }
                 // After a scroll, a remaining cover keeps the existing refusal below, with its cover.
                 if (keyboardClearedOnStep && !scrolled && !withheldDrag) {
                   outcome = await marginScrollRefusal();
@@ -6039,7 +6161,7 @@ async function walkBlockScoped(
                     item,
                     attempt,
                     keyboard
-                      ? `"${item.target.phrase}" stayed off screen after one scroll; covered by keyboard`
+                      ? keyboardAfterScroll(item.target.phrase)
                       : `${withheldDrag ? stayedCovered(item.target.phrase, withheldDrag) : `"${item.target.phrase}" ${OFF_SCREEN_AFTER_SCROLL}`}${namedCover}${cutterText(centreDiagnostic)}${unaskedLiveHit(item.kind, deps.platform, centreDiagnostic)}`,
                     before.screen,
                     await shoot(item),
@@ -6228,6 +6350,14 @@ async function walkBlockScoped(
                   pressSelector =
                     exactSelector(item.target) ?? (element ? elementSelector(element) : undefined);
                   pressDispatch = pressRecord(before.screen, element);
+                  if (androidClearance) {
+                    if (androidClearance !== before)
+                      throw new QaDispatchError('ACTION_CONTEXT_CHANGED');
+                    return deps.press(ref!, context, {
+                      deferKeyboardDismissal: true,
+                      requireExactAndroid: true,
+                    });
+                  }
                   return liveHit
                     ? deps.press(ref!, context, { requireLiveHit: true })
                     : item.target.quoted !== undefined &&
@@ -6536,7 +6666,12 @@ async function walkBlockScoped(
               if (isAbort(error)) throw error;
               if (error instanceof EvidenceExpired && scrollNeedsReadback)
                 throw new QaDispatchError('ACTION_OUTCOME_UNCERTAIN', 'scroll-unverified');
-              if (pressMayHaveActed || !(error instanceof EvidenceExpired) || freshness-- <= 0)
+              if (
+                androidClearance ||
+                pressMayHaveActed ||
+                !(error instanceof EvidenceExpired) ||
+                freshness-- <= 0
+              )
                 throw error;
               metric('refresh', before);
               before = await captureBeforeDispatch();
@@ -6992,7 +7127,8 @@ async function walkBlockScoped(
       } catch (caught) {
         if (isAbort(caught)) throw caught;
         let error = caught instanceof CaptureDeadline ? new EvidenceExpired(true) : caught;
-        const pressTerminal = item.kind === 'press' && (pressMayHaveActed || pressReadbackStarted);
+        const pressTerminal =
+          item.kind === 'press' && (androidClearance || pressMayHaveActed || pressReadbackStarted);
         // Read before recovery captures again: the front this refusal was decided on.
         const refusedOnApp = latest.front === 'app';
         // A recovery probe that acts on nothing must not cost a polled step its retry budget.

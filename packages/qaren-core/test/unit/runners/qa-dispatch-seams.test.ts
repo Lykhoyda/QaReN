@@ -1456,3 +1456,55 @@ test('S5 an Android tap whose reply throws is dispatch-unconfirmed', async () =>
   assert.equal(context.authorizations, 1);
   assert.equal(reasonOf(context), 'dispatch-unconfirmed');
 });
+
+test('AI-796 A1 actual Android handler will not substitute coordinates for an exact press', async () => {
+  session('android');
+  updateRefMapFromFlat(
+    [
+      {
+        ref: '@named',
+        type: 'android.widget.Button',
+        identifier: 'submit',
+        rect: { x: 1, y: 1, width: 10, height: 10 },
+      },
+      {
+        ref: '@unnamed',
+        type: 'android.widget.Button',
+        rect: { x: 1, y: 12, width: 10, height: 10 },
+      },
+    ] as never,
+    { snapshotGeneration: 1, keyboardVisible: false },
+  );
+  const sends = androidRunner((body) => {
+    if (body.command === 'snapshot') return { ok: true, data: { nodes: [] } };
+    assert.equal(body.exactIdentifier, 'submit');
+    assert.equal(body.exactType, 'android.widget.Button');
+    return { ok: true, data: { tapped: true, keyboardShown: false } };
+  });
+  const press = createDevicePressHandler(() => {
+    throw new Error('no CDP press fallback');
+  });
+  const absent = new QaDispatchContext(10, () => 1);
+  await assert.rejects(
+    press({
+      ref: '@unnamed',
+      qaContext: absent,
+      requireExactAndroid: true,
+      deferKeyboardDismissal: true,
+    }),
+    /ACTION_CONTEXT_CHANGED/,
+  );
+  assert.equal(absent.authorizations, 0);
+  assert.throws(() => absent.assertComplete(), /ACTION_CONTEXT_CHANGED/);
+  assert.deepEqual(sends, []);
+  const exact = new QaDispatchContext(10, () => 1);
+  await press({
+    ref: '@named',
+    qaContext: exact,
+    requireExactAndroid: true,
+    deferKeyboardDismissal: true,
+  });
+  assert.equal(exact.authorizations, 1);
+  assert.equal(sends.filter((send) => send !== 'snapshot').length, 1);
+  assert.ok(sends.includes('tap'));
+});

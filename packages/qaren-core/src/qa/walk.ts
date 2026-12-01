@@ -1,3 +1,5 @@
+import { dismissAndroidKeyboardForQa } from './android-ime.js';
+import type { Screen } from './screen.js';
 import { routeWalkDiagnostic } from './diagnostics.js';
 import { androidStartGate } from './android-start-gate.js';
 import { androidStartSteps } from './android-start-steps.js';
@@ -1084,6 +1086,7 @@ export async function openSession(
     relaunched: (fromPid, toPid) => admittedSnapshots.runnerRelaunched(fromPid, toPid),
     note: log,
   });
+  const androidImeWorld = new WeakMap<Screen, number>();
   const deps: WalkerDeps = {
     platform,
     note: log,
@@ -1108,8 +1111,9 @@ export async function openSession(
     },
     captureScreen: (options) =>
       stop.track(() =>
-        boundedCapture(options?.budgetMs, () =>
-          captureScreen({
+        boundedCapture(options?.budgetMs, async () => {
+          const generation = cdp.helperWorldGeneration;
+          const screen = await captureScreen({
             appId,
             requirePrivateInputs: true,
             releaseApp: installed,
@@ -1129,8 +1133,15 @@ export async function openSession(
               ? async () => ({})
               : () =>
                   captureReact(options?.platformPresence === true || options?.typography === true),
-          }),
-        ),
+          });
+          if (
+            platform === 'android' &&
+            screen.captureCoverage?.react === 'complete' &&
+            generation === cdp.helperWorldGeneration
+          )
+            androidImeWorld.set(screen, generation);
+          return screen;
+        }),
       ),
     ...(platform === 'ios'
       ? {
@@ -1255,6 +1266,17 @@ export async function openSession(
       currentLine = start.line;
       emitStart(start);
     },
+    ...(platform === 'android' && !installed && resolveKeyboardGuard(process.env)
+      ? {
+          dismissAndroidKeyboard: (context: QaDispatchContext, screen: Screen) =>
+            stop.track(() => {
+              const generation = androidImeWorld.get(screen);
+              return generation === undefined
+                ? Promise.resolve('none' as const)
+                : dismissAndroidKeyboardForQa(cdp, generation, context, now);
+            }),
+        }
+      : {}),
     ...(platform === 'ios' && installed
       ? {
           appProcess: {},
