@@ -137,6 +137,7 @@ const UNCERTAIN_REASONS = [
   'keyboard-visible',
   'alert-blocked',
   'dispatch-unconfirmed',
+  'fill-delivery-unverified',
   'context-unverified',
   'deadline-expired',
   'scroll-unverified',

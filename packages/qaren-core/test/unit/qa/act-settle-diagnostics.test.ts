@@ -27,6 +27,7 @@ import {
   _setFetchForTest as setAndroidFetch,
 } from '../../../dist/runners/qaren-android-runner-client.js';
 import { join as projectScreen, type NativeNode } from '../../../dist/qa/screen.js';
+import { checkQaNativeOutcome } from '../../../dist/runners/qa-native-policy.js';
 import { runInNewContext } from 'node:vm';
 import {
   createDevicePressHandler,
@@ -47,6 +48,7 @@ import { AppProcessGoneError } from '../../../dist/qa/capture.js';
 import { runPlan, type ActResult } from '../../../dist/qa/walker.js';
 import { parsePlan } from '../../../dist/qa/plan.js';
 import { captureScreen } from '../../../dist/qa/capture.js';
+import { join } from '../../../dist/qa/screen.js';
 import * as liveHit from '../../../dist/qa/live-hit.js';
 import { nativeCapture } from './platform-presence-fixtures.ts';
 import { walker, scriptedJudge, screen, element } from './judgment-fixtures.ts';
@@ -336,6 +338,177 @@ test('act propagates app-exit errors unchanged without settle diagnostics', asyn
     (thrown) => thrown === error,
   );
   assert.deepEqual(f.logs, []);
+});
+
+for (const mutation of ['none', 'possible'] as const) {
+  test(`AI-765 dispatch attestation wins over the adapted Fill result: ${mutation}`, async () => {
+    const { act } = fixture();
+    const marked = join(
+      [{ ref: '@email', type: 'TextField', identifier: 'email', hittable: true }],
+      [{ testID: 'email', role: 'textinput', hostIndex: 0, inputHostIndices: [0] }],
+      'app',
+      { native: 'complete', react: 'complete' },
+      {
+        complete: true,
+        hosts: [
+          {
+            testID: 'email',
+            role: null,
+            roleSource: 'none',
+            capabilities: { fill: true },
+            oneTimeCode: true,
+          },
+        ],
+      },
+    );
+    const fake = walker(
+      [marked],
+      scriptedJudge(() => ({})),
+    );
+    let requests = 0;
+    fake.deps.fill = async (_ref, _text, context) => {
+      const adapted = await act(async () => {
+        context.authorize();
+        requests++;
+        checkQaNativeOutcome(context, 'NO_TEXT_INPUT_TARGET', {}, undefined, mutation);
+        assert.fail('the runner refusal must invalidate dispatch');
+      }, false);
+      assert.equal(adapted.mutation, 'possible');
+      return adapted;
+    };
+    const plan = parsePlan('1. Fill "email" with "synthetic"');
+    assert.ok(plan.blocks);
+    const result = await runPlan(plan.blocks, fake.deps);
+    assert.equal(requests, 1);
+    assert.equal(result.verdict, 'FAIL');
+    assert.match(
+      JSON.stringify(result.failure?.seen),
+      mutation === 'none' ? /TARGET_MOVED_BEFORE_DISPATCH/ : /ACTION_OUTCOME_UNCERTAIN/,
+    );
+    assert.equal(
+      result.failure?.subreason,
+      mutation === 'none' ? undefined : 'fill-delivery-unverified',
+    );
+  });
+}
+
+test('AI-765 expired pre-authorization Fill context never implies delivery', async () => {
+  const { act } = fixture();
+  const marked = join(
+    [{ ref: '@email', type: 'TextField', identifier: 'email', hittable: true }],
+    [{ testID: 'email', role: 'textinput', hostIndex: 0, inputHostIndices: [0] }],
+    'app',
+    { native: 'complete', react: 'complete' },
+    {
+      complete: true,
+      hosts: [
+        {
+          testID: 'email',
+          role: null,
+          roleSource: 'none',
+          capabilities: { fill: true },
+          oneTimeCode: true,
+        },
+      ],
+    },
+  );
+  const fake = walker(
+    [marked],
+    scriptedJudge(() => ({})),
+  );
+  fake.deps.fill = async (_ref, _text, context) => {
+    const adapted = await act(async () => context.refuse('EVIDENCE_EXPIRED'), false);
+    assert.equal(context.authorizations, 0);
+    assert.equal(adapted.mutation, 'possible');
+    return adapted;
+  };
+  const plan = parsePlan('1. Fill "email" with "synthetic"');
+  assert.ok(plan.blocks);
+  const result = await runPlan(plan.blocks, fake.deps);
+  assert.equal(result.verdict, 'FAIL');
+  assert.equal(result.failure?.subreason, undefined);
+});
+
+function fillGateBinding(ref: string, marked: boolean) {
+  return join(
+    [{ ref, type: 'android.widget.EditText', identifier: 'email', hittable: true }],
+    [{ testID: 'email', role: 'textinput', hostIndex: 0, inputHostIndices: [0] }],
+    'app',
+    { native: 'complete', react: 'complete' },
+    {
+      complete: true,
+      hosts: [
+        {
+          testID: 'email',
+          role: null,
+          roleSource: 'none',
+          capabilities: { fill: true },
+          ...(marked ? { oneTimeCode: true } : {}),
+        },
+      ],
+    },
+  );
+}
+
+for (const freshMarked of [false, true]) {
+  test(`AI-765 refresh after a no-send selects the first dispatch marker: ${freshMarked}`, async () => {
+    const { act } = fixture();
+    const before = fillGateBinding('@old', !freshMarked);
+    const fresh = fillGateBinding('@fresh', freshMarked);
+    const fake = walker(
+      [before],
+      scriptedJudge(() => ({})),
+    );
+    fake.deps.platform = 'android';
+    let attempts = 0;
+    const sends: Array<{ ref: string; singleDelivery?: true }> = [];
+    fake.deps.captureScreen = async () => (attempts === 0 ? before : fresh);
+    fake.deps.fill = async (ref, _text, context, _private, _protect, _retype, options) => {
+      if (++attempts === 1) {
+        assert.equal(ref, '@old');
+        const result = await act(async () => context.refuse('EVIDENCE_EXPIRED'), false);
+        assert.equal(context.authorizations, 0);
+        return result;
+      }
+      context.authorize();
+      sends.push({ ref, singleDelivery: options?.qaSingleDelivery });
+      return { ok: true, proven: true };
+    };
+    const plan = parsePlan('1. Fill "email" with "synthetic"');
+    assert.ok(plan.blocks);
+    const result = await runPlan(plan.blocks, fake.deps);
+    assert.equal(result.verdict, 'PASS', result.failure?.seen);
+    assert.equal(attempts, 2);
+    assert.deepEqual(sends, [{ ref: '@fresh', singleDelivery: freshMarked ? true : undefined }]);
+  });
+}
+
+test('AI-765 an authorized Android none keeps the first marker decision fixed', async () => {
+  const before = fillGateBinding('@email', false);
+  const later = fillGateBinding('@email', true);
+  const fake = walker(
+    [before],
+    scriptedJudge(() => ({})),
+  );
+  fake.deps.platform = 'android';
+  const flags: Array<true | undefined> = [];
+  fake.deps.captureScreen = async () => (flags.length ? later : before);
+  fake.deps.fill = async (_ref, _text, context, _private, _protect, _retype, options) => {
+    context.authorize();
+    flags.push(options?.qaSingleDelivery);
+    if (flags.length > 1) return { ok: true, proven: true };
+    return {
+      ok: false,
+      proven: false,
+      mutation: 'none',
+      error: 'TEXT_ENTRY_UNVERIFIED: unchanged',
+    };
+  };
+  const plan = parsePlan('1. Fill "email" with "synthetic"');
+  assert.ok(plan.blocks);
+  const result = await runPlan(plan.blocks, fake.deps);
+  assert.equal(result.verdict, 'PASS', result.failure?.seen);
+  assert.deepEqual(flags, [undefined, undefined]);
 });
 
 test('cancelled act does not dispatch or manufacture settle diagnostics', async () => {

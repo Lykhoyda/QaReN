@@ -3482,8 +3482,22 @@ for (const focused of [false, true]) {
     test(`unreadable handler entry stays unverified through ${focused ? 'proven focus' : 'tap fallback'} with any method ${anyMethod}`, async () => {
       const fake = app({
         type: MISMATCH,
-        ...(focused ? { initial: [submit], initialKeyboard: true, reactFocused: true } : {}),
+        ...(focused
+          ? {
+              initial: [submit],
+              initialKeyboard: true,
+              reactFocused: true,
+              hosts: [{ ...INNER, testID: 'qa-otp-code' }],
+            }
+          : {}),
       });
+      if (focused) {
+        const capture = fake.deps.captureScreen;
+        fake.deps.captureScreen = async (...args) => ({
+          ...(await capture(...args)),
+          reactHostEvidence: { complete: true, hosts: [{ ...INNER, testID: 'qa-otp-code' }] },
+        });
+      }
       const calls = ladder(fake, { ok: true, proven: false, evidence: 'unavailable' });
       const target = focused ? 'qa-otp-code' : 'qa-hidden-email';
       const markdown = `1. Fill "${target}" with "${EMAIL}"${anyMethod ? ' (any method)' : ''}\n`;
@@ -4032,4 +4046,77 @@ test('prefilled input comparison propagates an abort without sending the focus t
   };
   await assert.rejects(walkBlock(blocks(plan(EMAIL, INNER.testID, ''))[0], fake.deps), abort);
   assert.deepEqual(fake.log, ['capture']);
+});
+
+for (const marked of [false, true]) {
+  test(`AI-765 clear refusal leaves the first handler delivery eligible: marked ${marked}`, async () => {
+    const testID = 'qa-otp-code';
+    const fake = app({
+      initial: [submit],
+      initialKeyboard: true,
+      reactFocused: true,
+      hosts: [{ ...INNER, testID, ...(marked ? { oneTimeCode: true } : {}) }],
+    });
+    let focus = true;
+    fake.deps.reactFocused = async () => focus;
+    fake.deps.typeFocused = async (_ref, _text, _testID, context) => {
+      context.authorize();
+      focus = false;
+      return {
+        ok: false,
+        proven: false,
+        mutation: 'none',
+        error: 'TEXT_ENTRY_UNVERIFIED: The input could not be cleared; no text was entered.',
+      };
+    };
+    const calls = ladder(fake);
+    const result = await walkBlock(blocks(plan(EMAIL, testID, ''))[0], fake.deps);
+    assert.equal(result.block.outcome, 'pass');
+    assert.equal(result.rows[0].method, 'set-handler');
+    assert.deepEqual(calls, [{ testID, text: EMAIL, privateValue: false }]);
+    assert.deepEqual(fake.typed, []);
+  });
+}
+
+for (const focused of [false, true]) {
+  test(`AI-765 marked focused mismatch closes the handler route: ${focused}`, async () => {
+    const testID = focused ? 'qa-otp-code' : INNER.testID;
+    const fake = app({
+      type: MISMATCH,
+      hosts: [{ ...INNER, testID, oneTimeCode: true }],
+      ...(focused ? { initial: [submit], initialKeyboard: true, reactFocused: true } : {}),
+    });
+    const capture = fake.deps.captureScreen;
+    fake.deps.captureScreen = async (...args) => ({
+      ...(await capture(...args)),
+      reactHostEvidence: { complete: true, hosts: [{ ...INNER, testID, oneTimeCode: true }] },
+    });
+    const calls = ladder(fake);
+    const outcome = await walkBlock(blocks(plan(EMAIL, testID, ''))[0], fake.deps);
+    assert.equal(fake.typed.length, 1);
+    assert.deepEqual(calls, []);
+    assert.equal(outcome.block.outcome, 'fail');
+    assert.equal(outcome.failure?.subreason, 'fill-delivery-unverified');
+  });
+}
+
+test('AI-765 wrapper value changes withhold the observed handler repeat', async () => {
+  const fake = app({ type: MISMATCH });
+  const capture = fake.deps.captureScreen;
+  fake.deps.captureScreen = async (...args) => {
+    const screen = await capture(...args);
+    if (fake.state() !== 'typed') return screen;
+    return {
+      ...screen,
+      elements: screen.elements.map((e) =>
+        e.testID === WRAP ? { ...e, value: 'Code accepted' } : e,
+      ),
+    };
+  };
+  const calls = ladder(fake);
+  const outcome = await walkBlock(blocks(plan(EMAIL, INNER.testID, ''))[0], fake.deps);
+  assert.equal(fake.typed.length, 1);
+  assert.deepEqual(calls, []);
+  assert.equal(outcome.block.outcome, 'fail');
+  assert.equal(outcome.failure?.subreason, 'fill-delivery-unverified');
 });

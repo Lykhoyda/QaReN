@@ -33,11 +33,17 @@ object TextInputRecipe {
     //                 re-render): the set may well have landed, so neither a
     //                 success proof nor a rejection — callers must not retype
     //                 (double-apply risk) nor claim a verified outcome.
-    fun classifySetText(requested: String, before: String?, after: String?): SetTextOutcome {
+    fun classifySetText(
+        requested: String,
+        before: String?,
+        after: String?,
+        singleDelivery: Boolean = false,
+    ): SetTextOutcome {
         if (after == null) return SetTextOutcome.UNVERIFIED
         if (after == requested) return SetTextOutcome.ACCEPTED
         if (after != before.orEmpty()) return SetTextOutcome.TRANSFORMED
-        return SetTextOutcome.REJECTED
+        // An unchanged read can follow a consumed accessibility request.
+        return if (singleDelivery) SetTextOutcome.UNVERIFIED else SetTextOutcome.REJECTED
     }
 
     // Codex P2 round-2 (#564): acceptance rule for the keyevent fallback tier.

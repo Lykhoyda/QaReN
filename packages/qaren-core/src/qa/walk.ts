@@ -1175,6 +1175,7 @@ export async function openSession(
             alwaysRetype,
             requireLiveHit: options?.requireLiveHit,
             placeholderIdentity: options?.placeholder,
+            ...(options?.qaSingleDelivery ? { qaSingleDelivery: true } : {}),
             qaTiming: { now, observe: timing },
           }),
         true,
@@ -1330,6 +1331,7 @@ export async function openSession(
             privateValue,
             onPrivateInput,
             alwaysRetype,
+            qaSingleDelivery,
           ) =>
             act(
               () =>
@@ -1343,6 +1345,7 @@ export async function openSession(
                   skipFinalValidation: true,
                   clearFirst: true,
                   alwaysRetype,
+                  ...(qaSingleDelivery ? { qaSingleDelivery: true } : {}),
                   privateValue,
                   onPrivateInput,
                   qaContext,

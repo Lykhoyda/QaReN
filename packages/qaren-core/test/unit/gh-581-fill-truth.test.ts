@@ -548,6 +548,132 @@ test('gh-581: ambiguous and target-lost verdicts hard-fail without retype', asyn
   }
 });
 
+test('AI-765 legacy Android equality refusal can follow a value delivery', async () => {
+  const nodes = [
+    {
+      ref: '@e3',
+      identifier: 'last-name',
+      type: 'android.widget.EditText',
+      rect: { x: 40, y: 180, width: 320, height: 40 },
+    },
+  ] as typeof NODES;
+  for (const marked of [false, true]) {
+    const { result, calls } = await withFillSeam(
+      {
+        platform: 'android',
+        nodes,
+        authorize: true,
+        fill: () => failResult('unchanged', 'SET_TEXT_REJECTED', { mutation: 'none' }),
+      },
+      () =>
+        performExactFill(
+          {
+            alwaysRetype: true,
+            ref: '@e3',
+            text: 'value',
+            qaContext: new QaDispatchContext(10, () => 1),
+            ...(marked ? { qaSingleDelivery: true } : {}),
+          },
+          null,
+          NATIVE_ONLY,
+        ),
+    );
+    assert.equal(envelope(result).meta.mutation, marked ? 'possible' : 'none');
+    assert.equal(calls.filter(({ cliArgs }) => cliArgs[0] === 'fill').length, 1);
+  }
+});
+
+test('AI-765 a capable Android attempt uses only the original token to confirm', async () => {
+  const nodes = [
+    {
+      ref: '@e3',
+      identifier: 'last-name',
+      type: 'android.widget.EditText',
+      rect: { x: 40, y: 180, width: 320, height: 40 },
+    },
+  ] as typeof NODES;
+  for (const [verdict, stable] of [
+    ['exact', true],
+    ['exact', false],
+    ['mismatch', true],
+  ] as const) {
+    let token: unknown;
+    const { result, calls } = await withFillSeam(
+      {
+        platform: 'android',
+        nodes,
+        authorize: true,
+        fill: ({ opts }) => {
+          const binding = opts.exactTarget as { operationToken?: string; qaSingleDelivery?: true };
+          assert.equal(binding.qaSingleDelivery, true);
+          token = binding.operationToken;
+          return okResult({ typed: true, setTextOutcome: 'unverified' });
+        },
+        verify: ({ opts }) => {
+          assert.equal(typeof token, 'string');
+          assert.equal((opts.exactTarget as { operationToken?: string }).operationToken, token);
+          return okResult({ verifyVerdict: verdict, verifyStable: stable });
+        },
+      },
+      () =>
+        performExactFill(
+          {
+            alwaysRetype: true,
+            ref: '@e3',
+            text: 'value',
+            qaSingleDelivery: true,
+            qaContext: new QaDispatchContext(10, () => 1),
+          },
+          null,
+          NATIVE_ONLY,
+        ),
+    );
+    assert.equal(envelope(result).ok, verdict === 'exact' && stable);
+    assert.deepEqual(
+      calls.map(({ cliArgs }) => cliArgs[0]),
+      ['snapshot', 'fill', 'verify-input'],
+    );
+  }
+});
+
+test('AI-765 stale Android text capability survives the exact Fill adapter', async () => {
+  const context = new QaDispatchContext(10, () => 1);
+  const nodes = [
+    {
+      ref: '@e3',
+      identifier: 'last-name',
+      type: 'android.widget.EditText',
+      rect: { x: 40, y: 180, width: 320, height: 40 },
+    },
+  ] as typeof NODES;
+  const { result, calls } = await withFillSeam(
+    {
+      platform: 'android',
+      nodes,
+      fill: () => failResult('runner out of date', 'RUNNER_COMMANDS_STALE', { mutation: 'none' }),
+    },
+    () =>
+      performExactFill(
+        {
+          alwaysRetype: true,
+          ref: '@e3',
+          text: 'value',
+          qaContext: context,
+          qaSingleDelivery: true,
+        },
+        null,
+        NATIVE_ONLY,
+      ),
+  );
+  assert.equal(envelope(result).code, 'RUNNER_COMMANDS_STALE');
+  assert.equal(envelope(result).meta.mutation, 'none');
+  assert.equal(context.authorizations, 0);
+  assert.deepEqual(
+    calls.map(({ cliArgs }) => cliArgs[0]),
+    ['snapshot', 'fill'],
+  );
+});
+
 test('gh-581: runner refusal with mutation none maps to NO_TEXT_INPUT_TARGET', async () => {
   const { result } = await withFillSeam(
     {

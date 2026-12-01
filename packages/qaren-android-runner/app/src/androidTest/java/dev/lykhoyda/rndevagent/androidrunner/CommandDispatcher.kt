@@ -122,6 +122,11 @@ class CommandDispatcher(
         val command = cmd.getString("command")
         val appPackage = cmd.optString("appBundleId").ifBlank { null }
 
+        if (cmd.has("qaSingleDelivery") &&
+            (cmd.opt("qaSingleDelivery") !is Boolean || (command != "type" && command != "fill"))
+        ) {
+            return error("INVALID_ARGUMENT", "qaSingleDelivery requires a boolean on a text command")
+        }
         if (cmd.has("qaReadOnly") && cmd.opt("qaReadOnly") !is Boolean) {
             return error("INVALID_ARGUMENT", "qaReadOnly must be a boolean")
         }
@@ -1352,7 +1357,9 @@ class CommandDispatcher(
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
             },
         )
-        var outcome = TextInputRecipe.classifySetText(text, before, readInput(node).text)
+        var outcome = TextInputRecipe.classifySetText(
+            text, before, readInput(node).text, cmd.optBoolean("qaSingleDelivery", false),
+        )
         var method = "setText"
 
         if (outcome == TextInputRecipe.SetTextOutcome.REJECTED) {
@@ -1393,7 +1400,7 @@ class CommandDispatcher(
                 SystemClock.sleep(TextInputRecipe.KEYEVENT_PACING_MS)
             }
             method = "keyevents"
-            outcome = TextInputRecipe.classifySetText(text, before, readInput(node).text)
+            outcome = TextInputRecipe.classifySetText(text, before, readInput(node).text, singleDelivery = false)
             // Codex P2 round-2 (#564): the keyevent tier is judged strictly —
             // a TRANSFORMED read-back on a field that started non-empty can be
             // an under-deleted `old + text` remnant, not a formatter, so only
@@ -1476,7 +1483,9 @@ class CommandDispatcher(
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
             },
         )
-        val outcome = TextInputRecipe.classifySetText(text, before, readInput(node).text)
+        val outcome = TextInputRecipe.classifySetText(
+            text, before, readInput(node).text, cmd.optBoolean("qaSingleDelivery", false),
+        )
         if (outcome == TextInputRecipe.SetTextOutcome.REJECTED) {
             node.recycle()
             throw SetTextRejectedException(

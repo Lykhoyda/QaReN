@@ -1109,6 +1109,7 @@ export function createDeviceLongPressHandler(
 // --- Fill (exact target + final verification — GH #581) ---
 
 export interface FillArgs {
+  qaSingleDelivery?: true;
   requireLiveHit?: boolean;
   qaTiming?: TimingContext;
   qaContext?: QaDispatchContext;
@@ -1342,7 +1343,8 @@ function fillFailure(
     | 'TEXT_ENTRY_UNVERIFIED'
     | 'TARGET_AMBIGUOUS'
     | 'LIVE_HIT_UNPROVEN'
-    | 'RN_FAST_RUNNER_STALE',
+    | 'RN_FAST_RUNNER_STALE'
+    | 'RUNNER_COMMANDS_STALE',
   message: string,
   opts: FillFailureOpts,
 ): ToolResult {
@@ -1576,14 +1578,21 @@ async function exactFill(
       ],
       {
         ...settleOpts(args),
-        exactTarget: { ...exactTarget, operationToken },
+        exactTarget: {
+          ...exactTarget,
+          operationToken,
+          ...(args.qaSingleDelivery ? { qaSingleDelivery: true } : {}),
+        },
       },
     ),
   );
   if (primary.isError) {
     const mutation = extractMutationDisposition(primary);
     if (isSetTextRejectedError(primary)) {
-      if (mutation === 'possible') {
+      if (
+        mutation === 'possible' ||
+        (args.qaContext && args.qaSingleDelivery && mutation === 'none')
+      ) {
         return fillFailure(
           'TEXT_ENTRY_UNVERIFIED',
           `device_fill's native attempt may have mutated the field before rejecting text entry: ${extractErrorText(primary)}`,
@@ -1629,7 +1638,8 @@ async function exactFill(
         code === 'FOCUS_TARGET_OCCLUDED' ||
           code === 'TARGET_AMBIGUOUS' ||
           code === 'LIVE_HIT_UNPROVEN' ||
-          code === 'RN_FAST_RUNNER_STALE'
+          code === 'RN_FAST_RUNNER_STALE' ||
+          (args.qaContext && args.qaSingleDelivery && code === 'RUNNER_COMMANDS_STALE')
           ? code
           : 'NO_TEXT_INPUT_TARGET',
         `device_fill's native attempt was refused before mutation: ${extractErrorText(primary)}`,
@@ -2329,6 +2339,13 @@ async function focusedFill(
     result.observed.endsWith(args.text) &&
     result.observed.length > args.text.length;
   if (retainedPrefix(verification)) {
+    if (args.qaContext && args.qaSingleDelivery) {
+      return fillFailure(
+        'TEXT_ENTRY_UNVERIFIED',
+        'The input retained its prior value after typing.',
+        { mutation: 'observed', pathsTried },
+      );
+    }
     const observed = verification.observed!;
     if (observed.length <= 256 && !args.qaContext?.expired) {
       const replacement = await dispatchFill(observed);

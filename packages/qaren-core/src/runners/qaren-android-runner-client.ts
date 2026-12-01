@@ -157,6 +157,7 @@ export function getAndroidRunnerState(): AndroidRunnerState | null {
 }
 
 export interface RunAndroidArgs {
+  qaSingleDelivery?: true;
   qaContext?: QaDispatchContext;
   qaReadOnly?: boolean;
   command:
@@ -2271,6 +2272,7 @@ function mapRunnerNodesToFlat(nodes: RunnerSnapshotNode[], qa = false): FlatNode
 }
 
 const ANDROID_PRESENCE_CAPABILITY = 'A11Y_PRESENCE_V2';
+const QA_FILL_SINGLE_DELIVERY_CAPABILITY = 'QA_FILL_SINGLE_DELIVERY_V1';
 
 function presenceCaptureUnavailable(reason: string, code: ToolErrorCode): ToolResult {
   return failResult(
@@ -2290,6 +2292,10 @@ export function shouldRecoverAndroidAccessibility(
 }
 
 export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
+  const qaSingleDelivery =
+    args.qaContext !== undefined &&
+    args.qaSingleDelivery === true &&
+    (args.command === 'type' || args.command === 'fill');
   const qaReadOnly =
     (args.qaContext !== undefined || args.qaReadOnly === true) && !isMutatingCommand(args.command);
   if (args.qaReadOnly && isMutatingCommand(args.command)) {
@@ -2319,6 +2325,17 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
     ) {
       if (args.qaContext) args.qaContext.invalidate();
       throw new QaDispatchError('ACTION_CONTEXT_CHANGED');
+    }
+    if (qaSingleDelivery && !info.capabilities?.includes(QA_FILL_SINGLE_DELIVERY_CAPABILITY)) {
+      return failResult(
+        'The active Android runner cannot guarantee one value delivery. Use matching QaReN core and Android runner builds.',
+        'RUNNER_COMMANDS_STALE',
+        {
+          mutation: 'none',
+          dispatched: false,
+          missingFeatures: [QA_FILL_SINGLE_DELIVERY_CAPABILITY],
+        },
+      );
     }
   }
   if (args._staleRef) {
@@ -2362,6 +2379,7 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
 
   const body: Record<string, unknown> = { command: args.command };
   if (qaReadOnly) body.qaReadOnly = true;
+  if (qaSingleDelivery) body.qaSingleDelivery = true;
   if (presenceRequested) {
     body.platformPresence = true;
     body.presenceBudgetMs = args.presenceBudgetMs;

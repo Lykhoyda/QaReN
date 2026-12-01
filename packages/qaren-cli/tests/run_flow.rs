@@ -4517,6 +4517,69 @@ fn an_uncertain_step_failure_from_the_core_puts_its_explanation_in_front_of_the_
 }
 
 #[test]
+fn fill_delivery_uncertain_preserves_record_and_receipt_guidance() {
+    for (typed, possible_delivery) in [(false, true), (true, true), (true, false)] {
+        let (repo, app) = app_repo();
+        let mut mock = MockRunner::new();
+        if typed {
+            let mut ledger = serde_json::json!({
+                "verdict":"REFUSED", "code":"NATIVE_CAPTURE_UNAVAILABLE",
+                "message":"The native capture is unavailable.",
+                "path":"replay", "blocks":[{"key":"plan","outcome":"fail","source":"replayed"}],
+                "steps":[], "jev":{"calls":0,"medianMs":0}, "llmTurns":0,"escapes":0,"recoveries":0,
+                "failure":{"step":1,"seen":"The native capture is unavailable."}
+            });
+            if possible_delivery {
+                ledger["failure"]["subreason"] = "fill-delivery-unverified".into();
+            }
+            script_recipe_walk(&mut mock, &repo, &ledger.to_string(), 4);
+        } else {
+            let ledger = HELD_FAIL.replace(
+                r#""seen":"no Tasks","kind":"step"}"#,
+                r#""seen":"TEXT_ENTRY_UNVERIFIED","kind":"step","subreason":"fill-delivery-unverified","suggestion":"rerun from the start"}"#,
+            );
+            script_held_result(&mut mock, &repo, &ledger, 1);
+        }
+        let receipt = run(&mut mock, &request(&repo, &app, 30));
+        assert_eq!(
+            receipt.result,
+            if typed { ReceiptResult::Refused } else { ReceiptResult::Fail }
+        );
+        assert_eq!(mock.remaining(), 0, "{:?}", labels(&mock));
+        let stored = RunRecord::load(&repo.join("runs"), &run_id()).unwrap();
+        let terminal = receipt.failure.as_ref().unwrap();
+        let expected_code = if typed { FailureCode::CoreRefused } else { FailureCode::PlanStepFailed };
+        for failure in [stored.failure.as_ref().unwrap(), terminal] {
+            assert_eq!(failure.code, expected_code);
+            if typed {
+                assert!(failure.detail.contains("NATIVE_CAPTURE_UNAVAILABLE"));
+            }
+            assert_eq!(
+                failure.subreason.as_deref(),
+                possible_delivery.then_some("fill-delivery-unverified")
+            );
+            assert_eq!(
+                failure.next_action.contains("without repeating the action"),
+                possible_delivery,
+                "{:?}",
+                failure.next_action
+            );
+            if possible_delivery {
+                assert!(failure.next_action.contains("leave the outcome unresolved and stop"));
+                assert!(failure.suggestion.is_none());
+            }
+        }
+        if possible_delivery {
+            let recovery = serde_json::to_value(receipt.recovery.as_ref().unwrap()).unwrap();
+            assert_eq!(recovery["reason"], "action_outcome_uncertain");
+            assert!(recovery["next_rung"].is_null());
+            assert_eq!(recovery["own_cleanup_required"], !typed);
+            assert_eq!(receipt.next_action, terminal.next_action.as_str());
+        }
+    }
+}
+
+#[test]
 fn cancellation_after_held_cleanup_releases_resources_and_clears_the_hold() {
     let (repo, app) = app_repo();
     let mut mock = MockRunner::new();
