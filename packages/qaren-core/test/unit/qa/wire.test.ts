@@ -567,3 +567,29 @@ test('AI-796 emits only the centre-covered decision facts on an input-free run',
     ],
   );
 });
+
+test('B0 wire accepts only the fixed mask marker and masked names', () => {
+  const lines: string[] = [];
+  const writer = createWriter((line) => lines.push(line), 'check-1');
+  const miss = {
+    kind: 'target-miss',
+    line: 2,
+    reason: 'present-but-unavailable',
+    truncated: false,
+    candidates: [{ label: '•••', identifier: '•••', match: 'exact', aggregated: false }],
+    labelsWithheld: true,
+  };
+  writer.diagnostic(miss);
+  writer.diagnostic({ ...miss, labelsWithheld: 'private-test-value' });
+  writer.diagnostic({ ...miss, labelsWithheld: false });
+  for (const key of ['label', 'identifier']) {
+    writer.diagnostic({
+      ...miss,
+      candidates: [{ ...miss.candidates[0], [key]: 'private-test-value' }],
+    });
+  }
+  assert.deepEqual(
+    lines.map((line) => parseEnvelope(line)?.payload),
+    [miss],
+  );
+});

@@ -25,6 +25,7 @@ export interface TargetMissDiagnostic {
   line: number;
   reason: (typeof MISS_REASONS)[number];
   truncated: boolean;
+  labelsWithheld?: true;
   candidates: Array<{
     identifier?: string;
     label?: string;
@@ -79,6 +80,7 @@ export function targetMissDiagnostic(
   scrolling: boolean,
   privacy: ObservedPrivacy,
   kind: Step['kind'],
+  includeMaskNotice = false,
 ): TargetMissDiagnostic {
   const query = target.quoted ?? target.phrase;
   const wantedWords = new Set(words(query.slice(0, MATCH_TEXT)));
@@ -89,6 +91,7 @@ export function targetMissDiagnostic(
   let scanIncomplete = screen.elements.length > SCAN_LIMIT || query.length > MATCH_TEXT;
   let truncated = scanIncomplete;
   const withheld = privacy.textWithheld(screen) !== undefined;
+  const maskNotice = includeMaskNotice && withheld;
   const display = (text: string) =>
     privacy
       .redact(text)
@@ -126,7 +129,7 @@ export function targetMissDiagnostic(
       continue;
     }
     candidates.push({
-      ...(identifier ? { identifier: display(identifier) } : {}),
+      ...(identifier ? { identifier: maskNotice ? MASK : display(identifier) } : {}),
       ...(label ? { label: withheld ? MASK : shown(privacy.redactElementLabel(element)) } : {}),
       match: direct ? 'exact' : contained ? 'inside-label' : 'near',
       aggregated:
@@ -143,6 +146,7 @@ export function targetMissDiagnostic(
     kind: 'target-miss',
     line,
     truncated,
+    ...(maskNotice ? { labelsWithheld: true as const } : {}),
     candidates,
     reason:
       target.quoted === undefined
@@ -389,10 +393,12 @@ export function cleanTargetMiss(
     (value.line as number) <= 0 ||
     !MISS_REASONS.includes(value.reason as TargetMissDiagnostic['reason']) ||
     typeof value.truncated !== 'boolean' ||
+    (value.labelsWithheld !== undefined && value.labelsWithheld !== true) ||
     !Array.isArray(value.candidates) ||
     value.candidates.length > MISS_CANDIDATES ||
     Object.keys(value).some(
-      (key) => !['kind', 'line', 'reason', 'truncated', 'candidates'].includes(key),
+      (key) =>
+        !['kind', 'line', 'reason', 'truncated', 'candidates', 'labelsWithheld'].includes(key),
     )
   )
     return;
@@ -409,7 +415,9 @@ export function cleanTargetMiss(
     for (const key of ['identifier', 'label']) {
       if (
         candidate[key] !== undefined &&
-        (typeof candidate[key] !== 'string' || (candidate[key] as string).length > MISS_TEXT)
+        (typeof candidate[key] !== 'string' ||
+          (candidate[key] as string).length > MISS_TEXT ||
+          (value.labelsWithheld === true && candidate[key] !== MASK))
       )
         return;
     }

@@ -1,11 +1,17 @@
+import '../../helpers/private-tmp.ts';
 // An iOS press whose centre lies in the 48 pt margin above a visible keyboard, with nothing covering
 // it, hides the keyboard once and presses; it never sends the clearance scroll.
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join as joinPath } from 'node:path';
 import { test } from 'node:test';
-import { AppProcessGoneError, captureScreen } from '../../../dist/qa/capture.js';
+import { serializeBlock } from '../../../dist/qa/blocks.js';
+import { AppProcessGoneError, CaptureDeadline, captureScreen } from '../../../dist/qa/capture.js';
 import { parsePlan } from '../../../dist/qa/plan.js';
 import { routeWalkDiagnostic } from '../../../dist/qa/diagnostics.js';
 import { createWriter, parseEnvelope } from '../../../dist/qa/wire.js';
+import { ObservedPrivacy } from '../../../dist/qa/privacy.js';
 import { coverOwner } from '../../../dist/qa/resolve.js';
 import {
   join,
@@ -14,6 +20,8 @@ import {
   type Screen,
 } from '../../../dist/qa/screen.js';
 import {
+  runPlan,
+  WAIT_BUDGET_MS,
   walkBlock,
   type ActResult,
   type WalkerDeps,
@@ -48,6 +56,14 @@ interface Shape {
   target?: boolean;
   title?: string;
   android?: boolean;
+  keyboardRect?: Rect;
+  targetLabel?: string;
+  targetValue?: string;
+  duplicate?: boolean;
+  duplicateIds?: boolean;
+  noFrame?: boolean;
+  nativeHidden?: boolean;
+  higherWindow?: Rect;
 }
 
 function screen({
@@ -60,6 +76,14 @@ function screen({
   target = true,
   title,
   android = false,
+  keyboardRect = KEYBOARD,
+  targetLabel = 'Continue',
+  targetValue,
+  duplicate,
+  duplicateIds,
+  noFrame,
+  nativeHidden,
+  higherWindow,
 }: Shape = {}): Screen {
   const all: NativeNode[] = [
     { ref: '@app', type: 'Application', rect: { x: 0, y: 0, width: 400, height: 800 } },
@@ -85,10 +109,33 @@ function screen({
       type,
       parentIndex: list ? 2 : 1,
       identifier: 'submit',
-      label: 'Continue',
+      label: targetLabel,
+      value: targetValue,
       hittable: true,
-      rect,
+      rect: noFrame ? undefined : rect,
+      visibleToUser: nativeHidden === true ? false : undefined,
     },
+    ...(duplicate
+      ? [
+          {
+            ref: '@twin',
+            type,
+            parentIndex: 1,
+            label: targetLabel,
+            rect: { ...rect, y: rect.y + 70 },
+          },
+        ]
+      : []),
+    ...(duplicateIds
+      ? [ABOVE, EDGE].map((frame, i) => ({
+          ref: `@alias-${i}`,
+          type,
+          parentIndex: 1,
+          identifier: targetLabel,
+          label: `Alias ${i}`,
+          rect: frame,
+        }))
+      : []),
     ...(overlay
       ? [
           {
@@ -112,8 +159,11 @@ function screen({
           },
         ]
       : []),
+    ...(higherWindow
+      ? [{ ref: '@higher', type: 'Window', parentIndex: 0, rect: higherWindow }]
+      : []),
     ...(keyboard !== false
-      ? [{ ref: '@keyboard', type: 'Keyboard', parentIndex: 0, rect: KEYBOARD }]
+      ? [{ ref: '@keyboard', type: 'Keyboard', parentIndex: 0, rect: keyboardRect }]
       : []),
   ];
   const nodes = all.filter((n) => target || n.ref !== '@submit');
@@ -1277,4 +1327,334 @@ test('AI-796 A1 viewport routes through one ordinary scroll with no keyboard cle
   };
   assert.equal((await walkBlock(tap(), f.deps)).block.outcome, 'pass');
   assert.deepEqual(dispatched(f), ['scroll', 'press']);
+});
+
+const B0_NEXT =
+  'The keyboard covers this text. Wait on the field or on text above the keyboard, or dismiss the keyboard with an in-app control first.';
+const B0_TITLE: Shape = { rect: UNDER, type: 'android.widget.TextView' };
+const b0Plan = (kind: 'check' | 'wait', label = 'Continue') =>
+  parsePlan(kind === 'check' ? `✓ "${label}"\n` : `1. Wait for "${label}"\n`).blocks![0];
+
+for (const kind of ['check', 'wait'] as const) {
+  test(`B0 names sole cover for ${kind}`, async () => {
+    const f = device(screen(B0_TITLE));
+    f.deps.platform = 'android';
+    const result = await walkBlock(b0Plan(kind), f.deps);
+    assert.equal(result.block.outcome, 'fail');
+    assert.equal(result.failure?.subreason, 'keyboard-covered', seen(result));
+    assert.equal(result.failure?.suggestion, B0_NEXT);
+    assert.deepEqual(dispatched(f), []);
+  });
+
+  test(`B0 mask note for ${kind} stays separate from the cause`, async () => {
+    const candidate = screen(B0_TITLE);
+    candidate.elements.push({
+      ...candidate.elements[0],
+      kind: 'input',
+      label: 'private-test-value',
+      secure: true,
+    });
+    const f = device(candidate);
+    f.deps.platform = 'android';
+    const privacy = new ObservedPrivacy();
+    privacy.observePrivateFill('private-test-value');
+    const misses: unknown[] = [];
+    f.deps.targetMiss = (event) => misses.push(event);
+    const result = await walkBlock(b0Plan(kind), f.deps, 0, [], privacy);
+    assert.equal(result.failure?.subreason, 'keyboard-covered', seen(result));
+    assert.match(seen(result), /candidate labels are masked by the privacy rule/);
+    assert.equal(misses.length, 1);
+    const logged = JSON.stringify(misses);
+    assert.match(logged, /"labelsWithheld":true/);
+    assert.match(logged, /"identifier":"•••"/);
+    assert.match(logged, /"label":"•••"/);
+    assert.doesNotMatch(JSON.stringify({ misses, result }), /private-test-value/);
+  });
+}
+
+const b0Exclusions = {
+  'zero frame': { ...B0_TITLE, rect: { ...UNDER, height: 0 } },
+  'missing frame': { ...B0_TITLE, noFrame: true, nativeHidden: true },
+  'nonliteral kind': { ...B0_TITLE, type: 'android.widget.ImageView' },
+  'ambiguous label': { ...B0_TITLE, duplicate: true },
+  'higher app window': { ...B0_TITLE, higherWindow: { ...UNDER, width: 400 } },
+  'viewport clip': { ...B0_TITLE, list: true, listRect: { x: 0, y: 0, width: 400, height: 510 } },
+  'IME chrome extension only': {
+    ...B0_TITLE,
+    rect: { ...UNDER, y: 650 },
+    keyboardRect: { ...KEYBOARD, height: 40 },
+  },
+  'composed exact input': { ...B0_TITLE, type: 'android.widget.EditText', targetValue: 'value' },
+} satisfies Record<string, Shape>;
+
+for (const [name, shape] of Object.entries(b0Exclusions)) {
+  test(`B0 competing cause: ${name}`, async () => {
+    for (const kind of ['check', 'wait'] as const) {
+      const f = device(screen(shape));
+      f.deps.platform = 'android';
+      const result = await walkBlock(b0Plan(kind), f.deps);
+      assert.equal(result.block.outcome, 'fail', `${kind}: ${seen(result)}`);
+      assert.notEqual(result.failure?.subreason, 'keyboard-covered', `${kind}: ${seen(result)}`);
+      assert.notEqual(result.failure?.suggestion, B0_NEXT);
+    }
+  });
+}
+
+test('B0 competing cause: duplicate same-spelling identifiers', async () => {
+  const f = device(screen({ ...B0_TITLE, duplicateIds: true }));
+  f.deps.platform = 'android';
+  const result = await walkBlock(b0Plan('wait'), f.deps);
+  assert.equal(result.block.outcome, 'fail');
+  assert.match(seen(result), /2 elements carry the identifier/);
+  assert.notEqual(result.failure?.subreason, 'keyboard-covered');
+  assert.notEqual(result.failure?.suggestion, B0_NEXT);
+});
+
+test('B0 rejected Wait poll is not revived by the admitted recovery read', async () => {
+  const f = device(screen(B0_TITLE));
+  f.deps.platform = 'android';
+  const capture = f.deps.captureScreen;
+  let reads = 0;
+  f.deps.captureScreen = (options) => {
+    if (++reads === 3) throw new CaptureDeadline();
+    return capture(options);
+  };
+  const result = await walkBlock(b0Plan('wait'), f.deps);
+  assert.equal(reads, 4);
+  assert.equal(result.block.outcome, 'fail');
+  assert.notEqual(result.failure?.subreason, 'keyboard-covered');
+  assert.notEqual(result.failure?.suggestion, B0_NEXT);
+});
+
+for (const kind of ['check', 'wait'] as const) {
+  test(`B0 latest read rejected for ${kind}`, async () => {
+    const f = device(screen(B0_TITLE));
+    f.deps.platform = 'android';
+    const capture = f.deps.captureScreen;
+    let reads = 0;
+    f.deps.captureScreen = (options) => {
+      if (++reads > (kind === 'check' ? 1 : 2)) throw new CaptureDeadline();
+      return capture(options);
+    };
+    const result = await walkBlock(b0Plan(kind), f.deps);
+    assert.equal(result.block.outcome, 'fail');
+    assert.notEqual(result.failure?.subreason, 'keyboard-covered', seen(result));
+    assert.notEqual(result.failure?.suggestion, B0_NEXT);
+  });
+}
+
+function recordB0Actions(f: ReturnType<typeof device>, calls: unknown[], afterPress?: Screen) {
+  for (const operation of [
+    'press',
+    'fill',
+    'scroll',
+    'back',
+    'dialog',
+    'hideDevMenu',
+    'typeFocused',
+    'setByHandler',
+    'dismissKeyboard',
+    'dismissAndroidKeyboard',
+    'blurFocusedInput',
+    'hitProbe',
+  ] as const) {
+    const original = f.deps[operation];
+    if (!original && operation !== 'dismissAndroidKeyboard') continue;
+    Object.assign(f.deps, {
+      [operation]: (...args: unknown[]) => {
+        calls.push([operation, typeof args[0] === 'string' ? args[0] : null]);
+        if (operation === 'press' && afterPress) f.show(afterPress);
+        return original ? Reflect.apply(original, f.deps, args) : Promise.resolve('none');
+      },
+    });
+  }
+}
+
+function b0Trace(result: object) {
+  if (process.env.QAREN_B0_PARITY === '1')
+    process.stdout.write(`B0_PARITY ${JSON.stringify(result)}\n`);
+}
+
+test('B0 parity records verdicts and actual dependency calls', async (t) => {
+  const settled = process.env.QAREN_B0_CHECK_SETTLE === '1';
+  for (const [name, kind, platform] of [
+    ['sole check', 'check', 'android'],
+    ['sole wait', 'wait', 'android'],
+    ['zero-height under IME', 'check', 'android'],
+    ['unframed text still passes', 'check', 'android'],
+    ['550 ms deadline', 'wait', 'android'],
+    ['settled check at 550 ms', 'check', 'android'],
+    ['composed replacement', 'check', 'android'],
+    ['ordinary LogBox recovery', 'check', 'android'],
+    ['iOS check', 'check', 'ios'],
+    ['iOS wait', 'wait', 'ios'],
+  ] as const) {
+    if (name === 'settled check at 550 ms' && !settled) continue;
+    const label = name === 'composed replacement' ? 'Notes: Continue' : 'Continue';
+    const shape = name === 'zero-height under IME' ? b0Exclusions['zero frame'] : B0_TITLE;
+    const covered = screen({
+      ...shape,
+      targetLabel: label,
+      noFrame: name === 'unframed text still passes',
+    });
+    const f = device(covered);
+    f.deps.platform = platform;
+    const calls: unknown[] = [];
+    const capture = f.deps.captureScreen;
+    const sleep = f.deps.sleep;
+    const composedRead = settled ? 3 : 2;
+    let reads = 0;
+    let alreadyWaited = false;
+    let judgmentDelay = 0;
+    if (name === 'settled check at 550 ms') {
+      const now = f.deps.now;
+      f.deps.now = () => now() + judgmentDelay;
+      f.deps.timing = (event) => {
+        if (reads === 3 && event.stage === 'decision' && event.edge === 'start')
+          judgmentDelay = 100;
+      };
+    }
+    if (name === '550 ms deadline') {
+      f.deps.sleep = async (ms) => {
+        if (!alreadyWaited) {
+          alreadyWaited = true;
+          await sleep(WAIT_BUDGET_MS - 550);
+        }
+        await sleep(ms);
+      };
+    }
+    f.deps.captureScreen = async (options) => {
+      calls.push([
+        'capture',
+        !!options?.platformPresence,
+        !!options?.typography,
+        options?.budgetMs ?? null,
+      ]);
+      reads += 1;
+      if (reads === 2 && name === '550 ms deadline') {
+        assert.equal(options?.budgetMs, 50);
+        await sleep(100);
+        f.show(screen({ ...B0_TITLE, rect: ABOVE }));
+      }
+      if (reads === composedRead && name === 'composed replacement') {
+        f.show(
+          screen({
+            ...B0_TITLE,
+            rect: { ...UNDER, height: 0 },
+            type: 'android.widget.EditText',
+            targetLabel: 'Notes',
+            targetValue: 'Continue',
+          }),
+        );
+      }
+      if (reads === 3 && name === 'settled check at 550 ms') {
+        assert.equal(options?.budgetMs, 50);
+        f.show(screen({ ...B0_TITLE, rect: { ...UNDER, height: 0 } }));
+      }
+      if (reads === 2 && name === 'ordinary LogBox recovery') {
+        f.show({
+          ...screen({ keyboard: false, rect: ABOVE, targetLabel: 'Dismiss' }),
+          front: 'dev-redbox',
+          devError: { variant: 'logbox', dismissRef: '@submit' },
+        });
+      }
+      return capture(options);
+    };
+    recordB0Actions(
+      f,
+      calls,
+      name === 'ordinary LogBox recovery'
+        ? screen({ ...B0_TITLE, keyboard: false, rect: ABOVE })
+        : undefined,
+    );
+    const screenshot = f.deps.screenshot;
+    let screenshots = 0;
+    f.deps.screenshot = async (file) => {
+      calls.push(['screenshot']);
+      if (++screenshots === 1 && name === 'settled check at 550 ms')
+        await sleep(WAIT_BUDGET_MS - 550);
+      return screenshot(file);
+    };
+    const result = await walkBlock(b0Plan(kind, label), f.deps);
+    const expected =
+      name === 'unframed text still passes' || name === 'ordinary LogBox recovery'
+        ? 'pass'
+        : 'fail';
+    assert.equal(result.block.outcome, expected, `${name}: ${seen(result)}`);
+    if (name === 'composed replacement') assert.ok(reads >= composedRead, name);
+    if (name === '550 ms deadline') {
+      assert.ok(reads >= 2);
+      assert.match(seen(result), /ITEM_DEADLINE_EXCEEDED|VISIBILITY_UNSURE/);
+    }
+    if (name === 'settled check at 550 ms') {
+      assert.equal(reads, 3);
+      assert.equal(judgmentDelay, 100);
+    }
+    if (name === 'ordinary LogBox recovery') {
+      assert.equal(calls.filter((call) => Array.isArray(call) && call[0] === 'press').length, 1);
+    }
+    if (platform === 'ios') assert.notEqual(result.failure?.subreason, 'keyboard-covered');
+    b0Trace({
+      name,
+      calls,
+      verdict: result.block.outcome,
+      rows: result.rows.map((row) => row.outcome),
+      refusal: result.refusal?.code,
+      kind: result.failure?.kind,
+      miss: result.miss,
+      ...(platform === 'ios'
+        ? { subreason: result.failure?.subreason, seen: result.failure?.seen }
+        : {}),
+    });
+  }
+
+  for (const selector of [{ text: 'Continue' }, { id: 'submit' }] as const) {
+    const block = b0Plan('wait');
+    const store = {
+      appRoot: mkdtempSync(joinPath(tmpdir(), 'qaren-b0-replay-')),
+      appId: 'qa.app',
+      platform: 'android' as const,
+    };
+    t.after(() => rmSync(store.appRoot, { recursive: true, force: true }));
+    const serialized = serializeBlock(
+      block,
+      [
+        {
+          block: block.slug,
+          line: block.items[0].line,
+          outcome: 'pass',
+          selector,
+        },
+      ],
+      store,
+    );
+    assert.ok('yaml' in serialized, JSON.stringify(serialized));
+    const actions = joinPath(store.appRoot, '.qaren', 'actions');
+    mkdirSync(actions, { recursive: true });
+    writeFileSync(joinPath(actions, `${block.slug}.yaml`), serialized.yaml);
+    const id = 'id' in selector;
+    const f = device(screen({ ...B0_TITLE, rect: id ? ABOVE : UNDER }));
+    f.deps.platform = 'android';
+    const sleep = f.deps.sleep;
+    f.deps.sleep = async (ms) => {
+      await sleep(ms);
+      f.show(screen({ ...B0_TITLE, rect: ABOVE }));
+    };
+    const calls: unknown[] = [];
+    recordB0Actions(f, calls);
+    const capture = f.deps.captureScreen;
+    f.deps.captureScreen = (options) => {
+      calls.push(['capture', !!options?.platformPresence, options?.budgetMs ?? null]);
+      return capture(options);
+    };
+    const result = await runPlan([block], f.deps, [], store);
+    assert.equal(result.verdict, 'PASS', JSON.stringify(result.failure));
+    assert.match(result.path, id ? /^replay$/ : /^replay→walk@/);
+    b0Trace({
+      name: id ? 'stored id' : 'stored text re-walk',
+      calls,
+      path: result.path,
+      verdict: result.verdict,
+    });
+  }
 });

@@ -2609,6 +2609,14 @@ the rest of the node's label. An absent match or uncertain literal evidence
 adds no node-label near-miss explanation. For iOS text omitted from accessibility,
 see [hidden-text diagnostics](#text-hidden-from-accessibility-on-ios).
 
+On Android, a failed quoted Wait or literal check reports `keyboard-covered`
+when its last admitted observation shows exactly one matching label and keyboard
+cover is the sole reason the text did not count. The next action is “The keyboard
+covers this text. Wait on the field or on text above the keyboard, or dismiss the
+keyboard with an in-app control first.” The read follows its existing timing,
+recovery and replay. When privacy masks the candidate labels, the receipt names
+that rule separately from the visibility reason.
+
 The [native geometry model](../qaren-core/src/qa/native-presence.ts) clips nodes
 on both axes against the Application screen and trusted Window, ScrollView,
 Table and CollectionView ancestors. On Android, scroll containers are recognised
