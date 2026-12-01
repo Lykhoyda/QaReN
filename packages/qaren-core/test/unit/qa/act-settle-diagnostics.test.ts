@@ -897,8 +897,9 @@ test('AI-796 A1 refuses terminally through the action adapter and never calls ru
     { snapshotGeneration: 1, keyboardVisible: false },
   );
   try {
+    const covered = screenWithKeyboard(true);
     const f = walker(
-      [screenWithKeyboard(true), screenWithKeyboard(false), screenWithKeyboard(false, true)],
+      [covered, covered, covered, screenWithKeyboard(false), screenWithKeyboard(false, true)],
       scriptedJudge(() => assert.fail('literal only')),
     );
     f.deps.platform = 'android';
@@ -928,6 +929,8 @@ test('AI-796 A1 refuses terminally through the action adapter and never calls ru
     assert.deepEqual(commands, []);
     assert.equal(result.verdict, 'FAIL');
     assert.match(JSON.stringify(result.failure?.seen), /ACTION_CONTEXT_CHANGED/);
+    assert.equal(f.actions.length, 1);
+    assert.match(f.actions[0], /^scroll /);
     assert.equal(calls, 1);
   } finally {
     clearRefMap();

@@ -19,6 +19,7 @@ import {
   type WalkerDeps,
   type WalkerTimingDiagnostic,
 } from '../../../dist/qa/walker.js';
+import { choice, scriptedJudge } from './judgment-fixtures.ts';
 import { nativeCapture } from './platform-presence-fixtures.ts';
 
 type Rect = NonNullable<NativeNode['rect']>;
@@ -46,6 +47,7 @@ interface Shape {
   type?: string;
   target?: boolean;
   title?: string;
+  android?: boolean;
 }
 
 function screen({
@@ -57,6 +59,7 @@ function screen({
   type = 'Button',
   target = true,
   title,
+  android = false,
 }: Shape = {}): Screen {
   const all: NativeNode[] = [
     { ref: '@app', type: 'Application', rect: { x: 0, y: 0, width: 400, height: 800 } },
@@ -132,8 +135,12 @@ function screen({
         },
       },
       {
-        source: 'xcui-live',
-        nodes: nodes.map(() => ({ status: 'observed', labelSource: 'direct' })),
+        source: android ? 'android-a11y-live' : 'xcui-live',
+        nodes: nodes.map((node) =>
+          android && node.ref === '@submit' && rect.y >= listRect.y + listRect.height
+            ? { status: 'unknown', unknownReason: 'clipped', labelSource: 'direct' }
+            : { status: 'observed', labelSource: 'direct' },
+        ),
       },
     ),
     keyboardVisible: keyboard === 'unknown' ? undefined : keyboard,
@@ -251,11 +258,13 @@ function device(
   let current = first;
   let clock = 0;
   const calls: string[] = [];
+  const captures: Screen[] = [];
   const events: WalkerTimingDiagnostic[] = [];
   const deps: WalkerDeps = {
     platform: 'ios',
     async captureScreen() {
       calls.push('capture');
+      captures.push(current);
       return current;
     },
     async dismissKeyboard(context) {
@@ -280,6 +289,7 @@ function device(
       return { ok: true, proven: false };
     },
     async back() {
+      calls.push('back');
       throw Error('unexpected back');
     },
     async dialog(_action, context) {
@@ -303,6 +313,7 @@ function device(
   return {
     deps,
     calls,
+    captures,
     events,
     show: (s: Screen) => {
       current = s;
@@ -691,16 +702,18 @@ test('V5: a target moved below its viewport by the covered clearance refuses wit
   assert.equal(count(f, 'press'), 0);
 });
 
-for (const shape of ['fill', 'no keyboard guard'] as const) {
+for (const shape of ['android', 'fill', 'no keyboard guard'] as const) {
   test(`V5: ${shape} with the centre inside the keyboard keeps today: one scroll, then the refusal`, async () => {
     const f = device(screen({ rect: UNDER, type: shape === 'fill' ? 'TextField' : 'Button' }));
+    if (shape === 'android') f.deps.platform = 'android';
     if (shape === 'no keyboard guard') delete f.deps.dismissKeyboard;
     const plan = shape === 'fill' ? parsePlan('1. Fill "submit" with "1"\n').blocks![0] : tap();
     const outcome = await walkBlock(plan, f.deps);
     assert.equal(outcome.block.outcome, 'fail');
     assert.equal(count(f, 'dismiss'), 0);
     assert.equal(count(f, 'scroll'), 1);
-    assert.doesNotMatch(seen(outcome), COVERED);
+    if (shape === 'android') assert.match(seen(outcome), /covered by keyboard/);
+    else assert.doesNotMatch(seen(outcome), COVERED);
   });
 }
 
@@ -887,6 +900,266 @@ for (const scrollSucceeds of [true, false]) {
   });
 }
 
+function androidDevice(first: Screen, proof?: Screen) {
+  const f = device(first, proof);
+  f.deps.platform = 'android';
+  f.deps.dismissAndroidKeyboard = async (context) => {
+    f.calls.push('helper');
+    await f.deps.dismissKeyboard!(context);
+    return 'js';
+  };
+  return f;
+}
+
+function androidActions(f: ReturnType<typeof androidDevice>) {
+  return {
+    scrolls: count(f, 'scroll'),
+    helpers: count(f, 'helper'),
+    blurs: count(f, 'dismiss'),
+    presses: count(f, 'press'),
+    backs: count(f, 'back'),
+  };
+}
+
+function expectAndroidProofPress(f: ReturnType<typeof androidDevice>, proof: Screen) {
+  const target = proof.elements.find((node) => node.testID === 'submit')!;
+  target.ref = '@proof-submit';
+  const press = f.deps.press;
+  f.deps.press = (ref, context, options) => {
+    assert.equal(ref, target.ref);
+    assert.deepEqual(f.calls.slice(f.calls.lastIndexOf('dismiss') + 1), ['capture']);
+    assert.equal(f.captures.at(-1), proof);
+    assert.deepEqual(options, { deferKeyboardDismissal: true, requireExactAndroid: true });
+    return press(ref, context, options);
+  };
+}
+
+for (const shape of ['eligible', 'no hook', 'no identifier', 'no type', 'React-only'] as const) {
+  const row = shape === 'eligible' ? 'F1' : 'F2';
+  test(`${row}: Android scroll exposes the target with the keyboard still shown (${shape})`, async () => {
+    const first = screen({ rect: UNDER, list: true, ...(shape === 'no type' ? { type: '' } : {}) });
+    const clear = screen({ rect: ABOVE, list: true });
+    const original = first.elements.find((node) => node.testID === 'submit')!;
+    const exposed = clear.elements.find((node) => node.testID === 'submit')!;
+    if (shape === 'no identifier') {
+      delete original.testID;
+      delete exposed.testID;
+    }
+    if (shape === 'no type') original.kind = 'button';
+    if (shape === 'React-only') original.ref = 'react:submit';
+    const f = androidDevice(first, screen({ keyboard: false, title: 'Validation changed' }));
+    if (shape === 'no hook') delete f.deps.dismissAndroidKeyboard;
+    const scroll = f.deps.scroll;
+    f.deps.scroll = async (direction, context, distance) => {
+      assert.ok(distance !== undefined && distance > 0, 'start on the keyboard clearance route');
+      const result = await scroll(direction, context);
+      f.show(clear);
+      return result;
+    };
+    const press = f.deps.press;
+    f.deps.press = (ref, context, options) => {
+      assert.equal(options?.requireExactAndroid, undefined);
+      assert.equal(f.captures.at(-1), clear);
+      assert.equal(clear.keyboardVisible, true);
+      return press(ref, context, options);
+    };
+    const plan = shape === 'no identifier' ? parsePlan('1. Tap "Continue"\n').blocks![0] : tap();
+    const result = await walkBlock(plan, f.deps);
+    assert.deepEqual(androidActions(f), { scrolls: 1, helpers: 0, blurs: 0, presses: 1, backs: 0 });
+    assert.equal(result.block.outcome, 'pass', seen(result));
+    assert.equal(result.rows.at(-1)?.keyboardCleared, undefined);
+  });
+}
+
+const MOVED_UNDER = { ...UNDER, y: 530 };
+const KNOWN_NOT_PERFORMED = { ok: false, proven: false, mutation: 'none' } satisfies ActResult;
+const POSSIBLY_PERFORMED = { ok: false, proven: false, mutation: 'possible' } satisfies ActResult;
+const ANDROID_COVER_REFUSAL = /stayed off screen after one scroll; covered by keyboard/;
+const ANDROID_COVER_SUGGESTION =
+  'Dismiss the keyboard with an in-app control before this step, or make the target accessible above it.';
+
+for (const [row, mutation] of [
+  ['F3: moving scroll still leaves the target under the keyboard', undefined],
+  ['F4: scroll known not performed leaves the same target under the keyboard', 'none'],
+] as const) {
+  test(row, async () => {
+    const proof = screen({ keyboard: false, rect: FOOTER, list: true });
+    const f = androidDevice(screen({ rect: UNDER, list: true }), proof);
+    const scroll = f.deps.scroll;
+    f.deps.scroll = async (direction, context) => {
+      if (mutation === 'none') {
+        f.calls.push('scroll');
+        return KNOWN_NOT_PERFORMED;
+      }
+      const result = await scroll(direction, context);
+      f.show(screen({ rect: MOVED_UNDER, list: true }));
+      return result;
+    };
+    expectAndroidProofPress(f, proof);
+    const result = await walkBlock(tap(), f.deps);
+    assert.equal(result.block.outcome, 'pass', seen(result));
+    assert.deepEqual(androidActions(f), { scrolls: 1, helpers: 1, blurs: 1, presses: 1, backs: 0 });
+    assert.equal(result.rows.at(-1)?.keyboardCleared, 'js');
+  });
+}
+
+test('F4n: a possibly performed scroll keeps the ordinary refusal', async () => {
+  const f = androidDevice(screen({ rect: UNDER, list: true }));
+  f.deps.scroll = async (_direction, context) => {
+    context.authorize();
+    f.calls.push('scroll');
+    return POSSIBLY_PERFORMED;
+  };
+  const result = await walkBlock(tap(), f.deps);
+  assert.equal(result.block.outcome, 'fail');
+  assert.match(seen(result), ANDROID_COVER_REFUSAL);
+  assert.deepEqual(androidActions(f), { scrolls: 1, helpers: 0, blurs: 0, presses: 0, backs: 0 });
+});
+
+test('F4s: a refused scroll cannot use a stale keyboard cover', async () => {
+  const first = screen({ rect: UNDER, list: true });
+  const clear = screen({ rect: { ...UNDER, y: 465 }, list: true });
+  const twin = { ...clear.elements.find((node) => node.testID === 'submit')!, ref: '@twin' };
+  const ambiguous = { ...clear, elements: [...clear.elements, twin] };
+  const f = androidDevice(first);
+  f.deps.scroll = async () => {
+    f.calls.push('scroll');
+    f.show(ambiguous);
+    return KNOWN_NOT_PERFORMED;
+  };
+  const capture = f.deps.captureScreen;
+  f.deps.captureScreen = async (options) => {
+    const result = await capture(options);
+    if (result === ambiguous) f.show(clear);
+    return result;
+  };
+  const result = await walkBlock(tap(), f.deps);
+  assert.equal(result.block.outcome, 'fail');
+  assert.match(seen(result), ANDROID_COVER_REFUSAL);
+  assert.deepEqual(f.captures.slice(-2), [ambiguous, clear]);
+  assert.deepEqual(androidActions(f), { scrolls: 1, helpers: 0, blurs: 0, presses: 0, backs: 0 });
+});
+
+for (const state of ['covered by another view', 'outside the viewport'] as const) {
+  test(`F5: the proof target is ${state} after blur`, async () => {
+    const overlay =
+      state === 'covered by another view' ? { x: 0, y: 700, width: 400, height: 100 } : undefined;
+    const first = screen({ rect: UNDER, list: true, overlay });
+    const proof = screen({
+      keyboard: false,
+      rect: overlay ? FOOTER : { ...FOOTER, y: 820 },
+      list: true,
+      overlay,
+    });
+    const f = androidDevice(first, proof);
+    const scroll = f.deps.scroll;
+    f.deps.scroll = async (direction, context) => {
+      const result = await scroll(direction, context);
+      f.show(screen({ rect: MOVED_UNDER, list: true, overlay }));
+      return result;
+    };
+    const result = await walkBlock(tap(), f.deps);
+    assert.equal(result.block.outcome, 'fail');
+    assert.ok(f.captures.includes(proof));
+    assert.deepEqual(androidActions(f), { scrolls: 1, helpers: 1, blurs: 1, presses: 0, backs: 0 });
+    assert.match(seen(result), /target moved out of reach after the keyboard was hidden/);
+  });
+}
+
+for (const state of ['no focus', 'no hook', 'no focus after known-unsent scroll'] as const) {
+  test(`F6: ${state} keeps the after-scroll keyboard wording`, async () => {
+    const f = androidDevice(screen({ rect: UNDER, list: true }));
+    const unsent = state === 'no focus after known-unsent scroll';
+    if (state === 'no hook') delete f.deps.dismissAndroidKeyboard;
+    else {
+      f.deps.dismissAndroidKeyboard = async () => {
+        f.calls.push('helper');
+        return 'none';
+      };
+    }
+    const scroll = f.deps.scroll;
+    f.deps.scroll = async (direction, context) => {
+      if (unsent) {
+        f.calls.push('scroll');
+        return KNOWN_NOT_PERFORMED;
+      }
+      const result = await scroll(direction, context);
+      f.show(screen({ rect: MOVED_UNDER, list: true }));
+      return result;
+    };
+    const result = await walkBlock(tap(), f.deps);
+    assert.equal(result.block.outcome, 'fail');
+    assert.equal(result.failure?.subreason, 'keyboard-covered');
+    assert.match(seen(result), ANDROID_COVER_REFUSAL);
+    assert.equal(result.failure?.suggestion, ANDROID_COVER_SUGGESTION);
+    assert.deepEqual(androidActions(f), {
+      scrolls: 1,
+      helpers: state === 'no hook' ? 0 : 1,
+      blurs: 0,
+      presses: 0,
+      backs: 0,
+    });
+    assert.deepEqual(
+      f.events
+        .filter((event) => event.stage === 'dispatch' && event.code === 'ACCEPTED')
+        .map((event) => event.action),
+      unsent ? [] : ['scroll'],
+    );
+  });
+}
+
+test('F7: two bring-into-view scrolls spend the scroll allowance', async () => {
+  const proof = screen({
+    android: true,
+    keyboard: false,
+    rect: FOOTER,
+    list: true,
+    title: 'Further down',
+  });
+  const f = androidDevice(screen({ android: true, rect: { ...UNDER, y: 860 }, list: true }), proof);
+  f.deps.judge = scriptedJudge((questions) => ({ target_1: choice(questions.target_1) }));
+  const positions = [{ ...UNDER, y: 820 }, UNDER];
+  const scroll = f.deps.scroll;
+  f.deps.scroll = async (direction, context) => {
+    const result = await scroll(direction, context);
+    const rect = positions.shift();
+    assert.ok(rect, 'no additional clearance scroll');
+    f.show(screen({ android: true, rect, list: true, title: 'Further down' }));
+    return result;
+  };
+  expectAndroidProofPress(f, proof);
+  const result = await walkBlock(parsePlan('1. Tap Continue\n').blocks![0], f.deps);
+  assert.equal(result.block.outcome, 'pass', seen(result));
+  assert.deepEqual(androidActions(f), { scrolls: 2, helpers: 1, blurs: 1, presses: 1, backs: 0 });
+  assert.equal(result.rows.at(-1)?.keyboardCleared, 'js');
+});
+
+for (const edge of ['dispatch throws', 'settled read expires'] as const) {
+  test(`F8: ${edge} without another mutation`, async () => {
+    const f = androidDevice(screen({ rect: UNDER, list: true }));
+    f.deps.scroll = async (_direction, context) => {
+      context.authorize();
+      f.calls.push('scroll');
+      if (edge === 'dispatch throws') throw new Error('scroll dispatch failed');
+      return POSSIBLY_PERFORMED;
+    };
+    if (edge === 'settled read expires') {
+      let reads = 0;
+      const now = f.deps.now;
+      f.deps.now = () => (f.captures.length === 2 && reads++ > 0 ? 10_000 : now());
+    }
+    if (edge === 'dispatch throws') {
+      await assert.rejects(walkBlock(tap(), f.deps), /scroll dispatch failed/);
+    } else {
+      const result = await walkBlock(tap(), f.deps);
+      assert.equal(result.block.outcome, 'fail');
+      assert.match(seen(result), /ACTION_OUTCOME_UNCERTAIN/);
+      assert.equal(result.failure?.subreason, 'scroll-unverified');
+    }
+    assert.deepEqual(androidActions(f), { scrolls: 1, helpers: 0, blurs: 0, presses: 0, backs: 0 });
+  });
+}
+
 test('AI-796 A1 refuses missing native type before touching focus', async () => {
   const shape = screen({ rect: UNDER, type: '' });
   const button = shape.elements.find((node) => node.testID === 'submit')!;
@@ -900,31 +1173,20 @@ test('AI-796 A1 refuses missing native type before touching focus', async () => 
   const out = await walkBlock(tap(), f.deps);
   assert.equal(out.failure?.subreason, 'keyboard-covered');
   assert.equal(count(f, 'dismiss'), 0);
-  assert.deepEqual(dispatched(f), []);
+  assert.deepEqual(dispatched(f), ['scroll']);
 });
 
 test('AI-796 A1 clears once and presses the ordinary exact target from its fresh read', async () => {
   const resolved = screen({ keyboard: false, rect: FOOTER });
-  const f = device(screen({ rect: UNDER }), resolved);
-  f.deps.platform = 'android';
-  f.deps.dismissAndroidKeyboard = f.deps.dismissKeyboard as NonNullable<
-    WalkerDeps['dismissAndroidKeyboard']
-  >;
-  const press = f.deps.press;
-  f.deps.press = (ref, context, options) => {
-    assert.equal(count(f, 'capture'), 2);
-    assert.deepEqual(options, { deferKeyboardDismissal: true, requireExactAndroid: true });
-    return press(ref, context, options);
-  };
+  const f = androidDevice(screen({ rect: UNDER }), resolved);
+  expectAndroidProofPress(f, resolved);
   f.deps.comparisonScreenshot = async () => {
     assert.fail('the optional baseline cannot replace the cleared observation');
   };
   const result = await walkBlock(tap(), f.deps);
   assert.equal(result.block.outcome, 'pass', JSON.stringify(result.failure));
-  assert.deepEqual(dispatched(f), ['dismiss-keyboard', 'press']);
-  assert.equal(count(f, 'dismiss'), 1);
-  assert.equal(count(f, 'scroll'), 0);
-  assert.equal(count(f, 'press'), 1);
+  assert.deepEqual(dispatched(f), ['scroll', 'dismiss-keyboard', 'press']);
+  assert.deepEqual(androidActions(f), { scrolls: 1, helpers: 1, blurs: 1, presses: 1, backs: 0 });
 });
 
 for (const shape of [
@@ -935,12 +1197,13 @@ for (const shape of [
   'changed-content',
   'lost-reply',
 ] as const) {
-  test(`AI-796 A1 covered tap refuses ${shape} with zero scroll or tap`, async () => {
+  test(`AI-796 A1 covered tap refuses ${shape} after one scroll with zero tap`, async () => {
     const f = device(screen({ rect: UNDER }));
     f.deps.platform = 'android';
     let blurSends = 0;
     if (shape !== 'no-runtime') {
       f.deps.dismissAndroidKeyboard = async (context) => {
+        f.calls.push('helper');
         if (shape === 'no-focus') return 'none';
         context.authorize();
         blurSends++;
@@ -961,8 +1224,10 @@ for (const shape of [
       assert.match(seen(result), /ACTION_CONTEXT_CHANGED|ACTION_OUTCOME_UNCERTAIN/);
     }
     assert.equal(blurSends, shape === 'no-runtime' || shape === 'no-focus' ? 0 : 1);
-    assert.equal(count(f, 'scroll'), 0);
+    assert.equal(count(f, 'helper'), shape === 'no-runtime' ? 0 : 1);
+    assert.equal(count(f, 'scroll'), 1);
     assert.equal(count(f, 'press'), 0);
+    assert.equal(count(f, 'back'), 0);
     assert.equal(count(f, 'dialog'), 0);
   });
 }

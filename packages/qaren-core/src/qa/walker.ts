@@ -5767,17 +5767,38 @@ async function walkBlockScoped(
                     throw new EvidenceExpired(false);
                   const clearing = scrollOrigin === 'centre-covered' ? clearanceCoverage : null;
                   // A refused clearance drag moved nothing; an inferred iOS overlay goes to the live hit read, a keyboard to its clearance.
+                  const androidStillUnderKeyboard = (): boolean => {
+                    const target = refusedIdentity;
+                    if (
+                      deps.platform !== 'android' ||
+                      !deps.dismissAndroidKeyboard ||
+                      itemKeyboardAttempted ||
+                      before.screen.front !== 'app' ||
+                      before.screen.keyboardVisible !== true ||
+                      !target
+                    )
+                      return false;
+                    const bound = before.screen.elements.filter((e) => sameIdentity(e, target));
+                    if (bound.length !== 1 || bound[0].semantic?.visibility === 'unknown')
+                      return false;
+                    let facts: Readonly<CentreCoverageDiagnostic> | null = null;
+                    return (
+                      centreCovered(bound[0], before.screen, (value) => (facts = value)) &&
+                      insideKeyboard(facts)
+                    );
+                  };
                   if (
                     !result.ok &&
                     result.mutation === 'none' &&
                     item.kind === 'press' &&
-                    deps.platform === 'ios' &&
-                    (inferredOverlay(clearing) ||
-                      (deps.dismissKeyboard &&
-                        before.screen.keyboardVisible === true &&
-                        insideKeyboard(clearing) &&
-                        !itemKeyboardAttempted &&
-                        !keyboardAttempted))
+                    ((deps.platform === 'ios' &&
+                      (inferredOverlay(clearing) ||
+                        (deps.dismissKeyboard &&
+                          before.screen.keyboardVisible === true &&
+                          insideKeyboard(clearing) &&
+                          !itemKeyboardAttempted &&
+                          !keyboardAttempted))) ||
+                      androidStillUnderKeyboard())
                   ) {
                     scrollNeedsReadback = false;
                     continue;
@@ -5979,6 +6000,7 @@ async function walkBlockScoped(
                 liveHit = overlay;
               else if (centreIsCovered && element !== undefined) {
                 if (
+                  (scrolled || withheldDrag) &&
                   deps.platform === 'android' &&
                   item.kind === 'press' &&
                   insideKeyboard(centreDiagnostic)
@@ -5995,7 +6017,9 @@ async function walkBlockScoped(
                     const failure = failed(
                       item,
                       attempt,
-                      `"${item.target.phrase}" was not pressed; covered by keyboard`,
+                      scrolled
+                        ? `"${item.target.phrase}" stayed off screen after one scroll; covered by keyboard`
+                        : `"${item.target.phrase}" was not pressed; covered by keyboard`,
                       before.screen,
                       await shoot(item),
                       ref,
