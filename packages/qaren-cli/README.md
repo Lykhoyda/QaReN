@@ -4836,6 +4836,37 @@ failed; `escapes` and `llmTurns`
 stay `0`. Login fills are masked like plan fills; see [Video publication](#video-publication)
 for recording eligibility.
 
+A definite failed literal check (`✓ "…"`) decided on a read with the app in front, which
+recovery leaves as it found it, then reads the screen again after each 500 ms pause, sending
+nothing, until 15 s from the start of the check's attempt: the step's start, or the moment a
+recovery that acted (a dismissal, a login replay or a development error overlay's dismissal)
+started the step again. The check's first read and recovery's read count
+toward it, and it is not scaled to host load. A read is started only while more time is left
+than the latest completed read took. The first admitted read on which the text passes, as on
+the check's first read, passes the check; that row carries `implicitWaitMs` and takes its own
+screenshot. A read refused as an incomplete snapshot does not count, but it marks the run's
+capture as unknown, as an incomplete read in a Wait does: later screenshots are withheld and
+video publication becomes `unknown`. When the wait's last read was such a refusal, including
+when a read cut short by the allowance follows it, the check refuses
+`NATIVE_SNAPSHOT_INCOMPLETE`, as a Wait does. Any other refusal, a render error, a development
+error overlay and an app-process change are handled as on the check's first read. When a
+system dialog, the development menu or button, or a picker comes in front without the text,
+the wait ends at once and the check fails with "; the check stopped looking for it when
+<that surface> came in front"; recovery does not run again for it. Otherwise the check fails
+with "; the check did not find it within its 15 s allowance" when the wait completed a read,
+"; the check's next read of the screen did not finish within its 15 s allowance" when its
+only read was cut short, and "; the check had too little of its 15 s allowance left to read
+the screen again" when no read was started. When the wait's last completed read could not
+decide the text either (unresolved text or incomplete coverage), the check ends
+`CHECK_UNSURE`, as an unsure literal check does. The failure reports the wait's last completed
+read as its last observed screen, and takes a new screenshot when that read was the wait's
+last; otherwise it keeps the check's first screenshot. These failures keep
+`PLAN_STEP_FAILED` and the next action unchanged. Phrase checks, a literal check left unsure,
+a check first read on a surface other than the app, a literal check whose text the app hides
+from accessibility (on iOS, named by the hidden-text clause) and walks without recovery (a
+login replay, recovery's own dismissal step) fail at once as before. The behaviour is the same
+in dev and privacy mode.
+
 Interruption recovery counts as a device mutation for replay eligibility: a selector miss
 after recovery is terminal and never initiates another re-walk. The second ordinary
 action attempt captures fresh evidence but normally gets no additional expiry refresh;
@@ -5310,8 +5341,10 @@ authorization remain in `captureMs`.
 
 The optional row-level `implicitWaitMs` records elapsed polling time for the
 [first-target launch wait](#step-recovery), including provenance enrichment of
-the accepted capture. It is omitted when no polling occurred and retains a
-measured zero. It is separate from `timing`, can remain on subsequent attempt
+the accepted capture, and for a failed literal check's
+[wait for its text](#step-recovery). It is omitted when no such wait ran and retains a
+measured zero, which includes an allowance that was already over when the wait began.
+It is separate from `timing`, can remain on subsequent attempt
 rows for the same step, and must not be added to the timing partition or summed
 across those rows. The CLI preserves valid values and drops malformed ones.
 

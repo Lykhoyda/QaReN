@@ -185,7 +185,9 @@ Any other check is a **phrase** check, such as `✓ The tasks screen shows the t
 Jev judges it against the captured screen.
 
 A failing check or an unmet quoted wait can enter [step recovery](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#step-recovery)
-before failing the plan. A literal check that still cannot be decided after a fresh
+before failing the plan. When recovery has nothing to do, a literal check whose text is
+absent on a read with the app in front reads the screen again for up to 15 s and passes as
+soon as the text appears. A literal check that still cannot be decided after a fresh
 capture ends `CHECK_UNSURE` if recovery cannot resolve it. For quoted-wait deadline
 limits and fields mounted in React but absent from the native screen, see the CLI reference's
 [wait evidence and recovery contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#plan-checks-and-screen-evidence).

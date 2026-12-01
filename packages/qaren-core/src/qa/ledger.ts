@@ -80,7 +80,7 @@ export interface LedgerRow {
   };
   // A plain scroll that passed although two dispatched attempts left the screen unchanged.
   scrollDetail?: { status: 'no_visible_change' | 'no_visible_change_content_remains'; attempts: 2 };
-  // How long the first Tap or Fill after launch polled for its absent target.
+  // How long the first Tap or Fill after launch polled for its absent target, or a failed literal check for its text.
   implicitWaitMs?: number;
   // What interruption recovery decided for this step; value-free.
   interruption?: InterruptionReceipt;
