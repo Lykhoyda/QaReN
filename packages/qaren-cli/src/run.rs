@@ -2353,7 +2353,7 @@ fn refusal_code(code: &str) -> FailureCode {
         "JEV_REQUEST_INVALID" => FailureCode::JevRequestInvalid,
         "JEV_UNREACHABLE" => FailureCode::JevUnreachable,
         "RUN_CANCELLED" => FailureCode::RunCancelled,
-        "RUNNER_INSTALL_BLOCKED" => FailureCode::DeviceUnavailable,
+        "RUNNER_INSTALL_BLOCKED" | "ANDROID_PLAY_PROTECT_PROMPT" => FailureCode::DeviceUnavailable,
         code if code.starts_with("DEV_REDBOX_") => FailureCode::DevRedbox,
         _ => FailureCode::CoreRefused,
     }
@@ -2496,6 +2496,22 @@ mod block_start_tests {
         assert_eq!(
             Failure::core_refusal_next_action("NATIVE_SNAPSHOT_INCOMPLETE"),
             "QaReN could not prove it read the whole screen. Report the run id with the available snapshot detail."
+        );
+    }
+
+    #[test]
+    fn a_play_protect_prompt_refusal_is_a_device_cause() {
+        assert_eq!(
+            refusal_code("ANDROID_PLAY_PROTECT_PROMPT"),
+            FailureCode::DeviceUnavailable
+        );
+        assert_eq!(
+            Failure::core_refusal_subreason("ANDROID_PLAY_PROTECT_PROMPT").as_deref(),
+            Some("play-protect-prompt")
+        );
+        assert_eq!(
+            Failure::core_refusal_next_action("ANDROID_PLAY_PROTECT_PROMPT"),
+            "QaReN answers the Google Play Protect prompt that holds its runner install with \"Don't send\" only, and the detail says why it did not this time; re-run once; if it refuses again, report the code with the run id. QaReN never sends the app, presses no other control and changes no Play Protect setting"
         );
     }
 

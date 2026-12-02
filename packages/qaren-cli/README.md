@@ -1086,6 +1086,33 @@ not recognise every driver and fails open when `ps` cannot run, so borrow a
 device no other automation uses. The separate [fresh-install admission](#fresh-install)
 must succeed before app reset.
 
+On a device with Google Play, Android hands every `adb install` to Google Play
+Protect's verifier and `adb install` waits for its answer. When Play Protect
+asks to send an app for a security check while QaReN installs its runner (a
+phone keeps no QaReN app behind, so this install happens on every phone run),
+QaReN answers the prompt itself. It reads only the focused window over adb;
+when that window is the Play Store's `PlayProtectDialogsActivity`, it reads the
+prompt's controls with `uiautomator dump` and presses "Don't send" once, only
+when exactly one control carries that label and a send control sits beside it.
+In the same command as the tap, the device checks that the same prompt window
+is still in front and reads it again, and taps the centre of the "Don't send"
+label only if it is still the one such label and in the same place. QaReN then
+waits up to 3 seconds for the prompt to go. It never presses a send control or
+any other control, changes no Play Protect setting, takes no screenshot and
+keeps none of the prompt's text; the dump file is removed from the device at
+once. It never presses one prompt window twice, answers at most four prompts
+per device in a run, and writes
+`play-protect: pressed prompt=<n> at=<x>,<y> during=<look|install>` and
+`play-protect: declined prompt=<n>` to `core.log`. A prompt it cannot answer
+(labels in another language, another kind of Play Protect prompt, a device it
+cannot read, a press the device rejects, a prompt that stays, or a fifth
+prompt) while it holds the runner install stops that install at once and refuses
+`DEVICE_UNAVAILABLE` with `subreason: play-protect-prompt` and the reason in the
+detail, instead of running out the attach deadline as `CDP_NOT_CONNECTED`. One
+that holds no install is left in front and logged as `play-protect: left
+prompt`, and the run continues as before. Only the English labels are
+recognised.
+
 Plans contain a `## QA` section, named `###` blocks, numbered actions and
 `✓` checks. See the executable
 [literal](../qaren-core/test/fixtures/plans/literal.md) and

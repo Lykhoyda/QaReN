@@ -51,6 +51,7 @@ import type { ToolErrorCode } from '../types.js';
 import { okResult, failResult, warnResult } from '../utils.js';
 import { resolveBundleId } from '../project-config.js';
 import { isValidBundleId } from '../domain/maestro-validator.js';
+import { PLAY_PROTECT_REFUSAL, playProtectRefusalText } from '../domain/play-protect-prompt.js';
 import { logger } from '../logger.js';
 import {
   isAgentDeviceRunnerSentinel,
@@ -523,6 +524,9 @@ export function createDeviceSnapshotHandler(
         if (msg.startsWith('RUNNER_INSTALL_BLOCKED')) {
           return failResult(msg, 'RUNNER_INSTALL_BLOCKED');
         }
+        // Play Protect held QaReN's runner install and QaReN could not answer it: name the prompt.
+        const playProtect = playProtectRefusalText(msg);
+        if (playProtect !== undefined) return failResult(playProtect, PLAY_PROTECT_REFUSAL);
         const code = lockPlatform === 'ios' ? 'RN_FAST_RUNNER_DOWN' : 'RN_ANDROID_RUNNER_DOWN';
         return failResult(`Failed to start device runner: ${msg}`, code);
       }
