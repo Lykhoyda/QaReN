@@ -1277,8 +1277,10 @@ rounded frame.
 For an ordinary quoted Tap that refuses on a label shared by caption text and a
 control, QaReN suggests quoting the intended control's unique testID. A
 provably passive caption is reported with the `static-text` exclusion reason.
-A comma-delimited value with no exact match can receive the same advice on an
-ordinary target-not-found refusal. This reporting leaves the action's candidate
+An ordinary target-not-found refusal for a comma-delimited quote receives the
+same advice only when a fully observed, visible label holds the quote's
+comma-separated parts as consecutive segments of a longer label, ignoring
+whitespace differences. This reporting leaves the action's candidate
 set and standard recovery in place.
 
 ### Text hidden from accessibility on iOS

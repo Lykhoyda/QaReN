@@ -370,10 +370,30 @@ export function quotedTapDiagnostic(
   }
   if (
     refusal === 'TARGET_NOT_FOUND' &&
-    quoted.includes(',') &&
-    !screen.elements.some((element) => element.label === quoted)
+    (screen.captureCoverage?.native ?? screen.coverage?.native) === 'complete' &&
+    !screen.elements.some((element) => element.label === quoted) &&
+    screen.elements.some(
+      (element) =>
+        !element.offscreen &&
+        element.visibilityEvidence !== 'unresolved' &&
+        nativeLabelCarrier(element) &&
+        holdsCommaValue(element.label, quoted),
+    )
   )
     return { advice: 'unique-id', exclusions: sameReadExclusions };
+}
+
+const commaParts = (text: string): string[] =>
+  text.split(',').map((part) => part.replace(/\s+/gu, ' ').trim());
+
+function holdsCommaValue(label: string | undefined, quoted: string): boolean {
+  const wanted = commaParts(quoted);
+  if (label === undefined || wanted.length < 2 || wanted.some((part) => !part)) return false;
+  const parts = commaParts(label);
+  return (
+    parts.length > wanted.length &&
+    parts.some((_, start) => wanted.every((part, offset) => parts[start + offset] === part))
+  );
 }
 
 // One candidate left resolves; several stay ambiguous; none is not found, each exclusion named.

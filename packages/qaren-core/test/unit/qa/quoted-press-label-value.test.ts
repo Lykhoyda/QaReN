@@ -188,6 +188,23 @@ test('D3 the ordinary unmatched comma value keeps its refusal and gains the fixe
   assert.deepEqual(f.actions, []);
 });
 
+test('D3b an absent comma-bearing quote keeps its original target-miss advice', async () => {
+  for (const [plan, read] of [
+    ['1. Tap "Yes, delete"', observe([control('Cancel')])],
+    ['1. Tap "Yes, delete"', observe([control('Delete, Yes, Cancel')])],
+  ] as const) {
+    const f = walker([read], literalJudge());
+    const result = await walkBlock(parsePlan(plan).blocks![0], f.deps);
+    assert.match(
+      renderReason(result.failure?.seen ?? '', (text) => text),
+      /^TARGET_NOT_FOUND:/,
+    );
+    assert.ok(result.failure?.suggestion);
+    assert.notEqual(result.failure?.suggestion, idAdvice);
+    assert.deepEqual(f.actions, []);
+  }
+});
+
 test('D4 a launch timeout retains its launch-specific code and advice', async () => {
   const f = walker([observe([control(FULL)])], literalJudge());
   const result = await runPlan([a4Block()], f.deps);
