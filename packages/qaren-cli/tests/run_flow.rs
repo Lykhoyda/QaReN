@@ -4836,6 +4836,18 @@ fn a_walk_time_runner_down_refusal_carries_the_recovery_ladder_on_the_receipt() 
         ("RN_FAST_RUNNER_DOWN", walk_time, true, "restart the simulator"),
         ("RN_ANDROID_RUNNER_DOWN", walk_time, true, "restart it ("),
         (
+            "RN_FAST_RUNNER_START_TIMEOUT",
+            "QaReN's own iOS runner did not finish starting; the app and the plan are not the cause. Start 1: XCTest had not started the runner's test after 30.0 s. QaReN did not start it again: the interrupted start had not exited 30.0 s after its interrupt.",
+            true,
+            "restart the simulator",
+        ),
+        (
+            "RN_FAST_RUNNER_START_TIMEOUT",
+            "[private output withheld]",
+            true,
+            "restart the simulator",
+        ),
+        (
             "RN_FAST_RUNNER_DOWN",
             "Failed to start device runner: iOS runner did not become ready",
             false,
@@ -4886,6 +4898,11 @@ fn a_walk_time_runner_down_refusal_carries_the_recovery_ladder_on_the_receipt() 
                 .collect();
             assert!(positions.windows(2).all(|w| w[0] < w[1]), "{code}: {next}");
             assert!(next.contains("ask the user first"), "{code}");
+            if code == "RN_FAST_RUNNER_START_TIMEOUT" {
+                assert_eq!(failure.code, FailureCode::CoreRefused, "{code}");
+                assert!(next.contains("deadlines.attach_seconds"), "{next}");
+                assert!(!next.contains("RN_FAST_RUNNER_READY_TIMEOUT_MS"), "{next}");
+            }
         } else {
             assert_eq!(next, "resolve the refusal, then re-run", "{code}");
         }

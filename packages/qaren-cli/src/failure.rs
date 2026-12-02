@@ -836,6 +836,9 @@ impl Failure {
             // The device's own prompt: QaReN answers "Don't send" only; the detail says why it did not.
             "ANDROID_PLAY_PROTECT_PROMPT" =>
                 "QaReN answers the Google Play Protect prompt that holds its runner install with \"Don't send\" only, and the detail says why it did not this time; re-run once; if it refuses again, report the code with the run id. QaReN never sends the app, presses no other control and changes no Play Protect setting",
+            // AI-523: the code carries the cause, so the ladder holds when a private run withholds the message.
+            "RN_FAST_RUNNER_START_TIMEOUT" =>
+                "QaReN's own iOS runner did not finish starting in this run, after one restart when the attach budget had room for it; the app and the plan are not the cause. Next rungs, in order: re-run once (the new run starts the runner fresh; if the interrupted start is still exiting, the new run finishes this run's cleanup first or reports DEVICE_BUSY until it has exited); if it repeats on a busy machine, raise deadlines.attach_seconds in .qaren/config.yaml (the user's setting) so a slow start keeps more time; if it repeats on an idle machine or after that, restart the simulator (this ends the app's session and any unsaved app state, so ask the user first); rebuilding the app does not help a slow runner start; then run qaren cleanup with this run's id and a fresh qaren prepare (this also restarts the app; ask the user first)",
             "INSTALLED_APP_OPEN_TIMEOUT" =>
                 "re-run once: a first start on a simulator builds or downloads QaReN's runner, and a later start is faster; if it repeats, report the code with the run id",
             "INSTALLED_APP_PROCESS_UNPROVEN" =>
@@ -1088,6 +1091,43 @@ mod runner_down_next_action_tests {
                 "RN_FAST_RUNNER_DOWN",
                 "Failed to start device runner: iOS runner did not become ready"
             ),
+            "resolve the refusal, then re-run"
+        );
+    }
+}
+
+// AI-523: a slow iOS runner start names QaReN's runner and the ladder from the code alone.
+#[cfg(test)]
+mod runner_start_timeout_next_action_tests {
+    use super::*;
+
+    #[test]
+    fn a_runner_start_timeout_names_the_runner_and_the_ladder_without_its_message() {
+        let dev = "QaReN's own iOS runner did not finish starting; the app and the plan are not the cause.";
+        for message in [dev, "[private output withheld]"] {
+            let next =
+                Failure::core_refusal_next_action_for("RN_FAST_RUNNER_START_TIMEOUT", message);
+            assert!(
+                next.starts_with("QaReN's own iOS runner did not finish starting"),
+                "{message}"
+            );
+            assert!(next.contains("the app and the plan are not the cause"));
+            assert!(next.contains("DEVICE_BUSY until it has exited"));
+            assert!(next.contains("the user's setting"));
+            assert!(next.contains("ask the user first"));
+            assert!(next.contains("rebuilding the app does not help"));
+            assert!(!next.contains("RN_FAST_RUNNER_READY_TIMEOUT_MS"));
+            let rungs = [
+                "re-run once",
+                "deadlines.attach_seconds",
+                "restart the simulator",
+                "qaren cleanup",
+            ]
+            .map(|rung| next.find(rung).unwrap_or_else(|| panic!("{rung}")));
+            assert!(rungs.windows(2).all(|pair| pair[0] < pair[1]), "{rungs:?}");
+        }
+        assert_eq!(
+            Failure::core_refusal_next_action("RN_FAST_RUNNER_DOWN"),
             "resolve the refusal, then re-run"
         );
     }

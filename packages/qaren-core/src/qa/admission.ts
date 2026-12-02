@@ -86,7 +86,8 @@ export interface AdmissionSteps {
   startRecovery?: AndroidStartRecovery;
   refusalNote?(facts?: AdmissionRefusalFacts): string;
   foreignDriver(): Promise<string | undefined>;
-  open(): Promise<void>;
+  // AI-523: the deadline the open must finish by; an iOS runner start is fitted inside it.
+  open(deadline: number): Promise<void>;
   prove(): Promise<ProveOutcome>;
   close(): Promise<void>;
   load?(): number;
@@ -988,7 +989,7 @@ async function attach(steps: AdmissionSteps, signal: AbortSignal): Promise<Prove
               lastCompleted = 'foreign_driver';
               if (performance.now() >= activeDeadline) throw registeredTimeout;
               lastStarted = 'open';
-              await interruptible(steps.open);
+              await interruptible(() => steps.open(activeDeadline));
               lastCompleted = 'open';
               opened = true;
             }

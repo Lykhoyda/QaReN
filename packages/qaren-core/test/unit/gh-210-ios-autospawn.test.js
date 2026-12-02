@@ -82,7 +82,7 @@ test('#210 ensureRunnerForCommand: attach-only reaches the native runner spawn c
   });
 
   assert.deepEqual(r, { ok: true });
-  assert.deepEqual(observedOptions, { attachOnly: true });
+  assert.deepEqual(observedOptions, { attachOnly: true, restartable: true });
 });
 
 test('#210 ensureRunnerForCommand: dead+NOT prebuilt → actionable error (no spawn)', async () => {

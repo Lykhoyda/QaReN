@@ -318,6 +318,7 @@ export type ToolErrorCode =
   | 'APP_HAS_REDBOX' // React-tree proof cannot classify selectors while the app error screen is active
   | 'SNAPSHOT_FAILED' // agent-device snapshot returned ok:false (distinct from "not present")
   | 'RN_FAST_RUNNER_DOWN' // #210: iOS qaren-ios-runner not running and could not be auto-spawned (not prebuilt / no device)
+  | 'RN_FAST_RUNNER_START_TIMEOUT' // AI-523: the iOS runner was not ready within its stage windows and at most one restart; a start may also have ended by itself
   | 'RN_ANDROID_RUNNER_DOWN' // #243: qaren-android-runner not reachable (cold-start race / can't bind port)
   | 'APP_LAUNCH_FAILED' // app launcher failed after the native runner was already ready
   | 'SCREENSHOT_FAILED' // qaren-android-runner screenshot response missing pngBase64 payload

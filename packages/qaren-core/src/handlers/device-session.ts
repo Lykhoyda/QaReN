@@ -23,6 +23,7 @@ import {
 } from '../agent-device-wrapper.js';
 import {
   consumePendingFastRunnerArtifactNote,
+  READY_TIMEOUT_MS,
   resetRunnerRebuildBudgetForCurrentPlugin,
   stopFastRunner,
   terminateRunnerHost,
@@ -64,6 +65,11 @@ import { foregroundSurfaceFromSnapshot } from './expo-dev-menu.js';
 
 const execFile = promisify(execFileCb);
 
+// The iOS open's app launch after a ready runner, bounded by its own timeout.
+const IOS_APP_LAUNCH_TIMEOUT_MS = 10_000;
+// AI-523: an open keeps this after its runner start for the launch, the bind and the bundle proof.
+const OPEN_AFTER_RUNNER_MS = IOS_APP_LAUNCH_TIMEOUT_MS + 5_000;
+
 type SnapshotAction = 'open' | 'close' | 'snapshot';
 
 interface SnapshotArgs {
@@ -79,6 +85,8 @@ interface SnapshotArgs {
   sessionName?: string;
   /** Attach to the exact already-running app process without relaunching it. */
   attachOnly?: boolean;
+  /** AI-523: performance.now() ms by which the open must finish; its iOS runner start fits inside. */
+  openDeadline?: number;
   platformPresence?: boolean;
   presenceBudgetMs?: number;
 }
@@ -420,14 +428,27 @@ export function createDeviceSnapshotHandler(
           // GH #383: propagate its typed code (RUNNER_PROTOCOL_MISMATCH) when set.
           // GH #418: open is the only entry allowed to invalidate a stale
           // runner artifact and pay the cold rebuild (mid-flow refuses fast).
+          // AI-523: the start leaves the open its tail, never less than one window from now.
+          const readyDeadline =
+            args.openDeadline === undefined
+              ? undefined
+              : Math.max(
+                  args.openDeadline - OPEN_AFTER_RUNNER_MS,
+                  Math.min(args.openDeadline, performance.now() + READY_TIMEOUT_MS),
+                );
           const ready = await interruptible(() =>
             ensureIosRunner(deviceId, appId, {
               allowArtifactRebuild: true,
               attachOnly: args.attachOnly === true,
+              ...(readyDeadline !== undefined ? { readyDeadline } : {}),
             }),
           );
           if (!ready.ok) {
-            await withCancellation(undefined, () => stopIosRunner(deviceId));
+            // AI-523: a start QaReN interrupted may still be initializing XCTest; never wait on it
+            // again here. In a run, teardown interrupts its recorded driver and keeps the lease
+            // until it exits; elsewhere the driver's exit clears its handle.
+            if (ready.settled !== false)
+              await withCancellation(undefined, () => stopIosRunner(deviceId));
             // GH #382: a failed start may have left a pending artifact note —
             // discard it so it never leaks onto a later successful result.
             consumePendingFastRunnerArtifactNote();
@@ -443,7 +464,7 @@ export function createDeviceSnapshotHandler(
               deps.launchIosApp
                 ? deps.launchIosApp(deviceId, appId)
                 : execFile('xcrun', ['simctl', 'launch', deviceId, appId], {
-                    timeout: 10_000,
+                    timeout: IOS_APP_LAUNCH_TIMEOUT_MS,
                     encoding: 'utf8',
                   }),
             ).catch((error) => {
