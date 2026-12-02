@@ -1817,15 +1817,25 @@ component, the step is exactly as before. QaReN sends no second Back and does
 not reopen the app inside the step; the next run launches the app as usual.
 iOS has no system Back and is unchanged.
 
-When an Android step stops because its screen could not be read or its
-dispatch was interrupted, QaReN can name the focused window in the
-receipt. A stopped step with no possible input gets a device refusal.
-For a Play Protect dialog, follow the receipt's instruction to choose
-**Don't send** on the device. If the step may have run, its uncertainty
-and advice to review the available evidence stay in force. QaReN withholds
-the failed step's still when the read shows a foreign window. A window
-that takes focus between the step's last screen read and its input can
-still receive that input.
+<a id="android-failure-front"></a>
+When the app's opening, a warm lane's first screen or an Android step stops
+because its screen could not be read or its dispatch was interrupted, QaReN
+reads the device's focused window once more (the same focus line, within one
+second and the remaining step and walk budgets, never a screen hierarchy) and
+can name a foreign window in the receipt. When no input can have reached the
+app, the run refuses `DEVICE_UNAVAILABLE` (exit 4) with `subreason`
+`system-dialog`, `other-app`, `launcher` or `play-protect-prompt`, a detail
+such as `ANDROID_WALK_OTHER_APP_IN_FRONT: front: other-app`, and a next action
+to clear that window and run again. For a Play Protect dialog the detail reads
+`front: system-dialog (com.android.vending); reason: play-protect-prompt`;
+follow the receipt's instruction to choose **Don't send** on the device. If
+the step may have run, its uncertain failure, subreason and advice to review
+the available evidence without repeating the action stay in force, with
+`; front: …` added to `failure.seen` and the detail. No other package, window
+title or text is printed. The app's own window, an unreadable focus or a read
+that runs out of time adds nothing. QaReN withholds the failed step's still
+when the read shows a foreign window. A window that takes focus between the
+step's last screen read and its input can still receive that input.
 
 <a id="covered-target-recovery"></a>
 
