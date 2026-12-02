@@ -824,8 +824,11 @@ before device probes and reporting them as inconclusive if that check fails.
 A quoted Android Wait uses the usual matching and recovery rules while an app's
 native alert is open. If the Wait reaches a terminal miss and the latest
 admitted read proves the app alert is in front, QaReN reports
-`PLAN_STEP_FAILED` with subreason `app-alert-in-front`. QaReN can retry the Wait
-once the app closes its alert and the target is visible.
+`PLAN_STEP_FAILED` with subreason `app-alert-in-front`. Its `failure.seen` names
+the alert instead of the last observed screen text, and its suggestion and
+`next_action` say that QaReN can retry the Wait once the app closes its alert
+and the target is visible. A [repeat](#plan-checks-and-screen-evidence) appends
+the earlier run after that sentence.
 
 ### Test an installed release build
 
@@ -2374,7 +2377,8 @@ When one of the last 20 `check` runs failed the same plan line with the same cod
 subreason on the same platform, app, recorded Git revision, worktree fingerprint
 and plan hash, `failure.repeat` names it and the walk's guidance leads with
 "same failure, plan unchanged". For `evidence-incomplete`, the notice instead
-follows the existing re-run advice; `previous-plan-press` keeps its
+follows the existing re-run advice, and for `app-alert-in-front` it follows the
+retry condition as a separate sentence; `previous-plan-press` keeps its
 `inspect_last_observed_screen` next action and records only `failure.repeat`
 ([step recovery](#step-recovery)). Plan identity and step-line comparison ignore
 QaReN's prepended broken-plan marker lines, so automatically flagging a saved
