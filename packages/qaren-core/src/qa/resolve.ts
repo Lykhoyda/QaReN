@@ -41,6 +41,8 @@ import {
   semanticDisabled,
   touchPolicy,
   nativeTypeOf,
+  nativeClickability,
+  localPressCapability,
   reactHintsInteractive,
   visibilityView,
 } from './screen.js';
@@ -90,7 +92,12 @@ export interface CandidateExclusion {
   ref: string;
   kind: Element['kind'];
   frame?: Rect;
-  reason: 'offscreen-by-frame' | 'clipped-by-viewport' | 'under-keyboard' | 'not-hittable';
+  reason:
+    | 'offscreen-by-frame'
+    | 'clipped-by-viewport'
+    | 'under-keyboard'
+    | 'not-hittable'
+    | 'static-text';
 }
 // What covers a present target's centre; the label only when it is QaReN's own dismiss vocabulary.
 export interface CoveredBy {
@@ -242,6 +249,131 @@ export function excludedCandidate(
 ): CandidateExclusion {
   const frame = elementFrame(element);
   return { ref: element.ref, kind: element.kind, ...(frame ? { frame } : {}), reason };
+}
+
+function nativeLabelCarrier(element: Element): boolean {
+  return (
+    !element.ref.startsWith('react:') &&
+    !['Application', 'Window', 'Keyboard', 'Alert'].includes(nativeTypeOf(element) ?? '') &&
+    !element.semantic?.nativePresence?.structural
+  );
+}
+
+// A native press control with its own supported capability, even when temporarily unavailable.
+function isLabelPressControl(element: Element): boolean {
+  const kind = element.nativeKind ?? element.kind;
+  const clickable = nativeClickability(element);
+  return (
+    nativeLabelCarrier(element) &&
+    kind !== 'input' &&
+    clickable !== false &&
+    (clickable === true ||
+      (kind !== 'text' && kind !== 'image' && element.semantic?.press === 'supported')) &&
+    matchedHostPress(element) !== false
+  );
+}
+
+function ordinaryPressQuote(step: Step, screen: Screen): string | undefined {
+  if (step.kind !== 'press' || step.target.exact !== undefined) return;
+  const quoted = step.target.quoted;
+  return quoted !== undefined && !screen.elements.some((element) => element.testID === quoted)
+    ? quoted
+    : undefined;
+}
+
+function interactiveHint(element: Element, screen: Screen): boolean {
+  return (
+    reactHintsInteractive(element) ||
+    (element.testID !== undefined &&
+      !!screen.reactHostEvidence?.hosts.some(
+        (host) =>
+          host.testID === element.testID &&
+          !host.hidden &&
+          (host.capabilities.press === true || host.capabilities.fill === true),
+      ))
+  );
+}
+
+function passiveCaption(element: Element, screen: Screen): boolean {
+  return (
+    !element.ref.startsWith('react:') &&
+    element.nativeKind === 'text' &&
+    element.kind === 'text' &&
+    !element.secure &&
+    !nativeLabelMayBeValue(element) &&
+    localPressCapability(element) === 'unsupported' &&
+    !interactiveHint(element, screen) &&
+    nativeClickability(element) !== true &&
+    (nativeTypeOf(element) === 'StaticText' || nativeClickability(element) === false) &&
+    !ancestorsOf(element).some(
+      (ancestor) =>
+        isLabelPressControl(ancestor) ||
+        nativeClickability(ancestor) === true ||
+        interactiveHint(ancestor, screen),
+    )
+  );
+}
+
+function excludeStaticCaptions(
+  step: Step,
+  screen: Screen,
+  named: Identity[],
+): CandidateExclusion[] {
+  const quoted = ordinaryPressQuote(step, screen);
+  if (
+    quoted === undefined ||
+    screen.front !== 'app' ||
+    (screen.captureCoverage?.native ?? screen.coverage?.native) !== 'complete' ||
+    screen.coverage?.react !== 'complete'
+  )
+    return [];
+  const matches = named.map(({ element }) => element);
+  const controls = matches.filter(isLabelPressControl);
+  if (controls.length !== 1 || matches.some((element) => element.label !== quoted)) return [];
+  const captions = matches.filter((element) => element !== controls[0]);
+  return captions.every(
+    (element) => passiveCaption(element, screen) && !nestedCandidate(element, matches),
+  )
+    ? captions.map((element) => excludedCandidate(element, 'static-text'))
+    : [];
+}
+
+export const QUOTED_TAP_UNIQUE_ID =
+  'Quote a testID that uniquely identifies the intended control, or add a unique testID in app source.';
+
+// Reporting only. Never feed these proposed exclusions back into resolution.
+export function quotedTapDiagnostic(
+  step: Step & { kind: 'press' },
+  screen: Screen,
+  refusal: string,
+  sameReadExclusions: readonly CandidateExclusion[] = [],
+): { advice: 'unique-id'; exclusions: readonly CandidateExclusion[] } | undefined {
+  const quoted = ordinaryPressQuote(step, screen);
+  if (quoted === undefined || screen.front !== 'app') return;
+  if (refusal === 'TARGET_AMBIGUOUS') {
+    const exact = exactIdentities(screen, step.target, 'press');
+    if (
+      !exact.some(({ element }) => element.label === quoted && element.kind === 'text') ||
+      !exact.some(({ element }) => element.label === quoted && isLabelPressControl(element))
+    )
+      return;
+    const inferred = excludeStaticCaptions(step, screen, exact);
+    return {
+      advice: 'unique-id',
+      exclusions: [
+        ...sameReadExclusions,
+        ...inferred.filter(
+          ({ ref }) => !sameReadExclusions.some((exclusion) => exclusion.ref === ref),
+        ),
+      ],
+    };
+  }
+  if (
+    refusal === 'TARGET_NOT_FOUND' &&
+    quoted.includes(',') &&
+    !screen.elements.some((element) => element.label === quoted)
+  )
+    return { advice: 'unique-id', exclusions: sameReadExclusions };
 }
 
 // One candidate left resolves; several stay ambiguous; none is not found, each exclusion named.

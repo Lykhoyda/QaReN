@@ -1274,6 +1274,13 @@ The refusal lists
 each candidate without its label or value: kind, testID or `no-id`, and the
 rounded frame.
 
+For an ordinary quoted Tap that refuses on a label shared by caption text and a
+control, QaReN suggests quoting the intended control's unique testID. A
+provably passive caption is reported with the `static-text` exclusion reason.
+A comma-delimited value with no exact match can receive the same advice on an
+ordinary target-not-found refusal. This reporting leaves the action's candidate
+set and standard recovery in place.
+
 ### Text hidden from accessibility on iOS
 
 When a quoted Tap target is absent and interruption recovery takes no action,

@@ -78,6 +78,8 @@ import {
   type ScreenDecision,
   CHECK,
   ResolutionError,
+  quotedTapDiagnostic,
+  QUOTED_TAP_UNIQUE_ID,
   decideScreen,
   elementSelector,
   centreCovered,
@@ -4438,6 +4440,9 @@ async function walkBlockScoped(
         emit({ ...base(item, 1), outcome: 'pass' });
         continue items;
       }
+      let ordinaryTapRefusal:
+        | { error: ResolutionError; observation: number; exclusions?: CandidateExclusion[] }
+        | undefined;
       let currentAttempt = 1;
       let targetPending = false;
       resolvedBy = item.source === 'jev' && !replay ? 'jev' : 'exact';
@@ -5521,7 +5526,7 @@ async function walkBlockScoped(
                           }
                         : { ...decided, reason };
                     // The one fresh decision says so in its refusal, wherever that refusal is reported.
-                    throw new ResolutionError(
+                    const error = new ResolutionError(
                       fresh
                         ? {
                             ...refusal,
@@ -5529,6 +5534,14 @@ async function walkBlockScoped(
                           }
                         : refusal,
                     );
+                    if (item.kind === 'press' && !refusedIdentity && !unnamedArmed()) {
+                      ordinaryTapRefusal = {
+                        error,
+                        observation: before.id,
+                        exclusions: decided.candidateExclusions,
+                      };
+                    }
+                    throw error;
                   }
                   fellBack = true;
                   fillIdentity = fallback.oracleTestID;
@@ -7477,6 +7490,30 @@ async function walkBlockScoped(
               }
             : left;
         }
+        const read = lineRead as Screen | undefined;
+        const tapDiagnostic =
+          item.kind === 'press' &&
+          !itemDispatched &&
+          ordinaryTapRefusal &&
+          error === ordinaryTapRefusal.error &&
+          read &&
+          quotedTapDiagnostic(
+            item,
+            read,
+            ordinaryTapRefusal.error.code,
+            captured.get(read)?.id === ordinaryTapRefusal.observation
+              ? ordinaryTapRefusal.exclusions
+              : undefined,
+          );
+        if (tapDiagnostic) {
+          const { candidateExclusions: _previous, ...facts } = targetRows.get(item.line) ?? {};
+          targetRows.set(item.line, {
+            ...facts,
+            ...(tapDiagnostic.exclusions.length
+              ? { candidateExclusions: [...tapDiagnostic.exclusions] }
+              : {}),
+          });
+        }
         const caughtOutcome = withSubreason(
           failed(
             item,
@@ -7496,6 +7533,14 @@ async function walkBlockScoped(
             ? uncertainReason(error.uncertainReason)
             : undefined,
         );
+        if (
+          tapDiagnostic &&
+          tapDiagnostic.advice === 'unique-id' &&
+          caughtOutcome.failure &&
+          caughtOutcome.failure.subreason !== 'previous-plan-press' &&
+          interruptions.get(item.line)?.provenance !== 'ownership'
+        )
+          caughtOutcome.failure.suggestion = QUOTED_TAP_UNIQUE_ID;
         return {
           ...(error instanceof ResolutionError && error.missing
             ? judged(caughtOutcome, latest)
