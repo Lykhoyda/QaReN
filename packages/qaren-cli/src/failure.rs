@@ -836,6 +836,14 @@ impl Failure {
             // The device's own prompt: QaReN answers "Don't send" only; the detail says why it did not.
             "ANDROID_PLAY_PROTECT_PROMPT" =>
                 "QaReN answers the Google Play Protect prompt that holds its runner install with \"Don't send\" only, and the detail says why it did not this time; re-run once; if it refuses again, report the code with the run id. QaReN never sends the app, presses no other control and changes no Play Protect setting",
+            "ANDROID_WALK_PLAY_PROTECT_IN_FRONT" =>
+                "Google Play Protect asked about an app while the run was in progress. Answer it with 'Don't send' on the device, then run again.",
+            "ANDROID_WALK_SYSTEM_DIALOG_IN_FRONT" =>
+                "Resolve the system dialog on the device. Run again when the app is in front.",
+            "ANDROID_WALK_OTHER_APP_IN_FRONT" =>
+                "Bring the app under test to the front, then run again.",
+            "ANDROID_WALK_LAUNCHER_IN_FRONT" =>
+                "Open the app under test from the Android launcher, then run again.",
             // AI-523: the code carries the cause, so the ladder holds when a private run withholds the message.
             "RN_FAST_RUNNER_START_TIMEOUT" =>
                 "QaReN's own iOS runner did not finish starting in this run, after one restart when the attach budget had room for it; the app and the plan are not the cause. Next rungs, in order: re-run once (the new run starts the runner fresh; if the interrupted start is still exiting, the new run finishes this run's cleanup first or reports DEVICE_BUSY until it has exited); if it repeats on a busy machine, raise deadlines.attach_seconds in .qaren/config.yaml (the user's setting) so a slow start keeps more time; if it repeats on an idle machine or after that, restart the simulator (this ends the app's session and any unsaved app state, so ask the user first); rebuilding the app does not help a slow runner start; then run qaren cleanup with this run's id and a fresh qaren prepare (this also restarts the app; ask the user first)",
@@ -874,6 +882,10 @@ impl Failure {
         match code {
             "RUNNER_INSTALL_BLOCKED" => Some("runner-install-blocked".to_string()),
             "ANDROID_PLAY_PROTECT_PROMPT" => Some("play-protect-prompt".to_string()),
+            "ANDROID_WALK_PLAY_PROTECT_IN_FRONT" => Some("play-protect-prompt".to_string()),
+            "ANDROID_WALK_SYSTEM_DIALOG_IN_FRONT" => Some("system-dialog".to_string()),
+            "ANDROID_WALK_OTHER_APP_IN_FRONT" => Some("other-app".to_string()),
+            "ANDROID_WALK_LAUNCHER_IN_FRONT" => Some("launcher".to_string()),
             _ => None,
         }
     }

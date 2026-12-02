@@ -1817,6 +1817,16 @@ component, the step is exactly as before. QaReN sends no second Back and does
 not reopen the app inside the step; the next run launches the app as usual.
 iOS has no system Back and is unchanged.
 
+When an Android step stops because its screen could not be read or its
+dispatch was interrupted, QaReN can name the focused window in the
+receipt. A stopped step with no possible input gets a device refusal.
+For a Play Protect dialog, follow the receipt's instruction to choose
+**Don't send** on the device. If the step may have run, its uncertainty
+and advice to review the available evidence stay in force. QaReN withholds
+the failed step's still when the read shows a foreign window. A window
+that takes focus between the step's last screen read and its input can
+still receive that input.
+
 <a id="covered-target-recovery"></a>
 
 Before dispatch, the walker also treats a press or fill target, including a

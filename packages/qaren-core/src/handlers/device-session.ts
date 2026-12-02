@@ -348,6 +348,7 @@ export function createDeviceSnapshotHandler(
       let appId = args.appId;
       let autoDetected = false;
       let reactNativeUiReady: boolean | null = null;
+      let androidUiReadRefused = false;
 
       if (!appId) {
         const platform = args.platform ?? 'ios';
@@ -490,7 +491,18 @@ export function createDeviceSnapshotHandler(
             const envelope = JSON.parse(readiness.content[0]?.text ?? '{}') as {
               error?: string;
               code?: string;
+              meta?: { code?: string };
             };
+            const readCode = envelope.code ?? envelope.meta?.code;
+            androidUiReadRefused =
+              [
+                'ACTION_CONTEXT_CHANGED',
+                'ACCESSIBILITY_UNAVAILABLE',
+                'NATIVE_CAPTURE_UNAVAILABLE',
+                'SYSTEM_DIALOG_INTERRUPTED',
+              ].includes(readCode ?? '') ||
+              (readCode === 'RUNNER_ERROR' &&
+                envelope.error === `Package ${appId} did not foreground within 10000ms`);
             throw new Error(
               `${envelope.code ?? 'ANDROID_UI_NOT_READY'}: ${envelope.error ?? 'the app did not expose its UI through accessibility after launch'}`,
             );
@@ -549,7 +561,13 @@ export function createDeviceSnapshotHandler(
         const playProtect = playProtectRefusalText(msg);
         if (playProtect !== undefined) return failResult(playProtect, PLAY_PROTECT_REFUSAL);
         const code = lockPlatform === 'ios' ? 'RN_FAST_RUNNER_DOWN' : 'RN_ANDROID_RUNNER_DOWN';
-        return failResult(`Failed to start device runner: ${msg}`, code);
+        return failResult(
+          `Failed to start device runner: ${msg}`,
+          code,
+          androidUiReadRefused && cleanupFailure === undefined
+            ? { androidUiReadRefused: true }
+            : undefined,
+        );
       }
 
       // Set session LAST — only after runner + launch both succeeded.

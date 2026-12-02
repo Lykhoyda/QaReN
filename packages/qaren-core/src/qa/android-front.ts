@@ -1,11 +1,17 @@
 import { promisify } from 'node:util';
-import { execFile, isAbort } from '../domain/cancellation.js';
-import { parseFocusedWindow, type FocusRead } from '../domain/play-protect-prompt.js';
+import { execFile, isAbort, withDeadline } from '../domain/cancellation.js';
+import {
+  isPlayProtectPrompt,
+  parseFocusedWindow,
+  PLAY_STORE_PACKAGE,
+  type FocusRead,
+} from '../domain/play-protect-prompt.js';
 import {
   classifyFront,
   frontNeedsHome,
   parseHomeActivity,
   type BackFront,
+  type FrontWord,
   type HomeActivity,
 } from '../domain/front-window.js';
 import { resolveAndroidLifecycleTarget } from '../handlers/app-lifecycle.js';
@@ -61,6 +67,59 @@ function homeActivity(serial: string, deps: AndroidFrontDeps): Promise<HomeActiv
   return home;
 }
 
+async function readFocus(serial: string, deps: AndroidFrontDeps): Promise<FocusRead> {
+  try {
+    return parseFocusedWindow(await deps.shell(serial, FOCUS_COMMAND));
+  } catch (error) {
+    if (isAbort(error)) throw error;
+    return { state: 'unreadable' };
+  }
+}
+
+const FRONT_REFUSALS = {
+  launcher: 'ANDROID_WALK_LAUNCHER_IN_FRONT',
+  'other-app': 'ANDROID_WALK_OTHER_APP_IN_FRONT',
+  'system-dialog': 'ANDROID_WALK_SYSTEM_DIALOG_IN_FRONT',
+} as const satisfies Record<FrontWord, string>;
+
+export interface AndroidFailureFront {
+  clause: string;
+  refusal: { code: string; message: string };
+}
+
+// An advisory observation on a failure already decided by the walker. Neither an app
+// window nor an unreadable focus is a foreign front. This never obtains a UI hierarchy.
+export async function readAndroidFailureFront(
+  serial: string,
+  appId: string,
+  budgetMs = 1_000,
+  deps: AndroidFrontDeps = DEFAULT_DEPS,
+): Promise<AndroidFailureFront | undefined> {
+  if (!(budgetMs > 0)) return undefined;
+  const timeout = new Error('Android failure focus read expired');
+  try {
+    return await withDeadline(performance.now() + Math.min(1_000, budgetMs), timeout, async () => {
+      const focus = await readFocus(serial, deps);
+      let named = classifyFront(focus, appId, undefined);
+      if (named.front === 'unknown' && frontNeedsHome(focus, appId))
+        named = classifyFront(focus, appId, await homeActivity(serial, deps));
+      if (named.front === 'app' || named.front === 'unknown') return undefined;
+      const prompt = isPlayProtectPrompt(focus);
+      const owner = prompt ? ` (${PLAY_STORE_PACKAGE})` : '';
+      return {
+        clause: `; front: ${named.front}${owner}`,
+        refusal: {
+          code: prompt ? 'ANDROID_WALK_PLAY_PROTECT_IN_FRONT' : FRONT_REFUSALS[named.front],
+          message: `front: ${named.front}${owner}${prompt ? '; reason: play-protect-prompt' : ''}`,
+        },
+      };
+    });
+  } catch (error) {
+    if (error === timeout) return undefined;
+    throw error;
+  }
+}
+
 /**
  * After a planned Back lost its dispatch context: one focus line, the device's resolved home activity,
  * and, only when that home activity is in front, whether the app's process is alive. Read-only; a read
@@ -71,13 +130,7 @@ export async function readAndroidFrontAfterBack(
   appId: string,
   deps: AndroidFrontDeps = DEFAULT_DEPS,
 ): Promise<BackFront> {
-  let focus: FocusRead;
-  try {
-    focus = parseFocusedWindow(await deps.shell(serial, FOCUS_COMMAND));
-  } catch (error) {
-    if (isAbort(error)) throw error;
-    focus = { state: 'unreadable' };
-  }
+  const focus = await readFocus(serial, deps);
   const foreign = frontNeedsHome(focus, appId);
   const home = foreign ? await homeActivity(serial, deps) : undefined;
   const read: BackFront = classifyFront(focus, appId, home);

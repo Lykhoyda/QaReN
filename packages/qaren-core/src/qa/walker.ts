@@ -1,4 +1,5 @@
 import { DISPATCH_ACTIONS, DISPATCH_RESULT_CODES } from './diagnostics.js';
+import type { AndroidFailureFront } from './android-front.js';
 import {
   frameKey,
   promptSignature,
@@ -416,6 +417,7 @@ export interface WalkerDeps {
   back(context: QaDispatchContext): Promise<ActResult>;
   // Android only: what is in front after a planned Back lost its dispatch context; read-only, never resends.
   frontAfterBack?(): Promise<BackFront>;
+  failureFront?(budgetMs: number): Promise<AndroidFailureFront | undefined>;
   dialog(action: 'accept' | 'dismiss', context: QaDispatchContext): Promise<ActResult>;
   screenshot(name: string): Promise<string | undefined>;
   comparisonScreenshot?(): Promise<Uint8Array | undefined>;
@@ -581,14 +583,19 @@ const unresolvedText = (quoted: string) =>
   });
 
 // Under a system dialog nothing of the app can be scrolled, left or reached; a scroll or back there would go to whatever answers it.
-const dialogInFront = (phrase?: string) =>
-  new ResolutionError({
-    refuse: 'TARGET_NOT_FOUND',
-    reason:
-      phrase === undefined
-        ? 'a system dialog is in front of the app; nothing behind it can be scrolled, left or reached until the dialog is answered'
-        : `"${phrase}" is behind a system dialog; nothing of the app can be scrolled to or reached until the dialog is answered`,
-  });
+class DialogInFrontError extends ResolutionError {
+  constructor(phrase?: string) {
+    super({
+      refuse: 'TARGET_NOT_FOUND',
+      reason:
+        phrase === undefined
+          ? 'a system dialog is in front of the app; nothing behind it can be scrolled, left or reached until the dialog is answered'
+          : `"${phrase}" is behind a system dialog; nothing of the app can be scrolled to or reached until the dialog is answered`,
+    });
+  }
+}
+
+const dialogInFront = (phrase?: string) => new DialogInFrontError(phrase);
 
 // Refusals about the step's own target; their failure carries the last observed screen.
 export const LAUNCH_MISS = 'TARGET_NOT_FOUND_AFTER_LAUNCH';
@@ -2507,7 +2514,7 @@ async function walkBlockScoped(
     outcome.failure && screen.front === 'app' && latest.front === 'app'
       ? { ...outcome, failure: { ...outcome.failure, kind: 'step' } }
       : outcome;
-  const shoot = async (item: Item): Promise<string | undefined> => {
+  const shoot = async (item: Item, foreignFront = false): Promise<string | undefined> => {
     assertActive();
     const latch = privacy.screenshotLatch(deps.videoPolicy);
     if (latch) {
@@ -2522,7 +2529,7 @@ async function walkBlockScoped(
       withheldRows.set(item.line, latch.reason);
       return undefined;
     }
-    if (sequence.captureUnknown || metadataOnly || latest.devError) {
+    if (foreignFront || sequence.captureUnknown || metadataOnly || latest.devError) {
       metric('screenshot', undefined, { outcome: 'withheld' });
       return undefined;
     }
@@ -7350,6 +7357,59 @@ async function walkBlockScoped(
         }
         // The runner answered (or was not asked): the deferred result stands, emitted only now.
         if (error instanceof RunnerQuestion) return error.answer();
+        const useBackFront =
+          item.kind === 'back' &&
+          error instanceof QaDispatchError &&
+          error.code === 'ACTION_OUTCOME_UNCERTAIN' &&
+          error.uncertainReason === 'context-unverified' &&
+          deps.frontAfterBack !== undefined;
+        const refusedRead =
+          error instanceof NativeCaptureError ||
+          error instanceof DialogInFrontError ||
+          (error instanceof ResolutionError && error.code === 'SYSTEM_DIALOG_INTERRUPTED');
+        const interrupted =
+          error instanceof QaDispatchError &&
+          (error.code === 'ACTION_OUTCOME_UNCERTAIN' || error.code === 'ACTION_CONTEXT_CHANGED');
+        const front =
+          deps.platform === 'android' &&
+          !useBackFront &&
+          (refusedRead || interrupted) &&
+          !deps.cancelled?.()
+            ? await deps.failureFront?.(Math.min(1_000, (itemDeadline ?? Infinity) - deps.now()))
+            : undefined;
+        const skipFailureStill =
+          error instanceof QaDispatchError ||
+          error instanceof EvidenceExpired ||
+          (error instanceof ResolutionError &&
+            (error.code === 'APP_PROCESS_CHANGED' ||
+              error.code === 'APP_PROCESS_UNKNOWN' ||
+              (item.kind === 'check' && !item.literal))) ||
+          deps.cancelled?.();
+        if (front) {
+          assertActive();
+          if (!postActionTried && !skipFailureStill && !(error instanceof NativeCaptureError))
+            await shoot(item, true);
+          if (
+            !mutationStarted &&
+            !itemDispatched &&
+            !(error instanceof QaDispatchError && error.code === 'ACTION_OUTCOME_UNCERTAIN')
+          ) {
+            const { message } = front.refusal;
+            targetRows.delete(item.line);
+            overlayRows.delete(item.line);
+            groundProofs.delete(item.line);
+            scrollBands.delete(item.line);
+            emit({ ...base(item, currentAttempt), outcome: 'fail', reason: message });
+            return {
+              block: { key: block.slug, outcome: 'fail', source: 'discovered' },
+              rows,
+              ...(privateFills.length ? { privateFills } : {}),
+              ...(recoveries ? { recoveries } : {}),
+              failure: { step: item.line, seen: message },
+              refusal: front.refusal,
+            };
+          }
+        }
         if (error instanceof RenderError)
           return failed(
             item,
@@ -7380,10 +7440,11 @@ async function walkBlockScoped(
             : error instanceof NativeSnapshotIncomplete
               ? 'native-snapshot'
               : 'private-input-capture';
+          const message = front ? `${safe.message}${front.clause}` : safe.message;
           emit({
             block: key,
             line: item.line,
-            text: safe.message,
+            text: message,
             attempt: currentAttempt,
             kind: item.kind === 'check' ? 'check' : 'step',
             resolvedBy,
@@ -7396,8 +7457,8 @@ async function walkBlockScoped(
             rows,
             ...(privateFills.length ? { privateFills } : {}),
             ...(recoveries ? { recoveries } : {}),
-            failure: { step: item.line, seen: safe.message },
-            refusal: { code: safe.code, message: safe.message },
+            failure: { step: item.line, seen: message },
+            refusal: { code: safe.code, message },
           };
         }
         if (
@@ -7412,22 +7473,18 @@ async function walkBlockScoped(
           error instanceof JevError && error.isRefusal
             ? { code: error.code, message: error.message }
             : undefined;
-        const shot = postActionTried
-          ? postActionShot
-          : error instanceof QaDispatchError ||
-              error instanceof EvidenceExpired ||
-              (error instanceof ResolutionError &&
-                (error.code === 'APP_PROCESS_CHANGED' ||
-                  error.code === 'APP_PROCESS_UNKNOWN' ||
-                  (item.kind === 'check' && !item.literal))) ||
-              deps.cancelled?.()
-            ? undefined
-            : refusal
-              ? await shoot(item).catch((error) => {
-                  if (isAbort(error)) throw error;
-                  return undefined;
-                })
-              : await shoot(item);
+        const shot = front
+          ? undefined
+          : postActionTried
+            ? postActionShot
+            : skipFailureStill
+              ? undefined
+              : refusal
+                ? await shoot(item).catch((error) => {
+                    if (isAbort(error)) throw error;
+                    return undefined;
+                  })
+                : await shoot(item);
         const miss =
           replay &&
           !mutationStarted &&
@@ -7451,12 +7508,7 @@ async function walkBlockScoped(
         // Android: a planned Back whose dispatch context was lost afterwards is judged from one
         // read of what is in front; nothing is sent again and the app is not reopened.
         const backFront =
-          item.kind === 'back' &&
-          error instanceof QaDispatchError &&
-          error.code === 'ACTION_OUTCOME_UNCERTAIN' &&
-          error.uncertainReason === 'context-unverified' &&
-          deps.frontAfterBack &&
-          !deps.cancelled?.()
+          useBackFront && deps.frontAfterBack && !deps.cancelled?.()
             ? judgeBackFront(
                 await deps.frontAfterBack().catch((frontError: unknown) => {
                   if (isAbort(frontError)) throw frontError;
@@ -7481,7 +7533,7 @@ async function walkBlockScoped(
           failed(
             item,
             currentAttempt,
-            backFront?.kind === 'named' ? `${error.message}${backFront.clause}` : error.message,
+            `${error.message}${front?.clause ?? (backFront?.kind === 'named' ? backFront.clause : '')}`,
             latest,
             shot,
             undefined,
