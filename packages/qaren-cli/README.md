@@ -819,6 +819,14 @@ app and running device: `--remove-app` on a borrowed Android device refuses
 probes the device only through the borrowed adb server, rechecking compatibility
 before device probes and reporting them as inconclusive if that check fails.
 
+### App-owned native alerts on Android
+
+A quoted Android Wait uses the usual matching and recovery rules while an app's
+native alert is open. If the Wait reaches a terminal miss and the latest
+admitted read proves the app alert is in front, QaReN reports
+`PLAN_STEP_FAILED` with subreason `app-alert-in-front`. QaReN can retry the Wait
+once the app closes its alert and the target is visible.
+
 ### Test an installed release build
 
 ```sh

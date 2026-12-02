@@ -318,6 +318,59 @@ test('runAndroid QA snapshot keeps a reported heading and adds none where the ru
   assert.equal(nodes.find((n) => n.label === 'Body')?.scrollable, false);
 });
 
+test('runAndroid only carries an integral app-alert window index on the QA snapshot surface', async (t) => {
+  clearRefMap();
+  _setAndroidRunnerStateForTest({
+    hostPort: 22089,
+    devicePort: 22089,
+    pid: process.pid,
+    deviceId: 'test-emulator',
+    bundleId: 'com.test',
+    startedAt: 'now',
+  });
+  t.after(() => {
+    _setAndroidFetchForTest(globalThis.fetch);
+    _setAndroidRunnerStateForTest(null);
+    clearRefMap();
+  });
+
+  for (const [qaReadOnly, marker] of [
+    [true, 1],
+    [true, '1'],
+    [true, undefined],
+    [true, 1.5],
+    [false, 1],
+  ] as const) {
+    _setAndroidFetchForTest(async (url) => {
+      if (String(url).endsWith('/health'))
+        return Response.json({
+          ok: true,
+          protocolVersion: RUNNER_PROTOCOL_VERSION,
+          runnerVersion: getPluginVersion(),
+          commands: REQUIRED_ANDROID_COMMANDS,
+          capabilities: [...REQUIRED_ANDROID_FEATURES, QA_READ_ONLY_CAPABILITY],
+        });
+      return Response.json({
+        ok: true,
+        data: {
+          nodes: [
+            {
+              index: 0,
+              depth: 0,
+              type: 'Application',
+              rect: { x: 0, y: 0, width: 10, height: 10 },
+            },
+          ],
+          appAlertWindowIndex: marker,
+        },
+      });
+    });
+    const envelope = parseEnvelope(await runAndroid({ command: 'snapshot', qaReadOnly }));
+    assert.equal(envelope.ok, true);
+    assert.equal(Object.hasOwn(envelope.data, 'appAlertWindowIndex'), qaReadOnly && marker === 1);
+  }
+});
+
 test('QA snapshots retain emitted, normalized and dropped kinds without publishing producer diagnostics', async (t) => {
   clearRefMap();
   _setRunnerStateForTest({

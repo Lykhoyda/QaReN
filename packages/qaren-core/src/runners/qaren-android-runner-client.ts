@@ -2565,6 +2565,7 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
       nodes?: RunnerSnapshotNode[];
       truncated?: unknown;
       normalizationDroppedNodes?: unknown;
+      appAlertWindowIndex?: unknown;
       snapshotGeneration?: unknown;
       keyboardVisible?: unknown;
       presenceCapture?: unknown;
@@ -2608,6 +2609,9 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
           ...(typeof data.truncated === 'boolean' ? { truncated: data.truncated } : {}),
           ...(Number.isSafeInteger(dropped) ? { normalizationDroppedNodes: dropped } : {}),
           ...freshness,
+          ...(qaReadOnly && isNonNegativeSafeInteger(data.appAlertWindowIndex)
+            ? { appAlertWindowIndex: data.appAlertWindowIndex }
+            : {}),
           ...(qaReadOnly && Object.hasOwn(data, 'presenceCapture')
             ? { presenceCapture: data.presenceCapture }
             : {}),
