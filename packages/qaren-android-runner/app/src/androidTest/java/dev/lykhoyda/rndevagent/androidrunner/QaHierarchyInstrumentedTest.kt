@@ -158,8 +158,10 @@ class QaHierarchyInstrumentedTest {
         val device = UiDevice.getInstance(instrumentation)
         assertFalse(qaSnapshot().has("appAlertWindowIndex"))
         device.findObject(By.desc(QaHierarchyFixtureActivity.CLEAR_IDENTIFIER)).longClick()
-        val keep = By.text(QaHierarchyFixtureActivity.NATIVE_ALERT_DECLINE)
-        assertTrue(device.wait(Until.hasObject(keep), 5_000))
+        val decline = device.wait(Until.findObject(By.res("android:id/button2")), 5_000)
+        val shown = checkNotNull(decline).text
+        assertTrue(shown, shown.equals(QaHierarchyFixtureActivity.NATIVE_ALERT_DECLINE, ignoreCase = true))
+        val keep = By.text(shown)
         var data = qaSnapshot()
         val deadline = SystemClock.uptimeMillis() + 5_000
         while (!data.has("appAlertWindowIndex") && SystemClock.uptimeMillis() < deadline) {
@@ -172,7 +174,7 @@ class QaHierarchyInstrumentedTest {
         try {
             dispatcher.dispatch(
                 JSONObject().put("command", "systemAlertTap").put("appBundleId", testPackage)
-                    .put("labels", JSONArray(listOf(QaHierarchyFixtureActivity.NATIVE_ALERT_DECLINE))),
+                    .put("labels", JSONArray(listOf(shown))),
             )
             fail("a same-package alert must not be handled by the system dialog command")
         } catch (refusal: TypedRunnerException) {

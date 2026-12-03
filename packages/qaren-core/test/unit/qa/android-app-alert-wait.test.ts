@@ -338,6 +338,36 @@ test('P3 names the unchanged miss after recovery and keeps its still', async () 
   assertAlert(head);
 });
 
+test('a proven alert stays the cause when the keyboard also covers the matching label', async () => {
+  const typing: Surface = [
+    ...nodes.map((node) =>
+      node.ref === '@underlay' ? { ...node, rect: { ...node.rect, y: 600 } } : node,
+    ),
+    {
+      ref: '@keyboard',
+      index: 7,
+      depth: 1,
+      parentIndex: 0,
+      type: 'Keyboard',
+      rect: { x: 0, y: 500, width: 400, height: 300 },
+    },
+  ];
+  const variants = [];
+  for (const mark of [undefined, 3]) {
+    const ordinary = await observe(mark, typing, { keyboardVisible: true });
+    const fresh = await observe(mark, typing, { keyboardVisible: true, presence: 'eligible' });
+    variants.push(
+      await run('1. Wait for "Behind alert" to appear', {
+        read: ({ presence }) => (presence ? fresh : ordinary),
+      }),
+    );
+  }
+  const [base, head] = variants;
+  assert.equal(base.result.failure?.subreason, 'keyboard-covered');
+  assert.deepEqual(head.actions, []);
+  assertAlert(head);
+});
+
 test('the unstable terminal EvidenceExpired miss names the alert without a still', async () => {
   const variants = [];
   for (const mark of [undefined, 1]) {

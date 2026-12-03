@@ -3396,6 +3396,7 @@ async function walkBlockScoped(
             interruption.veto !== 'later-target' &&
             interruption.provenance !== 'ownership')) &&
         failure.subreason !== 'duplicate-id' &&
+        failure.subreason !== 'app-alert-in-front' &&
         (item.kind !== 'wait' ||
           (targetEvidence(target, read, captured.get(read)?.overlayHits) === 'fail' &&
             !presenceMiss(target, read, captured.get(read)?.overlayHits)?.duplicateId)) &&
