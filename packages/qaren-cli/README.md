@@ -3090,8 +3090,8 @@ ordinary runner start, without the stale-artifact rebuild, after force-stopping 
 untracked runner's packages on the device—when reaped, `forceReinstall` reinstalls
 the runner APKs without touching the app), reads the app's process again, and
 starts the step again on fresh reads, with its time budgets, including a first
-step's launch allowance, resumed where they stood. A Wait whose first read
-outlasted its deadline asks before it reports the timeout (if the runner answers,
+step's launch allowance or the wait a passed Tap armed, resumed where they
+stood. A Wait whose first read outlasted its deadline asks before it reports the timeout (if the runner answers,
 `TARGET_WAIT_TIMEOUT` keeps its fields and `elapsed_ms` may include the probe).
 The ledger shows a `retry` row naming the restart. At most two restarts are made
 or adopted by this port per run. When the restart fails, or the limit is reached,
@@ -4822,6 +4822,82 @@ read when it saw any, and a suggestion to insert a `Wait for` the target before
 that line, or move an earlier wait to an element that renders with it. See
 [row timing](#row-timing) for the measured wait duration.
 
+Every top-level Tap that passes arms the same wait for the next top-level Tap,
+because the screen a Tap opens can still be loading when that Tap looks for its
+target. That Tap consumes the allowance even when its target is already present.
+The steps between them leave it: a Wait, check, scroll, Back or dialog step, and
+also a Fill, which neither takes this allowance nor arms it. When the launch
+allowance is also armed for that Tap, for example after a login replay, the
+launch allowance applies and its own outcome stands. When the Tap's quoted
+target is absent on a read taken with the app in front, recovery runs first, and
+when it has nothing more to do and the step has not dispatched, QaReN polls
+captures every 500 ms. The deadline is 15 s after the step's first attempt
+started: no poll capture starts at or after it, and a capture that completes
+after it is not used. Recovery's own reads count against it, a retry does not
+renew it, and the poll can end sooner, as the launch wait's can, when a matching
+capture cannot be completed within its own use window. A target that is present
+on the step's first read adds no capture and no pause. The matching rules and
+the excluded target classes are those of the launch wait above, with these
+differences.
+
+- Recovery's finding decides whether the wait opens. It opens in three cases:
+  recovery read the whole app screen and found nothing it would dismiss;
+  recovery dismissed an interruption earlier in the same step and its latest
+  read found nothing more; or recovery recorded nothing, for example because its read
+  showed a system dialog that the plan's next line answers, which it leaves
+  alone (the wait's first read then usually shows that dialog and ends the wait
+  with the surface reason below). In every other case the step fails at once
+  with the reason and receipt it has without the wait: when recovery's latest
+  read in the step saw this step's target or a later planned item's target,
+  found a decline control it could not tie to a separate surface, or was
+  incomplete; when recovery withheld a dismissal because the previous Tap may
+  have opened the screen; or when it added an explanation to the reason, such
+  as that it could not read the screen's presence evidence. When the wait opens,
+  recovery's "nothing it would dismiss" record is not kept on the row, because the
+  wait's own reads then supply the failure's screen; a dismissal record stays.
+- The poll reads the app only. A refusal decided with a system dialog or another
+  surface in front is not polled. When a poll capture is admitted with anything
+  but the app in front, such as a system dialog, the wait ends: the step fails
+  `TARGET_NOT_FOUND` and its reason includes "another surface was in front of the
+  app while the step waited for it after the Tap at line N". The same end
+  applies when a poll read is refused for a development error overlay with
+  `DEV_REDBOX_NO_SAFE_DISMISS`; an overlay refused with
+  `DEV_REDBOX_ACTION_UNCERTAIN` (after anything was sent for this step, a
+  recovery dismissal included, or after a post-action overlay was accepted
+  earlier in the run) stays terminal as it is.
+  Nothing is sent to that surface and it is not dismissed. A capture the runner
+  refuses, for example because another app is in the foreground, ends the step
+  with the ordinary capture refusal.
+- When the poll admits a capture that shows the target, the step is decided
+  afresh from it with every ordinary check, so it can still be refused, for
+  example as disabled or ambiguous, with that refusal's own reason. From then on
+  it is an ordinary Tap, with an ordinary Tap's handling of its later reads.
+- On iOS the absent-target keyboard clearance under
+  [occluded taps and focus](#occluded-taps-and-focus) still runs first, and a
+  step that cleared the keyboard does not poll afterwards.
+- In a saved block the stored-selector miss still goes to the re-walk at once,
+  and the re-walk of that line continues the same allowance rather than starting
+  a new one. The allowance bounds the poll only: a target that is already on
+  screen when an attempt first reads is acted on as on any attempt.
+- The wait itself produces two failures, both with the code
+  `TARGET_NOT_FOUND`: the surface one above, and, when the deadline passes
+  without a usable match, one whose reason includes "the step did not find it
+  within its 15 s allowance after the Tap at line N", where N is the line of the
+  Tap that armed the wait. Other clauses can follow either, and the whole reason
+  passes through the same masking as every reason. The second sentence states
+  the allowance, not that the target was absent on every read. `screen`,
+  `suggestion` and `subreason` are present only under the conditions of any
+  `TARGET_NOT_FOUND`. A refusal from the ordinary decision after a match, from
+  completing a matching capture (for example `TARGET_AMBIGUOUS` when label
+  provenance cannot be read), or from a refused capture keeps its own code and
+  reason.
+
+The 15 s is not scaled by host load. A Tap whose own first readback proves no
+effect is decided first by the observation window under
+[occluded taps and focus](#occluded-taps-and-focus); when that window passes the
+Tap, the wait is still armed for the next Tap, so the two bounds can follow one
+another.
+
 On Android, an authored Fill with a quoted target that is refused
 `TARGET_NOT_FOUND` on a read with the app in front, before the step has sent any
 action of its own, gets one more attempt: after recovery, QaReN waits 500 ms and
@@ -5519,10 +5595,13 @@ after an authorized dispatch; captures after a dispatch refused before
 authorization remain in `captureMs`.
 
 The optional row-level `implicitWaitMs` records elapsed polling time for the
-[first-target launch wait](#step-recovery), including provenance enrichment of
-the accepted capture, and for a failed literal check's
-[wait for its text](#step-recovery). It is omitted when no such wait ran and retains a
-measured zero, which includes an allowance that was already over when the wait began.
+[first-target launch wait or the wait a passed Tap arms](#step-recovery),
+including provenance enrichment of the accepted capture, and for a failed
+literal check's [wait for its text](#step-recovery). It is omitted when no such
+wait ran and retains a measured zero, which includes an allowance that was
+already over when the wait began. A Tap row does not say whether the launch or
+a passed Tap armed its wait: after a login replay a later step can hold the
+launch allowance again.
 It is separate from `timing`, can remain on subsequent attempt
 rows for the same step, and must not be added to the timing partition or summed
 across those rows. The CLI preserves valid values and drops malformed ones.
