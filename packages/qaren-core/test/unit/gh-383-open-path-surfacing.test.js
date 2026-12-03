@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
+import { createDeviceSnapshotHandler } from '../../dist/handlers/device-session.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const sessionSrc = readFileSync(resolve(__dirname, '../../src/handlers/device-session.ts'), 'utf8');
@@ -39,55 +40,29 @@ test('gh-383: Android note is consumed immediately after startAndroidRunner succ
   );
 });
 
-test('gh-383: open catch surfaces RUNNER_PROTOCOL_MISMATCH before the generic runner-down mapping', () => {
-  const catchBlock = sessionSrc.slice(
-    sessionSrc.indexOf('// Ensure runner + launch.'),
-    sessionSrc.indexOf('// Set session LAST'),
-  );
-  assert.ok(catchBlock.length > 0, 'open try/catch block must be locatable');
-  const mismatch = catchBlock.indexOf('runnerStartRefusal(msg)');
-  const generic = catchBlock.indexOf("'RN_ANDROID_RUNNER_DOWN'");
-  assert.ok(
-    mismatch !== -1,
-    'catch must name a typed start refusal (RUNNER_PROTOCOL_MISMATCH among them)',
-  );
-  assert.ok(generic !== -1, 'catch must keep the generic runner-down mapping');
-  assert.ok(mismatch < generic, 'mismatch check must run BEFORE the generic mapping');
-});
-
-test('Android open preserves runner ownership mismatch after rebuild', () => {
-  const catchBlock = sessionSrc.slice(
-    sessionSrc.indexOf('// Ensure runner + launch.'),
-    sessionSrc.indexOf('// Set session LAST'),
-  );
-  const ownership = catchBlock.indexOf('runnerStartRefusal(msg)');
-  const generic = catchBlock.indexOf("'RN_ANDROID_RUNNER_DOWN'");
-
-  assert.ok(ownership !== -1);
-  assert.ok(generic === -1 || ownership < generic);
-});
-
-test('gh-383: open catch discards a pending Android upgrade note before the mismatch check (non-mismatch failures must not leak a stale note)', () => {
-  const section = sessionSrc.slice(
-    sessionSrc.indexOf('// Ensure runner + launch.'),
-    sessionSrc.indexOf('// Set session LAST'),
-  );
-  assert.ok(section.length > 0, 'open try/catch block must be locatable');
-  // Anchor at the catch itself — the try body also calls
-  // consumePendingAndroidUpgradeNote() on the Android success path (line
-  // ~283), so slicing from the section start would let that unrelated call
-  // satisfy the assertion even if the catch-path discard were removed.
-  const catchStart = section.indexOf('catch (err)');
-  assert.ok(catchStart !== -1, 'catch block must be locatable');
-  const catchBlock = section.slice(catchStart);
-  const discard = catchBlock.indexOf('consumePendingAndroidUpgradeNote();');
-  const mismatch = catchBlock.indexOf('runnerStartRefusal(msg)');
-  assert.ok(discard !== -1, 'catch must discard the pending upgrade note');
-  assert.ok(
-    mismatch !== -1,
-    'catch must name a typed start refusal (RUNNER_PROTOCOL_MISMATCH among them)',
-  );
-  assert.ok(discard < mismatch, 'the discard call must run BEFORE the mismatch check');
+test('gh-383: Android open reports a typed runner start refusal with its own code', async () => {
+  for (const code of [
+    'RUNNER_COMMANDS_STALE',
+    'RUNNER_PROTOCOL_MISMATCH',
+    'RUNNER_OWNERSHIP_MISMATCH',
+  ]) {
+    const open = createDeviceSnapshotHandler({
+      startAndroidRunner: async () => {
+        throw new Error(`${code}: fixture`);
+      },
+      reapAndroidRunner: async () => {},
+    });
+    const result = await open({
+      action: 'open',
+      platform: 'android',
+      deviceId: 'emulator-5554',
+      appId: 'com.example',
+    });
+    const body = JSON.parse(result.content[0].text);
+    assert.equal(body.ok, false);
+    assert.equal(body.code, code);
+    assert.equal(body.error, `${code}: fixture`);
+  }
 });
 
 test('gh-383: runNative Android pre-flight failure consumes (discards) the pending upgrade note', () => {

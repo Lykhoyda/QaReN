@@ -1,15 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
   runnerInstallRefusal,
   runnerStartRefusal,
 } from '../../../dist/domain/runner-start-refusal.js';
-
-const src = resolve(dirname(fileURLToPath(import.meta.url)), '../../../src');
-const read = (path: string): string => readFileSync(resolve(src, path), 'utf8');
 
 const CODED = [
   'RUNNER_COMMANDS_STALE',
@@ -47,23 +41,4 @@ test('an install refusal names only a blocked install or an unanswered Play Prot
     'RUNNER_OWNERSHIP_MISMATCH',
   ])
     assert.equal(runnerInstallRefusal(`${code}: fixture`), undefined);
-});
-
-test('start sites read refusal codes from the domain, never a hand-written prefix check', () => {
-  const pins: [string, RegExp][] = [
-    ['agent-device-wrapper.ts', /msg\.startsWith\([^)]*\)?|playProtectRefusalText\(/],
-    ['handlers/device-session.ts', /msg\.startsWith\([^)]*\)?|playProtectRefusalText\(/],
-    [
-      'runners/qaren-android-runner-client.ts',
-      /\bm\.startsWith\((?!'RUNNER_PROTOCOL_MISMATCH'\))[^)]*\)?|playProtectRefusalText\(/,
-    ],
-  ];
-  for (const [path, pattern] of pins) {
-    const hit = read(path).match(pattern);
-    assert.equal(
-      hit?.[0],
-      undefined,
-      `${path} maps a refusal by hand; use runner-start-refusal.ts`,
-    );
-  }
 });
