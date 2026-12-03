@@ -1539,7 +1539,12 @@ single native application root's dimensions in points; a derived scale must
 agree on both axes. Before comparing pixels, QaReN re-finds the same target in
 the post-tap tree and requires its frame and scale to match the original baseline.
 One screenshot immediately before the first dispatch adds about 200 ms per
-eligible press; that baseline is retained across the retry. Only an otherwise
+eligible press; that baseline is retained across the retry. The screenshot
+follows the read that found the target. After it QaReN reads the tree once,
+requires the target at the same frame and scale, and sends the press on that
+read. When that read shows the target moved, no press is sent on it; when it
+shows private content that withholds screenshots, the baseline is discarded.
+Either way the screenshot was already taken. Only an otherwise
 unproven press with an unchanged screen comparison that has not passed as already
 selected takes two after-shots, 200 ms apart. After both shots, QaReN reads the
 tree again and re-finds the target;

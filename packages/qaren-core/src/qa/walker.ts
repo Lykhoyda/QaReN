@@ -1426,9 +1426,12 @@ async function walkBlockScoped(
     current.frame.y === target.frame.y &&
     current.frame.width === target.frame.width &&
     current.frame.height === target.frame.height;
+  // opened: the caller found the target on the read it holds, so that read opens the bracket around the
+  // screenshot and only the closing read is taken here.
   const pixelShot = async (
     item: Exclude<Item, { kind: 'check' }>,
     target: NonNullable<ReturnType<typeof pixelTarget>>,
+    opened = false,
   ): Promise<{ stable: boolean; crop?: PixelCrop; observation?: Observation }> => {
     assertActive();
     const allowed = () =>
@@ -1440,9 +1443,11 @@ async function walkBlockScoped(
         : currentInputs()?.hasInputs);
     if (!allowed() || !deps.comparisonScreenshot) return { stable: true };
     try {
-      const before = await captureOnce(item);
-      if (!samePixelTarget(pixelTarget(before.screen, target.target), target))
-        return { stable: false };
+      if (!opened) {
+        const before = await captureOnce(item);
+        if (!samePixelTarget(pixelTarget(before.screen, target.target), target))
+          return { stable: false };
+      }
       let bytes: Uint8Array | undefined;
       if (allowed()) {
         try {
@@ -6316,10 +6321,10 @@ async function walkBlockScoped(
               )
                 throw dialogInFront();
               if (item.kind === 'press' && !pixelBaselineTaken) {
-                // Its two reads would follow the proof, and identity cannot tell unnamed buttons apart.
+                // Its read would follow the proof, and identity cannot tell unnamed buttons apart.
                 const target = element && !unnamedArmed() && pixelTarget(before.screen, element);
                 if (target) {
-                  const shot = await pixelShot(item, target);
+                  const shot = await pixelShot(item, target, true);
                   if (!shot.stable) throw new QaDispatchError('TARGET_MOVED_BEFORE_DISPATCH');
                   if (shot.observation) {
                     before = shot.observation;
