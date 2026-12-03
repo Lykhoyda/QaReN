@@ -510,7 +510,7 @@ fn verdict(s: &State) -> Option<String> {
         let clean = end["cleanup"].as_object().is_some_and(|legs| {
             legs.values()
                 .all(|v| matches!(v.as_str(), Some("removed" | "absent" | "kept" | "released")))
-        });
+        }) && s.stages.get("cleanup").is_none_or(|st| st.state != "failed");
         let drops = end["droppedEvents"].as_u64().unwrap_or(0);
         let dropped = if drops > 0 {
             format!("  telemetry incomplete ({drops} dropped events)")
@@ -1585,6 +1585,25 @@ mod tests {
                 verdict(&state).unwrap().ends_with("cleanup unclean"),
                 "{leg}"
             );
+        }
+    }
+
+    #[test]
+    fn a_failed_cleanup_stage_makes_the_verdict_unclean() {
+        let end = line(
+            3,
+            102_000,
+            "end",
+            json!({"result": "pass", "phase": "cleaned", "expectedExit": 0, "droppedEvents": 0,
+                "cleanup": {"metro": "removed", "simulator": "kept", "device_lease": "removed"}}),
+        );
+        for (state, tail) in [("failed", "cleanup unclean"), ("passed", "cleanup clean")] {
+            let s = folded(&[
+                stage(1, 100_000, "cleanup", "running", json!({})),
+                stage(2, 102_000, "cleanup", state, json!({"ms": 2000})),
+                end.clone(),
+            ]);
+            assert!(verdict(&s).unwrap().ends_with(tail), "{state}");
         }
     }
 
