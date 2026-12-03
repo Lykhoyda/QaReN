@@ -1807,8 +1807,9 @@ fn run_inner(
         let mut published_video = None;
         let mut video_continuity = Vec::new();
         if let Some(pr) = &pr_state {
-            let (video, continuity) = finish_video(
+            let (video, continuity, older) = finish_pr_video(
                 &mut ctx,
+                pr,
                 &run_dir,
                 video,
                 &outcome,
@@ -1818,27 +1819,7 @@ fn run_inner(
                 core_request.t0,
             );
             video_continuity = continuity;
-            ctx.notes.push(("video".to_string(), video.to_string()));
-            if let Some(code) = video.reason() {
-                ctx.notes.push(("videoReason".into(), code.as_str().into()));
-            }
-            if let Some(line) = report::video_outcome_line(
-                &outcome.ledger,
-                &outcome.ledger.video_publication.clone().unwrap_or_default(),
-                Some(&video),
-            ) {
-                ctx.notes.push(("video_summary".into(), line));
-            }
-            // ⑭: a head that moved during the run means an older commit was tested.
-            match github::pr_view(ctx.runner, &pr.info.url, &pr.repo_root) {
-                Ok(now) if now.head_ref_oid != pr.info.head_ref_oid => {
-                    tested_older_commit = Some(pr.info.head_ref_oid.clone());
-                }
-                Ok(_) => {}
-                Err(f) => ctx
-                    .notes
-                    .push(("pr_head_recheck".to_string(), f.detail.to_string())),
-            }
+            tested_older_commit = older;
             published_video = Some(video);
         } else if req.record && ctx.runner.cancellation().is_none() {
             // A cancelled run refuses the encoder's commands, so the provisional note stays.
@@ -2212,6 +2193,54 @@ fn finish_video(
         video
     };
     (video, continuity)
+}
+
+// The pull-request run's video statement and its head re-check.
+#[allow(clippy::too_many_arguments)]
+fn finish_pr_video(
+    ctx: &mut Ctx,
+    pr: &PrState,
+    run_dir: &Path,
+    video: Option<VideoStatus>,
+    outcome: &core::CoreOutcome,
+    platform: Platform,
+    recording_from: u64,
+    recording_ready: u64,
+    t0: u64,
+) -> (VideoStatus, Vec<record::VideoStall>, Option<String>) {
+    let (video, continuity) = finish_video(
+        ctx,
+        run_dir,
+        video,
+        outcome,
+        platform,
+        recording_from,
+        recording_ready,
+        t0,
+    );
+    ctx.notes.push(("video".to_string(), video.to_string()));
+    if let Some(code) = video.reason() {
+        ctx.notes.push(("videoReason".into(), code.as_str().into()));
+    }
+    if let Some(line) = report::video_outcome_line(
+        &outcome.ledger,
+        &outcome.ledger.video_publication.clone().unwrap_or_default(),
+        Some(&video),
+    ) {
+        ctx.notes.push(("video_summary".into(), line));
+    }
+    // ⑭: a head that moved during the run means an older commit was tested.
+    let mut tested_older_commit = None;
+    match github::pr_view(ctx.runner, &pr.info.url, &pr.repo_root) {
+        Ok(now) if now.head_ref_oid != pr.info.head_ref_oid => {
+            tested_older_commit = Some(pr.info.head_ref_oid.clone());
+        }
+        Ok(_) => {}
+        Err(f) => ctx
+            .notes
+            .push(("pr_head_recheck".to_string(), f.detail.to_string())),
+    }
+    (video, continuity, tested_older_commit)
 }
 
 // A check names only the trimmed copy, and the declared policy's privacy verdict for that file alone.
