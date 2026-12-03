@@ -42,11 +42,8 @@ class DevCandidateUnavailableError extends Error {
 // Budget for the status-scoped React-reachability probe. Generous enough to
 // clear a normal Bridgeless reload (React ready in <~2s) but far below setup()'s
 // 30s waitForReact, so cdp_status fails fast instead of hanging when the Dev
-// Client picker blocks the bundle. Env-overridable for tuning/tests.
-const PICKER_PROBE_BUDGET_MS = (() => {
-  const n = parseInt(process.env.RN_PICKER_PROBE_BUDGET_MS ?? '', 10);
-  return Number.isFinite(n) && n > 0 ? n : 5000;
-})();
+// Client picker blocks the bundle.
+const PICKER_PROBE_BUDGET_MS = 5000;
 
 /**
  * GH #184: thrown when a status-scoped connect can't reach React within the
@@ -160,10 +157,6 @@ export async function autoConnect(
     throw new Error('Client is disposed. Create a new CDPClient instance.');
   }
   const effective: ConnectFilters = { ...filters };
-  if (!effective.platform) {
-    const envPlatform = process.env.RN_PREFERRED_PLATFORM;
-    if (envPlatform && envPlatform !== 'auto') effective.platform = envPlatform;
-  }
   // B111 (D643): auto-populate preferredBundleId from project-config so the
   // smart auto-selection in selectTarget fires for callers that didn't pass
   // explicit filters. resolveBundleId returns null when no app.json — graceful no-op.

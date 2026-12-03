@@ -48,12 +48,20 @@ The package cut, literal `qaren check`, Jev seam, Phase 4 blocks, and PR run/pub
   Native runner code under `packages/qaren-ios-runner` (Swift) and
   `packages/qaren-android-runner` (Kotlin) is outside this rule.
 - In `packages/qaren-core` the names are final and have no alias: `QAREN_*`
-  environment variables, `.qaren/` in the app repository (`.qaren/actions` is
+  for every new environment variable, `.qaren/` in the app repository (`.qaren/actions` is
   the action corpus, a real directory or a Git-proven direct link to the same
   app-relative corpus in this repository's main copy; other corpus symlinks and
   per-file symlinks are refused by `src/domain/action-store.ts`), the [QaReN home contract](packages/qaren-cli/README.md#release-and-source-builds-side-by-side) for the
   installed runtime and per-user state, `__QAREN` for the
   injected global. Do not reintroduce an old name there or add a shim for one.
+  The `RN_*` switches the core still reads from the environment are a closed
+  set: `RN_KEYBOARD_GUARD`, `RN_SETTLE`, `RN_RUNNER_BUILD` and
+  `RN_FAST_RUNNER_READY_TIMEOUT_MS` are settings the READMEs describe,
+  `qaren doctor` tells the user to unset the others (`ENV_NAMES` in
+  `packages/qaren-cli/src/commands/doctor.rs`) apart from the named exceptions
+  in `packages/qaren-core/test/unit/rn-env-switches-sync.test.ts`, which fails
+  on a new one. `RN_*` names the core passes to the native runners are their
+  launch protocol.
   The old name remains on purpose in the codesign
   identifier of the committed darwin process-birth helper until CI rebuilds it.
 - Do not commit generated artifacts: `packages/qaren-core/dist/`,
