@@ -1390,7 +1390,6 @@ fn run_inner(
             &req.runtime_dir,
             &project_root,
             &lease.wire(),
-            config.metro_port,
             android_env.as_ref(),
         );
         // Ownership needs proven absence first: a host already up on this simulator is never the run's.
