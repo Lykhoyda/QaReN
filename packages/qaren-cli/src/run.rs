@@ -2393,7 +2393,6 @@ fn refusal_code(code: &str) -> FailureCode {
         "DEV_TARGET_MISSING" => FailureCode::DevTargetMissing,
         "PRESS_NOT_REGISTERED" => FailureCode::PressNotRegistered,
         "METRO_ORIGIN_MISMATCH" => FailureCode::MetroOriginMismatch,
-        "PLAN_INPUT_MISSING" => FailureCode::PlanInputMissing,
         "PLAN_UNPARSEABLE" => FailureCode::PlanUnparseable,
         "BLOCK_START_MISSING" => FailureCode::BlockStartMissing,
         "LANE_NOT_WARM" => FailureCode::LaneNotWarm,

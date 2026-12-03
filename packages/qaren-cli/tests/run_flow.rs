@@ -4735,7 +4735,6 @@ fn no_hold_keeps_the_normal_teardown_after_a_failed_check() {
 fn every_core_refusal_code_ends_through_teardown() {
     for (code, expected) in [
         ("METRO_ORIGIN_MISMATCH", FailureCode::MetroOriginMismatch),
-        ("PLAN_INPUT_MISSING", FailureCode::PlanInputMissing),
         ("PLAN_UNPARSEABLE", FailureCode::PlanUnparseable),
         ("BLOCK_START_MISSING", FailureCode::BlockStartMissing),
         ("LANE_NOT_WARM", FailureCode::LaneNotWarm),
