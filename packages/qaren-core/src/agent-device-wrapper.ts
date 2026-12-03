@@ -116,11 +116,6 @@ export function clearActiveSession(): void {
   }
 }
 
-// Exported for tests + diagnostics.
-export function getSessionFilePathForTest(): string {
-  return SESSION_FILE;
-}
-
 // Test-only: reset the in-memory session pointer without touching the on-disk
 // file. Tests that exercise paths gated on hasActiveSession() (e.g. the
 // HELPERS_NOT_INJECTED → handleDevClientPicker fallback) need this so they

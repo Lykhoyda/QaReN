@@ -435,10 +435,6 @@ let quiescenceAnnouncementPending = false;
 
 const QUIESCENCE_STATUSES = new Set(['active', 'disabled', 'unavailable']);
 
-export function _resetQuiescenceAnnouncementForTest(pending: boolean): void {
-  quiescenceAnnouncementPending = pending;
-}
-
 function takeQuiescenceAnnouncement(): Record<string, unknown> | null {
   if (!quiescenceAnnouncementPending) return null;
   quiescenceAnnouncementPending = false;

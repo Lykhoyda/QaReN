@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { getActiveSession } from '../agent-device-wrapper.js';
 import { logger } from '../logger.js';
 import { isValidBundleId } from '../domain/maestro-validator.js';
-import type { HermesTarget, MetroCandidate } from '../types.js';
+import type { HermesTarget } from '../types.js';
 import { cwdForPort, pathMatchesRoot, resolveBridgeProjectRoot } from './metro-cwd.js';
 
 /**
@@ -59,19 +59,6 @@ export class MetroNotFoundError extends Error {
     this.name = 'MetroNotFoundError';
     this.ports = ports;
   }
-}
-
-/**
- * GH #629: bounded "is any Metro up at all?" pre-check. One parallel
- * DISCOVERY_TIMEOUT_MS pass over the candidate ports — closed localhost ports
- * refuse in milliseconds, so a dead-Metro answer costs well under 2s.
- */
-export async function anyMetroRunning(
-  currentPort: number,
-  timeout: number = DISCOVERY_TIMEOUT_MS,
-): Promise<boolean> {
-  const ports = [...new Set([currentPort, ...resolveDefaultPorts()])];
-  return (await discoverAllMetroPorts(ports, timeout)).length > 0;
 }
 
 /**
@@ -445,38 +432,6 @@ export interface SessionDeviceBinding {
   deviceId?: string;
 }
 
-// Pure producer for the three-state fence. Only SESSION_NOT_INITIALIZED (or an
-// unavailable status with no code) maps to null — legacy ambient may apply.
-// Any other unavailable code is a present-but-failed authority
-// (SESSION_OWNER_LOST, PROCESS_BIRTH_UNAVAILABLE, AUTHORITY_STORE_UNAVAILABLE,
-// …) and must return the {} sentinel. An available authority with no device
-// binding is also {}. A present device copies only string fields.
-export function mapRegistryDeviceBinding(
-  status:
-    | { available: false; code?: string }
-    | { available: true; bindings: Record<string, unknown> },
-  runtimeInitialized = false,
-): SessionDeviceBinding | null {
-  if (!status.available) {
-    const neverInitialized =
-      !runtimeInitialized &&
-      (status.code === undefined || status.code === 'SESSION_NOT_INITIALIZED');
-    return neverInitialized ? null : {};
-  }
-  const device = status.bindings.device as { platform?: unknown; deviceId?: unknown } | undefined;
-  if (!device) return {};
-  const mapped: SessionDeviceBinding = {};
-  if (typeof device.platform === 'string') mapped.platform = device.platform;
-  if (typeof device.deviceId === 'string') mapped.deviceId = device.deviceId;
-  return mapped;
-}
-
-export interface AndroidInventoryDependencies {
-  execute?: (file: string, args: string[]) => string;
-  getSession?: () => SessionDeviceBinding | null;
-  getRegistryBinding?: () => SessionDeviceBinding | null;
-}
-
 let registryDeviceBindingProvider: (() => SessionDeviceBinding | null) | null = null;
 
 export function setRegistryDeviceBindingProvider(
@@ -510,15 +465,15 @@ type AndroidAdbScope =
 // The registry binding is the only source that can authorize a serial; the
 // device-wrapper session (including its disk-rehydrated state) can only revoke.
 // Only a flow with both stores empty keeps the pre-existing single ambient read.
-function androidAdbScope(deps: AndroidInventoryDependencies = {}): AndroidAdbScope {
+function androidAdbScope(): AndroidAdbScope {
   let registry: SessionDeviceBinding | null;
   try {
-    registry = (deps.getRegistryBinding ?? registryDeviceBinding)();
+    registry = registryDeviceBinding();
   } catch {
     // A failing authority lookup is an unknown state, never ambient license.
     registry = {};
   }
-  const session = (deps.getSession ?? getActiveSession)();
+  const session = getActiveSession();
   if (!registry && !session) return { kind: 'ambient' };
   const authorized =
     registry?.platform === 'android' && registry.deviceId ? registry.deviceId : null;
@@ -528,21 +483,13 @@ function androidAdbScope(deps: AndroidInventoryDependencies = {}): AndroidAdbSco
   return { kind: 'serial', serial: authorized };
 }
 
-export function authorizedAndroidSerial(deps: AndroidInventoryDependencies = {}): string | null {
-  const scope = androidAdbScope(deps);
-  return scope.kind === 'serial' ? scope.serial : null;
-}
-
-function probeAndroidPackagesInScope(
-  scope: AndroidAdbScope,
-  execute: (file: string, args: string[]) => string = runAdbSync,
-): Set<string> | null {
+function probeAndroidPackagesInScope(scope: AndroidAdbScope): Set<string> | null {
   if (scope.kind === 'fenced') return null;
   try {
     const out =
       scope.kind === 'serial'
-        ? execute('adb', ['-s', scope.serial, 'shell', 'pm', 'list', 'packages'])
-        : execute('adb', ['shell', 'pm', 'list', 'packages']);
+        ? runAdbSync('adb', ['-s', scope.serial, 'shell', 'pm', 'list', 'packages'])
+        : runAdbSync('adb', ['shell', 'pm', 'list', 'packages']);
     return new Set(
       out
         .split('\n')
@@ -552,10 +499,6 @@ function probeAndroidPackagesInScope(
   } catch {
     return null;
   }
-}
-
-export function probeAndroidPackages(deps: AndroidInventoryDependencies = {}): Set<string> | null {
-  return probeAndroidPackagesInScope(androidAdbScope(deps), deps.execute);
 }
 
 // The UDID and the device-name probe both need `simctl list devices booted`, so
@@ -647,25 +590,16 @@ function readIOSDeviceNames(): Set<string> | null {
   return names.size > 0 ? names : null;
 }
 
-function probeAndroidModelsInScope(
-  scope: AndroidAdbScope,
-  execute: (file: string, args: string[]) => string = runAdbSync,
-): Set<string> | null {
+function probeAndroidModelsInScope(scope: AndroidAdbScope): Set<string> | null {
   if (scope.kind !== 'serial') return null;
   try {
-    const model = execute('adb', ['-s', scope.serial, 'shell', 'getprop', 'ro.product.model'])
+    const model = runAdbSync('adb', ['-s', scope.serial, 'shell', 'getprop', 'ro.product.model'])
       .trim()
       .toLowerCase();
     return model ? new Set([model]) : null;
   } catch {
     return null;
   }
-}
-
-export function probeAndroidDeviceModels(
-  deps: AndroidInventoryDependencies = {},
-): Set<string> | null {
-  return probeAndroidModelsInScope(androidAdbScope(deps), deps.execute);
 }
 
 function readAndroidDeviceModels(): Set<string> | null {
@@ -1392,56 +1326,4 @@ export async function discoverForList(
   inferPlatforms(targets);
 
   return { port: chosen, targets };
-}
-
-/**
- * GH #303: best-effort enumeration of live Metros for cdp_status diagnostics —
- * decoupled from discover() so it works even on the already-connected path. Fast
- * path (honors the spec's "single-Metro = one lsof"): when only the connected
- * Metro is up, skip per-port fetchTargets + extra lsof and resolve just the
- * connected port's cwd for the mismatch check, omitting the candidates array.
- */
-export async function enumerateMetroCandidates(
-  connectedPort: number,
-  projectRoot: string | undefined,
-): Promise<{
-  candidates?: MetroCandidate[];
-  servingCwd: string | null;
-  timings_ms: { probe: number; cwd: number };
-}> {
-  const t0 = performance.now();
-  const ports = [...new Set([connectedPort, ...resolveDefaultPorts()])];
-  const running = await discoverAllMetroPorts(ports, DISCOVERY_TIMEOUT_MS);
-  const tProbe = performance.now();
-
-  if (running.length <= 1) {
-    const servingCwd = cwdForPort(connectedPort);
-    return { servingCwd, timings_ms: { probe: tProbe - t0, cwd: performance.now() - tProbe } };
-  }
-
-  const candidates: MetroCandidate[] = [];
-  let servingCwd: string | null = null;
-  for (const p of running) {
-    let attached = false;
-    try {
-      attached = filterValidTargets(await fetchTargets(p, DISCOVERY_TIMEOUT_MS)).length > 0;
-    } catch {
-      /* treat as detached */
-    }
-    const cwd = cwdForPort(p);
-    if (p === connectedPort) servingCwd = cwd;
-    candidates.push({
-      port: p,
-      attached,
-      cwd,
-      isConnected: p === connectedPort,
-      matchesProjectRoot: pathMatchesRoot(cwd, projectRoot),
-    });
-  }
-  if (servingCwd === null) servingCwd = cwdForPort(connectedPort);
-  return {
-    candidates,
-    servingCwd,
-    timings_ms: { probe: tProbe - t0, cwd: performance.now() - tProbe },
-  };
 }
