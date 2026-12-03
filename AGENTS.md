@@ -148,7 +148,7 @@ Doctrine for the kept handlers, each with one owner:
   beside the pin-cache. Persist only contained `DerivedData/Build/Products`,
   seed after the snapshot seal walk, and skip publication if the toolchain
   fingerprint changed.
-- Saved actions compile to `rn-flow/1` replay plans in one place,
+- Saved actions compile to `rn-flow/1` plans in one place,
   `flow/compile.ts` (`dist/qa/walk.js --compile`). Change semantics
   there, never per action; regenerate the goldens under
   `test/fixtures/rn-flow-1/plans/` with `UPDATE_GOLDEN=1` and review the diff.
