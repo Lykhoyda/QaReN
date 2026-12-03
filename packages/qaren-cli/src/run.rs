@@ -16,6 +16,7 @@ use crate::github::{self, PrInfo};
 use crate::lease;
 use crate::publish::PrRunRecord;
 use crate::receipt::{Receipt, ReceiptResult};
+use crate::reclaim;
 use crate::recipes;
 use crate::record::{self, VideoStatus};
 use crate::redact::OutputText;
@@ -911,6 +912,21 @@ fn run_inner(
                 return finish_failed(ctx, f);
             }
         }
+        // AI-468: on the leased simulator QaReN acts at most twice across both driver checks of the run: it stops a
+        // foreign runner app, and stops and removes one that came back after its stop. Each action first proves
+        // this run still holds the lease.
+        let mut reclaim_budget = reclaim::ReclaimBudget::default();
+        let reclaim_scope = reclaim::ReclaimScope {
+            node: &node,
+            runtime_dir: &req.runtime_dir,
+            worktree: &project_root,
+            udid: &device.id,
+            app_id: &config.app_id,
+        };
+        let mut lease_held = || {
+            crate::buildplan::read_holder(&lease.lock_dir)
+                .is_some_and(|h| h.holder == lease.holder && h.run_id == lease.run_id)
+        };
         // A UI driver already on the device is found here, before dependencies, the build and the launch. A run
         // that removes the app or changes the device makes its own strict admission before dependencies below.
         if !(req.fresh_install
@@ -918,16 +934,30 @@ fn run_inner(
             || req.restart_device
             || req.shutdown_device_on_exit)
         {
-            match core::foreign_driver_preflight(
-                ctx.runner,
-                &node,
-                &req.runtime_dir,
-                &project_root,
-                &device.id,
-                android_env.as_ref(),
-            ) {
+            let checked = match req.platform {
+                Platform::Ios => reclaim::check_and_reclaim(
+                    ctx.runner,
+                    reclaim::Stage::Preflight,
+                    &reclaim_scope,
+                    &mut reclaim_budget,
+                    &mut lease_held,
+                ),
+                Platform::Android => core::foreign_driver_preflight(
+                    ctx.runner,
+                    &node,
+                    &req.runtime_dir,
+                    &project_root,
+                    &device.id,
+                    android_env.as_ref(),
+                )
+                .map_err(reclaim::Refusal::from),
+            };
+            match checked {
                 Ok(notes) => ctx.notes.extend(notes),
-                Err(f) => return finish_failed(ctx, f),
+                Err(refused) => {
+                    ctx.notes.extend(refused.notes);
+                    return finish_failed(ctx, refused.failure);
+                }
             }
         }
         let t = ctx.mark("preflight", started_ms);
@@ -1206,6 +1236,24 @@ fn run_inner(
         if pr_state.is_some() {
             if let Err(f) = crate::deps_cache::publish(&mut ctx) {
                 return finish_failed(ctx, f);
+            }
+        }
+        // AI-468: a driver can arrive during the minutes of dependencies, build and launch, as in the field run.
+        // Checked once more on the leased simulator after the launch and before the walk begins, with the run's
+        // remaining reclaim budget.
+        if req.platform == Platform::Ios {
+            match reclaim::check_and_reclaim(
+                ctx.runner,
+                reclaim::Stage::Attach,
+                &reclaim_scope,
+                &mut reclaim_budget,
+                &mut lease_held,
+            ) {
+                Ok(notes) => ctx.notes.extend(notes),
+                Err(refused) => {
+                    ctx.notes.extend(refused.notes);
+                    return finish_failed(ctx, refused.failure);
+                }
             }
         }
         ctx.record.phase = Phase::Walking;

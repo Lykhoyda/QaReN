@@ -753,6 +753,25 @@ pub fn parse_runner_host_inventory(output: &str) -> Option<RunnerHostInventory> 
     })
 }
 
+// The bundle of the one app job the simulator's launchd lists with this pid (AI-468). None unless the listing is
+// complete and well formed and exactly one row has the pid, as an app.
+pub fn app_bundle_for_pid(output: &str, pid: u32) -> Option<String> {
+    parse_runner_host_inventory(output)?;
+    let pid = pid.to_string();
+    let mut found = None;
+    for row in output.lines().skip(1) {
+        let cols: Vec<_> = row.split_whitespace().collect();
+        if cols[0] != pid {
+            continue;
+        }
+        let (bundle, _) = cols[2].strip_prefix("UIKitApplication:")?.split_once('[')?;
+        if found.replace(bundle.to_string()).is_some() {
+            return None;
+        }
+    }
+    found
+}
+
 pub fn probe_runner_host_inventory(
     runner: &mut dyn Runner,
     udid: &str,

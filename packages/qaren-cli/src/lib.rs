@@ -29,6 +29,7 @@ pub mod process_observation;
 pub mod progress;
 pub mod publish;
 pub mod receipt;
+pub mod reclaim;
 pub mod recipes;
 pub mod record;
 pub mod redact;
