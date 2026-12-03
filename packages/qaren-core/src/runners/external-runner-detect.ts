@@ -1,3 +1,4 @@
+import { ALL_ANDROID_RUNNER_PACKAGES } from '../domain/android-runner-identity.js';
 import { execFile, spawn } from '../domain/cancellation.js';
 import { promisify } from 'node:util';
 
@@ -27,7 +28,7 @@ function androidDriverLines(stdout: string, driver: RegExp): string[] {
   return stdout
     .split('\n')
     .filter((line) => driver.test(line))
-    .filter((line) => !/dev\.lykhoyda\.rndevagent\.androidrunner/.test(line));
+    .filter((line) => !ALL_ANDROID_RUNNER_PACKAGES.includes(line.trim().split(/\s+/).at(-1) ?? ''));
 }
 
 export async function detectAndroidExternalRunner(

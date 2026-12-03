@@ -2266,11 +2266,11 @@ fn android_borrowed_cleanup_removes_reverse_and_releases_runner() {
         CmdOutput::success(""),
     );
     mock.expect_run(
-        "am force-stop dev.lykhoyda.rndevagent.androidrunner.test",
+        "am force-stop dev.lykhoyda.qaren.androidrunner.test",
         CmdOutput::success(""),
     );
     mock.expect_run(
-        "am force-stop dev.lykhoyda.rndevagent.androidrunner",
+        "am force-stop dev.lykhoyda.qaren.androidrunner",
         CmdOutput::success(""),
     );
     mock.expect_run(
@@ -2278,6 +2278,7 @@ fn android_borrowed_cleanup_removes_reverse_and_releases_runner() {
         CmdOutput::success("emulator-5556 tcp:41299 tcp:22089\n\n"),
     );
     mock.expect_run("activity processes", CmdOutput::success(NO_RUNNER_PROCESS));
+    script_legacy_runner_absent(&mut mock);
 
     let receipt = cleanup(&mut mock, &repo, "borrowed-run");
 
@@ -2324,6 +2325,7 @@ fn android_borrowed_cleanup_removes_reverse_and_releases_runner() {
             ("adb-force-stop", 20),
             ("adb-forward-list", 20),
             ("adb-dumpsys-runner-processes", 20),
+            ("adb-pm-list-packages", 30),
         ]
     );
 }
@@ -2366,6 +2368,7 @@ fn android_borrowed_cleanup_retries_a_slow_read_with_twice_the_budget() {
     mock.expect_run("activity processes", timed_out_after(20_051));
     mock.expect_run(&format!("-s {BORROWED} shell true"), answered_after(11_482));
     mock.expect_run("activity processes", CmdOutput::success(NO_RUNNER_PROCESS));
+    script_legacy_runner_absent(&mut mock);
 
     let receipt = cleanup(&mut mock, &repo, "borrowed-run");
 
@@ -2385,6 +2388,7 @@ fn android_borrowed_cleanup_retries_a_slow_read_with_twice_the_budget() {
             ("adb-dumpsys-runner-processes", 20),
             ("adb-shell-true", 40),
             ("adb-dumpsys-runner-processes", 40),
+            ("adb-pm-list-packages", 30),
         ]
     );
 }
@@ -2525,6 +2529,7 @@ fn android_borrowed_cleanup_retries_a_dumpsys_timeout_banner() {
         "dumpsys -t 60 activity processes",
         answered_with(NO_RUNNER_PROCESS, 18_256),
     );
+    script_legacy_runner_absent(&mut mock);
 
     let receipt = cleanup(&mut mock, &repo, "borrowed-run");
 
@@ -2621,11 +2626,11 @@ fn android_borrowed_cleanup_keeps_the_allowance_for_the_proof_read() {
     );
     mock.expect_run("forward --remove tcp:41234", CmdOutput::success(""));
     mock.expect_run(
-        "am force-stop dev.lykhoyda.rndevagent.androidrunner.test",
+        "am force-stop dev.lykhoyda.qaren.androidrunner.test",
         timed_out_after(20_051),
     );
     mock.expect_run(
-        "am force-stop dev.lykhoyda.rndevagent.androidrunner",
+        "am force-stop dev.lykhoyda.qaren.androidrunner",
         timed_out_after(20_051),
     );
     mock.expect_run("forward --list", CmdOutput::success("\n"));
@@ -2637,6 +2642,7 @@ fn android_borrowed_cleanup_keeps_the_allowance_for_the_proof_read() {
         "activity processes",
         answered_with(NO_RUNNER_PROCESS, 30_000),
     );
+    script_legacy_runner_absent(&mut mock);
 
     let receipt = cleanup(&mut mock, &repo, "borrowed-run");
 
@@ -2701,6 +2707,7 @@ fn android_borrowed_cleanup_retried_reverse_removal_not_found_is_absent() {
     );
     mock.expect_run("forward --list", CmdOutput::success("\n"));
     mock.expect_run("activity processes", CmdOutput::success(NO_RUNNER_PROCESS));
+    script_legacy_runner_absent(&mut mock);
 
     let receipt = cleanup(&mut mock, &repo, "borrowed-run");
 
@@ -2825,6 +2832,17 @@ fn script_phone_reverse_and_stopped_runner(mock: &mut MockRunner) {
         "dumpsys -t 20 activity processes",
         CmdOutput::success(NO_RUNNER_PROCESS),
     );
+    script_legacy_runner_absent(mock);
+}
+
+fn script_legacy_runner_absent(mock: &mut MockRunner) {
+    mock.expect_run(
+        &format!(
+            "pm list packages {}",
+            qaren::adapters::android::LEGACY_RUNNER_PACKAGES[1]
+        ),
+        CmdOutput::success(""),
+    );
 }
 
 #[test]
@@ -2868,6 +2886,7 @@ fn android_cleanup_runner_reads_use_the_borrowed_targets_api_level() {
             }
             mock.expect_run("forward --list", CmdOutput::success("\n"));
             mock.expect_run(dump, CmdOutput::success(NO_RUNNER_PROCESS));
+            script_legacy_runner_absent(&mut mock);
             if physical {
                 for package in qaren::adapters::android::RUNNER_PACKAGES {
                     mock.expect_run(
@@ -3243,6 +3262,7 @@ fn android_borrowed_cleanup_absent_reverse_is_absent() {
     // Real adb prints a lone newline for an empty forward list.
     mock.expect_run("forward --list", CmdOutput::success("\n"));
     mock.expect_run("activity processes", CmdOutput::success(NO_RUNNER_PROCESS));
+    script_legacy_runner_absent(&mut mock);
 
     let receipt = cleanup(&mut mock, &repo, "borrowed-run");
 
@@ -3627,6 +3647,7 @@ fn android_borrowed_reverse_still_listed_after_removal_is_unresolved() {
     );
     mock.expect_run("forward --list", CmdOutput::success("\n"));
     mock.expect_run("activity processes", CmdOutput::success(NO_RUNNER_PROCESS));
+    script_legacy_runner_absent(&mut mock);
 
     let receipt = cleanup(&mut mock, &repo, "borrowed-run");
 
@@ -3657,7 +3678,7 @@ fn android_borrowed_runner_unrecognised_process_dump_is_not_absent() {
         );
         mock.expect_run("forward --list", CmdOutput::success("\n"));
         mock.expect_run(
-            "activity processes dev.lykhoyda.rndevagent.androidrunner",
+            "activity processes dev.lykhoyda.qaren.androidrunner",
             if ok {
                 CmdOutput::success(dump)
             } else {
@@ -3712,6 +3733,7 @@ fn script_borrowed_recorder_release(mock: &mut MockRunner) {
     mock.expect_run("reverse --list", CmdOutput::success(""));
     mock.expect_run("forward --list", CmdOutput::success("\n"));
     mock.expect_run("activity processes", CmdOutput::success(NO_RUNNER_PROCESS));
+    script_legacy_runner_absent(mock);
 }
 
 #[test]

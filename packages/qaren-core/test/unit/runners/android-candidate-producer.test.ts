@@ -12,7 +12,7 @@ import { assertProvenanceAdmission } from '../../helpers/candidate-provenance.ts
 const runner = fileURLToPath(new URL('../../../../qaren-android-runner/', import.meta.url));
 const kotlin = join(
   runner,
-  'app/src/androidTest/java/dev/lykhoyda/rndevagent/androidrunner/CommandDispatcher.kt',
+  'app/src/androidTest/java/dev/lykhoyda/qaren/androidrunner/CommandDispatcher.kt',
 );
 
 const TRANSIENT_RESOLUTION =
@@ -41,7 +41,7 @@ function section(source: string, start: string, end: string): string {
 test('Android producer emits clean timeout only between complete checked samples', async () => {
   const source = readFileSync(kotlin, 'utf8');
   const rules = readFileSync(
-    join(runner, 'app/src/main/java/dev/lykhoyda/rndevagent/androidrunner/PresenceRules.kt'),
+    join(runner, 'app/src/main/java/dev/lykhoyda/qaren/androidrunner/PresenceRules.kt'),
     'utf8',
   );
   const scratch = mkdtempSync(join(runner, '.candidate-producer-'));

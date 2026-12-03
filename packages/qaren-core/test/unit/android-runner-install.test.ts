@@ -7,11 +7,11 @@ import {
   buildGradleAssembleArgs,
 } from '../../dist/runners/qaren-android-runner-client.js';
 
-const INSTR = 'dev.lykhoyda.rndevagent.androidrunner.test/androidx.test.runner.AndroidJUnitRunner';
+const INSTR = 'dev.lykhoyda.qaren.androidrunner.test/androidx.test.runner.AndroidJUnitRunner';
 
 test('isInstrumentationRegistered: true when pm list contains the test package', () => {
   const out =
-    'instrumentation:dev.lykhoyda.rndevagent.androidrunner.test/androidx.test.runner.AndroidJUnitRunner (target=dev.lykhoyda.rndevagent.androidrunner)\n';
+    'instrumentation:dev.lykhoyda.qaren.androidrunner.test/androidx.test.runner.AndroidJUnitRunner (target=dev.lykhoyda.qaren.androidrunner)\n';
   assert.equal(isInstrumentationRegistered(out, INSTR), true);
 });
 
@@ -91,7 +91,7 @@ test('buildGradleAssembleArgs: assembles both app + androidTest', () => {
 test('isInstrumentationRegistered: false on a superstring package (anchored, not substring)', () => {
   assert.equal(
     isInstrumentationRegistered(
-      'instrumentation:dev.lykhoyda.rndevagent.androidrunner.testfoo/X (target=y)\n',
+      'instrumentation:dev.lykhoyda.qaren.androidrunner.testfoo/X (target=y)\n',
       INSTR,
     ),
     false,
@@ -101,7 +101,7 @@ test('isInstrumentationRegistered: false on a superstring package (anchored, not
 test('isInstrumentationRegistered: false when our id appears only inside a foreign (target=...) mention', () => {
   assert.equal(
     isInstrumentationRegistered(
-      'instrumentation:com.foreign/Runner (target=dev.lykhoyda.rndevagent.androidrunner.test)\n',
+      'instrumentation:com.foreign/Runner (target=dev.lykhoyda.qaren.androidrunner.test)\n',
       INSTR,
     ),
     false,

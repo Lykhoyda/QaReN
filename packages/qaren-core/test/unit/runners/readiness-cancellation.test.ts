@@ -96,7 +96,7 @@ test('native startup settles cancellation and rejects buffered readiness without
     const stdout = args.includes('get-state')
       ? 'device'
       : args.includes('instrumentation')
-        ? 'instrumentation:dev.lykhoyda.rndevagent.androidrunner.test/androidx.test.runner.AndroidJUnitRunner'
+        ? 'instrumentation:dev.lykhoyda.qaren.androidrunner.test/androidx.test.runner.AndroidJUnitRunner'
         : '';
     queueMicrotask(() => callback(null, stdout, ''));
     return new EventEmitter();

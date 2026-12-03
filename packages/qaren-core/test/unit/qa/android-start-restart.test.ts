@@ -895,7 +895,7 @@ test('R16: the default driver check is the strict process-table probe', async (t
     ],
     [
       'QaReN runner only',
-      () => ({ stdout: table + 'shell 9 dev.lykhoyda.rndevagent.androidrunner\n', stderr: '' }),
+      () => ({ stdout: table + 'shell 9 dev.lykhoyda.qaren.androidrunner\n', stderr: '' }),
       'clear',
     ],
     ['clear', () => ({ stdout: table, stderr: '' }), 'clear'],

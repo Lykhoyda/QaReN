@@ -808,10 +808,16 @@ with the reads that follow them; successful absence verification is still
 required to release the lease.
 
 A walk that never started a runner reads as `absent`; a run that never reached
-the walk needs no runner release. On a phone, once that leg proves the runner
-stopped, the `android_runner_packages` leg uninstalls both runner packages and
-proves them absent with `pm list packages` (they are QaReN's own and hold no
-user data; emulators keep them), then `usb_device_claim` releases the claim.
+the walk needs no runner release. Once that leg proves the runner stopped, on a
+phone or an emulator, the `android_legacy_runner_packages` leg retires the
+[previous runner pair](#android-runner-provisioning) when either of its packages
+is listed: it stops it with the same force-stop and reads, uninstalls both and
+proves them absent with `pm list packages`; a previous package that remains or
+an unreadable list leaves the leg unresolved with
+`ANDROID_RUNNER_MIGRATION_BLOCKED`. On a phone, the `android_runner_packages`
+leg then uninstalls both current runner packages and proves them absent with
+`pm list packages` (they are QaReN's own and hold no user data; emulators keep
+them), then `usb_device_claim` releases the claim.
 An unproven leg keeps the claim and the lease, so a later
 `qaren cleanup <run-id>` can finish. Cleanup preserves the adb server, installed
 app and running device: `--remove-app` on a borrowed Android device refuses
@@ -1044,6 +1050,32 @@ Package versions and the launch-supplied runner version do not prove freshness.
 Provisioning requires the Android SDK and a JDK on PATH; unchanged source uses
 Gradle's incremental build.
 
+The runner apps are `dev.lykhoyda.qaren.androidrunner` (QaReN Android Runner)
+and `dev.lykhoyda.qaren.androidrunner.test` (QaReN Android Runner Tests).
+Releases before this one installed the previous pair,
+`dev.lykhoyda.rndevagent.androidrunner` and
+`dev.lykhoyda.rndevagent.androidrunner.test`. Once the expected APKs are built,
+and before either current APK is installed or reused, provisioning lists the
+previous pair on the selected device, reading once more after a failed or
+unreadable first read (5 seconds each; cancellation stops at once). When either
+previous package is listed, it confirms the previous runner stopped, uninstalls
+both previous packages and proves them absent with `pm list packages`; only then
+does it install or reuse the current pair. A previous package that remains, a
+second read that still cannot establish the list, or an unproven stop refuses
+`DEVICE_UNAVAILABLE` with `subreason:
+runner-migration-blocked` before any current install or instrumentation start.
+Run `qaren cleanup <run-id> --json` and follow the receipt's `next_action`.
+Teardown and `qaren cleanup <run-id>` also retire the previous pair on phones
+and emulators (the `android_legacy_runner_packages` leg). Other Android user
+profiles, and a crash between the runner's port forward and its readiness, are
+handled as before.
+
+An older CLI knows only the previous names: it leaves a renamed pair installed
+and provisions its own, refuses `DEVICE_BUSY` while a newer run holds the
+device lease, and its driver scan does not recognise a live renamed runner
+outside such a run. Before selecting an older binary, finish the newer run's
+`qaren cleanup <run-id> --json`; an emulator may keep its stopped current pair.
+
 An outputs lock in the resolved Android runner directory covers refresh, hash
 comparison and both installs; stale-retry APK invalidation takes the same lock.
 Retries acquire the existing
@@ -1077,13 +1109,13 @@ for this runner directory stopped before removing that fence and any SQLite
 sidecars. Separate runner directories remain independent.
 
 A runner build is signed with the debug key of the Android user home that built
-it. Runner apps left by rn-dev-agent 1.x, another host or another working home
+it. Current runner apps left by another host or another working home
 block the install when their signing key differs (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`),
 as does a newer runner version (`INSTALL_FAILED_VERSION_DOWNGRADE`). On physical
 Android devices and emulators, provisioning then replaces them once on the
 selected device: it confirms the runner is stopped,
-uninstalls `dev.lykhoyda.rndevagent.androidrunner` and
-`dev.lykhoyda.rndevagent.androidrunner.test`, proves both absent with
+uninstalls `dev.lykhoyda.qaren.androidrunner` and
+`dev.lykhoyda.qaren.androidrunner.test`, proves both absent with
 `pm list packages`, installs again and writes `runner-apps-replaced
 reason=signature|downgrade` to `core.log`. It removes whatever is installed under
 those two names, which hold no user data; the device lease is local to this
@@ -2512,7 +2544,7 @@ the requested capture budget. The version-2 capture uses `android-a11y-live`,
 [presence validator](../qaren-core/src/qa/native-presence.ts) requires matching
 app, capture and generation identities, the requested budget and complete,
 in-budget evidence. An incomplete capture resets every node to `unknown`.
-The [Android cover rule](../qaren-android-runner/app/src/main/java/dev/lykhoyda/rndevagent/androidrunner/PresenceRules.kt)
+The [Android cover rule](../qaren-android-runner/app/src/main/java/dev/lykhoyda/qaren/androidrunner/PresenceRules.kt)
 requires the node's visible centre to be clear of higher windows and of unrelated
 enabled, visible, clickable nodes of its window drawn above it; its own ancestors
 and descendants do not count as native covers. Transparent chrome that
@@ -3432,7 +3464,8 @@ stops with `APP_RESET_FAILED`.
 
 On Android, strict admission runs `adb -s <serial> shell ps -A` through the
 borrowed server. A matching UIAutomator, agent-device, Maestro or instrumentation
-process refuses `DEVICE_BUSY`, excluding QaReN's own runner package. A scan
+process refuses `DEVICE_BUSY`, excluding a process named exactly as one of
+QaReN's current or previous [runner packages](#android-runner-provisioning). A scan
 error or empty output refuses `FRESH_INSTALL_ADMISSION_UNKNOWN`. A scan that
 timed out is scanned again while the admission deadline has room, as described
 under [iOS admission and cleanup](#ios-admission-and-cleanup), and refuses with
