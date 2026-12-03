@@ -74,7 +74,8 @@ class QarenIosRunnerTests: XCTestCase {
   let postSnapshotInteractionDelay: TimeInterval = 0.2
   let firstInteractionAfterActivateDelay: TimeInterval = 0.25
   let scrollInteractionIdleTimeoutDefault: TimeInterval = 1.0
-  var needsPostSnapshotInteractionDelay = false
+  // System uptime when the latest snapshot ended; nil until one has been taken.
+  var lastSnapshotEndedAt: TimeInterval?
   var currentSnapshotGeneration = 0
   var retainedFastSnapshotOptions: SnapshotOptions?
   var retainedSnapshotTargets: [Int: RetainedSnapshotTarget] = [:]
@@ -93,7 +94,8 @@ class QarenIosRunnerTests: XCTestCase {
   var gestureIssueRaised = false
   var inGesture = false
   var lastExactTypeTarget: RecordedExactTypeTarget?
-  var needsFirstInteractionDelay = false
+  // System uptime when activateTarget last activated the target app.
+  var lastTargetActivatedAt: TimeInterval?
   let interactiveTypes: Set<XCUIElement.ElementType> = [
     .button,
     .cell,
