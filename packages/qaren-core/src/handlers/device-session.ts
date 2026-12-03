@@ -52,7 +52,7 @@ import type { ToolErrorCode } from '../types.js';
 import { okResult, failResult, warnResult } from '../utils.js';
 import { resolveBundleId } from '../project-config.js';
 import { isValidBundleId } from '../domain/maestro-validator.js';
-import { PLAY_PROTECT_REFUSAL, playProtectRefusalText } from '../domain/play-protect-prompt.js';
+import { runnerStartRefusal } from '../domain/runner-start-refusal.js';
 import { logger } from '../logger.js';
 import {
   isAgentDeviceRunnerSentinel,
@@ -529,25 +529,11 @@ export function createDeviceSnapshotHandler(
         if (err instanceof AndroidAppLaunchError) {
           return failResult(msg, 'APP_LAUNCH_FAILED');
         }
-        // GH #418: even the open-path rebuild couldn't produce a runner with
-        // the required commands — the checkout itself is suspect.
-        if (msg.startsWith('RUNNER_COMMANDS_STALE')) {
-          return failResult(msg, 'RUNNER_COMMANDS_STALE');
-        }
-        // GH #383: a protocol mismatch that survived the reap+reinstall is a
-        // distinct, actionable failure — surface it, not the generic runner-down.
-        if (msg.startsWith('RUNNER_PROTOCOL_MISMATCH')) {
-          return failResult(msg, 'RUNNER_PROTOCOL_MISMATCH');
-        }
-        if (msg.startsWith('RUNNER_OWNERSHIP_MISMATCH')) {
-          return failResult(msg, 'RUNNER_OWNERSHIP_MISMATCH');
-        }
-        if (msg.startsWith('RUNNER_INSTALL_BLOCKED')) {
-          return failResult(msg, 'RUNNER_INSTALL_BLOCKED');
-        }
-        // Play Protect held QaReN's runner install and QaReN could not answer it: name the prompt.
-        const playProtect = playProtectRefusalText(msg);
-        if (playProtect !== undefined) return failResult(playProtect, PLAY_PROTECT_REFUSAL);
+        // A typed refusal keeps its own code, never the generic runner-down: a command surface still
+        // stale after the open-path rebuild, a protocol mismatch that survived the reap and reinstall,
+        // an ownership mismatch, a blocked install, an unanswered Play Protect prompt.
+        const refusal = runnerStartRefusal(msg);
+        if (refusal) return failResult(refusal.text, refusal.code);
         const code = lockPlatform === 'ios' ? 'RN_FAST_RUNNER_DOWN' : 'RN_ANDROID_RUNNER_DOWN';
         return failResult(`Failed to start device runner: ${msg}`, code);
       }

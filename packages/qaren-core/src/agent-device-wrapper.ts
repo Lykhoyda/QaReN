@@ -3,6 +3,7 @@ import { throwIfCancelled } from './domain/cancellation.js';
 import { RunnerArtifactMismatchError } from './domain/runner-artifact-identity.js';
 import { unlinkSync, rmSync } from 'node:fs';
 import { QaDispatchError, type QaDispatchContext } from './domain/qa-dispatch.js';
+import { runnerStartRefusal as typedRunnerStartRefusal } from './domain/runner-start-refusal.js';
 import { measureDispatchPhase, type DispatchPhase, type TimingContext } from './qa/timing.js';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -2155,22 +2156,10 @@ export async function runNative(
         // note must never attach to a LATER unrelated result.
         consumePendingAndroidUpgradeNote();
         const msg = err instanceof Error ? err.message : String(err);
-        // GH #418: a stale command surface mid-flow is a fast refusal — the
-        // open path (device_snapshot action=open) is the rebuild entry.
-        if (msg.startsWith('RUNNER_COMMANDS_STALE')) {
-          return failResult(msg, 'RUNNER_COMMANDS_STALE');
-        }
-        // GH #383: a protocol mismatch surviving the reap+reinstall is a distinct,
-        // actionable failure — surface it rather than the generic runner-down.
-        if (msg.startsWith('RUNNER_PROTOCOL_MISMATCH')) {
-          return failResult(msg, 'RUNNER_PROTOCOL_MISMATCH');
-        }
-        if (msg.startsWith('RUNNER_OWNERSHIP_MISMATCH')) {
-          return failResult(msg, 'RUNNER_OWNERSHIP_MISMATCH');
-        }
-        if (msg.startsWith('RUNNER_INSTALL_BLOCKED')) {
-          return failResult(msg, 'RUNNER_INSTALL_BLOCKED');
-        }
+        // A typed refusal keeps its own code (a stale command surface, a protocol or ownership
+        // mismatch, a blocked install, an unanswered Play Protect prompt), never the generic runner-down.
+        const refusal = typedRunnerStartRefusal(msg);
+        if (refusal) return failResult(refusal.text, refusal.code);
         return failResult(`qaren-android-runner did not start: ${msg}`, 'RN_ANDROID_RUNNER_DOWN');
       }
     }

@@ -46,9 +46,12 @@ test('gh-383: open catch surfaces RUNNER_PROTOCOL_MISMATCH before the generic ru
     sessionSrc.indexOf('// Set session LAST'),
   );
   assert.ok(catchBlock.length > 0, 'open try/catch block must be locatable');
-  const mismatch = catchBlock.indexOf("msg.startsWith('RUNNER_PROTOCOL_MISMATCH')");
+  const mismatch = catchBlock.indexOf('runnerStartRefusal(msg)');
   const generic = catchBlock.indexOf("'RN_ANDROID_RUNNER_DOWN'");
-  assert.ok(mismatch !== -1, 'catch must check for RUNNER_PROTOCOL_MISMATCH');
+  assert.ok(
+    mismatch !== -1,
+    'catch must name a typed start refusal (RUNNER_PROTOCOL_MISMATCH among them)',
+  );
   assert.ok(generic !== -1, 'catch must keep the generic runner-down mapping');
   assert.ok(mismatch < generic, 'mismatch check must run BEFORE the generic mapping');
 });
@@ -58,7 +61,7 @@ test('Android open preserves runner ownership mismatch after rebuild', () => {
     sessionSrc.indexOf('// Ensure runner + launch.'),
     sessionSrc.indexOf('// Set session LAST'),
   );
-  const ownership = catchBlock.indexOf("msg.startsWith('RUNNER_OWNERSHIP_MISMATCH')");
+  const ownership = catchBlock.indexOf('runnerStartRefusal(msg)');
   const generic = catchBlock.indexOf("'RN_ANDROID_RUNNER_DOWN'");
 
   assert.ok(ownership !== -1);
@@ -79,9 +82,12 @@ test('gh-383: open catch discards a pending Android upgrade note before the mism
   assert.ok(catchStart !== -1, 'catch block must be locatable');
   const catchBlock = section.slice(catchStart);
   const discard = catchBlock.indexOf('consumePendingAndroidUpgradeNote();');
-  const mismatch = catchBlock.indexOf("msg.startsWith('RUNNER_PROTOCOL_MISMATCH')");
+  const mismatch = catchBlock.indexOf('runnerStartRefusal(msg)');
   assert.ok(discard !== -1, 'catch must discard the pending upgrade note');
-  assert.ok(mismatch !== -1, 'catch must check for RUNNER_PROTOCOL_MISMATCH');
+  assert.ok(
+    mismatch !== -1,
+    'catch must name a typed start refusal (RUNNER_PROTOCOL_MISMATCH among them)',
+  );
   assert.ok(discard < mismatch, 'the discard call must run BEFORE the mismatch check');
 });
 
