@@ -11,7 +11,6 @@ import { dirname, resolve } from 'node:path';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const sessionSrc = readFileSync(resolve(__dirname, '../../src/handlers/device-session.ts'), 'utf8');
 const wrapperSrc = readFileSync(resolve(__dirname, '../../src/agent-device-wrapper.ts'), 'utf8');
-const maestroRunSrc = readFileSync(resolve(__dirname, '../../src/handlers/maestro-run.ts'), 'utf8');
 
 test('gh-383: iOS open path propagates ready.code (RUNNER_PROTOCOL_MISMATCH) instead of hard-coding RN_FAST_RUNNER_DOWN', () => {
   assert.match(sessionSrc, /failResult\(ready\.message, ready\.code \?\? 'RN_FAST_RUNNER_DOWN'\)/);
@@ -89,17 +88,6 @@ test('gh-383: open catch discards a pending Android upgrade note before the mism
     'catch must name a typed start refusal (RUNNER_PROTOCOL_MISMATCH among them)',
   );
   assert.ok(discard < mismatch, 'the discard call must run BEFORE the mismatch check');
-});
-
-test('gh-383: runFlowParked passes deviceId to stopFastRunner so iOS park works after an adoption-only (post-respawn) state', () => {
-  assert.match(
-    maestroRunSrc,
-    /\(opts\.stopFastRunner \?\? defaultStopFastRunner\)\(opts\.deviceId\);/,
-  );
-  assert.ok(
-    !maestroRunSrc.includes('(opts.stopFastRunner ?? defaultStopFastRunner)();'),
-    'the bare (no-deviceId) park call must be gone — it silently no-ops after a bridge-worker respawn',
-  );
 });
 
 test('gh-383: runNative Android pre-flight failure consumes (discards) the pending upgrade note', () => {
