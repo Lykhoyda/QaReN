@@ -32,8 +32,8 @@ test('#210 spawn-decision: stale + prebuilt → spawn (ensureFastRunner reaps th
 test('#210 spawn-decision: down + NOT prebuilt → actionable error (no silent cold build)', () => {
   const d = decideRunnerSpawn({ liveness: 'dead', prebuilt: false, deviceId: 'U' });
   assert.equal(d.action, 'error');
-  assert.match(d.message, /qaren check/);
-  assert.doesNotMatch(d.message, /device_snapshot/);
+  assert.match(d.message, /Re-run to build it/);
+  assert.doesNotMatch(d.message, /device_snapshot|qaren check/);
   assert.match(d.message, /build-for-testing|one-time|cold build/i);
 });
 
@@ -97,7 +97,8 @@ test('#210 ensureRunnerForCommand: dead+NOT prebuilt → actionable error (no sp
     adopt: () => {},
   });
   assert.equal(r.ok, false);
-  assert.match(r.message, /qaren check/);
+  assert.match(r.message, /Re-run to build it/);
+  assert.doesNotMatch(r.message, /device_snapshot|qaren check/);
   assert.equal(spawned, 0);
 });
 

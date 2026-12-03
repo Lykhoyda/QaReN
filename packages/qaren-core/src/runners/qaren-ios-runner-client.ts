@@ -758,8 +758,8 @@ function noteStaleHittableArtifact(capabilities: string[] | undefined): void {
   staleHittableWarned = true;
   pendingFastRunnerArtifactNote =
     'runner artifact predates honest hittable (#395): snapshot hittable values are stale ' +
-    '(always false) — delete packages/qaren-ios-runner/build/DerivedData and reopen the ' +
-    'device session to rebuild, or upgrade the plugin.';
+    '(always false) — delete packages/qaren-ios-runner/build/DerivedData and re-run, ' +
+    'or upgrade the plugin.';
 }
 
 // --- Lifecycle ---
@@ -2194,7 +2194,7 @@ async function postCommandWithRecovery(
   }
   const state = runnerState;
   if (!state) {
-    throw new Error('qaren-ios-runner not started — re-run `qaren check` (it starts the runner).');
+    throw new Error('qaren-ios-runner not started — re-run (a new run starts the runner).');
   }
   const commandId = generateCommandId();
   lastRunnerCommand = typeof body.command === 'string' ? body.command : String(body.command);
@@ -2952,7 +2952,7 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
       !lastKnownCapabilities.includes('EXACT_KEYBOARD_TARGET_GUARD'))
   ) {
     return failResult(
-      'RN_FAST_RUNNER_STALE: the active iOS runner cannot safely validate exact keyboard targets; reopen the device session to rebuild before retrying.',
+      'RN_FAST_RUNNER_STALE: the active iOS runner cannot safely validate exact keyboard targets; re-run, and if it repeats, update or reinstall the plugin.',
       'RN_FAST_RUNNER_STALE',
       { missingFeatures: ['EXACT_KEYBOARD_TARGET_GUARD'], dispatched: false },
     );
@@ -2973,8 +2973,8 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
   ) {
     return failResult(
       args.command === 'tap'
-        ? 'RN_FAST_RUNNER_STALE: the active iOS runner cannot require a live hit read before a tap; no tap was performed. Reopen the device session to rebuild before retrying.'
-        : 'RN_FAST_RUNNER_STALE: the active iOS runner cannot require a live hit read before focus; no focus or typing was performed. Reopen the device session to rebuild before retrying.',
+        ? 'RN_FAST_RUNNER_STALE: the active iOS runner cannot require a live hit read before a tap; no tap was performed. Re-run, and if it repeats, update or reinstall the plugin.'
+        : 'RN_FAST_RUNNER_STALE: the active iOS runner cannot require a live hit read before focus; no focus or typing was performed. Re-run, and if it repeats, update or reinstall the plugin.',
       'RN_FAST_RUNNER_STALE',
       { missingFeatures: missingStrictFeatures, dispatched: false, mutation: 'none' },
     );
@@ -3016,7 +3016,7 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
   // An older runner could only tap a SpringBoard alert by coordinate through the app, which proves nothing.
   if (args.command === 'systemAlertTap' && !lastKnownCapabilities.includes('SYSTEM_ALERT_TAP_V1')) {
     return failResult(
-      'RN_FAST_RUNNER_STALE: the active iOS runner cannot tap a system alert button by its label; reopen the device session to rebuild before retrying.',
+      'RN_FAST_RUNNER_STALE: the active iOS runner cannot tap a system alert button by its label; re-run, and if it repeats, update or reinstall the plugin.',
       'RN_FAST_RUNNER_STALE',
       { missingFeatures: ['SYSTEM_ALERT_TAP_V1'], dispatched: false, mutation: 'none' },
     );
@@ -3030,7 +3030,7 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
     !lastKnownCapabilities.includes('FILL_EVIDENCE_V1')
   ) {
     return failResult(
-      'RN_FAST_RUNNER_STALE: the active iOS runner cannot replace a focused field; reopen the device session to rebuild before retrying.',
+      'RN_FAST_RUNNER_STALE: the active iOS runner cannot replace a focused field; re-run, and if it repeats, update or reinstall the plugin.',
       'RN_FAST_RUNNER_STALE',
       { missingFeatures: ['FILL_EVIDENCE_V1'], dispatched: false, mutation: 'none' },
     );

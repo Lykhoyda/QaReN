@@ -45,7 +45,8 @@ test('gh-418: mid-flow, missing-commands survives respawn → RUNNER_COMMANDS_ST
   assert.equal(res.ok, false);
   assert.equal(res.code, 'RUNNER_COMMANDS_STALE');
   assert.match(res.message, /keyboardDismiss/);
-  assert.match(res.message, /qaren check/);
+  assert.match(res.message, /Re-run to rebuild it/);
+  assert.doesNotMatch(res.message, /device_snapshot|qaren check/);
 });
 
 test('gh-418: mid-flow, respawn fixes a stale process → ok + upgrade note, no invalidation', async () => {
@@ -169,7 +170,8 @@ test('gh-418: authority mismatch after a prior rebuild exposes supported marker 
   assert.equal(res.ok, false);
   assert.equal(res.code, 'RUNNER_OWNERSHIP_MISMATCH');
   assert.match(res.message, /delete the runner build\/commands-rebuild\.json marker/);
-  assert.match(res.message, /re-open to retry/);
+  assert.match(res.message, /marker and re-run;/);
+  assert.doesNotMatch(res.message, /re-open/);
 });
 
 test('gh-418: at open, build lock held by another session → refuse, no invalidation', async () => {

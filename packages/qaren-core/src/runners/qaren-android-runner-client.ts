@@ -1144,7 +1144,7 @@ export class AndroidCommandsStaleError extends Error {
       `RUNNER_COMMANDS_STALE: ${
         detail ??
         `installed qaren-android-runner lacks required commands ` +
-          `(missing: ${missing.join(', ') || 'unknown'}). Re-run \`qaren check\` to rebuild it.`
+          `(missing: ${missing.join(', ') || 'unknown'}). Re-run to rebuild it.`
       }`,
     );
   }
@@ -2333,7 +2333,7 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
   // An older runner has no proven system dialog tap.
   if (args.command === 'systemAlertTap' && !lastKnownCapabilities.includes('SYSTEM_ALERT_TAP_V1')) {
     return failResult(
-      'RUNNER_COMMANDS_STALE: the active Android runner cannot tap a system dialog button by its label; reopen the device session to rebuild before retrying.',
+      'RUNNER_COMMANDS_STALE: the active Android runner cannot tap a system dialog button by its label; re-run, and if it repeats, update or reinstall the plugin.',
       'RUNNER_COMMANDS_STALE',
       { missingFeatures: ['SYSTEM_ALERT_TAP_V1'], dispatched: false, mutation: 'none' },
     );

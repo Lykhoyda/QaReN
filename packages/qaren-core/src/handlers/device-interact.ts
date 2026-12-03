@@ -430,7 +430,7 @@ function runnerLeakFailResult(query: string | undefined, recoveryReason?: string
     {
       code: 'RUNNER_LEAK',
       recoveryReason,
-      hint: 'Re-run `qaren check`; it opens a new session with a full launch.',
+      hint: 'Re-run; a new run opens a new session with a full launch.',
     },
   );
 }

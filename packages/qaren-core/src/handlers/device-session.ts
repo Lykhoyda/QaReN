@@ -731,7 +731,7 @@ export function createDeviceSnapshotHandler(
           },
         );
       }
-      return failResult('No device session open. Re-run `qaren check`.');
+      return failResult('No device session open. Re-run.');
     }
 
     const result = await rawSnapshot(
@@ -885,9 +885,9 @@ export function runnerLeakFailureHint(
   session: { appId?: string } | null,
 ): string {
   if (reason === 'no-session-context' && session && !session.appId) {
-    return 'Re-run `qaren check` to start a session that supports auto-recovery.';
+    return 'Re-run to start a session that supports auto-recovery.';
   }
-  return 'Re-run `qaren check`; it opens a new session with a full launch.';
+  return 'Re-run; a new run opens a new session with a full launch.';
 }
 
 export async function reacquireIosTargetApp(

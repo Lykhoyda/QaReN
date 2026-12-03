@@ -1024,14 +1024,14 @@ export function decideRunnerSpawn(input: {
     return {
       action: 'error',
       message:
-        'qaren-ios-runner not started and no booted iOS simulator found. Boot a simulator, then re-run `qaren check`.',
+        'qaren-ios-runner not started and no booted iOS simulator found. Boot a simulator, then re-run.',
     };
   }
   if (!input.prebuilt) {
     return {
       action: 'error',
       message:
-        'qaren-ios-runner not started and not prebuilt. Re-run `qaren check` to build it (one-time cold build, ~minutes).',
+        'qaren-ios-runner not started and not prebuilt. Re-run to build it (one-time cold build, ~minutes).',
     };
   }
   return { action: 'spawn', deviceId: input.deviceId };
@@ -1139,12 +1139,12 @@ async function rebuildStaleRunnerArtifact(
       code,
       message: authorityMismatch
         ? `qaren-ios-runner was already cold-rebuilt once for plugin v${plugin} and still reports an authority identity mismatch. ` +
-          `If that rebuild failed transiently, delete the runner build/commands-rebuild.json marker and re-open to retry; ` +
+          `If that rebuild failed transiently, delete the runner build/commands-rebuild.json marker and re-run; ` +
           `otherwise update or reinstall the plugin.`
         : `qaren-ios-runner was already cold-rebuilt once for plugin v${plugin} and still lacks ` +
           `required ${missingKind} (missing: ${missing}). If that rebuild failed transiently (sim ` +
           `not booted, xcodebuild flake), delete the runner build/commands-rebuild.json marker ` +
-          `and re-open to retry; otherwise update or reinstall the plugin.`,
+          `and re-run; otherwise update or reinstall the plugin.`,
     };
   }
   const acquire = deps.acquireBuildLock ?? acquireRunnerRebuildLock;
@@ -1153,7 +1153,7 @@ async function rebuildStaleRunnerArtifact(
       ok: false,
       code,
       message:
-        'another session is rebuilding the shared runner artifact — retry this open in a few minutes.',
+        'another session is rebuilding the shared runner artifact — re-run in a few minutes.',
     };
   }
   const release = deps.releaseBuildLock ?? releaseRunnerRebuildLock;
@@ -1193,7 +1193,7 @@ async function rebuildStaleRunnerArtifact(
       ? 'qaren-ios-runner still reports an authority identity mismatch after a cold rebuild.'
       : `qaren-ios-runner still lacks required ${missingKind} after a cold rebuild ` +
         `(missing: ${(rebuilt.missingCommands ?? rebuilt.missingFeatures ?? first.missingCommands ?? first.missingFeatures ?? []).join(', ') || 'unknown'}). ` +
-        `The plugin checkout itself may be outdated — update the plugin, then re-open the device session.`,
+        `The plugin checkout itself may be outdated — update the plugin, then re-run.`,
   };
 }
 
@@ -1243,7 +1243,7 @@ export async function ensureRunnerForCommand(
             : 'RUNNER_COMMANDS_STALE',
         message:
           `qaren-ios-runner artifact lacks required ${kind} (missing: ${missing}). ` +
-          `Re-run \`qaren check\` to rebuild it (cold build, several minutes).`,
+          `Re-run to rebuild it (cold build, several minutes).`,
       };
     }
     if (first.staleReason === 'authority-mismatch') {
@@ -1252,7 +1252,7 @@ export async function ensureRunnerForCommand(
         code: 'RUNNER_OWNERSHIP_MISMATCH',
         message:
           `qaren-ios-runner authority identity does not match this session. ` +
-          `Re-run \`qaren check\` to rebuild it.`,
+          `Re-run to restart it.`,
       };
     }
     return { ok: false, message: decision.message };
@@ -1362,7 +1362,7 @@ export async function ensureRunnerForCommand(
         code: 'RUNNER_OWNERSHIP_MISMATCH',
         message:
           `qaren-ios-runner authority identity does not match this session. ` +
-          `Re-run \`qaren check\` to rebuild it.`,
+          `Re-run to restart it.`,
       };
     }
     const missing = (after.missingCommands ?? after.missingFeatures ?? []).join(', ') || 'unknown';
@@ -1373,7 +1373,7 @@ export async function ensureRunnerForCommand(
         after.staleReason === 'missing-features' ? 'RN_FAST_RUNNER_STALE' : 'RUNNER_COMMANDS_STALE',
       message:
         `qaren-ios-runner artifact lacks required ${kind} (missing: ${missing}). ` +
-        `Re-run \`qaren check\` to rebuild it (cold build, several minutes).`,
+        `Re-run to rebuild it (cold build, several minutes).`,
     };
   }
   if (after.staleReason && PROTOCOL_STALE_REASONS.has(after.staleReason)) {
@@ -1383,7 +1383,7 @@ export async function ensureRunnerForCommand(
       message:
         `qaren-ios-runner still speaks an incompatible wire protocol after reinstall ` +
         `(runner protocol ${after.runnerProtocolVersion ?? 'none'}, runnerVersion ${after.runnerVersion ?? 'unknown'}). ` +
-        `The prebuilt XCUITest artifact is stale — delete the runner build/DerivedData directory and re-run \`qaren check\` (cold build).`,
+        `The prebuilt XCUITest artifact is stale — delete the runner build/DerivedData directory and re-run; if it repeats, update or reinstall the plugin.`,
     };
   }
   if (firstStart || secondStart)
@@ -1397,7 +1397,7 @@ export async function ensureRunnerForCommand(
     ok: false,
     message:
       `qaren-ios-runner did not become ready after auto-spawn${firstStartRetried ? ' (one internal retry included)' : ''}. ` +
-      'Retry, or re-run `qaren check` to surface the build error.',
+      'Re-run.',
     ...(unsettledMs !== undefined ? { settled: false as const } : {}),
   };
 }
@@ -1803,7 +1803,7 @@ function staleRefFail(
     reason === 'ambiguous'
       ? 'Multiple elements share the cached identity. Use a unique target before retrying.'
       : reason === 'snapshot-failed'
-        ? 'Snapshot infrastructure failed during re-resolution. Re-run `qaren check`.'
+        ? 'Snapshot infrastructure failed during re-resolution. Re-run.'
         : 'Element not re-resolvable by identity (it changed or unmounted). Read the screen again and re-find the target.';
   return failResult(message, reason === 'ambiguous' ? 'TARGET_AMBIGUOUS' : 'STALE_REF', {
     cachedMetadata,
