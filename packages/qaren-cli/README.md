@@ -1989,8 +1989,8 @@ keep their existing rules.
 | `STRICT_LIVE_HIT_V1` | Strict overlay presses and Fill focus |
 | `LIVE_HIT_PROBE_V1` | Read-only overlay probes and the runner generation supporting strict Fill focus |
 
-A missing required capability refuses before dispatch; reopen the device session
-to rebuild the runner. A target hit point never authorizes a drag corridor:
+A missing required capability refuses before dispatch; re-run, and if it repeats,
+update or reinstall the plugin. A target hit point never authorizes a drag corridor:
 scroll-until drags retain the static cuts required by the
 [scroll-until overlay policy](#scroll-until-overlay-policy). A zero or undersized band still refuses
 `SCROLL_BAND_TOO_SMALL`. For scroll-until, the row's `scrollBand.status`
@@ -2442,8 +2442,8 @@ all before tapping. A button that is not exposed to accessibility is never
 tapped by coordinates. Dismiss steps recognize both `Don't allow` and
 `Don’t allow`. The Android `systemAlertTap` command requires
 `SYSTEM_ALERT_TAP_V1`; the client refuses `RUNNER_COMMANDS_STALE` before
-dispatch if the active runner lacks it. Reopen the device session to rebuild
-before retrying.
+dispatch if the active runner lacks it. Re-run, and if it repeats, update or
+reinstall the plugin.
 
 Android QA reads take one live traversal of the accessibility windows instead
 of the window dump that device tools keep: an `Application` root with the
