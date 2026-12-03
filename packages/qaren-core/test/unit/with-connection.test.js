@@ -178,8 +178,8 @@ test('withConnection returns actionable HELPERS_NOT_INJECTED error when active r
   const env = parseEnvelope(result);
   assert.equal(env.ok, false);
   assert.equal(env.code, 'HELPERS_NOT_INJECTED');
-  assert.match(env.error, /device_\* tools/, 'error must guide caller to fallback path');
-  assert.match(env.error, /cdp_reload/, 'error must mention cdp_reload as escape hatch');
+  assert.match(env.error, /qaren check/, 'error must name the 2.0 remedy');
+  assert.doesNotMatch(env.error, /cdp_reload|device_\*/);
 });
 
 test('withConnection skips active re-inject when not connected', async () => {

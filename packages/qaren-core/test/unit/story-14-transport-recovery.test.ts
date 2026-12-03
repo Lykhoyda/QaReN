@@ -70,7 +70,7 @@ test('the removed positional alert verb is not a known mutating command', () => 
 test('ambiguity: pre-send and protocol failures are NOT ambiguous', () => {
   assert.equal(isAmbiguousTransportFailure('qaren-android-runner not started'), false);
   assert.equal(
-    isAmbiguousTransportFailure('qaren-ios-runner not started — run device_snapshot'),
+    isAmbiguousTransportFailure('qaren-ios-runner not started — re-run `qaren check`'),
     false,
   );
   assert.equal(

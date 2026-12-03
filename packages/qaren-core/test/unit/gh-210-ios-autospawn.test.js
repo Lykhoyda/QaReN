@@ -32,14 +32,15 @@ test('#210 spawn-decision: stale + prebuilt → spawn (ensureFastRunner reaps th
 test('#210 spawn-decision: down + NOT prebuilt → actionable error (no silent cold build)', () => {
   const d = decideRunnerSpawn({ liveness: 'dead', prebuilt: false, deviceId: 'U' });
   assert.equal(d.action, 'error');
-  assert.match(d.message, /device_snapshot action=open/);
+  assert.match(d.message, /qaren check/);
+  assert.doesNotMatch(d.message, /device_snapshot/);
   assert.match(d.message, /build-for-testing|one-time|cold build/i);
 });
 
 test('#210 spawn-decision: down + prebuilt + NO deviceId → actionable error', () => {
   const d = decideRunnerSpawn({ liveness: 'dead', prebuilt: true, deviceId: null });
   assert.equal(d.action, 'error');
-  assert.match(d.message, /no booted iOS simulator|device_snapshot action=open/i);
+  assert.match(d.message, /no booted iOS simulator/i);
 });
 
 // ── ensureRunnerForCommand (orchestrator, structured result) ──
@@ -96,7 +97,7 @@ test('#210 ensureRunnerForCommand: dead+NOT prebuilt → actionable error (no sp
     adopt: () => {},
   });
   assert.equal(r.ok, false);
-  assert.match(r.message, /device_snapshot action=open/);
+  assert.match(r.message, /qaren check/);
   assert.equal(spawned, 0);
 });
 
@@ -119,5 +120,5 @@ test('#210 ensureRunnerForCommand: no deviceId → actionable error', async () =
     adopt: () => {},
   });
   assert.equal(r.ok, false);
-  assert.match(r.message, /no booted iOS simulator|device_snapshot action=open/i);
+  assert.match(r.message, /no booted iOS simulator/i);
 });

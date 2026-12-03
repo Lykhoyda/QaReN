@@ -379,11 +379,7 @@ export function createDeviceSnapshotHandler(
       const EXPO_GO_BUNDLES = ['host.exp.Exponent', 'host.exp.exponent'];
       if (EXPO_GO_BUNDLES.includes(appId)) {
         return failResult(
-          'Expo Go is not supported — the in-tree device runner needs a Dev Client or standalone build. ' +
-            'Use CDP tools (cdp_component_tree, cdp_store_state, cdp_evaluate) + device_screenshot instead.',
-          {
-            hint: 'Use cdp_evaluate for JS-level interactions. device_screenshot works without a session.',
-          },
+          'Expo Go is not supported — the in-tree device runner needs a Dev Client or standalone build.',
         );
       }
 
@@ -676,7 +672,7 @@ export function createDeviceSnapshotHandler(
       };
       const readinessWarning =
         platform === 'android' && reactNativeUiReady !== true
-          ? 'Android app accessibility is ready, but the React Native helper boundary is unverified; run cdp_status and require capabilities.fiberTree=true before treating launch as RN-ready'
+          ? 'Android app accessibility is ready, but the React Native helper boundary is unverified; do not treat the launch as React Native ready until the React tree has been read'
           : null;
       let result: ToolResult;
       if (autoDetected || foreign || readinessWarning) {
@@ -735,9 +731,7 @@ export function createDeviceSnapshotHandler(
           },
         );
       }
-      return failResult('No device session open. Call device_snapshot with action="open" first.', {
-        hint: 'Provide appId and platform to start a session.',
-      });
+      return failResult('No device session open. Re-run `qaren check`.');
     }
 
     const result = await rawSnapshot(
@@ -881,9 +875,9 @@ export function runnerLeakFailureMessage(
   session: { appId?: string } | null,
 ): string {
   if (reason === 'no-session-context' && session && !session.appId) {
-    return "device_snapshot returned AgentDeviceRunner's own UI tree, but auto-recovery cannot run because the active session has no stored appId. This usually means the session was opened by a plugin version from before B119 / GH #35 landed.";
+    return "The snapshot returned the runner app's own UI tree, but auto-recovery cannot run because the active session has no stored appId.";
   }
-  return "device_snapshot returned AgentDeviceRunner's own UI tree instead of the target app (B119 / GH #35 — agent-device daemon dropped appBundleId on dispatch). Auto-recovery did not restore the target.";
+  return "The snapshot returned the runner app's own UI tree instead of the target app. Auto-recovery did not restore the target.";
 }
 
 export function runnerLeakFailureHint(
@@ -891,9 +885,9 @@ export function runnerLeakFailureHint(
   session: { appId?: string } | null,
 ): string {
   if (reason === 'no-session-context' && session && !session.appId) {
-    return 'Run device_snapshot action=close, then action=open appId=<your.bundle.id> platform=ios to start a session that supports auto-recovery.';
+    return 'Re-run `qaren check` to start a session that supports auto-recovery.';
   }
-  return 'Manually close + reopen the session with action=open appId=<your.bundle.id> platform=ios (full launch, not attachOnly). Upstream: Callstack/agent-device, see B119/GH#35.';
+  return 'Re-run `qaren check`; it opens a new session with a full launch.';
 }
 
 export async function reacquireIosTargetApp(

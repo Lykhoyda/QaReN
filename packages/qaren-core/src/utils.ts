@@ -51,7 +51,7 @@ export async function helpersNotInjectedResult(
               ? 'Helpers are not ready because they are missing from the responsive JavaScript world.'
               : 'Helpers are not ready because the responsive JavaScript world contains an invalid helper value.';
   return failResult(
-    `${boundary === 'stale-recovery' ? 'Stale target recovery completed, but ' : ''}${message} Fall back to device_* tools or call cdp_reload once.`,
+    `${boundary === 'stale-recovery' ? 'Stale target recovery completed, but ' : ''}${message} Re-run \`qaren check\`.`,
     'HELPERS_NOT_INJECTED',
     { helperHealth },
   );
@@ -152,10 +152,7 @@ export function withConnection<T>(
           await new Promise((resolveWait) => setTimeout(resolveWait, 500));
         }
         if (client.reconnectState.active || !client.isConnected) {
-          return failResult(
-            'Reconnection timed out. Call cdp_status to retry.',
-            'RECONNECT_TIMEOUT',
-          );
+          return failResult('Reconnection timed out. Re-run `qaren check`.', 'RECONNECT_TIMEOUT');
         }
       }
       if (!client.isConnected) {
@@ -171,13 +168,13 @@ export function withConnection<T>(
             }
             if (!client.isConnected || client.reconnectState.active) {
               return failResult(
-                'Reconnection timed out. Call cdp_status to retry.',
+                'Reconnection timed out. Re-run `qaren check`.',
                 'RECONNECT_TIMEOUT',
               );
             }
           } else {
             return failResult(
-              `Auto-connect failed: ${msg}. If Metro was restarted, wait a moment then call cdp_status to reconnect.`,
+              `Auto-connect failed: ${msg}. If Metro was restarted, re-run \`qaren check\`.`,
               'NOT_CONNECTED',
             );
           }
@@ -257,7 +254,7 @@ export function withConnection<T>(
           const reinjected = await client.reinjectHelpers();
           if (!reinjected) {
             return failResult(
-              'Helpers became stale and re-injection failed. Try cdp_reload.',
+              'Helpers became stale and re-injection failed. Re-run `qaren check`.',
               'HELPERS_STALE',
             );
           }
@@ -320,7 +317,7 @@ export function withConnection<T>(
           }
         }
         return failResult(
-          'Connection lost during operation and reconnect timed out. Metro may be restarting — call cdp_status to retry connection, or check: curl localhost:8081/status',
+          'Connection lost during operation and reconnect timed out. Metro may be restarting — re-run `qaren check`.',
         );
       }
 
@@ -376,12 +373,7 @@ export type DeviceToolHandler<T> = (args: T) => Promise<ToolResult>;
 export function withSession<T>(handler: DeviceToolHandler<T>): (args: T) => Promise<ToolResult> {
   return async (args: T): Promise<ToolResult> => {
     if (!hasActiveSession()) {
-      return failResult(
-        'No device session open. Call device_snapshot with action="open" and provide appId and platform first.',
-        {
-          hint: 'device_snapshot action=open starts a session. All device_press/device_fill/device_find/device_swipe/device_back tools require an open session.',
-        },
-      );
+      return failResult('No device session open. Re-run `qaren check`.');
     }
     return handler(args);
   };

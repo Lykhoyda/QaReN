@@ -2198,9 +2198,7 @@ async function postCommandWithRecovery(
   }
   const state = runnerState;
   if (!state) {
-    throw new Error(
-      'qaren-ios-runner not started — run `device_snapshot action=open appId=<your.app.id> platform=ios` first (auto-spawns the runner).',
-    );
+    throw new Error('qaren-ios-runner not started — re-run `qaren check` (it starts the runner).');
   }
   const commandId = generateCommandId();
   lastRunnerCommand = typeof body.command === 'string' ? body.command : String(body.command);
@@ -2669,7 +2667,7 @@ function staleAfterKeyboardDismissal(ref: string | undefined): ToolResult {
       cachedMetadata: ref ? getCachedMetadata(ref) : null,
       reResolution: 'no-signature',
       candidates: [],
-      hint: 'The keyboard was dismissed successfully; the ref no longer identifies the same element. Call device_snapshot action=snapshot and retry with the new ref.',
+      hint: 'The keyboard was dismissed successfully; the ref no longer identifies the same element. Read the screen again and retry with the new ref.',
     },
   );
 }
@@ -2879,7 +2877,7 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
   }
   // STALE_REF sentinel from buildRunIOSArgs(): the caller tried to press/type
   // a @ref but refCenter() returned null. Surface cached metadata so the agent
-  // knows what it asked for, plus a hint to call device_snapshot.
+  // knows what it asked for, plus a hint to read the screen again.
   if (args._staleRef) {
     args.qaContext?.invalidate();
     return failResult(
@@ -2890,7 +2888,7 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
         reResolution: 'self-heal-disabled',
         candidates: [],
         mutation: 'none',
-        hint: 'Call device_snapshot action=snapshot to refresh refs, then retry the action with the new ref.',
+        hint: 'Read the screen again to refresh refs, then retry the action with the new ref.',
       },
     );
   }

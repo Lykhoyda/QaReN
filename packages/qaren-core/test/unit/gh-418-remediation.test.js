@@ -45,7 +45,7 @@ test('gh-418: mid-flow, missing-commands survives respawn → RUNNER_COMMANDS_ST
   assert.equal(res.ok, false);
   assert.equal(res.code, 'RUNNER_COMMANDS_STALE');
   assert.match(res.message, /keyboardDismiss/);
-  assert.match(res.message, /device_snapshot action=open/);
+  assert.match(res.message, /qaren check/);
 });
 
 test('gh-418: mid-flow, respawn fixes a stale process → ok + upgrade note, no invalidation', async () => {

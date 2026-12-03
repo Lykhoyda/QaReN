@@ -33,7 +33,7 @@ export class AppDetachedError extends Error {
         (runningPorts.length > 1 ? ` (also running: ${runningPorts.join(', ')})` : '') +
         ` but advertises 0 Hermes debug targets — the app isn't attached ` +
         `(it may be on the Expo dev launcher, backgrounded, or crashed). Relaunch the app, ` +
-        `or call cdp_status to auto-relaunch and reconnect.`,
+        `then re-run \`qaren check\`.`,
     );
     this.name = 'AppDetachedError';
     this.port = port;
@@ -980,7 +980,7 @@ export function selectTarget(
         warning:
           `Pinned device "${pinnedDevice}" has no live CDP target on this Metro; refusing to silently bind a different device. ` +
           `Candidates: ${validTargets.map(describeTarget).join('; ')}. ` +
-          `Relaunch the app on the pinned device, or re-pin deliberately via cdp_targets + cdp_connect targetId.`,
+          `Relaunch the app on the pinned device, then re-run \`qaren check\`.`,
       };
     }
     // The affinity must land on exactly ONE Metro device connection. Metro ids
@@ -1007,7 +1007,7 @@ export function selectTarget(
               : `no proven bundle identity is pinned to narrow them`) +
             `; refusing an ambiguous bind. ` +
             `Candidates: ${deviceMatched.map(describeTarget).join('; ')}. ` +
-            `Re-pin deliberately via cdp_targets + cdp_connect targetId.`,
+            `Leave one matching app connection running, then re-run \`qaren check\`.`,
         };
       }
       filteredTargets = bundleScoped;
@@ -1036,7 +1036,7 @@ export function selectTarget(
         warning:
           `Pinned targetId "${filters.targetId}" is stale and no proven bundle identity is pinned; refusing to re-resolve on device "${filters.deviceName.trim()}" without app identity. ` +
           `Candidates: ${filteredTargets.map(describeTarget).join('; ')}. ` +
-          `Re-pin deliberately via cdp_targets + cdp_connect targetId.`,
+          `Relaunch the app, then re-run \`qaren check\`.`,
       };
     } else {
       warnings.push(
@@ -1060,7 +1060,7 @@ export function selectTarget(
         warning:
           `${code}: requested platform "${filters.platform}" cannot be proven for the live target set. ` +
           `Candidates: ${validTargets.map(describeTarget).join('; ')}. ` +
-          `Run cdp_targets, relaunch the requested app, or pass a targetId from a proven target.`,
+          `Relaunch the requested app, then re-run \`qaren check\`.`,
       };
     }
     filteredTargets = platformMatched;

@@ -126,7 +126,7 @@ test('gh-383 ensure: mismatch surviving reinstall → RUNNER_PROTOCOL_MISMATCH',
   });
   assert.equal(res.ok, false);
   assert.equal(res.code, 'RUNNER_PROTOCOL_MISMATCH');
-  assert.match(res.message, /build-for-testing|rebuild/i);
+  assert.match(res.message, /qaren check/);
 });
 
 test('gh-383 ensure: plain spawn failure keeps the existing untyped message', async () => {

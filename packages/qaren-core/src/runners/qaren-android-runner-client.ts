@@ -1144,8 +1144,7 @@ export class AndroidCommandsStaleError extends Error {
       `RUNNER_COMMANDS_STALE: ${
         detail ??
         `installed qaren-android-runner lacks required commands ` +
-          `(missing: ${missing.join(', ') || 'unknown'}). Re-open the device session ` +
-          `(device_snapshot action=open appId=${bundleId ?? '<your.app.id>'} platform=android) to rebuild it.`
+          `(missing: ${missing.join(', ') || 'unknown'}). Re-run \`qaren check\` to rebuild it.`
       }`,
     );
   }
@@ -2326,7 +2325,7 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
         reResolution: 'self-heal-disabled',
         candidates: [],
         mutation: 'none',
-        hint: 'Call device_snapshot action=snapshot to refresh refs, then retry the action with the new ref.',
+        hint: 'Read the screen again to refresh refs, then retry the action with the new ref.',
       },
     );
   }

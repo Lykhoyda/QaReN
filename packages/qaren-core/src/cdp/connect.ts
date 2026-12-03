@@ -61,7 +61,7 @@ export class PickerBlockingBundleError extends Error {
     super(
       `Dev Client picker appears to be blocking the bundle: React was not reachable on target ` +
         `"${target.title}" (vm=${target.vm}). If the Expo "Development servers" picker is showing on ` +
-        `the simulator, select your Metro server, then retry cdp_status. (If the bundle is still building, just retry.)`,
+        `the simulator, select your Metro server, then re-run \`qaren check\`. (If the bundle is still building, just re-run.)`,
     );
     this.name = 'PickerBlockingBundleError';
     this.target = target;
@@ -433,7 +433,7 @@ export function formatConnectFailureMessage(
     return (
       `CDP probe timeout after ${retries} attempts: WebSocket handshake succeeded but Runtime.evaluate('1+1') consistently timed out — JS thread paused. ` +
       `The target app is most likely backgrounded. ` +
-      `Recovery: call cdp_restart with hardReset=true (kills the fast-runner, terminates+relaunches ${bid}, reconnects — no /reload-plugins required). ` +
+      `Recovery: bring ${bid} to the foreground and re-run \`qaren check\`. ` +
       `Or manually: xcrun simctl terminate booted ${bid} && xcrun simctl launch booted ${bid} (iOS), or restart the app from the launcher (Android).`
     );
   }

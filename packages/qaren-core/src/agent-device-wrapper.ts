@@ -1029,14 +1029,14 @@ export function decideRunnerSpawn(input: {
     return {
       action: 'error',
       message:
-        'qaren-ios-runner not started and no booted iOS simulator found. Boot a simulator and run `device_snapshot action=open appId=<your.app.id> platform=ios` first.',
+        'qaren-ios-runner not started and no booted iOS simulator found. Boot a simulator, then re-run `qaren check`.',
     };
   }
   if (!input.prebuilt) {
     return {
       action: 'error',
       message:
-        'qaren-ios-runner not started and not prebuilt. Run `device_snapshot action=open appId=<your.app.id> platform=ios` first (one-time cold build, ~minutes), then retry — or pre-build once with `xcodebuild build-for-testing` (see plugin Prerequisites).',
+        'qaren-ios-runner not started and not prebuilt. Re-run `qaren check` to build it (one-time cold build, ~minutes).',
     };
   }
   return { action: 'spawn', deviceId: input.deviceId };
@@ -1248,8 +1248,7 @@ export async function ensureRunnerForCommand(
             : 'RUNNER_COMMANDS_STALE',
         message:
           `qaren-ios-runner artifact lacks required ${kind} (missing: ${missing}). ` +
-          `Re-open the device session (device_snapshot action=open appId=${bundleId} platform=ios) ` +
-          `to rebuild it (cold build, several minutes).`,
+          `Re-run \`qaren check\` to rebuild it (cold build, several minutes).`,
       };
     }
     if (first.staleReason === 'authority-mismatch') {
@@ -1258,7 +1257,7 @@ export async function ensureRunnerForCommand(
         code: 'RUNNER_OWNERSHIP_MISMATCH',
         message:
           `qaren-ios-runner authority identity does not match this session. ` +
-          `Re-open the device session (device_snapshot action=open appId=${bundleId} platform=ios) to rebuild it.`,
+          `Re-run \`qaren check\` to rebuild it.`,
       };
     }
     return { ok: false, message: decision.message };
@@ -1368,7 +1367,7 @@ export async function ensureRunnerForCommand(
         code: 'RUNNER_OWNERSHIP_MISMATCH',
         message:
           `qaren-ios-runner authority identity does not match this session. ` +
-          `Re-open the device session (device_snapshot action=open appId=${bundleId} platform=ios) to rebuild it.`,
+          `Re-run \`qaren check\` to rebuild it.`,
       };
     }
     const missing = (after.missingCommands ?? after.missingFeatures ?? []).join(', ') || 'unknown';
@@ -1379,8 +1378,7 @@ export async function ensureRunnerForCommand(
         after.staleReason === 'missing-features' ? 'RN_FAST_RUNNER_STALE' : 'RUNNER_COMMANDS_STALE',
       message:
         `qaren-ios-runner artifact lacks required ${kind} (missing: ${missing}). ` +
-        `Re-open the device session (device_snapshot action=open appId=${bundleId} platform=ios) ` +
-        `to rebuild it (cold build, several minutes).`,
+        `Re-run \`qaren check\` to rebuild it (cold build, several minutes).`,
     };
   }
   if (after.staleReason && PROTOCOL_STALE_REASONS.has(after.staleReason)) {
@@ -1390,8 +1388,7 @@ export async function ensureRunnerForCommand(
       message:
         `qaren-ios-runner still speaks an incompatible wire protocol after reinstall ` +
         `(runner protocol ${after.runnerProtocolVersion ?? 'none'}, runnerVersion ${after.runnerVersion ?? 'unknown'}). ` +
-        `The prebuilt XCUITest artifact is stale — rebuild it: delete the runner build/DerivedData directory ` +
-        `and re-open the device session (cold build), or run xcodebuild build-for-testing (see plugin Prerequisites).`,
+        `The prebuilt XCUITest artifact is stale — delete the runner build/DerivedData directory and re-run \`qaren check\` (cold build).`,
     };
   }
   if (firstStart || secondStart)
@@ -1405,7 +1402,7 @@ export async function ensureRunnerForCommand(
     ok: false,
     message:
       `qaren-ios-runner did not become ready after auto-spawn${firstStartRetried ? ' (one internal retry included)' : ''}. ` +
-      'Retry, or run `device_snapshot action=open appId=<your.app.id> platform=ios` to surface the build error.',
+      'Retry, or re-run `qaren check` to surface the build error.',
     ...(unsettledMs !== undefined ? { settled: false as const } : {}),
   };
 }
@@ -1811,8 +1808,8 @@ function staleRefFail(
     reason === 'ambiguous'
       ? 'Multiple elements share the cached identity. Use a unique target before retrying.'
       : reason === 'snapshot-failed'
-        ? 'Snapshot infrastructure failed during re-resolution. Check cdp_status / reopen the device session, then retry.'
-        : 'Element not re-resolvable by identity (it changed or unmounted). Call device_snapshot action=snapshot and re-find the target.';
+        ? 'Snapshot infrastructure failed during re-resolution. Re-run `qaren check`.'
+        : 'Element not re-resolvable by identity (it changed or unmounted). Read the screen again and re-find the target.';
   return failResult(message, reason === 'ambiguous' ? 'TARGET_AMBIGUOUS' : 'STALE_REF', {
     cachedMetadata,
     reResolution: reason,
@@ -2269,8 +2266,5 @@ export async function runNative(
   // No native route for this verb (open/close/devices/find are handled by their
   // own native tools; interaction verbs route via the iOS/Android short-circuits
   // above). The agent-device daemon + CLI tiers were removed (eradicate-agent-device).
-  return failResult(
-    `No native route for "${cliArgs[0]}". Open a device session (device_snapshot action=open) first, or use the dedicated tool for this verb.`,
-    'NO_NATIVE_ROUTE',
-  );
+  return failResult(`No native route for "${cliArgs[0]}".`, 'NO_NATIVE_ROUTE');
 }

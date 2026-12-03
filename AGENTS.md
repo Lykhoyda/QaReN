@@ -64,8 +64,7 @@ The package cut, literal `qaren check`, Jev seam, Phase 4 blocks, and PR run/pub
 - The SessionStart hook must never download. `hooks/hooks.json` runs
   `scripts/ensure-qaren.sh --print-bin`, the verify-only mode that exits 0;
   its output contract is documented in the script header. `maestro-runner-pin`
-  no longer has an `install` subcommand; pin-cache messages that still name `ensure-maestro-runner.sh`
-  are rewritten with the Phase 8 install path.
+  no longer has an `install` subcommand.
 - Do not create compatibility symlinks or shims for removed paths and names.
 - The injected helper program (`src/runtime/legacy.program.txt` plus the
   typed ES2015 fragment rooted at `src/runtime/index.ts`, spliced into
