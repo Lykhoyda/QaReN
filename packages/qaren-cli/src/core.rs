@@ -1,4 +1,4 @@
-use crate::exec::{CmdOutput, CmdSpec, DeadlineRunner, Runner};
+use crate::exec::{CmdOutput, CmdSpec, Runner};
 use crate::failure::{AdmissionCause, AdmissionFacts, Failure, FailureCode};
 use crate::redact::redact_secrets;
 use serde::{Deserialize, Serialize};
@@ -10,6 +10,8 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 mod diagnostics;
+mod metro_exit;
+pub use metro_exit::{name_metro_exit, MetroLook, RecordedMetro};
 
 pub const WIRE_VERSION: u64 = 1;
 const MAX_ROWS: usize = 10_000;
@@ -1504,6 +1506,9 @@ pub struct CoreOutcome {
     // The child sent its admitted envelope: the bundle, dev overlays and any warm-lane first screen were proven.
     pub admitted: bool,
     pub first_step_start_ms: Option<u64>,
+    // The CLI read a result line and no wire contract violation, so it received every runner driver announcement
+    // the core wrote before its result.
+    pub announcements_complete: bool,
 }
 
 pub fn spawn_spec(
@@ -1628,7 +1633,7 @@ impl AdmissionSummary {
                 || serde_json::from_value::<AdmissionProbeReason>(json!(reason)).is_ok()
         };
         (summary.probe == "fresh-install-admission"
-            && summary.attempts <= 2
+            && summary.attempts <= ADMISSION_MAX_ATTEMPTS
             && closed_reason(&summary.initial_reason)
             && closed_reason(&summary.terminal_reason))
         .then_some(summary)
@@ -1641,6 +1646,23 @@ impl AdmissionSummary {
         failure
     }
 }
+
+// One strict admission has this long; no answer is accepted at or after its end.
+const ADMISSION_ALLOWANCE_MS: u64 = 30_000;
+// The process-scan wait of the scans in one admission: after a read that was stopped for time the next scan gets
+// the next wait, and the last wait is kept from then on.
+const ADMISSION_SCAN_WAITS_MS: [u64; 4] = [2_000, 4_000, 8_000, 16_000];
+const ADMISSION_RETRY_PAUSE_MS: u64 = 500;
+// Kept back from the scan command's time for the scan process's own start and exit.
+const ADMISSION_SCAN_RESERVE_MS: u64 = 2_000;
+// A scan after a timed-out read is dispatched only while its command still has the shortest wait after the reserve,
+// and every such scan follows a pause: that bounds the scans of one allowance. The one identity re-probe may come
+// on top.
+const ADMISSION_MAX_ATTEMPTS: u8 = ((ADMISSION_ALLOWANCE_MS
+    - ADMISSION_SCAN_RESERVE_MS
+    - ADMISSION_SCAN_WAITS_MS[0])
+    / ADMISSION_RETRY_PAUSE_MS
+    + 2) as u8;
 
 // None admits an iOS simulator; Some scans the borrowed emulator through the run's adb server.
 pub fn fresh_install_admission(
@@ -1655,7 +1677,7 @@ pub fn fresh_install_admission(
     let started = runner.monotonic_ms();
     let deadline_ms = caller_deadline_ms
         .unwrap_or(u64::MAX)
-        .min(started.saturating_add(30_000));
+        .min(started.saturating_add(ADMISSION_ALLOWANCE_MS));
     let mut summary = AdmissionSummary {
         probe: "fresh-install-admission".into(),
         initial_reason: "not_started".into(),
@@ -1701,17 +1723,33 @@ pub fn fresh_install_admission(
     if let Some(observer) = &observer {
         args.extend(["--process-observer", observer.as_str()]);
     }
-    let spec = CmdSpec::new(
-        "fresh-install-admission",
-        &node.to_string_lossy(),
-        &args,
-        30,
-    )
-    .cwd(worktree);
-    let spec = match android {
-        Some(android) => with_android_env(spec, android),
-        None => spec,
+    // A scan with the scanner's own 2-second wait is the same command as before; only a longer wait is told.
+    let spec_for = |wait_ms: u64| {
+        let wait = wait_ms.to_string();
+        let mut args = args.clone();
+        if wait_ms != ADMISSION_SCAN_WAITS_MS[0] {
+            args.extend(["--scan-timeout-ms", wait.as_str()]);
+        }
+        let spec = CmdSpec::new(
+            "fresh-install-admission",
+            &node.to_string_lossy(),
+            &args,
+            30,
+        )
+        .cwd(worktree);
+        match android {
+            Some(android) => with_android_env(spec, android),
+            None => spec,
+        }
     };
+    // The process-scan wait of each scan dispatched; the step of ADMISSION_SCAN_WAITS_MS in force; whether the one
+    // identity re-probe is used; whether the coming scan follows a read that was stopped for time.
+    let mut waits: Vec<u64> = Vec::new();
+    let mut step = 0;
+    let mut identity_reprobed = false;
+    let mut after_timeout = false;
+    // The last answer. It stands when no further scan is dispatched.
+    let mut last: Option<CmdOutput> = None;
     loop {
         let now = runner.monotonic_ms();
         summary.elapsed_ms = now.saturating_sub(started);
@@ -1723,17 +1761,34 @@ pub fn fresh_install_admission(
                     .with_recovery(crate::failure::RecoveryReason::RunCancelled),
             ));
         }
-        let dispatched = !summary.deadline_exceeded;
-        let output = if !dispatched {
-            CmdOutput::default()
-        } else {
+        // This one clock reading decides the command's time and the wait it is told: the whole seconds the
+        // deadline leaves, at most the command's own 30, and for the wait the reserve less.
+        let command_seconds = (deadline_ms.saturating_sub(now) / 1000).min(30);
+        let room = (command_seconds * 1000).saturating_sub(ADMISSION_SCAN_RESERVE_MS);
+        // A scan after a timed-out read needs room for the shortest wait. The first scan and the identity re-probe
+        // are dispatched whenever the deadline has not passed, as before.
+        let dispatched = !summary.deadline_exceeded
+            && (!after_timeout || room >= ADMISSION_SCAN_WAITS_MS[0]);
+        let output = if dispatched {
+            let wait = if waits.is_empty() {
+                ADMISSION_SCAN_WAITS_MS[0]
+            } else {
+                ADMISSION_SCAN_WAITS_MS[step]
+                    .min(room)
+                    .max(ADMISSION_SCAN_WAITS_MS[0])
+            };
+            let mut spec = spec_for(wait);
+            spec.timeout_seconds = command_seconds;
+            waits.push(wait);
             summary.attempts += 1;
-            DeadlineRunner {
-                inner: runner,
-                deadline_ms,
-            }
-            .run(&spec)
+            let output = runner.run(&spec);
+            last = Some(output.clone());
+            output
+        } else {
+            // No further scan: the last answer stands, with the clock as it is now.
+            last.clone().unwrap_or_default()
         };
+        let observed = last.is_some();
         let now = runner.monotonic_ms();
         summary.elapsed_ms = now.saturating_sub(started);
         summary.deadline_exceeded = now >= deadline_ms;
@@ -1758,7 +1813,7 @@ pub fn fresh_install_admission(
             .and_then(|v| serde_json::from_value::<AdmissionProbeEvidence>(v.clone()).ok())
             .filter(|e| e.pid != Some(0) && e.candidates.is_none_or(|n| n <= 1_048_576));
         let evidence = match matched.and_then(|v| v.get("evidence")) {
-            _ if !dispatched => "not_run".into(),
+            _ if !observed => "not_run".into(),
             Some(_) => validated
                 .as_ref()
                 .and_then(|e| serde_json::to_string(e).ok())
@@ -1796,16 +1851,49 @@ pub fn fresh_install_admission(
         if clear {
             return Ok(summary);
         }
-        let retry = android.is_none()
-            && summary.attempts == 1
-            && !summary.deadline_exceeded
+        let typed_unknown = !summary.deadline_exceeded
             && !output.timed_out
             && output.exit_code == Some(4)
-            && status == Some("unknown")
+            && status == Some("unknown");
+        // Time ran out inside the scan, in exactly the shape the platform's scanner reports it. The members are read
+        // from the answer itself: a null or an extra member is not that shape. A busy answer is never one of these.
+        let sent = matched
+            .and_then(|v| v.get("evidence"))
+            .and_then(Value::as_object)
+            // The scanner writes an object whose reason is a string; other forms the decoder accepts are not it.
+            .filter(|evidence| evidence.get("reason").is_some_and(Value::is_string));
+        let only = |allowed: &[&str]| {
+            sent.is_some_and(|evidence| evidence.keys().all(|member| allowed.contains(&member.as_str())))
+        };
+        let timed_out_read = validated.as_ref().filter(|_| typed_unknown).and_then(|e| {
+            match e.reason {
+                AdmissionProbeReason::ScanTimeout if only(&["reason"]) => {
+                    Some("the process-table read timed out before admission could prove the device clear")
+                }
+                AdmissionProbeReason::ObserverTimeout
+                    if android.is_none() && e.pid.is_some() && only(&["reason", "pid"]) =>
+                {
+                    Some("the time available to establish process identity ran out before admission could prove the device clear")
+                }
+                AdmissionProbeReason::DeadlineExceeded
+                    if android.is_none()
+                        && only(&["reason", "pid"])
+                        && (e.pid.is_some() || only(&["reason"])) =>
+                {
+                    Some("the scan exhausted its 20-second time budget before admission could prove the device clear")
+                }
+                _ => None,
+            }
+        });
+        let identity_retry = dispatched
+            && android.is_none()
+            && !identity_reprobed
+            && typed_unknown
             && validated.as_ref().is_some_and(|e| {
                 e.reason == AdmissionProbeReason::ExecutableIdentityUnproven && e.pid.is_some()
             });
-        if retry {
+        // Only an answer of the scan just dispatched is acted on; an answer that stands is refused below.
+        if identity_retry || (dispatched && timed_out_read.is_some()) {
             if let Some(reason) = runner.cancellation() {
                 summary.terminal_reason = "cancelled".into();
                 return Err(summary.refusal(
@@ -1813,8 +1901,18 @@ pub fn fresh_install_admission(
                         .with_recovery(crate::failure::RecoveryReason::RunCancelled),
                 ));
             }
+            if identity_retry {
+                identity_reprobed = true;
+                after_timeout = false;
+            } else {
+                // The next scan waits longer; whether one still fits is decided at its dispatch, after the pause.
+                step = (step + 1).min(ADMISSION_SCAN_WAITS_MS.len() - 1);
+                after_timeout = true;
+            }
             let remaining = deadline_ms.saturating_sub(runner.monotonic_ms());
-            runner.sleep(Duration::from_millis(500.min(remaining)));
+            runner.sleep(Duration::from_millis(
+                ADMISSION_RETRY_PAUSE_MS.min(remaining),
+            ));
             continue;
         }
         let busy = !summary.deadline_exceeded
@@ -1822,17 +1920,40 @@ pub fn fresh_install_admission(
             && output.exit_code == Some(4)
             && status == Some("busy");
         let probe_status = match status {
-            _ if !dispatched => "not_run",
+            _ if !observed => "not_run",
             Some("clear") => "clear",
             Some("busy") => "busy",
             Some("unknown") => "unknown",
             _ => "invalid",
         };
+        // Out of time, not a finding: the allowance, the scan command or one of its reads ran out.
+        let timed = if summary.deadline_exceeded {
+            Some("admission allowance expired")
+        } else if busy {
+            None
+        } else if output.timed_out {
+            Some("the admission scan command did not answer within its time")
+        } else {
+            timed_out_read
+        };
+        let measured = if timed.is_some() {
+            let waits = match waits.len() {
+                0 => "none".to_string(),
+                _ => waits.iter().map(u64::to_string).collect::<Vec<_>>().join(","),
+            };
+            // The load is a measurement beside the timeout, in the words other refusals use; it names no cause.
+            let load = match host_load_1m() {
+                Some(load) => format!("host 1-minute load {load:.1}"),
+                None => "host load unavailable".to_string(),
+            };
+            format!("; attempts={}; scan_timeouts_ms={waits}; {load}", summary.attempts)
+        } else {
+            String::new()
+        };
         let detail = format!(
-            "{}; probe_status={probe_status}; probe_evidence={evidence}; exit_code={:?}; timed_out={}; deadline_exceeded={}",
-            if summary.deadline_exceeded { "admission allowance expired" }
-            else if busy { "a foreign automation flow is active on the selected device" }
-            else { "strict foreign-flow admission did not prove the selected device clear" },
+            "{}; probe_status={probe_status}; probe_evidence={evidence}; exit_code={:?}; timed_out={}; deadline_exceeded={}{measured}",
+            if busy { "a foreign automation flow is active on the selected device" }
+            else { timed.unwrap_or("strict foreign-flow admission did not prove the selected device clear") },
             output.exit_code, output.timed_out, summary.deadline_exceeded,
         );
         let foreign = (android.is_some() && busy)
@@ -1875,6 +1996,462 @@ pub fn fresh_install_admission(
             )
             .with_recovery(recovery),
         ));
+    }
+}
+
+// The tool classes the driver check may name: fixed words, never a process name, path or argument.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ForeignDriverClass {
+    MaestroIosRunner,
+    Webdriveragent,
+    XctestRunner,
+    XcodebuildTest,
+    MaestroCli,
+    XcodebuildBuild,
+    MaestroAndroid,
+    Uiautomator,
+}
+
+impl ForeignDriverClass {
+    fn words(self) -> &'static str {
+        match self {
+            Self::MaestroIosRunner => "a Maestro iOS UI-test runner",
+            Self::Webdriveragent => "a WebDriverAgent runner",
+            Self::XctestRunner => "an XCTest UI-test runner",
+            Self::XcodebuildTest => "an xcodebuild test session",
+            Self::MaestroCli => "a Maestro command-line session",
+            Self::XcodebuildBuild => "an xcodebuild build",
+            Self::MaestroAndroid => "a Maestro driver app",
+            Self::Uiautomator => "a UIAutomator process",
+        }
+    }
+
+    pub fn word(self) -> String {
+        serde_json::to_value(self)
+            .ok()
+            .and_then(|word| word.as_str().map(str::to_string))
+            .unwrap_or_default()
+    }
+
+    fn android(self) -> bool {
+        matches!(self, Self::MaestroAndroid | Self::Uiautomator)
+    }
+
+    // An app inside the simulator: the only kind of driver QaReN may stop (AI-468).
+    pub fn runner_app(self) -> bool {
+        matches!(self, Self::MaestroIosRunner | Self::Webdriveragent | Self::XctestRunner)
+    }
+
+    // A host process whose kernel arguments target the simulator; QaReN never stops one.
+    fn host_session(self) -> bool {
+        matches!(self, Self::XcodebuildTest | Self::MaestroCli)
+    }
+}
+
+// The kernel start time of a host process, as the observer reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DriverBirth {
+    pub seconds: u64,
+    pub micros: u32,
+}
+
+// A host session (a test or Maestro command) whose kernel arguments target the selected simulator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HostSession {
+    pub class: ForeignDriverClass,
+    pub pid: u32,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HostSessionWire {
+    pid: u32,
+    driver: ForeignDriverClass,
+}
+
+// A UI driver the check before dependencies proved on the selected device. `pid` is its host process id; an
+// Android driver is a process of the device and has none. A runner app inside the simulator also carries its
+// kernel birth and the first host session that targets the same simulator, when the scan proved one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ForeignDriver {
+    pub class: ForeignDriverClass,
+    pub pid: Option<u32>,
+    pub birth: Option<DriverBirth>,
+    pub host: Option<HostSession>,
+}
+
+// What one scan of the check before dependencies established.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DriverObservation {
+    // The scan was complete and found no UI driver.
+    Clear,
+    // The scan was complete and found only a build that names the simulator.
+    BuildOnly,
+    Driver(ForeignDriver),
+    // Nothing was established; the word says why.
+    Unproven(String),
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DriverCheckEvidence {
+    reason: AdmissionProbeReason,
+    pid: Option<u32>,
+    candidates: Option<u32>,
+    driver: Option<ForeignDriverClass>,
+    birth: Option<DriverBirth>,
+    host: Option<HostSessionWire>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct DriverCheckAnswer {
+    v: u8,
+    platform: String,
+    device_id: String,
+    check: String,
+    status: String,
+    evidence: Option<Value>,
+}
+
+impl DriverObservation {
+    // Only an answer of this check, for this device, whose members agree with each other is read; anything else
+    // establishes nothing.
+    fn read(output: &CmdOutput, android: bool, device_id: &str) -> Self {
+        let unproven = |word: &str| Self::Unproven(word.to_string());
+        if output.timed_out {
+            return unproven("scan_timeout");
+        }
+        // The scanner writes no null member, in the envelope or in its evidence.
+        let Some(answer) = serde_json::from_str::<Value>(&output.stdout)
+            .ok()
+            .filter(|sent| sent.as_object().is_some_and(|o| o.values().all(|v| !v.is_null())))
+            .and_then(|sent| serde_json::from_value::<DriverCheckAnswer>(sent).ok())
+        else {
+            return unproven("invalid_response");
+        };
+        if answer.v != 1
+            || answer.platform != if android { "android" } else { "ios" }
+            || answer.device_id != device_id
+            || answer.check != "driver"
+        {
+            return unproven("envelope_mismatch");
+        }
+        let evidence = match &answer.evidence {
+            None => None,
+            Some(sent) if sent.as_object().is_some_and(|o| o.values().all(|v| !v.is_null())) => {
+                match serde_json::from_value::<DriverCheckEvidence>(sent.clone()) {
+                    Ok(evidence) => Some(evidence),
+                    Err(_) => return unproven("invalid_evidence"),
+                }
+            }
+            Some(_) => return unproven("invalid_evidence"),
+        };
+        match (output.exit_code, answer.status.as_str(), evidence) {
+            (Some(0), "clear", None) => Self::Clear,
+            (Some(4), "busy", Some(e)) => match (e.reason, e.driver, e.pid, e.candidates) {
+                (AdmissionProbeReason::DriverOnSelectedDevice, Some(class), None, None)
+                    if android && class.android() && e.birth.is_none() && e.host.is_none() =>
+                {
+                    Self::Driver(ForeignDriver { class, pid: None, birth: None, host: None })
+                }
+                (AdmissionProbeReason::DriverOnSelectedDevice, Some(class), Some(pid), None)
+                    if !android && !class.android() && pid != 0 =>
+                {
+                    // Only a runner app inside the simulator carries a birth and a host session; the session
+                    // is another process than the runner.
+                    let birth_ok = e.birth.is_none_or(|b| {
+                        class.runner_app() && b.seconds > 0 && b.micros < 1_000_000
+                    });
+                    let host = match &e.host {
+                        None => None,
+                        Some(h)
+                            if class.runner_app()
+                                && h.driver.host_session()
+                                && h.pid != 0
+                                && h.pid != pid =>
+                        {
+                            Some(HostSession { class: h.driver, pid: h.pid })
+                        }
+                        Some(_) => return unproven("invalid_evidence"),
+                    };
+                    if !birth_ok {
+                        unproven("invalid_evidence")
+                    } else if class == ForeignDriverClass::XcodebuildBuild {
+                        Self::BuildOnly
+                    } else {
+                        Self::Driver(ForeignDriver { class, pid: Some(pid), birth: e.birth, host })
+                    }
+                }
+                _ => unproven("invalid_evidence"),
+            },
+            (Some(4), "unknown", None) => unproven("unavailable"),
+            (Some(4), "unknown", Some(e))
+                if e.driver.is_none()
+                    && e.birth.is_none()
+                    && e.host.is_none()
+                    && e.reason != AdmissionProbeReason::DriverOnSelectedDevice =>
+            {
+                Self::Unproven(
+                    serde_json::to_value(&e.reason)
+                        .ok()
+                        .and_then(|word| word.as_str().map(str::to_string))
+                        .unwrap_or_default(),
+                )
+            }
+            _ => unproven("invalid_response"),
+        }
+    }
+
+    fn word(&self) -> &str {
+        match self {
+            Self::Clear => "clear",
+            Self::BuildOnly => "build_only",
+            Self::Driver(_) => "driver",
+            Self::Unproven(word) => word,
+        }
+    }
+}
+
+// No answer of the check before dependencies is read after this long; stopping a scan that does not answer can
+// take a few seconds more. From the first scan that finds a driver, at most DRIVER_PREFLIGHT_ANSWERS answers are
+// read, DRIVER_PREFLIGHT_PAUSE_MS apart.
+const DRIVER_PREFLIGHT_ALLOWANCE_MS: u64 = 12_000;
+const DRIVER_PREFLIGHT_ANSWERS: u8 = 3;
+const DRIVER_PREFLIGHT_PAUSE_MS: u64 = 2_000;
+
+// What one driver check established: how many scans it made, how long it took, the last scan's word, and
+// whether a UI driver stayed on the device.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DriverCheck {
+    pub scans: u8,
+    pub elapsed_ms: u64,
+    pub last_answer: String,
+    pub verdict: DriverVerdict,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DriverVerdict {
+    // The run may go on: clear, clear_after_recheck, build_only or unproven.
+    Continue(&'static str),
+    // A UI driver was proven and no later complete scan proved it gone; the latest one found.
+    Persisting {
+        driver: ForeignDriver,
+        driver_scans: u8,
+    },
+}
+
+// The two receipt notes of a driver check that let the run go on, under `key` and `<key>_detail`.
+pub fn driver_check_notes(
+    key: &str,
+    result: &str,
+    scans: impl std::fmt::Display,
+    elapsed_ms: u64,
+    last_answer: &str,
+) -> Vec<(String, String)> {
+    vec![
+        (key.to_string(), result.to_string()),
+        (
+            format!("{key}_detail"),
+            format!("scans={scans}; elapsed_ms={elapsed_ms}; last_answer={last_answer}"),
+        ),
+    ]
+}
+
+// The refusal for a UI driver that stayed on the device. `when` says at which point of the run it was found;
+// `suffix` adds the reclaim's own fields, and `next_action` replaces the default advice once QaReN has acted.
+#[allow(clippy::too_many_arguments)]
+pub fn driver_refusal(
+    phase: &str,
+    when: &str,
+    driver: &ForeignDriver,
+    scans: impl std::fmt::Display,
+    driver_scans: impl std::fmt::Display,
+    last_answer: &str,
+    observed_ms: u64,
+    suffix: &str,
+    next_action: Option<&str>,
+) -> Failure {
+    let host = driver
+        .pid
+        .map(|pid| format!(" (host process {pid})"))
+        .unwrap_or_default();
+    let pid = driver
+        .pid
+        .map(|pid| format!("; driver_pid={pid}"))
+        .unwrap_or_default();
+    let mut failure = Failure::new(
+        phase,
+        FailureCode::DeviceBusy,
+        format!(
+            "{}{host} was found on the selected device {when} and no later scan proved it gone; driver={}{pid}; scans={scans}; driver_scans={driver_scans}; last_answer={last_answer}; observed_ms={observed_ms}{suffix}",
+            driver.class.words(),
+            driver.class.word(),
+        ),
+        next_action.unwrap_or(DRIVER_WAIT_ADVICE),
+    )
+    .with_recovery(crate::failure::RecoveryReason::ForeignAdmissionUnresolved);
+    failure.subreason = Some("foreign-driver".to_string());
+    failure
+}
+
+pub const DRIVER_WAIT_ADVICE: &str = "wait for the other automation session on this device to finish, then run the same command again; QaReN did not stop it and did not restart the device";
+
+// The check before dependencies, for a run that holds the device lease and makes no strict admission of its own.
+// A UI driver proven on the device, and not proven gone by a later complete scan, refuses; every other outcome
+// lets the run go on, and the walk's own check at attach still applies. Returns the receipt notes.
+pub fn foreign_driver_preflight(
+    runner: &mut dyn Runner,
+    node: &Path,
+    runtime_dir: &Path,
+    worktree: &Path,
+    device_id: &str,
+    android: Option<&AndroidEnv>,
+) -> Result<Vec<(String, String)>, Failure> {
+    let check = observe_foreign_driver(
+        runner,
+        "driver-preflight",
+        "preflight",
+        node,
+        runtime_dir,
+        worktree,
+        device_id,
+        android,
+    )?;
+    match check.verdict {
+        DriverVerdict::Continue(result) => Ok(driver_check_notes(
+            "driver_preflight",
+            result,
+            check.scans,
+            check.elapsed_ms,
+            &check.last_answer,
+        )),
+        DriverVerdict::Persisting {
+            driver,
+            driver_scans,
+        } => Err(driver_refusal(
+            "preflight",
+            "before dependencies",
+            &driver,
+            check.scans,
+            driver_scans,
+            &check.last_answer,
+            check.elapsed_ms,
+            "",
+            None,
+        )),
+    }
+}
+
+// One driver check: scans labelled `label` until a complete scan finds no UI driver, an answer proves nothing
+// before a driver is found, or a found driver stays for DRIVER_PREFLIGHT_ANSWERS answers. A signal ends it as a
+// cancelled `phase`.
+#[allow(clippy::too_many_arguments)]
+pub fn observe_foreign_driver(
+    runner: &mut dyn Runner,
+    label: &str,
+    phase: &str,
+    node: &Path,
+    runtime_dir: &Path,
+    worktree: &Path,
+    device_id: &str,
+    android: Option<&AndroidEnv>,
+) -> Result<DriverCheck, Failure> {
+    let started = runner.monotonic_ms();
+    let deadline_ms = started.saturating_add(DRIVER_PREFLIGHT_ALLOWANCE_MS);
+    let script = runtime_dir
+        .join("qa/fresh-install-preflight.js")
+        .to_string_lossy()
+        .into_owned();
+    // Only the iOS scan needs the native observer; without one it can prove no driver.
+    let observer = match android {
+        Some(_) => None,
+        None => std::env::current_exe()
+            .ok()
+            .filter(|path| path.is_absolute())
+            .and_then(|path| path.into_os_string().into_string().ok()),
+    };
+    let mut args = vec![
+        script.as_str(),
+        "--platform",
+        if android.is_some() { "android" } else { "ios" },
+        "--device",
+        device_id,
+        "--check",
+        "driver",
+    ];
+    if let Some(observer) = &observer {
+        args.extend(["--process-observer", observer.as_str()]);
+    }
+    let mut scans = 0u8;
+    // The driver last found, how many scans found one, and the answers read from the first of them on.
+    let mut seen: Option<ForeignDriver> = None;
+    let mut driver_scans = 0u8;
+    let mut answers = 0u8;
+    loop {
+        if let Some(reason) = runner.cancellation() {
+            return Err(Failure::cancelled(phase, &reason));
+        }
+        let now = runner.monotonic_ms();
+        let command_seconds = deadline_ms.saturating_sub(now) / 1000;
+        let observation = if command_seconds == 0 {
+            DriverObservation::Unproven("deadline_exceeded".into())
+        } else {
+            let spec = CmdSpec::new(label, &node.to_string_lossy(), &args, command_seconds.min(10))
+                .cwd(worktree);
+            let spec = match android {
+                Some(android) => with_android_env(spec, android),
+                None => spec,
+            };
+            scans += 1;
+            let output = runner.run(&spec);
+            if runner.monotonic_ms() >= deadline_ms {
+                DriverObservation::Unproven("deadline_exceeded".into())
+            } else {
+                DriverObservation::read(&output, android.is_some(), device_id)
+            }
+        };
+        if let Some(reason) = runner.cancellation() {
+            return Err(Failure::cancelled(phase, &reason));
+        }
+        let now = runner.monotonic_ms();
+        let done = |verdict: DriverVerdict| DriverCheck {
+            scans,
+            elapsed_ms: now.saturating_sub(started),
+            last_answer: observation.word().to_string(),
+            verdict,
+        };
+        match &observation {
+            // A complete scan without a UI driver also proves an earlier one gone.
+            DriverObservation::Clear | DriverObservation::BuildOnly => {
+                return Ok(done(DriverVerdict::Continue(match (&seen, &observation) {
+                    (Some(_), _) => "clear_after_recheck",
+                    (None, DriverObservation::BuildOnly) => "build_only",
+                    (None, _) => "clear",
+                })));
+            }
+            DriverObservation::Driver(driver) => {
+                seen = Some(*driver);
+                driver_scans += 1;
+            }
+            DriverObservation::Unproven(_) if seen.is_none() => {
+                return Ok(done(DriverVerdict::Continue("unproven")))
+            }
+            DriverObservation::Unproven(_) => {}
+        }
+        answers += 1;
+        // After the pause a scan needs at least a second of its own; with less left there is no next scan.
+        if answers >= DRIVER_PREFLIGHT_ANSWERS
+            || now.saturating_add(DRIVER_PREFLIGHT_PAUSE_MS + 1_000) > deadline_ms
+        {
+            return Ok(done(DriverVerdict::Persisting {
+                driver: seen.expect("a scan found a driver"),
+                driver_scans,
+            }));
+        }
+        runner.sleep(Duration::from_millis(DRIVER_PREFLIGHT_PAUSE_MS));
     }
 }
 
@@ -2330,6 +2907,7 @@ pub fn wait(
     }
     let admitted = inbox.admitted;
     let first_step_start_ms = inbox.first_step_start_ms;
+    let announcements_complete = inbox.violation.is_none() && inbox.result.is_some();
     let (ledger, verdict, failure) = interpret(inbox, exit, deadline_failure, killed_after_result);
     CoreOutcome {
         pid,
@@ -2340,6 +2918,7 @@ pub fn wait(
         group_survived,
         admitted,
         first_step_start_ms,
+        announcements_complete,
     }
 }
 

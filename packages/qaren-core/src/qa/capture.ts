@@ -147,6 +147,37 @@ export function postAdmissionSnapshots<A>(
     },
     events: () => events.slice().sort((a, b) => a.atMs - b.atMs),
     dropped: () => dropped,
+    // QaReN restarted its own runner between steps. The same app process on both sides is proof and is not
+    // counted; a different one is the app's interruption; without both reads the next snapshot decides.
+    runnerRelaunched(fromPid: number | undefined, toPid: number | undefined, atMs = Date.now()) {
+      const proven = fromPid !== undefined && toPid !== undefined;
+      const event = record({
+        signal: 'runner-recovery',
+        atMs,
+        counted: proven && fromPid !== toPid,
+        detail: { recoveryTier: 'runner-relaunch', ...(proven ? { fromPid, toPid } : {}) },
+      });
+      if (proven) {
+        // Only a platform whose snapshots carry the app's process keeps a baseline (iOS); on Android
+        // a baseline the snapshots never confirm would read as an unresolved interruption at finish.
+        if (appProcess !== undefined) {
+          // The app changed after the last snapshot and before recovery first read it.
+          if (fromPid !== appProcess)
+            record({
+              signal: 'app-process-changed',
+              atMs,
+              counted: true,
+              detail: { fromPid: appProcess, toPid: fromPid },
+            });
+          appProcess = toPid;
+        }
+        return;
+      }
+      if (admitted) {
+        pending ??= { baseline: appProcess, atMs, recoveries: [] };
+        if (pending.recoveries.length < 16) pending.recoveries.push(event);
+      }
+    },
     async snapshot(args: A): Promise<ToolResult> {
       const result = await snapshot(args);
       const atMs = Date.now();
@@ -244,6 +275,7 @@ export interface CaptureDeps {
   platformPresence?: boolean;
   timing?: TimingObserver;
   requirePrivateInputs?: boolean;
+  pressGuardRead?: boolean;
   appId?: string;
   // An installed release build: no capture is read as a development surface.
   releaseApp?: boolean;
@@ -620,14 +652,17 @@ function presenceCauses(
   ];
 }
 
-export function nativeDevOverlayObservation(observation: NativeObservation): DevOverlayObservation {
+export function nativeDevOverlayObservation(
+  observation: NativeObservation,
+  platform?: 'ios' | 'android',
+): DevOverlayObservation {
   const coverage = nativeCaptureCoverage(observation);
   if (coverage !== 'complete')
     return {
       state: 'unknown',
       error: coverage === 'incomplete' ? 'coverage_incomplete' : 'coverage_unknown',
     };
-  const front = frontFromSurface(observation.surface, observation.nodes ?? []);
+  const front = frontFromSurface(observation.surface, observation.nodes ?? [], platform);
   if (front === 'dev-fab' || front === 'dev-menu' || front === 'dev-redbox')
     return { state: 'shown', front };
   return { state: 'clear', front };
@@ -727,6 +762,7 @@ async function capture(deps: CaptureDeps): Promise<Screen> {
         throw retryRefusal.withReads(nativeReads, Math.round(now() - started));
       }
       if (error instanceof AppProcessGoneError) throw error;
+      if (deps.pressGuardRead) throw new NativeCaptureError();
       if (!deps.requirePrivateInputs) throw error;
       if (
         !(error instanceof HandlerError) ||
@@ -736,6 +772,7 @@ async function capture(deps: CaptureDeps): Promise<Screen> {
         throw new NativeCaptureError();
       runnerDown = true;
     }
+    if (deps.pressGuardRead) break;
     const retryDropped =
       !runnerDown &&
       deps.requirePrivateInputs &&
@@ -819,7 +856,7 @@ async function capture(deps: CaptureDeps): Promise<Screen> {
       react: reactCaptureCoverage(react),
     };
     // Privacy comes from the native tree, so one not proven complete cannot be masked safely.
-    if (deps.requirePrivateInputs && captureCoverage.native !== 'complete')
+    if ((deps.requirePrivateInputs || deps.pressGuardRead) && captureCoverage.native !== 'complete')
       throw new NativeSnapshotIncomplete(
         nodes.length,
         captureCoverage.native === 'unknown'

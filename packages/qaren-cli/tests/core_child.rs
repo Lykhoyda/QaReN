@@ -179,11 +179,9 @@ fn fresh_admission_reprobe_is_one_new_whole_scan_and_uses_only_the_terminal_verd
         (admission_output("unknown", "scan_unavailable"), Some(FailureCode::FreshInstallAdmissionUnknown), "scan_unavailable"),
         (admission_output("unknown", "observer_unavailable"), Some(FailureCode::FreshInstallAdmissionUnknown), "observer_unavailable"),
         (admission_output("unknown", "observer_failed"), Some(FailureCode::FreshInstallAdmissionUnknown), "observer_failed"),
-        (admission_output("unknown", "observer_timeout"), Some(FailureCode::FreshInstallAdmissionUnknown), "observer_timeout"),
         (admission_output("unknown", "scan_failed"), Some(FailureCode::FreshInstallAdmissionUnknown), "scan_failed"),
         (admission_output("unknown", "scan_timeout"), Some(FailureCode::FreshInstallAdmissionUnknown), "scan_timeout"),
         (admission_output("unknown", "candidate_budget_exceeded"), Some(FailureCode::FreshInstallAdmissionUnknown), "candidate_budget_exceeded"),
-        (admission_output("unknown", "deadline_exceeded"), Some(FailureCode::FreshInstallAdmissionUnknown), "deadline_exceeded"),
         (admission_output("invalid", "executable_identity_unproven"), Some(FailureCode::FreshInstallAdmissionUnknown), "invalid_status"),
         (CmdOutput { exit_code: Some(4), ..admission_output("clear", "scan_failed") }, Some(FailureCode::FreshInstallAdmissionUnknown), "clear_exit_mismatch"),
         (CmdOutput { stdout: r#"{"v":1,"platform":"ios","deviceId":"AAAA-1111","status":"unknown","evidence":{"reason":"/private/secret"}}"#.into(), ..admission_output("unknown", "scan_failed") }, Some(FailureCode::FreshInstallAdmissionUnknown), "invalid_evidence"),
@@ -299,14 +297,15 @@ fn fresh_admission_reprobe_requires_a_matching_typed_identity_refusal_with_a_pid
 
 #[test]
 fn fresh_admission_reprobe_shares_the_original_allowance_and_rejects_late_results() {
-    for (allowance, per_read, expected_attempts, terminal, elapsed) in [
-        (30_000, 10_000, 2, "clear", 20_500),
-        (30_000, 15_000, 2, "deadline_exceeded", 30_500),
-        (60_000, 15_000, 2, "deadline_exceeded", 30_500),
-        (30_000, 30_000, 1, "deadline_exceeded", 30_000),
-        (600, 100, 1, "deadline_exceeded", 600),
-        (700, 100, 2, "deadline_exceeded", 700),
-        (0, 0, 0, "deadline_exceeded", 0),
+    // AI-511: `waits` is the process-scan wait of each scan that was dispatched, and of no other.
+    for (allowance, per_read, expected_attempts, terminal, elapsed, waits) in [
+        (30_000, 10_000, 2, "clear", 20_500, ""),
+        (30_000, 15_000, 2, "deadline_exceeded", 30_500, "2000,2000"),
+        (60_000, 15_000, 2, "deadline_exceeded", 30_500, "2000,2000"),
+        (30_000, 30_000, 1, "deadline_exceeded", 30_000, "2000"),
+        (600, 100, 1, "deadline_exceeded", 600, "2000"),
+        (700, 100, 2, "deadline_exceeded", 700, "2000,2000"),
+        (0, 0, 0, "deadline_exceeded", 0, "none"),
     ] {
         let mut mock = MockRunner::new();
         let start = mock.monotonic_ms();
@@ -335,11 +334,24 @@ fn fresh_admission_reprobe_shares_the_original_allowance_and_rejects_late_result
             );
             assert!(failure.next_action.contains("qaren doctor"));
             assert!(failure.detail.contains("admission allowance expired"));
+            assert!(
+                failure.detail.contains(&format!(
+                    "; attempts={expected_attempts}; scan_timeouts_ms={waits}; host "
+                )),
+                "{}",
+                failure.detail
+            );
             assert!(failure.detail.contains("deadline_exceeded=true"));
-            if allowance == 0 || allowance == 600 {
+            if allowance == 0 {
                 assert!(failure.detail.contains("probe_status=not_run"));
                 assert!(failure.detail.contains("timed_out=false"));
                 assert!(!failure.detail.contains("invalid_response"));
+            }
+            if allowance == 600 {
+                // AI-511: the allowance ran out in the pause; the answer that was observed stays in the refusal.
+                assert!(failure.detail.contains(
+                    r#"probe_status=unknown; probe_evidence={"reason":"executable_identity_unproven","pid":812}; exit_code=Some(4); timed_out=false; deadline_exceeded=true"#
+                ), "{}", failure.detail);
             }
             admission_failure_summary(&failure)
         };
@@ -567,13 +579,944 @@ fn fresh_admission_projection_never_exempts_unvalidated_note_payloads() {
             failure = serde_json::from_value(value).unwrap();
             assert!(failure.evidence.is_empty(), "{:?}", failure.evidence);
         }
-        let note = serde_json::json!({"probe":"fresh-install-admission","initialReason":"clear","terminalReason":"clear","attempts":3,"elapsedMs":0,"deadlineExceeded":false}).to_string();
-        let output = qaren::redact::durable_json(
-            &serde_json::json!({"outcomes":{"admission_before_deps":note}}),
-        )
-        .unwrap();
-        assert!(!output.contains("clear"));
+        // AI-511: 53 scans and one identity re-probe are the most one allowance can hold.
+        for (attempts, kept) in [(54, true), (55, false)] {
+            let note = serde_json::json!({"probe":"fresh-install-admission","initialReason":"clear","terminalReason":"clear","attempts":attempts,"elapsedMs":0,"deadlineExceeded":false}).to_string();
+            let output = qaren::redact::durable_json(
+                &serde_json::json!({"outcomes":{"admission_before_deps":note}}),
+            )
+            .unwrap();
+            assert_eq!(output.contains("clear"), kept, "{attempts}");
+        }
     });
+}
+
+// AI-511: a scan that timed out is repeated with a longer wait while the allowance lasts.
+fn timed_out_scan(platform: &str, device: &str, reason: &str) -> CmdOutput {
+    let mut evidence = serde_json::json!({ "reason": reason });
+    if reason != "scan_timeout" {
+        evidence["pid"] = 812.into();
+    }
+    CmdOutput {
+        exit_code: Some(4),
+        stdout: serde_json::json!({"v":1,"platform":platform,"deviceId":device,"status":"unknown","evidence":evidence})
+            .to_string(),
+        ..Default::default()
+    }
+}
+
+fn clear_scan(platform: &str, device: &str) -> CmdOutput {
+    CmdOutput::success(
+        &serde_json::json!({"v":1,"platform":platform,"deviceId":device,"status":"clear"})
+            .to_string(),
+    )
+}
+
+fn admit_on(
+    mock: &mut MockRunner,
+    platform: &str,
+    deadline: Option<u64>,
+) -> Result<core::AdmissionSummary, qaren::failure::Failure> {
+    let android = core::AndroidEnv {
+        serial: "emulator-5554".into(),
+        server_port: 5038,
+        platform_tools: "/android/platform-tools".into(),
+    };
+    core::fresh_install_admission(
+        mock,
+        Path::new("/node"),
+        Path::new("/runtime"),
+        Path::new("/app"),
+        if platform == "ios" { "AAAA-1111" } else { "emulator-5554" },
+        (platform == "android").then_some(&android),
+        deadline,
+    )
+}
+
+// The wait a scan command was told; None is the scanner's own 2 seconds.
+fn scan_wait(spec: &CmdSpec) -> Option<&str> {
+    let at = spec.args.iter().position(|arg| arg == "--scan-timeout-ms")?;
+    assert_eq!(at, spec.args.len() - 2, "the wait is the last argument pair");
+    Some(spec.args[at + 1].as_str())
+}
+
+// The advice of an unknown admission refusal that is not a foreign-owner case; an out-of-time refusal keeps it.
+const UNKNOWN_NEXT: &str = "run qaren doctor; restore process observation and the qaren runtime, resolve the reported probe or deadline failure, then re-run the check; do not signal or adopt unproven processes";
+
+fn read_host_load_1m() -> Option<f64> {
+    let mut reading = 0.0f64;
+    (unsafe { libc::getloadavg(&mut reading, 1) } == 1).then_some(reading)
+}
+
+// The tokens every out-of-time refusal adds to its detail. Its advice and recovery are the unchanged ones.
+fn assert_out_of_time(failure: &qaren::failure::Failure, attempts: usize, waits: &str) {
+    assert_eq!(failure.code, FailureCode::FreshInstallAdmissionUnknown);
+    let detail = failure.detail.as_str();
+    let (_, load) = detail
+        .split_once(&format!("; attempts={attempts}; scan_timeouts_ms={waits}; "))
+        .unwrap_or_else(|| panic!("{detail}"));
+    // The reading is this machine's own: a finite non-negative number wherever the machine can give one.
+    if read_host_load_1m().is_some() {
+        assert!(
+            load.strip_prefix("host 1-minute load ")
+                .is_some_and(|n| n.parse::<f64>().is_ok_and(|n| n.is_finite() && n >= 0.0)),
+            "{detail}"
+        );
+    } else {
+        assert_eq!(load, "host load unavailable", "{detail}");
+    }
+    assert!(!detail.contains("did not prove the selected device clear"), "{detail}");
+    assert_eq!(failure.next_action.as_str(), UNKNOWN_NEXT);
+    assert_eq!(
+        failure.build_recovery().unwrap(),
+        &qaren::failure::Recovery::new(qaren::failure::RecoveryReason::IdentityUnavailable)
+    );
+}
+
+// A clock on which every reading costs a millisecond, so two readings never agree.
+struct TickingRunner {
+    mock: MockRunner,
+    ticks: std::cell::Cell<u64>,
+}
+
+impl Runner for TickingRunner {
+    fn execute(&mut self, spec: &CmdSpec, interruptible: bool) -> CmdOutput {
+        self.mock.execute(spec, interruptible)
+    }
+    fn spawn_group_unchecked(&mut self, spec: &CmdSpec, log: &Path) -> std::io::Result<Spawned> {
+        self.mock.spawn_group_unchecked(spec, log)
+    }
+    fn spawn_piped_unchecked(&mut self, spec: &CmdSpec, log: &Path) -> std::io::Result<PipedChild> {
+        self.mock.spawn_piped_unchecked(spec, log)
+    }
+    fn sleep(&mut self, duration: Duration) {
+        self.mock.sleep(duration);
+    }
+    fn now_epoch_ms(&self) -> u64 {
+        self.ticks.set(self.ticks.get() + 1);
+        self.mock.now_epoch_ms() + self.ticks.get()
+    }
+    fn commands_executed(&self) -> u64 {
+        self.mock.commands_executed()
+    }
+}
+
+#[test]
+fn fresh_admission_decides_the_command_time_and_the_wait_from_one_clock_reading() {
+    // Sweep the allowance by the millisecond across whole-second boundaries and across expiry.
+    for allowance in 3_000..9_000u64 {
+        let mock = MockRunner::new();
+        let mut runner = TickingRunner { mock, ticks: std::cell::Cell::new(0) };
+        let deadline = runner.now_epoch_ms() + allowance;
+        // More answers than any of these allowances can use.
+        for _ in 0..14 {
+            runner.mock.expect_run("fresh-install-preflight.js", timed_out_scan("ios", "AAAA-1111", "scan_timeout"));
+        }
+        let failure = core::fresh_install_admission(
+            &mut runner,
+            Path::new("/node"),
+            Path::new("/runtime"),
+            Path::new("/app"),
+            "AAAA-1111",
+            None,
+            Some(deadline),
+        )
+        .unwrap_err();
+        let summary = admission_failure_summary(&failure);
+        // Every counted attempt is a command that was handed to the runner.
+        assert_eq!(summary["attempts"], runner.mock.calls.len(), "{allowance}");
+        // With more than 4.6 s of allowance a second scan always fits after the first answer and the pause.
+        assert!(allowance < 4_600 || runner.mock.calls.len() >= 2, "{allowance}");
+        for call in &runner.mock.calls[1..] {
+            // A scan after a timed-out read always has its wait plus the full reserve inside its command.
+            let wait: u64 = scan_wait(call).unwrap_or("2000").parse().unwrap();
+            assert!(wait + 2_000 <= call.timeout_seconds * 1_000, "{allowance}: {wait} in {}s", call.timeout_seconds);
+        }
+    }
+}
+
+#[test]
+fn fresh_admission_repeats_a_timed_out_scan_with_a_longer_wait_and_admits() {
+    for (platform, device) in [("ios", "AAAA-1111"), ("android", "emulator-5554")] {
+        for (reason, timed_out) in [
+            ("scan_timeout", 1),
+            ("scan_timeout", 3),
+            ("observer_timeout", 1),
+            // The fifth answer clears: the last wait is kept, the scans do not stop at four.
+            ("observer_timeout", 4),
+            ("deadline_exceeded", 1),
+            // The scanner also reports its own deadline without a pid.
+            ("deadline_exceeded without a pid", 1),
+        ] {
+            if platform == "android" && reason != "scan_timeout" {
+                continue;
+            }
+            let mut mock = MockRunner::new();
+            for _ in 0..timed_out {
+                mock.expect_run(
+                    "fresh-install-preflight.js",
+                    match reason.strip_suffix(" without a pid") {
+                        Some(reason) => CmdOutput {
+                            exit_code: Some(4),
+                            stdout: serde_json::json!({"v":1,"platform":platform,"deviceId":device,"status":"unknown","evidence":{"reason":reason}}).to_string(),
+                            ..Default::default()
+                        },
+                        None => timed_out_scan(platform, device, reason),
+                    },
+                );
+            }
+            let reason = reason.trim_end_matches(" without a pid");
+            mock.expect_run("fresh-install-preflight.js", clear_scan(platform, device));
+            let summary =
+                serde_json::to_value(admit_on(&mut mock, platform, None).unwrap()).unwrap();
+            assert_eq!(summary["initialReason"], reason);
+            assert_eq!(summary["terminalReason"], "clear");
+            assert_eq!(summary["attempts"], timed_out + 1);
+            assert_eq!(summary["elapsedMs"], 500 * timed_out);
+            assert_eq!(summary["deadlineExceeded"], false);
+            assert_eq!(
+                mock.calls.iter().map(scan_wait).collect::<Vec<_>>(),
+                [None, Some("4000"), Some("8000"), Some("16000"), Some("16000")][..=timed_out],
+                "{platform} {reason}"
+            );
+            for (index, call) in mock.calls.iter().enumerate() {
+                // Each command gets the whole seconds the allowance leaves; apart from the wait it is the same scan.
+                assert_eq!(call.timeout_seconds, (30_000 - 500 * index as u64) / 1000);
+                let mut first = mock.calls[0].clone();
+                let mut later = call.clone();
+                if index > 0 {
+                    later.args.truncate(later.args.len() - 2);
+                }
+                first.timeout_seconds = later.timeout_seconds;
+                assert_eq!(first, later);
+            }
+            assert_eq!(mock.remaining(), 0);
+        }
+    }
+}
+
+#[test]
+fn fresh_admission_refuses_spent_scans_as_out_of_time_with_attempts_waits_and_load() {
+    for (platform, device) in [("ios", "AAAA-1111"), ("android", "emulator-5554")] {
+        // per_read is what each scan costs on the clock. A later wait is cut to the whole seconds its command
+        // gets, less the 2-second reserve; when that is under 2 seconds no scan starts and the last answer stands.
+        for (allowance, per_read, waits, elapsed) in [
+            (30_000, 6_500, vec![None, Some("4000"), Some("8000"), Some("7000")], 28_000),
+            (30_000, 9_000, vec![None, Some("4000"), Some("8000")], 28_500),
+            (30_000, 13_000, vec![None, Some("4000")], 27_000),
+            // No room after the pause: the one scan's refusal stands and lists that one scan.
+            (700, 100, vec![None], 600),
+        ] {
+            let mut mock = MockRunner::new();
+            let start = mock.monotonic_ms();
+            mock.advance_on = Some(("fresh-install-preflight.js".into(), per_read));
+            let attempts = waits.len();
+            for _ in 0..attempts {
+                mock.expect_run("fresh-install-preflight.js", timed_out_scan(platform, device, "scan_timeout"));
+            }
+            let load_before = read_host_load_1m().map(|load| format!("{load:.1}"));
+            let failure = admit_on(&mut mock, platform, Some(start + allowance)).unwrap_err();
+            let load_after = read_host_load_1m().map(|load| format!("{load:.1}"));
+            let listed = waits.iter().map(|wait| wait.unwrap_or("2000")).collect::<Vec<_>>().join(",");
+            assert_out_of_time(&failure, attempts, &listed);
+            if let (Some(before), Some(after)) = (&load_before, &load_after) {
+                if before == after {
+                    assert!(
+                        failure.detail.ends_with(&format!("; host 1-minute load {before}")),
+                        "{}",
+                        failure.detail
+                    );
+                }
+            }
+            assert!(
+                failure.detail.starts_with("the process-table read timed out before admission could prove the device clear; probe_status=unknown; probe_evidence={\"reason\":\"scan_timeout\"}; exit_code=Some(4); timed_out=false; deadline_exceeded=false; attempts="),
+                "{}",
+                failure.detail
+            );
+            // The child was told exactly the waits the refusal lists.
+            assert_eq!(mock.calls.iter().map(scan_wait).collect::<Vec<_>>(), waits);
+            let summary = admission_failure_summary(&failure);
+            assert_eq!(summary["initialReason"], "scan_timeout");
+            assert_eq!(summary["terminalReason"], "scan_timeout");
+            assert_eq!(summary["attempts"], attempts);
+            assert_eq!(summary["elapsedMs"], elapsed);
+            assert_eq!(summary["deadlineExceeded"], false);
+            assert_eq!(mock.remaining(), 0);
+        }
+    }
+}
+
+#[test]
+fn fresh_admission_cuts_a_longer_wait_to_the_whole_seconds_its_command_gets() {
+    // Two scans time out 100 ms each; the third is dispatched 1.2 s in, with its 8 s step in force.
+    for (allowance, wait, command_seconds) in [
+        // 10.875 s left: a 10 s command, so 8 s of wait and a full 2 s reserve.
+        (12_075, "8000", 10),
+        // 9.999 s left: a 9 s command, so 7 s of wait.
+        (11_199, "7000", 9),
+        // 4.0 s left: a 4 s command, so the scanner's own 2 s and no argument.
+        (5_200, "2000", 4),
+    ] {
+        let mut mock = MockRunner::new();
+        let start = mock.monotonic_ms();
+        mock.advance_on = Some(("fresh-install-preflight.js".into(), 100));
+        for _ in 0..2 {
+            mock.expect_run("fresh-install-preflight.js", timed_out_scan("ios", "AAAA-1111", "scan_timeout"));
+        }
+        mock.expect_run("fresh-install-preflight.js", clear_scan("ios", "AAAA-1111"));
+        admit_on(&mut mock, "ios", Some(start + allowance)).unwrap();
+        assert_eq!(scan_wait(&mock.calls[2]).unwrap_or("2000"), wait, "{allowance}");
+        assert_eq!(mock.calls[2].timeout_seconds, command_seconds, "{allowance}");
+        assert_eq!(mock.remaining(), 0);
+    }
+    // One millisecond less: the second scan already had room for 2 s only, and 3.999 s left then gives a 3 s
+    // command with no room for a 2 s wait, so the second timeout stands.
+    let mut mock = MockRunner::new();
+    let start = mock.monotonic_ms();
+    mock.advance_on = Some(("fresh-install-preflight.js".into(), 100));
+    for _ in 0..2 {
+        mock.expect_run("fresh-install-preflight.js", timed_out_scan("ios", "AAAA-1111", "scan_timeout"));
+    }
+    mock.expect_run("fresh-install-preflight.js", clear_scan("ios", "AAAA-1111"));
+    let failure = admit_on(&mut mock, "ios", Some(start + 5_199)).unwrap_err();
+    assert_out_of_time(&failure, 2, "2000,2000");
+    assert_eq!(mock.remaining(), 1, "the queued clear answer was never asked for");
+}
+
+#[test]
+fn fresh_admission_names_which_read_ran_out_of_time() {
+    for (reason, opening) in [
+        ("observer_timeout", "the time available to establish process identity ran out before admission could prove the device clear; "),
+        ("deadline_exceeded", "the scan exhausted its 20-second time budget before admission could prove the device clear; "),
+    ] {
+        let mut mock = MockRunner::new();
+        let start = mock.monotonic_ms();
+        mock.expect_run("fresh-install-preflight.js", timed_out_scan("ios", "AAAA-1111", reason));
+        // 3.5 s of allowance: after the pause the command would get 3 s, which leaves no 2 s wait.
+        let failure = admit_on(&mut mock, "ios", Some(start + 3_500)).unwrap_err();
+        assert!(failure.detail.starts_with(opening), "{}", failure.detail);
+        assert_out_of_time(&failure, 1, "2000");
+        let summary = admission_failure_summary(&failure);
+        assert_eq!(summary["terminalReason"], reason);
+        assert_eq!(summary["deadlineExceeded"], false);
+        assert_eq!(summary["elapsedMs"], 500);
+    }
+    // The allowance ran out during the pause: no second scan is listed, and it reads as an expired allowance.
+    let mut mock = MockRunner::new();
+    let start = mock.monotonic_ms();
+    mock.advance_on = Some(("fresh-install-preflight.js".into(), 100));
+    mock.expect_run("fresh-install-preflight.js", timed_out_scan("ios", "AAAA-1111", "scan_timeout"));
+    let failure = admit_on(&mut mock, "ios", Some(start + 600)).unwrap_err();
+    // The answer that was observed stays in the refusal; only an admission with no scan at all says not_run.
+    assert!(
+        failure.detail.starts_with(r#"admission allowance expired; probe_status=unknown; probe_evidence={"reason":"scan_timeout"}; exit_code=Some(4); timed_out=false; deadline_exceeded=true; "#),
+        "{}",
+        failure.detail
+    );
+    assert_out_of_time(&failure, 1, "2000");
+    assert_eq!(admission_failure_summary(&failure)["terminalReason"], "deadline_exceeded");
+    // Identity uncertainty, then a read stopped for time, then the allowance runs out in the pause: the last
+    // typed cause is still there.
+    let mut mock = MockRunner::new();
+    let start = mock.monotonic_ms();
+    mock.advance_on = Some(("fresh-install-preflight.js".into(), 100));
+    mock.expect_run("fresh-install-preflight.js", admission_output("unknown", "executable_identity_unproven"));
+    mock.expect_run("fresh-install-preflight.js", timed_out_scan("ios", "AAAA-1111", "observer_timeout"));
+    let failure = admit_on(&mut mock, "ios", Some(start + 1_200)).unwrap_err();
+    assert!(
+        failure.detail.starts_with(r#"admission allowance expired; probe_status=unknown; probe_evidence={"reason":"observer_timeout","pid":812}; exit_code=Some(4); timed_out=false; deadline_exceeded=true; "#),
+        "{}",
+        failure.detail
+    );
+    assert_out_of_time(&failure, 2, "2000,2000");
+    let summary = admission_failure_summary(&failure);
+    assert_eq!(
+        (summary["initialReason"].as_str(), summary["terminalReason"].as_str(), summary["deadlineExceeded"].as_bool()),
+        (Some("executable_identity_unproven"), Some("deadline_exceeded"), Some(true))
+    );
+    // A busy answer that arrives after the deadline keeps its status and is not a busy refusal.
+    let mut mock = MockRunner::new();
+    let start = mock.monotonic_ms();
+    mock.advance_on = Some(("fresh-install-preflight.js".into(), 200));
+    mock.expect_run("fresh-install-preflight.js", admission_output("busy", "driver_on_selected_device"));
+    let failure = admit_on(&mut mock, "ios", Some(start + 100)).unwrap_err();
+    assert!(
+        failure.detail.starts_with(r#"admission allowance expired; probe_status=busy; probe_evidence={"reason":"driver_on_selected_device","pid":812}; "#),
+        "{}",
+        failure.detail
+    );
+    assert_out_of_time(&failure, 1, "2000");
+    // A command the CLI had to stop is out of time too, and is not scanned again.
+    let mut mock = MockRunner::new();
+    mock.expect_run(
+        "fresh-install-preflight.js",
+        CmdOutput { timed_out: true, ..timed_out_scan("ios", "AAAA-1111", "scan_timeout") },
+    );
+    mock.expect_run("fresh-install-preflight.js", clear_scan("ios", "AAAA-1111"));
+    let failure = admit_on(&mut mock, "ios", None).unwrap_err();
+    assert!(failure.detail.starts_with("the admission scan command did not answer within its time; "), "{}", failure.detail);
+    assert_out_of_time(&failure, 1, "2000");
+    assert_eq!(mock.remaining(), 1, "the queued clear answer was never asked for");
+    // An earlier typed timeout followed by an empty stopped command replaces the earlier answer with the
+    // transport failure, and does not scan again.
+    let mut mock = MockRunner::new();
+    mock.expect_run("fresh-install-preflight.js", timed_out_scan("ios", "AAAA-1111", "scan_timeout"));
+    mock.expect_run(
+        "fresh-install-preflight.js",
+        CmdOutput {
+            exit_code: None,
+            timed_out: true,
+            ..Default::default()
+        },
+    );
+    mock.expect_run("fresh-install-preflight.js", clear_scan("ios", "AAAA-1111"));
+    let failure = admit_on(&mut mock, "ios", None).unwrap_err();
+    assert_eq!(mock.calls.len(), 2);
+    assert_eq!(
+        mock.calls.iter().map(scan_wait).collect::<Vec<_>>(),
+        [None, Some("4000")]
+    );
+    assert!(
+        failure.detail.starts_with(
+            "the admission scan command did not answer within its time; probe_status=invalid; probe_evidence=invalid_response; exit_code=None; timed_out=true; deadline_exceeded=false; "
+        ),
+        "{}",
+        failure.detail
+    );
+    assert_out_of_time(&failure, 2, "2000,4000");
+    assert_eq!(mock.remaining(), 1, "the queued clear answer was never asked for");
+}
+
+#[test]
+fn fresh_admission_repeats_only_a_typed_timeout_and_never_a_busy_or_failed_scan() {
+    let with = |platform: &str, status: &str, evidence: serde_json::Value| CmdOutput {
+        exit_code: Some(4),
+        stdout: serde_json::json!({"v":1,"platform":platform,
+            "deviceId": if platform == "ios" { "AAAA-1111" } else { "emulator-5554" },
+            "status":status,"evidence":evidence})
+        .to_string(),
+        ..Default::default()
+    };
+    let timeout = serde_json::json!({"reason":"scan_timeout"});
+    use qaren::failure::RecoveryAction::{RestoreProcessObservation, WaitForOwner};
+    for (platform, output, code, action) in [
+        // A busy answer is never scanned again, whatever reason travels with it.
+        ("ios", with("ios", "busy", timeout.clone()), FailureCode::DeviceBusy, RestoreProcessObservation),
+        ("android", with("android", "busy", timeout.clone()), FailureCode::DeviceBusy, WaitForOwner),
+        ("ios", with("ios", "busy", serde_json::json!({"reason":"driver_on_selected_device","pid":812})), FailureCode::DeviceBusy, WaitForOwner),
+        // Not about time.
+        ("ios", with("ios", "unknown", serde_json::json!({"reason":"scan_failed"})), FailureCode::FreshInstallAdmissionUnknown, RestoreProcessObservation),
+        ("ios", with("ios", "unknown", serde_json::json!({"reason":"scan_unavailable"})), FailureCode::FreshInstallAdmissionUnknown, RestoreProcessObservation),
+        ("ios", with("ios", "unknown", serde_json::json!({"reason":"observer_failed","pid":812})), FailureCode::FreshInstallAdmissionUnknown, RestoreProcessObservation),
+        ("ios", with("ios", "unknown", serde_json::json!({"reason":"driver_identity_unproven","pid":812})), FailureCode::FreshInstallAdmissionUnknown, WaitForOwner),
+        // A timeout in a shape the platform's scanner never reports keeps the existing guidance.
+        ("android", with("android", "unknown", serde_json::json!({"reason":"observer_timeout","pid":812})), FailureCode::FreshInstallAdmissionUnknown, RestoreProcessObservation),
+        ("android", with("android", "unknown", serde_json::json!({"reason":"deadline_exceeded"})), FailureCode::FreshInstallAdmissionUnknown, RestoreProcessObservation),
+        ("ios", with("ios", "unknown", serde_json::json!({"reason":"observer_timeout"})), FailureCode::FreshInstallAdmissionUnknown, RestoreProcessObservation),
+        ("ios", with("ios", "unknown", serde_json::json!({"reason":"scan_timeout","pid":812})), FailureCode::FreshInstallAdmissionUnknown, RestoreProcessObservation),
+        ("ios", with("ios", "unknown", serde_json::json!({"reason":"scan_timeout","candidates":3})), FailureCode::FreshInstallAdmissionUnknown, RestoreProcessObservation),
+        ("ios", with("ios", "unknown", serde_json::json!({"reason":"scan_timeout","extra":1})), FailureCode::FreshInstallAdmissionUnknown, RestoreProcessObservation),
+        // A member the scanner never writes, even as null, is not its shape.
+        ("ios", with("ios", "unknown", serde_json::json!({"reason":"scan_timeout","pid":null})), FailureCode::FreshInstallAdmissionUnknown, RestoreProcessObservation),
+        ("android", with("android", "unknown", serde_json::json!({"reason":"scan_timeout","candidates":null})), FailureCode::FreshInstallAdmissionUnknown, RestoreProcessObservation),
+        ("ios", with("ios", "unknown", serde_json::json!({"reason":"observer_timeout","pid":812,"candidates":null})), FailureCode::FreshInstallAdmissionUnknown, RestoreProcessObservation),
+        ("ios", with("ios", "unknown", serde_json::json!({"reason":"observer_timeout","pid":812,"candidates":2})), FailureCode::FreshInstallAdmissionUnknown, RestoreProcessObservation),
+        ("ios", with("ios", "unknown", serde_json::json!({"reason":"deadline_exceeded","pid":null})), FailureCode::FreshInstallAdmissionUnknown, RestoreProcessObservation),
+        ("ios", with("ios", "unknown", serde_json::json!({"reason":"deadline_exceeded","candidates":2})), FailureCode::FreshInstallAdmissionUnknown, RestoreProcessObservation),
+        ("ios", CmdOutput { exit_code: Some(0), ..with("ios", "unknown", timeout.clone()) }, FailureCode::FreshInstallAdmissionUnknown, RestoreProcessObservation),
+        ("ios", CmdOutput { exit_code: Some(1), ..with("ios", "unknown", timeout.clone()) }, FailureCode::FreshInstallAdmissionUnknown, RestoreProcessObservation),
+        // An unknown without evidence stays the unnamed unknown it was.
+        ("android", CmdOutput { exit_code: Some(4), ..CmdOutput::success(r#"{"v":1,"platform":"android","deviceId":"emulator-5554","status":"unknown"}"#) }, FailureCode::FreshInstallAdmissionUnknown, RestoreProcessObservation),
+    ] {
+        let mut mock = MockRunner::new();
+        mock.expect_run("fresh-install-preflight.js", output);
+        mock.expect_run("fresh-install-preflight.js", clear_scan(platform, if platform == "ios" { "AAAA-1111" } else { "emulator-5554" }));
+        let failure = admit_on(&mut mock, platform, None).unwrap_err();
+        assert_eq!(failure.code, code, "{}", failure.detail);
+        assert_eq!(failure.build_recovery().unwrap().action, action, "{}", failure.detail);
+        assert!(!failure.detail.contains("scan_timeouts_ms"), "{}", failure.detail);
+        assert_eq!(admission_failure_summary(&failure)["attempts"], 1);
+        assert_eq!(mock.calls.len(), 1);
+        assert_eq!(mock.remaining(), 1, "the queued clear answer was never asked for");
+    }
+    // Forms the evidence decoder accepts but the scanner never writes, exactly as they would arrive.
+    for evidence in [
+        r#"["scan_timeout",null,null]"#,
+        r#"{"reason":{"scan_timeout":null}}"#,
+        r#"["observer_timeout",812,null]"#,
+        r#"{"reason":{"deadline_exceeded":null},"pid":812}"#,
+    ] {
+        let mut mock = MockRunner::new();
+        mock.expect_run(
+            "fresh-install-preflight.js",
+            CmdOutput {
+                exit_code: Some(4),
+                stdout: format!(r#"{{"v":1,"platform":"ios","deviceId":"AAAA-1111","status":"unknown","evidence":{evidence}}}"#),
+                ..Default::default()
+            },
+        );
+        mock.expect_run("fresh-install-preflight.js", clear_scan("ios", "AAAA-1111"));
+        let failure = admit(&mut mock, None).unwrap_err();
+        assert_eq!(failure.build_recovery().unwrap().action, RestoreProcessObservation, "{evidence}");
+        assert!(!failure.detail.contains("scan_timeouts_ms"), "{evidence}: {}", failure.detail);
+        assert_eq!(mock.remaining(), 1, "{evidence}: the queued clear answer was never asked for");
+    }
+    // A scan that timed out and is then answered busy: the busy answer ends it.
+    let mut mock = MockRunner::new();
+    mock.expect_run("fresh-install-preflight.js", timed_out_scan("ios", "AAAA-1111", "scan_timeout"));
+    mock.expect_run("fresh-install-preflight.js", admission_output("busy", "driver_on_selected_device"));
+    mock.expect_run("fresh-install-preflight.js", clear_scan("ios", "AAAA-1111"));
+    let failure = admit(&mut mock, None).unwrap_err();
+    assert_eq!(failure.code, FailureCode::DeviceBusy);
+    assert_eq!(failure.build_recovery().unwrap().action, WaitForOwner);
+    let summary = admission_failure_summary(&failure);
+    assert_eq!((summary["attempts"].as_u64(), summary["initialReason"].as_str(), summary["terminalReason"].as_str()), (Some(2), Some("scan_timeout"), Some("driver_on_selected_device")));
+    assert_eq!(mock.remaining(), 1);
+}
+
+#[test]
+fn fresh_admission_keeps_one_identity_reprobe_beside_the_longer_scans() {
+    let clear = || admission_output("clear", "scan_failed");
+    let identity = || admission_output("unknown", "executable_identity_unproven");
+    let timeout = || timed_out_scan("ios", "AAAA-1111", "scan_timeout");
+    for (outputs, waits, terminal) in [
+        // The re-probe repeats the wait in force; the next timeout moves on from it.
+        (vec![identity(), timeout(), clear()], vec![None, None, Some("4000")], "clear"),
+        (vec![timeout(), identity(), clear()], vec![None, Some("4000"), Some("4000")], "clear"),
+        (vec![timeout(), identity(), identity()], vec![None, Some("4000"), Some("4000")], "executable_identity_unproven"),
+    ] {
+        let mut mock = MockRunner::new();
+        let attempts = outputs.len();
+        for output in outputs {
+            mock.expect_run("fresh-install-preflight.js", output);
+        }
+        let summary = match admit(&mut mock, None) {
+            Ok(summary) => serde_json::to_value(summary).unwrap(),
+            Err(failure) => {
+                assert_eq!(
+                    failure.build_recovery().unwrap().action,
+                    qaren::failure::RecoveryAction::WaitForOwner
+                );
+                admission_failure_summary(&failure)
+            }
+        };
+        assert_eq!(summary["terminalReason"], terminal);
+        assert_eq!(summary["attempts"], attempts);
+        assert_eq!(mock.calls.iter().map(scan_wait).collect::<Vec<_>>(), waits);
+        assert_eq!(mock.remaining(), 0);
+    }
+    // A re-probe is cut to the room its command has, like any other scan, but never below the scanner's 2 s.
+    let mut mock = MockRunner::new();
+    mock.advance_on = Some(("fresh-install-preflight.js".into(), 9_000));
+    for output in [timeout(), timeout(), identity(), identity()] {
+        mock.expect_run("fresh-install-preflight.js", output);
+    }
+    let failure = admit(&mut mock, None).unwrap_err();
+    assert_eq!(mock.calls.iter().map(scan_wait).collect::<Vec<_>>(), [None, Some("4000"), Some("8000"), None]);
+    assert!(failure.detail.starts_with("admission allowance expired; "), "{}", failure.detail);
+    assert_out_of_time(&failure, 4, "2000,4000,8000,2000");
+}
+
+#[test]
+fn fresh_admission_scans_are_bounded_by_the_allowance_and_the_pause() {
+    // Scans that cost no time at all: 53 fit before the room for a 2 s wait is gone.
+    let mut mock = MockRunner::new();
+    for _ in 0..53 {
+        mock.expect_run("fresh-install-preflight.js", timed_out_scan("ios", "AAAA-1111", "observer_timeout"));
+    }
+    let failure = admit(&mut mock, None).unwrap_err();
+    let summary = admission_failure_summary(&failure);
+    assert_eq!((summary["attempts"].as_u64(), summary["elapsedMs"].as_u64()), (Some(53), Some(26_500)));
+    assert_eq!(mock.calls.len(), 53);
+    assert_eq!(scan_wait(mock.calls.last().unwrap()), None, "the last scan had room for 2 s only");
+    assert_eq!(mock.remaining(), 0);
+    // With the identity re-probe last, 54 is the most; the saved note survives with that count.
+    let mut mock = MockRunner::new();
+    for _ in 0..52 {
+        mock.expect_run("fresh-install-preflight.js", timed_out_scan("ios", "AAAA-1111", "observer_timeout"));
+    }
+    for _ in 0..2 {
+        mock.expect_run("fresh-install-preflight.js", admission_output("unknown", "executable_identity_unproven"));
+    }
+    let failure = admit(&mut mock, None).unwrap_err();
+    assert_eq!(admission_failure_summary(&failure)["attempts"], 54);
+    let saved: serde_json::Value =
+        serde_json::from_str(&qaren::redact::durable_json(&failure).unwrap()).unwrap();
+    let kept: serde_json::Value = serde_json::from_str(saved["evidence"][0].as_str().unwrap()).unwrap();
+    assert_eq!(kept["attempts"], 54);
+    assert_eq!(mock.remaining(), 0);
+}
+
+#[test]
+fn fresh_admission_cancelled_while_pausing_before_a_longer_scan_stops() {
+    // With a long allowance and with one that has no room left after the pause: cancellation wins both times.
+    for allowance in [30_000, 700] {
+        let mut mock = MockRunner::new();
+        let start = mock.monotonic_ms();
+        mock.cancel_at_ms = Some((start + 300, "cancelled".into()));
+        mock.advance_on = Some(("fresh-install-preflight.js".into(), 100));
+        mock.expect_run(
+            "fresh-install-preflight.js",
+            timed_out_scan("ios", "AAAA-1111", "scan_timeout"),
+        );
+        let failure = admit(&mut mock, Some(start + allowance)).unwrap_err();
+        assert_eq!(failure.code, FailureCode::RunCancelled, "{allowance}");
+        let summary = admission_failure_summary(&failure);
+        assert_eq!((summary["attempts"].as_u64(), summary["terminalReason"].as_str()), (Some(1), Some("cancelled")));
+        assert_eq!(mock.calls.len(), 1);
+    }
+}
+
+// AI-469: the check before dependencies. It reads its own answers; strict admission is not involved.
+fn driver_answer(platform: &str, status: &str, evidence: Option<serde_json::Value>) -> CmdOutput {
+    let device = if platform == "ios" { "AAAA-1111" } else { "emulator-5554" };
+    let mut answer = serde_json::json!({"v": 1, "platform": platform, "deviceId": device, "check": "driver", "status": status});
+    if let Some(evidence) = evidence {
+        answer["evidence"] = evidence;
+    }
+    CmdOutput {
+        exit_code: Some(if status == "clear" { 0 } else { 4 }),
+        stdout: answer.to_string(),
+        ..Default::default()
+    }
+}
+
+fn found(platform: &str, driver: &str) -> CmdOutput {
+    let mut evidence = serde_json::json!({"reason": "driver_on_selected_device", "driver": driver});
+    if platform == "ios" {
+        evidence["pid"] = 4242.into();
+    }
+    driver_answer(platform, "busy", Some(evidence))
+}
+
+fn driver_preflight(
+    mock: &mut MockRunner,
+    platform: &str,
+) -> Result<Vec<(String, String)>, qaren::failure::Failure> {
+    let android = core::AndroidEnv {
+        serial: "emulator-5554".into(),
+        server_port: 5038,
+        platform_tools: "/android/platform-tools".into(),
+    };
+    core::foreign_driver_preflight(
+        mock,
+        Path::new("/node"),
+        Path::new("/runtime"),
+        Path::new("/app"),
+        if platform == "ios" { "AAAA-1111" } else { "emulator-5554" },
+        (platform == "android").then_some(&android),
+    )
+}
+
+// The result word and the detail note.
+fn preflight_notes(notes: &[(String, String)]) -> (&str, &str) {
+    assert_eq!(
+        notes.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>(),
+        ["driver_preflight", "driver_preflight_detail"]
+    );
+    (notes[0].1.as_str(), notes[1].1.as_str())
+}
+
+const DRIVER_NEXT_ACTION: &str = "wait for the other automation session on this device to finish, then run the same command again; QaReN did not stop it and did not restart the device";
+
+#[test]
+fn driver_preflight_clear_is_one_scan_of_its_own() {
+    let observer = std::env::current_exe().unwrap().into_os_string().into_string().unwrap();
+    for platform in ["ios", "android"] {
+        let mut mock = MockRunner::new();
+        let started = mock.now_epoch_ms();
+        mock.expect_run("fresh-install-preflight.js", driver_answer(platform, "clear", None));
+        let notes = driver_preflight(&mut mock, platform).unwrap();
+        assert_eq!(
+            preflight_notes(&notes),
+            ("clear", "scans=1; elapsed_ms=0; last_answer=clear")
+        );
+        assert_eq!(mock.calls.len(), 1);
+        let device = if platform == "ios" { "AAAA-1111" } else { "emulator-5554" };
+        let mut args = vec![
+            "/runtime/qa/fresh-install-preflight.js",
+            "--platform",
+            platform,
+            "--device",
+            device,
+            "--check",
+            "driver",
+        ];
+        if platform == "ios" {
+            args.extend(["--process-observer", observer.as_str()]);
+        }
+        let spec = CmdSpec::new("driver-preflight", "/node", &args, 10).cwd(Path::new("/app"));
+        assert_eq!(mock.calls[0].label, spec.label);
+        assert_eq!(mock.calls[0].args, spec.args);
+        assert_eq!(mock.calls[0].timeout_seconds, 10);
+        assert_eq!(mock.calls[0].cwd, spec.cwd);
+        // The Android scan goes through the run's adb server to the borrowed device only.
+        let env = |name: &str| mock.calls[0].env.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str());
+        assert_eq!(env("ANDROID_SERIAL"), (platform == "android").then_some("emulator-5554"));
+        assert_eq!(env("ADB_SERVER_SOCKET").is_some(), platform == "android");
+        assert_eq!(mock.now_epoch_ms(), started, "no pause after a clear answer");
+    }
+}
+
+#[test]
+fn driver_preflight_refuses_a_driver_that_stays_and_names_its_class() {
+    for (platform, driver, opening) in [
+        (
+            "ios",
+            "maestro_ios_runner",
+            "a Maestro iOS UI-test runner (host process 4242) was found on the selected device before dependencies and no later scan proved it gone; driver=maestro_ios_runner; driver_pid=4242; ",
+        ),
+        (
+            "ios",
+            "xcodebuild_test",
+            "an xcodebuild test session (host process 4242) was found on the selected device before dependencies and no later scan proved it gone; driver=xcodebuild_test; driver_pid=4242; ",
+        ),
+        (
+            "android",
+            "uiautomator",
+            "a UIAutomator process was found on the selected device before dependencies and no later scan proved it gone; driver=uiautomator; ",
+        ),
+    ] {
+        let mut mock = MockRunner::new();
+        let started = mock.now_epoch_ms();
+        for _ in 0..3 {
+            mock.expect_run("fresh-install-preflight.js", found(platform, driver));
+        }
+        // A fourth answer is never asked for.
+        mock.expect_run("fresh-install-preflight.js", driver_answer(platform, "clear", None));
+        let failure = driver_preflight(&mut mock, platform).unwrap_err();
+        assert_eq!((mock.calls.len(), mock.remaining()), (3, 1), "{driver}");
+        assert!(mock.calls.iter().all(|call| call.label == "driver-preflight"));
+        assert_eq!(mock.now_epoch_ms() - started, 4_000, "two pauses of two seconds");
+        assert_eq!(
+            (failure.phase.as_str(), failure.code, failure.subreason.as_deref()),
+            ("preflight", FailureCode::DeviceBusy, Some("foreign-driver"))
+        );
+        assert_eq!(
+            failure.detail.as_str(),
+            format!("{opening}scans=3; driver_scans=3; last_answer=driver; observed_ms=4000")
+        );
+        assert_eq!(failure.next_action.as_str(), DRIVER_NEXT_ACTION);
+        assert!(failure.evidence.is_empty());
+        let recovery = failure.build_recovery().unwrap();
+        assert_eq!(recovery.reason, qaren::failure::RecoveryReason::ForeignAdmissionUnresolved);
+        assert_eq!(recovery.action, qaren::failure::RecoveryAction::WaitForOwner);
+        assert_eq!(recovery.next_rung, Some(0));
+        assert!(!recovery.destroys_state && !recovery.requires_user_ok);
+    }
+}
+
+#[test]
+fn driver_preflight_goes_on_when_a_later_complete_scan_finds_no_driver() {
+    // One or two scans with the driver, then a complete scan without it: clear, or only a build.
+    for (driver_scans, last, last_word) in [
+        (1, driver_answer("ios", "clear", None), "clear"),
+        (2, driver_answer("ios", "clear", None), "clear"),
+        (1, found("ios", "xcodebuild_build"), "build_only"),
+    ] {
+        let mut mock = MockRunner::new();
+        let started = mock.now_epoch_ms();
+        for _ in 0..driver_scans {
+            mock.expect_run("fresh-install-preflight.js", found("ios", "maestro_ios_runner"));
+        }
+        mock.expect_run("fresh-install-preflight.js", last);
+        let notes = driver_preflight(&mut mock, "ios").unwrap();
+        let (result, detail) = preflight_notes(&notes);
+        assert_eq!(result, "clear_after_recheck");
+        assert_eq!(
+            detail,
+            format!("scans={}; elapsed_ms={}; last_answer={last_word}", driver_scans + 1, 2_000 * driver_scans)
+        );
+        assert_eq!(mock.now_epoch_ms() - started, 2_000 * driver_scans as u64);
+        assert_eq!(mock.remaining(), 0);
+    }
+}
+
+#[test]
+fn driver_preflight_goes_on_past_a_build_and_past_an_answer_that_proves_nothing() {
+    let unknown = |evidence: serde_json::Value| driver_answer("ios", "unknown", Some(evidence));
+    let strict_busy = CmdOutput {
+        exit_code: Some(4),
+        stdout: r#"{"v":1,"platform":"ios","deviceId":"AAAA-1111","status":"busy","evidence":{"reason":"driver_on_selected_device","pid":812}}"#.into(),
+        ..Default::default()
+    };
+    let mut other_device = driver_answer("ios", "clear", None);
+    other_device.stdout = other_device.stdout.replace("AAAA-1111", "BBBB-2222");
+    let mut other_check = driver_answer("ios", "clear", None);
+    other_check.stdout = other_check.stdout.replace("\"check\":\"driver\"", "\"check\":\"strict\"");
+    for (answer, result, word) in [
+        (found("ios", "xcodebuild_build"), "build_only", "build_only"),
+        (unknown(serde_json::json!({"reason": "driver_identity_unproven", "pid": 20})), "unproven", "driver_identity_unproven"),
+        (unknown(serde_json::json!({"reason": "scan_timeout"})), "unproven", "scan_timeout"),
+        (unknown(serde_json::json!({"reason": "candidate_budget_exceeded", "candidates": 65})), "unproven", "candidate_budget_exceeded"),
+        (driver_answer("ios", "unknown", None), "unproven", "unavailable"),
+        // An answer of strict admission, as a runtime without this check would give for the same command.
+        (strict_busy, "unproven", "invalid_response"),
+        (other_device, "unproven", "envelope_mismatch"),
+        (other_check, "unproven", "envelope_mismatch"),
+        (CmdOutput::failed(1, "not scripted"), "unproven", "invalid_response"),
+        (CmdOutput { timed_out: true, ..Default::default() }, "unproven", "scan_timeout"),
+    ] {
+        let mut mock = MockRunner::new();
+        let started = mock.now_epoch_ms();
+        mock.expect_run("fresh-install-preflight.js", answer);
+        mock.expect_run("fresh-install-preflight.js", driver_answer("ios", "clear", None));
+        let notes = driver_preflight(&mut mock, "ios").unwrap();
+        assert_eq!(
+            preflight_notes(&notes),
+            (result, format!("scans=1; elapsed_ms=0; last_answer={word}").as_str())
+        );
+        assert_eq!((mock.calls.len(), mock.remaining()), (1, 1), "{word}: one scan, no re-check");
+        assert_eq!(mock.now_epoch_ms(), started);
+    }
+}
+
+#[test]
+fn driver_preflight_keeps_a_driver_it_found_until_a_complete_scan_clears_it() {
+    let unknown = || driver_answer("ios", "unknown", Some(serde_json::json!({"reason": "scan_timeout"})));
+    // Found once, then two answers that prove nothing: refused, and the refusal says what the scans saw.
+    let mut mock = MockRunner::new();
+    mock.expect_run("fresh-install-preflight.js", found("ios", "maestro_ios_runner"));
+    mock.expect_run("fresh-install-preflight.js", unknown());
+    mock.expect_run("fresh-install-preflight.js", unknown());
+    mock.expect_run("fresh-install-preflight.js", driver_answer("ios", "clear", None));
+    let failure = driver_preflight(&mut mock, "ios").unwrap_err();
+    assert_eq!((mock.calls.len(), mock.remaining()), (3, 1));
+    assert_eq!(failure.code, FailureCode::DeviceBusy);
+    assert!(failure.detail.ends_with("; driver=maestro_ios_runner; driver_pid=4242; scans=3; driver_scans=1; last_answer=scan_timeout; observed_ms=4000"), "{}", failure.detail);
+
+    // Found, an answer that proves nothing, then a complete scan without it: the run goes on.
+    let mut mock = MockRunner::new();
+    mock.expect_run("fresh-install-preflight.js", found("ios", "maestro_ios_runner"));
+    mock.expect_run("fresh-install-preflight.js", unknown());
+    mock.expect_run("fresh-install-preflight.js", driver_answer("ios", "clear", None));
+    let notes = driver_preflight(&mut mock, "ios").unwrap();
+    assert_eq!(preflight_notes(&notes).0, "clear_after_recheck");
+    assert_eq!(mock.remaining(), 0);
+
+    // Another driver found later is the one named.
+    let mut mock = MockRunner::new();
+    mock.expect_run("fresh-install-preflight.js", found("ios", "maestro_ios_runner"));
+    mock.expect_run("fresh-install-preflight.js", found("ios", "webdriveragent"));
+    mock.expect_run("fresh-install-preflight.js", found("ios", "webdriveragent"));
+    let failure = driver_preflight(&mut mock, "ios").unwrap_err();
+    assert!(failure.detail.starts_with("a WebDriverAgent runner (host process 4242) was found"), "{}", failure.detail);
+    assert!(failure.detail.contains("; driver=webdriveragent; driver_pid=4242; scans=3; driver_scans=3; "));
+}
+
+#[test]
+fn driver_preflight_reads_no_answer_after_its_allowance() {
+    // Each scan takes five seconds: the second answer arrives at the twelfth second and is not read.
+    let mut mock = MockRunner::new();
+    let started = mock.now_epoch_ms();
+    mock.advance_on = Some(("fresh-install-preflight.js".into(), 5_000));
+    mock.expect_run("fresh-install-preflight.js", found("ios", "maestro_ios_runner"));
+    mock.expect_run("fresh-install-preflight.js", driver_answer("ios", "clear", None));
+    mock.expect_run("fresh-install-preflight.js", driver_answer("ios", "clear", None));
+    let failure = driver_preflight(&mut mock, "ios").unwrap_err();
+    assert_eq!((mock.calls.len(), mock.remaining()), (2, 1));
+    assert_eq!(mock.now_epoch_ms() - started, 12_000);
+    assert_eq!(
+        mock.calls.iter().map(|call| call.timeout_seconds).collect::<Vec<_>>(),
+        [10, 5],
+        "a scan's command gets what the allowance leaves, at most ten seconds"
+    );
+    assert!(failure.detail.ends_with("; scans=2; driver_scans=1; last_answer=deadline_exceeded; observed_ms=12000"), "{}", failure.detail);
+
+    // A driver found when no further scan fits after a pause: refused at once, naming what that scan saw.
+    let mut mock = MockRunner::new();
+    let started = mock.now_epoch_ms();
+    mock.advance_on = Some(("fresh-install-preflight.js".into(), 9_500));
+    mock.expect_run("fresh-install-preflight.js", found("ios", "maestro_ios_runner"));
+    mock.expect_run("fresh-install-preflight.js", driver_answer("ios", "clear", None));
+    let failure = driver_preflight(&mut mock, "ios").unwrap_err();
+    assert_eq!((mock.calls.len(), mock.remaining()), (1, 1));
+    assert_eq!(mock.now_epoch_ms() - started, 9_500, "no pause before a refusal");
+    assert!(failure.detail.ends_with("; scans=1; driver_scans=1; last_answer=driver; observed_ms=9500"), "{}", failure.detail);
+
+    // The same late answer with no driver seen before it: nothing is established and the run goes on.
+    let mut mock = MockRunner::new();
+    mock.advance_on = Some(("fresh-install-preflight.js".into(), 12_000));
+    mock.expect_run("fresh-install-preflight.js", found("ios", "maestro_ios_runner"));
+    let notes = driver_preflight(&mut mock, "ios").unwrap();
+    assert_eq!(
+        preflight_notes(&notes),
+        ("unproven", "scans=1; elapsed_ms=12000; last_answer=deadline_exceeded")
+    );
+}
+
+#[test]
+fn driver_preflight_cancelled_in_the_pause_stops_before_another_scan() {
+    let mut mock = MockRunner::new();
+    let started = mock.now_epoch_ms();
+    mock.cancel_at_ms = Some((started + 1_000, "SIGINT".into()));
+    mock.expect_run("fresh-install-preflight.js", found("ios", "maestro_ios_runner"));
+    mock.expect_run("fresh-install-preflight.js", driver_answer("ios", "clear", None));
+    let failure = driver_preflight(&mut mock, "ios").unwrap_err();
+    assert_eq!((failure.phase.as_str(), failure.code), ("preflight", FailureCode::RunCancelled));
+    assert_eq!((mock.calls.len(), mock.remaining()), (1, 1));
+}
+
+#[test]
+fn driver_preflight_reads_only_an_answer_whose_members_agree() {
+    let busy = |platform: &str, evidence: serde_json::Value| driver_answer(platform, "busy", Some(evidence));
+    let d = "driver_on_selected_device";
+    let mut exit_zero = found("ios", "maestro_ios_runner");
+    exit_zero.exit_code = Some(0);
+    let mut clear_exit_four = driver_answer("ios", "clear", None);
+    clear_exit_four.exit_code = Some(4);
+    // A null envelope member: the closed type would read it as absent.
+    let mut evidence_null = driver_answer("ios", "clear", None);
+    evidence_null.stdout = evidence_null.stdout.replace("\"v\":1", "\"v\":1,\"evidence\":null");
+    let mut extra_member = driver_answer("ios", "clear", None);
+    extra_member.stdout = extra_member.stdout.replace("\"v\":1", "\"v\":1,\"note\":\"/private/tool\"");
+    for (platform, answer, word) in [
+        // A class outside the list, a class of the other platform, a pid where none belongs or none where one does.
+        ("ios", busy("ios", serde_json::json!({"reason": d, "pid": 5, "driver": "/private/tool"})), "invalid_evidence"),
+        ("ios", busy("ios", serde_json::json!({"reason": d, "pid": 5, "driver": "uiautomator"})), "invalid_evidence"),
+        ("ios", busy("ios", serde_json::json!({"reason": d, "driver": "maestro_ios_runner"})), "invalid_evidence"),
+        ("ios", busy("ios", serde_json::json!({"reason": d, "pid": 0, "driver": "maestro_ios_runner"})), "invalid_evidence"),
+        ("ios", busy("ios", serde_json::json!({"reason": d, "pid": 5})), "invalid_evidence"),
+        ("ios", busy("ios", serde_json::json!({"reason": d, "pid": 5, "driver": "maestro_ios_runner", "candidates": 2})), "invalid_evidence"),
+        ("ios", busy("ios", serde_json::json!({"reason": d, "pid": 5, "driver": "maestro_ios_runner", "command": "/private/tool"})), "invalid_evidence"),
+        ("ios", busy("ios", serde_json::json!({"reason": d, "pid": null, "driver": "maestro_ios_runner"})), "invalid_evidence"),
+        // A null member that the closed type would read as absent: still not an answer of the scanner.
+        ("ios", busy("ios", serde_json::json!({"reason": d, "pid": 5, "driver": "maestro_ios_runner", "candidates": null})), "invalid_evidence"),
+        ("ios", busy("ios", serde_json::json!({"reason": "scan_failed", "pid": 5, "driver": "maestro_ios_runner"})), "invalid_evidence"),
+        ("ios", busy("ios", serde_json::json!([d])), "invalid_evidence"),
+        ("android", busy("android", serde_json::json!({"reason": d, "driver": "maestro_ios_runner"})), "invalid_evidence"),
+        ("android", busy("android", serde_json::json!({"reason": d, "driver": "xcodebuild_build"})), "invalid_evidence"),
+        ("android", busy("android", serde_json::json!({"reason": d, "pid": 5, "driver": "uiautomator"})), "invalid_evidence"),
+        // Status, exit code and evidence that do not belong together.
+        ("ios", driver_answer("ios", "unknown", Some(serde_json::json!({"reason": d, "pid": 5}))), "invalid_response"),
+        ("ios", driver_answer("ios", "unknown", Some(serde_json::json!({"reason": "scan_failed", "driver": "maestro_cli"}))), "invalid_response"),
+        ("ios", driver_answer("ios", "clear", Some(serde_json::json!({"reason": "scan_failed"}))), "invalid_response"),
+        ("ios", driver_answer("ios", "busy", None), "invalid_response"),
+        ("ios", exit_zero, "invalid_response"),
+        ("ios", clear_exit_four, "invalid_response"),
+        ("ios", extra_member, "invalid_response"),
+        ("ios", evidence_null, "invalid_response"),
+        ("android", driver_answer("ios", "clear", None), "envelope_mismatch"),
+    ] {
+        let mut mock = MockRunner::new();
+        mock.expect_run("fresh-install-preflight.js", answer.clone());
+        let notes = driver_preflight(&mut mock, platform).unwrap();
+        let (result, detail) = preflight_notes(&notes);
+        assert_eq!(
+            (result, detail),
+            ("unproven", format!("scans=1; elapsed_ms=0; last_answer={word}").as_str()),
+            "{}",
+            answer.stdout
+        );
+        assert!(!detail.contains("/private/tool"));
+    }
+    // The same answers after a driver was found: they neither clear it nor replace it.
+    let mut mock = MockRunner::new();
+    mock.expect_run("fresh-install-preflight.js", found("android", "uiautomator"));
+    mock.expect_run("fresh-install-preflight.js", busy("android", serde_json::json!({"reason": d, "driver": "xcodebuild_build"})));
+    mock.expect_run("fresh-install-preflight.js", driver_answer("ios", "clear", None));
+    let failure = driver_preflight(&mut mock, "android").unwrap_err();
+    assert!(failure.detail.ends_with("; driver=uiautomator; scans=3; driver_scans=1; last_answer=envelope_mismatch; observed_ms=4000"), "{}", failure.detail);
 }
 
 fn request() -> CoreRequest {
@@ -3261,4 +4204,688 @@ fn malformed_unknown_development_facts_never_echo_raw_decoder_values() {
     let failure = outcome.failure.unwrap();
     assert_eq!(failure.code, FailureCode::CoreResultMissing);
     assert!(!failure.detail.contains("private-admission-canary"));
+}
+
+// AI-468: the reclaim of a leased simulator. A runner app inside it is asked to stop, then to be removed; a host
+// session, a driver found after both, or anything QaReN cannot prove refuses with the driver check's code.
+mod reclaim_rows {
+    use super::*;
+    use qaren::reclaim::{self, ReclaimBudget, ReclaimScope, Stage};
+
+    pub const SIM: &str = "1DC408C4-51DA-4C4F-ACA1-39881C916FDD";
+    pub const STANDIN: &str = "dev.qaren.ai468.standin.xctrunner";
+
+    pub fn answer(status: &str, evidence: Option<serde_json::Value>) -> CmdOutput {
+        let mut answer = serde_json::json!({"v": 1, "platform": "ios", "deviceId": SIM, "check": "driver", "status": status});
+        if let Some(evidence) = evidence {
+            answer["evidence"] = evidence;
+        }
+        CmdOutput {
+            exit_code: Some(if status == "clear" { 0 } else { 4 }),
+            stdout: answer.to_string(),
+            ..Default::default()
+        }
+    }
+
+    pub fn clear() -> CmdOutput {
+        answer("clear", None)
+    }
+
+    // A runner app inside the simulator, as the scanner reports it: its pid, kernel birth and any host session.
+    pub fn runner(pid: u32, host: Option<(&str, u32)>) -> CmdOutput {
+        let mut evidence = serde_json::json!({
+            "reason": "driver_on_selected_device", "pid": pid, "driver": "maestro_ios_runner",
+            "birth": {"seconds": 1_700_000_000u64 + u64::from(pid), "micros": 123}
+        });
+        if let Some((driver, pid)) = host {
+            evidence["host"] = serde_json::json!({"pid": pid, "driver": driver});
+        }
+        answer("busy", Some(evidence))
+    }
+
+    pub fn session(pid: u32) -> CmdOutput {
+        answer(
+            "busy",
+            Some(serde_json::json!({"reason": "driver_on_selected_device", "pid": pid, "driver": "xcodebuild_test"})),
+        )
+    }
+
+    pub fn listing(rows: &[(u32, &str)]) -> CmdOutput {
+        let mut out = "PID\tStatus\tLabel\n1\t0\tcom.apple.SpringBoard\n".to_string();
+        for (pid, label) in rows {
+            out.push_str(&format!("{pid}\t0\t{label}\n"));
+        }
+        CmdOutput::success(&out)
+    }
+
+    pub fn app_job(bundle: &str) -> String {
+        format!("UIKitApplication:{bundle}[8a1c][rb-legacy]")
+    }
+
+    pub fn identity(pid: u32, seconds: u64, device: &str) -> CmdOutput {
+        CmdOutput::success(
+            &serde_json::json!({
+                "v": 1, "pid": pid, "birth": {"seconds": seconds, "micros": 123},
+                "executable": format!("/Users/t/Library/Developer/CoreSimulator/Devices/{device}/data/Containers/Bundle/Application/9D2C/maestro-driver-iosUITests-Runner.app/maestro-driver-iosUITests-Runner")
+            })
+            .to_string(),
+        )
+    }
+
+    // The scans of one driver check that finds the same answer three times.
+    pub fn stays(mock: &mut MockRunner, found: CmdOutput) {
+        for _ in 0..3 {
+            mock.expect_run("fresh-install-preflight.js", found.clone());
+        }
+    }
+
+    // The proof and the stop of the runner app `pid`, all answered as on a real simulator.
+    pub fn proven(mock: &mut MockRunner, pid: u32) {
+        mock.expect_run(&format!("simctl spawn {SIM} launchctl list"), listing(&[(pid, &app_job(STANDIN))]));
+        mock.expect_run(&format!("--internal-process-observation {pid}"), identity(pid, 1_700_000_000 + u64::from(pid), SIM));
+    }
+
+    pub fn check(
+        mock: &mut MockRunner,
+        stage: Stage,
+        budget: &mut ReclaimBudget,
+        held: &mut u32,
+        lease: bool,
+    ) -> Result<Vec<(String, String)>, qaren::reclaim::Refusal> {
+        let scope = ReclaimScope {
+            node: Path::new("/node"),
+            runtime_dir: Path::new("/runtime"),
+            worktree: Path::new("/app"),
+            udid: SIM,
+            app_id: "com.rndevagent.testapp",
+        };
+        reclaim::check_and_reclaim(mock, stage, &scope, budget, &mut || {
+            *held += 1;
+            lease
+        })
+    }
+
+    pub fn labels(mock: &MockRunner) -> Vec<&str> {
+        mock.calls.iter().map(|c| c.label.as_str()).collect()
+    }
+
+    pub fn note<'a>(notes: &'a [(String, String)], key: &str) -> Option<&'a str> {
+        notes.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+    }
+
+    // Nothing private leaves: neither the runner's bundle nor its path.
+    pub fn private_free(text: &str) {
+        for private in [STANDIN, "standin", "CoreSimulator", "9D2C", "maestro-driver-iosUITests-Runner.app"] {
+            assert!(!text.contains(private), "{private} in {text}");
+        }
+    }
+
+    pub const WAIT: &str = "wait for the other automation session on this device to finish, then run the same command again; QaReN did not stop it and did not restart the device";
+}
+
+#[test]
+fn reclaim_stops_a_runner_app_that_stays_and_goes_on_once_it_is_gone() {
+    use qaren::reclaim::{ReclaimBudget, Stage};
+    use reclaim_rows::*;
+    for (stage, key, label, host, host_fields) in [
+        (Stage::Preflight, "driver_preflight", "driver-preflight", None, "host_session=none"),
+        (
+            Stage::Preflight,
+            "driver_preflight",
+            "driver-preflight",
+            Some(("xcodebuild_test", 4100)),
+            "host_session=xcodebuild_test; host_session_pid=4100",
+        ),
+        (Stage::Attach, "driver_attach", "driver-attach-check", None, "host_session=none"),
+    ] {
+        let mut mock = MockRunner::new();
+        let started = mock.now_epoch_ms();
+        stays(&mut mock, runner(4242, host));
+        proven(&mut mock, 4242);
+        mock.expect_run(&format!("simctl terminate {SIM} {STANDIN}"), CmdOutput::success(""));
+        mock.expect_run("fresh-install-preflight.js", clear());
+        let (mut budget, mut held) = (ReclaimBudget::default(), 0);
+        let notes = check(&mut mock, stage, &mut budget, &mut held, true).unwrap();
+        assert_eq!(mock.remaining(), 0, "{key}");
+        assert_eq!(
+            labels(&mock),
+            [label, label, label, "simctl-launchctl", "driver-identity", "simctl-terminate", label],
+            "{key}"
+        );
+        // The launchctl read and the stop name only this simulator; the stop names the proven runner app.
+        assert_eq!(mock.calls[3].args, ["simctl", "spawn", SIM, "launchctl", "list"]);
+        assert_eq!(mock.calls[5].args, ["simctl", "terminate", SIM, STANDIN]);
+        assert_eq!(mock.calls[4].args[1..], ["4242".to_string()]);
+        assert_eq!(held, 1, "the lease is proven once, right before the action");
+        // Two pauses of the first check, then the settle before the scan that proves the app gone.
+        assert_eq!(mock.now_epoch_ms() - started, 4_000 + qaren::reclaim::RECLAIM_SETTLE_MS);
+        // A driver was found and a later complete scan found none.
+        assert_eq!(note(&notes, key), Some("clear_after_recheck"));
+        assert_eq!(
+            note(&notes, &format!("{key}_detail")),
+            Some(format!("scans=4; elapsed_ms={}; last_answer=clear", mock.now_epoch_ms() - started).as_str())
+        );
+        assert_eq!(note(&notes, &format!("{key}_reclaim")), Some("reclaimed"));
+        assert_eq!(
+            note(&notes, &format!("{key}_reclaim_detail")),
+            Some(format!("reclaim=terminate; reclaim_results=ok; reclaim_targets=maestro_ios_runner:4242; {host_fields}").as_str())
+        );
+        assert_eq!(notes.len(), 4);
+        private_free(&format!("{notes:?}"));
+    }
+}
+
+#[test]
+fn reclaim_removes_a_runner_app_that_comes_back_and_goes_on() {
+    use qaren::reclaim::{ReclaimBudget, Stage};
+    use reclaim_rows::*;
+    let mut mock = MockRunner::new();
+    stays(&mut mock, runner(4242, None));
+    proven(&mut mock, 4242);
+    mock.expect_run(&format!("simctl terminate {SIM} {STANDIN}"), CmdOutput::success(""));
+    // Started again under a new pid: removed.
+    stays(&mut mock, runner(4243, None));
+    proven(&mut mock, 4243);
+    mock.expect_run(&format!("simctl terminate {SIM} {STANDIN}"), CmdOutput::success(""));
+    mock.expect_run(&format!("simctl uninstall {SIM} {STANDIN}"), CmdOutput::success(""));
+    mock.expect_run("fresh-install-preflight.js", clear());
+    let (mut budget, mut held) = (ReclaimBudget::default(), 0);
+    let notes = check(&mut mock, Stage::Preflight, &mut budget, &mut held, true).unwrap();
+    assert_eq!(mock.remaining(), 0);
+    assert_eq!(held, 2);
+    assert_eq!(mock.calls.iter().filter(|c| c.label == "simctl-uninstall").count(), 1);
+    assert_eq!(note(&notes, "driver_preflight_reclaim"), Some("reclaimed"));
+    assert_eq!(
+        note(&notes, "driver_preflight_reclaim_detail"),
+        Some("reclaim=terminate,uninstall; reclaim_results=ok,ok; reclaim_targets=maestro_ios_runner:4242,maestro_ios_runner:4243; host_session=none")
+    );
+    assert!(note(&notes, "driver_preflight_detail").unwrap().starts_with("scans=7; "));
+}
+
+#[test]
+fn reclaim_refuses_a_runner_app_found_again_after_both_rungs_across_the_run() {
+    use qaren::reclaim::{ReclaimBudget, Stage};
+    use reclaim_rows::*;
+    let both = "wait for the other automation session on this device to finish, then run the same command again; QaReN asked the simulator to stop the runner app it found there and then to remove it, and a UI driver was found again; QaReN did not stop any host process and did not restart or erase the device";
+    // Within one check.
+    let mut mock = MockRunner::new();
+    stays(&mut mock, runner(4242, None));
+    proven(&mut mock, 4242);
+    mock.expect_run("simctl terminate", CmdOutput::success(""));
+    stays(&mut mock, runner(4243, None));
+    proven(&mut mock, 4243);
+    mock.expect_run("simctl terminate", CmdOutput::success(""));
+    mock.expect_run("simctl uninstall", CmdOutput::failed(1, "fixture"));
+    stays(&mut mock, runner(4244, Some(("maestro_cli", 4101))));
+    // A fourth answer, or a third action, is never asked for.
+    mock.expect_run("fresh-install-preflight.js", clear());
+    let (mut budget, mut held) = (ReclaimBudget::default(), 0);
+    let refused = check(&mut mock, Stage::Preflight, &mut budget, &mut held, true).unwrap_err();
+    let failure = &refused.failure;
+    assert_eq!(mock.remaining(), 1);
+    assert_eq!(held, 2);
+    assert_eq!(
+        (failure.phase.as_str(), failure.code, failure.subreason.as_deref()),
+        ("preflight", FailureCode::DeviceBusy, Some("foreign-driver"))
+    );
+    assert!(
+        failure.detail.starts_with("a Maestro iOS UI-test runner (host process 4244) was found on the selected device before dependencies and no later scan proved it gone; driver=maestro_ios_runner; driver_pid=4244; scans=9; driver_scans=9; last_answer=driver; observed_ms="),
+        "{}",
+        failure.detail
+    );
+    assert!(
+        failure.detail.ends_with("; host_session=maestro_cli; host_session_pid=4101; reclaim=terminate,uninstall; reclaim_results=ok,failed; reclaim_targets=maestro_ios_runner:4242,maestro_ios_runner:4243; reclaim_reason=came_back"),
+        "{}",
+        failure.detail
+    );
+    assert_eq!(failure.next_action.as_str(), both);
+    let recovery = failure.build_recovery().unwrap();
+    assert_eq!(recovery.action, qaren::failure::RecoveryAction::WaitForOwner);
+    assert_eq!(recovery.next_rung, Some(0));
+    assert!(!recovery.destroys_state && !recovery.requires_user_ok);
+    private_free(&format!("{} {}", failure.detail, failure.next_action));
+    // The refusal keeps the record of what the run did.
+    assert_eq!(note(&refused.notes, "driver_preflight_reclaim"), Some("refused"));
+    assert_eq!(
+        note(&refused.notes, "driver_preflight_reclaim_detail"),
+        Some("reclaim=terminate,uninstall; reclaim_results=ok,failed; reclaim_targets=maestro_ios_runner:4242,maestro_ios_runner:4243; host_session=none")
+    );
+    private_free(&format!("{:?}", refused.notes));
+
+    // Across the run: stopped before dependencies, back before the walk, removed, back again: refused there.
+    let mut mock = MockRunner::new();
+    let (mut budget, mut held) = (ReclaimBudget::default(), 0);
+    stays(&mut mock, runner(4242, None));
+    proven(&mut mock, 4242);
+    mock.expect_run("simctl terminate", CmdOutput::success(""));
+    mock.expect_run("fresh-install-preflight.js", clear());
+    check(&mut mock, Stage::Preflight, &mut budget, &mut held, true).unwrap();
+    stays(&mut mock, runner(4250, None));
+    proven(&mut mock, 4250);
+    mock.expect_run("simctl terminate", CmdOutput::success(""));
+    mock.expect_run("simctl uninstall", CmdOutput::success(""));
+    stays(&mut mock, runner(4251, None));
+    let refused = check(&mut mock, Stage::Attach, &mut budget, &mut held, true).unwrap_err();
+    let failure = &refused.failure;
+    assert_eq!(note(&refused.notes, "driver_attach_reclaim"), Some("refused"));
+    assert_eq!(mock.remaining(), 0);
+    assert_eq!(failure.phase, "attach");
+    assert!(failure.detail.starts_with("a Maestro iOS UI-test runner (host process 4251) was found on the selected device before the walk and no later scan proved it gone; driver=maestro_ios_runner; driver_pid=4251; scans=6; driver_scans=6; "), "{}", failure.detail);
+    assert!(failure.detail.ends_with("; host_session=none; reclaim=terminate,uninstall; reclaim_results=ok,ok; reclaim_targets=maestro_ios_runner:4242,maestro_ios_runner:4250; reclaim_reason=came_back"), "{}", failure.detail);
+    assert_eq!(failure.next_action.as_str(), both);
+    assert_eq!(mock.calls.iter().filter(|c| c.label == "driver-attach-check").count(), 6);
+}
+
+#[test]
+fn reclaim_never_stops_a_host_session_and_names_it() {
+    use qaren::reclaim::{ReclaimBudget, Stage};
+    use reclaim_rows::*;
+    let mut mock = MockRunner::new();
+    stays(&mut mock, session(4100));
+    let (mut budget, mut held) = (ReclaimBudget::default(), 0);
+    let refused = check(&mut mock, Stage::Preflight, &mut budget, &mut held, true).unwrap_err();
+    assert!(refused.notes.is_empty(), "nothing was done, so there is no reclaim note");
+    let failure = refused.failure;
+    assert_eq!(labels(&mock), ["driver-preflight"; 3]);
+    assert_eq!(held, 0);
+    assert_eq!(
+        failure.detail,
+        "an xcodebuild test session (host process 4100) was found on the selected device before dependencies and no later scan proved it gone; driver=xcodebuild_test; driver_pid=4100; scans=3; driver_scans=3; last_answer=driver; observed_ms=4000; reclaim=none; reclaim_reason=host_session"
+    );
+    assert_eq!(failure.next_action.as_str(), WAIT);
+
+    // After QaReN stopped the runner app, its host session is still there: refused, and the advice says so.
+    let mut mock = MockRunner::new();
+    stays(&mut mock, runner(4242, Some(("xcodebuild_test", 4100))));
+    proven(&mut mock, 4242);
+    mock.expect_run("simctl terminate", CmdOutput::success(""));
+    stays(&mut mock, session(4100));
+    let (mut budget, mut held) = (ReclaimBudget::default(), 0);
+    let failure = check(&mut mock, Stage::Preflight, &mut budget, &mut held, true).unwrap_err().failure;
+    assert_eq!(mock.remaining(), 0);
+    assert!(!labels(&mock).contains(&"simctl-uninstall"));
+    assert!(failure.detail.ends_with("; driver=xcodebuild_test; driver_pid=4100; scans=6; driver_scans=6; last_answer=driver; observed_ms=13000; reclaim=terminate; reclaim_results=ok; reclaim_targets=maestro_ios_runner:4242; reclaim_reason=host_session"), "{}", failure.detail);
+    assert_eq!(
+        failure.next_action.as_str(),
+        "wait for the other automation session on this device to finish, then run the same command again; QaReN asked the simulator to stop the runner app it found there, and a UI driver was found again; QaReN did not stop any host process and did not restart or erase the device"
+    );
+}
+
+#[test]
+fn reclaim_acts_only_on_a_proven_test_runner_app_of_this_simulator() {
+    use qaren::reclaim::{ReclaimBudget, ReclaimScope, Stage};
+    use reclaim_rows::*;
+    let ours = "dev.lykhoyda.rndevagent.fastrunner.uitests.xctrunner";
+    let mut no_birth = runner(4242, None);
+    no_birth.stdout = no_birth.stdout.replace(",\"birth\":{\"micros\":123,\"seconds\":1700004242}", "").replace("\"birth\":{\"micros\":123,\"seconds\":1700004242},", "");
+    assert!(!no_birth.stdout.contains("birth"), "{}", no_birth.stdout);
+    let job = |label: String| listing(&[(4242, &label)]);
+    // (case, scan answer, launchctl answer, observer answer, lease held, reason, commands after the scans)
+    type Case<'a> = (&'a str, CmdOutput, Option<CmdOutput>, Option<CmdOutput>, bool, &'a str);
+    let cases: Vec<Case> = vec![
+        ("no birth in the answer", no_birth, None, None, true, "identity_unproven"),
+        ("launchctl failed", runner(4242, None), Some(CmdOutput::failed(1, "boom")), None, true, "bundle_unproven"),
+        ("no row with the pid", runner(4242, None), Some(listing(&[(4300, &app_job(STANDIN))])), None, true, "bundle_unproven"),
+        // A launchd job of the simulator that is not an app, even one whose label looks like a runner's bundle.
+        ("the pid is not an app", runner(4242, None), Some(job(STANDIN.into())), None, true, "bundle_unproven"),
+        (
+            "two app jobs with the pid",
+            runner(4242, None),
+            Some(listing(&[(4242, &app_job(STANDIN)), (4242, &app_job("dev.qaren.other.xctrunner"))])),
+            None,
+            true,
+            "bundle_unproven",
+        ),
+        ("not a test runner app", runner(4242, None), Some(job(app_job("dev.qaren.standin"))), None, true, "bundle_unproven"),
+        ("the app under test", runner(4242, None), Some(job(app_job("com.rndevagent.testapp"))), None, true, "bundle_unproven"),
+        ("QaReN's own runner", runner(4242, None), Some(job(app_job(ours))), None, true, "bundle_unproven"),
+        (
+            "a listing without its header",
+            runner(4242, None),
+            Some(CmdOutput::success(&format!("1\t0\tcom.apple.SpringBoard\n4242\t0\t{}\n", app_job(STANDIN)))),
+            None,
+            true,
+            "bundle_unproven",
+        ),
+        (
+            "a listing cut before its last newline",
+            runner(4242, None),
+            Some(CmdOutput::success(listing(&[(4242, &app_job(STANDIN))]).stdout.trim_end())),
+            None,
+            true,
+            "bundle_unproven",
+        ),
+        (
+            "launchctl exits non-zero with a listing",
+            runner(4242, None),
+            Some(CmdOutput { exit_code: Some(1), ..job(app_job(STANDIN)) }),
+            None,
+            true,
+            "bundle_unproven",
+        ),
+        ("the observer failed", runner(4242, None), Some(job(app_job(STANDIN))), Some(CmdOutput::failed(1, "")), true, "identity_unproven"),
+        (
+            "an observer answer over 32 KiB",
+            runner(4242, None),
+            Some(job(app_job(STANDIN))),
+            Some(CmdOutput::success(&identity(4242, 1_700_004_242, SIM).stdout.replacen('{', &format!("{{\"pad\":\"{}\",", "x".repeat(33_000)), 1))),
+            true,
+            "identity_unproven",
+        ),
+        ("another birth", runner(4242, None), Some(job(app_job(STANDIN))), Some(identity(4242, 1_700_009_999, SIM)), true, "identity_unproven"),
+        ("another pid", runner(4242, None), Some(job(app_job(STANDIN))), Some(identity(4243, 1_700_004_242, SIM)), true, "identity_unproven"),
+        ("another simulator", runner(4242, None), Some(job(app_job(STANDIN))), Some(identity(4242, 1_700_004_242, "AAAAAAAA-1111-2222-3333-BBBBBBBBBBBB")), true, "identity_unproven"),
+        ("the lease is not proven", runner(4242, None), Some(job(app_job(STANDIN))), Some(identity(4242, 1_700_004_242, SIM)), false, "lease_unproven"),
+    ];
+    for (case, found, launchctl, observed, lease, reason) in cases {
+        let mut mock = MockRunner::new();
+        stays(&mut mock, found);
+        let expected_calls = 3 + usize::from(launchctl.is_some()) + usize::from(observed.is_some());
+        if let Some(launchctl) = launchctl {
+            mock.expect_run("launchctl list", launchctl);
+        }
+        if let Some(observed) = observed {
+            mock.expect_run("--internal-process-observation 4242", observed);
+        }
+        let (mut budget, mut held) = (ReclaimBudget::default(), 0);
+        let failure = check(&mut mock, Stage::Preflight, &mut budget, &mut held, lease).unwrap_err().failure;
+        assert_eq!((mock.calls.len(), mock.remaining()), (expected_calls, 0), "{case}");
+        assert!(!labels(&mock).iter().any(|l| l.starts_with("simctl-t") || l.starts_with("simctl-u")), "{case}: acted");
+        assert_eq!(failure.code, FailureCode::DeviceBusy, "{case}");
+        assert!(failure.detail.starts_with("a Maestro iOS UI-test runner (host process 4242) was found on the selected device before dependencies and no later scan proved it gone; driver=maestro_ios_runner; driver_pid=4242; scans=3; driver_scans=3; last_answer=driver; observed_ms=4000; host_session=none; reclaim=none; reclaim_reason="), "{case}: {}", failure.detail);
+        assert!(failure.detail.ends_with(&format!("; reclaim_reason={reason}")), "{case}: {}", failure.detail);
+        if reason == "lease_unproven" {
+            assert_eq!(
+                failure.next_action.as_str(),
+                "run the same command again; this run could no longer prove that it holds the device lease, so QaReN did not act on the device and did not restart or erase it",
+                "{case}"
+            );
+        } else {
+            assert_eq!(failure.next_action.as_str(), WAIT, "{case}");
+        }
+        private_free(&failure.detail);
+    }
+    // The app under test is never stopped, even when its bundle looks like a UI-test runner's.
+    let mut mock = MockRunner::new();
+    stays(&mut mock, runner(4242, None));
+    mock.expect_run("launchctl list", listing(&[(4242, &app_job(STANDIN))]));
+    let scope = ReclaimScope {
+        node: Path::new("/node"),
+        runtime_dir: Path::new("/runtime"),
+        worktree: Path::new("/app"),
+        udid: SIM,
+        app_id: STANDIN,
+    };
+    let failure = qaren::reclaim::check_and_reclaim(&mut mock, Stage::Preflight, &scope, &mut ReclaimBudget::default(), &mut || true).unwrap_err().failure;
+    assert_eq!((mock.calls.len(), mock.remaining()), (4, 0));
+    assert!(failure.detail.ends_with("; reclaim_reason=bundle_unproven"), "{}", failure.detail);
+    // A selected device that is not a canonical simulator id: nothing is read or done.
+    let mut mock = MockRunner::new();
+    stays(&mut mock, CmdOutput { stdout: runner(4242, None).stdout.replace(SIM, &SIM.to_lowercase()), ..runner(4242, None) });
+    let scope = ReclaimScope {
+        node: Path::new("/node"),
+        runtime_dir: Path::new("/runtime"),
+        worktree: Path::new("/app"),
+        udid: &SIM.to_lowercase(),
+        app_id: "com.rndevagent.testapp",
+    };
+    let failure = qaren::reclaim::check_and_reclaim(&mut mock, Stage::Preflight, &scope, &mut ReclaimBudget::default(), &mut || true).unwrap_err().failure;
+    assert_eq!(mock.calls.len(), 3);
+    assert!(failure.detail.ends_with("; reclaim_reason=device_ineligible"), "{}", failure.detail);
+}
+
+#[test]
+fn reclaim_keeps_the_driver_checks_own_outcomes_when_nothing_stays() {
+    use qaren::reclaim::{ReclaimBudget, Stage};
+    use reclaim_rows::*;
+    // Clear, a driver that leaves by itself, and an answer that proves nothing: no reclaim note, nothing done.
+    for (answers, result) in [
+        (vec![clear()], "clear"),
+        (vec![runner(4242, None), clear()], "clear_after_recheck"),
+        (vec![answer("unknown", Some(serde_json::json!({"reason": "scan_timeout"})))], "unproven"),
+    ] {
+        let mut mock = MockRunner::new();
+        for answer in answers {
+            mock.expect_run("fresh-install-preflight.js", answer);
+        }
+        let (mut budget, mut held) = (ReclaimBudget::default(), 0);
+        let notes = check(&mut mock, Stage::Attach, &mut budget, &mut held, true).unwrap();
+        assert_eq!(mock.remaining(), 0);
+        assert_eq!(held, 0);
+        assert!(mock.calls.iter().all(|c| c.label == "driver-attach-check"));
+        assert_eq!(notes.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["driver_attach", "driver_attach_detail"]);
+        assert_eq!(note(&notes, "driver_attach"), Some(result));
+    }
+}
+
+#[test]
+fn reclaim_reads_a_birth_and_host_session_only_where_they_belong() {
+    use qaren::reclaim::{ReclaimBudget, Stage};
+    use reclaim_rows::*;
+    let d = "driver_on_selected_device";
+    let birth = serde_json::json!({"seconds": 1_700_004_242u64, "micros": 123});
+    for (case, evidence) in [
+        ("a birth on a host session", serde_json::json!({"reason": d, "pid": 4100, "driver": "xcodebuild_test", "birth": birth})),
+        ("a host session on a host session", serde_json::json!({"reason": d, "pid": 4100, "driver": "xcodebuild_test", "host": {"pid": 4101, "driver": "maestro_cli"}})),
+        ("a runner app as the host", serde_json::json!({"reason": d, "pid": 4242, "driver": "maestro_ios_runner", "birth": birth, "host": {"pid": 4100, "driver": "xctest_runner"}})),
+        ("the runner's own pid as the host", serde_json::json!({"reason": d, "pid": 4242, "driver": "maestro_ios_runner", "birth": birth, "host": {"pid": 4242, "driver": "xcodebuild_test"}})),
+        ("a zero host pid", serde_json::json!({"reason": d, "pid": 4242, "driver": "maestro_ios_runner", "birth": birth, "host": {"pid": 0, "driver": "xcodebuild_test"}})),
+        ("a null host pid", serde_json::json!({"reason": d, "pid": 4242, "driver": "maestro_ios_runner", "birth": birth, "host": {"pid": null, "driver": "xcodebuild_test"}})),
+        ("an extra host member", serde_json::json!({"reason": d, "pid": 4242, "driver": "maestro_ios_runner", "birth": birth, "host": {"pid": 4100, "driver": "xcodebuild_test", "name": "/private"}})),
+        ("a zero birth", serde_json::json!({"reason": d, "pid": 4242, "driver": "maestro_ios_runner", "birth": {"seconds": 0, "micros": 1}})),
+        ("a birth past a second", serde_json::json!({"reason": d, "pid": 4242, "driver": "maestro_ios_runner", "birth": {"seconds": 1, "micros": 1_000_000}})),
+        ("an extra birth member", serde_json::json!({"reason": d, "pid": 4242, "driver": "maestro_ios_runner", "birth": {"seconds": 1, "micros": 1, "tz": 0}})),
+        ("a birth on a build", serde_json::json!({"reason": d, "pid": 4300, "driver": "xcodebuild_build", "birth": birth})),
+    ] {
+        let mut mock = MockRunner::new();
+        mock.expect_run("fresh-install-preflight.js", answer("busy", Some(evidence)));
+        let (mut budget, mut held) = (ReclaimBudget::default(), 0);
+        let notes = check(&mut mock, Stage::Preflight, &mut budget, &mut held, true).unwrap();
+        assert_eq!(note(&notes, "driver_preflight"), Some("unproven"), "{case}");
+        assert!(note(&notes, "driver_preflight_detail").unwrap().ends_with("last_answer=invalid_evidence"), "{case}");
+        assert_eq!(mock.calls.len(), 1, "{case}");
+    }
+    // An unknown answer carries neither.
+    for evidence in [
+        serde_json::json!({"reason": "scan_timeout", "birth": birth}),
+        serde_json::json!({"reason": "scan_timeout", "host": {"pid": 4100, "driver": "xcodebuild_test"}}),
+    ] {
+        let mut mock = MockRunner::new();
+        mock.expect_run("fresh-install-preflight.js", answer("unknown", Some(evidence)));
+        let notes = check(&mut mock, Stage::Preflight, &mut ReclaimBudget::default(), &mut 0, true).unwrap();
+        assert!(note(&notes, "driver_preflight_detail").unwrap().ends_with("last_answer=invalid_response"), "{notes:?}");
+    }
+}
+
+#[test]
+fn reclaim_after_an_action_a_check_that_proves_nothing_is_not_a_reclaim() {
+    use qaren::reclaim::{ReclaimBudget, Stage};
+    use reclaim_rows::*;
+    // Stopped, then the check after the stop establishes nothing: the run goes on, and the receipt says so.
+    for unproven in [
+        answer("unknown", Some(serde_json::json!({"reason": "scan_timeout"}))),
+        CmdOutput::failed(1, "fixture"),
+    ] {
+        let mut mock = MockRunner::new();
+        stays(&mut mock, runner(4242, None));
+        proven(&mut mock, 4242);
+        mock.expect_run("simctl terminate", CmdOutput::success(""));
+        mock.expect_run("fresh-install-preflight.js", unproven);
+        let notes = check(&mut mock, Stage::Preflight, &mut ReclaimBudget::default(), &mut 0, true).unwrap();
+        assert_eq!(mock.remaining(), 0);
+        assert_eq!(note(&notes, "driver_preflight"), Some("unproven"));
+        assert_eq!(note(&notes, "driver_preflight_reclaim"), Some("unproven"));
+        assert_eq!(
+            note(&notes, "driver_preflight_reclaim_detail"),
+            Some("reclaim=terminate; reclaim_results=ok; reclaim_targets=maestro_ios_runner:4242; host_session=none")
+        );
+    }
+}
+
+#[test]
+fn reclaim_removes_only_a_runner_app_it_already_stopped() {
+    use qaren::reclaim::{ReclaimBudget, Stage};
+    use reclaim_rows::*;
+    let other = "dev.qaren.ai468.other.xctrunner";
+    let mut budget = ReclaimBudget::default();
+    let mut mock = MockRunner::new();
+    // A Maestro runner app is stopped; then a WebDriverAgent runner app, seen for the first time, is stopped too.
+    stays(&mut mock, runner(4242, None));
+    proven(&mut mock, 4242);
+    mock.expect_run(&format!("simctl terminate {SIM} {STANDIN}"), CmdOutput::success(""));
+    let mut wda = runner(4250, None);
+    wda.stdout = wda.stdout.replace("maestro_ios_runner", "webdriveragent");
+    stays(&mut mock, wda);
+    mock.expect_run("launchctl list", listing(&[(4250, &app_job(other))]));
+    mock.expect_run("--internal-process-observation 4250", identity(4250, 1_700_004_250, SIM));
+    mock.expect_run(&format!("simctl terminate {SIM} {other}"), CmdOutput::success(""));
+    mock.expect_run("fresh-install-preflight.js", clear());
+    let notes = check(&mut mock, Stage::Preflight, &mut budget, &mut 0, true).unwrap();
+    assert_eq!(mock.remaining(), 0);
+    assert!(!labels(&mock).contains(&"simctl-uninstall"), "an app never stopped is not removed");
+    assert_eq!(
+        note(&notes, "driver_preflight_reclaim_detail"),
+        Some("reclaim=terminate,terminate; reclaim_results=ok,ok; reclaim_targets=maestro_ios_runner:4242,webdriveragent:4250; host_session=none")
+    );
+    // The first app is back before the walk: the run's two actions are spent.
+    stays(&mut mock, runner(4260, None));
+    let refused = check(&mut mock, Stage::Attach, &mut budget, &mut 0, true).unwrap_err();
+    assert_eq!(mock.remaining(), 0);
+    assert!(refused.failure.detail.ends_with("; reclaim_reason=came_back"), "{}", refused.failure.detail);
+    assert_eq!(
+        refused.failure.next_action.as_str(),
+        "wait for the other automation session on this device to finish, then run the same command again; QaReN asked the simulator to stop the two runner apps it found there, and a UI driver was found again; QaReN did not stop any host process and did not restart or erase the device"
+    );
+    private_free(&format!("{} {:?}", refused.failure.detail, notes));
+}
+
+#[test]
+fn reclaim_cancelled_after_an_action_keeps_its_record() {
+    use qaren::reclaim::{ReclaimBudget, Stage};
+    use reclaim_rows::*;
+    let mut mock = MockRunner::new();
+    let started = mock.monotonic_ms();
+    stays(&mut mock, runner(4242, None));
+    proven(&mut mock, 4242);
+    mock.expect_run("simctl terminate", CmdOutput::success(""));
+    // The signal arrives while the stop runs: no further scan is dispatched.
+    mock.advance_on = Some(("simctl terminate".into(), 1_000));
+    mock.cancel_at_ms = Some((started + 4_500, "SIGINT".into()));
+    mock.expect_run("fresh-install-preflight.js", clear());
+    let refused = check(&mut mock, Stage::Preflight, &mut ReclaimBudget::default(), &mut 0, true).unwrap_err();
+    assert_eq!(mock.remaining(), 1);
+    assert_eq!((refused.failure.phase.as_str(), refused.failure.code), ("preflight", FailureCode::RunCancelled));
+    assert_eq!(note(&refused.notes, "driver_preflight_reclaim"), Some("cancelled"));
+    assert_eq!(
+        note(&refused.notes, "driver_preflight_reclaim_detail"),
+        Some("reclaim=terminate; reclaim_results=ok; reclaim_targets=maestro_ios_runner:4242; host_session=none")
+    );
+
+    // The app is back and the signal arrives while its second stop runs: it is not removed, and the record says
+    // that the second action was a stop.
+    let mut mock = MockRunner::new();
+    let started = mock.monotonic_ms();
+    stays(&mut mock, runner(4242, None));
+    proven(&mut mock, 4242);
+    mock.expect_run("simctl terminate", CmdOutput::success(""));
+    stays(&mut mock, runner(4243, None));
+    proven(&mut mock, 4243);
+    mock.expect_run("simctl terminate", CmdOutput::success(""));
+    mock.advance_on = Some(("simctl terminate".into(), 1_000));
+    // Three answers (4 s), the first stop (1 s) and its settle (5 s), three answers (4 s): the second stop starts at
+    // 14 s and ends at 15 s.
+    mock.cancel_at_ms = Some((started + 14_500, "SIGINT".into()));
+    let refused = check(&mut mock, Stage::Preflight, &mut ReclaimBudget::default(), &mut 0, true).unwrap_err();
+    assert_eq!(mock.remaining(), 0);
+    assert_eq!(mock.calls.iter().filter(|c| c.label == "simctl-terminate").count(), 2);
+    assert!(!labels(&mock).contains(&"simctl-uninstall"));
+    assert_eq!((refused.failure.phase.as_str(), refused.failure.code), ("preflight", FailureCode::RunCancelled));
+    assert_eq!(note(&refused.notes, "driver_preflight_reclaim"), Some("cancelled"));
+    assert_eq!(
+        note(&refused.notes, "driver_preflight_reclaim_detail"),
+        Some("reclaim=terminate,terminate; reclaim_results=ok,ok; reclaim_targets=maestro_ios_runner:4242,maestro_ios_runner:4243; host_session=none")
+    );
+}
+
+#[test]
+fn reclaim_waits_before_the_scan_that_proves_an_app_gone() {
+    use qaren::reclaim::{ReclaimBudget, Stage, RECLAIM_SETTLE_MS};
+    use reclaim_rows::*;
+    assert_eq!(RECLAIM_SETTLE_MS, 5_000);
+    // The scan after each action is dispatched only after the settle: an owner that starts its runner app again
+    // within it is seen by this check. Here the app is back after the stop, removed, and then gone.
+    let mut mock = MockRunner::new();
+    let started = mock.now_epoch_ms();
+    stays(&mut mock, runner(4242, None));
+    proven(&mut mock, 4242);
+    mock.expect_run("simctl terminate", CmdOutput::success(""));
+    stays(&mut mock, runner(4243, None));
+    proven(&mut mock, 4243);
+    mock.expect_run("simctl terminate", CmdOutput::success(""));
+    mock.expect_run("simctl uninstall", CmdOutput::success(""));
+    mock.expect_run("fresh-install-preflight.js", clear());
+    let notes = check(&mut mock, Stage::Preflight, &mut ReclaimBudget::default(), &mut 0, true).unwrap();
+    assert_eq!(mock.remaining(), 0);
+    assert_eq!(note(&notes, "driver_preflight_reclaim"), Some("reclaimed"));
+    // Two checks of three answers (two pauses each) and two settles.
+    assert_eq!(mock.now_epoch_ms() - started, 2 * 4_000 + 2 * RECLAIM_SETTLE_MS);
+    assert_eq!(
+        note(&notes, "driver_preflight_detail"),
+        Some(format!("scans=7; elapsed_ms={}; last_answer=clear", 2 * 4_000 + 2 * RECLAIM_SETTLE_MS).as_str())
+    );
+}
+
+#[test]
+fn reclaim_a_lease_lost_after_an_action_says_what_was_done() {
+    use qaren::reclaim::{ReclaimBudget, ReclaimScope, Stage};
+    use reclaim_rows::*;
+    // The lease holds for the stop; the app comes back, and the lease is lost before the removal.
+    let mut mock = MockRunner::new();
+    stays(&mut mock, runner(4242, None));
+    proven(&mut mock, 4242);
+    mock.expect_run("simctl terminate", CmdOutput::success(""));
+    stays(&mut mock, runner(4243, None));
+    proven(&mut mock, 4243);
+    let scope = ReclaimScope {
+        node: Path::new("/node"),
+        runtime_dir: Path::new("/runtime"),
+        worktree: Path::new("/app"),
+        udid: SIM,
+        app_id: "com.rndevagent.testapp",
+    };
+    let mut proofs = 0;
+    let refused = qaren::reclaim::check_and_reclaim(&mut mock, Stage::Preflight, &scope, &mut ReclaimBudget::default(), &mut || {
+        proofs += 1;
+        proofs == 1
+    })
+    .unwrap_err();
+    assert_eq!(mock.remaining(), 0);
+    assert_eq!(proofs, 2);
+    assert_eq!(mock.calls.iter().filter(|c| c.label == "simctl-terminate").count(), 1);
+    assert!(!mock.calls.iter().any(|c| c.label == "simctl-uninstall"));
+    let failure = &refused.failure;
+    assert!(failure.detail.ends_with("; reclaim=terminate; reclaim_results=ok; reclaim_targets=maestro_ios_runner:4242; reclaim_reason=lease_unproven"), "{}", failure.detail);
+    assert_eq!(
+        failure.next_action.as_str(),
+        "run the same command again; this run could no longer prove that it holds the device lease, so QaReN took no further action; earlier in this run QaReN asked the simulator to stop the runner app it found there; it did not stop any host process and did not restart or erase the device"
+    );
+    assert_eq!(note(&refused.notes, "driver_preflight_reclaim"), Some("refused"));
+}
+
+#[test]
+fn reclaim_cancelled_right_before_an_action_records_none() {
+    use qaren::reclaim::{ReclaimBudget, Stage};
+    use reclaim_rows::*;
+    // The signal arrives after the proof reads and the lease proof: nothing is dispatched or recorded.
+    let mut mock = MockRunner::new();
+    stays(&mut mock, runner(4242, None));
+    proven(&mut mock, 4242);
+    mock.cancel_after = Some(("--internal-process-observation".into(), "SIGINT".into()));
+    let mut held = 0;
+    let refused = check(&mut mock, Stage::Preflight, &mut ReclaimBudget::default(), &mut held, true).unwrap_err();
+    assert_eq!(mock.remaining(), 0);
+    assert_eq!(held, 1);
+    assert!(!mock.calls.iter().any(|c| c.label == "simctl-terminate"));
+    assert_eq!((refused.failure.phase.as_str(), refused.failure.code), ("preflight", FailureCode::RunCancelled));
+    assert!(refused.notes.is_empty(), "{:?}", refused.notes);
 }

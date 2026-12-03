@@ -80,7 +80,8 @@ export interface LedgerRow {
   };
   // A plain scroll that passed although two dispatched attempts left the screen unchanged.
   scrollDetail?: { status: 'no_visible_change' | 'no_visible_change_content_remains'; attempts: 2 };
-  // How long the first Tap or Fill after launch polled for its absent target.
+  // How long a step polled for its absent target (the first Tap or Fill after launch, or a Tap that follows a passed
+  // Tap), or a failed literal check for its text.
   implicitWaitMs?: number;
   // What interruption recovery decided for this step; value-free.
   interruption?: InterruptionReceipt;
@@ -134,13 +135,17 @@ export interface LedgerFailure {
   // Set only when a plan step's own judgment failed; no other failure may mark a saved plan broken.
   kind?: 'step';
   // The last observed screen, one suggested plan edit and the miss reason of a target-class failure;
-  // subreason is also the reason of a step that ended ACTION_OUTCOME_UNCERTAIN.
+  // subreason is also the reason of a step that ended ACTION_OUTCOME_UNCERTAIN, or `back-left-app`
+  // for an Android Back after which the device's home activity was in front.
   screen?: ScreenNow;
   suggestion?: string;
   subreason?:
     | TargetMissDiagnostic['reason']
     | 'ambiguous'
     | 'previous-plan-press'
+    | 'duplicate-id'
+    | 'keyboard-covered'
+    | 'back-left-app'
     | UncertainReason;
   // Why a scroll step failed; set only by the walker, never read from reason prose.
   cause?:

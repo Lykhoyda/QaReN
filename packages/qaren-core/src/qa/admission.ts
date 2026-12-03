@@ -18,6 +18,7 @@ import {
   BundleReadinessTimeoutError,
   TargetReadinessTimeoutError,
   TargetListAttemptTimeoutError,
+  TargetListUnreachableError,
   TargetSelectionError,
   clearFailedPackageProbes,
   type AdvertisedPages,
@@ -85,7 +86,8 @@ export interface AdmissionSteps {
   startRecovery?: AndroidStartRecovery;
   refusalNote?(facts?: AdmissionRefusalFacts): string;
   foreignDriver(): Promise<string | undefined>;
-  open(): Promise<void>;
+  // AI-523: the deadline the open must finish by; an iOS runner start is fitted inside it.
+  open(deadline: number): Promise<void>;
   prove(): Promise<ProveOutcome>;
   close(): Promise<void>;
   load?(): number;
@@ -167,6 +169,7 @@ export function admissionInnerClass(error: unknown): AdmissionInnerClass {
   }
   if (error instanceof DevTargetUnavailableError)
     return allTargetsNonDev(error.counts) ? 'non_dev_bundle' : 'no_dev_target_unknown';
+  if (error instanceof TargetListUnreachableError) return 'target_list_unreachable';
   if (error instanceof TargetListAttemptTimeoutError) return 'target_list_attempt_timeout';
   if (error instanceof BundleReadinessTimeoutError) return 'bundle_readiness_timeout';
   if (error instanceof TargetReadinessTimeoutError && error.state === 'empty')
@@ -986,7 +989,7 @@ async function attach(steps: AdmissionSteps, signal: AbortSignal): Promise<Prove
               lastCompleted = 'foreign_driver';
               if (performance.now() >= activeDeadline) throw registeredTimeout;
               lastStarted = 'open';
-              await interruptible(steps.open);
+              await interruptible(() => steps.open(activeDeadline));
               lastCompleted = 'open';
               opened = true;
             }

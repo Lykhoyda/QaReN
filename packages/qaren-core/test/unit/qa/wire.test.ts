@@ -492,7 +492,7 @@ for (const invalid of [
 
 test('WR1: an Android target may carry only the CLI launch URL for its own Metro port', () => {
   const url =
-    'rndatest://expo-development-client/?url=http%3A%2F%2F127.0.0.1%3A8791%2F%3FdisableOnboarding%3D1';
+    'rndatest://expo-development-client/?url=http%3A%2F%2F127.0.0.1%3A8791%2F%3FdisableOnboarding%3D1&disableFab=1&__expo_disable_fab=1&__expo_disable_auto_launch=1';
   const line = (platform: string, androidLaunchUrl: unknown) =>
     JSON.stringify({
       v: 1,
@@ -513,4 +513,57 @@ test('WR1: an Android target may carry only the CLI launch URL for its own Metro
     ['android', 'rnda;test' + url.slice('rndatest'.length)],
   ] as const)
     assert.throws(() => parseRequest(line(platform, bad)), /missing required fields/, String(bad));
+});
+
+test('AI-796 emits only the centre-covered decision facts on an input-free run', () => {
+  const lines: string[] = [];
+  const writer = createWriter((line) => lines.push(line), 'check-1');
+  const base = {
+    kind: 'timing',
+    stage: 'decision',
+    code: 'CENTRE_COVERED',
+    line: 2,
+    at: 20,
+    acquisitionMs: 1,
+    observationAgeMs: 3,
+  };
+  const facts = {
+    branch: 'keyboard',
+    keyboardVisible: true,
+    centreInsideKeyboard: true,
+    viewportOutside: null,
+  };
+  writer.diagnostic({
+    ...base,
+    clearanceDiagnostic: {
+      predicate: { ...facts, text: 'private-test-value' },
+      label: 'private-test-value',
+    },
+  });
+  writer.diagnostic({ ...base, code: 'ACCEPTED', clearanceDiagnostic: { predicate: facts } });
+  writer.diagnostic({
+    ...base,
+    clearanceDiagnostic: { predicate: { ...facts, branch: 'private-test-value' } },
+  });
+  writer.diagnostic({ ...base, stage: 'dispatch', clearanceDiagnostic: { predicate: facts } });
+  const { centreInsideKeyboard: _inside, ...missingFlag } = facts;
+  writer.diagnostic({ ...base, clearanceDiagnostic: { predicate: missingFlag } });
+  writer.diagnostic({
+    ...base,
+    clearanceDiagnostic: { predicate: { ...facts, keyboardVisible: 'true' } },
+  });
+  const viewport = {
+    branch: 'viewport',
+    keyboardVisible: null,
+    centreInsideKeyboard: null,
+    viewportOutside: true,
+  };
+  writer.diagnostic({ ...base, clearanceDiagnostic: { predicate: viewport } });
+  assert.deepEqual(
+    lines.map((line) => parseEnvelope(line)?.payload),
+    [
+      { ...base, ...facts },
+      { ...base, ...viewport },
+    ],
+  );
 });

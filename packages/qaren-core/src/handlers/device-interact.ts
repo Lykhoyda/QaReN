@@ -902,6 +902,7 @@ interface PressArgs {
   requireLiveHit?: boolean;
   // QA walker owns the settled dismissal/rebind after a proven uninvoked press.
   deferKeyboardDismissal?: boolean;
+  requireExactAndroid?: true;
 }
 
 // Story 04 (#385): thread a caller-supplied settle budget into runNative.
@@ -1039,7 +1040,7 @@ export function createDevicePressHandler(
       surfaceKeyboardGuard(
         await runNative(
           [...(ref ? ['press', ref] : ['press', String(args.x!), String(args.y!)]), ...flags],
-          interactOpts(args),
+          { ...interactOpts(args), requireExactAndroid: args.requireExactAndroid },
         ),
       );
     let result = await tap();

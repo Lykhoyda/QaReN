@@ -342,9 +342,40 @@ const ADMISSION_KEYS: &[&str] = &[
     "remainingMs",
 ];
 
+fn clean_press_retry(fields: &Map<String, Value>) -> Option<Value> {
+    if fields.len() != 15
+        || !(1..=MAX_NUMBER as u64).contains(&fields.get("line")?.as_u64()?)
+        || !(1..=MAX_NUMBER as u64).contains(&fields.get("operationId")?.as_u64()?)
+    {
+        return None;
+    }
+    let started = fields.get("readsStarted")?.as_u64()?;
+    let admitted = fields.get("readsAdmitted")?.as_u64()?;
+    let proof = fields.get("proofReads")?.as_u64()?;
+    let outcome = fields.get("outcome")?.as_str()?;
+    let confirming = fields.get("confirmingRead")?.as_bool()?;
+    if started > 8 + u64::from(confirming) || admitted > started || proof > admitted || proof > 2
+        || (outcome == "passed-late" && proof != 2)
+        || !matches!(outcome, "passed-late" | "dialog-interrupted" | "capture-refused" | "process-ended" | "render-error"
+            | "press-retry-screen-changed" | "press-retry-target-changed"
+            | "press-retry-no-effect" | "press-retry-evidence-unavailable")
+        || !matches!(fields.get("firstDisposition")?.as_str()?, "none" | "possible" | "observed" | "unknown")
+        || fields.get("networkIdle")?.as_str()? != "unknown"
+    {
+        return None;
+    }
+    for key in ["screenChanged", "targetChanged", "initialUnchanged", "initialDialog", "readOverran"] {
+        fields.get(key)?.as_bool()?;
+    }
+    Some(Value::Object(fields.clone()))
+}
+
 fn clean(value: &Value) -> Option<Value> {
     let fields = value.as_object()?;
     let raw_kind = fields.get("kind")?.as_str()?;
+    if raw_kind == "press-retry" {
+        return clean_press_retry(fields);
+    }
     if raw_kind == "fill-privacy" {
         if fields
             .keys()
@@ -503,6 +534,10 @@ fn clean(value: &Value) -> Option<Value> {
                 "action",
                 "ok",
                 "resultCode",
+                "branch",
+                "keyboardVisible",
+                "centreInsideKeyboard",
+                "viewportOutside",
             ],
         ),
         "block-outcome" => (&["line", "outcome"], &[]),
@@ -511,6 +546,15 @@ fn clean(value: &Value) -> Option<Value> {
         _ => return None,
     };
     if required.iter().any(|key| !fields.contains_key(*key)) {
+        return None;
+    }
+    let centre_fields = ["branch", "keyboardVisible", "centreInsideKeyboard", "viewportOutside"];
+    if centre_fields.iter().any(|key| fields.contains_key(*key))
+        && (kind != "timing"
+            || fields.get("code")?.as_str()? != "CENTRE_COVERED"
+            || fields.get("stage")?.as_str()? != "decision"
+            || !centre_fields.iter().all(|key| fields.contains_key(*key)))
+    {
         return None;
     }
     let mut clean = Map::new();
@@ -560,7 +604,15 @@ fn clean(value: &Value) -> Option<Value> {
             clean.insert(key.clone(), value.as_bool()?.into());
             continue;
         }
+        if ["keyboardVisible", "centreInsideKeyboard", "viewportOutside"].contains(&key.as_str()) {
+            if !value.is_null() && !value.is_boolean() {
+                return None;
+            }
+            clean.insert(key.clone(), value.clone());
+            continue;
+        }
         let words: Option<&[&str]> = match key.as_str() {
+            "branch" => Some(&["none", "viewport", "keyboard", "overlay"]),
             "stage" if kind == "metric" => Some(STAGES),
             "stage" => Some(&["decision", "dispatch"]),
             "relaunch" if kind == "metric" => Some(&["attempted", "ready", "failed", "timeout"]),
@@ -697,9 +749,12 @@ impl Sink {
             && (matches!(
                 event["kind"].as_str(),
                 Some(
-                    "target-miss" | "media-withheld" | "label-provenance" | "interruption-rejected"
+                    "target-miss" | "media-withheld" | "label-provenance" | "interruption-rejected" | "press-retry"
                 )
-            ) || (event["kind"] == "metric"
+            ) || (event["kind"] == "timing"
+                && event["code"] == "CENTRE_COVERED"
+                && event.get("branch").is_some())
+                || (event["kind"] == "metric"
                 && matches!(
                     event["stage"].as_str(),
                     Some("native-reread" | "manifest-probe" | "dev-client-relaunch")
@@ -755,6 +810,50 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn press_retry_is_closed_and_reaches_the_no_input_sink() {
+        let event = json!({
+            "kind": "press-retry", "line": 1, "operationId": 1, "outcome": "passed-late",
+            "readsStarted": 3, "readsAdmitted": 2, "proofReads": 2, "screenChanged": true,
+            "targetChanged": false, "initialUnchanged": true, "initialDialog": false,
+            "readOverran": false, "confirmingRead": false, "firstDisposition": "possible",
+            "networkIdle": "unknown"
+        });
+        assert_eq!(clean(&event), Some(event.clone()));
+        let mut interrupted = event.clone();
+        interrupted["outcome"] = json!("dialog-interrupted");
+        interrupted["proofReads"] = json!(0);
+        assert_eq!(clean(&interrupted), Some(interrupted.clone()));
+        let mut confirmed = event.clone();
+        confirmed["confirmingRead"] = json!(true);
+        confirmed["readsStarted"] = json!(9);
+        confirmed["readsAdmitted"] = json!(9);
+        assert_eq!(clean(&confirmed), Some(confirmed.clone()));
+        let mut over = confirmed.clone();
+        over["readsStarted"] = json!(10);
+        assert_eq!(clean(&over), None);
+        let mut legacy = event.clone();
+        legacy.as_object_mut().unwrap().remove("confirmingRead");
+        assert_eq!(clean(&legacy), None);
+        for (key, value) in [
+            ("line", json!(0)), ("operationId", json!(0)), ("readsStarted", json!(1.5)),
+            ("readsStarted", json!(9)), ("readsAdmitted", json!(4)), ("proofReads", json!(1)),
+            ("initialDialog", json!("false")), ("outcome", json!("retry")), ("extra", json!("data")),
+            ("confirmingRead", json!("true")),
+        ] {
+            let mut invalid = event.clone();
+            invalid[key] = value;
+            assert_eq!(clean(&invalid), None);
+        }
+        let dir = std::env::temp_dir().join(format!("qaren-press-retry-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut sink = super::Sink::new(&dir.join("core.log"));
+        sink.accept(&event);
+        let text = std::fs::read_to_string(dir.join("core-diagnostics.jsonl")).unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(text.trim()).unwrap(), event);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn admission_metric_keeps_only_the_closed_blocked_words() {
         let mut event = json!({
             "kind": "metric", "stage": "admission", "edge": "point", "outcome": "failed", "at": 121500,
@@ -772,6 +871,39 @@ mod tests {
             json!({"kind": "metric", "stage": "settle", "edge": "end", "outcome": "ok", "at": 1});
         elsewhere["relaunchBlocked"] = "driver_busy".into();
         assert_eq!(clean(&elsewhere), None);
+    }
+
+    #[test]
+    fn ai796_centre_covered_facts_are_value_free_and_decision_scoped() {
+        let event = json!({
+            "kind": "timing", "stage": "decision", "code": "CENTRE_COVERED",
+            "line": 2, "at": 20, "acquisitionMs": 1, "observationAgeMs": 3,
+            "branch": "viewport", "viewportOutside": true,
+            "keyboardVisible": null, "centreInsideKeyboard": null
+        });
+        assert_eq!(clean(&event), Some(event.clone()));
+        for (key, wrong) in [
+            ("branch", json!("private-test-value")),
+            ("viewportOutside", json!("true")),
+            ("keyboardVisible", json!(0)),
+            ("centreInsideKeyboard", json!({"value": "private-test-value"})),
+            ("code", json!("ACCEPTED")),
+            ("stage", json!("dispatch")),
+            ("text", json!("private-test-value")),
+        ] {
+            let mut forged = event.clone();
+            forged[key] = wrong;
+            assert_eq!(clean(&forged), None, "accepted invalid {key}");
+        }
+        let dir = crate::test_tmp::TestDir::new("qaren-ai796-cover");
+        let mut sink = super::Sink::new(&dir.join("core.log"));
+        assert!(!dir.join("core-diagnostics.jsonl").exists());
+        sink.accept(&event);
+        let text = std::fs::read_to_string(dir.join("core-diagnostics.jsonl")).unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(text.trim()).unwrap(), event);
+        let mut partial = event;
+        partial.as_object_mut().unwrap().remove("branch");
+        assert_eq!(clean(&partial), None);
     }
 
     #[test]

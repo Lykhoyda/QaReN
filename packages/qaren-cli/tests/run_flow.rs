@@ -9,6 +9,8 @@ mod host_numbers;
 mod installed_app;
 #[path = "run_flow/non_development_notice.rs"]
 mod non_development_notice;
+#[path = "run_flow/own_runner_host.rs"]
+mod own_runner_host;
 use common::seed_cached_apk;
 use common::IosBuildRunner as MockRunner;
 
@@ -712,6 +714,60 @@ fn invalid_or_missing_workspace_refuses_before_boot_reset_or_any_command() {
                 FailureCode::ScenarioInvalid
             }
         );
+        assert!(mock.calls.is_empty());
+        assert!(!req.runs_root.exists());
+        assert!(!req.lock_root.exists());
+    }
+}
+
+#[test]
+fn a_misplaced_attach_limit_fails_before_the_node_check_and_the_receipt_states_the_key() {
+    // The last case also has no plan file: the config is refused before the plan is read.
+    for (platform, device, pr, plan) in [
+        (Platform::Ios, UDID, false, true),
+        (Platform::Android, "emulator-5554", false, true),
+        (Platform::Ios, UDID, true, true),
+        (Platform::Ios, UDID, false, false),
+    ] {
+        let (repo, app) = app_repo();
+        std::fs::write(
+            app.join(".qaren/config.yaml"),
+            "appId: com.rndevagent.testapp\ndevClientScheme: testapp\nattach_seconds: 4271\n",
+        )
+        .unwrap();
+        let mut req = request(&repo, &app, 30);
+        req.platform = platform;
+        req.device = Some(device.into());
+        if pr {
+            req.pr = Some(qaren::run::PrTarget { target: "1".into() });
+        }
+        if !plan {
+            req.plan_file = app.join("no-such-plan.md");
+        }
+        let mut mock = MockRunner::new();
+        let receipt = run(&mut mock, &req);
+        assert_eq!(receipt.verb, if pr { "pr" } else { "check" });
+        assert_eq!(receipt.result, ReceiptResult::Failed);
+        assert_eq!(receipt.phase, "config");
+        assert_eq!(receipt.run_id, "none");
+        let fix = "in the config file, correct what the detail identifies; this qaren reads, at the top level: appId, video, packageManager, registryAuthEnv, metroPort, ios, android, nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, depsCache, build, deadlines; under `ios:`: deviceType, runtime, build; under `ios:` then `build:`: workspace, scheme; under `android:`: avd; under `loginMarker:`: id, text; under `build:`: jobs, priority, arch; under `deadlines:`: install_deps_seconds, build_seconds, device_boot_seconds, manifest_warmup_seconds, attach_seconds; then run the same command again";
+        assert_eq!(receipt.next_action, fix);
+        let failure = receipt.failure.clone().unwrap();
+        assert_eq!(failure.code, FailureCode::ScenarioInvalid);
+        assert_eq!(failure.next_action.to_string(), fix);
+        assert_eq!(
+            failure.detail.to_string(),
+            format!(
+                "{} does not parse as check configuration: the top level has a key for `attach_seconds`, which is read only under `deadlines:`",
+                req.config_path.display()
+            )
+        );
+        // The temporary path carries numbers of its own; take it out before looking for the value.
+        let json = receipt
+            .to_json()
+            .replace(&repo.display().to_string(), "<repo>");
+        assert!(!json.contains("4271"), "{json}");
+        // Nothing scripted ran: no Node check, no pull-request lookup, no device command.
         assert!(mock.calls.is_empty());
         assert!(!req.runs_root.exists());
         assert!(!req.lock_root.exists());
@@ -3860,6 +3916,282 @@ fn a_blocked_runner_install_is_a_device_refusal_with_its_cause_and_next_step() {
 }
 
 #[test]
+fn a_play_protect_prompt_refusal_is_a_device_refusal_named_by_its_code_and_next_step() {
+    // The runner install is held inside session-open, so no `admitted` line precedes the result and
+    // no admission facts travel: the refusal keeps its own code, cause and next step.
+    let (repo, app) = app_repo();
+    let mut mock = MockRunner::new();
+    script_preflight(&mut mock, &repo);
+    script_provision(&mut mock);
+    script_drift_status(&mut mock);
+    script_host_probe(&mut mock, UDID, hosts_absent());
+    let refusal = serde_json::json!({
+        "verdict": "REFUSED",
+        "code": "ANDROID_PLAY_PROTECT_PROMPT",
+        "message": "a Google Play Protect prompt to send an app for a security check was in front while QaReN prepared its device runner, and Android waits for its answer; QaReN could not prove which control of the prompt is \"Don't send\" (another language, layout or kind of Play Protect prompt, or the device could not be read), so it pressed nothing"
+    });
+    mock.expect_spawn_piped(
+        "walk.js",
+        9000,
+        &format!("{}\n", envelope(2, "result", &refusal.to_string())),
+        Some(4),
+    );
+    script_core_identity(&mut mock);
+    script_teardown(&mut mock);
+
+    let receipt = run(&mut mock, &request(&repo, &app, 30));
+
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(failure.code, FailureCode::DeviceUnavailable);
+    assert_eq!(failure.subreason.as_deref(), Some("play-protect-prompt"));
+    assert_eq!(failure.phase, "prove");
+    assert!(
+        failure.detail.starts_with(
+            "ANDROID_PLAY_PROTECT_PROMPT: a Google Play Protect prompt to send an app for a security check was in front"
+        ),
+        "{}",
+        failure.detail
+    );
+    assert!(
+        !failure.detail.contains("CDP_NOT_CONNECTED"),
+        "{}",
+        failure.detail
+    );
+    assert_eq!(
+        failure.next_action,
+        "QaReN answers the Google Play Protect prompt that holds its runner install with \"Don't send\" only, and the detail says why it did not this time; re-run once; if it refuses again, report the code with the run id. QaReN never sends the app, presses no other control and changes no Play Protect setting"
+    );
+    assert_eq!(receipt.cleanup["device_lease"], "removed");
+    assert_eq!(mock.remaining(), 0);
+}
+
+// Teardown after a Metro exit: the drift report, the core group's inventory, then a Metro that cleanup
+// finds already gone (its launcher is an uncollected zombie with the recorded birth, the port is free, the
+// group is empty), so no signal is sent; last, the runner hosts on the leased simulator.
+fn script_teardown_after_metro_exit(mock: &mut MockRunner) {
+    script_drift_status(mock);
+    mock.expect_run("git", CmdOutput::success(&format!("{}\n", "b".repeat(40))));
+    mock.expect_run("git", CmdOutput::success(UNTRACKED_PLAN));
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+    // The launcher exited but is not collected yet: its row is a zombie with the recorded birth.
+    mock.expect_run("ps -p 6000 -o lstart=", CmdOutput::success(LSTART));
+    mock.expect_run("ps -p 6000 -o stat=", CmdOutput::success("Z"));
+    mock.expect_run("lsof", free_port());
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+    script_host_probe(mock, UDID, hosts_absent());
+}
+
+// F1 (AI-72): the core's connection to Metro's target list was refused; the run then proves its Metro gone
+// and names the refusal. The two answers of that proof are not commands, so the base behaviour runs the same
+// script to its receipt and fails there: CORE_REFUSED, "resolve the refusal, then re-run".
+// The facts are the ones the core row "without a count signal the request is unknown" prints for iOS (this
+// scripted run has no count files), with this request's 600 s walk budget less the core's reserve.
+// The later passes declare a runtime input whose value is a closed word of the receipt.
+#[test]
+fn a_refused_target_list_with_metro_gone_is_a_bundle_load_refusal_with_a_log_pointer() {
+    // The last pass is privacy mode (`video: strict`): the same receipt, the same closed words.
+    for (input, strict) in [
+        (None, false),
+        (Some("target_list_unreachable"), false),
+        (Some("metro_exited"), false),
+        (Some("inspect_metro_exit"), false),
+        (None, true),
+    ] {
+        let (repo, app) = app_repo();
+        if strict {
+            let config = app.join(".qaren").join("config.yaml");
+            let text = std::fs::read_to_string(&config).unwrap();
+            std::fs::write(&config, format!("{text}video: strict\n")).unwrap();
+        }
+        let mut mock = MockRunner::new();
+        // A line an app could print, kept in the Metro log: it must reach neither the receipt nor the record.
+        mock.metro_log = Some(format!("{}\n", common::canary::line()));
+        script_preflight(&mut mock, &repo);
+        script_provision(&mut mock);
+        script_drift_status(&mut mock);
+        script_host_probe(&mut mock, UDID, hosts_absent());
+        let facts = serde_json::json!({
+            "attempt": 1, "lastStarted": "attach", "lastCompleted": "none",
+            "inner": "target_list_unreachable", "relaunches": 0, "relaunchFailed": false,
+            "liveness": "alive", "bundleRequest": "unknown",
+            "elapsedMs": 42, "remainingMs": 598458, "budgetMs": 598500
+        });
+        let refusal = serde_json::json!({
+            "verdict": "REFUSED", "code": "CDP_NOT_CONNECTED",
+            "message": "cannot attach to the dev client through Metro 8791: Failed to list CDP targets on port 8791: fetch failed (observed attach: target_list_unreachable; app alive; bundle request unknown; host 1-minute load 1.0)",
+            "admission": facts
+        });
+        mock.expect_spawn_piped(
+            "walk.js",
+            9000,
+            &(envelope(2, "result", &refusal.to_string()) + "\n"),
+            Some(4),
+        );
+        script_core_identity(&mut mock);
+        // The proof, read once after the refusal: the launcher has exited and the port refuses a connection.
+        mock.exited_children.push((6000, 0));
+        mock.refusing_ports.push(8791);
+        script_teardown_after_metro_exit(&mut mock);
+
+        let req = request(&repo, &app, 30);
+        // The text a caller reads, printed inside the input scope as the CLI prints it.
+        let mut check = || {
+            let (receipt, events) = run_with_events(&mut mock, &req);
+            let json = receipt.to_json();
+            (receipt, events, json)
+        };
+        let (receipt, events, json) = match input {
+            Some(value) => {
+                let inputs = std::sync::Arc::new(qaren::redact::InputValues::from_entries([(
+                    std::ffi::OsString::from("QAREN_INPUT_STATE"),
+                    std::ffi::OsString::from(value),
+                )]));
+                qaren::redact::with_input_scope(inputs, check)
+            }
+            None => check(),
+        };
+
+        assert_eq!(mock.remaining(), 0, "{input:?} strict={strict}");
+        assert_eq!(receipt.result, ReceiptResult::Refused);
+        if strict {
+            assert_eq!(
+                receipt.outcomes.get("video_policy").map(String::as_str),
+                Some("strict"),
+                "privacy mode is on for this pass"
+            );
+        }
+        let printed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        // The code and the phase are closed words that no declared input can mask.
+        assert_eq!(printed["failure"]["code"], "BUNDLE_LOAD_FAILED", "{json}");
+        assert_eq!(printed["failure"]["phase"], "attach");
+        assert!(!json.contains("fetch failed"), "the generic message is gone: {json}");
+        assert!(printed["failure"].get("evidence").is_none(), "no log line is quoted");
+        let recovery = &printed["failure"]["recovery"];
+        assert_eq!(recovery["next_rung"], 1);
+        for flag in ["automatic", "destroys_state", "requires_user_ok"] {
+            assert_eq!(recovery[flag], false, "{flag}");
+        }
+        assert_eq!(recovery["ladder"].as_array().unwrap().len(), 5);
+        assert_eq!(mock.child_reads, [6000], "one look was enough");
+        assert!(
+            !mock.calls.iter().any(|spec| spec.program == "/bin/kill"),
+            "nothing is signalled"
+        );
+        let failed_attach = events
+            .iter()
+            .find(|e| {
+                e["event"] == "stage"
+                    && e["payload"]["name"] == "attach"
+                    && e["payload"]["state"] == "failed"
+            })
+            .expect("the attach stage fails");
+        assert_eq!(failed_attach["payload"]["code"], "BUNDLE_LOAD_FAILED");
+        let end = events.iter().find(|e| e["event"] == "end").unwrap();
+        assert_eq!(end["payload"]["failureCode"], "BUNDLE_LOAD_FAILED");
+        assert_eq!(end["payload"]["failurePhase"], "attach");
+        assert_eq!(receipt.cleanup["metro"], "absent");
+        assert_eq!(receipt.cleanup["device_lease"], "removed");
+        let ledger =
+            std::fs::read_to_string(req.runs_root.join(run_id()).join("ledger.json")).unwrap();
+        let saved: serde_json::Value = serde_json::from_str(&ledger).unwrap();
+        assert_eq!(saved["verdict"], "REFUSED");
+        match input {
+            None => {
+                assert_eq!(printed["next_action"], "inspect_metro_exit");
+                assert_eq!(recovery["cause"], "metro_exited");
+                assert_eq!(recovery["action"], "inspect_metro_exit");
+                assert_eq!(recovery["admission"], facts);
+                assert_eq!(
+                    printed["failure"]["log"]["file"],
+                    req.runs_root
+                        .join(run_id())
+                        .join("logs/metro.log")
+                        .display()
+                        .to_string()
+                );
+                let detail = printed["failure"]["detail"].as_str().unwrap();
+                assert!(
+                    detail.starts_with("metro_exited: before admission the core's connection to Metro's target list on port 8791 was refused; QaReN then found its Metro gone"),
+                    "{detail}"
+                );
+                assert!(saved["failure"]["seen"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("BUNDLE_LOAD_FAILED: metro_exited: "));
+                assert!(receipt.outcomes.get("metro_exit_check").is_none());
+                // The kept log holds the app's line; the receipt and the record point at it and hold none of it.
+                common::canary::assert_absent("receipt", &json);
+                common::canary::assert_absent("ledger", &ledger);
+                let kept = std::fs::read_to_string(
+                    req.runs_root.join(run_id()).join("logs/metro.log"),
+                )
+                .unwrap();
+                assert!(kept.contains(common::canary::VALUES[0]), "{kept}");
+            }
+            // A declared value is masked wherever it occurs, as for every admission cause today.
+            Some(value) => {
+                assert!(!json.contains(value), "{json}");
+                assert!(!ledger.contains(value), "{ledger}");
+                // The other closed words are still there; the declared one is masked like any other value.
+                if value != "metro_exited" {
+                    assert_eq!(recovery["cause"], "metro_exited");
+                }
+                if value != "inspect_metro_exit" {
+                    assert_eq!(printed["next_action"], "inspect_metro_exit");
+                }
+            }
+        }
+    }
+}
+
+// F3 (AI-72): the same refusal, but Metro is not proven gone (its launcher is not reported exited). The core's
+// refusal stands as it is today, and the receipt says in fixed words what the three looks found.
+// On the base behaviour there is no such note; a build that renames without proof fails at the code.
+#[test]
+fn a_refused_target_list_with_metro_not_proven_gone_keeps_the_refusal_and_says_what_was_found() {
+    let (repo, app) = app_repo();
+    let mut mock = MockRunner::new();
+    script_preflight(&mut mock, &repo);
+    script_provision(&mut mock);
+    script_drift_status(&mut mock);
+    script_host_probe(&mut mock, UDID, hosts_absent());
+    let refusal = serde_json::json!({
+        "verdict": "REFUSED", "code": "CDP_NOT_CONNECTED", "message": "admission refused",
+        "admission": {
+            "attempt": 1, "lastStarted": "attach", "lastCompleted": "none",
+            "inner": "target_list_unreachable", "relaunches": 0, "relaunchFailed": false,
+            "liveness": "alive", "bundleRequest": "unknown",
+            "elapsedMs": 42, "remainingMs": 598458, "budgetMs": 598500
+        }
+    });
+    mock.expect_spawn_piped(
+        "walk.js",
+        9000,
+        &(envelope(2, "result", &refusal.to_string()) + "\n"),
+        Some(4),
+    );
+    script_core_identity(&mut mock);
+    // The port refuses, but the kernel does not report the launcher as exited.
+    mock.refusing_ports.push(8791);
+    script_teardown(&mut mock);
+
+    let req = request(&repo, &app, 30);
+    let (receipt, _) = run_with_events(&mut mock, &req);
+
+    assert_eq!(mock.remaining(), 0);
+    assert_eq!(mock.child_reads, [6000, 6000, 6000], "three looks");
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(failure.code, FailureCode::CoreRefused);
+    assert!(failure.detail.starts_with("CDP_NOT_CONNECTED: "), "{}", failure.detail);
+    assert_eq!(
+        receipt.outcomes.get("metro_exit_check").map(String::as_str),
+        Some("not proven: launcher not known to have exited, port refused a connection")
+    );
+}
+
+#[test]
 fn a_child_refusal_is_a_typed_refusal_with_the_child_code() {
     for admitted in [false, true] {
         let (repo, app) = app_repo();
@@ -3965,7 +4297,10 @@ fn a_failed_ios_check_holds_metro_the_simulator_and_the_lease_for_inspection() {
 
     assert_eq!(receipt.result, ReceiptResult::Fail, "{:?}", receipt.failure);
     assert_eq!(mock.remaining(), 0, "{:?}", labels(&mock));
-    let release = format!("qaren cleanup {} releases it", run_id());
+    let release = format!(
+        "qaren cleanup {} can retry the release once the resources that gate the lease are accounted for",
+        run_id()
+    );
     assert_eq!(
         receipt.cleanup["metro"],
         format!("held: retained for inspection; {release}")
@@ -4050,6 +4385,46 @@ fn a_held_run_with_shutdown_on_exit_reports_its_owed_log_store_as_retained() {
     assert_eq!(end["payload"]["cleanup"]["simulator_log"], "unresolved");
     assert!(data.join("var/db/diagnostics/Persist/0.tracev3").is_file());
     assert!(!mock.calls.iter().any(|c| c.label == "simctl-shutdown"));
+}
+
+#[test]
+fn a_duplicate_id_wait_failure_from_the_core_reaches_the_receipt_with_its_inspect_recovery() {
+    let (repo, app) = app_repo();
+    let mut mock = MockRunner::new();
+    let suggestion = "Multiple captured elements carry the quoted testID (other at 0,0,402,874; other at 0,116,402,758). Give the intended view a unique testID and quote it in the Wait, or quote exact visible text that identifies it on this screen.";
+    let result = HELD_FAIL.replace(
+        r#""seen":"no Tasks","kind":"step"}"#,
+        &format!(
+            r#""seen":"target did not appear; 2 elements carry the identifier \"twin-screen\"","kind":"step","subreason":"duplicate-id","suggestion":"{suggestion}"}}"#
+        ),
+    );
+    script_held_result(&mut mock, &repo, &result, 1);
+
+    let (receipt, events) = run_with_events(&mut mock, &request(&repo, &app, 30));
+
+    assert_eq!(receipt.result, ReceiptResult::Fail, "{:?}", receipt.failure);
+    assert_eq!(mock.remaining(), 0, "{:?}", labels(&mock));
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(failure.code, FailureCode::PlanStepFailed);
+    assert_eq!(failure.step, Some(2));
+    assert_eq!(failure.subreason.as_deref(), Some("duplicate-id"));
+    assert_eq!(failure.suggestion.as_ref().unwrap().as_str(), suggestion);
+    assert!(
+        failure.next_action.starts_with(suggestion),
+        "{}",
+        failure.next_action
+    );
+    let wire = serde_json::to_value(&receipt).unwrap();
+    let recovery = &wire["failure"]["recovery"];
+    assert_eq!(recovery["reason"], "duplicate_wait_target");
+    assert_eq!(recovery["action"], "inspect_last_observed_screen");
+    assert_eq!(recovery["automatic"], false);
+    assert_eq!(recovery["destroys_state"], false);
+    let rungs = recovery["ladder"].as_array().unwrap();
+    assert_eq!(rungs.len(), 5);
+    assert!(rungs.iter().all(|rung| rung["applicable"] == false));
+    let end = events.iter().find(|e| e["event"] == "end").unwrap();
+    assert_eq!(end["payload"]["result"], "fail");
 }
 
 #[test]
@@ -4327,7 +4702,7 @@ fn status_reports_a_held_run_and_its_release_command() {
     assert!(receipt.held.is_some());
     assert!(
         receipt.next_action.ends_with(&format!(
-            "qaren cleanup {} --json to release Metro, the simulator and the device lease",
+            "qaren cleanup {} --json. It attempts to release this run's recorded resources; check the cleanup receipt for the result.",
             run_id()
         )),
         "{}",
@@ -4386,6 +4761,10 @@ fn every_core_refusal_code_ends_through_teardown() {
             "DEV_MENU_HIDE_UNVERIFIED_EVALUATE_FAILED",
             FailureCode::CoreRefused,
         ),
+        (
+            "DEV_MENU_HIDE_UNVERIFIED_NO_HIDE_METHOD",
+            FailureCode::CoreRefused,
+        ),
     ] {
         let (repo, app) = app_repo();
         let mut mock = MockRunner::new();
@@ -4396,11 +4775,19 @@ fn every_core_refusal_code_ends_through_teardown() {
         let refusal = serde_json::json!({
             "verdict": "REFUSED", "code": code, "message": "walk refused"
         });
-        let stdout = format!(
-            "{}\n{}\n",
-            envelope(2, "admitted", "{}"),
-            envelope(3, "result", &refusal.to_string())
-        );
+        let stdout = if code == "DEV_MENU_HIDE_UNVERIFIED_NO_HIDE_METHOD" {
+            format!(
+                "{}\n{}\n",
+                envelope(2, "row", &row(0, "step")),
+                envelope(3, "result", &refusal.to_string())
+            )
+        } else {
+            format!(
+                "{}\n{}\n",
+                envelope(2, "admitted", "{}"),
+                envelope(3, "result", &refusal.to_string())
+            )
+        };
         mock.expect_spawn_piped("walk.js", 9000, &stdout, Some(4));
         script_core_identity(&mut mock);
         script_teardown(&mut mock);
@@ -4415,6 +4802,8 @@ fn every_core_refusal_code_ends_through_teardown() {
                 "re-run once without --fresh-install or --restart-device; if build work is active, wait for it to finish first",
             "DEV_MENU_HIDE_UNVERIFIED_NOT_HIDDEN" | "DEV_MENU_HIDE_UNVERIFIED_EVALUATE_FAILED" =>
                 "re-run once without --fresh-install; if it persists, report the value-free refusal",
+            "DEV_MENU_HIDE_UNVERIFIED_NO_HIDE_METHOD" =>
+                "re-run once without --fresh-install or --restart-device; if it refuses again, open the app's dev menu on this install and switch the tools button off (it stays off), then re-run",
             _ => "resolve the refusal, then re-run",
         };
         assert_eq!(failure.next_action, expected_action, "{code}");
@@ -4433,6 +4822,91 @@ fn every_core_refusal_code_ends_through_teardown() {
             .position(|event| event["event"] == "end")
             .unwrap();
         assert!(cleanup < end, "{code}");
+        assert_eq!(mock.remaining(), 0, "{code}");
+    }
+}
+
+// AI-515: a walk-time runner-down refusal from the core child reaches the receipt with the ordered
+// recovery ladder naming QaReN's runner; an open-time runner-start refusal under the same code keeps
+// the generic next step.
+#[test]
+fn a_walk_time_runner_down_refusal_carries_the_recovery_ladder_on_the_receipt() {
+    let walk_time = "QaReN's own device runner stopped answering before this step sent anything, and QaReN could not bring it back; nothing was sent to the app, and neither the app nor the plan is the cause";
+    for (code, message, ladder, device_rung) in [
+        ("RN_FAST_RUNNER_DOWN", walk_time, true, "restart the simulator"),
+        ("RN_ANDROID_RUNNER_DOWN", walk_time, true, "restart it ("),
+        (
+            "RN_FAST_RUNNER_START_TIMEOUT",
+            "QaReN's own iOS runner did not finish starting; the app and the plan are not the cause. Start 1: XCTest had not started the runner's test after 30.0 s. QaReN did not start it again: the interrupted start had not exited 30.0 s after its interrupt.",
+            true,
+            "restart the simulator",
+        ),
+        (
+            "RN_FAST_RUNNER_START_TIMEOUT",
+            "[private output withheld]",
+            true,
+            "restart the simulator",
+        ),
+        (
+            "RN_FAST_RUNNER_DOWN",
+            "Failed to start device runner: iOS runner did not become ready",
+            false,
+            "",
+        ),
+        (
+            "RN_ANDROID_RUNNER_DOWN",
+            "Failed to start device runner: qaren-android-runner source build failed",
+            false,
+            "",
+        ),
+    ] {
+        let (repo, app) = app_repo();
+        let mut mock = MockRunner::new();
+        script_preflight(&mut mock, &repo);
+        script_provision(&mut mock);
+        script_drift_status(&mut mock);
+        script_host_probe(&mut mock, UDID, hosts_absent());
+        let refusal = serde_json::json!({ "verdict": "REFUSED", "code": code, "message": message });
+        let stdout = format!(
+            "{}\n{}\n",
+            envelope(2, "admitted", "{}"),
+            envelope(3, "result", &refusal.to_string())
+        );
+        mock.expect_spawn_piped("walk.js", 9000, &stdout, Some(4));
+        script_core_identity(&mut mock);
+        script_teardown(&mut mock);
+
+        let receipt = run(&mut mock, &request(&repo, &app, 30));
+        assert_eq!(receipt.result, ReceiptResult::Refused, "{code}");
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(failure.detail, format!("{code}: {message}"), "{code}");
+        let next = failure.next_action.as_str();
+        if ladder {
+            assert!(next.starts_with("QaReN's own"), "{code}: {next}");
+            let rungs = [
+                "re-run once",
+                device_rung,
+                "rebuilding the app does not help",
+                "qaren cleanup",
+            ];
+            let positions: Vec<usize> = rungs
+                .iter()
+                .map(|rung| {
+                    next.find(rung)
+                        .unwrap_or_else(|| panic!("{code}: missing {rung:?} in {next}"))
+                })
+                .collect();
+            assert!(positions.windows(2).all(|w| w[0] < w[1]), "{code}: {next}");
+            assert!(next.contains("ask the user first"), "{code}");
+            if code == "RN_FAST_RUNNER_START_TIMEOUT" {
+                assert_eq!(failure.code, FailureCode::CoreRefused, "{code}");
+                assert!(next.contains("deadlines.attach_seconds"), "{next}");
+                assert!(!next.contains("RN_FAST_RUNNER_READY_TIMEOUT_MS"), "{next}");
+            }
+        } else {
+            assert_eq!(next, "resolve the refusal, then re-run", "{code}");
+        }
+        assert_eq!(receipt.cleanup["device_lease"], "removed", "{code}");
         assert_eq!(mock.remaining(), 0, "{code}");
     }
 }
@@ -4952,8 +5426,25 @@ fn script_android_launch(mock: &mut MockRunner, no_pid_ticks: usize) {
     script_android_install_launch(mock, no_pid_ticks);
 }
 
+// The dev-client button is already off: the user read, one process read, one preference read, no write.
+fn script_android_dev_button_hidden(mock: &mut MockRunner) {
+    mock.expect_run("get-current-user", CmdOutput::success("0\n"));
+    mock.expect_run("shell pidof", CmdOutput::failed(1, ""));
+    mock.expect_run(
+        "run-as",
+        CmdOutput::success(
+            "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n    <boolean name=\"showFab\" value=\"false\" />\n</map>\n",
+        ),
+    );
+}
+
 fn script_android_install_launch(mock: &mut MockRunner, no_pid_ticks: usize) {
-    script_android_install_launch_probe(mock, no_pid_ticks, Some(CmdOutput::success("")));
+    script_android_install_launch_probe(
+        mock,
+        no_pid_ticks,
+        Some(CmdOutput::success("")),
+        script_android_dev_button_hidden,
+    );
 }
 
 // `probe` answers Metro's request probe before the manifest request; `None` when none is issued.
@@ -4961,6 +5452,7 @@ fn script_android_install_launch_probe(
     mock: &mut MockRunner,
     no_pid_ticks: usize,
     probe: Option<CmdOutput>,
+    dev_button: impl FnOnce(&mut MockRunner),
 ) {
     mock.expect_run(
         "install -r -d",
@@ -4988,6 +5480,7 @@ fn script_android_install_launch_probe(
         mock.expect_run("qaren-request-probe", probe);
     }
     mock.expect_run("expo-platform", CmdOutput::success(""));
+    dev_button(mock);
     mock.expect_run("am start", CmdOutput::success("Starting: Intent"));
     for _ in 0..no_pid_ticks {
         script_android_app_tick(mock, CmdOutput::failed(1, ""));
@@ -5160,6 +5653,9 @@ fn android_check_prebuilds_an_absent_android_dir_before_gradle() {
             "gradle-assemble",
             "adb-install",
             "adb-reverse",
+            "adb-devmenu-user",
+            "adb-devmenu-pidof",
+            "adb-devmenu-prefs-read",
             "adb-am-start",
         ],
     );
@@ -6827,6 +7323,490 @@ fn android_fresh_install_refuses_busy_or_unknown_admission_before_any_uninstall(
     }
 }
 
+// AI-511: a scan that keeps timing out refuses out of time after the scans the allowance holds. The check's own
+// teardown releases the lease and nothing is uninstalled; the advice and recovery are those of an unknown refusal.
+#[test]
+fn android_fresh_install_out_of_time_admission_releases_the_lease() {
+    let (repo, app) = app_repo();
+    let mut req = android_request(&repo, &app);
+    req.fresh_install = true;
+    let mut mock = android_mock();
+    script_android_preflight(&mut mock, &repo, ONE_EMULATOR, EMULATOR);
+    for _ in 0..53 {
+        mock.expect_run(
+            &format!("fresh-install-preflight.js --platform android --device {EMULATOR}"),
+            CmdOutput {
+                exit_code: Some(4),
+                stdout: serde_json::json!({
+                    "v": 1, "platform": "android", "deviceId": EMULATOR, "status": "unknown",
+                    "evidence": { "reason": "scan_timeout" }
+                })
+                .to_string(),
+                ..Default::default()
+            },
+        );
+    }
+
+    let receipt = run(&mut mock, &req);
+
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    assert_eq!(mock.remaining(), 0);
+    assert_eq!(receipt.cleanup["device_lease"], "removed");
+    assert!(receipt
+        .next_action
+        .starts_with("run qaren doctor; restore process observation"));
+    let failure = receipt.failure.unwrap();
+    assert!(failure.detail.contains("; attempts=53; scan_timeouts_ms=2000,4000,8000,16000,"));
+    assert_eq!(
+        (failure.phase.as_str(), failure.code),
+        ("fresh_install", FailureCode::FreshInstallAdmissionUnknown)
+    );
+    assert!(failure
+        .detail
+        .starts_with("the process-table read timed out before admission could prove the device clear; "));
+    let recovery = failure.build_recovery().unwrap();
+    assert_eq!(recovery.action, qaren::failure::RecoveryAction::RestoreProcessObservation);
+    assert!(!recovery.own_cleanup_required && recovery.own_run_id.is_none());
+    assert!(!adb_calls(&mock)
+        .iter()
+        .any(|c| c.contains("pm list packages") || c.contains("uninstall")));
+    let record = RunRecord::load(&req.runs_root, &run_id()).unwrap();
+    assert!(record.resources.fresh_install.is_none() && record.resources.lease.is_none());
+}
+
+// The same on a borrowed iOS simulator. Its record keeps the simulator's description, so the recovery names the
+// run's own cleanup, as it does for every other admission refusal of an iOS check; the lease is released.
+#[test]
+fn ios_fresh_install_out_of_time_admission_releases_the_lease() {
+    let (repo, app) = app_repo();
+    let mut mock = MockRunner::new();
+    script_preflight(&mut mock, &repo);
+    let answer = |reason: &str| CmdOutput {
+        exit_code: Some(4),
+        stdout: serde_json::json!({
+            "v": 1, "platform": "ios", "deviceId": UDID, "status": "unknown",
+            "evidence": { "reason": reason }
+        })
+        .to_string(),
+        ..Default::default()
+    };
+    for _ in 0..53 {
+        mock.expect_run("fresh-install-preflight.js", answer("scan_timeout"));
+    }
+    let mut req = request(&repo, &app, 30);
+    req.fresh_install = true;
+    let mut runner = LeaseObservedRunner {
+        mock,
+        repo: repo.to_path_buf(),
+        wire: None,
+        observed: Vec::new(),
+        expect_fresh_install: true,
+    };
+
+    let receipt = run(&mut runner, &req);
+
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    assert_eq!(runner.mock.remaining(), 0);
+    assert_eq!(runner.observed, vec!["fresh-install-admission"; 53]);
+    assert_eq!(receipt.cleanup["device_lease"], "removed");
+    assert!(receipt
+        .next_action
+        .starts_with("run qaren doctor; restore process observation"));
+    let failure = receipt.failure.unwrap();
+    assert_eq!(failure.code, FailureCode::FreshInstallAdmissionUnknown);
+    assert!(failure
+        .detail
+        .starts_with("the process-table read timed out before admission could prove the device clear; "));
+    let timed_out = failure.build_recovery().unwrap().clone();
+    assert_eq!(timed_out.action, qaren::failure::RecoveryAction::RestoreProcessObservation);
+    // The borrowed simulator's description stays in the record, so the recovery names this run's cleanup.
+    assert!(timed_out.own_cleanup_required);
+    assert_eq!(timed_out.own_run_id.as_deref(), Some(run_id().as_str()));
+    let record = RunRecord::load(&req.runs_root, &run_id()).unwrap();
+    assert_eq!(record.phase, Phase::Failed);
+    assert!(record.resources.lease.is_none());
+
+    // The recovery object is what a scan that failed for another reason gets on the same simulator.
+    let (repo, app) = app_repo();
+    let mut mock = MockRunner::new();
+    script_preflight(&mut mock, &repo);
+    mock.expect_run("fresh-install-preflight.js", answer("scan_failed"));
+    let mut req = request(&repo, &app, 30);
+    req.fresh_install = true;
+    let mut runner = LeaseObservedRunner {
+        mock,
+        repo: repo.to_path_buf(),
+        wire: None,
+        observed: Vec::new(),
+        expect_fresh_install: true,
+    };
+    let other = run(&mut runner, &req).failure.unwrap();
+    assert_eq!(&timed_out, other.build_recovery().unwrap());
+}
+
+// AI-469: a UI driver already on the device is found right after the lease, before dependencies and the build.
+fn driver_check_answer(platform: &str, status: &str, evidence: Option<serde_json::Value>) -> CmdOutput {
+    let device = if platform == "ios" { UDID } else { EMULATOR };
+    let mut answer = serde_json::json!({
+        "v": 1, "platform": platform, "deviceId": device, "check": "driver", "status": status
+    });
+    if let Some(evidence) = evidence {
+        answer["evidence"] = evidence;
+    }
+    CmdOutput {
+        exit_code: Some(if status == "clear" { 0 } else { 4 }),
+        stdout: answer.to_string(),
+        ..Default::default()
+    }
+}
+
+// The answer a real scanner gives for a driver on each platform: a host pid on iOS, none on Android.
+fn driver_found(platform: &str) -> CmdOutput {
+    driver_check_answer(
+        platform,
+        "busy",
+        Some(if platform == "ios" {
+            serde_json::json!({"reason": "driver_on_selected_device", "pid": 4242, "driver": "maestro_ios_runner"})
+        } else {
+            serde_json::json!({"reason": "driver_on_selected_device", "driver": "uiautomator"})
+        }),
+    )
+}
+
+fn script_driver_check(mock: &mut MockRunner, platform: &str, answer: CmdOutput) {
+    let device = if platform == "ios" { UDID } else { EMULATOR };
+    mock.expect_run(
+        &format!("fresh-install-preflight.js --platform {platform} --device {device} --check driver"),
+        answer,
+    );
+}
+
+// A plain check up to the held lease and the free Metro port: the driver check is the next command.
+fn driver_preflight_check(platform: &str) -> (RunRequest, MockRunner, common::TempRepo) {
+    let (repo, app) = app_repo();
+    if platform == "android" {
+        let req = android_request(&repo, &app);
+        let mut mock = android_mock();
+        script_android_preflight(&mut mock, &repo, ONE_EMULATOR, EMULATOR);
+        (req, mock, repo)
+    } else {
+        let mut mock = MockRunner::new();
+        script_preflight(&mut mock, &repo);
+        (request(&repo, &app, 30), mock, repo)
+    }
+}
+
+fn driver_check_scans(mock: &MockRunner) -> usize {
+    mock.calls.iter().filter(|c| c.label == "driver-preflight").count()
+}
+
+#[test]
+fn check_refuses_a_foreign_driver_before_dependencies_and_releases_the_lease() {
+    for (platform, opening) in [
+        (
+            "ios",
+            "a Maestro iOS UI-test runner (host process 4242) was found on the selected device before dependencies and no later scan proved it gone; driver=maestro_ios_runner; driver_pid=4242; scans=3; driver_scans=3; last_answer=driver; observed_ms=",
+        ),
+        (
+            "android",
+            "a UIAutomator process was found on the selected device before dependencies and no later scan proved it gone; driver=uiautomator; scans=3; driver_scans=3; last_answer=driver; observed_ms=",
+        ),
+    ] {
+        let (req, mut mock, repo) = driver_preflight_check(platform);
+        for _ in 0..3 {
+            script_driver_check(&mut mock, platform, driver_found(platform));
+        }
+        // On iOS every scan is dispatched while the saved record and the lock hold this run's lease.
+        let mut runner = LeaseObservedRunner {
+            mock,
+            repo: repo.to_path_buf(),
+            wire: None,
+            observed: Vec::new(),
+            expect_fresh_install: false,
+        };
+        let receipt = if platform == "ios" {
+            let receipt = run(&mut runner, &req);
+            assert_eq!(runner.observed, vec!["driver-preflight"; 3]);
+            receipt
+        } else {
+            run(&mut runner.mock, &req)
+        };
+        let mock = &runner.mock;
+
+        assert_eq!(receipt.result, ReceiptResult::Refused, "{platform}");
+        assert_eq!(mock.remaining(), 0);
+        assert_eq!(driver_check_scans(mock), 3);
+        let ran = labels(mock);
+        for later in ["pnpm-install", "expo-ios-build-help", "expo-run-ios", "metro", "core-walk", "fresh-install-admission"] {
+            assert!(!ran.iter().any(|l| l == later), "{platform}: {later} ran after the refusal");
+        }
+        assert_eq!(receipt.cleanup["device_lease"], "removed");
+        for stage in ["preflight", "deps", "plan", "build_and_ready", "walk"] {
+            assert!(!receipt.timings_ms.contains_key(stage), "{platform}: {stage} was timed");
+        }
+        assert!(!receipt.outcomes.contains_key("driver_preflight"));
+        assert_eq!(
+            receipt.next_action.as_str(),
+            "wait for the other automation session on this device to finish, then run the same command again; QaReN did not stop it and did not restart the device"
+        );
+        let failure = receipt.failure.unwrap();
+        assert_eq!(
+            (failure.phase.as_str(), failure.code, failure.subreason.as_deref()),
+            ("preflight", FailureCode::DeviceBusy, Some("foreign-driver"))
+        );
+        assert!(failure.detail.starts_with(opening), "{}", failure.detail);
+        let recovery = failure.build_recovery().unwrap();
+        assert_eq!(recovery.action, qaren::failure::RecoveryAction::WaitForOwner);
+        assert_eq!(recovery.next_rung, Some(0));
+        // As for every refusal at this point: an iOS record keeps the simulator's description, an emulator's nothing.
+        assert_eq!(recovery.own_cleanup_required, platform == "ios");
+        let record = RunRecord::load(&req.runs_root, &run_id()).unwrap();
+        assert_eq!(record.phase, Phase::Failed);
+        assert!(record.resources.lease.is_none());
+    }
+}
+
+#[test]
+fn check_goes_on_to_dependencies_when_the_driver_check_finds_no_driver() {
+    for platform in ["ios", "android"] {
+        let unknown = |reason: &str| {
+            driver_check_answer(platform, "unknown", Some(serde_json::json!({ "reason": reason })))
+        };
+        let cases: [(&str, Vec<CmdOutput>, &str, &str); 5] = [
+            ("clear", vec![driver_check_answer(platform, "clear", None)], "clear", "clear"),
+            (
+                "a driver that leaves",
+                vec![driver_found(platform), driver_check_answer(platform, "clear", None)],
+                "clear_after_recheck",
+                "clear",
+            ),
+            (
+                "identity unproven",
+                vec![unknown("driver_identity_unproven")],
+                "unproven",
+                "driver_identity_unproven",
+            ),
+            ("a read stopped for time", vec![unknown("scan_timeout")], "unproven", "scan_timeout"),
+            // A fixture that scripts no scan gets the mock's failed command.
+            ("not scripted", vec![], "unproven", "invalid_response"),
+        ];
+        for (case, answers, result, last) in cases {
+            let (req, mut mock, _repo) = driver_preflight_check(platform);
+            let scans = answers.len();
+            for answer in answers {
+                script_driver_check(&mut mock, platform, answer);
+            }
+            mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::failed(1, "fixture stop"));
+
+            let receipt = run(&mut mock, &req);
+
+            assert_eq!(mock.remaining(), 0, "{platform} {case}");
+            assert_eq!(receipt.failure.as_ref().unwrap().code, FailureCode::DepsInstallFailed, "{platform} {case}");
+            assert_eq!(receipt.outcomes["driver_preflight"], result, "{platform} {case}");
+            let detail = &receipt.outcomes["driver_preflight_detail"];
+            assert!(detail.starts_with("scans=1; ") || detail.starts_with("scans=2; "), "{detail}");
+            assert!(detail.ends_with(&format!("; last_answer={last}")), "{platform} {case}: {detail}");
+            assert_eq!(driver_check_scans(&mock), scans, "{platform} {case}");
+            if scans > 0 {
+                assert_subsequence(&labels(&mock), &["driver-preflight", "pnpm-install"]);
+            }
+            assert!(receipt.timings_ms.contains_key("preflight"));
+            assert_eq!(receipt.cleanup["device_lease"], "removed");
+        }
+    }
+}
+
+#[test]
+fn a_check_cancelled_between_two_driver_scans_ends_cancelled_and_releases_the_lease() {
+    for platform in ["ios", "android"] {
+        let (req, mut mock, _repo) = driver_preflight_check(platform);
+        script_driver_check(&mut mock, platform, driver_found(platform));
+        // The signal arrives during the two-second pause; no second scan is dispatched.
+        mock.cancel_at_ms = Some((mock.now_epoch_ms() + 1_000, "SIGINT".into()));
+
+        let receipt = run(&mut mock, &req);
+
+        assert_eq!(mock.remaining(), 0, "{platform}");
+        assert_eq!(driver_check_scans(&mock), 1);
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!((failure.phase.as_str(), failure.code), ("preflight", FailureCode::RunCancelled));
+        assert!(failure.subreason.is_none());
+        assert!(!labels(&mock).iter().any(|l| l == "pnpm-install"));
+        assert_eq!(receipt.cleanup["device_lease"], "removed");
+        let record = RunRecord::load(&req.runs_root, &run_id()).unwrap();
+        assert!(record.resources.lease.is_none());
+    }
+}
+
+#[test]
+fn a_run_with_its_own_strict_admission_makes_no_driver_check() {
+    let strict_unknown = |platform: &str, device: &str| CmdOutput {
+        exit_code: Some(4),
+        stdout: serde_json::json!({"v": 1, "platform": platform, "deviceId": device, "status": "unknown"})
+            .to_string(),
+        ..Default::default()
+    };
+    // (platform, fresh install, boot, restart, shutdown on exit)
+    for (platform, fresh, boot, restart, shutdown) in [
+        ("ios", true, false, false, false),
+        ("ios", false, true, false, false),
+        ("ios", false, false, true, false),
+        ("ios", false, false, false, true),
+        ("android", true, false, false, false),
+    ] {
+        let (repo, app) = app_repo();
+        let (mut req, mut mock) = if platform == "android" {
+            let mut mock = android_mock();
+            script_android_preflight(&mut mock, &repo, ONE_EMULATOR, EMULATOR);
+            (android_request(&repo, &app), mock)
+        } else {
+            let mut mock = MockRunner::new();
+            if boot || restart || shutdown {
+                script_preflight_inventory(
+                    &mut mock,
+                    &repo,
+                    "simctl list devices -j",
+                    &available_inventory(if boot { "Shutdown" } else { "Booted" }),
+                );
+            } else {
+                script_preflight(&mut mock, &repo);
+            }
+            (request(&repo, &app, 30), mock)
+        };
+        let device = if platform == "ios" { UDID } else { EMULATOR };
+        mock.expect_run(
+            &format!("fresh-install-preflight.js --platform {platform} --device {device}"),
+            strict_unknown(platform, device),
+        );
+        req.fresh_install = fresh;
+        req.boot_device = boot;
+        req.restart_device = restart;
+        req.shutdown_device_on_exit = shutdown;
+        if boot || restart || shutdown {
+            req.device = Some(UDID.to_string());
+        }
+
+        let receipt = run(&mut mock, &req);
+
+        let flags = format!("{platform} fresh={fresh} boot={boot} restart={restart} shutdown={shutdown}");
+        assert_eq!(mock.remaining(), 0, "{flags}");
+        assert_eq!(driver_check_scans(&mock), 0, "{flags}");
+        assert_eq!(labels(&mock).iter().filter(|l| *l == "fresh-install-admission").count(), 1, "{flags}");
+        assert!(!mock.calls.iter().any(|c| c.args.iter().any(|a| a == "--check")), "{flags}");
+        assert!(!receipt.outcomes.contains_key("driver_preflight"), "{flags}");
+        let failure = receipt.failure.unwrap();
+        assert_eq!(
+            (failure.phase.as_str(), failure.code),
+            ("fresh_install", FailureCode::FreshInstallAdmissionUnknown),
+            "{flags}"
+        );
+    }
+}
+
+// AI-469: on a USB phone every driver scan is dispatched while the run holds both the lease and the phone's claim.
+struct ClaimObservedRunner {
+    mock: MockRunner,
+    runs: PathBuf,
+    claims: Vec<PathBuf>,
+}
+
+impl Runner for ClaimObservedRunner {
+    fn env_var(&self, name: &str) -> Option<String> {
+        self.mock.env_var(name)
+    }
+    fn env_names(&self) -> Vec<String> {
+        self.mock.env_names()
+    }
+    fn adb_server_absent(&self, port: u16) -> bool {
+        self.mock.adb_server_absent(port)
+    }
+    fn adb_server_version(&self, port: u16) -> Result<u32, String> {
+        self.mock.adb_server_version(port)
+    }
+    fn adb_server_devices(&self, port: u16) -> Result<String, String> {
+        self.mock.adb_server_devices(port)
+    }
+    fn execute(&mut self, spec: &CmdSpec, interruptible: bool) -> CmdOutput {
+        if spec.label == "driver-preflight" {
+            let record = RunRecord::load(&self.runs, &run_id()).unwrap();
+            let lease = record.resources.lease.as_ref().expect("lease held at the driver check");
+            assert_eq!(qaren::buildplan::read_holder(&lease.lock_dir).unwrap().run_id, run_id());
+            let usb = record.resources.usb_device.as_ref().expect("phone claimed before the driver check");
+            assert_eq!(qaren::buildplan::read_holder(&usb.lock_dir).unwrap().run_id, run_id());
+            self.claims.push(usb.lock_dir.clone());
+        }
+        self.mock.execute(spec, interruptible)
+    }
+    fn execute_private(
+        &mut self,
+        spec: &CmdSpec,
+        input: &[u8],
+        interruptible: bool,
+    ) -> qaren::exec::PrivateOutput {
+        self.mock.execute_private(spec, input, interruptible)
+    }
+    fn spawn_group_unchecked(&mut self, spec: &CmdSpec, log: &Path) -> std::io::Result<Spawned> {
+        self.mock.spawn_group_unchecked(spec, log)
+    }
+    fn spawn_piped_unchecked(&mut self, spec: &CmdSpec, log: &Path) -> std::io::Result<PipedChild> {
+        self.mock.spawn_piped_unchecked(spec, log)
+    }
+    fn sleep(&mut self, duration: std::time::Duration) {
+        self.mock.sleep(duration);
+    }
+    fn log_lines(&mut self, log: &std::path::Path) -> Option<u64> {
+        self.mock.log_lines(log)
+    }
+    fn now_epoch_ms(&self) -> u64 {
+        self.mock.now_epoch_ms()
+    }
+    fn commands_executed(&self) -> u64 {
+        self.mock.commands_executed()
+    }
+    fn cancellation(&self) -> Option<String> {
+        self.mock.cancellation()
+    }
+}
+
+#[test]
+fn a_phone_check_scans_under_its_lease_and_claim_and_releases_both_on_refusal() {
+    let (repo, app) = app_repo();
+    let req = android_request(&repo, &app);
+    let mut mock = android_mock();
+    android_until_borrow(&repo, &mut mock);
+    script_phone_borrow(&mut mock, PHONE_BESIDE_OFFLINE_EMULATOR);
+    script_android_after_borrow(&mut mock, &repo);
+    for _ in 0..3 {
+        mock.expect_run(
+            &format!("fresh-install-preflight.js --platform android --device {PHONE} --check driver"),
+            CmdOutput {
+                exit_code: Some(4),
+                stdout: serde_json::json!({
+                    "v": 1, "platform": "android", "deviceId": PHONE, "check": "driver", "status": "busy",
+                    "evidence": {"reason": "driver_on_selected_device", "driver": "uiautomator"}
+                })
+                .to_string(),
+                ..Default::default()
+            },
+        );
+    }
+    let mut runner = ClaimObservedRunner { mock, runs: req.runs_root.clone(), claims: Vec::new() };
+
+    let receipt = run(&mut runner, &req);
+
+    assert_eq!(runner.mock.remaining(), 0, "{:?}", labels(&runner.mock));
+    assert_eq!(runner.claims.len(), 3);
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(
+        (failure.phase.as_str(), failure.code, failure.subreason.as_deref()),
+        ("preflight", FailureCode::DeviceBusy, Some("foreign-driver"))
+    );
+    assert_eq!(receipt.cleanup["device_lease"], "removed");
+    assert!(qaren::buildplan::read_holder(&runner.claims[0]).is_none(), "the phone claim was released");
+    let record = RunRecord::load(&req.runs_root, &run_id()).unwrap();
+    assert!(record.resources.lease.is_none());
+}
+
 #[test]
 fn android_fresh_install_failures_use_the_ios_reset_codes() {
     let failed_list = CmdOutput::failed(1, "error: device offline");
@@ -7165,7 +8145,10 @@ impl LeaseObservedRunner {
         if spec.label == "host-sample" {
             return;
         }
-        if spec.label != "fresh-install-admission" && self.wire.is_none() {
+        // AI-469: the check before dependencies is dispatched under the durable lease too.
+        if !matches!(spec.label.as_str(), "fresh-install-admission" | "driver-preflight")
+            && self.wire.is_none()
+        {
             return;
         }
         let record = RunRecord::load(&self.repo.join("runs"), &run_id()).unwrap();
@@ -8407,8 +9390,13 @@ fn boot_device_admission_boot_readback_and_walk_share_a_durable_borrowed_lease()
             if fresh {
                 phases.extend(["simctl-listapps", "simctl-uninstall", "simctl-listapps"]);
             }
-            phases.extend(["expo-run-ios", "metro-status", "core-walk", "kill-group"]);
+            // AI-468: also with a lifecycle flag and --fresh-install, one driver check right before the walk.
+            phases.extend(["expo-run-ios", "metro-status", "driver-attach-check", "core-walk", "kill-group"]);
             assert_subsequence(&runner.observed, &phases);
+            assert_eq!(
+                runner.observed.iter().filter(|l| *l == "driver-attach-check").count(),
+                1
+            );
             for spec in &runner.mock.calls {
                 assert!(!spec.rendered().contains(OTHER_UDID));
                 assert!(!matches!(
@@ -8668,8 +9656,13 @@ fn restart_device_shuts_down_boots_reads_back_and_walks_under_a_durable_borrowed
             if fresh {
                 phases.extend(["simctl-listapps", "simctl-uninstall", "simctl-listapps"]);
             }
-            phases.extend(["expo-run-ios", "metro-status", "core-walk", "kill-group"]);
+            // AI-468: also with a lifecycle flag and --fresh-install, one driver check right before the walk.
+            phases.extend(["expo-run-ios", "metro-status", "driver-attach-check", "core-walk", "kill-group"]);
             assert_subsequence(&runner.observed, &phases);
+            assert_eq!(
+                runner.observed.iter().filter(|l| *l == "driver-attach-check").count(),
+                1
+            );
             assert_eq!(
                 runner
                     .observed
@@ -10023,6 +11016,46 @@ fn a_pr_record_keeps_divergent_ordinary_value_verdicts_and_no_config_path() {
         std::fs::remove_dir_all(repo).unwrap();
     }
 }
+
+// AI-469: `qaren pr` makes the same check, after its worktree exists and the lease is held.
+#[test]
+fn pr_refuses_a_foreign_driver_before_dependencies_and_removes_its_worktree() {
+    let (repo, app) = app_repo();
+    let mut req = pr_request(&repo, &app);
+    req.runs_root = repo.join(".qaren/runs");
+    let wt = req.runs_root.join(run_id()).join("wt");
+    let mut runner = PrRunner {
+        inner: MockRunner::new(),
+        app: app.clone(),
+        recorder_persisted_before_spawn: None,
+        fail_core_spawn: false,
+        planted_worktree_config: None,
+        worktree_config_planted: false,
+        fail_host_checkpoint: false,
+    };
+    let mock = &mut runner.inner;
+    script_pr_preflight(mock, &repo, &wt);
+    for _ in 0..3 {
+        script_driver_check(mock, "ios", driver_found("ios"));
+    }
+    mock.expect_run("du -sk", CmdOutput::success("4\n"));
+    mock.expect_run("worktree remove --force", CmdOutput::success(""));
+
+    let receipt = run(&mut runner, &req);
+
+    assert_eq!(runner.inner.remaining(), 0, "{:?}", labels(&runner.inner));
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    assert_eq!(driver_check_scans(&runner.inner), 3);
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(
+        (failure.phase.as_str(), failure.code, failure.subreason.as_deref()),
+        ("preflight", FailureCode::DeviceBusy, Some("foreign-driver"))
+    );
+    assert!(!labels(&runner.inner).iter().any(|l| l == "pnpm-install"));
+    assert_eq!(receipt.cleanup["device_lease"], "removed");
+    assert!(receipt.cleanup["pr_worktree"].starts_with("removed"), "{:?}", receipt.cleanup);
+}
+
 #[test]
 fn recording_start_failures_remain_failed_through_cleanup_and_the_viewer() {
     for retained in [false, true] {
@@ -13162,6 +14195,7 @@ fn script_android_pr_ready(mock: &mut MockRunner) {
     mock.expect_run("curl", CmdOutput::success("packager-status:running"));
     mock.expect_run("qaren-request-probe", CmdOutput::success(""));
     mock.expect_run("expo-platform", CmdOutput::success(""));
+    script_android_dev_button_hidden(mock);
     mock.expect_run("am start", CmdOutput::success("Starting: Intent"));
     mock.expect_run("ps", CmdOutput::success(&format!("{LSTART}\n")));
     mock.expect_run("ps", CmdOutput::success("S\n"));
@@ -14906,7 +15940,10 @@ fn a_failed_recorded_ios_check_stops_the_recorder_before_holding() {
     assert_eq!(receipt.result, ReceiptResult::Fail, "{:?}", receipt.failure);
     assert_eq!(mock.remaining(), 0, "{:?}", labels(&mock));
     assert_subsequence(&labels(&mock), &["core-walk", "recorder-interrupt"]);
-    let release = format!("qaren cleanup {} releases it", run_id());
+    let release = format!(
+        "qaren cleanup {} can retry the release once the resources that gate the lease are accounted for",
+        run_id()
+    );
     assert_eq!(receipt.cleanup["recorder"], "removed");
     assert_eq!(
         receipt.cleanup["metro"],
@@ -15422,7 +16459,7 @@ fn android_check_passes_its_own_launch_url_to_the_core() {
     let request: serde_json::Value = serde_json::from_str(mock.piped_stdin_text(0).trim()).unwrap();
     assert_eq!(
         request["payload"]["target"]["androidLaunchUrl"],
-        "rndatest://expo-development-client/?url=http%3A%2F%2F127.0.0.1%3A8791%2F%3FdisableOnboarding%3D1"
+        "rndatest://expo-development-client/?url=http%3A%2F%2F127.0.0.1%3A8791%2F%3FdisableOnboarding%3D1&disableFab=1&__expo_disable_fab=1&__expo_disable_auto_launch=1"
     );
 }
 
@@ -15446,6 +16483,7 @@ fn android_request_probe_runs_only_with_fifteen_seconds_of_warm_up_left() {
                 duration_ms: 5_000,
                 ..Default::default()
             }),
+            |_| {},
         );
         script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
         script_android_walk_release(&mut mock, false);
@@ -15454,6 +16492,10 @@ fn android_request_probe_runs_only_with_fifteen_seconds_of_warm_up_left() {
 
         assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
         assert_eq!(mock.remaining(), 0);
+        assert_eq!(
+            receipt.outcomes.get("dev_menu_defaults").map(String::as_str),
+            Some("unconfirmed (budget)")
+        );
         let labels = labels(&mock);
         let probes: Vec<_> = mock
             .calls
@@ -15485,6 +16527,331 @@ fn android_request_probe_runs_only_with_fifteen_seconds_of_warm_up_left() {
         assert!(!labels
             .iter()
             .any(|label| label.contains("watchman") || label.contains("volume")));
+    }
+}
+
+fn android_private_inputs_without_devmenu() -> usize {
+    let (req, mut mock, _repo) = android_reuse_check();
+    script_lock_read(&mut mock, POWER, WINDOW_POLICY);
+    script_android_install_launch_probe(&mut mock, 0, Some(CmdOutput::success("")), |mock| {
+        mock.expect_run("get-current-user", CmdOutput::success("10\n"));
+    });
+    script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
+    script_android_walk_release(&mut mock, false);
+    let receipt = run(&mut mock, &req);
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    mock.private_inputs.len()
+}
+
+#[test]
+fn android_check_writes_and_reads_back_dev_menu_preferences_before_start() {
+    let written = "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n    <boolean name=\"showFab\" value=\"false\" />\n</map>\n";
+    assert_eq!(written.len(), 115);
+    let baseline = android_private_inputs_without_devmenu();
+
+    let (req, mut mock, _repo) = android_reuse_check();
+    script_lock_read(&mut mock, POWER, WINDOW_POLICY);
+    script_android_install_launch_probe(&mut mock, 0, Some(CmdOutput::success("")), |mock| {
+        mock.expect_run("get-current-user", CmdOutput::success("0\n"));
+        mock.expect_run("shell pidof", CmdOutput::failed(1, ""));
+        mock.expect_run("run-as", CmdOutput::failed(3, ""));
+        mock.expect_run("shell pidof", CmdOutput::failed(1, ""));
+        mock.expect_run("run-as", CmdOutput::success(""));
+        mock.expect_run("run-as", CmdOutput::success(written));
+        mock.expect_run("shell pidof", CmdOutput::failed(1, ""));
+    });
+    script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
+    script_android_walk_release(&mut mock, false);
+
+    let receipt = run(&mut mock, &req);
+
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    assert_eq!(mock.remaining(), 0);
+    let labels = labels(&mock);
+    assert_subsequence(
+        &labels,
+        &[
+            "adb-install",
+            "adb-devmenu-user",
+            "adb-devmenu-pidof",
+            "adb-devmenu-prefs-read",
+            "adb-devmenu-pidof",
+            "adb-devmenu-prefs-write",
+            "adb-devmenu-prefs-read",
+            "adb-devmenu-pidof",
+            "adb-am-start",
+        ],
+    );
+    let am_start = labels.iter().position(|l| l == "adb-am-start").unwrap();
+    assert_eq!(
+        &labels[am_start - 7..=am_start],
+        &[
+            "adb-devmenu-user",
+            "adb-devmenu-pidof",
+            "adb-devmenu-prefs-read",
+            "adb-devmenu-pidof",
+            "adb-devmenu-prefs-write",
+            "adb-devmenu-prefs-read",
+            "adb-devmenu-pidof",
+            "adb-am-start",
+        ]
+    );
+    assert_eq!(mock.private_inputs.len(), baseline + 3);
+    assert_eq!(
+        &mock.private_inputs[baseline..],
+        &[
+            Vec::<u8>::new(),
+            written.as_bytes().to_vec(),
+            Vec::<u8>::new(),
+        ]
+    );
+    let write = mock
+        .calls
+        .iter()
+        .find(|c| c.label == "adb-devmenu-prefs-write")
+        .unwrap();
+    assert!(write.rendered().contains("-eq 115"), "{}", write.rendered());
+    assert!(
+        !receipt.outcomes.contains_key("dev_menu_defaults"),
+        "{:?}",
+        receipt.outcomes
+    );
+}
+
+#[test]
+fn android_check_records_unconfirmed_read_and_continues_launch() {
+    for (case, read_output) in [
+        (
+            "not-debuggable",
+            CmdOutput::failed(1, "run-as: package not debuggable\n"),
+        ),
+        ("not-regular-file", CmdOutput::failed(4, "")),
+    ] {
+        let (req, mut mock, _repo) = android_reuse_check();
+        script_lock_read(&mut mock, POWER, WINDOW_POLICY);
+        script_android_install_launch_probe(&mut mock, 0, Some(CmdOutput::success("")), |mock| {
+            mock.expect_run("get-current-user", CmdOutput::success("0\n"));
+            mock.expect_run("shell pidof", CmdOutput::failed(1, ""));
+            mock.expect_run("run-as", read_output);
+        });
+        script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
+        script_android_walk_release(&mut mock, false);
+
+        let receipt = run(&mut mock, &req);
+
+        assert_eq!(
+            receipt.result,
+            ReceiptResult::Pass,
+            "{case}: {:?}",
+            receipt.failure
+        );
+        assert_eq!(mock.remaining(), 0, "{case}");
+        let devmenu: Vec<&str> = mock
+            .calls
+            .iter()
+            .filter(|c| c.label.starts_with("adb-devmenu-"))
+            .map(|c| c.label.as_str())
+            .collect();
+        assert_eq!(
+            devmenu,
+            [
+                "adb-devmenu-user",
+                "adb-devmenu-pidof",
+                "adb-devmenu-prefs-read"
+            ],
+            "{case}"
+        );
+        assert!(
+            mock.calls.iter().any(|c| c.label == "adb-am-start"),
+            "{case}"
+        );
+        assert_eq!(
+            receipt.outcomes.get("dev_menu_defaults").map(String::as_str),
+            Some("unconfirmed (read)"),
+            "{case}"
+        );
+        assert!(
+            !mock.private_inputs.iter().any(|b| b.starts_with(b"<?xml")),
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn android_check_dev_menu_preference_guards_record_unconfirmed_notes_without_failing() {
+    let prefs_false = "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n    <boolean name=\"showFab\" value=\"false\" />\n</map>\n";
+    let prefs_true = "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n    <boolean name=\"showFab\" value=\"true\" />\n</map>\n";
+    let prefs_with_string = "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n    <string name=\"other\">value</string>\n    <boolean name=\"showFab\" value=\"true\" />\n</map>\n";
+    let timed_out = || CmdOutput {
+        timed_out: true,
+        duration_ms: 10_000,
+        ..Default::default()
+    };
+
+    type Case<'a> = (&'a str, Option<&'a str>, bool, Box<dyn FnOnce(&mut MockRunner) + 'a>);
+    let cases: Vec<Case<'_>> = vec![
+        (
+            "first-pidof-running",
+            Some("unconfirmed (app running)"),
+            false,
+            Box::new(|mock| {
+                mock.expect_run("get-current-user", CmdOutput::success("0\n"));
+                mock.expect_run("shell pidof", CmdOutput::success("4242\n"));
+            }),
+        ),
+        (
+            "first-pidof-unreadable",
+            Some("unconfirmed (process unreadable)"),
+            false,
+            Box::new(|mock| {
+                mock.expect_run("get-current-user", CmdOutput::success("0\n"));
+                mock.expect_run("shell pidof", CmdOutput::failed(1, "error: device offline\n"));
+            }),
+        ),
+        (
+            "second-pidof-running",
+            Some("unconfirmed (app running)"),
+            false,
+            Box::new(|mock| {
+                mock.expect_run("get-current-user", CmdOutput::success("0\n"));
+                mock.expect_run("shell pidof", CmdOutput::failed(1, ""));
+                mock.expect_run("run-as", CmdOutput::success(prefs_true));
+                mock.expect_run("shell pidof", CmdOutput::success("4242\n"));
+            }),
+        ),
+        (
+            "string-entry-in-file",
+            Some("unconfirmed (file)"),
+            false,
+            Box::new(|mock| {
+                mock.expect_run("get-current-user", CmdOutput::success("0\n"));
+                mock.expect_run("shell pidof", CmdOutput::failed(1, ""));
+                mock.expect_run("run-as", CmdOutput::success(prefs_with_string));
+            }),
+        ),
+        (
+            "sentinel-text-is-not-absent",
+            Some("unconfirmed (file)"),
+            false,
+            Box::new(|mock| {
+                mock.expect_run("get-current-user", CmdOutput::success("0\n"));
+                mock.expect_run("shell pidof", CmdOutput::failed(1, ""));
+                mock.expect_run("run-as", CmdOutput::success("QAREN_NO_DEVMENU_PREFS\n"));
+            }),
+        ),
+        (
+            "write-timeout-confirmed-by-readback",
+            None,
+            true,
+            Box::new(|mock| {
+                mock.expect_run("get-current-user", CmdOutput::success("0\n"));
+                mock.expect_run("shell pidof", CmdOutput::failed(1, ""));
+                mock.expect_run("run-as", CmdOutput::success(prefs_true));
+                mock.expect_run("shell pidof", CmdOutput::failed(1, ""));
+                mock.expect_run("run-as", timed_out());
+                mock.expect_run("run-as", CmdOutput::success(prefs_false));
+                mock.expect_run("shell pidof", CmdOutput::failed(1, ""));
+            }),
+        ),
+        (
+            "write-ok-readback-still-true",
+            Some("unconfirmed (readback)"),
+            true,
+            Box::new(|mock| {
+                mock.expect_run("get-current-user", CmdOutput::success("0\n"));
+                mock.expect_run("shell pidof", CmdOutput::failed(1, ""));
+                mock.expect_run("run-as", CmdOutput::success(prefs_true));
+                mock.expect_run("shell pidof", CmdOutput::failed(1, ""));
+                mock.expect_run("run-as", CmdOutput::success(""));
+                mock.expect_run("run-as", CmdOutput::success(prefs_true));
+            }),
+        ),
+        (
+            "write-timeout-readback-still-true",
+            Some("unconfirmed (write)"),
+            true,
+            Box::new(|mock| {
+                mock.expect_run("get-current-user", CmdOutput::success("0\n"));
+                mock.expect_run("shell pidof", CmdOutput::failed(1, ""));
+                mock.expect_run("run-as", CmdOutput::success(prefs_true));
+                mock.expect_run("shell pidof", CmdOutput::failed(1, ""));
+                mock.expect_run("run-as", timed_out());
+                mock.expect_run("run-as", CmdOutput::success(prefs_true));
+            }),
+        ),
+        (
+            "secondary-user-10",
+            Some("unconfirmed (user)"),
+            false,
+            Box::new(|mock| {
+                mock.expect_run("get-current-user", CmdOutput::success("10\n"));
+            }),
+        ),
+        (
+            "backup-file-present",
+            Some("unconfirmed (backup)"),
+            false,
+            Box::new(|mock| {
+                mock.expect_run("get-current-user", CmdOutput::success("0\n"));
+                mock.expect_run("shell pidof", CmdOutput::failed(1, ""));
+                mock.expect_run("run-as", CmdOutput::failed(5, ""));
+            }),
+        ),
+        (
+            "third-pidof-running-after-readback",
+            Some("unconfirmed (app running)"),
+            true,
+            Box::new(|mock| {
+                mock.expect_run("get-current-user", CmdOutput::success("0\n"));
+                mock.expect_run("shell pidof", CmdOutput::failed(1, ""));
+                mock.expect_run("run-as", CmdOutput::success(prefs_true));
+                mock.expect_run("shell pidof", CmdOutput::failed(1, ""));
+                mock.expect_run("run-as", CmdOutput::success(""));
+                mock.expect_run("run-as", CmdOutput::success(prefs_false));
+                mock.expect_run("shell pidof", CmdOutput::success("4242\n"));
+            }),
+        ),
+    ];
+
+    let baseline = android_private_inputs_without_devmenu();
+    for (case, expected_note, expects_write, script) in cases {
+        let (req, mut mock, _repo) = android_reuse_check();
+        script_lock_read(&mut mock, POWER, WINDOW_POLICY);
+        script_android_install_launch_probe(&mut mock, 0, Some(CmdOutput::success("")), script);
+        script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
+        script_android_walk_release(&mut mock, false);
+
+        let receipt = run(&mut mock, &req);
+
+        assert_eq!(
+            receipt.result,
+            ReceiptResult::Pass,
+            "{case}: {:?}",
+            receipt.failure
+        );
+        assert_eq!(mock.remaining(), 0, "{case}");
+        assert!(
+            mock.calls.iter().any(|c| c.label == "adb-am-start"),
+            "{case}"
+        );
+        assert_eq!(
+            receipt.outcomes.get("dev_menu_defaults").map(String::as_str),
+            expected_note,
+            "{case}: {:?}",
+            receipt.outcomes
+        );
+        let has_xml_write = mock.private_inputs.iter().any(|b| b.starts_with(b"<?xml"));
+        assert_eq!(has_xml_write, expects_write, "{case}");
+        if case == "secondary-user-10" {
+            let devmenu: Vec<&str> = mock
+                .calls
+                .iter()
+                .filter(|c| c.label.starts_with("adb-devmenu-"))
+                .map(|c| c.label.as_str())
+                .collect();
+            assert_eq!(devmenu, ["adb-devmenu-user"]);
+            assert_eq!(mock.private_inputs.len(), baseline);
+        }
     }
 }
 
@@ -15536,6 +16903,69 @@ fn android_refusal_run_as(
     };
     assert_eq!(mock.remaining(), 0);
     outcome
+}
+
+// F2 (AI-72) on Android: the facts alone name `attach_unexplained`; a Metro proven gone keeps its own cause.
+// The facts are the ones the core row "without a count signal the request is unknown" prints for Android
+// (this scripted run has no launch counts). On the base behaviour this run ends as CORE_REFUSED with cause
+// `attach_unexplained`.
+#[test]
+fn android_refused_target_list_with_metro_gone_keeps_the_metro_exit_cause() {
+    let facts = serde_json::json!({
+        "attempt": 1, "lastStarted": "attach", "lastCompleted": "none",
+        "inner": "target_list_unreachable", "relaunches": 0, "relaunchFailed": false,
+        "liveness": "alive", "bundleRequest": "unknown",
+        "elapsedMs": 42, "remainingMs": 598458, "budgetMs": 598500
+    });
+    assert_eq!(
+        qaren::failure::AdmissionCause::from_facts(
+            &serde_json::from_value(facts.clone()).unwrap(),
+            true
+        ),
+        Some(qaren::failure::AdmissionCause::AttachUnexplained)
+    );
+    let (req, mut mock, _repo) = android_reuse_check();
+    let refusal = serde_json::json!({
+        "verdict": "REFUSED", "code": "CDP_NOT_CONNECTED", "message": "admission refused",
+        "admission": facts
+    });
+    script_android_launch(&mut mock, 0);
+    script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
+    mock.expect_run("ls-files", CmdOutput::success(""));
+    script_drift_status(&mut mock);
+    mock.expect_spawn_piped(
+        "walk.js",
+        9000,
+        &(envelope(2, "result", &refusal.to_string()) + "\n"),
+        Some(4),
+    );
+    script_core_identity(&mut mock);
+    mock.exited_children.push((6000, 0));
+    mock.refusing_ports.push(8791);
+    script_drift_status(&mut mock);
+    mock.expect_run("git", CmdOutput::success(&format!("{}\n", "b".repeat(40))));
+    mock.expect_run(
+        "git",
+        CmdOutput::success("?? test-app/.qaren/config.yaml\0?? test-app/plan.md\0"),
+    );
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+    // The launcher exited but is not collected yet: its row is a zombie with the recorded birth.
+    mock.expect_run("ps -p 6000 -o lstart=", CmdOutput::success(LSTART));
+    mock.expect_run("ps -p 6000 -o stat=", CmdOutput::success("Z"));
+    mock.expect_run("lsof", free_port());
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+    script_borrowed_release(&mut mock, false);
+
+    let (receipt, _) = run_with_events(&mut mock, &req);
+
+    assert_eq!(mock.remaining(), 0);
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    let printed: serde_json::Value = serde_json::from_str(&receipt.to_json()).unwrap();
+    assert_eq!(printed["failure"]["code"], "BUNDLE_LOAD_FAILED");
+    assert_eq!(printed["failure"]["phase"], "attach");
+    assert_eq!(printed["failure"]["recovery"]["cause"], "metro_exited");
+    assert_eq!(printed["failure"]["recovery"]["admission"], facts);
+    assert_eq!(printed["next_action"], "inspect_metro_exit");
 }
 
 #[test]
@@ -15997,4 +17427,352 @@ fn android_restart_refusals_get_their_own_receipts() {
         "{json}"
     );
     assert!(json.contains("check_metro_reachable"), "{json}");
+}
+
+// AI-468: QaReN reclaims the leased simulator from a foreign runner app, before dependencies and before the walk.
+const STANDIN: &str = "dev.qaren.ai468.standin.xctrunner";
+
+fn runner_app_found(pid: u32) -> CmdOutput {
+    driver_check_answer(
+        "ios",
+        "busy",
+        Some(serde_json::json!({
+            "reason": "driver_on_selected_device", "pid": pid, "driver": "maestro_ios_runner",
+            "birth": {"seconds": 1_700_000_000u64 + u64::from(pid), "micros": 123}
+        })),
+    )
+}
+
+// Three answers that find the runner app `pid`, its proof and the stop; `remove` adds the removal.
+fn script_runner_app_reclaim(mock: &mut MockRunner, pid: u32, remove: bool) {
+    for _ in 0..3 {
+        mock.expect_run("--check driver", runner_app_found(pid));
+    }
+    mock.expect_run(
+        &format!("simctl spawn {UDID} launchctl list"),
+        CmdOutput::success(&format!(
+            "PID\tStatus\tLabel\n1\t0\tcom.apple.SpringBoard\n{pid}\t0\tUIKitApplication:{STANDIN}[8a1c][rb-legacy]\n"
+        )),
+    );
+    mock.expect_run(
+        &format!("--internal-process-observation {pid}"),
+        CmdOutput::success(
+            &serde_json::json!({
+                "v": 1, "pid": pid, "birth": {"seconds": 1_700_000_000u64 + u64::from(pid), "micros": 123},
+                "executable": format!("/Users/t/Library/Developer/CoreSimulator/Devices/{UDID}/data/Containers/Bundle/Application/9D2C/maestro-driver-iosUITests-Runner.app/maestro-driver-iosUITests-Runner")
+            })
+            .to_string(),
+        ),
+    );
+    mock.expect_run(&format!("simctl terminate {UDID} {STANDIN}"), CmdOutput::success(""));
+    if remove {
+        mock.expect_run(&format!("simctl uninstall {UDID} {STANDIN}"), CmdOutput::success(""));
+    }
+}
+
+fn assert_private_free(receipt: &qaren::receipt::Receipt) {
+    let text = serde_json::to_string(receipt).unwrap();
+    for private in [STANDIN, "standin", "9D2C", "maestro-driver-iosUITests-Runner.app"] {
+        assert!(!text.contains(private), "{private} in the receipt");
+    }
+}
+
+#[test]
+fn check_stops_a_foreign_runner_app_before_dependencies_and_goes_on() {
+    let (req, mut mock, repo) = driver_preflight_check("ios");
+    script_runner_app_reclaim(&mut mock, 4242, false);
+    script_driver_check(&mut mock, "ios", driver_check_answer("ios", "clear", None));
+    mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::failed(1, "fixture stop"));
+    // Every command from the first scan on, the stop included, is dispatched under this run's durable lease.
+    let mut runner = LeaseObservedRunner {
+        mock,
+        repo: repo.to_path_buf(),
+        wire: None,
+        observed: Vec::new(),
+        expect_fresh_install: false,
+    };
+
+    let receipt = run(&mut runner, &req);
+
+    let mock = &runner.mock;
+    assert_eq!(mock.remaining(), 0);
+    assert_eq!(receipt.failure.as_ref().unwrap().code, FailureCode::DepsInstallFailed);
+    assert_eq!(
+        runner.observed[..8],
+        [
+            "driver-preflight",
+            "driver-preflight",
+            "driver-preflight",
+            "simctl-launchctl",
+            "driver-identity",
+            "simctl-terminate",
+            "driver-preflight",
+            "pnpm-install"
+        ]
+    );
+    assert_eq!(receipt.outcomes["driver_preflight"], "clear_after_recheck");
+    assert!(receipt.outcomes["driver_preflight_detail"].starts_with("scans=4; "));
+    assert_eq!(receipt.outcomes["driver_preflight_reclaim"], "reclaimed");
+    assert_eq!(
+        receipt.outcomes["driver_preflight_reclaim_detail"],
+        "reclaim=terminate; reclaim_results=ok; reclaim_targets=maestro_ios_runner:4242; host_session=none"
+    );
+    assert!(!labels(mock).iter().any(|l| l == "simctl-uninstall"));
+    assert_private_free(&receipt);
+}
+
+// A whole passing iOS check whose driver check before dependencies is clear; `attach` scripts the one before the walk.
+fn script_walk_with_attach_check(mock: &mut MockRunner, repo: &Path, attach: impl FnOnce(&mut MockRunner)) {
+    script_preflight(mock, repo);
+    script_driver_check(mock, "ios", driver_check_answer("ios", "clear", None));
+    script_provision(mock);
+    attach(mock);
+    script_drift_status(mock);
+    script_host_probe(mock, UDID, hosts_absent());
+    mock.expect_spawn_piped("walk.js", 9000, &pass_stdout(), Some(0));
+    script_core_identity(mock);
+    script_teardown_core(mock, CmdOutput::success("1 1 S\n6000 6000 S\n"), false);
+}
+
+#[test]
+fn a_runner_app_that_arrives_during_the_build_is_stopped_before_the_walk() {
+    let (repo, app) = app_repo();
+    let mut mock = MockRunner::new();
+    script_walk_with_attach_check(&mut mock, &repo, |mock| {
+        script_runner_app_reclaim(mock, 4300, false);
+        mock.expect_run("--check driver", driver_check_answer("ios", "clear", None));
+    });
+
+    let receipt = run(&mut mock, &request(&repo, &app, 30));
+
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    assert_eq!(mock.remaining(), 0);
+    assert_eq!(receipt.outcomes["driver_preflight"], "clear");
+    assert!(!receipt.outcomes.contains_key("driver_preflight_reclaim"));
+    assert_eq!(receipt.outcomes["driver_attach"], "clear_after_recheck");
+    assert_eq!(receipt.outcomes["driver_attach_reclaim"], "reclaimed");
+    assert_eq!(
+        receipt.outcomes["driver_attach_reclaim_detail"],
+        "reclaim=terminate; reclaim_results=ok; reclaim_targets=maestro_ios_runner:4300; host_session=none"
+    );
+    assert_subsequence(
+        &labels(&mock),
+        &["simctl-launch", "driver-attach-check", "simctl-terminate", "driver-attach-check", "core-walk"],
+    );
+    assert_private_free(&receipt);
+}
+
+#[test]
+fn a_check_with_no_driver_makes_one_scan_before_the_walk() {
+    let (repo, app) = app_repo();
+    let mut mock = MockRunner::new();
+    script_walk_with_attach_check(&mut mock, &repo, |mock| {
+        mock.expect_run("--check driver", driver_check_answer("ios", "clear", None));
+    });
+
+    let receipt = run(&mut mock, &request(&repo, &app, 30));
+
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    assert_eq!(mock.remaining(), 0);
+    assert_eq!(receipt.outcomes["driver_attach"], "clear");
+    assert!(receipt.outcomes["driver_attach_detail"].starts_with("scans=1; "));
+    assert_eq!(mock.calls.iter().filter(|c| c.label == "driver-attach-check").count(), 1);
+    let attach = mock.calls.iter().find(|c| c.label == "driver-attach-check").unwrap();
+    assert_eq!(attach.args[1..7], ["--platform", "ios", "--device", UDID, "--check", "driver"]);
+    assert_subsequence(&labels(&mock), &["simctl-launch", "driver-attach-check", "core-walk"]);
+}
+
+#[test]
+fn a_runner_app_that_keeps_coming_back_is_refused_before_the_walk_and_the_run_tears_down() {
+    let (repo, app) = app_repo();
+    let mut mock = MockRunner::new();
+    script_preflight(&mut mock, &repo);
+    // Stopped before dependencies; started again during the build; removed; started again.
+    script_runner_app_reclaim(&mut mock, 4242, false);
+    script_driver_check(&mut mock, "ios", driver_check_answer("ios", "clear", None));
+    script_provision(&mut mock);
+    script_runner_app_reclaim(&mut mock, 4300, true);
+    for _ in 0..3 {
+        mock.expect_run("--check driver", runner_app_found(4301));
+    }
+    // No core child ran: Metro is stopped and the lease released; no runner host was this run's.
+    script_metro_teardown(&mut mock, UDID, None);
+
+    let receipt = run(&mut mock, &request(&repo, &app, 30));
+
+    assert_eq!(receipt.result, ReceiptResult::Refused, "{:?}", receipt.failure);
+    assert_eq!(mock.remaining(), 0, "{:?}", labels(&mock));
+    assert!(!labels(&mock).iter().any(|l| l == "core-walk"));
+    assert_eq!(receipt.outcomes["driver_preflight_reclaim"], "reclaimed");
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(
+        (failure.phase.as_str(), failure.code, failure.subreason.as_deref()),
+        ("attach", FailureCode::DeviceBusy, Some("foreign-driver"))
+    );
+    assert!(failure.detail.starts_with("a Maestro iOS UI-test runner (host process 4301) was found on the selected device before the walk and no later scan proved it gone; driver=maestro_ios_runner; driver_pid=4301; scans=6; driver_scans=6; last_answer=driver; observed_ms="), "{}", failure.detail);
+    assert!(failure.detail.ends_with("; host_session=none; reclaim=terminate,uninstall; reclaim_results=ok,ok; reclaim_targets=maestro_ios_runner:4242,maestro_ios_runner:4300; reclaim_reason=came_back"), "{}", failure.detail);
+    assert_eq!(receipt.outcomes["driver_attach_reclaim"], "refused");
+    // Refused before the walk began: the record never says it was walking.
+    let record = RunRecord::load(&request(&repo, &app, 30).runs_root, &run_id()).unwrap();
+    assert!(!record.history.iter().any(|h| h.phase == "walking"));
+    assert_eq!(
+        receipt.next_action.as_str(),
+        "wait for the other automation session on this device to finish, then run the same command again; QaReN asked the simulator to stop the runner app it found there and then to remove it, and a UI driver was found again; QaReN did not stop any host process and did not restart or erase the device"
+    );
+    assert_eq!(receipt.cleanup["device_lease"], "removed");
+    let record = RunRecord::load(&request(&repo, &app, 30).runs_root, &run_id()).unwrap();
+    assert!(record.resources.lease.is_none());
+    assert_private_free(&receipt);
+}
+
+// AI-468: records the label of every command dispatched (an unscripted diagnostic too, which the mock answers
+// without recording it) and, when `lose_lease_at` names a label, releases this run's device lease right before
+// that command, as if another process had taken the lock.
+struct Dispatches {
+    mock: MockRunner,
+    runs: PathBuf,
+    labels: Vec<String>,
+    lose_lease_at: Option<&'static str>,
+}
+
+impl Dispatches {
+    fn see(&mut self, spec: &CmdSpec) {
+        if self.lose_lease_at == Some(spec.label.as_str()) {
+            self.lose_lease_at = None;
+            let record = RunRecord::load(&self.runs, &run_id()).unwrap();
+            let lease = record.resources.lease.expect("lease held at the reclaim");
+            assert!(matches!(qaren::lease::release(&lease), qaren::buildplan::ReleaseOutcome::Removed));
+            assert!(qaren::buildplan::read_holder(&lease.lock_dir).is_none());
+        }
+        self.labels.push(spec.label.clone());
+    }
+}
+
+impl Runner for Dispatches {
+    fn env_var(&self, name: &str) -> Option<String> {
+        self.mock.env_var(name)
+    }
+    fn env_names(&self) -> Vec<String> {
+        self.mock.env_names()
+    }
+    fn adb_server_absent(&self, port: u16) -> bool {
+        self.mock.adb_server_absent(port)
+    }
+    fn adb_server_version(&self, port: u16) -> Result<u32, String> {
+        self.mock.adb_server_version(port)
+    }
+    fn adb_server_devices(&self, port: u16) -> Result<String, String> {
+        self.mock.adb_server_devices(port)
+    }
+    fn execute(&mut self, spec: &CmdSpec, interruptible: bool) -> CmdOutput {
+        self.see(spec);
+        self.mock.execute(spec, interruptible)
+    }
+    fn execute_private(
+        &mut self,
+        spec: &CmdSpec,
+        input: &[u8],
+        interruptible: bool,
+    ) -> qaren::exec::PrivateOutput {
+        self.see(spec);
+        self.mock.execute_private(spec, input, interruptible)
+    }
+    fn spawn_group_unchecked(&mut self, spec: &CmdSpec, log: &Path) -> std::io::Result<Spawned> {
+        self.see(spec);
+        self.mock.spawn_group_unchecked(spec, log)
+    }
+    fn spawn_piped_unchecked(&mut self, spec: &CmdSpec, log: &Path) -> std::io::Result<PipedChild> {
+        self.see(spec);
+        self.mock.spawn_piped_unchecked(spec, log)
+    }
+    fn sleep(&mut self, duration: std::time::Duration) {
+        self.mock.sleep(duration);
+    }
+    fn log_lines(&mut self, log: &std::path::Path) -> Option<u64> {
+        self.mock.log_lines(log)
+    }
+    fn now_epoch_ms(&self) -> u64 {
+        self.mock.now_epoch_ms()
+    }
+    fn commands_executed(&self) -> u64 {
+        self.mock.commands_executed()
+    }
+    fn cancellation(&self) -> Option<String> {
+        self.mock.cancellation()
+    }
+}
+
+#[test]
+fn a_check_that_no_longer_holds_its_lease_stops_nothing() {
+    let (req, mut mock, repo) = driver_preflight_check("ios");
+    for _ in 0..3 {
+        mock.expect_run("--check driver", runner_app_found(4242));
+    }
+    mock.expect_run(
+        &format!("simctl spawn {UDID} launchctl list"),
+        CmdOutput::success(&format!(
+            "PID\tStatus\tLabel\n1\t0\tcom.apple.SpringBoard\n4242\t0\tUIKitApplication:{STANDIN}[8a1c][rb-legacy]\n"
+        )),
+    );
+    mock.expect_run(
+        "--internal-process-observation 4242",
+        CmdOutput::success(
+            &serde_json::json!({
+                "v": 1, "pid": 4242, "birth": {"seconds": 1_700_004_242u64, "micros": 123},
+                "executable": format!("/Users/t/Library/Developer/CoreSimulator/Devices/{UDID}/data/Containers/Bundle/Application/9D2C/maestro-driver-iosUITests-Runner.app/maestro-driver-iosUITests-Runner")
+            })
+            .to_string(),
+        ),
+    );
+    // The lease is lost between the proof reads and the stop, the latest moment the run proves it.
+    let mut runner = Dispatches {
+        mock,
+        runs: req.runs_root.clone(),
+        labels: Vec::new(),
+        lose_lease_at: Some("driver-identity"),
+    };
+
+    let receipt = run(&mut runner, &req);
+
+    assert_eq!(runner.mock.remaining(), 0, "{:?}", runner.labels);
+    assert!(!runner.labels.iter().any(|l| l == "simctl-terminate" || l == "simctl-uninstall"));
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(
+        (failure.phase.as_str(), failure.code, failure.subreason.as_deref()),
+        ("preflight", FailureCode::DeviceBusy, Some("foreign-driver"))
+    );
+    assert!(failure.detail.ends_with("; host_session=none; reclaim=none; reclaim_reason=lease_unproven"), "{}", failure.detail);
+    // The next step is the run's own, not the foreign owner's.
+    assert_eq!(
+        failure.next_action.as_str(),
+        "run the same command again; this run could no longer prove that it holds the device lease, so QaReN did not act on the device and did not restart or erase it"
+    );
+    let _ = repo;
+}
+
+#[test]
+fn an_android_check_makes_no_driver_check_before_the_walk() {
+    let (repo, app) = app_repo();
+    let req = android_request(&repo, &app);
+    let mut mock = android_mock();
+    script_android_preflight(&mut mock, &repo, ONE_EMULATOR, EMULATOR);
+    mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
+    mock.expect_run("ls-files", CmdOutput::success(""));
+    mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
+    script_android_finite_build(&mut mock, PREBUILD, 5000, 0);
+    script_android_finite_build(&mut mock, GRADLE, 5001, 0);
+    script_android_launch_walk_teardown(&mut mock);
+    let mut runner = Dispatches {
+        mock,
+        runs: req.runs_root.clone(),
+        labels: Vec::new(),
+        lose_lease_at: None,
+    };
+
+    let receipt = run(&mut runner, &req);
+
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    assert_eq!(runner.labels.iter().filter(|l| *l == "driver-preflight").count(), 1);
+    assert!(!runner.labels.iter().any(|l| l == "driver-attach-check"));
+    assert!(!receipt.outcomes.contains_key("driver_attach"));
 }

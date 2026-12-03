@@ -7232,7 +7232,9 @@ fn borrowed_dry_run_plans_the_exact_target_without_creating_leasing_or_recording
 
 #[test]
 fn fresh_admission_prepare_preserves_cause_specific_recovery_and_retains_the_lease() {
-    for foreign in [true, false] {
+    // AI-511: "timeout" is a scan that timed out on every wait the allowance fits.
+    for case in ["foreign", "unknown", "timeout"] {
+        let foreign = case == "foreign";
         let repo = common::temp_repo();
         let scenario_path = write_scenario(&repo, &ios_scenario_yaml(8791));
         let mut mock = MockRunner::new();
@@ -7242,18 +7244,25 @@ fn fresh_admission_prepare_preserves_cause_specific_recovery_and_retains_the_lea
             "simctl list devices -j",
             CmdOutput::success(&borrowed_inventory("Booted")),
         );
-        mock.expect_run(
-        "fresh-install-preflight.js --platform ios --device",
-        CmdOutput {
-            exit_code: Some(4),
-            ..CmdOutput::success(
-                &serde_json::json!({"v":1,"platform":"ios","deviceId":BORROWED,
-                    "status":if foreign { "busy" } else { "unknown" },
-                    "evidence":{"reason":if foreign { "driver_on_selected_device" } else { "scan_unavailable" },"pid":812}})
-                    .to_string(),
-            )
-        },
-    );
+        // Scans that cost no time: 53 fit before the room for a 2 s wait is gone.
+        for _ in 0..if case == "timeout" { 53 } else { 1 } {
+            mock.expect_run(
+                "fresh-install-preflight.js --platform ios --device",
+                CmdOutput {
+                    exit_code: Some(4),
+                    ..CmdOutput::success(
+                        &serde_json::json!({"v":1,"platform":"ios","deviceId":BORROWED,
+                            "status":if foreign { "busy" } else { "unknown" },
+                            "evidence": match case {
+                                "foreign" => serde_json::json!({"reason":"driver_on_selected_device","pid":812}),
+                                "unknown" => serde_json::json!({"reason":"scan_unavailable","pid":812}),
+                                _ => serde_json::json!({"reason":"scan_timeout"}),
+                            }})
+                        .to_string(),
+                    )
+                },
+            );
+        }
 
         let receipt = prepare(&mut mock, &borrowed_args(&scenario_path, true));
 
@@ -7277,10 +7286,11 @@ fn fresh_admission_prepare_preserves_cause_specific_recovery_and_retains_the_lea
                 .run_id,
             receipt.run_id
         );
-        assert!(receipt.next_action.contains(if foreign {
-            "wait for the foreign process owner"
-        } else {
-            "qaren doctor"
+        assert!(receipt.next_action.contains(match case {
+            "foreign" => "wait for the foreign process owner",
+            // An out-of-time refusal keeps the advice of the other unknown refusals; it is not replaced by a
+            // cleanup command.
+            _ => "qaren doctor; restore process observation",
         }));
         let recovery = receipt.failure.as_ref().unwrap().build_recovery().unwrap();
         assert!(recovery.own_cleanup_required);
@@ -7290,10 +7300,10 @@ fn fresh_admission_prepare_preserves_cause_specific_recovery_and_retains_the_lea
         );
         assert_eq!(
             recovery.action,
-            if foreign {
-                qaren::failure::RecoveryAction::WaitForOwner
-            } else {
-                qaren::failure::RecoveryAction::RestoreProcessObservation
+            match case {
+                "foreign" => qaren::failure::RecoveryAction::WaitForOwner,
+                // An out-of-time refusal keeps the recovery of the other unknown refusals.
+                _ => qaren::failure::RecoveryAction::RestoreProcessObservation,
             }
         );
     }
@@ -7377,9 +7387,13 @@ fn plant_member(repo: &std::path::Path, udid: &str) {
     .unwrap();
 }
 
-// A real data directory shared by the tests that do not look at the log store: its store is absent.
+// A real data directory for a test that does not look at the log store: its store is absent.
+// One per test thread, removed when that thread ends.
 fn sims_root() -> std::path::PathBuf {
-    std::env::temp_dir().join(format!("qaren-prepare-flow-sims-{}", std::process::id()))
+    thread_local! {
+        static ROOT: common::TempRepo = common::temp_dir("qaren-prepare-flow-sims");
+    }
+    ROOT.with(|root| root.to_path_buf())
 }
 
 fn sim_data(root: &std::path::Path, udid: &str) -> std::path::PathBuf {
@@ -9881,5 +9895,29 @@ fn android_reuse_dry_run_plans_the_request_probe_before_the_manifest() {
     assert_eq!(
         receipt.planned_commands[at - 1],
         metro::request_probe_spec(8792).rendered()
+    );
+    let adb = "<android_home>/platform-tools/adb -s 127.0.0.1:<adb_port>";
+    let read_cmd = format!(
+        "{adb} shell run-as com.rndevagent.testapp sh -c 'if [ -e shared_prefs/expo.modules.devmenu.sharedpreferences.xml.bak ]; then exit 5; elif [ -f shared_prefs/expo.modules.devmenu.sharedpreferences.xml ] && [ -r shared_prefs/expo.modules.devmenu.sharedpreferences.xml ]; then cat shared_prefs/expo.modules.devmenu.sharedpreferences.xml; elif [ -e shared_prefs/expo.modules.devmenu.sharedpreferences.xml ]; then exit 4; else exit 3; fi'"
+    );
+    let write_cmd = format!(
+        "{adb} shell run-as com.rndevagent.testapp sh -c 'umask 077; rm -f shared_prefs/expo.modules.devmenu.sharedpreferences.xml.qaren; mkdir -p shared_prefs && cat > shared_prefs/expo.modules.devmenu.sharedpreferences.xml.qaren && [ \"$(wc -c < shared_prefs/expo.modules.devmenu.sharedpreferences.xml.qaren)\" -eq 115 ] && mv -f shared_prefs/expo.modules.devmenu.sharedpreferences.xml.qaren shared_prefs/expo.modules.devmenu.sharedpreferences.xml; r=$?; rm -f shared_prefs/expo.modules.devmenu.sharedpreferences.xml.qaren; exit $r'"
+    );
+    let pidof_cmd = format!("{adb} shell pidof com.rndevagent.testapp");
+    let am_start_cmd = format!(
+        "{adb} shell am start -a android.intent.action.VIEW --ez EXDevMenuDisableAutoLaunch true -d 'rndatest://expo-development-client/?url=http%3A%2F%2F127.0.0.1%3A8792%2F%3FdisableOnboarding%3D1&disableFab=1&__expo_disable_fab=1&__expo_disable_auto_launch=1' com.rndevagent.testapp"
+    );
+    assert_eq!(
+        &receipt.planned_commands[at + 1..],
+        &[
+            format!("{adb} shell am get-current-user"),
+            pidof_cmd.clone(),
+            read_cmd.clone(),
+            pidof_cmd.clone(),
+            write_cmd,
+            read_cmd,
+            pidof_cmd,
+            am_start_cmd,
+        ]
     );
 }

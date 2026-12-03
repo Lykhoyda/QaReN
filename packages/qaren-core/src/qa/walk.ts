@@ -1,3 +1,6 @@
+import { dismissAndroidKeyboardForQa } from './android-ime.js';
+import type { Screen } from './screen.js';
+import { routeWalkDiagnostic } from './diagnostics.js';
 import { androidStartGate } from './android-start-gate.js';
 import { androidStartSteps } from './android-start-steps.js';
 import {
@@ -9,7 +12,10 @@ import type { PressEvidence } from './selection-press.js';
 import { devOverlayDeadline } from '../domain/dev-overlay.js';
 import { QaDispatchError } from '../domain/qa-dispatch.js';
 import { ownedLogin, parseInputPreflight } from './input-preflight.js';
-import { readAndroidLabelProvenance } from '../runners/qaren-android-runner-client.js';
+import {
+  readAndroidLabelProvenance,
+  recoverDownAndroidRunner,
+} from '../runners/qaren-android-runner-client.js';
 import { ObservedPrivacy } from './privacy.js';
 import { InputPrivacyRefusal, withInputs, currentInputs, type RunInputs } from './inputs.js';
 import {
@@ -50,10 +56,12 @@ import {
 import { captureQaScreenshot } from './screenshot.js';
 import {
   createDeviceSnapshotHandler,
+  androidAppProcessId,
   androidFirstScreen,
   iosAppProcessId,
   isAppRunning,
 } from '../handlers/device-session.js';
+import { readAndroidFrontAfterBack } from './android-front.js';
 import { relaunchIosDevClient } from '../handlers/app-lifecycle.js';
 import {
   createDeviceAcceptSystemDialogHandler,
@@ -72,6 +80,7 @@ import {
   observeAppProcess,
   observeRunnerDrivers,
   observeRunnerRelaunches,
+  recoverDownFastRunner,
 } from '../runners/qaren-ios-runner-client.js';
 import type { ToolResult } from '../utils.js';
 import type { QaDispatchContext } from '../domain/qa-dispatch.js';
@@ -87,6 +96,7 @@ import {
   type NativeObservation,
 } from './capture.js';
 import { createQaReactCapture } from './react-capture.js';
+import { createRunnerRecovery } from './runner-recovery.js';
 import type { LedgerRow, StepStart } from './ledger.js';
 import { parsePlanWithJev, planTitle, readPreparedPlan } from './plan.js';
 import { createJev } from './jev.js';
@@ -303,7 +313,7 @@ async function openInstalled({
   walkDeadline: number;
   foreignDriver: () => Promise<string | undefined>;
   appProcessId: () => Promise<number | undefined>;
-  open: () => Promise<void>;
+  open: (deadline: number) => Promise<void>;
   close: () => Promise<void>;
   snapshots: {
     snapshot: Handler<{ action: 'snapshot'; qaReadOnly?: true; leakRecovery?: false }>;
@@ -414,7 +424,7 @@ async function openInstalled({
         if (foreign !== undefined) throw new HandlerError('BUSY_FOREIGN_FLOW', foreign);
       });
       const launched = await runStage('process-read', readProcess);
-      await runStage('session-open', () => (opening = open()));
+      await runStage('session-open', () => (opening = open(startDeadline)));
       await runStage('bind', () => proveProcess(launched, false));
       await runStage('proof-read', () => proveProcess(launched, true));
     });
@@ -741,6 +751,7 @@ export async function openSession(
     deviceId?: string;
     platform?: string;
     attachOnly?: boolean;
+    openDeadline?: number;
     sessionName?: string;
     platformPresence?: boolean;
     presenceBudgetMs?: number;
@@ -760,7 +771,8 @@ export async function openSession(
     }));
   onClose(close);
   const devicePin = metroDevicePin(platform, target.deviceName);
-  const remainingMs = () => Math.max(0, request.walkBudgetMs - now() - 1000);
+  const walkDeadlineMs = request.walkBudgetMs - 1000;
+  const remainingMs = () => Math.max(0, walkDeadlineMs - now());
   const bundleRequests =
     target.metroBundleRequests && launchBundleRequests(target.metroBundleRequests);
   const walkDeadline = performance.now() + remainingMs();
@@ -788,7 +800,8 @@ export async function openSession(
       ? (foreign.warning?.message ?? 'another automation driver holds the device')
       : undefined;
   };
-  const open = async (): Promise<void> => {
+  // AI-523: the open's deadline; an iOS runner start is fitted inside it.
+  const open = async (deadline: number): Promise<void> => {
     deviceOpen = true;
     await adapt(snapshot)({
       action: 'open',
@@ -796,6 +809,7 @@ export async function openSession(
       deviceId: target.deviceId,
       platform,
       attachOnly: false,
+      openDeadline: deadline,
       sessionName: `qaren-${request.runId}`,
     });
   };
@@ -1010,6 +1024,7 @@ export async function openSession(
   const overlays = installed
     ? undefined
     : {
+        platform,
         devSettings: createDevSettingsHandler(getClient, {
           probeForegroundSurface: async () =>
             foregroundSurfaceFromSnapshot(
@@ -1036,6 +1051,7 @@ export async function openSession(
       unwrap(
         await clearDevOverlays({
           ...overlays,
+          observeDevOverlay: async () => nativeDevOverlayObservation(await rawSnapshot(), platform),
           deadline: devOverlayDeadline(performance.now(), request.attachBudgetMs, walkDeadline),
         }),
       );
@@ -1061,10 +1077,26 @@ export async function openSession(
     log(`login block ${request.loginBlock} is missing or unreadable; a login wall fails the step`);
 
   const captureReact = createQaReactCapture(cdp);
+  // QaReN's own runner, asked when a step failed before it sent anything.
+  const runnerRecovery = createRunnerRecovery({
+    appProcess: () =>
+      platform === 'ios'
+        ? appProcessId(appId, target.deviceId)
+        : androidAppProcessId(appId, target.deviceId),
+    runner: (relaunch) =>
+      platform === 'ios'
+        ? recoverDownFastRunner(target.deviceId, appId, relaunch)
+        : recoverDownAndroidRunner(target.deviceId, appId, relaunch),
+    relaunched: (fromPid, toPid) => admittedSnapshots.runnerRelaunched(fromPid, toPid),
+    note: log,
+  });
+  const androidImeWorld = new WeakMap<Screen, number>();
   const deps: WalkerDeps = {
     platform,
     note: log,
     mediaWithheld: diagnostic,
+    pressRetry: diagnostic,
+    walkDeadlineMs,
     videoPolicy: request.videoPolicy ?? 'undeclared',
     privacy,
     // An empty key refuses every question before any request; undefined would read the environment.
@@ -1083,8 +1115,9 @@ export async function openSession(
     },
     captureScreen: (options) =>
       stop.track(() =>
-        boundedCapture(options?.budgetMs, () =>
-          captureScreen({
+        boundedCapture(options?.budgetMs, async () => {
+          const generation = cdp.helperWorldGeneration;
+          const screen = await captureScreen({
             appId,
             requirePrivateInputs: true,
             releaseApp: installed,
@@ -1093,7 +1126,7 @@ export async function openSession(
             budgetMs: options?.budgetMs,
             now,
             timing: options?.timing,
-            warn: log,
+            ...(options?.pressGuardRead ? { pressGuardRead: true } : { warn: log }),
             native: (presenceBudgetMs) =>
               rawSnapshot(
                 options?.platformPresence,
@@ -1104,8 +1137,15 @@ export async function openSession(
               ? async () => ({})
               : () =>
                   captureReact(options?.platformPresence === true || options?.typography === true),
-          }),
-        ),
+          });
+          if (
+            platform === 'android' &&
+            screen.captureCoverage?.react === 'complete' &&
+            generation === cdp.helperWorldGeneration
+          )
+            androidImeWorld.set(screen, generation);
+          return screen;
+        }),
       ),
     ...(platform === 'ios'
       ? {
@@ -1149,6 +1189,11 @@ export async function openSession(
         false,
       ),
     back: (qaContext) => act(() => back({ qaContext }), false),
+    ...(platform === 'android'
+      ? {
+          frontAfterBack: () => stop.track(() => readAndroidFrontAfterBack(target.deviceId, appId)),
+        }
+      : {}),
     dialog: (action, qaContext) =>
       act(
         () =>
@@ -1157,6 +1202,7 @@ export async function openSession(
             : dismiss({ platform, qaContext, note: log }),
         false,
       ),
+    recoverRunner: () => stop.track(() => runnerRecovery.recover()),
     async comparisonScreenshot() {
       const withheld = () =>
         stop.stopping ||
@@ -1192,10 +1238,8 @@ export async function openSession(
     },
     now,
     cancelled: () => stop.stopping,
-    diagnostic: (event) => {
-      if (currentInputs()?.hasInputs) diagnostic({ kind: 'timing', ...event });
-      else log(`timing ${JSON.stringify(event)}`);
-    },
+    diagnostic: (event) =>
+      routeWalkDiagnostic(event, currentInputs()?.hasInputs === true, diagnostic, log),
     blockOutcome: diagnostic,
     interruptionRejected: diagnostic,
     targetMiss: diagnostic,
@@ -1231,6 +1275,17 @@ export async function openSession(
       currentLine = start.line;
       emitStart(start);
     },
+    ...(platform === 'android' && !installed && resolveKeyboardGuard(process.env)
+      ? {
+          dismissAndroidKeyboard: (context: QaDispatchContext, screen: Screen) =>
+            stop.track(() => {
+              const generation = androidImeWorld.get(screen);
+              return generation === undefined
+                ? Promise.resolve('none' as const)
+                : dismissAndroidKeyboardForQa(cdp, generation, context, now);
+            }),
+        }
+      : {}),
     ...(platform === 'ios' && installed
       ? {
           appProcess: {},

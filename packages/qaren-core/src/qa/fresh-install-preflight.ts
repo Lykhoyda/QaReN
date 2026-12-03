@@ -4,10 +4,12 @@ import { isAbsolute } from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import {
+  ADMISSION_SCAN_TIMEOUT_MS,
   isAndroidEmulatorSerial,
   isAndroidUsbSerial,
   isIosSimulatorUdid,
   probeAndroidExternalRunnerAdmission,
+  probeAndroidForeignDriver,
   probeIosExternalRunnerAdmission,
   type IosStrictRunnerStatus,
   type IosAdmissionProbeEvidence,
@@ -19,6 +21,8 @@ export interface FreshInstallPreflightResult {
   deviceId: string;
   status: IosStrictRunnerStatus;
   evidence?: IosAdmissionProbeEvidence;
+  // Present only in the answer of the check before dependencies.
+  check?: 'driver';
 }
 
 async function observeProcess(
@@ -64,23 +68,76 @@ export async function freshInstallPreflight(args: string[]): Promise<FreshInstal
     deviceId: '',
     status: 'unknown',
   };
-  if (args.length !== 4 && args.length !== 6) return invalid;
+  if (![4, 6, 8, 10].includes(args.length)) return invalid;
   const options = new Map<string, string>();
   for (let i = 0; i < args.length; i += 2) {
     const key = args[i];
-    if (!['--platform', '--device', '--process-observer'].includes(key) || options.has(key))
+    if (
+      !['--platform', '--device', '--process-observer', '--scan-timeout-ms', '--check'].includes(
+        key,
+      ) ||
+      options.has(key)
+    )
       return invalid;
     options.set(key, args[i + 1]);
   }
+  // The CLI owns the admission allowance; it may give a repeated scan a longer wait.
+  const wait = options.get('--scan-timeout-ms');
+  const scanTimeoutMs = wait === undefined ? ADMISSION_SCAN_TIMEOUT_MS.default : Number(wait);
+  if (
+    wait !== undefined &&
+    (!/^[1-9]\d{3,4}$/.test(wait) ||
+      scanTimeoutMs < ADMISSION_SCAN_TIMEOUT_MS.default ||
+      scanTimeoutMs > ADMISSION_SCAN_TIMEOUT_MS.max)
+  )
+    return invalid;
+  // `--check driver` asks for the check before dependencies instead of strict admission.
+  const check = options.get('--check');
+  if (check !== undefined && check !== 'driver') return invalid;
   const deviceId = options.get('--device');
+  if (
+    check === 'driver' &&
+    options.get('--platform') === 'android' &&
+    deviceId &&
+    (isAndroidEmulatorSerial(deviceId) || isAndroidUsbSerial(deviceId)) &&
+    !options.has('--process-observer')
+  ) {
+    const { status, reason, driver } = await probeAndroidForeignDriver(
+      deviceId,
+      undefined,
+      scanTimeoutMs,
+    );
+    return {
+      v: 1,
+      platform: 'android',
+      deviceId,
+      check,
+      status,
+      ...(status === 'busy' && driver
+        ? { evidence: { reason: 'driver_on_selected_device', driver } }
+        : reason
+          ? { evidence: { reason } }
+          : {}),
+    };
+  }
   if (
     options.get('--platform') === 'android' &&
     deviceId &&
     (isAndroidEmulatorSerial(deviceId) || isAndroidUsbSerial(deviceId)) &&
     !options.has('--process-observer')
   ) {
-    const { status } = await probeAndroidExternalRunnerAdmission(deviceId);
-    return { v: 1, platform: 'android', deviceId, status };
+    const { status, reason } = await probeAndroidExternalRunnerAdmission(
+      deviceId,
+      undefined,
+      scanTimeoutMs,
+    );
+    return {
+      v: 1,
+      platform: 'android',
+      deviceId,
+      status,
+      ...(reason ? { evidence: { reason } } : {}),
+    };
   }
   if (options.get('--platform') !== 'ios' || !deviceId || !isIosSimulatorUdid(deviceId)) {
     return invalid;
@@ -91,6 +148,7 @@ export async function freshInstallPreflight(args: string[]): Promise<FreshInstal
     v: 1,
     platform: 'ios',
     deviceId,
+    ...(check ? { check } : {}),
     ...(await probeIosExternalRunnerAdmission(
       undefined,
       deviceId,
@@ -98,6 +156,8 @@ export async function freshInstallPreflight(args: string[]): Promise<FreshInstal
         ? (pid, timeout, withArgv, inspection) =>
             observeProcess(observer, pid, timeout, withArgv, inspection)
         : undefined,
+      scanTimeoutMs,
+      check === 'driver',
     )),
   };
 }

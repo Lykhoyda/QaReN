@@ -76,6 +76,7 @@ pub enum FailureCode {
     MetroOriginMismatch,
     CoreRefused,
     DevTargetMissing,
+    BundleLoadFailed,
     PressNotRegistered,
     BlockStartMissing,
     DevRedbox,
@@ -129,6 +130,7 @@ impl FailureCode {
                 | FailureCode::MetroOriginMismatch
                 | FailureCode::PressNotRegistered
                 | FailureCode::DevTargetMissing
+                | FailureCode::BundleLoadFailed
                 | FailureCode::CoreRefused
                 | FailureCode::BlockStartMissing
                 | FailureCode::DevRedbox
@@ -329,6 +331,7 @@ pub enum RecoveryReason {
     DriverExited,
     StorageFailed,
     PreviousPlanPress,
+    DuplicateWaitTarget,
     ActionOutcomeUncertain,
 }
 
@@ -407,6 +410,10 @@ pub(crate) fn uncertain_words(subreason: &str) -> Option<&'static str> {
         "context-unverified" => "QaReN could no longer validate the dispatch context after the action was authorized",
         "deadline-expired" => "The time allowed for the action ran out after it was authorized",
         "scroll-unverified" => "A scroll towards the target was not confirmed and the capture after it could not be used",
+        "press-retry-screen-changed" => "The screen changed without proving the planned transition",
+        "press-retry-target-changed" => "The original target changed without proving the planned transition",
+        "press-retry-no-effect" => "No effect was observed within the window",
+        "press-retry-evidence-unavailable" => "The observation window did not provide enough evidence",
         "unknown" => "QaReN recorded no classified reason for the uncertain outcome",
         _ => return None,
     })
@@ -445,6 +452,7 @@ impl From<RecoveryReason> for Recovery {
             RunCancelled => ("re-run when ready; nothing resumes automatically", None, cleanup),
             ForeignAdmissionUnresolved => return Self::foreign_admission(),
             PreviousPlanPress => return Self::previous_plan_press(),
+            DuplicateWaitTarget => return Self::duplicate_wait_target(),
             ActionOutcomeUncertain => return Self::action_uncertain(None),
             BuildTimeLimit => return Self::build_time_limit("run again"),
             _ => return Self::ios_runner(reason, "<run-id>", false, false, false),
@@ -604,11 +612,10 @@ impl Recovery {
         }
     }
 
-    // A screen observed after the plan's own press: inspect it first; no reset is indicated.
-    fn previous_plan_press() -> Self {
+    fn inspect_last_screen(reason: RecoveryReason, ladder: Vec<RecoveryRung>) -> Self {
         Self {
             key: None,
-            reason: RecoveryReason::PreviousPlanPress,
+            reason,
             next_rung: None,
             action: RecoveryAction::InspectLastObservedScreen,
             automatic: false,
@@ -616,14 +623,35 @@ impl Recovery {
             requires_user_ok: false,
             own_cleanup_required: false,
             own_run_id: None,
-            ladder: vec![
+            ladder,
+        }
+    }
+
+    // A screen observed after the plan's own press: inspect it first; no reset is indicated.
+    fn previous_plan_press() -> Self {
+        Self::inspect_last_screen(
+            RecoveryReason::PreviousPlanPress,
+            vec![
                 RecoveryRung::step(1, false, false, "inspect the last observed screen before retrying"),
                 RecoveryRung::step(2, false, false, "no restart of the app, Metro or the runner is indicated by this observation"),
                 RecoveryRung::step(3, false, false, "no device restart is indicated by this observation"),
                 RecoveryRung::step(4, false, false, "no native rebuild is indicated by this observation"),
                 RecoveryRung::step(5, false, false, "no cleanup or fresh prepare is indicated by this observation"),
             ],
-        }
+        )
+    }
+
+    fn duplicate_wait_target() -> Self {
+        Self::inspect_last_screen(
+            RecoveryReason::DuplicateWaitTarget,
+            vec![
+                RecoveryRung::step(1, false, false, "choose a unique target before re-running the plan"),
+                RecoveryRung::step(2, false, false, "restarting the app, Metro or the runner cannot disambiguate a shared identifier"),
+                RecoveryRung::step(3, false, false, "no device restart is indicated by the shared identifier"),
+                RecoveryRung::step(4, false, false, "no native rebuild is indicated by the shared identifier"),
+                RecoveryRung::step(5, false, false, "the shared identifier does not call for cleanup and a fresh prepare"),
+            ],
+        )
     }
 
     // An uncertain step selects no rung; the review is the action. `owed_by` names the run when it still owes its own cleanup.
@@ -794,6 +822,8 @@ impl Failure {
                 "re-run once without --fresh-install or --restart-device; if build work is active, wait for it to finish first",
             "DEV_MENU_HIDE_UNVERIFIED_NOT_HIDDEN" | "DEV_MENU_HIDE_UNVERIFIED_EVALUATE_FAILED" =>
                 "re-run once without --fresh-install; if it persists, report the value-free refusal",
+            "DEV_MENU_HIDE_UNVERIFIED_NO_HIDE_METHOD" =>
+                "re-run once without --fresh-install or --restart-device; if it refuses again, open the app's dev menu on this install and switch the tools button off (it stays off), then re-run",
             // A development error overlay: the cause decides whether a restart may help.
             "DEV_REDBOX_REPEATED"
             | "DEV_REDBOX_DISMISS_FAILED"
@@ -803,6 +833,12 @@ impl Failure {
             // Replacement could not complete; manual removal requires the user's device coordination.
             "RUNNER_INSTALL_BLOCKED" =>
                 "QaReN could not replace its own runner apps on the device (adb's reason is in the detail); only if nothing else is using the device, remove them with `adb -s <serial> uninstall dev.lykhoyda.rndevagent.androidrunner` and the same for `dev.lykhoyda.rndevagent.androidrunner.test`, then re-run",
+            // The device's own prompt: QaReN answers "Don't send" only; the detail says why it did not.
+            "ANDROID_PLAY_PROTECT_PROMPT" =>
+                "QaReN answers the Google Play Protect prompt that holds its runner install with \"Don't send\" only, and the detail says why it did not this time; re-run once; if it refuses again, report the code with the run id. QaReN never sends the app, presses no other control and changes no Play Protect setting",
+            // AI-523: the code carries the cause, so the ladder holds when a private run withholds the message.
+            "RN_FAST_RUNNER_START_TIMEOUT" =>
+                "QaReN's own iOS runner did not finish starting in this run, after one restart when the attach budget had room for it; the app and the plan are not the cause. Next rungs, in order: re-run once (the new run starts the runner fresh; if the interrupted start is still exiting, the new run finishes this run's cleanup first or reports DEVICE_BUSY until it has exited); if it repeats on a busy machine, raise deadlines.attach_seconds in .qaren/config.yaml (the user's setting) so a slow start keeps more time; if it repeats on an idle machine or after that, restart the simulator (this ends the app's session and any unsaved app state, so ask the user first); rebuilding the app does not help a slow runner start; then run qaren cleanup with this run's id and a fresh qaren prepare (this also restarts the app; ask the user first)",
             "INSTALLED_APP_OPEN_TIMEOUT" =>
                 "re-run once: a first start on a simulator builds or downloads QaReN's runner, and a later start is faster; if it repeats, report the code with the run id",
             "INSTALLED_APP_PROCESS_UNPROVEN" =>
@@ -815,9 +851,31 @@ impl Failure {
         }
     }
 
+    // QaReN's own runner, never the app or the plan: the next rung after a run's own walk-time
+    // restart, without overriding open-time runner-start refusals that share these codes.
+    pub fn core_refusal_next_action_for(code: &str, message: &str) -> &'static str {
+        if message.starts_with(
+            "QaReN's own device runner stopped answering before this step sent anything",
+        ) {
+            match code {
+                "RN_FAST_RUNNER_DOWN" =>
+                    "QaReN's own iOS runner was not answering when the run needed it and QaReN could not bring it back within this run; the app and the plan are not the cause. Next rungs, in order: re-run once (a new run starts a fresh runner and keeps the app); if it repeats on this simulator, restart the simulator (this ends the app's session and any unsaved app state, so ask the user first); rebuilding the app does not help a runner that stops answering; then run qaren cleanup with this run's id and a fresh qaren prepare (this also restarts the app; ask the user first)",
+                "RN_ANDROID_RUNNER_DOWN" =>
+                    "QaReN's own Android runner was not answering when the run needed it and QaReN could not bring it back within this run; the app and the plan are not the cause. Next rungs, in order: re-run once (a new run starts a fresh runner and keeps the app); if it repeats on this emulator or device, restart it (this ends the app's session and any unsaved app state, so ask the user first); rebuilding the app does not help a runner that stops answering; then run qaren cleanup with this run's id and a fresh qaren prepare (this also restarts the app; ask the user first)",
+                _ => Self::core_refusal_next_action(code),
+            }
+        } else {
+            Self::core_refusal_next_action(code)
+        }
+    }
+
     // A core refusal that is a device cause carries it as a machine-readable subreason.
     pub fn core_refusal_subreason(code: &str) -> Option<String> {
-        (code == "RUNNER_INSTALL_BLOCKED").then(|| "runner-install-blocked".to_string())
+        match code {
+            "RUNNER_INSTALL_BLOCKED" => Some("runner-install-blocked".to_string()),
+            "ANDROID_PLAY_PROTECT_PROMPT" => Some("play-protect-prompt".to_string()),
+            _ => None,
+        }
     }
 
     // The candidate could not be read; nothing is known to have changed, so no recovery ladder applies.
@@ -993,6 +1051,88 @@ mod log_pointer_tests {
     }
 }
 
+#[cfg(test)]
+mod runner_down_next_action_tests {
+    use super::*;
+
+    #[test]
+    fn runner_down_refusals_name_qarens_runner_and_the_next_rung() {
+        let walker_msg = "QaReN's own device runner stopped answering before this step sent anything, and QaReN could not bring it back; nothing was sent to the app, and neither the app nor the plan is the cause";
+        for (code, device) in [
+            ("RN_FAST_RUNNER_DOWN", "restart the simulator"),
+            ("RN_ANDROID_RUNNER_DOWN", "restart it ("),
+        ] {
+            let next = Failure::core_refusal_next_action_for(code, walker_msg);
+            assert!(next.starts_with("QaReN's own"), "{code}");
+            assert!(
+                next.contains("the app and the plan are not the cause"),
+                "{code}"
+            );
+            assert!(next.contains("re-run once"), "{code}");
+            assert!(next.contains(device), "{code}");
+            assert!(next.contains("ask the user first"), "{code}");
+            assert!(next.contains("rebuilding the app does not help"), "{code}");
+            assert!(next.contains("qaren cleanup"), "{code}");
+            assert_ne!(
+                next,
+                Failure::core_refusal_next_action("UNLISTED_CODE"),
+                "{code}"
+            );
+        }
+        assert_eq!(
+            Failure::core_refusal_next_action_for(
+                "RN_ANDROID_RUNNER_DOWN",
+                "Failed to start device runner: qaren-android-runner source build failed"
+            ),
+            "resolve the refusal, then re-run"
+        );
+        assert_eq!(
+            Failure::core_refusal_next_action_for(
+                "RN_FAST_RUNNER_DOWN",
+                "Failed to start device runner: iOS runner did not become ready"
+            ),
+            "resolve the refusal, then re-run"
+        );
+    }
+}
+
+// AI-523: a slow iOS runner start names QaReN's runner and the ladder from the code alone.
+#[cfg(test)]
+mod runner_start_timeout_next_action_tests {
+    use super::*;
+
+    #[test]
+    fn a_runner_start_timeout_names_the_runner_and_the_ladder_without_its_message() {
+        let dev = "QaReN's own iOS runner did not finish starting; the app and the plan are not the cause.";
+        for message in [dev, "[private output withheld]"] {
+            let next =
+                Failure::core_refusal_next_action_for("RN_FAST_RUNNER_START_TIMEOUT", message);
+            assert!(
+                next.starts_with("QaReN's own iOS runner did not finish starting"),
+                "{message}"
+            );
+            assert!(next.contains("the app and the plan are not the cause"));
+            assert!(next.contains("DEVICE_BUSY until it has exited"));
+            assert!(next.contains("the user's setting"));
+            assert!(next.contains("ask the user first"));
+            assert!(next.contains("rebuilding the app does not help"));
+            assert!(!next.contains("RN_FAST_RUNNER_READY_TIMEOUT_MS"));
+            let rungs = [
+                "re-run once",
+                "deadlines.attach_seconds",
+                "restart the simulator",
+                "qaren cleanup",
+            ]
+            .map(|rung| next.find(rung).unwrap_or_else(|| panic!("{rung}")));
+            assert!(rungs.windows(2).all(|pair| pair[0] < pair[1]), "{rungs:?}");
+        }
+        assert_eq!(
+            Failure::core_refusal_next_action("RN_FAST_RUNNER_DOWN"),
+            "resolve the refusal, then re-run"
+        );
+    }
+}
+
 // AI-703: a runner recovery's selected rung carries the selected action, instruction and flags (red on the base for StorageFailed).
 #[cfg(test)]
 mod runner_rung_tests {
@@ -1006,9 +1146,8 @@ mod runner_rung_tests {
             PersistenceFailed, IdentityUnavailable, ForeignAdmissionUnresolved, CandidateDrifted, RunCancelled,
             GracefulPending, IdentityMismatch, IdentityUnknown, CommandIneligible, LeaseUnproven, OwnerUnproven,
             CoreUnproven, InventoryUnknown, DriverSurvived, GroupRemaining, HostRemaining, HostCleanupFailed,
-            DriverExited, StorageFailed, PreviousPlanPress,
+            DriverExited, StorageFailed, PreviousPlanPress, DuplicateWaitTarget,
         ];
-        // The 25 reasons at the pin (the build adds ActionOutcomeUncertain, which never reaches ios_runner).
         for reason in every {
             // The arguments the runner projection passes: needs_user_ok is always false there (cleanup.rs project_runner_recovery).
             for (destroys, borrowed) in [(false, false), (true, false), (false, true), (true, true)] {

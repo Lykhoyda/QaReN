@@ -140,7 +140,7 @@ pub fn reclaim_dead_holder_with_runtime(
             ),
         )
     };
-    let record = RunRecord::load(runs_root, &run_id)
+    let mut record = RunRecord::load(runs_root, &run_id)
         .map_err(|f| refuse(format!("its run record is not readable here: {}", f.detail)))?;
     let owned_by_holder = matches!(
         (&record.prepare, &holder.identity),
@@ -155,7 +155,34 @@ pub fn reclaim_dead_holder_with_runtime(
             "its run record does not name the lease holder's process; nothing was cleaned".into(),
         ));
     }
-    let receipt = cleanup_with_runtime(runner, runs_root, &run_id, None, runtime_context);
+    // An owner that died before its own core cleanup never read the core's wire to the end: an announced driver may
+    // be missing from its record.
+    if record.scenario.platform == Platform::Ios
+        && record.resources.core.is_some()
+        && !record.resources.runner_driver_unproven
+    {
+        record.resources.runner_driver_unproven = true;
+        if let Err(f) = record.save(runs_root) {
+            return Err(refuse(format!(
+                "its run record could not be marked before cleanup: {}",
+                f.detail
+            )));
+        }
+    }
+    // The runner recovery of `qaren cleanup <run>`, except that a host the dead run did not record stays untouched.
+    let receipt = if record.scenario.platform == Platform::Ios {
+        cleanup_with_authority(
+            runner,
+            runs_root,
+            &run_id,
+            None,
+            runtime_context,
+            RunnerCleanupPolicy::ReapRecordedDriver,
+            HostAuthority::DeadHolderReclaim,
+        )
+    } else {
+        cleanup_with_runtime(runner, runs_root, &run_id, None, runtime_context)
+    };
     if receipt.result != ReceiptResult::Cleaned {
         let unproven: Vec<String> = receipt
             .cleanup
@@ -166,10 +193,48 @@ pub fn reclaim_dead_holder_with_runtime(
             })
             .map(|(leg, outcome)| format!("{leg}={outcome}"))
             .collect();
-        return Err(refuse(format!(
-            "its cleanup is not proven ({})",
-            unproven.join(", ")
-        )));
+        let detail = format!("its cleanup is not proven ({})", unproven.join(", "));
+        let busy = |next: String| {
+            Failure::new(
+                "lease",
+                FailureCode::DeviceBusy,
+                format!("the device lease is held by run {run_id}, whose qaren process is gone, but {detail}"),
+                next,
+            )
+        };
+        let cleanup = crate::lease::cleanup_command(&run_id, holder);
+        // Steps that keep the simulator apply only to one QaReN borrowed; a created simulator is cleanup's to delete.
+        let udid = record
+            .resources
+            .ios_simulator
+            .as_ref()
+            .filter(|_| record.resources.device_borrowed)
+            .map(|sim| sim.udid.clone());
+        let unrecorded_host = record.resources.runner_host.is_none()
+            && receipt.cleanup.get("runner_host").map(String::as_str)
+                == Some("unresolved: runner host present without exact process ownership; left untouched");
+        // QaReN already ran that run's runner recovery here, so it names the step that recovery left, not a rerun.
+        let shutdown_sequence = |udid: &str| {
+            busy(format!(
+                "shut down only simulator {udid} (xcrun simctl shutdown {udid}; ask its owner first if it is lent), then run {cleanup} once, then boot it again (xcrun simctl boot {udid}, or pass --boot-device with --device {udid}) before the next run"
+            ))
+        };
+        let driver_unproven = record.resources.runner_driver_unproven;
+        return Err(match (udid, receipt.recovery.clone()) {
+            (Some(udid), _) if unrecorded_host && !driver_unproven => busy(format!(
+                "QaReN's runner app is running on simulator {udid} and run {run_id} did not prove it absent before its walk started, so QaReN does not stop it on its own; if no other tool is driving that simulator, run {cleanup} once (it stops only QaReN's own runner apps there; if it refuses, follow its next_action), then run this command again"
+            )),
+            (Some(udid), Some(recovery))
+                if recovery.action == crate::failure::RecoveryAction::RequestExactSimulatorShutdown =>
+            {
+                shutdown_sequence(&udid).with_recovery(recovery)
+            }
+            (Some(udid), _) if unrecorded_host => shutdown_sequence(&udid),
+            (_, Some(recovery)) if recovery.key.as_deref() == Some("ios_runner_cleanup") => {
+                busy(recovery.runner_next_action(&run_id)).with_recovery(recovery)
+            }
+            _ => refuse(detail),
+        });
     }
     Ok(run_id)
 }
@@ -331,6 +396,26 @@ pub fn cleanup_with_policy(
     runtime_context: Option<(&Path, &Path)>,
     policy: RunnerCleanupPolicy,
 ) -> Receipt {
+    cleanup_with_authority(
+        runner,
+        runs_root,
+        run_id,
+        remove_app,
+        runtime_context,
+        policy,
+        HostAuthority::OwnerGone,
+    )
+}
+
+fn cleanup_with_authority(
+    runner: &mut dyn Runner,
+    runs_root: &Path,
+    run_id: &str,
+    remove_app: Option<&str>,
+    runtime_context: Option<(&Path, &Path)>,
+    policy: RunnerCleanupPolicy,
+    host_authority: HostAuthority,
+) -> Receipt {
     let mut cleanup_runner = crate::exec::CleanupRunner(runner);
     let runner: &mut dyn Runner = &mut cleanup_runner;
     let mut record = match RunRecord::load(runs_root, run_id) {
@@ -453,10 +538,7 @@ pub fn cleanup_with_policy(
         }
     }
     if let Some(m) = record.resources.metro.clone() {
-        outcomes.push((
-            "metro".to_string(),
-            cleanup_process_group(runner, m.identity.as_ref(), m.spawned.pgid, Some(m.port)),
-        ));
+        outcomes.push(("metro".to_string(), cleanup_metro_group(runner, &m)));
     }
 
     if let Some(outcome) = cleanup_build_slot(runner, &mut record) {
@@ -476,8 +558,20 @@ pub fn cleanup_with_policy(
         }
     }
 
-    if let Some(outcome) = cleanup_runner_host_with_policy(runner, &mut record, runs_root, policy) {
+    if let Some(outcome) =
+        cleanup_runner_host_with_policy(runner, &mut record, runs_root, policy, host_authority)
+    {
+        // A reclaim that met a host the dead run did not record as its own tried no recovery that failed.
+        let reclaim_left_unrecorded = host_authority == HostAuthority::DeadHolderReclaim
+            && !record.resources.runner_host.as_ref().is_some_and(|host| {
+                record
+                    .resources
+                    .ios_simulator
+                    .as_ref()
+                    .is_some_and(|sim| sim.udid == host.udid)
+            });
         if policy == RunnerCleanupPolicy::ReapRecordedDriver
+            && !reclaim_left_unrecorded
             && !outcome.clean()
             && record.resources.runner_drivers.is_empty()
             && runner::core_quiescent(&record)
@@ -1712,36 +1806,59 @@ fn settled_runner_hosts(
 }
 
 // A bundle id cannot prove whether XCTest is still initializing; only observe a leftover host.
+#[cfg(test)]
 fn cleanup_owned_runner_host(
     runner: &mut dyn Runner,
     host: &crate::runrecord::RunnerHostResource,
 ) -> Outcome {
+    observe_owned_runner_host(runner, host).unwrap_or_else(cleanup_owned_runner_host_remains)
+}
+
+fn cleanup_owned_runner_host_remains() -> Outcome {
+    Outcome::Unresolved("runner host remains; automation shutdown is unproven; left untouched".into())
+}
+
+// None: the recorded host is still listed after the settle polls.
+fn observe_owned_runner_host(
+    runner: &mut dyn Runner,
+    host: &crate::runrecord::RunnerHostResource,
+) -> Option<Outcome> {
     let mut cleanup_runner = crate::exec::CleanupRunner(runner);
     let runner: &mut dyn Runner = &mut cleanup_runner;
     match settled_runner_hosts(runner, &host.udid, false, RunnerCleanupPolicy::GracefulOnly) {
-        ios::RunnerHostPresence::Absent => return Outcome::Absent,
+        ios::RunnerHostPresence::Absent => return Some(Outcome::Absent),
         ios::RunnerHostPresence::Unknown => {
-            return Outcome::Unresolved(
+            return Some(Outcome::Unresolved(
                 "exact simulator runner host absence is unknown; left untouched".into(),
-            )
+            ))
         }
         ios::RunnerHostPresence::Present => {}
     }
     match settled_runner_hosts(runner, &host.udid, true, RunnerCleanupPolicy::GracefulOnly) {
-        ios::RunnerHostPresence::Absent => Outcome::Absent,
-        ios::RunnerHostPresence::Present => Outcome::Unresolved(
-            "runner host remains; automation shutdown is unproven; left untouched".into(),
-        ),
-        ios::RunnerHostPresence::Unknown => {
-            Outcome::Unresolved("runner host absence is unknown; left untouched".into())
-        }
+        ios::RunnerHostPresence::Absent => Some(Outcome::Absent),
+        ios::RunnerHostPresence::Present => None,
+        ios::RunnerHostPresence::Unknown => Some(Outcome::Unresolved(
+            "runner host absence is unknown; left untouched".into(),
+        )),
     }
+}
+
+// Who may terminate the fixed runner host bundles, always after the run's core and drivers are proven gone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HostAuthority {
+    // `qaren cleanup <run>`: the run's qaren process is proven gone; any listed fixed bundle on its simulator.
+    OwnerGone,
+    // A later run's reclaim of a dead holder: as OwnerGone, but only the host the dead run recorded as its own.
+    DeadHolderReclaim,
+    // The run's own teardown: the saved owner is this process; only the host it recorded as its own.
+    OwnTeardown,
 }
 
 fn runner_host_reap_proof(
     runner: &mut dyn Runner,
     record: &RunRecord,
     runs_root: &Path,
+    authority: HostAuthority,
 ) -> Result<(), crate::failure::RecoveryReason> {
     use crate::failure::RecoveryReason;
     let Ok(saved) = RunRecord::load(runs_root, &record.run_id) else {
@@ -1773,11 +1890,30 @@ fn runner_host_reap_proof(
     let Some(owner) = saved.prepare.as_ref() else {
         return Err(RecoveryReason::OwnerUnproven);
     };
-    if !matches!(
-        probe_pid_identity(runner, owner),
-        PidLiveness::Dead | PidLiveness::AliveForeign
-    ) {
+    let owner_proven = match authority {
+        HostAuthority::OwnerGone | HostAuthority::DeadHolderReclaim => matches!(
+            probe_pid_identity(runner, owner),
+            PidLiveness::Dead | PidLiveness::AliveForeign
+        ),
+        // The saved owner is this process, with the identity this teardown holds in memory.
+        HostAuthority::OwnTeardown => {
+            u32::try_from(owner.pid).is_ok_and(|pid| pid == std::process::id())
+                && record.prepare.as_ref().is_some_and(|own| {
+                    own.pid == owner.pid && own.started_at == owner.started_at
+                })
+        }
+    };
+    if !owner_proven {
         return Err(RecoveryReason::OwnerUnproven);
+    }
+    // No cleanup terminates a host while a runner driver the run could not record may still be driving XCTest.
+    if record.resources.runner_driver_unproven || saved.resources.runner_driver_unproven {
+        return Err(RecoveryReason::HostCleanupFailed);
+    }
+    // Automatic cleanup terminates only the host the run proved absent before its core started (callers
+    // already check this; kept here as defence in depth).
+    if authority != HostAuthority::OwnerGone && record.resources.runner_host.is_none() {
+        return Err(RecoveryReason::HostCleanupFailed);
     }
     if !runner::core_quiescent(record) || !runner::core_quiescent(&saved) {
         return Err(RecoveryReason::CoreUnproven);
@@ -1802,6 +1938,7 @@ fn cleanup_explicit_runner_hosts(
     record: &mut RunRecord,
     runs_root: &Path,
     udid: &str,
+    authority: HostAuthority,
 ) -> Outcome {
     let Some(inventory) = ios::probe_runner_host_inventory(runner, udid) else {
         return Outcome::Refused("runner host inventory is unreadable; left untouched".into());
@@ -1831,14 +1968,16 @@ fn cleanup_explicit_runner_hosts(
                 continue;
             }
         }
-        if let Err(reason) = runner_host_reap_proof(runner, record, runs_root) {
+        if let Err(reason) = runner_host_reap_proof(runner, record, runs_root, authority) {
             mark_runner_reason(record, reason);
             return Outcome::Refused(
                 "runner host cleanup authority is unproven; left untouched".into(),
             );
         }
         let output = runner.run(&ios::terminate_spec(udid, bundle));
-        if !output.ok() || !output.stderr.is_empty() {
+        // The host left between the inventory and the terminate; the settle probes below prove it.
+        let already_gone = !output.timed_out && output.stderr.contains("found nothing to terminate");
+        if !already_gone && (!output.ok() || !output.stderr.is_empty()) {
             return Outcome::Unresolved(
                 "runner host termination did not complete; lease retained".into(),
             );
@@ -1846,7 +1985,7 @@ fn cleanup_explicit_runner_hosts(
     }
     let presence =
         settled_runner_hosts(runner, udid, true, RunnerCleanupPolicy::ReapRecordedDriver);
-    if let Err(reason) = runner_host_reap_proof(runner, record, runs_root) {
+    if let Err(reason) = runner_host_reap_proof(runner, record, runs_root, authority) {
         mark_runner_reason(record, reason);
         return Outcome::Refused("runner host cleanup authority changed; lease retained".into());
     }
@@ -2072,12 +2211,26 @@ pub(crate) fn cleanup_ios_automation_group(
     runner::outcome(&runner::graceful(runner, identity, pgid))
 }
 
+// The run's own teardown. `terminate_own`: it may terminate the host it recorded as its own once its core and
+// drivers are gone (a held run passes false and only observes).
 pub(crate) fn cleanup_runner_host(
     runner: &mut dyn Runner,
     record: &mut RunRecord,
     runs_root: &Path,
+    terminate_own: bool,
 ) -> Option<Outcome> {
-    cleanup_runner_host_with_policy(runner, record, runs_root, RunnerCleanupPolicy::GracefulOnly)
+    let authority = if terminate_own {
+        HostAuthority::OwnTeardown
+    } else {
+        HostAuthority::OwnerGone
+    };
+    cleanup_runner_host_with_policy(
+        runner,
+        record,
+        runs_root,
+        RunnerCleanupPolicy::GracefulOnly,
+        authority,
+    )
 }
 
 fn cleanup_runner_host_with_policy(
@@ -2085,6 +2238,7 @@ fn cleanup_runner_host_with_policy(
     record: &mut RunRecord,
     runs_root: &Path,
     policy: RunnerCleanupPolicy,
+    authority: HostAuthority,
 ) -> Option<Outcome> {
     let mut cleanup_runner = crate::exec::CleanupRunner(runner);
     let runner: &mut dyn Runner = &mut cleanup_runner;
@@ -2156,13 +2310,46 @@ fn cleanup_runner_host_with_policy(
             "runner driver quiescence is unproven; runner host left untouched".into(),
         ));
     }
-    let outcome = if policy == RunnerCleanupPolicy::ReapRecordedDriver {
-        cleanup_explicit_runner_hosts(runner, record, runs_root, &udid)
-    } else {
-        match record.resources.runner_host.as_ref() {
-            Some(host) if host.udid == udid => cleanup_owned_runner_host(runner, host),
-            _ => cleanup_scoped_runner_hosts(runner, &udid),
+    let recorded = record
+        .resources
+        .runner_host
+        .clone()
+        .filter(|host| host.udid == udid);
+    let outcome = match (policy, recorded) {
+        // A reclaim never terminates a host the dead run did not prove absent before its core started.
+        (RunnerCleanupPolicy::ReapRecordedDriver, None)
+            if authority == HostAuthority::DeadHolderReclaim =>
+        {
+            cleanup_scoped_runner_hosts(runner, &udid)
         }
+        (RunnerCleanupPolicy::ReapRecordedDriver, _) => {
+            cleanup_explicit_runner_hosts(runner, record, runs_root, &udid, authority)
+        }
+        (RunnerCleanupPolicy::GracefulOnly, Some(host)) => {
+            match observe_owned_runner_host(runner, &host) {
+                Some(outcome) => outcome,
+                // The run's own host outlived its retired driver: terminate it on the explicit cleanup's proofs.
+                None if authority == HostAuthority::OwnTeardown => {
+                    match runner_host_reap_proof(runner, record, runs_root, authority) {
+                        Ok(()) => cleanup_explicit_runner_hosts(
+                            runner, record, runs_root, &udid, authority,
+                        ),
+                        Err(_) => {
+                            // Beside an unproven driver no cleanup may terminate it: name the step that is left.
+                            if record.resources.runner_driver_unproven {
+                                mark_runner_reason(
+                                    record,
+                                    crate::failure::RecoveryReason::HostCleanupFailed,
+                                );
+                            }
+                            cleanup_owned_runner_host_remains()
+                        }
+                    }
+                }
+                None => cleanup_owned_runner_host_remains(),
+            }
+        }
+        (RunnerCleanupPolicy::GracefulOnly, None) => cleanup_scoped_runner_hosts(runner, &udid),
     };
     record.resources.runner_host_absent = outcome.clean();
     if outcome.clean() && record.save(runs_root).is_err() {
@@ -2653,7 +2840,7 @@ pub(crate) fn unclean_legs(outcomes: &[(String, Outcome)]) -> Vec<String> {
 
 pub(crate) fn retained_lease_outcome(unclean: &[String], run_id: &str) -> Outcome {
     Outcome::Unresolved(format!(
-        "retained: {} not proven gone; qaren cleanup {run_id} releases it",
+        "retained: {} not proven gone; qaren cleanup {run_id} retries the release once they are accounted for",
         unclean.join(", ")
     ))
 }
@@ -2696,23 +2883,49 @@ fn kill_group(
     pgid: i32,
     signal: &str,
 ) -> Result<(), Outcome> {
+    kill_group_draining(runner, identity, pgid, signal, Duration::ZERO).map(|_| ())
+}
+
+// Metro's TERM grace is fixed; its graceful stop after TERM is not.
+const METRO_DRAIN: Duration = Duration::from_secs(20);
+const DRAIN_STEP: Duration = Duration::from_millis(250);
+// Also bounds the wait when the wall clock behind monotonic_ms steps back.
+const DRAIN_MAX_POLLS: u32 = 80;
+
+// `drain` is non-zero only for a recorded Metro, at both its TERM and its KILL step. A held run's Metro
+// launcher is no child of this process: once it exits another process reaps it, its pid stops proving
+// the group is ours, and the signal is withheld. A group whose leader has no process row then gets up to
+// `drain` to leave the process table by itself; nothing more is signalled. On that path a group already
+// absent, like a drained one, returns Ok(false) so the caller's port and presence proofs decide removal.
+// Ok(true) means the signal was attempted (its result is not checked, as before).
+fn kill_group_draining(
+    runner: &mut dyn Runner,
+    identity: Option<&PidIdentity>,
+    pgid: i32,
+    signal: &str,
+    drain: Duration,
+) -> Result<bool, Outcome> {
     let probed = identity
         .filter(|i| i.pid == pgid)
         .map(|i| crate::runrecord::probe_pid_birth(runner, i));
     if !probed.is_some_and(|(_, pinned)| pinned) {
         let liveness = probed.map(|(liveness, _)| liveness);
         runner.try_reap(pgid);
-        return Err(
-            if liveness == Some(PidLiveness::Dead)
-                && metro::group_presence(runner, pgid) == metro::GroupPresence::Absent
-            {
-                Outcome::Removed
-            } else {
-                Outcome::Unresolved(
-                    "process group signal withheld: current leader ownership is unproven".into(),
-                )
-            },
-        );
+        if liveness == Some(PidLiveness::Dead) {
+            match metro::group_presence(runner, pgid) {
+                metro::GroupPresence::Absent if !drain.is_zero() => return Ok(false),
+                metro::GroupPresence::Absent => return Err(Outcome::Removed),
+                metro::GroupPresence::Present
+                    if !drain.is_zero() && leader_row_absent(runner, pgid) =>
+                {
+                    return drain_group(runner, pgid, drain).map(|()| false)
+                }
+                _ => {}
+            }
+        }
+        return Err(Outcome::Unresolved(
+            "process group signal withheld: current leader ownership is unproven".into(),
+        ));
     }
     runner.run(&CmdSpec::new(
         "kill-group",
@@ -2720,7 +2933,49 @@ fn kill_group(
         &[signal, "--", &format!("-{pgid}")],
         10,
     ));
-    Ok(())
+    Ok(true)
+}
+
+// `ps -p` finished, found no such process and said nothing: the only answer that opens the drain.
+fn leader_row_absent(runner: &mut dyn Runner, pid: i32) -> bool {
+    let output = runner.run(&CmdSpec::new(
+        "ps-leader",
+        "ps",
+        &["-p", &pid.to_string(), "-o", "pid="],
+        10,
+    ));
+    !output.timed_out
+        && output.exit_code == Some(1)
+        && output.stdout.trim().is_empty()
+        && output.stderr.trim().is_empty()
+}
+
+// Ok once the group is positively absent; the caller's port and presence checks still decide removal.
+fn drain_group(runner: &mut dyn Runner, pgid: i32, budget: Duration) -> Result<(), Outcome> {
+    let deadline = runner
+        .monotonic_ms()
+        .saturating_add(budget.as_millis() as u64);
+    for _ in 0..DRAIN_MAX_POLLS {
+        // Every listing is charged to the budget and needs a whole second of it (probe_seconds_left).
+        if runner
+            .monotonic_ms()
+            .saturating_add(DRAIN_STEP.as_millis() as u64 + 1000)
+            > deadline
+        {
+            break;
+        }
+        runner.sleep(DRAIN_STEP);
+        runner.try_reap(pgid);
+        // An unknown listing is no proof either way: keep polling inside the budget.
+        if metro::group_presence_until(runner, pgid, Some(deadline)) == metro::GroupPresence::Absent
+        {
+            return Ok(());
+        }
+    }
+    Err(Outcome::Unresolved(format!(
+        "process group not proven gone within a {} s wait after its leader exited; nothing more is signalled without a proven leader",
+        budget.as_secs()
+    )))
 }
 
 pub(crate) fn cleanup_build(
@@ -2807,6 +3062,30 @@ pub(crate) fn cleanup_process_group(
     pgid: i32,
     port: Option<u16>,
 ) -> Outcome {
+    cleanup_process_group_draining(runner, identity, pgid, port, Duration::ZERO)
+}
+
+// A recorded Metro: the one group whose escalation may drain (see kill_group_draining).
+pub(crate) fn cleanup_metro_group(
+    runner: &mut dyn Runner,
+    metro: &crate::runrecord::MetroResource,
+) -> Outcome {
+    cleanup_process_group_draining(
+        runner,
+        metro.identity.as_ref(),
+        metro.spawned.pgid,
+        Some(metro.port),
+        METRO_DRAIN,
+    )
+}
+
+fn cleanup_process_group_draining(
+    runner: &mut dyn Runner,
+    identity: Option<&PidIdentity>,
+    pgid: i32,
+    port: Option<u16>,
+    drain: Duration,
+) -> Outcome {
     let mut cleanup_runner = crate::exec::CleanupRunner(runner);
     let runner: &mut dyn Runner = &mut cleanup_runner;
     // kill -pgid with 0/1/negative has catastrophic special semantics; a record
@@ -2877,17 +3156,31 @@ pub(crate) fn cleanup_process_group(
     let proven_ours = identity.is_some_and(|recorded| recorded.pid == pgid)
         && leader == Some(PidLiveness::AliveMatching);
     let outcome = if proven_ours {
-        if let Err(outcome) = kill_group(runner, identity, pgid, "-TERM") {
-            return outcome;
-        }
-        runner.sleep(Duration::from_millis(1500));
-        if let Err(outcome) = kill_group(runner, identity, pgid, "-KILL") {
-            return outcome;
-        }
-        runner.sleep(Duration::from_millis(300));
+        let termed = match kill_group_draining(runner, identity, pgid, "-TERM", drain) {
+            Ok(termed) => termed,
+            Err(outcome) => return outcome,
+        };
+        // A Metro group already absent or drained at TERM goes straight to the final proofs.
+        let killed = if termed {
+            runner.sleep(Duration::from_millis(1500));
+            let killed = match kill_group_draining(runner, identity, pgid, "-KILL", drain) {
+                Ok(killed) => killed,
+                Err(outcome) => return outcome,
+            };
+            runner.sleep(Duration::from_millis(300));
+            killed
+        } else {
+            false
+        };
+        // Without a KILL attempt from this call (a drained Metro), say where the proof failed instead.
+        let when = if killed { "after KILL" } else { "at final verification" };
         let leader_after = identity.map(|recorded| probe_pid_identity(runner, recorded));
         if leader_after == Some(PidLiveness::AliveMatching) {
-            return Outcome::Unresolved("group leader survived TERM and KILL".to_string());
+            return Outcome::Unresolved(if killed {
+                "group leader survived TERM and KILL".to_string()
+            } else {
+                "group leader alive again at final verification".to_string()
+            });
         }
         if let Some(p) = port {
             let output = runner.run(&metro::port_owner_spec(p));
@@ -2896,24 +3189,24 @@ pub(crate) fn cleanup_process_group(
                 metro::PortOwners::Owned(pid) => match metro::pgid_of(runner, pid) {
                     Some(owner) if owner == pgid => {
                         return Outcome::Unresolved(format!(
-                            "port {p} still owned by the group after KILL"
+                            "port {p} still owned by the group {when}"
                         ))
                     }
                     Some(_) => {}
                     None => {
                         return Outcome::Unresolved(format!(
-                            "port {p} owner could not be attributed after KILL"
+                            "port {p} owner could not be attributed {when}"
                         ))
                     }
                 },
                 metro::PortOwners::Multiple => {
                     return Outcome::Unresolved(format!(
-                        "port {p} has multiple listeners after KILL"
+                        "port {p} has multiple listeners {when}"
                     ))
                 }
                 metro::PortOwners::Unknown => {
                     return Outcome::Unresolved(format!(
-                        "port {p} state could not be determined after KILL"
+                        "port {p} state could not be determined {when}"
                     ))
                 }
             }
@@ -3339,6 +3632,7 @@ fn cleanup_farm(
 mod integrity_tests {
     use super::*;
     use crate::exec::MockRunner;
+    use crate::runrecord::MetroResource;
 
     const BIRTH: &str = "Wed Aug 12 16:01:00 2026";
 
@@ -3356,6 +3650,272 @@ mod integrity_tests {
             CmdOutput::success(&inventory.to_string()),
         );
         runner.expect_run("launchctl list", output);
+    }
+
+    fn held_metro() -> MetroResource {
+        MetroResource {
+            port: 8081,
+            endpoint: "http://127.0.0.1:8081".into(),
+            spawned: crate::exec::Spawned { pid: 5000, pgid: 5000 },
+            identity: Some(PidIdentity {
+                pid: 5000,
+                started_at: BIRTH.into(),
+                command: crate::redact::OutputText::from_output("node pnpm"),
+            }),
+            log: "/tmp/metro.log".into(),
+        }
+    }
+
+    // A held Metro: leader 5000 alive at entry and owning port 8081 through member 6001; TERM sent; at the
+    // KILL step `lstart` finds no leader, so the group is listed (`at_kill`).
+    fn held_metro_to_kill_step(runner: &mut MockRunner, at_kill: CmdOutput) -> MetroResource {
+        runner.expect_run("lstart=", CmdOutput::success(BIRTH));
+        runner.expect_run("stat=", CmdOutput::success("S"));
+        runner.expect_run("lsof", CmdOutput::success("6001\n"));
+        runner.expect_run("pgid=", CmdOutput::success("5000"));
+        runner.expect_run("lstart=", CmdOutput::success(BIRTH));
+        runner.expect_run("stat=", CmdOutput::success("S"));
+        runner.expect_run("/bin/kill -TERM -- -5000", CmdOutput::success(""));
+        runner.expect_run("lstart=", CmdOutput::failed(1, ""));
+        runner.expect_run("ps -A", at_kill);
+        held_metro()
+    }
+
+    const PRESENT: &str = "1 1 Ss\n6001 5000 S\n";
+    const ABSENT: &str = "1 1 Ss\n";
+
+    fn kills(runner: &MockRunner) -> Vec<String> {
+        runner
+            .calls
+            .iter()
+            .filter(|c| c.program == "/bin/kill")
+            .map(|c| c.args.join(" "))
+            .collect()
+    }
+
+    // M-1
+    #[test]
+    fn a_draining_metro_group_is_removed_once_absent_without_another_signal() {
+        let mut runner = MockRunner::new();
+        let metro = held_metro_to_kill_step(&mut runner, CmdOutput::success(PRESENT));
+        runner.expect_run("ps -p 5000 -o pid=", CmdOutput::failed(1, ""));
+        runner.expect_run("ps -A", CmdOutput::success(PRESENT));
+        runner.expect_run("ps -A", CmdOutput::failed(1, "ps: temporarily unavailable"));
+        runner.expect_run("ps -A", CmdOutput::success(ABSENT));
+        runner.expect_run("lstart=", CmdOutput::failed(1, ""));
+        runner.expect_run("lsof", CmdOutput::failed(1, ""));
+        runner.expect_run("ps -A", CmdOutput::success(ABSENT));
+        let started = runner.monotonic_ms();
+        assert_eq!(cleanup_metro_group(&mut runner, &metro), Outcome::Removed);
+        assert_eq!(kills(&runner), vec!["-TERM -- -5000"]);
+        assert_eq!(runner.monotonic_ms() - started, 1500 + 3 * 250 + 300);
+        assert_eq!(runner.remaining(), 0);
+    }
+
+    // M-2 (and unknown listings count as not proven, M-7)
+    #[test]
+    fn a_metro_group_not_proven_gone_within_the_wait_stays_unresolved_and_unsignalled() {
+        let timed_out = CmdOutput { timed_out: true, ..Default::default() };
+        for listing in [CmdOutput::success(PRESENT), CmdOutput::failed(1, "ps: busy"), timed_out] {
+            let mut runner = MockRunner::new();
+            let metro = held_metro_to_kill_step(&mut runner, CmdOutput::success(PRESENT));
+            runner.expect_run("ps -p 5000 -o pid=", CmdOutput::failed(1, ""));
+            for _ in 0..76 {
+                runner.expect_run("ps -A", listing.clone());
+            }
+            let started = runner.monotonic_ms();
+            assert_eq!(
+                cleanup_metro_group(&mut runner, &metro),
+                Outcome::Unresolved("process group not proven gone within a 20 s wait after its leader exited; nothing more is signalled without a proven leader".into())
+            );
+            assert_eq!(kills(&runner), vec!["-TERM -- -5000"]);
+            // The wait stops once less than one poll and a one-second listing fit in 20 s.
+            assert_eq!(runner.monotonic_ms() - started, 1500 + 76 * 250);
+            assert_eq!(runner.remaining(), 0);
+        }
+    }
+
+    // M-3
+    #[test]
+    fn every_listing_in_the_wait_is_capped_to_the_seconds_left() {
+        let mut runner = MockRunner::new();
+        let metro = held_metro_to_kill_step(&mut runner, CmdOutput::success(PRESENT));
+        runner.expect_run("ps -p 5000 -o pid=", CmdOutput::failed(1, ""));
+        runner.advance_on = Some(("ps -A".into(), 4_000));
+        for _ in 0..5 {
+            runner.expect_run("ps -A", CmdOutput::success(PRESENT));
+        }
+        let outcome = cleanup_metro_group(&mut runner, &metro);
+        assert!(matches!(outcome, Outcome::Unresolved(ref why) if why.starts_with("process group not proven gone within a 20 s wait")), "{outcome:?}");
+        // The wait starts after the KILL-step listing; each later listing asks for at most the whole seconds left.
+        let waits: Vec<u64> = runner
+            .calls
+            .iter()
+            .filter(|c| c.label == "ps-groups")
+            .skip(1)
+            .map(|c| c.timeout_seconds)
+            .collect();
+        assert_eq!(waits, vec![10, 10, 10, 7, 2]);
+        assert_eq!(kills(&runner), vec!["-TERM -- -5000"]);
+        assert_eq!(runner.remaining(), 0);
+    }
+
+    // M-4
+    #[test]
+    fn only_a_proven_gone_leader_opens_the_wait() {
+        // A foreign birth or an unreadable probe at the KILL step withholds the KILL exactly as before.
+        for changed in [CmdOutput::success("foreign birth"), CmdOutput::failed(1, "unknown")] {
+            let mut runner = MockRunner::new();
+            runner.expect_run("lstart=", CmdOutput::success(BIRTH));
+            runner.expect_run("stat=", CmdOutput::success("S"));
+            runner.expect_run("lsof", CmdOutput::success("6001\n"));
+            runner.expect_run("pgid=", CmdOutput::success("5000"));
+            runner.expect_run("lstart=", CmdOutput::success(BIRTH));
+            runner.expect_run("stat=", CmdOutput::success("S"));
+            runner.expect_run("/bin/kill -TERM -- -5000", CmdOutput::success(""));
+            runner.expect_run("lstart=", changed);
+            assert_eq!(
+                cleanup_metro_group(&mut runner, &held_metro()),
+                Outcome::Unresolved("process group signal withheld: current leader ownership is unproven".into())
+            );
+            assert_eq!(kills(&runner), vec!["-TERM -- -5000"]);
+            assert_eq!(runner.remaining(), 0);
+        }
+    }
+
+    // M-5
+    #[test]
+    fn an_ambiguous_leader_row_check_never_opens_the_wait() {
+        for check in [
+            CmdOutput::success("5000\n"),
+            CmdOutput::failed(1, "ps: permission denied"),
+            CmdOutput { exit_code: Some(1), stdout: "5000\n".into(), ..Default::default() },
+        ] {
+            let mut runner = MockRunner::new();
+            let metro = held_metro_to_kill_step(&mut runner, CmdOutput::success(PRESENT));
+            runner.expect_run("ps -p 5000 -o pid=", check);
+            assert_eq!(
+                cleanup_metro_group(&mut runner, &metro),
+                Outcome::Unresolved("process group signal withheld: current leader ownership is unproven".into())
+            );
+            assert_eq!(kills(&runner), vec!["-TERM -- -5000"]);
+            assert_eq!(runner.remaining(), 0);
+        }
+    }
+
+    // M-6: an already-absent Metro group still needs the port proof; other callers keep today's shortcut.
+    #[test]
+    fn an_absent_metro_group_is_released_only_with_the_port_proof() {
+        let mut runner = MockRunner::new();
+        let metro = held_metro_to_kill_step(&mut runner, CmdOutput::success(ABSENT));
+        runner.expect_run("lstart=", CmdOutput::failed(1, ""));
+        runner.expect_run("lsof", CmdOutput::failed(2, "lsof: unavailable"));
+        assert_eq!(
+            cleanup_metro_group(&mut runner, &metro),
+            Outcome::Unresolved("port 8081 state could not be determined at final verification".into())
+        );
+        assert_eq!(runner.remaining(), 0);
+        let mut runner = MockRunner::new();
+        let metro = held_metro_to_kill_step(&mut runner, CmdOutput::success(ABSENT));
+        assert_eq!(
+            cleanup_process_group(&mut runner, metro.identity.as_ref(), 5000, Some(8081)),
+            Outcome::Removed
+        );
+        assert_eq!(runner.remaining(), 0);
+    }
+
+    // M-8: a drained group whose port is then owned by the group again is not released.
+    #[test]
+    fn a_drained_metro_group_still_needs_its_port_and_presence_proofs() {
+        let mut runner = MockRunner::new();
+        let metro = held_metro_to_kill_step(&mut runner, CmdOutput::success(PRESENT));
+        runner.expect_run("ps -p 5000 -o pid=", CmdOutput::failed(1, ""));
+        runner.expect_run("ps -A", CmdOutput::success(ABSENT));
+        runner.expect_run("lstart=", CmdOutput::failed(1, ""));
+        runner.expect_run("lsof", CmdOutput::success("6002\n"));
+        runner.expect_run("pgid=", CmdOutput::success("5000"));
+        assert_eq!(
+            cleanup_metro_group(&mut runner, &metro),
+            Outcome::Unresolved("port 8081 still owned by the group at final verification".into())
+        );
+        assert_eq!(kills(&runner), vec!["-TERM -- -5000"]);
+        assert_eq!(runner.remaining(), 0);
+    }
+
+    // The leader matched at entry, then exited and was reaped before the TERM probe.
+    fn held_metro_gone_before_term(runner: &mut MockRunner, at_term: CmdOutput) -> MetroResource {
+        runner.expect_run("lstart=", CmdOutput::success(BIRTH));
+        runner.expect_run("stat=", CmdOutput::success("S"));
+        runner.expect_run("lsof", CmdOutput::success("6001\n"));
+        runner.expect_run("pgid=", CmdOutput::success("5000"));
+        runner.expect_run("lstart=", CmdOutput::failed(1, ""));
+        runner.expect_run("ps -A", at_term);
+        held_metro()
+    }
+
+    // M-9: absent already at TERM still needs the port proof on the Metro path; other callers keep today's shortcut.
+    #[test]
+    fn a_metro_group_gone_before_term_is_released_only_with_the_port_proof() {
+        let mut runner = MockRunner::new();
+        let metro = held_metro_gone_before_term(&mut runner, CmdOutput::success(ABSENT));
+        // No second decision: straight to the leader and port proofs.
+        runner.expect_run("lstart=", CmdOutput::failed(1, ""));
+        runner.expect_run("lsof", CmdOutput::failed(2, "lsof: unavailable"));
+        let started = runner.monotonic_ms();
+        assert_eq!(
+            cleanup_metro_group(&mut runner, &metro),
+            Outcome::Unresolved("port 8081 state could not be determined at final verification".into())
+        );
+        assert!(kills(&runner).is_empty());
+        assert_eq!(runner.monotonic_ms(), started, "no grace or settle after an absent group");
+        assert_eq!(runner.remaining(), 0);
+        let mut runner = MockRunner::new();
+        let metro = held_metro_gone_before_term(&mut runner, CmdOutput::success(ABSENT));
+        assert_eq!(
+            cleanup_process_group(&mut runner, metro.identity.as_ref(), 5000, Some(8081)),
+            Outcome::Removed
+        );
+        assert_eq!(runner.remaining(), 0);
+    }
+
+    // M-10: a group whose leader is gone before TERM is waited on and released without any signal.
+    #[test]
+    fn a_metro_group_draining_before_term_is_released_without_any_signal() {
+        let mut runner = MockRunner::new();
+        let metro = held_metro_gone_before_term(&mut runner, CmdOutput::success(PRESENT));
+        runner.expect_run("ps -p 5000 -o pid=", CmdOutput::failed(1, ""));
+        runner.expect_run("ps -A", CmdOutput::success(ABSENT));
+        // No second decision after the drain: straight to the leader, port and final-listing proofs.
+        runner.expect_run("lstart=", CmdOutput::failed(1, ""));
+        runner.expect_run("lsof", CmdOutput::failed(1, ""));
+        runner.expect_run("ps -A", CmdOutput::success(ABSENT));
+        let started = runner.monotonic_ms();
+        assert_eq!(cleanup_metro_group(&mut runner, &metro), Outcome::Removed);
+        assert!(kills(&runner).is_empty());
+        assert_eq!(runner.monotonic_ms() - started, 250, "one wait poll, no grace or settle");
+        assert_eq!(runner.remaining(), 0);
+    }
+
+    // M-11: a positive absence is proof even when its listing finished after the budget ran out.
+    #[test]
+    fn a_late_absent_listing_still_counts_as_proof() {
+        let mut runner = MockRunner::new();
+        let metro = held_metro_to_kill_step(&mut runner, CmdOutput::success(PRESENT));
+        runner.expect_run("ps -p 5000 -o pid=", CmdOutput::failed(1, ""));
+        runner.advance_on = Some(("ps -A".into(), 6_000));
+        for _ in 0..3 {
+            runner.expect_run("ps -A", CmdOutput::success(PRESENT));
+        }
+        runner.expect_run("ps -A", CmdOutput::success(ABSENT));
+        runner.expect_run("lstart=", CmdOutput::failed(1, ""));
+        runner.expect_run("lsof", CmdOutput::failed(1, ""));
+        runner.expect_run("ps -A", CmdOutput::success(ABSENT));
+        let started = runner.monotonic_ms();
+        assert_eq!(cleanup_metro_group(&mut runner, &metro), Outcome::Removed);
+        // The KILL-step listing (6 s) precedes the budget; the fourth wait listing ends at 25 s into it.
+        assert!(runner.monotonic_ms() - started > 1500 + 6_000 + 20_000);
+        assert_eq!(kills(&runner), vec!["-TERM -- -5000"]);
+        assert_eq!(runner.remaining(), 0);
     }
 
     #[test]
@@ -3642,5 +4202,128 @@ mod integrity_tests {
         );
         assert!(data.join("var/db/diagnostics").is_file());
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    // AI-448: the run's own teardown may terminate the host it recorded only when the saved owner is this very
+    // process; a record whose owner is any other process keeps today's observation.
+    fn own_host_record(root: &Path, owner_pid: i32) -> RunRecord {
+        let mut record: RunRecord = serde_json::from_value(serde_json::json!({
+            "schema": crate::runrecord::RUN_SCHEMA, "run_id": "check-1", "created_at": "2026-11-30T08:00:00Z",
+            "scenario": {"schema": "qaren/1", "name": "test", "platform": "ios",
+                "candidate": {"project_root": ".", "app_id": "test", "revision": "HEAD"}},
+            "scenario_path": "scenario.yaml", "scenario_sha256": "0", "plan_sha256": "plan",
+            "candidate": {"repo_root": ".", "project_root": ".", "app_id": "test",
+                "git_sha": "abc", "git_dirty": false, "lockfile_sha256": null},
+            "phase": "walking",
+            "prepare": {"pid": owner_pid, "started_at": BIRTH, "command": "qaren pr"},
+            "resources": {"device_borrowed": true,
+                "ios_simulator": {"udid": HOST_UDID, "name": "iPhone 17",
+                    "device_type": "com.apple.CoreSimulator.SimDeviceType.iPhone-17",
+                    "runtime": "com.apple.CoreSimulator.SimRuntime.iOS-27-0"},
+                "runner_host": {"udid": HOST_UDID,
+                    "bundle_ids": [ios::RUNNER_HOST_BUNDLE_ID, ios::RUNNER_TEST_HOST_BUNDLE_ID]},
+                "runner_drivers": [{"pgid": 7000, "identity": {"pid": 7000, "started_at": BIRTH,
+                    "command": format!("xcodebuild test-without-building -destination id={HOST_UDID}")}}]}
+        }))
+        .unwrap();
+        record.resources.lease = Some(
+            crate::lease::acquire(&mut MockRunner::new(), &root.join("locks"), Platform::Ios, HOST_UDID, "check-1", None)
+                .unwrap(),
+        );
+        record.save(root).unwrap();
+        // The driver's graceful leg finds its group and its process gone, so its retirement is saved.
+        let mut runner = MockRunner::new();
+        runner.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+        runner.expect_run("lstart=", CmdOutput::success(""));
+        assert!(cleanup_runner_drivers(&mut runner, &mut record, root).unwrap().clean());
+        record
+    }
+
+    fn listed(bundles: &[&str]) -> CmdOutput {
+        let mut rows = "PID Status Label\n1 0 com.apple.SpringBoard\n".to_string();
+        for (index, bundle) in bundles.iter().enumerate() {
+            rows.push_str(&format!("{} 0 UIKitApplication:{bundle}[{index}a][rb-legacy]\n", 42 + index));
+        }
+        CmdOutput::success(&rows)
+    }
+
+    #[test]
+    fn own_teardown_terminates_the_recorded_host_only_for_this_process_as_its_saved_owner() {
+        let both = [ios::RUNNER_HOST_BUNDLE_ID, ios::RUNNER_TEST_HOST_BUNDLE_ID];
+        let me = std::process::id() as i32;
+        // (saved owner, in-memory owner birth differs, terminate_own, terminates)
+        for (owner, other_birth, terminate_own, terminates) in [
+            (me, false, true, true),
+            (999, false, true, false),
+            (me, true, true, false),
+            (me, false, false, false),
+        ] {
+            let case = format!("owner={owner} other_birth={other_birth} terminate_own={terminate_own}");
+            let root = crate::test_tmp::TestDir::new("qaren-ai448-own-host");
+            let mut record = own_host_record(&root, owner);
+            if other_birth {
+                record.prepare.as_mut().unwrap().started_at = "Thu Aug 13 16:01:00 2026".into();
+            }
+            let mut runner = MockRunner::new();
+            for _ in 0..4 {
+                host_probe(&mut runner, listed(&both));
+            }
+            if terminates {
+                host_probe(&mut runner, listed(&both));
+                runner.expect_run(&format!("simctl terminate {HOST_UDID} {}", both[0]), CmdOutput::success(""));
+                host_probe(&mut runner, listed(&both[1..]));
+                runner.expect_run(&format!("simctl terminate {HOST_UDID} {}", both[1]), CmdOutput::success(""));
+                host_probe(&mut runner, listed(&[]));
+            }
+            let outcome = cleanup_runner_host(&mut runner, &mut record, &root, terminate_own).unwrap();
+            assert_eq!(runner.remaining(), 0, "{case}");
+            let terminated = runner.calls.iter().filter(|c| c.label == "simctl-terminate").count();
+            if terminates {
+                assert_eq!(outcome, Outcome::Removed, "{case}");
+                assert_eq!(terminated, 2, "{case}");
+                assert!(RunRecord::load(&root, "check-1").unwrap().resources.runner_host_absent);
+            } else {
+                assert_eq!(outcome, cleanup_owned_runner_host_remains(), "{case}");
+                assert_eq!(terminated, 0, "{case}");
+                assert!(record.resources.runner_cleanup_cause.is_none(), "{case}");
+            }
+        }
+    }
+
+    // A driver the run could not record may still drive XCTest: teardown leaves the host as today.
+    #[test]
+    fn own_teardown_never_terminates_while_an_unproven_driver_was_announced() {
+        let both = [ios::RUNNER_HOST_BUNDLE_ID, ios::RUNNER_TEST_HOST_BUNDLE_ID];
+        let root = crate::test_tmp::TestDir::new("qaren-ai448-unproven-driver");
+        let mut record = own_host_record(&root, std::process::id() as i32);
+        record.resources.runner_driver_unproven = true;
+        record.save(&root).unwrap();
+        let mut runner = MockRunner::new();
+        for _ in 0..4 {
+            host_probe(&mut runner, listed(&both));
+        }
+        let outcome = cleanup_runner_host(&mut runner, &mut record, &root, true).unwrap();
+        assert_eq!(runner.remaining(), 0);
+        assert_eq!(outcome, cleanup_owned_runner_host_remains());
+        assert!(runner.calls.iter().all(|c| c.label != "simctl-terminate"));
+    }
+
+    // The host left between the inventory and the terminate: the settle probes prove it gone.
+    #[test]
+    fn own_teardown_counts_a_host_that_left_before_its_terminate_as_gone() {
+        let root = crate::test_tmp::TestDir::new("qaren-ai448-already-gone");
+        let mut record = own_host_record(&root, std::process::id() as i32);
+        let mut runner = MockRunner::new();
+        for _ in 0..4 {
+            host_probe(&mut runner, listed(&[ios::RUNNER_HOST_BUNDLE_ID]));
+        }
+        host_probe(&mut runner, listed(&[ios::RUNNER_HOST_BUNDLE_ID]));
+        runner.expect_run(
+            &format!("simctl terminate {HOST_UDID} {}", ios::RUNNER_HOST_BUNDLE_ID),
+            CmdOutput::failed(1, "An error was encountered processing the command (domain=com.apple.CoreSimulator.SimError, code=3):\nSimulator device failed to terminate dev.lykhoyda.rndevagent.fastrunner.\nfound nothing to terminate\n"),
+        );
+        host_probe(&mut runner, listed(&[]));
+        assert_eq!(cleanup_runner_host(&mut runner, &mut record, &root, true).unwrap(), Outcome::Removed);
+        assert_eq!(runner.remaining(), 0);
     }
 }

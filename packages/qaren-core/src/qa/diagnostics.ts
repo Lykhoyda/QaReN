@@ -1,5 +1,12 @@
 import { cleanProvenanceReadDiagnostic } from './label-provenance.js';
-import { NATIVE_CODES, REFUSAL_STAGES } from '../domain/qa-dispatch.js';
+import {
+  NATIVE_CODES,
+  PRESS_DISPOSITIONS,
+  PRESS_RETRY_REASONS,
+  REFUSAL_STAGES,
+  type PressDisposition,
+} from '../domain/qa-dispatch.js';
+import { PRESS_RETRY_READS } from './press-retry.js';
 import { cleanTimingEvent } from './timing.js';
 import {
   MEDIA_KINDS,
@@ -12,6 +19,91 @@ import {
 import { isRecord } from './questions.js';
 import { cleanTargetMiss } from './target-miss.js';
 import { INTERRUPTION_VETOES, type InterruptionDiagnostic } from './recover.js';
+
+const PRESS_RETRY_OUTCOMES = [
+  ...PRESS_RETRY_REASONS,
+  'passed-late',
+  'dialog-interrupted',
+  'capture-refused',
+  'process-ended',
+  'render-error',
+] as const;
+type PressRetryOutcome = (typeof PRESS_RETRY_OUTCOMES)[number];
+
+export interface PressRetryDiagnostic {
+  kind: 'press-retry';
+  line: number;
+  operationId: number;
+  outcome: PressRetryOutcome;
+  readsStarted: number;
+  readsAdmitted: number;
+  proofReads: number;
+  screenChanged: boolean;
+  targetChanged: boolean;
+  initialUnchanged: boolean;
+  initialDialog: boolean;
+  readOverran: boolean;
+  confirmingRead: boolean;
+  firstDisposition: PressDisposition;
+  networkIdle: 'unknown';
+}
+
+function cleanPressRetry(value: Record<string, unknown>): Record<string, unknown> | undefined {
+  const { line, operationId, readsStarted, readsAdmitted, proofReads } = value;
+  if (
+    Object.keys(value).length !== 15 ||
+    typeof line !== 'number' ||
+    !Number.isSafeInteger(line) ||
+    line <= 0 ||
+    typeof operationId !== 'number' ||
+    !Number.isSafeInteger(operationId) ||
+    operationId <= 0 ||
+    typeof readsStarted !== 'number' ||
+    !Number.isSafeInteger(readsStarted) ||
+    readsStarted < 0 ||
+    readsStarted > PRESS_RETRY_READS + (value.confirmingRead === true ? 1 : 0) ||
+    typeof readsAdmitted !== 'number' ||
+    !Number.isSafeInteger(readsAdmitted) ||
+    readsAdmitted < 0 ||
+    readsAdmitted > readsStarted ||
+    typeof proofReads !== 'number' ||
+    !Number.isSafeInteger(proofReads) ||
+    proofReads < 0 ||
+    proofReads > 2 ||
+    proofReads > readsAdmitted ||
+    (value.outcome === 'passed-late' && proofReads !== 2) ||
+    !PRESS_RETRY_OUTCOMES.includes(value.outcome as never) ||
+    !PRESS_DISPOSITIONS.includes(value.firstDisposition as never) ||
+    value.networkIdle !== 'unknown' ||
+    ![
+      'screenChanged',
+      'targetChanged',
+      'initialUnchanged',
+      'initialDialog',
+      'readOverran',
+      'confirmingRead',
+    ].every((key) => typeof value[key] === 'boolean')
+  )
+    return;
+  const clean = {
+    kind: 'press-retry',
+    line,
+    operationId,
+    readsStarted,
+    readsAdmitted,
+    proofReads,
+    outcome: value.outcome,
+    screenChanged: value.screenChanged,
+    targetChanged: value.targetChanged,
+    initialUnchanged: value.initialUnchanged,
+    initialDialog: value.initialDialog,
+    readOverran: value.readOverran,
+    confirmingRead: value.confirmingRead,
+    firstDisposition: value.firstDisposition,
+    networkIdle: 'unknown',
+  };
+  return Object.keys(clean).every((key) => Object.hasOwn(value, key)) ? clean : undefined;
+}
 
 export interface FillPrivacyDiagnostic {
   kind: 'fill-privacy';
@@ -76,6 +168,24 @@ const DISPATCH_CODES = [
   'SCREEN_EVIDENCE_INCOMPLETE',
 ];
 
+export function routeWalkDiagnostic(
+  event: import('./walker.js').WalkerTimingDiagnostic,
+  privateInputs: boolean,
+  diagnostic: (payload: unknown) => void,
+  log: (message: string) => void,
+): void {
+  if (
+    privateInputs ||
+    (event.stage === 'decision' &&
+      event.code === 'CENTRE_COVERED' &&
+      event.clearanceDiagnostic?.predicate)
+  ) {
+    diagnostic({ kind: 'timing', ...event });
+  } else {
+    log(`timing ${JSON.stringify(event)}`);
+  }
+}
+
 export function cleanDiagnostic(value: unknown): Record<string, unknown> | undefined {
   if (!isRecord(value)) return undefined;
   if (value.kind === 'label-provenance') {
@@ -99,6 +209,7 @@ export function cleanDiagnostic(value: unknown): Record<string, unknown> | undef
         }
       : undefined;
   }
+  if (value.kind === 'press-retry') return cleanPressRetry(value);
   if (value.kind === 'target-miss') return cleanTargetMiss(value);
   const number = (key: string): boolean =>
     typeof value[key] === 'number' &&
@@ -195,6 +306,20 @@ export function cleanDiagnostic(value: unknown): Record<string, unknown> | undef
     if (value[key] === undefined && ['authorizations', 'observation'].includes(key)) continue;
     if (!number(key)) return undefined;
     event[key] = value[key];
+  }
+  if (value.stage === 'decision' && value.code === 'CENTRE_COVERED') {
+    const clearance = value.clearanceDiagnostic;
+    const facts = isRecord(clearance) ? clearance.predicate : undefined;
+    if (isRecord(facts)) {
+      const { branch, keyboardVisible, centreInsideKeyboard, viewportOutside } = facts;
+      if (
+        ['none', 'viewport', 'keyboard', 'overlay'].some((word) => word === branch) &&
+        [keyboardVisible, centreInsideKeyboard, viewportOutside].every(
+          (flag) => flag === null || typeof flag === 'boolean',
+        )
+      )
+        Object.assign(event, { branch, keyboardVisible, centreInsideKeyboard, viewportOutside });
+    }
   }
   if (DISPATCH_ACTIONS.some((action) => action === value.action)) event.action = value.action;
   if (typeof value.ok === 'boolean') event.ok = value.ok;

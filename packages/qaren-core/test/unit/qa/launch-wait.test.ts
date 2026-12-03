@@ -279,7 +279,7 @@ test('preparation resets seen during the step are counted into the reason; absen
   assert.doesNotMatch(quiet.failure!.seen, /the screen changed/);
 });
 
-test("a later block keeps today's immediate miss once the first press spent the allowance", async () => {
+test('a later block has no launch allowance: its first Tap gets the wait the passed Tap armed, and its reason', async () => {
   const device = app((_t, pressed) =>
     pressed.includes('press @profile') ? view([home]) : view([home, profile]),
   );
@@ -289,8 +289,13 @@ test("a later block keeps today's immediate miss once the first press spent the 
   );
   assert.equal(ledger.verdict, 'FAIL');
   assert.match(ledger.failure!.seen, /^TARGET_NOT_FOUND: /);
-  assert.ok(ledger.steps.every((row) => row.implicitWaitMs === undefined));
-  assert.ok(device.clock() < 5_000, `ended at ${device.clock()}`);
+  assert.doesNotMatch(ledger.failure!.seen, /after launch/);
+  assert.match(
+    ledger.failure!.seen,
+    /the step did not find it within its 15 s allowance after the Tap at line 2/,
+  );
+  assert.ok(failingRow(ledger).implicitWaitMs! > 0);
+  assert.ok(device.clock() <= WAIT_BUDGET_MS + 2_000, `ended at ${device.clock()}`);
 });
 
 test('a block walked on its own has no launch allowance', async () => {
@@ -367,7 +372,7 @@ test('a dialog on the first step is recovered before any polling', async () => {
   assert.ok(ledger.steps.some((row) => row.outcome === 'pass' && row.implicitWaitMs !== undefined));
 });
 
-test('dialog recovery after a step dispatch never restores launch polling', async () => {
+test('a dialog after Press cannot trigger recovery or restore launch polling', async () => {
   let postPressCaptures = 0;
   let dismissed = false;
   const device = app((_t, actions) => {
@@ -380,7 +385,7 @@ test('dialog recovery after a step dispatch never restores launch polling', asyn
   });
   const capture = device.deps.captureScreen;
   device.deps.captureScreen = async (options) => {
-    assert.equal(options?.budgetMs, undefined, 'a dispatched step must never launch-poll');
+    if (!options?.pressGuardRead) assert.equal(options?.budgetMs, undefined);
     return capture(options);
   };
   device.deps.press = async (ref, context) => {
@@ -395,10 +400,9 @@ test('dialog recovery after a step dispatch never restores launch polling', asyn
     return { ok: true, proven: true, executed: true };
   };
   const ledger = await ledgerOf('1. Tap "Profile"\n', device.deps);
-  assert.equal(dismissed, true);
-  assert.equal(ledger.verdict, 'FAIL');
-  assert.match(ledger.failure!.seen, /^TARGET_NOT_FOUND: /);
-  assert.deepEqual(device.actions, ['press @profile', 'dialog dismiss']);
+  assert.equal(dismissed, false);
+  assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger.failure));
+  assert.deepEqual(device.actions, ['press @profile']);
   assert.ok(ledger.steps.every((row) => row.implicitWaitMs === undefined));
 });
 
@@ -476,6 +480,36 @@ test('a login replay re-arms the allowance for the step it retries, after the fi
     (row) => row.line === 2 && row.block !== 'login' && row.outcome === 'pass',
   )!;
   assert.ok(passed.implicitWaitMs! >= 2_000, `implicitWaitMs ${passed.implicitWaitMs}`);
+});
+
+test('with both allowances armed the next Tap holds the launch allowance, not the one the earlier Tap armed', async () => {
+  const wall = view([element('@signin', 'Sign in', { testID: 'login-screen' })]);
+  let signedIn = false;
+  const device = app((_t, pressed) => {
+    if (!pressed.includes('press @start')) return view([element('@start', 'Start')]);
+    // After Start the login wall is up; after signing in, Home never shows Profile.
+    return signedIn ? view([home]) : wall;
+  });
+  const press = device.deps.press;
+  device.deps.press = async (ref, context) => {
+    if (ref === '@signin') signedIn = true;
+    return press(ref, context);
+  };
+  device.deps.login = {
+    marker: { id: 'login-screen' },
+    block: { ...blocks('1. Tap "Sign in"\n')[0], slug: 'login' },
+  };
+  // The Wait meets the login wall: the login replay re-arms launch while the allowance of the Tap at line 1 is
+  // still unspent, so both are armed when line 3 starts.
+  const ledger = await ledgerOf(
+    '1. Tap "Start"\n2. Wait for "Home" to appear\n3. Tap "Profile"\n',
+    device.deps,
+  );
+  assert.equal(ledger.verdict, 'FAIL');
+  assert.deepEqual(device.actions, ['press @start', 'press @signin']);
+  assert.equal(ledger.failure!.step, 3);
+  assert.match(ledger.failure!.seen, new RegExp(`^${LAUNCH_MISS}: `));
+  assert.doesNotMatch(ledger.failure!.seen, /allowance after the Tap/);
 });
 
 test('cancellation during the poll stops capturing and dispatches nothing', async () => {
@@ -557,7 +591,7 @@ test('a late placeholder-only input fills from the polled observation', async ()
   assert.ok(ledger.steps.find((row) => row.outcome === 'pass')!.implicitWaitMs! >= 3_000);
 });
 
-test('an ordinary retry cannot replenish the consumed launch allowance', async () => {
+test('post-Press observation cannot replenish the launch allowance', async () => {
   let refused = false;
   let refusedAt = 0;
   let pollStartedAt: number | undefined;
@@ -568,7 +602,7 @@ test('an ordinary retry cannot replenish the consumed launch allowance', async (
   });
   const capture = device.deps.captureScreen;
   device.deps.captureScreen = async (options) => {
-    if (options?.budgetMs !== undefined) {
+    if (options?.budgetMs !== undefined && !options.pressGuardRead) {
       assert.equal(refused, false, 'a refusal must not start another launch poll');
       pollStartedAt ??= device.clock();
       pollCaptures += 1;
@@ -586,18 +620,17 @@ test('an ordinary retry cannot replenish the consumed launch allowance', async (
   const ledger = await ledgerOf('1. Tap "Profile"\n', device.deps);
   assert.equal(refused, true);
   assert.equal(ledger.verdict, 'FAIL');
-  assert.match(ledger.failure!.seen, /^TARGET_NOT_FOUND: /);
-  assert.ok(ledger.steps.some((row) => row.outcome === 'retry'));
-  assert.equal(failingRow(ledger).attempt, 2);
+  assert.match(ledger.failure!.seen, /The original action was never sent/);
+  assert.equal(failingRow(ledger).attempt, 1);
   assert.ok(pollsBeforeRefusal > 1);
   assert.equal(pollCaptures, pollsBeforeRefusal);
   assert.ok(pollStartedAt !== undefined);
   for (const row of ledger.steps) assert.equal(row.implicitWaitMs, refusedAt - pollStartedAt);
-  assert.ok(device.clock() < refusedAt + 1_000);
+  assert.ok(device.clock() < refusedAt + 4_200);
   assert.deepEqual(device.actions, []);
 });
 
-test('a late target keeps the same retry budget as one present at once', async () => {
+test('a late target and an immediate target each get one Press request', async () => {
   // Recovery is configured (hideDevMenu), so its no-op probe runs before the poll.
   for (const at of [0, 4_000]) {
     let refused = 0;
@@ -612,9 +645,9 @@ test('a late target keeps the same retry budget as one present at once', async (
       return press(ref, context);
     };
     const ledger = await ledgerOf('1. Tap "Profile"\n', device.deps);
-    assert.equal(ledger.verdict, 'PASS', `target at ${at}: ${JSON.stringify(ledger.failure)}`);
+    assert.equal(ledger.verdict, 'FAIL', `target at ${at}: ${JSON.stringify(ledger.failure)}`);
     assert.equal(refused, 1, `target at ${at}`);
-    assert.deepEqual(device.actions, ['press @profile'], `target at ${at}`);
+    assert.deepEqual(device.actions, [], `target at ${at}`);
   }
 });
 

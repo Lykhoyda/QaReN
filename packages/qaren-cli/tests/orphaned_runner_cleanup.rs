@@ -72,6 +72,7 @@ fn fixture(family: &str) -> (common::TempRepo, RunRecord, FakeRunner) {
         argv: argv(family),
         alive: true,
         simulator_deleted: false,
+        simulator_shutdown: false,
         exit_after: 3,
         signals: vec![],
         fault: "",
@@ -91,6 +92,7 @@ struct FakeRunner {
     argv: Vec<String>,
     alive: bool,
     simulator_deleted: bool,
+    simulator_shutdown: bool,
     exit_after: usize,
     signals: Vec<String>,
     fault: &'static str,
@@ -175,6 +177,12 @@ impl FakeRunner {
             "simctl-list" if self.simulator_deleted => {
                 CmdOutput::success(r#"{"devices":{"rt":[]}}"#)
             }
+            "simctl-list" if self.simulator_shutdown => CmdOutput::success(
+                &serde_json::json!({"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-27-0":[{"udid":DEVICE,
+                "state":"Shutdown","isAvailable":true,"name":"qaren-orphan-run",
+                "deviceTypeIdentifier":"iPhone"}]}})
+                .to_string(),
+            ),
             "simctl-shutdown" => CmdOutput::success(""),
             "simctl-delete" => {
                 self.simulator_deleted = true;
@@ -1199,4 +1207,244 @@ fn foreign_or_unreadable_final_inventory_retains_the_lease_without_retry() {
         );
         assert!(!fake.sleeps.contains(&Duration::from_millis(200)));
     }
+}
+
+// AI-448: the next run's reclaim of a dead holder. The fixture's lease is taken again by the record's own (dead)
+// owner, as a run takes it, so the next run's claim finds that holder dead and reclaims through its cleanup.
+fn dead_holder_busy(root: &Path, record: &mut RunRecord, fake: &mut FakeRunner) -> qaren::lease::Busy {
+    let old = record.resources.lease.take().unwrap();
+    std::fs::remove_dir_all(&old.lock_dir).unwrap();
+    let lease = qaren::lease::acquire(
+        &mut MockRunner::new(),
+        &root.join("locks"),
+        Platform::Ios,
+        DEVICE,
+        &record.run_id,
+        record.prepare.clone(),
+    )
+    .unwrap();
+    // The records live in this test's root, not under the holder's recorded home.
+    let mut held = qaren::buildplan::read_holder(&lease.lock_dir).unwrap();
+    held.home = None;
+    held.qaren_home = None;
+    qaren::buildplan::save_json(&lease.lock_dir.join("holder.json"), &held).unwrap();
+    record.resources.lease = Some(lease);
+    record.save(root).unwrap();
+    *qaren::lease::try_acquire(fake, &root.join("locks"), Platform::Ios, DEVICE, "next-run", None)
+        .unwrap_err()
+}
+
+// The host the run recorded as its own: no QaReN host was listed when its core started.
+fn recorded_host() -> qaren::runrecord::RunnerHostResource {
+    qaren::runrecord::RunnerHostResource {
+        udid: DEVICE.into(),
+        bundle_ids: vec![
+            qaren::adapters::ios::RUNNER_HOST_BUNDLE_ID.into(),
+            qaren::adapters::ios::RUNNER_TEST_HOST_BUNDLE_ID.into(),
+        ],
+    }
+}
+
+#[test]
+fn next_run_reclaim_terminates_a_dead_holders_own_runner_hosts_and_takes_the_lease() {
+    use qaren::adapters::ios::{RUNNER_HOST_BUNDLE_ID, RUNNER_TEST_HOST_BUNDLE_ID};
+    let (root, mut record, mut fake) = fixture("QarenIosRunner");
+    fake.alive = false;
+    fake.host_bundles = vec![RUNNER_HOST_BUNDLE_ID, RUNNER_TEST_HOST_BUNDLE_ID];
+    record.resources.runner_host = Some(recorded_host());
+    let busy = dead_holder_busy(&root, &mut record, &mut fake);
+    assert_eq!(busy.liveness, Some(qaren::runrecord::PidLiveness::Dead));
+    let reclaimed = qaren::commands::cleanup::reclaim_dead_holder(&mut fake, &root, &busy);
+    assert_eq!(reclaimed.unwrap(), "orphan-run");
+    assert_eq!(fake.host_terminations, [RUNNER_HOST_BUNDLE_ID, RUNNER_TEST_HOST_BUNDLE_ID]);
+    assert!(fake.signals.is_empty());
+    assert!(!record.resources.lease.unwrap().lock_dir.exists());
+    let stored = RunRecord::load(&root, "orphan-run").unwrap();
+    assert_eq!(stored.phase, Phase::Cleaned);
+    assert!(stored.resources.runner_host_absent);
+}
+
+#[test]
+fn next_run_reclaim_escalates_a_dead_holders_surviving_driver_on_the_explicit_proofs() {
+    let (root, mut record, mut fake) = fixture("QarenIosRunner");
+    fake.exit_after = 3;
+    let busy = dead_holder_busy(&root, &mut record, &mut fake);
+    let reclaimed = qaren::commands::cleanup::reclaim_dead_holder(&mut fake, &root, &busy);
+    assert_eq!(reclaimed.unwrap(), "orphan-run");
+    assert_eq!(fake.signals, ["-INT", "-TERM", "-KILL"]);
+    assert!(!record.resources.lease.unwrap().lock_dir.exists());
+}
+
+#[test]
+fn next_run_reclaim_that_cannot_prove_a_host_gone_names_the_exact_simulator_step() {
+    let (root, mut record, mut fake) = fixture("RnFastRunner");
+    record.resources.runner_drivers.clear();
+    record.resources.runner_host = Some(qaren::runrecord::RunnerHostResource {
+        udid: DEVICE.into(),
+        bundle_ids: vec!["dev.lykhoyda.rndevagent.fastrunner".into()],
+    });
+    fake.fault = "host_remaining";
+    let busy = dead_holder_busy(&root, &mut record, &mut fake);
+    let failure = qaren::commands::cleanup::reclaim_dead_holder(&mut fake, &root, &busy).unwrap_err();
+    assert_eq!(failure.code, FailureCode::DeviceBusy);
+    assert!(fake.host_terminations.is_empty() && fake.signals.is_empty());
+    assert!(failure.detail.contains("runner_host="), "{}", failure.detail);
+    assert_eq!(
+        failure.next_action.as_str(),
+        format!("shut down only simulator {DEVICE} (xcrun simctl shutdown {DEVICE}; ask its owner first if it is lent), then run `qaren cleanup orphan-run` once, then boot it again (xcrun simctl boot {DEVICE}, or pass --boot-device with --device {DEVICE}) before the next run")
+    );
+    let recovery = failure_recovery(&failure);
+    assert_eq!(recovery.reason, RecoveryReason::HostCleanupFailed);
+    assert_eq!(recovery.action, RecoveryAction::RequestExactSimulatorShutdown);
+    let lease = record.resources.lease.clone().unwrap();
+    assert!(lease.lock_dir.exists());
+    // The step it names: once only that simulator is shut down, the holder's cleanup proves the host gone.
+    fake.simulator_shutdown = true;
+    let cleaned = fake.run_cleanup(RunnerCleanupPolicy::ReapRecordedDriver);
+    assert_eq!(cleaned.result, ReceiptResult::Cleaned, "{}", cleaned.to_json());
+    assert!(fake.host_terminations.is_empty());
+    assert!(!lease.lock_dir.exists());
+}
+
+#[test]
+fn next_run_reclaim_never_terminates_a_host_the_dead_run_did_not_prove_absent() {
+    use qaren::adapters::ios::{RUNNER_HOST_BUNDLE_ID, RUNNER_TEST_HOST_BUNDLE_ID};
+    let (root, mut record, mut fake) = fixture("QarenIosRunner");
+    fake.alive = false;
+    fake.host_bundles = vec![RUNNER_HOST_BUNDLE_ID, RUNNER_TEST_HOST_BUNDLE_ID];
+    assert!(record.resources.runner_host.is_none());
+    let busy = dead_holder_busy(&root, &mut record, &mut fake);
+    let failure = qaren::commands::cleanup::reclaim_dead_holder(&mut fake, &root, &busy).unwrap_err();
+    assert_eq!(failure.code, FailureCode::DeviceBusy);
+    assert!(fake.host_terminations.is_empty() && fake.signals.is_empty());
+    assert_eq!(
+        failure.next_action.as_str(),
+        format!("QaReN's runner app is running on simulator {DEVICE} and run orphan-run did not prove it absent before its walk started, so QaReN does not stop it on its own; if no other tool is driving that simulator, run `qaren cleanup orphan-run` once (it stops only QaReN's own runner apps there; if it refuses, follow its next_action), then run this command again")
+    );
+    assert!(failure.recovery.is_none());
+    assert!(record.resources.lease.unwrap().lock_dir.exists());
+}
+
+#[test]
+fn next_run_reclaim_of_a_driver_that_never_exits_names_the_runner_recoverys_own_step() {
+    let (root, mut record, mut fake) = fixture("QarenIosRunner");
+    fake.exit_after = 99;
+    let busy = dead_holder_busy(&root, &mut record, &mut fake);
+    let failure = qaren::commands::cleanup::reclaim_dead_holder(&mut fake, &root, &busy).unwrap_err();
+    assert_eq!(failure.code, FailureCode::DeviceBusy);
+    assert_eq!(fake.signals, ["-INT", "-TERM", "-KILL"]);
+    let recovery = failure_recovery(&failure);
+    assert_ne!(recovery.action, RecoveryAction::RequestExactSimulatorShutdown);
+    assert_eq!(failure.next_action.as_str(), recovery.runner_next_action("orphan-run"));
+    assert!(!failure.next_action.as_str().contains("shut down"));
+    assert!(record.resources.lease.unwrap().lock_dir.exists());
+}
+
+// A run that recorded an unproven driver announcement: the reclaim never terminates its host and names the shutdown.
+#[test]
+fn next_run_reclaim_never_terminates_a_host_beside_an_unproven_driver() {
+    use qaren::adapters::ios::{RUNNER_HOST_BUNDLE_ID, RUNNER_TEST_HOST_BUNDLE_ID};
+    let (root, mut record, mut fake) = fixture("QarenIosRunner");
+    fake.alive = false;
+    fake.host_bundles = vec![RUNNER_HOST_BUNDLE_ID, RUNNER_TEST_HOST_BUNDLE_ID];
+    record.resources.runner_host = Some(recorded_host());
+    record.resources.runner_driver_unproven = true;
+    let busy = dead_holder_busy(&root, &mut record, &mut fake);
+    let failure = qaren::commands::cleanup::reclaim_dead_holder(&mut fake, &root, &busy).unwrap_err();
+    assert_eq!(failure.code, FailureCode::DeviceBusy);
+    assert!(fake.host_terminations.is_empty());
+    assert!(failure.next_action.as_str().starts_with(&format!("shut down only simulator {DEVICE} ")));
+    assert_eq!(failure_recovery(&failure).reason, RecoveryReason::HostCleanupFailed);
+    assert!(record.resources.lease.unwrap().lock_dir.exists());
+}
+
+// Explicit cleanup reads the same fact: it never terminates a host beside an unproven driver either.
+#[test]
+fn explicit_cleanup_never_terminates_a_host_beside_an_unproven_driver() {
+    let (root, mut record, mut fake) = fixture("QarenIosRunner");
+    fake.alive = false;
+    fake.host_bundles = vec![qaren::adapters::ios::RUNNER_HOST_BUNDLE_ID];
+    record.resources.runner_driver_unproven = true;
+    record.save(&root).unwrap();
+    let receipt = fake.run_cleanup(RunnerCleanupPolicy::ReapRecordedDriver);
+    assert_ne!(receipt.result, ReceiptResult::Cleaned);
+    assert!(fake.host_terminations.is_empty());
+    let recovery = failure_recovery(receipt.failure.as_ref().unwrap());
+    assert_eq!(recovery.reason, RecoveryReason::HostCleanupFailed);
+    assert_eq!(recovery.action, RecoveryAction::RequestExactSimulatorShutdown);
+    assert!(record.resources.lease.unwrap().lock_dir.exists());
+}
+
+// The dead run's owner died before its own core cleanup, so it never read the core's wire to the end: the reclaim
+// marks it, terminates nothing and names the simulator step.
+#[test]
+fn next_run_reclaim_of_an_owner_that_died_mid_walk_never_terminates_its_host() {
+    use qaren::adapters::ios::{RUNNER_HOST_BUNDLE_ID, RUNNER_TEST_HOST_BUNDLE_ID};
+    let (root, mut record, mut fake) = fixture("QarenIosRunner");
+    fake.alive = false;
+    fake.host_bundles = vec![RUNNER_HOST_BUNDLE_ID, RUNNER_TEST_HOST_BUNDLE_ID];
+    record.resources.runner_host = Some(recorded_host());
+    record.resources.core = Some(qaren::runrecord::CoreResource {
+        pgid: 8000,
+        identity: Some(common::identity(8000, BIRTH)),
+    });
+    let busy = dead_holder_busy(&root, &mut record, &mut fake);
+    let failure = qaren::commands::cleanup::reclaim_dead_holder(&mut fake, &root, &busy).unwrap_err();
+    assert_eq!(failure.code, FailureCode::DeviceBusy);
+    assert!(fake.host_terminations.is_empty());
+    assert!(failure.next_action.as_str().starts_with(&format!("shut down only simulator {DEVICE} ")));
+    let stored = RunRecord::load(&root, "orphan-run").unwrap();
+    assert!(stored.resources.runner_driver_unproven);
+    assert!(stored.resources.core.is_none());
+    assert!(record.resources.lease.unwrap().lock_dir.exists());
+}
+
+// The same owner left a host it never recorded on a borrowed simulator: the mark already refuses every host cleanup,
+// so the refusal names the simulator sequence rather than a cleanup that would refuse.
+#[test]
+fn next_run_reclaim_of_a_mid_walk_death_beside_an_unrecorded_host_names_the_shutdown() {
+    use qaren::adapters::ios::{RUNNER_HOST_BUNDLE_ID, RUNNER_TEST_HOST_BUNDLE_ID};
+    let (root, mut record, mut fake) = fixture("QarenIosRunner");
+    fake.alive = false;
+    fake.host_bundles = vec![RUNNER_HOST_BUNDLE_ID, RUNNER_TEST_HOST_BUNDLE_ID];
+    assert!(record.resources.runner_host.is_none() && record.resources.device_borrowed);
+    record.resources.core = Some(qaren::runrecord::CoreResource {
+        pgid: 8000,
+        identity: Some(common::identity(8000, BIRTH)),
+    });
+    let busy = dead_holder_busy(&root, &mut record, &mut fake);
+    let failure = qaren::commands::cleanup::reclaim_dead_holder(&mut fake, &root, &busy).unwrap_err();
+    assert_eq!(failure.code, FailureCode::DeviceBusy);
+    assert!(fake.host_terminations.is_empty() && fake.signals.is_empty());
+    assert_eq!(
+        failure.next_action.as_str(),
+        format!("shut down only simulator {DEVICE} (xcrun simctl shutdown {DEVICE}; ask its owner first if it is lent), then run `qaren cleanup orphan-run` once, then boot it again (xcrun simctl boot {DEVICE}, or pass --boot-device with --device {DEVICE}) before the next run")
+    );
+    assert!(RunRecord::load(&root, "orphan-run").unwrap().resources.runner_driver_unproven);
+    let lease = record.resources.lease.clone().unwrap();
+    assert!(lease.lock_dir.exists());
+    fake.simulator_shutdown = true;
+    let cleaned = fake.run_cleanup(RunnerCleanupPolicy::ReapRecordedDriver);
+    assert_eq!(cleaned.result, ReceiptResult::Cleaned, "{}", cleaned.to_json());
+    assert!(fake.host_terminations.is_empty());
+    assert!(!lease.lock_dir.exists());
+}
+
+// A simulator the dead run created is cleanup's to delete, so no step keeps it: the refusal gives the runner
+// recovery's own step, not the borrowed-simulator texts.
+#[test]
+fn next_run_reclaim_on_a_created_simulator_names_no_simulator_step() {
+    let (root, mut record, mut fake) = fixture("QarenIosRunner");
+    fake.alive = false;
+    fake.host_bundles = vec![qaren::adapters::ios::RUNNER_HOST_BUNDLE_ID];
+    record.resources.device_borrowed = false;
+    let busy = dead_holder_busy(&root, &mut record, &mut fake);
+    let failure = qaren::commands::cleanup::reclaim_dead_holder(&mut fake, &root, &busy).unwrap_err();
+    assert_eq!(failure.code, FailureCode::DeviceBusy);
+    assert!(fake.host_terminations.is_empty());
+    assert!(!failure.next_action.as_str().contains(DEVICE), "{}", failure.next_action);
+    let recovery = failure_recovery(&failure);
+    assert_eq!(recovery.reason, RecoveryReason::HostRemaining);
+    assert_eq!(failure.next_action.as_str(), recovery.runner_next_action("orphan-run"));
+    assert!(fake.mock.calls.iter().all(|c| c.label != "simctl-delete"));
 }

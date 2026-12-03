@@ -7,6 +7,7 @@ import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, test, type TestContext } from 'node:test';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { QaDispatchContext } from '../../../dist/domain/qa-dispatch.js';
+import { clearRefMap, getCachedSignature } from '../../../dist/fast-runner-ref-map.js';
 import { buildIosProbes, waitForSettle } from '../../../dist/lifecycle/settle.js';
 import {
   captureScreen,
@@ -15,6 +16,7 @@ import {
 } from '../../../dist/qa/capture.js';
 import { unwrap } from '../../../dist/qa/adapt.js';
 import { RunInputs, withInputs } from '../../../dist/qa/inputs.js';
+import { createRunnerRecovery } from '../../../dist/qa/runner-recovery.js';
 import { createTimingObserver, type TimingEvent } from '../../../dist/qa/timing.js';
 import { okResult } from '../../../dist/utils.js';
 import { nativeCapture } from '../qa/platform-presence-fixtures.ts';
@@ -23,6 +25,7 @@ import {
   _setFetchForTest,
   ensureFastRunner,
   observeRunnerRelaunches,
+  recoverDownFastRunner,
   getFastRunnerState,
   runIOS,
   resolveReadyTimeoutMs,
@@ -34,7 +37,7 @@ import {
 } from '../../../dist/runners/protocol.js';
 import { parseEnvelope } from '../../helpers/result-helpers.js';
 
-let healthReplies: ('down' | 'refused' | 'missing-presence' | 'alive')[] = [];
+let healthReplies: ('down' | 'refused' | 'unauthorized' | 'missing-presence' | 'alive')[] = [];
 let spawned: (EventEmitter & {
   stdout: PassThrough;
   stderr: PassThrough;
@@ -46,6 +49,7 @@ let failLaunch = false;
 let launchDelayMs = 0;
 let healthDelayMs = 0;
 let blockSnapshots = false;
+let keyboardRelayout = false;
 let presenceTimeouts = 0;
 let presenceTimeoutCode = 'RUNNER_TIMEOUT';
 let presenceTimeoutDelayMs = 0;
@@ -67,6 +71,7 @@ beforeEach((t) => {
   launchDelayMs = 0;
   healthDelayMs = 0;
   blockSnapshots = false;
+  keyboardRelayout = false;
   presenceTimeouts = 0;
   presenceTimeoutCode = 'RUNNER_TIMEOUT';
   presenceTimeoutDelayMs = 0;
@@ -154,6 +159,11 @@ beforeEach((t) => {
       if (health === 'down') return Response.json({ ok: false });
       if (health === 'refused')
         throw new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } });
+      if (health === 'unauthorized')
+        return Response.json(
+          { ok: false, error: { code: 'RUNNER_OWNERSHIP_MISMATCH' } },
+          { status: 401 },
+        );
       return Response.json({
         ok: true,
         protocolVersion: 2,
@@ -174,6 +184,13 @@ beforeEach((t) => {
     const request = JSON.parse(String(init?.body));
     assert.equal(request.advisorySnapshot, undefined);
     commands.push(request.command);
+    if (request.command === 'tap' && keyboardRelayout) {
+      keyboardRelayout = false;
+      return Response.json({ ok: false, error: { code: 'KEYBOARD_RELAYOUT_REQUIRED' } });
+    }
+    if (request.command === 'snapshot' && request.interactiveOnly === false) {
+      return Response.json({ ok: true, data: nativeCapture() });
+    }
     if (request.command === 'status' && recoveryStage) {
       if (recoveryStage === 'status') await new Promise(() => {});
       await new Promise((resolve) => setTimeout(resolve, 1_000));
@@ -331,7 +348,7 @@ test('a non-type timeout keeps its verdict and restores presence capture', async
 
 function aliveReader(t: TestContext) {
   const kill = process.kill;
-  t.mock.method(process, 'kill', (pid, signal) => {
+  return t.mock.method(process, 'kill', (pid, signal) => {
     assert.equal(signal, 0, 'no process may be signalled by the fixture');
     return pid === 999_999_999 || kill(pid, signal);
   });
@@ -904,4 +921,176 @@ test('a vanished reader leaves a post-mortem of host state and marker counts, ne
     assert.deepEqual(postMortem(), { hostChild: 'exited', exitSignal: 'SIGKILL', ...markers });
   });
   assert.ok(!JSON.stringify(events).includes(secret));
+});
+
+// AI-515: a QA step that sent nothing asks the runner; a dead one gets one attach-only start.
+test('I1 a dead reader is relaunched attach-only once and answers relaunched', async () => {
+  assert.equal(await recoverDownFastRunner('fixture-ios', 'dev.fixture', true), 'relaunched');
+  assert.equal(launches, 1);
+  assert.equal(launchEnv.RN_RUNNER_ATTACH_ONLY, '1');
+  assert.equal(getFastRunnerState()?.port, 22089);
+});
+
+test('I2 a probe without permission never launches', async () => {
+  assert.equal(await recoverDownFastRunner('fixture-ios', 'dev.fixture', false), 'down');
+  assert.equal(launches, 0);
+});
+
+test('I3 a healthy reader is alive and is not relaunched', async () => {
+  _setFastRunnerStateForTest({
+    pid: process.pid,
+    port: 22089,
+    deviceId: 'fixture-ios',
+    bundleId: 'dev.fixture',
+    startedAt: 'now',
+  });
+  assert.equal(await recoverDownFastRunner('fixture-ios', 'dev.fixture', true), 'alive');
+  assert.equal(launches, 0);
+});
+
+test('I4 a relaunch that fails is down after exactly one launch', async () => {
+  failLaunch = true;
+  assert.equal(await recoverDownFastRunner('fixture-ios', 'dev.fixture', true), 'down');
+  assert.equal(launches, 1);
+});
+
+test('I5 a reader answering for another identity is left alone: not down, never relaunched', async () => {
+  _setFastRunnerStateForTest({
+    pid: process.pid,
+    port: 22089,
+    deviceId: 'fixture-ios',
+    bundleId: 'dev.fixture',
+    startedAt: 'now',
+    instanceId: 'other',
+    sessionId: 'other',
+    claimEpoch: 1,
+  });
+  assert.equal(await recoverDownFastRunner('fixture-ios', 'dev.fixture', true), 'alive');
+  assert.equal(launches, 0);
+});
+
+test('I5b a reader refusing this run credential is left alone: not down, never relaunched', async () => {
+  const tracked = {
+    pid: process.pid,
+    port: 22089,
+    deviceId: 'fixture-ios',
+    bundleId: 'dev.fixture',
+    startedAt: 'now',
+  };
+  _setFastRunnerStateForTest(tracked);
+  healthReplies = ['unauthorized'];
+  assert.equal(await recoverDownFastRunner('fixture-ios', 'dev.fixture', true), 'alive');
+  assert.equal(launches, 0);
+  assert.equal(getFastRunnerState()?.pid, tracked.pid);
+});
+
+test("I6 a step that waited on a containment's relaunch answers relaunched without a launch of its own", async () => {
+  launchDelayMs = 50;
+  const typed = runIOS({
+    command: 'type',
+    text: 'exact',
+    _verifyExactReadback: async () => ({ matches: true }),
+  });
+  while (launches === 0) await nextTurn();
+  const asked = recoverDownFastRunner('fixture-ios', 'dev.fixture', false);
+  assert.equal(parseEnvelope(await typed).ok, true);
+  assert.equal(await asked, 'relaunched');
+  assert.equal(launches, 1);
+  assert.equal(getFastRunnerState()?.port, 22089);
+});
+
+async function captureRefs(port: '22088' | '22089') {
+  capturePort = port;
+  const capture = parseEnvelope(
+    await runIOS({ command: 'snapshot', platformPresence: true, presenceBudgetMs: 20_000 }),
+  );
+  assert.equal(capture.meta?.snapshotVerdict?.refMapUpdated, true, JSON.stringify(capture));
+}
+
+async function captureBeforeContainment(t: TestContext) {
+  const probe = aliveReader(t);
+  try {
+    await captureRefs('22088');
+  } finally {
+    probe.mock.restore();
+  }
+}
+
+async function completeContainment(t: TestContext) {
+  await captureBeforeContainment(t);
+  const timedOut = parseEnvelope(await runIOS({ command: 'snapshot' }));
+  assert.equal(timedOut.meta?.runnerTimeoutRecovery?.relaunch?.outcome, 'ready');
+  assert.equal(launches, 1);
+}
+
+test('I7 a finished containment is adopted when the old runner produced the refs', async (t) => {
+  await completeContainment(t);
+  assert.equal(await recoverDownFastRunner('fixture-ios', 'dev.fixture', true), 'relaunched');
+  assert.equal(launches, 1);
+});
+
+test('I8 a finished containment is adopted only once per replacement', async (t) => {
+  await completeContainment(t);
+  assert.equal(await recoverDownFastRunner('fixture-ios', 'dev.fixture', true), 'relaunched');
+  assert.equal(await recoverDownFastRunner('fixture-ios', 'dev.fixture', true), 'alive');
+  assert.equal(launches, 1);
+});
+
+test('I9 a finished containment is not adopted once the replacement feeds the ref map', async (t) => {
+  await completeContainment(t);
+  await captureRefs('22089');
+  assert.equal(await recoverDownFastRunner('fixture-ios', 'dev.fixture', true), 'alive');
+  assert.equal(launches, 1);
+});
+
+test('I10 a live replacement whose containment readiness timed out is not adopted', async (t) => {
+  await captureBeforeContainment(t);
+  const time = clock(t);
+  healthReplies = ['missing-presence', 'missing-presence'];
+  const timedOut = runIOS({ command: 'snapshot' });
+  await nextTurn();
+  assert.equal(launches, 1);
+  await time.advance(resolveReadyTimeoutMs());
+  const result = parseEnvelope(await timedOut);
+  assert.equal(result.meta?.runnerTimeoutRecovery?.relaunch?.outcome, 'timeout');
+  healthReplies = ['alive'];
+  assert.equal(await recoverDownFastRunner('fixture-ios', 'dev.fixture', true), 'alive');
+  assert.equal(launches, 1);
+});
+
+test('I11 an explicit restart is counted once even before refs are refreshed', async (t) => {
+  await captureBeforeContainment(t);
+  const recorded: [number | undefined, number | undefined][] = [];
+  const recovery = createRunnerRecovery({
+    appProcess: async () => 41,
+    runner: (relaunch) => recoverDownFastRunner('fixture-ios', 'dev.fixture', relaunch),
+    relaunched: (from, to) => recorded.push([from, to]),
+  });
+  assert.equal(await recovery.recover(), 'relaunched');
+  assert.equal(await recovery.recover(), 'alive');
+  assert.equal(recovery.relaunches, 1);
+  assert.deepEqual(recorded, [[41, 41]]);
+  assert.equal(launches, 1);
+});
+
+test('I12 a finished containment is not adopted before any snapshot writes refs', async () => {
+  clearRefMap();
+  const timedOut = parseEnvelope(await runIOS({ command: 'snapshot' }));
+  assert.equal(timedOut.meta?.runnerTimeoutRecovery?.relaunch?.outcome, 'ready');
+  assert.equal(await recoverDownFastRunner('fixture-ios', 'dev.fixture', false), 'alive');
+  assert.equal(launches, 1);
+});
+
+test('I13 a keyboard target refresh associates the refs with the old runner', async () => {
+  clearRefMap();
+  keyboardRelayout = true;
+  const tap = parseEnvelope(await runIOS({ command: 'tap', _targetRef: '@e1', x: 20, y: 30 }));
+  assert.equal(tap.code, 'STALE_REF', JSON.stringify(tap));
+  assert.deepEqual(commands, ['tap', 'snapshot']);
+  assert.equal(getCachedSignature('@e1')?.identifier, 'save');
+  const timedOut = parseEnvelope(await runIOS({ command: 'snapshot' }));
+  assert.equal(timedOut.meta?.runnerTimeoutRecovery?.relaunch?.outcome, 'ready');
+  assert.equal(await recoverDownFastRunner('fixture-ios', 'dev.fixture', false), 'relaunched');
+  assert.equal(await recoverDownFastRunner('fixture-ios', 'dev.fixture', false), 'alive');
+  assert.equal(launches, 1);
 });

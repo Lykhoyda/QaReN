@@ -251,6 +251,7 @@ export type ToolErrorCode =
   | 'CDP_TARGET_AUTHORITY_MISMATCH'
   | 'RUNNER_OWNERSHIP_MISMATCH'
   | 'RUNNER_INSTALL_BLOCKED' // runner apps from another signer or version could not be replaced
+  | 'ANDROID_PLAY_PROTECT_PROMPT' // a Play Protect prompt held the runner install and was not answered
   | 'RUNNER_ADOPTION_REQUIRED'
   | 'ANDROID_API_UNSUPPORTED' // GH #741: device API below the pinned engine's minimum
   | 'EXACT_ANDROID_DEVICE_REQUIRED'
@@ -280,6 +281,7 @@ export type ToolErrorCode =
   | 'DEV_MENU_HIDE_UNVERIFIED_NOT_HIDDEN'
   | 'DEV_MENU_HIDE_UNVERIFIED_EVALUATE_TIMEOUT'
   | 'DEV_MENU_HIDE_UNVERIFIED_EVALUATE_FAILED'
+  | 'DEV_MENU_HIDE_UNVERIFIED_NO_HIDE_METHOD'
   | 'APP_NOT_INSTALLED' // GH #262: relaunch failed and get_app_container confirms the bundle is missing
   | 'NOT_CONNECTED'
   | 'HELPERS_NOT_INJECTED'
@@ -316,6 +318,7 @@ export type ToolErrorCode =
   | 'APP_HAS_REDBOX' // React-tree proof cannot classify selectors while the app error screen is active
   | 'SNAPSHOT_FAILED' // agent-device snapshot returned ok:false (distinct from "not present")
   | 'RN_FAST_RUNNER_DOWN' // #210: iOS qaren-ios-runner not running and could not be auto-spawned (not prebuilt / no device)
+  | 'RN_FAST_RUNNER_START_TIMEOUT' // AI-523: the iOS runner was not ready within its stage windows and at most one restart; a start may also have ended by itself
   | 'RN_ANDROID_RUNNER_DOWN' // #243: qaren-android-runner not reachable (cold-start race / can't bind port)
   | 'APP_LAUNCH_FAILED' // app launcher failed after the native runner was already ready
   | 'SCREENSHOT_FAILED' // qaren-android-runner screenshot response missing pngBase64 payload

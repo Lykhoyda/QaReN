@@ -1,0 +1,5 @@
+---
+"qaren": patch
+---
+
+After a Tap passes, the next Tap gets a wait allowance that runs until 15 seconds after that step started. No poll read starts at or after that deadline. If its quoted target is not on screen yet, the step polls for it instead of failing at once in three cases: recovery found nothing it would dismiss; recovery dismissed something earlier in the step and its latest read found nothing more; or recovery recorded nothing, for example because a system dialog that the next step answers was in front, which usually ends the wait at once with the surface reason. In every other case the step fails at once, as before. When a read shows the target, the step is decided from that read as usual, with its usual outcomes. A target that is already there adds no wait. When the wait itself ends the step, the step fails `TARGET_NOT_FOUND` with a reason that says how: the allowance ended without a usable match, naming the Tap it followed, or another surface such as a system dialog was in front of the app. The launch allowance, when also armed, takes precedence. The ledger row records the polling time in `implicitWaitMs`. A Fill after a Tap is unchanged.

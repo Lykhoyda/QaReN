@@ -13,6 +13,15 @@ const ANDROID_ADVISORY_DRIVER = /uiautomator|agent-device|AgentDevice/i;
 const ANDROID_STRICT_DRIVER = /uiautomator|agent-device|AgentDevice|maestro|instrument/i;
 const ANDROID_PS_OPTIONS = { timeout: 2_000, encoding: 'utf8' as const };
 
+// The wait of one strict admission process-table read. The caller that owns the admission
+// allowance may lengthen it for a repeated scan; nothing here repeats a read.
+export const ADMISSION_SCAN_TIMEOUT_MS = { default: 2_000, max: 16_000 } as const;
+
+function scanTimedOut(error: unknown): boolean {
+  const failure = error as (NodeJS.ErrnoException & { killed?: boolean }) | null;
+  return failure?.killed === true || failure?.code === 'ETIMEDOUT';
+}
+
 // `ps -A` rows naming a UI driver, never QaReN's own runner package.
 function androidDriverLines(stdout: string, driver: RegExp): string[] {
   return stdout
@@ -84,11 +93,44 @@ export function isAndroidUsbSerial(value: string): boolean {
   );
 }
 
-/** Strict admission for a destructive reset: only a readable process table without a driver is clear. */
-export async function probeAndroidExternalRunnerAdmission(
+// The tool classes the driver check may name. A class is a fixed word chosen by a fixed rule from
+// kernel identity (iOS) or an exact process name (Android): no process name, path, argument or
+// package identifier ever leaves the scanner with it.
+export type ForeignDriverClass =
+  | 'maestro_ios_runner'
+  | 'webdriveragent'
+  | 'xctest_runner'
+  | 'xcodebuild_test'
+  | 'maestro_cli'
+  | 'xcodebuild_build'
+  | 'maestro_android'
+  | 'uiautomator';
+
+// The process names of the Android UI drivers the check before dependencies knows exactly.
+const ANDROID_KNOWN_DRIVERS: ReadonlyMap<string, ForeignDriverClass> = new Map([
+  ['uiautomator', 'uiautomator'],
+  ['io.appium.uiautomator2.server', 'uiautomator'],
+  ['io.appium.uiautomator2.server.test', 'uiautomator'],
+  ['dev.mobile.maestro', 'maestro_android'],
+  ['dev.mobile.maestro.test', 'maestro_android'],
+]);
+const ANDROID_OWN_RUNNER = /^dev\.lykhoyda\.rndevagent\.androidrunner(?:\.test)?$/;
+
+export interface AndroidDriverCheckResult {
+  status: AndroidStrictRunnerStatus;
+  reason?: 'scan_timeout' | 'scan_incomplete' | 'driver_identity_unproven';
+  driver?: ForeignDriverClass;
+}
+
+/**
+ * The check before dependencies: busy only for a process whose name is exactly a known UI driver.
+ * A name that merely resembles one, or a table that cannot be read as one, proves nothing.
+ */
+export async function probeAndroidForeignDriver(
   serial: string,
   execFileImpl: typeof execFile = execFile,
-): Promise<{ status: AndroidStrictRunnerStatus; matched?: string }> {
+  scanTimeoutMs: number = ADMISSION_SCAN_TIMEOUT_MS.default,
+): Promise<AndroidDriverCheckResult> {
   try {
     const run =
       execFileImpl === execFile
@@ -98,13 +140,73 @@ export async function probeAndroidExternalRunnerAdmission(
             a: string[],
             o: typeof ANDROID_PS_OPTIONS,
           ) => Promise<{ stdout: string }>);
-    const { stdout } = await run('adb', ['-s', serial, 'shell', 'ps', '-A'], ANDROID_PS_OPTIONS);
+    const { stdout } = await run('adb', ['-s', serial, 'shell', 'ps', '-A'], {
+      ...ANDROID_PS_OPTIONS,
+      timeout: scanTimeoutMs,
+    });
+    if (typeof stdout !== 'string') return { status: 'unknown' };
+    // A table cut short has no final newline; its last name may be cut too.
+    if (!stdout.endsWith('\n')) return { status: 'unknown', reason: 'scan_incomplete' };
+    const rows = stdout
+      .split('\n')
+      .map((row) => row.trim().split(/\s+/))
+      .filter((columns) => columns[0] !== '');
+    const [header, ...processes] = rows;
+    // A process table has its header and at least one process, and every row has the header's columns.
+    // NAME is the last column and may itself contain spaces, so it is everything from that column on.
+    if (
+      header === undefined ||
+      header.length < 2 ||
+      header[0] !== 'USER' ||
+      header.at(-1) !== 'NAME' ||
+      processes.length === 0 ||
+      processes.some((columns) => columns.length < header.length)
+    )
+      return { status: 'unknown', reason: 'scan_incomplete' };
+    const names = processes.map((columns) => columns.slice(header.length - 1).join(' '));
+    for (const name of names) {
+      const driver = ANDROID_KNOWN_DRIVERS.get(name);
+      if (driver) return { status: 'busy', driver };
+    }
+    // A name the strict pattern would match, but that is not a known driver's exact name.
+    if (names.some((name) => !ANDROID_OWN_RUNNER.test(name) && ANDROID_STRICT_DRIVER.test(name)))
+      return { status: 'unknown', reason: 'driver_identity_unproven' };
+    return { status: 'clear' };
+  } catch (error) {
+    return scanTimedOut(error)
+      ? { status: 'unknown', reason: 'scan_timeout' }
+      : { status: 'unknown' };
+  }
+}
+
+/** Strict admission for a destructive reset: only a readable process table without a driver is clear. */
+export async function probeAndroidExternalRunnerAdmission(
+  serial: string,
+  execFileImpl: typeof execFile = execFile,
+  scanTimeoutMs: number = ADMISSION_SCAN_TIMEOUT_MS.default,
+): Promise<{ status: AndroidStrictRunnerStatus; matched?: string; reason?: 'scan_timeout' }> {
+  try {
+    const run =
+      execFileImpl === execFile
+        ? promisify(execFileImpl)
+        : (execFileImpl as unknown as (
+            b: string,
+            a: string[],
+            o: typeof ANDROID_PS_OPTIONS,
+          ) => Promise<{ stdout: string }>);
+    const { stdout } = await run('adb', ['-s', serial, 'shell', 'ps', '-A'], {
+      ...ANDROID_PS_OPTIONS,
+      timeout: scanTimeoutMs,
+    });
     if (typeof stdout !== 'string' || stdout.trim() === '') return { status: 'unknown' };
     const [first] = androidDriverLines(stdout, ANDROID_STRICT_DRIVER);
     if (first === undefined) return { status: 'clear' };
     return { status: 'busy', matched: first.trim().split(/\s+/).at(-1) };
-  } catch {
-    return { status: 'unknown' };
+  } catch (error) {
+    // Only a read killed for time is named: the allowance owner may scan again with a longer wait.
+    return scanTimedOut(error)
+      ? { status: 'unknown', reason: 'scan_timeout' }
+      : { status: 'unknown' };
   }
 }
 
@@ -165,10 +267,19 @@ const RN_FAST_RUNNER_RE = /QarenIosRunner|QaReN-Runner/i;
 
 const IOS_PS_OPTIONS = { timeout: 2_000, encoding: 'utf8' as const };
 const MAX_ADMISSION_CANDIDATES = 64;
+// The driver check: once a runner app is kept, the rest of the table gets at most this long, and never past
+// HOST_SESSION_READ_MS from the scan's start. Naming a host session beside a runner app is worth a short wait,
+// never the CLI's time for the whole scan.
+const KEPT_DRIVER_EXTRA_MS = 1_500;
+// The driver check reads on for a second driver only until this long after the scan began; a driver found later is
+// answered at once. With one row of at most 1 s in progress, the answer comes within 7 s, inside the CLI's 10 s for
+// a first scan.
+const HOST_SESSION_READ_MS = 6_000;
 
 async function readIosProcesses(
   execFileImpl: typeof execFile,
   readLine: (line: string) => void,
+  timeoutMs: number = IOS_PS_OPTIONS.timeout,
 ): Promise<{ complete: boolean; stderr?: string }> {
   let pending = '';
   let hasOutput = false;
@@ -187,13 +298,13 @@ async function readIosProcesses(
       a: string[],
       o: typeof IOS_PS_OPTIONS,
     ) => Promise<{ stdout: string; stderr?: string }>;
-    const result = await run('ps', argv, IOS_PS_OPTIONS);
+    const result = await run('ps', argv, { ...IOS_PS_OPTIONS, timeout: timeoutMs });
     if (typeof result.stdout !== 'string') throw new Error('Invalid iOS process scan');
     consume(result.stdout);
     stderr = result.stderr;
   } else {
     const child = spawn('ps', argv, {
-      timeout: IOS_PS_OPTIONS.timeout,
+      timeout: timeoutMs,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     child.stdout.setEncoding('utf8');
@@ -559,6 +670,60 @@ export interface IosAdmissionProbeEvidence {
   reason: IosAdmissionProbeReason;
   pid?: number;
   candidates?: number;
+  // Only from the check before dependencies: the class of the process `pid` names.
+  driver?: ForeignDriverClass;
+  // Only from the driver check, for a runner app inside the simulator: the kernel birth of `pid`, and the
+  // first host session (a test or Maestro command) whose kernel arguments target the same simulator.
+  birth?: { seconds: number; micros: number };
+  host?: { pid: number; driver: IosHostSessionClass };
+}
+
+// The driver classes that are a host process targeting the simulator, not an app inside it.
+export type IosHostSessionClass = 'xcodebuild_test' | 'maestro_cli';
+
+// The scheme and test of QaReN's own iOS runner (qaren-ios-runner-client.ts).
+// QaReN's runner launcher passes these; renaming them changes which runners the driver check
+// recognises as QaReN's own.
+export const QAREN_IOS_RUNNER_SCHEME = 'QarenIosRunner';
+export const QAREN_IOS_RUNNER_ONLY_TESTING =
+  'QarenIosRunnerUITests/QarenIosRunnerTests/testCommand';
+
+// The class of a process that kernel identity places on the selected simulator, for the check
+// before dependencies. `own` is QaReN's runner app, which that check never refuses; undefined is a
+// process whose kernel executable or arguments do not prove a UI driver.
+function provenIosDriverClass(
+  value: unknown,
+  line: string,
+  scanStartedAt: number,
+): ForeignDriverClass | 'own' | undefined {
+  const executable = observedExecutable(value, line, scanStartedAt);
+  if (!executable) return undefined;
+  const name = executable.slice(executable.lastIndexOf('/') + 1);
+  if (SIMULATOR_CONTAINER.test(executable)) {
+    if (/^(?:QarenIosRunner|QaReN-Runner)/i.test(name)) return 'own';
+    if (/^maestro-driver-iosUITests-Runner$/i.test(name)) return 'maestro_ios_runner';
+    if (/^WebDriverAgent/i.test(name)) return 'webdriveragent';
+    if (/^(?:XCTRunner|.*UITests-Runner)$/i.test(name)) return 'xctest_runner';
+    return undefined;
+  }
+  const argv = (value as { argv?: unknown }).argv;
+  if (!Array.isArray(argv) || !argv.every((arg) => typeof arg === 'string')) return undefined;
+  // Only the action-first form proves a test session; a later `test` word may be an option's value.
+  if (name === 'xcodebuild') {
+    // The host of QaReN's own runner: its fixed scheme and its fixed test, both as exact arguments.
+    if (
+      argv.some((arg, i) => arg === '-scheme' && argv[i + 1] === QAREN_IOS_RUNNER_SCHEME) &&
+      argv.includes(`-only-testing:${QAREN_IOS_RUNNER_ONLY_TESTING}`)
+    )
+      return 'own';
+    return XCODE_TEST_ACTIONS.has(argv[1]) ? 'xcodebuild_test' : undefined;
+  }
+  if (
+    name === 'maestro' ||
+    (name === 'java' && argv.some((arg) => /^maestro\.cli\.[\w.$]+$/i.test(arg)))
+  )
+    return 'maestro_cli';
+  return undefined;
 }
 
 export interface IosAdmissionProbeResult {
@@ -570,6 +735,10 @@ export async function probeIosExternalRunnerAdmission(
   execFileImpl: typeof execFile = execFile,
   udid?: string,
   observeIdentity?: ProcessIdentityObserver,
+  scanTimeoutMs: number = ADMISSION_SCAN_TIMEOUT_MS.default,
+  // The check before dependencies: a busy answer needs kernel identity, names a class, and a build
+  // that names the simulator is reported only when no driver and no unresolved process remains.
+  driverCheck = false,
 ): Promise<IosAdmissionProbeResult> {
   const unknown = (
     reason: IosAdmissionProbeReason,
@@ -583,10 +752,46 @@ export async function probeIosExternalRunnerAdmission(
       ...(candidates === undefined ? {} : { candidates }),
     },
   });
-  const busy = (pid: number): IosAdmissionProbeResult => ({
+  const busy = (pid: number, driver?: ForeignDriverClass): IosAdmissionProbeResult => ({
     status: 'busy',
-    evidence: { reason: 'driver_on_selected_device', pid },
+    evidence: { reason: 'driver_on_selected_device', pid, ...(driver ? { driver } : {}) },
   });
+  // The driver check reads on after the first driver it finds (within the read windows below): a runner app it
+  // finds is named before a host session that targets it, and carries that session.
+  let runnerApp:
+    | { pid: number; driver: ForeignDriverClass; birth: { seconds: number; micros: number } }
+    | undefined;
+  let hostSession: { pid: number; driver: IosHostSessionClass } | undefined;
+  const proven = (): IosAdmissionProbeResult | undefined => {
+    if (runnerApp) {
+      const { pid, driver, birth } = runnerApp;
+      return {
+        status: 'busy',
+        evidence: {
+          reason: 'driver_on_selected_device',
+          pid,
+          driver,
+          birth,
+          ...(hostSession ? { host: hostSession } : {}),
+        },
+      };
+    }
+    return hostSession ? busy(hostSession.pid, hostSession.driver) : undefined;
+  };
+  // Set when the first runner app is kept.
+  let keptUntil: number | undefined;
+  let hostReadUntil = Number.POSITIVE_INFINITY;
+  const keep = () => {
+    // Never past the scan's own read-on bound: a runner app found after it is answered at once.
+    keptUntil ??= Math.min(performance.now() + KEPT_DRIVER_EXTRA_MS, hostReadUntil);
+  };
+  // A kept runner app is answered once a host session is also kept or its extra time is over; a host session
+  // alone once the scan has read for HOST_SESSION_READ_MS.
+  const enough = (): IosAdmissionProbeResult | undefined => {
+    if (keptUntil !== undefined)
+      return hostSession || performance.now() >= keptUntil ? proven() : undefined;
+    return hostSession && performance.now() >= hostReadUntil ? proven() : undefined;
+  };
   const observationFailure = (value: unknown): IosAdmissionProbeReason | undefined => {
     const reason = (value as { observationFailure?: unknown } | null)?.observationFailure;
     return [
@@ -614,6 +819,7 @@ export async function probeIosExternalRunnerAdmission(
   if (!udid || !isIosSimulatorUdid(udid)) return unknown('invalid_device');
   const scanStartedAt = Date.now();
   const deadline = performance.now() + 20_000;
+  hostReadUntil = performance.now() + HOST_SESSION_READ_MS;
   try {
     let rowFailure: IosAdmissionProbeReason | undefined;
     let corrupt = false;
@@ -621,7 +827,7 @@ export async function probeIosExternalRunnerAdmission(
     const drivers: string[] = [];
     const unresolved: string[] = [];
     let candidates = 0;
-    const { complete, stderr } = await readIosProcesses(execFileImpl, (line) => {
+    const readLine = (line: string) => {
       // eslint-disable-next-line no-control-regex -- Corrupt process-table bytes must fail closed.
       corrupt ||= /[\x00-\x08\x0b-\x1f\x7f\ufffd]/.test(line);
       const match = /^\s*([1-9]\d*)[ \t]+(\S[^\n]*)$/.exec(line);
@@ -638,7 +844,8 @@ export async function probeIosExternalRunnerAdmission(
       } else if (controller || hasUnresolvedIosExecutablePath(line)) {
         if (++candidates <= MAX_ADMISSION_CANDIDATES) unresolved.push(line);
       }
-    });
+    };
+    const { complete, stderr } = await readIosProcesses(execFileImpl, readLine, scanTimeoutMs);
     if (!complete) return unknown('scan_incomplete');
     if (stderr !== undefined && stderr !== '') return unknown('scan_stderr');
     if (corrupt) return unknown('scan_corrupt');
@@ -647,104 +854,183 @@ export async function probeIosExternalRunnerAdmission(
       return unknown('candidate_budget_exceeded', undefined, candidates);
     if (performance.now() >= deadline) return unknown('deadline_exceeded');
     const target = new RegExp(`(?:^|[^a-z0-9-])${udid}(?=$|[^a-z0-9-])`, 'i');
-    const selectedDriver = drivers.find((line) => target.test(line));
+    // Process-table text is enough to refuse a destructive step; the check before dependencies
+    // reads kernel identity for every driver row instead.
+    const selectedDriver = driverCheck ? undefined : drivers.find((line) => target.test(line));
     if (selectedDriver) return busy(Number(/^\s*(\d+)/.exec(selectedDriver)![1]));
     if (drivers.length > 0 && !observeIdentity)
       return unknown('observer_unavailable', undefined, drivers.length);
-    for (const line of drivers) {
-      const remaining = Math.floor(deadline - performance.now());
-      if (remaining <= 0) return unknown('deadline_exceeded');
-      const pid = Number(/^\s*(\d+)/.exec(line)![1]);
-      const observation = await observe(pid, Math.min(1_000, remaining), true);
-      if (performance.now() >= deadline) return unknown('deadline_exceeded', pid);
-      const failed = observationFailure(observation);
-      if (failed) return unknown(failed, pid);
-      if (identityProvesMcpControl(observation, line, scanStartedAt)) continue;
-      const devices = observedDriverDevices(observation, line, scanStartedAt);
-      if (performance.now() >= deadline) return unknown('deadline_exceeded', pid);
-      if (!devices) return unknown('driver_identity_unproven', pid);
-      if (devices.some((device) => device.toLowerCase() === udid.toLowerCase())) return busy(pid);
-    }
-    if (performance.now() >= deadline) return unknown('deadline_exceeded');
-    if (!unresolved.length) return { status: 'clear' };
-    if (!observeIdentity) return unknown('observer_unavailable', undefined, unresolved.length);
-    for (const line of unresolved) {
-      const candidateStartedAt = performance.now();
-      const candidateDeadline = Math.min(deadline, candidateStartedAt + 1_000);
-      const remaining = Math.floor(deadline - candidateStartedAt);
-      if (remaining <= 0) return unknown('deadline_exceeded');
-      const pid = Number(/^\s*(\d+)/.exec(line)![1]);
-      const controller = isUnscopedMcpControl(line);
-      let observation = await observe(pid, Math.min(1_000, remaining), controller || undefined);
-      if (performance.now() >= deadline) return unknown('deadline_exceeded', pid);
-      let failed = observationFailure(observation);
-      if (failed) return unknown(failed, pid);
-      const executable = observedExecutable(observation, line, scanStartedAt);
-      // Only a kernel-proven JVM needs exact argv; a long prompt naming the entrypoint would exceed its cap.
+    // In the driver check one process it cannot judge does not end the scan: a later one may still be a
+    // proven driver. The first such answer is kept and given at the end unless a driver is proven.
+    // Strict admission stops at the first one, as before.
+    let firstUnproven: IosAdmissionProbeResult | undefined;
+    const defer = (verdict: IosAdmissionProbeResult): boolean => {
       if (
-        !controller &&
-        MAESTRO_JAVA_ENTRYPOINT_RE.test(line) &&
-        executable?.slice(executable.lastIndexOf('/') + 1) === 'java'
-      ) {
-        const argvRemaining = Math.floor(candidateDeadline - performance.now());
-        if (argvRemaining <= 0) return unknown('observer_timeout', pid);
-        observation = await observe(pid, argvRemaining, true);
-        if (performance.now() >= deadline) return unknown('deadline_exceeded', pid);
-        failed = observationFailure(observation);
-        if (failed) return unknown(failed, pid);
-        if (performance.now() >= candidateDeadline) return unknown('observer_timeout', pid);
-        if (observedExecutable(observation, line, scanStartedAt) !== executable)
-          return unknown('executable_identity_unproven', pid);
-      }
-      if (executable?.slice(executable.lastIndexOf('/') + 1) === 'xcodebuild') {
-        if (SIMULATOR_CONTAINER.test(executable))
-          return unknown('executable_identity_unproven', pid);
-        const argvRemaining = Math.floor(candidateDeadline - performance.now());
-        if (argvRemaining <= 0) return unknown('observer_timeout', pid);
-        const exact = await observe(pid, argvRemaining, true);
-        if (performance.now() >= deadline) return unknown('deadline_exceeded', pid);
-        const exactFailure = observationFailure(exact);
-        if (exactFailure) return unknown(exactFailure, pid);
-        if (performance.now() >= candidateDeadline) return unknown('observer_timeout', pid);
-        if (observedExecutable(exact, line, scanStartedAt) !== executable)
-          return unknown('executable_identity_unproven', pid);
-        const birth = (observation as { birth: Record<string, unknown> }).birth;
-        const exactBirth = (exact as { birth: Record<string, unknown> }).birth;
-        const argv = attestedXcodeArgv(exact, line);
-        // Without a test action xcodebuild cannot drive a simulator; argv[0] may be an alias.
-        const buildOnly = argv?.every((arg) => !XCODE_TEST_ACTIONS.has(arg));
-        if (
-          birth.seconds !== exactBirth.seconds ||
-          birth.micros !== exactBirth.micros ||
-          !argv ||
-          (!buildOnly && !isDirectXcodeTest(argv, executable))
-        )
-          return unknown('executable_identity_unproven', pid);
-        if (buildOnly) {
-          if (target.test(line)) return busy(pid);
-          continue;
-        }
-        const devices = observedDriverDevices(exact, line, scanStartedAt);
-        if (performance.now() >= deadline) return unknown('deadline_exceeded', pid);
-        if (!devices) return unknown('executable_identity_unproven', pid);
-        if (devices.some((device) => device.toLowerCase() === udid.toLowerCase())) return busy(pid);
-        continue;
-      }
-      if (
-        !(
-          identityProvesMcpControl(observation, line, scanStartedAt) ||
-          (!controller && identityRulesOutDriver(observation, line, scanStartedAt))
-        )
+        !driverCheck ||
+        verdict.status !== 'unknown' ||
+        verdict.evidence?.reason === 'deadline_exceeded'
       )
-        return unknown('executable_identity_unproven', pid);
-      if (performance.now() >= deadline) return unknown('deadline_exceeded', pid);
+        return false;
+      firstUnproven ??= verdict;
+      return true;
+    };
+    for (const line of drivers) {
+      const settled = enough();
+      if (settled) return settled;
+      const verdict = await (async (): Promise<IosAdmissionProbeResult | undefined> => {
+        const remaining = Math.floor(deadline - performance.now());
+        if (remaining <= 0) return unknown('deadline_exceeded');
+        const pid = Number(/^\s*(\d+)/.exec(line)![1]);
+        const observation = await observe(pid, Math.min(1_000, remaining), true);
+        if (performance.now() >= deadline) return unknown('deadline_exceeded', pid);
+        const failed = observationFailure(observation);
+        if (failed) return unknown(failed, pid);
+        if (identityProvesMcpControl(observation, line, scanStartedAt)) return undefined;
+        const devices = observedDriverDevices(observation, line, scanStartedAt);
+        if (performance.now() >= deadline) return unknown('deadline_exceeded', pid);
+        if (!devices) return unknown('driver_identity_unproven', pid);
+        if (devices.some((device) => device.toLowerCase() === udid.toLowerCase())) {
+          if (!driverCheck) return busy(pid);
+          const driver = provenIosDriverClass(observation, line, scanStartedAt);
+          if (driver === 'own') return undefined;
+          if (!driver) return unknown('driver_identity_unproven', pid);
+          if (driver === 'xcodebuild_test' || driver === 'maestro_cli')
+            hostSession ??= { pid, driver };
+          else {
+            const { seconds, micros } = (
+              observation as { birth: { seconds: number; micros: number } }
+            ).birth;
+            runnerApp ??= { pid, driver, birth: { seconds, micros } };
+            keep();
+          }
+          return undefined;
+        }
+        return undefined;
+      })();
+      if (verdict === undefined || defer(verdict)) continue;
+      return proven() ?? verdict;
     }
-    return { status: 'clear' };
+    if (performance.now() >= deadline) return proven() ?? unknown('deadline_exceeded');
+    if (!unresolved.length) return proven() ?? firstUnproven ?? { status: 'clear' };
+    let build: number | undefined;
+    if (!observeIdentity)
+      return (
+        proven() ?? firstUnproven ?? unknown('observer_unavailable', undefined, unresolved.length)
+      );
+    for (const line of unresolved) {
+      const settled = enough();
+      if (settled) return settled;
+      const verdict = await (async (): Promise<IosAdmissionProbeResult | undefined> => {
+        const candidateStartedAt = performance.now();
+        const candidateDeadline = Math.min(deadline, candidateStartedAt + 1_000);
+        const remaining = Math.floor(deadline - candidateStartedAt);
+        if (remaining <= 0) return unknown('deadline_exceeded');
+        const pid = Number(/^\s*(\d+)/.exec(line)![1]);
+        const controller = isUnscopedMcpControl(line);
+        let observation = await observe(pid, Math.min(1_000, remaining), controller || undefined);
+        if (performance.now() >= deadline) return unknown('deadline_exceeded', pid);
+        let failed = observationFailure(observation);
+        if (failed) return unknown(failed, pid);
+        const executable = observedExecutable(observation, line, scanStartedAt);
+        // Only a kernel-proven JVM needs exact argv; a long prompt naming the entrypoint would exceed its cap.
+        if (
+          !controller &&
+          MAESTRO_JAVA_ENTRYPOINT_RE.test(line) &&
+          executable?.slice(executable.lastIndexOf('/') + 1) === 'java'
+        ) {
+          const argvRemaining = Math.floor(candidateDeadline - performance.now());
+          if (argvRemaining <= 0) return unknown('observer_timeout', pid);
+          observation = await observe(pid, argvRemaining, true);
+          if (performance.now() >= deadline) return unknown('deadline_exceeded', pid);
+          failed = observationFailure(observation);
+          if (failed) return unknown(failed, pid);
+          if (performance.now() >= candidateDeadline) return unknown('observer_timeout', pid);
+          if (observedExecutable(observation, line, scanStartedAt) !== executable)
+            return unknown('executable_identity_unproven', pid);
+        }
+        if (executable?.slice(executable.lastIndexOf('/') + 1) === 'xcodebuild') {
+          if (SIMULATOR_CONTAINER.test(executable))
+            return unknown('executable_identity_unproven', pid);
+          const argvRemaining = Math.floor(candidateDeadline - performance.now());
+          if (argvRemaining <= 0) return unknown('observer_timeout', pid);
+          const exact = await observe(pid, argvRemaining, true);
+          if (performance.now() >= deadline) return unknown('deadline_exceeded', pid);
+          const exactFailure = observationFailure(exact);
+          if (exactFailure) return unknown(exactFailure, pid);
+          if (performance.now() >= candidateDeadline) return unknown('observer_timeout', pid);
+          if (observedExecutable(exact, line, scanStartedAt) !== executable)
+            return unknown('executable_identity_unproven', pid);
+          const birth = (observation as { birth: Record<string, unknown> }).birth;
+          const exactBirth = (exact as { birth: Record<string, unknown> }).birth;
+          const argv = attestedXcodeArgv(exact, line);
+          // Without a test action xcodebuild cannot drive a simulator; argv[0] may be an alias.
+          const buildOnly = argv?.every((arg) => !XCODE_TEST_ACTIONS.has(arg));
+          if (
+            birth.seconds !== exactBirth.seconds ||
+            birth.micros !== exactBirth.micros ||
+            !argv ||
+            (!buildOnly && !isDirectXcodeTest(argv, executable))
+          )
+            return unknown('executable_identity_unproven', pid);
+          if (buildOnly) {
+            if (target.test(line)) {
+              if (!driverCheck) return busy(pid);
+              build ??= pid;
+            }
+            return undefined;
+          }
+          const devices = observedDriverDevices(exact, line, scanStartedAt);
+          if (performance.now() >= deadline) return unknown('deadline_exceeded', pid);
+          if (!devices) return unknown('executable_identity_unproven', pid);
+          if (devices.some((device) => device.toLowerCase() === udid.toLowerCase())) {
+            if (!driverCheck) return busy(pid);
+            hostSession ??= { pid, driver: 'xcodebuild_test' };
+          }
+          return undefined;
+        }
+        // A runner inside a simulator whose path has a space reaches this list: the process table cuts the
+        // path at the space. Its kernel executable proves its device and class as in the driver loop.
+        if (driverCheck && !controller && executable && SIMULATOR_CONTAINER.test(executable)) {
+          const devices = observedDriverDevices(observation, line, scanStartedAt);
+          if (performance.now() >= deadline) return unknown('deadline_exceeded', pid);
+          if (!devices) return unknown('driver_identity_unproven', pid);
+          if (!devices.some((device) => device.toLowerCase() === udid.toLowerCase()))
+            return undefined;
+          const driver = provenIosDriverClass(observation, line, scanStartedAt);
+          if (driver === 'own') return undefined;
+          if (!driver) return unknown('driver_identity_unproven', pid);
+          const { seconds, micros } = (
+            observation as { birth: { seconds: number; micros: number } }
+          ).birth;
+          runnerApp ??= { pid, driver, birth: { seconds, micros } };
+          keep();
+          return undefined;
+        }
+        if (
+          !(
+            identityProvesMcpControl(observation, line, scanStartedAt) ||
+            (!controller && identityRulesOutDriver(observation, line, scanStartedAt))
+          )
+        )
+          return unknown('executable_identity_unproven', pid);
+        if (performance.now() >= deadline) return unknown('deadline_exceeded', pid);
+        return undefined;
+      })();
+      if (verdict === undefined || defer(verdict)) continue;
+      return proven() ?? verdict;
+    }
+    // Every candidate was resolved: a proven driver, else the first process it could not judge, else a
+    // build is all that names the simulator.
+    return (
+      proven() ??
+      firstUnproven ??
+      (build === undefined ? { status: 'clear' } : busy(build, 'xcodebuild_build'))
+    );
   } catch (error) {
     const failure = error as NodeJS.ErrnoException & { killed?: boolean };
     if (failure?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER')
       return unknown('scan_output_oversize');
-    if (failure?.killed || failure?.code === 'ETIMEDOUT') return unknown('scan_timeout');
+    if (scanTimedOut(error)) return unknown('scan_timeout');
     if (['ENOENT', 'EACCES', 'EPERM'].includes(failure?.code ?? ''))
       return unknown('scan_unavailable');
     return unknown('scan_failed');

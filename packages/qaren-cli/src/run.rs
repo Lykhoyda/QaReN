@@ -16,6 +16,7 @@ use crate::github::{self, PrInfo};
 use crate::lease;
 use crate::publish::PrRunRecord;
 use crate::receipt::{Receipt, ReceiptResult};
+use crate::reclaim;
 use crate::recipes;
 use crate::record::{self, VideoStatus};
 use crate::redact::OutputText;
@@ -911,6 +912,54 @@ fn run_inner(
                 return finish_failed(ctx, f);
             }
         }
+        // AI-468: on the leased simulator QaReN acts at most twice across both driver checks of the run: it stops a
+        // foreign runner app, and stops and removes one that came back after its stop. Each action first proves
+        // this run still holds the lease.
+        let mut reclaim_budget = reclaim::ReclaimBudget::default();
+        let reclaim_scope = reclaim::ReclaimScope {
+            node: &node,
+            runtime_dir: &req.runtime_dir,
+            worktree: &project_root,
+            udid: &device.id,
+            app_id: &config.app_id,
+        };
+        let mut lease_held = || {
+            crate::buildplan::read_holder(&lease.lock_dir)
+                .is_some_and(|h| h.holder == lease.holder && h.run_id == lease.run_id)
+        };
+        // A UI driver already on the device is found here, before dependencies, the build and the launch. A run
+        // that removes the app or changes the device makes its own strict admission before dependencies below.
+        if !(req.fresh_install
+            || req.boot_device
+            || req.restart_device
+            || req.shutdown_device_on_exit)
+        {
+            let checked = match req.platform {
+                Platform::Ios => reclaim::check_and_reclaim(
+                    ctx.runner,
+                    reclaim::Stage::Preflight,
+                    &reclaim_scope,
+                    &mut reclaim_budget,
+                    &mut lease_held,
+                ),
+                Platform::Android => core::foreign_driver_preflight(
+                    ctx.runner,
+                    &node,
+                    &req.runtime_dir,
+                    &project_root,
+                    &device.id,
+                    android_env.as_ref(),
+                )
+                .map_err(reclaim::Refusal::from),
+            };
+            match checked {
+                Ok(notes) => ctx.notes.extend(notes),
+                Err(refused) => {
+                    ctx.notes.extend(refused.notes);
+                    return finish_failed(ctx, refused.failure);
+                }
+            }
+        }
         let t = ctx.mark("preflight", started_ms);
         events::stage("preflight", StageState::Passed, None, None);
         events::stage("deps", StageState::Running, None, None);
@@ -1189,6 +1238,24 @@ fn run_inner(
                 return finish_failed(ctx, f);
             }
         }
+        // AI-468: a driver can arrive during the minutes of dependencies, build and launch, as in the field run.
+        // Checked once more on the leased simulator after the launch and before the walk begins, with the run's
+        // remaining reclaim budget.
+        if req.platform == Platform::Ios {
+            match reclaim::check_and_reclaim(
+                ctx.runner,
+                reclaim::Stage::Attach,
+                &reclaim_scope,
+                &mut reclaim_budget,
+                &mut lease_held,
+            ) {
+                Ok(notes) => ctx.notes.extend(notes),
+                Err(refused) => {
+                    ctx.notes.extend(refused.notes);
+                    return finish_failed(ctx, refused.failure);
+                }
+            }
+        }
         ctx.record.phase = Phase::Walking;
         let at = timefmt::iso8601_utc(ctx.runner.now_epoch_ms());
         ctx.record.push_history(at, "walking");
@@ -1385,14 +1452,48 @@ fn run_inner(
                             driver_notes.push(format!("runner driver {pid} not persisted: {}", f.detail));
                         }
                     }
-                    None => driver_notes.push(format!(
-                        "runner driver {pid} is not a proven xcodebuild group leader for this simulator; not recorded"
-                    )),
+                    None => {
+                        if req.platform == Platform::Ios {
+                            // A surviving driver can still use the runner host.
+                            record.resources.runner_driver_unproven = true;
+                            if let Err(f) = record.save(runs_root) {
+                                driver_notes.push(format!("runner driver {pid} not persisted: {}", f.detail));
+                            }
+                        }
+                        driver_notes.push(format!(
+                            "runner driver {pid} is not a proven xcodebuild group leader for this simulator; not recorded"
+                        ));
+                    }
                 }
             })
         };
         for note in driver_notes {
             ctx.notes.push(("runner_driver".to_string(), note));
+        }
+        // A wire violation, or a core that ended without a result line, can hide a runner driver announcement.
+        if req.platform == Platform::Ios
+            && !outcome.announcements_complete
+            && !ctx.record.resources.runner_driver_unproven
+        {
+            ctx.record.resources.runner_driver_unproven = true;
+            if let Err(f) = ctx.save() {
+                ctx.notes.push((
+                    "runner_driver".to_string(),
+                    format!("unproven runner driver not persisted: {}", f.detail),
+                ));
+            }
+        }
+        // The core has ended: a refused target list may now be named for a Metro that is proven gone.
+        // A look that proved nothing leaves the core's refusal and says what it found.
+        match core::name_metro_exit(
+            ctx.runner,
+            core::RecordedMetro::for_run(&ctx.record).as_ref(),
+            &mut outcome,
+        ) {
+            Some(core::MetroLook::Gone) | None => {}
+            Some(unproven) => ctx
+                .notes
+                .push(("metro_exit_check".to_string(), unproven.note().to_string())),
         }
         match &outcome.verdict {
             Verdict::Pass => events::close_running(StageState::Passed, None, &["recording"]),
@@ -1647,7 +1748,7 @@ fn run_inner(
                         "prove",
                         refusal_code(code),
                         format!("{code}: {message}"),
-                        Failure::core_refusal_next_action(code),
+                        Failure::core_refusal_next_action_for(code, message),
                     );
                     Failure {
                         subreason: Failure::core_refusal_subreason(code),
@@ -1661,7 +1762,10 @@ fn run_inner(
         };
         if let (Some(failure), Verdict::Refused { code, .. }) = (&mut failure, &outcome.verdict) {
             // Only an admission-caused refusal takes the admission overlay; a CLI-owned verification refusal keeps its own phase and next step.
-            let cause = if failure.code == FailureCode::CandidateUnavailable {
+            let cause = if matches!(
+                failure.code,
+                FailureCode::CandidateUnavailable | FailureCode::BundleLoadFailed
+            ) {
                 None
             } else if code == "RUN_CANCELLED"
                 && !outcome.admitted
@@ -2297,7 +2401,7 @@ fn refusal_code(code: &str) -> FailureCode {
         "JEV_REQUEST_INVALID" => FailureCode::JevRequestInvalid,
         "JEV_UNREACHABLE" => FailureCode::JevUnreachable,
         "RUN_CANCELLED" => FailureCode::RunCancelled,
-        "RUNNER_INSTALL_BLOCKED" => FailureCode::DeviceUnavailable,
+        "RUNNER_INSTALL_BLOCKED" | "ANDROID_PLAY_PROTECT_PROMPT" => FailureCode::DeviceUnavailable,
         code if code.starts_with("DEV_REDBOX_") => FailureCode::DevRedbox,
         _ => FailureCode::CoreRefused,
     }
@@ -2443,6 +2547,34 @@ mod block_start_tests {
         );
     }
 
+    #[test]
+    fn a_play_protect_prompt_refusal_is_a_device_cause() {
+        assert_eq!(
+            refusal_code("ANDROID_PLAY_PROTECT_PROMPT"),
+            FailureCode::DeviceUnavailable
+        );
+        assert_eq!(
+            Failure::core_refusal_subreason("ANDROID_PLAY_PROTECT_PROMPT").as_deref(),
+            Some("play-protect-prompt")
+        );
+        assert_eq!(
+            Failure::core_refusal_next_action("ANDROID_PLAY_PROTECT_PROMPT"),
+            "QaReN answers the Google Play Protect prompt that holds its runner install with \"Don't send\" only, and the detail says why it did not this time; re-run once; if it refuses again, report the code with the run id. QaReN never sends the app, presses no other control and changes no Play Protect setting"
+        );
+    }
+
+    #[test]
+    fn no_hide_method_refusal_names_the_setting() {
+        assert_eq!(
+            refusal_code("DEV_MENU_HIDE_UNVERIFIED_NO_HIDE_METHOD"),
+            FailureCode::CoreRefused
+        );
+        assert_eq!(
+            Failure::core_refusal_next_action("DEV_MENU_HIDE_UNVERIFIED_NO_HIDE_METHOD"),
+            "re-run once without --fresh-install or --restart-device; if it refuses again, open the app's dev menu on this install and switch the tools button off (it stays off), then re-run"
+        );
+    }
+
     fn home_with_reports(name: &str, coalitions: &[&str]) -> PathBuf {
         let home = std::env::temp_dir().join(format!("qaren-{name}-{}", std::process::id()));
         let reports = home.join("Library/Logs/DiagnosticReports");
@@ -2543,6 +2675,7 @@ mod block_start_tests {
                 group_survived,
                 admitted: true,
                 first_step_start_ms: None,
+                announcements_complete: true,
             };
             assert_eq!(
                 springboard_scan_wait_seconds(&outcome),
@@ -2883,7 +3016,7 @@ fn teardown(
 ) -> (Vec<(String, String)>, bool, bool) {
     events::stage("cleanup", StageState::Running, None, None);
     let held = Outcome::Held(format!(
-        "{HOLD_REASON}; qaren cleanup {} releases it",
+        "{HOLD_REASON}; qaren cleanup {} can retry the release once the resources that gate the lease are accounted for",
         ctx.record.run_id
     ));
     let mut outcomes: Vec<(String, Outcome)> = Vec::new();
@@ -2928,7 +3061,7 @@ fn teardown(
         outcomes.push(("runner_driver".to_string(), outcome));
     }
     if let Some(outcome) =
-        crate::commands::cleanup::cleanup_runner_host(ctx.runner, &mut ctx.record, &ctx.runs_root)
+        crate::commands::cleanup::cleanup_runner_host(ctx.runner, &mut ctx.record, &ctx.runs_root, !hold)
     {
         outcomes.push(("runner_host".to_string(), outcome));
     }
@@ -3969,6 +4102,11 @@ fn walk_failure(
             failure.next_action = suggestion.clone();
             failure.suggestion = Some(suggestion.clone());
         }
+        if failure.code == FailureCode::PlanStepFailed
+            && failure.subreason.as_deref() == Some("duplicate-id")
+        {
+            failure = failure.with_recovery(RecoveryReason::DuplicateWaitTarget);
+        }
     }
     let previous_press = failure.subreason.as_deref() == Some(PREVIOUS_PLAN_PRESS);
     if previous_press {
@@ -4728,6 +4866,147 @@ mod last_screen_tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    // C1 exercises the core failure handoff and durable recovery.
+    #[test]
+    fn duplicate_wait_diagnostic_has_inspect_recovery_and_keeps_owner_precedence() {
+        let root = runs_root("duplicate-wait");
+        let suggestion = "Multiple captured elements carry the quoted testID (other at 0,0,402,874; other at 0,116,402,758). Give the intended view a unique testID and quote it in the Wait, or quote exact visible text that identifies it on this screen.";
+        let seen: core::LedgerFailure = serde_json::from_value(json!({
+            "step": 2, "seen": "target did not appear",
+            "screen": screen(), "subreason": "duplicate-id", "suggestion": suggestion,
+        }))
+        .unwrap();
+        let current = record("check-20261030T082000Z", "abc");
+        let resolve = || plan_step_failure(Some(&seen));
+        let fail = walk_failure(None, &resolve, Some(&seen), &root, &current, false);
+        assert_eq!(fail.code, FailureCode::PlanStepFailed);
+        assert_eq!(fail.step, Some(2));
+        assert_eq!(fail.subreason.as_deref(), Some("duplicate-id"));
+        assert!(fail.screen.is_some());
+        assert_eq!(fail.next_action.as_str(), suggestion);
+        let wire = serde_json::to_value(&fail).unwrap();
+        let recovery = &wire["recovery"];
+        assert_eq!(recovery["reason"], "duplicate_wait_target");
+        assert_eq!(recovery["action"], "inspect_last_observed_screen");
+        assert_eq!(recovery.get("next_rung"), Some(&serde_json::Value::Null));
+        for flag in [
+            "automatic",
+            "destroys_state",
+            "requires_user_ok",
+            "own_cleanup_required",
+        ] {
+            assert_eq!(recovery[flag], false);
+        }
+        let rungs = recovery["ladder"].as_array().unwrap();
+        assert_eq!(rungs.len(), 5);
+        for (index, rung) in rungs.iter().enumerate() {
+            assert_eq!(rung["rung"], index + 1);
+            for flag in ["applicable", "destroys_state", "requires_user_ok"] {
+                assert_eq!(rung[flag], false);
+            }
+        }
+        let inputs =
+            std::sync::Arc::new(crate::redact::InputValues::from_values(vec!["402".into()]));
+        let durable =
+            crate::redact::with_input_scope(inputs, || crate::redact::durable_json(&fail)).unwrap();
+        let durable: serde_json::Value = serde_json::from_str(&durable).unwrap();
+        let advice = durable["suggestion"].as_str().unwrap();
+        assert!(!advice.contains("402"));
+        assert!(advice.contains("Give the intended view a unique testID"));
+        assert_eq!(durable["subreason"], "duplicate-id");
+        assert_eq!(durable["recovery"]["reason"], "duplicate_wait_target");
+        let cli = Failure::new("verify", FailureCode::CandidateDrifted, "drifted", "re-run");
+        let fail = walk_failure(Some(cli), &resolve, Some(&seen), &root, &current, false);
+        assert_eq!(fail.code, FailureCode::CandidateDrifted);
+        assert!(fail.recovery.is_none());
+        assert_eq!(fail.next_action.as_str(), "re-run");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    // AI-72: today's rule holds for the Metro-exit refusal too. When the iOS runner's cleanup needs
+    // recovery, that recovery and its next action replace the failure's own, as for every failure; the
+    // code, the phase, the detail and the log pointer stay.
+    #[test]
+    fn runner_cleanup_recovery_replaces_the_metro_exit_recovery_and_keeps_its_code() {
+        let facts: crate::failure::AdmissionFacts = serde_json::from_value(json!({
+            "attempt": 1, "lastStarted": "attach", "lastCompleted": "none",
+            "inner": "target_list_unreachable", "relaunches": 0, "relaunchFailed": false,
+            "liveness": "alive", "elapsedMs": 42, "remainingMs": 58958, "budgetMs": 59000
+        }))
+        .unwrap();
+        let failure = core::RecordedMetro::new(4100, 8791, PathBuf::from("/runs/check-1/logs/metro.log"))
+            .refusal(facts);
+        let own = serde_json::to_value(&failure).unwrap();
+        assert_eq!(own["recovery"]["cause"], "metro_exited");
+        assert_eq!(own["next_action"], "inspect_metro_exit");
+        let mut current = record("check-1", "abc");
+        let mut receipt = Receipt::new(
+            "check",
+            &current.run_id,
+            ReceiptResult::Refused,
+            "cleaned",
+            "2026-10-30T08:15:00Z".into(),
+        );
+        receipt.next_action = failure.next_action.to_string();
+        receipt.failure = Some(failure.clone());
+        // No runner cleanup cause: the projection changes nothing.
+        crate::commands::cleanup::project_runner_recovery(&mut receipt, &current);
+        assert_eq!(serde_json::to_value(&receipt).unwrap()["failure"], own);
+
+        current.resources.runner_cleanup_cause = Some(RecoveryReason::StorageFailed);
+        crate::commands::cleanup::project_runner_recovery(&mut receipt, &current);
+        let json = serde_json::to_value(&receipt).unwrap();
+        assert_eq!(json["failure"]["code"], "BUNDLE_LOAD_FAILED");
+        assert_eq!(json["failure"]["phase"], "attach");
+        assert_eq!(json["failure"]["detail"], own["detail"]);
+        assert_eq!(json["failure"]["log"], own["log"]);
+        assert_eq!(json["recovery"]["reason"], "storage_failed");
+        assert_eq!(json["failure"]["recovery"], json["recovery"]);
+        assert!(json["failure"]["recovery"].get("cause").is_none());
+        assert_ne!(json["next_action"], "inspect_metro_exit");
+        assert_eq!(json["failure"]["next_action"], json["next_action"]);
+    }
+
+    // C2 exercises receipt projection with a run-owned cleanup failure.
+    #[test]
+    fn duplicate_wait_diagnostic_preserves_suggestion_when_run_owns_cleanup() {
+        let root = runs_root("duplicate-wait-cleanup");
+        let suggestion = "Give the intended view a unique testID and quote it in the Wait.";
+        let mut seen = ledger_failure(screen());
+        seen.subreason = Some("duplicate-id".into());
+        seen.suggestion = Some(OutputText::from_output(suggestion));
+        let mut current = record("check-1", "abc");
+        current.resources.runner_cleanup_cause = Some(RecoveryReason::StorageFailed);
+        let failure = walk_failure(
+            None,
+            &|| plan_step_failure(Some(&seen)),
+            Some(&seen),
+            &root,
+            &current,
+            false,
+        );
+        let mut receipt = Receipt::new(
+            "check",
+            &current.run_id,
+            ReceiptResult::Fail,
+            "cleaned",
+            "2026-10-30T08:15:00Z".into(),
+        );
+        receipt.recovery = failure.build_recovery().cloned();
+        receipt.failure = Some(failure);
+        crate::commands::cleanup::project_runner_recovery(&mut receipt, &current);
+        let json = serde_json::to_value(&receipt).unwrap();
+        assert_eq!(json["recovery"]["reason"], "storage_failed");
+        assert_eq!(json["failure"]["recovery"], json["recovery"]);
+        assert_eq!(json["failure"]["suggestion"], suggestion);
+        assert_eq!(json["failure"]["subreason"], "duplicate-id");
+        let action = json["next_action"].as_str().unwrap();
+        assert!(action.contains("qaren cleanup check-1 --json"));
+        assert!(action.ends_with(suggestion));
+        assert_eq!(json["failure"]["next_action"], action);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[test]
     fn a_withheld_dismissal_after_a_planned_press_points_at_the_last_screen_on_every_run() {
         let root = runs_root("repeat-previous-press");
@@ -5377,6 +5656,69 @@ mod uncertain_reason_tests {
             }
         });
     }
+
+    // AI-786: `back-left-app` is a plain step failure; the core's fixed next action is the receipt's,
+    // no uncertain explanation, review or recovery is added, and it repeats like a target failure.
+    const LEFT_SEEN: &str = "Back left the app: its window was no longer in front afterwards; front: launcher (com.google.android.apps.nexuslauncher); last observed on screen: PRIVATE-screen-label";
+    const LEFT_NEXT: &str = "Back on this screen closes the app. Close it with its own control in the plan, or fix the app's Back handling.";
+
+    fn left() -> core::LedgerFailure {
+        serde_json::from_value(json!({
+            "step": 2,
+            "seen": LEFT_SEEN,
+            "subreason": "back-left-app",
+            "suggestion": LEFT_NEXT,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn l9_back_left_app_is_a_plain_step_failure_with_its_fixed_next_action() {
+        let none = Path::new("/nonexistent-qaren-runs");
+        let record = record("check-1", "android");
+        let failure = walk(&left(), none, &record, false);
+        assert_eq!(failure.code, FailureCode::PlanStepFailed);
+        assert_eq!(failure.step, Some(2));
+        assert_eq!(failure.subreason.as_deref(), Some("back-left-app"));
+        assert_eq!(failure.detail.as_str(), format!("line 2: {LEFT_SEEN}"));
+        assert_eq!(failure.next_action.as_str(), LEFT_NEXT);
+        assert_eq!(failure.suggestion.as_deref(), Some(LEFT_NEXT));
+        assert!(failure.recovery.is_none() && failure.repeat.is_none());
+        // The final writer of uncertain steps leaves it as it is.
+        let mut receipt = Receipt::new(
+            "check",
+            &record.run_id,
+            ReceiptResult::Fail,
+            "cleaned",
+            "2026-10-30T08:15:00Z".into(),
+        );
+        receipt.next_action = failure.next_action.to_string();
+        receipt.failure = Some(failure);
+        settle_uncertain(&mut receipt, &Owed::read(&record, true));
+        assert_eq!(receipt.next_action, LEFT_NEXT);
+        assert!(receipt.recovery.is_none());
+        let failure = receipt.failure.unwrap();
+        assert_eq!(failure.next_action.as_str(), LEFT_NEXT);
+        assert!(failure.recovery.is_none());
+    }
+
+    #[test]
+    fn l10_an_identical_earlier_back_left_app_is_a_repeat() {
+        let root = runs_root("back-left-app-repeat");
+        let mut first = record("check-20261030T081500Z", "android");
+        first.failure = Some(walk(&left(), &root, &first, false));
+        first.save(&root).unwrap();
+        let again = walk(
+            &left(),
+            &root,
+            &record("check-20261030T082000Z", "android"),
+            false,
+        );
+        assert_eq!(again.subreason.as_deref(), Some("back-left-app"));
+        assert!(again.repeat.is_some());
+        assert!(again.next_action.as_str().contains(LEFT_NEXT));
+        let _ = std::fs::remove_dir_all(root);
+    }
 }
 
 // AI-703: the owner's whole table (names the new owner, so it builds only with the change).
@@ -5621,7 +5963,7 @@ mod uncertain_ladder_tests {
             }
         }
         let outcome = if matches!(driver, Driver::HostStorageFailed) {
-            crate::commands::cleanup::cleanup_runner_host(&mut mock, &mut record, &save_root).unwrap()
+            crate::commands::cleanup::cleanup_runner_host(&mut mock, &mut record, &save_root, true).unwrap()
         } else {
             crate::commands::cleanup::cleanup_runner_drivers(&mut mock, &mut record, &save_root).unwrap()
         };
@@ -5721,6 +6063,43 @@ mod uncertain_ladder_tests {
             })
             .collect();
         Value::from(ladder)
+    }
+
+    #[test]
+    fn press_retry_details_and_guidance_survive_the_final_receipt() {
+        for reason in [
+            "press-retry-screen-changed",
+            "press-retry-target-changed",
+            "press-retry-no-effect",
+            "press-retry-evidence-unavailable",
+        ] {
+            let detail = "ACTION_OUTCOME_UNCERTAIN: No effect was observed within the window. The original action may have taken effect.";
+            let seen: core::LedgerFailure = serde_json::from_value(json!({
+                "step": 7, "seen": detail, "subreason": reason
+            })).unwrap();
+            for kept in [
+                Kept { clean: true, ..Kept::default() },
+                Kept { held: true, metro: true, simulator: true, lease: true, ..Kept::default() },
+                Kept { android: true, metro: true, lease: true, ..Kept::default() },
+            ] {
+                let root = runs_root(reason);
+                let record = final_record(&root, kept);
+                let failure = walk_failure(None, &|| plan_step_failure(Some(&seen)), Some(&seen), &root, &record, false);
+                let receipt = settled(failure, &record, kept.clean);
+                let printed: Value = serde_json::from_str(&receipt.to_json()).unwrap();
+                assert_eq!(printed["result"], "fail");
+                assert_eq!(printed["failure"]["step"], 7);
+                assert_eq!(printed["failure"]["detail"], format!("line 7: {detail}"));
+                assert_eq!(printed["failure"]["subreason"], reason);
+                let (next, recovery) = parts(&receipt);
+                assert!(next.contains(REVIEW) && next.ends_with(STOP), "{next}");
+                assert!(!next.contains("re-run"), "{next}");
+                assert_eq!(next.contains("qaren cleanup"), !kept.clean);
+                assert_eq!(recovery["own_cleanup_required"], !kept.clean);
+                assert_eq!(recovery["ladder"].as_array().unwrap().len(), 5);
+                let _ = std::fs::remove_dir_all(&root);
+            }
+        }
     }
 
     #[test]
@@ -5862,7 +6241,7 @@ mod uncertain_ladder_tests {
             PersistenceFailed, IdentityUnavailable, ForeignAdmissionUnresolved, CandidateDrifted, RunCancelled,
             GracefulPending, IdentityMismatch, IdentityUnknown, CommandIneligible, LeaseUnproven, OwnerUnproven,
             CoreUnproven, InventoryUnknown, DriverSurvived, GroupRemaining, HostRemaining, HostCleanupFailed,
-            DriverExited, StorageFailed, PreviousPlanPress,
+            DriverExited, StorageFailed, PreviousPlanPress, DuplicateWaitTarget,
         ];
         for reason in every {
             for destroys in [false, true] {

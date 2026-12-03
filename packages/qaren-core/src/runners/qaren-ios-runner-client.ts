@@ -50,7 +50,11 @@ import {
   isAbort,
 } from '../domain/cancellation.js';
 import { promisify } from 'node:util';
-import { isIosSimulatorUdid } from './external-runner-detect.js';
+import {
+  isIosSimulatorUdid,
+  QAREN_IOS_RUNNER_ONLY_TESTING,
+  QAREN_IOS_RUNNER_SCHEME,
+} from './external-runner-detect.js';
 import type { ChildProcess } from 'node:child_process';
 import { join } from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -128,7 +132,47 @@ export function resolveReadyTimeoutMs(): number {
   const raw = Number(process.env.RN_FAST_RUNNER_READY_TIMEOUT_MS);
   return Number.isFinite(raw) && raw > 0 ? raw : 30_000;
 }
-const READY_TIMEOUT_MS = resolveReadyTimeoutMs();
+export const READY_TIMEOUT_MS = resolveReadyTimeoutMs();
+// AI-523: a start has two stages, each with its own READY_TIMEOUT_MS window: XCTest starting
+// the runner's test, then the runner's listener. XCTest's line comes first; the runner's own
+// first line inside testCommand stands in when that format differs.
+const RUNNER_TEST_START_MARKERS = [
+  "-[QaReN.QarenIosRunnerTests testCommand]' started",
+  'RN_FAST_RUNNER_DESIRED_PORT=',
+] as const;
+// The bound on waiting for an interrupted start's xcodebuild to exit, as stopFastRunner allows.
+export const RUNNER_START_SETTLE_MS = 30_000;
+// One restart needs that exit and both stage windows; with less time left the start keeps it.
+const RESTART_RESERVE_MS = RUNNER_START_SETTLE_MS + 2 * READY_TIMEOUT_MS;
+
+export type RunnerStartStage = 'xctest' | 'listener';
+// What QaReN saw of one start that missed its window; times are ms from its launch.
+export interface RunnerStartReport {
+  stage: RunnerStartStage;
+  testStartMs?: number;
+  waitedMs: number;
+  // A restart may follow: QaReN ended the start at a window, or its driver ended by itself.
+  restart: boolean;
+  // The driver exited by itself after a window had passed.
+  ended?: true;
+}
+
+export const seconds = (ms: number): string => (ms / 1000).toFixed(1);
+
+export function describeRunnerStart(report: RunnerStartReport): string {
+  const seen =
+    report.stage === 'xctest' || report.testStartMs === undefined
+      ? `XCTest had not started the runner's test after ${seconds(report.waitedMs)} s`
+      : `XCTest started the runner's test after ${seconds(report.testStartMs)} s and its listener was not ready ${seconds(report.waitedMs - report.testStartMs)} s later`;
+  return report.ended ? `${seen}, when its xcodebuild ended` : seen;
+}
+
+export class RunnerStartTimeoutError extends Error {
+  constructor(readonly report: RunnerStartReport) {
+    super(`Fast runner did not become ready: ${describeRunnerStart(report)}`);
+    this.name = 'RunnerStartTimeoutError';
+  }
+}
 // A cold `xcodebuild test` compiles the runner project before launching it; on a
 // fresh machine (no prebuilt .xctestrun) that can take several minutes, so the
 // ready-signal timeout is widened for the build path.
@@ -165,9 +209,10 @@ export function parseReadySignal(buf: string): ReadySignalResult | null {
   return parser.feed(buf);
 }
 
-export function createReadySignalParser(): ReadySignalParser {
+export function createReadySignalParser(onTestStart?: () => void): ReadySignalParser {
   let pending = '';
   let seenReady = false;
+  let seenTestStart = false;
   let quiescence: QuiescenceStatus | undefined;
   return {
     feed(chunk: string): ReadySignalResult | null {
@@ -177,6 +222,10 @@ export function createReadySignalParser(): ReadySignalParser {
       while ((nl = pending.indexOf('\n')) !== -1) {
         const line = pending.slice(0, nl).replace(/\r$/, '');
         pending = pending.slice(nl + 1);
+        if (!seenTestStart && RUNNER_TEST_START_MARKERS.some((marker) => line.includes(marker))) {
+          seenTestStart = true;
+          onTestStart?.();
+        }
         // Failure markers may appear anywhere — check first.
         if (line.includes('RN_FAST_RUNNER_LISTENER_FAILED')) {
           return { error: 'RN_FAST_RUNNER_LISTENER_FAILED' };
@@ -263,6 +312,9 @@ interface ReaderRelaunch {
 let readerRelaunch: ReaderRelaunch | undefined;
 let readerRelaunchCompletedAt = -Infinity;
 let readerRelaunchState: FastRunnerState | null = null;
+// The runner whose snapshot fed the ref map, and the containment restart recovery already counted.
+let refsRunnerState: FastRunnerState | null = null;
+let adoptedRelaunchState: FastRunnerState | null = null;
 let readerRelaunchTiming: TimingContext | undefined;
 
 export function observeRunnerRelaunches(timing: TimingContext | undefined): void {
@@ -366,6 +418,8 @@ export function _setFastRunnerStateForTest(state: FastRunnerState | null): void 
   lastRunnerPostMortem = null;
   readerRelaunch = undefined;
   readerRelaunchState = null;
+  refsRunnerState = null;
+  adoptedRelaunchState = null;
   readerRelaunchCompletedAt = -Infinity;
   relaunchCapturePending = false;
 }
@@ -872,11 +926,22 @@ export function resolveRunnerRequestedPort(explicitPort?: number): number {
   return explicitPort ?? 0;
 }
 
+export interface FastRunnerStartOptions {
+  forceLocalBuild?: boolean;
+  attachOnly?: boolean;
+  // performance.now() ms by which the start's wait ends, whatever its stage windows say.
+  readyDeadline?: number;
+  // AI-523: the caller restarts once after a missed window, so a window may end the start
+  // while a restart still fits before readyDeadline; otherwise the start keeps the time.
+  restartable?: boolean;
+}
+
+// A start that missed its window returns what QaReN saw of it; any other failure is logged.
 export async function ensureFastRunner(
   deviceId: string,
   bundleId: string,
-  opts: { forceLocalBuild?: boolean; attachOnly?: boolean; readyDeadline?: number } = {},
-): Promise<void> {
+  opts: FastRunnerStartOptions = {},
+): Promise<RunnerStartReport | undefined> {
   const liveness = await probeFastRunnerLiveness();
   if (liveness === 'alive') return;
   if (liveness === 'stale') {
@@ -889,6 +954,7 @@ export async function ensureFastRunner(
     console.error(
       `Fast runner auto-start failed: ${err instanceof Error ? err.message : String(err)}`,
     );
+    if (err instanceof RunnerStartTimeoutError) return err.report;
   }
 }
 
@@ -896,7 +962,7 @@ export async function startFastRunner(
   deviceId: string,
   bundleId: string,
   port?: number,
-  opts: { forceLocalBuild?: boolean; attachOnly?: boolean; readyDeadline?: number } = {},
+  opts: FastRunnerStartOptions = {},
 ): Promise<FastRunnerState> {
   throwIfCancelled();
   if (!runnerState) assertRunnerDriverExited();
@@ -926,10 +992,10 @@ export async function startFastRunner(
   if (artifacts.note) pendingFastRunnerArtifactNote = artifacts.note;
   const plan = resolveRunnerStartPlan({
     projectPath,
-    scheme: 'QarenIosRunner',
+    scheme: QAREN_IOS_RUNNER_SCHEME,
     deviceId,
     derivedDataPath,
-    onlyTesting: 'QarenIosRunnerUITests/QarenIosRunnerTests/testCommand',
+    onlyTesting: QAREN_IOS_RUNNER_ONLY_TESTING,
     hasBuiltTestProduct: hasBuiltTestProduct(derivedDataPath),
   });
 
@@ -947,7 +1013,8 @@ export async function startFastRunner(
   // shortcut: a hard-killed core leaves its bundle until the next launch here; move to CLI cleanup if that gap matters
   removeRunnerResultBundles();
   const signal = cancellationSignal();
-  const readyMs = Math.min(READY_TIMEOUT_MS, (opts.readyDeadline ?? Infinity) - performance.now());
+  const hardDeadline = opts.readyDeadline ?? Infinity;
+  const readyMs = Math.min(READY_TIMEOUT_MS, hardDeadline - performance.now());
   if (!(readyMs > 0)) throw new Error('Fast runner readiness deadline elapsed');
   assertRunnerDriverExited();
   return new Promise((resolve, reject) => {
@@ -975,18 +1042,51 @@ export async function startFastRunner(
     runnerMarkerLines = { stdout: '', stderr: '' };
     lastRunnerCommand = null;
     lastRunnerPostMortem = null;
-    const parser = createReadySignalParser();
+    const launchedAt = performance.now();
+    let testStartedAt: number | undefined;
+    // A window that ends with no restart left gives the start the time up to hardDeadline, once.
+    let extended = false;
+    let windowMissed = false;
     let resolved = false;
-    const timer = setTimeout(() => {
+    let timer: NodeJS.Timeout;
+    const seen = (now: number) => ({
+      stage: testStartedAt === undefined ? ('xctest' as const) : ('listener' as const),
+      ...(testStartedAt === undefined
+        ? {}
+        : { testStartMs: Math.round(testStartedAt - launchedAt) }),
+      waitedMs: Math.round(now - launchedAt),
+    });
+    const expire = (): void => {
       if (resolved) return;
-      resolved = true;
       if (signal?.aborted) {
+        resolved = true;
         reject(signal.reason);
         return;
       }
+      const now = performance.now();
+      const restart = opts.restartable === true && hardDeadline - now >= RESTART_RESERVE_MS;
+      if (!restart && !extended && Number.isFinite(hardDeadline) && hardDeadline > now) {
+        extended = true;
+        windowMissed = true;
+        timer = setTimeout(expire, hardDeadline - now);
+        return;
+      }
+      resolved = true;
       cancelStartingRunner(child);
-      reject(new Error(`Fast runner did not become ready within ${READY_TIMEOUT_MS / 1000}s`));
-    }, readyMs);
+      reject(new RunnerStartTimeoutError({ ...seen(now), restart }));
+    };
+    timer = setTimeout(expire, readyMs);
+    // The listener's window starts when XCTest has started the runner's test.
+    const parser = createReadySignalParser(() => {
+      if (resolved) return;
+      testStartedAt = performance.now();
+      clearTimeout(timer);
+      extended = false;
+      timer = setTimeout(
+        expire,
+        Math.max(0, Math.min(READY_TIMEOUT_MS, hardDeadline - testStartedAt)),
+      );
+    });
 
     const handleChunk = (chunk: string, stream: 'stdout' | 'stderr'): void => {
       appendRunnerOutput(stream, chunk);
@@ -1038,6 +1138,9 @@ export async function startFastRunner(
         /* ignore */
       }
       cleanupLegacyTmpState();
+      console.error(
+        `Fast runner ready after ${seconds(performance.now() - launchedAt)} s (${testStartedAt === undefined ? 'no runner test start seen' : `runner test started after ${seconds(testStartedAt - launchedAt)} s`})`,
+      );
       resolve(state);
     };
 
@@ -1057,6 +1160,8 @@ export async function startFastRunner(
     });
 
     child.on('exit', (code, signal) => {
+      // AI-523: a driver that ends by itself while its start waits past a window keeps the facts.
+      const ended = !resolved && windowMissed ? seen(performance.now()) : undefined;
       resolved = true;
       lastRunnerPostMortem = {
         available: true,
@@ -1071,7 +1176,9 @@ export async function startFastRunner(
       }
       clearTimeout(timer);
       reject(
-        new Error(`xcodebuild exited unexpectedly (code ${code}, signal ${signal ?? 'none'})`),
+        ended
+          ? new RunnerStartTimeoutError({ ...ended, restart: true, ended: true })
+          : new Error(`xcodebuild exited unexpectedly (code ${code}, signal ${signal ?? 'none'})`),
       );
     });
   });
@@ -2157,7 +2264,10 @@ async function postCommand(
   return (await postCommandWithRecovery(body, qaContext)).resp;
 }
 
-async function reapAndRelaunchFastRunner(state: FastRunnerState): Promise<RunnerPostMortem> {
+async function reapAndRelaunchFastRunner(
+  state: Pick<FastRunnerState, 'deviceId' | 'bundleId'>,
+  reapDisposition: 'reaped' | 'already-absent' = 'reaped',
+): Promise<RunnerPostMortem> {
   poisonReap ??= (async () => {
     relaunchCapturePending = true;
     await reapStaleFastRunner();
@@ -2173,7 +2283,7 @@ async function reapAndRelaunchFastRunner(state: FastRunnerState): Promise<Runner
       outcome: 'ok',
       at: timingStarted,
       relaunch: 'attempted',
-      reapDisposition: 'reaped',
+      reapDisposition,
     });
     try {
       await ensureFastRunner(state.deviceId, state.bundleId, {
@@ -2211,12 +2321,78 @@ async function reapAndRelaunchFastRunner(state: FastRunnerState): Promise<Runner
         at: timing?.now() ?? 0,
         ms: readerRelaunch.ms,
         relaunch: readerRelaunch.outcome,
-        reapDisposition: 'reaped',
+        reapDisposition,
       });
     }
     return postMortem;
   })();
   return poisonReap;
+}
+
+// A QA step that sent nothing found the runner not answering. Probes it; with `relaunch`, a runner that
+// stopped (never one refused for its identity, version or credential) gets the one bounded attach-only
+// start that a timeout containment uses, under the same single-flight guard.
+export async function recoverDownFastRunner(
+  deviceId: string,
+  bundleId: string,
+  relaunch: boolean,
+): Promise<'alive' | 'relaunched' | 'down'> {
+  // A timeout containment owns the runner until its own reap and relaunch have finished: wait for
+  // that one bounded relaunch (READY window), then judge the runner it left.
+  const owned = poisonReap;
+  const stateBefore = runnerState;
+  if (owned) {
+    try {
+      await owned;
+    } catch (error) {
+      if (isAbort(error)) throw error;
+    }
+  }
+  // Its reap is done; its own bookkeeping may still hold the poison for a tick. A new reap is not ours.
+  if (owned ? poisonReap !== null && poisonReap !== owned : runnerPoisoned) return 'down';
+  const first = await probeFastRunnerLivenessDetailed();
+  // A runner that answers is not down. One that answers for another identity, version or
+  // credential is not QaReN's to restart (a relaunch cannot fix it and could end another driver's
+  // runner): the step's own failure stands, as it does for a live one.
+  if (first.liveness === 'alive') {
+    const ready = readerRelaunch?.outcome === 'ready';
+    const waitedFor = owned !== null && runnerState !== stateBefore && ready;
+    // A finished containment can leave the step holding refs from the old runner.
+    const finishedBefore =
+      owned === null &&
+      ready &&
+      runnerState !== null &&
+      runnerState === readerRelaunchState &&
+      refsRunnerState !== null &&
+      refsRunnerState !== runnerState &&
+      adoptedRelaunchState !== runnerState;
+    if (waitedFor || finishedBefore) {
+      adoptedRelaunchState = runnerState;
+      return 'relaunched';
+    }
+    return 'alive';
+  }
+  if (
+    first.liveness === 'stale' &&
+    (first.staleReason !== 'health' || first.healthDetail === 'http-4xx')
+  )
+    return 'alive';
+  if (!relaunch || runnerPoisoned || poisonReap) return 'down';
+  try {
+    await reapAndRelaunchFastRunner(
+      { deviceId, bundleId },
+      runnerState ? 'reaped' : 'already-absent',
+    );
+  } catch (error) {
+    if (isAbort(error)) throw error;
+    return 'down';
+  } finally {
+    if (poisonHolders === 0) poisonReap = null;
+  }
+  if (readerRelaunch?.outcome !== 'ready') return 'down';
+  // This start is counted by the caller now; a later question must not count it again.
+  adoptedRelaunchState = runnerState;
+  return 'relaunched';
 }
 
 async function containTypeTimeout(
@@ -2960,7 +3136,7 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
     };
     if (!Array.isArray(data.nodes)) return false;
     const flat = mapRunnerNodesToFlat(data.nodes);
-    updateRefMapFromFlat(flat, {
+    const outcome = updateRefMapFromFlat(flat, {
       ...(typeof data.snapshotGeneration === 'number'
         ? { snapshotGeneration: data.snapshotGeneration }
         : {}),
@@ -2968,6 +3144,7 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
         ? { keyboardVisible: data.keyboardVisible }
         : {}),
     });
+    if (outcome.applied) refsRunnerState = runnerState;
     if (!signature) return false;
     const refreshed = refreshRef(signature, flat);
     if (refreshed.kind === 'ambiguous') {
@@ -3298,6 +3475,7 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
               ? { keyboardVisible: data.keyboardVisible }
               : {}),
           });
+      if (outcome.applied) refsRunnerState = runnerState;
       const snapshotVerdict = buildSnapshotVerdict('qaren-ios-runner', flat.length, outcome);
       if (
         qaReadOnly &&

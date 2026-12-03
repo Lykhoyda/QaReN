@@ -29,6 +29,7 @@ pub mod process_observation;
 pub mod progress;
 pub mod publish;
 pub mod receipt;
+pub mod reclaim;
 pub mod recipes;
 pub mod record;
 pub mod redact;
@@ -36,6 +37,8 @@ pub mod report;
 pub mod run;
 pub mod runrecord;
 pub mod scenario;
+#[cfg(test)]
+pub(crate) mod test_tmp;
 pub mod timefmt;
 pub mod watch;
 pub mod worktree;
