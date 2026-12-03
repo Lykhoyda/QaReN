@@ -55,7 +55,9 @@ test('the CLI and the core recognise the same runner processes dump', () => {
 
 // Three more pairs the CLI and the core keep by hand: a refusal sentence the CLI
 // matches by its opening words, the refusal codes the CLI maps, and the
-// saved-action header keys both sides read.
+// saved-action header keys both sides read. These three are the accepted exception
+// to the rule against source-text tests: the Rust and TypeScript sides share no
+// runtime interface that could compare them.
 const CLI_SRC = join(CORE_ROOT, '..', 'qaren-cli', 'src');
 const CLI_FAILURE = readFileSync(join(CLI_SRC, 'failure.rs'), 'utf8');
 const CLI_RUN = readFileSync(join(CLI_SRC, 'run.rs'), 'utf8');

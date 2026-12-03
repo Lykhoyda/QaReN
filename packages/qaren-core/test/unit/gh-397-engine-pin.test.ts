@@ -256,12 +256,7 @@ test('gh-397: newer cache drift is reported without executing its binary', async
   }
 });
 
-// A pin message may only name a qaren flag the CLI parses.
-test('gh-397: pin corrections name no flag the qaren CLI lacks', () => {
-  const cliMain = readFileSync(
-    join(dirname(fileURLToPath(import.meta.url)), '../../../qaren-cli/src/main.rs'),
-    'utf8',
-  );
+test('gh-397: a missing engine is refused without naming an install command', () => {
   const missing = chooseMaestroDispatch({ platform: 'ios', maestroRunnerPath: () => null });
   const texts = [
     'error' in missing ? missing.error : '',
@@ -271,9 +266,8 @@ test('gh-397: pin corrections name no flag the qaren CLI lacks', () => {
   ];
   for (const text of texts) {
     assert.match(text, /not installed/);
-    for (const [flag] of text.matchAll(/--[a-z][a-z-]*/g)) {
-      assert.ok(cliMain.includes(`"${flag}"`), `${flag} is not a qaren flag: ${text}`);
-    }
+    assert.match(text, /No qaren command installs maestro-runner/);
+    assert.doesNotMatch(text, /qaren doctor|--install-runner/);
   }
 });
 
