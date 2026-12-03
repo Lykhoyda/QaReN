@@ -70,7 +70,9 @@ export function parseActionEnginePinVersion(enginePin: string): string | null {
 const QAREN_RUNTIME_ROOT =
   '${QAREN_RUNTIME_ROOT:?set it to the installed qaren runtime root, then re-run}';
 
-export const PINNED_RUNNER_INSTALL_HINT = `qaren doctor --install-runner` as const;
+// No qaren command installs the pinned engine, so this text must not name one.
+export const PINNED_RUNNER_INSTALL_HINT =
+  'No qaren command installs maestro-runner, so the Maestro engine is unavailable.' as const;
 
 export const PINNED_RUNNER_DIAGNOSE_HINT =
   `node ${QAREN_RUNTIME_ROOT}/maestro-runner-pin.js diagnose` as const;
@@ -530,7 +532,7 @@ export function pinCorrection(status: ReplayEngineStatus, platformKey = nodePlat
   const cls = status.pin.status;
   const pinned = status.pin.pinned;
   const installed = status.version ?? 'unknown';
-  const install = `Install attested ${pinned} (floor >= ${pinned}) via ${PINNED_RUNNER_INSTALL_HINT} (session pin-cache; do not use PATH or brew maestro).`;
+  const install = `${PINNED_RUNNER_INSTALL_HINT} The session pin-cache takes only attested ${pinned} (floor >= ${pinned}); PATH and brew maestro are never used.`;
   if (pinArchiveCoords(platformKey) === null) {
     return (
       `maestro-runner is unsupported on ${platformKey}. Supported platforms: darwin-arm64, darwin-x64, ` +

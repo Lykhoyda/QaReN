@@ -41,7 +41,6 @@ import { planIosProofDomains } from '../domain/ios-proof-router.js';
 import {
   getEngineStatus,
   PINNED_RUNNER_DIAGNOSE_HINT,
-  PINNED_RUNNER_INSTALL_HINT,
   type ReplayEngineStatus,
 } from '../domain/engine-pin.js';
 import {
@@ -1004,7 +1003,7 @@ export function createRunActionHandler(deps: RunActionDeps = {}) {
       let message = cacheProvisionRefusal
         ? `cdp_run_action: ${args.actionId} failed (WDA_BOOTSTRAP_FAILED) before the first replay step: ${firstFailureDetail}`
         : failure.kind === 'WDA_BOOTSTRAP_FAILED'
-          ? `cdp_run_action: ${args.actionId} failed (WDA_BOOTSTRAP_FAILED) before the first replay step: ${failure.detail}. Re-run the replay (bootstrap retries itself); check network access; diagnose the pin-cache runner with ${PINNED_RUNNER_DIAGNOSE_HINT}. Supported correction: ${PINNED_RUNNER_INSTALL_HINT}. Never invoke PATH, ~/.maestro-runner, maestro-cli, or manual login. No preparation or cache mutation was attempted.`
+          ? `cdp_run_action: ${args.actionId} failed (WDA_BOOTSTRAP_FAILED) before the first replay step: ${failure.detail}. Re-run the replay (bootstrap retries itself); check network access; diagnose the pin-cache runner with ${PINNED_RUNNER_DIAGNOSE_HINT}. Never invoke PATH, ~/.maestro-runner, maestro-cli, or manual login. No preparation or cache mutation was attempted.`
           : `cdp_run_action: ${args.actionId} failed (${failure.kind})${autoRepairEnabled ? ' — failure not auto-repairable' : ' — auto-repair disabled'}: ${firstFailureDetail}`;
       return toolCode ? failResult(message, toolCode, meta) : failResult(message, meta);
     } catch (err) {
