@@ -326,31 +326,9 @@ impl State {
                         end[key] = string(p, key).into();
                     }
                 }
-                for key in [
-                    "build_process",
-                    "core",
-                    "metro",
-                    "runner_driver",
-                    "runner_host",
-                    "recorder",
-                    "simulator",
-                    "simulator_log",
-                    "device_lease",
-                    "pr_worktree",
-                    "adb_reverse",
-                    "android_runner",
-                ] {
+                for key in crate::events::CLEANUP_KEYS {
                     if let Some(kind) = p["cleanup"][key].as_str() {
-                        end["cleanup"][key] = if matches!(
-                            kind,
-                            "removed"
-                                | "absent"
-                                | "kept"
-                                | "released"
-                                | "retained"
-                                | "unresolved"
-                                | "refused"
-                        ) {
+                        end["cleanup"][key] = if crate::events::CLEANUP_KINDS.contains(&kind) {
                             kind
                         } else {
                             "other"
@@ -1565,6 +1543,62 @@ mod tests {
             state.end.as_ref().unwrap()["cleanup"]["simulator_log"],
             "unresolved"
         );
+    }
+
+    // A leg dropped between the receipt and the viewer reads as clean, so each one is followed through both.
+    #[test]
+    fn an_unclean_leg_of_any_name_makes_the_verdict_unclean() {
+        for leg in [
+            "build_slot",
+            "deps_cache",
+            "android_runner_packages",
+            "usb_device_claim",
+        ] {
+            let root = temp_runs(&format!("unclean-{leg}"));
+            let path = root.join("check-1/logs/events.jsonl");
+            let mut events = crate::events::Events::start(None).unwrap();
+            events.attach(&path);
+            let mut receipt = crate::receipt::Receipt::new(
+                "pr",
+                "check-1",
+                crate::receipt::ReceiptResult::Pass,
+                "walking",
+                "now".into(),
+            );
+            receipt
+                .cleanup
+                .insert("device_lease".into(), "removed".into());
+            receipt
+                .cleanup
+                .insert(leg.into(), "unresolved: /Users/canary/store".into());
+            events.end(&receipt, 0);
+            events.finish();
+            let raw = std::fs::read_to_string(&path).unwrap();
+            assert!(!raw.contains("canary"), "{raw}");
+            let state = folded(&raw.lines().map(str::to_owned).collect::<Vec<_>>());
+            assert_eq!(
+                state.end.as_ref().unwrap()["cleanup"][leg],
+                "unresolved",
+                "{leg}"
+            );
+            assert!(
+                verdict(&state).unwrap().ends_with("cleanup unclean"),
+                "{leg}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_held_leg_keeps_its_kind_in_the_watch_summary() {
+        let state = folded(&[line(
+            1,
+            0,
+            "end",
+            json!({"result": "fail", "phase": "walking", "expectedExit": 1, "droppedEvents": 0,
+                "cleanup": {"metro": "held", "simulator": "kept"}}),
+        )]);
+        assert_eq!(state.end.as_ref().unwrap()["cleanup"]["metro"], "held");
+        assert!(verdict(&state).unwrap().ends_with("cleanup unclean"));
     }
 
     #[test]

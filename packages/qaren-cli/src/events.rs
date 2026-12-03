@@ -17,7 +17,8 @@ pub const EVENTS_VERSION: u32 = 1;
 const QUEUE: usize = 1024;
 const BEFORE_ATTACH: usize = 256;
 const DRAIN: Duration = Duration::from_millis(500);
-const CLEANUP_KEYS: [&str; 12] = [
+// Every cleanup leg a check or pr run can report. The end event keeps only these names and qaren watch reads only these.
+pub(crate) const CLEANUP_KEYS: [&str; 16] = [
     "build_process",
     "core",
     "metro",
@@ -30,8 +31,12 @@ const CLEANUP_KEYS: [&str; 12] = [
     "pr_worktree",
     "adb_reverse",
     "android_runner",
+    "android_runner_packages",
+    "usb_device_claim",
+    "build_slot",
+    "deps_cache",
 ];
-const CLEANUP_KINDS: [&str; 8] = [
+pub(crate) const CLEANUP_KINDS: [&str; 8] = [
     "removed",
     "absent",
     "kept",
