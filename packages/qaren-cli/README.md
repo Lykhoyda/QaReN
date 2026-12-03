@@ -857,6 +857,7 @@ place. Add those screens to the plan, including any sign-in steps.
 | The selected app is one of QaReN's own runner apps | `CORE_REFUSED` | Choose another app. |
 | The launched app exited or its process identity cannot be proven | `CORE_REFUSED` with `INSTALLED_APP_PROCESS_UNPROVEN` | Start the app by hand on the simulator and check that it stays open, then rerun. |
 | The runner cannot bind or read the app | `CORE_REFUSED` with `INSTALLED_APP_BIND_FAILED` or `INSTALLED_APP_READ_FAILED` | Rerun once. If it repeats, report the code and run ID. |
+| QaReN's own iOS runner does not finish starting within the start deadline | `CORE_REFUSED` with `RN_FAST_RUNNER_START_TIMEOUT` | Follow `next_action`; see [iOS admission and cleanup](#ios-admission-and-cleanup). |
 | Startup exhausts the attach budget (120 seconds by default) or the remaining walk budget | `CORE_REFUSED` with `INSTALLED_APP_OPEN_TIMEOUT` | Rerun once. A first start may build or download the runner. If it repeats, report the code and run ID. |
 | A quoted target is visible only to React | `PLAN_STEP_FAILED` | Give the control a `testID` or exact visible label. |
 | An unplanned app screen or login wall covers the target | `PLAN_STEP_FAILED` | Add the missing steps to the plan. |
@@ -1085,6 +1086,33 @@ agent-device process runs there (`adb -s <serial> shell ps -A`). The scan does
 not recognise every driver and fails open when `ps` cannot run, so borrow a
 device no other automation uses. The separate [fresh-install admission](#fresh-install)
 must succeed before app reset.
+
+On a device with Google Play, Android hands every `adb install` to Google Play
+Protect's verifier and `adb install` waits for its answer. When Play Protect
+asks to send an app for a security check while QaReN installs its runner (a
+phone keeps no QaReN app behind, so this install happens on every phone run),
+QaReN answers the prompt itself. It reads only the focused window over adb;
+when that window is the Play Store's `PlayProtectDialogsActivity`, it reads the
+prompt's controls with `uiautomator dump` and presses "Don't send" once, only
+when exactly one control carries that label and a send control sits beside it.
+In the same command as the tap, the device checks that the same prompt window
+is still in front and reads it again, and taps the centre of the "Don't send"
+label only if it is still the one such label and in the same place. QaReN then
+waits up to 3 seconds for the prompt to go. It never presses a send control or
+any other control, changes no Play Protect setting, takes no screenshot and
+keeps none of the prompt's text; the dump file is removed from the device at
+once. It never presses one prompt window twice, answers at most four prompts
+per device in a run, and writes
+`play-protect: pressed prompt=<n> at=<x>,<y> during=<look|install>` and
+`play-protect: declined prompt=<n>` to `core.log`. A prompt it cannot answer
+(labels in another language, another kind of Play Protect prompt, a device it
+cannot read, a press the device rejects, a prompt that stays, or a fifth
+prompt) while it holds the runner install stops that install at once and refuses
+`DEVICE_UNAVAILABLE` with `subreason: play-protect-prompt` and the reason in the
+detail, instead of running out the attach deadline as `CDP_NOT_CONNECTED`. One
+that holds no install is left in front and logged as `play-protect: left
+prompt`, and the run continues as before. Only the English labels are
+recognised.
 
 Plans contain a `## QA` section, named `###` blocks, numbered actions and
 `✓` checks. See the executable
@@ -1755,6 +1783,40 @@ An unchanged screen and a covered target keep their own failures and get none
 of these reasons. Retries, captures, `failure.seen`, the trace and `report.md`
 do not change.
 
+<a id="back-left-app"></a>
+On Android, a planned `Go back` that ends `ACTION_OUTCOME_UNCERTAIN` with
+`context-unverified` (for example, the app's window was no longer in front
+when QaReN read the screen after the Back) is judged from one read of what is
+in front: the device's focused window (`dumpsys window`, the same focus line the
+Play Protect guard reads); when that window belongs to another package, the
+device's home activity (the package manager's answer for the HOME intent, read
+at most once per run); and, only when that home activity is in front, whether
+the app's process is still running. With the home activity in front and the
+app's process running, the outcome is known: the step is a plain
+`PLAN_STEP_FAILED` with `subreason` `back-left-app`, its `failure.seen` starts
+"Back left the app: its window was no longer in front afterwards; front:
+launcher (<home package>)" (the receipt detail is `line <n>: ` followed by it),
+and its next action is "Back on this screen closes the app. Close it with its
+own control in the plan, or fix the app's Back handling."
+This is the app's Back handling, for example a main activity that moves its
+task to the background on Back; a plan step after it cannot run. Such a failure
+is matched as a repeat like other step failures. Any other window in front
+keeps the uncertain step above and adds `; front: system-dialog` (Android's own
+windows, the permission controllers, the Play Protect prompt),
+`; front: other-app` or `; front: launcher` to `failure.seen` and the detail;
+the launcher's package is printed only when the device's resolved home
+activity is in front, and no other package, window title or text is read into
+the receipt or `core.log`. When the home activity cannot be resolved (no
+default home, or the read fails), only a system dialog is still named; another
+app and the launcher cannot be told apart and add nothing. A launcher whose
+HOME entry is an activity alias can resolve to the alias while the focused
+window names the real class; the step then stays uncertain with
+`; front: launcher` and no package, and is not named `back-left-app`. With the
+app's own window in front, or when the focused window cannot be read or has no
+component, the step is exactly as before. QaReN sends no second Back and does
+not reopen the app inside the step; the next run launches the app as usual.
+iOS has no system Back and is unchanged.
+
 <a id="covered-target-recovery"></a>
 
 Before dispatch, the walker also treats a press or fill target, including a
@@ -2278,7 +2340,8 @@ carry `failure.screen` from the newest admitted observation, without target-miss
 below; a previous-planned-press veto may supply the
 [recovery suggestion](#step-recovery). Other non-target causes, including render
 errors and scroll dispatches that returned a failed result, carry none of these three
-failure fields. A step that ended `ACTION_OUTCOME_UNCERTAIN`, a scroll included, adds
+failure fields, except an Android [Back that left the app](#back-left-app), which
+sets `subreason` and `suggestion`. A step that ended `ACTION_OUTCOME_UNCERTAIN`, a scroll included, adds
 only `subreason`, one of the [uncertain-outcome reasons](#uncertain-outcome-reasons);
 its `screen` and `suggestion` keep their existing sources (a rejected check's screen
 and the interruption-ownership suggestion). The exception is
@@ -2295,7 +2358,8 @@ for the miss reason; target-miss suggestions carry no app text and point to
 the walk's `next_action`, subject to the [cleanup precedence](#ios-admission-and-cleanup).
 It describes what was observed and never
 proposes a Wait for an enabled state, because a quoted Wait passes on a disabled control.
-Repeat matching applies only to target-class failures carrying a `subreason`; a
+Repeat matching applies only to target-class failures and
+[`back-left-app`](#back-left-app) failures carrying a `subreason`; a
 failure with one of the uncertain-outcome reasons is not target-class and is
 not matched as a repeat.
 When one of the last 20 `check` runs failed the same plan line with the same code and
@@ -3036,8 +3100,8 @@ ordinary runner start, without the stale-artifact rebuild, after force-stopping 
 untracked runner's packages on the device—when reaped, `forceReinstall` reinstalls
 the runner APKs without touching the app), reads the app's process again, and
 starts the step again on fresh reads, with its time budgets, including a first
-step's launch allowance, resumed where they stood. A Wait whose first read
-outlasted its deadline asks before it reports the timeout (if the runner answers,
+step's launch allowance or the wait a passed Tap armed, resumed where they
+stood. A Wait whose first read outlasted its deadline asks before it reports the timeout (if the runner answers,
 `TARGET_WAIT_TIMEOUT` keeps its fields and `elapsed_ms` may include the probe).
 The ledger shows a `retry` row naming the restart. At most two restarts are made
 or adopted by this port per run. When the restart fails, or the limit is reached,
@@ -3325,7 +3389,8 @@ unavailable reason; iOS QA never falls back to unrestricted simulator capture.
 
 ```text
 plan preflight -> device selection -> lease + durable run record
-               -> driver check -> app preparation -> screen proof -> walk -> teardown
+               -> driver check -> app preparation -> driver check (iOS)
+               -> screen proof -> walk -> teardown
 ```
 
 ### Fresh install
@@ -3406,21 +3471,25 @@ refuses without another scan. No answer is read more than 12 seconds
 after the check began; stopping a scan that does not answer can take a few
 seconds more. A later complete scan without a driver lets the run continue. An
 answer that establishes nothing does not: the driver that was found has not
-been proven gone. The run then refuses `DEVICE_BUSY` with `failure.phase`
+been proven gone. On an iOS simulator QaReN then tries to
+[reclaim the device](#reclaiming-the-simulator-from-a-foreign-runner-app)
+first; on Android, and when the reclaim cannot act or does not clear the
+device, the run refuses `DEVICE_BUSY` with `failure.phase`
 `preflight` and `failure.subreason` `foreign-driver`. It has installed and
 built nothing, and its normal teardown releases what it holds: the device
 lease when the release succeeds, a USB phone's claim, and a `pr` run's
-worktree. QaReN does not stop
-the driver and does not restart the device. The refusal uses the
-wait-for-owner recovery of a busy strict admission (`action: wait-owner`,
-`next_rung: 0`).
+worktree. QaReN never stops a host process and does not restart the device.
+The refusal uses the wait-for-owner recovery of a busy strict admission
+(`action: wait-owner`, `next_rung: 0`).
 
 `failure.detail` says which driver was found, in words and as
 `driver=<class>`, with `driver_pid=<host process id>` on iOS, and what the
 scans saw: `scans`, `driver_scans` (how many of them found a driver),
 `last_answer` and `observed_ms`. It reports what was found at scan time; the
-process may have ended since. It does not name the session or program that
-started the driver. An Android driver is a process of the device and has no
+process may have ended since. It does not prove which session or program
+started the driver; on an iOS simulator a runner app's refusal names a host
+session that targets it ([below](#reclaiming-the-simulator-from-a-foreign-runner-app)).
+An Android driver is a process of the device and has no
 host process id.
 
 A class is one of these fixed words. For a foreign driver, no process name,
@@ -3437,6 +3506,112 @@ path, argument, bundle identifier or package name is put into the receipt or
 | `xcodebuild_build` | `xcodebuild` without a test action whose arguments name this simulator; reported as `build_only`, never refused |
 | `uiautomator` | an Android process named `uiautomator` or `io.appium.uiautomator2.server` (also with `.test`) |
 | `maestro_android` | an Android process named `dev.mobile.maestro` (also with `.test`) |
+
+### Reclaiming the simulator from a foreign runner app
+
+On an iOS simulator this run leases, `qaren check` and `qaren pr` take the
+device back from another session's UI-test runner app instead of refusing at
+once. The same driver check runs twice: right after the lease (unless the run
+makes its own strict admission, as above) and again after the launch, just
+before the walk begins, because a driver can arrive while dependencies, the
+build and the launch take their minutes. The second check runs on every iOS
+`check` and `pr`, also with `--fresh-install` or a lifecycle flag; its notes
+are `outcomes.driver_attach` and `outcomes.driver_attach_detail`, with the
+same words as the first.
+
+In this check a scan reads on after the first driver it finds, so that a
+runner app it finds is named before a host session: once it has found a
+runner app it reads the rest of the process table for at most 1.5 seconds more
+(less when it also finds a host session), and never past 6 seconds after the
+scan began; with only a host session found it reads on until 6 seconds after
+the scan began. A driver first found after those 6 seconds is answered at once.
+
+When a check finds a UI driver that stays and it is a runner app inside the
+simulator (`maestro_ios_runner`, `webdriveragent` or `xctest_runner`), QaReN
+acts, at most twice in the whole run:
+
+1. It asks the simulator to stop that app (`xcrun simctl terminate`).
+2. If a later check finds the same app again, it asks the simulator to stop it
+   and to remove it (`xcrun simctl terminate`, then
+   `xcrun simctl uninstall`). The tool that uses a test runner app usually
+   installs it again for its next session; the app's own data container goes
+   with it. A runner app that QaReN has not stopped before is stopped, not
+   removed.
+
+After each action the check waits 5 seconds, so that an owner that starts its
+runner app again in that time is seen, and then runs again, with its usual
+re-scans; its notes say what happened. A signal during that wait ends the run
+when the wait is over, as during the driver check's own 2-second pause.
+`outcomes.driver_preflight` (or `driver_attach`) is
+`clear_after_recheck` when a complete scan then found no UI driver, and
+`outcomes.driver_preflight_reclaim` (or `driver_attach_reclaim`) is
+`reclaimed`: the run goes on. When the scan after the action established
+nothing, both are `unproven` and the run goes on, as for any check that
+establishes nothing. The `_reclaim_detail` note gives `reclaim` (the actions
+of the run so far, for example `terminate,uninstall`), `reclaim_results` (`ok`
+or `failed` for each, from its exit status), `reclaim_targets` (the runner
+app of each action, as `<class>:<host process id>`) and `host_session`. A
+refusal or a cancellation after an action keeps the same note, with
+`_reclaim` `refused` or `cancelled`. The other session's test on that
+simulator ends.
+
+Before each action QaReN proves what it acts on, and acts only when every
+proof holds:
+
+- the app is the one job the simulator's launchd lists with the runner's
+  process id (`xcrun simctl spawn <simulator> launchctl list`), and its bundle
+  identifier ends in `.xctrunner` (a UI-test runner app) and is neither the app
+  under test nor QaReN's own runner;
+- the process is still the one the scan judged: the same process id and kernel
+  start time, with its executable inside this simulator;
+- this run still holds the device lease.
+
+A driver that stays and is not a runner app (a host `xcodebuild` test or a
+`maestro` command), a runner app found after two actions, or a proof that
+does not hold, refuses `DEVICE_BUSY` with subreason `foreign-driver`, as
+above, in phase `preflight` or, for the check before the walk, `attach`.
+`failure.detail` then ends with the reclaim fields: `host_session` (for a
+runner app), `reclaim` (`none` or the actions taken), `reclaim_results` and
+`reclaim_targets` once QaReN acted, and `reclaim_reason`:
+
+| `reclaim_reason` | Meaning |
+|---|---|
+| `host_session` | the driver that stayed is a host process; QaReN never stops one |
+| `came_back` | a runner app was found again after two actions |
+| `bundle_unproven` | launchd did not list exactly one app with that process id, or the app is not a UI-test runner app, or it is the app under test or QaReN's runner |
+| `identity_unproven` | the process's kernel identity could not be read again or had changed |
+| `lease_unproven` | the device lease no longer names this run |
+| `device_ineligible` | the selected device id is not a simulator id |
+
+The recovery block is the same for every `reclaim_reason` (rung 0,
+`wait-owner`); for `lease_unproven` the next action is the step to take.
+
+`host_session=<class>; host_session_pid=<host process id>` names the first
+host session (`xcodebuild_test` or `maestro_cli`) whose kernel arguments target
+the same simulator; `host_session=none` means the scan found none among the
+processes it read. Like the
+driver, it is reported as seen at scan time; QaReN cannot prove that the
+session started the runner app. When such a session is still running, stopping
+its runner app usually ends that session's test, and the check then finds the
+session, or the runner app started again, and refuses: the other session
+loses its test and this run still waits for it. Once QaReN acted, the next
+action says what QaReN asked the simulator to do, and that a UI driver was
+found again. For `lease_unproven` the next action is to run the same command
+again: the run lost its own lease, so QaReN took no further action (the next
+action also says what QaReN had asked the simulator to do earlier in the run,
+if anything).
+
+A UI-test runner app that QaReN itself left on the simulator from an earlier
+run, other than its own runner, is treated like any other: it is stopped, and
+removed if it comes back; its next session installs it again.
+
+QaReN never acts on a device it does not lease, on Android devices or USB
+phones, on a host process, or on the app under test; it never restarts or
+erases the simulator, and the output of the launchd read, the identity read
+and the stop and removal commands is never put into the receipt, `run.json`
+or logs: like every foreign-driver fact, the reclaim fields are fixed words
+and numbers. After a stop before the walk, the walk's own start proves the app
+under test is ready as it always does.
 
 ### iOS simulator lifecycle
 
@@ -4224,6 +4399,45 @@ the driver to exit before falling back to `SIGTERM`, then `SIGKILL` after a
 can skip the request or interrupt these waits. Unknown process identity refuses
 termination with `RUNNER_ADOPTION_REQUIRED` rather than authorizing signals.
 
+An iOS runner start waits in two stages, each with its own `READY_TIMEOUT_MS`
+window (30 seconds; `RN_FAST_RUNNER_READY_TIMEOUT_MS` is a calibration setting,
+not a fix): XCTest starting the runner's test, seen as XCTest's
+`testCommand]' started` line or the runner's first `RN_FAST_RUNNER_DESIRED_PORT=`
+line, then the runner's listener reporting ready. A session open fits its runner
+start inside the open's attach deadline (an `--installed-app` start, its start
+deadline), leaving 15 seconds for the app launch,
+bind and bundle proof, and never less than one window from the open's start. When a
+window ends and a second start still fits before that deadline (30 seconds for
+the interrupted `xcodebuild` to exit, then both windows), QaReN interrupts only the
+`xcodebuild` driver, waits up to 30 seconds for it to exit (never past one window
+before the deadline) and starts the runner once more. When a second start does not fit, as with the default 120-second attach
+budget after a missed window, the start in progress keeps waiting until the
+deadline instead. A start whose `xcodebuild` ends by itself keeps its one retry
+while a whole window remains, and its stage facts when a window had already passed. QaReN
+never starts a second driver while the first is alive, never sends `SIGKILL` and
+never signals the XCTest helpers; at the attach deadline the existing cancellation
+still sends the driver `SIGTERM`. A start that is still not ready refuses the run
+with `RN_FAST_RUNNER_START_TIMEOUT` (exit 4; the receipt's `failure.code` is
+`CORE_REFUSED`). Its message names each start's slow stage and the seconds
+measured, for example `Start 1: XCTest had not started the runner's test after
+30.0 s.`, and says when the interrupted start had not exited; the next action lists
+the next rungs: re-run; on a busy machine, raise `deadlines.attach_seconds` in
+`.qaren/config.yaml` (the user's setting); restart the simulator (ask the user first: it ends the app's
+session); rebuilding the app does not help; `qaren cleanup` and a fresh
+`qaren prepare` (ask the user first). The open does not wait on an interrupted start
+again: in a run, teardown interrupts its recorded driver and keeps the lease until
+it exits; outside a run (the MCP device tools) the driver's exit clears it, and a
+start asked for before then does not launch and is refused `RN_FAST_RUNNER_DOWN`. `core.log` records each start that becomes ready
+(`Fast runner ready after … s (runner test started after … s)`) and each wait for
+an interrupted start to exit; with secret runtime inputs the core log and the
+message are withheld and the code still selects the next action. The Android
+runner start is unchanged: one 30-second `/health` window from the instrumentation
+start. Owners: [`startFastRunner`](../qaren-core/src/runners/qaren-ios-runner-client.ts)
+and [`ensureRunnerForCommand`](../qaren-core/src/agent-device-wrapper.ts);
+regressions in
+[ios-runner-staged-start](../qaren-core/test/unit/runners/ios-runner-staged-start.test.ts)
+and [ios-runner-start-restart](../qaren-core/test/unit/runners/ios-runner-start-restart.test.ts).
+
 Before runner readiness, graceful cleanup interrupts only the `xcodebuild` driver and
 waits for its exit without force-killing its initializing XCTest helpers. The
 native iOS suite and automatic recorded-driver teardown use the same driver-only
@@ -4732,6 +4946,82 @@ A target that never appears fails
 read when it saw any, and a suggestion to insert a `Wait for` the target before
 that line, or move an earlier wait to an element that renders with it. See
 [row timing](#row-timing) for the measured wait duration.
+
+Every top-level Tap that passes arms the same wait for the next top-level Tap,
+because the screen a Tap opens can still be loading when that Tap looks for its
+target. That Tap consumes the allowance even when its target is already present.
+The steps between them leave it: a Wait, check, scroll, Back or dialog step, and
+also a Fill, which neither takes this allowance nor arms it. When the launch
+allowance is also armed for that Tap, for example after a login replay, the
+launch allowance applies and its own outcome stands. When the Tap's quoted
+target is absent on a read taken with the app in front, recovery runs first, and
+when it has nothing more to do and the step has not dispatched, QaReN polls
+captures every 500 ms. The deadline is 15 s after the step's first attempt
+started: no poll capture starts at or after it, and a capture that completes
+after it is not used. Recovery's own reads count against it, a retry does not
+renew it, and the poll can end sooner, as the launch wait's can, when a matching
+capture cannot be completed within its own use window. A target that is present
+on the step's first read adds no capture and no pause. The matching rules and
+the excluded target classes are those of the launch wait above, with these
+differences.
+
+- Recovery's finding decides whether the wait opens. It opens in three cases:
+  recovery read the whole app screen and found nothing it would dismiss;
+  recovery dismissed an interruption earlier in the same step and its latest
+  read found nothing more; or recovery recorded nothing, for example because its read
+  showed a system dialog that the plan's next line answers, which it leaves
+  alone (the wait's first read then usually shows that dialog and ends the wait
+  with the surface reason below). In every other case the step fails at once
+  with the reason and receipt it has without the wait: when recovery's latest
+  read in the step saw this step's target or a later planned item's target,
+  found a decline control it could not tie to a separate surface, or was
+  incomplete; when recovery withheld a dismissal because the previous Tap may
+  have opened the screen; or when it added an explanation to the reason, such
+  as that it could not read the screen's presence evidence. When the wait opens,
+  recovery's "nothing it would dismiss" record is not kept on the row, because the
+  wait's own reads then supply the failure's screen; a dismissal record stays.
+- The poll reads the app only. A refusal decided with a system dialog or another
+  surface in front is not polled. When a poll capture is admitted with anything
+  but the app in front, such as a system dialog, the wait ends: the step fails
+  `TARGET_NOT_FOUND` and its reason includes "another surface was in front of the
+  app while the step waited for it after the Tap at line N". The same end
+  applies when a poll read is refused for a development error overlay with
+  `DEV_REDBOX_NO_SAFE_DISMISS`; an overlay refused with
+  `DEV_REDBOX_ACTION_UNCERTAIN` (after anything was sent for this step, a
+  recovery dismissal included, or after a post-action overlay was accepted
+  earlier in the run) stays terminal as it is.
+  Nothing is sent to that surface and it is not dismissed. A capture the runner
+  refuses, for example because another app is in the foreground, ends the step
+  with the ordinary capture refusal.
+- When the poll admits a capture that shows the target, the step is decided
+  afresh from it with every ordinary check, so it can still be refused, for
+  example as disabled or ambiguous, with that refusal's own reason. From then on
+  it is an ordinary Tap, with an ordinary Tap's handling of its later reads.
+- On iOS the absent-target keyboard clearance under
+  [occluded taps and focus](#occluded-taps-and-focus) still runs first, and a
+  step that cleared the keyboard does not poll afterwards.
+- In a saved block the stored-selector miss still goes to the re-walk at once,
+  and the re-walk of that line continues the same allowance rather than starting
+  a new one. The allowance bounds the poll only: a target that is already on
+  screen when an attempt first reads is acted on as on any attempt.
+- The wait itself produces two failures, both with the code
+  `TARGET_NOT_FOUND`: the surface one above, and, when the deadline passes
+  without a usable match, one whose reason includes "the step did not find it
+  within its 15 s allowance after the Tap at line N", where N is the line of the
+  Tap that armed the wait. Other clauses can follow either, and the whole reason
+  passes through the same masking as every reason. The second sentence states
+  the allowance, not that the target was absent on every read. `screen`,
+  `suggestion` and `subreason` are present only under the conditions of any
+  `TARGET_NOT_FOUND`. A refusal from the ordinary decision after a match, from
+  completing a matching capture (for example `TARGET_AMBIGUOUS` when label
+  provenance cannot be read), or from a refused capture keeps its own code and
+  reason.
+
+The 15 s is not scaled by host load. A Tap whose own first readback proves no
+effect is decided first by the observation window under
+[occluded taps and focus](#occluded-taps-and-focus); when that window passes the
+Tap, the wait is still armed for the next Tap, so the two bounds can follow one
+another.
 
 On Android, an authored Fill with a quoted target that is refused
 `TARGET_NOT_FOUND` on a read with the app in front, before the step has sent any
@@ -5430,10 +5720,13 @@ after an authorized dispatch; captures after a dispatch refused before
 authorization remain in `captureMs`.
 
 The optional row-level `implicitWaitMs` records elapsed polling time for the
-[first-target launch wait](#step-recovery), including provenance enrichment of
-the accepted capture, and for a failed literal check's
-[wait for its text](#step-recovery). It is omitted when no such wait ran and retains a
-measured zero, which includes an allowance that was already over when the wait began.
+[first-target launch wait or the wait a passed Tap arms](#step-recovery),
+including provenance enrichment of the accepted capture, and for a failed
+literal check's [wait for its text](#step-recovery). It is omitted when no such
+wait ran and retains a measured zero, which includes an allowance that was
+already over when the wait began. A Tap row does not say whether the launch or
+a passed Tap armed its wait: after a login replay a later step can hold the
+launch allowance again.
 It is separate from `timing`, can remain on subsequent attempt
 rows for the same step, and must not be added to the timing partition or summed
 across those rows. The CLI preserves valid values and drops malformed ones.

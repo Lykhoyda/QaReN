@@ -279,7 +279,7 @@ test('preparation resets seen during the step are counted into the reason; absen
   assert.doesNotMatch(quiet.failure!.seen, /the screen changed/);
 });
 
-test("a later block keeps today's immediate miss once the first press spent the allowance", async () => {
+test('a later block has no launch allowance: its first Tap gets the wait the passed Tap armed, and its reason', async () => {
   const device = app((_t, pressed) =>
     pressed.includes('press @profile') ? view([home]) : view([home, profile]),
   );
@@ -289,8 +289,13 @@ test("a later block keeps today's immediate miss once the first press spent the 
   );
   assert.equal(ledger.verdict, 'FAIL');
   assert.match(ledger.failure!.seen, /^TARGET_NOT_FOUND: /);
-  assert.ok(ledger.steps.every((row) => row.implicitWaitMs === undefined));
-  assert.ok(device.clock() < 5_000, `ended at ${device.clock()}`);
+  assert.doesNotMatch(ledger.failure!.seen, /after launch/);
+  assert.match(
+    ledger.failure!.seen,
+    /the step did not find it within its 15 s allowance after the Tap at line 2/,
+  );
+  assert.ok(failingRow(ledger).implicitWaitMs! > 0);
+  assert.ok(device.clock() <= WAIT_BUDGET_MS + 2_000, `ended at ${device.clock()}`);
 });
 
 test('a block walked on its own has no launch allowance', async () => {
@@ -475,6 +480,36 @@ test('a login replay re-arms the allowance for the step it retries, after the fi
     (row) => row.line === 2 && row.block !== 'login' && row.outcome === 'pass',
   )!;
   assert.ok(passed.implicitWaitMs! >= 2_000, `implicitWaitMs ${passed.implicitWaitMs}`);
+});
+
+test('with both allowances armed the next Tap holds the launch allowance, not the one the earlier Tap armed', async () => {
+  const wall = view([element('@signin', 'Sign in', { testID: 'login-screen' })]);
+  let signedIn = false;
+  const device = app((_t, pressed) => {
+    if (!pressed.includes('press @start')) return view([element('@start', 'Start')]);
+    // After Start the login wall is up; after signing in, Home never shows Profile.
+    return signedIn ? view([home]) : wall;
+  });
+  const press = device.deps.press;
+  device.deps.press = async (ref, context) => {
+    if (ref === '@signin') signedIn = true;
+    return press(ref, context);
+  };
+  device.deps.login = {
+    marker: { id: 'login-screen' },
+    block: { ...blocks('1. Tap "Sign in"\n')[0], slug: 'login' },
+  };
+  // The Wait meets the login wall: the login replay re-arms launch while the allowance of the Tap at line 1 is
+  // still unspent, so both are armed when line 3 starts.
+  const ledger = await ledgerOf(
+    '1. Tap "Start"\n2. Wait for "Home" to appear\n3. Tap "Profile"\n',
+    device.deps,
+  );
+  assert.equal(ledger.verdict, 'FAIL');
+  assert.deepEqual(device.actions, ['press @start', 'press @signin']);
+  assert.equal(ledger.failure!.step, 3);
+  assert.match(ledger.failure!.seen, new RegExp(`^${LAUNCH_MISS}: `));
+  assert.doesNotMatch(ledger.failure!.seen, /allowance after the Tap/);
 });
 
 test('cancellation during the poll stops capturing and dispatches nothing', async () => {

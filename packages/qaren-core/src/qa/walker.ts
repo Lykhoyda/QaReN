@@ -253,6 +253,12 @@ import {
   type UncertainReason,
 } from '../domain/qa-dispatch.js';
 import {
+  BACK_LEFT_APP,
+  BACK_LEFT_APP_NEXT,
+  judgeBackFront,
+  type BackFront,
+} from '../domain/front-window.js';
+import {
   admitObservation,
   CAPTURE_BUDGET_MS,
   observationDeadline,
@@ -408,6 +414,8 @@ export interface WalkerDeps {
     endAtRest?: boolean,
   ): Promise<ActResult>;
   back(context: QaDispatchContext): Promise<ActResult>;
+  // Android only: what is in front after a planned Back lost its dispatch context; read-only, never resends.
+  frontAfterBack?(): Promise<BackFront>;
   dialog(action: 'accept' | 'dismiss', context: QaDispatchContext): Promise<ActResult>;
   screenshot(name: string): Promise<string | undefined>;
   comparisonScreenshot?(): Promise<Uint8Array | undefined>;
@@ -718,6 +726,9 @@ export interface WalkSequence {
   optInDeclines?: Array<{ line: number; afterPlannedPress: boolean }>;
   // Armed at launch and after a login replay; the next top-level Tap or Fill spends it.
   launchWait?: boolean;
+  // Armed by each passed top-level Tap, with its line; the next top-level Tap spends it. startedAt is set only
+  // when a replay miss hands the allowance on to the re-walk of the same line, which keeps its deadline.
+  tapWait?: { line: number; startedAt?: number };
 }
 
 function recordMediaLatch(
@@ -943,8 +954,9 @@ async function walkBlockScoped(
   let stepDispatched = false;
   // Whether the current item ever authorized an action of its own; unlike stepDispatched, a login replay keeps it.
   let itemDispatched = false;
-  // The current item's launch allowance, from when it was spent; its measured poll; preparation resets its captures saw.
-  let launchWait: { startedAt: number } | undefined;
+  // The current item's absent-target allowance, from when it was spent (afterTap: the passed Tap that armed it;
+  // none: launch); its measured poll; preparation resets its captures saw.
+  let launchWait: { startedAt: number; afterTap?: number } | undefined;
   let implicitWaitMs: number | undefined;
   let preparationResets: number | undefined;
   // A quoted wait's one layout read and one scroll, which a recovery retry does not refund.
@@ -2158,6 +2170,8 @@ async function walkBlockScoped(
               line: row.line,
               ...(pressDispatch ? { record: pressDispatch } : {}),
             };
+        // The screen this Tap opens may still be loading when the next Tap looks for its target.
+        sequence.tapWait = { line: row.line };
         try {
           if (isDeclinePress(pressDispatch))
             deps.note?.(`decline-press=${JSON.stringify({ line: row.line, protected: !closed })}`);
@@ -3319,6 +3333,8 @@ async function walkBlockScoped(
   let loginReplayed = false;
   // The item whose recovery withheld an app dismissal because a planned press opened the screen.
   let pressVetoed: Item | undefined;
+  // The veto recovery reported on its latest read of this item; a dismissal record on the line does not hide it.
+  let recoveryVeto: { item: Item; veto: InterruptionDiagnostic['veto'] } | undefined;
   // Explanations are local to this attempt, never part of the receipt or structured event.
   let interruptionWithheld: { item: Item; clause: string } | undefined;
   // Names a finished miss. No capture, timer, judgment, runner call, or return before the decision.
@@ -3463,16 +3479,21 @@ async function walkBlockScoped(
     return 'pass' as const;
   };
   // The first Tap or Fill after launch may outrun the first screen: poll for its exact target, before any dispatch.
+  // tap (the allowance a Tap armed): the poll reads the app alone. A read with any other front ends it with
+  // 'left-app', and so does the overlay error of a step that started no mutation while no overlay was accepted
+  // before.
   const launchTarget = async (
     item: Item & { kind: 'press' | 'fill' },
     deadline: number,
-  ): Promise<Observation | undefined> => {
+    tap = false,
+  ): Promise<Observation | 'left-app' | undefined> => {
     const startedAt = deps.now();
     try {
       // The poll count bounds the wait too, so a clock that does not advance cannot hold it open.
       for (let polls = 0; polls <= WAIT_BUDGET_MS / WAIT_POLL_MS; polls += 1) {
         // captureOnce refuses to start at or after the deadline.
         const observation = await captureOnce(item, false, false, 'resolve', deadline);
+        if (tap && observation.screen.front !== 'app') return 'left-app';
         if (
           exactIdentities(observation.screen, item.target, item.kind).some(
             ({ element }) =>
@@ -3489,6 +3510,10 @@ async function walkBlockScoped(
       return undefined;
     } catch (error) {
       if (error instanceof CaptureDeadline) return undefined;
+      // An overlay after a mutation of this item, or after a post-action overlay was accepted earlier in the
+      // run, keeps its own terminal refusal.
+      if (tap && error instanceof ResolutionError && error.code === 'DEV_REDBOX_NO_SAFE_DISMISS')
+        return 'left-app';
       throw error;
     } finally {
       implicitWaitMs = deps.now() - startedAt;
@@ -3628,8 +3653,10 @@ async function walkBlockScoped(
       ];
     };
     let planTargets = targetsFor(fresh.screen);
+    recoveryVeto = undefined;
     if (interruptions.get(item.line)?.outcome !== 'dismissed') interruptions.delete(item.line);
     const interruptionRejected = (record: InterruptionDiagnostic, observation?: number) => {
+      recoveryVeto = { item, veto: record.veto };
       if (record.veto === 'previous-plan-press') pressVetoed = item;
       if (record.veto === 'previous-plan-press' && record.optInWithheld)
         interruptionWithheld = { item, clause: optInWithheldClauses[record.optInWithheld] };
@@ -4415,6 +4442,7 @@ async function walkBlockScoped(
     itemObservationStart = sequence.observation;
     activeItem = item;
     pressVetoed = undefined;
+    recoveryVeto = undefined;
     pressBase = undefined;
     pressAct = undefined;
     pressSelector = undefined;
@@ -4483,13 +4511,16 @@ async function walkBlockScoped(
       targetRows.delete(item.line);
       line = item.line;
       // Support blocks walk without recovery and never spend it; a login replay re-arms it for this retry.
-      if (
-        sequence.launchWait &&
-        opts.recover !== false &&
-        (item.kind === 'press' || item.kind === 'fill')
-      ) {
+      if (opts.recover !== false && (item.kind === 'press' || item.kind === 'fill')) {
+        // One allowance per step: launch first; else, for a Tap, the last passed Tap's. A Fill leaves that one.
+        if (sequence.launchWait) launchWait = { startedAt: deps.now() };
+        else if (item.kind === 'press' && sequence.tapWait)
+          launchWait = {
+            startedAt: sequence.tapWait.startedAt ?? deps.now(),
+            afterTap: sequence.tapWait.line,
+          };
         sequence.launchWait = false;
-        launchWait = { startedAt: deps.now() };
+        if (item.kind === 'press') sequence.tapWait = undefined;
       }
       deps.start?.({
         operationId: operationFor(item.line),
@@ -5461,7 +5492,7 @@ async function walkBlockScoped(
                   decided.missing &&
                   before.screen.keyboardVisible === true &&
                   before.screen.front === 'app' &&
-                  !launchWait &&
+                  !(launchWait && launchWait.afterTap === undefined) &&
                   !itemKeyboardAttempted &&
                   !keyboardAttempted
                 ) {
@@ -7280,8 +7311,29 @@ async function walkBlockScoped(
         }
         // Only an absent quoted target qualifies; disabled, ambiguous, stored and offscreen misses keep their class.
         const allowance = launchWait;
+        // Set when a Tap's wait ended in its own failure: that failure is a definite step failure only if the
+        // read it reports, not just the newest capture, has the app in front.
+        let tapWaitEnded = false;
+        // What recovery recorded for this step. A Tap's wait opens only when recovery found nothing to
+        // dismiss (`no-candidate`) or dismissed something earlier; any other veto, the previous-plan-press
+        // veto or a withheld clause keeps the step's immediate result and receipt. The veto of recovery's
+        // latest read counts too: a dismissal record on the line does not hide it.
+        const recoveryRecord = interruptions.get(item.line);
+        // Recovery assigns recoveryVeto inside a closure, which control-flow narrowing cannot see.
+        const latestVeto = recoveryVeto as
+          | { item: Item; veto: InterruptionDiagnostic['veto'] }
+          | undefined;
+        const recoveryLeavesWait =
+          pressVetoed !== item &&
+          interruptionWithheld?.item !== item &&
+          (latestVeto?.item !== item || latestVeto.veto === 'no-candidate') &&
+          (recoveryRecord === undefined ||
+            recoveryRecord.outcome === 'dismissed' ||
+            (recoveryRecord.outcome === 'vetoed' && recoveryRecord.veto === 'no-candidate'));
         if (
           allowance &&
+          // The allowance a Tap armed observes the app only: a refusal decided on another surface keeps its result.
+          (allowance.afterTap === undefined || (refusedOnApp && recoveryLeavesWait)) &&
           !pressTerminal &&
           !stepDispatched &&
           (item.kind === 'press' || item.kind === 'fill') &&
@@ -7292,20 +7344,45 @@ async function walkBlockScoped(
           !deps.cancelled?.()
         ) {
           launchWait = undefined;
+          // From here the wait's own reads supply the failure's screen. Recovery's `no-candidate` record
+          // describes the read before them and adds no words or advice, so it goes; a dismissal stays.
+          if (
+            allowance.afterTap !== undefined &&
+            recoveryRecord?.outcome === 'vetoed' &&
+            recoveryRecord.veto === 'no-candidate'
+          )
+            interruptions.delete(item.line);
           try {
-            const observation = await launchTarget(item, allowance.startedAt + WAIT_BUDGET_MS);
-            if (observation) {
+            const observation = await launchTarget(
+              item,
+              allowance.startedAt + WAIT_BUDGET_MS,
+              allowance.afterTap !== undefined,
+            );
+            if (observation && observation !== 'left-app') {
               // Recovery returned without acting to reach this poll, so restore its state from before the probe.
               if (priorRecovery) recovered.set(item, priorRecovery.state);
               else recovered.delete(item);
               cached = { item, observation };
               continue attempts;
             }
-            error = new ResolutionError({
-              refuse: LAUNCH_MISS,
-              reason: `the first step after launch found its target absent for ${WAIT_BUDGET_MS / 1000} s${preparationResets ? `, the screen changed ${preparationResets} times during the presence read` : ''}`,
-              missing: true,
-            });
+            if (allowance.afterTap === undefined)
+              error = new ResolutionError({
+                refuse: LAUNCH_MISS,
+                reason: `the first step after launch found its target absent for ${WAIT_BUDGET_MS / 1000} s${preparationResets ? `, the screen changed ${preparationResets} times during the presence read` : ''}`,
+                missing: true,
+              });
+            else {
+              tapWaitEnded = true;
+              error = new ResolutionError({
+                refuse: 'TARGET_NOT_FOUND',
+                reason: `${error.message.slice(error.code.length + 2)}; ${
+                  observation === 'left-app'
+                    ? `another surface was in front of the app while the step waited for it after the Tap at line ${allowance.afterTap}`
+                    : `the step did not find it within its ${WAIT_BUDGET_MS / 1000} s allowance after the Tap at line ${allowance.afterTap}`
+                }`,
+                missing: true,
+              });
+            }
           } catch (pollError) {
             if (isAbort(pollError)) throw pollError;
             // A poll that could not read keeps its allowance: a runner restart below resumes it.
@@ -7337,6 +7414,7 @@ async function walkBlockScoped(
           // interruption record carried from this one (the retry row above keeps it).
           launchWait = undefined;
           pressVetoed = undefined;
+          recoveryVeto = undefined;
           if (interruptions.get(item.line)?.outcome !== 'dismissed')
             interruptions.delete(item.line);
           // This pass's diagnostics now belong to the retry row; a cancelled pause must not carry them on.
@@ -7387,6 +7465,7 @@ async function walkBlockScoped(
             pixelBaseline = undefined;
             enrichment = undefined;
             pressVetoed = undefined;
+            recoveryVeto = undefined;
             if (interruptions.get(item.line)?.outcome !== 'dismissed')
               interruptions.delete(item.line);
             continue attempts;
@@ -7506,6 +7585,9 @@ async function walkBlockScoped(
           item.kind !== 'check' &&
           error instanceof ResolutionError &&
           error.code === 'REPLAY_SELECTOR';
+        // The re-walk of this line still follows that Tap: it spends the allowance this replay pass left unused.
+        if (miss && launchWait?.afterTap !== undefined)
+          sequence.tapWait = { line: launchWait.afterTap, startedAt: launchWait.startedAt };
         const resolutionRefusal =
           error instanceof ResolutionError &&
           (error.code === 'APP_PROCESS_UNKNOWN' ||
@@ -7519,11 +7601,40 @@ async function walkBlockScoped(
                   : error.message,
               }
             : undefined;
+        // Android: a planned Back whose dispatch context was lost afterwards is judged from one
+        // read of what is in front; nothing is sent again and the app is not reopened.
+        const backFront =
+          item.kind === 'back' &&
+          error instanceof QaDispatchError &&
+          error.code === 'ACTION_OUTCOME_UNCERTAIN' &&
+          error.uncertainReason === 'context-unverified' &&
+          deps.frontAfterBack &&
+          !deps.cancelled?.()
+            ? judgeBackFront(
+                await deps.frontAfterBack().catch((frontError: unknown) => {
+                  if (isAbort(frontError)) throw frontError;
+                  return undefined;
+                }),
+              )
+            : undefined;
+        if (backFront?.kind === 'left') {
+          const left = failed(item, currentAttempt, backFront.seen, latest, shot);
+          return left.failure
+            ? {
+                ...left,
+                failure: {
+                  ...left.failure,
+                  subreason: BACK_LEFT_APP,
+                  suggestion: BACK_LEFT_APP_NEXT,
+                },
+              }
+            : left;
+        }
         const caughtOutcome = withSubreason(
           failed(
             item,
             currentAttempt,
-            error.message,
+            backFront?.kind === 'named' ? `${error.message}${backFront.clause}` : error.message,
             latest,
             shot,
             undefined,
@@ -7540,7 +7651,7 @@ async function walkBlockScoped(
         );
         return {
           ...(error instanceof ResolutionError && error.missing
-            ? judged(caughtOutcome, latest)
+            ? judged(caughtOutcome, tapWaitEnded ? (newest ?? latest) : latest)
             : caughtOutcome),
           ...(refusal || resolutionRefusal ? { refusal: refusal ?? resolutionRefusal } : {}),
         };

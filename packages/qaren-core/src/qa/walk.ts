@@ -61,6 +61,7 @@ import {
   iosAppProcessId,
   isAppRunning,
 } from '../handlers/device-session.js';
+import { readAndroidFrontAfterBack } from './android-front.js';
 import { relaunchIosDevClient } from '../handlers/app-lifecycle.js';
 import {
   createDeviceAcceptSystemDialogHandler,
@@ -312,7 +313,7 @@ async function openInstalled({
   walkDeadline: number;
   foreignDriver: () => Promise<string | undefined>;
   appProcessId: () => Promise<number | undefined>;
-  open: () => Promise<void>;
+  open: (deadline: number) => Promise<void>;
   close: () => Promise<void>;
   snapshots: {
     snapshot: Handler<{ action: 'snapshot'; qaReadOnly?: true; leakRecovery?: false }>;
@@ -423,7 +424,7 @@ async function openInstalled({
         if (foreign !== undefined) throw new HandlerError('BUSY_FOREIGN_FLOW', foreign);
       });
       const launched = await runStage('process-read', readProcess);
-      await runStage('session-open', () => (opening = open()));
+      await runStage('session-open', () => (opening = open(startDeadline)));
       await runStage('bind', () => proveProcess(launched, false));
       await runStage('proof-read', () => proveProcess(launched, true));
     });
@@ -750,6 +751,7 @@ export async function openSession(
     deviceId?: string;
     platform?: string;
     attachOnly?: boolean;
+    openDeadline?: number;
     sessionName?: string;
     platformPresence?: boolean;
     presenceBudgetMs?: number;
@@ -798,7 +800,8 @@ export async function openSession(
       ? (foreign.warning?.message ?? 'another automation driver holds the device')
       : undefined;
   };
-  const open = async (): Promise<void> => {
+  // AI-523: the open's deadline; an iOS runner start is fitted inside it.
+  const open = async (deadline: number): Promise<void> => {
     deviceOpen = true;
     await adapt(snapshot)({
       action: 'open',
@@ -806,6 +809,7 @@ export async function openSession(
       deviceId: target.deviceId,
       platform,
       attachOnly: false,
+      openDeadline: deadline,
       sessionName: `qaren-${request.runId}`,
     });
   };
@@ -1185,6 +1189,11 @@ export async function openSession(
         false,
       ),
     back: (qaContext) => act(() => back({ qaContext }), false),
+    ...(platform === 'android'
+      ? {
+          frontAfterBack: () => stop.track(() => readAndroidFrontAfterBack(target.deviceId, appId)),
+        }
+      : {}),
     dialog: (action, qaContext) =>
       act(
         () =>

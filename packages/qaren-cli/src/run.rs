@@ -16,6 +16,7 @@ use crate::github::{self, PrInfo};
 use crate::lease;
 use crate::publish::PrRunRecord;
 use crate::receipt::{Receipt, ReceiptResult};
+use crate::reclaim;
 use crate::recipes;
 use crate::record::{self, VideoStatus};
 use crate::redact::OutputText;
@@ -911,6 +912,21 @@ fn run_inner(
                 return finish_failed(ctx, f);
             }
         }
+        // AI-468: on the leased simulator QaReN acts at most twice across both driver checks of the run: it stops a
+        // foreign runner app, and stops and removes one that came back after its stop. Each action first proves
+        // this run still holds the lease.
+        let mut reclaim_budget = reclaim::ReclaimBudget::default();
+        let reclaim_scope = reclaim::ReclaimScope {
+            node: &node,
+            runtime_dir: &req.runtime_dir,
+            worktree: &project_root,
+            udid: &device.id,
+            app_id: &config.app_id,
+        };
+        let mut lease_held = || {
+            crate::buildplan::read_holder(&lease.lock_dir)
+                .is_some_and(|h| h.holder == lease.holder && h.run_id == lease.run_id)
+        };
         // A UI driver already on the device is found here, before dependencies, the build and the launch. A run
         // that removes the app or changes the device makes its own strict admission before dependencies below.
         if !(req.fresh_install
@@ -918,16 +934,30 @@ fn run_inner(
             || req.restart_device
             || req.shutdown_device_on_exit)
         {
-            match core::foreign_driver_preflight(
-                ctx.runner,
-                &node,
-                &req.runtime_dir,
-                &project_root,
-                &device.id,
-                android_env.as_ref(),
-            ) {
+            let checked = match req.platform {
+                Platform::Ios => reclaim::check_and_reclaim(
+                    ctx.runner,
+                    reclaim::Stage::Preflight,
+                    &reclaim_scope,
+                    &mut reclaim_budget,
+                    &mut lease_held,
+                ),
+                Platform::Android => core::foreign_driver_preflight(
+                    ctx.runner,
+                    &node,
+                    &req.runtime_dir,
+                    &project_root,
+                    &device.id,
+                    android_env.as_ref(),
+                )
+                .map_err(reclaim::Refusal::from),
+            };
+            match checked {
                 Ok(notes) => ctx.notes.extend(notes),
-                Err(f) => return finish_failed(ctx, f),
+                Err(refused) => {
+                    ctx.notes.extend(refused.notes);
+                    return finish_failed(ctx, refused.failure);
+                }
             }
         }
         let t = ctx.mark("preflight", started_ms);
@@ -1206,6 +1236,24 @@ fn run_inner(
         if pr_state.is_some() {
             if let Err(f) = crate::deps_cache::publish(&mut ctx) {
                 return finish_failed(ctx, f);
+            }
+        }
+        // AI-468: a driver can arrive during the minutes of dependencies, build and launch, as in the field run.
+        // Checked once more on the leased simulator after the launch and before the walk begins, with the run's
+        // remaining reclaim budget.
+        if req.platform == Platform::Ios {
+            match reclaim::check_and_reclaim(
+                ctx.runner,
+                reclaim::Stage::Attach,
+                &reclaim_scope,
+                &mut reclaim_budget,
+                &mut lease_held,
+            ) {
+                Ok(notes) => ctx.notes.extend(notes),
+                Err(refused) => {
+                    ctx.notes.extend(refused.notes);
+                    return finish_failed(ctx, refused.failure);
+                }
             }
         }
         ctx.record.phase = Phase::Walking;
@@ -2353,7 +2401,7 @@ fn refusal_code(code: &str) -> FailureCode {
         "JEV_REQUEST_INVALID" => FailureCode::JevRequestInvalid,
         "JEV_UNREACHABLE" => FailureCode::JevUnreachable,
         "RUN_CANCELLED" => FailureCode::RunCancelled,
-        "RUNNER_INSTALL_BLOCKED" => FailureCode::DeviceUnavailable,
+        "RUNNER_INSTALL_BLOCKED" | "ANDROID_PLAY_PROTECT_PROMPT" => FailureCode::DeviceUnavailable,
         code if code.starts_with("DEV_REDBOX_") => FailureCode::DevRedbox,
         _ => FailureCode::CoreRefused,
     }
@@ -2496,6 +2544,22 @@ mod block_start_tests {
         assert_eq!(
             Failure::core_refusal_next_action("NATIVE_SNAPSHOT_INCOMPLETE"),
             "QaReN could not prove it read the whole screen. Report the run id with the available snapshot detail."
+        );
+    }
+
+    #[test]
+    fn a_play_protect_prompt_refusal_is_a_device_cause() {
+        assert_eq!(
+            refusal_code("ANDROID_PLAY_PROTECT_PROMPT"),
+            FailureCode::DeviceUnavailable
+        );
+        assert_eq!(
+            Failure::core_refusal_subreason("ANDROID_PLAY_PROTECT_PROMPT").as_deref(),
+            Some("play-protect-prompt")
+        );
+        assert_eq!(
+            Failure::core_refusal_next_action("ANDROID_PLAY_PROTECT_PROMPT"),
+            "QaReN answers the Google Play Protect prompt that holds its runner install with \"Don't send\" only, and the detail says why it did not this time; re-run once; if it refuses again, report the code with the run id. QaReN never sends the app, presses no other control and changes no Play Protect setting"
         );
     }
 
@@ -5591,6 +5655,69 @@ mod uncertain_reason_tests {
                 }
             }
         });
+    }
+
+    // AI-786: `back-left-app` is a plain step failure; the core's fixed next action is the receipt's,
+    // no uncertain explanation, review or recovery is added, and it repeats like a target failure.
+    const LEFT_SEEN: &str = "Back left the app: its window was no longer in front afterwards; front: launcher (com.google.android.apps.nexuslauncher); last observed on screen: PRIVATE-screen-label";
+    const LEFT_NEXT: &str = "Back on this screen closes the app. Close it with its own control in the plan, or fix the app's Back handling.";
+
+    fn left() -> core::LedgerFailure {
+        serde_json::from_value(json!({
+            "step": 2,
+            "seen": LEFT_SEEN,
+            "subreason": "back-left-app",
+            "suggestion": LEFT_NEXT,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn l9_back_left_app_is_a_plain_step_failure_with_its_fixed_next_action() {
+        let none = Path::new("/nonexistent-qaren-runs");
+        let record = record("check-1", "android");
+        let failure = walk(&left(), none, &record, false);
+        assert_eq!(failure.code, FailureCode::PlanStepFailed);
+        assert_eq!(failure.step, Some(2));
+        assert_eq!(failure.subreason.as_deref(), Some("back-left-app"));
+        assert_eq!(failure.detail.as_str(), format!("line 2: {LEFT_SEEN}"));
+        assert_eq!(failure.next_action.as_str(), LEFT_NEXT);
+        assert_eq!(failure.suggestion.as_deref(), Some(LEFT_NEXT));
+        assert!(failure.recovery.is_none() && failure.repeat.is_none());
+        // The final writer of uncertain steps leaves it as it is.
+        let mut receipt = Receipt::new(
+            "check",
+            &record.run_id,
+            ReceiptResult::Fail,
+            "cleaned",
+            "2026-10-30T08:15:00Z".into(),
+        );
+        receipt.next_action = failure.next_action.to_string();
+        receipt.failure = Some(failure);
+        settle_uncertain(&mut receipt, &Owed::read(&record, true));
+        assert_eq!(receipt.next_action, LEFT_NEXT);
+        assert!(receipt.recovery.is_none());
+        let failure = receipt.failure.unwrap();
+        assert_eq!(failure.next_action.as_str(), LEFT_NEXT);
+        assert!(failure.recovery.is_none());
+    }
+
+    #[test]
+    fn l10_an_identical_earlier_back_left_app_is_a_repeat() {
+        let root = runs_root("back-left-app-repeat");
+        let mut first = record("check-20261030T081500Z", "android");
+        first.failure = Some(walk(&left(), &root, &first, false));
+        first.save(&root).unwrap();
+        let again = walk(
+            &left(),
+            &root,
+            &record("check-20261030T082000Z", "android"),
+            false,
+        );
+        assert_eq!(again.subreason.as_deref(), Some("back-left-app"));
+        assert!(again.repeat.is_some());
+        assert!(again.next_action.as_str().contains(LEFT_NEXT));
+        let _ = std::fs::remove_dir_all(root);
     }
 }
 
