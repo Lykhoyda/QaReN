@@ -135,12 +135,7 @@ test('the real snapshot handler forwards host-only timing through both iOS captu
       events
         .filter((e) => e.stage === 'native-readiness' && e.edge === 'end')
         .map((e) => [e.count, e.ms, e.outcome, e.readinessReason]),
-      platformPresence
-        ? [
-            [1, 3, 'ok', 'alive'],
-            [2, 3, 'ok', 'alive'],
-          ]
-        : [[1, 3, 'ok', 'alive']],
+      [[1, 3, 'ok', 'alive']],
     );
     assert.ok(
       events.every(
@@ -159,7 +154,7 @@ test('the real snapshot handler forwards host-only timing through both iOS captu
   }
 });
 
-test('both readiness probes retain the finite refusal category without changing dispatch', async () => {
+test('each readiness probe site retains the finite refusal category without changing dispatch', async () => {
   const cases = [
     [
       'health',
@@ -176,16 +171,16 @@ test('both readiness probes retain the finite refusal category without changing 
     ['missing-features', (reply) => ({ ...reply, capabilities: [] })],
   ] satisfies [string, (reply: Record<string, unknown>) => unknown][];
   for (const [reason, health] of cases) {
-    for (const probe of [1, 2]) {
-      const f = fixture({ health: (reply, count) => (count === probe ? health(reply) : reply) });
-      const call = createDeviceSnapshotHandler()({
-        action: 'snapshot',
-        qaReadOnly: true,
+    for (const qaReadOnly of [true, false]) {
+      const f = fixture({ health: (reply) => health(reply) });
+      const call = runIOS({
+        command: 'snapshot',
+        ...(qaReadOnly ? { qaReadOnly: true } : {}),
         platformPresence: true,
         presenceBudgetMs: 20_000,
         qaTiming: f.qaTiming,
       });
-      if (probe === 1) await assert.rejects(call, /ACTION_CONTEXT_CHANGED/);
+      if (qaReadOnly) await assert.rejects(call, /ACTION_CONTEXT_CHANGED/);
       else {
         const result = await call;
         assert.equal(result.isError, true);
@@ -200,7 +195,7 @@ test('both readiness probes retain the finite refusal category without changing 
         f.events
           .filter((e) => e.stage === 'native-readiness' && e.edge === 'end')
           .map((e) => [e.count, e.outcome, e.readinessReason]),
-        [...(probe === 2 ? [[1, 'ok', 'alive']] : []), [probe, 'failed', reason]],
+        [[qaReadOnly ? 1 : 2, 'failed', reason]],
       );
       assert.equal(f.requests.length, 0);
       assert.ok(!JSON.stringify(f.events).includes('PRIVATE'));
@@ -275,28 +270,41 @@ test('cached or lookalike capabilities and unbound health cannot attest read-onl
   }
 });
 
-test('the second real health response, not the first probe cache, supplies presence-path attestation', async () => {
+test('a QA presence read asks health once and that response answers the presence rule and the attestation', async () => {
+  let healthCalls = 0;
   const f = fixture({
-    health: (reply, count) =>
-      count === 2
-        ? { ...reply, capabilities: [...REQUIRED_IOS_FEATURES, 'PLATFORM_PRESENCE_V2'] }
-        : reply,
+    health: (reply, count) => {
+      healthCalls = count;
+      return reply;
+    },
   });
-  await createDeviceSnapshotHandler()({
+  const result = await createDeviceSnapshotHandler()({
     action: 'snapshot',
     qaReadOnly: true,
     platformPresence: true,
     presenceBudgetMs: 20_000,
     qaTiming: f.qaTiming,
   });
+  assert.equal(result.isError, undefined);
+  assert.equal(healthCalls, 1);
   assert.deepEqual(
     f.events.filter((e) => e.stage === 'native-read-only-v1').map((e) => [e.count, e.outcome]),
-    [
-      [1, 'ok'],
-      [2, 'unknown'],
-    ],
+    [[1, 'ok']],
   );
-  assert.equal(f.requests.length, 1, 'measurement does not change the existing readiness policy');
+  assert.equal(f.requests.length, 1);
+
+  const lacking = fixture({
+    health: (reply) => ({ ...reply, capabilities: [...REQUIRED_IOS_FEATURES, 'QA_READ_ONLY_V1'] }),
+  });
+  const refused = await createDeviceSnapshotHandler()({
+    action: 'snapshot',
+    qaReadOnly: true,
+    platformPresence: true,
+    presenceBudgetMs: 20_000,
+    qaTiming: lacking.qaTiming,
+  });
+  assert.equal(JSON.parse(refused.content[0].text).code, 'RN_FAST_RUNNER_STALE');
+  assert.equal(lacking.requests.length, 0);
 });
 
 test('readiness, transport and decoding failures close the actual attempted spans without private data', async () => {
