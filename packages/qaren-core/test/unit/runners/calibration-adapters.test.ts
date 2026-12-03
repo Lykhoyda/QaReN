@@ -296,6 +296,7 @@ test('a QA presence read asks health once and that response answers the presence
   const lacking = fixture({
     health: (reply) => ({ ...reply, capabilities: [...REQUIRED_IOS_FEATURES, 'QA_READ_ONLY_V1'] }),
   });
+  _setCapabilitiesForTest([...REQUIRED_IOS_FEATURES, 'PLATFORM_PRESENCE_V2', 'QA_READ_ONLY_V1']);
   const refused = await createDeviceSnapshotHandler()({
     action: 'snapshot',
     qaReadOnly: true,
