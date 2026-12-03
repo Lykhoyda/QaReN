@@ -51,11 +51,11 @@ test('an install refusal names only a blocked install or an unanswered Play Prot
 
 test('start sites read refusal codes from the domain, never a hand-written prefix check', () => {
   const pins: [string, RegExp][] = [
-    ['agent-device-wrapper.ts', /msg\.startsWith\('[A-Z_]+'\)|playProtectRefusalText\(/],
-    ['handlers/device-session.ts', /msg\.startsWith\('[A-Z_]+'\)|playProtectRefusalText\(/],
+    ['agent-device-wrapper.ts', /msg\.startsWith\([^)]*\)?|playProtectRefusalText\(/],
+    ['handlers/device-session.ts', /msg\.startsWith\([^)]*\)?|playProtectRefusalText\(/],
     [
       'runners/qaren-android-runner-client.ts',
-      /startsWith\('RUNNER_INSTALL_BLOCKED'\)|playProtectRefusalText\(/,
+      /\bm\.startsWith\((?!'RUNNER_PROTOCOL_MISMATCH'\))[^)]*\)?|playProtectRefusalText\(/,
     ],
   ];
   for (const [path, pattern] of pins) {
