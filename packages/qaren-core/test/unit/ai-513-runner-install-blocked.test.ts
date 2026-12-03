@@ -564,6 +564,32 @@ test('R1 removes the legacy pair before either new APK install', async (t) => {
   assert.equal(device.has(OLD_MAIN) || device.has(OLD_TEST), false);
 });
 
+test('R4 looks for a Play Protect prompt again after the legacy pair is removed and before the new install', async (t) => {
+  const focusReadsBeforeInstall = async (foreign: string[]) => {
+    const { commands } = harness(t, { foreign });
+    await assert.rejects(client.startAndroidRunner(SERIAL, 'com.example', 0), LAUNCHED);
+    const sequence = commands.map((args) => args.slice(2).join(' '));
+    const install = sequence.findIndex((command) => command.startsWith('install -r '));
+    const focus = sequence
+      .map((command, index) => (command.includes('mCurrentFocus') ? index : -1))
+      .filter((index) => index >= 0 && index < install);
+    return { sequence, install, focus };
+  };
+  const migrated = await focusReadsBeforeInstall([OLD_MAIN, OLD_TEST]);
+  const absent = migrated.sequence.lastIndexOf(`shell pm list packages ${OLD_MAIN}`);
+  assert.ok(absent >= 0 && absent < migrated.install);
+  assert.ok(
+    migrated.focus.some((index) => index > absent),
+    `no prompt check between the legacy readback and the install: ${migrated.sequence.join(' | ')}`,
+  );
+  const clean = await focusReadsBeforeInstall([]);
+  const cleanList = clean.sequence.lastIndexOf(`shell pm list packages ${OLD_MAIN}`);
+  assert.equal(
+    clean.focus.some((index) => index > cleanList),
+    false,
+  );
+});
+
 for (const survivor of [OLD_MAIN, OLD_TEST]) {
   test(`R2 refuses if ${survivor} survives without trying a new install`, async (t) => {
     const { effects } = harness(t, { foreign: [OLD_MAIN, OLD_TEST], keepListed: [survivor] });

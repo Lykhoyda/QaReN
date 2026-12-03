@@ -1059,8 +1059,9 @@ and before either current APK is installed or reused, provisioning lists the
 previous pair on the selected device, reading once more after a failed or
 unreadable first read (5 seconds each; cancellation stops at once). When either
 previous package is listed, it confirms the previous runner stopped, uninstalls
-both previous packages and proves them absent with `pm list packages`; only then
-does it install or reuse the current pair. A previous package that remains, a
+both previous packages and proves them absent with `pm list packages`, then
+looks again for a Google Play Protect prompt in front, answered as described below;
+only then does it install or reuse the current pair. A previous package that remains, a
 second read that still cannot establish the list, or an unproven stop refuses
 `DEVICE_UNAVAILABLE` with `subreason:
 runner-migration-blocked` before any current install or instrumentation start.
