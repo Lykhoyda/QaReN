@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
-import vm from 'node:vm';
-import { createComponentTreeHandler } from '../../../dist/handlers/component-tree.js';
 import { captureScreen } from '../../../dist/qa/capture.js';
 import { parsePlan } from '../../../dist/qa/plan.js';
 import { runPlan } from '../../../dist/qa/walker.js';
@@ -14,7 +12,6 @@ import {
 } from '../../../dist/runners/qaren-ios-runner-client.js';
 import { REQUIRED_IOS_COMMANDS, REQUIRED_IOS_FEATURES } from '../../../dist/runners/protocol.js';
 import { parseEnvelope } from '../../helpers/result-helpers.js';
-import { createMockClient } from '../../helpers/mock-cdp-client.js';
 import { buildFiber, createSandbox } from '../helpers/inject-harness.js';
 import { nativeCapture } from './platform-presence-fixtures.ts';
 import { scriptedJudge, walker } from './judgment-fixtures.ts';
@@ -153,14 +150,6 @@ async function observedTitle(
     for (let child = fiber.child; child; child = child.sibling) queue.push(child);
   }
   const sandbox = createSandbox({ fiberRoot: root });
-  const client = createMockClient({
-    evaluate: async (expression: string, awaitPromise: boolean) => {
-      if (expression.startsWith('__QAREN.getTree('))
-        assert.equal(awaitPromise, ownerOptions.typographyEvidence ?? true);
-      return { value: await vm.runInContext(expression, sandbox) };
-    },
-  });
-  const tree = createComponentTreeHandler(() => client);
   _setRunnerStateForTest({
     port: 22088,
     pid: process.pid,
@@ -194,16 +183,17 @@ async function observedTitle(
       return { ...data, snapshotVerdict: meta.snapshotVerdict };
     },
     react: async () => {
-      const { ok, data, meta } = parseEnvelope(
-        await tree({
-          depth: 12,
+      const typographyEvidence = ownerOptions.typographyEvidence ?? true;
+      const tree = JSON.parse(
+        await sandbox.__QAREN.getTree({
+          maxDepth: 12,
           interactiveOnly: true,
           semanticEvidence: true,
-          typographyEvidence: ownerOptions.typographyEvidence ?? true,
+          typographyEvidence,
         }),
       );
-      assert.equal(ok, true);
-      return { ...data, verdict: meta.treeVerdict };
+      assert.equal(tree.error, undefined);
+      return tree;
     },
   });
 }

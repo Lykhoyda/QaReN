@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { assembleMaestroArgs } from '../../dist/handlers/maestro-run.js';
+import { assembleMaestroArgs } from '../../dist/maestro-invoke.js';
 
 test('params are spliced BEFORE the flow file (not appended after it)', () => {
   const base = ['--platform', 'ios', 'test', '/tmp/flow.yaml'];

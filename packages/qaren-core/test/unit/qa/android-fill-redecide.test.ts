@@ -1117,7 +1117,7 @@ test("R28: after a Fill handler fails before authorization, the next attempt's r
         proven: false,
         executed: false,
         mutation: 'none',
-        error: `NO_TEXT_INPUT_TARGET: device_fill could not snapshot the screen to bind "${FRESH_REF}" (runner-unavailable); no text was entered.`,
+        error: `NO_TEXT_INPUT_TARGET: The fill could not snapshot the screen to bind "${FRESH_REF}" (runner-unavailable); no text was entered.`,
       },
     }),
   );

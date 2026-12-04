@@ -3065,16 +3065,13 @@ fn check_runs_the_phases_in_order_and_ends_pass_with_a_report() {
         .join(qaren::lease::lock_name(Platform::Ios, UDID))
         .exists());
 
-    // The child ran in the app root with the lease and Metro port in its environment.
+    // The child ran in the app root with the lease in its environment; the Metro port travels in the request line.
     let core = mock.calls.iter().find(|c| c.label == "core-walk").unwrap();
     assert_eq!(core.cwd.as_deref(), Some(app.as_path()));
     assert!(core.env.iter().any(|(k, _)| k == "QAREN_DEVICE_LEASE"));
-    assert!(core
-        .env
-        .iter()
-        .any(|(k, v)| k == "QAREN_METRO_PORT" && v == "8791"));
     let request_line: serde_json::Value =
         serde_json::from_str(mock.piped_stdin_text(1).trim()).unwrap();
+    assert_eq!(request_line["payload"]["target"]["metroPort"], 8791);
     assert_eq!(request_line["payload"]["appId"], "com.rndevagent.testapp");
     assert_eq!(request_line["payload"]["target"]["deviceId"], UDID);
     assert_eq!(
@@ -4736,7 +4733,6 @@ fn no_hold_keeps_the_normal_teardown_after_a_failed_check() {
 fn every_core_refusal_code_ends_through_teardown() {
     for (code, expected) in [
         ("METRO_ORIGIN_MISMATCH", FailureCode::MetroOriginMismatch),
-        ("PLAN_INPUT_MISSING", FailureCode::PlanInputMissing),
         ("PLAN_UNPARSEABLE", FailureCode::PlanUnparseable),
         ("BLOCK_START_MISSING", FailureCode::BlockStartMissing),
         ("LANE_NOT_WARM", FailureCode::LaneNotWarm),

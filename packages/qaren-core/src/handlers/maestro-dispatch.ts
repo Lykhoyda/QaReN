@@ -74,8 +74,8 @@ export function chooseMaestroDispatch(
   return {
     error:
       `Session maestro-runner ${MAESTRO_RUNNER_PIN.version} is not installed in the pin-cache. ` +
-      `Install attested ${MAESTRO_RUNNER_PIN.version} (floor >= ${MAESTRO_RUNNER_PIN.version}) via ${PINNED_RUNNER_INSTALL_HINT}. ` +
+      `${PINNED_RUNNER_INSTALL_HINT} The pin-cache takes only attested ${MAESTRO_RUNNER_PIN.version} (floor >= ${MAESTRO_RUNNER_PIN.version}). ` +
       `Ambient PATH maestro-runner, ~/.maestro-runner, and brew maestro are never used.`,
-    hint: `run ensure-maestro-runner.sh for attested ${MAESTRO_RUNNER_PIN.version} (floor >= ${MAESTRO_RUNNER_PIN.version})`,
+    hint: `no qaren command installs attested ${MAESTRO_RUNNER_PIN.version} into the pin-cache`,
   };
 }

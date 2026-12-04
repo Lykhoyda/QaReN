@@ -1354,7 +1354,7 @@ test('a native fill refusal steps once to the change handler for an input with a
       mutation: 'observed',
       evidence: 'mismatch',
       error:
-        'TEXT_ENTRY_UNVERIFIED: device_fill typed a different value on the retained native target; not retrying.',
+        'TEXT_ENTRY_UNVERIFIED: The fill typed a different value on the retained native target; not retrying.',
     },
   });
   const calls: string[] = [];

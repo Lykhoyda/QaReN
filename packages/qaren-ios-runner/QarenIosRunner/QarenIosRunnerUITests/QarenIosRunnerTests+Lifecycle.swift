@@ -119,7 +119,7 @@ extension QarenIosRunnerTests {
     target.activate()
     currentApp = target
     currentBundleId = bundleId
-    needsFirstInteractionDelay = true
+    lastTargetActivatedAt = ProcessInfo.processInfo.systemUptime
     return target
   }
 
@@ -253,21 +253,36 @@ extension QarenIosRunnerTests {
 
   // MARK: - Interaction Stabilization
 
-  func applyInteractionStabilizationIfNeeded() {
-    if needsPostSnapshotInteractionDelay {
-      sleepFor(postSnapshotInteractionDelay)
-      needsPostSnapshotInteractionDelay = false
-    }
-    if needsFirstInteractionDelay {
-      sleepFor(firstInteractionAfterActivateDelay)
-      needsFirstInteractionDelay = false
-    }
+  // Each quiet window is counted from the moment it began, so time already spent since then is not
+  // slept again. The windows overlap: the gesture waits until the one that ends last has ended.
+  func applyInteractionStabilizationIfNeeded(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+    let afterSnapshot = remainingInteractionDelay(
+      postSnapshotInteractionDelay,
+      since: lastSnapshotEndedAt,
+      now: now
+    )
+    let afterActivation = remainingInteractionDelay(
+      firstInteractionAfterActivateDelay,
+      since: lastTargetActivatedAt,
+      now: now
+    )
+    sleepFor(max(afterSnapshot, afterActivation))
   }
 
   func sleepFor(_ delay: TimeInterval) {
     guard delay > 0 else { return }
     usleep(useconds_t(delay * 1_000_000))
   }
+}
+
+// What is left of a quiet window that began at `startedAt`; never longer than the window itself.
+func remainingInteractionDelay(
+  _ window: TimeInterval,
+  since startedAt: TimeInterval?,
+  now: TimeInterval = ProcessInfo.processInfo.systemUptime
+) -> TimeInterval {
+  guard let startedAt else { return 0 }
+  return min(window, max(0, startedAt + window - now))
 }
 
 // Free function (not a test-case method) so pure-logic tests can exercise the

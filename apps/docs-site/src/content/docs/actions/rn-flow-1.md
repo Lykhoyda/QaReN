@@ -1,13 +1,14 @@
 ---
 title: rn-flow@1 replay dialect
-description: The contract for replaying saved actions — which Maestro-format commands compile, how selectors resolve, which domain runs each step, and the budgets every wait uses.
+description: The compile contract for saved actions — which Maestro-format commands compile, how selectors are written, which domain each step is assigned, and each step's budget.
 ---
 
 Saved actions stay Maestro-format YAML files. `rn-flow@1` is the subset of that
-format QaReN replays with its own engine. The TypeScript core compiles a flow
-into an immutable plan (`schema: "rn-flow/1"`). The Rust `qaren` crate can
-validate and interpret that plan through its library API; a replay CLI command
-and host integration are not available yet. Rust never parses YAML itself.
+format the TypeScript core compiles into an immutable plan
+(`schema: "rn-flow/1"`). Compiling is a developer command: no `qaren` command
+reads or runs a compiled plan. `qaren check` and `qaren pr` replay
+[saved blocks](../../saved-blocks/) through the walk instead. The rules below
+say what each plan field means.
 
 ```sh
 corepack yarn build:core
@@ -56,18 +57,11 @@ Command-level refusals carry the command name and line (plus the sub-flow `file`
 when the step comes from one); value-level refusals, such as an unsafe scalar,
 report the offending command and line. Refused at compile time: a command
 outside the list, an unknown key, a coordinate swipe, `retryTapIfNoChange`, or a
-value passed to a command that takes none. Nothing falls back to another
-engine.
+value passed to a command that takes none.
 
 `extendedWaitUntil` compiles to `assertVisible` or `assertNotVisible` with its
 own budget. A `runFlow` without `when` is spliced in place; with `when` it is one
 `runFlow` step holding its sub-steps.
-
-**Platform support.** iOS runs every command. On Android, `doubleTapOn`,
-`eraseText`, `pressKey` `Enter` and `hideKeyboard` refuse as
-`UNSUPPORTED_COMMAND` until the runner gains those verbs, and `inputText` types
-into the focused input rather than the resolved target; both limits lift with
-the Android runner work in Phase 1 slice 6.
 
 ## Selectors
 
@@ -75,7 +69,7 @@ the Android runner work in Phase 1 slice 6.
   Android.
 - `text`: exact equality after trimming, over label then value on iOS and text
   then content-desc on Android. A bare string is a `text` selector.
-- `index`: a non-negative integer over the resolved match list.
+- `index`: a non-negative integer that picks one match by position.
 
 A text selector containing a regex metacharacter (`. ^ $ * + ? ( ) [ ] { } |`
 or `\`) in the authored text is refused; select it by `id` instead, or pass the
@@ -83,46 +77,14 @@ text as a parameter, whose value is always literal. Relative selectors
 (`below`, `childOf`, …) are refused. A selector carrying both `id` and `text` is
 refused as mixed: split it into two steps.
 
-**Resolution.** Collect every node matching the selector in snapshot document
-order; map each match to its deepest matching descendant, keeping duplicates so
-the list keeps authored positions; apply `index` over that list. Without
-`index`, a list holding more than one distinct node refuses as ambiguous and
-names the candidates. An `index` out of range fails with the list.
-
 ## Parameters
 
 `${NAME}` and `${NAME ?? "fallback"}` are interpolated at compile time from
-`--params`; the plan carries resolved values and the interpreter never
-interpolates. A placeholder without a value or fallback refuses with its name;
-any other `${…}` expression refuses. The regex rule applies to the authored
+`--params`; the plan carries resolved values and no placeholder. A placeholder
+without a value or fallback refuses with its name; any other `${…}` expression
+refuses. The regex rule applies to the authored
 text, so a parameter value is always literal. Because typed values are resolved
 into the plan, a plan file is run-private.
-
-**Trace privacy.** Values typed by `inputText`, `openLink` values, and
-caller-declared parameter values are run-private. Human-readable trace fields
-(row text, row reason, action and step ids, cancellation reason, and the run's
-failure text) pass through one masking step over their full text before any
-bounding. Eligible occurrences render as `<private>`, whether whole or embedded
-in a label, selector, or candidate list, and the match covers the value as
-typed, trimmed, with runs of whitespace collapsed, in its escaped rendering, and
-in any ASCII-case variant (Unicode case folding is not applied). Overlapping or
-adjacent values render as one `<private>`; a value of at least three characters
-can mask engine punctuation too. Values shorter than three characters are
-masked only as whole quoted strings, so `Save` stays readable when `a` was
-typed. Diagnostic redaction follows the
-[CLI diagnostic contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#preparation-ownership-and-safety-rules).
-If redaction changes the token count, a text segment containing a private value
-renders wholly as `<private>`. Row
-reasons and failure text are bounded to 2,048 characters and row text to 512,
-cut after masking, so a cut can only shorten a `<private>` marker. Indexes,
-counts, and coordinates may also be masked when they contain a private value of
-at least three characters. The plan keeps its own identifiers while trace rows
-export identifiers through the same masking step. The engine collects typed
-values and `openLink` values itself; the replay command will pass its
-`--param` values when it arrives. A plan whose `takeScreenshot` name contains
-one of these private values (any form of three or more characters, or a
-shorter value exactly) fails before the first step, with no rows or captures,
-because a capture's name must stay intact.
 
 ## Domains
 
@@ -132,55 +94,35 @@ because a capture's name must stay intact.
 | `lifecycle` | `launchApp` that stops the app (the default) or clears state, `stopApp`, `killApp`, `clearState`, `openLink` |
 | `native` | everything else, including every tap, type, erase, swipe, scroll and keyboard step, `launchApp` with `stopApp: false`, and every read on Android |
 
-The React tree holds presence reads by exact `id` only. Absence reads stay
-native on every platform: a closed sheet can keep its React nodes mounted, so
-only the on-screen snapshot proves it is gone. Every mutation is native,
-dispatched once through the runner. `hideKeyboard` is native and carries
-`fallbackDomain: "react-tree"`: the JavaScript dismissal tier runs only after
-the runner reports `KEYBOARD_DISMISS_FAILED`. `openLink` is lifecycle because no
-runner opens URLs.
+Domains are fixed at compile time. Only iOS presence reads by exact `id` are
+assigned `react-tree`. Absence reads are `native` on every platform: a closed
+sheet can keep its React nodes mounted, so only the on-screen snapshot proves it
+is gone. Every mutation is `native`. `hideKeyboard` is `native` and is the only
+step that also carries `fallbackDomain: "react-tree"`. `openLink` is `lifecycle`
+because no runner opens URLs.
 
-In v1, exact-id presence domains are fixed at compile time; they do not have a
-runtime native fallback. `hideKeyboard` is the only tiered step.
-
-A bare `launchApp` stops and relaunches the app. Lifecycle steps are exactly the
-steps a user could not perform by hand (relaunch, clear, kill, deep link), so a
-user-path replay refuses any plan that contains one. `launchApp` with
-`stopApp: false` only brings the running app forward and stays native.
+A bare `launchApp` compiles with `stopApp: true`. Lifecycle steps are exactly the
+steps a user could not perform by hand (relaunch, clear, kill, deep link).
+`launchApp` with `stopApp: false` is `native`.
 
 ## Budgets
 
-Every step carries `budgetMs`; the interpreter owns every wait and adapters
-never start a second implicit wait.
+Every step carries `budgetMs`, the whole wait that step is allowed.
 
 | Step | Budget |
 |---|---|
 | lookup (`tapOn`, `doubleTapOn`, `longPressOn`, `assertVisible`) | 17,000 ms |
 | `swipe` | 17,000 ms with `from`, else 10,000 ms, plus the swipe's duration |
 | optional lookup | 7,000 ms |
-| `assertNotVisible` | 7,000 ms, a bounded absence poll, never a single read |
+| `assertNotVisible` | 7,000 ms |
 | `extendedWaitUntil` | its `timeout` (default 17,000 visible, 7,000 not visible) |
-| `scrollUntilVisible` | its `timeout`, default 20,000 ms; a drag is dispatched only when the remaining budget holds the gesture plus twice the slowest round trip measured in the step; when the budget runs out the step fails with its best near misses; `dispatched-unknown` means the runner did not answer a drag inside such a window, or answered without proof of the outcome, and the row still carries the cause, the near misses and the scroll count |
-| `waitForAnimationToEnd` | polls the runner's static predicate, capped at 5,000 ms |
-| `runFlow` condition | 0: one observation |
+| `scrollUntilVisible` | its `timeout`, default 20,000 ms |
+| `waitForAnimationToEnd` | its `timeout`, default and cap 5,000 ms |
+| `runFlow` condition | 0 |
 | other native dispatch | 10,000 ms |
 | `launchApp`, `openLink`, `clearState` | 15,000 ms |
 | `stopApp`, `killApp` | 10,000 ms |
 
 Explicit `timeout` values for `extendedWaitUntil`, `scrollUntilVisible`, and
-`waitForAnimationToEnd` must be positive integers. The interpreter refuses a
-plan past these upper bounds, and the compiler refuses them at compile time
-from slice 2: `budgetMs` at most 600,000; a `swipe` duration at most 60,000 ms;
-`eraseText` at most 10,000 characters; `index` and a source line at most
-4,294,967,295; at most 10,000 steps, five levels of `runFlow` nesting and a
-4 MiB plan.
-
-A timed-out lookup or scroll records its best near misses and the last
-snapshot's status.
-A tap or type is dispatched once; a transport timeout fails the step as
-`dispatched-unknown` and is never re-sent. There is no retry-if-no-change.
-
-## Precondition
-
-Before step 1 the foreground surface must be the app. The Expo dev menu is
-dismissed once; any other surface refuses the run.
+`waitForAnimationToEnd` must be positive integers. The compiler refuses more
+than five levels of `runFlow` nesting.

@@ -41,11 +41,8 @@ import {
 } from '../fast-runner-ref-map.js';
 import { findFreePort } from './free-port.js';
 import { PlayProtectGuard } from './play-protect-guard.js';
-import {
-  PLAY_PROTECT_REFUSAL,
-  PlayProtectPromptError,
-  playProtectRefusalText,
-} from '../domain/play-protect-prompt.js';
+import { PlayProtectPromptError } from '../domain/play-protect-prompt.js';
+import { runnerInstallRefusal } from '../domain/runner-start-refusal.js';
 import { withAndroidRunnerApkLock } from './android-runner-apk-lock.js';
 import { join } from 'node:path';
 import { withKeyboardGuard } from './keyboard-guard.js';
@@ -1134,9 +1131,9 @@ export function classifyAndroidHealth(info: AndroidHealthInfo) {
 }
 
 // GH #418: mid-flow refusal + retry-once signal. The message prefix is the
-// wire contract — device-session.ts and agent-device-wrapper.ts map it to the
-// RUNNER_COMMANDS_STALE ToolErrorCode by startsWith, mirroring
-// RUNNER_PROTOCOL_MISMATCH.
+// wire contract — domain/runner-start-refusal.ts maps it to the
+// RUNNER_COMMANDS_STALE ToolErrorCode for device-session.ts and
+// agent-device-wrapper.ts, as it does RUNNER_PROTOCOL_MISMATCH.
 export class AndroidCommandsStaleError extends Error {
   constructor(
     readonly missing: string[],
@@ -1148,8 +1145,7 @@ export class AndroidCommandsStaleError extends Error {
       `RUNNER_COMMANDS_STALE: ${
         detail ??
         `installed qaren-android-runner lacks required commands ` +
-          `(missing: ${missing.join(', ') || 'unknown'}). Re-open the device session ` +
-          `(device_snapshot action=open appId=${bundleId ?? '<your.app.id>'} platform=android) to rebuild it.`
+          `(missing: ${missing.join(', ') || 'unknown'}). Re-run to rebuild it.`
       }`,
     );
   }
@@ -2331,7 +2327,7 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
         reResolution: 'self-heal-disabled',
         candidates: [],
         mutation: 'none',
-        hint: 'Call device_snapshot action=snapshot to refresh refs, then retry the action with the new ref.',
+        hint: 'Read the screen again to refresh refs, then retry the action with the new ref.',
       },
     );
   }
@@ -2339,7 +2335,7 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
   // An older runner has no proven system dialog tap.
   if (args.command === 'systemAlertTap' && !lastKnownCapabilities.includes('SYSTEM_ALERT_TAP_V1')) {
     return failResult(
-      'RUNNER_COMMANDS_STALE: the active Android runner cannot tap a system dialog button by its label; reopen the device session to rebuild before retrying.',
+      'RUNNER_COMMANDS_STALE: the active Android runner cannot tap a system dialog button by its label; re-run, and if it repeats, update or reinstall the plugin.',
       'RUNNER_COMMANDS_STALE',
       { missingFeatures: ['SYSTEM_ALERT_TAP_V1'], dispatched: false, mutation: 'none' },
     );
@@ -2416,9 +2412,8 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
         hint: 'The installed runner APK predates this plugin version. Rebuild + reinstall (command in the error), then retry.',
       });
     }
-    if (m.startsWith('RUNNER_INSTALL_BLOCKED')) return failResult(m, 'RUNNER_INSTALL_BLOCKED');
-    const playProtect = playProtectRefusalText(m);
-    if (playProtect !== undefined) return failResult(playProtect, PLAY_PROTECT_REFUSAL);
+    const installRefusal = runnerInstallRefusal(m);
+    if (installRefusal) return failResult(installRefusal.text, installRefusal.code);
     // GH#243: a connection failure (runner just restarted after a flow, or can't bind
     // its port) must surface as a structured, retryable error — never a bare
     // "fetch failed". RUNNER_TIMEOUT (a wedged-but-bound instrument) is NOT a connection
@@ -2445,9 +2440,8 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
       throwIfCancelled();
       if (isAbort(err)) throw err;
       const m = errMessage(err);
-      if (m.startsWith('RUNNER_INSTALL_BLOCKED')) return failResult(m, 'RUNNER_INSTALL_BLOCKED');
-      const playProtect = playProtectRefusalText(m);
-      if (playProtect !== undefined) return failResult(playProtect, PLAY_PROTECT_REFUSAL);
+      const installRefusal = runnerInstallRefusal(m);
+      if (installRefusal) return failResult(installRefusal.text, installRefusal.code);
       throw err;
     }
     ({ resp, recovery } = await postCommandWithRecovery(

@@ -20,13 +20,20 @@ const PROJECT_SENTINELS: [&str; 2] = [
     "<!-- rn-dev-agent:codex-template-start -->",
 ];
 const ENV_PREFIXES: [&str; 2] = ["RN_DEV_AGENT_", "RN_AGENT_"];
-const ENV_NAMES: [&str; 6] = [
+const ENV_NAMES: [&str; 13] = [
     "RN_CDP_AUTOCONNECT",
     "RN_METRO_PORT",
     "RN_PROJECT_ROOT",
     "RN_DEVICE_KILL_LEGACY",
     "RN_GITIGNORE",
     "RN_BRIDGE_WORKER_PATH",
+    "RN_ANDROID_RUNNER",
+    "RN_AUTO_RELAUNCH_ON_DETACH",
+    "RN_CDP_DISCOVERY_PORTS",
+    "RN_FAST_RUNNER_TEST_FAULT",
+    "RN_IOS_FOREIGN_GUARD",
+    "RN_QUIESCENCE_BYPASS",
+    "RN_SELF_HEAL",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -2915,6 +2922,35 @@ mod tests {
         for (row, (id, command)) in rows.iter().zip(expected) {
             assert_eq!((row.id, row.status), (id, Status::Warn), "{row:?}");
             assert!(row.fix.as_deref().unwrap().contains(command), "{row:?}");
+        }
+    }
+
+    #[test]
+    fn a_core_switch_left_in_the_shell_warns_and_a_documented_setting_does_not() {
+        for name in [
+            "RN_ANDROID_RUNNER",
+            "RN_AUTO_RELAUNCH_ON_DETACH",
+            "RN_CDP_DISCOVERY_PORTS",
+            "RN_FAST_RUNNER_TEST_FAULT",
+            "RN_IOS_FOREIGN_GUARD",
+            "RN_QUIESCENCE_BYPASS",
+            "RN_SELF_HEAL",
+        ] {
+            let row = environment(&[name.to_string()]);
+            assert_eq!(row.status, Status::Warn, "{row:?}");
+            assert!(
+                row.fix.as_deref().unwrap().contains(&format!("unset {name} ")),
+                "{row:?}"
+            );
+        }
+        for name in [
+            "RN_RUNNER_BUILD",
+            "RN_KEYBOARD_GUARD",
+            "RN_SETTLE",
+            "RN_FAST_RUNNER_READY_TIMEOUT_MS",
+        ] {
+            let row = environment(&[name.to_string()]);
+            assert_eq!(row.status, Status::Pass, "{row:?}");
         }
     }
 

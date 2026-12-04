@@ -1518,7 +1518,6 @@ pub fn spawn_spec(
     runtime_dir: &Path,
     worktree: &Path,
     lease: &str,
-    metro_port: u16,
     android: Option<&AndroidEnv>,
 ) -> CmdSpec {
     let spec = CmdSpec::new(
@@ -1528,8 +1527,7 @@ pub fn spawn_spec(
         0,
     )
     .cwd(worktree)
-    .env("QAREN_DEVICE_LEASE", lease)
-    .env("QAREN_METRO_PORT", &metro_port.to_string());
+    .env("QAREN_DEVICE_LEASE", lease);
     match android {
         Some(android) => with_android_env(spec, android),
         None => spec,

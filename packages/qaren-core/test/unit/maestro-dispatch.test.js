@@ -72,7 +72,8 @@ test('pin-cache missing: refuses brew maestro and PATH runners', () => {
   assert.match(d.error, /pin-cache/);
   assert.match(d.error, /1\.1\.28/);
   assert.doesNotMatch(d.error, /brew install maestro/);
-  assert.match(d.hint, /ensure-maestro-runner/);
+  assert.match(d.hint, /pin-cache/);
+  assert.doesNotMatch(d.hint, /ensure-maestro-runner/);
 });
 
 test('pin-cache missing: android also refuses CLI substitution', () => {
