@@ -5570,9 +5570,11 @@ fn android_finite_build_host_peak_samples_each_command_in_process() {
     let mut mock = android_mock();
     mock.scripted_host_readings = [
         (2.0, Pressure::Normal, 0),
+        (2.6, Pressure::Normal, 0),
         (3.0, Pressure::Normal, GIB),
         (16.5, Pressure::Warning, 3 * GIB),
         (11.0, Pressure::Critical, 2 * GIB),
+        (9.0, Pressure::Critical, 2 * GIB),
     ]
     .into_iter()
     .map(|(load, pressure, swap)| {
@@ -5599,19 +5601,24 @@ fn android_finite_build_host_peak_samples_each_command_in_process() {
 
     assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
     assert_eq!(
+        receipt.outcomes["build_policy:expo-prebuild"],
+        "priority nice 10; jobs none"
+    );
+    assert_eq!(
         receipt.outcomes["build_host_peak:expo-prebuild"],
-        "load 2.0 on 8 cores, pressure normal (0 s warning, 0 s critical), swap +0.0 GiB"
+        "load 2.6 on 8 cores, pressure normal (0 s warning, 0 s critical), swap +0.0 GiB"
     );
     let peak = "load 16.5 on 8 cores, pressure critical (5 s warning, 2 s critical), swap +2.0 GiB";
     assert_eq!(receipt.outcomes["build_host_peak:gradle-assemble"], peak);
     let report = std::fs::read_to_string(&receipt.artifacts["report"]).unwrap();
     assert!(report.contains(&format!("Host during gradle-assemble: peak {peak}.")));
     assert!(mock.scripted_host_readings.is_empty());
-    let [_, start, warning, critical] = mock.host_read_times.as_slice() else {
-        panic!("expected a prebuild baseline and three Gradle readings");
+    let [_, _, start, warning, critical, end] = mock.host_read_times.as_slice() else {
+        panic!("expected two prebuild readings and four Gradle readings");
     };
     assert_eq!(warning - start, 5000);
     assert_eq!(critical - warning, 5000);
+    assert_eq!(end - start, 12_300);
     assert_eq!(mock.remaining(), 0);
 }
 
@@ -5640,7 +5647,7 @@ fn ios_finite_build_host_peak_reaches_the_receipt_through_the_deadline() {
         receipt.outcomes["build_host_peak:expo-run-ios"],
         "load 4.5 on 8 cores, pressure warning (0 s warning, 0 s critical), swap +0.0 GiB"
     );
-    assert_eq!(mock.host_read_times.len(), 1);
+    assert_eq!(mock.host_read_times.len(), 2);
     assert_eq!(mock.remaining(), 0);
 }
 
@@ -5665,7 +5672,7 @@ fn android_check_does_not_cache_an_apk_replaced_after_install() {
         .outcomes
         .keys()
         .any(|key| key.starts_with("build_host_peak:")));
-    assert_eq!(mock.host_read_times.len(), 2);
+    assert_eq!(mock.host_read_times.len(), 4);
     assert!(mock.apk_replacement_after_install.is_none());
     let record = RunRecord::load(&req.runs_root, &receipt.run_id).unwrap();
     let installed = record.resources.app_install.unwrap().artifact;

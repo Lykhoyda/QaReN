@@ -5462,6 +5462,7 @@ fn run_finite_build_command(
             ctx.runner.sleep(Duration::from_millis(100));
         }
         let work_end = ctx.runner.monotonic_ms();
+        host_peak.observe(work_end, ctx.runner.host_reading());
         if let Some(summary) = host_peak.finish(work_end) {
             ctx.notes
                 .push((format!("{BUILD_HOST_PEAK_PREFIX}{}", spec.label), summary));
@@ -6014,16 +6015,14 @@ pub(crate) fn build_and_ready(ctx: &mut Ctx) -> Result<(), Failure> {
                         }
                     }
                     // Like expo run:ios, the borrowed-emulator build generates an absent native dir itself.
-                    run_finite_build(
-                        ctx,
-                        &native_prebuild_spec(
-                            &project_root,
-                            "android",
-                            deadline,
-                            &ctx.record.scenario.deps.registry_auth_env,
-                        ),
-                        BuildWork::Prebuild,
-                    )?;
+                    let spec = native_prebuild_spec(
+                        &project_root,
+                        "android",
+                        deadline,
+                        &ctx.record.scenario.deps.registry_auth_env,
+                    );
+                    note_build_policy(ctx, &spec.label, "none");
+                    run_finite_build(ctx, &spec, BuildWork::Prebuild)?;
                 }
                 if !project_root.join("android").join("gradlew").is_file() {
                     return Err(build_failure(

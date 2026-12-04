@@ -614,6 +614,26 @@ mod tests {
     }
 
     #[test]
+    fn finite_build_closing_reading_adds_no_time_at_its_own_pressure() {
+        let reading = |pressure| {
+            Some(HostReading {
+                load_1m: Some(1.0),
+                cores: Some(8),
+                pressure: Some(pressure),
+                swap_used_bytes: Some(0),
+            })
+        };
+        let mut peak = BuildHostPeak::start(0, reading(Pressure::Normal));
+        peak.observe(4_000, reading(Pressure::Warning));
+        assert_eq!(
+            peak.finish(4_000).as_deref(),
+            Some(
+                "load 1.0 on 8 cores, pressure warning (0 s warning, 0 s critical), swap +0.0 GiB"
+            )
+        );
+    }
+
+    #[test]
     fn build_jobs_follow_cores_and_memory_and_never_drop_under_two() {
         // (cores, hw.memsize bytes) as macOS reports them.
         for (cores, bytes, jobs) in [

@@ -970,9 +970,10 @@ Sampling starts no device or service and introduces no cleanup resource.
 For each finite build command, the receipt records
 `outcomes["build_host_peak:<command label>"]` and the local report includes
 a `Host during <command label>` line. QaReN reads the host in-process at
-build start and every five seconds. The line shows peak one-minute load and
-logical CPU count, the worst memory pressure, estimated seconds at warning
-and critical pressure, and maximum swap growth from the start in GiB.
+build start, every five seconds, and when the command ends. The line shows
+peak one-minute load and logical CPU count, the worst memory pressure,
+estimated seconds at warning and critical pressure, and maximum swap growth
+from the start in GiB.
 Unreadable measurements say `unavailable`. If no measurements are readable,
 the outcome is omitted. This covers iOS builds, Gradle builds in `check` and
 `pr`, and finite Expo prebuilds. The `prepare` route that runs
@@ -7281,9 +7282,10 @@ The receipt's `outcomes` record what each build got as
 `build_policy:<command label>`, for example
 `priority nice 10; jobs 8 (machine: 18 cores, 24 GiB); arch arm64` or
 `priority nice 10; jobs uncapped (the xcodebuild wrapper did not run); arch all (build.arch: all)`.
-When `expo prebuild --clean` regenerates a native directory, QaReN holds
-the machine build slot and records the build process group for cancellation
-and cleanup. The `build_policy:expo-prebuild` outcome shows
+Whenever QaReN runs `expo prebuild`, whether to regenerate a native
+directory or to generate an absent Android directory, it holds the machine
+build slot and records the build process group for cancellation and
+cleanup. The `build_policy:expo-prebuild` outcome shows
 `priority nice 10; jobs none`, or `priority normal; jobs none` when
 `build.priority: normal` is set.
 The dry-run command list shows the bare build commands. Nothing new is
