@@ -238,6 +238,7 @@ interface RunnerSnapshotNode {
   hittable?: boolean;
   selected?: boolean;
   visibleToUser?: boolean;
+  clickable?: boolean;
   heading?: boolean;
   scrollable?: boolean;
   secure?: boolean;
@@ -2249,6 +2250,7 @@ function mapRunnerNodesToFlat(nodes: RunnerSnapshotNode[], qa = false): FlatNode
     if (qa && Object.hasOwn(n, 'presence')) flat.presence = n.presence;
     if (qa && n.selected === true) flat.selected = true;
     if (qa && typeof n.visibleToUser === 'boolean') flat.visibleToUser = n.visibleToUser;
+    if (qa && typeof n.clickable === 'boolean') flat.clickable = n.clickable;
     if (qa && n.heading === true) flat.heading = true;
     if (qa && n.focused === true) flat.focused = true;
     if (qa && typeof n.scrollable === 'boolean') flat.scrollable = n.scrollable;

@@ -752,6 +752,7 @@ pub enum ExclusionReason {
     ClippedByViewport,
     UnderKeyboard,
     NotHittable,
+    StaticText,
 }
 
 impl ExclusionReason {
@@ -761,6 +762,7 @@ impl ExclusionReason {
             Self::ClippedByViewport => "clipped-by-viewport",
             Self::UnderKeyboard => "under-keyboard",
             Self::NotHittable => "not-hittable",
+            Self::StaticText => "static-text",
         }
     }
 }

@@ -1274,6 +1274,15 @@ The refusal lists
 each candidate without its label or value: kind, testID or `no-id`, and the
 rounded frame.
 
+For an ordinary quoted Tap that refuses on a label shared by caption text and a
+control, QaReN suggests quoting the intended control's unique testID. A
+provably passive caption is reported with the `static-text` exclusion reason.
+An ordinary target-not-found refusal for a comma-delimited quote receives the
+same advice only when a fully observed, visible label holds the quote's
+comma-separated parts as consecutive segments of a longer label, ignoring
+whitespace differences. This reporting leaves the action's candidate
+set and standard recovery in place.
+
 ### Text hidden from accessibility on iOS
 
 When a quoted Tap target is absent and interruption recovery takes no action,
@@ -2341,7 +2350,8 @@ age (`ageMs`) and whether a device action ran after it (`afterDispatch`);
 `counts` covers all controls in the first 2,000 captured elements, before the
 20-control cap. Failed checks after interruption recovery was considered also
 carry `failure.screen` from the newest admitted observation, without target-miss
-`subreason` or `suggestion`; a previous-planned-press veto may supply the
+`subreason` or `suggestion` other than the Android `keyboard-covered` diagnosis
+below; a previous-planned-press veto may supply the
 [recovery suggestion](#step-recovery). Other non-target causes, including render
 errors and scroll dispatches that returned a failed result, carry none of these three
 failure fields, except an Android [Back that left the app](#back-left-app), which
@@ -2678,6 +2688,14 @@ the rest of the node's label. An absent match or uncertain literal evidence
 adds no node-label near-miss explanation. For iOS text omitted from accessibility,
 see [hidden-text diagnostics](#text-hidden-from-accessibility-on-ios).
 
+On Android, a failed quoted Wait or literal check reports `keyboard-covered`
+when its last admitted observation shows exactly one matching label and keyboard
+cover is the sole reason the text did not count. The next action is “The keyboard
+covers this text. Wait on the field or on text above the keyboard, or dismiss the
+keyboard with an in-app control first.” The read follows its existing timing,
+recovery and replay. When privacy masks the candidate labels, the receipt names
+that rule separately from the visibility reason.
+
 The [native geometry model](../qaren-core/src/qa/native-presence.ts) clips nodes
 on both axes against the Application screen and trusted Window, ScrollView,
 Table and CollectionView ancestors. On Android, scroll containers are recognised
@@ -2966,7 +2984,8 @@ missing cards. Successful step attempts and literal checks emit no such failure 
 diagnostic errors do not change the failed step's outcome. The
 [capture implementation](../qaren-core/src/qa/capture.ts) owns the field layout.
 
-Failed waits and scroll-until steps also retain a `target-miss` event in the private
+Failed waits and scroll-until steps, and failed Android literal checks whose
+screen text is withheld, also retain a `target-miss` event in the private
 `logs/core-diagnostics.jsonl`, including runs without runtime inputs. It contains
 at most 20 nearby candidate labels and identifiers, each limited to 256 characters
 after [input value masking](#input-value-masking). Exact identifier
@@ -3284,10 +3303,14 @@ SECRET runtime inputs keep their screen-text context under the other masking rul
 and the secure-field rule above.
 
 When either rule withholds screen text, target-miss diagnostic candidate labels
-become `•••`. In `failure.screen`, control labels become `•••`, except an exact
-label from the [recovery decline list](#step-recovery)
-or `Allow`, `Enable` or `Turn on` that is not on a possible input and matches no
-private value, so the blocking control is still named. Possible-input labels are
+become `•••`. For an Android literal check, or an Android quoted Wait with a stable
+miss that does not quote a testID, the event also sets `labelsWithheld: true` and
+masks candidate identifiers as `•••`; the check's `failure.seen` or the Wait's
+reason then notes that candidate labels are masked by the privacy rule. In
+`failure.screen`, control labels become `•••`, except an exact label from the
+[recovery decline list](#step-recovery) or `Allow`, `Enable` or `Turn on` that
+is not on a possible input and matches no private value, so the blocking
+control is still named. Possible-input labels are
 also withheld without runtime inputs.
 
 The Android runner keeps exact-fill values and reconstructable fallback

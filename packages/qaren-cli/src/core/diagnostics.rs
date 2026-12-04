@@ -4,10 +4,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 fn clean_target_miss(fields: &Map<String, Value>) -> Option<Value> {
-    if fields
-        .keys()
-        .any(|key| !["kind", "line", "reason", "truncated", "candidates"].contains(&key.as_str()))
-    {
+    if fields.keys().any(|key| {
+        !["kind", "line", "reason", "truncated", "candidates", "labelsWithheld"]
+            .contains(&key.as_str())
+    }) {
         return None;
     }
     let line = fields.get("line")?.as_u64()?;
@@ -30,6 +30,11 @@ fn clean_target_miss(fields: &Map<String, Value>) -> Option<Value> {
     if candidates.len() > 20 {
         return None;
     }
+    let labels_withheld = match fields.get("labelsWithheld") {
+        None => false,
+        Some(Value::Bool(true)) => true,
+        _ => return None,
+    };
     let mut clean_candidates = Vec::new();
     for candidate in candidates {
         let candidate = candidate.as_object()?;
@@ -52,7 +57,7 @@ fn clean_target_miss(fields: &Map<String, Value>) -> Option<Value> {
         for key in ["identifier", "label"] {
             if let Some(value) = candidate.get(key) {
                 let text = value.as_str()?;
-                if text.encode_utf16().count() > 256 {
+                if text.encode_utf16().count() > 256 || (labels_withheld && text != "•••") {
                     return None;
                 }
                 clean.insert(
@@ -67,10 +72,14 @@ fn clean_target_miss(fields: &Map<String, Value>) -> Option<Value> {
         }
         clean_candidates.push(Value::Object(clean));
     }
-    Some(serde_json::json!({
+    let mut event = serde_json::json!({
         "kind": "target-miss", "line": line, "reason": reason,
         "truncated": fields.get("truncated")?.as_bool()?, "candidates": clean_candidates,
-    }))
+    });
+    if labels_withheld {
+        event["labelsWithheld"] = true.into();
+    }
+    Some(event)
 }
 
 fn clean_label_provenance(fields: &Map<String, Value>) -> Option<Value> {
@@ -808,6 +817,31 @@ fn private_file(path: &Path) -> Option<File> {
 mod tests {
     use super::clean;
     use serde_json::json;
+
+    #[test]
+    fn ai795_mask_marker_and_candidate_names_stay_value_free() {
+        let event = json!({
+            "kind": "target-miss", "line": 2, "reason": "present-but-unavailable",
+            "truncated": false, "labelsWithheld": true,
+            "candidates": [{ "label": "•••", "identifier": "•••", "match": "exact", "aggregated": false }],
+        });
+        assert_eq!(clean(&event), Some(event.clone()));
+        let dir = crate::test_tmp::TestDir::new("qaren-ai795-mask");
+        let mut sink = super::Sink::new(&dir.join("core.log"));
+        sink.accept(&event);
+        let text = std::fs::read_to_string(dir.join("core-diagnostics.jsonl")).unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(text.trim()).unwrap(), event);
+        for value in [json!(false), json!("private-test-value")] {
+            let mut forged = event.clone();
+            forged["labelsWithheld"] = value;
+            assert!(clean(&forged).is_none());
+        }
+        for key in ["identifier", "label"] {
+            let mut forged = event.clone();
+            forged["candidates"][0][key] = json!("private-test-value");
+            assert!(clean(&forged).is_none());
+        }
+    }
 
     #[test]
     fn press_retry_is_closed_and_reaches_the_no_input_sink() {

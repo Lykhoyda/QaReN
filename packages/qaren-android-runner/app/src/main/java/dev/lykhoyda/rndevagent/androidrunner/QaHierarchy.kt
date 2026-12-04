@@ -101,7 +101,7 @@ object QaHierarchy {
         val secure: Boolean,
         val visibleToUser: Boolean,
         val heading: Boolean,
-        // Presence facts: never emitted as node fields.
+        // Presence facts. The QA snapshot also emits clickable for target resolution.
         val editable: Boolean = false,
         val hasText: Boolean = false,
         val drawingOrder: Int? = null,
