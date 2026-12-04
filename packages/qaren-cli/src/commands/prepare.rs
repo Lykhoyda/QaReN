@@ -3420,27 +3420,8 @@ pub(crate) fn run_clean_preparation(ctx: &mut Ctx, plan: &BuildPlan) -> Result<(
             build_seconds_left(ctx),
             &ctx.record.scenario.deps.registry_auth_env,
         );
-        let prebuild = if ctx.record.scenario.platform == Platform::Ios {
-            run_finite_build(ctx, &spec, BuildWork::Prebuild)?;
-            crate::exec::CmdOutput::success("")
-        } else {
-            ctx.runner.run(&spec)
-        };
-        if !prebuild.ok() {
-            return Err(Failure::new(
-                "build",
-                FailureCode::BuildFailed,
-                format!("expo prebuild --clean: {}", prebuild.summary()),
-                if spec.registry_auth_env.is_empty() {
-                    format!(
-                        "inspect the prebuild output, then qaren cleanup {} --json",
-                        ctx.record.run_id
-                    )
-                } else {
-                    format!("dependency output was withheld; check the declared registry auth environment names and registry setup, then qaren cleanup {} --json", ctx.record.run_id)
-                },
-            ));
-        }
+        note_build_policy(ctx, &spec.label, "none");
+        run_finite_build(ctx, &spec, BuildWork::Prebuild)?;
         ctx.notes.push((
             "clean_preparation".to_string(),
             format!("deleted and regenerated the generated {platform}/ dir, including its installed native dependencies and build outputs, via expo prebuild --clean"),
@@ -5235,7 +5216,7 @@ fn release_build_slot(ctx: &mut Ctx) -> Result<(), Failure> {
     Ok(())
 }
 
-// Only compilation gets the progress rule, the timing and the sample; prebuild keeps its bound.
+// Only compilation gets the progress rule and learned timing; prebuild keeps its bound.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BuildWork {
     Prebuild,
@@ -5427,7 +5408,10 @@ fn run_finite_build_command(
     };
     let mut last_growth = work_start;
     let mut ended_by = None;
-    if started {
+    let work_end = if started {
+        use crate::host_capacity::{BuildHostPeak, BUILD_HOST_PEAK_PREFIX, BUILD_HOST_SAMPLE_MS};
+        let mut host_peak = BuildHostPeak::start(work_start, ctx.runner.host_reading());
+        let mut next_host_read = work_start.saturating_add(BUILD_HOST_SAMPLE_MS);
         let mut next_read = work_start.saturating_add(1000);
         loop {
             if let Some(reason) = ctx.runner.cancellation() {
@@ -5451,6 +5435,10 @@ fn run_finite_build_command(
                 });
                 break;
             }
+            if now >= next_host_read {
+                next_host_read = now.saturating_add(BUILD_HOST_SAMPLE_MS);
+                host_peak.observe(now, ctx.runner.host_reading());
+            }
             if compile {
                 if now >= next_read {
                     next_read = now.saturating_add(1000);
@@ -5473,8 +5461,16 @@ fn run_finite_build_command(
             }
             ctx.runner.sleep(Duration::from_millis(100));
         }
-    }
-    let work_end = ctx.runner.monotonic_ms();
+        let work_end = ctx.runner.monotonic_ms();
+        host_peak.observe(work_end, ctx.runner.host_reading());
+        if let Some(summary) = host_peak.finish(work_end) {
+            ctx.notes
+                .push((format!("{BUILD_HOST_PEAK_PREFIX}{}", spec.label), summary));
+        }
+        work_end
+    } else {
+        ctx.runner.monotonic_ms()
+    };
     let work_ms = work_end.saturating_sub(work_start);
     *cleanup_attempted = true;
     let mut outcome = super::cleanup::cleanup_build(ctx.runner, &mut ctx.record, &ctx.runs_root)
@@ -6019,16 +6015,14 @@ pub(crate) fn build_and_ready(ctx: &mut Ctx) -> Result<(), Failure> {
                         }
                     }
                     // Like expo run:ios, the borrowed-emulator build generates an absent native dir itself.
-                    run_finite_build(
-                        ctx,
-                        &native_prebuild_spec(
-                            &project_root,
-                            "android",
-                            deadline,
-                            &ctx.record.scenario.deps.registry_auth_env,
-                        ),
-                        BuildWork::Prebuild,
-                    )?;
+                    let spec = native_prebuild_spec(
+                        &project_root,
+                        "android",
+                        deadline,
+                        &ctx.record.scenario.deps.registry_auth_env,
+                    );
+                    note_build_policy(ctx, &spec.label, "none");
+                    run_finite_build(ctx, &spec, BuildWork::Prebuild)?;
                 }
                 if !project_root.join("android").join("gradlew").is_file() {
                     return Err(build_failure(
