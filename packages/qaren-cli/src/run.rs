@@ -4751,6 +4751,29 @@ mod last_screen_tests {
         )
     }
 
+    #[test]
+    fn quoted_tap_advice_reaches_cli_next_action() {
+        for (detail, suggestion) in [
+            (
+                "TARGET_NOT_FOUND: no eligible control matches this quoted Tap target; excluded: button (offscreen-by-frame)",
+                "Quote a testID that uniquely identifies the intended control, or add a unique testID in app source.",
+            ),
+            (
+                "TARGET_NOT_FOUND: the matching button cannot take this Tap",
+                "Establish the plan step that shows and enables the intended control, then quote its unique testID.",
+            ),
+        ] {
+            let seen: core::LedgerFailure = serde_json::from_value(json!({
+                "step": 2, "seen": detail, "suggestion": suggestion, "screen": screen(),
+            }))
+            .unwrap();
+            let failure = step_failure(&seen);
+            assert_eq!(failure.code, FailureCode::PlanStepFailed);
+            assert_eq!(failure.next_action.as_str(), suggestion);
+            assert!(failure.detail.as_str().contains(detail));
+        }
+    }
+
     fn save_failed(root: &Path, run_id: &str, git_sha: &str) {
         let mut earlier = record(run_id, git_sha);
         earlier.failure = Some(step_failure(&ledger_failure(screen())));

@@ -2448,11 +2448,20 @@ mod tests {
             1,
             "{line}"
         );
-        for reason in ["offscreen-by-frame", "under-keyboard", "not-hittable"] {
+        for reason in [
+            "offscreen-by-frame",
+            "under-keyboard",
+            "not-hittable",
+            "static-text",
+        ] {
             row["candidateExclusions"][0]["reason"] = reason.into();
             let parsed: crate::core::Row = serde_json::from_value(row.clone()).unwrap();
             assert!(row_line(&parsed).contains(&format!("; set aside @e4 ({reason})")));
         }
+        let saved = serde_json::to_value(
+            serde_json::from_value::<crate::core::Row>(row.clone()).unwrap()
+        ).unwrap();
+        assert_eq!(saved["candidateExclusions"][0]["reason"], "static-text");
         // An app label, a non-capture reference or an unknown reason never reaches the saved ledger.
         // An app label drops only the label; the cover fact stays.
         row["coveredBy"]["label"] = "Pay now".into();
