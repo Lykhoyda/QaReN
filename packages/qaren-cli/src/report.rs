@@ -880,6 +880,11 @@ pub(crate) fn write_host(
     if let Some(wait) = receipt.outcomes.get("host_wait") {
         writeln!(file, "Host memory before the build: {wait}.")?;
     }
+    for (key, summary) in &receipt.outcomes {
+        if let Some(label) = key.strip_prefix(crate::host_capacity::BUILD_HOST_PEAK_PREFIX) {
+            writeln!(file, "Host during {label}: peak {summary}.")?;
+        }
+    }
     if let Some(notice) = receipt.outcomes.get("metro_bind_recovery") {
         writeln!(file, "\n{notice}")?;
     }
