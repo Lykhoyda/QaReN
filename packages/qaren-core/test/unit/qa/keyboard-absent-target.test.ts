@@ -9,13 +9,20 @@ import {
   type Screen,
 } from '../../../dist/qa/screen.js';
 import { replayBlock, runPlan, walkBlock, type WalkerDeps } from '../../../dist/qa/walker.js';
+import type { Ledger } from '../../../dist/qa/ledger.js';
 import { choice, scriptedJudge } from './judgment-fixtures.ts';
 import { formWithCancel } from './modal-fixtures.ts';
 
 const tap = () => parsePlan('1. Tap "submit"\n').blocks![0];
 
 function screen(
-  options: { keyboard?: boolean; target?: boolean; x?: number; excludedTwins?: boolean } = {},
+  options: {
+    keyboard?: boolean;
+    target?: boolean;
+    x?: number;
+    excludedTwins?: boolean;
+    opener?: boolean;
+  } = {},
 ): Screen {
   const nodes: NativeNode[] = [
     { ref: '@app', type: 'Application', rect: { x: 0, y: 0, width: 400, height: 800 } },
@@ -26,6 +33,19 @@ function screen(
       rect: { x: 0, y: 0, width: 400, height: 800 },
     },
     { ref: '@heading', type: 'StaticText', parentIndex: 1, label: 'Form' },
+    ...(options.opener
+      ? [
+          {
+            ref: '@open',
+            type: 'Button',
+            parentIndex: 1,
+            identifier: 'open',
+            label: 'Open',
+            hittable: true,
+            rect: { x: 20, y: 100, width: 100, height: 44 },
+          },
+        ]
+      : []),
     ...(options.target
       ? [
           {
@@ -375,4 +395,29 @@ test('a name-mismatched phrase target does not dismiss the keyboard', async () =
   const outcome = await walkBlock(parsePlan('1. Tap the Save button').blocks![0], f.deps);
   assert.match(JSON.stringify(outcome.failure?.seen), /TARGET_NOT_FOUND/);
   assert.deepEqual(f.actions, []);
+});
+
+test('after a passed Tap, an absent quoted Tap under the keyboard still hides it at once instead of waiting', async () => {
+  const f = device(screen({ opener: true }));
+  const press = f.deps.press;
+  f.deps.press = async (ref, context) => {
+    const result = await press(ref, context);
+    if (ref === '@open') f.show(screen({ keyboard: true }));
+    return result;
+  };
+  const dismiss = f.deps.dismissKeyboard!;
+  f.deps.dismissKeyboard = async (context) => {
+    const via = await dismiss(context);
+    f.show(screen({ target: true }));
+    return via;
+  };
+  const started = f.deps.now();
+  const ledger = (await runPlan(
+    parsePlan('1. Tap "open"\n2. Tap "submit"\n').blocks!,
+    f.deps,
+  )) as Ledger;
+  assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger.failure));
+  assert.deepEqual(f.actions, ['press @open', 'dismiss', 'press @submit']);
+  assert.ok(ledger.steps.every((row) => row.implicitWaitMs === undefined));
+  assert.ok(f.deps.now() - started < 3_000, `took ${f.deps.now() - started} ms`);
 });
