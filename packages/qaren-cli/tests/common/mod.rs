@@ -962,6 +962,9 @@ impl qaren::exec::Runner for IosBuildRunner {
         spec: &qaren::exec::CmdSpec,
         log: &std::path::Path,
     ) -> std::io::Result<qaren::exec::PipedChild> {
+        if let Some(observe) = self.observe.as_mut() {
+            observe(spec);
+        }
         if let Some(fault) = self
             .build_spawn_fault
             .filter(|_| matches!(spec.label.as_str(), "expo-run-ios" | "xcodebuild-ios"))
