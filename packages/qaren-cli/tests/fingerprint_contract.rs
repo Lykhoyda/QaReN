@@ -1859,3 +1859,19 @@ fn diagnostic_compiler_and_mode_inputs_preserve_the_existing_cache_key() {
     }
     assert_eq!(values[0], values[1]);
 }
+
+// The build decision reads equal parts with a different value as an ABI-only difference, so a
+// device ABI may change an Android fingerprint's value and never its parts.
+#[test]
+fn an_android_abi_changes_the_value_and_never_the_parts() {
+    let mut prior = prior_fingerprint();
+    prior.parts = [("rnfp", "rnfp1:r"), ("expo", "expo:a"), ("expo-ci", "ci:a")]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    for abi in ["arm64-v8a", "x86_64"] {
+        let built = prior.clone().with_android_abi(Some(abi));
+        assert_eq!(built.parts, prior.parts, "{abi}");
+        assert_ne!(built.value, prior.value, "{abi}");
+    }
+}

@@ -866,6 +866,23 @@ pub fn load_state(worktree_root: &Path, platform: &str, app_id: &str) -> StateSt
     }
 }
 
+// Withdraw before generation. Only a passing build may record which inputs produced the dir.
+pub fn withdraw_generated_dir(
+    worktree_root: &Path,
+    platform: &str,
+    app_id: &str,
+) -> std::io::Result<()> {
+    let path = state_path(worktree_root, platform, app_id);
+    let StateStatus::Loaded(mut state) = load_state(worktree_root, platform, app_id) else {
+        return Ok(());
+    };
+    if !state.generated_native_dirs.iter().any(|d| d == platform) {
+        return Ok(());
+    }
+    state.generated_native_dirs.retain(|d| d != platform);
+    save_json(&path, &*state)
+}
+
 pub fn save_json<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NONCE: AtomicU64 = AtomicU64::new(0);
@@ -1116,6 +1133,15 @@ pub fn decide(
             .generated_native_dirs
             .iter()
             .any(|d| d == inputs.platform);
+    // Android mixes the device ABI into the fingerprint value only. Every part present on both sides
+    // and equal means the recorded native inputs: a different value then names another ABI, which
+    // Gradle builds into the same generated dir, so the dir and its compiled caches are kept.
+    let abi_only = inputs.platform == "android"
+        && inputs.fingerprint_complete
+        && inputs.expo_unavailable.is_none()
+        && !inputs.fingerprint_parts.is_empty()
+        && state.fingerprint_parts == *inputs.fingerprint_parts
+        && state.fingerprint != inputs.fingerprint;
     let incremental = |reason: String, mut evidence: Vec<String>| {
         if !platform_dir_proven {
             evidence.push(format!(
@@ -1128,7 +1154,7 @@ pub fn decide(
                 evidence,
             );
         }
-        if regenerate && state.fingerprint != inputs.fingerprint {
+        if regenerate && state.fingerprint != inputs.fingerprint && !abi_only {
             return clean(
                 format!(
                     "{}; regenerating the generated native dir via expo prebuild --clean, which deletes it with its installed native dependencies and build outputs",
@@ -1271,6 +1297,16 @@ pub fn decide(
             Some(uncomparable) => format!(
                 "{uncomparable}; caches keyed to this exact worktree/app remain valid for an incremental compile"
             ),
+            None if abi_only => {
+                evidence
+                    .push("every native fingerprint part matches the recorded build".to_string());
+                let effect = if regenerate {
+                    "the generated android/ dir and its caches stay for an incremental compile"
+                } else {
+                    "compiling incrementally for this target"
+                };
+                format!("native inputs match the recorded build, which targeted another device ABI (or none); {effect}")
+            }
             None => "native inputs changed since the recorded build; caches keyed to this exact worktree/app remain valid for an incremental compile".to_string(),
         };
         incremental(reason, evidence)
