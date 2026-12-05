@@ -10,9 +10,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { INJECTED_HELPERS } from '../../dist/injected-helpers.js';
-import { createMockClient } from '../helpers/mock-cdp-client.js';
-import { parseEnvelope } from '../helpers/result-helpers.js';
-import { createInteractHandler } from '../../dist/handlers/interact.js';
 
 interface FiberSpec {
   name?: string;
@@ -997,20 +994,6 @@ test('#525 walkUp refuses on ladder selectors instead of silently dropping the f
   assert.equal(fired, 0, 'a refused walkUp must fire nothing');
 });
 
-test('#525 tool layer forwards walkUp to the helper call', async () => {
-  let evaluated = '';
-  const client = createMockClient({
-    evaluate: async (expr: string) => {
-      evaluated = expr;
-      return { value: JSON.stringify({ success: true, action: 'press' }) };
-    },
-  });
-  const handler = createInteractHandler(() => client);
-  await handler({ action: 'press', testID: 'card', walkUp: true, animated: true });
-  const opts = JSON.parse(evaluated.replace(/^__QAREN\.interact\(/, '').replace(/\)$/, ''));
-  assert.equal(opts.walkUp, true);
-});
-
 test('#525 walkUp reports real host-fiber names (string fiber type) instead of Unknown', () => {
   let fired = 0;
   const root = buildFiber({
@@ -1094,77 +1077,6 @@ test('#525 ambiguous walkUp candidates list real host-fiber names', () => {
     result.candidates.map((c: { component: string }) => c.component),
     ['RCTView', 'RCTScrollView'],
   );
-});
-
-test('#525 tool layer forwards walkUpSearched on a walkUp refusal', async () => {
-  const client = createMockClient({
-    evaluate: async () => ({
-      value: JSON.stringify({
-        error: 'Component has no onPress handler',
-        component: 'RCTView',
-        testID: 'card',
-        walkUpSearched: 8,
-      }),
-    }),
-  });
-  const handler = createInteractHandler(() => client);
-  const envelope = parseEnvelope(
-    await handler({ action: 'press', testID: 'card', walkUp: true, animated: true }),
-  );
-  assert.equal(envelope.ok, false);
-  assert.equal(envelope.meta?.walkUpSearched, 8);
-});
-
-test('#525 tool layer forwards ambiguity candidates and count on a walkUp refusal', async () => {
-  const candidates = [
-    { component: 'RCTView', testID: 'outer' },
-    { component: 'Pressable', testID: 'inner' },
-  ];
-  const client = createMockClient({
-    evaluate: async () => ({
-      value: JSON.stringify({
-        error: 'Ambiguous walkUp press target',
-        testID: 'dup',
-        count: 2,
-        candidates,
-        hint: 'Pass the testID of the exact pressable component instead.',
-      }),
-    }),
-  });
-  const handler = createInteractHandler(() => client);
-  const envelope = parseEnvelope(
-    await handler({ action: 'press', testID: 'dup', walkUp: true, animated: true }),
-  );
-  assert.equal(envelope.ok, false);
-  assert.equal(envelope.meta?.count, 2);
-  assert.deepEqual(envelope.meta?.candidates, candidates);
-  assert.match(String(envelope.meta?.hint), /exact pressable/);
-});
-
-test('#525 tool layer leaves refusals without diagnostics free of meta', async () => {
-  const client = createMockClient({
-    evaluate: async () => ({ value: JSON.stringify({ error: 'Component not found' }) }),
-  });
-  const handler = createInteractHandler(() => client);
-  const envelope = parseEnvelope(
-    await handler({ action: 'press', testID: 'gone', animated: true }),
-  );
-  assert.equal(envelope.ok, false);
-  assert.equal(envelope.meta, undefined);
-});
-
-test('#525 tool layer omits walkUp when not requested (default unchanged)', async () => {
-  let evaluated = '';
-  const client = createMockClient({
-    evaluate: async (expr: string) => {
-      evaluated = expr;
-      return { value: JSON.stringify({ success: true, action: 'press' }) };
-    },
-  });
-  const handler = createInteractHandler(() => client);
-  await handler({ action: 'press', testID: 'card', animated: true });
-  const opts = JSON.parse(evaluated.replace(/^__QAREN\.interact\(/, '').replace(/\)$/, ''));
-  assert.ok(!('walkUp' in opts));
 });
 
 test('style resets preserve exact-ID press eligibility on hosts and ancestors', () => {

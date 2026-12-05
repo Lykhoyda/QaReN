@@ -75,7 +75,7 @@ class Harness {
   var currentApp: XCUIApplication? = XCUIApplication()
   var currentBundleId: String? = "qa.app"
   var currentSnapshotGeneration = 0
-  var needsPostSnapshotInteractionDelay = false
+  var lastSnapshotEndedAt: Double? = nil
   let mainThreadExecutionTimeout = 30.0
   let appExistenceTimeout = 1.0
   let retryCooldown = 0.0
@@ -180,6 +180,51 @@ precondition(alertResult.ok && alert.alertTaps == 1 && activations == beforeAler
 let gone = Harness(); gone.currentApp!.exists = false; gone.app.exists = false
 _ = try gone.run(command("tap", qa: false))
 precondition(existenceWaits > 0, "a missing app must still be waited for")
+`,
+  });
+  assert.equal(result.status, 0, result.stderr || String(result.error));
+});
+
+test('an interaction waits only what is left of each quiet window', (t) => {
+  const available = spawnSync('swift', ['--version'], { encoding: 'utf8' });
+  if (available.error && 'code' in available.error && available.error.code === 'ENOENT')
+    return t.skip('Swift toolchain unavailable');
+  assert.equal(available.status, 0, available.stderr);
+  const lifecycle = read('Lifecycle');
+  const runner = readFileSync(new URL('QarenIosRunnerTests.swift', native), 'utf8');
+  const result = spawnSync('swift', ['-'], {
+    encoding: 'utf8',
+    timeout: 90_000,
+    input: `
+import Foundation
+${section(lifecycle, 'func remainingInteractionDelay(', '// Free function (not a test-case method)')}
+func near(_ actual: TimeInterval, _ expected: TimeInterval) -> Bool { abs(actual - expected) < 1e-9 }
+precondition(remainingInteractionDelay(0.2, since: nil, now: 10) == 0)
+precondition(near(remainingInteractionDelay(0.2, since: 10, now: 10), 0.2))
+precondition(near(remainingInteractionDelay(0.2, since: 10, now: 10.15), 0.05))
+precondition(remainingInteractionDelay(0.2, since: 10, now: 11) == 0)
+precondition(remainingInteractionDelay(0.2, since: 10, now: 9) == 0.2)
+class Harness {
+${section(runner, '  let postSnapshotInteractionDelay', '  let scrollInteractionIdleTimeoutDefault')}
+  var lastSnapshotEndedAt: TimeInterval?
+  var lastTargetActivatedAt: TimeInterval?
+  var slept: TimeInterval = 0
+  func sleepFor(_ delay: TimeInterval) { slept += max(0, delay) }
+${section(lifecycle, '  func applyInteractionStabilizationIfNeeded(', '  func sleepFor(')}
+}
+func sleptBefore(snapshot: TimeInterval?, activation: TimeInterval?) -> TimeInterval {
+  let h = Harness()
+  h.lastSnapshotEndedAt = snapshot
+  h.lastTargetActivatedAt = activation
+  h.applyInteractionStabilizationIfNeeded(now: 10)
+  return h.slept
+}
+precondition(near(sleptBefore(snapshot: nil, activation: nil), 0), "nothing to wait for")
+precondition(near(sleptBefore(snapshot: 10, activation: nil), 0.2), "the whole snapshot window")
+precondition(near(sleptBefore(snapshot: nil, activation: 10), 0.25), "the whole activation window")
+precondition(near(sleptBefore(snapshot: 10, activation: 10), 0.25), "open windows overlap, never add up")
+precondition(near(sleptBefore(snapshot: 9.85, activation: nil), 0.05), "only the rest of the snapshot window")
+precondition(near(sleptBefore(snapshot: 9, activation: 9), 0), "windows that have passed are not slept again")
 `,
   });
   assert.equal(result.status, 0, result.stderr || String(result.error));

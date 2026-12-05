@@ -78,6 +78,8 @@ import {
   type ScreenDecision,
   CHECK,
   ResolutionError,
+  quotedTapDiagnostic,
+  QUOTED_TAP_UNIQUE_ID,
   decideScreen,
   elementSelector,
   centreCovered,
@@ -1434,9 +1436,12 @@ async function walkBlockScoped(
     current.frame.y === target.frame.y &&
     current.frame.width === target.frame.width &&
     current.frame.height === target.frame.height;
+  // opened: the caller found the target on the read it holds, so that read opens the bracket around the
+  // screenshot and only the closing read is taken here.
   const pixelShot = async (
     item: Exclude<Item, { kind: 'check' }>,
     target: NonNullable<ReturnType<typeof pixelTarget>>,
+    opened = false,
   ): Promise<{ stable: boolean; crop?: PixelCrop; observation?: Observation }> => {
     assertActive();
     const allowed = () =>
@@ -1448,9 +1453,11 @@ async function walkBlockScoped(
         : currentInputs()?.hasInputs);
     if (!allowed() || !deps.comparisonScreenshot) return { stable: true };
     try {
-      const before = await captureOnce(item);
-      if (!samePixelTarget(pixelTarget(before.screen, target.target), target))
-        return { stable: false };
+      if (!opened) {
+        const before = await captureOnce(item);
+        if (!samePixelTarget(pixelTarget(before.screen, target.target), target))
+          return { stable: false };
+      }
       let bytes: Uint8Array | undefined;
       if (allowed()) {
         try {
@@ -4557,6 +4564,9 @@ async function walkBlockScoped(
         emit({ ...base(item, 1), outcome: 'pass' });
         continue items;
       }
+      let ordinaryTapRefusal:
+        | { error: ResolutionError; observation: number; exclusions?: CandidateExclusion[] }
+        | undefined;
       let currentAttempt = 1;
       let targetPending = false;
       let terminalWaitMiss = false;
@@ -5655,7 +5665,7 @@ async function walkBlockScoped(
                           }
                         : { ...decided, reason };
                     // The one fresh decision says so in its refusal, wherever that refusal is reported.
-                    throw new ResolutionError(
+                    const error = new ResolutionError(
                       fresh
                         ? {
                             ...refusal,
@@ -5663,6 +5673,14 @@ async function walkBlockScoped(
                           }
                         : refusal,
                     );
+                    if (item.kind === 'press' && !refusedIdentity && !unnamedArmed()) {
+                      ordinaryTapRefusal = {
+                        error,
+                        observation: before.id,
+                        exclusions: decided.candidateExclusions,
+                      };
+                    }
+                    throw error;
                   }
                   fellBack = true;
                   fillIdentity = fallback.oracleTestID;
@@ -6427,10 +6445,10 @@ async function walkBlockScoped(
               )
                 throw dialogInFront();
               if (item.kind === 'press' && !pixelBaselineTaken) {
-                // Its two reads would follow the proof, and identity cannot tell unnamed buttons apart.
+                // Its read would follow the proof, and identity cannot tell unnamed buttons apart.
                 const target = element && !unnamedArmed() && pixelTarget(before.screen, element);
                 if (target) {
-                  const shot = await pixelShot(item, target);
+                  const shot = await pixelShot(item, target, true);
                   if (!shot.stable) throw new QaDispatchError('TARGET_MOVED_BEFORE_DISPATCH');
                   if (shot.observation) {
                     before = shot.observation;
@@ -7662,6 +7680,30 @@ async function walkBlockScoped(
               }
             : left;
         }
+        const read = lineRead as Screen | undefined;
+        const tapDiagnostic =
+          item.kind === 'press' &&
+          !itemDispatched &&
+          ordinaryTapRefusal &&
+          error === ordinaryTapRefusal.error &&
+          read &&
+          quotedTapDiagnostic(
+            item,
+            read,
+            ordinaryTapRefusal.error.code,
+            captured.get(read)?.id === ordinaryTapRefusal.observation
+              ? ordinaryTapRefusal.exclusions
+              : undefined,
+          );
+        if (tapDiagnostic) {
+          const { candidateExclusions: _previous, ...facts } = targetRows.get(item.line) ?? {};
+          targetRows.set(item.line, {
+            ...facts,
+            ...(tapDiagnostic.exclusions.length
+              ? { candidateExclusions: [...tapDiagnostic.exclusions] }
+              : {}),
+          });
+        }
         const caughtOutcome = withSubreason(
           failed(
             item,
@@ -7687,6 +7729,14 @@ async function walkBlockScoped(
             ? uncertainReason(error.uncertainReason)
             : undefined,
         );
+        if (
+          tapDiagnostic &&
+          tapDiagnostic.advice === 'unique-id' &&
+          caughtOutcome.failure &&
+          caughtOutcome.failure.subreason !== 'previous-plan-press' &&
+          interruptions.get(item.line)?.provenance !== 'ownership'
+        )
+          caughtOutcome.failure.suggestion = QUOTED_TAP_UNIQUE_ID;
         return {
           ...(error instanceof ResolutionError && error.missing
             ? judged(caughtOutcome, tapWaitEnded ? (newest ?? latest) : latest)

@@ -2563,7 +2563,7 @@ for (const evidence of ['masked', 'unavailable', 'mismatch'] as const) {
         proven: false,
         mutation: 'possible',
         error:
-          'TEXT_ENTRY_UNVERIFIED: device_fill typed but the retained native target could not be verified',
+          'TEXT_ENTRY_UNVERIFIED: The fill typed but the retained native target could not be verified',
         evidence,
       };
     };
@@ -2603,7 +2603,7 @@ test('I6: a strict fill the app only re-cased passes unverified with its charact
       proven: false,
       mutation: 'observed',
       error:
-        'TEXT_ENTRY_UNVERIFIED: device_fill typed the value and the field changed only its letter case',
+        'TEXT_ENTRY_UNVERIFIED: The fill typed the value and the field changed only its letter case',
       evidence: 'case-normalized',
     };
   };

@@ -48,12 +48,13 @@ The package cut, literal `qaren check`, Jev seam, Phase 4 blocks, and PR run/pub
   Native runner code under `packages/qaren-ios-runner` (Swift) and
   `packages/qaren-android-runner` (Kotlin) is outside this rule.
 - In `packages/qaren-core` the names are final and have no alias: `QAREN_*`
-  environment variables, `.qaren/` in the app repository (`.qaren/actions` is
+  for every new environment variable, `.qaren/` in the app repository (`.qaren/actions` is
   the action corpus, a real directory or a Git-proven direct link to the same
   app-relative corpus in this repository's main copy; other corpus symlinks and
   per-file symlinks are refused by `src/domain/action-store.ts`), the [QaReN home contract](packages/qaren-cli/README.md#release-and-source-builds-side-by-side) for the
   installed runtime and per-user state, `__QAREN` for the
   injected global. Do not reintroduce an old name there or add a shim for one.
+  `RN_*` names the core passes to the native runners are their launch protocol.
   The old name remains on purpose in the codesign
   identifier of the committed darwin process-birth helper until CI rebuilds it.
 - Do not commit generated artifacts: `packages/qaren-core/dist/`,
@@ -64,8 +65,7 @@ The package cut, literal `qaren check`, Jev seam, Phase 4 blocks, and PR run/pub
 - The SessionStart hook must never download. `hooks/hooks.json` runs
   `scripts/ensure-qaren.sh --print-bin`, the verify-only mode that exits 0;
   its output contract is documented in the script header. `maestro-runner-pin`
-  no longer has an `install` subcommand; pin-cache messages that still name `ensure-maestro-runner.sh`
-  are rewritten with the Phase 8 install path.
+  no longer has an `install` subcommand.
 - Do not create compatibility symlinks or shims for removed paths and names.
 - The injected helper program (`src/runtime/legacy.program.txt` plus the
   typed ES2015 fragment rooted at `src/runtime/index.ts`, spliced into
@@ -108,47 +108,16 @@ The package cut, literal `qaren check`, Jev seam, Phase 4 blocks, and PR run/pub
 
 Doctrine for the kept handlers, each with one owner:
 
-- Authority hooks in `handlers/maestro-run.ts` and `handlers/run-action.ts`
-  are optional deps defaulting to no-ops (`nestedMaestroAuthorityCallbacks`,
-  `claimNativeOrigin`); `SessionAuthorityError` and
-  `isProvenMetroOriginMismatch` live in `domain/authority-error.ts`. The walker
-  passes its own from Phase 2; nothing else re-implements authority inline.
 - Native runner launches require `QAREN_DEVICE_LEASE`; `runners/lease-env.ts` adapts the CLI lease to the runners' internal protocol.
 - Jev decisions use `qa/questions.ts` thresholds and `qa/resolve.ts` policy; `qa/jev.ts` owns HTTP only. Keep observed identities and local literal assertions separate from outbound masking in `qa/privacy.ts`; generated masks are never assertion evidence.
 - When changing private QA capture, follow the [capture and privacy contract](packages/qaren-cli/README.md#check-a-plan). `beginQaCapture`/`readQaCapture` use the context-pinned `qa/react-capture.ts` adapter; `qa/private-input.ts` owns native privacy admission, `qa/private-input-limits.ts` bounds React host evidence, and `qa/privacy.ts` owns masking history and sensitive screenshot withholding. Keep raw facts out of public tree envelopes, async result slots and logs.
-- Login replay refusal is owned by `handlers/run-action.ts` using attested
-  install provenance and `containsClearState` in `domain/maestro-validator.ts`.
-  Flow-relaunch attribution is owned by `createFlowRelaunchTracker` in
-  `handlers/maestro-run.ts`. Regressions: `test/unit/gh-993-*.test.ts`,
-  `test/unit/gh-708-mid-flow-relaunch.test.ts`.
-- React-tree replay presses (`createReplayPressByTestId` in
-  `handlers/cdp-replay-dispatch.ts`) opt into `walkUp` and
-  `allowInputDesignation` at the `InteractArgs` boundary; TextInput designation
-  runs first inside the injected helper, then the bounded ancestor walk.
-  Exact-ID replay eligibility is read on host fibers only. Pinned by
-  `test/unit/gh-869-replay-tap-type-walkup.test.ts` and
-  `test/unit/textinput-designation-replay.test.ts`.
-- Exact-ID visibility has one owner: the injected `isTestIdFrontmost` oracle
-  in `src/runtime/legacy.program.txt`, consumed through `frontmostFor`; it scans
-  fibers exactly and fail-closes on renderer coverage and scan budget, and its
-  refusal carries `meta.coverage`. `replayTreeData` is a readability gate only;
-  never infer exact-ID presence from `getTree(filter)` substrings. Fibers are
-  compared modulo `fiber.alternate`. Regressions:
-  `test/unit/ios-proof-domain-routing.test.ts`,
-  `test/unit/issue-944-coverage-disclosure.test.ts`.
-- Trailing-verification classification has one owner: the per-attempt ledger
-  in `domain/maestro-run-ledger.ts` (artifact reader in
-  `domain/maestro-runner-report.ts`) and its `classifyTrailingVerification`.
-  Never classify command outcomes from renderer text, step counts or
-  positional joins; unknown ledger evidence or unclean termination withholds
-  the qualifier. Regressions: `test/unit/gh-623-*.test.ts`.
 - WDA build persistence has one owner: the seed/publish pair around the
   per-spawn runner cache in `domain/engine-pin.ts`, backed by
   `.wda-store-<runner>/<host platform-architecture>/<xcode fingerprint>/`
   beside the pin-cache. Persist only contained `DerivedData/Build/Products`,
   seed after the snapshot seal walk, and skip publication if the toolchain
   fingerprint changed.
-- Saved actions compile to `rn-flow/1` replay plans in one place,
+- Saved actions compile to `rn-flow/1` plans in one place,
   `flow/compile.ts` (`dist/qa/walk.js --compile`). Change semantics
   there, never per action; regenerate the goldens under
   `test/fixtures/rn-flow-1/plans/` with `UPDATE_GOLDEN=1` and review the diff.
@@ -183,12 +152,12 @@ For a shutdown iOS target, explicitly pass `check --boot-device --device <UUID>`
 
 CLI-owned iOS builds require `devClientScheme`; use the default app-local Expo generic-build route or explicitly configure `ios.build` with an existing workspace and Xcode scheme for older Expo CLIs (see `packages/qaren-cli/README.md`, including native-dependency preparation limits). Both routes verify a finite simulator bundle before exact-device installation. Workspace builds bind route and selection into the native cache and retire run-local outputs only after verified publication and proven build-group shutdown; unknown cleanup retains the build lock and device lease for `qaren cleanup`.
 
-Every `cdp_run_action` RunRecord write goes through the proven-identity action
-write lock (`src/domain/atomic-writer.ts`); `qaren check` uses its own ledger instead. A
-shell that cannot execute setuid `/bin/ps` or read `kern.bootsessionuuid`
-makes `probeProcessBirth` return `unknown`, so persistence throws and
-handler-driven tests report zero RunRecords. Run those tests from an
-unsandboxed shell before treating that as a regression.
+Saved-action and saved-block writes go through the proven-identity action write
+lock (`src/domain/atomic-writer.ts`); `qaren check` keeps run evidence in its own
+ledger. A shell that cannot execute setuid `/bin/ps` or read
+`kern.bootsessionuuid` makes `probeProcessBirth` return `unknown`, so those
+writes throw. Run the affected tests from an unsandboxed shell before treating
+that as a regression.
 
 Local native iOS checks use the developer-only suite owner, which acquires the same device lease as `qaren check`, proves strict admission, and sets one exact destination with parallel workers disabled:
 

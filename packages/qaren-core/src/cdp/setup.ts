@@ -105,20 +105,6 @@ export async function performSetup(opts: {
     };
   }
 
-  // Test seam: force the hook fallback on RN >= 0.83 so the buffered
-  // transport can be live-verified without an old-RN app. Also disable the
-  // Network domain so CDP events don't double-feed the buffer during seam
-  // testing, making live verification vacuous.
-  if (process.env.RN_FORCE_NETWORK_HOOK === '1') {
-    networkMode = 'none';
-    try {
-      await send('Network.disable', undefined, CDP_TIMEOUT_FAST);
-    } catch {
-      /* best-effort */
-    }
-    networkDomainEnabled = false;
-  }
-
   logger.info('CDP', `Helpers current (v${HELPERS_VERSION}), network mode: ${networkMode}`);
 
   // D626 (B1 fix): Probe whether Network.enable actually delivers events.

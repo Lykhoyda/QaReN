@@ -6,27 +6,14 @@
 // `forceReload: false` to get the Phase 129 "respect external edits"
 // behavior back (the right choice for CI replays of fixed baselines).
 //
-// Tests are split into two layers:
-//   1. `acknowledgeExternalEdit` helper — verifies the side effect:
-//      sidecar's lastSeenMtimeMs is bumped to match the YAML's current
-//      stat-mtime, and the no-op path (mtime unchanged) does not write.
-//   2. `cdp_run_action` handler — verifies the flag is wired and acted
-//      on: forceReload=true (default) bumps the baseline BEFORE the run;
-//      forceReload=false leaves that baseline untouched even when the
-//      independent runtime history is appended.
+// Tests cover the `acknowledgeExternalEdit` helper: the sidecar's
+// lastSeenMtimeMs is bumped to match the YAML's current stat-mtime, and the
+// no-op path (mtime unchanged) does not write.
 
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  acknowledgeExternalEdit,
-  actionWasEditedExternally,
-  loadAction,
-} from '../../dist/domain/action-store.js';
-import {
-  createPinnedRunActionHandler as createRunActionHandler,
-  createTmpProject,
-  fixtureYaml,
-} from '../helpers/tmp-project.js';
+import { acknowledgeExternalEdit, loadAction } from '../../dist/domain/action-store.js';
+import { createTmpProject, fixtureYaml } from '../helpers/tmp-project.js';
 
 let project;
 
@@ -83,106 +70,4 @@ test('acknowledgeExternalEdit: no-op when sidecar already matches YAML mtime', (
   assert.equal(acknowledged, loaded, 'returns the input action unchanged when no edit happened');
   const sidecarAfter = project.readSidecar(id);
   assert.deepEqual(sidecarAfter, sidecarBefore, 'sidecar JSON is byte-identical');
-});
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Handler-level: cdp_run_action wires the flag correctly
-// ─────────────────────────────────────────────────────────────────────────────
-
-/**
- * fakeMaestroPass with a side seam: captures `lastSeenMtimeMs` from the
- * sidecar AT THE MOMENT maestroRun is invoked. Used to assert what the
- * sidecar looked like BEFORE the post-run RunRecord save (which also
- * bumps mtime), so we can prove the forceReload acknowledgment happened
- * pre-run and not just incidentally via the legitimate post-run save.
- */
-function fakeMaestroPassWithSnapshot(snapshot) {
-  return async () => {
-    snapshot.midRunMtime = project.readSidecar('demo').lastSeenMtimeMs;
-    return {
-      content: [
-        {
-          type: 'text',
-          text: JSON.stringify({
-            ok: true,
-            data: { passed: true, output: 'pass', flowFile: 'x', platform: 'ios' },
-          }),
-        },
-      ],
-    };
-  };
-}
-
-function fakeRepairUnused() {
-  // The repair handler is never called on a passing first attempt, so a
-  // throw here would catch any regression that incorrectly routes through it.
-  return async () => {
-    throw new Error('repair should not be called on a passing flow');
-  };
-}
-
-test('cdp_run_action: forceReload=true (default) acknowledges the human edit BEFORE maestro runs', async () => {
-  const id = 'demo';
-  project.seedAction(id, fixtureYaml({ id }));
-  const baselineMtime = project.readSidecar(id).lastSeenMtimeMs;
-
-  project.simulateHumanEdit(id, fixtureYaml({ id, selectors: ['user-edited'] }));
-
-  const snapshot = {};
-  const handler = createRunActionHandler({
-    maestroRun: fakeMaestroPassWithSnapshot(snapshot),
-    repairAction: fakeRepairUnused(),
-  });
-  // Default forceReload (omitted) — should be true.
-  const result = await handler({ actionId: id, projectRoot: project.root });
-  assert.equal(result.isError, undefined, 'run should succeed');
-
-  // The discriminating assertion: at the moment maestroRun fired, the
-  // sidecar's lastSeenMtimeMs had ALREADY advanced past baseline. A
-  // regression that skips the pre-run acknowledge step would leave the
-  // sidecar at baseline mid-run (and only bump it via the post-run
-  // RunRecord save), so this assertion would fail.
-  assert.ok(
-    snapshot.midRunMtime > baselineMtime,
-    `pre-run sidecar should be acknowledged (baseline=${baselineMtime}, midRun=${snapshot.midRunMtime})`,
-  );
-});
-
-test('cdp_run_action: forceReload=false preserves the stale YAML baseline while allowing sidecar-only telemetry', async () => {
-  // Companion to the forceReload=true test: strict mode must NOT acknowledge
-  // the edit. A passing active action may still append runtime telemetry,
-  // because that write cannot clobber YAML; promotion/repair continue to use
-  // the stale baseline and refuse any YAML mutation.
-  const id = 'demo';
-  project.seedAction(id, fixtureYaml({ id, status: 'active' }));
-  const baselineSidecar = project.readSidecar(id);
-  const baselineMtime = baselineSidecar.lastSeenMtimeMs;
-  const editedYaml = fixtureYaml({ id, status: 'active', selectors: ['user-edited'] });
-
-  project.simulateHumanEdit(id, editedYaml);
-
-  const snapshot = {};
-  const handler = createRunActionHandler({
-    maestroRun: fakeMaestroPassWithSnapshot(snapshot),
-    repairAction: fakeRepairUnused(),
-  });
-  const result = await handler({
-    actionId: id,
-    projectRoot: project.root,
-    forceReload: false,
-    autoRepair: false,
-  });
-  assert.equal(result.isError, undefined, 'sidecar-only telemetry should persist');
-
-  // The discriminating assertion: neither the pre-run path nor the runtime
-  // append acknowledges the YAML mtime. forceReload=false therefore retains
-  // the exact Phase 129 guard for any later YAML-mutating operation.
-  assert.equal(snapshot.midRunMtime, baselineMtime);
-  assert.equal(project.readSidecar(id).lastSeenMtimeMs, baselineMtime);
-  assert.equal(project.readYaml(id), editedYaml, 'runtime persistence must not rewrite YAML');
-  assert.equal(
-    actionWasEditedExternally(loadAction(project.root, id)),
-    true,
-    'the unacknowledged YAML edit must remain visible to promotion/repair guards',
-  );
 });

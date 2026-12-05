@@ -452,7 +452,8 @@ test('delayed changes around every comparison shot withhold pixel proof', async 
         f.deps.captureScreen = async () => {
           captures++;
           const screen = option(before);
-          if ((phase === 'before' && captures === [0, 2, 5, 7][shot]) || changedDuringShot)
+          // The baseline takes no opening read of its own, so shot 1's indexed read is its closing read.
+          if ((phase === 'before' && captures === [0, 2, 4, 6][shot]) || changedDuringShot)
             change(screen);
           changedDuringShot = false;
           return screen;
@@ -487,7 +488,7 @@ test('baseline recapture binds dispatch to the final native ref map', async () =
   };
   f.deps.press = async (ref) => {
     assert.equal(ref, currentRef);
-    assert.equal(ref, '@e3');
+    assert.equal(ref, '@e2');
     f.calls.push(`press ${ref}`);
     return { ok: true, proven: false };
   };
@@ -498,7 +499,8 @@ test('baseline recapture binds dispatch to the final native ref map', async () =
 
 test('failed baseline recapture prevents dispatch even when comparison bytes are unavailable', async () => {
   const before = fixture('toggle1-before');
-  for (const failedCapture of [2, 3]) {
+  // Capture 3 is the read-back after the press.
+  for (const failedCapture of [2]) {
     const f = fake([option(before)], [undefined]);
     let captures = 0;
     f.deps.captureScreen = async () => {
@@ -512,6 +514,29 @@ test('failed baseline recapture prevents dispatch even when comparison bytes are
       false,
     );
   }
+});
+
+test('a private input first seen on the baseline closing read discards the baseline', async () => {
+  const before = fixture('toggle1-before'),
+    after = fixture('toggle1-after');
+  const f = fake([option(before)], [before, after, after]);
+  const screenshot = f.deps.comparisonScreenshot!;
+  let shown = false;
+  f.deps.comparisonScreenshot = async () => {
+    shown = true;
+    return screenshot();
+  };
+  f.deps.captureScreen = async () => {
+    const screen = option(before);
+    if (!shown) return screen;
+    const nodes: NativeNode[] = [{ ref: '@carrier', index: 1, type: 'SecureTextField' }];
+    return applyNativePrivateInputs(
+      { ...screen, elements: [...screen.elements, ...join(nodes, []).elements] },
+      nodes,
+    );
+  };
+  await expectFailure(f);
+  assert.equal(f.calls.filter((call) => call === 'pixel shot').length, 1);
 });
 
 for (const shot of [1, 2, 3]) {
@@ -528,8 +553,9 @@ for (const shot of [1, 2, 3]) {
       let overlayDuringShot = false;
       f.deps.captureScreen = async () => {
         captures++;
+        // The baseline takes no opening read of its own, so shot 1's indexed read is its closing read.
         const show =
-          (phase === 'before' && captures === [0, 2, 5, 7][shot]) ||
+          (phase === 'before' && captures === [0, 2, 4, 6][shot]) ||
           overlayDuringShot ||
           (shot === 1 && seen && !dismissed);
         overlayDuringShot = false;

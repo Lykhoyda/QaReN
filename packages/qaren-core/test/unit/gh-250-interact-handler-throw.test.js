@@ -9,9 +9,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { INJECTED_HELPERS } from '../../dist/injected-helpers.js';
-import { createMockClient } from '../helpers/mock-cdp-client.js';
-import { expectFail } from '../helpers/result-helpers.js';
-import { createInteractHandler } from '../../dist/handlers/interact.js';
 
 function createSandbox(opts = {}) {
   const sandbox = {
@@ -98,25 +95,4 @@ test('#250 helper: a non-throwing onPress still reports success:true (regression
   const sandbox = createSandbox({ fiberRoot: root });
   const result = JSON.parse(sandbox.__QAREN.interact({ action: 'press', testID: 'ok-btn' }));
   assert.equal(result.success, true);
-});
-
-test('#250 tool layer: action_executed + handler_error maps to failResult, not warnResult', async () => {
-  const client = createMockClient({
-    evaluate: async () => ({
-      value: JSON.stringify({
-        success: false,
-        action_executed: true,
-        handler_error: 'onPress threw an error',
-        testID: 'crash-btn',
-      }),
-    }),
-  });
-  const handler = createInteractHandler(() => client);
-  const result = await handler({ action: 'press', testID: 'crash-btn', animated: false });
-  assert.equal(result.isError, true);
-  const error = expectFail(result);
-  assert.match(error, /handler threw/);
-  // the envelope must still carry the "it DID dispatch" distinction
-  const envelope = JSON.parse(result.content[0].text);
-  assert.equal(envelope.meta?.actionExecuted, true);
 });

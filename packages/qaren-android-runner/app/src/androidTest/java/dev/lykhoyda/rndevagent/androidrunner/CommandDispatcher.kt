@@ -755,6 +755,7 @@ class CommandDispatcher(
             .put("enabled", node.enabled)
             .put("selected", node.selected)
             .put("visibleToUser", node.visibleToUser)
+            .put("clickable", node.clickable)
             .put("scrollable", node.scrollable)
         if (node.secure) json.put("secure", true)
         if (node.heading) json.put("heading", true)

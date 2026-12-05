@@ -83,10 +83,7 @@ export type AppFileResolution = { ok: true; appFile?: string } | { ok: false; er
 /**
  * GH#201: decide the `--app-file` value for a single flow. Returns the explicit
  * override untouched; otherwise only an iOS `clearState` flow needs one (so it
- * can reinstall after uninstall). Shared by maestro_run, maestro_test_all, and
- * runMaestroInline so all three reinstall on clearState — previously only
- * maestro_run resolved the app file, leaving the other two to hit the exact
- * uninstall-without-reinstall failure #201 fixed.
+ * can reinstall after uninstall).
  */
 export function resolveAppFileForClearState(
   platform: 'ios' | 'android',

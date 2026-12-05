@@ -978,6 +978,18 @@ Refusals before a run directory exists carry the samples in the receipt only.
 `qaren publish` does not include these samples in PR comments or descriptions.
 Sampling starts no device or service and introduces no cleanup resource.
 
+For each finite build command, the receipt records
+`outcomes["build_host_peak:<command label>"]` and the local report includes
+a `Host during <command label>` line. QaReN reads the host in-process at
+build start, every five seconds, and when the command ends. The line shows
+peak one-minute load and logical CPU count, the worst memory pressure,
+estimated seconds at warning and critical pressure, and maximum swap growth
+from the start in GiB.
+Unreadable measurements say `unavailable`. If no measurements are readable,
+the outcome is omitted. This covers iOS builds, Gradle builds in `check` and
+`pr`, and finite Expo prebuilds. The `prepare` route that runs
+`expo run:android` for build and Metro has no build peak measurement.
+
 Right after the start sample on macOS and Linux, the run checks the
 [emulator helper processes](#emulator-helper-processes). Each finding is recorded
 in `device_helpers` with `name`, `pid`, whole-percent `cpu`, `class`, `outcome`
@@ -1285,6 +1297,15 @@ The refusal lists
 each candidate without its label or value: kind, testID or `no-id`, and the
 rounded frame.
 
+For an ordinary quoted Tap that refuses on a label shared by caption text and a
+control, QaReN suggests quoting the intended control's unique testID. A
+provably passive caption is reported with the `static-text` exclusion reason.
+An ordinary target-not-found refusal for a comma-delimited quote receives the
+same advice only when a fully observed, visible label holds the quote's
+comma-separated parts as consecutive segments of a longer label, ignoring
+whitespace differences. This reporting leaves the action's candidate
+set and standard recovery in place.
+
 ### Text hidden from accessibility on iOS
 
 When a quoted Tap target is absent and interruption recovery takes no action,
@@ -1550,7 +1571,12 @@ single native application root's dimensions in points; a derived scale must
 agree on both axes. Before comparing pixels, QaReN re-finds the same target in
 the post-tap tree and requires its frame and scale to match the original baseline.
 One screenshot immediately before the first dispatch adds about 200 ms per
-eligible press; that baseline is retained across the retry. Only an otherwise
+eligible press; that baseline is retained across the retry. The screenshot
+follows the read that found the target. After it QaReN reads the tree once,
+requires the target at the same frame and scale, and sends the press on that
+read. When that read shows the target moved, no press is sent on it; when it
+shows private content that withholds screenshots, the baseline is discarded.
+Either way the screenshot was already taken. Only an otherwise
 unproven press with an unchanged screen comparison that has not passed as already
 selected takes two after-shots, 200 ms apart. After both shots, QaReN reads the
 tree again and re-finds the target;
@@ -1995,8 +2021,8 @@ keep their existing rules.
 | `STRICT_LIVE_HIT_V1` | Strict overlay presses and Fill focus |
 | `LIVE_HIT_PROBE_V1` | Read-only overlay probes and the runner generation supporting strict Fill focus |
 
-A missing required capability refuses before dispatch; reopen the device session
-to rebuild the runner. A target hit point never authorizes a drag corridor:
+A missing required capability refuses before dispatch; re-run, and if it repeats,
+update or reinstall the plugin. A target hit point never authorizes a drag corridor:
 scroll-until drags retain the static cuts required by the
 [scroll-until overlay policy](#scroll-until-overlay-policy). A zero or undersized band still refuses
 `SCROLL_BAND_TOO_SMALL`. For scroll-until, the row's `scrollBand.status`
@@ -2449,8 +2475,8 @@ all before tapping. A button that is not exposed to accessibility is never
 tapped by coordinates. Dismiss steps recognize both `Don't allow` and
 `Don’t allow`. The Android `systemAlertTap` command requires
 `SYSTEM_ALERT_TAP_V1`; the client refuses `RUNNER_COMMANDS_STALE` before
-dispatch if the active runner lacks it. Reopen the device session to rebuild
-before retrying.
+dispatch if the active runner lacks it. Re-run, and if it repeats, update or
+reinstall the plugin.
 
 Android QA reads take one live traversal of the accessibility windows instead
 of the window dump that device tools keep: an `Application` root with the
@@ -7272,6 +7298,12 @@ The receipt's `outcomes` record what each build got as
 `build_policy:<command label>`, for example
 `priority nice 10; jobs 8 (machine: 18 cores, 24 GiB); arch arm64` or
 `priority nice 10; jobs uncapped (the xcodebuild wrapper did not run); arch all (build.arch: all)`.
+Whenever QaReN runs `expo prebuild`, whether to regenerate a native
+directory or to generate an absent Android directory, it holds the machine
+build slot and records the build process group for cancellation and
+cleanup. The `build_policy:expo-prebuild` outcome shows
+`priority nice 10; jobs none`, or `priority normal; jobs none` when
+`build.priority: normal` is set.
 The dry-run command list shows the bare build commands. Nothing new is
 refused: a busy machine still builds, slower. `nice` does not bound memory,
 `-jobs` bounds build operations rather than compiler processes one for one,

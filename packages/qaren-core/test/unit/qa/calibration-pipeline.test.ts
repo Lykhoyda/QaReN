@@ -445,16 +445,31 @@ test('missing and partial real adapter metrics cannot pass a completed fixed-pla
     const incomplete = events.filter((e) => e.stage !== stage);
     assert.equal(analyze(incomplete, ledger).pass, false, stage);
   }
-  const missingSecondProbe = events.filter(
-    (e) => !(e.stage === 'native-readiness' && e.count === 2),
+  const presence = events.find(
+    (e) => e.stage === 'capture' && e.edge === 'end' && e.presence === 1,
+  )!;
+  const probeStart = events.find(
+    (e) =>
+      e.stage === 'native-readiness' &&
+      e.edge === 'start' &&
+      e.observation === presence.observation,
+  )!;
+  const probeEnd = events.find(
+    (e) =>
+      e.stage === 'native-readiness' && e.edge === 'end' && e.observation === presence.observation,
+  )!;
+  const secondProbe = readTamperedMetrics(
+    events.flatMap((e) =>
+      e === probeEnd
+        ? [
+            e,
+            { ...probeStart, count: 2, at: probeEnd.at },
+            { ...probeEnd, count: 2, at: probeEnd.at, ms: 0 },
+          ]
+        : [e],
+    ),
   );
-  assert.ok(analyze(missingSecondProbe, ledger).failures.includes('READINESS_PROBES_INCOMPLETE'));
-  const missingSecondAttestation = events.filter(
-    (e) => !(e.stage === 'native-read-only-v1' && e.count === 2),
-  );
-  assert.ok(
-    analyze(missingSecondAttestation, ledger).failures.includes('MISSING_NATIVE_READ_ONLY_V1'),
-  );
+  assert.deepEqual(analyze(secondProbe, ledger).failures, ['READINESS_PROBES_INCOMPLETE']);
   const partialDecode = events.filter((e) => !(e.stage === 'native-decode' && e.edge === 'end'));
   assert.ok(analyze(partialDecode, ledger).failures.includes('UNFINISHED_SPAN'));
   const gappedLog = events

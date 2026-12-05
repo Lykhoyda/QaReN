@@ -161,7 +161,7 @@ test('device_snapshot action=open maps the exhausted-retry failure to RN_FAST_RU
     ensureIosRunner: async () => ({
       ok: false,
       message:
-        'qaren-ios-runner did not become ready after auto-spawn (one internal retry included). Retry, or run `device_snapshot action=open appId=<your.app.id> platform=ios` to surface the build error.',
+        'qaren-ios-runner did not become ready after auto-spawn (one internal retry included). Re-run.',
     }),
     stopIosRunner: async () => {},
   });

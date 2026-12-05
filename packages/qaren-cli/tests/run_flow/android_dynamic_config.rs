@@ -55,12 +55,10 @@ fn script_prepare(
     mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
     script_fingerprint(mock, evaluation);
     if build {
-        if app.join("android").exists() {
-            mock.expect_run(PREBUILD, CmdOutput::success(""));
-        } else {
+        if !app.join("android").exists() {
             mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
-            script_android_finite_build(mock, PREBUILD, 5000, 0);
         }
+        script_android_finite_build(mock, PREBUILD, 5000, 0);
         script_android_finite_build(mock, GRADLE, 5001, 0);
     }
     script_android_launch(mock, 0);
@@ -168,6 +166,10 @@ fn dynamic_android_build_is_reused_then_a_ci_config_change_rebuilds() {
     req.runs_root = repo.join("runs-3");
     let changed = Evaluation::Hashes("aaaa", "cccc");
     let third = seed_build(&repo, &app, &req, changed, changed);
+    assert_eq!(
+        third.outcomes["build_policy:expo-prebuild"],
+        "priority nice 10; jobs none"
+    );
     let plan = third.build.unwrap();
     assert_eq!(plan.decision, BuildDecision::Clean);
     assert!(plan.regenerate_native_dir);
@@ -258,12 +260,10 @@ fn script_phone_prepare(mock: &mut MockRunner, repo: &Path, app: &Path) {
     script_android_after_borrow(mock, repo);
     mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
     script_fingerprint(mock, STABLE);
-    if app.join("android").exists() {
-        mock.expect_run(PREBUILD, CmdOutput::success(""));
-    } else {
+    if !app.join("android").exists() {
         mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
-        script_android_finite_build(mock, PREBUILD, 5000, 0);
     }
+    script_android_finite_build(mock, PREBUILD, 5000, 0);
     script_android_finite_build(mock, GRADLE_ARM64, 5001, 0);
     script_android_launch(mock, 0);
     script_android_app_tick(mock, CmdOutput::success("4242\n"));
@@ -418,4 +418,70 @@ fn dynamic_android_phone_never_reuses_an_emulator_build() {
         receipt.build.as_ref().unwrap().decision,
         BuildDecision::Reuse
     );
+}
+
+#[test]
+fn android_clean_regeneration_honours_normal_priority_and_stops_on_cancel() {
+    let (repo, app) = dynamic_app();
+    let mut req = android_request(&repo, &app);
+    seed_build(&repo, &app, &req, STABLE, STABLE);
+    assert!(app.join("android/gradlew").is_file());
+    let config = std::fs::read_to_string(&req.config_path).unwrap();
+    std::fs::write(&req.config_path, format!("{config}build:\n  priority: normal\n")).unwrap();
+
+    req.runs_root = repo.join("runs-2");
+    let changed = Evaluation::Hashes("aaaa", "cccc");
+    let mut mock = android_mock();
+    script_prepare(&mut mock, &repo, &app, changed, true);
+    script_fingerprint(&mut mock, changed);
+    script_walk(&mut mock);
+    let second = run(&mut mock, &req);
+    assert_eq!(second.result, ReceiptResult::Pass, "{}", second.to_json());
+    assert!(second.build.as_ref().unwrap().regenerate_native_dir);
+    assert_eq!(
+        second.outcomes["build_policy:expo-prebuild"],
+        "priority normal; jobs none"
+    );
+    let prebuild = mock
+        .calls
+        .iter()
+        .find(|spec| spec.label == "expo-prebuild")
+        .unwrap();
+    assert_finite_build_priority(prebuild, 0);
+    assert_eq!(mock.remaining(), 0);
+
+    req.runs_root = repo.join("runs-3");
+    let again = Evaluation::Hashes("aaaa", "dddd");
+    let mut mock = android_mock();
+    script_android_preflight(&mut mock, &repo, ONE_EMULATOR, EMULATOR);
+    mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
+    script_fingerprint(&mut mock, again);
+    mock.expect_spawn_piped(PREBUILD, 5000, "", None);
+    mock.expect_run("ps", CmdOutput::success(LSTART));
+    mock.expect_run("ps", CmdOutput::success("qaren-build"));
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n5000 5000 S\n"));
+    mock.expect_run("ps -p 5000 -o lstart=", CmdOutput::success(LSTART));
+    mock.expect_run("ps -p 5000 -o stat=", CmdOutput::success("S"));
+    mock.expect_run("lstart=", CmdOutput::success(LSTART));
+    mock.expect_run("stat=", CmdOutput::success("S"));
+    mock.expect_run("/bin/kill -TERM -- -5000", CmdOutput::success(""));
+    mock.expect_run("lstart=", CmdOutput::success(LSTART));
+    mock.expect_run("stat=", CmdOutput::success("S"));
+    mock.expect_run("/bin/kill -KILL -- -5000", CmdOutput::success(""));
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+    mock.cancel_after = Some(("-p 5000".into(), "received SIGTERM".into()));
+    let third = run(&mut mock, &req);
+    let failure = third.failure.as_ref().unwrap();
+    assert_eq!(failure.code, FailureCode::RunCancelled, "{}", third.to_json());
+    assert_eq!(failure.phase, "build");
+    assert_eq!(
+        third.outcomes["build_policy:expo-prebuild"],
+        "priority normal; jobs none"
+    );
+    assert_eq!(third.cleanup["device_lease"], "removed");
+    assert!(!req.lock_root.join("native-build-slot").exists());
+    let record = RunRecord::load(&req.runs_root, &third.run_id).unwrap();
+    assert!(record.resources.build_slot.is_none());
+    assert!(record.resources.build_process().is_none());
+    assert_eq!(mock.remaining(), 0, "{:?}", labels(&mock));
 }
