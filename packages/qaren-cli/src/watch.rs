@@ -1552,6 +1552,7 @@ mod tests {
             "build_slot",
             "deps_cache",
             "android_runner_packages",
+            "android_legacy_runner_packages",
             "usb_device_claim",
         ] {
             let root = temp_runs(&format!("unclean-{leg}"));
