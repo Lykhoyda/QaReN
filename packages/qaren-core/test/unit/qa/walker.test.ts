@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { parsePlan } from '../../../dist/qa/plan.js';
-import { join as joinScreen, type Screen } from '../../../dist/qa/screen.js';
+import { join as joinScreen, type Element, type Screen } from '../../../dist/qa/screen.js';
 import { replayBlock, runPlan, WAIT_BUDGET_MS, walkBlock } from '../../../dist/qa/walker.js';
 import { readBlock, serializeBlock, writeBlock } from '../../../dist/qa/blocks.js';
 import { createWriter, resultForWalk } from '../../../dist/qa/wire.js';
@@ -23,6 +23,7 @@ import type { ActResult, WalkerDeps } from '../../../dist/qa/walker.js';
 import type { LedgerRow } from '../../../dist/qa/ledger.js';
 import { ledgerWithoutResult } from '../../../dist/qa/ledger.js';
 import { NativeCaptureError } from '../../../dist/qa/capture.js';
+import { ResolutionError } from '../../../dist/qa/resolve.js';
 
 function screen(labels: string[], extra: Partial<Screen> = {}): Screen {
   return {
@@ -1522,4 +1523,300 @@ test('an already-set private fill latches media and leaves a value-free passing 
   assert.equal(outcome.steps[0].reason, undefined);
   assert.equal(outcome.videoPublication, 'withheld-fill');
   assert.equal(JSON.stringify(outcome).includes(value), false);
+});
+
+const markedFillScreen = (field: Element): Screen =>
+  joinScreen(
+    [
+      {
+        ref: field.ref,
+        type: 'TextField',
+        identifier: field.testID,
+        label: field.label,
+        hittable: true,
+      },
+    ],
+    [{ testID: field.testID, role: 'textinput', hostIndex: 0, inputHostIndices: [0] }],
+    'app',
+    { native: 'complete', react: 'complete' },
+    {
+      complete: true,
+      hosts: [
+        {
+          testID: field.testID,
+          role: null,
+          roleSource: 'none',
+          capabilities: { fill: true },
+          oneTimeCode: true,
+        },
+      ],
+    },
+  );
+
+for (const condition of [
+  'unchanged',
+  'marker',
+  'gone',
+  'duplicate',
+  'disabled',
+  'content',
+  'bound label',
+  'sibling placeholder',
+  'front',
+  'possible',
+] as const) {
+  test(`AI-765 handler after ${condition}`, async () => {
+    const field = fixtureElement('@code', 'Code', {
+      kind: 'input',
+      nativeKind: 'input',
+      testID: 'code',
+      label: 'Code',
+      value: '',
+    });
+    const sibling = fixtureElement('@other-input', 'Other field', {
+      kind: 'input',
+      testID: 'other-code',
+      placeholder: 'Ready',
+    });
+    const before =
+      condition === 'marker'
+        ? markedFillScreen(field)
+        : fixtureScreen(condition === 'sibling placeholder' ? [field, sibling] : [field]);
+    const retained = {
+      ...field,
+      ...(condition === 'bound label' ? { label: 'Code accepted' } : {}),
+      value: 'wrong',
+    };
+    const after = fixtureScreen(
+      condition === 'gone'
+        ? []
+        : condition === 'duplicate'
+          ? [retained, { ...retained, ref: '@other' }]
+          : condition === 'content'
+            ? [retained, fixtureElement('@sign-in', 'Signed in', { kind: 'text' })]
+            : condition === 'sibling placeholder'
+              ? [retained, { ...sibling, placeholder: 'Code accepted' }]
+              : [condition === 'disabled' ? { ...retained, disabled: true } : retained],
+    );
+    if (condition === 'front') after.front = 'dialog';
+    const f = fake([before]);
+    const sends: string[] = [];
+    let marked: true | undefined;
+    f.deps.captureScreen = async () => (sends.length ? after : before);
+    f.deps.fill = async (ref, _text, context, _private, _protect, _retype, options) => {
+      context.authorize();
+      sends.push(`fill ${ref}`);
+      marked = options?.qaSingleDelivery;
+      return {
+        ok: false,
+        proven: false,
+        mutation: condition === 'possible' ? 'possible' : 'observed',
+        evidence: 'mismatch',
+        error: 'TEXT_ENTRY_UNVERIFIED: wrong retained value',
+      };
+    };
+    f.deps.setByHandler = async (id, _text, context) => {
+      context.authorize();
+      sends.push(`setter ${id}`);
+      return { ok: true, proven: true };
+    };
+    const outcome = await walkBlock(block('1. Fill "code" with "synthetic"'), f.deps);
+    assert.deepEqual(
+      sends,
+      condition === 'unchanged' ? ['fill @code', 'setter code'] : ['fill @code'],
+    );
+    assert.equal(outcome.block.outcome, condition === 'unchanged' ? 'pass' : 'fail');
+    assert.equal(
+      outcome.failure?.subreason,
+      condition === 'unchanged' ? undefined : 'fill-delivery-unverified',
+    );
+    assert.equal(marked, condition === 'marker' ? true : undefined);
+  });
+}
+
+for (const changed of [false, true]) {
+  test(`AI-765 unmarked Android leaves the existing none retry unchanged: ${changed}`, async () => {
+    const field = fixtureElement('@code', 'Code', {
+      kind: 'input',
+      nativeKind: 'input',
+      testID: 'code',
+    });
+    const initial = fixtureScreen([field]);
+    const after = changed
+      ? fixtureScreen([field, fixtureElement('@accepted', 'Accepted', { kind: 'text' })])
+      : initial;
+    const f = fake([initial]);
+    f.deps.platform = 'android';
+    const sends: string[] = [];
+    f.deps.captureScreen = async () => (sends.length ? after : initial);
+    f.deps.fill = async (ref, _text, context, _private, _protect, _retype, options) => {
+      context.authorize();
+      assert.equal(options?.qaSingleDelivery, undefined);
+      sends.push(ref);
+      if (sends.length > 1) return { ok: true, proven: true };
+      return {
+        ok: false,
+        proven: false,
+        mutation: 'none',
+        error: 'TEXT_ENTRY_UNVERIFIED: unchanged',
+      };
+    };
+    const result = await walkBlock(block('1. Fill "code" with "synthetic"'), f.deps);
+    assert.equal(result.block.outcome, 'pass');
+    assert.deepEqual(sends, ['@code', '@code']);
+    assert.equal(result.failure, undefined);
+  });
+}
+
+for (const typedCaptureFailure of [true, false]) {
+  test(`AI-765 possible delivery blocks recovery and preserves capture guidance: ${typedCaptureFailure}`, async () => {
+    const field = fixtureElement('@code', 'Code', { kind: 'input', testID: 'code' });
+    const mainScreen = markedFillScreen(field);
+    const f = fake([mainScreen]);
+    let delivered = false;
+    let interrupted = false;
+    let dismissals = 0;
+    f.deps.fill = async (_ref, _text, context) => {
+      context.authorize();
+      delivered = true;
+      return {
+        ok: false,
+        proven: false,
+        mutation: 'possible',
+        error: 'TEXT_ENTRY_UNVERIFIED: unproved',
+      };
+    };
+    f.deps.captureScreen = async () => {
+      if (!delivered) return mainScreen;
+      if (!interrupted) {
+        interrupted = true;
+        if (typedCaptureFailure) throw new NativeCaptureError();
+        throw new ResolutionError({
+          refuse: 'SYSTEM_DIALOG_INTERRUPTED',
+          reason: 'dialog in front',
+        });
+      }
+      return dismissals === 0 ? screen(["Don't Allow", 'Allow'], { front: 'dialog' }) : mainScreen;
+    };
+    f.deps.hideDevMenu = async () => ({ ok: false, proven: false });
+    f.deps.dialog = async (_action, context) => {
+      context?.authorize();
+      dismissals++;
+      return { ok: true, proven: true };
+    };
+    const plan = block('1. Fill "code" with "synthetic"\n');
+    const result = await runPlan([plan], f.deps);
+    assert.equal(dismissals, 0);
+    assert.equal(result.failure?.subreason, 'fill-delivery-unverified');
+    assert.equal(result.verdict, typedCaptureFailure ? 'REFUSED' : 'FAIL');
+    if (typedCaptureFailure) assert.equal(result.code, 'NATIVE_CAPTURE_UNAVAILABLE');
+    assert.deepEqual(
+      result.steps.map((row) => row.attempt),
+      [1],
+    );
+  });
+}
+
+test('AI-765 separate authored fills each get their own delivery', async () => {
+  const field = fixtureElement('@code', 'Code', { kind: 'input', testID: 'code' });
+  const f = fake([markedFillScreen(field)]);
+  let deliveries = 0;
+  f.deps.fill = async (_ref, _text, context) => {
+    context.authorize();
+    deliveries++;
+    return { ok: true, proven: true };
+  };
+  const result = await walkBlock(
+    block('1. Fill "code" with "first"\n2. Fill "code" with "second"\n'),
+    f.deps,
+  );
+  assert.equal(result.block.outcome, 'pass');
+  assert.equal(deliveries, 2);
+});
+
+test('AI-765 saved Fill selector miss only permits re-walk before a possible delivery', async () => {
+  const plan = block('### Code entry\n1. Fill "code" with "synthetic"');
+  const serialized = serializeBlock(
+    plan,
+    [
+      {
+        block: plan.slug,
+        line: 2,
+        text: plan.items[0].raw,
+        attempt: 1,
+        kind: 'step',
+        resolvedBy: 'exact',
+        outcome: 'pass',
+        t: 0,
+        selector: { id: 'code' },
+      },
+    ],
+    { appId: 'com.example.test', platform: 'ios' },
+  );
+  assert.ok('yaml' in serialized);
+  const stored = readBlock(serialized.yaml);
+  assert.ok(!('invalid' in stored));
+  const replay = replayBlock(plan, stored);
+  const run = (deps: WalkerDeps) =>
+    walkBlock(replay, deps, 0, [], undefined, undefined, { mode: 'replay' });
+
+  const missing = fake([fixtureScreen([])]);
+  assert.equal((await run(missing.deps)).miss, 2);
+  assert.ok(!missing.calls.some((call) => call.startsWith('fill ')));
+
+  const field = fixtureElement('@code', 'Code', { kind: 'input', testID: 'code' });
+  const found = fake([markedFillScreen(field)]);
+  let deliveries = 0;
+  found.deps.fill = async (_ref, _text, context) => {
+    context.authorize();
+    deliveries++;
+    // Omitted mutation evidence still leaves a possible value delivery.
+    return { ok: false, proven: false, error: 'TEXT_ENTRY_UNVERIFIED: unproved' };
+  };
+  const initialCapture = found.deps.captureScreen;
+  found.deps.captureScreen = async (...args) => {
+    if (deliveries > 0)
+      throw new ResolutionError({ refuse: 'REPLAY_SELECTOR', reason: 'input gone' });
+    return initialCapture(...args);
+  };
+  const outcome = await run(found.deps);
+  assert.equal(deliveries, 1);
+  assert.equal(outcome.miss, undefined);
+  assert.equal(outcome.failure?.subreason, 'fill-delivery-unverified');
+  assert.deepEqual(
+    outcome.rows.map((row) => row.outcome),
+    ['fail'],
+  );
+});
+
+test('AI-765 a same-ID non-input host cannot mark the bound native field', async () => {
+  const view = joinScreen(
+    [{ ref: '@code', type: 'android.widget.EditText', identifier: 'code', hittable: true }],
+    [{ testID: 'code', role: 'button', hostIndex: 0 }],
+    'app',
+    { native: 'complete', react: 'complete' },
+    {
+      complete: true,
+      hosts: [
+        {
+          testID: 'code',
+          role: null,
+          roleSource: 'none',
+          capabilities: { press: true },
+          oneTimeCode: true,
+        },
+      ],
+    },
+  );
+  const f = fake([view]);
+  let sends = 0;
+  f.deps.fill = async (_ref, _text, context, _private, _protect, _retype, options) => {
+    context.authorize();
+    sends++;
+    assert.equal(options?.qaSingleDelivery, undefined);
+    return { ok: true, proven: true };
+  };
+  const result = await walkBlock(block('1. Fill "code" with "synthetic"'), f.deps);
+  assert.equal(result.block.outcome, 'pass');
+  assert.equal(sends, 1);
 });

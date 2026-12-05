@@ -401,12 +401,15 @@ const RUNNER_NOT_SELECTED: [&str; 5] = [
     "not selected: cleanup and a fresh qaren prepare; a new qaren check or qaren pr starts the plan from its first step and can repeat an action that already took effect",
 ];
 
+pub(crate) const FILL_DELIVERY_UNVERIFIED: &str = "fill-delivery-unverified";
+
 // The fixed words for the reason of a step that ended ACTION_OUTCOME_UNCERTAIN; None for any other subreason.
 pub(crate) fn uncertain_words(subreason: &str) -> Option<&'static str> {
     Some(match subreason {
         "keyboard-visible" => "The device runner refused the tap because of the on-screen keyboard",
         "alert-blocked" => "An app alert was open over the gesture point and the device runner did not perform the drag",
         "dispatch-unconfirmed" => "QaReN could not confirm the outcome of the action",
+        FILL_DELIVERY_UNVERIFIED => "QaReN could not verify text entry and the value may have been delivered",
         "context-unverified" => "QaReN could no longer validate the dispatch context after the action was authorized",
         "deadline-expired" => "The time allowed for the action ran out after it was authorized",
         "scroll-unverified" => "A scroll towards the target was not confirmed and the capture after it could not be used",

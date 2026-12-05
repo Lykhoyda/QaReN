@@ -6,6 +6,7 @@ const { _setActiveSessionForTest, _setRunAgentDeviceForTest, markSnapshotDirty }
   await import('../../dist/agent-device-wrapper.js');
 const { performFocusedFill } = await import('../../dist/handlers/device-interact.js');
 const { updateRefMapFromFlat, clearRefMap } = await import('../../dist/fast-runner-ref-map.js');
+const { QaDispatchContext } = await import('../../dist/domain/qa-dispatch.js');
 const { okResult, failResult } = await import('../../dist/utils.js');
 
 const WRAPPER_ONLY = [
@@ -33,12 +34,15 @@ async function run(
     clearReply?: { value?: string; error?: string };
     warmLost?: boolean;
     sendTiming?: boolean;
+    qa?: boolean;
+    marked?: boolean;
   } = {},
 ): Promise<{ env: any; dispatched: string[][]; clears: number[]; raw: string[][] }> {
   _setActiveSessionForTest({ platform: 'ios', deviceId: 'TEST-DEVICE', appId: 'com.test' });
   clearRefMap();
   markSnapshotDirty();
   updateRefMapFromFlat(WRAPPER_ONLY as never, { snapshotGeneration: 7, keyboardVisible: true });
+  const qaContext = options.qa ? new QaDispatchContext(30_000, () => 1) : undefined;
   const requested = options.text ?? 'real@example.test';
   const dispatched: string[][] = [];
   const raw: string[][] = [];
@@ -67,6 +71,7 @@ async function run(
       if (cliArgs[0] !== 'fill') return okResult({ nodes: WRAPPER_ONLY });
       if (opts.focusedProof && !(await opts.focusedProof()))
         return failResult('Focus proof refused', 'NO_TEXT_INPUT_TARGET', { mutation: 'none' });
+      qaContext?.authorize();
       const typed = cliArgs[2];
       raw.push(cliArgs.slice(2));
       if (options.mutation) {
@@ -150,6 +155,8 @@ async function run(
         skipFinalValidation: true,
         clearFirst: options.clearFirst ?? true,
         privateValue: options.privateValue,
+        qaContext,
+        ...(options.marked ? { qaSingleDelivery: true } : {}),
       },
       client,
     );
@@ -354,6 +361,46 @@ for (const afterRecovery of [TEXT, 'real @example.test', 'old' + TEXT]) {
     }
   });
 }
+
+for (const marked of [false, true]) {
+  test(`AI-765 focused QA retained prefix replay with marker ${marked}`, async () => {
+    const { env, dispatched, clears, raw } = await run(
+      { value: 'old', focused: true },
+      {
+        qa: true,
+        marked,
+        after: [
+          { value: 'old' + TEXT, focused: true },
+          { value: TEXT, focused: true },
+        ],
+      },
+    );
+    assert.deepEqual(dispatched, marked ? [[TEXT]] : [[TEXT], [TEXT]]);
+    assert.deepEqual(clears, marked ? [3] : [3, ('old' + TEXT).length]);
+    const delivery = [[TEXT[0]], [TEXT.slice(1)]];
+    assert.deepEqual(raw, marked ? delivery : [...delivery, ...delivery]);
+    assert.equal(env.ok, !marked);
+    if (marked) {
+      assert.equal(env.code, 'TEXT_ENTRY_UNVERIFIED');
+      assert.equal(env.meta.mutation, 'observed');
+    } else assert.equal(env.meta.verify, 'exact');
+  });
+}
+
+test('AI-765 marked focused clear refusal attests zero value sends', async () => {
+  const { env, dispatched, clears } = await run(
+    { value: 'old', focused: true },
+    {
+      qa: true,
+      marked: true,
+      clearReply: { value: JSON.stringify({ cleared: false, reason: 'unfocused' }) },
+    },
+  );
+  assert.equal(env.code, 'TEXT_ENTRY_UNVERIFIED');
+  assert.equal(env.meta.mutation, 'none');
+  assert.deepEqual(clears, [3]);
+  assert.deepEqual(dispatched, []);
+});
 
 test('retained-prefix recovery refuses when intended-field focus is lost', async () => {
   const { env, dispatched } = await run(

@@ -588,7 +588,11 @@ for (const code of ['KEYBOARD_RELAYOUT_REQUIRED', 'KEYBOARD_OCCLUDED', 'KEYBOARD
   });
 }
 
-function androidRunner(reply: (body: Record<string, unknown>) => unknown, health = () => {}) {
+function androidRunner(
+  reply: (body: Record<string, unknown>) => unknown,
+  health = () => {},
+  fillCapable = false,
+) {
   _setAndroidRunnerStateForTest({
     schemaVersion: 1,
     hostPort: 12345,
@@ -601,6 +605,10 @@ function androidRunner(reply: (body: Record<string, unknown>) => unknown, health
   });
   const sends: string[] = [];
   androidFetch(async (url, init) => {
+    assert.equal(
+      new Headers(init?.headers).get('authorization'),
+      `Bearer ${'test-capability'.repeat(3)}`,
+    );
     if (String(url).endsWith('/health')) {
       health();
       return Response.json({
@@ -608,7 +616,11 @@ function androidRunner(reply: (body: Record<string, unknown>) => unknown, health
         protocolVersion: RUNNER_PROTOCOL_VERSION,
         runnerVersion: getPluginVersion(),
         commands: REQUIRED_ANDROID_COMMANDS,
-        capabilities: [...REQUIRED_ANDROID_FEATURES, 'QA_READ_ONLY_V1'],
+        capabilities: [
+          ...REQUIRED_ANDROID_FEATURES,
+          'QA_READ_ONLY_V1',
+          ...(fillCapable ? ['QA_FILL_SINGLE_DELIVERY_V1'] : []),
+        ],
       });
     }
     const body = JSON.parse(String(init?.body));
@@ -616,6 +628,108 @@ function androidRunner(reply: (body: Record<string, unknown>) => unknown, health
     return Response.json(reply(body));
   });
   return sends;
+}
+
+for (const command of ['type', 'fill'] as const) {
+  test(`AI-765 Android QA ${command} requires authenticated one-delivery capability`, async () => {
+    const refusedContext = new QaDispatchContext(10, () => 1);
+    let healthProbes = 0;
+    const stale = androidRunner(
+      () => ({ ok: true }),
+      () => healthProbes++,
+    );
+    const refused = await runAndroid({
+      command,
+      text: 'synthetic',
+      qaContext: refusedContext,
+      qaSingleDelivery: true,
+    });
+    const envelope = JSON.parse(refused.content[0].text);
+    assert.equal(envelope.code, 'RUNNER_COMMANDS_STALE');
+    assert.equal(envelope.meta.mutation, 'none');
+    assert.equal(envelope.meta.dispatched, false);
+    assert.equal(healthProbes, 1);
+    assert.deepEqual(stale, []);
+    assert.equal(refusedContext.authorizations, 0);
+    await runAndroid({ command: 'verifyInput', qaContext: refusedContext });
+    await runAndroid({ command: 'back', qaContext: refusedContext });
+    await runAndroid({ command, text: 'synthetic' });
+    assert.deepEqual(stale, ['verifyInput', 'back', command]);
+    assert.equal(refusedContext.authorizations, 1);
+
+    const sent: Record<string, unknown>[] = [];
+    androidRunner(
+      (body) => {
+        sent.push(body);
+        return { ok: true, data: {} };
+      },
+      undefined,
+      true,
+    );
+    const context = new QaDispatchContext(10, () => 1);
+    await runAndroid({ command, text: 'synthetic', qaContext: context, qaSingleDelivery: true });
+    await runAndroid({ command: 'verifyInput', qaContext: context });
+    await runAndroid({ command: 'back', qaContext: context });
+    await runAndroid({ command, text: 'synthetic' });
+    assert.deepEqual(
+      sent.map((body) => [body.command, body.qaSingleDelivery]),
+      [
+        [command, true],
+        ['verifyInput', undefined],
+        ['back', undefined],
+        [command, undefined],
+      ],
+    );
+    assert.equal(context.authorizations, 2);
+  });
+}
+
+for (const command of ['type', 'fill'] as const) {
+  test(`AI-765 unmarked Android QA ${command} sends the legacy request to an old runner`, async () => {
+    const posted: Record<string, unknown>[] = [];
+    androidRunner((body) => {
+      posted.push(body);
+      return { ok: true, data: {} };
+    });
+    const context = new QaDispatchContext(10, () => 1);
+    const targetBounds = { x: 10, y: 30, width: 100, height: 40 };
+    await runAndroid({
+      command,
+      qaContext: context,
+      deviceId: 'qa-device',
+      bundleId: 'qa.app',
+      text: 'synthetic',
+      x: 60,
+      y: 50,
+      snapshotGeneration: 7,
+      snapshotNodeIndex: 2,
+      snapshotIdentifier: 'code',
+      snapshotElementType: 'android.widget.EditText',
+      targetBounds,
+      focusX: 60,
+      focusY: 50,
+      operationToken: 'op-ai765-unmarked',
+    });
+    assert.equal(context.authorizations, 1);
+    assert.equal(posted.length, 1);
+    const { commandId, ...body } = posted[0];
+    assert.equal(typeof commandId, 'string');
+    assert.deepEqual(body, {
+      command,
+      appBundleId: 'qa.app',
+      text: 'synthetic',
+      x: 60,
+      y: 50,
+      snapshotGeneration: 7,
+      snapshotNodeIndex: 2,
+      snapshotIdentifier: 'code',
+      snapshotElementType: 'android.widget.EditText',
+      targetBounds,
+      focusX: 60,
+      focusY: 50,
+      operationToken: 'op-ai765-unmarked',
+    });
+  });
 }
 
 test('native keyboard identity invalidation survives the actual press handler', async () => {

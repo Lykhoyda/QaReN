@@ -4105,6 +4105,22 @@ fn plan_step_failure(ledger: Option<&core::LedgerFailure>) -> Failure {
     failure
 }
 
+fn fill_delivery_uncertain(failure: &Failure) -> bool {
+    failure.step.is_some()
+        && failure.subreason.as_deref() == Some(crate::failure::FILL_DELIVERY_UNVERIFIED)
+}
+
+fn step_uncertainty(failure: &Failure) -> Option<&'static str> {
+    if failure.code == FailureCode::PlanStepFailed || fill_delivery_uncertain(failure) {
+        failure
+            .subreason
+            .as_deref()
+            .and_then(crate::failure::uncertain_words)
+    } else {
+        None
+    }
+}
+
 // Forward target diagnostics while preserving the failure code and matching repeats.
 fn walk_failure(
     cli: Option<Failure>,
@@ -4141,17 +4157,17 @@ fn walk_failure(
         failure = failure.with_recovery(RecoveryReason::PreviousPlanPress);
     }
     // A step that ended uncertain says why in front of its usual next action.
-    let uncertain = if failure.code == FailureCode::PlanStepFailed {
-        failure
-            .subreason
-            .as_deref()
-            .and_then(crate::failure::uncertain_words)
-    } else {
-        None
-    };
+    let uncertain = step_uncertainty(&failure);
     if let Some(words) = uncertain {
-        failure.next_action =
-            OutputText::from_output(&format!("{words}; {}", failure.next_action.as_str()));
+        if fill_delivery_uncertain(&failure) {
+            let review = crate::failure::UNCERTAIN_REVIEW;
+            let stop = crate::failure::UNCERTAIN_STOP;
+            failure.next_action = OutputText::from_output(&format!("{words}; {review} {stop}"));
+            failure.suggestion = None;
+        } else {
+            failure.next_action =
+                OutputText::from_output(&format!("{words}; {}", failure.next_action.as_str()));
+        }
     }
     // Before the repeat note, which wraps the next action rather than replacing it.
     if installed_app
@@ -4265,14 +4281,10 @@ fn cleanup_step(run_id: &str, owed: &Owed, action: Option<crate::failure::Recove
 // The one final writer of an uncertain step's next actions and recovery; it runs after every other receipt rule.
 fn settle_uncertain(receipt: &mut Receipt, owed: &Owed) {
     use crate::failure::{Recovery, RecoveryAction, RecoveryRung};
-    let Some(failure) = receipt
-        .failure
-        .as_mut()
-        .filter(|f| f.code == FailureCode::PlanStepFailed)
-    else {
+    let Some(failure) = receipt.failure.as_mut() else {
         return;
     };
-    let Some(words) = failure.subreason.as_deref().and_then(crate::failure::uncertain_words) else {
+    let Some(words) = step_uncertainty(failure) else {
         return;
     };
     let run_id = receipt.run_id.as_str();

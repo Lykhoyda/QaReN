@@ -1752,6 +1752,7 @@ one of the fixed reasons below.
 | `keyboard-visible` | the iOS runner refused a tap because of the keyboard | The device runner refused the tap because of the on-screen keyboard |
 | `alert-blocked` | the iOS runner refused a drag with `APP_ALERT_INTERRUPTION` and mutation `none` | An app alert was open over the gesture point and the device runner did not perform the drag |
 | `dispatch-unconfirmed` | any other send whose outcome was not confirmed: a runner timeout or transport error, an unconfirmed drag or alert tap, a Maestro flow that threw | QaReN could not confirm the outcome of the action |
+| `fill-delivery-unverified` | a Fill may have delivered its value and its text entry is unverified; QaReN sends no further delivery | QaReN could not verify text entry and the value may have been delivered |
 | `context-unverified` | the dispatch context could no longer be validated after the action was authorized | QaReN could no longer validate the dispatch context after the action was authorized |
 | `deadline-expired` | the action's deadline passed after it was authorized | The time allowed for the action ran out after it was authorized |
 | `scroll-unverified` | a scroll towards the target was not confirmed and the capture after it was unusable | A scroll towards the target was not confirmed and the capture after it could not be used |
@@ -1762,7 +1763,9 @@ one of the fixed reasons below.
 | `unknown` | no classified reason; any other value is recorded as `unknown` | QaReN recorded no classified reason for the uncertain outcome |
 
 The first refusal of an action decides the reason; a cancellation keeps
-`RUN_CANCELLED`. On Android, `keyboard-visible` and `alert-blocked` do not
+`RUN_CANCELLED`. `fill-delivery-unverified` can also mark a Fill step that failed
+`TEXT_ENTRY_UNVERIFIED` or a typed core refusal (`CORE_REFUSED`); the final
+receipt rules below apply to it in each case. On Android, `keyboard-visible` and `alert-blocked` do not
 occur. No input value, screen label or app text reaches the word, its
 explanation or a diagnostic that carries the reason; existing fields such as
 `failure.screen` keep their own masking rules. When the final receipt's failure is this `PLAN_STEP_FAILED`, it keeps that
@@ -1773,7 +1776,8 @@ final state. Both next actions start with the explanation and `; ` (subject to
 [input value masking](#input-value-masking), like any receipt text) and go on
 in complete sentences. Nothing in them comes from the app or the plan: a ledger
 `suggestion` stays in `failure.suggestion` and is not repeated in them
-(`report.md` still shows it as a suggested plan edit).
+(`report.md` still shows it as a suggested plan edit), except that
+`fill-delivery-unverified` drops it.
 
 | Final state | After the explanation | `recovery` |
 | --- | --- | --- |
@@ -1807,8 +1811,11 @@ wait for their owner. `check --installed-app` adds no sentence to these
 failures. Such a failure is not matched as a repeat. `run.json` keeps the
 walk's failure as recorded before these final rules: the explanation followed
 by the usual re-run advice, or by the ledger suggestion when there is one; no
-recovery; and (since this change) no `--installed-app` sentence. `ledger.json`
-carries the word when the CLI persists the core's step-failure ledger.
+recovery; and (since this change) no `--installed-app` sentence. For
+`fill-delivery-unverified`, evidence review without repeating the action replaces
+the stored rerun advice or ledger suggestion. If the effect remains unresolved,
+leave the outcome unresolved and stop. `ledger.json` carries the word when the
+CLI persists the core's step-failure ledger.
 
 Limits: a CLI-owned failure that supersedes the walk failure, a cancellation
 that arrives late, and a ledger the CLI writes itself (as for a cancellation
@@ -2152,7 +2159,8 @@ before filling it, or fill a visible field instead. At dispatch, the runner
 requires one exact identifier match in a complete accessibility traversal and
 rechecks the input's class, frame, app package, enabled/editable state and focus.
 It replaces text with `ACTION_SET_TEXT`; rejection refuses without a keyevent
-fallback. The ordinary read-back verification rules above still apply. This
+fallback. A marked field's unchanged read is unverified and keeps the bound
+readback. The ordinary read-back verification rules above still apply. This
 requires runner capability `FOCUSED_HIDDEN_INPUT_V1`; an older runner is stale.
 The exception does not make the input visible evidence for Tap or checks, and
 does not apply to phrase Fill targets or genuinely off-screen inputs; an
@@ -2237,7 +2245,7 @@ settles, the remaining text is not sent and the refusal reports a possible mutat
 After typing, an exact controlled non-secure value verifies the fill. Readable
 mismatches, including dropped characters and app formatting such as `123456`
 becoming `123 456`, remain honestly unverified. Only a proven retained prefix from
-the prior value followed by the requested text permits one bounded clear-and-retype,
+the prior value followed by the requested text on an unmarked field permits one bounded clear-and-retype,
 with the same focus and empty-state proofs. A retained prefix after that recovery
 fails with `TEXT_ENTRY_UNVERIFIED`; other mismatches remain unverified. Unreadable
 final values also remain unverified. SECRET non-secure runtime inputs instead
@@ -2311,12 +2319,13 @@ for example `Fill "name" with input NAME (secret) (always retype)`. It combines 
 a label written within the target stays part of that target under the existing grammar.
 Saved blocks retain `(always retype)`, including login replay.
 
-When rung 1 or 2 refuses with `TEXT_ENTRY_UNVERIFIED` and a mutation of `none` or
-`observed` (never `possible`), iOS steps once to rung 3 inside a 2-minute budget from the
-step's start. The step needs the input's testID, a fresh capture that has not lost the
-target (a natively visible target must still be on screen; a hidden input must still
-resolve by its testID in the app, or the step sets nothing), and a controlled non-secure
-editable input; secure and disabled fields never reach it. Rung 3 uses the
+When rung 1 or 2 refuses with `TEXT_ENTRY_UNVERIFIED`, iOS can step once to rung
+3 inside a 2-minute budget from the step's start. The step needs the input's
+testID and a fresh capture. If the first route confirms that no value was sent,
+the setter may deliver it first under its existing binding and editability
+checks. After an observed entry, the step-up requires a uniquely retained,
+enabled target and unchanged content with the app in front. A possible outcome
+withholds the step-up. Rung 3 uses the
 same exact verification: a private or readable mismatch after it fails the step without a
 further handler attempt. A rung 3 refused without mutation leaves the original typing
 result and method standing, with the value-free `FILL_HANDLER_REFUSED` qualifier.
@@ -2332,6 +2341,21 @@ blocks. An unreadable handler result never establishes the final value: focused-
 fallback rows describe it as set through the change handler with `UNVERIFIED_FILL`,
 retaining `FILL_SET_BY_HANDLER` unless labelled `(any method)`. The label does not make
 an unverified result proof. Android has no rung 3 yet.
+
+A Fill with a readable one-time-code marker delivers the value once across
+eligible routes. QaReN reads `textContentType="oneTimeCode"`, `autoComplete="sms-otp"`
+or `autoComplete="one-time-code"` from the bound React host before delivery. A
+native-only binding, including installed-only iOS, counts as unmarked. Marked
+Android Fill requires `QA_FILL_SINGLE_DELIVERY_V1` on the active runner. If
+`RUNNER_COMMANDS_STALE` refuses before text is sent, pair matching QaReN core
+and Android runner builds, then run the check again.
+
+An unmarked field can receive the value twice through iOS focused
+clear-and-retype or Android keyevents after an unchanged accessibility read,
+even when the screen changes. QaReN withholds the iOS handler step-up when its
+existing read shows that the app may have consumed the value. When a possibly
+delivered Fill ends with `fill-delivery-unverified`, review the available run
+evidence without repeating the action and stop if the outcome remains unresolved.
 
 ### Plan checks and screen evidence
 

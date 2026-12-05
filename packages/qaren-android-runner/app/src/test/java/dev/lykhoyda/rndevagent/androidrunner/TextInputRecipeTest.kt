@@ -12,6 +12,14 @@ import org.junit.Test
 class TextInputRecipeTest {
 
     @Test
+    fun qaUnchangedReadDoesNotAuthorizeAnotherDelivery() {
+        assertEquals(
+            TextInputRecipe.SetTextOutcome.UNVERIFIED,
+            TextInputRecipe.classifySetText("123456", before = "prior", after = "prior", singleDelivery = true),
+        )
+    }
+
+    @Test
     fun setTextExactReadBackIsAccepted() {
         assertEquals(
             SetTextOutcome.ACCEPTED,

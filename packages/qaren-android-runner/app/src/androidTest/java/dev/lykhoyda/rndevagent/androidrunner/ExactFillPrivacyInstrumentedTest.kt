@@ -94,6 +94,64 @@ class ExactFillPrivacyInstrumentedTest {
         )
     }
 
+    @Test
+    fun unmarkedFillFollowsAnUnchangedAccessibilityReadWithKeyevents() {
+        assertCountedFill(singleDelivery = false)
+    }
+
+    @Test
+    fun markedFillDoesNotFollowAnUnchangedAccessibilityReadWithKeyevents() {
+        assertCountedFill(singleDelivery = true)
+    }
+
+    @Test
+    fun unmarkedFillKeepsKeyeventsAfterAChangedScreen() {
+        assertCountedFill(singleDelivery = false, changed = true)
+    }
+
+    @Test
+    fun countedWitnessStartsAtZeroAndRequiresInspection() {
+        val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        launchFixture(
+            ExactFillPrivacyFixtureActivity.COUNTED_OTP_IDENTIFIER,
+            ExactFillPrivacyFixtureActivity.LAYOUT_COUNTED_OTP,
+        )
+        assertFalse(device.hasObject(By.desc("rn-fill-accessibility-sends:0")))
+        device.findObject(By.desc(ExactFillPrivacyFixtureActivity.COUNTED_INSPECT)).click()
+        assertTrue(device.wait(Until.hasObject(By.desc("rn-fill-accessibility-sends:0")), 10_000))
+        assertTrue(device.wait(Until.hasObject(By.desc("rn-fill-keyevent-sends:0")), 10_000))
+    }
+
+    private fun assertCountedFill(singleDelivery: Boolean, changed: Boolean = false) {
+        val identifier = ExactFillPrivacyFixtureActivity.COUNTED_OTP_IDENTIFIER
+        val value = "123456"
+        val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        launchFixture(
+            identifier,
+            if (changed) ExactFillPrivacyFixtureActivity.LAYOUT_COUNTED_OTP_CHANGED
+            else ExactFillPrivacyFixtureActivity.LAYOUT_COUNTED_OTP,
+        )
+        assertFalse(device.hasObject(By.desc("rn-fill-accessibility-sends:0")))
+        val token = "op-counted-otp-" + singleDelivery
+        val result = dispatchFill(identifier, value, token, singleDelivery)
+        assertTrue(result.optBoolean("ok"))
+        val status = if (changed) ExactFillPrivacyFixtureActivity.COUNTED_STATUS_ACCEPTED
+        else ExactFillPrivacyFixtureActivity.COUNTED_STATUS_READY
+        assertTrue(device.wait(Until.hasObject(By.desc(status)), 10_000))
+        val keyeventCount = if (singleDelivery) 0 else 1
+        assertFalse(device.hasObject(By.desc("rn-fill-accessibility-sends:1")))
+        assertFalse(device.hasObject(By.desc("rn-fill-keyevent-sends:" + keyeventCount)))
+        val data = result.getJSONObject("data")
+        assertEquals(if (singleDelivery) "setText" else "keyevents", data.getString("method"))
+        assertEquals(if (singleDelivery) "mismatch" else "exact", verifyVerdict(dispatchVerify(value, token)))
+        assertEquals("target-lost", verifyVerdict(dispatchVerify(value, "foreign-counted-token")))
+        device.findObject(By.desc(ExactFillPrivacyFixtureActivity.COUNTED_INSPECT)).click()
+        assertTrue(device.wait(Until.hasObject(By.desc("rn-fill-accessibility-sends:1")), 10_000))
+        assertTrue(
+            device.wait(Until.hasObject(By.desc("rn-fill-keyevent-sends:" + keyeventCount)), 10_000),
+        )
+    }
+
     // A snapshot taken while a filled field sits off screen must not log the
     // off-screen node's text.
     @Test
@@ -172,7 +230,12 @@ class ExactFillPrivacyInstrumentedTest {
         CommandDispatcher(InstrumentationRegistry.getInstrumentation())
     }
 
-    private fun dispatchFill(identifier: String, text: String, operationToken: String): JSONObject {
+    private fun dispatchFill(
+        identifier: String,
+        text: String,
+        operationToken: String,
+        qaSingleDelivery: Boolean = false,
+    ): JSONObject {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val device = UiDevice.getInstance(instrumentation)
         val field = device.findObject(By.desc(identifier))
@@ -193,7 +256,8 @@ class ExactFillPrivacyInstrumentedTest {
                         .put("width", bounds.width())
                         .put("height", bounds.height()),
                 )
-                .put("operationToken", operationToken),
+                .put("operationToken", operationToken)
+                .apply { if (qaSingleDelivery) put("qaSingleDelivery", true) },
         )
     }
 

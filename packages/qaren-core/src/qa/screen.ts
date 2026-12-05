@@ -442,6 +442,7 @@ export interface ReactHostObservation {
   disabled?: true;
   readOnly?: true;
   hidden?: true;
+  oneTimeCode?: true;
   // Touch facts for the React hit test: absent pointerEvents is auto and absent zIndex is 0.
   pointerEvents?: (typeof POINTER_EVENTS)[number];
   zIndex?: number;
@@ -484,7 +485,7 @@ export function validateReactHostEvidence(value: unknown): ReactHostEvidence | u
       ['testID', 'nativeID'].some(
         (key) => host[key] !== undefined && typeof host[key] !== 'string',
       ) ||
-      ['disabled', 'readOnly', 'hidden'].some(
+      ['disabled', 'readOnly', 'hidden', 'oneTimeCode'].some(
         (key) => host[key] !== undefined && host[key] !== true,
       ) ||
       (host.pointerEvents !== undefined &&
@@ -504,6 +505,7 @@ export function validateReactHostEvidence(value: unknown): ReactHostEvidence | u
       ...(host.disabled === true ? { disabled: true } : {}),
       ...(host.readOnly === true ? { readOnly: true } : {}),
       ...(host.hidden === true ? { hidden: true as const } : {}),
+      ...(host.oneTimeCode === true ? { oneTimeCode: true } : {}),
       ...(host.pointerEvents !== undefined
         ? { pointerEvents: host.pointerEvents as (typeof POINTER_EVENTS)[number] }
         : {}),
@@ -1291,8 +1293,10 @@ export function join(
           (entry.placeholder === undefined || nonEmpty(entry.placeholder) === placeholder)
         );
       })
-    )
+    ) {
       unnamed[0].placeholder = placeholder;
+      reactEntryHosts.set(unnamed[0], { host: hostIndex, inputs: [hostIndex] });
+    }
   }
   for (const [index, label] of androidDescendantLabels(
     nodes,
@@ -1943,6 +1947,49 @@ function behindAlertRows(screen: Screen): { rows: string[]; overlay: Set<string>
       ancestorsOf(e).some((a) => keyboards.has(a)),
   );
   return { rows: labelled.map(row), overlay: new Set(overlay.map(row)) };
+}
+
+// Compare content in both directions. The bound input's value and the keyboard
+// are expected to change during a Fill. Other text stays in memory.
+export function fillScreenContent(screen: Screen, input?: Element): string {
+  return JSON.stringify(
+    screen.elements
+      .filter(
+        (e) =>
+          !applications.has(e) &&
+          !windows.has(e) &&
+          !keyboards.has(e) &&
+          !ancestorsOf(e).some((ancestor) => keyboards.has(ancestor)),
+      )
+      .flatMap((e) => {
+        if (e === input) {
+          const label = nativeLabelMayBeValue(e) ? undefined : e.label;
+          return label === undefined && e.placeholder === undefined
+            ? []
+            : [JSON.stringify(['input-label', label ?? null, e.placeholder ?? null])];
+        }
+        if (
+          e.label === undefined &&
+          e.testID === undefined &&
+          e.value === undefined &&
+          e.placeholder === undefined &&
+          !['button', 'input', 'switch', 'link', 'cell'].includes(e.kind)
+        )
+          return [];
+        return [
+          JSON.stringify([
+            e.kind,
+            e.secure && nativeLabelMayBeValue(e) ? null : (e.label ?? null),
+            e.testID ?? null,
+            e.secure ? null : (e.value ?? null),
+            e.placeholder ?? null,
+            e.disabled || e.semantic?.disabled === true,
+            e.selected === true,
+          ]),
+        ];
+      })
+      .sort(),
+  );
 }
 
 // What an alert or sheet press did to the native content behind it, without hittability.

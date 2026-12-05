@@ -113,6 +113,19 @@ class FocusedHiddenInputInstrumentedTest {
         assertEquals(listOf(""), inputTexts(hidden))
     }
 
+    @Test
+    fun aQaHiddenInputThatIgnoresSetTextKeepsOnlyTheOriginalVerificationToken() {
+        launch(FocusedHiddenInputFixtureActivity.MODE_REJECTING)
+        val target = nodes(qaSnapshot(), hidden).single()
+        val token = "op-qa-rejecting"
+        val result = dispatcher.dispatch(fill(target, "1234", token).put("qaSingleDelivery", true))
+        assertTrue(result.optBoolean("ok"))
+        assertEquals("unverified", result.getJSONObject("data").getString("setTextOutcome"))
+        assertEquals("mismatch", dispatcher.dispatch(verify("1234", token)).getJSONObject("data").getString("verifyVerdict"))
+        assertEquals("target-lost", dispatcher.dispatch(verify("1234", "op-other")).getJSONObject("data").getString("verifyVerdict"))
+        assertEquals(listOf(""), inputTexts(hidden))
+    }
+
     private fun launch(mode: String) {
         checkNotNull(dispatcher) // before the fixture launches, so the window list is enabled
         val intent = Intent()

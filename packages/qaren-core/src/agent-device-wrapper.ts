@@ -746,6 +746,7 @@ function decorateExactTargetAndroid(
   if (exact.focusWaitMs !== undefined) android.focusWaitMs = exact.focusWaitMs;
   if (exact.secure !== undefined) android.secureInput = exact.secure;
   if (exact.operationToken !== undefined) android.operationToken = exact.operationToken;
+  if (exact.qaSingleDelivery) android.qaSingleDelivery = true;
   return null;
 }
 
@@ -1873,6 +1874,7 @@ export async function healStaleRef(
 }
 
 export interface ExactTargetOpts {
+  qaSingleDelivery?: true;
   /** @ref of the bound input node (current generation). */
   inputRef: string;
   /** Declared focus-tap point — the wrapper center for Pressable-wrapped inputs. */

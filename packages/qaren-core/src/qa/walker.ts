@@ -60,6 +60,10 @@ import {
   type VisibilityBlockerDiagnostic,
   screenSignature,
   alertPressEffect,
+  fillScreenContent,
+  associatedHostOf,
+  reactEntryHostsOf,
+  reactInputHostOf,
   insideAlert,
   elementFrame,
   elementViewport,
@@ -369,7 +373,7 @@ export interface WalkerDeps {
     privateValue?: boolean,
     onPrivateInput?: () => void,
     alwaysRetype?: boolean,
-    options?: { requireLiveHit?: true; placeholder?: string },
+    options?: { requireLiveHit?: true; placeholder?: string; qaSingleDelivery?: true },
   ): Promise<ActResult>;
   // iOS only: type, proven only by a matching React read-back; testID identifies the pre-dispatch focus veto.
   typeFocused?(
@@ -381,6 +385,7 @@ export interface WalkerDeps {
     privateValue?: boolean,
     onPrivateInput?: () => void,
     alwaysRetype?: boolean,
+    qaSingleDelivery?: true,
   ): Promise<ActResult>;
   // iOS only: two exact enabled React reads before a focus tap; no dispatch context.
   fillAlreadySet?(
@@ -530,11 +535,12 @@ const insideKeyboard = (facts: Readonly<CentreCoverageDiagnostic> | null) =>
   facts?.branch === 'keyboard';
 
 // Strict focus and an unnamed input's placeholder identity travel together; nothing when neither applies.
-const fillOptions = (strict: boolean, placeholder: string | undefined) =>
-  strict || placeholder
+const fillOptions = (strict: boolean, placeholder: string | undefined, qaSingleDelivery?: true) =>
+  strict || placeholder || qaSingleDelivery
     ? {
         ...(strict ? { requireLiveHit: true as const } : {}),
         ...(placeholder ? { placeholder } : {}),
+        ...(qaSingleDelivery ? { qaSingleDelivery } : {}),
       }
     : undefined;
 
@@ -953,6 +959,9 @@ async function walkBlockScoped(
   let fillMethod: FillMethod | undefined;
   let fillMismatch: EntryMismatch | undefined;
   let keyboardCleared: LedgerRow['keyboardCleared'];
+  let fillSingleDelivery: boolean | undefined;
+  let fillMayHaveDelivered = false;
+  let fillStepUpWithheld = false;
   let fillHandlerAttempted = false;
   let fillHandlerRefused = false;
   let itemStartedAt = 0;
@@ -1645,10 +1654,15 @@ async function walkBlockScoped(
     send: (context: QaDispatchContext) => Promise<ActResult>,
     deadline = Infinity,
     owner: 'step' | 'recovery' = 'step',
+    singleDelivery?: true,
   ): Promise<ActResult> => {
     const plannedPress = item.kind === 'press' && kind === 'press' && owner === 'step';
     if (plannedPress && pressMayHaveActed)
       throw new QaDispatchError('ACTION_OUTCOME_UNCERTAIN', 'dispatch-unconfirmed');
+    const plannedFill =
+      item.kind === 'fill' && owner === 'step' && (kind === 'fill' || kind === 'type');
+    if (plannedFill && fillMayHaveDelivered)
+      throw new QaDispatchError('ACTION_OUTCOME_UNCERTAIN', 'fill-delivery-unverified');
     const preparedAt = deps.timing ? deps.now() : 0;
     dispatchStarted = deps.timing ? preparedAt : undefined;
     metric('mutation', observation, { edge: 'start' });
@@ -1693,6 +1707,23 @@ async function walkBlockScoped(
       if (result.entryMismatch) fillMismatch = result.entryMismatch;
       context.assertComplete();
       if (plannedPress && pressDisposition(result) !== 'none') pressMayHaveActed = true;
+      if (plannedFill) {
+        const mayHaveDelivered = result.ok
+          ? !(result.proven && result.method === 'already-set' && context.authorizations === 0)
+          : result.mutation !== 'none';
+        if (mayHaveDelivered) {
+          fillSingleDelivery ??= singleDelivery === true;
+          if (fillSingleDelivery) fillMayHaveDelivered = true;
+        } else if (
+          deps.platform === 'android' &&
+          singleDelivery !== true &&
+          result.mutation === 'none' &&
+          context.authorizations > 0
+        ) {
+          // A legacy Android equality refusal can follow a value delivery.
+          fillSingleDelivery ??= false;
+        }
+      }
       const resultCode = result.error?.split(':', 1)[0];
       diagnostic(
         item,
@@ -1719,6 +1750,10 @@ async function walkBlockScoped(
     } catch (error) {
       if (plannedPress && context.authorizations > 0 && !context.refusedBeforeMutation)
         pressMayHaveActed = true;
+      if (plannedFill && context.authorizations > 0 && !context.refusedBeforeMutation) {
+        fillSingleDelivery ??= singleDelivery === true;
+        if (fillSingleDelivery) fillMayHaveDelivered = true;
+      }
       if (isAbort(error)) throw error;
       if (context.refusal || error instanceof QaDispatchError) {
         const refusal = context.refusal ?? (error as QaDispatchError);
@@ -2534,6 +2569,11 @@ async function walkBlockScoped(
     outcome.failure && subreason
       ? { ...outcome, failure: { ...outcome.failure, subreason } }
       : outcome;
+  const withFillUncertainty = (outcome: WalkOutcome): WalkOutcome => {
+    if (!outcome.failure) return outcome;
+    const { suggestion: _suggestion, ...failure } = outcome.failure;
+    return withSubreason({ ...outcome, failure }, 'fill-delivery-unverified');
+  };
   // A nested failure's fixed advice the outer failure carries when it has none of its own.
   const withSuggestion = (outcome: WalkOutcome, suggestion?: string): WalkOutcome =>
     outcome.failure && suggestion && !outcome.failure.suggestion
@@ -2862,32 +2902,136 @@ async function walkBlockScoped(
         : entry.caseNormalized
           ? { caseNormalized: { chars: entry.caseNormalized.chars } }
           : {};
-  // Fill ladder: one automatic step to rung 3 after a typing refusal that left the field in a known state.
+  const singleDeliveryForFill = (
+    screen: Screen,
+    identity?: string,
+    target?: Element,
+  ): true | undefined => {
+    if (fillSingleDelivery !== undefined) return fillSingleDelivery || undefined;
+    // The chosen mode belongs to this attempt until mutate proves a value may have been sent.
+    const inventory = screen.reactHostEvidence;
+    const hosts = inventory?.hosts ?? [];
+    const entry = target && reactEntryHostsOf(target);
+    const inputIndex = target && (reactInputHostOf(target) ?? associatedHostOf(target));
+    const associated =
+      entry?.inputs.length === 1
+        ? hosts[entry.inputs[0]]
+        : inputIndex !== undefined
+          ? hosts[inputIndex]
+          : undefined;
+    // The focused routes already bind a React oracle by this exact identity.
+    const oracleHosts =
+      identity !== undefined && (!target || !isNativeInput(target))
+        ? hosts.filter(
+            (host) =>
+              host.capabilities.fill === true &&
+              (host.testID === identity || host.nativeID === identity),
+          )
+        : [];
+    const bound =
+      associated &&
+      (identity === undefined ||
+        (associated.testID === undefined && associated.nativeID === undefined) ||
+        associated.testID === identity ||
+        associated.nativeID === identity)
+        ? associated
+        : oracleHosts.length === 1
+          ? oracleHosts[0]
+          : undefined;
+    return (
+      (inventory?.complete === true &&
+        bound?.capabilities.fill === true &&
+        bound.oneTimeCode === true) ||
+      undefined
+    );
+  };
+  const enabledFillTarget = (element: Element) =>
+    !element.disabled && element.semantic?.disabled !== true;
+  const retainedFillTarget = (screen: Screen, identity: string, original?: Element) => {
+    const evidence = screen.reactHostEvidence;
+    const hosts = evidence?.hosts.filter(
+      (host) => host.testID === identity || host.nativeID === identity,
+    );
+    if ((hosts?.length ?? 0) > 1 || hosts?.some((h) => h.hidden || h.disabled || h.readOnly))
+      return undefined;
+    const fields = screen.elements.filter((e) => e.testID === identity);
+    if (fields.length > 1 || fields.some((e) => !enabledFillTarget(e))) return undefined;
+    const nativeOrJoinedField = fields[0]?.kind === 'input' ? fields[0] : undefined;
+    const reactField =
+      evidence?.complete === true && hosts?.length === 1 && hosts[0].capabilities.fill === true;
+    if (!original) return nativeOrJoinedField ?? (reactField ? null : undefined);
+    const matches = screen.elements.filter((e) => e.testID === original.testID);
+    if (
+      matches.length !== 1 ||
+      !sameIdentity(matches[0], original) ||
+      !enabledFillTarget(matches[0])
+    )
+      return undefined;
+    if (!isNativeInput(original) && !nativeOrJoinedField && !reactField) return undefined;
+    return matches[0];
+  };
+
+  // After a proved no-send the change handler may still deliver the first value.
   const stepUpFill = async (
     item: Item & { kind: 'fill' },
     failure: ActResult,
     testID: string | undefined,
+    before: Screen,
+    original: Element | undefined,
     present: (screen: Screen) => boolean,
   ): Promise<ActResult | undefined> => {
     const deadline = itemStartedAt + FILL_LADDER_BUDGET_MS;
     if (
+      fillMayHaveDelivered ||
       fillHandlerAttempted ||
       !deps.setByHandler ||
       !testID ||
       failure.ok ||
       failure.ambiguous ||
       !failure.error?.startsWith('TEXT_ENTRY_UNVERIFIED') ||
-      (failure.mutation !== 'none' && failure.mutation !== 'observed') ||
+      (failure.mutation !== 'none' &&
+        failure.mutation !== 'observed' &&
+        failure.mutation !== 'possible') ||
       deps.now() >= deadline
     )
       return undefined;
+    if (failure.mutation === 'possible') {
+      fillStepUpWithheld = true;
+      return undefined;
+    }
     const fresh = await settledCapture(item);
     usable(fresh, item);
-    if (!present(fresh.screen)) return undefined;
-    secretFill(
-      item,
-      fresh.screen.elements.find((element) => element.testID === testID),
-    );
+    if (failure.mutation === 'observed') {
+      const rebound = retainedFillTarget(fresh.screen, testID, original);
+      const editable = (screen: Screen) =>
+        screen.elements.find((e) => e.kind === 'input' && e.testID === testID);
+      if (
+        fresh.screen.front !== 'app' ||
+        rebound === undefined ||
+        fillScreenContent(before, editable(before)) !==
+          fillScreenContent(fresh.screen, editable(fresh.screen))
+      ) {
+        fillStepUpWithheld = true;
+        return undefined;
+      }
+    }
+    try {
+      if (!present(fresh.screen)) {
+        fillStepUpWithheld = failure.mutation === 'observed';
+        return undefined;
+      }
+    } catch (error) {
+      if (
+        failure.mutation !== 'observed' ||
+        !(error instanceof ResolutionError) ||
+        error.code !== 'TARGET_AMBIGUOUS'
+      )
+        throw error;
+      fillStepUpWithheld = true;
+      return undefined;
+    }
+    const target = fresh.screen.elements.find((element) => element.testID === testID);
+    secretFill(item, target);
     try {
       const result = await mutate(
         item,
@@ -2900,6 +3044,8 @@ async function walkBlockScoped(
           );
         },
         deadline,
+        'step',
+        singleDeliveryForFill(fresh.screen, testID, target),
       );
       deps.note?.(
         `fill-ladder ${JSON.stringify({ v: 1, line: item.line, from: failure.method ?? 'keyboard', to: 'set-handler', ok: result.ok, mutation: result.mutation ?? null })}`,
@@ -2914,6 +3060,20 @@ async function walkBlockScoped(
       if (error instanceof EvidenceExpired) return undefined;
       throw error;
     }
+  };
+  const finishUnverifiedFill = (
+    item: Item & { kind: 'fill' },
+    attempt: number,
+    result: ActResult,
+    screen: Screen,
+    shot?: string,
+    ref?: string,
+  ): WalkOutcome => {
+    const reason =
+      !result.error || result.error.startsWith('TEXT_ENTRY_UNVERIFIED:')
+        ? 'TEXT_ENTRY_UNVERIFIED: QaReN could not verify text entry. The value may have been delivered. QaReN will not try another delivery.'
+        : `${result.error}. QaReN will not try another delivery.`;
+    return withFillUncertainty(failed(item, attempt, reason, screen, shot, ref));
   };
   const methodQualifier = (item: Item & { kind: 'fill' }): string | undefined =>
     fillMethod === 'set-handler' && !item.anyMethod
@@ -3223,20 +3383,29 @@ async function walkBlockScoped(
         `the keyboard was already up and focus on "${quoted}" is not proven`,
         after.screen,
       );
+    const singleDelivery = singleDeliveryForFill(after.screen, again.oracleTestID, again.element);
     let entry: ActResult;
     currentInputs()?.expectEcho(again.element.testID ?? again.oracleTestID, item.input);
     try {
-      entry = await mutate(item, after, 'type', (context) =>
-        deps.typeFocused!(
-          again.element.ref,
-          fillText(item),
-          again.oracleTestID,
-          context,
-          proofMode,
-          secretFill(item, again.element),
-          () => promoteFill(item, again.element.testID ?? again.oracleTestID),
-          item.alwaysRetype,
-        ),
+      entry = await mutate(
+        item,
+        after,
+        'type',
+        (context) =>
+          deps.typeFocused!(
+            again.element.ref,
+            fillText(item),
+            again.oracleTestID,
+            context,
+            proofMode,
+            secretFill(item, again.element),
+            () => promoteFill(item, again.element.testID ?? again.oracleTestID),
+            item.alwaysRetype,
+            singleDelivery,
+          ),
+        undefined,
+        'step',
+        singleDelivery,
       );
     } catch (error) {
       if (isAbort(error)) throw error;
@@ -3250,8 +3419,12 @@ async function walkBlockScoped(
         item,
         entry,
         again.oracleTestID,
+        after.screen,
+        again.element,
         (screen) => bindFillIdentity(item, screen, again.oracleTestID) !== undefined,
       )) ?? entry;
+    if (!entry.ok && (fillMayHaveDelivered || fillStepUpWithheld))
+      return finishUnverifiedFill(item, attempt, entry, after.screen);
     if (!entry.ok)
       return refuse(
         `${entry.error ?? 'typing was not dispatched'}; typing after tapping "${quoted}" was not retried`,
@@ -3300,20 +3473,29 @@ async function walkBlockScoped(
     privacy.concealFallback(fillText(item), false, quoted);
     recordMediaLatch(privacy, sequence, deps, line);
     if (item.input === undefined) privateFills.push(item.line);
+    const singleDelivery = singleDeliveryForFill(before.screen, quoted);
     let entry: ActResult;
     currentInputs()?.expectEcho(quoted, item.input);
     try {
-      entry = await mutate(item, before, 'type', (context) =>
-        deps.typeFocused!(
-          quoted,
-          fillText(item),
-          quoted,
-          context,
-          true,
-          secretFill(item),
-          () => promoteFill(item, quoted),
-          item.alwaysRetype,
-        ),
+      entry = await mutate(
+        item,
+        before,
+        'type',
+        (context) =>
+          deps.typeFocused!(
+            quoted,
+            fillText(item),
+            quoted,
+            context,
+            true,
+            secretFill(item),
+            () => promoteFill(item, quoted),
+            item.alwaysRetype,
+            singleDelivery,
+          ),
+        undefined,
+        'step',
+        singleDelivery,
       );
     } catch (error) {
       if (isAbort(error)) throw error;
@@ -3333,11 +3515,15 @@ async function walkBlockScoped(
         item,
         entry,
         quoted,
+        before.screen,
+        undefined,
         (screen) =>
           !screen.elements.some(
             (e) => e.testID === quoted && (e.secure || e.semantic?.disabled === true),
           ),
       )) ?? entry;
+    if (!entry.ok && (fillMayHaveDelivered || fillStepUpWithheld))
+      return finishUnverifiedFill(item, attempt, entry, before.screen);
     if (!entry.ok)
       return failed(
         item,
@@ -3558,6 +3744,7 @@ async function walkBlockScoped(
     until?: number,
     proof?: InterruptionProof,
   ): Promise<'retry' | 'accepted' | WalkOutcome | undefined> => {
+    if (item.kind === 'fill' && fillMayHaveDelivered) return undefined;
     const first = recovered.get(item);
     if (opts.recover === false || !deps.hideDevMenu) return undefined;
     recovered.set(item, null);
@@ -4489,6 +4676,9 @@ async function walkBlockScoped(
     itemAuthorizations = sequence.authorizations ?? 0;
     stepDispatched = false;
     itemDispatched = false;
+    fillSingleDelivery = undefined;
+    fillMayHaveDelivered = false;
+    fillStepUpWithheld = false;
     fillMethod = undefined;
     fillMismatch = undefined;
     keyboardCleared = undefined;
@@ -6504,54 +6694,68 @@ async function walkBlockScoped(
                   break;
                 }
               }
-              act = await mutate(item, before, item.kind, async (context) => {
-                if (item.kind === 'press') {
-                  pressBase = before.screen;
-                  pressSelector =
-                    exactSelector(item.target) ?? (element ? elementSelector(element) : undefined);
-                  pressDispatch = pressRecord(before.screen, element);
-                  if (androidClearance) {
-                    if (androidClearance !== before)
-                      throw new QaDispatchError('ACTION_CONTEXT_CHANGED');
-                    return deps.press(ref!, context, {
-                      deferKeyboardDismissal: true,
-                      requireExactAndroid: true,
-                    });
+              const singleDelivery =
+                item.kind === 'fill'
+                  ? singleDeliveryForFill(before.screen, undefined, element)
+                  : undefined;
+              act = await mutate(
+                item,
+                before,
+                item.kind,
+                async (context) => {
+                  if (item.kind === 'press') {
+                    pressBase = before.screen;
+                    pressSelector =
+                      exactSelector(item.target) ??
+                      (element ? elementSelector(element) : undefined);
+                    pressDispatch = pressRecord(before.screen, element);
+                    if (androidClearance) {
+                      if (androidClearance !== before)
+                        throw new QaDispatchError('ACTION_CONTEXT_CHANGED');
+                      return deps.press(ref!, context, {
+                        deferKeyboardDismissal: true,
+                        requireExactAndroid: true,
+                      });
+                    }
+                    return liveHit
+                      ? deps.press(ref!, context, { requireLiveHit: true })
+                      : item.target.quoted !== undefined &&
+                          deps.platform === 'ios' &&
+                          deps.dismissKeyboard
+                        ? deps.press(ref!, context, { deferKeyboardDismissal: true })
+                        : deps.press(ref!, context);
                   }
-                  return liveHit
-                    ? deps.press(ref!, context, { requireLiveHit: true })
-                    : item.target.quoted !== undefined &&
-                        deps.platform === 'ios' &&
-                        deps.dismissKeyboard
-                      ? deps.press(ref!, context, { deferKeyboardDismissal: true })
-                      : deps.press(ref!, context);
-                }
-                return item.kind === 'fill'
-                  ? deps.fill(
-                      ref!,
-                      fillText(item),
-                      context,
-                      secretFill(item),
-                      () => promoteFill(item, element?.testID),
-                      item.alwaysRetype,
-                      fillOptions(
-                        strictFillFocus,
-                        element && !element.testID && !element.label
-                          ? element.placeholder
-                          : undefined,
-                      ),
-                    )
-                  : item.kind === 'scroll'
-                    ? deps.scroll(
-                        item.direction,
+                  return item.kind === 'fill'
+                    ? deps.fill(
+                        ref!,
+                        fillText(item),
                         context,
-                        plainBand?.distance,
-                        plainBand?.container ? plainBand.band : undefined,
+                        secretFill(item),
+                        () => promoteFill(item, element?.testID),
+                        item.alwaysRetype,
+                        fillOptions(
+                          strictFillFocus,
+                          element && !element.testID && !element.label
+                            ? element.placeholder
+                            : undefined,
+                          singleDelivery,
+                        ),
                       )
-                    : item.kind === 'back'
-                      ? deps.back(context)
-                      : deps.dialog(item.action, context);
-              });
+                    : item.kind === 'scroll'
+                      ? deps.scroll(
+                          item.direction,
+                          context,
+                          plainBand?.distance,
+                          plainBand?.container ? plainBand.band : undefined,
+                        )
+                      : item.kind === 'back'
+                        ? deps.back(context)
+                        : deps.dialog(item.action, context);
+                },
+                undefined,
+                'step',
+                singleDelivery,
+              );
               if (item.kind === 'press') {
                 pressAct = act;
                 pressNeedsReadback =
@@ -6580,7 +6784,20 @@ async function walkBlockScoped(
                   break;
                 }
               }
-              if (item.kind === 'fill') fillMethod = act.method ?? 'keyboard';
+              if (item.kind === 'fill') {
+                fillMethod = act.method ?? 'keyboard';
+                if (
+                  singleDelivery &&
+                  !act.ok &&
+                  act.mutation === 'none' &&
+                  act.error?.startsWith('RUNNER_COMMANDS_STALE:')
+                ) {
+                  return withSuggestion(
+                    failed(item, attempt, act.error, before.screen, undefined, ref),
+                    'Use matching QaReN core and Android runner builds, then run the check again.',
+                  );
+                }
+              }
               if (
                 strictFillFocus &&
                 !act.ok &&
@@ -6648,6 +6865,9 @@ async function walkBlockScoped(
                   false,
                   'TARGET_AMBIGUOUS',
                 );
+                if (item.kind === 'fill' && fillMayHaveDelivered) {
+                  outcome = withFillUncertainty(outcome);
+                }
                 break;
               }
               if (
@@ -7038,6 +7258,8 @@ async function walkBlockScoped(
                 item,
                 act!,
                 target?.testID,
+                before.screen,
+                target,
                 (screen) =>
                   target !== undefined && screen.elements.some((e) => sameIdentity(e, target)),
               )) ?? act!;
@@ -7202,6 +7424,10 @@ async function walkBlockScoped(
               shot,
               ref,
             );
+            break;
+          }
+          if (item.kind === 'fill' && (fillMayHaveDelivered || fillStepUpWithheld)) {
+            outcome = finishUnverifiedFill(item, attempt, act!, after.screen, shot, ref);
             break;
           }
           if (item.kind === 'fill' && act!.mutation !== 'none') {
@@ -7550,8 +7776,9 @@ async function walkBlockScoped(
         }
         // The runner answered (or was not asked): the deferred result stands, emitted only now.
         if (error instanceof RunnerQuestion) return error.answer();
-        if (error instanceof RenderError)
-          return failed(
+        const fillUncertain = item.kind === 'fill' && fillMayHaveDelivered;
+        if (error instanceof RenderError) {
+          const outcome = failed(
             item,
             currentAttempt,
             error.message,
@@ -7561,6 +7788,8 @@ async function walkBlockScoped(
             false,
             false,
           );
+          return fillUncertain ? withFillUncertainty(outcome) : outcome;
+        }
         if (
           error instanceof NativeSnapshotIncomplete ||
           error instanceof PrivateInputCaptureError ||
@@ -7596,7 +7825,11 @@ async function walkBlockScoped(
             rows,
             ...(privateFills.length ? { privateFills } : {}),
             ...(recoveries ? { recoveries } : {}),
-            failure: { step: item.line, seen: safe.message },
+            failure: {
+              step: item.line,
+              seen: safe.message,
+              ...(fillUncertain ? { subreason: 'fill-delivery-unverified' } : {}),
+            },
             refusal: { code: safe.code, message: safe.message },
           };
         }
@@ -7631,6 +7864,7 @@ async function walkBlockScoped(
         const miss =
           replay &&
           !mutationStarted &&
+          !fillUncertain &&
           !pressTerminal &&
           item.kind !== 'check' &&
           error instanceof ResolutionError &&
@@ -7737,10 +7971,11 @@ async function walkBlockScoped(
           interruptions.get(item.line)?.provenance !== 'ownership'
         )
           caughtOutcome.failure.suggestion = QUOTED_TAP_UNIQUE_ID;
+        const terminal = fillUncertain ? withFillUncertainty(caughtOutcome) : caughtOutcome;
         return {
           ...(error instanceof ResolutionError && error.missing
-            ? judged(caughtOutcome, tapWaitEnded ? (newest ?? latest) : latest)
-            : caughtOutcome),
+            ? judged(terminal, tapWaitEnded ? (newest ?? latest) : latest)
+            : terminal),
           ...(refusal || resolutionRefusal ? { refusal: refusal ?? resolutionRefusal } : {}),
         };
       }
