@@ -4412,6 +4412,12 @@ fn repeat_of(runs_root: &Path, record: &RunRecord, failure: &Failure) -> Option<
 
 fn repeat_note(failure: &Failure, repeat: &Repeat) -> String {
     let next = failure.next_action.as_str();
+    if failure.subreason.as_deref() == Some("app-alert-in-front") {
+        return format!(
+            "{next} The same failure was recorded in run {}.",
+            repeat.previous_run_id
+        );
+    }
     if failure.subreason.as_deref() == Some("evidence-incomplete") {
         return format!(
             "{next}; the same failure was recorded in run {}",
@@ -5398,6 +5404,40 @@ mod last_screen_tests {
         seen.suggestion = None;
         seen.subreason = Some(subreason.into());
         seen
+    }
+
+    #[test]
+    fn app_alert_wait_preserves_its_retry_condition_on_a_repeat() {
+        let next = "QaReN can retry the Wait once the app closes its alert and the target is visible.";
+        let seen: core::LedgerFailure = serde_json::from_value(json!({
+            "step": 2,
+            "seen": "a native alert from the app is in front",
+            "subreason": "app-alert-in-front",
+            "suggestion": next,
+        }))
+        .unwrap();
+        let failure = step_failure(&seen);
+        assert_eq!(failure.code, FailureCode::PlanStepFailed);
+        assert_eq!(failure.subreason.as_deref(), Some("app-alert-in-front"));
+        assert_eq!(failure.next_action.as_str(), next);
+        assert_eq!(failure.detail.as_str(), "line 2: a native alert from the app is in front");
+        assert!(failure.screen.is_none());
+        let wire = serde_json::to_value(&failure).unwrap();
+        assert_eq!(wire["code"], "PLAN_STEP_FAILED");
+        assert_eq!(wire["subreason"], "app-alert-in-front");
+        assert_eq!(wire["next_action"], next);
+        let repeat = Repeat {
+            previous_run_id: "check-20261030T080000Z".into(),
+            count: 1,
+            same_recorded_revision: true,
+        };
+        assert_eq!(
+            repeat_note(&failure, &repeat),
+            format!(
+                "{next} The same failure was recorded in run {}.",
+                repeat.previous_run_id
+            )
+        );
     }
 
     #[test]

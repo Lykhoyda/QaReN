@@ -286,6 +286,77 @@ class QaHierarchyTest {
         assertFalse(out.nodes[0].scrollable)
     }
 
+    private fun appAlert(
+        panelOwner: String = app,
+        buttonId: String = "android:id/button2",
+        owner: String = app,
+        focused: Boolean = true,
+    ) = RawWindow(
+        19, WindowKind.APPLICATION, 12, owner, Bounds(80, 900, 1000, 1500),
+        node(
+            "android.widget.FrameLayout",
+            packageName = owner,
+            children = listOf(node(
+                "android.widget.LinearLayout", viewId = "$panelOwner:id/parentPanel", packageName = owner,
+                children = listOf(node(
+                    "android.widget.LinearLayout", viewId = "$panelOwner:id/buttonPanel", packageName = owner,
+                    children = listOf(node(
+                        "android.widget.Button", text = "Keep editing", viewId = buttonId, packageName = owner,
+                    )),
+                )),
+            )),
+        ),
+        focused = focused,
+    )
+
+    @Test fun anAppAlertMarksItsWindowAndPreservesLegacyNodes() {
+        val behind = appWindow(node("ActivityBehind"))
+        val alert = appAlert()
+        val out = QaHierarchy.assemble(listOf(behind, alert), app, display)
+        val unmarked = QaHierarchy.assemble(listOf(behind, alert.copy(focused = false)), app, display)
+        assertEquals(out.nodes, unmarked.nodes)
+        assertTrue(out.nodes.any { it.type == "ActivityBehind" })
+        assertEquals(3, out.appAlertWindowIndex)
+        assertEquals("Window", out.nodes[out.appAlertWindowIndex!!].type)
+        assertEquals(alert.id, out.nodes[out.appAlertWindowIndex!!].windowId)
+        assertFalse(out.eligible)
+        val sole = QaHierarchy.assemble(listOf(alert), app, display)
+        assertEquals(1, sole.appAlertWindowIndex)
+        assertTrue(sole.eligible)
+        val platform = QaHierarchy.assemble(listOf(appAlert(panelOwner = "android")), app, display)
+        assertEquals(1, platform.appAlertWindowIndex)
+    }
+
+    @Test fun appAlertConfirmationRequiresTheSameWindowAndCurrentProof() {
+        val alert = appAlert()
+        fun snapshot(window: RawWindow) = QaHierarchy.assemble(listOf(window), app, display)
+        val before = snapshot(alert)
+        assertEquals(1, QaHierarchy.confirmedAppAlertWindow(before, snapshot(alert)))
+        assertNull(QaHierarchy.confirmedAppAlertWindow(before, snapshot(alert.copy(focused = false))))
+        assertNull(QaHierarchy.confirmedAppAlertWindow(before, snapshot(alert.copy(id = 83))))
+    }
+
+    @Test fun normalPanelsAndForegroundForeignAlertsKeepTheirOwnRoutes() {
+        val behind = appWindow(node("ActivityBehind"))
+        val notAnAlert = appAlert(buttonId = "$app:id/button2")
+        assertNull(QaHierarchy.assemble(listOf(behind, notAnAlert), app, display).appAlertWindowIndex)
+        for (window in listOf(
+            appAlert(focused = false),
+            appAlert(panelOwner = "other.package"),
+            appAlert().copy(layer = behind.layer),
+        )) {
+            assertNull(QaHierarchy.assemble(listOf(behind, window), app, display).appAlertWindowIndex)
+        }
+        val foreign = permissionDialog(button("Allow")).copy(layer = 15)
+        assertEquals(
+            "Alert",
+            QaHierarchy.assemble(listOf(behind, appAlert(), foreign), app, display).nodes.first().type,
+        )
+        assertEquals("NO_SYSTEM_DIALOG", refusal(QaHierarchy.dialogMatch(
+            QaHierarchy.front(listOf(behind, appAlert()), app), listOf("Keep editing"), QaHierarchy.SYSTEM_DIALOG_OWNERS,
+        )))
+    }
+
     private val permissions = "com.google.android.permissioncontroller"
 
     private fun permissionDialog(vararg buttons: RawNode, id: Int = 5, owner: String = permissions) = RawWindow(
