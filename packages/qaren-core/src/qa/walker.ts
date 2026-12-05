@@ -236,6 +236,7 @@ import { renderReason, segments, type Reason } from './untrusted.js';
 import type { RunnerRecovery } from './runner-recovery.js';
 import { NativeSnapshotIncomplete, PrivateInputCaptureError } from './private-input.js';
 import {
+  appAlertProven,
   AppProcessGoneError,
   CaptureDeadline,
   emitCaptureDiagnostics,
@@ -495,6 +496,9 @@ interface Observation {
 // The Fill ladder steps to rung 3 only inside this budget from the item's start.
 const FILL_LADDER_BUDGET_MS = 120_000;
 const ITEM_DEADLINE_EXCEEDED = 'VISIBILITY_UNSURE: ITEM_DEADLINE_EXCEEDED';
+const APP_ALERT_SEEN = 'a native alert from the app is in front';
+const APP_ALERT_NEXT =
+  'QaReN can retry the Wait once the app closes its alert and the target is visible.';
 const KEYBOARD_DISMISSED = '; the keyboard was dismissed before this tap';
 const KEYBOARD_COVER_SUGGESTION =
   'Dismiss the keyboard with an in-app control before this step, or make the target accessible above it.';
@@ -971,7 +975,7 @@ async function walkBlockScoped(
   // The newest observation that passed admission, recovery's captures included.
   let newest: Screen | undefined;
   // The newest admitted observation of the current line only; `newest` outlives the line.
-  let lineRead: Screen | undefined;
+  let lineRead: Observation | undefined;
   // The admitted read a terminal literal miss may explain. Cleared before each acquisition.
   let literalReportRead: Screen | undefined;
   // A quoted iOS Tap whose text is hidden from accessibility may press its proven button once per
@@ -1185,11 +1189,11 @@ async function walkBlockScoped(
         });
       admitted = true;
       newest = latest;
-      lineRead = latest;
+      const observation = { screen: latest, timing, id, platformPresence };
+      lineRead = observation;
       literalReportRead = latest;
       metadataOnly = false;
       if (!startPressGuardRead) emitCaptureDiagnostics(latest);
-      const observation = { screen: latest, timing, id, platformPresence };
       return latest.front === 'dev-redbox' && !recovery
         ? await postActionOverlay(activeItem!, observation, until)
         : observation;
@@ -2231,7 +2235,19 @@ async function walkBlockScoped(
     // A Wait's definite stable absence: only then is the reported read checked for an element hidden in place.
     stableWaitMiss = false,
     duplicateWaitMiss = false,
+    options?: { nameAppAlert: true },
   ): WalkOutcome => {
+    const appAlertMiss =
+      options?.nameAppAlert &&
+      deps.platform === 'android' &&
+      !opts.login &&
+      item.kind === 'wait' &&
+      !item.precondition &&
+      item.target.quoted !== undefined &&
+      lineRead !== undefined &&
+      appAlertProven(lineRead.screen) &&
+      observationUsable(lineRead.timing, deps.now());
+    const lineScreen = lineRead?.screen;
     const notes = [
       ...new Set(
         (overlayRows.get(item.line)?.checks ?? []).map(({ liveHit }) => hitProbeNote(liveHit)),
@@ -2282,12 +2298,12 @@ async function walkBlockScoped(
           deps.platform === 'ios' &&
           (item.kind === 'press' || item.kind === 'wait') &&
           target.quoted !== undefined &&
-          lineRead &&
-          (lineRead === screen
+          lineScreen &&
+          (lineScreen === screen
             ? diagnostic.reason
-            : targetMissDiagnostic(target, lineRead, item.line, false, privacy, item.kind)
+            : targetMissDiagnostic(target, lineScreen, item.line, false, privacy, item.kind)
                 .reason) === 'absent'
-            ? hiddenFromAccessibility(target, lineRead, 'exact')
+            ? hiddenFromAccessibility(target, lineScreen, 'exact')
             : undefined;
         if (hidden) {
           const detail = hiddenTextClause(hidden, target.quoted!, privacy);
@@ -2465,7 +2481,11 @@ async function walkBlockScoped(
       ...(ref ? { ref } : {}),
       ...(screenshot ? { screenshot } : {}),
       outcome: miss ? 'retry' : 'fail',
-      reason: miss ? [...segments(reason), '; re-walking from this line'] : reason,
+      reason: appAlertMiss
+        ? APP_ALERT_SEEN
+        : miss
+          ? [...segments(reason), '; re-walking from this line']
+          : reason,
     });
     return {
       block: { key: block.slug, outcome: 'fail', source: 'discovered' },
@@ -2475,16 +2495,19 @@ async function walkBlockScoped(
       ...(recoveries ? { recoveries } : {}),
       failure: {
         step: item.line,
-        seen: [
-          ...segments(reason),
-          '; last observed on screen: ',
-          {
-            app: privacy.screenText(last).slice(0, 40).join(' | '),
-            ...(withheld ? { withheld } : {}),
-          },
-        ],
+        seen: appAlertMiss
+          ? APP_ALERT_SEEN
+          : [
+              ...segments(reason),
+              '; last observed on screen: ',
+              {
+                app: privacy.screenText(last).slice(0, 40).join(' | '),
+                ...(withheld ? { withheld } : {}),
+              },
+            ],
         ...(screenshot ? { screenshot } : {}),
         ...lastScreen,
+        ...(appAlertMiss ? { subreason: 'app-alert-in-front', suggestion: APP_ALERT_NEXT } : {}),
       },
     };
   };
@@ -3380,6 +3403,7 @@ async function walkBlockScoped(
             interruption.veto !== 'later-target' &&
             interruption.provenance !== 'ownership')) &&
         failure.subreason !== 'duplicate-id' &&
+        failure.subreason !== 'app-alert-in-front' &&
         (item.kind !== 'wait' ||
           (targetEvidence(target, read, captured.get(read)?.overlayHits) === 'fail' &&
             !presenceMiss(target, read, captured.get(read)?.overlayHits)?.duplicateId)) &&
@@ -4545,6 +4569,7 @@ async function walkBlockScoped(
         | undefined;
       let currentAttempt = 1;
       let targetPending = false;
+      let terminalWaitMiss = false;
       resolvedBy = item.source === 'jev' && !replay ? 'jev' : 'exact';
       if (item.kind === 'fill' && !typed.includes(fillText(item))) typed.push(fillText(item));
       try {
@@ -4605,12 +4630,13 @@ async function walkBlockScoped(
           }
           let hidden: HiddenText | undefined;
           try {
+            const read = (lineRead as Observation | undefined)?.screen;
             // A literal check matches screen text by containing it, never an identifier.
             hidden =
-              deps.platform === 'ios' && item.literal && decision.check === 'fail' && lineRead
+              deps.platform === 'ios' && item.literal && decision.check === 'fail' && read
                 ? hiddenFromAccessibility(
                     { quoted: item.text, phrase: item.text, exact: 'text' },
-                    lineRead,
+                    read,
                     'contains',
                   )
                 : undefined;
@@ -5018,6 +5044,10 @@ async function walkBlockScoped(
                 undefined,
                 false,
                 'TARGET_NOT_FOUND',
+                undefined,
+                false,
+                false,
+                { nameAppAlert: true },
               );
             const reason =
               reactOnly ||
@@ -5052,6 +5082,7 @@ async function walkBlockScoped(
                   undefined,
                   !reactOnly,
                   miss?.duplicateId,
+                  { nameAppAlert: true },
                 ),
                 observation.screen,
               );
@@ -5059,6 +5090,7 @@ async function walkBlockScoped(
                 ? outcome
                 : reportLiteralReadFailure(outcome, item, rejectedWaitPoll);
             }
+            terminalWaitMiss = true;
             usable(observation, item, deadline);
             throw new EvidenceExpired(true);
           }
@@ -7310,7 +7342,7 @@ async function walkBlockScoped(
         ) {
           hiddenTried = true;
           // Captures assign lineRead inside closures, which control-flow narrowing cannot see.
-          const read = lineRead as Screen | undefined;
+          const read = (lineRead as Observation | undefined)?.screen;
           const named = read && hiddenTextButton(item.target, read);
           // A button with neither label nor test id is armed only; its pass proves it again.
           // A merely located one arms too: its pass may scroll once and must prove it before any press.
@@ -7648,7 +7680,7 @@ async function walkBlockScoped(
               }
             : left;
         }
-        const read = lineRead as Screen | undefined;
+        const read = (lineRead as Observation | undefined)?.screen;
         const tapDiagnostic =
           item.kind === 'press' &&
           !itemDispatched &&
@@ -7686,6 +7718,12 @@ async function walkBlockScoped(
               : error instanceof EvidenceExpired && error.itemExpired && targetPending
                 ? 'TARGET_NOT_FOUND'
                 : false,
+            undefined,
+            false,
+            false,
+            terminalWaitMiss && error instanceof EvidenceExpired
+              ? { nameAppAlert: true }
+              : undefined,
           ),
           error instanceof QaDispatchError && error.code === 'ACTION_OUTCOME_UNCERTAIN'
             ? uncertainReason(error.uncertainReason)

@@ -146,6 +146,7 @@ export interface LedgerFailure {
     | 'duplicate-id'
     | 'keyboard-covered'
     | 'back-left-app'
+    | 'app-alert-in-front'
     | UncertainReason;
   // Why a scroll step failed; set only by the walker, never read from reason prose.
   cause?:

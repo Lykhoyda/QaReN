@@ -5,6 +5,7 @@
 package dev.lykhoyda.rndevagent.androidrunner
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
@@ -20,6 +21,15 @@ class QaHierarchyFixtureActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val clear = Button(this).apply { contentDescription = CLEAR_IDENTIFIER }
+        clear.setOnLongClickListener {
+            AlertDialog.Builder(this)
+                .setTitle(NATIVE_ALERT_TITLE)
+                .setMessage("Native hierarchy fixture")
+                .setNegativeButton(NATIVE_ALERT_DECLINE, null)
+                .setPositiveButton("Discard", null)
+                .show()
+            true
+        }
         val covered = Button(this).apply { contentDescription = COVERED_IDENTIFIER }
         val openInput = EditText(this).apply {
             contentDescription = OPEN_INPUT_IDENTIFIER
@@ -84,6 +94,8 @@ class QaHierarchyFixtureActivity : Activity() {
     }
 
     companion object {
+        const val NATIVE_ALERT_TITLE = "Discard changes?"
+        const val NATIVE_ALERT_DECLINE = "Keep editing"
         const val CLEAR_IDENTIFIER = "qa-clear"
         const val COVERED_IDENTIFIER = "qa-covered"
         const val COVER_IDENTIFIER = "qa-cover"
