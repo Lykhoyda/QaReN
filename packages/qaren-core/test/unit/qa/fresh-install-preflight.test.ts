@@ -1705,7 +1705,7 @@ test('direct invocation follows realpaths, preserves exact UDID, and imports hav
 
 const SERIAL = 'emulator-5554';
 const ANDROID_HEADER = 'USER PID PPID VSZ RSS WCHAN ADDR S NAME\n';
-const androidIdle = `${ANDROID_HEADER}root 1 0 0 0 0 0 S init\nu0_a1 99 1 0 0 0 0 S dev.lykhoyda.rndevagent.androidrunner\nshell 101 1 0 0 0 0 S dev.lykhoyda.rndevagent.androidrunner.test\n`;
+const androidIdle = `${ANDROID_HEADER}root 1 0 0 0 0 0 S init\nu0_a1 99 1 0 0 0 0 S dev.lykhoyda.qaren.androidrunner\nshell 101 1 0 0 0 0 S dev.lykhoyda.qaren.androidrunner.test\n`;
 const androidRow = (name: string) => `shell 4242 1 0 0 0 0 S ${name}\n`;
 
 function fakeAdb(result: { stdout: string } | Error): typeof execFile {

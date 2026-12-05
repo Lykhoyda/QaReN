@@ -12,11 +12,13 @@ import { assertProvenanceAdmission } from '../../helpers/candidate-provenance.ts
 const runner = fileURLToPath(new URL('../../../../qaren-android-runner/', import.meta.url));
 const kotlin = join(
   runner,
-  'app/src/androidTest/java/dev/lykhoyda/rndevagent/androidrunner/CommandDispatcher.kt',
+  'app/src/androidTest/java/dev/lykhoyda/qaren/androidrunner/CommandDispatcher.kt',
 );
 
 const TRANSIENT_RESOLUTION =
   /Received status code (?:408|429|5\d\d)|Connect(?:ion)? (?:timed out|refused|reset)|Read timed out|Remote host terminated the handshake/;
+
+const GRADLE_ATTEMPTS = 5;
 
 async function runGradle(scratch: string): Promise<SpawnSyncReturns<string>> {
   for (let attempt = 1; ; attempt++) {
@@ -25,9 +27,13 @@ async function runGradle(scratch: string): Promise<SpawnSyncReturns<string>> {
       ['--project-dir', scratch, '--console=plain', '--quiet', 'run', '--no-daemon'],
       { encoding: 'utf8', timeout: 600_000, maxBuffer: 2_000_000 },
     );
-    if (result.status === 0 || attempt === 3 || !TRANSIENT_RESOLUTION.test(result.stderr ?? ''))
+    if (
+      result.status === 0 ||
+      attempt === GRADLE_ATTEMPTS ||
+      !TRANSIENT_RESOLUTION.test(result.stderr ?? '')
+    )
       return result;
-    await delay(attempt * 15_000);
+    await delay(attempt * 30_000);
   }
 }
 
@@ -41,7 +47,7 @@ function section(source: string, start: string, end: string): string {
 test('Android producer emits clean timeout only between complete checked samples', async () => {
   const source = readFileSync(kotlin, 'utf8');
   const rules = readFileSync(
-    join(runner, 'app/src/main/java/dev/lykhoyda/rndevagent/androidrunner/PresenceRules.kt'),
+    join(runner, 'app/src/main/java/dev/lykhoyda/qaren/androidrunner/PresenceRules.kt'),
     'utf8',
   );
   const scratch = mkdtempSync(join(runner, '.candidate-producer-'));

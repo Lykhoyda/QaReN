@@ -87,6 +87,8 @@ if (!process.env.QAREN_APK_LOCK_TEST_CHILD) {
         const command = args.slice(2);
         if (command[0] === 'get-state') return { stdout: 'device\n' };
         if (command.join(' ') === 'shell pm list instrumentation') return { stdout: '' };
+        if (command.join(' ') === 'shell pm list packages dev.lykhoyda.rndevagent.androidrunner')
+          return { stdout: '' };
         if (command[0] === 'install') {
           if (failInstall) throw new Error('fixture install failure');
           const pair = installed.get(args[1]) ?? [];

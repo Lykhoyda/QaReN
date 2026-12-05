@@ -3907,7 +3907,53 @@ fn a_blocked_runner_install_is_a_device_refusal_with_its_cause_and_next_step() {
     );
     assert_eq!(
         failure.next_action,
-        "QaReN could not replace its own runner apps on the device (adb's reason is in the detail); only if nothing else is using the device, remove them with `adb -s <serial> uninstall dev.lykhoyda.rndevagent.androidrunner` and the same for `dev.lykhoyda.rndevagent.androidrunner.test`, then re-run"
+        "QaReN could not replace its own runner apps on the device (adb's reason is in the detail); only if nothing else is using the device, remove them with `adb -s <serial> uninstall dev.lykhoyda.qaren.androidrunner` and the same for `dev.lykhoyda.qaren.androidrunner.test`, then re-run"
+    );
+    assert_eq!(receipt.cleanup["device_lease"], "removed");
+    assert_eq!(mock.remaining(), 0);
+}
+
+#[test]
+fn a_blocked_runner_migration_is_a_device_refusal_with_cleanup_as_its_next_step() {
+    let (repo, app) = app_repo();
+    let mut mock = MockRunner::new();
+    script_preflight(&mut mock, &repo);
+    script_provision(&mut mock);
+    script_drift_status(&mut mock);
+    script_host_probe(&mut mock, UDID, hosts_absent());
+    let refusal = serde_json::json!({
+        "verdict": "REFUSED",
+        "code": "ANDROID_RUNNER_MIGRATION_BLOCKED",
+        "message": "QaReN could not finish removing its previous Android runner: dev.lykhoyda.rndevagent.androidrunner is still installed after adb uninstall (DELETE_FAILED_DEVICE_POLICY_MANAGER)"
+    });
+    mock.expect_spawn_piped(
+        "walk.js",
+        9000,
+        &format!("{}\n", envelope(2, "result", &refusal.to_string())),
+        Some(4),
+    );
+    script_core_identity(&mut mock);
+    script_teardown(&mut mock);
+
+    let receipt = run(&mut mock, &request(&repo, &app, 30));
+
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(failure.code, FailureCode::DeviceUnavailable);
+    assert_eq!(
+        failure.subreason.as_deref(),
+        Some("runner-migration-blocked")
+    );
+    assert_eq!(
+        failure.detail,
+        format!(
+            "ANDROID_RUNNER_MIGRATION_BLOCKED: {}",
+            refusal["message"].as_str().unwrap()
+        )
+    );
+    assert_eq!(
+        failure.next_action,
+        "Run qaren cleanup <run-id> --json. If removal is managed by device policy, ask its administrator to allow removal of QaReN's two old runner apps, dev.lykhoyda.rndevagent.androidrunner and dev.lykhoyda.rndevagent.androidrunner.test, then retry cleanup and qaren check. Otherwise, if Android still blocks the old runner removal, restart the selected device (ask anyone using it first) and retry cleanup"
     );
     assert_eq!(receipt.cleanup["device_lease"], "removed");
     assert_eq!(mock.remaining(), 0);
@@ -5544,6 +5590,13 @@ fn script_borrowed_release(mock: &mut MockRunner, runner_running: bool) {
     }
     mock.expect_run("forward --list", CmdOutput::success("\n"));
     mock.expect_run("activity processes", CmdOutput::success(NO_RUNNER_PROCESS));
+    mock.expect_run(
+        &format!(
+            "pm list packages {}",
+            qaren::adapters::android::LEGACY_RUNNER_PACKAGES[1]
+        ),
+        CmdOutput::success(""),
+    );
 }
 
 // One finite build: the gated spawn, its group identity, then its group proven gone.
@@ -13628,7 +13681,11 @@ fn android_teardown_releases_before_the_lease() {
     }
     assert_eq!(mock.remaining(), 0);
     let adb = adb_calls(&mock);
-    assert!(adb.last().unwrap().contains("activity processes"));
+    assert!(adb[adb.len() - 2].contains("activity processes"));
+    assert!(adb
+        .last()
+        .unwrap()
+        .ends_with("pm list packages dev.lykhoyda.rndevagent.androidrunner"));
     assert!(!adb
         .iter()
         .any(|c| c.contains("uninstall") || c.contains("kill-server")));
@@ -13670,6 +13727,10 @@ fn android_teardown_retries_a_slow_runner_read_and_releases_the_lease() {
         },
     );
     mock.expect_run("activity processes", CmdOutput::success(NO_RUNNER_PROCESS));
+    mock.expect_run(
+        "pm list packages dev.lykhoyda.rndevagent.androidrunner",
+        CmdOutput::success(""),
+    );
 
     let receipt = run(&mut mock, &req);
 
@@ -13677,11 +13738,14 @@ fn android_teardown_retries_a_slow_runner_read_and_releases_the_lease() {
     assert_eq!(receipt.cleanup["android_runner"], "absent");
     assert_eq!(receipt.cleanup["device_lease"], "removed");
     assert_eq!(mock.remaining(), 0);
-    let retry = mock.calls.last().unwrap();
+    let [.., retry, legacy] = mock.calls.as_slice() else {
+        panic!("no teardown reads")
+    };
     assert_eq!(
         (retry.label.as_str(), retry.timeout_seconds),
         ("adb-dumpsys-runner-processes", 40)
     );
+    assert_eq!(legacy.label, "adb-pm-list-packages");
     let record = RunRecord::load(&req.runs_root, &run_id()).unwrap();
     assert!(record.resources.lease.is_none());
     assert_ne!(record.phase, Phase::Walking);

@@ -649,6 +649,7 @@ fn cleanup_with_authority(
         // A borrowed device has no owned server or tunnel; a phone's claim and the lease below gate on its legs.
         Platform::Android if record.resources.borrowed_android().is_some() => {
             outcomes.extend(release_borrowed_android(runner, &record));
+            outcomes.extend(release_legacy_runner_packages(runner, &record, &outcomes));
             outcomes.extend(release_runner_packages(runner, &record, &outcomes));
             release_borrowed_phone_claim(&mut record, runs_root, &mut outcomes);
         }
@@ -1278,6 +1279,7 @@ pub(crate) const BORROWED_PHONE_LEGS: &[&str] = &[
     "adb_reverse",
     "android_runner",
     "android_runner_packages",
+    "android_legacy_runner_packages",
     "metro",
     "core",
 ];
@@ -1369,6 +1371,91 @@ pub(crate) fn release_usb_claim(
     outcomes.push(("usb_device_claim".to_string(), outcome));
 }
 
+// The runner leg passed the lease, serial and server checks moments ago and proved it stopped;
+// otherwise a package leg takes that leg's kind, so only a refused ownership refuses.
+fn runner_stopped(
+    record: &RunRecord,
+    outcomes: &[(String, Outcome)],
+    reason: &str,
+) -> Option<Result<(), Outcome>> {
+    let runner_leg = outcomes.iter().find(|(leg, _)| leg == "android_runner")?;
+    Some(match runner_leg.1 {
+        Outcome::Removed | Outcome::Absent => record
+            .require_android_cleanup_ownership()
+            .map_err(|reason| Outcome::Refused(reason.into())),
+        Outcome::Refused(_) => Err(Outcome::Refused(reason.into())),
+        _ => Err(Outcome::Unresolved(reason.into())),
+    })
+}
+
+// Use the caller's exact borrowed target while the run still owns its claims.
+pub(crate) fn release_legacy_runner_packages(
+    runner: &mut dyn Runner,
+    record: &RunRecord,
+    outcomes: &[(String, Outcome)],
+) -> Option<(String, Outcome)> {
+    let target = record.resources.borrowed_android()?;
+    let leg = "android_legacy_runner_packages".to_string();
+    if let Err(outcome) = runner_stopped(record, outcomes, "runner quiescence is unproven")? {
+        return Some((leg, outcome));
+    }
+    let adb = record.resources.adb_path.as_ref()?;
+    let mut cleanup_runner = crate::exec::CleanupRunner(runner);
+    Some((
+        leg,
+        remove_legacy_runner_packages(&mut cleanup_runner, adb, &target),
+    ))
+}
+
+fn remove_legacy_runner_packages(
+    runner: &mut dyn Runner,
+    adb: &Path,
+    target: &crate::runrecord::BorrowedAndroid,
+) -> Outcome {
+    let port = target.server_port;
+    let serial = &target.serial;
+    let previous = android::LEGACY_RUNNER_PACKAGES;
+    let blocked = |detail: String| {
+        Outcome::Unresolved(format!(
+            "ANDROID_RUNNER_MIGRATION_BLOCKED: {detail}. Retry qaren cleanup <run-id> --json for this run."
+        ))
+    };
+    let listed = runner.run(&android::pm_list_packages_spec(
+        adb,
+        port,
+        serial,
+        previous[1],
+    ));
+    if !listed.ok() {
+        return blocked("the previous runner package list is unreadable".into());
+    }
+    if !previous
+        .iter()
+        .any(|id| android::package_list_has_exact(&listed.stdout, id))
+    {
+        return Outcome::Absent;
+    }
+    let mut extra_ms = SLOW_DEVICE_EXTRA_MS;
+    let stopped = release_device_runner(
+        runner,
+        adb,
+        port,
+        serial,
+        target.api_level,
+        previous,
+        &mut extra_ms,
+    );
+    if !stopped.clean() {
+        return blocked(stopped.render());
+    }
+    let removed = remove_runner_packages(runner, adb, port, serial, previous);
+    if removed.clean() {
+        removed
+    } else {
+        blocked(removed.render())
+    }
+}
+
 // A phone keeps no QaReN app behind: once its runner is proven stopped, uninstall the two runner
 // packages (QaReN's own, no user data) and prove them absent. Emulators keep them, as before.
 pub(crate) fn release_runner_packages(
@@ -1377,68 +1464,56 @@ pub(crate) fn release_runner_packages(
     outcomes: &[(String, Outcome)],
 ) -> Option<(String, Outcome)> {
     let phone = record.resources.android_device.as_ref()?;
-    // The runner leg passed the lease, serial and server checks moments ago and proved it stopped;
-    // otherwise this leg takes that leg's kind, so only a refused ownership refuses.
-    let runner_leg = outcomes
-        .iter()
-        .find(|(leg, _)| leg == "android_runner")
-        .map(|(_, o)| o)?;
-    if !matches!(runner_leg, Outcome::Removed | Outcome::Absent) {
-        let reason = "the runner is not proven stopped; its apps are left installed".to_string();
-        let outcome = if matches!(runner_leg, Outcome::Refused(_)) {
-            Outcome::Refused(reason)
-        } else {
-            Outcome::Unresolved(reason)
-        };
+    let reason = "the runner is not proven stopped; its apps are left installed";
+    if let Err(outcome) = runner_stopped(record, outcomes, reason)? {
         return Some(("android_runner_packages".to_string(), outcome));
-    }
-    if let Err(reason) = record.require_android_cleanup_ownership() {
-        return Some((
-            "android_runner_packages".to_string(),
-            Outcome::Refused(reason.into()),
-        ));
     }
     let adb = record.resources.adb_path.clone()?;
     let mut cleanup_runner = crate::exec::CleanupRunner(runner);
     let runner: &mut dyn Runner = &mut cleanup_runner;
-    let mut removed = false;
-    for package in android::RUNNER_PACKAGES {
-        let uninstalled = runner.run(&android::uninstall_spec(
+    Some((
+        "android_runner_packages".to_string(),
+        remove_runner_packages(
+            runner,
             &adb,
             phone.server_port,
             &phone.serial,
-            package,
-        ));
+            android::RUNNER_PACKAGES,
+        ),
+    ))
+}
+
+fn remove_runner_packages(
+    runner: &mut dyn Runner,
+    adb: &Path,
+    port: u16,
+    serial: &str,
+    packages: [&str; 2],
+) -> Outcome {
+    let mut removed = false;
+    for package in packages {
+        let uninstalled = runner.run(&android::uninstall_spec(adb, port, serial, package));
         removed |= uninstalled.ok() && uninstalled.stdout.contains("Success");
         // "Not installed" counts as absent: only the package list decides.
-        let listed = runner.run(&android::pm_list_packages_spec(
-            &adb,
-            phone.server_port,
-            &phone.serial,
-            package,
-        ));
+        let listed = runner.run(&android::pm_list_packages_spec(adb, port, serial, package));
         if !listed.ok() {
-            return Some((
-                "android_runner_packages".to_string(),
-                Outcome::Unresolved(format!("pm list packages {package}: {}", listed.summary())),
+            return Outcome::Unresolved(format!(
+                "pm list packages {package}: {}",
+                listed.summary()
             ));
         }
         if android::package_list_has_exact(&listed.stdout, package) {
-            return Some((
-                "android_runner_packages".to_string(),
-                Outcome::Unresolved(format!(
-                    "{package} is still installed after adb uninstall ({})",
-                    uninstalled.summary()
-                )),
+            return Outcome::Unresolved(format!(
+                "{package} is still installed after adb uninstall ({})",
+                uninstalled.summary()
             ));
         }
     }
-    let outcome = if removed {
+    if removed {
         Outcome::Removed
     } else {
         Outcome::Absent
-    };
-    Some(("android_runner_packages".to_string(), outcome))
+    }
 }
 
 fn removal_confirmed(record: &RunRecord, confirmation: &str) -> Result<(), String> {
@@ -2534,7 +2609,27 @@ fn release_android_runner(
         .resources
         .borrowed_android()
         .map_or(0, |target| target.api_level);
-    let found = match read_runner(runner, adb, port, serial, api_level, extra_ms) {
+    release_device_runner(
+        runner,
+        adb,
+        port,
+        serial,
+        api_level,
+        android::RUNNER_PACKAGES,
+        extra_ms,
+    )
+}
+
+fn release_device_runner(
+    runner: &mut dyn Runner,
+    adb: &Path,
+    port: u16,
+    serial: &str,
+    api_level: u32,
+    packages: [&str; 2],
+    extra_ms: &mut u64,
+) -> Outcome {
+    let found = match read_runner(runner, adb, port, serial, api_level, packages[1], extra_ms) {
         Ok(state) => state,
         Err(reason) => return Outcome::Unresolved(reason),
     };
@@ -2545,10 +2640,10 @@ fn release_android_runner(
         runner.run(&android::forward_remove_spec(adb, port, serial, host_port));
     }
     // One attempt each: the read-back below is the proof, and it keeps the slow-device allowance.
-    for package in android::RUNNER_PACKAGES {
+    for package in packages {
         runner.run(&android::force_stop_spec(adb, port, serial, package));
     }
-    match read_runner(runner, adb, port, serial, api_level, extra_ms) {
+    match read_runner(runner, adb, port, serial, api_level, packages[1], extra_ms) {
         Ok(after) if after.absent() => Outcome::Removed,
         Ok(after) => Outcome::Unresolved(format!(
             "the runner remains after force-stop (forward {}, instrumentation {})",
@@ -2586,6 +2681,7 @@ fn read_runner(
     port: u16,
     serial: &str,
     api_level: u32,
+    package: &str,
     extra_ms: &mut u64,
 ) -> Result<RunnerState, String> {
     let (forwards, ladder) = run_slow_aware(
@@ -2607,7 +2703,7 @@ fn read_runner(
         adb,
         port,
         serial,
-        &|scale| android::runner_processes_spec(adb, port, serial, scale, api_level),
+        &|scale| android::runner_processes_spec(adb, port, serial, scale, api_level, package),
         extra_ms,
     );
     if !processes.ok() {
@@ -2616,7 +2712,7 @@ fn read_runner(
             step_failure(&processes, &ladder)
         ));
     }
-    let Some(instrumenting) = android::runner_in_processes(&processes.stdout) else {
+    let Some(instrumenting) = android::runner_in_processes(&processes.stdout, package) else {
         return Err(format!(
             "dumpsys activity processes: {}",
             after_ladder("unrecognised output".to_string(), &ladder)
@@ -3633,6 +3729,96 @@ mod integrity_tests {
     use super::*;
     use crate::exec::MockRunner;
     use crate::runrecord::MetroResource;
+
+    #[test]
+    fn android_legacy_runner_cleanup_requires_stop_and_absence() {
+        let target = crate::runrecord::BorrowedAndroid {
+            serial: "emulator-5554".to_string(),
+            server_port: 5037,
+            api_level: 30,
+            abi: "x86_64".to_string(),
+            physical: false,
+        };
+        let [test, app] = android::LEGACY_RUNNER_PACKAGES;
+        let running = include_str!("../../tests/fixtures/android-runner-processes-running.txt")
+            .replace(android::RUNNER_PACKAGES[1], app);
+        let stopped = include_str!("../../tests/fixtures/android-runner-processes-stopped.txt");
+        for stays in [false, true] {
+            let mut runner = MockRunner::new();
+            runner.expect_run(
+                &format!("pm list packages {app}"),
+                CmdOutput::success(&format!(
+                    "package:{test}\npackage:{app}\npackage:{app}.unrelated\n"
+                )),
+            );
+            runner.expect_run("forward --list", CmdOutput::success(""));
+            runner.expect_run(
+                &format!("activity processes {app}"),
+                CmdOutput::success(&running),
+            );
+            for id in [test, app] {
+                runner.expect_run(&format!("am force-stop {id}"), CmdOutput::success(""));
+            }
+            runner.expect_run("forward --list", CmdOutput::success(""));
+            runner.expect_run(
+                &format!("activity processes {app}"),
+                CmdOutput::success(stopped),
+            );
+            for id in [test, app] {
+                runner.expect_run(&format!("uninstall {id}"), CmdOutput::success("Success\n"));
+                let listed = if stays && id == app {
+                    format!("package:{app}\n")
+                } else {
+                    String::new()
+                };
+                runner.expect_run(
+                    &format!("pm list packages {id}"),
+                    CmdOutput::success(&listed),
+                );
+            }
+            let outcome =
+                remove_legacy_runner_packages(&mut runner, Path::new("/sdk/adb"), &target);
+            if stays {
+                assert!(outcome
+                    .render()
+                    .contains("ANDROID_RUNNER_MIGRATION_BLOCKED"));
+            } else {
+                assert_eq!(outcome.render(), "removed");
+            }
+            assert_eq!(runner.remaining(), 0);
+            assert!(runner.calls.iter().all(|call| {
+                (call.args.starts_with(&["-s".to_string(), target.serial.clone()])
+                    || call.args == ["forward", "--list"])
+                    && call.env.contains(&(
+                        "ADB_SERVER_SOCKET".to_string(),
+                        android::server_socket(target.server_port),
+                    ))
+            }));
+        }
+        let mut runner = MockRunner::new();
+        runner.expect_run(
+            &format!("pm list packages {app}"),
+            CmdOutput::success(&format!("package:{app}\n")),
+        );
+        runner.expect_run("forward --list", CmdOutput::success(""));
+        runner.expect_run(&format!("activity processes {app}"), CmdOutput::success(&running));
+        for id in [test, app] {
+            runner.expect_run(&format!("am force-stop {id}"), CmdOutput::success(""));
+        }
+        runner.expect_run("forward --list", CmdOutput::success(""));
+        runner.expect_run(&format!("activity processes {app}"), CmdOutput::success(&running));
+        let outcome = remove_legacy_runner_packages(&mut runner, Path::new("/sdk/adb"), &target);
+        assert!(outcome.render().contains("ANDROID_RUNNER_MIGRATION_BLOCKED"));
+        assert_eq!(runner.remaining(), 0);
+        let mut runner = MockRunner::new();
+        runner.expect_run(
+            &format!("pm list packages {app}"),
+            CmdOutput::success(&format!("package:{app}.unrelated\n")),
+        );
+        let outcome = remove_legacy_runner_packages(&mut runner, Path::new("/sdk/adb"), &target);
+        assert_eq!(outcome.render(), "absent");
+        assert_eq!(runner.remaining(), 0);
+    }
 
     const BIRTH: &str = "Wed Aug 12 16:01:00 2026";
 

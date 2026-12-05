@@ -1,3 +1,4 @@
+import { ALL_ANDROID_RUNNER_PACKAGES } from '../domain/android-runner-identity.js';
 import { execFile, spawn } from '../domain/cancellation.js';
 import { promisify } from 'node:util';
 
@@ -27,7 +28,7 @@ function androidDriverLines(stdout: string, driver: RegExp): string[] {
   return stdout
     .split('\n')
     .filter((line) => driver.test(line))
-    .filter((line) => !/dev\.lykhoyda\.rndevagent\.androidrunner/.test(line));
+    .filter((line) => !ALL_ANDROID_RUNNER_PACKAGES.includes(line.trim().split(/\s+/).at(-1) ?? ''));
 }
 
 export async function detectAndroidExternalRunner(
@@ -114,7 +115,6 @@ const ANDROID_KNOWN_DRIVERS: ReadonlyMap<string, ForeignDriverClass> = new Map([
   ['dev.mobile.maestro', 'maestro_android'],
   ['dev.mobile.maestro.test', 'maestro_android'],
 ]);
-const ANDROID_OWN_RUNNER = /^dev\.lykhoyda\.rndevagent\.androidrunner(?:\.test)?$/;
 
 export interface AndroidDriverCheckResult {
   status: AndroidStrictRunnerStatus;
@@ -169,7 +169,11 @@ export async function probeAndroidForeignDriver(
       if (driver) return { status: 'busy', driver };
     }
     // A name the strict pattern would match, but that is not a known driver's exact name.
-    if (names.some((name) => !ANDROID_OWN_RUNNER.test(name) && ANDROID_STRICT_DRIVER.test(name)))
+    if (
+      names.some(
+        (name) => !ALL_ANDROID_RUNNER_PACKAGES.includes(name) && ANDROID_STRICT_DRIVER.test(name),
+      )
+    )
       return { status: 'unknown', reason: 'driver_identity_unproven' };
     return { status: 'clear' };
   } catch (error) {

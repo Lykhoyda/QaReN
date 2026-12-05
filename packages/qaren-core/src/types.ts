@@ -250,6 +250,7 @@ export type ToolErrorCode =
   | 'BUNDLE_IDENTITY_MISMATCH'
   | 'CDP_TARGET_AUTHORITY_MISMATCH'
   | 'RUNNER_OWNERSHIP_MISMATCH'
+  | 'ANDROID_RUNNER_MIGRATION_BLOCKED'
   | 'RUNNER_INSTALL_BLOCKED' // runner apps from another signer or version could not be replaced
   | 'ANDROID_PLAY_PROTECT_PROMPT' // a Play Protect prompt held the runner install and was not answered
   | 'RUNNER_ADOPTION_REQUIRED'

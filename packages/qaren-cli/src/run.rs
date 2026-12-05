@@ -2428,7 +2428,9 @@ fn refusal_code(code: &str) -> FailureCode {
         "JEV_REQUEST_INVALID" => FailureCode::JevRequestInvalid,
         "JEV_UNREACHABLE" => FailureCode::JevUnreachable,
         "RUN_CANCELLED" => FailureCode::RunCancelled,
-        "RUNNER_INSTALL_BLOCKED" | "ANDROID_PLAY_PROTECT_PROMPT" => FailureCode::DeviceUnavailable,
+        "RUNNER_INSTALL_BLOCKED"
+        | "ANDROID_PLAY_PROTECT_PROMPT"
+        | "ANDROID_RUNNER_MIGRATION_BLOCKED" => FailureCode::DeviceUnavailable,
         code if code.starts_with("DEV_REDBOX_") => FailureCode::DevRedbox,
         _ => FailureCode::CoreRefused,
     }
@@ -3130,6 +3132,11 @@ fn teardown(
     outcomes.extend(crate::commands::cleanup::release_borrowed_android(
         ctx.runner,
         &ctx.record,
+    ));
+    outcomes.extend(crate::commands::cleanup::release_legacy_runner_packages(
+        ctx.runner,
+        &ctx.record,
+        &outcomes,
     ));
     outcomes.extend(crate::commands::cleanup::release_runner_packages(
         ctx.runner,

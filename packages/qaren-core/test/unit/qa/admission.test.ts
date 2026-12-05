@@ -1014,7 +1014,7 @@ test('an Android foreign-driver warning refuses admission with its message', asy
     argv.push(args);
     return {
       stdout:
-        'USER PID PPID VSZ RSS WCHAN ADDR S NAME\nshell 4242 1 0 0 0 0 S uiautomator\nu0_a1 99 1 0 0 0 0 S dev.lykhoyda.rndevagent.androidrunner\n',
+        'USER PID PPID VSZ RSS WCHAN ADDR S NAME\nshell 4242 1 0 0 0 0 S uiautomator\nu0_a1 99 1 0 0 0 0 S dev.lykhoyda.qaren.androidrunner\n',
     };
   }) as never;
   const message = await androidForeignDriverMessage('emulator-5554', exec);
@@ -1029,7 +1029,7 @@ test('an Android foreign-driver warning refuses admission with its message', asy
   assert.ok(!calls.includes('open'));
 
   const ownRunnerOnly = (async () => ({
-    stdout: 'u0_a1 99 1 0 0 0 0 S dev.lykhoyda.rndevagent.androidrunner\n',
+    stdout: 'u0_a1 99 1 0 0 0 0 S dev.lykhoyda.qaren.androidrunner\n',
   })) as never;
   assert.equal(await androidForeignDriverMessage('emulator-5554', ownRunnerOnly), undefined);
 });

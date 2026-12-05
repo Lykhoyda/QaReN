@@ -13,7 +13,7 @@ test('detectAndroidExternalRunner warns on competing uiautomator process', async
 
 test('detectAndroidExternalRunner ignores our own runner package', async () => {
   const fakeExec = async () => ({
-    stdout: 'u0_a123      2222  1  dev.lykhoyda.rndevagent.androidrunner\n',
+    stdout: 'u0_a123      2222  1  dev.lykhoyda.qaren.androidrunner\n',
   });
   const warning = await detectAndroidExternalRunner(fakeExec, ['-s', 'emulator-5554']);
   assert.equal(warning, null);

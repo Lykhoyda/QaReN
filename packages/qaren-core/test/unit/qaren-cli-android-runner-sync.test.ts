@@ -6,7 +6,10 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { OWNED_PACKAGES } from '../../dist/runners/release-android-slot.js';
+import {
+  ANDROID_RUNNER_PACKAGES,
+  LEGACY_ANDROID_RUNNER_PACKAGES,
+} from '../../dist/domain/android-runner-identity.js';
 
 const CORE_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const CLI_ANDROID = readFileSync(
@@ -32,15 +35,19 @@ test('the CLI runner device port equals the core DEFAULT_PORT', () => {
   assert.equal(cli, core);
 });
 
-test('the CLI runner packages equal the packages the core force-stops', () => {
-  const body = match(
-    CLI_ANDROID,
-    /pub const RUNNER_PACKAGES: \[&str; 2\] = \[([^\]]*)\];/,
-    'RUNNER_PACKAGES',
-  )[1];
-  const cli = [...body.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(cli, [...OWNED_PACKAGES]);
-});
+for (const [name, core] of [
+  ['RUNNER_PACKAGES', ANDROID_RUNNER_PACKAGES],
+  ['LEGACY_RUNNER_PACKAGES', LEGACY_ANDROID_RUNNER_PACKAGES],
+] as const) {
+  test(`R5 the CLI ${name} equal the core's exact Android runner IDs`, () => {
+    const declared = new RegExp(`pub const ${name}: \\[&str; 2\\] = \\[([^\\]]*)\\];`);
+    const body = match(CLI_ANDROID, declared, name)[1];
+    assert.deepEqual(
+      [...body.matchAll(/"([^"]+)"/g)].map((m) => m[1]),
+      [...core],
+    );
+  });
+}
 
 test('the CLI and the core recognise the same runner processes dump', () => {
   const cli = match(
