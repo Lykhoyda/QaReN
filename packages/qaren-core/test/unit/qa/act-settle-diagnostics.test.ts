@@ -360,7 +360,7 @@ test('act carries the fill evidence class of an unverified fill, never for other
         text: JSON.stringify({
           ok: false,
           code,
-          error: 'device_fill typed but the retained native target could not be verified',
+          error: 'The fill typed but the retained native target could not be verified',
           meta: {
             mutation: 'possible',
             verification: classifyNativeVerification(native as never, nativeStable),

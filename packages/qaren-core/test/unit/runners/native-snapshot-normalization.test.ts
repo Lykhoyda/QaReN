@@ -241,7 +241,7 @@ test('runIOS snapshot keeps the selected state a selection-only control reports'
   assert.equal(Object.hasOwn(nodes.find((n) => n.label === 'Female')!, 'selected'), false);
 });
 
-test('runAndroid QA snapshot keeps a reported heading and adds none where the runner reports none', async (t) => {
+test('runAndroid QA snapshot keeps only explicit heading, scrollability and clickability evidence', async (t) => {
   clearRefMap();
   _setAndroidRunnerStateForTest({
     hostPort: 22089,
@@ -280,6 +280,7 @@ test('runAndroid QA snapshot keeps a reported heading and adds none where the ru
             visibleToUser: true,
             heading: true,
             scrollable: true,
+            clickable: true,
             rect,
           },
           {
@@ -290,6 +291,15 @@ test('runAndroid QA snapshot keeps a reported heading and adds none where the ru
             label: 'Body',
             visibleToUser: true,
             scrollable: false,
+            clickable: false,
+            rect,
+          },
+          {
+            index: 3,
+            depth: 1,
+            parentIndex: 0,
+            type: 'android.view.View',
+            clickable: 'false',
             rect,
           },
         ],
@@ -309,13 +319,74 @@ test('runAndroid QA snapshot keeps a reported heading and adds none where the ru
     }),
   );
   const nodes = (
-    envelope.data as { nodes: { label?: string; heading?: boolean; scrollable?: boolean }[] }
+    envelope.data as {
+      nodes: { label?: string; heading?: boolean; scrollable?: boolean; clickable?: boolean }[];
+    }
   ).nodes;
   assert.equal(nodes.find((n) => n.label === 'Section title')?.heading, true);
   assert.equal(Object.hasOwn(nodes.find((n) => n.label === 'Body')!, 'heading'), false);
   // Both values of the runner's scrollable report are kept; a false one is what the core acts on.
   assert.equal(nodes.find((n) => n.label === 'Section title')?.scrollable, true);
   assert.equal(nodes.find((n) => n.label === 'Body')?.scrollable, false);
+  assert.deepEqual(
+    nodes.map((n) => n.clickable),
+    [undefined, true, false, undefined],
+  );
+  assert.equal(Object.hasOwn(nodes[0], 'clickable'), false);
+  assert.equal(Object.hasOwn(nodes[3], 'clickable'), false);
+});
+
+test('runAndroid only carries an integral app-alert window index on the QA snapshot surface', async (t) => {
+  clearRefMap();
+  _setAndroidRunnerStateForTest({
+    hostPort: 22089,
+    devicePort: 22089,
+    pid: process.pid,
+    deviceId: 'test-emulator',
+    bundleId: 'com.test',
+    startedAt: 'now',
+  });
+  t.after(() => {
+    _setAndroidFetchForTest(globalThis.fetch);
+    _setAndroidRunnerStateForTest(null);
+    clearRefMap();
+  });
+
+  for (const [qaReadOnly, marker] of [
+    [true, 1],
+    [true, '1'],
+    [true, undefined],
+    [true, 1.5],
+    [false, 1],
+  ] as const) {
+    _setAndroidFetchForTest(async (url) => {
+      if (String(url).endsWith('/health'))
+        return Response.json({
+          ok: true,
+          protocolVersion: RUNNER_PROTOCOL_VERSION,
+          runnerVersion: getPluginVersion(),
+          commands: REQUIRED_ANDROID_COMMANDS,
+          capabilities: [...REQUIRED_ANDROID_FEATURES, QA_READ_ONLY_CAPABILITY],
+        });
+      return Response.json({
+        ok: true,
+        data: {
+          nodes: [
+            {
+              index: 0,
+              depth: 0,
+              type: 'Application',
+              rect: { x: 0, y: 0, width: 10, height: 10 },
+            },
+          ],
+          appAlertWindowIndex: marker,
+        },
+      });
+    });
+    const envelope = parseEnvelope(await runAndroid({ command: 'snapshot', qaReadOnly }));
+    assert.equal(envelope.ok, true);
+    assert.equal(Object.hasOwn(envelope.data, 'appAlertWindowIndex'), qaReadOnly && marker === 1);
+  }
 });
 
 test('QA snapshots retain emitted, normalized and dropped kinds without publishing producer diagnostics', async (t) => {

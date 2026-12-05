@@ -16,6 +16,7 @@ use crate::github::{self, PrInfo};
 use crate::lease;
 use crate::publish::PrRunRecord;
 use crate::receipt::{Receipt, ReceiptResult};
+use crate::reclaim;
 use crate::recipes;
 use crate::record::{self, VideoStatus};
 use crate::redact::OutputText;
@@ -911,6 +912,21 @@ fn run_inner(
                 return finish_failed(ctx, f);
             }
         }
+        // AI-468: on the leased simulator QaReN acts at most twice across both driver checks of the run: it stops a
+        // foreign runner app, and stops and removes one that came back after its stop. Each action first proves
+        // this run still holds the lease.
+        let mut reclaim_budget = reclaim::ReclaimBudget::default();
+        let reclaim_scope = reclaim::ReclaimScope {
+            node: &node,
+            runtime_dir: &req.runtime_dir,
+            worktree: &project_root,
+            udid: &device.id,
+            app_id: &config.app_id,
+        };
+        let mut lease_held = || {
+            crate::buildplan::read_holder(&lease.lock_dir)
+                .is_some_and(|h| h.holder == lease.holder && h.run_id == lease.run_id)
+        };
         // A UI driver already on the device is found here, before dependencies, the build and the launch. A run
         // that removes the app or changes the device makes its own strict admission before dependencies below.
         if !(req.fresh_install
@@ -918,16 +934,30 @@ fn run_inner(
             || req.restart_device
             || req.shutdown_device_on_exit)
         {
-            match core::foreign_driver_preflight(
-                ctx.runner,
-                &node,
-                &req.runtime_dir,
-                &project_root,
-                &device.id,
-                android_env.as_ref(),
-            ) {
+            let checked = match req.platform {
+                Platform::Ios => reclaim::check_and_reclaim(
+                    ctx.runner,
+                    reclaim::Stage::Preflight,
+                    &reclaim_scope,
+                    &mut reclaim_budget,
+                    &mut lease_held,
+                ),
+                Platform::Android => core::foreign_driver_preflight(
+                    ctx.runner,
+                    &node,
+                    &req.runtime_dir,
+                    &project_root,
+                    &device.id,
+                    android_env.as_ref(),
+                )
+                .map_err(reclaim::Refusal::from),
+            };
+            match checked {
                 Ok(notes) => ctx.notes.extend(notes),
-                Err(f) => return finish_failed(ctx, f),
+                Err(refused) => {
+                    ctx.notes.extend(refused.notes);
+                    return finish_failed(ctx, refused.failure);
+                }
             }
         }
         let t = ctx.mark("preflight", started_ms);
@@ -1208,6 +1238,24 @@ fn run_inner(
                 return finish_failed(ctx, f);
             }
         }
+        // AI-468: a driver can arrive during the minutes of dependencies, build and launch, as in the field run.
+        // Checked once more on the leased simulator after the launch and before the walk begins, with the run's
+        // remaining reclaim budget.
+        if req.platform == Platform::Ios {
+            match reclaim::check_and_reclaim(
+                ctx.runner,
+                reclaim::Stage::Attach,
+                &reclaim_scope,
+                &mut reclaim_budget,
+                &mut lease_held,
+            ) {
+                Ok(notes) => ctx.notes.extend(notes),
+                Err(refused) => {
+                    ctx.notes.extend(refused.notes);
+                    return finish_failed(ctx, refused.failure);
+                }
+            }
+        }
         ctx.record.phase = Phase::Walking;
         let at = timefmt::iso8601_utc(ctx.runner.now_epoch_ms());
         ctx.record.push_history(at, "walking");
@@ -1348,7 +1396,6 @@ fn run_inner(
             &req.runtime_dir,
             &project_root,
             &lease.wire(),
-            config.metro_port,
             android_env.as_ref(),
         );
         // Ownership needs proven absence first: a host already up on this simulator is never the run's.
@@ -1766,8 +1813,9 @@ fn run_inner(
         let mut published_video = None;
         let mut video_continuity = Vec::new();
         if let Some(pr) = &pr_state {
-            let (video, continuity) = finish_video(
+            let (video, continuity, older) = finish_pr_video(
                 &mut ctx,
+                pr,
                 &run_dir,
                 video,
                 &outcome,
@@ -1777,27 +1825,7 @@ fn run_inner(
                 core_request.t0,
             );
             video_continuity = continuity;
-            ctx.notes.push(("video".to_string(), video.to_string()));
-            if let Some(code) = video.reason() {
-                ctx.notes.push(("videoReason".into(), code.as_str().into()));
-            }
-            if let Some(line) = report::video_outcome_line(
-                &outcome.ledger,
-                &outcome.ledger.video_publication.clone().unwrap_or_default(),
-                Some(&video),
-            ) {
-                ctx.notes.push(("video_summary".into(), line));
-            }
-            // ⑭: a head that moved during the run means an older commit was tested.
-            match github::pr_view(ctx.runner, &pr.info.url, &pr.repo_root) {
-                Ok(now) if now.head_ref_oid != pr.info.head_ref_oid => {
-                    tested_older_commit = Some(pr.info.head_ref_oid.clone());
-                }
-                Ok(_) => {}
-                Err(f) => ctx
-                    .notes
-                    .push(("pr_head_recheck".to_string(), f.detail.to_string())),
-            }
+            tested_older_commit = older;
             published_video = Some(video);
         } else if req.record && ctx.runner.cancellation().is_none() {
             // A cancelled run refuses the encoder's commands, so the provisional note stays.
@@ -2173,6 +2201,54 @@ fn finish_video(
     (video, continuity)
 }
 
+// The pull-request run's video statement and its head re-check.
+#[allow(clippy::too_many_arguments)]
+fn finish_pr_video(
+    ctx: &mut Ctx,
+    pr: &PrState,
+    run_dir: &Path,
+    video: Option<VideoStatus>,
+    outcome: &core::CoreOutcome,
+    platform: Platform,
+    recording_from: u64,
+    recording_ready: u64,
+    t0: u64,
+) -> (VideoStatus, Vec<record::VideoStall>, Option<String>) {
+    let (video, continuity) = finish_video(
+        ctx,
+        run_dir,
+        video,
+        outcome,
+        platform,
+        recording_from,
+        recording_ready,
+        t0,
+    );
+    ctx.notes.push(("video".to_string(), video.to_string()));
+    if let Some(code) = video.reason() {
+        ctx.notes.push(("videoReason".into(), code.as_str().into()));
+    }
+    if let Some(line) = report::video_outcome_line(
+        &outcome.ledger,
+        &outcome.ledger.video_publication.clone().unwrap_or_default(),
+        Some(&video),
+    ) {
+        ctx.notes.push(("video_summary".into(), line));
+    }
+    // ⑭: a head that moved during the run means an older commit was tested.
+    let mut tested_older_commit = None;
+    match github::pr_view(ctx.runner, &pr.info.url, &pr.repo_root) {
+        Ok(now) if now.head_ref_oid != pr.info.head_ref_oid => {
+            tested_older_commit = Some(pr.info.head_ref_oid.clone());
+        }
+        Ok(_) => {}
+        Err(f) => ctx
+            .notes
+            .push(("pr_head_recheck".to_string(), f.detail.to_string())),
+    }
+    (video, continuity, tested_older_commit)
+}
+
 // A check names only the trimmed copy, and the declared policy's privacy verdict for that file alone.
 fn check_video_notes(
     notes: &mut Vec<(String, String)>,
@@ -2351,7 +2427,6 @@ fn refusal_code(code: &str) -> FailureCode {
         "DEV_TARGET_MISSING" => FailureCode::DevTargetMissing,
         "PRESS_NOT_REGISTERED" => FailureCode::PressNotRegistered,
         "METRO_ORIGIN_MISMATCH" => FailureCode::MetroOriginMismatch,
-        "PLAN_INPUT_MISSING" => FailureCode::PlanInputMissing,
         "PLAN_UNPARSEABLE" => FailureCode::PlanUnparseable,
         "BLOCK_START_MISSING" => FailureCode::BlockStartMissing,
         "LANE_NOT_WARM" => FailureCode::LaneNotWarm,
@@ -4341,6 +4416,12 @@ fn repeat_of(runs_root: &Path, record: &RunRecord, failure: &Failure) -> Option<
 
 fn repeat_note(failure: &Failure, repeat: &Repeat) -> String {
     let next = failure.next_action.as_str();
+    if failure.subreason.as_deref() == Some("app-alert-in-front") {
+        return format!(
+            "{next} The same failure was recorded in run {}.",
+            repeat.previous_run_id
+        );
+    }
     if failure.subreason.as_deref() == Some("evidence-incomplete") {
         return format!(
             "{next}; the same failure was recorded in run {}",
@@ -4712,6 +4793,29 @@ mod last_screen_tests {
             &record,
             false,
         )
+    }
+
+    #[test]
+    fn quoted_tap_advice_reaches_cli_next_action() {
+        for (detail, suggestion) in [
+            (
+                "TARGET_NOT_FOUND: no eligible control matches this quoted Tap target; excluded: button (offscreen-by-frame)",
+                "Quote a testID that uniquely identifies the intended control, or add a unique testID in app source.",
+            ),
+            (
+                "TARGET_NOT_FOUND: the matching button cannot take this Tap",
+                "Establish the plan step that shows and enables the intended control, then quote its unique testID.",
+            ),
+        ] {
+            let seen: core::LedgerFailure = serde_json::from_value(json!({
+                "step": 2, "seen": detail, "suggestion": suggestion, "screen": screen(),
+            }))
+            .unwrap();
+            let failure = step_failure(&seen);
+            assert_eq!(failure.code, FailureCode::PlanStepFailed);
+            assert_eq!(failure.next_action.as_str(), suggestion);
+            assert!(failure.detail.as_str().contains(detail));
+        }
     }
 
     fn save_failed(root: &Path, run_id: &str, git_sha: &str) {
@@ -5304,6 +5408,40 @@ mod last_screen_tests {
         seen.suggestion = None;
         seen.subreason = Some(subreason.into());
         seen
+    }
+
+    #[test]
+    fn app_alert_wait_preserves_its_retry_condition_on_a_repeat() {
+        let next = "QaReN can retry the Wait once the app closes its alert and the target is visible.";
+        let seen: core::LedgerFailure = serde_json::from_value(json!({
+            "step": 2,
+            "seen": "a native alert from the app is in front",
+            "subreason": "app-alert-in-front",
+            "suggestion": next,
+        }))
+        .unwrap();
+        let failure = step_failure(&seen);
+        assert_eq!(failure.code, FailureCode::PlanStepFailed);
+        assert_eq!(failure.subreason.as_deref(), Some("app-alert-in-front"));
+        assert_eq!(failure.next_action.as_str(), next);
+        assert_eq!(failure.detail.as_str(), "line 2: a native alert from the app is in front");
+        assert!(failure.screen.is_none());
+        let wire = serde_json::to_value(&failure).unwrap();
+        assert_eq!(wire["code"], "PLAN_STEP_FAILED");
+        assert_eq!(wire["subreason"], "app-alert-in-front");
+        assert_eq!(wire["next_action"], next);
+        let repeat = Repeat {
+            previous_run_id: "check-20261030T080000Z".into(),
+            count: 1,
+            same_recorded_revision: true,
+        };
+        assert_eq!(
+            repeat_note(&failure, &repeat),
+            format!(
+                "{next} The same failure was recorded in run {}.",
+                repeat.previous_run_id
+            )
+        );
     }
 
     #[test]

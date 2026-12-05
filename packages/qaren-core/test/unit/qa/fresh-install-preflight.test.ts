@@ -2156,9 +2156,17 @@ const driverCheck = (table: string, observe?: never) =>
   probeIosExternalRunnerAdmission(fakePs(`${ordinary}${table}`), UDID, observe, undefined, true);
 const strict = (table: string, observe?: never) =>
   probeIosExternalRunnerAdmission(fakePs(`${ordinary}${table}`), UDID, observe);
-const found = (pid: number, driver: string) => ({
+// AI-468: a runner app inside the simulator also carries its kernel birth (the observer double's).
+const RUNNER_APPS = new Set(['maestro_ios_runner', 'webdriveragent', 'xctest_runner']);
+const found = (pid: number, driver: string, host?: { pid: number; driver: string }) => ({
   status: 'busy',
-  evidence: { reason: 'driver_on_selected_device', pid, driver },
+  evidence: {
+    reason: 'driver_on_selected_device',
+    pid,
+    driver,
+    ...(RUNNER_APPS.has(driver) ? { birth: { seconds: 1, micros: 0 } } : {}),
+    ...(host ? { host } : {}),
+  },
 });
 
 test('AI-469: the driver check names a runner inside the simulator from its kernel executable', async () => {
@@ -2484,6 +2492,256 @@ test('AI-469: a process the driver check cannot judge does not hide a proven dri
   );
 });
 
+// AI-468: the reclaim acts on a runner app inside the simulator and names a host session that targets it.
+// The observer double gives each pid its own birth, so the answer's birth is shown to be the runner's.
+const kernelBirths = (argvByPid: Record<number, string[]>) =>
+  (async (pid: number, _timeout: number, withArgv?: boolean) => {
+    const argv = argvByPid[pid];
+    if (!argv) return { observationFailure: 'observer_failed' };
+    return {
+      v: 1,
+      pid,
+      birth: { seconds: 1_700_000_000 + pid, micros: 123 },
+      executable: argv[0],
+      ...(withArgv ? { argv } : {}),
+    };
+  }) as never;
+
+test('AI-468: the driver check names the runner app before a host session that targets the simulator', async () => {
+  const runnerName = 'maestro-driver-iosUITests-Runner';
+  const runner = inSimulator(4242, runnerName);
+  const second = inSimulator(4243, 'WebDriverAgentRunner-Runner');
+  const testSession = [
+    XCODEBUILD,
+    'test-without-building',
+    '-xctestrun',
+    '/tmp/d.xctestrun',
+    '-destination',
+    `id=${UDID}`,
+  ];
+  const otherSession = [...testSession.slice(0, -1), `id=${OTHER}`];
+  const maestro = ['/opt/homebrew/bin/maestro', 'test', '--device', UDID, 'flow.yaml'];
+  const spaced = '/Applications/Xcode 26.app/Contents/Developer/usr/bin/xcodebuild';
+  const direct = [spaced, 'test-without-building', '-destination', `id=${UDID}`];
+  const argv = {
+    4100: testSession,
+    4101: maestro,
+    4102: otherSession,
+    4242: [simulatorPath(runnerName)],
+    4243: [simulatorPath('WebDriverAgentRunner-Runner')],
+    4400: direct,
+  };
+  const row = (pid: keyof typeof argv) => `${pid} ${argv[pid].join(' ')}\n`;
+  const runnerAnswer = (host?: { pid: number; driver: string }) => ({
+    status: 'busy',
+    evidence: {
+      reason: 'driver_on_selected_device',
+      pid: 4242,
+      driver: 'maestro_ios_runner',
+      birth: { seconds: 1_700_004_242, micros: 123 },
+      ...(host ? { host } : {}),
+    },
+  });
+  const cases: Array<[string, string, object]> = [
+    ['a runner app alone', runner, runnerAnswer()],
+    [
+      'a test session before its runner',
+      row(4100) + runner,
+      runnerAnswer({ pid: 4100, driver: 'xcodebuild_test' }),
+    ],
+    [
+      'a test session after its runner',
+      runner + row(4100),
+      runnerAnswer({ pid: 4100, driver: 'xcodebuild_test' }),
+    ],
+    [
+      'a Maestro command and the runner',
+      row(4101) + runner,
+      runnerAnswer({ pid: 4101, driver: 'maestro_cli' }),
+    ],
+    [
+      'two host sessions: the first in the table',
+      row(4101) + row(4100) + runner,
+      runnerAnswer({ pid: 4101, driver: 'maestro_cli' }),
+    ],
+    ['a session for another simulator is not this one', row(4102) + runner, runnerAnswer()],
+    [
+      'a direct test session read in the second pass',
+      runner + row(4400),
+      runnerAnswer({ pid: 4400, driver: 'xcodebuild_test' }),
+    ],
+    ['two runner apps: the first in the table', runner + second, runnerAnswer()],
+    [
+      'a host session alone: itself, with no birth and no host',
+      row(4100),
+      {
+        status: 'busy',
+        evidence: { reason: 'driver_on_selected_device', pid: 4100, driver: 'xcodebuild_test' },
+      },
+    ],
+    [
+      'a runner app before a process it cannot judge',
+      runner + `4500 /opt/homebrew/bin/maestro test flow.yaml\n`,
+      runnerAnswer(),
+    ],
+  ];
+  for (const [what, table, expected] of cases) {
+    const answer = await driverCheck(table, kernelBirths(argv));
+    assert.deepEqual(answer, expected, what);
+    assert.doesNotMatch(JSON.stringify(answer), /CoreSimulator|xctestrun|flow\.yaml|Xcode/, what);
+  }
+  // Strict admission is unchanged: busy at the first driver row by its text, with no class, birth or host.
+  assert.deepEqual(await strict(row(4100) + runner, kernelBirths(argv)), {
+    status: 'busy',
+    evidence: { reason: 'driver_on_selected_device', pid: 4100 },
+  });
+  assert.deepEqual(await strict(runner + row(4100), kernelBirths(argv)), {
+    status: 'busy',
+    evidence: { reason: 'driver_on_selected_device', pid: 4242 },
+  });
+});
+
+test('AI-468: a driver the check proved is kept when its time runs out on a later process', async (t) => {
+  const runnerName = 'maestro-driver-iosUITests-Runner';
+  const session = [XCODEBUILD, 'test-without-building', '-destination', `id=${UDID}`, '-quiet'];
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  // The second row's observation outlives the scan's 20 s deadline.
+  const observe = (async (pid: number, timeout: number, withArgv?: boolean) => {
+    const answer = await (
+      kernelBirths({
+        4242: [simulatorPath(runnerName)],
+        4300: session,
+      }) as unknown as (p: number, t: number, a?: boolean) => Promise<unknown>
+    )(pid, timeout, withArgv);
+    if (pid === 4300) now += 21_000;
+    return answer;
+  }) as never;
+  const runner = inSimulator(4242, runnerName);
+  const row = `4300 ${session.join(' ')}\n`;
+  const cases: Array<[string, string, object]> = [
+    [
+      'a runner app, then the deadline',
+      runner + row,
+      {
+        status: 'busy',
+        evidence: {
+          reason: 'driver_on_selected_device',
+          pid: 4242,
+          driver: 'maestro_ios_runner',
+          birth: { seconds: 1_700_004_242, micros: 123 },
+        },
+      },
+    ],
+    // Control: nothing was proven before the deadline, so nothing is established.
+    [
+      'the deadline first',
+      row + runner,
+      { status: 'unknown', evidence: { reason: 'deadline_exceeded', pid: 4300 } },
+    ],
+  ];
+  for (const [what, table, expected] of cases) {
+    now = 0;
+    assert.deepEqual(await driverCheck(table, observe), expected, what);
+  }
+});
+
+test('AI-468: once the driver check keeps a driver, the rest of the scan is short', async (t) => {
+  const runnerName = 'maestro-driver-iosUITests-Runner';
+  const session = [XCODEBUILD, 'test-without-building', '-destination', `id=${UDID}`];
+  const unscoped = (pid: number) => [`/opt/homebrew/bin/maestro`, 'test', `flow-${pid}.yaml`];
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  // Every observation of an unjudgeable Maestro row takes 400 ms; the runner and the session answer at once.
+  const scan = async (table: string, argv: Record<number, string[]>) => {
+    const asked: number[] = [];
+    const observe = (async (pid: number, timeout: number, withArgv?: boolean) => {
+      asked.push(pid);
+      const answer = await (
+        kernelBirths(argv) as unknown as (p: number, t: number, a?: boolean) => Promise<unknown>
+      )(pid, timeout, withArgv);
+      if (pid >= 4500) now += 400;
+      return answer;
+    }) as never;
+    now = 0;
+    return { answer: await driverCheck(table, observe), asked };
+  };
+  const runner = inSimulator(4242, runnerName);
+  const others = [4500, 4501, 4502, 4503, 4504];
+  const otherRows = others.map((pid) => `${pid} ${unscoped(pid).join(' ')}\n`).join('');
+  const argv: Record<number, string[]> = { 4242: [simulatorPath(runnerName)], 4100: session };
+  // A runner app first, then slow unjudgeable rows and a host session: after 1.5 s the runner app is answered
+  // alone; the rows after the window are not observed.
+  const late = await scan(runner + otherRows + `4100 ${session.join(' ')}\n`, argv);
+  assert.deepEqual(late.answer, {
+    status: 'busy',
+    evidence: {
+      reason: 'driver_on_selected_device',
+      pid: 4242,
+      driver: 'maestro_ios_runner',
+      birth: { seconds: 1_700_004_242, micros: 123 },
+    },
+  });
+  assert.deepEqual(late.asked, [4242, 4500, 4501, 4502, 4503]);
+  // A host session and then its runner app: both kept, nothing more is observed.
+  const both = await scan(`4100 ${session.join(' ')}\n` + runner + otherRows, argv);
+  assert.deepEqual(both.answer, {
+    status: 'busy',
+    evidence: {
+      reason: 'driver_on_selected_device',
+      pid: 4242,
+      driver: 'maestro_ios_runner',
+      birth: { seconds: 1_700_004_242, micros: 123 },
+      host: { pid: 4100, driver: 'xcodebuild_test' },
+    },
+  });
+  assert.deepEqual(both.asked, [4100, 4242]);
+  // A host session first does not start the short window: slow rows for 2 s, then its runner app, which is named.
+  const hostFirst = await scan(`4100 ${session.join(' ')}\n` + otherRows + runner, argv);
+  assert.deepEqual(hostFirst.answer, both.answer);
+  assert.deepEqual(hostFirst.asked, [4100, ...others, 4242]);
+  // With only a host session kept, the scan reads on for 6 s from its start, then answers the session.
+  const many = Array.from({ length: 20 }, (_, i) => 4600 + i);
+  const manyRows = many.map((pid) => `${pid} ${unscoped(pid).join(' ')}\n`).join('');
+  const capped = await scan(`4100 ${session.join(' ')}\n` + manyRows + runner, argv);
+  assert.deepEqual(capped.answer, {
+    status: 'busy',
+    evidence: { reason: 'driver_on_selected_device', pid: 4100, driver: 'xcodebuild_test' },
+  });
+  assert.deepEqual(capped.asked, [4100, ...many.slice(0, 15)]);
+  // A runner app first found after the 6 s bound is answered at once: nothing after it is observed.
+  const slowRow = (pid: number) => `${pid} ${unscoped(pid).join(' ')}\n`;
+  const tail = `${slowRow(4616)}${slowRow(4617)}${slowRow(4618)}4100 ${session.join(' ')}\n`;
+  const lateRunner = await scan(many.slice(0, 16).map(slowRow).join('') + runner + tail, argv);
+  assert.deepEqual(lateRunner.answer, late.answer);
+  assert.deepEqual(lateRunner.asked, [...many.slice(0, 16), 4242]);
+  // One found just before the bound reads on only to the bound.
+  const nearBound = await scan(many.slice(0, 14).map(slowRow).join('') + runner + tail, argv);
+  assert.deepEqual(nearBound.answer, late.answer);
+  assert.deepEqual(nearBound.asked, [...many.slice(0, 14), 4242, 4616]);
+  // Control: with no driver kept, every row is observed.
+  const none = await scan(otherRows, argv);
+  assert.equal(none.answer.status, 'unknown');
+  assert.deepEqual(none.asked, others);
+});
+
+test('AI-468: a runner app whose path has a space is kept with its birth, as one without', async () => {
+  // The process table cuts this path at the space, so the row is judged in the second pass by its kernel
+  // executable; the answer is the same as for a runner app named in the first pass.
+  const executable = spacedPath('My AppUITests-Runner');
+  const answer = await driverCheck(`4242 ${executable}\n`, kernelBirths({ 4242: [executable] }));
+  assert.deepEqual(answer, {
+    status: 'busy',
+    evidence: {
+      reason: 'driver_on_selected_device',
+      pid: 4242,
+      driver: 'xctest_runner',
+      birth: { seconds: 1_700_004_242, micros: 123 },
+    },
+  });
+  assert.doesNotMatch(JSON.stringify(answer), /My App|CoreSimulator|9D2C/);
+});
+
 test('AI-469: the Android driver check is busy only for an exact known driver name', async () => {
   const table = (...names: string[]) =>
     fakeAdb({ stdout: androidIdle + names.map(androidRow).join('') });
@@ -2663,7 +2921,12 @@ process.stdout.write(JSON.stringify({ v: 1, pid, birth: { seconds: 1, micros: 0 
       deviceId: UDID,
       check: 'driver',
       status: 'busy',
-      evidence: { reason: 'driver_on_selected_device', pid: 4242, driver: 'maestro_ios_runner' },
+      evidence: {
+        reason: 'driver_on_selected_device',
+        pid: 4242,
+        driver: 'maestro_ios_runner',
+        birth: { seconds: 1, micros: 0 },
+      },
     });
     const admitted = await invoke(root, marker, [...args, '--process-observer', observer], table);
     assert.deepEqual(JSON.parse(admitted.stdout), {

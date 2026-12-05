@@ -29,6 +29,7 @@ import {
   _setEngineStatusForTest,
 } from '../../dist/domain/engine-pin.js';
 import { actionEnginePinRefusal } from '../../dist/domain/action-engine-compat.js';
+import { chooseMaestroDispatch } from '../../dist/handlers/maestro-dispatch.js';
 
 const KEY = 'darwin-arm64';
 const PIN_HASH = MAESTRO_RUNNER_PIN.sha256[KEY] as string;
@@ -252,6 +253,21 @@ test('gh-397: newer cache drift is reported without executing its binary', async
     if (previousCache === undefined) delete process.env.QAREN_RUNNER_CACHE;
     else process.env.QAREN_RUNNER_CACHE = previousCache;
     _resetEngineStatusForTest();
+  }
+});
+
+test('gh-397: a missing engine is refused without naming an install command', () => {
+  const missing = chooseMaestroDispatch({ platform: 'ios', maestroRunnerPath: () => null });
+  const texts = [
+    'error' in missing ? missing.error : '',
+    String(
+      doctorPinnedRunner(buildReplayEngineStatus('not-installed', null, false), KEY).correction,
+    ),
+  ];
+  for (const text of texts) {
+    assert.match(text, /not installed/);
+    assert.match(text, /No qaren command installs maestro-runner/);
+    assert.doesNotMatch(text, /qaren doctor|--install-runner/);
   }
 });
 

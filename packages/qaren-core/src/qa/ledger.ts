@@ -80,7 +80,8 @@ export interface LedgerRow {
   };
   // A plain scroll that passed although two dispatched attempts left the screen unchanged.
   scrollDetail?: { status: 'no_visible_change' | 'no_visible_change_content_remains'; attempts: 2 };
-  // How long the first Tap or Fill after launch polled for its absent target, or a failed literal check for its text.
+  // How long a step polled for its absent target (the first Tap or Fill after launch, or a Tap that follows a passed
+  // Tap), or a failed literal check for its text.
   implicitWaitMs?: number;
   // What interruption recovery decided for this step; value-free.
   interruption?: InterruptionReceipt;
@@ -145,6 +146,7 @@ export interface LedgerFailure {
     | 'duplicate-id'
     | 'keyboard-covered'
     | 'back-left-app'
+    | 'app-alert-in-front'
     | UncertainReason;
   // Why a scroll step failed; set only by the walker, never read from reason prose.
   cause?:

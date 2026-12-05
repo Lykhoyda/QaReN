@@ -5,7 +5,6 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { resolve } from 'node:path';
 import vm from 'node:vm';
 import { CDPClient } from '../../../dist/cdp-client.js';
-import { createComponentTreeHandler } from '../../../dist/handlers/component-tree.js';
 import { buildFiber, createSandbox } from '../helpers/inject-harness.js';
 import { captureQaReact, createQaReactCapture } from '../../../dist/qa/react-capture.js';
 import { captureScreen } from '../../../dist/qa/capture.js';
@@ -57,11 +56,7 @@ const publicTree = () => ({
 const ready = () => ({ v: 1, id, state: 'ready', tree: JSON.stringify(publicTree()) });
 const start = () => ({ v: 1, id, state: 'pending' });
 
-function realProducer(
-  props: Record<string, unknown>,
-  allowLegacyTree = false,
-  onMeasure?: () => void,
-) {
+function realProducer(props: Record<string, unknown>, onMeasure?: () => void) {
   const fiber = Object.assign(
     buildFiber({
       hostType: 'RCTTextInput',
@@ -76,12 +71,6 @@ function realProducer(
     { tag: 5 },
   );
   const root: { current: object } = { current: fiber };
-  if (allowLegacyTree) {
-    const wrapper = Object.assign(buildFiber({ name: 'TextInput', props }), { tag: 0 });
-    Reflect.set(wrapper, 'child', fiber);
-    Reflect.set(fiber, 'return', wrapper);
-    root.current = wrapper;
-  }
   const sandbox = createSandbox({ fiberRoot: root.current });
   sandbox.__REACT_DEVTOOLS_GLOBAL_HOOK__.getFiberRoots = (renderer: number) =>
     renderer === 1 ? new Set([root]) : new Set();
@@ -94,10 +83,7 @@ function realProducer(
     send(frame: string) {
       const request = JSON.parse(frame);
       assert.equal(request.method, 'Runtime.evaluate');
-      assert.equal(
-        request.params.contextId,
-        allowLegacyTree && request.params.expression.startsWith('__QAREN.getTree(') ? undefined : 7,
-      );
+      assert.equal(request.params.contextId, 7);
       assert.equal(request.params.awaitPromise, undefined);
       expressions.push(request.params.expression);
       const value: unknown = vm.runInContext(request.params.expression, sandbox);
@@ -266,7 +252,7 @@ test('an ordinary resolved quoted Tap saves its block without asynchronous host 
   const root = mkdtempSync(resolve('.qa-resolved-tap-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   let measurements = 0;
-  const producer = realProducer({ testID: 'field', editable: true }, false, () => {
+  const producer = realProducer({ testID: 'field', editable: true }, () => {
     measurements += 1;
     producer.removeInput();
   });
@@ -317,37 +303,6 @@ test('an ordinary resolved quoted Tap saves its block without asynchronous host 
     modes.some((mode) => mode.typography || mode.presence),
     false,
   );
-});
-
-test('legacy whole-tree handler neither enters nor exposes the private capture channel', async (t) => {
-  const producer = realProducer({ value: sentinel, readOnly: true, secureTextEntry: true }, true);
-  t.mock.method(producer.client, 'withPrivateHelperWorld', async () =>
-    assert.fail('public handler must remain outside private capture'),
-  );
-  t.mock.method(producer.client, 'autoConnect', async () =>
-    assert.fail('fake CDP is already connected'),
-  );
-  t.mock.method(producer.client, 'reinjectHelpers', async () =>
-    assert.fail('helper is already fresh'),
-  );
-  const handler = createComponentTreeHandler(() => producer.client);
-  const result = await handler({ depth: 4 });
-  assert.equal(result.isError, undefined);
-  const envelope = JSON.parse(result.content[0].text);
-  assert.equal(envelope.ok, true);
-  assert.ok(envelope.data.tree);
-  assert.equal(envelope.data.interactive, undefined);
-  assert.equal(envelope.data.inputs, undefined);
-  assert.doesNotMatch(JSON.stringify(envelope), /"inputs"|"secureTextEntry"/);
-  assert.equal(JSON.stringify(envelope).includes(sentinel), false);
-  assert.ok(producer.expressions.some((expression) => expression.startsWith('__QAREN.getTree(')));
-  assert.ok(
-    producer.expressions.every((expression) => !/beginQaCapture|readQaCapture/.test(expression)),
-  );
-  const capture = { native: async () => nativeEcho(false), react: async () => envelope.data };
-  await captureScreen(capture);
-  // Privacy comes from the native snapshot, so an unbound public tree no longer refuses.
-  await captureScreen({ ...capture, requirePrivateInputs: true });
 });
 
 for (const typography of [false, true]) {

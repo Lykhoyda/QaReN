@@ -52,7 +52,7 @@ import type { ToolErrorCode } from '../types.js';
 import { okResult, failResult, warnResult } from '../utils.js';
 import { resolveBundleId } from '../project-config.js';
 import { isValidBundleId } from '../domain/maestro-validator.js';
-import { PLAY_PROTECT_REFUSAL, playProtectRefusalText } from '../domain/play-protect-prompt.js';
+import { runnerStartRefusal } from '../domain/runner-start-refusal.js';
 import { logger } from '../logger.js';
 import {
   isAgentDeviceRunnerSentinel,
@@ -380,11 +380,7 @@ export function createDeviceSnapshotHandler(
       const EXPO_GO_BUNDLES = ['host.exp.Exponent', 'host.exp.exponent'];
       if (EXPO_GO_BUNDLES.includes(appId)) {
         return failResult(
-          'Expo Go is not supported — the in-tree device runner needs a Dev Client or standalone build. ' +
-            'Use CDP tools (cdp_component_tree, cdp_store_state, cdp_evaluate) + device_screenshot instead.',
-          {
-            hint: 'Use cdp_evaluate for JS-level interactions. device_screenshot works without a session.',
-          },
+          'Expo Go is not supported — the in-tree device runner needs a Dev Client or standalone build.',
         );
       }
 
@@ -541,25 +537,11 @@ export function createDeviceSnapshotHandler(
         if (err instanceof AndroidAppLaunchError) {
           return failResult(msg, 'APP_LAUNCH_FAILED');
         }
-        // GH #418: even the open-path rebuild couldn't produce a runner with
-        // the required commands — the checkout itself is suspect.
-        if (msg.startsWith('RUNNER_COMMANDS_STALE')) {
-          return failResult(msg, 'RUNNER_COMMANDS_STALE');
-        }
-        // GH #383: a protocol mismatch that survived the reap+reinstall is a
-        // distinct, actionable failure — surface it, not the generic runner-down.
-        if (msg.startsWith('RUNNER_PROTOCOL_MISMATCH')) {
-          return failResult(msg, 'RUNNER_PROTOCOL_MISMATCH');
-        }
-        if (msg.startsWith('RUNNER_OWNERSHIP_MISMATCH')) {
-          return failResult(msg, 'RUNNER_OWNERSHIP_MISMATCH');
-        }
-        if (msg.startsWith('RUNNER_INSTALL_BLOCKED')) {
-          return failResult(msg, 'RUNNER_INSTALL_BLOCKED');
-        }
-        // Play Protect held QaReN's runner install and QaReN could not answer it: name the prompt.
-        const playProtect = playProtectRefusalText(msg);
-        if (playProtect !== undefined) return failResult(playProtect, PLAY_PROTECT_REFUSAL);
+        // A typed refusal keeps its own code, never the generic runner-down: a command surface still
+        // stale after the open-path rebuild, a protocol mismatch that survived the reap and reinstall,
+        // an ownership mismatch, a blocked install, an unanswered Play Protect prompt.
+        const refusal = runnerStartRefusal(msg);
+        if (refusal) return failResult(refusal.text, refusal.code);
         const code = lockPlatform === 'ios' ? 'RN_FAST_RUNNER_DOWN' : 'RN_ANDROID_RUNNER_DOWN';
         return failResult(
           `Failed to start device runner: ${msg}`,
@@ -708,7 +690,7 @@ export function createDeviceSnapshotHandler(
       };
       const readinessWarning =
         platform === 'android' && reactNativeUiReady !== true
-          ? 'Android app accessibility is ready, but the React Native helper boundary is unverified; run cdp_status and require capabilities.fiberTree=true before treating launch as RN-ready'
+          ? 'Android app accessibility is ready, but the React Native helper boundary is unverified; do not treat the launch as React Native ready until the React tree has been read'
           : null;
       let result: ToolResult;
       if (autoDetected || foreign || readinessWarning) {
@@ -767,9 +749,7 @@ export function createDeviceSnapshotHandler(
           },
         );
       }
-      return failResult('No device session open. Call device_snapshot with action="open" first.', {
-        hint: 'Provide appId and platform to start a session.',
-      });
+      return failResult('No device session open. Re-run.');
     }
 
     const result = await rawSnapshot(
@@ -913,9 +893,9 @@ export function runnerLeakFailureMessage(
   session: { appId?: string } | null,
 ): string {
   if (reason === 'no-session-context' && session && !session.appId) {
-    return "device_snapshot returned AgentDeviceRunner's own UI tree, but auto-recovery cannot run because the active session has no stored appId. This usually means the session was opened by a plugin version from before B119 / GH #35 landed.";
+    return "The snapshot returned the runner app's own UI tree, but auto-recovery cannot run because the active session has no stored appId.";
   }
-  return "device_snapshot returned AgentDeviceRunner's own UI tree instead of the target app (B119 / GH #35 — agent-device daemon dropped appBundleId on dispatch). Auto-recovery did not restore the target.";
+  return "The snapshot returned the runner app's own UI tree instead of the target app. Auto-recovery did not restore the target.";
 }
 
 export function runnerLeakFailureHint(
@@ -923,9 +903,9 @@ export function runnerLeakFailureHint(
   session: { appId?: string } | null,
 ): string {
   if (reason === 'no-session-context' && session && !session.appId) {
-    return 'Run device_snapshot action=close, then action=open appId=<your.bundle.id> platform=ios to start a session that supports auto-recovery.';
+    return 'Re-run to start a session that supports auto-recovery.';
   }
-  return 'Manually close + reopen the session with action=open appId=<your.bundle.id> platform=ios (full launch, not attachOnly). Upstream: Callstack/agent-device, see B119/GH#35.';
+  return 'Re-run; a new run opens a new session with a full launch.';
 }
 
 export async function reacquireIosTargetApp(

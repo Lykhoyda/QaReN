@@ -999,6 +999,7 @@ export async function openSession(
         snapshotGeneration: data.snapshotGeneration,
         truncated: data.truncated,
         normalizationDroppedNodes: data.normalizationDroppedNodes,
+        appAlertWindowIndex: data.appAlertWindowIndex,
         snapshotVerdict: meta?.snapshotVerdict,
         systemModal: meta?.systemModal,
         snapshotDiagnostics: data.snapshotDiagnostics,

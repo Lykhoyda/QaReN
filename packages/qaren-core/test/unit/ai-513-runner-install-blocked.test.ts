@@ -415,6 +415,24 @@ test('AI-513: the open note remains available as result metadata', () => {
   assert.equal(unwrap(attachMetaNote(okResult({}), note)).meta?.note, note);
 });
 
+test('AI-513: a failed session-open leaves no replacement note for a later result', async (t) => {
+  const { device } = harness(t, { foreign: [MAIN, TEST] });
+  const handler = createDeviceSnapshotHandler({
+    startAndroidRunner: () => client.startAndroidRunner(SERIAL, 'com.example', 0),
+    reapAndroidRunner: async () => {},
+  });
+  const result = await handler({
+    action: 'open',
+    platform: 'android',
+    deviceId: SERIAL,
+    appId: 'com.example',
+  });
+  const body = JSON.parse(result.content[0]!.text) as { code?: string };
+  assert.equal(body.code, 'RN_ANDROID_RUNNER_DOWN');
+  assert.equal(device.get(MAIN), 'this-host');
+  assert.equal(client.consumePendingAndroidUpgradeNote(), undefined);
+});
+
 test('AI-513: session-open reports RUNNER_INSTALL_BLOCKED, not runner-down', async () => {
   const handler = createDeviceSnapshotHandler({
     startAndroidRunner: async () => {

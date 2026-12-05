@@ -15,7 +15,8 @@ package dev.lykhoyda.rndevagent.androidrunner
  * window's bounds. A window of another package above the app that intersects
  * it, or a system dialog owner's window standing in for the app's window,
  * becomes the snapshot under a synthetic `[0] Alert` root instead, as an iOS
- * system alert does.
+ * system alert does. A proven app-owned native alert keeps the app tree and
+ * adds the index of its synthetic Window as a QA snapshot fact.
  */
 object QaHierarchy {
     const val MAX_NODES = 600
@@ -83,6 +84,7 @@ object QaHierarchy {
         val packageName: String?,
         val bounds: Bounds,
         val root: RawNode? = null,
+        val focused: Boolean = false,
     )
 
     data class QaNode(
@@ -101,7 +103,7 @@ object QaHierarchy {
         val secure: Boolean,
         val visibleToUser: Boolean,
         val heading: Boolean,
-        // Presence facts: never emitted as node fields.
+        // Presence facts. The QA snapshot also emits clickable for target resolution.
         val editable: Boolean = false,
         val hasText: Boolean = false,
         val drawingOrder: Int? = null,
@@ -133,6 +135,7 @@ object QaHierarchy {
         val keyboardVisible: Boolean,
         // Exactly one app window and no foreign window in front (read by presence capture).
         val eligible: Boolean,
+        val appAlertWindowIndex: Int? = null,
     )
 
     fun normalizeIdentifier(resourceId: String): String =
@@ -196,15 +199,50 @@ object QaHierarchy {
     fun closed(before: Front.Alert, after: List<RawWindow>, appPackage: String): Boolean =
         front(after, appPackage) is Front.App && after.none { it.id == before.window.id }
 
+    // Panel resources prove a native AlertDialog. Window geometry and button text alone
+    // also occur in app screens and popup windows. AppCompat merges its panel IDs into the app.
+    private fun appAlertWindow(app: Front.App, appPackage: String): RawWindow? {
+        val top = app.windows.last()
+        if (!top.focused || top.bounds.isEmpty || app.windows.count { it.layer == top.layer } != 1) return null
+        val root = top.root ?: return null
+        val pending = ArrayDeque<Triple<RawNode, String?, Boolean>>()
+        pending.addLast(Triple(root, null, false))
+        var visited = 0
+        while (pending.isNotEmpty() && visited++ < MAX_NODES) {
+            val (node, parentPanelOwner, withinButtons) = pending.removeFirst()
+            if (node.packageName != appPackage) continue
+            val panelOwner = when (node.viewIdResourceName) {
+                "android:id/parentPanel" -> "android"
+                "$appPackage:id/parentPanel" -> appPackage
+                else -> parentPanelOwner
+            }
+            val buttons = withinButtons ||
+                (panelOwner != null && node.viewIdResourceName == "$panelOwner:id/buttonPanel")
+            if (
+                buttons && node.visibleToUser && node.className == "android.widget.Button" &&
+                node.viewIdResourceName in ALERT_BUTTON_IDS
+            ) return top
+            for (child in node.children) {
+                if (child != null) pending.addLast(Triple(child, panelOwner, buttons))
+            }
+        }
+        return null
+    }
+
+    private val ALERT_BUTTON_IDS = setOf("android:id/button1", "android:id/button2", "android:id/button3")
+
     fun assemble(windows: List<RawWindow>, appPackage: String, display: Bounds): Assembled {
         val front = front(windows, appPackage)
             ?: return Assembled(emptyList(), 0, false, false, false)
+        val appAlert = (front as? Front.App)?.let { appAlertWindow(it, appPackage) }
+        var appAlertWindowIndex: Int? = null
         val out = Builder()
         when (front) {
             is Front.App -> {
                 out.synthetic("Application", display, null, appPackage)
                 front.windows.forEach { window ->
                     val index = out.synthetic("Window", window.bounds, 0, window.packageName.orEmpty(), window.id)
+                    if (window === appAlert) appAlertWindowIndex = index
                     if (index != null) out.tree(window.root, index, window.id)
                 }
             }
@@ -220,7 +258,15 @@ object QaHierarchy {
             truncated = out.truncated,
             keyboardVisible = front.keyboard != null,
             eligible = front is Front.App && front.windows.size == 1,
+            appAlertWindowIndex = appAlertWindowIndex,
         )
+    }
+
+    fun confirmedAppAlertWindow(before: Assembled, after: Assembled): Int? {
+        val index = before.appAlertWindowIndex ?: return null
+        if (after.appAlertWindowIndex != index || after.truncated || after.droppedNodes != 0) return null
+        val windowId = before.nodes[index].windowId ?: return null
+        return index.takeIf { after.nodes[index].windowId == windowId }
     }
 
     private class Builder {

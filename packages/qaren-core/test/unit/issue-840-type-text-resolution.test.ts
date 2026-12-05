@@ -3,8 +3,6 @@ import { test } from 'node:test';
 import vm from 'node:vm';
 import { INJECTED_HELPERS } from '../../dist/injected-helpers.js';
 import { performReactTreeInput } from '../../dist/handlers/device-interact.js';
-import { createInteractHandler } from '../../dist/handlers/interact.js';
-import { createMockClient } from '../helpers/mock-cdp-client.js';
 import { expectOk, parseEnvelope } from '../helpers/result-helpers.js';
 
 type Fiber = {
@@ -1002,43 +1000,6 @@ test('typeText refuses a role selector without an accessible name', () => {
 
   assert.match(String(result.error), /role\+name/);
   assert.deepEqual(calls, []);
-});
-
-test('the public interact handler forwards placeholder and role+name typing selectors', async () => {
-  const expressions: string[] = [];
-  const client = createMockClient({
-    evaluate: async (expression: string) => {
-      expressions.push(expression);
-      return { value: JSON.stringify({ success: true, action: 'typeText' }) };
-    },
-  });
-  const handler = createInteractHandler(() => client);
-
-  expectOk(
-    await handler({
-      action: 'typeText',
-      placeholder: 'Search policies',
-      text: 'home',
-      animated: false,
-    }),
-  );
-  expectOk(
-    await handler({
-      action: 'typeText',
-      role: 'textbox',
-      name: 'Phone number',
-      text: '1234',
-      animated: false,
-    }),
-  );
-
-  const interactExpressions = expressions.filter((expression) =>
-    expression.startsWith('__QAREN.interact('),
-  );
-  assert.equal(interactExpressions.length, 2);
-  assert.match(interactExpressions[0], /"placeholder":"Search policies"/);
-  assert.match(interactExpressions[1], /"role":"textbox"/);
-  assert.match(interactExpressions[1], /"name":"Phone number"/);
 });
 
 test('typeText refuses when distinct typeable same-testID fields remain ambiguous', () => {

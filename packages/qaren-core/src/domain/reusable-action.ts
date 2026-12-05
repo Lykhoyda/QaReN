@@ -7,10 +7,8 @@
 // YAML stays in <project>/.qaren/actions; mutable state follows the current
 // session state directory, with .qaren/state as the unfenced fallback.
 //
-// This file is the ONLY place that defines the schema. Emitters
-// (test-recorder-generators, maestro-generate), parsers (learned-actions),
-// and runtime tools (run-action, future self-repair) all import from here.
-// Schema drift becomes a compile error.
+// This file is the ONLY place in the core that defines the schema; its readers
+// and writers import from here, so schema drift becomes a compile error.
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Lifecycle + classification enums
@@ -72,8 +70,8 @@ export type ActionAuthor = 'auto' | 'human' | 'imported';
 
 /**
  * The M7 metadata header (D1203). Lives as `# key: value` comments above
- * the Maestro YAML body; the YAML executor ignores them but
- * learned-actions.ts (dist/learned-actions.js) and the run-action pre-flight parse them.
+ * the Maestro YAML body; the YAML executor ignores them and `parseM7Header`
+ * reads them.
  *
  * Required: id, intent, status. The rest are optional.
  */
@@ -99,8 +97,8 @@ export interface M7Metadata {
   /**
    * `true` if the flow leaves persistent residue (created/deleted rows,
    * toggled settings, anything a subsequent test would need to clean
-   * up). Read-only flows are `false`. Consumed by /run-action to require
-   * confirmation before replay.
+   * up). Read-only flows are `false`. Descriptive only: nothing gates a
+   * replay on it.
    */
   mutates?: boolean;
 
@@ -147,12 +145,8 @@ export interface M7Metadata {
 
   /**
    * GH #186 — ordered list of screen/route names this action walked when it was
-   * recorded (captured from nav events at save_as_action time). run-action uses
-   * it for structural drift detection: a pre-flight check against the live nav
-   * graph (definite-mismatch fail-fast) and a post-failure check that
-   * reclassifies a SELECTOR_NOT_FOUND as ROUTE_DRIFT when the live route is off
-   * this sequence (a screen was inserted). Optional — actions without it skip
-   * the drift checks.
+   * recorded. Optional, and kept when the header is rewritten; no replay checks
+   * it.
    */
   expectedRouteSequence?: string[];
   /** `maestro-runner@<semver>`; replay refuses any other value. */

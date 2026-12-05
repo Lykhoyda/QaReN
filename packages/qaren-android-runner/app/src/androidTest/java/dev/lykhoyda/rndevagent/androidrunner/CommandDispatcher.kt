@@ -449,7 +449,13 @@ class CommandDispatcher(
                 .put("snapshotGeneration", qaSnapshotGeneration)
                 .put("keyboardVisible", assembled.keyboardVisible)
                 .put("pointScale", instrumentation.targetContext.resources.displayMetrics.density.toDouble())
-                .apply { presence?.let { put("presenceCapture", it.capture()) } }
+                .apply {
+                    val alertIndex = if (presence == null) assembled.appAlertWindowIndex else presence.appAlertWindowIndex()
+                    if (!exhausted && !assembled.truncated && assembled.droppedNodes == 0) {
+                        alertIndex?.let { put("appAlertWindowIndex", it) }
+                    }
+                    presence?.let { put("presenceCapture", it.capture()) }
+                }
         } finally {
             if (Build.VERSION.SDK_INT < 33) handles?.forEach { it.recycle() }
         }
@@ -498,6 +504,7 @@ class CommandDispatcher(
         private val phaseMs = JSONObject()
         private var failure: JSONObject? = null
         private var deadline: JSONObject? = null
+        private var revalidatedAppAlert: Int? = null
         private var observations: List<PresenceRules.Observation> = emptyList()
         private var observedAt: LongArray = LongArray(0)
         private var ended = started
@@ -555,6 +562,8 @@ class CommandDispatcher(
                             !PresenceRules.sameEnumeration(nodes, again.assembled.nodes)
                         ) {
                             fail("revalidation", "enumeration-changed")
+                        } else {
+                            revalidatedAppAlert = QaHierarchy.confirmedAppAlertWindow(assembled, again.assembled)
                         }
                     } finally {
                         if (Build.VERSION.SDK_INT < 33) handles.forEach { it.recycle() }
@@ -583,6 +592,8 @@ class CommandDispatcher(
             }
             return PresenceRules.Live(hit, reread)
         }
+
+        fun appAlertWindowIndex(): Int? = revalidatedAppAlert.takeIf { failure == null }
 
         fun node(index: Int): JSONObject {
             val observation = observations[index]
@@ -706,6 +717,7 @@ class CommandDispatcher(
             layer = info.layer,
             packageName = packageName,
             bounds = QaHierarchy.Bounds(bounds.left, bounds.top, bounds.right, bounds.bottom),
+            focused = info.isFocused,
         )
     }
 
@@ -743,6 +755,7 @@ class CommandDispatcher(
             .put("enabled", node.enabled)
             .put("selected", node.selected)
             .put("visibleToUser", node.visibleToUser)
+            .put("clickable", node.clickable)
             .put("scrollable", node.scrollable)
         if (node.secure) json.put("secure", true)
         if (node.heading) json.put("heading", true)

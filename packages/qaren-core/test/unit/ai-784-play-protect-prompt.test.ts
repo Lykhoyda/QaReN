@@ -24,7 +24,7 @@ const previousHome = process.env.QAREN_HOME;
 process.env.QAREN_HOME = join(root, 'home');
 const client = await import('../../dist/runners/qaren-android-runner-client.js');
 const { createDeviceSnapshotHandler } = await import('../../dist/handlers/device-session.js');
-const { clearActiveSession } = await import('../../dist/agent-device-wrapper.js');
+const { clearActiveSession, runNative } = await import('../../dist/agent-device-wrapper.js');
 const { withCancellation, RunCancelledError, isAbort } =
   await import('../../dist/domain/cancellation.js');
 // Absent on a build without the guard: those rows fail on their own, the device rows fail on behaviour.
@@ -728,6 +728,26 @@ test('AI-784 D13: runAndroid names the prompt with its own code', async (t) => {
   });
   const body = JSON.parse(result.content[0]!.text) as { code?: string };
   assert.equal(body.code, 'ANDROID_PLAY_PROTECT_PROMPT');
+});
+
+test('AI-784 D13b: the native wrapper names the prompt with its own code, not runner-down', async (t) => {
+  const serialBefore = process.env.ANDROID_SERIAL;
+  harness(t, { prompts: [{ token: 'dd8', holds: 'app', layout: 'german' }] });
+  // No session is open: the wrapper takes the device from the environment, never `adb devices`.
+  process.env.ANDROID_SERIAL = SERIAL;
+  t.after(() => {
+    if (serialBefore === undefined) delete process.env.ANDROID_SERIAL;
+    else process.env.ANDROID_SERIAL = serialBefore;
+  });
+  const result = await runNative(['snapshot'], { platform: 'android' });
+  const body = JSON.parse(result.content[0]!.text) as {
+    ok: boolean;
+    code?: string;
+    error?: string;
+  };
+  assert.equal(body.ok, false);
+  assert.equal(body.code, 'ANDROID_PLAY_PROTECT_PROMPT');
+  assert.match(body.error!, /^a Google Play Protect prompt to send an app for a security check/);
 });
 
 test('AI-784 D14: cancellation while a prompt holds the install stays a cancellation', async (t) => {

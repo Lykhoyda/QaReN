@@ -435,10 +435,6 @@ let quiescenceAnnouncementPending = false;
 
 const QUIESCENCE_STATUSES = new Set(['active', 'disabled', 'unavailable']);
 
-export function _resetQuiescenceAnnouncementForTest(pending: boolean): void {
-  quiescenceAnnouncementPending = pending;
-}
-
 function takeQuiescenceAnnouncement(): Record<string, unknown> | null {
   if (!quiescenceAnnouncementPending) return null;
   quiescenceAnnouncementPending = false;
@@ -762,8 +758,8 @@ function noteStaleHittableArtifact(capabilities: string[] | undefined): void {
   staleHittableWarned = true;
   pendingFastRunnerArtifactNote =
     'runner artifact predates honest hittable (#395): snapshot hittable values are stale ' +
-    '(always false) — delete packages/qaren-ios-runner/build/DerivedData and reopen the ' +
-    'device session to rebuild, or upgrade the plugin.';
+    '(always false) — delete packages/qaren-ios-runner/build/DerivedData and re-run, ' +
+    'or upgrade the plugin.';
 }
 
 // --- Lifecycle ---
@@ -2198,9 +2194,7 @@ async function postCommandWithRecovery(
   }
   const state = runnerState;
   if (!state) {
-    throw new Error(
-      'qaren-ios-runner not started — run `device_snapshot action=open appId=<your.app.id> platform=ios` first (auto-spawns the runner).',
-    );
+    throw new Error('qaren-ios-runner not started — re-run (a new run starts the runner).');
   }
   const commandId = generateCommandId();
   lastRunnerCommand = typeof body.command === 'string' ? body.command : String(body.command);
@@ -2669,7 +2663,7 @@ function staleAfterKeyboardDismissal(ref: string | undefined): ToolResult {
       cachedMetadata: ref ? getCachedMetadata(ref) : null,
       reResolution: 'no-signature',
       candidates: [],
-      hint: 'The keyboard was dismissed successfully; the ref no longer identifies the same element. Call device_snapshot action=snapshot and retry with the new ref.',
+      hint: 'The keyboard was dismissed successfully; the ref no longer identifies the same element. Read the screen again and retry with the new ref.',
     },
   );
 }
@@ -2795,7 +2789,7 @@ async function requireQaFastRunner(
   deviceId?: string,
   readOnly = false,
   qaTiming?: TimingContext,
-): Promise<boolean> {
+): Promise<{ runner: FastRunnerState; readiness: FastRunnerLivenessDetail } | undefined> {
   qaContext?.assertComplete();
   const before = runnerState;
   const readiness = await probeQaReadiness(qaTiming, 1);
@@ -2808,7 +2802,7 @@ async function requireQaFastRunner(
       readiness.liveness === 'dead' ||
       (readiness.liveness === 'stale' && readiness.staleReason === 'health'))
   )
-    return false;
+    return undefined;
   if (
     !before ||
     runnerState !== before ||
@@ -2822,7 +2816,7 @@ async function requireQaFastRunner(
     throw new QaDispatchError('ACTION_CONTEXT_CHANGED');
   }
   if (readOnly) attestQaReadOnly(qaTiming, before, readiness, 1);
-  return true;
+  return { runner: before, readiness };
 }
 
 export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
@@ -2835,18 +2829,19 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
     if (args.qaContext) args.qaContext.invalidate();
     throw new QaDispatchError('ACTION_CONTEXT_CHANGED');
   }
+  let qaRunner: Awaited<ReturnType<typeof requireQaFastRunner>>;
   if (args.qaContext || args.qaReadOnly || args.command === 'hitProbe') {
-    const ready = await requireQaFastRunner(
+    qaRunner = await requireQaFastRunner(
       args.qaContext,
       args.bundleId,
       args.deviceId,
       qaReadOnly,
       args.qaTiming,
     );
-    if (!ready) return presenceCaptureUnavailable('the relaunched runner is not ready');
+    if (!qaRunner) return presenceCaptureUnavailable('the relaunched runner is not ready');
   }
   const presenceRequested = args.command === 'snapshot' && args.platformPresence === true;
-  const presenceRunner = presenceRequested ? runnerState : null;
+  const presenceRunner = presenceRequested ? (qaRunner?.runner ?? runnerState) : null;
   if (presenceRequested) {
     if (!Number.isSafeInteger(args.presenceBudgetMs) || (args.presenceBudgetMs ?? 0) <= 0) {
       return presenceCaptureUnavailable(
@@ -2854,8 +2849,9 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
         'INVALID_ARGUMENT',
       );
     }
+    // A QA read's own probe just above already answered for this runner; only a read outside QA asks here.
     // Observation may probe readiness, but must not tear down or repair a dead runner.
-    const readiness = await probeQaReadiness(args.qaTiming, 2);
+    const readiness = qaRunner?.readiness ?? (await probeQaReadiness(args.qaTiming, 2));
     if (
       !presenceRunner ||
       runnerState !== presenceRunner ||
@@ -2875,11 +2871,10 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
         'RN_FAST_RUNNER_STALE',
       );
     }
-    if (qaReadOnly) attestQaReadOnly(args.qaTiming, presenceRunner, readiness, 2);
   }
   // STALE_REF sentinel from buildRunIOSArgs(): the caller tried to press/type
   // a @ref but refCenter() returned null. Surface cached metadata so the agent
-  // knows what it asked for, plus a hint to call device_snapshot.
+  // knows what it asked for, plus a hint to read the screen again.
   if (args._staleRef) {
     args.qaContext?.invalidate();
     return failResult(
@@ -2890,7 +2885,7 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
         reResolution: 'self-heal-disabled',
         candidates: [],
         mutation: 'none',
-        hint: 'Call device_snapshot action=snapshot to refresh refs, then retry the action with the new ref.',
+        hint: 'Read the screen again to refresh refs, then retry the action with the new ref.',
       },
     );
   }
@@ -2957,7 +2952,7 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
       !lastKnownCapabilities.includes('EXACT_KEYBOARD_TARGET_GUARD'))
   ) {
     return failResult(
-      'RN_FAST_RUNNER_STALE: the active iOS runner cannot safely validate exact keyboard targets; reopen the device session to rebuild before retrying.',
+      'RN_FAST_RUNNER_STALE: the active iOS runner cannot safely validate exact keyboard targets; re-run, and if it repeats, update or reinstall the plugin.',
       'RN_FAST_RUNNER_STALE',
       { missingFeatures: ['EXACT_KEYBOARD_TARGET_GUARD'], dispatched: false },
     );
@@ -2978,8 +2973,8 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
   ) {
     return failResult(
       args.command === 'tap'
-        ? 'RN_FAST_RUNNER_STALE: the active iOS runner cannot require a live hit read before a tap; no tap was performed. Reopen the device session to rebuild before retrying.'
-        : 'RN_FAST_RUNNER_STALE: the active iOS runner cannot require a live hit read before focus; no focus or typing was performed. Reopen the device session to rebuild before retrying.',
+        ? 'RN_FAST_RUNNER_STALE: the active iOS runner cannot require a live hit read before a tap; no tap was performed. Re-run, and if it repeats, update or reinstall the plugin.'
+        : 'RN_FAST_RUNNER_STALE: the active iOS runner cannot require a live hit read before focus; no focus or typing was performed. Re-run, and if it repeats, update or reinstall the plugin.',
       'RN_FAST_RUNNER_STALE',
       { missingFeatures: missingStrictFeatures, dispatched: false, mutation: 'none' },
     );
@@ -3021,7 +3016,7 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
   // An older runner could only tap a SpringBoard alert by coordinate through the app, which proves nothing.
   if (args.command === 'systemAlertTap' && !lastKnownCapabilities.includes('SYSTEM_ALERT_TAP_V1')) {
     return failResult(
-      'RN_FAST_RUNNER_STALE: the active iOS runner cannot tap a system alert button by its label; reopen the device session to rebuild before retrying.',
+      'RN_FAST_RUNNER_STALE: the active iOS runner cannot tap a system alert button by its label; re-run, and if it repeats, update or reinstall the plugin.',
       'RN_FAST_RUNNER_STALE',
       { missingFeatures: ['SYSTEM_ALERT_TAP_V1'], dispatched: false, mutation: 'none' },
     );
@@ -3035,7 +3030,7 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
     !lastKnownCapabilities.includes('FILL_EVIDENCE_V1')
   ) {
     return failResult(
-      'RN_FAST_RUNNER_STALE: the active iOS runner cannot replace a focused field; reopen the device session to rebuild before retrying.',
+      'RN_FAST_RUNNER_STALE: the active iOS runner cannot replace a focused field; re-run, and if it repeats, update or reinstall the plugin.',
       'RN_FAST_RUNNER_STALE',
       { missingFeatures: ['FILL_EVIDENCE_V1'], dispatched: false, mutation: 'none' },
     );

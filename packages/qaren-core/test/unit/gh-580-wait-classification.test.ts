@@ -1,14 +1,12 @@
 // GH #580 — maestro-runner 1.1.16/1.1.20 renders an ID wait miss as
 // `Element '#X' not visible within Ns`, a wording the parser did not know, so an
 // ordinary missing-selector failure was classified UNKNOWN and refused repair
-// with NOT_REPAIRABLE_KIND. These tests pin the new classification, the shapes it
-// must NOT claim, and the head+tail output contract that replaced the head-only
-// slice which only ever showed the WDA preamble.
+// with NOT_REPAIRABLE_KIND. These tests pin the new classification and the shapes
+// it must NOT claim.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseMaestroFailure, isAutoRepairable } from '../../dist/domain/maestro-error-parser.js';
 import { buildStepSummary, buildTerminalEvidence } from '../../dist/domain/maestro-step-parser.js';
-import { boundedOutput } from '../../dist/handlers/run-action.js';
 
 // The exact live capture from the issue, at the runner's real 4-space indent.
 const RUNNER_1_1_20_STDOUT = [
@@ -319,24 +317,4 @@ test('gh-580: ANSI-colored terminal step and reason preserve raw evidence', () =
   const terminal = buildTerminalEvidence(output);
   assert.equal(terminal.failureKind, 'SELECTOR_NOT_FOUND');
   assert.equal(terminal.failureSelector, 'colored');
-});
-
-test('gh-580: boundedOutput keeps head AND tail inside one 500-char budget', () => {
-  const short = 'maestro-runner 1.1.20\n    ✓ launchApp (2.7s)';
-  assert.equal(boundedOutput(short), short, 'output within budget is returned verbatim');
-  assert.equal(boundedOutput(''), '');
-
-  const head = 'H'.repeat(400);
-  const tail = "  ╰─ Element '#otp_field' not visible within 15s".padStart(400, 'T');
-  const long = head + tail;
-  const bounded = boundedOutput(long);
-
-  assert.equal(bounded.length, 500, 'exactly the budget, never more');
-  assert.equal(bounded.slice(0, 249), long.slice(0, 249), 'first 249 chars are the head');
-  assert.equal(bounded.slice(-248), long.slice(-248), 'last 248 chars are the tail');
-  assert.equal(bounded.slice(249, 252), '\n…\n', 'the elision is explicit');
-  assert.ok(
-    bounded.includes("Element '#otp_field' not visible within 15s"),
-    'the terminal failure at the tail now survives the bound (defect 3)',
-  );
 });

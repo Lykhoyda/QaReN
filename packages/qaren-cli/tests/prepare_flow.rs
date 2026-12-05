@@ -5957,7 +5957,15 @@ fn android_build_route_records_install_provenance_from_the_hashed_apk() {
         CmdOutput::success("device\n"),
     );
     // The android/ dir is generated (untracked), so a clean build regenerates it.
-    mock.expect_run("expo prebuild", CmdOutput::success(""));
+    mock.expect_spawn_piped(
+        "expo prebuild --platform android --clean",
+        5000,
+        "",
+        Some(0),
+    );
+    mock.expect_run("ps", CmdOutput::success(LSTART));
+    mock.expect_run("ps", CmdOutput::success("qaren-build"));
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
     mock.expect_spawn(
         "expo run:android",
         Spawned {
@@ -6025,10 +6033,17 @@ fn android_build_route_records_install_provenance_from_the_hashed_apk() {
         .collect();
     common::assert_registry_specs(&mock.calls);
     assert_eq!(prebuilds.len(), 1);
-    assert_eq!(prebuilds[0].program, "pnpm");
+    assert_eq!(prebuilds[0].program, "/bin/bash");
+    assert!(prebuilds[0].args[3].ends_with(r#"exec nice -n 10 "$@" >&2"#));
+    assert_eq!(mock.piped_stdin_text(0), "start\n");
     assert_eq!(
-        prebuilds[0].args,
+        receipt.outcomes["build_policy:expo-prebuild"],
+        "priority nice 10; jobs none"
+    );
+    assert_eq!(
+        prebuilds[0].args[5..],
         [
+            "pnpm",
             "exec",
             "expo",
             "prebuild",

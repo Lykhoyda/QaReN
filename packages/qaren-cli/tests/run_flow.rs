@@ -17,6 +17,7 @@ use common::IosBuildRunner as MockRunner;
 use qaren::core::Budgets;
 use qaren::exec::{CmdOutput, CmdSpec, HoldStdout, PipedChild, Runner, Spawned};
 use qaren::failure::FailureCode;
+use qaren::host_capacity::{HostReading, Pressure};
 use qaren::receipt::ReceiptResult;
 use qaren::run::{run, RunRequest};
 use qaren::runrecord::{Phase, RunRecord};
@@ -3064,16 +3065,13 @@ fn check_runs_the_phases_in_order_and_ends_pass_with_a_report() {
         .join(qaren::lease::lock_name(Platform::Ios, UDID))
         .exists());
 
-    // The child ran in the app root with the lease and Metro port in its environment.
+    // The child ran in the app root with the lease in its environment; the Metro port travels in the request line.
     let core = mock.calls.iter().find(|c| c.label == "core-walk").unwrap();
     assert_eq!(core.cwd.as_deref(), Some(app.as_path()));
     assert!(core.env.iter().any(|(k, _)| k == "QAREN_DEVICE_LEASE"));
-    assert!(core
-        .env
-        .iter()
-        .any(|(k, v)| k == "QAREN_METRO_PORT" && v == "8791"));
     let request_line: serde_json::Value =
         serde_json::from_str(mock.piped_stdin_text(1).trim()).unwrap();
+    assert_eq!(request_line["payload"]["target"]["metroPort"], 8791);
     assert_eq!(request_line["payload"]["appId"], "com.rndevagent.testapp");
     assert_eq!(request_line["payload"]["target"]["deviceId"], UDID);
     assert_eq!(
@@ -4735,7 +4733,6 @@ fn no_hold_keeps_the_normal_teardown_after_a_failed_check() {
 fn every_core_refusal_code_ends_through_teardown() {
     for (code, expected) in [
         ("METRO_ORIGIN_MISMATCH", FailureCode::MetroOriginMismatch),
-        ("PLAN_INPUT_MISSING", FailureCode::PlanInputMissing),
         ("PLAN_UNPARSEABLE", FailureCode::PlanUnparseable),
         ("BLOCK_START_MISSING", FailureCode::BlockStartMissing),
         ("LANE_NOT_WARM", FailureCode::LaneNotWarm),
@@ -5562,6 +5559,95 @@ const GRADLE: &str =
     "./gradlew :app:assembleDebug -PreactNativeArchitectures=x86_64 --no-daemon --console=plain";
 
 #[test]
+fn android_finite_build_host_peak_samples_each_command_in_process() {
+    const GIB: u64 = 1 << 30;
+    let (repo, app) = app_repo();
+    let req = android_request(&repo, &app);
+    let mut mock = android_mock();
+    mock.scripted_host_readings = [
+        (2.0, Pressure::Normal, 0),
+        (2.6, Pressure::Normal, 0),
+        (3.0, Pressure::Normal, GIB),
+        (16.5, Pressure::Warning, 3 * GIB),
+        (11.0, Pressure::Critical, 2 * GIB),
+        (9.0, Pressure::Critical, 2 * GIB),
+    ]
+    .into_iter()
+    .map(|(load, pressure, swap)| {
+        Some(HostReading {
+            load_1m: Some(load),
+            cores: Some(8),
+            pressure: Some(pressure),
+            swap_used_bytes: Some(swap),
+        })
+    })
+    .collect();
+    script_android_preflight(&mut mock, &repo, ONE_EMULATOR, EMULATOR);
+    mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
+    mock.expect_run("ls-files", CmdOutput::success(""));
+    mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
+    script_android_finite_build(&mut mock, PREBUILD, 5000, 0);
+    mock.expect_spawn_piped_exiting_after(GRADLE, 5001, 0, 12_300);
+    mock.expect_run("ps", CmdOutput::success(LSTART));
+    mock.expect_run("ps", CmdOutput::success("qaren-build"));
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+    script_android_launch_walk_teardown(&mut mock);
+
+    let receipt = run(&mut mock, &req);
+
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    assert_eq!(
+        receipt.outcomes["build_policy:expo-prebuild"],
+        "priority nice 10; jobs none"
+    );
+    assert_eq!(
+        receipt.outcomes["build_host_peak:expo-prebuild"],
+        "load 2.6 on 8 cores, pressure normal (0 s warning, 0 s critical), swap +0.0 GiB"
+    );
+    let peak = "load 16.5 on 8 cores, pressure critical (5 s warning, 2 s critical), swap +2.0 GiB";
+    assert_eq!(receipt.outcomes["build_host_peak:gradle-assemble"], peak);
+    let report = std::fs::read_to_string(&receipt.artifacts["report"]).unwrap();
+    assert!(report.contains(&format!("Host during gradle-assemble: peak {peak}.")));
+    assert!(mock.scripted_host_readings.is_empty());
+    let [_, _, start, warning, critical, end] = mock.host_read_times.as_slice() else {
+        panic!("expected two prebuild readings and four Gradle readings");
+    };
+    assert_eq!(warning - start, 5000);
+    assert_eq!(critical - warning, 5000);
+    assert_eq!(end - start, 12_300);
+    assert_eq!(mock.remaining(), 0);
+}
+
+#[test]
+fn ios_finite_build_host_peak_reaches_the_receipt_through_the_deadline() {
+    let (repo, app) = app_repo();
+    let mut mock = MockRunner::new();
+    mock.scripted_host_readings.push_back(Some(HostReading {
+        load_1m: Some(4.5),
+        cores: Some(8),
+        pressure: Some(Pressure::Warning),
+        swap_used_bytes: Some(0),
+    }));
+    script_preflight(&mut mock, &repo);
+    script_provision(&mut mock);
+    script_drift_status(&mut mock);
+    script_host_probe(&mut mock, UDID, hosts_absent());
+    mock.expect_spawn_piped("walk.js", 9000, &pass_stdout(), Some(0));
+    script_core_identity(&mut mock);
+    script_teardown(&mut mock);
+
+    let receipt = run(&mut mock, &request(&repo, &app, 30));
+
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    assert_eq!(
+        receipt.outcomes["build_host_peak:expo-run-ios"],
+        "load 4.5 on 8 cores, pressure warning (0 s warning, 0 s critical), swap +0.0 GiB"
+    );
+    assert_eq!(mock.host_read_times.len(), 2);
+    assert_eq!(mock.remaining(), 0);
+}
+
+#[test]
 fn android_check_does_not_cache_an_apk_replaced_after_install() {
     let (repo, app) = app_repo();
     let req = android_request(&repo, &app);
@@ -5578,6 +5664,11 @@ fn android_check_does_not_cache_an_apk_replaced_after_install() {
     let receipt = run(&mut mock, &req);
     assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
     assert_eq!(mock.remaining(), 0);
+    assert!(!receipt
+        .outcomes
+        .keys()
+        .any(|key| key.starts_with("build_host_peak:")));
+    assert_eq!(mock.host_read_times.len(), 4);
     assert!(mock.apk_replacement_after_install.is_none());
     let record = RunRecord::load(&req.runs_root, &receipt.run_id).unwrap();
     let installed = record.resources.app_install.unwrap().artifact;
@@ -9390,8 +9481,13 @@ fn boot_device_admission_boot_readback_and_walk_share_a_durable_borrowed_lease()
             if fresh {
                 phases.extend(["simctl-listapps", "simctl-uninstall", "simctl-listapps"]);
             }
-            phases.extend(["expo-run-ios", "metro-status", "core-walk", "kill-group"]);
+            // AI-468: also with a lifecycle flag and --fresh-install, one driver check right before the walk.
+            phases.extend(["expo-run-ios", "metro-status", "driver-attach-check", "core-walk", "kill-group"]);
             assert_subsequence(&runner.observed, &phases);
+            assert_eq!(
+                runner.observed.iter().filter(|l| *l == "driver-attach-check").count(),
+                1
+            );
             for spec in &runner.mock.calls {
                 assert!(!spec.rendered().contains(OTHER_UDID));
                 assert!(!matches!(
@@ -9651,8 +9747,13 @@ fn restart_device_shuts_down_boots_reads_back_and_walks_under_a_durable_borrowed
             if fresh {
                 phases.extend(["simctl-listapps", "simctl-uninstall", "simctl-listapps"]);
             }
-            phases.extend(["expo-run-ios", "metro-status", "core-walk", "kill-group"]);
+            // AI-468: also with a lifecycle flag and --fresh-install, one driver check right before the walk.
+            phases.extend(["expo-run-ios", "metro-status", "driver-attach-check", "core-walk", "kill-group"]);
             assert_subsequence(&runner.observed, &phases);
+            assert_eq!(
+                runner.observed.iter().filter(|l| *l == "driver-attach-check").count(),
+                1
+            );
             assert_eq!(
                 runner
                     .observed
@@ -17487,4 +17588,352 @@ fn android_restart_refusals_get_their_own_receipts() {
         "{json}"
     );
     assert!(json.contains("check_metro_reachable"), "{json}");
+}
+
+// AI-468: QaReN reclaims the leased simulator from a foreign runner app, before dependencies and before the walk.
+const STANDIN: &str = "dev.qaren.ai468.standin.xctrunner";
+
+fn runner_app_found(pid: u32) -> CmdOutput {
+    driver_check_answer(
+        "ios",
+        "busy",
+        Some(serde_json::json!({
+            "reason": "driver_on_selected_device", "pid": pid, "driver": "maestro_ios_runner",
+            "birth": {"seconds": 1_700_000_000u64 + u64::from(pid), "micros": 123}
+        })),
+    )
+}
+
+// Three answers that find the runner app `pid`, its proof and the stop; `remove` adds the removal.
+fn script_runner_app_reclaim(mock: &mut MockRunner, pid: u32, remove: bool) {
+    for _ in 0..3 {
+        mock.expect_run("--check driver", runner_app_found(pid));
+    }
+    mock.expect_run(
+        &format!("simctl spawn {UDID} launchctl list"),
+        CmdOutput::success(&format!(
+            "PID\tStatus\tLabel\n1\t0\tcom.apple.SpringBoard\n{pid}\t0\tUIKitApplication:{STANDIN}[8a1c][rb-legacy]\n"
+        )),
+    );
+    mock.expect_run(
+        &format!("--internal-process-observation {pid}"),
+        CmdOutput::success(
+            &serde_json::json!({
+                "v": 1, "pid": pid, "birth": {"seconds": 1_700_000_000u64 + u64::from(pid), "micros": 123},
+                "executable": format!("/Users/t/Library/Developer/CoreSimulator/Devices/{UDID}/data/Containers/Bundle/Application/9D2C/maestro-driver-iosUITests-Runner.app/maestro-driver-iosUITests-Runner")
+            })
+            .to_string(),
+        ),
+    );
+    mock.expect_run(&format!("simctl terminate {UDID} {STANDIN}"), CmdOutput::success(""));
+    if remove {
+        mock.expect_run(&format!("simctl uninstall {UDID} {STANDIN}"), CmdOutput::success(""));
+    }
+}
+
+fn assert_private_free(receipt: &qaren::receipt::Receipt) {
+    let text = serde_json::to_string(receipt).unwrap();
+    for private in [STANDIN, "standin", "9D2C", "maestro-driver-iosUITests-Runner.app"] {
+        assert!(!text.contains(private), "{private} in the receipt");
+    }
+}
+
+#[test]
+fn check_stops_a_foreign_runner_app_before_dependencies_and_goes_on() {
+    let (req, mut mock, repo) = driver_preflight_check("ios");
+    script_runner_app_reclaim(&mut mock, 4242, false);
+    script_driver_check(&mut mock, "ios", driver_check_answer("ios", "clear", None));
+    mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::failed(1, "fixture stop"));
+    // Every command from the first scan on, the stop included, is dispatched under this run's durable lease.
+    let mut runner = LeaseObservedRunner {
+        mock,
+        repo: repo.to_path_buf(),
+        wire: None,
+        observed: Vec::new(),
+        expect_fresh_install: false,
+    };
+
+    let receipt = run(&mut runner, &req);
+
+    let mock = &runner.mock;
+    assert_eq!(mock.remaining(), 0);
+    assert_eq!(receipt.failure.as_ref().unwrap().code, FailureCode::DepsInstallFailed);
+    assert_eq!(
+        runner.observed[..8],
+        [
+            "driver-preflight",
+            "driver-preflight",
+            "driver-preflight",
+            "simctl-launchctl",
+            "driver-identity",
+            "simctl-terminate",
+            "driver-preflight",
+            "pnpm-install"
+        ]
+    );
+    assert_eq!(receipt.outcomes["driver_preflight"], "clear_after_recheck");
+    assert!(receipt.outcomes["driver_preflight_detail"].starts_with("scans=4; "));
+    assert_eq!(receipt.outcomes["driver_preflight_reclaim"], "reclaimed");
+    assert_eq!(
+        receipt.outcomes["driver_preflight_reclaim_detail"],
+        "reclaim=terminate; reclaim_results=ok; reclaim_targets=maestro_ios_runner:4242; host_session=none"
+    );
+    assert!(!labels(mock).iter().any(|l| l == "simctl-uninstall"));
+    assert_private_free(&receipt);
+}
+
+// A whole passing iOS check whose driver check before dependencies is clear; `attach` scripts the one before the walk.
+fn script_walk_with_attach_check(mock: &mut MockRunner, repo: &Path, attach: impl FnOnce(&mut MockRunner)) {
+    script_preflight(mock, repo);
+    script_driver_check(mock, "ios", driver_check_answer("ios", "clear", None));
+    script_provision(mock);
+    attach(mock);
+    script_drift_status(mock);
+    script_host_probe(mock, UDID, hosts_absent());
+    mock.expect_spawn_piped("walk.js", 9000, &pass_stdout(), Some(0));
+    script_core_identity(mock);
+    script_teardown_core(mock, CmdOutput::success("1 1 S\n6000 6000 S\n"), false);
+}
+
+#[test]
+fn a_runner_app_that_arrives_during_the_build_is_stopped_before_the_walk() {
+    let (repo, app) = app_repo();
+    let mut mock = MockRunner::new();
+    script_walk_with_attach_check(&mut mock, &repo, |mock| {
+        script_runner_app_reclaim(mock, 4300, false);
+        mock.expect_run("--check driver", driver_check_answer("ios", "clear", None));
+    });
+
+    let receipt = run(&mut mock, &request(&repo, &app, 30));
+
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    assert_eq!(mock.remaining(), 0);
+    assert_eq!(receipt.outcomes["driver_preflight"], "clear");
+    assert!(!receipt.outcomes.contains_key("driver_preflight_reclaim"));
+    assert_eq!(receipt.outcomes["driver_attach"], "clear_after_recheck");
+    assert_eq!(receipt.outcomes["driver_attach_reclaim"], "reclaimed");
+    assert_eq!(
+        receipt.outcomes["driver_attach_reclaim_detail"],
+        "reclaim=terminate; reclaim_results=ok; reclaim_targets=maestro_ios_runner:4300; host_session=none"
+    );
+    assert_subsequence(
+        &labels(&mock),
+        &["simctl-launch", "driver-attach-check", "simctl-terminate", "driver-attach-check", "core-walk"],
+    );
+    assert_private_free(&receipt);
+}
+
+#[test]
+fn a_check_with_no_driver_makes_one_scan_before_the_walk() {
+    let (repo, app) = app_repo();
+    let mut mock = MockRunner::new();
+    script_walk_with_attach_check(&mut mock, &repo, |mock| {
+        mock.expect_run("--check driver", driver_check_answer("ios", "clear", None));
+    });
+
+    let receipt = run(&mut mock, &request(&repo, &app, 30));
+
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    assert_eq!(mock.remaining(), 0);
+    assert_eq!(receipt.outcomes["driver_attach"], "clear");
+    assert!(receipt.outcomes["driver_attach_detail"].starts_with("scans=1; "));
+    assert_eq!(mock.calls.iter().filter(|c| c.label == "driver-attach-check").count(), 1);
+    let attach = mock.calls.iter().find(|c| c.label == "driver-attach-check").unwrap();
+    assert_eq!(attach.args[1..7], ["--platform", "ios", "--device", UDID, "--check", "driver"]);
+    assert_subsequence(&labels(&mock), &["simctl-launch", "driver-attach-check", "core-walk"]);
+}
+
+#[test]
+fn a_runner_app_that_keeps_coming_back_is_refused_before_the_walk_and_the_run_tears_down() {
+    let (repo, app) = app_repo();
+    let mut mock = MockRunner::new();
+    script_preflight(&mut mock, &repo);
+    // Stopped before dependencies; started again during the build; removed; started again.
+    script_runner_app_reclaim(&mut mock, 4242, false);
+    script_driver_check(&mut mock, "ios", driver_check_answer("ios", "clear", None));
+    script_provision(&mut mock);
+    script_runner_app_reclaim(&mut mock, 4300, true);
+    for _ in 0..3 {
+        mock.expect_run("--check driver", runner_app_found(4301));
+    }
+    // No core child ran: Metro is stopped and the lease released; no runner host was this run's.
+    script_metro_teardown(&mut mock, UDID, None);
+
+    let receipt = run(&mut mock, &request(&repo, &app, 30));
+
+    assert_eq!(receipt.result, ReceiptResult::Refused, "{:?}", receipt.failure);
+    assert_eq!(mock.remaining(), 0, "{:?}", labels(&mock));
+    assert!(!labels(&mock).iter().any(|l| l == "core-walk"));
+    assert_eq!(receipt.outcomes["driver_preflight_reclaim"], "reclaimed");
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(
+        (failure.phase.as_str(), failure.code, failure.subreason.as_deref()),
+        ("attach", FailureCode::DeviceBusy, Some("foreign-driver"))
+    );
+    assert!(failure.detail.starts_with("a Maestro iOS UI-test runner (host process 4301) was found on the selected device before the walk and no later scan proved it gone; driver=maestro_ios_runner; driver_pid=4301; scans=6; driver_scans=6; last_answer=driver; observed_ms="), "{}", failure.detail);
+    assert!(failure.detail.ends_with("; host_session=none; reclaim=terminate,uninstall; reclaim_results=ok,ok; reclaim_targets=maestro_ios_runner:4242,maestro_ios_runner:4300; reclaim_reason=came_back"), "{}", failure.detail);
+    assert_eq!(receipt.outcomes["driver_attach_reclaim"], "refused");
+    // Refused before the walk began: the record never says it was walking.
+    let record = RunRecord::load(&request(&repo, &app, 30).runs_root, &run_id()).unwrap();
+    assert!(!record.history.iter().any(|h| h.phase == "walking"));
+    assert_eq!(
+        receipt.next_action.as_str(),
+        "wait for the other automation session on this device to finish, then run the same command again; QaReN asked the simulator to stop the runner app it found there and then to remove it, and a UI driver was found again; QaReN did not stop any host process and did not restart or erase the device"
+    );
+    assert_eq!(receipt.cleanup["device_lease"], "removed");
+    let record = RunRecord::load(&request(&repo, &app, 30).runs_root, &run_id()).unwrap();
+    assert!(record.resources.lease.is_none());
+    assert_private_free(&receipt);
+}
+
+// AI-468: records the label of every command dispatched (an unscripted diagnostic too, which the mock answers
+// without recording it) and, when `lose_lease_at` names a label, releases this run's device lease right before
+// that command, as if another process had taken the lock.
+struct Dispatches {
+    mock: MockRunner,
+    runs: PathBuf,
+    labels: Vec<String>,
+    lose_lease_at: Option<&'static str>,
+}
+
+impl Dispatches {
+    fn see(&mut self, spec: &CmdSpec) {
+        if self.lose_lease_at == Some(spec.label.as_str()) {
+            self.lose_lease_at = None;
+            let record = RunRecord::load(&self.runs, &run_id()).unwrap();
+            let lease = record.resources.lease.expect("lease held at the reclaim");
+            assert!(matches!(qaren::lease::release(&lease), qaren::buildplan::ReleaseOutcome::Removed));
+            assert!(qaren::buildplan::read_holder(&lease.lock_dir).is_none());
+        }
+        self.labels.push(spec.label.clone());
+    }
+}
+
+impl Runner for Dispatches {
+    fn env_var(&self, name: &str) -> Option<String> {
+        self.mock.env_var(name)
+    }
+    fn env_names(&self) -> Vec<String> {
+        self.mock.env_names()
+    }
+    fn adb_server_absent(&self, port: u16) -> bool {
+        self.mock.adb_server_absent(port)
+    }
+    fn adb_server_version(&self, port: u16) -> Result<u32, String> {
+        self.mock.adb_server_version(port)
+    }
+    fn adb_server_devices(&self, port: u16) -> Result<String, String> {
+        self.mock.adb_server_devices(port)
+    }
+    fn execute(&mut self, spec: &CmdSpec, interruptible: bool) -> CmdOutput {
+        self.see(spec);
+        self.mock.execute(spec, interruptible)
+    }
+    fn execute_private(
+        &mut self,
+        spec: &CmdSpec,
+        input: &[u8],
+        interruptible: bool,
+    ) -> qaren::exec::PrivateOutput {
+        self.see(spec);
+        self.mock.execute_private(spec, input, interruptible)
+    }
+    fn spawn_group_unchecked(&mut self, spec: &CmdSpec, log: &Path) -> std::io::Result<Spawned> {
+        self.see(spec);
+        self.mock.spawn_group_unchecked(spec, log)
+    }
+    fn spawn_piped_unchecked(&mut self, spec: &CmdSpec, log: &Path) -> std::io::Result<PipedChild> {
+        self.see(spec);
+        self.mock.spawn_piped_unchecked(spec, log)
+    }
+    fn sleep(&mut self, duration: std::time::Duration) {
+        self.mock.sleep(duration);
+    }
+    fn log_lines(&mut self, log: &std::path::Path) -> Option<u64> {
+        self.mock.log_lines(log)
+    }
+    fn now_epoch_ms(&self) -> u64 {
+        self.mock.now_epoch_ms()
+    }
+    fn commands_executed(&self) -> u64 {
+        self.mock.commands_executed()
+    }
+    fn cancellation(&self) -> Option<String> {
+        self.mock.cancellation()
+    }
+}
+
+#[test]
+fn a_check_that_no_longer_holds_its_lease_stops_nothing() {
+    let (req, mut mock, repo) = driver_preflight_check("ios");
+    for _ in 0..3 {
+        mock.expect_run("--check driver", runner_app_found(4242));
+    }
+    mock.expect_run(
+        &format!("simctl spawn {UDID} launchctl list"),
+        CmdOutput::success(&format!(
+            "PID\tStatus\tLabel\n1\t0\tcom.apple.SpringBoard\n4242\t0\tUIKitApplication:{STANDIN}[8a1c][rb-legacy]\n"
+        )),
+    );
+    mock.expect_run(
+        "--internal-process-observation 4242",
+        CmdOutput::success(
+            &serde_json::json!({
+                "v": 1, "pid": 4242, "birth": {"seconds": 1_700_004_242u64, "micros": 123},
+                "executable": format!("/Users/t/Library/Developer/CoreSimulator/Devices/{UDID}/data/Containers/Bundle/Application/9D2C/maestro-driver-iosUITests-Runner.app/maestro-driver-iosUITests-Runner")
+            })
+            .to_string(),
+        ),
+    );
+    // The lease is lost between the proof reads and the stop, the latest moment the run proves it.
+    let mut runner = Dispatches {
+        mock,
+        runs: req.runs_root.clone(),
+        labels: Vec::new(),
+        lose_lease_at: Some("driver-identity"),
+    };
+
+    let receipt = run(&mut runner, &req);
+
+    assert_eq!(runner.mock.remaining(), 0, "{:?}", runner.labels);
+    assert!(!runner.labels.iter().any(|l| l == "simctl-terminate" || l == "simctl-uninstall"));
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(
+        (failure.phase.as_str(), failure.code, failure.subreason.as_deref()),
+        ("preflight", FailureCode::DeviceBusy, Some("foreign-driver"))
+    );
+    assert!(failure.detail.ends_with("; host_session=none; reclaim=none; reclaim_reason=lease_unproven"), "{}", failure.detail);
+    // The next step is the run's own, not the foreign owner's.
+    assert_eq!(
+        failure.next_action.as_str(),
+        "run the same command again; this run could no longer prove that it holds the device lease, so QaReN did not act on the device and did not restart or erase it"
+    );
+    let _ = repo;
+}
+
+#[test]
+fn an_android_check_makes_no_driver_check_before_the_walk() {
+    let (repo, app) = app_repo();
+    let req = android_request(&repo, &app);
+    let mut mock = android_mock();
+    script_android_preflight(&mut mock, &repo, ONE_EMULATOR, EMULATOR);
+    mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
+    mock.expect_run("ls-files", CmdOutput::success(""));
+    mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
+    script_android_finite_build(&mut mock, PREBUILD, 5000, 0);
+    script_android_finite_build(&mut mock, GRADLE, 5001, 0);
+    script_android_launch_walk_teardown(&mut mock);
+    let mut runner = Dispatches {
+        mock,
+        runs: req.runs_root.clone(),
+        labels: Vec::new(),
+        lose_lease_at: None,
+    };
+
+    let receipt = run(&mut runner, &req);
+
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    assert_eq!(runner.labels.iter().filter(|l| *l == "driver-preflight").count(), 1);
+    assert!(!runner.labels.iter().any(|l| l == "driver-attach-check"));
+    assert!(!receipt.outcomes.contains_key("driver_attach"));
 }
