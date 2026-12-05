@@ -825,6 +825,17 @@ app and running device: `--remove-app` on a borrowed Android device refuses
 probes the device only through the borrowed adb server, rechecking compatibility
 before device probes and reporting them as inconclusive if that check fails.
 
+### App-owned native alerts on Android
+
+A quoted Android Wait uses the usual matching and recovery rules while an app's
+native alert is open. If the Wait reaches a terminal miss and the latest
+admitted read proves the app alert is in front, QaReN reports
+`PLAN_STEP_FAILED` with subreason `app-alert-in-front`. Its `failure.seen` names
+the alert instead of the last observed screen text, and its suggestion and
+`next_action` say that QaReN can retry the Wait once the app closes its alert
+and the target is visible. A [repeat](#plan-checks-and-screen-evidence) appends
+the earlier run after that sentence.
+
 ### Test an installed release build
 
 ```sh
@@ -1566,7 +1577,12 @@ single native application root's dimensions in points; a derived scale must
 agree on both axes. Before comparing pixels, QaReN re-finds the same target in
 the post-tap tree and requires its frame and scale to match the original baseline.
 One screenshot immediately before the first dispatch adds about 200 ms per
-eligible press; that baseline is retained across the retry. Only an otherwise
+eligible press; that baseline is retained across the retry. The screenshot
+follows the read that found the target. After it QaReN reads the tree once,
+requires the target at the same frame and scale, and sends the press on that
+read. When that read shows the target moved, no press is sent on it; when it
+shows private content that withholds screenshots, the baseline is discarded.
+Either way the screenshot was already taken. Only an otherwise
 unproven press with an unchanged screen comparison that has not passed as already
 selected takes two after-shots, 200 ms apart. After both shots, QaReN reads the
 tree again and re-finds the target;
@@ -1844,6 +1860,26 @@ component, the step is exactly as before. QaReN sends no second Back and does
 not reopen the app inside the step; the next run launches the app as usual.
 iOS has no system Back and is unchanged.
 
+<a id="android-failure-front"></a>
+When the app's opening, a warm lane's first screen or an Android step stops
+because its screen could not be read or its dispatch was interrupted, QaReN
+reads the device's focused window once more (the same focus line, within one
+second and the remaining step and walk budgets, never a screen hierarchy) and
+can name a foreign window in the receipt. When no input can have reached the
+app, the run refuses `DEVICE_UNAVAILABLE` (exit 4) with `subreason`
+`system-dialog`, `other-app`, `launcher` or `play-protect-prompt`, a detail
+such as `ANDROID_WALK_OTHER_APP_IN_FRONT: front: other-app`, and a next action
+to clear that window and run again. For a Play Protect dialog the detail reads
+`front: system-dialog (com.android.vending); reason: play-protect-prompt`;
+follow the receipt's instruction to choose **Don't send** on the device. If
+the step may have run, its uncertain failure, subreason and advice to review
+the available evidence without repeating the action stay in force, with
+`; front: …` added to `failure.seen` and the detail. No other package, window
+title or text is printed. The app's own window, an unreadable focus or a read
+that runs out of time adds nothing. QaReN withholds the failed step's still
+when the read shows a foreign window. A window that takes focus between the
+step's last screen read and its input can still receive that input.
+
 <a id="covered-target-recovery"></a>
 
 Before dispatch, the walker also treats a press or fill target, including a
@@ -2011,8 +2047,8 @@ keep their existing rules.
 | `STRICT_LIVE_HIT_V1` | Strict overlay presses and Fill focus |
 | `LIVE_HIT_PROBE_V1` | Read-only overlay probes and the runner generation supporting strict Fill focus |
 
-A missing required capability refuses before dispatch; reopen the device session
-to rebuild the runner. A target hit point never authorizes a drag corridor:
+A missing required capability refuses before dispatch; re-run, and if it repeats,
+update or reinstall the plugin. A target hit point never authorizes a drag corridor:
 scroll-until drags retain the static cuts required by the
 [scroll-until overlay policy](#scroll-until-overlay-policy). A zero or undersized band still refuses
 `SCROLL_BAND_TOO_SMALL`. For scroll-until, the row's `scrollBand.status`
@@ -2465,8 +2501,8 @@ all before tapping. A button that is not exposed to accessibility is never
 tapped by coordinates. Dismiss steps recognize both `Don't allow` and
 `Don’t allow`. The Android `systemAlertTap` command requires
 `SYSTEM_ALERT_TAP_V1`; the client refuses `RUNNER_COMMANDS_STALE` before
-dispatch if the active runner lacks it. Reopen the device session to rebuild
-before retrying.
+dispatch if the active runner lacks it. Re-run, and if it repeats, update or
+reinstall the plugin.
 
 Android QA reads take one live traversal of the accessibility windows instead
 of the window dump that device tools keep: an `Application` root with the

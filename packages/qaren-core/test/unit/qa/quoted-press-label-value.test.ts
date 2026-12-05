@@ -247,6 +247,23 @@ test('D5 a newer admitted read clears the old exclusion for a reused ref', async
   assert.deepEqual(f.actions, []);
 });
 
+test('D6 the refusing read keeps its own resolver exclusion beside the fixed advice', async () => {
+  const offscreen = node('@offscreen', 'Button', CAPTION, 1040, { identifier: 'qa-offscreen' });
+  const f = walker([observe([caption(), control(), offscreen], [controlHost])], literalJudge());
+  f.deps.platform = 'ios';
+  const result = await walkBlock(parsePlan(`1. Tap "${CAPTION}"`).blocks![0], f.deps);
+  assert.match(
+    renderReason(result.failure?.seen ?? '', (text) => text),
+    /^TARGET_AMBIGUOUS:/,
+  );
+  assert.equal(result.failure?.suggestion, idAdvice);
+  assert.deepEqual(
+    result.rows.at(-1)?.candidateExclusions?.map(({ ref, reason }) => [ref, reason]),
+    [['@offscreen', 'offscreen-by-frame']],
+  );
+  assert.deepEqual(f.actions, []);
+});
+
 test('P1 the offscreen exact match keeps its baseline scroll and Tap over a visible alias', async () => {
   const f = scrollDevice(
     observe([aliasControl(), exactControl(1040)]),

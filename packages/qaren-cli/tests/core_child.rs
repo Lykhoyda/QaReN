@@ -1525,6 +1525,7 @@ fn request() -> CoreRequest {
         run_id: RUN.to_string(),
         t0: 1_770_000_000_000,
         walk_budget_ms: 300_000,
+        step_budget_ms: None,
         attach_budget_ms: 120_000,
         plan: "1. Tap \"Tasks\"\n✓ \"Tasks\"\n".to_string(),
         prepared: serde_json::json!({"hash":"test","blocks":[]}),
@@ -1582,7 +1583,6 @@ fn spec() -> qaren::exec::CmdSpec {
         Path::new("/runtime"),
         Path::new("/tmp/app"),
         &request().lease,
-        8791,
         None,
     )
 }
@@ -3664,7 +3664,6 @@ fn the_android_core_is_pinned_to_the_borrowed_serial_server_and_platform_tools()
         Path::new("/runtime"),
         Path::new("/tmp/app"),
         &request().lease,
-        8791,
         Some(&env),
     );
     let get = |key: &str| {
@@ -3682,10 +3681,10 @@ fn the_android_core_is_pinned_to_the_borrowed_serial_server_and_platform_tools()
         "{}",
         get("PATH")
     );
-    assert!(!spec()
-        .env
-        .iter()
-        .any(|(k, _)| k == "ANDROID_SERIAL" || k == "PATH"));
+    // Without a borrowed Android device the lease is the only variable the CLI sets; the Metro port
+    // reaches the core in the request line.
+    let plain: Vec<String> = spec().env.into_iter().map(|(key, _)| key).collect();
+    assert_eq!(plain, ["QAREN_DEVICE_LEASE"]);
 }
 
 #[test]

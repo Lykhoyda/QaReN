@@ -5,8 +5,6 @@ import {
   getActiveSession,
 } from '../agent-device-wrapper.js';
 import { detectPlatform } from './platform-utils.js';
-import { okResult, failResult, warnResult } from '../utils.js';
-import type { ToolResult } from '../utils.js';
 import { fetchFindCandidates, pressCandidate } from './device-interact.js';
 import type { FindCandidate } from './device-interact.js';
 
@@ -397,100 +395,4 @@ export async function waitForBundle(): Promise<void> {
 export async function isDevClientPickerShowing(): Promise<boolean> {
   if (!hasActiveSessionFn()) return false;
   return isPickerIndicatorPresent();
-}
-
-export interface DismissPickerAuthorityDeps {
-  reproveOrigin?: (args: object, options?: { readinessTimeoutMs?: number }) => Promise<void>;
-  completeOrigin?: (args: object, targetExpected: boolean) => Promise<void>;
-  isBundleBound?: () => boolean;
-  isSessionRuntimeAbsent?: () => Promise<boolean>;
-}
-
-// GH #750: a defensive picker probe only fails fast when the exact device
-// advertises no session target AND the app is provably not running; a slow
-// bridgeless re-registration still gets a window wider than the >15s the
-// dev-client needs, while cdp_connect keeps the full exact-target budget.
-const PICKER_PROBE_ABSENT_RUNTIME_TIMEOUT_MS = 15_000;
-const PICKER_PROBE_READINESS_TIMEOUT_MS = 45_000;
-
-export function createDismissDevClientPickerHandler(
-  getMetroPort?: () => number | null | undefined,
-  authorityDeps: DismissPickerAuthorityDeps = {},
-): (args: { platform?: 'ios' | 'android' }) => Promise<ToolResult> {
-  let dismissalAwaitingProof = false;
-  return async (args) => {
-    const t0 = Date.now();
-    // GH #523 sub-3: prefer the picker row matching the project's Metro port
-    // over stale entries the app remembered from a previous network state.
-    let preferredPort: number | undefined;
-    try {
-      preferredPort = getMetroPort?.() ?? undefined;
-    } catch {
-      preferredPort = undefined;
-    }
-    const outcome = await clearDevClientPickerIfPresent(args.platform, preferredPort);
-    const meta = { timings_ms: { total: Date.now() - t0 } };
-
-    if (outcome === null) {
-      return failResult(
-        'No device session open. Call device_snapshot action="open" first.',
-        'DEV_CLIENT_PICKER_NO_SESSION',
-        meta,
-      );
-    }
-    // GH #750: the tool runs without A/B (the stranded state it repairs), so
-    // after a dismissal it must reconnect the exact target and prove A/B.
-    const proveOrigin = async (readinessTimeoutMs?: number): Promise<void> => {
-      await (authorityDeps.reproveOrigin ?? (async () => {}))(
-        args,
-        readinessTimeoutMs === undefined ? undefined : { readinessTimeoutMs },
-      );
-      await (authorityDeps.completeOrigin ?? (async () => {}))(args, true);
-      dismissalAwaitingProof = false;
-    };
-    const pickerProbeReadinessTimeoutMs = async (): Promise<number | undefined> => {
-      if (dismissalAwaitingProof) return undefined;
-      let runtimeAbsent = false;
-      try {
-        runtimeAbsent = (await authorityDeps.isSessionRuntimeAbsent?.()) ?? false;
-      } catch {
-        runtimeAbsent = false;
-      }
-      return runtimeAbsent
-        ? PICKER_PROBE_ABSENT_RUNTIME_TIMEOUT_MS
-        : PICKER_PROBE_READINESS_TIMEOUT_MS;
-    };
-    if (outcome.dismissed) {
-      dismissalAwaitingProof = true;
-      await proveOrigin();
-      return okResult(
-        { dismissed: true, reason: outcome.reason, platform: outcome.platform },
-        { meta },
-      );
-    }
-    // GH #750: a retry after a failed post-dismissal proof finds the picker
-    // already gone; re-prove rather than reporting ok with B still unbound. A
-    // probe that never dismissed anything gets the bounded budget instead.
-    const isBundleBound = authorityDeps.isBundleBound ?? (() => true);
-    const bundleBound = isBundleBound();
-    if (bundleBound) dismissalAwaitingProof = false;
-    if (
-      outcome.pickerPresent === false &&
-      !bundleBound &&
-      authorityDeps.reproveOrigin !== undefined
-    ) {
-      await proveOrigin(await pickerProbeReadinessTimeoutMs());
-      return okResult(
-        { dismissed: false, reproved: true, reason: outcome.reason, platform: outcome.platform },
-        { meta },
-      );
-    }
-    if (outcome.reason.toLowerCase().includes('could not find')) {
-      return warnResult({ dismissed: false, platform: outcome.platform }, outcome.reason, meta);
-    }
-    return okResult(
-      { dismissed: false, reason: outcome.reason, platform: outcome.platform },
-      { meta },
-    );
-  };
 }

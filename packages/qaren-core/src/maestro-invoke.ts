@@ -24,7 +24,6 @@ import {
 } from './domain/engine-pin.js';
 import { replayCompatibilityPreflight } from './domain/action-engine-compat.js';
 import { resolveAppFileForClearState } from './handlers/resolve-ios-app-file.js';
-import { assembleMaestroArgs } from './handlers/maestro-run.js';
 import { getActiveSession } from './agent-device-wrapper.js';
 import {
   maestroAuthorityRefusal,
@@ -62,6 +61,17 @@ export function yamlEscape(s: string): string {
     .replace(/\n/g, '\\n')
     .replace(/\r/g, '\\r')
     .replace(/\t/g, '\\t');
+}
+
+/**
+ * Splice `-e KEY=VALUE` param pairs in just before the flow file. Both runners
+ * treat args trailing the flow file as additional flow files (maestro-runner
+ * then `stat`s `-e`/`KEY=VALUE` as paths and aborts), so params MUST precede
+ * it. `buildArgs` always emits the flow file last.
+ */
+export function assembleMaestroArgs(baseArgs: string[], paramArgs: string[]): string[] {
+  if (paramArgs.length === 0) return baseArgs;
+  return [...baseArgs.slice(0, -1), ...paramArgs, baseArgs[baseArgs.length - 1]];
 }
 
 export interface MaestroInvokeResult {

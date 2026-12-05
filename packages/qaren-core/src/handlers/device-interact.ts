@@ -47,7 +47,7 @@ import { resolveBundleId } from '../project-config.js';
 import { isValidBundleId } from '../domain/maestro-validator.js';
 import { withSession } from '../utils.js';
 import type { ToolResult } from '../utils.js';
-import { okResult, failResult, warnResult, createStepTimer } from '../utils.js';
+import { okResult, failResult, warnResult } from '../utils.js';
 import { isAgentDeviceRunnerSentinel, recoverFromRunnerLeak } from './runner-leak-recovery.js';
 import type { RecoveryTier } from './runner-leak-recovery.js';
 import { reopenSessionForRecovery } from './device-session.js';
@@ -426,11 +426,11 @@ export async function fetchFindCandidates(
 function runnerLeakFailResult(query: string | undefined, recoveryReason?: string): ToolResult {
   const queryHint = query ? ` (while resolving "${query}")` : '';
   return failResult(
-    `device_find/snapshot returned AgentDeviceRunner's own UI tree instead of the target app${queryHint} (B119 / GH #35 — agent-device daemon dropped appBundleId on dispatch). Auto-recovery did not restore the target.`,
+    `The snapshot returned the runner app's own UI tree instead of the target app${queryHint}. Auto-recovery did not restore the target.`,
     {
       code: 'RUNNER_LEAK',
       recoveryReason,
-      hint: 'Manually close + reopen the session with device_snapshot action=open appId=<your.bundle.id> platform=ios (full launch, not attachOnly). The recovery may have killed the JS context — re-establish CDP via cdp_connect before reading state. Upstream: Callstack/agent-device, see B119/GH#35.',
+      hint: 'Re-run; a new run opens a new session with a full launch.',
     },
   );
 }
@@ -1364,8 +1364,8 @@ function fillFailure(
       (code === 'TARGET_AMBIGUOUS'
         ? 'The target identity is ambiguous; do not retry this fill.'
         : opts.mutation === 'none'
-          ? 'No text was entered. Refresh the snapshot (device_snapshot action=snapshot) and rebind the input before retrying.'
-          : 'The field may have been mutated. Read the field state with device_snapshot before any manual retry — do not blindly re-run device_fill.'),
+          ? 'No text was entered. Read the screen again and rebind the input before retrying.'
+          : 'The field may have been mutated. Read the field state before any retry; do not blindly fill again.'),
   });
 }
 
@@ -1387,8 +1387,8 @@ function attachFillFailureDisposition(
       pathsTried,
       hint:
         mutation === 'none'
-          ? 'No text was entered. Refresh the snapshot (device_snapshot action=snapshot) and rebind the input before retrying.'
-          : 'The field may have been mutated. Read the field state with device_snapshot before any manual retry — do not blindly re-run device_fill.',
+          ? 'No text was entered. Read the screen again and rebind the input before retrying.'
+          : 'The field may have been mutated. Read the field state before any retry; do not blindly fill again.',
     };
     return typeof envelope.code === 'string'
       ? failResult(error, envelope.code as never, meta)
@@ -1449,7 +1449,7 @@ async function exactFill(
     }
     return fillFailure(
       'NO_TEXT_INPUT_TARGET',
-      `device_fill could not snapshot the screen to bind "${args.ref}" (${snap.reason}); no text was entered.`,
+      `The fill could not snapshot the screen to bind "${args.ref}" (${snap.reason}); no text was entered.`,
       { mutation: 'none', pathsTried },
     );
   }
@@ -1498,7 +1498,7 @@ async function exactFill(
   if (!bind.ok) {
     if (bind.ambiguous)
       return failResult(
-        `TARGET_AMBIGUOUS: device_fill found more than one element for the target: ${bind.detail}. No text was entered.`,
+        `TARGET_AMBIGUOUS: the fill found more than one element for the target: ${bind.detail}. No text was entered.`,
         'TARGET_AMBIGUOUS',
         { mutation: 'none', pathsTried },
       );
@@ -1511,7 +1511,7 @@ async function exactFill(
         : '';
     return fillFailure(
       'NO_TEXT_INPUT_TARGET',
-      `device_fill could not bind an exact input: ${bind.detail}. No text was entered.${focusedHint}`,
+      `The fill could not bind an exact input: ${bind.detail}. No text was entered.${focusedHint}`,
       { mutation: 'none', pathsTried },
     );
   }
@@ -1521,13 +1521,13 @@ async function exactFill(
   if (args.testID && args.testID !== binding.inputTestId) {
     return fillFailure(
       'NO_TEXT_INPUT_TARGET',
-      `device_fill could not prove that testID "${args.testID}" identifies the bound input. No text was entered.`,
+      `The fill could not prove that testID "${args.testID}" identifies the bound input. No text was entered.`,
       { mutation: 'none', pathsTried },
     );
   }
   pathsTried.push('native');
   if (tiers.abortSignal?.aborted) {
-    return fillFailure('TEXT_ENTRY_UNVERIFIED', 'device_fill was cancelled before native typing.', {
+    return fillFailure('TEXT_ENTRY_UNVERIFIED', 'The fill was cancelled before native typing.', {
       mutation: mutationSeen === 'none' ? 'none' : 'possible',
       pathsTried,
     });
@@ -1542,14 +1542,10 @@ async function exactFill(
         );
     args.qaContext?.check();
     if (tiers.abortSignal?.aborted) {
-      return fillFailure(
-        'TEXT_ENTRY_UNVERIFIED',
-        'device_fill was cancelled before native typing.',
-        {
-          mutation: 'none',
-          pathsTried,
-        },
-      );
+      return fillFailure('TEXT_ENTRY_UNVERIFIED', 'The fill was cancelled before native typing.', {
+        mutation: 'none',
+        pathsTried,
+      });
     }
     if (alreadySet) {
       if (args.privateValue) args.onPrivateInput?.();
@@ -1586,7 +1582,7 @@ async function exactFill(
       if (mutation === 'possible') {
         return fillFailure(
           'TEXT_ENTRY_UNVERIFIED',
-          `device_fill's native attempt may have mutated the field before rejecting text entry: ${extractErrorText(primary)}`,
+          `The fill's native attempt may have mutated the field before rejecting text entry: ${extractErrorText(primary)}`,
           { mutation: 'possible', pathsTried },
         );
       }
@@ -1609,7 +1605,7 @@ async function exactFill(
         }
         return fillFailure(
           'TEXT_ENTRY_UNVERIFIED',
-          'device_fill observed a rejected native mutation but could not verify the retained target; not retrying.',
+          'The fill observed a rejected native mutation but could not verify the retained target; not retrying.',
           {
             mutation: verification.observedMismatch ? 'observed' : 'possible',
             pathsTried,
@@ -1619,7 +1615,7 @@ async function exactFill(
       }
       return fillFailure(
         'TEXT_ENTRY_UNVERIFIED',
-        'device_fill could not verify the fill through the retained native target.',
+        'The fill could not verify the fill through the retained native target.',
         { mutation: 'none', pathsTried },
       );
     }
@@ -1632,7 +1628,7 @@ async function exactFill(
           code === 'RN_FAST_RUNNER_STALE'
           ? code
           : 'NO_TEXT_INPUT_TARGET',
-        `device_fill's native attempt was refused before mutation: ${extractErrorText(primary)}`,
+        `The fill's native attempt was refused before mutation: ${extractErrorText(primary)}`,
         { mutation: 'none', pathsTried },
       );
     }
@@ -1653,7 +1649,7 @@ async function exactFill(
     }
     return fillFailure(
       'TEXT_ENTRY_UNVERIFIED',
-      `device_fill's native attempt failed and the field could not be verified: ${extractErrorText(primary)}`,
+      `The fill's native attempt failed and the field could not be verified: ${extractErrorText(primary)}`,
       { mutation, pathsTried, verification },
     );
   }
@@ -1682,15 +1678,15 @@ async function exactFill(
   if (verification.evidence === 'case-normalized') {
     return fillFailure(
       'TEXT_ENTRY_UNVERIFIED',
-      'device_fill typed the value and the field changed only its letter case; not verified, not retrying.',
+      'The fill typed the value and the field changed only its letter case; not verified, not retrying.',
       { mutation: mutationSeen, pathsTried, verification },
     );
   }
   return fillFailure(
     'TEXT_ENTRY_UNVERIFIED',
     verification.observedMismatch
-      ? 'device_fill typed a different value on the retained native target; not retrying.'
-      : 'device_fill typed but the retained native target could not be verified; not retrying.',
+      ? 'The fill typed a different value on the retained native target; not retrying.'
+      : 'The fill typed but the retained native target could not be verified; not retrying.',
     {
       mutation: verification.observedMismatch ? mutationSeen : 'possible',
       pathsTried,
@@ -2075,7 +2071,7 @@ async function focusedFill(
   if (getActiveSession()?.platform === 'android') {
     return fillFailure(
       'NO_TEXT_INPUT_TARGET',
-      'device_fill focused: true is iOS-only in this version; no text was entered.',
+      'A focused fill is iOS-only in this version; no text was entered.',
       { mutation: 'none', pathsTried },
     );
   }
@@ -2239,7 +2235,7 @@ async function focusedFill(
           pathsTried,
           ...(code === 'TEXT_SYNTHESIS_UNAVAILABLE'
             ? {
-                hint: 'No text was entered. This Xcode cannot synthesize text, so device_fill focused: true cannot type here. Do not retry focused: true.',
+                hint: 'No text was entered. This Xcode cannot synthesize text, so a focused fill cannot type here. Do not retry focused: true.',
               }
             : {}),
         },
@@ -2261,7 +2257,7 @@ async function focusedFill(
         textEntryPath: 'focused-synthesized',
         textEntryRoute,
       },
-      'Typed into the focused field; the value could not be confirmed. Confirm with device_screenshot or expect_text before relying on it.',
+      'Typed into the focused field; the value could not be confirmed.',
     );
   const initialBefore = before as string | null;
   if (privateValue && !secure && args.clearFirst) {
@@ -2876,160 +2872,6 @@ export function createDeviceScrollHandler(): (args: ScrollArgs) => Promise<ToolR
       ),
       { qaContext: args.qaContext },
     );
-  });
-}
-
-// --- Scroll Into View ---
-
-interface ScrollIntoViewArgs {
-  text?: string;
-  ref?: string;
-}
-
-export function createDeviceScrollIntoViewHandler(): (
-  args: ScrollIntoViewArgs,
-) => Promise<ToolResult> {
-  return withSession(async (args) => {
-    if (!args.ref && !args.text) {
-      return failResult('Provide either text or ref to scroll into view');
-    }
-    // GH #105 iOS-MVP follow-up: the Swift runner has no `scrollintoview`
-    // command; this is TS-orchestrated on iOS (snapshot → find → swipe loop).
-    // Task 8 of the Android MVP plan extends the same orchestrator to
-    // Android (default-on; opt-out via RN_ANDROID_RUNNER=0) — the snapshot
-    // + swipe verbs route through the platform-aware short-circuit in
-    // runNative so this function is platform-neutral. The in-tree
-    // runners are the only execution targets for scrollintoview now; the
-    // upstream agent-device CLI never owned a stable scrollintoview verb
-    // and routing through it re-spawns the legacy runner that fights us
-    // for focus / UIAutomator.
-    const session = getActiveSession();
-    const usesInTreeRunner =
-      session?.platform === 'ios' ||
-      (session?.platform === 'android' && process.env.RN_ANDROID_RUNNER !== '0');
-
-    if (usesInTreeRunner) {
-      return scrollIntoViewWithRunner(args);
-    }
-    return failResult(
-      `device_scrollintoview requires an in-tree runner — iOS (qaren-ios-runner) or Android with RN_ANDROID_RUNNER unset/non-zero (qaren-android-runner). Active session: ${session?.platform ?? 'none'}.`,
-      { code: 'IN_TREE_RUNNER_REQUIRED', platform: session?.platform ?? null },
-    );
-  });
-}
-
-/**
- * GH #105 iOS-MVP follow-up + Task 8 of the Android MVP plan: platform-neutral
- * TS orchestrator for device_scrollintoview. Loops snapshot → find → check
- * viewport → swipe up to MAX_ITERATIONS times. Uses runNative for both
- * the `snapshot` and `swipe` verbs so the in-tree iOS short-circuit
- * (qaren-ios-runner) and the Android short-circuit (qaren-android-runner, env-gated)
- * both apply transparently — no daemon, no upstream agent-device runner.
- */
-async function scrollIntoViewWithRunner(args: ScrollIntoViewArgs): Promise<ToolResult> {
-  const MAX_ITERATIONS = 12;
-  const timer = createStepTimer();
-  const screen = getCachedScreenRect() ?? DEFAULT_SCREEN;
-  const screenRect: ViewportRect = { x: 0, y: 0, width: screen.width, height: screen.height };
-  for (let i = 0; i < MAX_ITERATIONS; i++) {
-    const snapRes = await runNative(['snapshot', '-i']);
-    timer.mark('snapshot');
-    if (snapRes.isError) {
-      return failResult(
-        `scrollintoview: snapshot failed at iteration ${i}: ${snapRes.content?.[0]?.text ?? 'unknown'}`,
-        { code: 'SNAPSHOT_UNAVAILABLE' },
-      );
-    }
-    let nodes: FlatNode[] = [];
-    try {
-      const envelope = JSON.parse(snapRes.content?.[0]?.text ?? '{}') as {
-        data?: { nodes?: FlatNode[] };
-      };
-      nodes = envelope.data?.nodes ?? [];
-    } catch {
-      return failResult(`scrollintoview: failed to parse snapshot envelope at iteration ${i}`);
-    }
-    const target = args.ref
-      ? (nodes.find((n) => n.ref === (args.ref!.startsWith('@') ? args.ref : `@${args.ref!}`)) ??
-        null)
-      : findInLatestSnapshot(nodes, args.text!);
-    if (!target) {
-      // Element not in snapshot at all; can't decide direction. Probably needs
-      // initial scroll. Default to swiping up (down-direction-of-content) once
-      // and retry — common case is reaching a below-fold element.
-      if (i === 0) {
-        const fallbackDir = decideScrollDirection(
-          { x: 0, y: screen.height * 2, width: 1, height: 1 },
-          screenRect,
-        );
-        const coords = computeSwipeFromDirection(fallbackDir ?? 'down', screen);
-        await runNative([
-          'swipe',
-          String(coords.x1),
-          String(coords.y1),
-          String(coords.x2),
-          String(coords.y2),
-          String(DEFAULT_SWIPE_DURATION_MS),
-        ]);
-        continue;
-      }
-      return failResult(
-        `scrollintoview: element "${args.ref ?? args.text}" not found after ${i} swipe iteration(s)`,
-        { code: 'NOT_FOUND', iterations: i },
-      );
-    }
-    if (!target.rect) {
-      return failResult(`scrollintoview: target has no rect — cannot decide direction`);
-    }
-    const direction = decideScrollDirection(target.rect, screenRect);
-    if (direction === null) {
-      return okResult(
-        {
-          ref: target.ref,
-          rect: target.rect,
-          iterations: i,
-          method: 'runner-orchestrator',
-        },
-        { meta: { timings_ms: timer.timings() } },
-      );
-    }
-    const coords = computeSwipeFromDirection(direction, screen);
-    const swipeResp = await runNative([
-      'swipe',
-      String(coords.x1),
-      String(coords.y1),
-      String(coords.x2),
-      String(coords.y2),
-      String(DEFAULT_SWIPE_DURATION_MS),
-    ]);
-    timer.mark('swipe');
-    if (swipeResp.isError) {
-      return failResult(
-        `scrollintoview: swipe failed at iteration ${i}: ${swipeResp.content?.[0]?.text ?? 'unknown'}`,
-      );
-    }
-  }
-  return failResult(
-    `scrollintoview: target "${args.ref ?? args.text}" did not enter viewport after ${MAX_ITERATIONS} swipe iterations`,
-    { code: 'SCROLL_EXHAUSTED', iterations: MAX_ITERATIONS },
-  );
-}
-
-// --- Pinch ---
-
-interface PinchArgs {
-  scale: number;
-  x?: number;
-  y?: number;
-}
-
-export function createDevicePinchHandler(): (args: PinchArgs) => Promise<ToolResult> {
-  return withSession((args) => {
-    const cliArgs = ['pinch', String(args.scale)];
-    if (args.x != null && args.y != null) {
-      cliArgs.push(String(args.x), String(args.y));
-    }
-    return runNative(cliArgs);
   });
 }
 

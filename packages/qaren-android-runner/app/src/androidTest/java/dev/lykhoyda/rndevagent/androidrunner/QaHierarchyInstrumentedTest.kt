@@ -154,6 +154,39 @@ class QaHierarchyInstrumentedTest {
     }
 
     @Test
+    fun aSamePackageNativeAlertMarksItsOwnWindowAndNeverBecomesASystemDialog() {
+        val device = UiDevice.getInstance(instrumentation)
+        assertFalse(qaSnapshot().has("appAlertWindowIndex"))
+        device.findObject(By.desc(QaHierarchyFixtureActivity.CLEAR_IDENTIFIER)).longClick()
+        val decline = device.wait(Until.findObject(By.res("android:id/button2")), 5_000)
+        val shown = checkNotNull(decline).text
+        assertTrue(shown, shown.equals(QaHierarchyFixtureActivity.NATIVE_ALERT_DECLINE, ignoreCase = true))
+        val keep = By.text(shown)
+        var data = qaSnapshot()
+        val deadline = SystemClock.uptimeMillis() + 5_000
+        while (!data.has("appAlertWindowIndex") && SystemClock.uptimeMillis() < deadline) {
+            SystemClock.sleep(100)
+            data = qaSnapshot()
+        }
+        val nodes = data.getJSONArray("nodes")
+        assertEquals("Application", nodes.getJSONObject(0).getString("type"))
+        assertEquals("Window", nodes.getJSONObject(data.getInt("appAlertWindowIndex")).getString("type"))
+        try {
+            dispatcher.dispatch(
+                JSONObject().put("command", "systemAlertTap").put("appBundleId", testPackage)
+                    .put("labels", JSONArray(listOf(shown))),
+            )
+            fail("a same-package alert must not be handled by the system dialog command")
+        } catch (refusal: TypedRunnerException) {
+            assertTrue(refusal.message!!.startsWith("NO_SYSTEM_DIALOG:"))
+        }
+        assertTrue(device.hasObject(keep))
+        device.findObject(keep).click()
+        assertTrue(device.wait(Until.hasObject(By.desc(QaHierarchyFixtureActivity.CLEAR_IDENTIFIER)), 5_000))
+        assertFalse(qaSnapshot().has("appAlertWindowIndex"))
+    }
+
+    @Test
     fun aQaSnapshotHasConsistentAncestryAndANewGeneration() {
         val first = qaSnapshot()
         val second = qaSnapshot()

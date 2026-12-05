@@ -51,7 +51,7 @@ export async function helpersNotInjectedResult(
               ? 'Helpers are not ready because they are missing from the responsive JavaScript world.'
               : 'Helpers are not ready because the responsive JavaScript world contains an invalid helper value.';
   return failResult(
-    `${boundary === 'stale-recovery' ? 'Stale target recovery completed, but ' : ''}${message} Fall back to device_* tools or call cdp_reload once.`,
+    `${boundary === 'stale-recovery' ? 'Stale target recovery completed, but ' : ''}${message} Re-run.`,
     'HELPERS_NOT_INJECTED',
     { helperHealth },
   );
@@ -61,28 +61,6 @@ export type ToolResult = {
   content: Array<{ type: 'text'; text: string }>;
   isError?: true;
 };
-
-// Per-step timing collector for the `meta.timings_ms` convention (CLAUDE.md):
-// instrument variable-cost paths (dispatch, snapshot, repair, reconnect) so the
-// breakdown is visible. `mark(label)` records elapsed-since-last-mark under
-// `label`; `timings()` returns the accumulated map for meta.timings_ms.
-export function createStepTimer(): {
-  mark: (label: string) => void;
-  timings: () => Record<string, number>;
-} {
-  let last = Date.now();
-  const acc: Record<string, number> = {};
-  return {
-    mark(label: string): void {
-      const now = Date.now();
-      acc[label] = (acc[label] ?? 0) + (now - last);
-      last = now;
-    },
-    timings(): Record<string, number> {
-      return acc;
-    },
-  };
-}
 
 // Forwards structured helper fields to a tool envelope's meta; undefined when
 // the payload carries none, so envelopes without guidance stay unchanged.
@@ -152,10 +130,7 @@ export function withConnection<T>(
           await new Promise((resolveWait) => setTimeout(resolveWait, 500));
         }
         if (client.reconnectState.active || !client.isConnected) {
-          return failResult(
-            'Reconnection timed out. Call cdp_status to retry.',
-            'RECONNECT_TIMEOUT',
-          );
+          return failResult('Reconnection timed out. Re-run.', 'RECONNECT_TIMEOUT');
         }
       }
       if (!client.isConnected) {
@@ -170,14 +145,11 @@ export function withConnection<T>(
               await new Promise((r) => setTimeout(r, 500));
             }
             if (!client.isConnected || client.reconnectState.active) {
-              return failResult(
-                'Reconnection timed out. Call cdp_status to retry.',
-                'RECONNECT_TIMEOUT',
-              );
+              return failResult('Reconnection timed out. Re-run.', 'RECONNECT_TIMEOUT');
             }
           } else {
             return failResult(
-              `Auto-connect failed: ${msg}. If Metro was restarted, wait a moment then call cdp_status to reconnect.`,
+              `Auto-connect failed: ${msg}. If Metro was restarted, re-run.`,
               'NOT_CONNECTED',
             );
           }
@@ -257,7 +229,7 @@ export function withConnection<T>(
           const reinjected = await client.reinjectHelpers();
           if (!reinjected) {
             return failResult(
-              'Helpers became stale and re-injection failed. Try cdp_reload.',
+              'Helpers became stale and re-injection failed. Re-run.',
               'HELPERS_STALE',
             );
           }
@@ -320,7 +292,7 @@ export function withConnection<T>(
           }
         }
         return failResult(
-          'Connection lost during operation and reconnect timed out. Metro may be restarting — call cdp_status to retry connection, or check: curl localhost:8081/status',
+          'Connection lost during operation and reconnect timed out. Metro may be restarting — re-run.',
         );
       }
 
@@ -376,12 +348,7 @@ export type DeviceToolHandler<T> = (args: T) => Promise<ToolResult>;
 export function withSession<T>(handler: DeviceToolHandler<T>): (args: T) => Promise<ToolResult> {
   return async (args: T): Promise<ToolResult> => {
     if (!hasActiveSession()) {
-      return failResult(
-        'No device session open. Call device_snapshot with action="open" and provide appId and platform first.',
-        {
-          hint: 'device_snapshot action=open starts a session. All device_press/device_fill/device_find/device_swipe/device_back tools require an open session.',
-        },
-      );
+      return failResult('No device session open. Re-run.');
     }
     return handler(args);
   };

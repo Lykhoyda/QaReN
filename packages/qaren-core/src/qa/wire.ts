@@ -62,6 +62,7 @@ export interface WireRequest {
   runId: string;
   t0: number;
   walkBudgetMs: number;
+  stepBudgetMs?: number;
   attachBudgetMs: number;
   plan: string;
   prepared?: PreparedPlan;
@@ -235,6 +236,8 @@ export function parsePublicRequest(line: string): WireRequest {
     !Number.isSafeInteger(p.t0) ||
     !Number.isSafeInteger(p.walkBudgetMs) ||
     (p.walkBudgetMs as number) < 1 ||
+    (p.stepBudgetMs !== undefined &&
+      (!Number.isSafeInteger(p.stepBudgetMs) || p.stepBudgetMs < 1)) ||
     !Number.isSafeInteger(p.attachBudgetMs) ||
     (p.attachBudgetMs as number) < 1 ||
     typeof p.plan !== 'string' ||
@@ -286,6 +289,7 @@ export function parsePublicRequest(line: string): WireRequest {
     'runId',
     't0',
     'walkBudgetMs',
+    'stepBudgetMs',
     'attachBudgetMs',
     'plan',
     'prepared',

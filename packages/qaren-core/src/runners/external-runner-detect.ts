@@ -59,7 +59,7 @@ export async function detectAndroidExternalRunner(
       platform: 'android',
       code: 'ANDROID_UIAUTOMATOR_COMPETITOR',
       message:
-        'A competing Android UIAutomator or agent-device process is running. Stop it (or opt out of the in-tree runner with RN_ANDROID_RUNNER=0) to avoid focus and input contention.',
+        'A competing Android UIAutomator or UI driver process is running. Stop it to avoid focus and input contention.',
       processLines: lines,
     };
   } catch {

@@ -160,7 +160,7 @@ export function analyze(events: RecordedTimingEvent[], ledger: WalkResult): Cali
       if (!same.some((e) => e.stage === stage && e.ms !== undefined && e.outcome === 'ok'))
         fail(`MISSING_${stage.toUpperCase().replaceAll('-', '_')}`);
     const readiness = same.filter((e) => e.stage === 'native-readiness');
-    const probes = capture.presence === 1 ? [1, 2] : [1];
+    const probes = [1];
     if (
       readiness.length !== probes.length ||
       !probes.every((n) =>

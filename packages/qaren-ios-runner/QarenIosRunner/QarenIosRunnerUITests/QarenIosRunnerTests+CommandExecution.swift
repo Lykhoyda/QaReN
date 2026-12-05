@@ -335,7 +335,7 @@ extension QarenIosRunnerTests {
         appProcessIdentifier: observedProcessIdentifier(target)
       )
       retainSnapshotTargets(payload.nodes ?? [])
-      needsPostSnapshotInteractionDelay = true
+      lastSnapshotEndedAt = ProcessInfo.processInfo.systemUptime
       return Response(ok: true, data: payload)
     }
     // Selecting or activating the app could let XCTest resolve the blocking alert first.
@@ -1209,7 +1209,7 @@ extension QarenIosRunnerTests {
         appProcessIdentifier: observedProcessIdentifier(activeApp)
       )
       retainSnapshotTargets(payload.nodes ?? [])
-      needsPostSnapshotInteractionDelay = true
+      lastSnapshotEndedAt = ProcessInfo.processInfo.systemUptime
       return Response(ok: true, data: payload)
     case .screenshot:
       let screenshot: XCUIScreenshot

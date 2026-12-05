@@ -61,7 +61,7 @@ import {
   iosAppProcessId,
   isAppRunning,
 } from '../handlers/device-session.js';
-import { readAndroidFrontAfterBack } from './android-front.js';
+import { readAndroidFailureFront, readAndroidFrontAfterBack } from './android-front.js';
 import { relaunchIosDevClient } from '../handlers/app-lifecycle.js';
 import {
   createDeviceAcceptSystemDialogHandler,
@@ -89,6 +89,7 @@ import { cleanAdmissionFacts } from './admission-facts.js';
 import { HandlerError, adapt, describeError, fillEvidence, unwrap } from './adapt.js';
 import {
   AppProcessGoneError,
+  NativeCaptureError,
   boundedCapture,
   captureScreen,
   nativeDevOverlayObservation,
@@ -998,6 +999,7 @@ export async function openSession(
         snapshotGeneration: data.snapshotGeneration,
         truncated: data.truncated,
         normalizationDroppedNodes: data.normalizationDroppedNodes,
+        appAlertWindowIndex: data.appAlertWindowIndex,
         snapshotVerdict: meta?.snapshotVerdict,
         systemModal: meta?.systemModal,
         snapshotDiagnostics: data.snapshotDiagnostics,
@@ -1432,6 +1434,7 @@ export async function mainRequest(
   cliParent: number,
   apiKey: string | undefined,
   open: typeof openSession = openSession,
+  readFailureFront = readAndroidFailureFront,
 ): Promise<void> {
   let pinnedLogin = readLoginBlock(request);
   if (request.loginSnapshot) {
@@ -1451,7 +1454,13 @@ export async function mainRequest(
   const writer = createWriter((line) => process.stdout.write(redactApiKey(line)), request.runId);
   observeRunnerDrivers((pid) => writer.runnerDriver(pid));
   const rows: LedgerRow[] = [];
+  // The request origin and row emission are earlier than the CLI's watchdog
+  // clock start and receipt of a progress row, respectively.
+  const walkDeadline =
+    performance.now() + request.walkBudgetMs - Math.max(0, Date.now() - request.t0);
+  let lastProgressAt: number | undefined;
   const emitRow = (row: LedgerRow): void => {
+    if (row.line > 0) lastProgressAt = performance.now();
     rows.push(row);
     writer.row(row);
   };
@@ -1551,6 +1560,23 @@ export async function mainRequest(
   );
   let opened: Session;
   let inFlight: number | undefined;
+  const failureFront = async (itemRemainingMs = Infinity) => {
+    if (request.platform !== 'android' || stop.stopping) return undefined;
+    const stepDeadline =
+      lastProgressAt === undefined ? Infinity : lastProgressAt + (request.stepBudgetMs ?? 0);
+    // Keep the walk's existing one-second reserve for the terminal result.
+    const budget = Math.min(
+      itemRemainingMs,
+      Math.min(walkDeadline, stepDeadline) - performance.now() - 1_000,
+    );
+    if (!(budget > 0)) return undefined;
+    return stop
+      .track(() => readFailureFront(request.target.deviceId, request.appId, budget))
+      .catch((error: unknown) => {
+        if (isAbort(error) && !stop.stopping) throw error;
+        return undefined;
+      });
+  };
   try {
     opened = await stop.track(() =>
       open(
@@ -1571,6 +1597,10 @@ export async function mainRequest(
     );
   } catch (error) {
     const { code, message } = describeError(error);
+    if (error instanceof HandlerError && error.meta?.androidUiReadRefused === true) {
+      const front = await failureFront();
+      if (front) return refuse(front.refusal.code, front.refusal.message, release);
+    }
     return refuse(code, message, undefined, error instanceof HandlerError ? error.meta : undefined);
   }
   if (stop.stopping)
@@ -1580,21 +1610,32 @@ export async function mainRequest(
   // A pinned lane proves its first screen once, before row 1, through the projection rows read.
   if (request.target.warmLane) {
     let refusal: string | undefined;
+    let refusedRead = false;
     try {
       const screen = await stop.track(() =>
         opened.deps.captureScreen({ platformPresence: request.platform === 'ios' }),
       );
       log(`warm lane first screen: ${firstScreenFacts(screen)}`);
       refusal = warmLaneRefusal(screen);
+      refusedRead = refusal !== undefined && screen.front === 'dialog';
     } catch (error) {
       refusal = `the first screen could not be read (${describeError(error).code})`;
+      refusedRead =
+        error instanceof NativeCaptureError ||
+        (error instanceof QaDispatchError && error.code === 'ACTION_CONTEXT_CHANGED');
     }
     if (stop.stopping)
       return refuse('RUN_CANCELLED', 'the run was cancelled before the walk started', () =>
         opened.close(),
       );
-    if (refusal) return refuse('LANE_NOT_WARM', refusal, () => opened.close());
+    if (refusal) {
+      const front = refusedRead ? await failureFront() : undefined;
+      return front
+        ? refuse(front.refusal.code, front.refusal.message, () => opened.close())
+        : refuse('LANE_NOT_WARM', refusal, () => opened.close());
+    }
   }
+  if (request.platform === 'android') opened.deps.failureFront = failureFront;
   opened.deps.pressReadback = (evidence) => {
     pressReadback = evidence;
   };

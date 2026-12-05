@@ -72,6 +72,7 @@ export function boundedCapture<T>(budgetMs: number | undefined, op: () => Promis
 }
 
 export interface NativeObservation {
+  appAlertWindowIndex?: unknown;
   appProcessIdentifier?: unknown;
   pointScale?: unknown;
   keyboardVisible?: unknown;
@@ -285,6 +286,27 @@ export interface CaptureDeps {
   native(presenceBudgetMs: number): Promise<NativeObservation>;
   react(): Promise<ReactObservation>;
   warn?(message: string): void;
+}
+
+// Only fresh native capture can attach this evidence to a screen.
+const provenAppAlerts = new WeakSet<Screen>();
+
+export function appAlertProven(screen: Screen): boolean {
+  return provenAppAlerts.has(screen);
+}
+
+function appAlertWindowValid(nodes: NativeNode[], index: unknown): boolean {
+  return (
+    typeof index === 'number' &&
+    Number.isSafeInteger(index) &&
+    index >= 1 &&
+    nodes[0]?.index === 0 &&
+    nodes[0]?.type === 'Application' &&
+    nodes[index]?.index === index &&
+    nodes[index]?.type === 'Window' &&
+    nodes[index]?.parentIndex === 0 &&
+    !nodes.slice(index + 1).some((node) => node.type === 'Window' && node.parentIndex === 0)
+  );
 }
 
 const captureDiagnostics = new WeakMap<Screen, () => void>();
@@ -930,6 +952,14 @@ async function capture(deps: CaptureDeps): Promise<Screen> {
     const elapsed = now() - started;
     const withinBudget =
       Number.isFinite(started) && started >= 0 && elapsed >= 0 && elapsed < CAPTURE_BUDGET_MS;
+    if (
+      withinBudget &&
+      captureCoverage.native === 'complete' &&
+      screen.front === 'app' &&
+      (native.presenceCapture === undefined || nativePresence !== undefined) &&
+      appAlertWindowValid(nodes, native.appAlertWindowIndex)
+    )
+      provenAppAlerts.add(screen);
     if (!withinBudget) {
       screen.coverage!.native = 'incomplete';
       // Preserve screen/element identities: private observations are weak-map bound.

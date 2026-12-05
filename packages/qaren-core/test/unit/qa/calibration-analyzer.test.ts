@@ -46,9 +46,7 @@ function syntheticCampaign() {
         ] as const)
           span(stage);
         span('native-readiness', () => {}, { count: 1 });
-        span('native-readiness', () => {}, { count: 2 });
         point('native-read-only-v1', { count: 1 });
-        point('native-read-only-v1', { count: 2 });
         point('native-presence-v2', { budgetMs: 20_000, appliedBudgetMs: 20_000 });
         for (const stage of [
           'native-production',

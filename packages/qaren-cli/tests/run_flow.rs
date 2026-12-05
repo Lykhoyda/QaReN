@@ -3100,16 +3100,13 @@ fn check_runs_the_phases_in_order_and_ends_pass_with_a_report() {
         .join(qaren::lease::lock_name(Platform::Ios, UDID))
         .exists());
 
-    // The child ran in the app root with the lease and Metro port in its environment.
+    // The child ran in the app root with the lease in its environment; the Metro port travels in the request line.
     let core = mock.calls.iter().find(|c| c.label == "core-walk").unwrap();
     assert_eq!(core.cwd.as_deref(), Some(app.as_path()));
     assert!(core.env.iter().any(|(k, _)| k == "QAREN_DEVICE_LEASE"));
-    assert!(core
-        .env
-        .iter()
-        .any(|(k, v)| k == "QAREN_METRO_PORT" && v == "8791"));
     let request_line: serde_json::Value =
         serde_json::from_str(mock.piped_stdin_text(1).trim()).unwrap();
+    assert_eq!(request_line["payload"]["target"]["metroPort"], 8791);
     assert_eq!(request_line["payload"]["appId"], "com.rndevagent.testapp");
     assert_eq!(request_line["payload"]["target"]["deviceId"], UDID);
     assert_eq!(
@@ -4771,7 +4768,6 @@ fn no_hold_keeps_the_normal_teardown_after_a_failed_check() {
 fn every_core_refusal_code_ends_through_teardown() {
     for (code, expected) in [
         ("METRO_ORIGIN_MISMATCH", FailureCode::MetroOriginMismatch),
-        ("PLAN_INPUT_MISSING", FailureCode::PlanInputMissing),
         ("PLAN_UNPARSEABLE", FailureCode::PlanUnparseable),
         ("BLOCK_START_MISSING", FailureCode::BlockStartMissing),
         ("LANE_NOT_WARM", FailureCode::LaneNotWarm),
@@ -17074,6 +17070,76 @@ fn script_android_launch_refused(mock: &mut MockRunner, refusal: &serde_json::Va
         4,
     );
     script_borrowed_release(mock, false);
+}
+
+#[test]
+fn midwalk_front_name_keeps_refusal_and_uncertain_guidance_separate() {
+    let codes = [
+        ("ANDROID_WALK_PLAY_PROTECT_IN_FRONT", "play-protect-prompt",
+         "front: system-dialog (com.android.vending); reason: play-protect-prompt",
+         "Google Play Protect asked about an app while the run was in progress. Answer it with 'Don't send' on the device, then run again."),
+        ("ANDROID_WALK_OTHER_APP_IN_FRONT", "other-app", "front: other-app",
+         "Bring the app under test to the front, then run again."),
+        ("ANDROID_WALK_SYSTEM_DIALOG_IN_FRONT", "system-dialog", "front: system-dialog",
+         "Resolve the system dialog on the device. Run again when the app is in front."),
+        ("ANDROID_WALK_LAUNCHER_IN_FRONT", "launcher", "front: launcher",
+         "Open the app under test from the Android launcher, then run again."),
+    ];
+    for (code, cause, message, next_action) in codes {
+        let (req, mut mock, _repo) = android_reuse_check();
+        let wire = serde_json::json!({"verdict": "REFUSED", "code": code, "message": message});
+        if code == "ANDROID_WALK_PLAY_PROTECT_IN_FRONT" {
+            script_android_launch(&mut mock, 0);
+            script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
+            let mut wire = wire;
+            wire["failure"] = serde_json::json!({"step": 2, "seen": message});
+            let stdout = format!(
+                "{}\n{}\n",
+                envelope(2, "admitted", "{}"),
+                envelope(3, "result", &wire.to_string())
+            );
+            script_android_walk_result(&mut mock, &stdout, 4);
+            script_borrowed_release(&mut mock, false);
+        } else {
+            script_android_launch_refused(&mut mock, &wire);
+        }
+        let (receipt, _) = run_with_events(&mut mock, &req);
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(receipt.result, ReceiptResult::Refused);
+        assert_eq!(failure.code, FailureCode::DeviceUnavailable);
+        assert_eq!(failure.subreason.as_deref(), Some(cause));
+        assert_eq!(failure.detail, format!("{code}: {message}"));
+        assert_eq!(failure.next_action, next_action);
+        assert_eq!(receipt.cleanup["device_lease"], "removed");
+        assert_eq!(mock.remaining(), 0);
+    }
+
+    let (req, mut mock, _repo) = android_reuse_check();
+    script_android_launch(&mut mock, 0);
+    script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
+    let ledger = HELD_FAIL.replace(
+        r#""seen":"no Tasks","kind":"step"}"#,
+        r#""seen":"ACTION_OUTCOME_UNCERTAIN; front: system-dialog (com.android.vending)","kind":"step","subreason":"dispatch-unconfirmed"}"#,
+    );
+    let stdout = format!("{}\n{}\n", envelope(2, "admitted", "{}"), envelope(3, "result", &ledger));
+    script_android_walk_result(&mut mock, &stdout, 1);
+    script_borrowed_release(&mut mock, false);
+    let (receipt, _) = run_with_events(&mut mock, &req);
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(receipt.result, ReceiptResult::Fail);
+    assert_eq!(failure.code, FailureCode::PlanStepFailed);
+    assert_eq!(failure.subreason.as_deref(), Some("dispatch-unconfirmed"));
+    assert!(failure.detail.contains("front: system-dialog (com.android.vending)"));
+    assert!(failure.next_action.as_str().contains("review any available evidence without repeating the action"));
+    assert!(!failure.next_action.as_str().contains("then run again"));
+    assert_eq!(receipt.cleanup["device_lease"], "removed");
+    let request: serde_json::Value =
+        serde_json::from_str(mock.piped_stdin_text(0).trim()).unwrap();
+    assert_eq!(
+        request["payload"]["stepBudgetMs"],
+        req.budgets.step_seconds.saturating_mul(1000)
+    );
+    assert_eq!(mock.remaining(), 0);
 }
 
 fn android_refusal_run(

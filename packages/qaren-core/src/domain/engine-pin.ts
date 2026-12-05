@@ -4,7 +4,7 @@
 //   1. Install the candidate: curl -fsSL https://open.devicelab.dev/install/maestro-runner | bash -s -- --version <V>
 //   2. Run the committed action corpus (cdp_run_e2e_suite) on iOS AND Android.
 //   3. Reconcile knownQuirks (retest each listed quirk; add/remove entries).
-//   4. Update version + sha256 here AND in ensure-maestro-runner.sh; add a changeset.
+//   4. Update version + sha256 here; add a changeset.
 
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -70,7 +70,9 @@ export function parseActionEnginePinVersion(enginePin: string): string | null {
 const QAREN_RUNTIME_ROOT =
   '${QAREN_RUNTIME_ROOT:?set it to the installed qaren runtime root, then re-run}';
 
-export const PINNED_RUNNER_INSTALL_HINT = `qaren doctor --install-runner` as const;
+// No qaren command installs the pinned engine, so this text must not name one.
+export const PINNED_RUNNER_INSTALL_HINT =
+  'No qaren command installs maestro-runner, so the Maestro engine is unavailable.' as const;
 
 export const PINNED_RUNNER_DIAGNOSE_HINT =
   `node ${QAREN_RUNTIME_ROOT}/maestro-runner-pin.js diagnose` as const;
@@ -399,7 +401,7 @@ export function enginePinCaveat(status: ReplayEngineStatus): string | null {
     return `maestro-runner ${status.version} differs from the tested pin ${status.pin.pinned} (untested drift — B223-class behavior changes arrive silently; see the upgrade ritual in engine-pin.ts)`;
   }
   if (cls === 'checksum-mismatch') {
-    return `maestro-runner pin-cache binary checksum does not match the ${status.pin.pinned} manifest — possible corruption or tampering; reinstall via ensure-maestro-runner.sh`;
+    return `maestro-runner pin-cache binary checksum does not match the ${status.pin.pinned} manifest — possible corruption or tampering`;
   }
   return null;
 }
@@ -510,7 +512,7 @@ export function driftedRegexSelectorRefusal(
     `maestro_run refused: maestro-runner ${status!.version ?? 'unknown'} drifted from the tested pin ` +
     `${status!.pin.pinned} and the flow uses regex text selectors (${selectors[0]}). Drifted runners ` +
     `translate Maestro regex into a literal WDA CONTAINS predicate that can never match (B223-class, ` +
-    `GH #750). Reinstall the pin via ensure-maestro-runner.sh, or rewrite the selectors as literal ` +
+    `GH #750). Rewrite the selectors as literal ` +
     `text or id selectors.`
   );
 }
@@ -523,14 +525,14 @@ export function strictPinRefusal(
   if (!strict || !status) return null;
   const cls = status.pin.status;
   if (cls !== 'drift-newer' && cls !== 'drift-older' && cls !== 'checksum-mismatch') return null;
-  return `maestro_run refused: RN_ENGINE_PIN_STRICT is set and the engine pin status is ${cls} (installed ${status.version ?? 'unknown'}, pinned ${status.pin.pinned}). Reinstall the pin via ensure-maestro-runner.sh, or unset RN_ENGINE_PIN_STRICT.`;
+  return `maestro_run refused: RN_ENGINE_PIN_STRICT is set and the engine pin status is ${cls} (installed ${status.version ?? 'unknown'}, pinned ${status.pin.pinned}). Unset RN_ENGINE_PIN_STRICT.`;
 }
 
 export function pinCorrection(status: ReplayEngineStatus, platformKey = nodePlatformKey()): string {
   const cls = status.pin.status;
   const pinned = status.pin.pinned;
   const installed = status.version ?? 'unknown';
-  const install = `Install attested ${pinned} (floor >= ${pinned}) via ${PINNED_RUNNER_INSTALL_HINT} (session pin-cache; do not use PATH or brew maestro).`;
+  const install = `${PINNED_RUNNER_INSTALL_HINT} The session pin-cache takes only attested ${pinned} (floor >= ${pinned}); PATH and brew maestro are never used.`;
   if (pinArchiveCoords(platformKey) === null) {
     return (
       `maestro-runner is unsupported on ${platformKey}. Supported platforms: darwin-arm64, darwin-x64, ` +
