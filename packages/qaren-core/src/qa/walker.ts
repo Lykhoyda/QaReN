@@ -7680,7 +7680,7 @@ async function walkBlockScoped(
               }
             : left;
         }
-        const read = lineRead as Screen | undefined;
+        const read = (lineRead as Observation | undefined)?.screen;
         const tapDiagnostic =
           item.kind === 'press' &&
           !itemDispatched &&
