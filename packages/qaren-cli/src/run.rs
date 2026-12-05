@@ -1341,6 +1341,12 @@ fn run_inner(
             run_id: run_id.clone(),
             t0: ctx.runner.now_epoch_ms(),
             walk_budget_ms: req.budgets.walk_seconds.saturating_mul(1000),
+            step_budget_ms: (req.platform == Platform::Android).then(|| {
+                req.budgets
+                    .step_seconds
+                    .saturating_mul(1000)
+                    .min((1 << 53) - 1)
+            }),
             attach_budget_ms: ctx
                 .record
                 .scenario
@@ -2428,7 +2434,12 @@ fn refusal_code(code: &str) -> FailureCode {
         "JEV_REQUEST_INVALID" => FailureCode::JevRequestInvalid,
         "JEV_UNREACHABLE" => FailureCode::JevUnreachable,
         "RUN_CANCELLED" => FailureCode::RunCancelled,
-        "RUNNER_INSTALL_BLOCKED" | "ANDROID_PLAY_PROTECT_PROMPT" => FailureCode::DeviceUnavailable,
+        "RUNNER_INSTALL_BLOCKED"
+        | "ANDROID_PLAY_PROTECT_PROMPT"
+        | "ANDROID_WALK_PLAY_PROTECT_IN_FRONT"
+        | "ANDROID_WALK_SYSTEM_DIALOG_IN_FRONT"
+        | "ANDROID_WALK_OTHER_APP_IN_FRONT"
+        | "ANDROID_WALK_LAUNCHER_IN_FRONT" => FailureCode::DeviceUnavailable,
         code if code.starts_with("DEV_REDBOX_") => FailureCode::DevRedbox,
         _ => FailureCode::CoreRefused,
     }
