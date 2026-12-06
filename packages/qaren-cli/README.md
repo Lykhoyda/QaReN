@@ -1886,7 +1886,9 @@ On Android the runner checks, just before each tap, Back, key or gesture it
 sends for a check, that the app's window has focus on the main display and that
 no window of another or unknown owner covers the touch; the ordinary keyboard
 is allowed, and an action on the app's own input node needs only that node's
-window to be the app's. Otherwise it sends nothing and the step stops. When
+window to be the app's. Otherwise it sends nothing; when a fresh focus read
+then shows the app in front again, the step is read and sent once more, and
+otherwise it stops. When
 Google Play Protect's optional prompt to send an app for a security check
 (the Play Store's `PlayProtectDialogsActivity` with one "Don't send" control
 and a separate send control) covers a running walk, QaReN answers it
