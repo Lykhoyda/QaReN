@@ -73,12 +73,25 @@ class PlayProtectPromptTest {
     }
 
     @Test
-    fun K13_labelsAreTheInstallGuardsLabels() {
-        assertEquals(listOf("Don't send", "Don’t send", "DON'T SEND", "DON’T SEND"), PlayProtectPrompt.DECLINE_LABELS)
-        assertEquals(
-            listOf("Send", "SEND", "Send this time", "SEND THIS TIME", "Always send unknown apps", "ALWAYS SEND UNKNOWN APPS"),
-            PlayProtectPrompt.SEND_LABELS,
-        )
+    fun K13_acceptsGooglesSpellingsAndRejectsNearMisses() {
+        fun prompt(declineText: String, sendText: String) = PlayProtectPrompt.declineTarget(tree(
+            node(sendText, send, clickable = true),
+            node(declineText, decline, clickable = true),
+        ))
+        for (declineText in listOf("Don't send", "Don’t send", "DON'T SEND", "DON’T SEND")) {
+            for (sendText in listOf(
+                "Send", "SEND", "Send this time", "SEND THIS TIME",
+                "Always send unknown apps", "ALWAYS SEND UNKNOWN APPS",
+            )) {
+                assertEquals(PlayProtectPrompt.Target(listOf(1), decline), prompt(declineText, sendText))
+            }
+        }
+        for (declineText in listOf("Dont send", "Don't send ", "Do not send", "Cancel")) {
+            assertNull(prompt(declineText, "Send"))
+        }
+        for (sendText in listOf("Send now", "Sent", "Scan app", "Install anyway")) {
+            assertNull(prompt("Don't send", sendText))
+        }
     }
 
     @Test

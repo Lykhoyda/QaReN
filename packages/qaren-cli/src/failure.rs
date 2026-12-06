@@ -863,7 +863,12 @@ impl Failure {
     // restart, without overriding open-time runner-start refusals that share these codes.
     pub fn core_refusal_next_action_for(code: &str, message: &str) -> &'static str {
         // The runner on the device predates the in-front check at its input, so nothing was sent.
-        if code == "RUNNER_COMMANDS_STALE" || message.ends_with("; hold: runner-stale") {
+        if (code == "RUNNER_COMMANDS_STALE"
+            && message.starts_with(
+                "RUNNER_COMMANDS_STALE: the active Android runner cannot check that the app is in front",
+            ))
+            || message.ends_with("; hold: runner-stale")
+        {
             return "QaReN's own Android runner on the device cannot check that the app is in front before it acts, so this step sent nothing; update QaReN so the device gets its matching runner, then run again";
         }
         if message.starts_with(
@@ -1079,9 +1084,21 @@ mod runner_down_next_action_tests {
         );
         assert!(stale.contains("update QaReN"), "{stale}");
         assert_eq!(
-            Failure::core_refusal_next_action_for("RUNNER_COMMANDS_STALE", "RUNNER_COMMANDS_STALE: x"),
+            Failure::core_refusal_next_action_for(
+                "RUNNER_COMMANDS_STALE",
+                "RUNNER_COMMANDS_STALE: the active Android runner cannot check that the app is in front at its input; re-run, and if it repeats, update or reinstall the plugin.",
+            ),
             stale
         );
+        for start_refusal in [
+            "RUNNER_COMMANDS_STALE: qaren-ios-runner artifact lacks required commands",
+            "RUNNER_COMMANDS_STALE: the active Android runner cannot tap a system dialog button by its label; re-run, and if it repeats, update or reinstall the plugin.",
+        ] {
+            assert_eq!(
+                Failure::core_refusal_next_action_for("RUNNER_COMMANDS_STALE", start_refusal),
+                "resolve the refusal, then re-run"
+            );
+        }
         assert_eq!(
             Failure::core_refusal_next_action_for(
                 "ANDROID_WALK_PLAY_PROTECT_IN_FRONT",

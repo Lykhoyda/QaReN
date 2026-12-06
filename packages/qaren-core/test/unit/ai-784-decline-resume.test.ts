@@ -495,16 +495,55 @@ test('W7: four tokens over two appearances and a restart exhaust at the fifth wi
   assert.deepEqual(actions, ['b1', 'b2', 'b3', 'b4']);
 });
 
-test('K13: the walk decline and the install guard use the same fixed labels', () => {
-  assert.deepEqual(prompt.DECLINE_LABELS, ["Don't send", 'Don’t send', "DON'T SEND", 'DON’T SEND']);
-  assert.deepEqual(prompt.PLAY_PROTECT_SEND_LABELS, [
-    'Send',
-    'SEND',
-    'Send this time',
-    'SEND THIS TIME',
-    'Always send unknown apps',
-    'ALWAYS SEND UNKNOWN APPS',
-  ]);
+test("K13: the walk decline accepts Google's label spellings and rejects near-misses", () => {
+  const owner = 'com.android.vending';
+  const decline = { left: 10, top: 70, right: 50, bottom: 95 };
+  const tree = (declineText: string, sendText: string) => [
+    { index: 0, text: '', packageName: owner, clickable: false, enabled: true },
+    {
+      index: 1,
+      parent: 0,
+      text: sendText,
+      packageName: owner,
+      clickable: true,
+      enabled: true,
+      bounds: { left: 10, top: 20, right: 50, bottom: 60 },
+    },
+    {
+      index: 2,
+      parent: 0,
+      text: declineText,
+      packageName: owner,
+      clickable: true,
+      enabled: true,
+      bounds: decline,
+    },
+  ];
+  for (const declineText of ["Don't send", 'Don’t send', "DON'T SEND", 'DON’T SEND'])
+    for (const sendText of [
+      'Send',
+      'SEND',
+      'Send this time',
+      'SEND THIS TIME',
+      'Always send unknown apps',
+      'ALWAYS SEND UNKNOWN APPS',
+    ])
+      assert.deepEqual(prompt.declineTarget(tree(declineText, sendText)), {
+        kind: 'press',
+        x: 30,
+        y: 82,
+        label: decline,
+      });
+  for (const declineText of ['Dont send', "Don't send ", 'Do not send', 'Cancel'])
+    assert.deepEqual(prompt.declineTarget(tree(declineText, 'Send')), {
+      kind: 'unproven',
+      reason: 'no-decline',
+    });
+  for (const sendText of ['Send now', 'Sent', 'Scan app', 'Install anyway'])
+    assert.deepEqual(prompt.declineTarget(tree("Don't send", sendText)), {
+      kind: 'unproven',
+      reason: 'no-send',
+    });
 });
 
 const promptFocus = (token: string) =>
