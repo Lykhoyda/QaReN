@@ -10,7 +10,8 @@ import {
 import { randomUUID } from 'node:crypto';
 import { measureDispatchPhase, measureTiming, type TimingContext } from '../qa/timing.js';
 import type { EntryMismatch } from '../qa/ledger.js';
-import type { QaDispatchContext } from '../domain/qa-dispatch.js';
+import { QaDispatchContext } from '../domain/qa-dispatch.js';
+import { currentAndroidFrontOperation } from '../domain/android-front-operation.js';
 import { execFile as execFileCb } from '../domain/cancellation.js';
 import { promisify } from 'node:util';
 
@@ -1560,6 +1561,18 @@ async function exactFill(
   };
   const tNative = Date.now();
   const operationToken = randomUUID();
+  // Android walk recovery may verify this one write later, by its own token and read-only authority.
+  if (getActiveSession()?.platform === 'android')
+    currentAndroidFrontOperation()?.registerFillVerifier(async () => {
+      const now = () => performance.now();
+      const verification = await finalVerification(
+        binding,
+        args.text,
+        operationToken,
+        new QaDispatchContext(now() + 4_000, now),
+      );
+      return verification.verified ? 'exact' : 'uncertain';
+    });
   const primary = timings.observe(
     await runNative(
       // A fill replaces the field's content; verification expects exactly args.text.

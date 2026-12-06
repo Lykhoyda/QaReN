@@ -61,7 +61,11 @@ import {
   iosAppProcessId,
   isAppRunning,
 } from '../handlers/device-session.js';
-import { readAndroidFailureFront, readAndroidFrontAfterBack } from './android-front.js';
+import {
+  readAndroidFailureFront,
+  readAndroidFrontAfterBack,
+  recoverAndroidFront,
+} from './android-front.js';
 import { relaunchIosDevClient } from '../handlers/app-lifecycle.js';
 import {
   createDeviceAcceptSystemDialogHandler,
@@ -1577,6 +1581,18 @@ export async function mainRequest(
         return undefined;
       });
   };
+  const recoverFront: NonNullable<WalkerDeps['recoverFront']> = async (recovery) => {
+    if (stop.stopping) return { kind: 'not-applicable' };
+    const stepDeadline =
+      lastProgressAt === undefined ? Infinity : lastProgressAt + (request.stepBudgetMs ?? 0);
+    const budgetMs = Math.max(
+      0,
+      Math.min(recovery.budgetMs, Math.min(walkDeadline, stepDeadline) - performance.now() - 1_000),
+    );
+    return stop.track(() =>
+      recoverAndroidFront(request.target.deviceId, request.appId, { ...recovery, budgetMs }),
+    );
+  };
   try {
     opened = await stop.track(() =>
       open(
@@ -1599,7 +1615,15 @@ export async function mainRequest(
     const { code, message } = describeError(error);
     if (error instanceof HandlerError && error.meta?.androidUiReadRefused === true) {
       const front = await failureFront();
-      if (front) return refuse(front.refusal.code, front.refusal.message, release);
+      const hold = error.meta.androidFrontHold;
+      if (front)
+        return refuse(
+          front.refusal.code,
+          typeof hold === 'string'
+            ? `${front.refusal.message}; hold: ${hold}`
+            : front.refusal.message,
+          release,
+        );
     }
     return refuse(code, message, undefined, error instanceof HandlerError ? error.meta : undefined);
   }
@@ -1635,7 +1659,10 @@ export async function mainRequest(
         : refuse('LANE_NOT_WARM', refusal, () => opened.close());
     }
   }
-  if (request.platform === 'android') opened.deps.failureFront = failureFront;
+  if (request.platform === 'android') {
+    opened.deps.failureFront = failureFront;
+    opened.deps.recoverFront = recoverFront;
+  }
   opened.deps.pressReadback = (evidence) => {
     pressReadback = evidence;
   };

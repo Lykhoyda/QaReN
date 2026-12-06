@@ -27,6 +27,13 @@ class CommandServer(
     private val pluginVersion: String? = null,
     private val authority: RunnerAuthority,
 ) : NanoHTTPD(port) {
+    @Volatile private var accepting = true
+
+    override fun stop() {
+        accepting = false
+        super.stop()
+    }
+
     override fun serve(session: IHTTPSession): Response {
         if (session.headers["authorization"] != "Bearer ${authority.capability}") {
             return json(
@@ -40,7 +47,7 @@ class CommandServer(
             val body = JSONObject()
                 .put("ok", true)
                 .put("protocolVersion", RunnerProtocol.VERSION)
-                .put("capabilities", JSONArray(listOf("WINDOW_UPDATE", "HONEST_HITTABLE", "APP_SCOPED_EXACT_INTERACTION", "QA_READ_ONLY_V1", "FILL_EVIDENCE_V1", "DISPATCH_OCCLUSION_GUARD_V1", "SYSTEM_ALERT_TAP_V1", "A11Y_PRESENCE_V2", "FOCUSED_HIDDEN_INPUT_V1", "SCROLLABLE_FACT_V1")))
+                .put("capabilities", JSONArray(listOf("WINDOW_UPDATE", "HONEST_HITTABLE", "APP_SCOPED_EXACT_INTERACTION", "QA_READ_ONLY_V1", "FILL_EVIDENCE_V1", "DISPATCH_OCCLUSION_GUARD_V1", "SYSTEM_ALERT_TAP_V1", "A11Y_PRESENCE_V2", "FOCUSED_HIDDEN_INPUT_V1", "SCROLLABLE_FACT_V1", PlayProtectPrompt.CAPABILITY)))
                 .put("commands", JSONArray(CommandDispatcher.SUPPORTED_COMMANDS))
                 .put("instanceId", authority.instanceId)
                 .put("sessionId", authority.sessionId)
@@ -69,8 +76,19 @@ class CommandServer(
             val files = HashMap<String, String>()
             session.parseBody(files)
             val raw = files["postData"] ?: "{}"
-            val parsed = JSONObject(raw)
+            val parsed = try {
+                JSONObject(raw)
+            } catch (e: Exception) {
+                if (raw.contains(PlayProtectPrompt.COMMAND)) return decline(null)
+                throw e
+            }
+            if (parsed.opt("command") == PlayProtectPrompt.COMMAND) return decline(parsed)
             command = parsed
+            if (parsed.has("qaFrontEdge") &&
+                (parsed.opt("qaFrontEdge") != true || parsed.opt("appBundleId") != authority.appId)
+            ) {
+                return errorResponse(parsed, "INVALID_ARGUMENT", "qaFrontEdge must be true for the bound app", Response.Status.OK)
+            }
             val body = RunnerRuntime.dispatcher.dispatch(parsed)
             record(parsed, body)
             json(Response.Status.OK, body)
@@ -90,6 +108,44 @@ class CommandServer(
         } catch (t: Throwable) {
             errorResponse(command, "RUNNER_ERROR", t.message ?: t.javaClass.name, Response.Status.INTERNAL_ERROR)
         }
+    }
+
+    // Fixed replies only: no request text, prompt text or native message reaches the reply or journal.
+    private fun decline(cmd: JSONObject?): Response {
+        var validated = false
+        val code = try {
+            val budget = cmd?.opt("budgetMs")
+            val token = cmd?.opt("token")
+            val id = cmd?.opt("commandId")
+            when {
+                cmd == null || cmd.keys().asSequence().toSet() != DECLINE_KEYS -> UNPROVEN
+                cmd.opt("appBundleId") != authority.appId -> "RUNNER_OWNERSHIP_MISMATCH"
+                budget !is Int || budget !in 1..4_000 -> UNPROVEN
+                token !is String || !DECLINE_TOKEN.matches(token) -> UNPROVEN
+                id !is String || !COMMAND_ID.matches(id) -> UNPROVEN
+                else -> {
+                    validated = true
+                    RunnerRuntime.dispatcher.playProtectDecline(token, budget) { accepting }.code
+                }
+            }
+        } catch (_: Throwable) {
+            UNPROVEN
+        }
+        val body = if (code == null) {
+            JSONObject().put("ok", true).put("data", JSONObject().put("status", "closed"))
+        } else {
+            JSONObject().put("ok", false).put("error", JSONObject().put("code", code))
+        }
+        // Only a validated request is journaled; a rejected id never overwrites an earlier outcome.
+        if (validated) record(cmd, body)
+        return json(Response.Status.OK, body)
+    }
+
+    private companion object {
+        val UNPROVEN = PlayProtectDecline.Result.UNPROVEN.code
+        val DECLINE_KEYS = setOf("command", "appBundleId", "token", "budgetMs", "commandId")
+        val DECLINE_TOKEN = Regex("[0-9a-f]{1,32}")
+        val COMMAND_ID = Regex("c-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
     }
 
     // Story 14 (#407): every /command outcome — success and failure — is journaled

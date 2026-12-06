@@ -837,7 +837,7 @@ impl Failure {
             "ANDROID_PLAY_PROTECT_PROMPT" =>
                 "QaReN answers the Google Play Protect prompt that holds its runner install with \"Don't send\" only, and the detail says why it did not this time; re-run once; if it refuses again, report the code with the run id. QaReN never sends the app, presses no other control and changes no Play Protect setting",
             "ANDROID_WALK_PLAY_PROTECT_IN_FRONT" =>
-                "Google Play Protect asked about an app while the run was in progress. Answer it with 'Don't send' on the device, then run again.",
+                "Run qaren check again once the app can stay in front and repeating earlier steps is safe. If it recurs, report the code and run id.",
             "ANDROID_WALK_SYSTEM_DIALOG_IN_FRONT" =>
                 "Resolve the system dialog on the device. Run again when the app is in front.",
             "ANDROID_WALK_OTHER_APP_IN_FRONT" =>
@@ -862,6 +862,10 @@ impl Failure {
     // QaReN's own runner, never the app or the plan: the next rung after a run's own walk-time
     // restart, without overriding open-time runner-start refusals that share these codes.
     pub fn core_refusal_next_action_for(code: &str, message: &str) -> &'static str {
+        // The runner on the device predates the in-front check at its input, so nothing was sent.
+        if code == "RUNNER_COMMANDS_STALE" || message.ends_with("; hold: runner-stale") {
+            return "QaReN's own Android runner on the device cannot check that the app is in front before it acts, so this step sent nothing; update QaReN so the device gets its matching runner, then run again";
+        }
         if message.starts_with(
             "QaReN's own device runner stopped answering before this step sent anything",
         ) {
@@ -1066,6 +1070,26 @@ mod log_pointer_tests {
 #[cfg(test)]
 mod runner_down_next_action_tests {
     use super::*;
+
+    #[test]
+    fn android_play_protect_decline_resume_held_by_a_stale_runner_names_the_runner_update() {
+        let stale = Failure::core_refusal_next_action_for(
+            "ANDROID_WALK_PLAY_PROTECT_IN_FRONT",
+            "front: system-dialog (com.android.vending); reason: play-protect-prompt; hold: runner-stale",
+        );
+        assert!(stale.contains("update QaReN"), "{stale}");
+        assert_eq!(
+            Failure::core_refusal_next_action_for("RUNNER_COMMANDS_STALE", "RUNNER_COMMANDS_STALE: x"),
+            stale
+        );
+        assert_eq!(
+            Failure::core_refusal_next_action_for(
+                "ANDROID_WALK_PLAY_PROTECT_IN_FRONT",
+                "front: system-dialog (com.android.vending); reason: play-protect-prompt; hold: not-closed",
+            ),
+            "Run qaren check again once the app can stay in front and repeating earlier steps is safe. If it recurs, report the code and run id."
+        );
+    }
 
     #[test]
     fn runner_down_refusals_name_qarens_runner_and_the_next_rung() {

@@ -21,14 +21,15 @@ export const DECLINE_LABELS: readonly string[] = [
   'DON’T SEND',
 ];
 const DECLINES = new Set(DECLINE_LABELS);
-const SEND_LABELS = new Set([
+export const PLAY_PROTECT_SEND_LABELS: readonly string[] = [
   'Send',
   'SEND',
   'Send this time',
   'SEND THIS TIME',
   'Always send unknown apps',
   'ALWAYS SEND UNKNOWN APPS',
-]);
+];
+const SEND_LABELS = new Set(PLAY_PROTECT_SEND_LABELS);
 
 export type FocusRead =
   | { state: 'none' }
@@ -214,6 +215,34 @@ export function labelCentre(label: Bounds): { x: number; y: number } {
 }
 
 export type PlayProtectRefusalReason = 'unproven' | 'not-closed' | 'press-refused' | 'repeated';
+
+type PressedReason = 'press-refused' | 'not-closed';
+export type PlayProtectWindow = { ordinal: number; attempted?: PressedReason };
+
+// One walk process owns this registry for the whole run, shared by the install guard and the walk.
+const windowsByDevice = new Map<string, Map<string, PlayProtectWindow>>();
+
+export function enterPlayProtectWindow(serial: string, token: string): PlayProtectWindow {
+  let windows = windowsByDevice.get(serial);
+  if (!windows) windowsByDevice.set(serial, (windows = new Map()));
+  let window = windows.get(token);
+  if (window?.attempted) throw new PlayProtectPromptError(window.attempted);
+  if (!window) {
+    if (windows.size >= MAX_PROMPTS) throw new PlayProtectPromptError('repeated');
+    windows.set(token, (window = { ordinal: windows.size + 1 }));
+  }
+  return window;
+}
+
+// Spent before the press leaves: an unconfirmed press never earns a second one.
+export function reservePlayProtectPress(window: PlayProtectWindow): void {
+  if (window.attempted) throw new PlayProtectPromptError(window.attempted);
+  window.attempted = 'press-refused';
+}
+
+export function clearPlayProtectWindowsForTest(): void {
+  windowsByDevice.clear();
+}
 
 const REASON_TEXT: Record<PlayProtectRefusalReason, string> = {
   unproven:

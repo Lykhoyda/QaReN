@@ -8,6 +8,8 @@ import {
 } from '../domain/cancellation.js';
 import { QaDispatchError, type QaDispatchContext } from '../domain/qa-dispatch.js';
 import type { TimingContext } from '../qa/timing.js';
+import { admitAndroidOpen, type AndroidOpenAdmission } from '../qa/android-front.js';
+import type { AndroidFrontHold } from '../qa/walker.js';
 import { promisify } from 'node:util';
 import {
   runNative,
@@ -292,6 +294,12 @@ interface DeviceSnapshotDependencies {
   startAndroidRunner?: (deviceId: string, appId: string) => Promise<unknown>;
   launchIosApp?: (deviceId: string, appId: string) => Promise<unknown>;
   launchAndroidApp?: (deviceId: string, appId: string) => Promise<void>;
+  admitAndroidOpen?: (
+    deviceId: string,
+    appId: string,
+    budgetMs: number,
+    launch: () => Promise<void>,
+  ) => Promise<AndroidOpenAdmission>;
   bindRunner?: (
     platform: 'ios' | 'android',
     deviceId: string,
@@ -305,6 +313,10 @@ interface DeviceSnapshotDependencies {
   reapAndroidRunner?: typeof reapActiveAndroidRunner;
   remedyAuthorityAvailable?: () => boolean | Promise<boolean>;
 }
+
+const openNote = (line: string): void => {
+  process.stderr.write(`qaren-core: ${line}\n`);
+};
 
 export function createDeviceSnapshotHandler(
   deps: DeviceSnapshotDependencies = {},
@@ -334,6 +346,7 @@ export function createDeviceSnapshotHandler(
         encoding: 'utf8',
       });
     });
+  const admitOpen = deps.admitAndroidOpen ?? admitAndroidOpen;
   const ensureIosRunner = deps.ensureIosRunner ?? ensureRunnerForCommand;
   const stopIosRunner = deps.stopIosRunner ?? stopFastRunner;
   const reapAndroidRunner = deps.reapAndroidRunner ?? reapActiveAndroidRunner;
@@ -349,6 +362,7 @@ export function createDeviceSnapshotHandler(
       let autoDetected = false;
       let reactNativeUiReady: boolean | null = null;
       let androidUiReadRefused = false;
+      let openHold: AndroidFrontHold | undefined;
 
       if (!appId) {
         const platform = args.platform ?? 'ios';
@@ -472,7 +486,7 @@ export function createDeviceSnapshotHandler(
           // GH #418: open may invalidate stale runner APKs + Gradle-rebuild.
           await startAndroidRunnerFn(deviceId, appId);
           upgradeNote = consumePendingAndroidUpgradeNote();
-          if (!args.attachOnly) {
+          const sendLaunch = async (): Promise<void> => {
             try {
               await interruptible(() => launchAndroidApp(deviceId, appId));
             } catch (err) {
@@ -481,7 +495,34 @@ export function createDeviceSnapshotHandler(
                 `Failed to launch ${appId} on ${deviceId}: ${err instanceof Error ? err.message : String(err)}`,
               );
             }
+          };
+          // A QA walk's open: one decline of the optional Play Protect prompt before the launch.
+          const walkOpen = args.openDeadline !== undefined && !args.attachOnly;
+          let launch: 'sent' | 'skipped' | undefined;
+          if (walkOpen) {
+            openNote('android-open runner=ready');
+            const budget = Math.min(5_000, args.openDeadline! - performance.now());
+            const opening: AndroidOpenAdmission =
+              budget > 0
+                ? await interruptible(() => admitOpen(deviceId, appId, budget, sendLaunch))
+                : { kind: 'not-applicable' };
+            if (opening.kind !== 'not-applicable') {
+              openNote(`play-protect-recovery scope=open cut=admission result=${opening.kind}`);
+              if (opening.kind === 'held') {
+                openHold = opening.reason;
+                androidUiReadRefused = true;
+                throw new Error(
+                  `ANDROID_UI_NOT_READY: the app was not in front; hold: ${opening.reason}`,
+                );
+              }
+              launch = opening.launched ? 'sent' : 'skipped';
+            }
           }
+          if (!args.attachOnly && launch === undefined) {
+            await sendLaunch();
+            launch = 'sent';
+          }
+          if (walkOpen) openNote(`launch=${launch}`);
           const readiness = await interruptible(() => probeAndroidUi(deviceId, appId));
           if (readiness.isError) {
             const envelope = JSON.parse(readiness.content[0]?.text ?? '{}') as {
@@ -503,6 +544,7 @@ export function createDeviceSnapshotHandler(
               `${envelope.code ?? 'ANDROID_UI_NOT_READY'}: ${envelope.error ?? 'the app did not expose its UI through accessibility after launch'}`,
             );
           }
+          if (walkOpen) openNote('readiness=app');
           reactNativeUiReady = deps.probeReactNativeUi
             ? await interruptible(() => deps.probeReactNativeUi!('android', deviceId, appId)).catch(
                 (error) => {
@@ -547,7 +589,7 @@ export function createDeviceSnapshotHandler(
           `Failed to start device runner: ${msg}`,
           code,
           androidUiReadRefused && cleanupFailure === undefined
-            ? { androidUiReadRefused: true }
+            ? { androidUiReadRefused: true, ...(openHold ? { androidFrontHold: openHold } : {}) }
             : undefined,
         );
       }

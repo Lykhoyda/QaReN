@@ -1870,15 +1870,44 @@ app, the run refuses `DEVICE_UNAVAILABLE` (exit 4) with `subreason`
 `system-dialog`, `other-app`, `launcher` or `play-protect-prompt`, a detail
 such as `ANDROID_WALK_OTHER_APP_IN_FRONT: front: other-app`, and a next action
 to clear that window and run again. For a Play Protect dialog the detail reads
-`front: system-dialog (com.android.vending); reason: play-protect-prompt`;
-follow the receipt's instruction to choose **Don't send** on the device. If
+`front: system-dialog (com.android.vending); reason: play-protect-prompt`. If
 the step may have run, its uncertain failure, subreason and advice to review
 the available evidence without repeating the action stay in force, with
 `; front: …` added to `failure.seen` and the detail. No other package, window
 title or text is printed. The app's own window, an unreadable focus or a read
 that runs out of time adds nothing. QaReN withholds the failed step's still
-when the read shows a foreign window. A window that takes focus between the
-step's last screen read and its input can still receive that input.
+when the read shows a foreign window.
+
+<a id="android-play-protect-recovery"></a>
+On Android the runner checks, just before each tap, Back, key or gesture it
+sends for a check, that the app's window has focus on the main display and that
+no window of another or unknown owner covers the touch; the ordinary keyboard
+is allowed, and an action on the app's own input node needs only that node's
+window to be the app's. Otherwise it sends nothing and the step stops. When
+Google Play Protect's optional prompt to send an app for a security check
+(the Play Store's `PlayProtectDialogsActivity` with one "Don't send" control
+and a separate send control) covers a running walk, QaReN answers it
+"Don't send" once through its runner's own accessibility action, never a
+coordinate, then reads the focused window again. A step that had sent nothing
+is read and sent once more; a step that may have been sent is never sent again
+and passes only when two fresh reads show the next step's quoted target newly
+present (a Tap or Back) or the original write reads back exactly (a Fill);
+otherwise it keeps its first uncertainty. Each prompt window is declined at
+most once per run and device, shared with the runner-install guard and its
+limit of four windows, and each step recovers at most once: a foreign window
+again afterwards ends with the refusal above. The same single decline runs once
+during the app's opening, before its launch: when the app is in front again the
+launch is skipped, and when the device's exact home activity is in front QaReN
+launches the app once; anything else refuses with nothing launched. Scan requests, blocked installs,
+harmful-app warnings, verification and settings screens are never touched.
+When QaReN cannot decline, the refusal's detail adds a fixed reason, for example
+`; hold: not-closed`: `runner-stale` (the device's runner predates this check;
+the next action is to update QaReN so the device gets its matching runner),
+`unproven`, `moved`, `not-closed`, `press-refused`, `repeated`,
+`budget-exhausted` or `app-not-restored`. `core.log` records value-free lines
+such as `play-protect-recovery scope=item line=3 cut=restartable result=restored
+proof=none`; no prompt text, window token or typed value leaves the device. A
+recovered pass keeps the run's normal screenshot and video policy.
 
 <a id="covered-target-recovery"></a>
 

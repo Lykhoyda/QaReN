@@ -17077,7 +17077,7 @@ fn midwalk_front_name_keeps_refusal_and_uncertain_guidance_separate() {
     let codes = [
         ("ANDROID_WALK_PLAY_PROTECT_IN_FRONT", "play-protect-prompt",
          "front: system-dialog (com.android.vending); reason: play-protect-prompt",
-         "Google Play Protect asked about an app while the run was in progress. Answer it with 'Don't send' on the device, then run again."),
+         "Run qaren check again once the app can stay in front and repeating earlier steps is safe. If it recurs, report the code and run id."),
         ("ANDROID_WALK_OTHER_APP_IN_FRONT", "other-app", "front: other-app",
          "Bring the app under test to the front, then run again."),
         ("ANDROID_WALK_SYSTEM_DIALOG_IN_FRONT", "system-dialog", "front: system-dialog",
@@ -17139,6 +17139,37 @@ fn midwalk_front_name_keeps_refusal_and_uncertain_guidance_separate() {
         request["payload"]["stepBudgetMs"],
         req.budgets.step_seconds.saturating_mul(1000)
     );
+    assert_eq!(mock.remaining(), 0);
+}
+
+#[test]
+fn android_play_protect_decline_resume_held_by_a_stale_runner_names_the_runner_update() {
+    let message =
+        "front: system-dialog (com.android.vending); reason: play-protect-prompt; hold: runner-stale";
+    let (req, mut mock, _repo) = android_reuse_check();
+    script_android_launch(&mut mock, 0);
+    script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
+    let wire = serde_json::json!({
+        "verdict": "REFUSED",
+        "code": "ANDROID_WALK_PLAY_PROTECT_IN_FRONT",
+        "message": message,
+        "failure": {"step": 2, "seen": message},
+    });
+    let stdout = format!(
+        "{}\n{}\n",
+        envelope(2, "admitted", "{}"),
+        envelope(3, "result", &wire.to_string())
+    );
+    script_android_walk_result(&mut mock, &stdout, 4);
+    script_borrowed_release(&mut mock, false);
+    let (receipt, _) = run_with_events(&mut mock, &req);
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    assert_eq!(failure.code, FailureCode::DeviceUnavailable);
+    assert_eq!(failure.subreason.as_deref(), Some("play-protect-prompt"));
+    assert_eq!(failure.detail, format!("ANDROID_WALK_PLAY_PROTECT_IN_FRONT: {message}"));
+    assert!(failure.next_action.as_str().contains("update QaReN"), "{}", failure.next_action);
+    assert_eq!(receipt.cleanup["device_lease"], "removed");
     assert_eq!(mock.remaining(), 0);
 }
 
