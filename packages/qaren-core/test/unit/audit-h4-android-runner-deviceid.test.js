@@ -79,8 +79,6 @@ test('runner replacement targets recorded device and requires decisive cleanup',
         forceStoppedPackages: [
           'dev.lykhoyda.qaren.androidrunner.test',
           'dev.lykhoyda.qaren.androidrunner',
-          'dev.lykhoyda.rndevagent.androidrunner.test',
-          'dev.lykhoyda.rndevagent.androidrunner',
         ],
       };
     },

@@ -1,4 +1,4 @@
-import { ALL_ANDROID_RUNNER_PACKAGES } from '../domain/android-runner-identity.js';
+import { ANDROID_RUNNER_PACKAGES } from '../domain/android-runner-identity.js';
 import { cancellationSignal, isAbort, interruptible } from '../domain/cancellation.js';
 import { execFile as execFileCb } from '../domain/cancellation.js';
 import { promisify } from 'node:util';
@@ -150,11 +150,11 @@ export async function releaseAndroidInteractionSlot(
 
   // Step 2 — force-stop OUR instrumentation packages. THE decisive slot-release:
   // tears down the device-side instrumentation the SIGTERM left alive, freeing the
-  // UiAutomation slot for maestro-runner. Only QaReN's current and previous runner
-  // packages, never a foreign UIAutomator2 package (that overreach killed the MCP
-  // server in the #237 repro's `pkill -f agent-device`).
+  // UiAutomation slot for maestro-runner. Only QaReN's two runner packages, never a
+  // foreign UIAutomator2 package (that overreach killed the MCP server in the #237
+  // repro's `pkill -f agent-device`).
   const tForceStop = deps.now();
-  for (const pkg of ALL_ANDROID_RUNNER_PACKAGES) {
+  for (const pkg of ANDROID_RUNNER_PACKAGES) {
     signal?.throwIfAborted();
     try {
       await interruptible(() => deps.adbForceStop(pkg, serialArgs, signal), signal);

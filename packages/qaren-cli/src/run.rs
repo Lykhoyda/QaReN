@@ -2436,7 +2436,6 @@ fn refusal_code(code: &str) -> FailureCode {
         "RUN_CANCELLED" => FailureCode::RunCancelled,
         "RUNNER_INSTALL_BLOCKED"
         | "ANDROID_PLAY_PROTECT_PROMPT"
-        | "ANDROID_RUNNER_MIGRATION_BLOCKED"
         | "ANDROID_WALK_PLAY_PROTECT_IN_FRONT"
         | "ANDROID_WALK_SYSTEM_DIALOG_IN_FRONT"
         | "ANDROID_WALK_OTHER_APP_IN_FRONT"
@@ -3142,11 +3141,6 @@ fn teardown(
     outcomes.extend(crate::commands::cleanup::release_borrowed_android(
         ctx.runner,
         &ctx.record,
-    ));
-    outcomes.extend(crate::commands::cleanup::release_legacy_runner_packages(
-        ctx.runner,
-        &ctx.record,
-        &outcomes,
     ));
     outcomes.extend(crate::commands::cleanup::release_runner_packages(
         ctx.runner,

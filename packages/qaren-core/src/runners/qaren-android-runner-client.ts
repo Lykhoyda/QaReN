@@ -1,10 +1,7 @@
 import {
-  ALL_ANDROID_RUNNER_PACKAGES,
   ANDROID_RUNNER_APP,
+  ANDROID_RUNNER_PACKAGES,
   ANDROID_RUNNER_TEST,
-  LEGACY_ANDROID_RUNNER_APP,
-  LEGACY_ANDROID_RUNNER_PACKAGES,
-  ANDROID_RUNNER_MIGRATION_BLOCKED,
 } from '../domain/android-runner-identity.js';
 import {
   cleanProvenanceReadDiagnostic,
@@ -497,9 +494,7 @@ const PROCESSES_HEADER = 'ACTIVITY MANAGER RUNNING PROCESSES (dumpsys activity p
 export function androidRunnerProcessListed(stdout: string): boolean | undefined {
   const first = stdout.split('\n').find((line) => line.trim() !== '');
   if (first?.trim() !== PROCESSES_HEADER) return undefined;
-  return stdout
-    .split(/[^A-Za-z0-9._:]+/)
-    .some((token) => ALL_ANDROID_RUNNER_PACKAGES.includes(token.replace(/^\d+:/, '')));
+  return stdout.includes(ANDROID_RUNNER_APP);
 }
 
 async function installedAndroidApkHash(
@@ -591,24 +586,9 @@ async function replaceBlockedRunnerApps(
   await step('the runner could not be confirmed stopped', () =>
     reapMismatchedAndroidRunner({ deviceId: serial }, undefined, undefined, signal),
   );
-  try {
-    await uninstallAndroidRunnerPackages(serial, ANDROID_RUNNER_APP, RUNNER_PACKAGES, signal);
-  } catch (error) {
-    throwIfCancelled(signal);
-    if (isAbort(error)) throw error;
-    throw refuse(errMessage(error), error instanceof Error ? (error.cause ?? blocked) : error);
-  }
-  await step('the one reinstall failed too', installPair);
-}
-
-async function uninstallAndroidRunnerPackages(
-  serial: string,
-  mainPackage: string,
-  packages: readonly string[],
-  signal?: AbortSignal,
-): Promise<void> {
+  // A failed uninstall is judged by the readback below: a package already gone is absent.
   const uninstallFailures = new Map<string, unknown>();
-  for (const pkg of packages) {
+  for (const pkg of RUNNER_PACKAGES) {
     try {
       await execFileAsync('adb', ['-s', serial, 'uninstall', pkg], {
         timeout: ADB_INSTALL_TIMEOUT_MS,
@@ -619,77 +599,35 @@ async function uninstallAndroidRunnerPackages(
       throwIfCancelled(signal);
       if (isAbort(error)) throw error;
       const failure = error as { killed?: unknown; signal?: unknown };
-      if (failure.killed === true || typeof failure.signal === 'string') {
-        throw new Error(`adb uninstall ${pkg} did not finish: ${adbReason(error)}`, {
-          cause: error,
-        });
-      }
+      if (failure.killed === true || typeof failure.signal === 'string')
+        throw refuse(`adb uninstall ${pkg} did not finish: ${adbReason(error)}`, error);
       uninstallFailures.set(pkg, error);
     }
   }
-  const listed = await readAndroidRunnerPackages(serial, mainPackage, signal).catch(
-    (error: unknown) => {
-      throwIfCancelled(signal);
-      if (isAbort(error)) throw error;
-      throw new Error(`the package list could not be read: ${adbReason(error)}`, { cause: error });
-    },
-  );
-  for (const pkg of packages) {
-    if (!listed.has(pkg)) continue;
-    const failure = uninstallFailures.get(pkg);
-    throw new Error(
-      `${pkg} is still installed after adb uninstall${failure ? ` (${adbReason(failure)})` : ''}`,
-      { cause: failure },
-    );
-  }
-}
-
-async function readAndroidRunnerPackages(
-  serial: string,
-  mainPackage: string,
-  signal?: AbortSignal,
-) {
-  const { stdout } = await execFileAsync(
-    'adb',
-    ['-s', serial, 'shell', 'pm', 'list', 'packages', mainPackage],
-    { timeout: ADB_CLEANUP_TIMEOUT_MS, signal },
-  );
-  throwIfCancelled(signal);
   // Substring filtering requires exact package lines and rejects non-package output.
-  const lines = String(stdout)
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean);
-  const unexpected = lines.find((line) => !/^package:\S+$/.test(line));
-  if (unexpected !== undefined) throw new Error(`unexpected output: ${unexpected}`);
-  return new Set(lines.map((line) => line.slice('package:'.length)));
-}
-
-async function removeLegacyAndroidRunner(serial: string, signal?: AbortSignal): Promise<boolean> {
-  try {
-    const list = () => readAndroidRunnerPackages(serial, LEGACY_ANDROID_RUNNER_APP, signal);
-    const installed = await list().catch((error: unknown) => {
-      throwIfCancelled(signal);
-      if (isAbort(error)) throw error;
-      return list();
-    });
-    if (!LEGACY_ANDROID_RUNNER_PACKAGES.some((pkg) => installed.has(pkg))) return false;
-    await reapMismatchedAndroidRunner({ deviceId: serial }, undefined, undefined, signal);
-    await uninstallAndroidRunnerPackages(
-      serial,
-      LEGACY_ANDROID_RUNNER_APP,
-      LEGACY_ANDROID_RUNNER_PACKAGES,
-      signal,
+  const listed = await step('the package list could not be read', async () => {
+    const { stdout } = await execFileAsync(
+      'adb',
+      ['-s', serial, 'shell', 'pm', 'list', 'packages', RUNNER_PACKAGES[0]],
+      { timeout: ADB_CLEANUP_TIMEOUT_MS, signal },
     );
-    return true;
-  } catch (error) {
-    throwIfCancelled(signal);
-    if (isAbort(error)) throw error;
-    throw new Error(
-      `${ANDROID_RUNNER_MIGRATION_BLOCKED}: QaReN could not finish removing its previous Android runner: ${errMessage(error)}`,
-      { cause: error },
+    const lines = String(stdout)
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const unexpected = lines.find((line) => !/^package:\S+$/.test(line));
+    if (unexpected !== undefined) throw new Error(`unexpected output: ${unexpected}`);
+    return lines;
+  });
+  for (const pkg of RUNNER_PACKAGES) {
+    if (!listed.includes(`package:${pkg}`)) continue;
+    const failure = uninstallFailures.get(pkg);
+    throw refuse(
+      `${pkg} is still installed after adb uninstall${failure ? ` (${adbReason(failure)})` : ''}`,
+      failure ?? blocked,
     );
   }
+  await step('the one reinstall failed too', installPair);
 }
 
 async function ensureAndroidRunnerInstalled(
@@ -777,9 +715,6 @@ async function ensureAndroidRunnerInstalled(
         appSha256: createHash('sha256').update(readFileSync(artifacts.appApk)).digest('hex'),
         testSha256: createHash('sha256').update(readFileSync(artifacts.testApk)).digest('hex'),
       };
-      if (deviceId && (await removeLegacyAndroidRunner(deviceId, opts.signal))) {
-        await playProtect?.check(opts.signal);
-      }
       const instrumentationRegistered =
         !opts.forceReinstall && isInstrumentationRegistered(pmOut, INSTRUMENTATION);
       let installedBuild: AndroidRunnerBuildIdentity | undefined;
@@ -1100,7 +1035,7 @@ export async function reapMismatchedAndroidRunner(
     });
   const receipt = await releaseSlot({ deviceId, includeLegacy: false });
   throwIfCancelled(signal);
-  const missingPackages = ALL_ANDROID_RUNNER_PACKAGES.filter(
+  const missingPackages = ANDROID_RUNNER_PACKAGES.filter(
     (pkg) => !receipt.forceStoppedPackages.includes(pkg),
   );
   if (!receipt.stoppedOwnRunner || missingPackages.length > 0) {
@@ -1122,18 +1057,25 @@ export async function reapMismatchedAndroidRunner(
               })
             ).stdout,
           );
-          const processes = await Promise.all(
-            [ANDROID_RUNNER_APP, LEGACY_ANDROID_RUNNER_APP].map(async (pkg) =>
-              String(
-                (
-                  await execFileAsync(
-                    'adb',
-                    ['-s', expected.deviceId, 'shell', 'dumpsys', 'activity', 'processes', pkg],
-                    { timeout: ADB_CLEANUP_TIMEOUT_MS, signal },
-                  )
-                ).stdout,
-              ),
-            ),
+          const processes = String(
+            (
+              await execFileAsync(
+                'adb',
+                [
+                  '-s',
+                  expected.deviceId,
+                  'shell',
+                  'dumpsys',
+                  'activity',
+                  'processes',
+                  ANDROID_RUNNER_APP,
+                ],
+                {
+                  timeout: ADB_CLEANUP_TIMEOUT_MS,
+                  signal,
+                },
+              )
+            ).stdout,
           );
           const forwardRemains = forwards
             .split('\n')
@@ -1144,10 +1086,7 @@ export async function reapMismatchedAndroidRunner(
               }
               return line.includes(`tcp:${expected.devicePort ?? DEFAULT_PORT}`);
             });
-          if (
-            forwardRemains ||
-            processes.some((dump) => androidRunnerProcessListed(dump) !== false)
-          ) {
+          if (forwardRemains || androidRunnerProcessListed(processes) !== false) {
             throw new Error(
               `RUNNER_CLEANUP_UNCONFIRMED: Android runner resources remain for ${expected.deviceId}`,
             );

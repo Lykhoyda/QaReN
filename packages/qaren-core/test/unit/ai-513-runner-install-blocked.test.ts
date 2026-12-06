@@ -37,8 +37,6 @@ else process.env.QAREN_NATIVE_RUNNER_ROOT = previousRoot;
 const SERIAL = 'emulator-5560';
 const MAIN = 'dev.lykhoyda.qaren.androidrunner';
 const TEST = `${MAIN}.test`;
-const OLD_MAIN = 'dev.lykhoyda.rndevagent.androidrunner';
-const OLD_TEST = `${OLD_MAIN}.test`;
 const PROCESSES_HEADER = 'ACTIVITY MANAGER RUNNING PROCESSES (dumpsys activity processes)';
 
 test.after(() => {
@@ -66,8 +64,6 @@ interface Fixture {
   listFails?: boolean;
   /** The package list command succeeds but prints something other than package lines. */
   listMalformed?: boolean;
-  oldListMalformed?: boolean;
-  oldListFailsOnce?: boolean;
   /** An unrelated install failure for the first APK, as adb prints it. */
   unrelated?: string;
   /** Rejects this command with a killed (timed-out) child. */
@@ -109,8 +105,6 @@ function harness(t: TestContext, fx: Fixture = {}) {
   const device = new Map<string, 'this-host' | 'foreign'>();
   for (const pkg of fx.foreign ?? []) device.set(pkg, 'foreign');
   const commands: string[][] = [];
-  const launches: string[][] = [];
-  const provisioning: string[] = [];
   const effects = { installs: 0, uninstalls: [] as string[] };
   const originalLease = process.env.QAREN_DEVICE_LEASE;
   const originalSerial = process.env.ANDROID_SERIAL;
@@ -139,10 +133,7 @@ function harness(t: TestContext, fx: Fixture = {}) {
   Object.defineProperty(execute, promisify.custom, {
     configurable: true,
     value: async (file: string, args: string[]) => {
-      if (file === join(runner, 'gradlew')) {
-        provisioning.push('gradle');
-        return { stdout: '', stderr: '' };
-      }
+      if (file === join(runner, 'gradlew')) return { stdout: '', stderr: '' };
       assert.equal(file, 'adb');
       commands.push(args);
       const joined = args.join(' ');
@@ -174,20 +165,8 @@ function harness(t: TestContext, fx: Fixture = {}) {
           stdout: `${PROCESSES_HEADER}\n${fx.survivingRunner ? `  *APP* UID 10123 ProcessRecord{1 1234:${MAIN}/u0a123}\n` : ''}`,
         };
       if (text.startsWith('shell pm list packages')) {
-        const oldList = command[4] === OLD_MAIN;
-        if (oldList) {
-          const firstOldList = !provisioning.includes('legacy package list');
-          provisioning.push('legacy package list');
-          if (firstOldList && fx.oldListFailsOnce) {
-            throw Object.assign(new Error('adb package query timed out'), {
-              killed: true,
-              signal: 'SIGTERM',
-            });
-          }
-        }
-        if (!oldList && fx.listFails) throw new Error('Command failed: adb shell pm list packages');
-        if (oldList ? fx.oldListMalformed : fx.listMalformed)
-          return { stdout: 'Error: could not access the Package Manager.\n' };
+        if (fx.listFails) throw new Error('Command failed: adb shell pm list packages');
+        if (fx.listMalformed) return { stdout: 'Error: could not access the Package Manager.\n' };
         const filter = command[4] ?? '';
         return {
           stdout: [...device.keys()]
@@ -211,7 +190,6 @@ function harness(t: TestContext, fx: Fixture = {}) {
         return { stdout: 'Success\n' };
       }
       if (command[0] === 'install') {
-        provisioning.push('install');
         effects.installs++;
         const pkg = command[2] === appApk ? MAIN : TEST;
         if (fx.unrelated && pkg === MAIN) throw rejection(args, fx, fx.unrelated);
@@ -225,13 +203,14 @@ function harness(t: TestContext, fx: Fixture = {}) {
     },
   });
   childProcess.execFile = execute;
+  const launches: string[][] = [];
   t.mock.method(childProcess, 'spawn', (file: string, args: string[]) => {
     assert.equal(file, 'adb');
     launches.push(args);
     throw new Error('instrumentation launch reached');
   });
   syncBuiltinESMExports();
-  return { device, commands, effects, launches, provisioning };
+  return { device, commands, effects, launches };
 }
 
 const LAUNCHED = /instrumentation launch reached/;
@@ -263,8 +242,6 @@ for (const kind of ['signature', 'downgrade'] as const) {
         'install -r app.apk',
         `shell am force-stop ${TEST}`,
         `shell am force-stop ${MAIN}`,
-        `shell am force-stop ${OLD_TEST}`,
-        `shell am force-stop ${OLD_MAIN}`,
         `uninstall ${MAIN}`,
         `uninstall ${TEST}`,
         'install -r app.apk',
@@ -289,8 +266,6 @@ test('AI-513: a block on the second APK replaces both runner apps', async (t) =>
     'install -r test.apk',
     `shell am force-stop ${TEST}`,
     `shell am force-stop ${MAIN}`,
-    `shell am force-stop ${OLD_TEST}`,
-    `shell am force-stop ${OLD_MAIN}`,
     `uninstall ${MAIN}`,
     `uninstall ${TEST}`,
     'install -r app.apk',
@@ -542,94 +517,7 @@ test('AI-513: a timed-out uninstall refuses and keeps the killed child as its ca
   assert.equal(effects.installs, 1);
 });
 
-test('R1 removes the legacy pair before either new APK install', async (t) => {
-  const { commands, device } = harness(t, { foreign: [OLD_MAIN, OLD_TEST] });
-  await assert.rejects(client.startAndroidRunner(SERIAL, 'com.example', 0), LAUNCHED);
-  const sequence = commands.map((args) => args.slice(2).join(' '));
-  const stop = sequence.indexOf(`shell am force-stop ${OLD_TEST}`);
-  const stopApp = sequence.indexOf(`shell am force-stop ${OLD_MAIN}`);
-  const stopped = sequence.indexOf(`shell dumpsys activity processes ${OLD_MAIN}`);
-  const removeTest = sequence.indexOf(`uninstall ${OLD_TEST}`);
-  const removeApp = sequence.indexOf(`uninstall ${OLD_MAIN}`);
-  const absent = sequence.lastIndexOf(`shell pm list packages ${OLD_MAIN}`);
-  const install = sequence.findIndex((command) => command.startsWith('install -r '));
-  assert.ok(
-    stop >= 0 &&
-      stop < stopApp &&
-      stopApp < stopped &&
-      stopped < removeTest &&
-      removeTest < removeApp,
-  );
-  assert.ok(removeApp < absent && absent < install);
-  assert.equal(device.has(OLD_MAIN) || device.has(OLD_TEST), false);
-});
-
-test('R4 looks for a Play Protect prompt again after the legacy pair is removed and before the new install', async (t) => {
-  const focusReadsBeforeInstall = async (foreign: string[]) => {
-    const { commands } = harness(t, { foreign });
-    await assert.rejects(client.startAndroidRunner(SERIAL, 'com.example', 0), LAUNCHED);
-    const sequence = commands.map((args) => args.slice(2).join(' '));
-    const install = sequence.findIndex((command) => command.startsWith('install -r '));
-    const focus = sequence
-      .map((command, index) => (command.includes('mCurrentFocus') ? index : -1))
-      .filter((index) => index >= 0 && index < install);
-    return { sequence, install, focus };
-  };
-  const migrated = await focusReadsBeforeInstall([OLD_MAIN, OLD_TEST]);
-  const absent = migrated.sequence.lastIndexOf(`shell pm list packages ${OLD_MAIN}`);
-  assert.ok(absent >= 0 && absent < migrated.install);
-  assert.ok(
-    migrated.focus.some((index) => index > absent),
-    `no prompt check between the legacy readback and the install: ${migrated.sequence.join(' | ')}`,
-  );
-  const clean = await focusReadsBeforeInstall([]);
-  const cleanList = clean.sequence.lastIndexOf(`shell pm list packages ${OLD_MAIN}`);
-  assert.equal(
-    clean.focus.some((index) => index > cleanList),
-    false,
-  );
-});
-
-for (const survivor of [OLD_MAIN, OLD_TEST]) {
-  test(`R2 refuses if ${survivor} survives without trying a new install`, async (t) => {
-    const { effects } = harness(t, { foreign: [OLD_MAIN, OLD_TEST], keepListed: [survivor] });
-    await assert.rejects(client.startAndroidRunner(SERIAL, 'com.example', 0), {
-      message: /^ANDROID_RUNNER_MIGRATION_BLOCKED:/,
-    });
-    assert.equal(effects.installs, 0);
-  });
-}
-
-test('R3 refuses a persistently unreadable old package query without modifying the device', async (t) => {
-  const { effects, provisioning } = harness(t, { oldListMalformed: true });
-  await assert.rejects(client.startAndroidRunner(SERIAL, 'com.example', 0), {
-    message: /^ANDROID_RUNNER_MIGRATION_BLOCKED:/,
-  });
-  assert.equal(effects.installs, 0);
-  assert.deepEqual(effects.uninstalls, []);
-  assert.deepEqual(provisioning, ['gradle', 'legacy package list', 'legacy package list']);
-});
-
-test('R3 cancellation during the old package query ends the start without a retry or refusal', async (t) => {
-  const controller = new AbortController();
-  const { effects, provisioning, commands } = harness(t, {
-    foreign: [OLD_MAIN, OLD_TEST],
-    before: { [`pm list packages ${OLD_MAIN}`]: () => controller.abort(new RunCancelledError()) },
-  });
-  await assert.rejects(
-    withCancellation(controller.signal, () => client.startAndroidRunner(SERIAL, 'com.example', 0)),
-    (err: Error) => {
-      assert.ok(isAbort(err), `expected cancellation, got ${err.message}`);
-      assert.doesNotMatch(err.message, /ANDROID_RUNNER_MIGRATION_BLOCKED/);
-      return true;
-    },
-  );
-  assert.deepEqual(provisioning, ['gradle', 'legacy package list']);
-  assert.deepEqual(deviceChanges(commands), []);
-  assert.equal(effects.installs, 0);
-});
-
-test('R5 starts only the renamed Android instrumentation component and class', async (t) => {
+test('the runner starts only the QaReN Android Runner instrumentation component and class', async (t) => {
   const { launches } = harness(t);
   await assert.rejects(client.startAndroidRunner(SERIAL, 'com.example', 0), LAUNCHED);
   assert.equal(launches.length, 1);
@@ -640,30 +528,4 @@ test('R5 starts only the renamed Android instrumentation component and class', a
     'dev.lykhoyda.qaren.androidrunner.QarenAndroidRunnerInstrumentedTest#mainLoop',
     'dev.lykhoyda.qaren.androidrunner.test/androidx.test.runner.AndroidJUnitRunner',
   ]);
-});
-
-test('R6 retries one transient legacy inventory timeout after the build and starts a clean phone', async (t) => {
-  const { effects, provisioning } = harness(t, { oldListFailsOnce: true });
-  await assert.rejects(client.startAndroidRunner(SERIAL, 'com.example', 0), LAUNCHED);
-  assert.deepEqual(provisioning, [
-    'gradle',
-    'legacy package list',
-    'legacy package list',
-    'install',
-    'install',
-  ]);
-  assert.deepEqual(effects.uninstalls, []);
-});
-
-test('R6 preserves a clean-device launch and leaves similarly named packages alone', async (t) => {
-  const unrelated = `${OLD_MAIN}.unrelated`;
-  const { commands, device, effects } = harness(t, { foreign: [unrelated] });
-  await assert.rejects(client.startAndroidRunner(SERIAL, 'com.example', 0), LAUNCHED);
-  assert.equal(effects.installs, 2);
-  assert.deepEqual(effects.uninstalls, []);
-  assert.equal(
-    commands.some((args) => args.includes('force-stop')),
-    false,
-  );
-  assert.equal(device.has(unrelated), true);
 });

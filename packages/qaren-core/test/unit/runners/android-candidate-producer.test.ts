@@ -18,8 +18,6 @@ const kotlin = join(
 const TRANSIENT_RESOLUTION =
   /Received status code (?:408|429|5\d\d)|Connect(?:ion)? (?:timed out|refused|reset)|Read timed out|Remote host terminated the handshake/;
 
-const GRADLE_ATTEMPTS = 5;
-
 async function runGradle(scratch: string): Promise<SpawnSyncReturns<string>> {
   for (let attempt = 1; ; attempt++) {
     const result = spawnSync(
@@ -27,13 +25,9 @@ async function runGradle(scratch: string): Promise<SpawnSyncReturns<string>> {
       ['--project-dir', scratch, '--console=plain', '--quiet', 'run', '--no-daemon'],
       { encoding: 'utf8', timeout: 600_000, maxBuffer: 2_000_000 },
     );
-    if (
-      result.status === 0 ||
-      attempt === GRADLE_ATTEMPTS ||
-      !TRANSIENT_RESOLUTION.test(result.stderr ?? '')
-    )
+    if (result.status === 0 || attempt === 3 || !TRANSIENT_RESOLUTION.test(result.stderr ?? ''))
       return result;
-    await delay(attempt * 30_000);
+    await delay(attempt * 15_000);
   }
 }
 

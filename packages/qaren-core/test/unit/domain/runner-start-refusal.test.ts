@@ -10,7 +10,6 @@ const CODED = [
   'RUNNER_PROTOCOL_MISMATCH',
   'RUNNER_OWNERSHIP_MISMATCH',
   'RUNNER_INSTALL_BLOCKED',
-  'ANDROID_RUNNER_MIGRATION_BLOCKED',
 ];
 
 test('a runner start refusal keeps its own code and its whole message', () => {
@@ -26,16 +25,11 @@ test('a runner start refusal keeps its own code and its whole message', () => {
   assert.equal(runnerStartRefusal('saw RUNNER_INSTALL_BLOCKED later'), undefined);
 });
 
-test('an install refusal names only a blocked install, a blocked migration or an unanswered Play Protect prompt', () => {
+test('an install refusal names only a blocked install or an unanswered Play Protect prompt', () => {
   const blocked = 'RUNNER_INSTALL_BLOCKED: fixture';
   assert.deepEqual(runnerInstallRefusal(blocked), {
     code: 'RUNNER_INSTALL_BLOCKED',
     text: blocked,
-  });
-  const migration = 'ANDROID_RUNNER_MIGRATION_BLOCKED: fixture';
-  assert.deepEqual(runnerInstallRefusal(migration), {
-    code: 'ANDROID_RUNNER_MIGRATION_BLOCKED',
-    text: migration,
   });
   assert.deepEqual(runnerInstallRefusal('ANDROID_PLAY_PROTECT_PROMPT: a prompt'), {
     code: 'ANDROID_PLAY_PROTECT_PROMPT',

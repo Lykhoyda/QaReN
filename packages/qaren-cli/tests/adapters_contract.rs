@@ -2639,13 +2639,6 @@ fn runner_forwards_matches_only_this_serial_and_port() {
             "dev.lykhoyda.qaren.androidrunner"
         ]
     );
-    assert_eq!(
-        android::LEGACY_RUNNER_PACKAGES,
-        [
-            "dev.lykhoyda.rndevagent.androidrunner.test",
-            "dev.lykhoyda.rndevagent.androidrunner"
-        ]
-    );
 }
 
 // Real `adb forward --list` bytes: a lone newline when empty, a trailing blank line otherwise.
@@ -2671,12 +2664,12 @@ fn runner_forwards_survive_blank_and_short_lines() {
 fn runner_processes_witness_reads_only_a_recognised_dump() {
     let running = include_str!("fixtures/android-runner-processes-running.txt");
     let stopped = include_str!("fixtures/android-runner-processes-stopped.txt");
-    assert_eq!(android::runner_in_processes(running, android::RUNNER_PACKAGES[1]), Some(true));
-    assert_eq!(android::runner_in_processes(stopped, android::RUNNER_PACKAGES[1]), Some(false));
+    assert_eq!(android::runner_in_processes(running), Some(true));
+    assert_eq!(android::runner_in_processes(stopped), Some(false));
     // The `instrumentation` subcommand this image does not support exits 0 with an error, runner up or not.
     let unsupported = include_str!("fixtures/android-dumpsys-unsupported.txt");
     for unknown in [unsupported, "", "\n", "Can't find service: activity\n"] {
-        assert_eq!(android::runner_in_processes(unknown, android::RUNNER_PACKAGES[1]), None, "{unknown:?}");
+        assert_eq!(android::runner_in_processes(unknown), None, "{unknown:?}");
     }
 }
 
@@ -2703,10 +2696,10 @@ fn dumpsys_timeout_banner_is_a_timeout_wherever_it_appears() {
 #[test]
 fn runner_processes_service_timeout_follows_the_attempt_budget_from_api_26() {
     let adb = Path::new("/sdk/platform-tools/adb");
-    let spec = android::runner_processes_spec(adb, 5147, "emulator-5554", 3, 26, android::RUNNER_PACKAGES[1]);
+    let spec = android::runner_processes_spec(adb, 5147, "emulator-5554", 3, 26);
     assert_eq!(spec.timeout_seconds, 60);
     assert_eq!(spec.args[3..6], ["dumpsys", "-t", "60"]);
-    let old = android::runner_processes_spec(adb, 5147, "emulator-5554", 2, 25, android::RUNNER_PACKAGES[1]);
+    let old = android::runner_processes_spec(adb, 5147, "emulator-5554", 2, 25);
     assert_eq!(old.timeout_seconds, 40);
     assert_eq!(old.args[3..5], ["dumpsys", "activity"]);
 }
@@ -2735,7 +2728,7 @@ fn borrowed_runner_release_commands_go_through_the_borrowed_server() {
             ],
         ),
         (
-            android::runner_processes_spec(adb, 5147, "emulator-5554", 1, 37, android::RUNNER_PACKAGES[1]),
+            android::runner_processes_spec(adb, 5147, "emulator-5554", 1, 37),
             vec![
                 "-s",
                 "emulator-5554",

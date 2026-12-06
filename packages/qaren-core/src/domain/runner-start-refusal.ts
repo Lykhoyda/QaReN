@@ -1,5 +1,4 @@
 import type { ToolErrorCode } from '../types.js';
-import { ANDROID_RUNNER_MIGRATION_BLOCKED } from './android-runner-identity.js';
 import { PLAY_PROTECT_REFUSAL, playProtectRefusalText } from './play-protect-prompt.js';
 
 /**
@@ -22,8 +21,6 @@ const COMPATIBILITY_REFUSALS = [
 
 /** The runner apps could not be put on the device. Every start site names these. */
 export function runnerInstallRefusal(message: string): RunnerStartRefusal | undefined {
-  if (message.startsWith(ANDROID_RUNNER_MIGRATION_BLOCKED))
-    return { code: ANDROID_RUNNER_MIGRATION_BLOCKED, text: message };
   if (message.startsWith('RUNNER_INSTALL_BLOCKED'))
     return { code: 'RUNNER_INSTALL_BLOCKED', text: message };
   // The Play Protect text goes without its code, which the result line already carries.

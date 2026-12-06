@@ -78,10 +78,6 @@ async function selectRunner(
         if (installed.has(TEST)) {
           stdout = `instrumentation:${TEST}/androidx.test.runner.AndroidJUnitRunner (target=${MAIN})\n`;
         }
-      } else if (
-        command.join(' ') === 'shell pm list packages dev.lykhoyda.rndevagent.androidrunner'
-      ) {
-        stdout = '';
       } else if (command.slice(0, 3).join(' ') === 'shell pm path') {
         stdout = opts.paths ?? `package:/data/app/${command[3]}/base.apk\n`;
       } else if (command.slice(0, 2).join(' ') === 'shell sha256sum') {

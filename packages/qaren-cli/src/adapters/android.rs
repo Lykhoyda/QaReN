@@ -942,10 +942,6 @@ pub const RUNNER_PACKAGES: [&str; 2] = [
     "dev.lykhoyda.qaren.androidrunner.test",
     "dev.lykhoyda.qaren.androidrunner",
 ];
-pub const LEGACY_RUNNER_PACKAGES: [&str; 2] = [
-    "dev.lykhoyda.rndevagent.androidrunner.test",
-    "dev.lykhoyda.rndevagent.androidrunner",
-];
 pub const RUNNER_DEVICE_PORT: u16 = 22089;
 
 pub fn forward_list_spec(adb: &Path, server_port: u16) -> CmdSpec {
@@ -1076,7 +1072,6 @@ pub fn runner_processes_spec(
     serial: &str,
     scale: u64,
     api_level: u32,
-    package: &str,
 ) -> CmdSpec {
     let budget = 20 * scale;
     let service_timeout = budget.to_string();
@@ -1084,7 +1079,7 @@ pub fn runner_processes_spec(
     if api_level >= 26 {
         args.extend(["-t", service_timeout.as_str()]);
     }
-    args.extend(["activity", "processes", package]);
+    args.extend(["activity", "processes", RUNNER_PACKAGES[1]]);
     adb_client(
         "adb-dumpsys-runner-processes",
         adb,
@@ -1119,21 +1114,11 @@ pub fn shell_true_spec(adb: &Path, server_port: u16, serial: &str) -> CmdSpec {
 const PROCESSES_HEADER: &str = "ACTIVITY MANAGER RUNNING PROCESSES (dumpsys activity processes)";
 
 // Some(listed) only for a recognised processes dump: the instrumentation runs in the runner
-// package's process, so a token naming exactly that package or its test package is a live
-// runner. Anything else is None, which never reads as absence.
-pub fn runner_in_processes(stdout: &str, package: &str) -> Option<bool> {
+// package's process, so any mention of that package is a live runner. Anything else is None,
+// which never reads as absence.
+pub fn runner_in_processes(stdout: &str) -> Option<bool> {
     let first = stdout.lines().find(|line| !line.trim().is_empty())?;
-    (first.trim() == PROCESSES_HEADER).then(|| {
-        stdout
-            .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '.' | '_' | ':'))
-            .any(|token| {
-                let name = token
-                    .split_once(':')
-                    .filter(|(pid, _)| !pid.is_empty() && pid.bytes().all(|c| c.is_ascii_digit()))
-                    .map_or(token, |(_, name)| name);
-                name == package || name.strip_suffix(".test") == Some(package)
-            })
-    })
+    (first.trim() == PROCESSES_HEADER).then(|| stdout.contains(RUNNER_PACKAGES[1]))
 }
 
 // `forward --list` lines `<serial> <host> tcp:<runner device port>`: the runner's forwards on this serial.

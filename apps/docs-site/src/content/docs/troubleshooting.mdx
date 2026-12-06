@@ -71,7 +71,7 @@ and [iOS admission diagnostics](https://github.com/Lykhoyda/QaReN/blob/develop/p
 | ------------------------ | ---------------------------------------------------------------- | ------------------------------------------------------- |
 | `PLAN_STEP_FAILED`       | A step or check failed; the detail names the line and what was seen | Follow `next_action` and the [screen evidence contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#plan-checks-and-screen-evidence) for target diagnostics and repeat guidance |
 | `CORE_REFUSED`           | The screen layer refused; the detail starts with its own code    | Follow `next_action` for that refusal                   |
-| `DEVICE_UNAVAILABLE`     | Android runner provisioning refused with `subreason: runner-install-blocked`, with `subreason: play-protect-prompt` when QaReN could not answer a Google Play Protect prompt holding its runner install, or with `subreason: runner-migration-blocked` when QaReN could not prove its previous runner pair removed, so it did not install or start its current one | Follow `failure.detail` and `next_action`; see the [Android runner provisioning contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#android-runner-provisioning) |
+| `DEVICE_UNAVAILABLE`     | Android runner provisioning refused with `subreason: runner-install-blocked`, or with `subreason: play-protect-prompt` when QaReN could not answer a Google Play Protect prompt holding its runner install | Follow `failure.detail` and `next_action`; see the [Android runner provisioning contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#android-runner-provisioning) |
 | `PRESS_NOT_REGISTERED`   | The selection effect could not be verified                       | Follow the [press evidence contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#occluded-taps-and-focus) |
 | `BLOCK_START_MISSING`    | The block's declared start was absent; this is a typed refusal with exit code 4 | Follow the [saved-block contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#saved-blocks) |
 | `DEV_REDBOX`             | A development error overlay prevented safe progress; exit code 4 | Follow `next_action` and the [step recovery contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#step-recovery) for platform coverage, dismissal bounds and causes |
@@ -118,11 +118,8 @@ To request cleanup explicitly, run:
 qaren cleanup <run-id> --json
 ```
 
-It resumes teardown from the run's own records. On a borrowed Android device, once QaReN's
-runner is proven stopped, it also retires QaReN's previous runner pair under the same lease,
-device, adb server and phone-claim checks; an unresolved
-`android_legacy_runner_packages` leg keeps the device lease, and a phone's USB claim, for a later run of the same command.
-If it refuses, follow the receipt's `next_action`; see the authoritative
+It resumes teardown from the run's own records. If it refuses, follow the receipt's
+`next_action`; see the authoritative
 [cleanup contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#ios-admission-and-cleanup)
 for recorded iOS runner recovery and lease-release requirements. Do not delete locks
 to get around a refusal.
