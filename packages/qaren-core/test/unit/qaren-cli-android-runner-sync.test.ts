@@ -79,7 +79,7 @@ test('the CLI walk-time runner-down prefix opens the sentence the walker refuses
   const sentence = match(WALKER, /const RUNNER_DOWN =\s*"([^"]+)";/, 'RUNNER_DOWN')[1];
   const prefix = match(
     fnText(CLI_FAILURE, 'pub fn core_refusal_next_action_for(', '    '),
-    /message\.starts_with\(\s*"([^"]+)",?\s*\)/,
+    /\bif message\.starts_with\(\s*"([^"]+)",?\s*\)\s*\{/,
     'the runner-down message prefix',
   )[1];
   assert.ok(
