@@ -1097,7 +1097,7 @@ for this runner directory stopped before removing that fence and any SQLite
 sidecars. Separate runner directories remain independent.
 
 A runner build is signed with the debug key of the Android user home that built
-it. Current runner apps left by another host or another working home
+it. Runner apps left by another host or another working home
 block the install when their signing key differs (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`),
 as does a newer runner version (`INSTALL_FAILED_VERSION_DOWNGRADE`). On physical
 Android devices and emulators, provisioning then replaces them once on the
