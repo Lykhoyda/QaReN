@@ -8,7 +8,7 @@ import {
   reopenSessionForRecovery,
 } from '../../dist/handlers/device-session.js';
 import { clearActiveSession, getActiveSession } from '../../dist/agent-device-wrapper.js';
-import { okResult } from '../../dist/utils.js';
+import { failResult, okResult } from '../../dist/utils.js';
 
 const SERIAL = 'emulator-5560';
 const OTHER_SERIAL = 'emulator-5556';
@@ -19,6 +19,7 @@ function envelope(result: { content: Array<{ text: string }> }) {
     ok: boolean;
     code?: string;
     error?: string;
+    meta?: Record<string, unknown>;
     data?: Record<string, unknown>;
   };
 }
@@ -237,6 +238,38 @@ function workingOpenDeps() {
     probeReactNativeUi: async () => true,
   };
 }
+
+test('a refused Android readiness read leaves one opening fact after cleanup', async () => {
+  for (const [returnCode, message, reapFails, expectMarked] of [
+    ['ACCESSIBILITY_UNAVAILABLE', 'synthetic read refusal', false, true],
+    ['RUNNER_OWNERSHIP_MISMATCH', 'synthetic ownership failure', false, false],
+    ['RUNNER_ERROR', `Package ${APP_ID} did not foreground within 10000ms`, false, true],
+    ['RUNNER_ERROR', `Package ${OTHER_SERIAL} did not foreground within 10000ms`, false, false],
+    ['RUNNER_ERROR', 'synthetic runner failure', false, false],
+    ['RUNNER_ERROR', `Package ${APP_ID} did not foreground within 10000ms`, true, false],
+  ] as const) {
+    let reaped = 0;
+    const handler = createDeviceSnapshotHandler({
+      ...workingOpenDeps(),
+      probeAndroidUi: async () => failResult(message, { code: returnCode }),
+      reapAndroidRunner: async () => {
+        reaped++;
+        if (reapFails) throw Error('synthetic runner cleanup failure');
+      },
+    });
+    try {
+      const body = envelope(
+        await handler({ action: 'open', platform: 'android', deviceId: SERIAL, appId: APP_ID }),
+      );
+      assert.equal(body.meta?.androidUiReadRefused === true, expectMarked);
+      if (reapFails) assert.match(body.error ?? '', /synthetic runner cleanup failure/);
+      assert.equal(reaped, 1);
+      assert.equal(getActiveSession(), null);
+    } finally {
+      cleanup();
+    }
+  }
+});
 
 test('android reaper throw on open failure still releases the lock and reports both causes', async () => {
   const handler = createDeviceSnapshotHandler({

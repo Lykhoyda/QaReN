@@ -28,6 +28,8 @@ pub struct CoreRequest {
     pub run_id: String,
     pub t0: u64,
     pub walk_budget_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step_budget_ms: Option<u64>,
     pub attach_budget_ms: u64,
     pub plan: String,
     pub prepared: Value,

@@ -825,3 +825,82 @@ fn android_reuse_still_needs_this_worktrees_state() {
     );
     assert!(!has(&warm, "machine store"), "{:?}", warm.evidence);
 }
+
+fn android_parts(expo: &str) -> std::collections::BTreeMap<String, String> {
+    [("rnfp", "rnfp1:r"), ("expo", expo), ("expo-ci", "ci:a")]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+}
+
+// A run on a device of another ABI (an emulator after a phone, or the reverse) changes only the
+// value its fingerprint mixes the ABI into: the native inputs are the same, so the generated
+// android/ dir and its compiled caches stay, and Gradle builds the other ABI incrementally.
+#[test]
+fn an_abi_only_difference_keeps_the_generated_android_dir() {
+    let worktree = temp_dir();
+    let recorded_parts = android_parts("expo:a");
+    let mut recorded = state(&worktree, "rnfp1:built-for-x86_64");
+    recorded.platform = "android".to_string();
+    recorded.generated_native_dirs = vec!["android".to_string()];
+    recorded.fingerprint_parts = recorded_parts.clone();
+    let recorded = StateStatus::Loaded(Box::new(recorded));
+    let same_inputs = DecisionInputs {
+        platform: "android",
+        fingerprint_parts: &recorded_parts,
+        ..inputs(&worktree, "rnfp1:built-for-arm64-v8a")
+    };
+    let plan = decide(&same_inputs, &recorded, None);
+    assert_eq!(
+        (plan.decision, plan.regenerate_native_dir),
+        (BuildDecision::Incremental, false),
+        "{}",
+        plan.reason
+    );
+    assert!(plan.reason.contains("device ABI"), "{}", plan.reason);
+
+    // A changed native input still regenerates the generated dir.
+    let changed_parts = android_parts("expo:b");
+    let changed = DecisionInputs {
+        fingerprint_parts: &changed_parts,
+        ..same_inputs
+    };
+    let plan = decide(&changed, &recorded, None);
+    assert_eq!(
+        (plan.decision, plan.regenerate_native_dir),
+        (BuildDecision::Clean, true)
+    );
+
+    // An incomplete fingerprint still regenerates, as before.
+    let incomplete = DecisionInputs {
+        fingerprint_complete: false,
+        ..same_inputs
+    };
+    let plan = decide(&incomplete, &recorded, None);
+    assert_eq!(
+        (plan.decision, plan.regenerate_native_dir),
+        (BuildDecision::Clean, true)
+    );
+
+    // A generated dir no recorded qaren build made is still regenerated.
+    let mut unproven = state(&worktree, "rnfp1:built-for-x86_64");
+    unproven.platform = "android".to_string();
+    unproven.generated_native_dirs = Vec::new();
+    unproven.fingerprint_parts = recorded_parts.clone();
+    let plan = decide(&same_inputs, &StateStatus::Loaded(Box::new(unproven)), None);
+    assert_eq!(plan.decision, BuildDecision::Clean);
+
+    // iOS is unchanged: equal parts with another value (an Xcode workspace binding) regenerate.
+    let ios_parts = parts("expo:a", "xcode:t");
+    let mut ios_recorded = state(&worktree, "rnfp1:workspace-a");
+    ios_recorded.fingerprint_parts = ios_parts.clone();
+    let ios = DecisionInputs {
+        fingerprint_parts: &ios_parts,
+        ..inputs(&worktree, "rnfp1:workspace-b")
+    };
+    let plan = decide(&ios, &StateStatus::Loaded(Box::new(ios_recorded)), None);
+    assert_eq!(
+        (plan.decision, plan.regenerate_native_dir),
+        (BuildDecision::Clean, true)
+    );
+}
