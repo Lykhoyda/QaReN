@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { OWNED_PACKAGES } from '../../dist/runners/release-android-slot.js';
+import { ANDROID_RUNNER_PACKAGES } from '../../dist/domain/android-runner-identity.js';
 
 const CORE_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const CLI_ANDROID = readFileSync(
@@ -39,7 +39,7 @@ test('the CLI runner packages equal the packages the core force-stops', () => {
     'RUNNER_PACKAGES',
   )[1];
   const cli = [...body.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(cli, [...OWNED_PACKAGES]);
+  assert.deepEqual(cli, [...ANDROID_RUNNER_PACKAGES]);
 });
 
 test('the CLI and the core recognise the same runner processes dump', () => {

@@ -1,3 +1,4 @@
+import { ANDROID_RUNNER_PACKAGES } from '../domain/android-runner-identity.js';
 import { cancellationSignal, isAbort, interruptible } from '../domain/cancellation.js';
 import { execFile as execFileCb } from '../domain/cancellation.js';
 import { promisify } from 'node:util';
@@ -13,16 +14,6 @@ const DAEMON_JSON = join(homedir(), '.agent-device', 'daemon.json');
 const DAEMON_LOCK = join(homedir(), '.agent-device', 'daemon.lock');
 const DAEMON_FILES = [DAEMON_JSON, DAEMON_LOCK];
 const ADB_TIMEOUT_MS = 5_000;
-
-// The two packages our in-tree Android runner installs (see
-// qaren-android-runner-client.ts:18 — INSTRUMENTATION). Force-stopping these frees
-// the device-side UiAutomation slot for maestro-runner's UIAutomator2 server.
-// We force-stop ONLY these — never a foreign UIAutomator2 package (that overreach
-// is what killed the MCP server in the #237 repro's `pkill -f agent-device`).
-export const OWNED_PACKAGES = [
-  'dev.lykhoyda.rndevagent.androidrunner.test',
-  'dev.lykhoyda.rndevagent.androidrunner',
-] as const;
 
 export interface ReleaseAndroidSlotResult {
   deviceId: string;
@@ -158,9 +149,12 @@ export async function releaseAndroidInteractionSlot(
   timings.stopOwnRunner = deps.now() - tStop;
 
   // Step 2 — force-stop OUR instrumentation packages. THE decisive slot-release:
-  // tears down the device-side instrumentation the SIGTERM left alive.
+  // tears down the device-side instrumentation the SIGTERM left alive, freeing the
+  // UiAutomation slot for maestro-runner. Only QaReN's two runner packages, never a
+  // foreign UIAutomator2 package (that overreach killed the MCP server in the #237
+  // repro's `pkill -f agent-device`).
   const tForceStop = deps.now();
-  for (const pkg of OWNED_PACKAGES) {
+  for (const pkg of ANDROID_RUNNER_PACKAGES) {
     signal?.throwIfAborted();
     try {
       await interruptible(() => deps.adbForceStop(pkg, serialArgs, signal), signal);
