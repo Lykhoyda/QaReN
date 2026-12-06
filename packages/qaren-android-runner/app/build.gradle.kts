@@ -4,11 +4,12 @@ plugins {
 }
 
 android {
-    namespace = "dev.lykhoyda.rndevagent.androidrunner"
+    namespace = "dev.lykhoyda.qaren.androidrunner"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "dev.lykhoyda.rndevagent.androidrunner"
+        applicationId = "dev.lykhoyda.qaren.androidrunner"
+        testApplicationId = "dev.lykhoyda.qaren.androidrunner.test"
         minSdk = 23
         targetSdk = 35
         versionCode = 1

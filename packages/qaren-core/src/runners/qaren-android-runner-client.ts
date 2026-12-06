@@ -1,4 +1,9 @@
 import {
+  ANDROID_RUNNER_APP,
+  ANDROID_RUNNER_PACKAGES,
+  ANDROID_RUNNER_TEST,
+} from '../domain/android-runner-identity.js';
+import {
   cleanProvenanceReadDiagnostic,
   labelProvenanceFromWire,
   type LabelProvenance,
@@ -91,10 +96,8 @@ const execFileAsync = promisify(execFile);
 
 const DEFAULT_PORT = 22089;
 const READY_TIMEOUT_MS = 30_000;
-const INSTRUMENTATION =
-  'dev.lykhoyda.rndevagent.androidrunner.test/androidx.test.runner.AndroidJUnitRunner';
-const MAIN_LOOP_CLASS =
-  'dev.lykhoyda.rndevagent.androidrunner.QarenAndroidRunnerInstrumentedTest#mainLoop';
+const INSTRUMENTATION = `${ANDROID_RUNNER_TEST}/androidx.test.runner.AndroidJUnitRunner`;
+const MAIN_LOOP_CLASS = `${ANDROID_RUNNER_APP}.QarenAndroidRunnerInstrumentedTest#mainLoop`;
 const HEALTH_POLL_INTERVAL_MS = 150;
 const HEALTH_PROBE_TIMEOUT_MS = 1_000;
 
@@ -498,7 +501,7 @@ const PROCESSES_HEADER = 'ACTIVITY MANAGER RUNNING PROCESSES (dumpsys activity p
 export function androidRunnerProcessListed(stdout: string): boolean | undefined {
   const first = stdout.split('\n').find((line) => line.trim() !== '');
   if (first?.trim() !== PROCESSES_HEADER) return undefined;
-  return stdout.includes('dev.lykhoyda.rndevagent.androidrunner');
+  return stdout.includes(ANDROID_RUNNER_APP);
 }
 
 async function installedAndroidApkHash(
@@ -534,10 +537,7 @@ async function installedAndroidApkHash(
   }
 }
 
-const RUNNER_PACKAGES = [
-  'dev.lykhoyda.rndevagent.androidrunner',
-  'dev.lykhoyda.rndevagent.androidrunner.test',
-] as const;
+const RUNNER_PACKAGES = [ANDROID_RUNNER_APP, ANDROID_RUNNER_TEST] as const;
 
 export type RunnerInstallBlock = 'signature' | 'downgrade';
 
@@ -727,12 +727,8 @@ async function ensureAndroidRunnerInstalled(
       let installedBuild: AndroidRunnerBuildIdentity | undefined;
       if (instrumentationRegistered) {
         const [appSha256, testSha256] = await Promise.all([
-          installedAndroidApkHash('dev.lykhoyda.rndevagent.androidrunner', deviceId, opts.signal),
-          installedAndroidApkHash(
-            'dev.lykhoyda.rndevagent.androidrunner.test',
-            deviceId,
-            opts.signal,
-          ),
+          installedAndroidApkHash(ANDROID_RUNNER_APP, deviceId, opts.signal),
+          installedAndroidApkHash(ANDROID_RUNNER_TEST, deviceId, opts.signal),
         ]);
         if (appSha256 && testSha256) installedBuild = { appSha256, testSha256 };
       }
@@ -1046,11 +1042,7 @@ export async function reapMismatchedAndroidRunner(
     });
   const receipt = await releaseSlot({ deviceId, includeLegacy: false });
   throwIfCancelled(signal);
-  const requiredPackages = [
-    'dev.lykhoyda.rndevagent.androidrunner.test',
-    'dev.lykhoyda.rndevagent.androidrunner',
-  ];
-  const missingPackages = requiredPackages.filter(
+  const missingPackages = ANDROID_RUNNER_PACKAGES.filter(
     (pkg) => !receipt.forceStoppedPackages.includes(pkg),
   );
   if (!receipt.stoppedOwnRunner || missingPackages.length > 0) {
@@ -1083,7 +1075,7 @@ export async function reapMismatchedAndroidRunner(
                   'dumpsys',
                   'activity',
                   'processes',
-                  'dev.lykhoyda.rndevagent.androidrunner',
+                  ANDROID_RUNNER_APP,
                 ],
                 {
                   timeout: ADB_CLEANUP_TIMEOUT_MS,

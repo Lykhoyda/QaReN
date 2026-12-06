@@ -1061,6 +1061,9 @@ Package versions and the launch-supplied runner version do not prove freshness.
 Provisioning requires the Android SDK and a JDK on PATH; unchanged source uses
 Gradle's incremental build.
 
+The runner apps are `dev.lykhoyda.qaren.androidrunner` (QaReN Android Runner)
+and `dev.lykhoyda.qaren.androidrunner.test` (QaReN Android Runner Tests).
+
 An outputs lock in the resolved Android runner directory covers refresh, hash
 comparison and both installs; stale-retry APK invalidation takes the same lock.
 Retries acquire the existing
@@ -1094,13 +1097,13 @@ for this runner directory stopped before removing that fence and any SQLite
 sidecars. Separate runner directories remain independent.
 
 A runner build is signed with the debug key of the Android user home that built
-it. Runner apps left by rn-dev-agent 1.x, another host or another working home
+it. Runner apps left by another host or another working home
 block the install when their signing key differs (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`),
 as does a newer runner version (`INSTALL_FAILED_VERSION_DOWNGRADE`). On physical
 Android devices and emulators, provisioning then replaces them once on the
 selected device: it confirms the runner is stopped,
-uninstalls `dev.lykhoyda.rndevagent.androidrunner` and
-`dev.lykhoyda.rndevagent.androidrunner.test`, proves both absent with
+uninstalls `dev.lykhoyda.qaren.androidrunner` and
+`dev.lykhoyda.qaren.androidrunner.test`, proves both absent with
 `pm list packages`, installs again and writes `runner-apps-replaced
 reason=signature|downgrade` to `core.log`. It removes whatever is installed under
 those two names, which hold no user data; the device lease is local to this
@@ -2578,7 +2581,7 @@ the requested capture budget. The version-2 capture uses `android-a11y-live`,
 [presence validator](../qaren-core/src/qa/native-presence.ts) requires matching
 app, capture and generation identities, the requested budget and complete,
 in-budget evidence. An incomplete capture resets every node to `unknown`.
-The [Android cover rule](../qaren-android-runner/app/src/main/java/dev/lykhoyda/rndevagent/androidrunner/PresenceRules.kt)
+The [Android cover rule](../qaren-android-runner/app/src/main/java/dev/lykhoyda/qaren/androidrunner/PresenceRules.kt)
 requires the node's visible centre to be clear of higher windows and of unrelated
 enabled, visible, clickable nodes of its window drawn above it; its own ancestors
 and descendants do not count as native covers. Transparent chrome that

@@ -142,6 +142,43 @@ jobs:
       - name: assembleDebug + assembleDebugAndroidTest
         working-directory: packages/qaren-android-runner
         run: ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
+      # The core installs, hashes and launches exactly these IDs, labels and selector.
+      - name: Check both APKs carry the runner identity
+        run: |
+          set -euo pipefail
+          # AGP 8.7's default build tools, which it installs for the assemble above.
+          BT="$ANDROID_HOME/build-tools/34.0.0"
+          APP=packages/qaren-android-runner/app/build/outputs/apk/debug/app-debug.apk
+          TEST=packages/qaren-android-runner/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          RUNNER=dev.lykhoyda.qaren.androidrunner
+          OUT="$(mktemp -d)"
+          fail() { echo "::error::$1" >&2; exit 1; }
+          identity() {
+            "$BT/aapt2" dump badging "$1" > "$OUT/badging"
+            [ "$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" "$OUT/badging")" = "$2" ] || fail "$1 is not package $2"
+            [ "$(sed -n "s/^application: label='\([^']*\)'.*/\1/p" "$OUT/badging")" = "$3" ] || fail "$1 is not labelled $3"
+          }
+          identity "$APP" "$RUNNER" 'QaReN Android Runner'
+          identity "$TEST" "$RUNNER.test" 'QaReN Android Runner Tests'
+          "$BT/aapt2" dump xmltree --file AndroidManifest.xml "$TEST" | awk '
+            function emit() { if (inst) print name " " target; inst = 0; name = ""; target = "" }
+            /E: / { emit() }
+            /E: instrumentation / { inst = 1 }
+            inst && /:name\(0x01010003\)="/ { name = $0; sub(/^[^"]*"/, "", name); sub(/".*$/, "", name) }
+            inst && /:targetPackage\(0x01010021\)="/ { target = $0; sub(/^[^"]*"/, "", target); sub(/".*$/, "", target) }
+            END { emit() }' > "$OUT/instrumentation"
+          grep -Fqx "androidx.test.runner.AndroidJUnitRunner $RUNNER" "$OUT/instrumentation" ||
+            fail "the test APK has no androidx.test.runner.AndroidJUnitRunner instrumentation targeting $RUNNER"
+          "$BT/dexdump" "$TEST" > "$OUT/test-dex"
+          awk -v want="'Ldev/lykhoyda/qaren/androidrunner/QarenAndroidRunnerInstrumentedTest;'" '
+            /^  Class descriptor/ { class = $NF; section = "" }
+            /^  [A-Z][a-z]+ (fields|methods) +-/ { section = $1 " " $2 }
+            /^      name +: / { name = $NF }
+            /^      type +: / { type = $NF }
+            /^      access +: / && class == want && section == "Virtual methods" &&
+              name == "\047mainLoop\047" && type == "\047()V\047" && /PUBLIC/ { found = 1 }
+            END { exit !found }' "$OUT/test-dex" ||
+            fail "the test APK has no public $RUNNER.QarenAndroidRunnerInstrumentedTest#mainLoop()"
       - id: zip
         name: Zip both APKs (flat) and record the producer identity
         env:

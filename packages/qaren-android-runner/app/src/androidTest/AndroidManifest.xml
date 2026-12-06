@@ -2,9 +2,9 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- SystemDialogFixtureActivity raises its prompt on API 33 and later. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <application>
+    <application android:label="QaReN Android Runner Tests">
         <activity
-            android:name="dev.lykhoyda.rndevagent.androidrunner.ExactFillPrivacyFixtureActivity"
+            android:name="dev.lykhoyda.qaren.androidrunner.ExactFillPrivacyFixtureActivity"
             android:exported="true"
             android:theme="@android:style/Theme.Material.Light.NoActionBar">
             <intent-filter>
@@ -13,15 +13,15 @@
             </intent-filter>
         </activity>
         <activity
-            android:name="dev.lykhoyda.rndevagent.androidrunner.FocusedHiddenInputFixtureActivity"
+            android:name="dev.lykhoyda.qaren.androidrunner.FocusedHiddenInputFixtureActivity"
             android:exported="true"
             android:theme="@android:style/Theme.Material.Light.NoActionBar" />
         <activity
-            android:name="dev.lykhoyda.rndevagent.androidrunner.QaHierarchyFixtureActivity"
+            android:name="dev.lykhoyda.qaren.androidrunner.QaHierarchyFixtureActivity"
             android:exported="true"
             android:theme="@android:style/Theme.Material.Light.NoActionBar" />
         <activity
-            android:name="dev.lykhoyda.rndevagent.androidrunner.SystemDialogFixtureActivity"
+            android:name="dev.lykhoyda.qaren.androidrunner.SystemDialogFixtureActivity"
             android:exported="true"
             android:theme="@android:style/Theme.Material.Light.NoActionBar" />
     </application>

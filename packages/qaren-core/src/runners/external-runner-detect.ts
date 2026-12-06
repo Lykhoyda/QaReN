@@ -1,3 +1,4 @@
+import { ANDROID_RUNNER_PACKAGES } from '../domain/android-runner-identity.js';
 import { execFile, spawn } from '../domain/cancellation.js';
 import { promisify } from 'node:util';
 
@@ -12,6 +13,7 @@ const ANDROID_ADVISORY_DRIVER = /uiautomator|agent-device|AgentDevice/i;
 // A destructive reset also refuses Maestro's driver app and any other instrumentation.
 const ANDROID_STRICT_DRIVER = /uiautomator|agent-device|AgentDevice|maestro|instrument/i;
 const ANDROID_PS_OPTIONS = { timeout: 2_000, encoding: 'utf8' as const };
+const ANDROID_OWN_RUNNER: ReadonlySet<string> = new Set(ANDROID_RUNNER_PACKAGES);
 
 // The wait of one strict admission process-table read. The caller that owns the admission
 // allowance may lengthen it for a repeated scan; nothing here repeats a read.
@@ -27,7 +29,7 @@ function androidDriverLines(stdout: string, driver: RegExp): string[] {
   return stdout
     .split('\n')
     .filter((line) => driver.test(line))
-    .filter((line) => !/dev\.lykhoyda\.rndevagent\.androidrunner/.test(line));
+    .filter((line) => !ANDROID_OWN_RUNNER.has(line.trim().split(/\s+/).at(-1) ?? ''));
 }
 
 export async function detectAndroidExternalRunner(
@@ -114,7 +116,6 @@ const ANDROID_KNOWN_DRIVERS: ReadonlyMap<string, ForeignDriverClass> = new Map([
   ['dev.mobile.maestro', 'maestro_android'],
   ['dev.mobile.maestro.test', 'maestro_android'],
 ]);
-const ANDROID_OWN_RUNNER = /^dev\.lykhoyda\.rndevagent\.androidrunner(?:\.test)?$/;
 
 export interface AndroidDriverCheckResult {
   status: AndroidStrictRunnerStatus;
@@ -169,7 +170,7 @@ export async function probeAndroidForeignDriver(
       if (driver) return { status: 'busy', driver };
     }
     // A name the strict pattern would match, but that is not a known driver's exact name.
-    if (names.some((name) => !ANDROID_OWN_RUNNER.test(name) && ANDROID_STRICT_DRIVER.test(name)))
+    if (names.some((name) => !ANDROID_OWN_RUNNER.has(name) && ANDROID_STRICT_DRIVER.test(name)))
       return { status: 'unknown', reason: 'driver_identity_unproven' };
     return { status: 'clear' };
   } catch (error) {

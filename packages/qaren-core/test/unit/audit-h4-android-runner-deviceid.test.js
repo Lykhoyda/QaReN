@@ -77,8 +77,8 @@ test('runner replacement targets recorded device and requires decisive cleanup',
       return {
         stoppedOwnRunner: true,
         forceStoppedPackages: [
-          'dev.lykhoyda.rndevagent.androidrunner.test',
-          'dev.lykhoyda.rndevagent.androidrunner',
+          'dev.lykhoyda.qaren.androidrunner.test',
+          'dev.lykhoyda.qaren.androidrunner',
         ],
       };
     },
@@ -93,7 +93,7 @@ test('runner replacement targets recorded device and requires decisive cleanup',
     () =>
       reapMismatchedAndroidRunner(state, async () => ({
         stoppedOwnRunner: true,
-        forceStoppedPackages: ['dev.lykhoyda.rndevagent.androidrunner.test'],
+        forceStoppedPackages: ['dev.lykhoyda.qaren.androidrunner.test'],
       })),
     /RUNNER_CLEANUP_UNCONFIRMED/,
   );

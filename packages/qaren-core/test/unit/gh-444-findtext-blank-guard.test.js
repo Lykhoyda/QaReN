@@ -24,7 +24,7 @@ const KOTLIN_DISPATCHER = join(
   'java',
   'dev',
   'lykhoyda',
-  'rndevagent',
+  'qaren',
   'androidrunner',
   'CommandDispatcher.kt',
 );

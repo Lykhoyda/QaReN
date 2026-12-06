@@ -939,8 +939,8 @@ pub fn adb_get_state_spec(adb: &Path, server_port: u16, serial: &str) -> CmdSpec
 
 // The core's runner packages and its device port; a core sync test pins both.
 pub const RUNNER_PACKAGES: [&str; 2] = [
-    "dev.lykhoyda.rndevagent.androidrunner.test",
-    "dev.lykhoyda.rndevagent.androidrunner",
+    "dev.lykhoyda.qaren.androidrunner.test",
+    "dev.lykhoyda.qaren.androidrunner",
 ];
 pub const RUNNER_DEVICE_PORT: u16 = 22089;
 

@@ -2266,11 +2266,11 @@ fn android_borrowed_cleanup_removes_reverse_and_releases_runner() {
         CmdOutput::success(""),
     );
     mock.expect_run(
-        "am force-stop dev.lykhoyda.rndevagent.androidrunner.test",
+        "am force-stop dev.lykhoyda.qaren.androidrunner.test",
         CmdOutput::success(""),
     );
     mock.expect_run(
-        "am force-stop dev.lykhoyda.rndevagent.androidrunner",
+        "am force-stop dev.lykhoyda.qaren.androidrunner",
         CmdOutput::success(""),
     );
     mock.expect_run(
@@ -2621,11 +2621,11 @@ fn android_borrowed_cleanup_keeps_the_allowance_for_the_proof_read() {
     );
     mock.expect_run("forward --remove tcp:41234", CmdOutput::success(""));
     mock.expect_run(
-        "am force-stop dev.lykhoyda.rndevagent.androidrunner.test",
+        "am force-stop dev.lykhoyda.qaren.androidrunner.test",
         timed_out_after(20_051),
     );
     mock.expect_run(
-        "am force-stop dev.lykhoyda.rndevagent.androidrunner",
+        "am force-stop dev.lykhoyda.qaren.androidrunner",
         timed_out_after(20_051),
     );
     mock.expect_run("forward --list", CmdOutput::success("\n"));
@@ -3657,7 +3657,7 @@ fn android_borrowed_runner_unrecognised_process_dump_is_not_absent() {
         );
         mock.expect_run("forward --list", CmdOutput::success("\n"));
         mock.expect_run(
-            "activity processes dev.lykhoyda.rndevagent.androidrunner",
+            "activity processes dev.lykhoyda.qaren.androidrunner",
             if ok {
                 CmdOutput::success(dump)
             } else {
