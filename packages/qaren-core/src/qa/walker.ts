@@ -7432,8 +7432,9 @@ async function walkBlockScoped(
                 emit({
                   ...base(item, currentAttempt),
                   outcome: 'retry',
-                  reason:
-                    'a Google Play Protect prompt to send an app for a security check covered the app before the step sent anything; QaReN answered "Don\'t send" and reads the screen again',
+                  reason: recovery.declined
+                    ? 'a Google Play Protect prompt to send an app for a security check covered the app before the step sent anything; QaReN answered "Don\'t send" and reads the screen again'
+                    : 'another window covered the app before the step sent anything and the app is back in front; QaReN reads the screen again',
                 });
                 cached = undefined;
                 pixelBaselineTaken = false;

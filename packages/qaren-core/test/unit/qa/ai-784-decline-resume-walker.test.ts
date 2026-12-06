@@ -82,6 +82,8 @@ test('W1: a Tap stopped at the input edge declines once, renews on a fresh read 
   assert.equal(sends.length, 2);
   assert.deepEqual(cuts, ['restartable']);
   assert.equal(counts().recoveries, 1);
+  const retry = result.steps.find((row) => row.outcome === 'retry');
+  assert.match(retry?.reason ?? '', /Play Protect.*answered "Don't send"/);
   assert.ok(
     notes.includes(
       'play-protect-recovery scope=item line=1 cut=restartable result=restored proof=none',
@@ -103,6 +105,10 @@ test('W1: a prompt already gone when the host looks renews once with no decline 
   assert.equal(result.verdict, 'PASS');
   assert.equal(sends.length, 2);
   assert.deepEqual(counts(), { recoveries: 1, names: 0 });
+  const retry = result.steps.find((row) => row.outcome === 'retry');
+  assert.ok(retry, JSON.stringify(result.steps));
+  assert.doesNotMatch(retry.reason ?? '', /Play Protect|Don't send/);
+  assert.match(retry.reason ?? '', /before the step sent anything/);
 });
 
 test('W2: a guarded read refused for a foreign front takes its read again and sends once', async () => {
