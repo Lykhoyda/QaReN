@@ -2734,7 +2734,7 @@ fn wait_for_host_memory(ctx: &mut Ctx) -> Result<(), Failure> {
         ));
         return Ok(());
     }
-    if !host.memory_constrained() {
+    if !host.build_memory_constrained(os) {
         if previous_ms > 0 {
             ctx.notes.push((
                 "host_wait".into(),
@@ -2760,7 +2760,7 @@ fn wait_for_host_memory(ctx: &mut Ctx) -> Result<(), Failure> {
         crate::events::stage("host_wait", state, code, Some(waited));
         crate::progress::finished("host-wait", state == StageState::Passed);
     };
-    while host.memory_constrained() && waited < allowance_ms {
+    while host.build_memory_constrained(os) && waited < allowance_ms {
         // One-second sleeps, checked after the last one too, so a cancellation leaves the wait at once.
         loop {
             if let Err(f) = ensure_running(ctx.runner, "host_wait") {
@@ -2795,7 +2795,7 @@ fn wait_for_host_memory(ctx: &mut Ctx) -> Result<(), Failure> {
     }
     ctx.host_wait_ms = previous_ms.saturating_add(waited);
     let seconds = ctx.host_wait_ms / 1000;
-    if !host.memory_constrained() {
+    if !host.build_memory_constrained(os) {
         end(StageState::Passed, None, waited);
         ctx.notes.push((
             "host_wait".into(),
