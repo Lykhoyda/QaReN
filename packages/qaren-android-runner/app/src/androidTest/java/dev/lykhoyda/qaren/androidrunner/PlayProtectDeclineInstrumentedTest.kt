@@ -632,8 +632,9 @@ class PlayProtectDeclineInstrumentedTest {
             .put("durationMs", 300)
     }
 
+    // API 30 attributes a start to the caller context's base package, which must own the process uid.
     private fun launchApp() {
-        instrumentation.context.startActivity(
+        instrumentation.targetContext.startActivity(
             Intent()
                 .setClassName(testPackage, SystemDialogFixtureActivity::class.java.name)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
@@ -650,7 +651,7 @@ class PlayProtectDeclineInstrumentedTest {
             .setClassName(testPackage, PlayProtectEdgeFixtureActivity::class.java.name)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
         focus?.let { intent.putExtra(PlayProtectEdgeFixtureActivity.EXTRA_FOCUS, it) }
-        instrumentation.context.startActivity(intent)
+        instrumentation.targetContext.startActivity(intent)
         assertTrue(
             UiDevice.getInstance(instrumentation)
                 .wait(Until.hasObject(By.desc(PlayProtectEdgeFixtureActivity.PAD)), 10_000),
@@ -660,7 +661,7 @@ class PlayProtectDeclineInstrumentedTest {
     }
 
     private fun remountField() {
-        instrumentation.context.startActivity(
+        instrumentation.targetContext.startActivity(
             Intent()
                 .setClassName(testPackage, PlayProtectEdgeFixtureActivity::class.java.name)
                 .putExtra(PlayProtectEdgeFixtureActivity.EXTRA_REMOUNT, true)
