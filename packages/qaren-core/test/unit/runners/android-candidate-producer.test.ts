@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import type { SpawnSyncReturns } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { provenanceDiagnosticFromWire } from '../../../dist/qa/label-provenance.js';
@@ -44,7 +45,7 @@ test('Android producer emits clean timeout only between complete checked samples
     join(runner, 'app/src/main/java/dev/lykhoyda/qaren/androidrunner/PresenceRules.kt'),
     'utf8',
   );
-  const scratch = mkdtempSync(join(runner, '.candidate-producer-'));
+  const scratch = mkdtempSync(join(tmpdir(), 'candidate-producer-'));
   try {
     mkdirSync(join(scratch, 'src/main/kotlin'), { recursive: true });
     writeFileSync(
@@ -69,7 +70,10 @@ object SystemClock {
   fun sleep(ms: Long) { now += ms }
 }
 object Build { object VERSION { const val SDK_INT = 33 } }
-class AccessibilityNodeInfo { fun recycle() {} }
+data class AccessibilityNodeInfo(val id: Int) {
+  fun recycle() {}
+  companion object { fun obtain(node: AccessibilityNodeInfo) = node.copy() }
+}
 class JSONArray(initial: List<Any?> = emptyList()) {
   val values = initial.toMutableList()
   fun put(value: Any?): JSONArray { values.add(value); return this }
@@ -89,11 +93,13 @@ class JSONObject {
   fun optJSONObject(key: String) = values[key] as? JSONObject
 }
 object QaHierarchy {
-  data class QaNode(val type: String, val identifier: String = "", val label: String = "Add coverage",
+  data class RawNode(val handle: AccessibilityNodeInfo, val sampledParent: AccessibilityNodeInfo, val sampled: Boolean = true)
+  data class QaNode(val type: String, val index: Int = 0, val windowId: Int? = null,
+    val identifier: String = "", val label: String = "Add coverage",
     val rect: Int = 1, val enabled: Boolean = true, val depth: Int = 0, val parentIndex: Int? = null,
     val selected: Boolean = false, val secure: Boolean = false, val editable: Boolean = false,
-    val visibleToUser: Boolean = true, val clickable: Boolean = false, val source: Any? = null)
-  data class Assembled(val nodes: List<QaNode>, val eligible: Boolean = true, val truncated: Boolean = false)
+    val visibleToUser: Boolean = true, val clickable: Boolean = false, val source: RawNode? = null)
+  data class Assembled(val nodes: List<QaNode>, val eligible: Boolean = true, val truncated: Boolean = false, val droppedNodes: Int = 0)
 }
 typealias QaNode = QaHierarchy.QaNode
 object PresenceRules {
@@ -102,20 +108,33 @@ ${rules.slice(rules.indexOf('    fun sameEvidence('), rules.lastIndexOf('}'))}
 class Harness(val mode: String) {
   val qaSnapshotGeneration = 7
   val qaSnapshotNodes = listOf(QaNode("Other"), QaNode("Button", parentIndex = 0, depth = 1))
+  val beforeQaReadStage: ((String) -> Unit)? = null
+  fun pinnedBaseline() = qaSnapshotGeneration to qaSnapshotNodes
+  fun baselineCurrent(generation: Int, nodes: List<QaNode>) =
+    generation == qaSnapshotGeneration && nodes === qaSnapshotNodes
+  fun sampleAllowance(deadline: Long) = deadline
   var enumerations = 0
-  data class Enumeration(val windows: List<Int>, val assembled: QaHierarchy.Assembled, val exhausted: Boolean)
-  fun enumerateQa(app: String, handles: MutableList<AccessibilityNodeInfo>): Enumeration? {
+  data class Enumeration(val windows: List<Int>, val assembled: QaHierarchy.Assembled, val exhausted: Boolean, val sampleFailed: Boolean)
+  fun enumerateQa(app: String, handles: MutableList<AccessibilityNodeInfo>, allowance: Long): Enumeration? {
     enumerations++
     if (enumerations == 2 && mode == "root") { SystemClock.now += 500; return null }
     val partial = enumerations == 2 && mode == "partial"
     if (partial) SystemClock.now += 500
-    val nodes = if (enumerations == 2 && mode == "identity") qaSnapshotNodes.mapIndexed { index, node ->
-      if (index == 0) node.copy(rect = 2) else node
-    } else qaSnapshotNodes
-    return Enumeration(emptyList(), QaHierarchy.Assembled(nodes, truncated = partial), partial)
+    val sampleDrop = enumerations == 2 && mode == "sample-drop"
+    val first = qaSnapshotNodes.first()
+    val nodes = when {
+      enumerations == 2 && mode == "identity" -> listOf(first.copy(rect = 2), qaSnapshotNodes[1])
+      mode == "sample-swap" -> listOf(
+        first.copy(source = QaHierarchy.RawNode(AccessibilityNodeInfo(enumerations), AccessibilityNodeInfo(0))),
+        qaSnapshotNodes[1],
+      )
+      else -> qaSnapshotNodes
+    }
+    return Enumeration(emptyList(), QaHierarchy.Assembled(nodes, truncated = partial, droppedNodes = if (sampleDrop) 1 else 0), partial, sampleDrop)
   }
   inner class PresencePass(app: String, generation: Int, started: Long, budget: Int,
-    windows: List<Int>, assembled: QaHierarchy.Assembled, exhausted: Boolean, indices: Set<Int>) {
+    windows: List<Int>, assembled: QaHierarchy.Assembled, exhausted: Boolean, indices: Set<Int>, allowance: Long) {
+    val invalidated = false
     var expired = false
     fun run(): PresencePass {
       if (enumerations == 2 && mode == "live-timeout") { SystemClock.now += 500; expired = true }
@@ -145,12 +164,14 @@ fun main() {
   val available = Harness("available").run()
   check(available.optJSONObject("labelProvenanceDiagnostics")!!.optString("outcome") == "available")
   check(available.optJSONArray("labelProvenance")!!.length() == 2)
-  for (mode in listOf("clean", "direct", "source", "identity", "partial", "root", "live-timeout")) {
+  for (mode in listOf("clean", "direct", "source", "identity", "partial", "root", "live-timeout", "sample-drop", "sample-swap")) {
     SystemClock.now = 0
     val result = Harness(mode).run()
     check(!result.values.containsKey("labelProvenance"))
     val diagnostic = result.optJSONObject("labelProvenanceDiagnostics")!!
     check((diagnostic.optString("outcome") == "deadline-clean") == (mode == "clean"))
+    if (mode == "sample-drop") check(diagnostic.optString("outcome") == "enumeration-incomplete")
+    if (mode == "sample-swap") check(diagnostic.optString("outcome") == "identity-mismatch")
     println(json(JSONObject().put("name", mode).put("diagnostic", diagnostic)))
   }
 }
@@ -163,7 +184,7 @@ fun main() {
       .split('\n')
       .filter((line) => line.startsWith('{'))
       .map((line) => JSON.parse(line));
-    assert.equal(rows.length, 7);
+    assert.equal(rows.length, 9);
     for (const row of rows)
       await assertProvenanceAdmission(
         provenanceDiagnosticFromWire(row.diagnostic),

@@ -43,6 +43,7 @@ import {
   getCachedMetadata,
   getFreshRefTarget,
   type FlatNode,
+  type RefMapUpdateOutcome,
 } from '../fast-runner-ref-map.js';
 import { findFreePort } from './free-port.js';
 import { PlayProtectGuard } from './play-protect-guard.js';
@@ -2283,6 +2284,28 @@ function presenceCaptureUnavailable(reason: string, code: ToolErrorCode): ToolRe
   );
 }
 
+// The greatest QA snapshot generation received from each admitted runner, complete or not.
+const qaGenerationHighWater = new WeakMap<AndroidRunnerState, number>();
+
+// A reply that arrives after its runner was replaced, or after a newer generation, must not rebind refs.
+function admitQaSnapshotReply(
+  admitted: AndroidRunnerState | null,
+  generation: unknown,
+  qaContext: QaDispatchContext | undefined,
+): void {
+  const highWater = admitted ? qaGenerationHighWater.get(admitted) : undefined;
+  if (
+    !admitted ||
+    runnerState !== admitted ||
+    (isNonNegativeSafeInteger(generation) && highWater !== undefined && generation < highWater)
+  ) {
+    qaContext?.invalidate();
+    throw new QaDispatchError('ACTION_CONTEXT_CHANGED');
+  }
+  if (isNonNegativeSafeInteger(generation) && (highWater === undefined || generation > highWater))
+    qaGenerationHighWater.set(admitted, generation);
+}
+
 export function shouldRecoverAndroidAccessibility(
   command: string,
   response: Pick<RunnerResponse, 'ok' | 'error'>,
@@ -2299,6 +2322,7 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
     if (args.qaContext) args.qaContext.invalidate();
     throw new QaDispatchError('ACTION_CONTEXT_CHANGED');
   }
+  let admitted: AndroidRunnerState | null = null;
   if (args.qaContext || args.qaReadOnly) {
     args.qaContext?.assertComplete();
     const before = runnerState;
@@ -2323,6 +2347,7 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
       if (args.qaContext) args.qaContext.invalidate();
       throw new QaDispatchError('ACTION_CONTEXT_CHANGED');
     }
+    admitted = before;
   }
   if (args._staleRef) {
     args.qaContext?.invalidate();
@@ -2573,14 +2598,18 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
       keyboardVisible?: unknown;
       presenceCapture?: unknown;
       pointScale?: unknown;
+      requiresFreshGeneration?: unknown;
     };
     if (Array.isArray(data.nodes)) {
+      if (qaReadOnly) admitQaSnapshotReply(admitted, data.snapshotGeneration, args.qaContext);
       const flat = mapRunnerNodesToFlat(data.nodes, qaReadOnly);
+      // A presence pass that could not certify its sampled leaves asks for a fresh generation instead.
+      const staleGeneration = presenceRequested && data.requiresFreshGeneration === true;
       const freshness = {
         ...(isNonNegativeSafeInteger(data.snapshotGeneration)
           ? { snapshotGeneration: data.snapshotGeneration }
           : {}),
-        ...(typeof data.keyboardVisible === 'boolean'
+        ...(!staleGeneration && typeof data.keyboardVisible === 'boolean'
           ? { keyboardVisible: data.keyboardVisible }
           : {}),
       };
@@ -2589,10 +2618,12 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
         presence && typeof presence === 'object' && 'pointScale' in presence
           ? presence.pointScale
           : undefined;
-      const outcome = updateRefMapFromFlat(flat, {
-        ...freshness,
-        pointScale: data.pointScale ?? presencePointScale,
-      });
+      const outcome: RefMapUpdateOutcome = staleGeneration
+        ? { applied: false, reason: 'snapshot-ref-freshness-unknown' }
+        : updateRefMapFromFlat(flat, {
+            ...freshness,
+            pointScale: data.pointScale ?? presencePointScale,
+          });
       const snapshotVerdict = buildSnapshotVerdict('qaren-android-runner', flat.length, outcome);
       const producerDropped = data.normalizationDroppedNodes;
       const dropped =
