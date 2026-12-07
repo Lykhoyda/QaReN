@@ -113,15 +113,13 @@ const judge = () =>
   scriptedJudge((q) =>
     Object.fromEntries(Object.entries(q).map(([key, question]) => [key, choice(question)])),
   );
-const visibleJudge = () =>
-  scriptedJudge((q) =>
-    Object.fromEntries(
-      Object.entries(q).map(([key, question]) => [
-        key,
-        question.type === 'noul' ? { type: 'noul' as const, noul: 0.95 } : choice(question),
-      ]),
-    ),
-  );
+const proseCheckJudge = () =>
+  scriptedJudge((questions, _index, state) => {
+    assert.deepEqual(Object.keys(questions), ['check_1']);
+    assert.equal(questions.check_1.type, 'noul');
+    assert.match(JSON.stringify(state), /Open Pager QA/);
+    return { check_1: { type: 'noul', noul: 0.95 } };
+  });
 
 function descendantContainer() {
   const fixture = androidPresenceCapture();
@@ -563,8 +561,8 @@ const contradictions = [
   ['a confirmed window loss', 'final-eligibility', 'ineligible'],
 ] as const;
 const presenceSteps = [
-  ['an unquoted action', '1. Tap the Open Pager QA button', ['press @e3']],
-  ['a non-wait visibility assertion', '1. Scroll until you see the Open Pager QA button', []],
+  ['an unquoted action', '1. Tap the Open Pager QA button', 'press', ['press @e3']],
+  ['a non-wait prose Check', '✓ The Open Pager QA button is visible', 'check', []],
 ] as const;
 
 // Each presence read takes the next reply, applying the budget it was sent; the last one repeats.
@@ -582,7 +580,9 @@ function capturingReplies(replies: Array<() => Record<string, unknown>>, reads: 
         });
       const data = replies[Math.min(reads.count, replies.length - 1)]();
       reads.count += 1;
-      const { presenceBudgetMs } = JSON.parse(String(init?.body));
+      const { command, platformPresence, presenceBudgetMs } = JSON.parse(String(init?.body));
+      assert.equal(command, 'snapshot');
+      assert.equal(platformPresence, true);
       data.presenceCapture = {
         ...(data.presenceCapture as object),
         appliedBudgetMs: presenceBudgetMs,
@@ -618,8 +618,16 @@ function capturingReplies(replies: Array<() => Record<string, unknown>>, reads: 
   };
 }
 
-for (const [step, plan, actions] of presenceSteps) {
-  const stepJudge = actions.length ? judge : visibleJudge;
+for (const [step, plan, kind, actions] of presenceSteps) {
+  const stepJudge = kind === 'check' ? proseCheckJudge : judge;
+  const parsePresencePlan = () => {
+    const { blocks } = parsePlan(plan);
+    assert.ok(blocks);
+    const item = blocks[0].items[0];
+    assert.equal(item.kind, kind);
+    if (item.kind === 'check') assert.equal(item.literal, false);
+    return blocks;
+  };
   test(`${step} is satisfied only by the stable generation after an uncertified or contradicted one`, async () => {
     for (const [cause, phase, reason] of [...uncertifiedCauses, ...contradictions]) {
       admitRunner();
@@ -630,7 +638,7 @@ for (const [step, plan, actions] of presenceSteps) {
         ? uncertifiedRetained(phase, reason)
         : contradictedWithheld(phase, reason);
       f.deps.captureScreen = capturingReplies([() => stale, stable], reads);
-      const result = await runPlan(parsePlan(plan).blocks!, f.deps);
+      const result = await runPlan(parsePresencePlan(), f.deps);
       assert.equal(result.verdict, 'PASS', `${cause}: ${result.failure?.seen}`);
       assert.ok(reads.count >= 2, `${cause}: presence reads ${reads.count}`);
       assert.deepEqual(f.actions, actions, cause);
@@ -649,7 +657,7 @@ for (const [step, plan, actions] of presenceSteps) {
       const j = stepJudge();
       const f = walker([], j);
       f.deps.captureScreen = capturingReplies([reply], reads);
-      const result = await runPlan(parsePlan(plan).blocks!, f.deps);
+      const result = await runPlan(parsePresencePlan(), f.deps);
       assert.equal(result.verdict, 'REFUSED', result.failure?.seen);
       assert.equal((result as { code?: string }).code, 'NATIVE_SNAPSHOT_INCOMPLETE');
       assert.ok(reads.count >= 2, `presence reads: ${reads.count}`);
@@ -697,7 +705,7 @@ for (const [step, plan, actions] of presenceSteps) {
         replies.map((reply) => () => structuredClone(reply)),
         reads,
       );
-      const result = await runPlan(parsePlan(plan).blocks!, f.deps);
+      const result = await runPlan(parsePresencePlan(), f.deps);
       assert.notEqual(result.verdict, 'PASS', cause);
       assert.match(`${(result as { code?: string }).code} ${result.failure?.seen}`, seen, cause);
       assert.equal(reads.count, cause.startsWith('a late reply') ? 2 : 1, cause);
