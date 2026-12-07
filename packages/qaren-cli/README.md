@@ -1199,7 +1199,8 @@ steps, ignoring case. A plan containing either step refuses at preflight, before
 Check selects, boots, builds or installs anything on a device, with `CORE_REFUSED`
 carrying `KEYBOARD_ENTER_UNAVAILABLE` on Android or
 `KEYBOARD_PLATFORM_UNSUPPORTED` on iOS. No earlier step of the plan runs. Use a
-Tap on the app's own submit control in the plan.
+Tap on the app's own submit control in the plan. Any other numbered step that
+starts with the word `Keyboard` refuses `PLAN_UNPARSEABLE` at that line.
 
 Quoted press and fill targets resolve observed labels or test IDs locally. A Fill also accepts an input's
 React placeholder. For an unnamed positional input on iOS, dispatch uses one additional
