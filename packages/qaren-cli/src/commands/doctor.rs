@@ -1455,11 +1455,13 @@ fn login_checks(runner: &mut dyn Runner, root: &Path, config: Option<&CheckConfi
                     );
                 };
                 if let Some(hint) = block.config_hint(slug, config.login_marker.as_ref()) {
-                    return Check::warn(
-                        "login",
-                        format!("loginBlock {slug} for {platform} cannot replay as login"),
-                        hint.text,
-                    );
+                    let detail = match hint.code.as_str() {
+                        "LOGIN_MARKER_MISMATCH" => format!(
+                            "loginBlock {slug} for {platform}: could not confirm loginMarker against the first selector"
+                        ),
+                        _ => format!("loginBlock {slug} for {platform} cannot replay as login"),
+                    };
+                    return Check::warn("login", detail, hint.text);
                 }
                 Check::pass(
                     "login",
@@ -4433,15 +4435,20 @@ mod tests {
 
     #[test]
     fn login_rows_check_the_configured_marker_and_runtime_inputs() {
+        // A different marker on the same screen can still trigger recovery (#1262).
         let s = Scratch::new("login-marker");
         let mut config: CheckConfig = serde_yaml::from_str(
-            "appId: com.example.app\ndevClientScheme: exp+example\nloginBlock: sign-in\nloginMarker:\n  id: home-tab\n",
+            "appId: com.example.app\ndevClientScheme: exp+example\nloginBlock: sign-in\nloginMarker:\n  text: Welcome back\n",
         )
         .unwrap();
         let block = "appId: com.example.app\n---\n# id: sign-in\n# intent: Sign in\n# appId: com.example.app\n# platform: ios\n\n# 1. Fill email\n- tapOn: { id: login-email }\n- inputText: { input: USERNAME }\n";
         s.file(".qaren/actions/sign-in.yaml", block);
         let mismatch = &login_checks(&mut MockRunner::new(), &s.0, Some(&config))[0];
         assert_eq!(mismatch.status, Status::Warn);
+        assert_eq!(
+            mismatch.detail,
+            "loginBlock sign-in for ios: could not confirm loginMarker against the first selector"
+        );
         let fix = mismatch.fix.as_ref().unwrap();
         assert!(fix.contains("is not the first selector"), "{fix}");
         assert!(fix.contains("visible only on the sign-in screen"), "{fix}");
@@ -4449,7 +4456,7 @@ mod tests {
             fix.contains("loginMarker:\n      id: \"login-email\""),
             "{fix}"
         );
-        assert!(!fix.contains("home-tab"), "{fix}");
+        assert!(!fix.contains("Welcome back"), "{fix}");
         config.login_marker = None;
         let unset = &login_checks(&mut MockRunner::new(), &s.0, Some(&config))[0];
         assert_eq!(unset.status, Status::Warn);
@@ -4468,6 +4475,10 @@ mod tests {
         );
         let no_inputs = &login_checks(&mut MockRunner::new(), &s.0, Some(&config))[0];
         assert_eq!(no_inputs.status, Status::Warn);
+        assert_eq!(
+            no_inputs.detail,
+            "loginBlock sign-in for ios cannot replay as login"
+        );
         assert!(no_inputs
             .fix
             .as_ref()
