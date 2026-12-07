@@ -2594,6 +2594,25 @@ the requested capture budget. The version-2 capture uses `android-a11y-live`,
 [presence validator](../qaren-core/src/qa/native-presence.ts) requires matching
 app, capture and generation identities, the requested budget and complete,
 in-budget evidence. An incomplete capture resets every node to `unknown`.
+
+An Android QA read refreshes each visible, app-owned, resource-identified
+TextView leaf that is neither editable nor a password field once before copying
+its text, and keeps it only while it is still under the same parent. One request
+shares 1 s of this sampling across its windows and reads; a leaf whose refresh
+fails or runs past that allowance leaves the read incomplete. The presence pass
+pairs these sampled leaves with later reads by platform source, never by position.
+When it cannot certify one, for example because a refresh or parent read returns
+nothing, the reply sets `requiresFreshGeneration` and omits keyboard state. When a
+later read contradicts one (another parent, a changed projection, a lost sampled
+window, or its absence from a complete second enumeration), the reply also
+withholds its nodes. Neither reply binds refs; the core reads again under the
+[capture retry conditions](#why-were-my-screenshots-withheld). A QA read reply that
+arrives after its runner was replaced, or that carries an older snapshot generation
+than one already received from that runner, refuses `ACTION_CONTEXT_CHANGED`
+without rebinding refs. The
+[QA hierarchy](../qaren-android-runner/app/src/main/java/dev/lykhoyda/qaren/androidrunner/QaHierarchy.kt)
+owns leaf eligibility and the sampling allowance.
+
 The [Android cover rule](../qaren-android-runner/app/src/main/java/dev/lykhoyda/qaren/androidrunner/PresenceRules.kt)
 requires the node's visible centre to be clear of higher windows and of unrelated
 enabled, visible, clickable nodes of its window drawn above it; its own ancestors
