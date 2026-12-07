@@ -3,7 +3,11 @@
 //
 // Usage:
 //   node scripts/build-qaren-tarball.ts --version <v> --platform darwin-arm64 \
-//     [--runner-manifest <runner-manifest.json>] [--out-dir <dir>]
+//     (--runner-manifest <runner-manifest.json> --android-runner-zip <zip> | --local-android-runner) \
+//     [--out-dir <dir>]
+//
+// The runtime ships the two runner APKs of the retained Android ZIP unchanged. Only a source build
+// (<release>-dev.<commit>) may instead mark its Android runner local, which the runtime builds with Gradle.
 //
 // Prints name=, sha256= and bytes= lines on stdout; build logs go to stderr.
 // Two builds of one commit with the same toolchain produce identical bytes.
@@ -22,9 +26,15 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
+import {
+  androidRunnerZipName,
+  readAndroidRunnerZip,
+  readBoundedZip,
+  type RunnerApk,
+} from './android-runner-handoff.ts';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const CORE_DIST = join(ROOT, 'packages', 'qaren-core', 'dist');
@@ -58,7 +68,13 @@ export function tarballName(version: string, platform: QarenPlatform): string {
 
 // A source build vouches for no published runner, so its runtime builds the runners from source.
 export function sourceRunnerManifest(version: string): string {
-  return JSON.stringify({ version, assets: { ios: [], android: [] } }, null, 2) + '\n';
+  return (
+    JSON.stringify(
+      { version, assets: { ios: [], android: [] }, androidRunnerMode: 'local' },
+      null,
+      2,
+    ) + '\n'
+  );
 }
 
 // The runtime copy names only the runner zips: a tarball can never vouch for itself.
@@ -80,6 +96,33 @@ export function runtimeRunnerManifest(text: string, version: string): string {
   const runtime: Record<string, unknown> = { version, assets: { ios, android } };
   if (manifest.xcodeBuildVersion) runtime.xcodeBuildVersion = manifest.xcodeBuildVersion;
   return JSON.stringify(runtime, null, 2) + '\n';
+}
+
+// The runtime copy plus the exact APK pair of the retained ZIP that manifest vouches for.
+export function embeddedRunnerManifest(
+  text: string,
+  version: string,
+  zip: string,
+): { manifest: string; apks: [RunnerApk, RunnerApk] } {
+  const runtime = JSON.parse(runtimeRunnerManifest(text, version)) as {
+    assets: { android: Array<{ name?: unknown; sha256?: unknown; bytes?: unknown }> };
+  } & Record<string, unknown>;
+  const [asset, ...others] = runtime.assets.android;
+  const name = androidRunnerZipName(version);
+  if (!asset || others.length > 0 || asset.name !== name || basename(zip) !== name) {
+    throw new Error(`the runner manifest must name exactly the retained ${name}`);
+  }
+  const bytes = readBoundedZip(zip);
+  if (
+    bytes.length !== asset.bytes ||
+    createHash('sha256').update(bytes).digest('hex') !== asset.sha256
+  ) {
+    throw new Error(`${name} does not match the runner manifest`);
+  }
+  const apks = readAndroidRunnerZip(zip, bytes);
+  runtime.androidRunnerMode = 'embedded';
+  runtime.embeddedAndroidRunner = apks.map(({ name, sha256, bytes }) => ({ name, sha256, bytes }));
+  return { manifest: JSON.stringify(runtime, null, 2) + '\n', apks };
 }
 
 function octal(value: number, width: number): string {
@@ -266,7 +309,8 @@ export function copyDarwinNative(nativeDir: string, runtimeDir: string): void {
 function parseArgs(argv: string[]): Record<string, string> {
   const args: Record<string, string> = {};
   for (let i = 0; i < argv.length; i++) {
-    if (argv[i].startsWith('--')) args[argv[i].slice(2)] = argv[++i];
+    if (argv[i] === '--local-android-runner') args['local-android-runner'] = 'true';
+    else if (argv[i].startsWith('--')) args[argv[i].slice(2)] = argv[++i];
   }
   return args;
 }
@@ -278,7 +322,7 @@ async function main(): Promise<void> {
   if (!version || !VERSION_RE.test(version) || !(platform in RUST_TARGETS)) {
     console.error(
       'usage: build-qaren-tarball.ts --version <v> --platform darwin-arm64 ' +
-        '[--runner-manifest <path>] [--out-dir <dir>]',
+        '(--runner-manifest <path> --android-runner-zip <zip> | --local-android-runner) [--out-dir <dir>]',
     );
     process.exit(2);
   }
@@ -290,16 +334,22 @@ async function main(): Promise<void> {
   if (release !== version && version !== `${release}-dev.${head}`) {
     throw new Error(`v${version} is not this checkout's source version ${release}-dev.${head}`);
   }
-  const runtimeManifest =
-    release === version
-      ? runtimeRunnerManifest(
-          readFileSync(
-            resolve(args['runner-manifest'] ?? join(ROOT, 'runner-manifest.json')),
-            'utf8',
-          ),
-          version,
-        )
-      : sourceRunnerManifest(version);
+  const local = args['local-android-runner'] === 'true';
+  const manifestPath = args['runner-manifest'];
+  const androidZip = args['android-runner-zip'];
+  if (local ? release === version || manifestPath || androidZip : !manifestPath || !androidZip) {
+    throw new Error(
+      'give the runner manifest and the retained Android runner ZIP, or (for a source build only) --local-android-runner',
+    );
+  }
+  const embedded = local
+    ? undefined
+    : embeddedRunnerManifest(
+        readFileSync(resolve(manifestPath), 'utf8'),
+        version,
+        resolve(androidZip),
+      );
+  const runtimeManifest = embedded ? embedded.manifest : sourceRunnerManifest(version);
   const outDir = resolve(args['out-dir'] ?? join(CLI_DIR, 'target', 'qaren-tarball'));
   const mtime = sourceDateEpoch();
 
@@ -318,6 +368,12 @@ async function main(): Promise<void> {
     // Bundled modules resolve <runtime>/runner-manifest.json and <runtime>/package.json
     // from import.meta.dirname (qaren-core/src/runners/runtime-paths.ts).
     writeFileSync(join(runtimeDir, 'runner-manifest.json'), runtimeManifest);
+    if (embedded) {
+      mkdirSync(join(runtimeDir, 'android-runner-apks'));
+      for (const apk of embedded.apks) {
+        writeFileSync(join(runtimeDir, 'android-runner-apks', apk.name), apk.data);
+      }
+    }
     writeFileSync(
       join(runtimeDir, 'package.json'),
       JSON.stringify({ name: 'qaren-runtime', version, private: true, type: 'module' }, null, 2) +

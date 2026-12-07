@@ -109,7 +109,7 @@ jobs:
 
       - name: qaren tarball, SessionStart hook and install unit tests
         run: |
-          node --test scripts/test/build-qaren-tarball.test.ts
+          node --test scripts/test/build-qaren-tarball.test.ts scripts/test/android-runner-handoff.test.ts
           bash scripts/test/session-start-bounded.test.sh
           bash scripts/test/ensure-qaren-install.test.sh
 
@@ -218,11 +218,14 @@ jobs:
       - run: corepack yarn install --immutable
       - name: Rust target for Apple silicon
         run: rustup target add aarch64-apple-darwin
+      # A source build of this commit (<release>-dev.<commit>) builds its Android runner locally;
+      # release and candidate tarballs embed the retained APK pair instead (runner-artifacts.yml).
       - name: Two builds of one commit are byte-identical, the second with a relocated toolchain
         run: |
-          V=$(jq -r '.version' packages/qaren-plugin/.claude-plugin/plugin.json)
+          RELEASE=$(jq -r '.version' packages/qaren-plugin/.claude-plugin/plugin.json)
+          V="$RELEASE-dev.$(git rev-parse --short=12 HEAD)"
           echo "V=$V" >> "$GITHUB_ENV"
-          node scripts/build-qaren-tarball.ts --version "$V" --platform darwin-arm64 --out-dir "$RUNNER_TEMP/first"
+          node scripts/build-qaren-tarball.ts --version "$V" --platform darwin-arm64 --local-android-runner --out-dir "$RUNNER_TEMP/first"
           cp -Rp "$(rustc --print sysroot)" "$RUNNER_TEMP/relocated-toolchain"
           RELOCATED="$RUNNER_TEMP/relocated-toolchain/bin/rustc"
           echo "global sysroot: $(rustc --print sysroot)"
@@ -231,7 +234,7 @@ jobs:
           [ "$(rustc --print sysroot)" != "$("$RELOCATED" --print sysroot)" ] \
             || { echo "::error::the relocated toolchain reports the global sysroot" >&2; exit 1; }
           RUSTC="$RELOCATED" CARGO_TARGET_DIR="$RUNNER_TEMP/fresh-target" \
-            node scripts/build-qaren-tarball.ts --version "$V" --platform darwin-arm64 --out-dir "$RUNNER_TEMP/second"
+            node scripts/build-qaren-tarball.ts --version "$V" --platform darwin-arm64 --local-android-runner --out-dir "$RUNNER_TEMP/second"
           cmp "$RUNNER_TEMP/first/qaren-$V-darwin-arm64.tar.gz" "$RUNNER_TEMP/second/qaren-$V-darwin-arm64.tar.gz"
       - name: SessionStart hook, verified install, then qaren --version (no device)
         run: |
@@ -269,7 +272,7 @@ jobs:
           export PATH="$HOME/bin:$PATH"
           mkdir -p "$HOME/bin"
           # A source build is its own version, so it never lands in the release runtime directory.
-          DEV="$V-dev.$(git rev-parse --short=12 HEAD)"
+          DEV="$V"
           BIN=$(bash scripts/install-qaren-from-source.sh)
           [ "$BIN" = "$(cd -P "$HOME" && pwd -P)/.qaren/runtime/$DEV/bin/qaren" ] || { echo "::error::the source build installed to $BIN" >&2; exit 1; }
           [ "$(readlink "$HOME/bin/qaren")" = "$BIN" ] || { echo "::error::qaren is not linked into the first standard bin directory on PATH" >&2; exit 1; }

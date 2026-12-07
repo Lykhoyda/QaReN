@@ -7,7 +7,15 @@ import {
 } from '../domain/cancellation.js';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { qarenHome } from '../util/secure-state-file.js';
 import { dirname, join } from 'node:path';
 import { candidateRunnerManifestFiles, firstExistingFile } from './runtime-paths.js';
@@ -16,9 +24,14 @@ import {
   isQarenRunnerRelease,
   type RunnerPlatform,
 } from '../domain/runner-artifact-identity.js';
+import {
+  ANDROID_RUNNER_ARTIFACT_UNAVAILABLE,
+  androidRunnerSource,
+  type AndroidRunnerBuildIdentity,
+} from '../domain/android-runner-build.js';
 
 export type { RunnerPlatform } from '../domain/runner-artifact-identity.js';
-export type ArtifactProvenance = 'cache' | 'downloaded' | 'build-local';
+export type ArtifactProvenance = 'cache' | 'downloaded' | 'embedded' | 'build-local';
 
 export const RUNNER_REPO = 'Lykhoyda/QaReN';
 
@@ -49,6 +62,8 @@ export interface ResolvedAndroidArtifacts {
   provenance: ArtifactProvenance;
   appApk: string;
   testApk: string;
+  // The packaged pair's declared hashes; a local build has none until Gradle runs.
+  expectedBuild?: AndroidRunnerBuildIdentity;
   note?: string;
 }
 
@@ -294,12 +309,52 @@ export async function resolveIosRunnerArtifacts(
   return { provenance: r.provenance, derivedDataPath, note: r.note };
 }
 
-// No published runner is compatible with this version: Android always builds the shipped source.
-export function resolveAndroidRunnerArtifacts(local: {
-  appApk: string;
-  testApk: string;
-}): ResolvedAndroidArtifacts {
-  return { provenance: 'build-local', ...local };
+// An installed runtime installs only the runner pair it ships, after checking both APKs against its
+// adjacent manifest; only a source build (or a checkout) builds the shipped runner source with Gradle.
+export function resolveAndroidRunnerArtifacts(
+  local: { appApk: string; testApk: string },
+  baseDir = import.meta.dirname,
+): ResolvedAndroidArtifacts {
+  const runtimeDir = join(baseDir, '..');
+  let runtimeVersion: string;
+  try {
+    const descriptor = JSON.parse(readFileSync(join(runtimeDir, 'package.json'), 'utf8')) as {
+      name?: unknown;
+      version?: unknown;
+    };
+    if (descriptor.name !== 'qaren-runtime') return { provenance: 'build-local', ...local };
+    runtimeVersion = String(descriptor.version);
+  } catch {
+    return { provenance: 'build-local', ...local };
+  }
+  try {
+    const source = androidRunnerSource(
+      JSON.parse(readFileSync(join(runtimeDir, 'runner-manifest.json'), 'utf8')),
+      runtimeVersion,
+    );
+    if (source.mode === 'local') return { provenance: 'build-local', ...local };
+    const apkDir = join(runtimeDir, 'android-runner-apks');
+    const [appApk, testApk] = source.apks.map((apk) => {
+      const path = join(apkDir, apk.name);
+      const stat = lstatSync(path);
+      if (!stat.isFile() || stat.size !== apk.bytes || sha256File(path) !== apk.sha256) {
+        throw new Error(`${apk.name} does not match the runtime manifest`);
+      }
+      return path;
+    });
+    return {
+      provenance: 'embedded',
+      appApk,
+      testApk,
+      expectedBuild: { appSha256: source.apks[0].sha256, testSha256: source.apks[1].sha256 },
+    };
+  } catch (error) {
+    throw new Error(
+      `${ANDROID_RUNNER_ARTIFACT_UNAVAILABLE}: this QaReN runtime's packaged Android runner apps are missing or changed ` +
+        `(${error instanceof Error ? error.message : String(error)}); nothing was installed and QaReN does not rebuild them`,
+      { cause: error },
+    );
+  }
 }
 
 // --- Production IO ports ---

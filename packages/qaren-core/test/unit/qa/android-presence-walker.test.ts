@@ -28,7 +28,7 @@ import { parseEnvelope } from '../../helpers/result-helpers.js';
 import { choice, scriptedJudge, walker } from './judgment-fixtures.ts';
 import { androidPresenceCapture } from './platform-presence-fixtures.ts';
 
-beforeEach(() => {
+const admitRunner = () =>
   _setAndroidRunnerStateForTest({
     hostPort: 22089,
     devicePort: 22089,
@@ -37,7 +37,7 @@ beforeEach(() => {
     bundleId: 'com.test',
     startedAt: 'now',
   });
-});
+beforeEach(admitRunner);
 afterEach(() => {
   _setFetchForTest(globalThis.fetch);
   _setAndroidRunnerStateForTest(null);
@@ -113,6 +113,13 @@ const judge = () =>
   scriptedJudge((q) =>
     Object.fromEntries(Object.entries(q).map(([key, question]) => [key, choice(question)])),
   );
+const proseCheckJudge = () =>
+  scriptedJudge((questions, _index, state) => {
+    assert.deepEqual(Object.keys(questions), ['check_1']);
+    assert.equal(questions.check_1.type, 'noul');
+    assert.match(JSON.stringify(state), /Open Pager QA/);
+    return { check_1: { type: 'noul', noul: 0.95 } };
+  });
 
 function descendantContainer() {
   const fixture = androidPresenceCapture();
@@ -498,6 +505,215 @@ test('an incomplete or stale Android capture is unusable before any action', asy
     assert.deepEqual(f.actions, []);
   }
 });
+
+// AI-859: the runner's raw presence replies, as each classification sends them on the wire.
+type Reply = Record<string, unknown>;
+const failure = (phase: string, reason: string) => ({
+  diagnostics: { failure: { phase, reason } },
+});
+
+function failedPresence(phase: string, reason: string, generation = 3): Reply {
+  const { data } = androidPresenceCapture();
+  return {
+    ...data,
+    nodes: data.nodes.map((node) => ({
+      ...node,
+      ...(node.label === 'Open Pager QA' ? { label: 'Close Pager QA' } : {}),
+      presence: { ...node.presence, generation, status: 'unknown', observedUptimeMs: undefined },
+    })),
+    snapshotGeneration: generation,
+    presenceCapture: {
+      ...data.presenceCapture,
+      generation,
+      complete: false,
+      ...failure(phase, reason),
+    },
+  };
+}
+
+// A sampled tree the pass could not certify keeps its first-pass nodes but no keyboard state.
+function uncertifiedRetained(phase: string, reason: string, generation = 3): Reply {
+  const reply: Reply = {
+    ...failedPresence(phase, reason, generation),
+    requiresFreshGeneration: true,
+  };
+  delete reply.keyboardVisible;
+  return reply;
+}
+
+// A confirmed contradiction withholds the whole first tree and counts no drop for it.
+function contradictedWithheld(phase: string, reason: string, generation = 3): Reply {
+  return { ...uncertifiedRetained(phase, reason, generation), nodes: [] };
+}
+
+const stable = (): Reply => ({ ...androidPresenceCapture().data });
+
+const uncertifiedCauses = [
+  ['an index-only shift', 'revalidation', 'enumeration-changed'],
+  ['second-pass allowance exhaustion', 'revalidation', 'enumeration-changed'],
+  ['a partial second read', 'revalidation', 'enumeration-changed'],
+  ['an unanswered refresh or parent', 'observation', 'read-unavailable'],
+] as const;
+const contradictions = [
+  ['one clock tick', 'observation', 'read-unavailable'],
+  ['a parent swap', 'observation', 'read-unavailable'],
+  ['a remount', 'revalidation', 'enumeration-changed'],
+  ['a confirmed window loss', 'final-eligibility', 'ineligible'],
+] as const;
+const presenceSteps = [
+  ['an unquoted action', '1. Tap the Open Pager QA button', 'press', ['press @e3']],
+  ['a non-wait prose Check', '✓ The Open Pager QA button is visible', 'check', []],
+] as const;
+
+// Each presence read takes the next reply, applying the budget it was sent; the last one repeats.
+function capturingReplies(replies: Array<() => Record<string, unknown>>, reads: { count: number }) {
+  return async (options?: { platformPresence?: boolean }) => {
+    assert.equal(options?.platformPresence, true);
+    _setFetchForTest(async (url, init) => {
+      if (String(url).endsWith('/health'))
+        return Response.json({
+          ok: true,
+          protocolVersion: RUNNER_PROTOCOL_VERSION,
+          runnerVersion: getPluginVersion(),
+          commands: REQUIRED_ANDROID_COMMANDS,
+          capabilities: [...REQUIRED_ANDROID_FEATURES, QA_READ_ONLY_CAPABILITY],
+        });
+      const data = replies[Math.min(reads.count, replies.length - 1)]();
+      reads.count += 1;
+      const { command, platformPresence, presenceBudgetMs } = JSON.parse(String(init?.body));
+      assert.equal(command, 'snapshot');
+      assert.equal(platformPresence, true);
+      data.presenceCapture = {
+        ...(data.presenceCapture as object),
+        appliedBudgetMs: presenceBudgetMs,
+      };
+      return Response.json({ ok: true, data });
+    });
+    let clock = 0;
+    return captureScreen({
+      appId: 'com.test',
+      requirePrivateInputs: true,
+      platformPresence: true,
+      now: () => (clock += 1_000),
+      native: async (presenceBudgetMs) => {
+        const result = parseEnvelope(
+          await runAndroid({
+            command: 'snapshot',
+            deviceId: 'test-emulator',
+            bundleId: 'com.test',
+            qaReadOnly: true,
+            platformPresence: true,
+            presenceBudgetMs,
+          }),
+        );
+        assert.equal(result.ok, true, JSON.stringify(result));
+        return { ...result.data, snapshotVerdict: result.meta.snapshotVerdict };
+      },
+      react: async () => ({
+        interactive: [],
+        verdict: { state: 'ok', path: 'interactive', complete: true },
+        hostEvidence: androidPresenceCapture().hostEvidence,
+      }),
+    });
+  };
+}
+
+for (const [step, plan, kind, actions] of presenceSteps) {
+  const stepJudge = kind === 'check' ? proseCheckJudge : judge;
+  const parsePresencePlan = () => {
+    const { blocks } = parsePlan(plan);
+    assert.ok(blocks);
+    const item = blocks[0].items[0];
+    assert.equal(item.kind, kind);
+    if (item.kind === 'check') assert.equal(item.literal, false);
+    return blocks;
+  };
+  test(`${step} is satisfied only by the stable generation after an uncertified or contradicted one`, async () => {
+    for (const [cause, phase, reason] of [...uncertifiedCauses, ...contradictions]) {
+      admitRunner();
+      const reads = { count: 0 };
+      const j = stepJudge();
+      const f = walker([], j);
+      const stale = uncertifiedCauses.some(([name]) => name === cause)
+        ? uncertifiedRetained(phase, reason)
+        : contradictedWithheld(phase, reason);
+      f.deps.captureScreen = capturingReplies([() => stale, stable], reads);
+      const result = await runPlan(parsePresencePlan(), f.deps);
+      assert.equal(result.verdict, 'PASS', `${cause}: ${result.failure?.seen}`);
+      assert.ok(reads.count >= 2, `${cause}: presence reads ${reads.count}`);
+      assert.deepEqual(f.actions, actions, cause);
+      assert.equal(j.requests.length, 1, cause);
+      assert.doesNotMatch(JSON.stringify(j.requests), /Close Pager QA/, cause);
+    }
+  });
+
+  test(`${step} never lets a perpetually uncertified generation act or count as evidence`, async () => {
+    for (const reply of [
+      () => uncertifiedRetained('revalidation', 'enumeration-changed'),
+      () => contradictedWithheld('observation', 'read-unavailable'),
+    ]) {
+      admitRunner();
+      const reads = { count: 0 };
+      const j = stepJudge();
+      const f = walker([], j);
+      f.deps.captureScreen = capturingReplies([reply], reads);
+      const result = await runPlan(parsePresencePlan(), f.deps);
+      assert.equal(result.verdict, 'REFUSED', result.failure?.seen);
+      assert.equal((result as { code?: string }).code, 'NATIVE_SNAPSHOT_INCOMPLETE');
+      assert.ok(reads.count >= 2, `presence reads: ${reads.count}`);
+      assert.deepEqual(f.actions, []);
+      assert.equal(j.requests.length, 0);
+    }
+  });
+
+  test(`${step} keeps genuine losses, late replies and unsampled turnover on their existing paths`, async () => {
+    const cases: Array<[string, Reply[], RegExp]> = [
+      [
+        'zero sampled leaves with a modal or foreground turnover',
+        [failedPresence('final-eligibility', 'ineligible'), stable()],
+        /NATIVE_PRESENCE_UNUSABLE/,
+      ],
+      [
+        'a true initial drop',
+        [
+          {
+            ...failedPresence('initial-eligibility', 'ineligible'),
+            nodes: failedPresence('initial-eligibility', 'ineligible').nodes.slice(0, 4),
+            normalizationDroppedNodes: 1,
+          },
+          stable(),
+        ],
+        /NATIVE_SNAPSHOT_INCOMPLETE/,
+      ],
+      [
+        'a truncated initial read',
+        [{ ...failedPresence('initial-eligibility', 'ineligible'), truncated: true }, stable()],
+        /NATIVE_SNAPSHOT_INCOMPLETE/,
+      ],
+      [
+        'a late reply behind a newer generation',
+        [contradictedWithheld('observation', 'read-unavailable', 5), stable()],
+        /NATIVE_CAPTURE_UNAVAILABLE/,
+      ],
+    ];
+    for (const [cause, replies, seen] of cases) {
+      admitRunner();
+      const reads = { count: 0 };
+      const j = stepJudge();
+      const f = walker([], j);
+      f.deps.captureScreen = capturingReplies(
+        replies.map((reply) => () => structuredClone(reply)),
+        reads,
+      );
+      const result = await runPlan(parsePresencePlan(), f.deps);
+      assert.notEqual(result.verdict, 'PASS', cause);
+      assert.match(`${(result as { code?: string }).code} ${result.failure?.seen}`, seen, cause);
+      assert.equal(reads.count, cause.startsWith('a late reply') ? 2 : 1, cause);
+      assert.deepEqual(f.actions, [], cause);
+      assert.equal(j.requests.length, 0, cause);
+    }
+  });
+}
 
 test('a runner without the presence pass serves no QA read and is sent no snapshot', async () => {
   await assert.rejects(runAndroidPresence([]), /ACTION_CONTEXT_CHANGED/);

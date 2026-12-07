@@ -140,6 +140,35 @@ object PresenceRules {
             a.enabled == b.enabled && a.selected == b.selected && a.secure == b.secure &&
             a.editable == b.editable && a.visibleToUser == b.visibleToUser && a.clickable == b.clickable
 
+    /** One leaf's whole projection, wherever it sits in its tree. */
+    fun sameProjection(a: QaNode, b: QaNode): Boolean =
+        a.copy(index = 0, depth = 0, parentIndex = null, windowId = null, source = null) ==
+            b.copy(index = 0, depth = 0, parentIndex = null, windowId = null, source = null)
+
+    enum class SampledRead { CONSISTENT, UNCERTIFIED, CONTRADICTED }
+
+    /**
+     * How a later read bears on the sampled leaves of [first], each paired by platform source and never by
+     * index, so a shifted position alone contradicts nothing. Another parent or a changed projection of a
+     * bound leaf contradicts it, as does its absence from a [whole] read; an absence from a partial read, a
+     * leaf no longer sampled or a missing parent leaves it uncertified.
+     */
+    fun compareSampled(first: List<QaNode>, second: List<QaNode>, whole: Boolean): SampledRead {
+        var uncertified = false
+        for (node in first) {
+            val source = node.source?.takeIf { it.sampled } ?: continue
+            val match = second.firstOrNull { source.handle != null && it.source?.handle == source.handle }
+            val again = match?.source
+            when {
+                match == null -> if (whole) return SampledRead.CONTRADICTED else uncertified = true
+                again?.sampled != true || again.sampledParent == null -> uncertified = true
+                again.sampledParent != source.sampledParent || !sameProjection(node, match) ->
+                    return SampledRead.CONTRADICTED
+            }
+        }
+        return if (uncertified) SampledRead.UNCERTIFIED else SampledRead.CONSISTENT
+    }
+
     /** The revalidation: the same nodes with the same evidence and the same ancestry. */
     fun sameEnumeration(a: List<QaNode>, b: List<QaNode>): Boolean =
         a.size == b.size && a.indices.all { i ->

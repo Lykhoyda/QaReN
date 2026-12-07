@@ -16,7 +16,7 @@ macro_rules! eprintln {
     ($($args:tt)*) => { std::eprintln!("{}", qaren::redact::redact_inputs(&format!($($args)*))) };
 }
 
-const USAGE: &str = "usage: qaren check --plan-file <plan.md> [--platform ios|android] [--device <udid>] [--config .qaren/config.yaml] [--fresh-install] [--installed-app] [--boot-device | --restart-device] [--shutdown-device-on-exit] [--hold | --no-hold] [--record] [--json]\n       qaren pr <number|url> --plan-file <plan.md> [--platform ios|android] [--device <udid>] [--config .qaren/config.yaml] [--fresh-install] [--boot-device | --restart-device] [--shutdown-device-on-exit] [--json]\n       qaren publish <run-id> [--json]\n       qaren prepare <scenario.yaml> [--new | --device <udid> [--boot-device]] [--json] [--dry-run]\n       qaren prewarm <scenario.yaml> [--json]\n       qaren watch [<run-id> | --latest] [--plain] [--json]\n       qaren status  <run-id> [--json]\n       qaren complete <run-id> <build-log> [--json]\n       qaren cleanup <run-id> [--json] [--remove-app --confirm-remove-app <run-id>/<remote-serial>/<app-id>]\n       qaren cleanup --deps-cache [--json]\n       qaren actions list [--json]\n       qaren actions show <slug>\n       qaren plans [--json]\n       qaren update\n       qaren doctor [--json] [--config .qaren/config.yaml] [--device <udid|android-serial>]\n       qaren --version\n\ncheck walks the plan on the booted simulator against the working tree; runs land in ~/.qaren/runs/<run-id>/ (or $QAREN_HOME/runs).\npr walks the plan on a detached worktree at the pull request head, recording the screen; publish posts the reviewer comment and saves discovered blocks to the PR branch.\nupdate, run from the QaReN checkout root, fast-forwards it, rebuilds and reinstalls qaren, and says whether the build changed.\ndoctor checks this host, the installed build and the app config, and lists rn-dev-agent 1.x leftovers; it may establish a Watchman watch on the candidate directory. --device adds the ios-lane and ios-lane-log rows for that simulator, or the android-target row for an attached Android device serial.\nplans lists the saved plans in the current app's .qaren/plans with their blocks and the platforms they are flagged broken on.\n--fresh-install opts into removing the selected app and its data under the check device lease before installation.\n--boot-device opts into booting an exact iOS simulator UUID selected by --device under the check lease; cleanup leaves it running.\nprepare reuses a free QaReN-created iOS simulator from this home's pool (capped by ios.max_devices), creating one below the cap; cleanup shuts it down and keeps it.\nprepare --new creates a fresh temporary simulator outside the pool and deletes it at cleanup.\nprepare --device borrows that exact existing iOS simulator under the same lease instead of creating one; cleanup keeps it.\nprepare on iOS, and check or pr with --fresh-install (on the selected simulator) or with --device and --boot-device or --restart-device, pin that simulator's locale and keyboard before launch and refuse with LANE_NOT_WARM if it is not ready.\n--installed-app tests the release build already installed on the iOS simulator without building, installing or replacing it; with --installed-app, check does not pin the lane, even with --boot-device or --restart-device (the session open still turns off the simulator's autocorrection and prediction).\n--restart-device opts into restarting (or booting if Shutdown) an exact iOS simulator UUID selected by --device under the check lease.\n--shutdown-device-on-exit opts into shutting down the exact iOS simulator UUID selected by --device during teardown while this run holds its lease, then removing its system log store, which holds the log entries of every app on that simulator.\n--hold and --no-hold apply only to check: --hold keeps Metro, the simulator and the device lease after a failed iOS check until qaren cleanup <run-id> or the next run on that device; check holds by default unless CI is set, the plan has a ## Cleanup section or --shutdown-device-on-exit is given; QAREN_HOLD_ON_FAIL=0|1 sets the default; --no-hold keeps the normal teardown.\n--remove-app also uninstalls the app (and its data) this run installed on its leased Android emulator;\nthe confirmation must name exactly this run, its recorded emulator serial and its app id.";
+const USAGE: &str = "usage: qaren check --plan-file <plan.md> [--platform ios|android] [--device <udid>] [--config .qaren/config.yaml] [--fresh-install] [--installed-app] [--boot-device | --restart-device] [--shutdown-device-on-exit] [--hold | --no-hold] [--record] [--json]\n       qaren pr <number|url> --plan-file <plan.md> [--platform ios|android] [--device <udid>] [--config .qaren/config.yaml] [--fresh-install] [--boot-device | --restart-device] [--shutdown-device-on-exit] [--json]\n       qaren publish <run-id> [--json]\n       qaren prepare <scenario.yaml> [--new | --device <udid> [--boot-device]] [--json] [--dry-run]\n       qaren prewarm <scenario.yaml> [--json]\n       qaren watch [<run-id> | --latest] [--plain] [--json]\n       qaren status  <run-id> [--json]\n       qaren complete <run-id> <build-log> [--json]\n       qaren cleanup <run-id> [--json] [--remove-app --confirm-remove-app <run-id>/<remote-serial>/<app-id>]\n       qaren cleanup --deps-cache [--json]\n       qaren cleanup --remove-runner --device <android-serial> [--json]\n       qaren actions list [--json]\n       qaren actions show <slug>\n       qaren plans [--json]\n       qaren update\n       qaren doctor [--json] [--config .qaren/config.yaml] [--device <udid|android-serial>]\n       qaren --version\n\ncheck walks the plan on the booted simulator against the working tree; runs land in ~/.qaren/runs/<run-id>/ (or $QAREN_HOME/runs).\npr walks the plan on a detached worktree at the pull request head, recording the screen; publish posts the reviewer comment and saves discovered blocks to the PR branch.\nupdate, run from the QaReN checkout root, fast-forwards it, rebuilds and reinstalls qaren, and says whether the build changed.\ndoctor checks this host, the installed build and the app config, and lists rn-dev-agent 1.x leftovers; it may establish a Watchman watch on the candidate directory. --device adds the ios-lane and ios-lane-log rows for that simulator, or the android-target row for an attached Android device serial.\nplans lists the saved plans in the current app's .qaren/plans with their blocks and the platforms they are flagged broken on.\n--fresh-install opts into removing the selected app and its data under the check device lease before installation.\n--boot-device opts into booting an exact iOS simulator UUID selected by --device under the check lease; cleanup leaves it running.\nprepare reuses a free QaReN-created iOS simulator from this home's pool (capped by ios.max_devices), creating one below the cap; cleanup shuts it down and keeps it.\nprepare --new creates a fresh temporary simulator outside the pool and deletes it at cleanup.\nprepare --device borrows that exact existing iOS simulator under the same lease instead of creating one; cleanup keeps it.\nprepare on iOS, and check or pr with --fresh-install (on the selected simulator) or with --device and --boot-device or --restart-device, pin that simulator's locale and keyboard before launch and refuse with LANE_NOT_WARM if it is not ready.\n--installed-app tests the release build already installed on the iOS simulator without building, installing or replacing it; with --installed-app, check does not pin the lane, even with --boot-device or --restart-device (the session open still turns off the simulator's autocorrection and prediction).\n--restart-device opts into restarting (or booting if Shutdown) an exact iOS simulator UUID selected by --device under the check lease.\n--shutdown-device-on-exit opts into shutting down the exact iOS simulator UUID selected by --device during teardown while this run holds its lease, then removing its system log store, which holds the log entries of every app on that simulator.\n--hold and --no-hold apply only to check: --hold keeps Metro, the simulator and the device lease after a failed iOS check until qaren cleanup <run-id> or the next run on that device; check holds by default unless CI is set, the plan has a ## Cleanup section or --shutdown-device-on-exit is given; QAREN_HOLD_ON_FAIL=0|1 sets the default; --no-hold keeps the normal teardown.\n--remove-app also uninstalls the app (and its data) this run installed on its leased Android emulator;\nthe confirmation must name exactly this run, its recorded emulator serial and its app id.\n--remove-runner stops and uninstalls only QaReN's two runner apps on that USB phone, under the same device lease and USB claim a check takes; a passing phone check leaves them installed for the next run.";
 
 fn user_home() -> Result<PathBuf, String> {
     match std::env::var_os("HOME") {
@@ -258,6 +258,7 @@ fn main_inner(args: Vec<String>) -> ExitCode {
     let mut hold = false;
     let mut no_hold = false;
     let mut remove_app = false;
+    let mut remove_runner = false;
     let mut confirm_remove_app: Option<String> = None;
     let mut plan_file: Option<String> = None;
     let mut platform: Option<String> = None;
@@ -288,6 +289,7 @@ fn main_inner(args: Vec<String>) -> ExitCode {
             "--hold" => hold = true,
             "--no-hold" => no_hold = true,
             "--remove-app" => remove_app = true,
+            "--remove-runner" => remove_runner = true,
             "--confirm-remove-app" => match value_for("--confirm-remove-app", &mut iter) {
                 Some(v) => confirm_remove_app = Some(v),
                 None => return ExitCode::from(2),
@@ -325,7 +327,7 @@ fn main_inner(args: Vec<String>) -> ExitCode {
         return ExitCode::from(2);
     };
     let expected_positionals = match verb.as_str() {
-        "cleanup" if deps_cache => 1,
+        "cleanup" if deps_cache || remove_runner => 1,
         "check" | "update" | "doctor" | "plans" => 1,
         "pr" | "publish" => 2,
         "complete" => 3,
@@ -339,6 +341,14 @@ fn main_inner(args: Vec<String>) -> ExitCode {
     if deps_cache && (verb != "cleanup" || remove_app || confirm_remove_app.is_some()) {
         eprintln!(
             "--deps-cache is only valid for cleanup without a run target or app removal\n{USAGE}"
+        );
+        return ExitCode::from(2);
+    }
+    if remove_runner
+        && (verb != "cleanup" || deps_cache || remove_app || confirm_remove_app.is_some() || device.is_none())
+    {
+        eprintln!(
+            "--remove-runner is only valid for cleanup with --device <android-serial>, without a run target, --deps-cache or app removal\n{USAGE}"
         );
         return ExitCode::from(2);
     }
@@ -357,7 +367,7 @@ fn main_inner(args: Vec<String>) -> ExitCode {
     if (plan_file.is_some()
         || platform.is_some()
         || (config.is_some() && verb != "doctor")
-        || (device.is_some() && verb != "prepare" && verb != "doctor")
+        || (device.is_some() && verb != "prepare" && verb != "doctor" && !remove_runner)
         || (boot_device && verb != "prepare")
         || fresh_install
         || restart_device
@@ -589,6 +599,18 @@ fn main_inner(args: Vec<String>) -> ExitCode {
             };
             prewarm::prewarm(&mut runner, &prewarm_args)
         }
+        "cleanup" if remove_runner => match (runs_root(), lock_root()) {
+            (Ok(runs_root), Ok(lock_root)) => cleanup::remove_runner(
+                &mut runner,
+                &runs_root,
+                &lock_root,
+                std::env::var("ANDROID_HOME").ok().as_deref(),
+                device.as_deref().expect("validated with --remove-runner"),
+            ),
+            (Err(detail), _) | (_, Err(detail)) => {
+                failed_receipt("cleanup", roots_failure(detail), &runner)
+            }
+        },
         "status" | "cleanup" | "complete" => {
             let target = if deps_cache {
                 "deps-cache"

@@ -16,7 +16,8 @@ import {
   RUNNER_PROTOCOL_VERSION,
   getPluginVersion,
 } from '../../../dist/runners/protocol.js';
-import { clearRefMap } from '../../../dist/fast-runner-ref-map.js';
+import { clearRefMap, getCachedMetadata } from '../../../dist/fast-runner-ref-map.js';
+import { QaDispatchError } from '../../../dist/domain/qa-dispatch.js';
 import { SETTLE_DEFAULT_BUDGET_MS } from '../../../dist/lifecycle/settle.js';
 import { QA_READ_ONLY_CAPABILITY } from '../../../dist/runners/qa-native-policy.js';
 import { parseEnvelope } from '../../helpers/result-helpers.js';
@@ -606,4 +607,239 @@ test('Android QA ancestry the client cannot trust is dropped and counted, never 
       JSON.stringify(broken),
     );
   }
+});
+
+// AI-859: the counter a QA read reports after the app committed its update, and its clickable twin.
+const counterScreen = (presses: number, extra: object = {}) =>
+  qaSnapshot(
+    [
+      ...appRoots(),
+      qaNode(3, 2, 3, {
+        type: 'android.widget.TextView',
+        label: `Button presses ${presses}`,
+        identifier: 'presses',
+        rect: { x: 0, y: 400, width: 1080, height: 100 },
+      }),
+      control(4, {
+        label: 'Button presses 1',
+        identifier: 'presses-twin',
+        clickable: true,
+        rect: { x: 0, y: 1600, width: 1080, height: 200 },
+      }),
+    ],
+    extra,
+  );
+
+const health = () =>
+  Response.json({
+    ok: true,
+    protocolVersion: RUNNER_PROTOCOL_VERSION,
+    runnerVersion: getPluginVersion(),
+    commands: REQUIRED_ANDROID_COMMANDS,
+    capabilities: [...REQUIRED_ANDROID_FEATURES, QA_READ_ONLY_CAPABILITY, 'A11Y_PRESENCE_V2'],
+  });
+
+test('a first-leg sample drop refuses a quoted Tap before its clickable twin is touched', async () => {
+  const dropped = counterScreen(1, { normalizationDroppedNodes: 1 });
+  dropped.nodes.splice(3, 1);
+  const judge = scriptedJudge(() => assert.fail('an incomplete capture must not ask Jev'));
+  const f = walker([], judge);
+  f.deps.captureScreen = () => capture(dropped);
+  const result = await runPlan(parsePlan('1. Tap "Button presses 1"').blocks!, f.deps);
+  assert.equal(result.verdict, 'REFUSED');
+  assert.equal((result as { code?: string }).code, 'NATIVE_SNAPSHOT_INCOMPLETE');
+  assert.deepEqual(f.actions, []);
+  assert.equal(judge.calls.length, 0);
+});
+
+const withheldScreen = (generation: number) => {
+  const withheld: Record<string, unknown> = qaSnapshot([], {
+    snapshotGeneration: generation,
+    requiresFreshGeneration: true,
+    presenceCapture: {
+      version: 2,
+      source: 'android-a11y-live',
+      enumeration: 'app-windows',
+      captureId: `android-capture-${generation}`,
+      appId: 'com.test',
+      generation,
+      startedUptimeMs: 100,
+      endedUptimeMs: 200,
+      complete: false,
+      appliedBudgetMs: 20_000,
+      pointScale: 1,
+      diagnostics: { failure: { phase: 'revalidation', reason: 'enumeration-changed' } },
+    },
+  });
+  delete withheld.keyboardVisible;
+  return withheld;
+};
+
+const presenceRead = async () =>
+  parseEnvelope(
+    await runAndroid({
+      command: 'snapshot',
+      deviceId: 'test-emulator',
+      bundleId: 'com.test',
+      qaReadOnly: true,
+      platformPresence: true,
+      presenceBudgetMs: 20_000,
+    }),
+  );
+
+test('a presence reply asking for a fresh generation publishes no refs and carries the retryable shape', async () => {
+  const replies: unknown[] = [counterScreen(1, { snapshotGeneration: 7 })];
+  _setFetchForTest(async (url) =>
+    String(url).endsWith('/health') ? health() : Response.json({ ok: true, data: replies.shift() }),
+  );
+  await presenceRead();
+  assert.equal(getCachedMetadata('@e3')?.label, 'Button presses 1');
+
+  const retained: Record<string, unknown> = counterScreen(0, {
+    ...withheldScreen(8),
+    nodes: counterScreen(0).nodes,
+  });
+  delete retained.keyboardVisible;
+  replies.push(retained, withheldScreen(9));
+  for (const [generation, nodes, reasons] of [
+    [8, 5, ['snapshot-ref-freshness-unknown']],
+    [9, 0, ['empty-capture', 'snapshot-ref-freshness-unknown']],
+  ] as const) {
+    const result = await presenceRead();
+    assert.equal(result.ok, true);
+    assert.equal(result.data.nodes.length, nodes);
+    assert.equal(result.data.snapshotGeneration, generation);
+    assert.equal(result.data.normalizationDroppedNodes, 0);
+    assert.equal(result.data.truncated, false);
+    assert.equal(Object.hasOwn(result.data, 'keyboardVisible'), false);
+    assert.equal(result.data.presenceCapture.complete, false);
+    assert.equal(result.data.presenceCapture.generation, generation);
+    assert.deepEqual(result.meta.snapshotVerdict, {
+      state: 'degraded',
+      source: 'qaren-android-runner',
+      nodeCount: nodes,
+      refMapUpdated: false,
+      reasons,
+    });
+    assert.equal(getCachedMetadata('@e3')?.label, 'Button presses 1');
+  }
+});
+
+test('a presence generation withheld on every read refuses a phrase Tap within the settle budget with no action', async () => {
+  const modes: string[] = [];
+  let presenceReads = 0;
+  const clean = counterScreen(1);
+  const judge = scriptedJudge(() => assert.fail('an uncertified capture must not ask Jev'));
+  const f = walker([], judge);
+  f.deps.captureScreen = async (options?: { platformPresence?: boolean }) => {
+    const presence = options?.platformPresence === true;
+    modes.push(presence ? 'presence' : 'ordinary');
+    _setFetchForTest(async (url) => {
+      if (String(url).endsWith('/health')) return health();
+      if (!presence) return Response.json({ ok: true, data: clean });
+      presenceReads += 1;
+      return Response.json({ ok: true, data: withheldScreen(7 + presenceReads) });
+    });
+    let clock = 0;
+    return captureScreen({
+      appId: 'com.test',
+      requirePrivateInputs: true,
+      platformPresence: presence,
+      now: () => (clock += 1_000),
+      native: async (presenceBudgetMs) => {
+        const result = parseEnvelope(
+          await runAndroid({
+            command: 'snapshot',
+            deviceId: 'test-emulator',
+            bundleId: 'com.test',
+            qaReadOnly: true,
+            ...(presence ? { platformPresence: true, presenceBudgetMs } : {}),
+          }),
+        );
+        assert.equal(result.ok, true, JSON.stringify(result));
+        return { ...result.data, snapshotVerdict: result.meta.snapshotVerdict };
+      },
+      react: async () => ({
+        interactive: [],
+        verdict: { state: 'ok', path: 'interactive', complete: true },
+        hostEvidence: { hosts: [], complete: true },
+      }),
+    });
+  };
+  const result = await runPlan(
+    parsePlan('1. Wait for "Button presses 1"\n2. Tap the button presses counter').blocks!,
+    f.deps,
+  );
+  assert.deepEqual(modes, ['ordinary', 'presence']);
+  assert.ok(presenceReads >= 2, `presence reads: ${presenceReads}`);
+  assert.equal(result.verdict, 'REFUSED', result.failure?.seen);
+  assert.equal((result as { code?: string }).code, 'NATIVE_SNAPSHOT_INCOMPLETE');
+  assert.deepEqual(f.actions, []);
+  assert.equal(judge.calls.length, 0);
+});
+
+test('aLateAndroidQaReplyCannotRebindNewerRefs', async () => {
+  const pending: Array<(data: unknown) => void> = [];
+  _setFetchForTest(async (url) =>
+    String(url).endsWith('/health')
+      ? health()
+      : new Promise<Response>((resolve) =>
+          pending.push((data) => resolve(Response.json({ ok: true, data }))),
+        ),
+  );
+  const sent = async (count: number) => {
+    while (pending.length < count) await new Promise((resolve) => setImmediate(resolve));
+  };
+  const read = () =>
+    runAndroid({
+      command: 'snapshot',
+      deviceId: 'test-emulator',
+      bundleId: 'com.test',
+      qaReadOnly: true,
+    });
+  const refused = (error: unknown) =>
+    error instanceof QaDispatchError && error.code === 'ACTION_CONTEXT_CHANGED';
+  const counterRef = '@e3';
+
+  const older = read();
+  await sent(1);
+  const newer = read();
+  await sent(2);
+  pending[1](counterScreen(1, { snapshotGeneration: 8 }));
+  assert.equal(parseEnvelope(await newer).ok, true);
+  pending[0](counterScreen(0, { snapshotGeneration: 7 }));
+  await assert.rejects(older, refused);
+  assert.equal(getCachedMetadata(counterRef)?.label, 'Button presses 1');
+
+  // A newer incomplete reply still advances the sequence.
+  const late = read();
+  await sent(3);
+  const incomplete = read();
+  await sent(4);
+  pending[3](counterScreen(1, { snapshotGeneration: 10, normalizationDroppedNodes: 1 }));
+  assert.equal(parseEnvelope(await incomplete).ok, true);
+  pending[2](counterScreen(0, { snapshotGeneration: 9 }));
+  await assert.rejects(late, refused);
+  assert.equal(getCachedMetadata(counterRef)?.label, 'Button presses 1');
+
+  // A reply whose runner was replaced in flight is refused; the new owner starts its own sequence.
+  const orphan = read();
+  await sent(5);
+  _setAndroidRunnerStateForTest({
+    hostPort: 22089,
+    devicePort: 22089,
+    pid: process.pid,
+    deviceId: 'test-emulator',
+    bundleId: 'com.test',
+    startedAt: 'later',
+    instanceId: 'restarted-runner-instance',
+  });
+  pending[4](counterScreen(0, { snapshotGeneration: 11 }));
+  await assert.rejects(orphan, refused);
+  assert.equal(getCachedMetadata(counterRef)?.label, 'Button presses 1');
+  const first = read();
+  await sent(6);
+  pending[5](counterScreen(0, { snapshotGeneration: 1 }));
+  assert.equal(parseEnvelope(await first).ok, true);
+  assert.equal(getCachedMetadata(counterRef)?.label, 'Button presses 0');
 });

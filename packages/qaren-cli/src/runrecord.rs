@@ -359,6 +359,12 @@ impl BorrowedIosStop {
 pub struct Resources {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub android_cleanup_complete: bool,
+    // A passing run left its complete, stopped runner pair installed on the borrowed phone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub android_runner_packages_kept: bool,
+    // `qaren cleanup --remove-runner` holds the phone's claim to stop and uninstall the runner pair.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub android_runner_removal: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     build_process: Option<BuildProcess>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

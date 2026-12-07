@@ -50,6 +50,7 @@ import {
   getCachedMetadata,
   getFreshRefTarget,
   type FlatNode,
+  type RefMapUpdateOutcome,
 } from '../fast-runner-ref-map.js';
 import { findFreePort } from './free-port.js';
 import { PlayProtectGuard } from './play-protect-guard.js';
@@ -86,6 +87,7 @@ import {
 import { readProcessBirth } from '../lifecycle/process-birth.js';
 import { openAuthorityStore } from '../util/sqlite-store.js';
 import {
+  ANDROID_RUNNER_ARTIFACT_UNAVAILABLE,
   resolveAndroidInstallAction,
   type AndroidRunnerBuildIdentity,
 } from '../domain/android-runner-build.js';
@@ -262,6 +264,12 @@ let testAuthorityState = false;
 
 export function _setFetchForTest(fn: typeof fetch): void {
   fetchImpl = fn;
+}
+
+// Points the artifact resolver at a fixture installed runtime; undefined restores this module's own.
+let runtimeModuleDirForTest: string | undefined;
+export function _setAndroidRunnerRuntimeForTest(moduleDir: string | undefined): void {
+  runtimeModuleDirForTest = moduleDir;
 }
 
 export function _setAndroidRunnerStateForTest(state: AndroidRunnerState | null): void {
@@ -657,7 +665,11 @@ async function ensureAndroidRunnerInstalled(
     );
   }
 
-  if (!existsSync(GRADLEW)) {
+  const artifacts = resolveAndroidRunnerArtifacts(
+    { appApk: APK_APP, testApk: APK_TEST },
+    runtimeModuleDirForTest,
+  );
+  if (artifacts.provenance === 'build-local' && !existsSync(GRADLEW)) {
     const hint = legacyNativeRunnerDirHint('qaren-android-runner');
     throw new Error(
       `Android runner not found at ${RN_ANDROID_RUNNER_DIR} (no gradlew).${hint ? ` ${hint}` : ''}`,
@@ -688,17 +700,12 @@ async function ensureAndroidRunnerInstalled(
   return withAndroidRunnerApkLock(
     ANDROID_APK_LOCK,
     async () => {
-      const artifacts = resolveAndroidRunnerArtifacts({ appApk: APK_APP, testApk: APK_TEST });
       const provenance = artifactProvenanceToState(artifacts.provenance);
       if (artifacts.note) pendingUpgradeNote = artifacts.note;
 
       // Gradle's incremental build establishes the expected bytes for the current
       // shipped source, even when APKs from an earlier checkout still exist.
-      if (
-        artifacts.provenance === 'build-local' ||
-        !existsSync(artifacts.appApk) ||
-        !existsSync(artifacts.testApk)
-      ) {
+      if (artifacts.provenance === 'build-local') {
         try {
           await execFileAsync(GRADLEW, buildGradleAssembleArgs(), {
             cwd: RN_ANDROID_RUNNER_DIR,
@@ -722,6 +729,15 @@ async function ensureAndroidRunnerInstalled(
         appSha256: createHash('sha256').update(readFileSync(artifacts.appApk)).digest('hex'),
         testSha256: createHash('sha256').update(readFileSync(artifacts.testApk)).digest('hex'),
       };
+      if (
+        artifacts.expectedBuild &&
+        (expectedBuild.appSha256 !== artifacts.expectedBuild.appSha256 ||
+          expectedBuild.testSha256 !== artifacts.expectedBuild.testSha256)
+      ) {
+        throw new Error(
+          `${ANDROID_RUNNER_ARTIFACT_UNAVAILABLE}: this QaReN runtime's packaged Android runner apps changed while it read them; nothing was installed and QaReN does not rebuild them`,
+        );
+      }
       const instrumentationRegistered =
         !opts.forceReinstall && isInstrumentationRegistered(pmOut, INSTRUMENTATION);
       let installedBuild: AndroidRunnerBuildIdentity | undefined;
@@ -2483,6 +2499,28 @@ function presenceCaptureUnavailable(reason: string, code: ToolErrorCode): ToolRe
   );
 }
 
+// The greatest QA snapshot generation received from each admitted runner, complete or not.
+const qaGenerationHighWater = new WeakMap<AndroidRunnerState, number>();
+
+// A reply that arrives after its runner was replaced, or after a newer generation, must not rebind refs.
+function admitQaSnapshotReply(
+  admitted: AndroidRunnerState | null,
+  generation: unknown,
+  qaContext: QaDispatchContext | undefined,
+): void {
+  const highWater = admitted ? qaGenerationHighWater.get(admitted) : undefined;
+  if (
+    !admitted ||
+    runnerState !== admitted ||
+    (isNonNegativeSafeInteger(generation) && highWater !== undefined && generation < highWater)
+  ) {
+    qaContext?.invalidate();
+    throw new QaDispatchError('ACTION_CONTEXT_CHANGED');
+  }
+  if (isNonNegativeSafeInteger(generation) && (highWater === undefined || generation > highWater))
+    qaGenerationHighWater.set(admitted, generation);
+}
+
 export function shouldRecoverAndroidAccessibility(
   command: string,
   response: Pick<RunnerResponse, 'ok' | 'error'>,
@@ -2506,6 +2544,7 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
     (args.qaContext !== undefined || args.qaReadOnly === true) &&
     args.command !== 'systemAlertTap';
   let edgeCapable = false;
+  let admitted: AndroidRunnerState | null = null;
   if (args.qaContext || args.qaReadOnly) {
     args.qaContext?.assertComplete();
     const before = runnerState;
@@ -2533,6 +2572,7 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
     edgeCapable =
       info.capabilities?.includes(PLAY_PROTECT_DECLINE_CAPABILITY) === true &&
       info.commands?.includes('playProtectDecline') === true;
+    admitted = before;
   }
   if (edgeScoped && !edgeCapable && isMutatingCommand(args.command)) {
     markAndroidRunnerStale();
@@ -2806,14 +2846,18 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
       keyboardVisible?: unknown;
       presenceCapture?: unknown;
       pointScale?: unknown;
+      requiresFreshGeneration?: unknown;
     };
     if (Array.isArray(data.nodes)) {
+      if (qaReadOnly) admitQaSnapshotReply(admitted, data.snapshotGeneration, args.qaContext);
       const flat = mapRunnerNodesToFlat(data.nodes, qaReadOnly);
+      // A presence pass that could not certify its sampled leaves asks for a fresh generation instead.
+      const staleGeneration = presenceRequested && data.requiresFreshGeneration === true;
       const freshness = {
         ...(isNonNegativeSafeInteger(data.snapshotGeneration)
           ? { snapshotGeneration: data.snapshotGeneration }
           : {}),
-        ...(typeof data.keyboardVisible === 'boolean'
+        ...(!staleGeneration && typeof data.keyboardVisible === 'boolean'
           ? { keyboardVisible: data.keyboardVisible }
           : {}),
       };
@@ -2822,10 +2866,12 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
         presence && typeof presence === 'object' && 'pointScale' in presence
           ? presence.pointScale
           : undefined;
-      const outcome = updateRefMapFromFlat(flat, {
-        ...freshness,
-        pointScale: data.pointScale ?? presencePointScale,
-      });
+      const outcome: RefMapUpdateOutcome = staleGeneration
+        ? { applied: false, reason: 'snapshot-ref-freshness-unknown' }
+        : updateRefMapFromFlat(flat, {
+            ...freshness,
+            pointScale: data.pointScale ?? presencePointScale,
+          });
       const snapshotVerdict = buildSnapshotVerdict('qaren-android-runner', flat.length, outcome);
       const producerDropped = data.normalizationDroppedNodes;
       const dropped =

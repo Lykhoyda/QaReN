@@ -3949,6 +3949,50 @@ fn a_blocked_runner_install_is_a_device_refusal_with_its_cause_and_next_step() {
 }
 
 #[test]
+fn an_unproven_packaged_runner_pair_is_a_device_refusal_that_asks_for_a_fresh_install() {
+    let (repo, app) = app_repo();
+    let mut mock = MockRunner::new();
+    script_preflight(&mut mock, &repo);
+    script_provision(&mut mock);
+    script_drift_status(&mut mock);
+    script_host_probe(&mut mock, UDID, hosts_absent());
+    let refusal = serde_json::json!({
+        "verdict": "REFUSED",
+        "code": "ANDROID_RUNNER_ARTIFACT_UNAVAILABLE",
+        "message": "this QaReN runtime's packaged Android runner apps are missing or changed (app-debug-androidTest.apk does not match the runtime manifest); nothing was installed and QaReN does not rebuild them"
+    });
+    mock.expect_spawn_piped(
+        "walk.js",
+        9000,
+        &format!("{}\n", envelope(2, "result", &refusal.to_string())),
+        Some(4),
+    );
+    script_core_identity(&mut mock);
+    script_teardown(&mut mock);
+
+    let receipt = run(&mut mock, &request(&repo, &app, 30));
+
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(failure.code, FailureCode::DeviceUnavailable);
+    assert_eq!(failure.subreason.as_deref(), Some("runner-artifact-unavailable"));
+    assert!(
+        failure
+            .detail
+            .starts_with("ANDROID_RUNNER_ARTIFACT_UNAVAILABLE: this QaReN runtime's packaged Android runner apps are missing or changed"),
+        "{}",
+        failure.detail
+    );
+    assert!(
+        failure.next_action.starts_with("this QaReN runtime's packaged Android runner apps are missing or changed, and QaReN does not rebuild them; reinstall this QaReN release"),
+        "{}",
+        failure.next_action
+    );
+    assert_eq!(receipt.cleanup["device_lease"], "removed");
+    assert_eq!(mock.remaining(), 0);
+}
+
+#[test]
 fn a_play_protect_prompt_refusal_is_a_device_refusal_named_by_its_code_and_next_step() {
     // The runner install is held inside session-open, so no `admitted` line precedes the result and
     // no admission facts travel: the refusal keeps its own code, cause and next step.
@@ -6208,7 +6252,7 @@ fn android_check_reuses_the_same_abi_apk_on_an_emulator_and_after_a_phone_reset(
     script_android_launch(&mut mock, 0);
     script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
     script_android_walk_release(&mut mock, false);
-    the_two_runner_packages_are_removed(&mut mock);
+    the_runner_pair_is_listed(&mut mock, true);
 
     let receipt = run(&mut mock, &req);
 
@@ -6625,16 +6669,26 @@ fn the_two_runner_packages_are_removed(mock: &mut MockRunner) {
     }
 }
 
-#[test]
-fn android_check_borrows_the_only_ready_phone_and_leaves_only_the_app_behind() {
-    let (repo, app) = app_repo();
+// `pm list packages <id>` matches by substring, so the base package's listing names the test package
+// too; a partial pair lists only the test package.
+fn the_runner_pair_is_listed(mock: &mut MockRunner, complete: bool) {
+    let [test, app] = qaren::adapters::android::RUNNER_PACKAGES;
+    let listed = if complete {
+        format!("package:{app}\npackage:{test}\n")
+    } else {
+        format!("package:{test}\n")
+    };
+    mock.expect_run(&format!("pm list packages {app}"), CmdOutput::success(&listed));
+}
+
+// A phone check up to the walk: borrow, build, launch and one app tick.
+fn phone_check_until_walk(repo: &Path, app: &Path) -> MockRunner {
     // The earlier x86_64 emulator build differs from the phone's arm64-v8a build.
-    seed_cached_apk(&repo, &app);
-    let req = android_request(&repo, &app);
+    seed_cached_apk(repo, app);
     let mut mock = android_mock();
-    android_until_borrow(&repo, &mut mock);
+    android_until_borrow(repo, &mut mock);
     script_phone_borrow(&mut mock, PHONE_BESIDE_OFFLINE_EMULATOR);
-    script_android_after_borrow(&mut mock, &repo);
+    script_android_after_borrow(&mut mock, repo);
     mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
     mock.expect_run("ls-files", CmdOutput::success(""));
     mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
@@ -6642,8 +6696,16 @@ fn android_check_borrows_the_only_ready_phone_and_leaves_only_the_app_behind() {
     script_android_finite_build(&mut mock, GRADLE_ARM64, 5001, 0);
     script_android_launch(&mut mock, 0);
     script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
+    mock
+}
+
+#[test]
+fn android_check_borrows_the_only_ready_phone_and_keeps_only_the_app_and_the_stopped_runner_pair() {
+    let (repo, app) = app_repo();
+    let req = android_request(&repo, &app);
+    let mut mock = phone_check_until_walk(&repo, &app);
     script_android_walk_release(&mut mock, false);
-    the_two_runner_packages_are_removed(&mut mock);
+    the_runner_pair_is_listed(&mut mock, true);
 
     let receipt = run(&mut mock, &req);
 
@@ -6656,13 +6718,14 @@ fn android_check_borrows_the_only_ready_phone_and_leaves_only_the_app_behind() {
     for (leg, outcome) in [
         ("adb_reverse", "removed"),
         ("android_runner", "absent"),
-        ("android_runner_packages", "removed"),
+        ("android_runner_packages", "kept"),
         ("usb_device_claim", "removed"),
         ("device_lease", "removed"),
     ] {
         assert_eq!(receipt.cleanup[leg], outcome, "{leg}");
     }
     let record = RunRecord::load(&req.runs_root, &receipt.run_id).unwrap();
+    assert!(record.resources.android_runner_packages_kept);
     let phone = record.scenario.android_device.as_ref().unwrap();
     assert_eq!(
         (phone.serial.as_str(), phone.model.as_str()),
@@ -6681,9 +6744,10 @@ fn android_check_borrows_the_only_ready_phone_and_leaves_only_the_app_behind() {
     let adb = adb_calls(&mock);
     assert!(adb.iter().all(|c| !c.contains(" emu ")), "{adb:?}");
     assert!(adb.iter().all(|c| !c.contains("emulator-5556")), "{adb:?}");
-    // The app under test stays; nothing is erased, reset, slept or locked.
+    // The app under test and the runner pair stay; nothing is erased, reset, slept or locked.
     for never in [
-        "uninstall com.rndevagent.testapp",
+        " uninstall ",
+        "pm clear",
         "KEYCODE_SLEEP",
         "settings put",
         "reboot",
@@ -6692,6 +6756,67 @@ fn android_check_borrows_the_only_ready_phone_and_leaves_only_the_app_behind() {
     }
     assert!(!receipt.outcomes.contains_key("adb_server"));
     assert_a_repeat_cleanup_is_clean_and_silent(&req.runs_root, &receipt.run_id);
+}
+
+#[test]
+fn a_phone_uninstalls_the_runner_pair_after_a_partial_pair_a_failed_walk_or_a_cancellation() {
+    let fail = format!(
+        "{}\n{}\n",
+        envelope(2, "admitted", "{}"),
+        envelope(3, "result", HELD_FAIL)
+    );
+    for case in [
+        "partial pair",
+        "failed walk",
+        "cancelled",
+        "cancelled during the pair read",
+    ] {
+        let (repo, app) = app_repo();
+        let req = android_request(&repo, &app);
+        let mut mock = phone_check_until_walk(&repo, &app);
+        match case {
+            "partial pair" => {
+                script_android_walk_release(&mut mock, false);
+                the_runner_pair_is_listed(&mut mock, false);
+            }
+            "failed walk" => {
+                script_android_walk_result(&mut mock, &fail, 1);
+                script_borrowed_release(&mut mock, false);
+            }
+            "cancelled" => {
+                script_android_walk_release(&mut mock, false);
+                mock.cancel_after = Some(("activity processes".into(), "SIGTERM".into()));
+            }
+            _ => {
+                script_android_walk_release(&mut mock, false);
+                the_runner_pair_is_listed(&mut mock, true);
+                let [_, runner_app] = qaren::adapters::android::RUNNER_PACKAGES;
+                mock.cancel_after =
+                    Some((format!("pm list packages {runner_app}"), "SIGTERM".into()));
+            }
+        }
+        the_two_runner_packages_are_removed(&mut mock);
+
+        let receipt = run(&mut mock, &req);
+
+        assert_eq!(mock.remaining(), 0, "{case}");
+        assert_eq!(receipt.cleanup["android_runner_packages"], "removed", "{case}");
+        assert_eq!(receipt.cleanup["usb_device_claim"], "removed", "{case}");
+        assert_eq!(receipt.cleanup["device_lease"], "removed", "{case}");
+        let record = RunRecord::load(&req.runs_root, &receipt.run_id).unwrap();
+        assert!(!record.resources.android_runner_packages_kept, "{case}");
+        let adb = adb_calls(&mock);
+        assert!(adb.iter().all(|c| !c.contains("uninstall com.rndevagent.testapp")), "{case}");
+        let expected = match case {
+            "failed walk" => ReceiptResult::Fail,
+            "partial pair" => ReceiptResult::Pass,
+            _ => ReceiptResult::Refused,
+        };
+        assert_eq!(receipt.result, expected, "{case}: {:?}", receipt.failure);
+        if case.starts_with("cancelled") {
+            assert_eq!(receipt.failure.as_ref().unwrap().code, FailureCode::RunCancelled);
+        }
+    }
 }
 
 #[test]
@@ -18081,4 +18206,188 @@ fn an_android_check_makes_no_driver_check_before_the_walk() {
     assert_eq!(runner.labels.iter().filter(|l| *l == "driver-preflight").count(), 1);
     assert!(!runner.labels.iter().any(|l| l == "driver-attach-check"));
     assert!(!receipt.outcomes.contains_key("driver_attach"));
+}
+
+fn remove_runner_request() -> (RunRequest, common::TempRepo) {
+    let (repo, app) = app_repo();
+    (android_request(&repo, &app), repo)
+}
+
+fn script_own_identity(mock: &mut MockRunner) {
+    mock.expect_run(
+        &format!("ps -p {} -o lstart=", std::process::id()),
+        CmdOutput::success(&format!("{LSTART}\n")),
+    );
+    mock.expect_run(
+        &format!("ps -p {} -o command=", std::process::id()),
+        CmdOutput::success("qaren cleanup --remove-runner\n"),
+    );
+}
+
+fn remove_runner(mock: &mut MockRunner, req: &RunRequest, serial: &str) -> qaren::receipt::Receipt {
+    qaren::commands::cleanup::remove_runner(
+        mock,
+        &req.runs_root,
+        &req.lock_root,
+        req.android_home.as_deref(),
+        serial,
+    )
+}
+
+fn script_phone_runner_read(mock: &mut MockRunner, running: bool) {
+    mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
+    if running {
+        mock.expect_run(
+            "forward --list",
+            CmdOutput::success(&format!("{PHONE} tcp:41234 tcp:22089\n\n")),
+        );
+        mock.expect_run("activity processes", CmdOutput::success(RUNNER_PROCESSES));
+        mock.expect_run("forward --remove tcp:41234", CmdOutput::success(""));
+        mock.expect_run("am force-stop", CmdOutput::success(""));
+        mock.expect_run("am force-stop", CmdOutput::success(""));
+    }
+    mock.expect_run("forward --list", CmdOutput::success("\n"));
+    mock.expect_run("activity processes", CmdOutput::success(NO_RUNNER_PROCESS));
+}
+
+// Only the two runner packages are ever stopped or uninstalled; the app, settings and server stay.
+fn assert_only_the_runner_pair_was_addressed(mock: &MockRunner) {
+    let adb = adb_calls(mock);
+    for call in &adb {
+        if call.contains(" uninstall ") || call.contains("force-stop") {
+            assert!(
+                qaren::adapters::android::RUNNER_PACKAGES
+                    .iter()
+                    .any(|package| call.ends_with(&format!(" {package}"))),
+                "{call}"
+            );
+        }
+        for never in ["com.rndevagent.testapp", "settings", "pm clear", "reboot", "kill-server", "start-server", " emu "] {
+            assert!(!call.contains(never), "{never}: {call}");
+        }
+    }
+}
+
+#[test]
+fn remove_runner_stops_and_uninstalls_only_the_exact_runner_pair_under_the_lease_and_claim() {
+    for running in [false, true] {
+        let (req, _repo) = remove_runner_request();
+        let mut mock = android_mock();
+        script_phone_borrow(&mut mock, PHONE_BESIDE_OFFLINE_EMULATOR);
+        script_own_identity(&mut mock);
+        script_phone_runner_read(&mut mock, running);
+        the_two_runner_packages_are_removed(&mut mock);
+
+        let receipt = remove_runner(&mut mock, &req, PHONE);
+
+        assert_eq!(receipt.result, ReceiptResult::Cleaned, "{running}: {:?} {:?}", receipt.failure, receipt.cleanup);
+        assert_eq!(mock.remaining(), 0, "{running}");
+        let runner_leg = if running { "removed" } else { "absent" };
+        for (leg, outcome) in [
+            ("android_runner", runner_leg),
+            ("android_runner_packages", "removed"),
+            ("usb_device_claim", "removed"),
+            ("device_lease", "removed"),
+        ] {
+            assert_eq!(receipt.cleanup[leg], outcome, "{running} {leg}");
+        }
+        assert!(receipt.run_id.starts_with("remove-runner-"), "{}", receipt.run_id);
+        let record = RunRecord::load(&req.runs_root, &receipt.run_id).unwrap();
+        assert_eq!(record.phase, Phase::Cleaned);
+        assert!(record.resources.lease.is_none());
+        assert!(!record.resources.usb_device.as_ref().unwrap().lock_dir.exists());
+        assert_only_the_runner_pair_was_addressed(&mock);
+    }
+}
+
+#[test]
+fn remove_runner_refuses_an_emulator_a_held_lease_or_a_contended_claim_before_touching_the_phone() {
+    let (req, _repo) = remove_runner_request();
+    let mut mock = android_mock();
+    let receipt = remove_runner(&mut mock, &req, EMULATOR);
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    assert_eq!(receipt.failure.as_ref().unwrap().code, FailureCode::DeviceUnavailable);
+    assert!(mock.calls.is_empty(), "{:?}", mock.calls);
+
+    let (req, _repo) = remove_runner_request();
+    let held = qaren::lease::acquire(
+        &mut MockRunner::new(),
+        &req.lock_root,
+        Platform::Android,
+        PHONE,
+        "check-elsewhere",
+        None,
+    )
+    .unwrap();
+    let mut mock = android_mock();
+    script_phone_borrow(&mut mock, PHONE_BESIDE_OFFLINE_EMULATOR);
+    script_own_identity(&mut mock);
+    let receipt = remove_runner(&mut mock, &req, PHONE);
+    assert_eq!(receipt.result, ReceiptResult::Refused, "{:?}", receipt.cleanup);
+    assert_eq!(receipt.failure.as_ref().unwrap().code, FailureCode::DeviceBusy);
+    assert!(held.lock_dir.exists());
+    assert_only_the_runner_pair_was_addressed(&mock);
+    assert!(adb_calls(&mock).iter().all(|c| !c.contains("force-stop") && !c.contains("uninstall") && !c.contains("pm list")));
+    assert!(std::fs::read_dir(&req.runs_root).map_or(true, |mut dir| dir.next().is_none()));
+    assert_eq!(mock.remaining(), 0);
+
+    let (req, _repo) = remove_runner_request();
+    let claim = req.lock_root.join(format!("usb-{PHONE}"));
+    std::fs::create_dir_all(&claim).unwrap();
+    std::fs::write(
+        claim.join("holder.json"),
+        r#"{"holder":"qaren-check-elsewhere","run_id":"check-elsewhere","at":"2026-08-12T16:00:00Z"}"#,
+    )
+    .unwrap();
+    let mut mock = android_mock();
+    script_phone_borrow(&mut mock, PHONE_BESIDE_OFFLINE_EMULATOR);
+    script_own_identity(&mut mock);
+    let receipt = remove_runner(&mut mock, &req, PHONE);
+    assert_eq!(receipt.result, ReceiptResult::Refused, "{:?}", receipt.cleanup);
+    assert_eq!(receipt.failure.as_ref().unwrap().code, FailureCode::DeviceClaimContended);
+    assert_eq!(receipt.cleanup["device_lease"], "removed");
+    assert!(claim.join("holder.json").exists());
+    assert!(adb_calls(&mock).iter().all(|c| !c.contains("force-stop") && !c.contains("uninstall") && !c.contains("pm list")));
+    assert_eq!(mock.remaining(), 0);
+}
+
+#[test]
+fn remove_runner_keeps_its_claim_and_lease_while_a_runner_app_remains_and_cleanup_finishes_it() {
+    let (req, _repo) = remove_runner_request();
+    let mut mock = android_mock();
+    script_phone_borrow(&mut mock, PHONE_BESIDE_OFFLINE_EMULATOR);
+    script_own_identity(&mut mock);
+    script_phone_runner_read(&mut mock, false);
+    let [test, _] = qaren::adapters::android::RUNNER_PACKAGES;
+    mock.expect_run(
+        &format!("uninstall {test}"),
+        CmdOutput::failed(1, "Failure [DELETE_FAILED_INTERNAL_ERROR]"),
+    );
+    mock.expect_run(
+        &format!("pm list packages {test}"),
+        CmdOutput::success(&format!("package:{test}\n")),
+    );
+
+    let receipt = remove_runner(&mut mock, &req, PHONE);
+
+    assert_eq!(receipt.result, ReceiptResult::Failed, "{:?}", receipt.cleanup);
+    assert_eq!(receipt.failure.as_ref().unwrap().code, FailureCode::CleanupIncomplete);
+    assert_eq!(receipt.next_action, format!("re-run qaren cleanup {} --json", receipt.run_id));
+    assert!(receipt.cleanup["android_runner_packages"].contains("still installed"));
+    let record = RunRecord::load(&req.runs_root, &receipt.run_id).unwrap();
+    let claim = record.resources.usb_device.as_ref().unwrap().lock_dir.clone();
+    let lease = record.resources.lease.as_ref().unwrap().lock_dir.clone();
+    assert!(claim.exists() && lease.exists());
+    assert_eq!(mock.remaining(), 0);
+
+    let mut again = android_mock();
+    let owner_pid = record.prepare.as_ref().unwrap().pid;
+    again.expect_run(&format!("ps -p {owner_pid} -o lstart="), CmdOutput::success(""));
+    script_phone_runner_read(&mut again, false);
+    the_two_runner_packages_are_removed(&mut again);
+    let retried = qaren::commands::cleanup::cleanup(&mut again, &req.runs_root, &receipt.run_id);
+    assert_eq!(retried.result, ReceiptResult::Cleaned, "{:?}", retried.cleanup);
+    assert!(!claim.exists() && !lease.exists());
+    assert_only_the_runner_pair_was_addressed(&again);
+    assert_eq!(again.remaining(), 0);
 }

@@ -339,6 +339,32 @@ if (group === 'release' && sub === 'view') {
       total_count: runs.length,
       workflow_runs: runs.slice(0, Number(params.get('per_page') ?? 30)),
     });
+  } else if (/^repos\/[^/]+\/[^/]+\/actions\/workflows\/[^/]+\/runs$/.test(path)) {
+    // Runs of another workflow, newest first, narrowed by the query filters the
+    // REST API applies; `status` also matches a conclusion.
+    const params = new URLSearchParams(query ?? '');
+    const branch = params.get('branch');
+    const event = params.get('event');
+    const status = params.get('status');
+    const runs = (state.workflowRuns?.[path.split('/').at(-2)] ?? [])
+      .filter(
+        (run) =>
+          (!branch || run.head_branch === branch) &&
+          (!event || run.event === event) &&
+          (!status || run.status === status || run.conclusion === status),
+      )
+      .reverse();
+    emit({
+      total_count: runs.length,
+      workflow_runs: runs.slice(0, Number(params.get('per_page') ?? 30)),
+    });
+  } else if (/^repos\/[^/]+\/[^/]+\/actions\/runs\/\d+\/artifacts$/.test(path)) {
+    const params = new URLSearchParams(query ?? '');
+    const artifacts = state.artifacts?.[path.split('/').at(-2)] ?? [];
+    emit({
+      total_count: artifacts.length,
+      artifacts: artifacts.slice(0, Number(params.get('per_page') ?? 30)),
+    });
   } else {
     die(`gh stub: unsupported api endpoint: ${endpoint}`);
   }

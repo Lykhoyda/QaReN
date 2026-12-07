@@ -252,6 +252,7 @@ export type ToolErrorCode =
   | 'RUNNER_OWNERSHIP_MISMATCH'
   | 'RUNNER_INSTALL_BLOCKED' // runner apps from another signer or version could not be replaced
   | 'ANDROID_PLAY_PROTECT_PROMPT' // a Play Protect prompt held the runner install and was not answered
+  | 'ANDROID_RUNNER_ARTIFACT_UNAVAILABLE' // the runtime's packaged runner APKs are missing or changed
   | 'RUNNER_ADOPTION_REQUIRED'
   | 'ANDROID_API_UNSUPPORTED' // GH #741: device API below the pinned engine's minimum
   | 'EXACT_ANDROID_DEVICE_REQUIRED'

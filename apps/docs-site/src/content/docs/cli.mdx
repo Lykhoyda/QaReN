@@ -69,6 +69,7 @@ platforms they are flagged broken on. See [Saved plans](../plans/#saved-plans).
 qaren cleanup <run-id> [--json]
 qaren cleanup <run-id> [--json] --remove-app --confirm-remove-app <run-id>/<remote-serial>/<app-id>
 qaren cleanup --deps-cache [--json]
+qaren cleanup --remove-runner --device <android-serial> [--json]
 ```
 
 Cleanup with a run ID releases resources retained for inspection or left behind by
@@ -83,6 +84,16 @@ For `--deps-cache`, see the [dependency cache cleanup contract](https://github.c
 `--remove-app` also uninstalls the app, and its data, that the run installed on its leased
 Android emulator. It needs `--confirm-remove-app` naming exactly this run, its recorded
 emulator serial and its app ID. The two flags go together and only on `cleanup`.
+
+A passing check on an Android phone keeps QaReN's two stopped runner apps installed when both
+are present and every cleanup leg is clean, so the next run can reuse them; its receipt then
+shows `cleanup.android_runner_packages: kept`. `--remove-runner` stops and uninstalls exactly
+`dev.lykhoyda.qaren.androidrunner` and `dev.lykhoyda.qaren.androidrunner.test` on the phone
+named by `--device`, under the same device lease and USB claim a check takes. It keeps the app
+under test and its data. Like a check, it may start a local adb server when none runs, and it
+removes the runner's own port forwards. If it cannot prove the removal, it keeps the claim and
+lease; follow the receipt's `next_action` and run `qaren cleanup <run-id> --json` with its run ID.
+See the [Android runner provisioning contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#android-runner-provisioning).
 
 ## qaren update
 
