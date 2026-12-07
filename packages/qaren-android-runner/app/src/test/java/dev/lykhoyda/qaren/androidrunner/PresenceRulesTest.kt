@@ -242,7 +242,7 @@ class PresenceRulesTest {
     }
 
     // AI-859: a sampled leaf pairs with a later read by platform source, never by index or label alone.
-    @Test fun onlyAPositiveChangeToASampledSourceContradictsTheFirstTree() {
+    @Test fun onlyAConfirmedChangeToASampledSourceContradictsTheFirstTree() {
         val leafHandle = Any()
         val parentHandle = Any()
         fun leaf(
@@ -257,20 +257,44 @@ class PresenceRulesTest {
             assembled(raw(className = "android.widget.FrameLayout", viewId = null, children = children.toList()))
         val other = raw(viewId = "other")
         val first = tree(leaf(), other)
-        assertFalse(PresenceRules.contradictsSampled(first, tree(leaf(), other)))
-        assertFalse("a shifted index alone", PresenceRules.contradictsSampled(first, tree(raw(viewId = "new"), leaf(), other)))
-        assertFalse("an unrelated node can disappear", PresenceRules.contradictsSampled(first, tree(leaf())))
-        assertFalse("unsampled trees bind nothing", PresenceRules.contradictsSampled(tree(leaf(sampled = false), other), tree(other)))
-        assertFalse("a leaf newly sampled", PresenceRules.contradictsSampled(tree(leaf(sampled = false), other), first))
-        assertTrue("a remount with the same label", PresenceRules.contradictsSampled(first, tree(leaf(handle = Any()), other)))
-        assertTrue("the same leaf under another parent", PresenceRules.contradictsSampled(first, tree(leaf(parent = Any()), other)))
-        assertTrue("one tick of the same leaf", PresenceRules.contradictsSampled(first, tree(leaf(text = "Button presses 2"), other)))
-        assertTrue("a changed draw order", PresenceRules.contradictsSampled(first, tree(leaf(drawingOrder = 1), other)))
-        assertTrue("a leaf no longer sampled", PresenceRules.contradictsSampled(first, tree(leaf(sampled = false), other)))
-        assertTrue("a lost sampled leaf", PresenceRules.contradictsSampled(first, tree(other)))
-        assertTrue(
+        fun read(second: List<QaHierarchy.QaNode>, whole: Boolean = true) = PresenceRules.compareSampled(first, second, whole)
+        val consistent = PresenceRules.SampledRead.CONSISTENT
+        val uncertified = PresenceRules.SampledRead.UNCERTIFIED
+        val contradicted = PresenceRules.SampledRead.CONTRADICTED
+
+        assertEquals(consistent, read(tree(leaf(), other)))
+        assertEquals("a shifted index alone", consistent, read(tree(raw(viewId = "new"), leaf(), other)))
+        assertEquals("an unrelated node can disappear", consistent, read(tree(leaf())))
+        assertEquals(
+            "unsampled trees bind nothing",
+            consistent,
+            PresenceRules.compareSampled(tree(leaf(sampled = false), other), tree(other), whole = true),
+        )
+        assertEquals(
+            "a leaf newly sampled",
+            consistent,
+            PresenceRules.compareSampled(tree(leaf(sampled = false), other), first, whole = true),
+        )
+
+        assertEquals("a remount absent from a whole read", contradicted, read(tree(leaf(handle = Any()), other)))
+        assertEquals("a lost leaf on a whole read", contradicted, read(tree(other)))
+        assertEquals("another parent", contradicted, read(tree(leaf(parent = Any()), other)))
+        assertEquals("one tick of the same leaf", contradicted, read(tree(leaf(text = "Button presses 2"), other)))
+        assertEquals("a changed draw order", contradicted, read(tree(leaf(drawingOrder = 1), other)))
+        assertEquals(
             "a tick still contradicts after a shift",
-            PresenceRules.contradictsSampled(first, tree(raw(viewId = "new"), leaf(text = "Button presses 2"), other)),
+            contradicted,
+            read(tree(raw(viewId = "new"), leaf(text = "Button presses 2"), other)),
+        )
+
+        assertEquals("an absence from a partial read", uncertified, read(tree(other), whole = false))
+        assertEquals("a remount on a partial read", uncertified, read(tree(leaf(handle = Any()), other), whole = false))
+        assertEquals("a leaf no longer sampled", uncertified, read(tree(leaf(sampled = false), other)))
+        assertEquals("a missing parent", uncertified, read(tree(leaf(parent = null), other)))
+        assertEquals(
+            "a partial read still reports a tick it saw",
+            contradicted,
+            read(tree(leaf(text = "Button presses 2")), whole = false),
         )
     }
 }

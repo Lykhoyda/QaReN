@@ -94,7 +94,8 @@ class JSONObject {
 }
 object QaHierarchy {
   data class RawNode(val handle: AccessibilityNodeInfo, val sampledParent: AccessibilityNodeInfo, val sampled: Boolean = true)
-  data class QaNode(val type: String, val identifier: String = "", val label: String = "Add coverage",
+  data class QaNode(val type: String, val index: Int = 0, val windowId: Int? = null,
+    val identifier: String = "", val label: String = "Add coverage",
     val rect: Int = 1, val enabled: Boolean = true, val depth: Int = 0, val parentIndex: Int? = null,
     val selected: Boolean = false, val secure: Boolean = false, val editable: Boolean = false,
     val visibleToUser: Boolean = true, val clickable: Boolean = false, val source: RawNode? = null)

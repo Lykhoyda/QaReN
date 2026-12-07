@@ -113,6 +113,15 @@ const judge = () =>
   scriptedJudge((q) =>
     Object.fromEntries(Object.entries(q).map(([key, question]) => [key, choice(question)])),
   );
+const visibleJudge = () =>
+  scriptedJudge((q) =>
+    Object.fromEntries(
+      Object.entries(q).map(([key, question]) => [
+        key,
+        question.type === 'noul' ? { type: 'noul' as const, noul: 0.95 } : choice(question),
+      ]),
+    ),
+  );
 
 function descendantContainer() {
   const fixture = androidPresenceCapture();
@@ -499,36 +508,64 @@ test('an incomplete or stale Android capture is unusable before any action', asy
   }
 });
 
-// AI-859: a presence generation the runner could not certify, as it is sent on the wire.
-function freshGenerationRequired(withheld: boolean, extra: Record<string, unknown> = {}) {
+// AI-859: the runner's raw presence replies, as each classification sends them on the wire.
+type Reply = Record<string, unknown>;
+const failure = (phase: string, reason: string) => ({
+  diagnostics: { failure: { phase, reason } },
+});
+
+function failedPresence(phase: string, reason: string, generation = 3): Reply {
   const { data } = androidPresenceCapture();
-  const generation = 3;
-  const stale: Record<string, unknown> = {
+  return {
     ...data,
-    nodes: withheld
-      ? []
-      : data.nodes.map((node) => ({
-          ...node,
-          presence: {
-            ...node.presence,
-            generation,
-            status: 'unknown',
-            observedUptimeMs: undefined,
-          },
-        })),
+    nodes: data.nodes.map((node) => ({
+      ...node,
+      ...(node.label === 'Open Pager QA' ? { label: 'Close Pager QA' } : {}),
+      presence: { ...node.presence, generation, status: 'unknown', observedUptimeMs: undefined },
+    })),
     snapshotGeneration: generation,
-    requiresFreshGeneration: true,
     presenceCapture: {
       ...data.presenceCapture,
       generation,
       complete: false,
-      diagnostics: { failure: { phase: 'revalidation', reason: 'enumeration-changed' } },
+      ...failure(phase, reason),
     },
-    ...extra,
   };
-  delete stale.keyboardVisible;
-  return stale;
 }
+
+// A sampled tree the pass could not certify keeps its first-pass nodes but no keyboard state.
+function uncertifiedRetained(phase: string, reason: string, generation = 3): Reply {
+  const reply: Reply = {
+    ...failedPresence(phase, reason, generation),
+    requiresFreshGeneration: true,
+  };
+  delete reply.keyboardVisible;
+  return reply;
+}
+
+// A confirmed contradiction withholds the whole first tree and counts no drop for it.
+function contradictedWithheld(phase: string, reason: string, generation = 3): Reply {
+  return { ...uncertifiedRetained(phase, reason, generation), nodes: [] };
+}
+
+const stable = (): Reply => ({ ...androidPresenceCapture().data });
+
+const uncertifiedCauses = [
+  ['an index-only shift', 'revalidation', 'enumeration-changed'],
+  ['second-pass allowance exhaustion', 'revalidation', 'enumeration-changed'],
+  ['a partial second read', 'revalidation', 'enumeration-changed'],
+  ['an unanswered refresh or parent', 'observation', 'read-unavailable'],
+] as const;
+const contradictions = [
+  ['one clock tick', 'observation', 'read-unavailable'],
+  ['a parent swap', 'observation', 'read-unavailable'],
+  ['a remount', 'revalidation', 'enumeration-changed'],
+  ['a confirmed window loss', 'final-eligibility', 'ineligible'],
+] as const;
+const presenceSteps = [
+  ['an unquoted action', '1. Tap the Open Pager QA button', ['press @e3']],
+  ['a non-wait visibility assertion', '1. Scroll until you see the Open Pager QA button', []],
+] as const;
 
 // Each presence read takes the next reply, applying the budget it was sent; the last one repeats.
 function capturingReplies(replies: Array<() => Record<string, unknown>>, reads: { count: number }) {
@@ -581,58 +618,94 @@ function capturingReplies(replies: Array<() => Record<string, unknown>>, reads: 
   };
 }
 
-test('an Android phrase tap rereads an uncertified presence generation and presses once from the stable one', async () => {
-  for (const withheld of [true, false]) {
-    admitRunner();
-    const reads = { count: 0 };
-    const j = judge();
-    const f = walker([], j);
-    f.deps.captureScreen = capturingReplies(
-      [() => freshGenerationRequired(withheld), () => ({ ...androidPresenceCapture().data })],
-      reads,
-    );
-    const result = await runPlan(parsePlan('1. Tap the Open Pager QA button').blocks!, f.deps);
-    assert.equal(result.verdict, 'PASS', result.failure?.seen);
-    assert.ok(reads.count >= 2, `presence reads: ${reads.count}`);
-    assert.deepEqual(f.actions, ['press @e3']);
-    assert.equal(j.requests.length, 1);
-  }
-});
+for (const [step, plan, actions] of presenceSteps) {
+  const stepJudge = actions.length ? judge : visibleJudge;
+  test(`${step} is satisfied only by the stable generation after an uncertified or contradicted one`, async () => {
+    for (const [cause, phase, reason] of [...uncertifiedCauses, ...contradictions]) {
+      admitRunner();
+      const reads = { count: 0 };
+      const j = stepJudge();
+      const f = walker([], j);
+      const stale = uncertifiedCauses.some(([name]) => name === cause)
+        ? uncertifiedRetained(phase, reason)
+        : contradictedWithheld(phase, reason);
+      f.deps.captureScreen = capturingReplies([() => stale, stable], reads);
+      const result = await runPlan(parsePlan(plan).blocks!, f.deps);
+      assert.equal(result.verdict, 'PASS', `${cause}: ${result.failure?.seen}`);
+      assert.ok(reads.count >= 2, `${cause}: presence reads ${reads.count}`);
+      assert.deepEqual(f.actions, actions, cause);
+      assert.equal(j.requests.length, 1, cause);
+      assert.doesNotMatch(JSON.stringify(j.requests), /Close Pager QA/, cause);
+    }
+  });
 
-test('an Android presence generation that is never certified refuses within the settle budget with no action', async () => {
-  for (const withheld of [true, false]) {
-    admitRunner();
-    const reads = { count: 0 };
-    const j = judge();
-    const f = walker([], j);
-    f.deps.captureScreen = capturingReplies([() => freshGenerationRequired(withheld)], reads);
-    const result = await runPlan(parsePlan('1. Tap the Open Pager QA button').blocks!, f.deps);
-    assert.equal(result.verdict, 'REFUSED', result.failure?.seen);
-    assert.equal((result as { code?: string }).code, 'NATIVE_SNAPSHOT_INCOMPLETE');
-    assert.ok(reads.count >= 2, `rereads: ${reads.count}`);
-    assert.deepEqual(f.actions, []);
-    assert.equal(j.requests.length, 0);
-  }
-});
+  test(`${step} never lets a perpetually uncertified generation act or count as evidence`, async () => {
+    for (const reply of [
+      () => uncertifiedRetained('revalidation', 'enumeration-changed'),
+      () => contradictedWithheld('observation', 'read-unavailable'),
+    ]) {
+      admitRunner();
+      const reads = { count: 0 };
+      const j = stepJudge();
+      const f = walker([], j);
+      f.deps.captureScreen = capturingReplies([reply], reads);
+      const result = await runPlan(parsePlan(plan).blocks!, f.deps);
+      assert.equal(result.verdict, 'REFUSED', result.failure?.seen);
+      assert.equal((result as { code?: string }).code, 'NATIVE_SNAPSHOT_INCOMPLETE');
+      assert.ok(reads.count >= 2, `presence reads: ${reads.count}`);
+      assert.deepEqual(f.actions, []);
+      assert.equal(j.requests.length, 0);
+    }
+  });
 
-test('an actual first-read drop beside an uncertified generation is refused without a reread', async () => {
-  const reads = { count: 0 };
-  const j = judge();
-  const f = walker([], j);
-  f.deps.captureScreen = capturingReplies(
-    [
-      () => freshGenerationRequired(false, { normalizationDroppedNodes: 1 }),
-      () => ({ ...androidPresenceCapture().data }),
-    ],
-    reads,
-  );
-  const result = await runPlan(parsePlan('1. Tap the Open Pager QA button').blocks!, f.deps);
-  assert.equal(result.verdict, 'REFUSED', result.failure?.seen);
-  assert.equal((result as { code?: string }).code, 'NATIVE_SNAPSHOT_INCOMPLETE');
-  assert.equal(reads.count, 1);
-  assert.deepEqual(f.actions, []);
-  assert.equal(j.requests.length, 0);
-});
+  test(`${step} keeps genuine losses, late replies and unsampled turnover on their existing paths`, async () => {
+    const cases: Array<[string, Reply[], RegExp]> = [
+      [
+        'zero sampled leaves with a modal or foreground turnover',
+        [failedPresence('final-eligibility', 'ineligible'), stable()],
+        /NATIVE_PRESENCE_UNUSABLE/,
+      ],
+      [
+        'a true initial drop',
+        [
+          {
+            ...failedPresence('initial-eligibility', 'ineligible'),
+            nodes: failedPresence('initial-eligibility', 'ineligible').nodes.slice(0, 4),
+            normalizationDroppedNodes: 1,
+          },
+          stable(),
+        ],
+        /NATIVE_SNAPSHOT_INCOMPLETE/,
+      ],
+      [
+        'a truncated initial read',
+        [{ ...failedPresence('initial-eligibility', 'ineligible'), truncated: true }, stable()],
+        /NATIVE_SNAPSHOT_INCOMPLETE/,
+      ],
+      [
+        'a late reply behind a newer generation',
+        [contradictedWithheld('observation', 'read-unavailable', 5), stable()],
+        /NATIVE_CAPTURE_UNAVAILABLE/,
+      ],
+    ];
+    for (const [cause, replies, seen] of cases) {
+      admitRunner();
+      const reads = { count: 0 };
+      const j = stepJudge();
+      const f = walker([], j);
+      f.deps.captureScreen = capturingReplies(
+        replies.map((reply) => () => structuredClone(reply)),
+        reads,
+      );
+      const result = await runPlan(parsePlan(plan).blocks!, f.deps);
+      assert.notEqual(result.verdict, 'PASS', cause);
+      assert.match(`${(result as { code?: string }).code} ${result.failure?.seen}`, seen, cause);
+      assert.equal(reads.count, cause.startsWith('a late reply') ? 2 : 1, cause);
+      assert.deepEqual(f.actions, [], cause);
+      assert.equal(j.requests.length, 0, cause);
+    }
+  });
+}
 
 test('a runner without the presence pass serves no QA read and is sent no snapshot', async () => {
   await assert.rejects(runAndroidPresence([]), /ACTION_CONTEXT_CHANGED/);

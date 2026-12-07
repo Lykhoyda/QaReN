@@ -145,19 +145,29 @@ object PresenceRules {
         a.copy(index = 0, depth = 0, parentIndex = null, windowId = null, source = null) ==
             b.copy(index = 0, depth = 0, parentIndex = null, windowId = null, source = null)
 
+    enum class SampledRead { CONSISTENT, UNCERTIFIED, CONTRADICTED }
+
     /**
-     * Whether a later read contradicts a sampled leaf of [first]: its platform source is gone, no longer
-     * sampled, under another traversal parent or projected differently. Leaves pair by source, never by
-     * index, so a shifted position alone contradicts nothing.
+     * How a later read bears on the sampled leaves of [first], each paired by platform source and never by
+     * index, so a shifted position alone contradicts nothing. Another parent or a changed projection of a
+     * bound leaf contradicts it, as does its absence from a [whole] read; an absence from a partial read, a
+     * leaf no longer sampled or a missing parent leaves it uncertified.
      */
-    fun contradictsSampled(first: List<QaNode>, second: List<QaNode>): Boolean =
-        first.any { node ->
-            val source = node.source?.takeIf { it.sampled } ?: return@any false
+    fun compareSampled(first: List<QaNode>, second: List<QaNode>, whole: Boolean): SampledRead {
+        var uncertified = false
+        for (node in first) {
+            val source = node.source?.takeIf { it.sampled } ?: continue
             val match = second.firstOrNull { source.handle != null && it.source?.handle == source.handle }
-                ?: return@any true
-            val again = match.source
-            again?.sampled != true || again.sampledParent != source.sampledParent || !sameProjection(node, match)
+            val again = match?.source
+            when {
+                match == null -> if (whole) return SampledRead.CONTRADICTED else uncertified = true
+                again?.sampled != true || again.sampledParent == null -> uncertified = true
+                again.sampledParent != source.sampledParent || !sameProjection(node, match) ->
+                    return SampledRead.CONTRADICTED
+            }
         }
+        return if (uncertified) SampledRead.UNCERTIFIED else SampledRead.CONSISTENT
+    }
 
     /** The revalidation: the same nodes with the same evidence and the same ancestry. */
     fun sameEnumeration(a: List<QaNode>, b: List<QaNode>): Boolean =

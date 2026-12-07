@@ -693,14 +693,16 @@ class CommandDispatcher(
                     val handles = mutableListOf<AccessibilityNodeInfo>()
                     try {
                         val again = enumerateQa(appPackage, handles, allowance)
-                        if (again == null || again.exhausted || again.sampleFailed) {
-                            uncertified("revalidation", "enumeration-changed")
-                        } else if (PresenceRules.contradictsSampled(nodes, again.assembled.nodes)) {
-                            invalidate("revalidation", "enumeration-changed")
-                        } else if (!PresenceRules.sameEnumeration(nodes, again.assembled.nodes)) {
-                            uncertified("revalidation", "enumeration-changed")
-                        } else {
-                            revalidatedAppAlert = QaHierarchy.confirmedAppAlertWindow(assembled, again.assembled)
+                        val second = again?.takeUnless { it.exhausted || it.sampleFailed }?.assembled
+                        val read = second?.let {
+                            PresenceRules.compareSampled(nodes, it.nodes, !it.truncated && it.droppedNodes == 0)
+                        } ?: PresenceRules.SampledRead.UNCERTIFIED
+                        when {
+                            read == PresenceRules.SampledRead.CONTRADICTED -> invalidate("revalidation", "enumeration-changed")
+                            second == null || read == PresenceRules.SampledRead.UNCERTIFIED ||
+                                !PresenceRules.sameEnumeration(nodes, second.nodes) ->
+                                uncertified("revalidation", "enumeration-changed")
+                            else -> revalidatedAppAlert = QaHierarchy.confirmedAppAlertWindow(assembled, second)
                         }
                     } finally {
                         if (Build.VERSION.SDK_INT < 33) handles.forEach { it.recycle() }
@@ -718,16 +720,23 @@ class CommandDispatcher(
             val initial = nodes[index]
             val source = initial.source
             val handle = source?.handle as? AccessibilityNodeInfo ?: return null
-            val refreshed: Boolean? = try {
-                handle.refresh() && (!source.sampled || stillBound(handle, source, initial.windowId))
+            val refreshed = try {
+                handle.refresh()
             } catch (e: RuntimeException) {
-                null
+                false
             }
-            if (refreshed != true) {
-                if (source.sampled && refreshed == null) uncertified("observation", "read-unavailable")
-                if (source.sampled && refreshed == false) invalidate("observation", "read-unavailable")
-                return null
+            val read = when {
+                !source.sampled -> PresenceRules.SampledRead.CONSISTENT
+                !refreshed -> PresenceRules.SampledRead.UNCERTIFIED
+                else -> try {
+                    binding(handle, source, initial.windowId)
+                } catch (e: RuntimeException) {
+                    PresenceRules.SampledRead.UNCERTIFIED
+                }
             }
+            if (read == PresenceRules.SampledRead.CONTRADICTED) invalidate("observation", "read-unavailable")
+            if (read == PresenceRules.SampledRead.UNCERTIFIED) uncertified("observation", "read-unavailable")
+            if (!refreshed || read != PresenceRules.SampledRead.CONSISTENT) return null
             val hit = PresenceRules.hit(nodes, index, windows)
             val reread = try {
                 QaHierarchy.node(rawNode(handle, emptyList(), null))
@@ -744,17 +753,19 @@ class CommandDispatcher(
             return PresenceRules.Live(hit, reread)
         }
 
-        private fun stillBound(handle: AccessibilityNodeInfo, source: QaHierarchy.RawNode, windowId: Int?): Boolean {
-            val shape = liveTree.shape(handle)
-            if (windowId == null || !QaHierarchy.refreshesLeaf(shape, appPackage, windowId) ||
-                shape.className != source.className || shape.resourceName != source.viewIdResourceName
-            ) return false
-            val parent = handle.parent ?: return false
-            return try {
-                parent == source.sampledParent
+        // A missing parent may be a read timeout; only another parent or a changed bound leaf contradicts it.
+        private fun binding(handle: AccessibilityNodeInfo, source: QaHierarchy.RawNode, windowId: Int?): PresenceRules.SampledRead {
+            if (windowId == null) return PresenceRules.SampledRead.UNCERTIFIED
+            val parent = handle.parent ?: return PresenceRules.SampledRead.UNCERTIFIED
+            try {
+                if (parent != source.sampledParent) return PresenceRules.SampledRead.CONTRADICTED
             } finally {
                 liveTree.release(parent)
             }
+            val shape = liveTree.shape(handle)
+            val same = QaHierarchy.refreshesLeaf(shape, appPackage, windowId) &&
+                shape.className == source.className && shape.resourceName == source.viewIdResourceName
+            return if (same) PresenceRules.SampledRead.CONSISTENT else PresenceRules.SampledRead.CONTRADICTED
         }
 
         fun appAlertWindowIndex(): Int? = revalidatedAppAlert.takeIf { failure == null }

@@ -336,13 +336,15 @@ class QaHierarchyInstrumentedTest {
     }
 
     @Test
-    fun aKnownSampleContradictionWithholdsTheFirstPresenceTreeForAFreshGeneration() {
+    fun aSampledLeafChangeWithholdsTheFirstTreeOnlyWhenALaterReadConfirmsIt() {
+        data class Case(val stage: String, val command: Int, val count: Int, val reason: String, val withheld: Boolean)
         val cases = listOf(
-            Triple("observation", QaHierarchyFixtureActivity.COUNTER_REPLACE, "read-unavailable"),
-            Triple("final-eligibility", QaHierarchyFixtureActivity.COUNTER_CLOSE, "ineligible"),
-            Triple("revalidation", QaHierarchyFixtureActivity.COUNTER_REPLACE, "enumeration-changed"),
+            Case("observation", QaHierarchyFixtureActivity.COUNTER_COMMIT, 1, "read-unavailable", withheld = true),
+            Case("observation", QaHierarchyFixtureActivity.COUNTER_REPLACE, 0, "read-unavailable", withheld = false),
+            Case("final-eligibility", QaHierarchyFixtureActivity.COUNTER_CLOSE, 0, "ineligible", withheld = true),
+            Case("revalidation", QaHierarchyFixtureActivity.COUNTER_REPLACE, 0, "enumeration-changed", withheld = true),
         )
-        for ((stage, command, reason) in cases) {
+        for ((stage, command, count, reason, withheld) in cases) {
             val visit = CounterVisit()
             withCounter { original, _, _ ->
                 val size = snapshotNodes(qaSnapshot()).size
@@ -350,13 +352,13 @@ class QaHierarchyInstrumentedTest {
                 dispatcher.beforeQaReadStage = { current ->
                     if (current == stage) {
                         changed = true
-                        visit.exchange(command, 0)
+                        visit.exchange(command, count)
                         if (command == QaHierarchyFixtureActivity.COUNTER_CLOSE) {
                             assertTrue(UiDevice.getInstance(instrumentation).wait(Until.gone(By.res(counterResource)), 5_000))
                             val deadline = SystemClock.uptimeMillis() + 5_000
                             while (fixtureWindowListed() && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(50)
                             assertFalse(fixtureWindowListed())
-                        } else {
+                        } else if (command == QaHierarchyFixtureActivity.COUNTER_REPLACE) {
                             awaitTwin(original)
                         }
                     }
@@ -373,7 +375,12 @@ class QaHierarchyInstrumentedTest {
                 assertFalse(data.has("appAlertWindowIndex"))
                 assertFalse(data.has("keyboardVisible"))
                 assertTrue(data.getBoolean("requiresFreshGeneration"))
-                assertTrue(snapshotNodes(data).isEmpty())
+                if (withheld) {
+                    assertTrue("$stage withholds", snapshotNodes(data).isEmpty())
+                } else {
+                    assertEquals(size, snapshotNodes(data).size)
+                    assertEquals(QaHierarchyFixtureActivity.COUNTER_ZERO, node(data, counterId).getString("label"))
+                }
                 assertPresenceFailure(data, stage, reason)
                 // Closing the window also fails the command's foreground guard.
                 if (command != QaHierarchyFixtureActivity.COUNTER_CLOSE) {
