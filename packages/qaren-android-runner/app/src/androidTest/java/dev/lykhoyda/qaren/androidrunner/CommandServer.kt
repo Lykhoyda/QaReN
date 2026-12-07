@@ -47,7 +47,7 @@ class CommandServer(
             val body = JSONObject()
                 .put("ok", true)
                 .put("protocolVersion", RunnerProtocol.VERSION)
-                .put("capabilities", JSONArray(listOf("WINDOW_UPDATE", "HONEST_HITTABLE", "APP_SCOPED_EXACT_INTERACTION", "QA_READ_ONLY_V1", "FILL_EVIDENCE_V1", "DISPATCH_OCCLUSION_GUARD_V1", "SYSTEM_ALERT_TAP_V1", "A11Y_PRESENCE_V2", "FOCUSED_HIDDEN_INPUT_V1", "SCROLLABLE_FACT_V1", PlayProtectPrompt.CAPABILITY)))
+                .put("capabilities", JSONArray(listOf("WINDOW_UPDATE", "HONEST_HITTABLE", "APP_SCOPED_EXACT_INTERACTION", "QA_READ_ONLY_V1", "FILL_EVIDENCE_V1", "DISPATCH_OCCLUSION_GUARD_V1", "SYSTEM_ALERT_TAP_V1", "A11Y_PRESENCE_V2", "FOCUSED_HIDDEN_INPUT_V1", "SCROLLABLE_FACT_V1", PlayProtectPrompt.CAPABILITY, "QA_BACK_GUARD_V1")))
                 .put("commands", JSONArray(CommandDispatcher.SUPPORTED_COMMANDS))
                 .put("instanceId", authority.instanceId)
                 .put("sessionId", authority.sessionId)
@@ -93,7 +93,14 @@ class CommandServer(
             record(parsed, body)
             json(Response.Status.OK, body)
         } catch (e: TypedRunnerException) {
-            errorResponse(command, e.code, e.message ?: e.code, Response.Status.OK, e.mutation.wire)
+            errorResponse(
+                command,
+                e.code,
+                e.message ?: e.code,
+                Response.Status.OK,
+                e.mutation.wire,
+                backGuard = (e as? BackGuardRefusal)?.guard,
+            )
         } catch (e: ExactPressException) {
             errorResponse(
                 command,
@@ -157,10 +164,12 @@ class CommandServer(
         status: Response.Status,
         mutation: String? = null,
         reason: String? = null,
+        backGuard: JSONObject? = null,
     ): Response {
         val error = JSONObject().put("code", code).put("message", message)
         if (mutation != null) error.put("mutation", mutation)
         if (reason != null) error.put("reason", reason)
+        if (backGuard != null) error.put("backGuard", backGuard)
         val body = JSONObject()
             .put("ok", false)
             .put("error", error)

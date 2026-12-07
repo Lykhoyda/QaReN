@@ -434,6 +434,62 @@ class PlayProtectDeclineInstrumentedTest {
         assertNoForeignInput()
     }
 
+    // A scoped Back with the app in front reaches the app once, after both focus reads named it.
+    @Test
+    fun i6AScopedBackReachesTheAppAloneAfterBothFocusReadsNameIt() {
+        launchEdgeFixture()
+        val reply = dispatcher.dispatch(edge(JSONObject().put("command", "back")))
+        assertTrue(reply.toString(), reply.getJSONObject("data").getBoolean("pressed"))
+        val guard = reply.getJSONObject("data").getJSONObject("backGuard")
+        assertEquals("app", guard.getString("accessibility"))
+        assertEquals("app", guard.getString("windowManager"))
+        assertTrue(guard.toString(), guard.getLong("keyAtMs") >= guard.getLong("sampledAtMs"))
+        assertEquals(listOf("back-key", "back"), gestures())
+        assertNoForeignInput()
+    }
+
+    // The prompt takes focus after the accessibility sample and before WindowManager's read: the two reads
+    // disagree, so nothing is sent to either window.
+    @Test
+    fun i6BFocusTakenBetweenTheTwoReadsSendsNoBackAnywhere() {
+        val latch = FocusReadLatch(instrumentation)
+        launchEdgeFixture()
+        try {
+            CommandDispatcher(latch).dispatch(edge(JSONObject().put("command", "back")))
+            fail("back must stop at its focus reads")
+        } catch (refusal: BackGuardRefusal) {
+            assertEquals(MutationDisposition.NONE, refusal.mutation)
+            assertEquals("app", refusal.guard.getString("accessibility"))
+            assertEquals("foreign", refusal.guard.getString("windowManager"))
+            assertFalse(refusal.guard.has("keyAtMs"))
+        }
+        assertEquals(1, latch.fired)
+        assertEquals(emptyList<String>(), edge())
+        assertNoForeignInput()
+    }
+
+    // Another owner's window in front: no Back leaves, for it or for the app.
+    @Test
+    fun i6CAnotherOwnerFocusedSendsNoBack() {
+        assumeTrue(resolves(OTHER_OWNER, STAND_IN_ACTIVITY))
+        launchEdgeFixture()
+        clearLogs(OTHER_OWNER)
+        shell("am start -n $OTHER_OWNER/$STAND_IN_ACTIVITY --es layout three")
+        awaitFocus("the other owner's window") { it.owner == OTHER_OWNER }
+        try {
+            dispatcher.dispatch(edge(JSONObject().put("command", "back")))
+            fail("back must stop with another owner in front")
+        } catch (refusal: BackGuardRefusal) {
+            assertEquals(MutationDisposition.NONE, refusal.mutation)
+            assertEquals("foreign", refusal.guard.getString("accessibility"))
+            assertFalse(refusal.guard.has("keyAtMs"))
+        }
+        assertEquals(emptyList<String>(), edge())
+        assertEquals(emptyList<List<String>>(), rows(OTHER_OWNER, "reception.log"))
+        assertEquals(emptyList<List<String>>(), rows(OTHER_OWNER, "input.log"))
+        assertNoForeignInput()
+    }
+
     @Test
     fun c1EachStandInLogReadsAKnownRowResetsEmptyAndFailsWhenMissingOrUnreadable() = proveCarrier(PlayProtectPrompt.OWNER)
 
@@ -496,6 +552,35 @@ class PlayProtectDeclineInstrumentedTest {
                     shell("am start -n ${PlayProtectPrompt.OWNER}/$STAND_IN_ACTIVITY --es layout three")
                     awaitTrue("the prompt in the window list") { focusedWindowOwner() == PlayProtectPrompt.OWNER }
                 }
+            }
+        }
+    }
+
+    // Test-local latch on a scoped Back's WindowManager read: the prompt takes focus right before it.
+    private inner class FocusReadLatch(private val real: Instrumentation) : Instrumentation() {
+        @Volatile var fired = 0
+
+        override fun getContext(): Context = real.context
+        override fun getTargetContext(): Context = real.targetContext
+        override fun getUiAutomation(): UiAutomation {
+            sample()
+            return real.uiAutomation
+        }
+
+        override fun getUiAutomation(flags: Int): UiAutomation {
+            sample()
+            return real.getUiAutomation(flags)
+        }
+
+        private fun sample() {
+            val stack = Thread.currentThread().stackTrace
+            if (fired == 0 &&
+                stack.any { it.className == CommandDispatcher::class.java.name && it.methodName == "readFocus" } &&
+                stack.any { it.className == CommandDispatcher::class.java.name && it.methodName == "scopedBack" }
+            ) {
+                fired++
+                shell("am start -n ${PlayProtectPrompt.OWNER}/$STAND_IN_ACTIVITY --es layout three")
+                awaitTrue("the prompt focused") { focusedWindowOwner() == PlayProtectPrompt.OWNER }
             }
         }
     }

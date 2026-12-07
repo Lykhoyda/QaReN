@@ -63,6 +63,10 @@ class FocusTargetOccludedException(message: String) :
 class SetTextRejectedException(message: String, mutation: MutationDisposition) :
     TypedRunnerException("SET_TEXT_REJECTED", message, mutation)
 
+// A scoped Back refused at its focus reads; the receipt names the reads, never a package.
+class BackGuardRefusal(val guard: JSONObject, mutation: MutationDisposition) :
+    TypedRunnerException("QA_FRONT_BLOCKED", "QA_FRONT_BLOCKED", mutation)
+
 class AccessibilityUnavailableException(message: String) : IllegalStateException(message)
 class ExactPressException(
     val pressCode: String,
@@ -101,6 +105,9 @@ class CommandDispatcher(
 
         // Within the client's 10s command budget: the dialog animates out and the app's window returns.
         const val SYSTEM_ALERT_CLOSE_TIMEOUT_MS = 3_000L
+
+        // The WindowManager focus read before a scoped Back; past it the focus counts as unknown.
+        const val BACK_FOCUS_READ_MS = 2_000L
 
         // GH #581: actual Android input class spellings — fully qualified only
         // (RN TextInput reports android.widget.EditText; bare names never match).
@@ -192,10 +199,7 @@ class CommandDispatcher(
             "verifyInput" -> verifyInput(cmd)
             "drag", "swipe", "scroll" -> drag(cmd)
             "screenshot" -> screenshot()
-            "back" -> {
-                guardKey()
-                JSONObject().put("pressed", device.pressBack())
-            }
+            "back" -> scopedBack()
             "dismissKeyboard", "keyboard" -> dismissKeyboard(appPackage)
             // Settle probe (#385): read-only window-gate, deliberately absent from
             // the foregrounding whitelist above — it must never steal foreground,
@@ -314,8 +318,47 @@ class CommandDispatcher(
         }
     }
 
-    private fun readFocus(until: Long): PlayProtectPrompt.Focus? {
-        val fd = instrumentation.uiAutomation.executeShellCommand("dumpsys window")
+    // Outside the input edge a Back stays UiDevice's. Under it any idle wait comes first, then the accessibility
+    // sample and WindowManager's focus must both name the app before key-down, which follows with no further wait.
+    // A later focus switch can still take the key: only app-bound delivery could rule that out.
+    private fun scopedBack(): JSONObject {
+        val edge = inputEdge.get() ?: return JSONObject().put("pressed", device.pressBack())
+        device.waitForIdle()
+        val sampledAt = SystemClock.uptimeMillis()
+        val accessibility = try {
+            AndroidInputFront.keyOwner(inputWindows(), edge.app)
+        } catch (e: Exception) {
+            AndroidInputFront.KeyOwner.UNKNOWN
+        }
+        val deadline = SystemClock.uptimeMillis() + BACK_FOCUS_READ_MS
+        // The windows section only: a full dump can print an earlier ANR's saved focus first.
+        val focus = try {
+            readFocus(deadline, "dumpsys window windows")
+        } catch (e: Exception) {
+            null
+        }
+        val windowManager = if (SystemClock.uptimeMillis() < deadline) {
+            AndroidInputFront.keyOwner(focus, edge.app)
+        } else {
+            AndroidInputFront.KeyOwner.UNKNOWN
+        }
+        val guard = JSONObject()
+            .put("v", 1)
+            .put("scoped", true)
+            .put("sampledAtMs", sampledAt)
+            .put("accessibility", accessibility.wire)
+            .put("windowManager", windowManager.wire)
+        if (!AndroidInputFront.allowsBack(accessibility, windowManager)) {
+            throw BackGuardRefusal(guard, if (edge.attempted) MutationDisposition.POSSIBLE else MutationDisposition.NONE)
+        }
+        edge.attempted = true
+        val keyAt = SystemClock.uptimeMillis()
+        guard.put("keyAtMs", keyAt)
+        return JSONObject().put("pressed", sendKey(KeyEvent.KEYCODE_BACK, 0, keyAt)).put("backGuard", guard)
+    }
+
+    private fun readFocus(until: Long, dump: String = "dumpsys window"): PlayProtectPrompt.Focus? {
+        val fd = instrumentation.uiAutomation.executeShellCommand(dump)
         return ParcelFileDescriptor.AutoCloseInputStream(fd).use { stream ->
             PlayProtectPrompt.readFocusLine(stream, until, SystemClock::uptimeMillis, SystemClock::sleep)
         }?.let(PlayProtectPrompt::focus)
@@ -2223,7 +2266,10 @@ class CommandDispatcher(
     private fun injectKey(keyCode: Int, metaState: Int) {
         device.waitForIdle()
         guardKey()
-        val time = SystemClock.uptimeMillis()
+        sendKey(keyCode, metaState, SystemClock.uptimeMillis())
+    }
+
+    private fun sendKey(keyCode: Int, metaState: Int, time: Long): Boolean {
         val automation = instrumentation.uiAutomation
         for (action in intArrayOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
             val event = KeyEvent(
@@ -2238,8 +2284,9 @@ class CommandDispatcher(
                 0,
                 InputDevice.SOURCE_KEYBOARD,
             )
-            if (!automation.injectInputEvent(event, true)) return
+            if (!automation.injectInputEvent(event, true)) return false
         }
+        return true
     }
 
     private fun drag(cmd: JSONObject): JSONObject {

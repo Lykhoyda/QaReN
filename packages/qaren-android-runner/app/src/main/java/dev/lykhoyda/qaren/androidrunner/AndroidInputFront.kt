@@ -22,6 +22,29 @@ internal object AndroidInputFront {
     fun allowsKeyInput(windows: List<Window>, appId: String): Boolean =
         focusedApp(windows, appId) != null
 
+    enum class KeyOwner(val wire: String) { APP("app"), FOREIGN("foreign"), UNKNOWN("unknown") }
+
+    // Who the accessibility sample says holds key focus: only one focused window can name an owner.
+    fun keyOwner(windows: List<Window>, appId: String): KeyOwner {
+        val window = windows.singleOrNull { it.focused } ?: return KeyOwner.UNKNOWN
+        return when {
+            window.owner == null -> KeyOwner.UNKNOWN
+            window.owner != appId -> KeyOwner.FOREIGN
+            window.application && window.defaultDisplay -> KeyOwner.APP
+            else -> KeyOwner.UNKNOWN
+        }
+    }
+
+    // Who WindowManager's current focus names; an unread or unparsed focus line names no one.
+    fun keyOwner(focus: PlayProtectPrompt.Focus?, appId: String): KeyOwner = when {
+        focus == null -> KeyOwner.UNKNOWN
+        focus.owner == appId -> KeyOwner.APP
+        else -> KeyOwner.FOREIGN
+    }
+
+    fun allowsBack(accessibility: KeyOwner, windowManager: KeyOwner): Boolean =
+        accessibility == KeyOwner.APP && windowManager == KeyOwner.APP
+
     // The touch must land on the app's window; a higher window that may cover it blocks it, unless it
     // is the app's own or a readable input method; unusable cover geometry cannot prove the region clear.
     fun allowsTouchInput(

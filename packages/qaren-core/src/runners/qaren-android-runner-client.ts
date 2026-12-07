@@ -2174,6 +2174,21 @@ async function postCommand(body: { command?: unknown }): Promise<RunnerResponse>
 }
 
 const PLAY_PROTECT_DECLINE_CAPABILITY = 'PLAY_PROTECT_DECLINE_V1';
+const QA_BACK_GUARD_CAPABILITY = 'QA_BACK_GUARD_V1';
+const BACK_GUARD_OWNERS = new Set(['app', 'foreign', 'unknown']);
+
+// One line of fixed words and device-uptime numbers: never a package, window or screen text.
+function logBackGuard(guard: unknown): void {
+  const g = guard && typeof guard === 'object' ? (guard as Record<string, unknown>) : undefined;
+  const ms = (value: unknown) =>
+    Number.isSafeInteger(value) && (value as number) >= 0 ? String(value) : 'invalid';
+  const owner = (value: unknown) =>
+    typeof value === 'string' && BACK_GUARD_OWNERS.has(value) ? value : 'invalid';
+  const line = !g
+    ? 'guard=absent'
+    : `scoped=${typeof g.scoped === 'boolean' ? g.scoped : 'invalid'} sampledAtMs=${ms(g.sampledAtMs)} accessibility=${owner(g.accessibility)} windowManager=${owner(g.windowManager)} key=${g.keyAtMs === undefined || g.keyAtMs === null ? 'none' : ms(g.keyAtMs)}`;
+  process.stderr.write(`qaren-core: android-back-guard v=1 ${line}\n`);
+}
 const declineError = {
   RUNNER_OWNERSHIP_MISMATCH: 'authority-changed',
   PLAY_PROTECT_UNPROVEN: 'unproven',
@@ -2544,6 +2559,7 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
     (args.qaContext !== undefined || args.qaReadOnly === true) &&
     args.command !== 'systemAlertTap';
   let edgeCapable = false;
+  let backGuarded = false;
   let admitted: AndroidRunnerState | null = null;
   if (args.qaContext || args.qaReadOnly) {
     args.qaContext?.assertComplete();
@@ -2572,7 +2588,24 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
     edgeCapable =
       info.capabilities?.includes(PLAY_PROTECT_DECLINE_CAPABILITY) === true &&
       info.commands?.includes('playProtectDecline') === true;
+    backGuarded = info.capabilities?.includes(QA_BACK_GUARD_CAPABILITY) === true;
     admitted = before;
+  }
+  // A QA Back leaves only for the bound app under the runner's input-edge check.
+  const qaBack = args.command === 'back' && args.qaContext !== undefined;
+  if (qaBack && (!edgeScoped || !args.bundleId))
+    return failResult(
+      'QA_BACK_UNSCOPED: a QA Back on Android needs the bound app and the input-edge check; nothing was sent',
+      'QA_BACK_UNSCOPED',
+      { dispatched: false, mutation: 'none' },
+    );
+  if (qaBack && edgeCapable && !backGuarded) {
+    markAndroidRunnerStale();
+    return failResult(
+      'RUNNER_COMMANDS_STALE: the active Android runner cannot check both focus reads before a Back; re-run, and if it repeats, update or reinstall the plugin.',
+      'RUNNER_COMMANDS_STALE',
+      { missingFeatures: [QA_BACK_GUARD_CAPABILITY], dispatched: false, mutation: 'none' },
+    );
   }
   if (edgeScoped && !edgeCapable && isMutatingCommand(args.command)) {
     markAndroidRunnerStale();
@@ -2724,6 +2757,12 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
     ...(recovery ? { transportRecovery: recovery } : {}),
     ...(accessibilityRecovery ? { accessibilityRecovery } : {}),
   };
+  if (qaBack && body.qaFrontEdge === true)
+    logBackGuard(
+      resp.ok
+        ? (resp.data as { backGuard?: unknown } | undefined)?.backGuard
+        : (resp.error as { backGuard?: unknown } | undefined)?.backGuard,
+    );
   const edgeCode = body.qaFrontEdge === true && !resp.ok ? resp.error?.code : undefined;
   if (
     edgeCode === 'QA_FRONT_BLOCKED' ||

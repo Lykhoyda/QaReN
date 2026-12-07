@@ -7289,6 +7289,27 @@ async function walkBlockScoped(
           }
           // Named, never decisive: a shown keyboard is no pass and a missing one no refusal by itself.
           const noKeyboard = act!.keyboardShown === false ? 'the keyboard did not open; ' : '';
+          // An Android Back is sent again only after proof the first sent nothing; after a send, reads decide.
+          if (
+            item.kind === 'back' &&
+            deps.platform === 'android' &&
+            pressDisposition(act!) !== 'none'
+          ) {
+            const next = block.items[block.items.indexOf(item) + 1] ?? opts.nextBlockItem?.();
+            const first = await readback();
+            usable(first, item);
+            const second = await readback();
+            usable(second, item);
+            if (!recoveredPressProven(next, before.screen, first.screen, second.screen))
+              throw new QaDispatchError('ACTION_OUTCOME_UNCERTAIN', 'context-unverified');
+            const proofShot = await shoot(item);
+            emit({
+              ...base(item, attempt),
+              outcome: 'pass',
+              ...(proofShot ? { screenshot: proofShot } : {}),
+            });
+            continue items;
+          }
           if (item.kind !== 'press' && attempt < maxAttempts) {
             if (
               item.kind === 'fill' &&

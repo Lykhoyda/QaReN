@@ -645,7 +645,10 @@ test('Android checks the real send seam after read-only readiness', async () => 
     },
   );
   const context = new QaDispatchContext(10, () => now);
-  await assert.rejects(runAndroid({ command: 'back', qaContext: context }), /EVIDENCE_EXPIRED/);
+  await assert.rejects(
+    runAndroid({ command: 'tap', x: 1, y: 2, qaContext: context }),
+    /EVIDENCE_EXPIRED/,
+  );
   assert.deepEqual(sends, []);
   assert.equal(context.authorizations, 0);
 });
@@ -676,7 +679,7 @@ test('Android late recovered mutation retains one authorization', async () => {
   let now = 1;
   const context = new QaDispatchContext(10, () => now);
   const sends = androidRunner((body) => {
-    if (body.command === 'back') {
+    if (body.command === 'tap') {
       now = 20;
       throw new Error('socket hang up');
     }
@@ -685,8 +688,8 @@ test('Android late recovered mutation retains one authorization', async () => {
       data: { commandId: body.commandId, state: 'completed', result: { ok: true } },
     };
   });
-  await runAndroid({ command: 'back', qaContext: context });
-  assert.deepEqual(sends, ['back', 'status']);
+  await runAndroid({ command: 'tap', x: 1, y: 2, qaContext: context });
+  assert.deepEqual(sends, ['tap', 'status']);
   assert.equal(context.authorizations, 1);
   assert.doesNotThrow(() => context.assertComplete());
 });
