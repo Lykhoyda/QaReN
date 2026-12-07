@@ -265,6 +265,11 @@ class PresenceRulesTest {
         assertFalse("a leaf no longer sampled", PresenceRules.sameSampledSources(first, tree(sampled = false)))
         assertFalse("a leaf newly sampled", PresenceRules.sameSampledSources(tree(sampled = false), first))
         assertTrue("unsampled trees bind nothing", PresenceRules.sameSampledSources(tree(sampled = false), tree(sampled = false)))
-        assertTrue("different lengths bind no pair", PresenceRules.sameSampledSources(first, first.dropLast(1)))
+        assertTrue("an unrelated trailing node can disappear", PresenceRules.sameSampledSources(first, first.dropLast(1)))
+        assertFalse("a shorter tree can lose the sampled leaf", PresenceRules.sameSampledSources(first, first.dropLast(2)))
+        assertFalse(
+            "a longer tree can replace the sampled leaf",
+            PresenceRules.sameSampledSources(first, tree(handle = Any()) + first.last()),
+        )
     }
 }

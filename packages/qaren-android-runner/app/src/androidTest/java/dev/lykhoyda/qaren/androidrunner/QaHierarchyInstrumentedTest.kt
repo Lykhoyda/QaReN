@@ -6,7 +6,13 @@ package dev.lykhoyda.qaren.androidrunner
 
 import android.content.Intent
 import android.graphics.Rect
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.Message
+import android.os.Messenger
 import android.os.SystemClock
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Button
 import android.widget.EditText
@@ -26,6 +32,9 @@ import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.UUID
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 
 @LargeTest
 @RunWith(AndroidJUnit4::class)
@@ -274,18 +283,337 @@ class QaHierarchyInstrumentedTest {
         }
     }
 
-    private fun qaSnapshot(): JSONObject = dispatcher.dispatch(
+    @Test
+    fun ordinarySnapshotReadsChangedCounterOnItsOriginalLeaf() {
+        for (presence in listOf(false, true)) {
+            val visit = CounterVisit()
+            withCounter { zero, parent, slot ->
+                val prior = qaSnapshot()
+                assertEquals(QaHierarchyFixtureActivity.COUNTER_ZERO, node(prior, counterId).getString("label"))
+                visit.exchange(QaHierarchyFixtureActivity.COUNTER_COMMIT, 1)
+                offerSavedChild(zero, parent, slot) {
+                    val first = qaSnapshot(presence)
+                    assertFreshCounter(first)
+                    if (presence) {
+                        assertTrue(first.getJSONObject("presenceCapture").getBoolean("complete"))
+                        assertEquals("observed", node(first, counterId).getJSONObject("presence").getString("status"))
+                    }
+                }
+            }
+        }
+        val visit = CounterVisit()
+        withCounter { zero, parent, slot ->
+            visit.exchange(QaHierarchyFixtureActivity.COUNTER_COMMIT, 1)
+            val baseline = qaSnapshot()
+            assertFreshCounter(baseline)
+            offerSavedChild(zero, parent, slot) {
+                val data = provenance(baseline, node(baseline, counterId).getInt("index"))
+                assertEquals("available", provenanceOutcome(data))
+                assertEquals("direct", data.getJSONArray("labelProvenance").getJSONObject(0).getString("labelSource"))
+            }
+        }
+    }
+
+    @Test
+    fun removedCounterCannotSupplyEitherLiteralOrBindItsTwin() {
+        val visit = CounterVisit()
+        withCounter { zero, parent, slot ->
+            visit.exchange(QaHierarchyFixtureActivity.COUNTER_REPLACE, 0)
+            awaitTwin(zero)
+            offerSavedChild(zero, parent, slot) {
+                val first = qaSnapshot(presence = true)
+                assertEquals(1, first.getInt("normalizationDroppedNodes"))
+                assertFalse(first.has("appAlertWindowIndex"))
+                assertTrue(snapshotNodes(first).none {
+                    it.getString("identifier") == counterId ||
+                        it.getString("label") in setOf(QaHierarchyFixtureActivity.COUNTER_ZERO, QaHierarchyFixtureActivity.COUNTER_ONE)
+                })
+                assertEquals("unknown", node(first, siblingId).getJSONObject("presence").getString("status"))
+                assertPresenceFailure(first, "initial-eligibility", "ineligible")
+                assertEquals("baseline-unavailable", provenanceOutcome(provenance(first, 0)))
+            }
+        }
+    }
+
+    @Test
+    fun aKnownSampleContradictionInvalidatesTheFirstPresenceTree() {
+        val cases = listOf(
+            Triple("observation", QaHierarchyFixtureActivity.COUNTER_REPLACE, "read-unavailable"),
+            Triple("final-eligibility", QaHierarchyFixtureActivity.COUNTER_CLOSE, "ineligible"),
+            Triple("revalidation", QaHierarchyFixtureActivity.COUNTER_REPLACE, "enumeration-changed"),
+        )
+        for ((stage, command, reason) in cases) {
+            val visit = CounterVisit()
+            withCounter { original, _, _ ->
+                val size = snapshotNodes(qaSnapshot()).size
+                var changed = false
+                dispatcher.beforeQaReadStage = { current ->
+                    if (current == stage) {
+                        changed = true
+                        visit.exchange(command, 0)
+                        if (command == QaHierarchyFixtureActivity.COUNTER_CLOSE) {
+                            assertTrue(UiDevice.getInstance(instrumentation).wait(Until.gone(By.res(counterResource)), 5_000))
+                        } else {
+                            awaitTwin(original)
+                        }
+                    }
+                }
+                val data = try {
+                    qaSnapshot(presence = true)
+                } finally {
+                    dispatcher.beforeQaReadStage = null
+                }
+                assertTrue("fixture transition ran at $stage", changed)
+                assertEquals(size, data.getInt("normalizationDroppedNodes"))
+                assertFalse(data.getBoolean("truncated"))
+                assertFalse(data.has("appAlertWindowIndex"))
+                assertTrue(snapshotNodes(data).isEmpty())
+                assertPresenceFailure(data, stage, reason)
+                // Closing the window also fails the command's foreground guard.
+                if (command != QaHierarchyFixtureActivity.COUNTER_CLOSE) {
+                    assertEquals("baseline-unavailable", provenanceOutcome(provenance(data, 0)))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun aProvenanceIterationCannotBindAReplacementWithTheSameProjection() {
+        val visit = CounterVisit()
+        withCounter { original, _, _ ->
+            val baseline = qaSnapshot()
+            val index = node(baseline, counterId).getInt("index")
+            var enumerations = 0
+            dispatcher.beforeQaReadStage = { stage ->
+                if (stage == "provenance-enumeration" && ++enumerations == 2) {
+                    visit.exchange(QaHierarchyFixtureActivity.COUNTER_REPLACE, 0)
+                    awaitTwin(original)
+                }
+            }
+            val data = try {
+                provenance(baseline, index)
+            } finally {
+                dispatcher.beforeQaReadStage = null
+            }
+            assertEquals(2, enumerations)
+            assertEquals("identity-mismatch", provenanceOutcome(data))
+            assertFalse(data.has("labelProvenance"))
+        }
+    }
+
+    @Test
+    fun theLastSampleIsDroppedWhenItsCompletionExhaustsTheSharedAllowance() {
+        CounterVisit()
+        val getter = dispatcher.childGetter
+        val clock = dispatcher.sampleNanoTime
+        var samplingLast = false
+        var lastSampleReads = 0
+        dispatcher.childGetter = { parent, index ->
+            getter(parent, index).also { child ->
+                if (child?.viewIdResourceName == "$testPackage:id/$siblingId") samplingLast = true
+            }
+        }
+        dispatcher.sampleNanoTime = {
+            if (samplingLast && ++lastSampleReads > 1) QaHierarchy.SampleAllowance.TOTAL_MS * 1_000_000L else 0L
+        }
+        val data = try {
+            qaSnapshot()
+        } finally {
+            dispatcher.childGetter = getter
+            dispatcher.sampleNanoTime = clock
+        }
+        assertEquals(2, lastSampleReads)
+        assertEquals(1, data.getInt("normalizationDroppedNodes"))
+        assertEquals(QaHierarchyFixtureActivity.COUNTER_ZERO, node(data, counterId).getString("label"))
+        assertTrue(snapshotNodes(data).none { it.getString("identifier") == siblingId })
+        assertFalse(data.has("appAlertWindowIndex"))
+        assertEquals("baseline-unavailable", provenanceOutcome(provenance(data, 0)))
+    }
+
+    private val counterId = QaHierarchyFixtureActivity.COUNTER_ID
+    private val siblingId = QaHierarchyFixtureActivity.COUNTER_SIBLING_ID
+    private val counterResource get() = "$testPackage:id/$counterId"
+
+    private inner class CounterVisit {
+        private val token = UUID.randomUUID().toString()
+        private val inbox = LinkedBlockingQueue<Message>()
+        private val controller: Messenger
+
+        init {
+            val replies = Messenger(Handler(Looper.getMainLooper()) { msg ->
+                inbox.add(Message.obtain(msg))
+            })
+            val intent = Intent()
+                .setClassName(testPackage, QaHierarchyFixtureActivity::class.java.name)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                .putExtra(QaHierarchyFixtureActivity.COUNTER_VISIT, token)
+                .putExtra(QaHierarchyFixtureActivity.COUNTER_REPLIES, replies)
+            instrumentation.context.startActivity(intent)
+            val ready = receive(QaHierarchyFixtureActivity.COUNTER_READY)
+            try {
+                controller = checkNotNull(ready.replyTo)
+            } finally {
+                ready.recycle()
+            }
+            assertTrue(UiDevice.getInstance(instrumentation).wait(Until.hasObject(By.res(counterResource)), 5_000))
+            val deadline = SystemClock.uptimeMillis() + 5_000
+            while (!fixtureWindowListed() && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(50)
+            assertTrue(fixtureWindowListed())
+        }
+
+        fun exchange(command: Int, expectedCount: Int) {
+            val request = Message.obtain(null, command)
+            request.data.putString(QaHierarchyFixtureActivity.COUNTER_VISIT, token)
+            try {
+                controller.send(request)
+            } finally {
+                request.recycle()
+            }
+            val reply = receive(command)
+            try {
+                assertEquals(expectedCount, reply.arg1)
+                assertEquals("fixture acknowledged the requested view binding", 1, reply.arg2)
+            } finally {
+                reply.recycle()
+            }
+        }
+
+        private fun receive(command: Int): Message {
+            val reply = checkNotNull(inbox.poll(5, TimeUnit.SECONDS)) { "fixture acknowledgment timed out" }
+            assertEquals(command, reply.what)
+            assertEquals(token, reply.data.getString(QaHierarchyFixtureActivity.COUNTER_VISIT))
+            return reply
+        }
+    }
+
+    private fun AccessibilityNodeInfo.release() {
+        @Suppress("DEPRECATION")
+        if (Build.VERSION.SDK_INT < 33) recycle()
+    }
+
+    private fun counterHandles(): List<AccessibilityNodeInfo> {
+        val root = instrumentation.uiAutomation.rootInActiveWindow ?: return emptyList()
+        return try {
+            root.findAccessibilityNodeInfosByViewId(counterResource)
+        } finally {
+            root.release()
+        }
+    }
+
+    private fun withCounter(block: (AccessibilityNodeInfo, AccessibilityNodeInfo, Int) -> Unit) {
+        val matches = counterHandles()
+        try {
+            val zero = matches.single()
+            assertEquals(QaHierarchyFixtureActivity.COUNTER_ZERO, zero.text?.toString())
+            assertTrue(zero.contentDescription.isNullOrBlank())
+            val parent = checkNotNull(zero.parent)
+            try {
+                val slot = (0 until parent.childCount).single { index ->
+                    val child = parent.getChild(index)
+                    try {
+                        child == zero
+                    } finally {
+                        child?.release()
+                    }
+                }
+                block(zero, parent, slot)
+            } finally {
+                parent.release()
+            }
+        } finally {
+            matches.forEach { it.release() }
+        }
+    }
+
+    private fun awaitTwin(original: AccessibilityNodeInfo) {
+        val bounds = Rect().also(original::getBoundsInScreen)
+        val deadline = SystemClock.uptimeMillis() + 5_000
+        do {
+            val matches = counterHandles()
+            try {
+                if (matches.singleOrNull()?.let { twin ->
+                    twin != original && twin.text?.toString() == original.text?.toString() && twin.isClickable &&
+                        Rect().also(twin::getBoundsInScreen) == bounds
+                } == true) return
+            } finally {
+                matches.forEach { it.release() }
+            }
+            SystemClock.sleep(50)
+        } while (SystemClock.uptimeMillis() < deadline)
+        fail("replacement never exposed a distinct source with the same descriptor")
+    }
+
+    @Suppress("DEPRECATION")
+    private fun offerSavedChild(
+        zero: AccessibilityNodeInfo,
+        parent: AccessibilityNodeInfo,
+        slot: Int,
+        block: () -> Unit,
+    ) {
+        val getter = dispatcher.childGetter
+        var served = false
+        dispatcher.childGetter = { from, index ->
+            if (!served && from == parent && index == slot) {
+                assertEquals(QaHierarchyFixtureActivity.COUNTER_ZERO, zero.text?.toString())
+                served = true
+                AccessibilityNodeInfo.obtain(zero)
+            } else {
+                getter(from, index)
+            }
+        }
+        try {
+            block()
+            assertTrue("first dispatch must traverse the saved slot", served)
+        } finally {
+            dispatcher.childGetter = getter
+        }
+    }
+
+    private fun assertFreshCounter(data: JSONObject) {
+        val counter = node(data, counterId)
+        assertEquals(QaHierarchyFixtureActivity.COUNTER_ONE, counter.getString("label"))
+        assertEquals("android.widget.TextView", counter.getString("type"))
+        assertTrue(counter.getBoolean("visibleToUser"))
+        assertFalse(counter.optBoolean("secure"))
+        assertEquals(QaHierarchyFixtureActivity.COUNTER_SIBLING, node(data, siblingId).getString("label"))
+        assertEquals(0, data.getInt("normalizationDroppedNodes"))
+        assertTrue(snapshotNodes(data).none { it.getString("label") == QaHierarchyFixtureActivity.COUNTER_ZERO })
+    }
+
+    private fun assertPresenceFailure(data: JSONObject, phase: String, reason: String) {
+        val presence = data.getJSONObject("presenceCapture")
+        assertFalse(presence.getBoolean("complete"))
+        val failure = presence.getJSONObject("diagnostics").getJSONObject("failure")
+        assertEquals(phase, failure.getString("phase"))
+        assertEquals(reason, failure.getString("reason"))
+    }
+
+    private fun provenance(snapshot: JSONObject, index: Int): JSONObject = dispatcher.dispatch(
+        snapshotCommand(presence = true)
+            .put("snapshotGeneration", snapshot.getInt("snapshotGeneration"))
+            .put("labelProvenance", JSONArray(listOf(index))),
+    ).getJSONObject("data")
+
+    private fun provenanceOutcome(data: JSONObject): String =
+        data.getJSONObject("labelProvenanceDiagnostics").getString("outcome")
+
+    private fun snapshotCommand(presence: Boolean): JSONObject =
         JSONObject()
             .put("command", "snapshot")
             .put("appBundleId", testPackage)
-            .put("qaReadOnly", true),
-    ).getJSONObject("data")
+            .put("qaReadOnly", true)
+            .apply { if (presence) put("platformPresence", true).put("presenceBudgetMs", 20_000) }
 
-    private fun node(snapshot: JSONObject, identifier: String): JSONObject {
-        val nodes: JSONArray = snapshot.getJSONArray("nodes")
-        return (0 until nodes.length()).map { nodes.getJSONObject(it) }
-            .single { it.getString("identifier") == identifier }
+    private fun qaSnapshot(presence: Boolean = false): JSONObject =
+        dispatcher.dispatch(snapshotCommand(presence)).getJSONObject("data")
+
+    private fun snapshotNodes(snapshot: JSONObject): List<JSONObject> {
+        val nodes = snapshot.getJSONArray("nodes")
+        return (0 until nodes.length()).map(nodes::getJSONObject)
     }
+
+    private fun node(snapshot: JSONObject, identifier: String): JSONObject =
+        snapshotNodes(snapshot).single { it.getString("identifier") == identifier }
 
     private fun fill(identifier: String, node: JSONObject, text: String, operationToken: String): JSONObject =
         JSONObject()

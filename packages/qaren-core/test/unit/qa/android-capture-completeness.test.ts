@@ -649,11 +649,15 @@ test('one complete post-commit Android screen fails the old literal and passes t
   const after = await capture(fresh);
   for (const screen of [before, after]) assert.equal(screen.captureCoverage?.native, 'complete');
   assert.deepEqual(
-    [before, after].map((screen) => literalEvidence(screen, 'Button presses 1', 'contains').verdict),
+    [before, after].map(
+      (screen) => literalEvidence(screen, 'Button presses 1', 'contains').verdict,
+    ),
     ['fail', 'pass'],
   );
   assert.deepEqual(
-    [before, after].map((screen) => literalEvidence(screen, 'Button presses 0', 'contains').verdict),
+    [before, after].map(
+      (screen) => literalEvidence(screen, 'Button presses 0', 'contains').verdict,
+    ),
     ['pass', 'fail'],
   );
 });
@@ -732,8 +736,7 @@ test('an invalidated second presence leg after a clean ordinary read refuses a p
     parsePlan('1. Wait for "Button presses 1"\n2. Tap the button presses counter').blocks!,
     f.deps,
   );
-  assert.equal(modes[0], 'ordinary');
-  assert.ok(modes.includes('presence'), modes.join(','));
+  assert.deepEqual(modes, ['ordinary', 'presence']);
   assert.equal(result.verdict, 'REFUSED', result.failure?.seen);
   assert.equal((result as { code?: string }).code, 'NATIVE_SNAPSHOT_INCOMPLETE');
   assert.deepEqual(f.actions, []);

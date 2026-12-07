@@ -326,8 +326,11 @@ class CommandDispatcher(
         qaSnapshotGeneration
     }
 
-    private fun publishBaseline(generation: Int, nodes: List<QaHierarchy.QaNode>) = synchronized(baselineLock) {
-        if (qaSnapshotGeneration == generation) qaSnapshotNodes = nodes.map { it.copy(source = null) }
+    private fun publishBaseline(generation: Int, nodes: List<QaHierarchy.QaNode>) {
+        val sourceFree = nodes.map { it.copy(source = null) }
+        synchronized(baselineLock) {
+            if (qaSnapshotGeneration == generation) qaSnapshotNodes = sourceFree
+        }
     }
 
     private fun pinnedBaseline(): Pair<Int, List<QaHierarchy.QaNode>> =
@@ -338,7 +341,7 @@ class CommandDispatcher(
 
     private fun sampleAllowance(deadlineUptimeMs: Long?) = QaHierarchy.SampleAllowance(
         QaHierarchy.SampleAllowance.TOTAL_MS * 1_000_000L,
-        System::nanoTime,
+        sampleNanoTime,
         SystemClock::uptimeMillis,
         deadlineUptimeMs,
     )
@@ -380,6 +383,7 @@ class CommandDispatcher(
             while (SystemClock.uptimeMillis() - started < budget) {
                 val handles = mutableListOf<AccessibilityNodeInfo>()
                 try {
+                    beforeQaReadStage?.invoke("provenance-enumeration")
                     val enumerated = enumerateQa(appPackage, handles, allowance) ?: return finish("read-unavailable")
                     val (windows, assembled, exhausted) = enumerated
                     diagnostic.put("sampleCount", diagnostic.getInt("sampleCount") + 1)
@@ -477,13 +481,13 @@ class CommandDispatcher(
     // presenceBudgetMs: when set, the A11Y_PRESENCE_V2 pass runs after enumeration within that budget.
     private fun qaSnapshot(appPackage: String, presenceBudgetMs: Int?): JSONObject {
         val started = SystemClock.uptimeMillis()
+        val generation = reserveGeneration()
         val deadline = started + 10_000
         while (QaHierarchy.front(liveWindows(), appPackage) == null && SystemClock.uptimeMillis() < deadline) {
             SystemClock.sleep(100)
         }
         val handles = if (presenceBudgetMs != null) mutableListOf<AccessibilityNodeInfo>() else null
         val allowance = sampleAllowance(presenceBudgetMs?.let { started + it })
-        val generation = reserveGeneration()
         try {
             val enumerated = enumerateQa(appPackage, handles, allowance)
                 ?: throw AccessibilityUnavailableException(
@@ -525,6 +529,8 @@ class CommandDispatcher(
 
     // Instrumented tests replace the child read to hand the traversal an owned handle they hold.
     internal var childGetter: (AccessibilityNodeInfo, Int) -> AccessibilityNodeInfo? = { parent, index -> parent.getChild(index) }
+    internal var beforeQaReadStage: ((String) -> Unit)? = null
+    internal var sampleNanoTime: () -> Long = System::nanoTime
 
     private val liveTree = object : QaHierarchy.LiveTree<AccessibilityNodeInfo> {
         override fun childCount(node: AccessibilityNodeInfo): Int = node.childCount
@@ -625,7 +631,10 @@ class CommandDispatcher(
 
         private inline fun phase(name: String, block: () -> Unit) {
             val at = SystemClock.uptimeMillis()
-            if (failure == null) block()
+            if (failure == null) {
+                beforeQaReadStage?.invoke(name)
+                block()
+            }
             phaseMs.put(name, SystemClock.uptimeMillis() - at)
         }
 
@@ -661,7 +670,9 @@ class CommandDispatcher(
                     val handles = mutableListOf<AccessibilityNodeInfo>()
                     try {
                         val again = enumerateQa(appPackage, handles, allowance)
-                        if (again != null && (again.sampleFailed || !PresenceRules.sameSampledSources(nodes, again.assembled.nodes))) {
+                        if (again?.sampleFailed == true ||
+                            !PresenceRules.sameSampledSources(nodes, again?.assembled?.nodes.orEmpty())
+                        ) {
                             invalidate("revalidation", "enumeration-changed")
                         } else if (again == null || again.exhausted ||
                             !PresenceRules.sameEnumeration(nodes, again.assembled.nodes)
@@ -683,10 +694,11 @@ class CommandDispatcher(
         // The refresh, hit check and re-read of one node; null when the live node cannot be refreshed.
         // A sampled leaf must also still be the same eligible leaf under its traversal parent, with the same evidence.
         private fun live(nodes: List<QaHierarchy.QaNode>, index: Int): PresenceRules.Live? {
-            val source = nodes[index].source
+            val initial = nodes[index]
+            val source = initial.source
             val handle = source?.handle as? AccessibilityNodeInfo ?: return null
             val refreshed = try {
-                handle.refresh() && (!source.sampled || stillBound(handle, source, nodes[index].windowId))
+                handle.refresh() && (!source.sampled || stillBound(handle, source, initial.windowId))
             } catch (e: RuntimeException) {
                 false
             }
@@ -700,8 +712,9 @@ class CommandDispatcher(
             } catch (e: RuntimeException) {
                 null
             }
-            if (source.sampled && (reread == null || !PresenceRules.sameEvidence(nodes[index], reread))) {
-                invalidate("observation", "read-unavailable")
+            if (source.sampled) {
+                val before = initial.copy(index = 0, depth = 0, parentIndex = null, windowId = null, source = null)
+                if (before != reread?.copy(source = null)) invalidate("observation", "read-unavailable")
             }
             return PresenceRules.Live(hit, reread)
         }

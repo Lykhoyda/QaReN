@@ -141,14 +141,13 @@ object PresenceRules {
             a.editable == b.editable && a.visibleToUser == b.visibleToUser && a.clickable == b.clickable
 
     /**
-     * Each sampled leaf of the first enumeration and the node at its index in an equally long second one
-     * are the same platform leaf under the same platform parent with the same whole projection, and no
-     * other node became sampled. Enumerations of different lengths bind no pair.
+     * The same platform leaf and traversal parent must still occupy each sampled index with the
+     * same projection. An unrelated change in tree length does not excuse a lost sampled source.
      */
     fun sameSampledSources(first: List<QaNode>, second: List<QaNode>): Boolean =
-        first.size != second.size || first.indices.all { i ->
-            val a = first[i].source
-            val b = second[i].source
+        (0 until maxOf(first.size, second.size)).all { i ->
+            val a = first.getOrNull(i)?.source
+            val b = second.getOrNull(i)?.source
             when {
                 a?.sampled != true && b?.sampled != true -> true
                 a?.sampled != true || b?.sampled != true -> false
