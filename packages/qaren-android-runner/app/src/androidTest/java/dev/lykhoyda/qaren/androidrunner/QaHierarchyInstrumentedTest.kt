@@ -336,7 +336,7 @@ class QaHierarchyInstrumentedTest {
     }
 
     @Test
-    fun aKnownSampleContradictionInvalidatesTheFirstPresenceTree() {
+    fun aKnownSampleContradictionWithholdsTheFirstPresenceTreeForAFreshGeneration() {
         val cases = listOf(
             Triple("observation", QaHierarchyFixtureActivity.COUNTER_REPLACE, "read-unavailable"),
             Triple("final-eligibility", QaHierarchyFixtureActivity.COUNTER_CLOSE, "ineligible"),
@@ -353,6 +353,9 @@ class QaHierarchyInstrumentedTest {
                         visit.exchange(command, 0)
                         if (command == QaHierarchyFixtureActivity.COUNTER_CLOSE) {
                             assertTrue(UiDevice.getInstance(instrumentation).wait(Until.gone(By.res(counterResource)), 5_000))
+                            val deadline = SystemClock.uptimeMillis() + 5_000
+                            while (fixtureWindowListed() && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(50)
+                            assertFalse(fixtureWindowListed())
                         } else {
                             awaitTwin(original)
                         }
@@ -364,9 +367,12 @@ class QaHierarchyInstrumentedTest {
                     dispatcher.beforeQaReadStage = null
                 }
                 assertTrue("fixture transition ran at $stage", changed)
-                assertEquals(size, data.getInt("normalizationDroppedNodes"))
+                assertTrue(size > 0)
+                assertEquals(0, data.getInt("normalizationDroppedNodes"))
                 assertFalse(data.getBoolean("truncated"))
                 assertFalse(data.has("appAlertWindowIndex"))
+                assertFalse(data.has("keyboardVisible"))
+                assertTrue(data.getBoolean("requiresFreshGeneration"))
                 assertTrue(snapshotNodes(data).isEmpty())
                 assertPresenceFailure(data, stage, reason)
                 // Closing the window also fails the command's foreground guard.
@@ -375,6 +381,35 @@ class QaHierarchyInstrumentedTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun anUncertifiedRevalidationKeepsTheFirstTreeButAsksForAFreshGeneration() {
+        CounterVisit()
+        val clock = dispatcher.sampleNanoTime
+        var exhausted = false
+        var spent = 0L
+        dispatcher.beforeQaReadStage = { stage -> if (stage == "revalidation") exhausted = true }
+        dispatcher.sampleNanoTime = {
+            if (exhausted) spent += QaHierarchy.SampleAllowance.TOTAL_MS * 1_000_000L
+            spent
+        }
+        val data = try {
+            qaSnapshot(presence = true)
+        } finally {
+            dispatcher.beforeQaReadStage = null
+            dispatcher.sampleNanoTime = clock
+        }
+        assertTrue(exhausted)
+        assertEquals(QaHierarchyFixtureActivity.COUNTER_ZERO, node(data, counterId).getString("label"))
+        assertEquals(0, data.getInt("normalizationDroppedNodes"))
+        assertFalse(data.getBoolean("truncated"))
+        assertFalse(data.has("appAlertWindowIndex"))
+        assertFalse(data.has("keyboardVisible"))
+        assertTrue(data.getBoolean("requiresFreshGeneration"))
+        assertEquals("unknown", node(data, counterId).getJSONObject("presence").getString("status"))
+        assertPresenceFailure(data, "revalidation", "enumeration-changed")
+        assertEquals("baseline-unavailable", provenanceOutcome(provenance(data, 0)))
     }
 
     @Test

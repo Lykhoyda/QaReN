@@ -28,7 +28,7 @@ import { parseEnvelope } from '../../helpers/result-helpers.js';
 import { choice, scriptedJudge, walker } from './judgment-fixtures.ts';
 import { androidPresenceCapture } from './platform-presence-fixtures.ts';
 
-beforeEach(() => {
+const admitRunner = () =>
   _setAndroidRunnerStateForTest({
     hostPort: 22089,
     devicePort: 22089,
@@ -37,7 +37,7 @@ beforeEach(() => {
     bundleId: 'com.test',
     startedAt: 'now',
   });
-});
+beforeEach(admitRunner);
 afterEach(() => {
   _setFetchForTest(globalThis.fetch);
   _setAndroidRunnerStateForTest(null);
@@ -497,6 +497,141 @@ test('an incomplete or stale Android capture is unusable before any action', asy
     assert.match(result.failure?.seen ?? '', /NATIVE_PRESENCE_UNUSABLE/);
     assert.deepEqual(f.actions, []);
   }
+});
+
+// AI-859: a presence generation the runner could not certify, as it is sent on the wire.
+function freshGenerationRequired(withheld: boolean, extra: Record<string, unknown> = {}) {
+  const { data } = androidPresenceCapture();
+  const generation = 3;
+  const stale: Record<string, unknown> = {
+    ...data,
+    nodes: withheld
+      ? []
+      : data.nodes.map((node) => ({
+          ...node,
+          presence: {
+            ...node.presence,
+            generation,
+            status: 'unknown',
+            observedUptimeMs: undefined,
+          },
+        })),
+    snapshotGeneration: generation,
+    requiresFreshGeneration: true,
+    presenceCapture: {
+      ...data.presenceCapture,
+      generation,
+      complete: false,
+      diagnostics: { failure: { phase: 'revalidation', reason: 'enumeration-changed' } },
+    },
+    ...extra,
+  };
+  delete stale.keyboardVisible;
+  return stale;
+}
+
+// Each presence read takes the next reply, applying the budget it was sent; the last one repeats.
+function capturingReplies(replies: Array<() => Record<string, unknown>>, reads: { count: number }) {
+  return async (options?: { platformPresence?: boolean }) => {
+    assert.equal(options?.platformPresence, true);
+    _setFetchForTest(async (url, init) => {
+      if (String(url).endsWith('/health'))
+        return Response.json({
+          ok: true,
+          protocolVersion: RUNNER_PROTOCOL_VERSION,
+          runnerVersion: getPluginVersion(),
+          commands: REQUIRED_ANDROID_COMMANDS,
+          capabilities: [...REQUIRED_ANDROID_FEATURES, QA_READ_ONLY_CAPABILITY],
+        });
+      const data = replies[Math.min(reads.count, replies.length - 1)]();
+      reads.count += 1;
+      const { presenceBudgetMs } = JSON.parse(String(init?.body));
+      data.presenceCapture = {
+        ...(data.presenceCapture as object),
+        appliedBudgetMs: presenceBudgetMs,
+      };
+      return Response.json({ ok: true, data });
+    });
+    let clock = 0;
+    return captureScreen({
+      appId: 'com.test',
+      requirePrivateInputs: true,
+      platformPresence: true,
+      now: () => (clock += 1_000),
+      native: async (presenceBudgetMs) => {
+        const result = parseEnvelope(
+          await runAndroid({
+            command: 'snapshot',
+            deviceId: 'test-emulator',
+            bundleId: 'com.test',
+            qaReadOnly: true,
+            platformPresence: true,
+            presenceBudgetMs,
+          }),
+        );
+        assert.equal(result.ok, true, JSON.stringify(result));
+        return { ...result.data, snapshotVerdict: result.meta.snapshotVerdict };
+      },
+      react: async () => ({
+        interactive: [],
+        verdict: { state: 'ok', path: 'interactive', complete: true },
+        hostEvidence: androidPresenceCapture().hostEvidence,
+      }),
+    });
+  };
+}
+
+test('an Android phrase tap rereads an uncertified presence generation and presses once from the stable one', async () => {
+  for (const withheld of [true, false]) {
+    admitRunner();
+    const reads = { count: 0 };
+    const j = judge();
+    const f = walker([], j);
+    f.deps.captureScreen = capturingReplies(
+      [() => freshGenerationRequired(withheld), () => ({ ...androidPresenceCapture().data })],
+      reads,
+    );
+    const result = await runPlan(parsePlan('1. Tap the Open Pager QA button').blocks!, f.deps);
+    assert.equal(result.verdict, 'PASS', result.failure?.seen);
+    assert.ok(reads.count >= 2, `presence reads: ${reads.count}`);
+    assert.deepEqual(f.actions, ['press @e3']);
+    assert.equal(j.requests.length, 1);
+  }
+});
+
+test('an Android presence generation that is never certified refuses within the settle budget with no action', async () => {
+  for (const withheld of [true, false]) {
+    admitRunner();
+    const reads = { count: 0 };
+    const j = judge();
+    const f = walker([], j);
+    f.deps.captureScreen = capturingReplies([() => freshGenerationRequired(withheld)], reads);
+    const result = await runPlan(parsePlan('1. Tap the Open Pager QA button').blocks!, f.deps);
+    assert.equal(result.verdict, 'REFUSED', result.failure?.seen);
+    assert.equal((result as { code?: string }).code, 'NATIVE_SNAPSHOT_INCOMPLETE');
+    assert.ok(reads.count >= 2, `rereads: ${reads.count}`);
+    assert.deepEqual(f.actions, []);
+    assert.equal(j.requests.length, 0);
+  }
+});
+
+test('an actual first-read drop beside an uncertified generation is refused without a reread', async () => {
+  const reads = { count: 0 };
+  const j = judge();
+  const f = walker([], j);
+  f.deps.captureScreen = capturingReplies(
+    [
+      () => freshGenerationRequired(false, { normalizationDroppedNodes: 1 }),
+      () => ({ ...androidPresenceCapture().data }),
+    ],
+    reads,
+  );
+  const result = await runPlan(parsePlan('1. Tap the Open Pager QA button').blocks!, f.deps);
+  assert.equal(result.verdict, 'REFUSED', result.failure?.seen);
+  assert.equal((result as { code?: string }).code, 'NATIVE_SNAPSHOT_INCOMPLETE');
+  assert.equal(reads.count, 1);
+  assert.deepEqual(f.actions, []);
+  assert.equal(j.requests.length, 0);
 });
 
 test('a runner without the presence pass serves no QA read and is sent no snapshot', async () => {

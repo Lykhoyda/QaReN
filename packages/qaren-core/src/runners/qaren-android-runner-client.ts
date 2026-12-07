@@ -43,6 +43,7 @@ import {
   getCachedMetadata,
   getFreshRefTarget,
   type FlatNode,
+  type RefMapUpdateOutcome,
 } from '../fast-runner-ref-map.js';
 import { findFreePort } from './free-port.js';
 import { PlayProtectGuard } from './play-protect-guard.js';
@@ -2597,15 +2598,18 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
       keyboardVisible?: unknown;
       presenceCapture?: unknown;
       pointScale?: unknown;
+      requiresFreshGeneration?: unknown;
     };
     if (Array.isArray(data.nodes)) {
       if (qaReadOnly) admitQaSnapshotReply(admitted, data.snapshotGeneration, args.qaContext);
       const flat = mapRunnerNodesToFlat(data.nodes, qaReadOnly);
+      // A presence pass that could not certify its sampled leaves asks for a fresh generation instead.
+      const staleGeneration = presenceRequested && data.requiresFreshGeneration === true;
       const freshness = {
         ...(isNonNegativeSafeInteger(data.snapshotGeneration)
           ? { snapshotGeneration: data.snapshotGeneration }
           : {}),
-        ...(typeof data.keyboardVisible === 'boolean'
+        ...(!staleGeneration && typeof data.keyboardVisible === 'boolean'
           ? { keyboardVisible: data.keyboardVisible }
           : {}),
       };
@@ -2614,10 +2618,12 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
         presence && typeof presence === 'object' && 'pointScale' in presence
           ? presence.pointScale
           : undefined;
-      const outcome = updateRefMapFromFlat(flat, {
-        ...freshness,
-        pointScale: data.pointScale ?? presencePointScale,
-      });
+      const outcome: RefMapUpdateOutcome = staleGeneration
+        ? { applied: false, reason: 'snapshot-ref-freshness-unknown' }
+        : updateRefMapFromFlat(flat, {
+            ...freshness,
+            pointScale: data.pointScale ?? presencePointScale,
+          });
       const snapshotVerdict = buildSnapshotVerdict('qaren-android-runner', flat.length, outcome);
       const producerDropped = data.normalizationDroppedNodes;
       const dropped =

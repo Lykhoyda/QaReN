@@ -241,35 +241,36 @@ class PresenceRulesTest {
         assertFalse(PresenceRules.sameEnumeration(nodes, nodes.dropLast(1)))
     }
 
-    // AI-859: a sampled leaf binds its revalidation pair by platform source, not by index or label alone.
-    @Test fun aSampledLeafRevalidatesOnlyAgainstItsOwnSourceParentAndWholeProjection() {
+    // AI-859: a sampled leaf pairs with a later read by platform source, never by index or label alone.
+    @Test fun onlyAPositiveChangeToASampledSourceContradictsTheFirstTree() {
         val leafHandle = Any()
         val parentHandle = Any()
-        fun tree(
+        fun leaf(
             handle: Any? = leafHandle,
             parent: Any? = parentHandle,
             text: String = "Button presses 1",
             sampled: Boolean = true,
             drawingOrder: Int? = 0,
-        ) = assembled(raw(className = "android.widget.FrameLayout", viewId = null, children = listOf(
-            raw(className = QaHierarchy.REFRESHED_LEAF_CLASS, viewId = "count", text = text, drawingOrder = drawingOrder)
-                .copy(sampled = sampled, handle = handle, sampledParent = parent),
-            raw(viewId = "other"),
-        )))
-        val first = tree()
-        assertTrue(PresenceRules.sameSampledSources(first, tree()))
-        assertFalse("another source with the same label", PresenceRules.sameSampledSources(first, tree(handle = Any())))
-        assertFalse("the same leaf under another parent", PresenceRules.sameSampledSources(first, tree(parent = Any())))
-        assertFalse("a changed label", PresenceRules.sameSampledSources(first, tree(text = "Button presses 2")))
-        assertFalse("a changed draw order", PresenceRules.sameSampledSources(first, tree(drawingOrder = 1)))
-        assertFalse("a leaf no longer sampled", PresenceRules.sameSampledSources(first, tree(sampled = false)))
-        assertFalse("a leaf newly sampled", PresenceRules.sameSampledSources(tree(sampled = false), first))
-        assertTrue("unsampled trees bind nothing", PresenceRules.sameSampledSources(tree(sampled = false), tree(sampled = false)))
-        assertTrue("an unrelated trailing node can disappear", PresenceRules.sameSampledSources(first, first.dropLast(1)))
-        assertFalse("a shorter tree can lose the sampled leaf", PresenceRules.sameSampledSources(first, first.dropLast(2)))
-        assertFalse(
-            "a longer tree can replace the sampled leaf",
-            PresenceRules.sameSampledSources(first, tree(handle = Any()) + first.last()),
+        ) = raw(className = QaHierarchy.REFRESHED_LEAF_CLASS, viewId = "count", text = text, drawingOrder = drawingOrder)
+            .copy(sampled = sampled, handle = handle, sampledParent = parent)
+        fun tree(vararg children: QaHierarchy.RawNode) =
+            assembled(raw(className = "android.widget.FrameLayout", viewId = null, children = children.toList()))
+        val other = raw(viewId = "other")
+        val first = tree(leaf(), other)
+        assertFalse(PresenceRules.contradictsSampled(first, tree(leaf(), other)))
+        assertFalse("a shifted index alone", PresenceRules.contradictsSampled(first, tree(raw(viewId = "new"), leaf(), other)))
+        assertFalse("an unrelated node can disappear", PresenceRules.contradictsSampled(first, tree(leaf())))
+        assertFalse("unsampled trees bind nothing", PresenceRules.contradictsSampled(tree(leaf(sampled = false), other), tree(other)))
+        assertFalse("a leaf newly sampled", PresenceRules.contradictsSampled(tree(leaf(sampled = false), other), first))
+        assertTrue("a remount with the same label", PresenceRules.contradictsSampled(first, tree(leaf(handle = Any()), other)))
+        assertTrue("the same leaf under another parent", PresenceRules.contradictsSampled(first, tree(leaf(parent = Any()), other)))
+        assertTrue("one tick of the same leaf", PresenceRules.contradictsSampled(first, tree(leaf(text = "Button presses 2"), other)))
+        assertTrue("a changed draw order", PresenceRules.contradictsSampled(first, tree(leaf(drawingOrder = 1), other)))
+        assertTrue("a leaf no longer sampled", PresenceRules.contradictsSampled(first, tree(leaf(sampled = false), other)))
+        assertTrue("a lost sampled leaf", PresenceRules.contradictsSampled(first, tree(other)))
+        assertTrue(
+            "a tick still contradicts after a shift",
+            PresenceRules.contradictsSampled(first, tree(raw(viewId = "new"), leaf(text = "Button presses 2"), other)),
         )
     }
 }

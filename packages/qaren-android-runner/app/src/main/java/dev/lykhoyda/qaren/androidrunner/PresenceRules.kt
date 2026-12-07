@@ -140,20 +140,23 @@ object PresenceRules {
             a.enabled == b.enabled && a.selected == b.selected && a.secure == b.secure &&
             a.editable == b.editable && a.visibleToUser == b.visibleToUser && a.clickable == b.clickable
 
+    /** One leaf's whole projection, wherever it sits in its tree. */
+    fun sameProjection(a: QaNode, b: QaNode): Boolean =
+        a.copy(index = 0, depth = 0, parentIndex = null, windowId = null, source = null) ==
+            b.copy(index = 0, depth = 0, parentIndex = null, windowId = null, source = null)
+
     /**
-     * The same platform leaf and traversal parent must still occupy each sampled index with the
-     * same projection. An unrelated change in tree length does not excuse a lost sampled source.
+     * Whether a later read contradicts a sampled leaf of [first]: its platform source is gone, no longer
+     * sampled, under another traversal parent or projected differently. Leaves pair by source, never by
+     * index, so a shifted position alone contradicts nothing.
      */
-    fun sameSampledSources(first: List<QaNode>, second: List<QaNode>): Boolean =
-        (0 until maxOf(first.size, second.size)).all { i ->
-            val a = first.getOrNull(i)?.source
-            val b = second.getOrNull(i)?.source
-            when {
-                a?.sampled != true && b?.sampled != true -> true
-                a?.sampled != true || b?.sampled != true -> false
-                else -> a.handle == b.handle && a.sampledParent == b.sampledParent &&
-                    first[i].copy(source = null) == second[i].copy(source = null)
-            }
+    fun contradictsSampled(first: List<QaNode>, second: List<QaNode>): Boolean =
+        first.any { node ->
+            val source = node.source?.takeIf { it.sampled } ?: return@any false
+            val match = second.firstOrNull { source.handle != null && it.source?.handle == source.handle }
+                ?: return@any true
+            val again = match.source
+            again?.sampled != true || again.sampledParent != source.sampledParent || !sameProjection(node, match)
         }
 
     /** The revalidation: the same nodes with the same evidence and the same ancestry. */

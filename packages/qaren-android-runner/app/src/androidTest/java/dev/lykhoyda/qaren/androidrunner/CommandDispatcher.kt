@@ -498,12 +498,13 @@ class CommandDispatcher(
                 PresencePass(appPackage, generation, started, it, windows, assembled, exhausted,
                     sampleFailed = sampleFailed, allowance = allowance).run()
             }
-            // A contradicted sample invalidates the whole first tree: it is reported as dropped, never emitted.
-            val invalidated = presence?.invalidated == true
-            val complete = !invalidated && !sampleFailed && !exhausted && !assembled.truncated && assembled.droppedNodes == 0
+            // A contradicted sample withholds the first tree; either way the generation grants no authority.
+            val withheld = presence?.invalidated == true
+            val fresh = presence?.requiresFreshGeneration == true
+            val complete = !fresh && !sampleFailed && !exhausted && !assembled.truncated && assembled.droppedNodes == 0
             if (complete) publishBaseline(generation, assembled.nodes)
             val nodes = JSONArray()
-            if (!invalidated) {
+            if (!withheld) {
                 assembled.nodes.forEachIndexed { index, node ->
                     val json = qaNodeJson(node)
                     presence?.let { json.put("presence", it.node(index)) }
@@ -513,11 +514,11 @@ class CommandDispatcher(
             return JSONObject()
                 .put("nodes", nodes)
                 .put("truncated", assembled.truncated || exhausted)
-                .put("normalizationDroppedNodes", assembled.droppedNodes + if (invalidated) assembled.nodes.size else 0)
+                .put("normalizationDroppedNodes", assembled.droppedNodes)
                 .put("snapshotGeneration", generation)
-                .put("keyboardVisible", assembled.keyboardVisible)
                 .put("pointScale", instrumentation.targetContext.resources.displayMetrics.density.toDouble())
                 .apply {
+                    if (fresh) put("requiresFreshGeneration", true) else put("keyboardVisible", assembled.keyboardVisible)
                     val alertIndex = if (presence == null) assembled.appAlertWindowIndex else presence.appAlertWindowIndex()
                     if (complete) alertIndex?.let { put("appAlertWindowIndex", it) }
                     presence?.let { put("presenceCapture", it.capture()) }
@@ -609,12 +610,27 @@ class CommandDispatcher(
         private var observedAt: LongArray = LongArray(0)
         private var ended = started
 
-        // A sampled leaf failed or contradicted a later read: the first tree must not be published.
+        private val sampled = assembled.nodes.any { it.source?.sampled == true }
+        private val sampledWindows = assembled.nodes.filter { it.source?.sampled == true }.mapNotNull { it.windowId }.toSet()
+
+        // A later live read contradicted a sampled leaf: the first tree must not be published.
         var invalidated = false
             private set
 
+        // A sampled tree that this pass could not certify: the next read must be a fresh generation.
+        var requiresFreshGeneration = false
+            private set
+
         private fun invalidate(phase: String, reason: String) {
-            if (failure == null) invalidated = true
+            if (failure == null) {
+                invalidated = true
+                requiresFreshGeneration = true
+            }
+            fail(phase, reason)
+        }
+
+        private fun uncertified(phase: String, reason: String) {
+            if (failure == null && sampled) requiresFreshGeneration = true
             fail(phase, reason)
         }
 
@@ -659,10 +675,17 @@ class CommandDispatcher(
             }
             phase("final-eligibility") {
                 if (!expired("final-eligibility", "app-state")) {
-                    val again = QaHierarchy.front(liveWindows(), appPackage)
+                    val listed = liveWindows()
+                    val again = QaHierarchy.front(listed, appPackage)
                     val same = again is QaHierarchy.Front.App &&
                         again.windows.map { it.id } == windows.filter { it.root != null }.map { it.id }
-                    if (!same || !isPackageForeground(appPackage)) invalidate("final-eligibility", "ineligible")
+                    if (!same || !isPackageForeground(appPackage)) {
+                        if (sampledWindows.any { id -> listed.none { it.id == id } }) {
+                            invalidate("final-eligibility", "ineligible")
+                        } else {
+                            uncertified("final-eligibility", "ineligible")
+                        }
+                    }
                 }
             }
             phase("revalidation") {
@@ -670,14 +693,12 @@ class CommandDispatcher(
                     val handles = mutableListOf<AccessibilityNodeInfo>()
                     try {
                         val again = enumerateQa(appPackage, handles, allowance)
-                        if (again?.sampleFailed == true ||
-                            !PresenceRules.sameSampledSources(nodes, again?.assembled?.nodes.orEmpty())
-                        ) {
+                        if (again == null || again.exhausted || again.sampleFailed) {
+                            uncertified("revalidation", "enumeration-changed")
+                        } else if (PresenceRules.contradictsSampled(nodes, again.assembled.nodes)) {
                             invalidate("revalidation", "enumeration-changed")
-                        } else if (again == null || again.exhausted ||
-                            !PresenceRules.sameEnumeration(nodes, again.assembled.nodes)
-                        ) {
-                            fail("revalidation", "enumeration-changed")
+                        } else if (!PresenceRules.sameEnumeration(nodes, again.assembled.nodes)) {
+                            uncertified("revalidation", "enumeration-changed")
                         } else {
                             revalidatedAppAlert = QaHierarchy.confirmedAppAlertWindow(assembled, again.assembled)
                         }
@@ -697,13 +718,14 @@ class CommandDispatcher(
             val initial = nodes[index]
             val source = initial.source
             val handle = source?.handle as? AccessibilityNodeInfo ?: return null
-            val refreshed = try {
+            val refreshed: Boolean? = try {
                 handle.refresh() && (!source.sampled || stillBound(handle, source, initial.windowId))
             } catch (e: RuntimeException) {
-                false
+                null
             }
-            if (!refreshed) {
-                if (source.sampled) invalidate("observation", "read-unavailable")
+            if (refreshed != true) {
+                if (source.sampled && refreshed == null) uncertified("observation", "read-unavailable")
+                if (source.sampled && refreshed == false) invalidate("observation", "read-unavailable")
                 return null
             }
             val hit = PresenceRules.hit(nodes, index, windows)
@@ -713,8 +735,11 @@ class CommandDispatcher(
                 null
             }
             if (source.sampled) {
-                val before = initial.copy(index = 0, depth = 0, parentIndex = null, windowId = null, source = null)
-                if (before != reread?.copy(source = null)) invalidate("observation", "read-unavailable")
+                if (reread == null) {
+                    uncertified("observation", "read-unavailable")
+                } else if (!PresenceRules.sameProjection(initial, reread)) {
+                    invalidate("observation", "read-unavailable")
+                }
             }
             return PresenceRules.Live(hit, reread)
         }

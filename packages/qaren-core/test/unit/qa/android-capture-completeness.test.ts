@@ -652,19 +652,17 @@ test('a first-leg sample drop refuses a quoted Tap before its clickable twin is 
   assert.equal(judge.calls.length, 0);
 });
 
-test('an invalidated second presence leg after a clean ordinary read refuses a phrase Tap with no action', async () => {
-  const modes: string[] = [];
-  const clean = counterScreen(1);
-  const invalidated = qaSnapshot([], {
-    snapshotGeneration: 8,
-    normalizationDroppedNodes: clean.nodes.length,
+const withheldScreen = (generation: number) => {
+  const withheld: Record<string, unknown> = qaSnapshot([], {
+    snapshotGeneration: generation,
+    requiresFreshGeneration: true,
     presenceCapture: {
       version: 2,
       source: 'android-a11y-live',
       enumeration: 'app-windows',
-      captureId: 'android-capture-8',
+      captureId: `android-capture-${generation}`,
       appId: 'com.test',
-      generation: 8,
+      generation,
       startedUptimeMs: 100,
       endedUptimeMs: 200,
       complete: false,
@@ -673,22 +671,81 @@ test('an invalidated second presence leg after a clean ordinary read refuses a p
       diagnostics: { failure: { phase: 'revalidation', reason: 'enumeration-changed' } },
     },
   });
-  const judge = scriptedJudge(() => assert.fail('an invalidated capture must not ask Jev'));
+  delete withheld.keyboardVisible;
+  return withheld;
+};
+
+const presenceRead = async () =>
+  parseEnvelope(
+    await runAndroid({
+      command: 'snapshot',
+      deviceId: 'test-emulator',
+      bundleId: 'com.test',
+      qaReadOnly: true,
+      platformPresence: true,
+      presenceBudgetMs: 20_000,
+    }),
+  );
+
+test('a presence reply asking for a fresh generation publishes no refs and carries the retryable shape', async () => {
+  const replies: unknown[] = [counterScreen(1, { snapshotGeneration: 7 })];
+  _setFetchForTest(async (url) =>
+    String(url).endsWith('/health') ? health() : Response.json({ ok: true, data: replies.shift() }),
+  );
+  await presenceRead();
+  assert.equal(getCachedMetadata('@e3')?.label, 'Button presses 1');
+
+  const retained: Record<string, unknown> = counterScreen(0, {
+    ...withheldScreen(8),
+    nodes: counterScreen(0).nodes,
+  });
+  delete retained.keyboardVisible;
+  replies.push(retained, withheldScreen(9));
+  for (const [generation, nodes, reasons] of [
+    [8, 5, ['snapshot-ref-freshness-unknown']],
+    [9, 0, ['empty-capture', 'snapshot-ref-freshness-unknown']],
+  ] as const) {
+    const result = await presenceRead();
+    assert.equal(result.ok, true);
+    assert.equal(result.data.nodes.length, nodes);
+    assert.equal(result.data.snapshotGeneration, generation);
+    assert.equal(result.data.normalizationDroppedNodes, 0);
+    assert.equal(result.data.truncated, false);
+    assert.equal(Object.hasOwn(result.data, 'keyboardVisible'), false);
+    assert.equal(result.data.presenceCapture.complete, false);
+    assert.equal(result.data.presenceCapture.generation, generation);
+    assert.deepEqual(result.meta.snapshotVerdict, {
+      state: 'degraded',
+      source: 'qaren-android-runner',
+      nodeCount: nodes,
+      refMapUpdated: false,
+      reasons,
+    });
+    assert.equal(getCachedMetadata('@e3')?.label, 'Button presses 1');
+  }
+});
+
+test('a presence generation withheld on every read refuses a phrase Tap within the settle budget with no action', async () => {
+  const modes: string[] = [];
+  let presenceReads = 0;
+  const clean = counterScreen(1);
+  const judge = scriptedJudge(() => assert.fail('an uncertified capture must not ask Jev'));
   const f = walker([], judge);
   f.deps.captureScreen = async (options?: { platformPresence?: boolean }) => {
     const presence = options?.platformPresence === true;
     modes.push(presence ? 'presence' : 'ordinary');
-    _setFetchForTest(async (url) =>
-      String(url).endsWith('/health')
-        ? health()
-        : Response.json({ ok: true, data: presence ? invalidated : clean }),
-    );
+    _setFetchForTest(async (url) => {
+      if (String(url).endsWith('/health')) return health();
+      if (!presence) return Response.json({ ok: true, data: clean });
+      presenceReads += 1;
+      return Response.json({ ok: true, data: withheldScreen(7 + presenceReads) });
+    });
     let clock = 0;
     return captureScreen({
       appId: 'com.test',
       requirePrivateInputs: true,
       platformPresence: presence,
-      now: () => (clock += SETTLE_DEFAULT_BUDGET_MS),
+      now: () => (clock += 1_000),
       native: async (presenceBudgetMs) => {
         const result = parseEnvelope(
           await runAndroid({
@@ -714,6 +771,7 @@ test('an invalidated second presence leg after a clean ordinary read refuses a p
     f.deps,
   );
   assert.deepEqual(modes, ['ordinary', 'presence']);
+  assert.ok(presenceReads >= 2, `presence reads: ${presenceReads}`);
   assert.equal(result.verdict, 'REFUSED', result.failure?.seen);
   assert.equal((result as { code?: string }).code, 'NATIVE_SNAPSHOT_INCOMPLETE');
   assert.deepEqual(f.actions, []);
