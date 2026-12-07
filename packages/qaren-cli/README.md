@@ -1024,7 +1024,10 @@ facts in its receipt; dependency-cache cleanup does not inspect helpers.
 Before a native build claims its build lock, `check`, `pr` and `prepare` take
 an admission sample. A run that reuses its build takes no admission sample.
 Memory is constrained when
-pressure is `warning` or `critical`, or less than 4 GiB is available; load
+pressure is `warning` or `critical`, or less than 4 GiB is available. On
+macOS, when the kernel reports `normal` pressure, the build waits only while
+a readable sample shows 2 GiB or less available, and goes on when available
+memory is unreadable; Linux keeps the 4 GiB rule even at `normal`. Load
 alone never makes a run wait or refuse. A constrained host waits in the
 `host_wait` stage (code `memory_low` or `memory_critical`), polling every
 5 s with one 10-minute allowance per build admission, including probe time.
