@@ -1195,8 +1195,17 @@ Plans contain a `## QA` section, named `###` blocks, numbered actions and
 `✓` checks. See the executable
 [literal](../qaren-core/test/fixtures/plans/literal.md) and
 [phrase](../qaren-core/test/fixtures/plans/phrases.md) fixtures and the
-[parser](../qaren-core/src/qa/plan.ts) for accepted grammar. Quoted press and fill
-targets resolve observed labels or test IDs locally. A Fill also accepts an input's
+[parser](../qaren-core/src/qa/plan.ts) for accepted grammar.
+
+Check recognizes `Keyboard Enter` and `Keyboard Done` as standalone numbered
+steps, ignoring case. A plan containing either step refuses at preflight, before
+Check selects, boots, builds or installs anything on a device, with `CORE_REFUSED`
+carrying `KEYBOARD_ENTER_UNAVAILABLE` on Android or
+`KEYBOARD_PLATFORM_UNSUPPORTED` on iOS. No earlier step of the plan runs. Use a
+Tap on the app's own submit control in the plan. Any other numbered step that
+starts with the word `Keyboard` refuses `PLAN_UNPARSEABLE` at that line.
+
+Quoted press and fill targets resolve observed labels or test IDs locally. A Fill also accepts an input's
 React placeholder. For an unnamed positional input on iOS, dispatch uses one additional
 bounded React confirmation read to re-confirm that placeholder against the live tree
 and the sole native input of a complete snapshot. Its positional ref, native type

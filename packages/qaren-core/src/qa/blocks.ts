@@ -21,7 +21,7 @@ import {
 import { parseM7Header, serializeM7Header } from '../domain/reusable-action.js';
 import { atomicWriter } from '../domain/atomic-writer.js';
 import type { Block, Item } from './plan.js';
-import { normalizedSlug, parseStep, slugify } from './plan.js';
+import { normalizedSlug, parseKeyboardStep, parseStep, slugify } from './plan.js';
 import type { LedgerRow, Selector } from './ledger.js';
 import { type PrivateSet, matchPrivate, planLineBody, projectPlanLine } from './privacy.js';
 
@@ -45,6 +45,12 @@ export interface StoredBlock {
   steps: StoredStep[];
 }
 
+export function loginStepsAllowed(
+  steps: StoredStep[],
+): steps is (StoredStep & { kind: Exclude<StoredStep['kind'], 'keyboard-enter'> })[] {
+  return steps.every((step) => step.kind !== 'keyboard-enter');
+}
+
 export class BlockWriteError extends Error {
   constructor(
     readonly code: 'BLOCK_SLUG_COLLISION' | 'BLOCK_WRITE_REFUSED',
@@ -61,6 +67,10 @@ const selectorYaml = (selector: Selector): string =>
   selector.id !== undefined
     ? `{ id: ${quote(selector.id)} }`
     : `{ text: ${quote(selector.text!)} }`;
+
+const KEYBOARD_ENTER_MARKER = '# qaren: keyboard-enter';
+const RESERVED_KEYBOARD_MARKER = /^\s*#\s*qaren:\s*keyboard/i;
+const keyboardEnterComment = Symbol();
 
 function commandsFor(item: Item, selector: Selector | undefined, platform: BlockPlatform) {
   switch (item.kind) {
@@ -81,6 +91,8 @@ function commandsFor(item: Item, selector: Selector | undefined, platform: Block
       return [`- extendedWaitUntil: { visible: ${selectorYaml(selector!)}, timeout: 15000 }`];
     case 'back':
       return [platform === 'android' ? '- back' : '# qaren: back'];
+    case 'keyboard-enter':
+      return [KEYBOARD_ENTER_MARKER];
     case 'dialog':
       return [`# qaren: dialog ${item.action}`];
     case 'echo':
@@ -175,6 +187,8 @@ export function serializeBlock(
     '',
   ];
   for (const item of block.items) {
+    if (item.kind === 'keyboard-enter' && meta.platform !== 'android')
+      return { unsavable: 'a keyboard action requires an Android block' };
     let selector: Selector | undefined;
     if (needsSelector(item)) {
       const passed = rows.filter(
@@ -215,7 +229,7 @@ function selectorFrom(value: unknown): Selector | undefined {
   return undefined;
 }
 
-type Command = Record<string, unknown> | string;
+type Command = Record<string, unknown> | string | typeof keyboardEnterComment;
 
 function parseCommand(line: string): Command | undefined {
   let parsed: unknown;
@@ -241,11 +255,27 @@ function only(value: unknown, keys: string[]): Record<string, unknown> | undefin
 }
 
 // Map one item's commands back onto a stored step; anything not written by serializeBlock is invalid.
-function storedStep(raw: string, commands: Command[]): StoredStep | undefined {
+function storedStep(
+  raw: string,
+  commands: Command[],
+  platform: BlockPlatform,
+): StoredStep | undefined {
   const [first, second] = commands;
   const map = (command: Command | undefined, key: string): unknown =>
     command && typeof command === 'object' && key in command ? command[key] : undefined;
-  const declared = parseStep(planLineBody(raw));
+  const body = planLineBody(raw);
+  const keyboard = parseKeyboardStep(body);
+  if (keyboard || commands.includes(keyboardEnterComment)) {
+    return platform === 'android' &&
+      body !== raw &&
+      keyboard &&
+      'kind' in keyboard &&
+      commands.length === 1 &&
+      first === keyboardEnterComment
+      ? { raw, kind: 'keyboard-enter' }
+      : undefined;
+  }
+  const declared = parseStep(body);
   const echo =
     declared && !('refuse' in declared) && declared.kind === 'echo' ? declared : undefined;
   if (commands.length === 0) return echo ? undefined : { raw, kind: 'check' };
@@ -322,6 +352,12 @@ export function readBlock(text: string): StoredBlock | { invalid: string } {
   const rest = [...headerLines, ...bodyLines];
   const blank = rest.findIndex((line) => !line.trim());
   if (blank < 0) return { invalid: 'the header is not followed by a blank line' };
+  if (
+    [...topSection.split('\n'), ...rest.slice(0, blank)].some((line) =>
+      RESERVED_KEYBOARD_MARKER.test(line),
+    )
+  )
+    return { invalid: 'a keyboard action marker must follow its authored step' };
   let top: unknown;
   try {
     top = yaml.parse(topSection);
@@ -337,17 +373,24 @@ export function readBlock(text: string): StoredBlock | { invalid: string } {
     (header.platform !== 'ios' && header.platform !== 'android')
   )
     return { invalid: 'the header does not name an appId, plan, planHash and platform' };
+  const platform = header.platform;
   const steps: StoredStep[] = [];
   let open: { raw: string; commands: Command[] } | undefined;
   const close = (): boolean => {
     if (!open) return true;
-    const step = storedStep(open.raw, open.commands);
+    const step = storedStep(open.raw, open.commands, platform);
     if (!step) return false;
     steps.push(step);
     return true;
   };
   for (const line of rest.slice(blank + 1)) {
     if (!line.trim()) continue;
+    if (RESERVED_KEYBOARD_MARKER.test(line)) {
+      if (line !== KEYBOARD_ENTER_MARKER || !open)
+        return { invalid: 'unexpected keyboard action marker' };
+      open.commands.push(keyboardEnterComment);
+      continue;
+    }
     const marker = /^# qaren: (back|dialog (?:accept|dismiss)|echo [A-Z][A-Z0-9_]{0,31})$/.exec(
       line,
     );
@@ -370,7 +413,7 @@ export function readBlock(text: string): StoredBlock | { invalid: string } {
       appId,
       plan: header.plan,
       planHash: header.planHash,
-      platform: header.platform,
+      platform,
     },
     steps,
   };

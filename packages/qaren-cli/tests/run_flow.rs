@@ -4988,6 +4988,241 @@ fn a_walk_time_runner_down_refusal_carries_the_recovery_ladder_on_the_receipt() 
 }
 
 #[test]
+fn keyboard_refusal_carries_submit_control_advice_even_with_private_prose_withheld() {
+    for (code, message) in [
+        ("KEYBOARD_ENTER_UNAVAILABLE", "[private output withheld]"),
+        (
+            "KEYBOARD_PLATFORM_UNSUPPORTED",
+            "Keyboard Enter and Keyboard Done are unavailable. Tap the app's own submit control.",
+        ),
+    ] {
+        let (repo, app) = app_repo();
+        let mut mock = MockRunner::new();
+        script_preflight(&mut mock, &repo);
+        script_provision(&mut mock);
+        script_drift_status(&mut mock);
+        script_host_probe(&mut mock, UDID, hosts_absent());
+        let refusal = serde_json::json!({
+            "verdict": "REFUSED", "code": code, "message": message, "videoPublication": "unknown"
+        });
+        let stdout = format!(
+            "{}\n{}\n",
+            envelope(2, "row", &row(0, "step")),
+            envelope(3, "result", &refusal.to_string())
+        );
+        mock.expect_spawn_piped("walk.js", 9000, &stdout, Some(4));
+        script_core_identity(&mut mock);
+        script_teardown(&mut mock);
+
+        let receipt = run(&mut mock, &request(&repo, &app, 30));
+        assert_eq!(receipt.result, ReceiptResult::Refused, "{code}");
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(failure.code, FailureCode::CoreRefused, "{code}");
+        assert_eq!(failure.detail, format!("{code}: {message}"));
+        assert_eq!(failure.next_action, "Tap the app's own submit control.");
+        assert_eq!(receipt.cleanup["device_lease"], "removed", "{code}");
+        assert_eq!(mock.remaining(), 0, "{code}");
+    }
+}
+
+const KEYBOARD_REFUSAL_MESSAGE: &str =
+    "Keyboard Enter and Keyboard Done are unavailable. Tap the app's own submit control.";
+
+fn keyboard_preflight_refusal(code: &str, message: &str) -> CmdOutput {
+    CmdOutput {
+        exit_code: Some(4),
+        stdout: serde_json::json!({
+            "ok": false, "code": code, "message": message, "jev": probe_json()
+        })
+        .to_string(),
+        ..Default::default()
+    }
+}
+
+// Only the preflight children are scripted, so the first device, build or session call panics.
+fn script_keyboard_preflight(mock: &mut MockRunner, required: &[&str], refusal: CmdOutput) {
+    mock.environment
+        .insert("TYPESAFE_API_KEY".into(), TEST_KEY.into());
+    mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
+    mock.expect_run(
+        "walk.js --preflight-stdin",
+        CmdOutput::success(
+            &serde_json::json!({"ok":true,"inputProtocol":1,"requiredInputs":required}).to_string(),
+        ),
+    );
+    mock.expect_run("walk.js --preflight-stdin", refusal);
+}
+
+#[test]
+fn keyboard_steps_refuse_at_preflight_before_any_device_preparation() {
+    for (platform, code) in [
+        (Platform::Ios, "KEYBOARD_PLATFORM_UNSUPPORTED"),
+        (Platform::Android, "KEYBOARD_ENTER_UNAVAILABLE"),
+    ] {
+        for path in ["warm", "cold", "cold-restart", "installed-app", "strict-input"] {
+            if platform == Platform::Android && ["cold-restart", "installed-app"].contains(&path) {
+                continue;
+            }
+            let (repo, app) = app_repo();
+            let (mut req, mut mock) = if platform == Platform::Android {
+                (android_request(&repo, &app), android_mock())
+            } else {
+                (request(&repo, &app, 30), MockRunner::new())
+            };
+            match (platform, path) {
+                (Platform::Ios, "cold") => {
+                    req.device = Some(UDID.into());
+                    req.boot_device = true;
+                    req.shutdown_device_on_exit = true;
+                    req.fresh_install = true;
+                }
+                (Platform::Ios, "cold-restart") => {
+                    req.device = Some(UDID.into());
+                    req.restart_device = true;
+                    req.fresh_install = true;
+                }
+                (Platform::Android, "cold") => {
+                    req.device = Some("emulator-5554".into());
+                    req.fresh_install = true;
+                }
+                (_, "installed-app") => req.installed_app = true,
+                _ => {}
+            }
+            let required: &[&str] = if path == "strict-input" {
+                &["PIN"]
+            } else {
+                &[]
+            };
+            script_keyboard_preflight(
+                &mut mock,
+                required,
+                keyboard_preflight_refusal(code, KEYBOARD_REFUSAL_MESSAGE),
+            );
+            let inputs = std::sync::Arc::new(qaren::redact::InputValues::from_entries(
+                required
+                    .iter()
+                    .map(|name| (format!("QAREN_INPUT_{name}").into(), "synthetic-pin".into())),
+            ));
+            let receipt = qaren::redact::with_input_scope(inputs, || run(&mut mock, &req));
+
+            assert_eq!(receipt.result, ReceiptResult::Refused, "{code} {path}");
+            let failure = receipt.failure.as_ref().unwrap();
+            assert_eq!(failure.phase, "preflight", "{code} {path}");
+            assert_eq!(failure.code, FailureCode::CoreRefused, "{code} {path}");
+            assert_eq!(
+                failure.detail,
+                format!("{code}: {KEYBOARD_REFUSAL_MESSAGE}"),
+                "{path}"
+            );
+            assert_eq!(failure.next_action, "Tap the app's own submit control.");
+            assert_eq!(receipt.run_id, "none", "{code} {path}");
+            assert_eq!(receipt.preflight_jev.as_ref().map(|jev| jev.calls), Some(1));
+            assert_eq!(mock.remaining(), 0, "{code} {path}");
+            assert_eq!(mock.calls.len(), 3, "{code} {path}");
+            assert!(!repo.join(".locks").exists());
+            assert!(!repo.join("runs").exists());
+            assert!(!receipt.to_json().contains("synthetic-pin"));
+            let sent: serde_json::Value =
+                serde_json::from_slice(&mock.private_inputs[1]).unwrap();
+            assert_eq!(sent["phase"], "plan-preflight", "{code} {path}");
+            let name = if platform == Platform::Ios { "ios" } else { "android" };
+            assert_eq!(sent["platform"], name, "{code} {path}");
+            assert_eq!(
+                sent["quotedOnly"].as_bool(),
+                (path == "installed-app").then_some(true)
+            );
+            let expected = if path == "strict-input" {
+                serde_json::json!({"PIN": "synthetic-pin"})
+            } else {
+                serde_json::json!({})
+            };
+            assert_eq!(sent["inputs"], expected, "{code} {path}");
+        }
+    }
+}
+
+#[test]
+fn keyboard_preflight_refusals_need_the_platform_code_and_an_untimed_typed_reply() {
+    let valid = keyboard_preflight_refusal("KEYBOARD_ENTER_UNAVAILABLE", KEYBOARD_REFUSAL_MESSAGE);
+    let mut cases = vec![
+        (
+            Platform::Android,
+            keyboard_preflight_refusal("KEYBOARD_PLATFORM_UNSUPPORTED", KEYBOARD_REFUSAL_MESSAGE),
+        ),
+        (Platform::Ios, valid.clone()),
+        (
+            Platform::Android,
+            CmdOutput {
+                timed_out: true,
+                ..valid.clone()
+            },
+        ),
+        (
+            Platform::Android,
+            CmdOutput {
+                exit_code: Some(0),
+                ..valid.clone()
+            },
+        ),
+    ];
+    let fields: serde_json::Value = serde_json::from_str(&valid.stdout).unwrap();
+    for (field, value) in [
+        ("ok", Some(serde_json::json!(true))),
+        ("message", Some(serde_json::json!(7))),
+        ("message", None),
+        ("prepared", Some(serde_json::json!({"blocks": []}))),
+    ] {
+        let mut changed = fields.clone();
+        match value {
+            Some(value) => changed[field] = value,
+            None => drop(changed.as_object_mut().unwrap().remove(field)),
+        }
+        cases.push((
+            Platform::Android,
+            CmdOutput {
+                stdout: changed.to_string(),
+                ..valid.clone()
+            },
+        ));
+    }
+    for (platform, refusal) in cases {
+        let (repo, app) = app_repo();
+        let (req, mut mock) = if platform == Platform::Android {
+            (android_request(&repo, &app), android_mock())
+        } else {
+            (request(&repo, &app, 30), MockRunner::new())
+        };
+        script_keyboard_preflight(&mut mock, &[], refusal);
+        let receipt = run(&mut mock, &req);
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(failure.code, FailureCode::JevUnreachable, "{:?}", failure);
+        assert!(!failure.detail.contains("KEYBOARD_"), "{:?}", failure);
+        assert_eq!(mock.remaining(), 0);
+    }
+}
+
+#[test]
+fn a_preflight_keyboard_refusal_renders_only_the_cli_copy_for_its_code() {
+    let (repo, app) = app_repo();
+    let mut mock = android_mock();
+    script_keyboard_preflight(
+        &mut mock,
+        &[],
+        keyboard_preflight_refusal("KEYBOARD_ENTER_UNAVAILABLE", "synthetic-private-prose"),
+    );
+    let receipt = run(&mut mock, &android_request(&repo, &app));
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(failure.code, FailureCode::CoreRefused);
+    assert_eq!(
+        failure.detail,
+        format!("KEYBOARD_ENTER_UNAVAILABLE: {KEYBOARD_REFUSAL_MESSAGE}")
+    );
+    assert_eq!(failure.next_action, "Tap the app's own submit control.");
+    assert!(!receipt.to_json().contains("synthetic-private-prose"));
+    assert_eq!(mock.remaining(), 0);
+}
+
+#[test]
 fn an_unresolved_metro_group_retains_the_device_lease_for_cleanup() {
     let (repo, app) = app_repo();
     let mut mock = MockRunner::new();

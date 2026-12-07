@@ -1,10 +1,11 @@
 import { isAbsolute } from 'node:path';
-import { loadBlock, readBlock } from './blocks.js';
+import { loadBlock, loginStepsAllowed, readBlock } from './blocks.js';
 import { collectInputInventory, planDiagnostics, planHash, type RefusedLine } from './plan.js';
 import { RunInputs, withInputs } from './inputs.js';
 import { ObservedPrivacy } from './privacy.js';
 import { isRecord, type Judge } from './questions.js';
 import { preflightPlan } from './preflight.js';
+import { keyboardEnterRefusal, planHasKeyboardEnter } from './keyboard-enter.js';
 
 export interface LoginSnapshot {
   slug: string;
@@ -25,7 +26,12 @@ export function eligibleLogin(
 ): LoginSnapshot {
   if (content !== null) {
     const stored = readBlock(content);
-    if ('invalid' in stored || stored.header.appId !== appId || stored.header.platform !== platform)
+    if (
+      'invalid' in stored ||
+      stored.header.appId !== appId ||
+      stored.header.platform !== platform ||
+      !loginStepsAllowed(stored.steps)
+    )
       content = null;
   }
   return { slug, content };
@@ -111,9 +117,10 @@ async function inputPreflight(value: unknown, judge: Judge): Promise<object> {
     value.v !== 1 ||
     typeof value.plan !== 'string' ||
     typeof value.appId !== 'string' ||
-    !['ios', 'android'].includes(String(value.platform))
+    (value.platform !== 'ios' && value.platform !== 'android')
   )
     throw invalid();
+  const platform = value.platform;
   if (value.phase === 'input-inventory') {
     let loginSnapshot: LoginSnapshot | undefined;
     if (value.login !== undefined) {
@@ -129,22 +136,12 @@ async function inputPreflight(value: unknown, judge: Judge): Promise<object> {
         typeof source.appRoot === 'string' &&
         isAbsolute(source.appRoot)
       )
-        loginSnapshot = ownedLogin(
-          value.login.slug,
-          source.appRoot,
-          value.appId,
-          String(value.platform),
-        );
+        loginSnapshot = ownedLogin(value.login.slug, source.appRoot, value.appId, platform);
       else if (
         source.kind === 'git' &&
         (source.content === null || typeof source.content === 'string')
       )
-        loginSnapshot = eligibleLogin(
-          value.login.slug,
-          source.content,
-          value.appId,
-          String(value.platform),
-        );
+        loginSnapshot = eligibleLogin(value.login.slug, source.content, value.appId, platform);
       else throw invalid();
     }
     return {
@@ -165,7 +162,7 @@ async function inputPreflight(value: unknown, judge: Judge): Promise<object> {
       Object.keys(snap).sort().join(',') !== 'content,slug'
     )
       throw invalid();
-    loginSnapshot = eligibleLogin(snap.slug, snap.content, value.appId, String(value.platform));
+    loginSnapshot = eligibleLogin(snap.slug, snap.content, value.appId, platform);
     if (loginSnapshot.content !== snap.content) throw invalid();
   }
   const inventory = inputInventory(value.plan, loginSnapshot);
@@ -180,12 +177,11 @@ async function inputPreflight(value: unknown, judge: Judge): Promise<object> {
     assertLoginPolicy(loginSnapshot, inputs);
     inputs.assertHashSafe(value.appId as string);
     if (loginSnapshot?.content) inputs.assertHashSafe(loginSnapshot.content);
-    return {
-      ...(await preflightPlan(value.plan as string, judge, {
-        quotedOnly: value.quotedOnly === true,
-      })),
-      inputProtocol: 1,
-      ...inventory,
-    };
+    const result = await preflightPlan(value.plan as string, judge, {
+      quotedOnly: value.quotedOnly === true,
+    });
+    if (result.ok && planHasKeyboardEnter(result.prepared.blocks))
+      return { ok: false, ...keyboardEnterRefusal(platform), jev: result.jev };
+    return { ...result, inputProtocol: 1, ...inventory };
   });
 }

@@ -4629,6 +4629,24 @@ fn input_inventory(
     Ok(value)
 }
 
+const KEYBOARD_REFUSAL: &str =
+    "Keyboard Enter and Keyboard Done are unavailable. Tap the app's own submit control.";
+
+fn keyboard_refusal_code(value: &Value, platform: Platform) -> Option<&'static str> {
+    let code = match platform {
+        Platform::Ios => "KEYBOARD_PLATFORM_UNSUPPORTED",
+        Platform::Android => "KEYBOARD_ENTER_UNAVAILABLE",
+    };
+    let fields = value.as_object()?;
+    (fields.get("ok") == Some(&Value::Bool(false))
+        && fields.get("code").and_then(Value::as_str) == Some(code)
+        && fields.get("message").is_some_and(Value::is_string)
+        && fields
+            .keys()
+            .all(|key| ["ok", "code", "message", "jev"].contains(&key.as_str())))
+    .then_some(code)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn preflight_inputs(
     runner: &mut dyn Runner,
@@ -4741,6 +4759,15 @@ fn preflight_inputs(
                 )
             },
         ),
+        (Some(4), _) if !output.timed_out() => Err(keyboard_refusal_code(&value, platform)
+            .map_or_else(unavailable, |code| {
+                Failure::new(
+                    "preflight",
+                    FailureCode::CoreRefused,
+                    format!("{code}: {KEYBOARD_REFUSAL}"),
+                    Failure::core_refusal_next_action(code),
+                )
+            })),
         _ => Err(unavailable()),
     }
 }

@@ -1,4 +1,5 @@
 import { dismissAndroidKeyboardForQa } from './android-ime.js';
+import { keyboardEnterRefusal, planHasKeyboardEnter } from './keyboard-enter.js';
 import type { Screen } from './screen.js';
 import { routeWalkDiagnostic } from './diagnostics.js';
 import { androidStartGate } from './android-start-gate.js';
@@ -1558,6 +1559,10 @@ export async function mainRequest(
     () => process.ppid,
     () => halt('the qaren CLI exited'),
   );
+  if (planHasKeyboardEnter(blocks)) {
+    const { code, message } = keyboardEnterRefusal(request.platform);
+    return refuse(code, message);
+  }
   let opened: Session;
   let inFlight: number | undefined;
   const failureFront = async (itemRemainingMs = Infinity) => {
