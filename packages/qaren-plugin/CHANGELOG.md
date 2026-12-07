@@ -1,5 +1,24 @@
 # qaren
 
+## 2.5.1
+
+### Patch Changes
+
+- 559c287: Name a proven Android app alert on a terminal quoted Wait miss.
+- 176c81b: Reuse a verified Android build after a fresh install or a switch between an emulator and a phone with the same ABI. When only the ABI changes, compile incrementally in a proven generated native directory.
+- 38ba176: Rename the Android runner apps to `dev.lykhoyda.qaren.androidrunner` (QaReN Android Runner) and `dev.lykhoyda.qaren.androidrunner.test` (QaReN Android Runner Tests). Runs install, reuse, stop and clean up the renamed pair as before.
+- 66f0d4b: Name a proven Android front window when it interrupts a check. Keep the existing no-replay advice for actions that may have taken effect.
+- 756a9c2: `qaren doctor` now warns about seven more leftover `RN_*` switches that the screen layer still reads from the shell and that can change a run: `RN_ANDROID_RUNNER`, `RN_AUTO_RELAUNCH_ON_DETACH`, `RN_CDP_DISCOVERY_PORTS`, `RN_FAST_RUNNER_TEST_FAULT`, `RN_IOS_FOREIGN_GUARD`, `RN_QUIESCENCE_BYPASS` and `RN_SELF_HEAL`. The documented settings `RN_KEYBOARD_GUARD`, `RN_SETTLE`, `RN_RUNNER_BUILD` and `RN_FAST_RUNNER_READY_TIMEOUT_MS` do not warn. Three switches that nothing documented or set are no longer read: `RN_PICKER_PROBE_BUDGET_MS`, `RN_PREFERRED_PLATFORM` and `RN_FORCE_NETWORK_HOOK`. The warning about a competing Android UI driver no longer advises setting `RN_ANDROID_RUNNER=0`, which only refuses the run. Unused code leaves the package with this release: fifteen screen-layer source files that no entry loaded, fifteen unused exports, the Rust plan engine that no command called, and the `QAREN_METRO_PORT` variable that nothing read.
+- 756a9c2: A pixel-eligible Tap takes one full screen read around its comparison screenshot, where it took two: the screenshot now follows the read that found the target, and the read after it still checks the target's frame and scale and carries the press. When that read shows that the target moved or that private content appeared, the screenshot has already been taken; it is discarded and gives no pixel proof. On iOS, a presence read for a check or an unquoted target asks the runner for its health once, not twice; the calibration analyzer now expects one readiness probe per capture and rejects timing logs recorded before this change.
+- 756a9c2: The iOS runner waits only what is left of its quiet window before a gesture. It used to sleep a fixed 200 ms after any snapshot and a fixed 250 ms after activating the app, whatever time had already passed. It now counts each window from the moment it began and waits for the one that ends last, so a gesture that arrives after the window has passed is not delayed. No window is longer than before. The change reaches users with the next released runner build.
+- d682a13: Explain when keyboard cover is the sole reason an Android quoted Wait or literal check missed. Preserve the existing read, recovery, and replay behavior.
+- f03218b: Record peak host load, memory pressure and swap growth during finite native
+  builds. Apply the machine build slot, process tracking and configured build
+  priority when Android regenerates its native directory with `expo prebuild --clean`.
+- 4969fb9: Give quoted Tap target conflicts a unique-testID next action and report proven static captions in target diagnostics.
+- 756a9c2: Refusal messages from the screen layer no longer tell the reader to call tools that QaReN 2.0 does not have, or to reopen a device session. Each now names a remedy that exists: re-run, read the screen again, or update or reinstall the plugin when a re-run cannot rebuild a stale runner. The remedies name no command, because `qaren check` and `qaren pr` show the same messages. The pinned-engine diagnostics no longer name a `qaren doctor` flag that does not exist. Error codes are unchanged, with one exception: an Android runner start that a Play Protect prompt blocks is reported as `ANDROID_PLAY_PROTECT_PROMPT` from every start path, where one path reported `RN_ANDROID_RUNNER_DOWN`.
+- 756a9c2: `qaren watch` no longer ends its verdict line with "cleanup clean" when cleanup failed. The end event and the viewer now share one list of cleanup step names, which gains the four that teardown reports and the list lacked: `android_runner_packages`, `usb_device_claim`, `build_slot` and `deps_cache`. A held step keeps the word `held` in the `--json` snapshot. The verdict also reads as unclean whenever the run's own Cleanup stage failed, so a step name the list does not know cannot produce a clean verdict.
+
 ## 2.5.0
 
 ### Minor Changes
