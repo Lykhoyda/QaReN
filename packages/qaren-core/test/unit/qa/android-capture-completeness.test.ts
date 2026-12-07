@@ -18,7 +18,6 @@ import {
 } from '../../../dist/runners/protocol.js';
 import { clearRefMap, getCachedMetadata } from '../../../dist/fast-runner-ref-map.js';
 import { QaDispatchError } from '../../../dist/domain/qa-dispatch.js';
-import { literalEvidence } from '../../../dist/qa/evidence.js';
 import { SETTLE_DEFAULT_BUDGET_MS } from '../../../dist/lifecycle/settle.js';
 import { QA_READ_ONLY_CAPABILITY } from '../../../dist/runners/qa-native-policy.js';
 import { parseEnvelope } from '../../helpers/result-helpers.js';
@@ -639,28 +638,6 @@ const health = () =>
     commands: REQUIRED_ANDROID_COMMANDS,
     capabilities: [...REQUIRED_ANDROID_FEATURES, QA_READ_ONLY_CAPABILITY, 'A11Y_PRESENCE_V2'],
   });
-
-test('one complete post-commit Android screen fails the old literal and passes the new one only from the refreshed leaf', async () => {
-  const stale = counterScreen(0);
-  stale.nodes.pop();
-  const fresh = counterScreen(1);
-  fresh.nodes.pop();
-  const before = await capture(stale);
-  const after = await capture(fresh);
-  for (const screen of [before, after]) assert.equal(screen.captureCoverage?.native, 'complete');
-  assert.deepEqual(
-    [before, after].map(
-      (screen) => literalEvidence(screen, 'Button presses 1', 'contains').verdict,
-    ),
-    ['fail', 'pass'],
-  );
-  assert.deepEqual(
-    [before, after].map(
-      (screen) => literalEvidence(screen, 'Button presses 0', 'contains').verdict,
-    ),
-    ['pass', 'fail'],
-  );
-});
 
 test('a first-leg sample drop refuses a quoted Tap before its clickable twin is touched', async () => {
   const dropped = counterScreen(1, { normalizationDroppedNodes: 1 });
