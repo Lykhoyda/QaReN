@@ -89,7 +89,7 @@ applicable or its subject was not assessed, as explained in the row's detail.
 | `source-checkout` | From a QaReN checkout: its source version (`<version>-dev.<commit>`) matches this binary |
 | `config` | `.qaren/config.yaml` (or `--config`) loads and validates; a file it cannot see (including a missing one) is skipped; a failing row gives the code and, for the stated parse faults and value rules of the [configuration refusal contract](#check-a-plan), the statement and next step; it never prints a value from the file |
 | `login` | For each configured platform, checks a saved login block and its first-screen marker, or suggests a likely saved sign-in block |
-| `saved-blocks` | Distinguishes a primary checkout, a linked worktree with a committed or uncommitted local corpus, and an approved link to the main copy; warns if a linked worktree has no supported shared corpus |
+| `saved-blocks` | Reports a primary checkout; in a linked worktree, warns about an unsupported corpus path even without a valid app config, skips when there is no corpus or no valid app config, and otherwise distinguishes a committed or uncommitted local corpus from an approved link to the main copy |
 | `ios-lane` | Only with `--device <simulator-UUID>`: read-only check of that simulator against the [warm-lane contract](#warm-lane) |
 | `ios-simulator-log` | Reports the [simulator system-log policy](#ios-admission-and-cleanup); this policy row does not inspect or clear a log |
 | `raw-logs` | Reports the process-log policy (see **Process logs** under [iOS admission and cleanup](#ios-admission-and-cleanup)); this policy row does not inspect any log |
