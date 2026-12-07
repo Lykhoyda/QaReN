@@ -29,11 +29,12 @@ The package cut, literal `qaren check`, Jev seam, Phase 4 blocks, and PR run/pub
   `packages/qaren-android-runner/` (package `qaren-android-runner`): native
   runner sources.
 - `apps/docs-site/` (package `qaren-docs`): standalone Bun documentation site, outside the Yarn workspace.
-- Engineering processes, plans, stories, audits and research live in the
-  workspace [`docs/`](https://github.com/Lykhoyda/qaren-workspace/tree/main/docs/);
-  never add a top-level `docs/` tree here. Captain-approved architecture records
-  belong in [Anton Factory `architect-docs`](https://github.com/Lykhoyda/anton-factory/tree/main/architect-docs/);
-  link to either owner instead of copying.
+- Engineering processes, audits and research live in the workspace
+  [`docs/`](https://github.com/Lykhoyda/qaren-workspace/tree/main/docs/). Approved
+  architecture plans, story records and ADRs live in
+  [`qaren-factory/architect`](https://github.com/Lykhoyda/qaren-factory/tree/main/architect)
+  (requires repository access). Link to the owning repository instead of copying;
+  never add a top-level `docs/` tree here.
 
 ## Editing Rules
 
@@ -76,6 +77,15 @@ The package cut, literal `qaren check`, Jev seam, Phase 4 blocks, and PR run/pub
   there. Prove "is X bundled?" with Metro's dev registry
   (`globalThis.__r.getModules()`, per-module `verboseName`) or fiber/render
   evidence, bounded and fail-closed.
+
+## Product reliability
+
+- QaReN must reach the app and give a verdict about the app. Failures along the
+  way that are not caused by the app's behavior or the plan belong to QaReN.
+- Prevent in preflight, recover automatically within bounds on owned resources,
+  or refuse early with the real cause and a next step. Always account for cleanup.
+- Read [QaReN reliability](.agents/skills/qaren-reliability/SKILL.md) for product
+  rules and [QaReN device runs](.agents/skills/qaren-device-run/SKILL.md) for refusals and cleanup.
 
 ## Architecture Rules
 
@@ -187,6 +197,7 @@ Suite records and redacted logs live in `native-suites/<run-id>` under the [QaRe
 
 ## Branches, CI And Release
 
+- Branch from `develop` and open ordinary pull requests against `develop`, not `main`.
 - `main` is protected and its only required check is `Build & Test`
   (`ci.yml`), which now requires `cargo-test` as well. Nothing reaches `main`
   except a PR carrying that check green.
