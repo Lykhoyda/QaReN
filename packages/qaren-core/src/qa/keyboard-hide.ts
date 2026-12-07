@@ -18,7 +18,7 @@ import {
   type NativeOutcome,
 } from '../domain/keyboard-hide.js';
 import type { QaDispatchContext, UncertainReason } from '../domain/qa-dispatch.js';
-import { appAlertProven, hideOverlayClear } from './capture.js';
+import { appAlertProven, hideOverlayClear, hideWindowId } from './capture.js';
 import { type Screen, isKeyboardElement } from './screen.js';
 import { type ObservationTiming, observationUsable } from './timing.js';
 
@@ -52,7 +52,7 @@ export interface NativeRequest<A> {
 export interface KeyboardHideAdapter<A = unknown> {
   admit(budgetMs: number): Promise<HideAdmission<A>>;
   appProcess(budgetMs: number): Promise<number | undefined>;
-  state(authority: A, budgetMs: number): Promise<HideRead>;
+  state(authority: A, budgetMs: number, windowId: number): Promise<HideRead>;
   runtimeWorld(screen: Screen): number | undefined;
   blur(request: BlurRequest<A>): Promise<BlurOutcome>;
   native(request: NativeRequest<A>): Promise<NativeOutcome>;
@@ -195,9 +195,11 @@ export async function runKeyboardHideLine<A>(port: HideLinePort<A>): Promise<Hid
     settle(until);
     const veto = sampleVeto(observation.screen);
     if (veto) throw veto;
+    const windowId = hideWindowId(observation.screen);
+    if (windowId === undefined) throw new HideStop(KEYBOARD_HIDE_UNAVAILABLE, 'capture');
     let read: HideRead;
     try {
-      read = await adapter.state(pinned, remaining(until));
+      read = await adapter.state(pinned, remaining(until), windowId);
     } catch (error) {
       if (fatal(error) || error instanceof HideStop) throw error;
       read = hideReadFailure(KEYBOARD_HIDE_UNAVAILABLE);

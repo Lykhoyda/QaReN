@@ -1024,6 +1024,7 @@ export async function openSession(
         truncated: data.truncated,
         normalizationDroppedNodes: data.normalizationDroppedNodes,
         appAlertWindowIndex: data.appAlertWindowIndex,
+        focusedWindowId: data.focusedWindowId,
         snapshotVerdict: meta?.snapshotVerdict,
         systemModal: meta?.systemModal,
         snapshotDiagnostics: data.snapshotDiagnostics,
@@ -1311,12 +1312,11 @@ export async function openSession(
       currentLine = start.line;
       emitStart(start);
     },
-    ...(platform === 'android'
+    ...(platform === 'android' && !installed
       ? {
           keyboardHide: androidKeyboardHideAdapter({
             appId,
             deviceId: target.deviceId,
-            installed,
             helperWorld: cdp,
             runtimeWorld: (screen) => androidImeWorld.get(screen),
             appProcess: androidAppProcessId,
@@ -1672,7 +1672,7 @@ export async function mainRequest(
           release,
         );
     }
-    return refuse(code, message, undefined, error instanceof HandlerError ? error.meta : undefined);
+    return refuse(code, message, release, error instanceof HandlerError ? error.meta : undefined);
   }
   if (stop.stopping)
     return refuse('RUN_CANCELLED', 'the run was cancelled before the walk started', () =>

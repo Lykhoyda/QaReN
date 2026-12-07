@@ -5764,7 +5764,6 @@ mod uncertain_reason_tests {
         );
     }
 
-    // A guard: it passes on the base. The receipt's cleanup rules treat this failure as they do today.
     #[test]
     fn keyboard_hide_uncertain_words_name_hide_not_a_tap() {
         let none = Path::new("/nonexistent-qaren-runs");
@@ -5815,6 +5814,7 @@ mod uncertain_reason_tests {
         );
     }
 
+    // A guard: it passes on the base. The receipt's cleanup rules treat this failure as they do today.
     #[test]
     fn l5_cleanup_and_runner_recovery_treat_the_failure_as_before() {
         let mut record = record("check-1", "ios");

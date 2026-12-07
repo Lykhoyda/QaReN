@@ -71,6 +71,11 @@ interface Device {
   // A capture that disagrees with the window inventory.
   screenKeyboard?: boolean;
   ime?: 'unknown';
+  // The runner's corroborated state turns unknown once the blur ran: window list and system disagree.
+  imeUnknownAfterBlur?: boolean;
+  // The app's focused top window; a same-app alert taking focus moves it after a screen read.
+  focusedWindow?: number;
+  focusMoves?: 'first-read' | 'after-blur';
   pids: number[];
   blur: Blur;
   hide: HideReply;
@@ -157,9 +162,20 @@ function install(d: Device): void {
       return Response.json(healthBody(d));
     }
     const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-    const ime = d.ime ?? (d.keyboard ? 'shown' : 'absent');
+    const ime =
+      d.ime ??
+      (d.imeUnknownAfterBlur && d.log.includes('blur') ? 'unknown' : undefined) ??
+      (d.keyboard ? 'shown' : 'absent');
     if (body.command === 'qaKeyboardState') {
       d.log.push('state');
+      if (body.windowId !== (d.focusedWindow ?? 1)) {
+        const refusal = {
+          ok: false,
+          error: { code: 'ACTION_CONTEXT_CHANGED', message: 'window changed', mutation: 'none' },
+        };
+        d.journal.set(String(body.commandId), { state: 'failed', result: refusal });
+        return Response.json(refusal);
+      }
       if (d.shiftAtState && d.log.filter((entry) => entry === 'state').length === d.shiftAtState.at)
         d.shift = (d.shift ?? 0) + d.shiftAtState.ms;
       assert.equal(body.qaReadOnly, true);
@@ -322,7 +338,6 @@ async function run(
   d: DeviceWithCancel,
   options: {
     platform?: 'ios' | 'android';
-    installed?: boolean;
     title?: () => string;
     plan?: string;
     store?: BlockStore;
@@ -384,6 +399,7 @@ async function run(
     if (d.closesAtCapture !== undefined && captures >= d.closesAtCapture) d.keyboard = false;
     const overlay = d.overlay && captures >= d.overlay.from ? d.overlay.kind : undefined;
     const keyboard = d.screenKeyboard ?? d.keyboard;
+    const focusedWindowId = d.focusedWindow ?? 1;
     let samples = 0;
     const screen = await captureScreen({
       appId: APP,
@@ -404,7 +420,10 @@ async function run(
               reasons: ['empty-capture'],
             },
           };
-        return raw(keyboard, options.title?.() ?? 'Profile', overlay, d.doneButton);
+        return {
+          ...raw(keyboard, options.title?.() ?? 'Profile', overlay, d.doneButton),
+          focusedWindowId,
+        };
       },
       react: async () => {
         if (d.react === 'lost' && d.log.includes('blur'))
@@ -420,6 +439,11 @@ async function run(
       },
     });
     if (d.world) worlds.set(screen, 1);
+    if (
+      (d.focusMoves === 'first-read' && captures === 1) ||
+      (d.focusMoves === 'after-blur' && d.log.includes('blur'))
+    )
+      d.focusedWindow = 5;
     return screen;
   };
   let sends = 0;
@@ -452,7 +476,6 @@ async function run(
     fixture.deps.keyboardHide = androidKeyboardHideAdapter({
       appId: APP,
       deviceId: DEVICE,
-      installed: options.installed === true,
       helperWorld,
       runtimeWorld: (screen: Screen) => worlds.get(screen),
       appProcess: async (appId: string, deviceId: string) => {
@@ -818,8 +841,8 @@ test('a blur that was never sent refuses with nothing sent and no native fallbac
   assert.equal(outcome.sends, 0);
 });
 
-test('an installed build has no runtime route; the native route acts once', async () => {
-  const outcome = await run(device(), { installed: true });
+test('a session without an admitted runtime world uses the native route once', async () => {
+  const outcome = await run(device({ world: false }));
   assert.equal(outcome.verdict, 'PASS', JSON.stringify(outcome));
   assert.ok(!outcome.log.includes('world'));
   assert.equal(outcome.log.filter((entry) => entry === 'hide').length, 1);
@@ -892,6 +915,59 @@ test('a capture that contradicts the focused keyboard state refuses with nothing
   assert.equal(unknown.sends, 0);
 });
 
+test('a same-app alert that takes focus between a screen read and its state read refuses before any send', async () => {
+  const outcome = await run(device({ focusMoves: 'first-read' }));
+  assert.equal(outcome.verdict, 'REFUSED', JSON.stringify(outcome));
+  assert.equal(outcome.code, 'ACTION_CONTEXT_CHANGED');
+  assert.equal(outcome.sends, 0);
+});
+
+test('a same-app alert that takes focus after the blur leaves the outcome uncertain, never a pass', async () => {
+  const outcome = await run(device({ focusMoves: 'after-blur' }));
+  assert.equal(outcome.verdict, 'FAIL', JSON.stringify(outcome));
+  assert.match(outcome.seen ?? '', /^ACTION_OUTCOME_UNCERTAIN: /);
+  assert.equal(outcome.subreason, 'context-unverified');
+  assert.equal(outcome.sends, 1);
+});
+
+test('a keyboard state the system input method does not corroborate after the blur never passes', async () => {
+  const outcome = await run(device({ imeUnknownAfterBlur: true }));
+  assert.equal(outcome.verdict, 'FAIL', JSON.stringify(outcome));
+  assert.match(outcome.seen ?? '', /^ACTION_OUTCOME_UNCERTAIN: /);
+  assert.equal(outcome.sends, 1);
+});
+
+test('the generic runner entry refuses both keyboard verbs before any request', async () => {
+  const d = device();
+  install(d);
+  for (const command of ['qaKeyboardState', 'qaKeyboardHide']) {
+    const result = await runAndroid({
+      command: command as never,
+      qaReadOnly: command === 'qaKeyboardState',
+      deviceId: DEVICE,
+      bundleId: APP,
+    });
+    const envelope = JSON.parse(result.content[0]!.text) as { ok: boolean; code?: string };
+    assert.equal(result.isError, true);
+    assert.deepEqual([envelope.ok, envelope.code], [false, 'INVALID_ARGUMENT']);
+  }
+  assert.deepEqual(d.log, []);
+});
+
+test('a keyboard state read without the screen read window identity never reaches the runner', async () => {
+  const d = device();
+  install(d);
+  const admission = await admitAndroidKeyboard(APP, DEVICE);
+  assert.ok(admission.ok);
+  for (const windowId of [Number.NaN, 1.5, Number.MAX_SAFE_INTEGER + 1])
+    assert.deepEqual(await androidKeyboardState(admission.authority, 2000, windowId), {
+      kind: 'failure',
+      code: 'KEYBOARD_HIDE_UNAVAILABLE',
+      mutation: 'none',
+    });
+  assert.equal(d.log.includes('state'), false);
+});
+
 test('run cancellation keeps precedence over every Hide outcome', async () => {
   await assert.rejects(
     run(device({ cancelAfter: 'state' })),
@@ -926,7 +1002,7 @@ test('a failed journal entry holding success data never attests absence', async 
   });
   const admission = await admitAndroidKeyboard(APP, DEVICE);
   assert.ok(admission.ok);
-  const read = await androidKeyboardState(admission.authority, 2000);
+  const read = await androidKeyboardState(admission.authority, 2000, 1);
   assert.deepEqual(read, { kind: 'failure', code: 'KEYBOARD_HIDE_UNAVAILABLE', mutation: 'none' });
   assert.deepEqual(d.log, ['health', 'health', 'qaKeyboardState', 'status']);
 });
@@ -962,7 +1038,7 @@ test('protocol stamps on a keyboard reply and its status shell are integers in r
   });
   const admission = await admitAndroidKeyboard(APP, DEVICE);
   assert.ok(admission.ok);
-  assert.deepEqual(await androidKeyboardState(admission.authority, 2000), {
+  assert.deepEqual(await androidKeyboardState(admission.authority, 2000, 1), {
     kind: 'failure',
     code: 'KEYBOARD_HIDE_UNAVAILABLE',
     mutation: 'none',
@@ -1109,7 +1185,7 @@ test('a status shell must say ok: true before its journal entry can attest a key
     });
     const admission = await admitAndroidKeyboard(APP, DEVICE);
     assert.ok(admission.ok);
-    assert.deepEqual(await androidKeyboardState(admission.authority, 2000), {
+    assert.deepEqual(await androidKeyboardState(admission.authority, 2000, 1), {
       kind: 'failure',
       code: 'KEYBOARD_HIDE_UNAVAILABLE',
       mutation: 'none',
@@ -1209,11 +1285,11 @@ test('a runner advertising a fractional protocol version is not the matching pai
 });
 
 test('a native refusal for a changed app context keeps its own code', async () => {
-  const outcome = await run(device({ hide: 'context' }), { installed: true });
+  const outcome = await run(device({ world: false, hide: 'context' }));
   assert.equal(outcome.verdict, 'REFUSED', JSON.stringify(outcome));
   assert.equal(outcome.code, 'ACTION_CONTEXT_CHANGED');
   assert.equal(outcome.cause, 'keyboard_hide');
-  const unqualified = await run(device({ hide: 'refused' }), { installed: true });
+  const unqualified = await run(device({ world: false, hide: 'refused' }));
   assert.equal(unqualified.code, 'KEYBOARD_HIDE_UNAVAILABLE');
 });
 

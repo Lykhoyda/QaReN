@@ -63,6 +63,32 @@ class KeyboardHideTest {
         assertNull(QaHierarchy.focusedTop(front))
     }
 
+    @Test fun aCachedAbsentInventoryIsUnknownWhileTheSystemInputMethodIsShown() {
+        assertEquals(ImeState.UNKNOWN, KeyboardHidePolicy.corroborate(ImeState.ABSENT, true))
+        assertEquals(ImeState.UNKNOWN, KeyboardHidePolicy.corroborate(ImeState.ABSENT, null))
+        assertEquals(ImeState.UNKNOWN, KeyboardHidePolicy.corroborate(ImeState.SHOWN, false))
+        assertEquals(ImeState.UNKNOWN, KeyboardHidePolicy.corroborate(ImeState.SHOWN, null))
+        assertEquals(ImeState.UNKNOWN, KeyboardHidePolicy.corroborate(ImeState.UNKNOWN, false))
+        assertEquals(ImeState.UNKNOWN, KeyboardHidePolicy.corroborate(ImeState.UNKNOWN, true))
+        assertEquals(ImeState.ABSENT, KeyboardHidePolicy.corroborate(ImeState.ABSENT, false))
+        assertEquals(ImeState.SHOWN, KeyboardHidePolicy.corroborate(ImeState.SHOWN, true))
+    }
+
+    @Test fun theStateReadNeedsTheScreenReadsFocusedWindow() {
+        assertTrue(KeyboardHidePolicy.sameFocusedWindow(listOf(appWindow(id = 1)), app, 1))
+        assertFalse(KeyboardHidePolicy.sameFocusedWindow(listOf(appWindow(id = 1)), app, 2))
+        val alert = appWindow(id = 5, layer = 6, focused = true, bounds = Bounds(100, 800, 980, 1600))
+        assertFalse(
+            KeyboardHidePolicy.sameFocusedWindow(listOf(appWindow(id = 1, focused = false), alert), app, 1),
+        )
+        assertTrue(
+            KeyboardHidePolicy.sameFocusedWindow(listOf(appWindow(id = 1, focused = false), alert), app, 5),
+        )
+        assertFalse(KeyboardHidePolicy.sameFocusedWindow(listOf(appWindow(id = 1, focused = false)), app, 1))
+        val foreign = RawWindow(4, WindowKind.APPLICATION, 5, "com.other", full)
+        assertFalse(KeyboardHidePolicy.sameFocusedWindow(listOf(appWindow(id = 1), foreign), app, 1))
+    }
+
     @Test fun theQualifiedFingerprintListShipsEmpty() {
         assertTrue(KeyboardHidePolicy.QUALIFIED_FINGERPRINTS.isEmpty())
         assertFalse(KeyboardHidePolicy.qualified(null))

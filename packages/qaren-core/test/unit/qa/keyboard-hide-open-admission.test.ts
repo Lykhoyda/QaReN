@@ -9,7 +9,7 @@ import { test, type TestContext } from 'node:test';
 const root = fileURLToPath(new URL('../../../../../', import.meta.url));
 const moduleUrl = (path: string) => new URL(`../../../dist/${path}.js`, import.meta.url).href;
 
-type Pair = 'identity-only' | 'no-read-only' | 'matched';
+type Pair = 'identity-only' | 'no-read-only' | 'matched' | 'cancelled';
 
 // The real mainRequest, openSession and admission run; the device session, Metro discovery,
 // bundle proof, driver probe, overlay phase and debugger socket are synthetic edges.
@@ -69,6 +69,10 @@ function check(t: TestContext, pair: Pair, plan: string) {
     client._setFetchForTest(async (url, init) => {
       if (String(url).endsWith('/health')) {
         event('health');
+        if (pair === 'cancelled') {
+          process.kill(process.pid, 'SIGTERM');
+          return new Promise(() => {});
+        }
         return Response.json({ok: true, protocolVersion: protocol.RUNNER_PROTOCOL_VERSION,
           runnerVersion: protocol.getPluginVersion(),
           commands: [...protocol.REQUIRED_ANDROID_COMMANDS, ...keyboardCommands], capabilities,
@@ -206,5 +210,14 @@ test('a plan without Hide keeps its original opening on an identity-only pair', 
     ['first-views', 'open', 'prove', 'overlay-phase', 'qa-snapshot', 'close'],
     run.output,
   );
+  assert.equal(run.adbCalls, '');
+});
+
+test('a run cancelled during the Hide feature admission closes the session once and acts on nothing', (t) => {
+  const run = check(t, 'cancelled', HIDE_PLAN);
+  assert.equal(run.status, 4, run.output);
+  assert.equal(run.result?.verdict, 'REFUSED', run.output);
+  assert.equal(run.result?.code, 'RUN_CANCELLED', run.output);
+  assert.deepEqual(run.events, ['first-views', 'open', 'prove', 'health', 'close'], run.output);
   assert.equal(run.adbCalls, '');
 });

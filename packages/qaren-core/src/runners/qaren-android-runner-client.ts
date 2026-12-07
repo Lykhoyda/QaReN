@@ -199,9 +199,7 @@ export interface RunAndroidArgs {
     | 'back'
     | 'status'
     | 'isWindowUpdating'
-    | 'systemAlertTap'
-    | 'qaKeyboardState'
-    | 'qaKeyboardHide';
+    | 'systemAlertTap';
   bundleId?: string;
   deviceId?: string;
   x?: number;
@@ -2686,8 +2684,10 @@ function transportFailure(error: unknown): HideReadFailureCode {
 export async function androidKeyboardState(
   authority: AndroidKeyboardAuthority,
   budgetMs: number,
+  windowId: number,
 ): Promise<HideRead> {
-  if (!(budgetMs > 0)) return hideReadFailure(KEYBOARD_HIDE_UNAVAILABLE);
+  if (!(budgetMs > 0) || !Number.isSafeInteger(windowId))
+    return hideReadFailure(KEYBOARD_HIDE_UNAVAILABLE);
   const deadline = performance.now() + budgetMs;
   const reason = new KeyboardDeadline();
   try {
@@ -2704,7 +2704,12 @@ export async function androidKeyboardState(
       try {
         reply = await sendCommandOnce(
           state.hostPort,
-          { ...keyboardBody(authority, 'qaKeyboardState'), qaReadOnly: true, commandId } as {
+          {
+            ...keyboardBody(authority, 'qaKeyboardState'),
+            qaReadOnly: true,
+            windowId,
+            commandId,
+          } as {
             command: string;
             commandId: string;
           },
@@ -2978,6 +2983,14 @@ export function shouldRecoverAndroidAccessibility(
 }
 
 export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
+  if (KEYBOARD_COMMANDS.some((command) => command === (args.command as string))) {
+    args.qaContext?.invalidate();
+    return failResult(
+      'INVALID_ARGUMENT: the keyboard verbs run only through their scoped Hide adapters.',
+      'INVALID_ARGUMENT',
+      { dispatched: false, mutation: 'none' },
+    );
+  }
   const qaReadOnly =
     (args.qaContext !== undefined || args.qaReadOnly === true) && !isMutatingCommand(args.command);
   if (args.qaReadOnly && isMutatingCommand(args.command)) {
@@ -3313,6 +3326,7 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
       truncated?: unknown;
       normalizationDroppedNodes?: unknown;
       appAlertWindowIndex?: unknown;
+      focusedWindowId?: unknown;
       snapshotGeneration?: unknown;
       keyboardVisible?: unknown;
       presenceCapture?: unknown;
@@ -3364,6 +3378,9 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
           ...freshness,
           ...(qaReadOnly && isNonNegativeSafeInteger(data.appAlertWindowIndex)
             ? { appAlertWindowIndex: data.appAlertWindowIndex }
+            : {}),
+          ...(qaReadOnly && Number.isSafeInteger(data.focusedWindowId)
+            ? { focusedWindowId: data.focusedWindowId }
             : {}),
           ...(qaReadOnly && Object.hasOwn(data, 'presenceCapture')
             ? { presenceCapture: data.presenceCapture }

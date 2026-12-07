@@ -224,8 +224,7 @@ class CommandDispatcher(
             "longPress" -> longPress(cmd)
             "pinch" -> pinch(cmd)
             "systemAlertTap" -> systemAlertTap(cmd, appPackage)
-            KeyboardHidePolicy.STATE_COMMAND ->
-                JSONObject().put("imeState", QaHierarchy.imeState(liveWindowsOrNull(), appPackage!!).wire)
+            KeyboardHidePolicy.STATE_COMMAND -> keyboardState(cmd, appPackage!!)
             KeyboardHidePolicy.HIDE_COMMAND -> keyboardHide(cmd, appPackage)
             // GH #444: optString defaults missing text to "" and By.textContains("")
             // matches an arbitrary node — refuse malformed requests instead.
@@ -762,6 +761,11 @@ class CommandDispatcher(
                     if (fresh) put("requiresFreshGeneration", true) else put("keyboardVisible", assembled.keyboardVisible)
                     val alertIndex = if (presence == null) assembled.appAlertWindowIndex else presence.appAlertWindowIndex()
                     if (complete) alertIndex?.let { put("appAlertWindowIndex", it) }
+                    if (complete) {
+                        (QaHierarchy.front(windows, appPackage) as? QaHierarchy.Front.App)
+                            ?.let { QaHierarchy.focusedTop(it) }
+                            ?.let { put("focusedWindowId", it.id) }
+                    }
                     presence?.let { put("presenceCapture", it.capture()) }
                 }
         } finally {
@@ -1098,6 +1102,32 @@ class CommandDispatcher(
             null
         }
 
+    private fun imeStateNow(windows: List<QaHierarchy.RawWindow>?, app: String): QaHierarchy.ImeState {
+        val windowState = QaHierarchy.imeState(windows, app)
+        if (windowState == QaHierarchy.ImeState.UNKNOWN) return windowState
+        val shown = try {
+            KeyboardGuard.inputShown(device.executeShellCommand("dumpsys input_method"))
+        } catch (e: Exception) {
+            null
+        }
+        return KeyboardHidePolicy.corroborate(windowState, shown)
+    }
+
+    // The paired state read: the screen read's focused window must still be the app's focused top window.
+    private fun keyboardState(cmd: JSONObject, app: String): JSONObject {
+        val windowId = cmd.opt("windowId") as? Int
+            ?: throw TypedRunnerException("INVALID_ARGUMENT", "qaKeyboardState needs the screen read's windowId", MutationDisposition.NONE)
+        val windows = liveWindowsOrNull()
+        if (windows != null && !KeyboardHidePolicy.sameFocusedWindow(windows, app, windowId)) {
+            throw TypedRunnerException(
+                KeyboardHidePolicy.CONTEXT_CHANGED,
+                "the app's focused window changed since the screen read",
+                MutationDisposition.NONE,
+            )
+        }
+        return JSONObject().put("imeState", imeStateNow(windows, app).wire)
+    }
+
     // Authored Hide: every refusal here is before anything acted, and says so.
     private fun keyboardHide(cmd: JSONObject, appPackage: String?): JSONObject {
         fun refuse(code: String, message: String): Nothing =
@@ -1112,7 +1142,7 @@ class CommandDispatcher(
             ?: refuse(KeyboardHidePolicy.CONTEXT_CHANGED, "the app under test is not alone in front")
         val top = QaHierarchy.focusedTop(front)
             ?: refuse(KeyboardHidePolicy.CONTEXT_CHANGED, "the app's top window does not hold focus")
-        if (QaHierarchy.imeState(windows, app) != QaHierarchy.ImeState.SHOWN) {
+        if (imeStateNow(windows, app) != QaHierarchy.ImeState.SHOWN) {
             refuse(KeyboardHidePolicy.UNAVAILABLE, "the keyboard is not proven shown")
         }
         if (!KeyboardHidePolicy.qualified(Build.FINGERPRINT)) {
@@ -1136,7 +1166,7 @@ class CommandDispatcher(
             @Suppress("DEPRECATION")
             root.recycle()
         }
-        return JSONObject().put("imeState", QaHierarchy.imeState(liveWindowsOrNull(), app).wire)
+        return JSONObject().put("imeState", imeStateNow(liveWindowsOrNull(), app).wire)
     }
 
     private fun liveWindows(): List<QaHierarchy.RawWindow> =

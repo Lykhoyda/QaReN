@@ -49,8 +49,6 @@ export async function admitPlannedKeyboardHide(
 export interface AndroidKeyboardHideSession {
   appId: string;
   deviceId: string;
-  // An installed release build has no runtime route.
-  installed: boolean;
   helperWorld: HelperWorld;
   // The helper world generation a complete React capture of this screen was read in.
   runtimeWorld(screen: Screen): number | undefined;
@@ -74,8 +72,9 @@ export function androidKeyboardHideAdapter(
   return {
     admit: (budgetMs) => bounded(budgetMs, () => admitAndroidKeyboard(appId, deviceId)),
     appProcess: (budgetMs) => bounded(budgetMs, () => session.appProcess(appId, deviceId)),
-    state: (authority, budgetMs) => track(() => androidKeyboardState(authority, budgetMs)),
-    runtimeWorld: (screen) => (session.installed ? undefined : session.runtimeWorld(screen)),
+    state: (authority, budgetMs, windowId) =>
+      track(() => androidKeyboardState(authority, budgetMs, windowId)),
+    runtimeWorld: (screen) => session.runtimeWorld(screen),
     blur: (request) => {
       const deadline = performance.now() + request.budgetMs;
       return track(() =>

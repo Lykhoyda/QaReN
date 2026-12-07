@@ -870,8 +870,12 @@ version. An older or different runner pair refuses with
 `KEYBOARD_RUNNER_PAIR_REQUIRED`, and QaReN never uses it for this line.
 
 Each read on the line is a pair: the app's process, one complete screen read,
-a separate read-only keyboard read, then the app's process again. Both process
-readings must be the same app process. If the first pair proves the keyboard
+a separate read-only keyboard read of the app window the screen read found in
+focus, then the app's process again. Both process readings must be the same
+app process. The keyboard read counts only when the window list and the
+system input method agree; if another window, such as an app alert, has taken
+focus, the pair proves nothing: it refuses before a send and leaves the
+outcome uncertain after one. If the first pair proves the keyboard
 is already hidden, a second pair must agree, and the step passes as `Keyboard
 already hidden` with nothing sent. Otherwise QaReN sends at most one action: a
 blur of the focused input in a development build, or the runner's native clear

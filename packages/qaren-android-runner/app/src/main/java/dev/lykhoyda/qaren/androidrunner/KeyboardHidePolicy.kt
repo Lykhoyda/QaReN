@@ -27,6 +27,19 @@ object KeyboardHidePolicy {
         return budget.takeIf { it in 1..MAX_BUDGET_MS }
     }
 
+    /** The window inventory's state only when the system input method agrees; anything else is unknown. */
+    fun corroborate(windows: QaHierarchy.ImeState, inputShown: Boolean?): QaHierarchy.ImeState = when {
+        windows == QaHierarchy.ImeState.ABSENT && inputShown == false -> QaHierarchy.ImeState.ABSENT
+        windows == QaHierarchy.ImeState.SHOWN && inputShown == true -> QaHierarchy.ImeState.SHOWN
+        else -> QaHierarchy.ImeState.UNKNOWN
+    }
+
+    /** The app alone in front with the same focused top window the paired screen read saw. */
+    fun sameFocusedWindow(windows: List<QaHierarchy.RawWindow>, appPackage: String, windowId: Int): Boolean {
+        val app = QaHierarchy.front(windows, appPackage) as? QaHierarchy.Front.App ?: return false
+        return QaHierarchy.focusedTop(app)?.id == windowId
+    }
+
     /** Both keyboard verbs act only for the runner's own admitted app and device. */
     fun ownedTarget(appId: String?, deviceId: String?, authorityApp: String, authorityDevice: String): Boolean =
         appId == authorityApp && deviceId == authorityDevice
