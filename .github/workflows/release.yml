@@ -17,7 +17,10 @@ name: Release
 #                retain them with producer digests; the Android pair reuses the
 #                exact APK bytes of a retained develop candidate built from P's
 #                Android runner tree (android-runner-candidate.yml) when one is
-#                found and still verifies, and is built otherwise
+#                found and still verifies, and is built otherwise. It takes the
+#                newest eligible attempt for that tree, so a later attempt may
+#                differ from the candidate QA exercised; its exact run and
+#                artifact IDs are revalidated before any byte is reused
 #   finalize  -> generate runner-manifest.json + its packages/qaren-plugin
 #                copy from the retained bytes, commit onto the version branch:
 #                candidate H

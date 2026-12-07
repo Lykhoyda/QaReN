@@ -1,9 +1,11 @@
 name: Android runner candidate
 
-# Builds a shared <release>-dev.<12-char SHA> candidate at one exact commit of protected develop
-# through the release producer (runner-artifacts.yml) with the iOS runner left to its source build.
-# It retains the Android ZIP and its sidecar under qaren-android-runner-tree-<tree>-attempt-<n> and the
-# candidate tarball; release.yml may promote that exact APK pair when its own Android runner tree matches.
+# Builds a shared <release>-dev.<12-char SHA> candidate of the protected develop commit this run is
+# dispatched at, through the release producer (runner-artifacts.yml), with the iOS runner left to its
+# source build. It builds only that commit: the sha input must equal it, and an older develop commit
+# cannot be built here. It retains the Android ZIP and its sidecar under
+# qaren-android-runner-tree-<tree>-attempt-<n> and the candidate tarball; release.yml may promote that
+# exact APK pair when its own Android runner tree and producer workflow match.
 # GitHub dispatches only workflows present on the default branch, so this one is usable once it is on main.
 # Read-only: nothing here publishes, tags or pushes.
 
@@ -11,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       sha:
-        description: Full commit SHA on develop to build
+        description: Full SHA of the develop commit this run is dispatched at (the only commit it builds)
         type: string
         required: true
 
