@@ -275,7 +275,7 @@ pub fn doctor(
         checks.push(video_policy_check(config.video, &config_file));
     }
     checks.extend(login_checks(runner, &app_root, config.as_ref()));
-    checks.push(saved_blocks_check(runner, &app_root));
+    checks.push(saved_blocks_check(runner, &app_root, config.is_some()));
     checks.extend(leftover_rows(
         home,
         &codex_home,
@@ -1504,58 +1504,71 @@ fn login_checks(runner: &mut dyn Runner, root: &Path, config: Option<&CheckConfi
         .collect()
 }
 
-fn saved_blocks_check(runner: &mut dyn Runner, root: &Path) -> Check {
-    use crate::actions::{corpus_hint, corpus_location, CorpusLocation};
-    match corpus_location(runner, root) {
-        CorpusLocation::NotGit => Check::skip("saved-blocks", "not a Git checkout"),
-        CorpusLocation::Primary => Check::pass("saved-blocks", "primary checkout"),
-        CorpusLocation::Linked { local: true }
-            if crate::actions::actions_dir(runner, root).is_ok() =>
-        {
-            let status = crate::worktree::git(
-                runner,
-                "git-corpus-status",
-                root,
-                &[
-                    "--no-optional-locks",
-                    "status",
-                    "--porcelain=v1",
-                    "-z",
-                    "--untracked-files=all",
-                    "--ignored=matching",
-                    "--",
-                    ".qaren/actions",
-                ],
-                10,
-            );
-            match status
-                .ok()
-                .then(|| crate::run::porcelain_entries(&status.stdout).len())
-            {
-                Some(0) => Check::pass(
-                    "saved-blocks",
-                    "saved blocks in this linked worktree are committed",
-                ),
-                changed => Check::warn(
-                    "saved-blocks",
-                    "uncommitted saved blocks stay in this linked worktree",
-                    corpus_hint(changed.unwrap_or_else(|| {
-                        crate::actions::list(runner, root)
-                            .map(|blocks| blocks.len())
-                            .unwrap_or(0)
-                    }))
-                    .text,
-                ),
-            }
+fn saved_blocks_check(runner: &mut dyn Runner, root: &Path, configured: bool) -> Check {
+    use crate::actions::{actions_dir, corpus_hint, corpus_location, CorpusLocation};
+    let local = match corpus_location(runner, root) {
+        CorpusLocation::NotGit => return Check::skip("saved-blocks", "not a Git checkout"),
+        CorpusLocation::Primary => return Check::pass("saved-blocks", "primary checkout"),
+        CorpusLocation::Linked { local } => local,
+    };
+    let unsupported = || {
+        Check::warn(
+            "saved-blocks",
+            "unsupported saved-block corpus path in this linked worktree",
+            "use a local .qaren/actions directory or the main-copy link described in the saved-block contract",
+        )
+    };
+    // Validate links before checking absence or config so a rejected link cannot become a skip.
+    let Ok(dir) = actions_dir(runner, root) else {
+        return unsupported();
+    };
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) if meta.is_dir() => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Check::skip("saved-blocks", "no saved-block corpus in this linked worktree");
         }
-        CorpusLocation::Linked { local: false }
-            if crate::actions::actions_dir(runner, root).is_ok_and(|dir| dir.is_dir()) =>
-        {
-            Check::pass("saved-blocks", "saved blocks are linked to the main copy")
-        }
-        CorpusLocation::Linked { .. } => Check::warn("saved-blocks",
-            "no shared saved-block corpus in this linked worktree",
-            "commit saved blocks for other checkouts, or use the main-copy link described in the saved-block contract"),
+        _ => return unsupported(),
+    }
+    if !configured {
+        return Check::skip("saved-blocks", "no valid app config");
+    }
+    if !local {
+        return Check::pass("saved-blocks", "saved blocks are linked to the main copy");
+    }
+    let status = crate::worktree::git(
+        runner,
+        "git-corpus-status",
+        root,
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--ignored=matching",
+            "--",
+            ".qaren/actions",
+        ],
+        10,
+    );
+    match status
+        .ok()
+        .then(|| crate::run::porcelain_entries(&status.stdout).len())
+    {
+        Some(0) => Check::pass(
+            "saved-blocks",
+            "saved blocks in this linked worktree are committed",
+        ),
+        changed => Check::warn(
+            "saved-blocks",
+            "uncommitted saved blocks stay in this linked worktree",
+            corpus_hint(changed.unwrap_or_else(|| {
+                crate::actions::list(runner, root)
+                    .map(|blocks| blocks.len())
+                    .unwrap_or(0)
+            }))
+            .text,
+        ),
     }
 }
 
@@ -4612,7 +4625,7 @@ mod tests {
             "--git-common-dir",
             CmdOutput::failed(128, "not a git checkout"),
         );
-        let check = saved_blocks_check(&mut runner, Path::new("/not-a-checkout"));
+        let check = saved_blocks_check(&mut runner, Path::new("/not-a-checkout"), true);
         assert_eq!(check.status, Status::Skip);
         assert_eq!(check.detail, "not a Git checkout");
         assert!(check.fix.is_none());
@@ -4672,7 +4685,7 @@ mod tests {
             )
             .unwrap();
         let before = std::fs::read(index).unwrap();
-        let row = saved_blocks_check(&mut crate::exec::RealRunner::new(), &linked);
+        let row = saved_blocks_check(&mut crate::exec::RealRunner::new(), &linked, true);
         assert_eq!(row.status, Status::Pass, "{row:?}");
         assert!(
             std::fs::read(index).unwrap() == before,
@@ -4688,12 +4701,15 @@ mod tests {
 
     #[test]
     fn saved_block_rows_inspect_only_an_isolated_temporary_git_repository() {
-        let s = Scratch::new("corpus-rows");
+        let s = crate::test_tmp::TestDir::new("doctor-corpus-rows");
         let mut runner = crate::exec::RealRunner::new();
-        let primary = s.dir("primary");
-        let linked = s.path("linked");
+        let primary = s.join("primary");
+        std::fs::create_dir(&primary).unwrap();
+        let linked = s.join("linked");
         for args in [
-            vec!["init"],
+            vec!["init", "--template="],
+            vec!["config", "commit.gpgsign", "false"],
+            vec!["config", "core.excludesFile", "/dev/null"],
             vec![
                 "-c",
                 "user.name=Test",
@@ -4710,18 +4726,29 @@ mod tests {
             assert!(output.ok(), "{}", output.stderr);
         }
         assert_eq!(
-            saved_blocks_check(&mut runner, &primary).status,
+            saved_blocks_check(&mut runner, &primary, true).status,
             Status::Pass
         );
+        // #1264: a new linked checkout has nothing to commit or share.
+        let absent = saved_blocks_check(&mut runner, &linked, true);
+        assert_eq!(absent.status, Status::Skip, "{absent:?}");
+        assert!(absent.fix.is_none());
+
         std::fs::create_dir_all(linked.join(".qaren/actions")).unwrap();
-        std::fs::write(linked.join(".qaren/actions/sign-in.yaml"), "steps: []\n").unwrap();
-        let local = saved_blocks_check(&mut runner, &linked);
+        let block = "appId: com.example.app\n---\n# id: sign-in\n# intent: Sign in\n- tapOn: { id: sign-in }\n";
+        std::fs::write(linked.join(".qaren/actions/sign-in.yaml"), block).unwrap();
+        let unconfigured = saved_blocks_check(&mut runner, &linked, false);
+        assert_eq!(unconfigured.status, Status::Skip, "{unconfigured:?}");
+        assert_eq!(unconfigured.detail, "no valid app config");
+        assert!(unconfigured.fix.is_none());
+
+        let local = saved_blocks_check(&mut runner, &linked, true);
         assert_eq!(local.status, Status::Warn);
         let fix = local.fix.unwrap();
         assert!(fix.starts_with("▸ saved blocks: 1 written"), "{fix}");
         assert!(fix.contains("then: ln -s <main>/<app>/.qaren/actions .qaren/actions"));
         std::fs::write(linked.join(".gitignore"), ".qaren/actions/\n").unwrap();
-        let ignored = saved_blocks_check(&mut runner, &linked);
+        let ignored = saved_blocks_check(&mut runner, &linked, true);
         assert_eq!(ignored.status, Status::Warn, "{ignored:?}");
         assert!(ignored.fix.unwrap().contains("they leave with this"));
         std::fs::remove_file(linked.join(".gitignore")).unwrap();
@@ -4741,7 +4768,7 @@ mod tests {
             assert!(output.ok(), "{}", output.stderr);
         }
         assert_eq!(
-            saved_blocks_check(&mut runner, &linked).status,
+            saved_blocks_check(&mut runner, &linked, true).status,
             Status::Pass
         );
         std::fs::write(
@@ -4751,17 +4778,21 @@ mod tests {
         .unwrap();
         std::fs::write(
             linked.join(".qaren/actions/session-only.yaml"),
-            "steps: []\n",
+            "appId: com.example.app\n---\n# id: session-only\n# intent: Open settings\n- tapOn: { id: settings }\n",
         )
         .unwrap();
-        let mixed = saved_blocks_check(&mut runner, &linked);
+        let mixed = saved_blocks_check(&mut runner, &linked, true);
         assert_eq!(mixed.status, Status::Warn, "{mixed:?}");
         assert!(mixed.fix.unwrap().contains("they leave with this"));
         std::fs::remove_file(linked.join(".qaren/actions/session-only.yaml")).unwrap();
         std::fs::remove_file(linked.join(".gitignore")).unwrap();
-        std::fs::write(linked.join(".qaren/actions/sign-in.yaml"), "steps: [1]\n").unwrap();
+        std::fs::write(
+            linked.join(".qaren/actions/sign-in.yaml"),
+            block.replace("{ id: sign-in }", "{ id: sign-in-confirm }"),
+        )
+        .unwrap();
         assert_eq!(
-            saved_blocks_check(&mut runner, &linked).status,
+            saved_blocks_check(&mut runner, &linked, true).status,
             Status::Warn
         );
         let output = runner.run(
@@ -4774,14 +4805,14 @@ mod tests {
         std::os::unix::fs::symlink(&target, linked.join(".qaren/actions")).unwrap();
         assert!(crate::actions::list(&mut runner, &linked).is_ok());
         assert_eq!(
-            saved_blocks_check(&mut runner, &linked).status,
+            saved_blocks_check(&mut runner, &linked, true).status,
             Status::Pass
         );
-        let private_root = s.path("private-corpus-canary");
+        let private_root = s.join("private-corpus-canary");
         std::fs::rename(primary.join(".qaren"), &private_root).unwrap();
         std::os::unix::fs::symlink(&private_root, primary.join(".qaren")).unwrap();
         assert!(crate::actions::list(&mut runner, &linked).is_err());
-        let rejected = saved_blocks_check(&mut runner, &linked);
+        let rejected = saved_blocks_check(&mut runner, &linked, true);
         assert_eq!(rejected.status, Status::Warn);
         assert!(!rejected.detail.contains("private-corpus-canary"));
         assert!(!rejected.fix.unwrap().contains("private-corpus-canary"));
@@ -4789,23 +4820,32 @@ mod tests {
         std::fs::rename(&private_root, primary.join(".qaren")).unwrap();
         assert!(crate::actions::list(&mut runner, &linked).is_ok());
         assert_eq!(
-            saved_blocks_check(&mut runner, &linked).status,
+            saved_blocks_check(&mut runner, &linked, true).status,
             Status::Pass
         );
         std::fs::remove_file(linked.join(".qaren/actions")).unwrap();
-        std::os::unix::fs::symlink(s.dir("unrelated"), linked.join(".qaren/actions")).unwrap();
-        assert!(crate::actions::list(&mut runner, &linked).is_err());
-        assert_eq!(
-            saved_blocks_check(&mut runner, &linked).status,
-            Status::Warn
-        );
-        std::fs::remove_file(linked.join(".qaren/actions")).unwrap();
+        let unrelated = s.join("unrelated");
+        std::fs::create_dir(&unrelated).unwrap();
+        for target in [unrelated, s.join("missing")] {
+            let link = linked.join(".qaren/actions");
+            std::os::unix::fs::symlink(target, &link).unwrap();
+            let unsupported = saved_blocks_check(&mut runner, &linked, true);
+            assert_eq!(unsupported.status, Status::Warn, "{unsupported:?}");
+            assert_eq!(
+                unsupported.detail,
+                "unsupported saved-block corpus path in this linked worktree"
+            );
+            assert!(unsupported.fix.is_some());
+            std::fs::remove_file(link).unwrap();
+        }
         std::fs::remove_dir(linked.join(".qaren")).unwrap();
         std::os::unix::fs::symlink(primary.join(".qaren"), linked.join(".qaren")).unwrap();
         assert!(crate::actions::list(&mut runner, &linked).is_err());
+        let unsupported = saved_blocks_check(&mut runner, &linked, false);
+        assert_eq!(unsupported.status, Status::Warn, "{unsupported:?}");
         assert_eq!(
-            saved_blocks_check(&mut runner, &linked).status,
-            Status::Warn
+            unsupported.detail,
+            "unsupported saved-block corpus path in this linked worktree"
         );
     }
 }
