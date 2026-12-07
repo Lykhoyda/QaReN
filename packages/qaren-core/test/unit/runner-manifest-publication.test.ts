@@ -3551,6 +3551,7 @@ test('a release hands prepare only the exact candidate IDs it found; the candida
   assert.equal(build.uses, './.github/workflows/runner-artifacts.yml');
   assert.deepEqual(build.permissions, { contents: 'read', actions: 'read' });
   assert.equal(build.with['include-ios'], false);
+  assert.equal(build.with.ref, '${{ github.sha }}');
   for (const ref of ['refs/heads/main', 'refs/heads/feature']) {
     const run = runJobSteps({
       workflow: candidate,
@@ -3599,7 +3600,6 @@ test('the candidate workflow names its build by the release version and the disp
     ),
   ).version;
   assert.deepEqual(run.outputs.candidate, {
-    ref: SHA_A,
     version: `${release}-dev.${SHA_A.slice(0, 12)}`,
   });
 });

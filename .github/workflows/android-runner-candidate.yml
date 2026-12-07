@@ -25,7 +25,6 @@ jobs:
     name: Verify the candidate commit
     runs-on: ubuntu-latest
     outputs:
-      ref: ${{ steps.candidate.outputs.ref }}
       version: ${{ steps.candidate.outputs.version }}
     steps:
       # The producer workflow comes from the dispatch commit, so only that commit is built: the
@@ -45,7 +44,7 @@ jobs:
             { echo "::error::sha $SHA is not the develop commit this dispatch runs ($DISPATCHED_AT); dispatch again when develop is at that commit" >&2; exit 1; }
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2 — SHA pin
         with:
-          ref: ${{ inputs.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - id: candidate
         name: Derive the candidate version
@@ -54,10 +53,7 @@ jobs:
         run: |
           VERSION="$(jq -r '.version' packages/qaren-plugin/.claude-plugin/plugin.json)-dev.${SHA:0:12}"
           echo "candidate $SHA builds v$VERSION (Android runner tree $(git rev-parse HEAD:packages/qaren-android-runner))"
-          {
-            echo "ref=$SHA"
-            echo "version=$VERSION"
-          } >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
   build:
     needs: verify
@@ -66,6 +62,6 @@ jobs:
       actions: read
     uses: ./.github/workflows/runner-artifacts.yml
     with:
-      ref: ${{ needs.verify.outputs.ref }}
+      ref: ${{ github.sha }}
       version: ${{ needs.verify.outputs.version }}
       include-ios: false
