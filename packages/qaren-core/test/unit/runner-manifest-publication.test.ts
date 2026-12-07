@@ -3440,6 +3440,86 @@ test("an Android-only candidate's tarball manifest names this run's verified And
   }
 });
 
+const CANDIDATE_SEARCH_STEP =
+  "Find a retained Android runner candidate built from the candidate's runner tree";
+
+test("a release picks the newest unexpired attempt for its pinned commit's runner tree, or none", () => {
+  const repo = androidProducerRepo();
+  const root = mkdtempSync(join(tmpdir(), 'android-candidate-search-'));
+  const attempt = (n: number) => `qaren-android-runner-tree-${repo.tree}-attempt-${n}`;
+  const dispatched = (id: number, head_branch = 'develop', conclusion = 'success') => ({
+    id,
+    path: '.github/workflows/android-runner-candidate.yml',
+    head_branch,
+    event: 'workflow_dispatch',
+    status: 'completed',
+    conclusion,
+  });
+  const artifact = (id: number, name: string, created_at: string, expired = false) => ({
+    id,
+    name,
+    expired,
+    created_at,
+  });
+  const search = (runIds: number[]) => {
+    const all = [
+      dispatched(100),
+      dispatched(101),
+      dispatched(102),
+      dispatched(103, 'develop', 'failure'),
+      dispatched(104, 'feature'),
+    ];
+    const gh = installGhStub(join(root, String(runIds.join('-'))), {
+      workflowRuns: {
+        'android-runner-candidate.yml': all.filter((run) => runIds.includes(run.id)),
+      },
+      artifacts: {
+        '100': [artifact(1001, attempt(1), '2026-12-01T00:00:00Z')],
+        '101': [
+          artifact(1012, attempt(2), '2026-12-02T02:00:00Z'),
+          artifact(1011, attempt(1), '2026-12-02T01:00:00Z'),
+        ],
+        '102': [
+          artifact(1021, attempt(1), '2026-12-03T00:00:00Z', true),
+          artifact(
+            1022,
+            `qaren-android-runner-tree-${'f'.repeat(40)}-attempt-1`,
+            '2026-12-03T01:00:00Z',
+          ),
+        ],
+        '103': [artifact(1031, attempt(1), '2026-12-04T00:00:00Z')],
+        '104': [artifact(1041, attempt(1), '2026-12-05T00:00:00Z')],
+      },
+    });
+    return runJobSteps({
+      workflow: release,
+      jobId: 'version',
+      cwd: repo.root,
+      ctx: {
+        'secrets.GITHUB_TOKEN': 'stub-token',
+        'github.repository': REPO,
+        'steps.candidate.outputs.sha': repo.head,
+      },
+      env: gh.env,
+      only: [CANDIDATE_SEARCH_STEP],
+    });
+  };
+  try {
+    const found = search([100, 101, 102, 103, 104]);
+    assert.ok(found.ok, found.failed?.stderr);
+    assert.deepEqual(found.outputs['android-candidate'], {
+      'run-id': '101',
+      'artifact-id': '1012',
+    });
+    const none = search([102, 103, 104]);
+    assert.ok(none.ok, none.failed?.stderr);
+    assert.deepEqual(none.outputs['android-candidate'], {});
+  } finally {
+    repo.cleanup();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('a release hands prepare only the exact candidate IDs it found; the candidate workflow is a develop-only Android producer', () => {
   assert.deepEqual(release.jobs.version.permissions, {
     contents: 'write',
@@ -3448,11 +3528,6 @@ test('a release hands prepare only the exact candidate IDs it found; the candida
   });
   const search = steps(release, 'version').find((s) => s.id === 'android-candidate');
   assert.equal(search?.if, 'steps.candidate.outputs.sha');
-  assert.match(
-    search!.run!,
-    /android-runner-candidate\.yml\/runs\?branch=develop&event=workflow_dispatch&status=success/,
-  );
-  assert.match(search!.run!, /qaren-android-runner-tree-\$TREE-attempt-/);
   assert.deepEqual((release.jobs.prepare as unknown as { with: Record<string, string> }).with, {
     ref: '${{ needs.version.outputs.candidate-sha }}',
     version: '${{ needs.version.outputs.version }}',
