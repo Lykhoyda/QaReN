@@ -44,6 +44,7 @@ import {
   runJobSteps,
   shellCommands,
   type GhCheckRun,
+  type GhDispatchedRun,
   type GhPullRequest,
   type GhSeedRelease,
   type GhState,
@@ -3229,6 +3230,7 @@ test('the producer refuses anything but a full candidate SHA before checking out
           'inputs.ref': ref,
           'inputs.android-candidate-run-id': '',
           'inputs.android-candidate-artifact-id': '',
+          'inputs.android-candidate-commit': '',
         },
         env: {},
         only: ['Refuse anything but a full candidate SHA'],
@@ -3236,12 +3238,18 @@ test('the producer refuses anything but a full candidate SHA before checking out
       assert.equal(run.ok, ok, `${jobId} ref='${ref}'`);
     }
   }
-  for (const [run, artifact, ok] of [
-    ['123', '456', true],
-    ['123', '', false],
-    ['', '456', false],
-    ['latest', '456', false],
-    ['123', '45 6', false],
+  for (const [run, artifact, commit, ok] of [
+    ['', '', '', true],
+    ['123', '456', SHA_B, true],
+    ['123', '', SHA_B, false],
+    ['', '456', SHA_B, false],
+    ['123', '456', '', false],
+    ['', '', SHA_B, false],
+    ['123', '456', SHA_B.slice(0, 12), false],
+    ['123', '456', 'develop', false],
+    ['123', '456', SHA_B.toUpperCase(), false],
+    ['latest', '456', SHA_B, false],
+    ['123', '45 6', SHA_B, false],
   ] as const) {
     const result = runJobSteps({
       workflow: artifacts,
@@ -3251,11 +3259,12 @@ test('the producer refuses anything but a full candidate SHA before checking out
         'inputs.ref': SHA_A,
         'inputs.android-candidate-run-id': run,
         'inputs.android-candidate-artifact-id': artifact,
+        'inputs.android-candidate-commit': commit,
       },
       env: {},
       only: ['Refuse anything but a full candidate SHA'],
     });
-    assert.equal(result.ok, ok, `candidate run='${run}' artifact='${artifact}'`);
+    assert.equal(result.ok, ok, `candidate run='${run}' artifact='${artifact}' commit='${commit}'`);
   }
 });
 
@@ -3324,22 +3333,31 @@ function retainedAndroidPair(
   return { zip, sidecar };
 }
 
-test('a release promotes only the named candidate pair built from its own Android tree, else builds it', () => {
+test("a release promotes only the named candidate pair built from its own Android tree at its run's head commit, else builds it", () => {
   const repo = androidProducerRepo();
   const runnerTemp = mkdtempSync(join(tmpdir(), 'android-handoff-temp-'));
   try {
-    const promote = (runId: string) =>
+    const promote = (runId: string, commit = SHA_A) =>
       runJobSteps({
         workflow: artifacts,
         jobId: 'build-android',
         cwd: repo.root,
-        ctx: { 'inputs.android-candidate-run-id': runId },
+        ctx: {
+          'inputs.android-candidate-run-id': runId,
+          'inputs.android-candidate-commit': commit,
+        },
         env: { RUNNER_TEMP: runnerTemp },
         only: [PROMOTE_STEP],
       });
     const appApk = join(repo.root, artifacts.jobs['build-android'].env!.APP);
     const testApk = join(repo.root, artifacts.jobs['build-android'].env!.TEST);
     const candidate = join(runnerTemp, 'candidate');
+    const notPromoted = (run: ReturnType<typeof promote>, why: string) => {
+      assert.ok(run.ok, run.failed?.stderr);
+      assert.equal(run.outputs.promote['promoted-from'], undefined, why);
+      assert.match(stepStdout(run, PROMOTE_STEP), /building the release pair/, why);
+      assert.equal(existsSync(appApk), false, why);
+    };
 
     retainedAndroidPair(candidate, {
       runId: '777',
@@ -3347,11 +3365,7 @@ test('a release promotes only the named candidate pair built from its own Androi
       tree: 'f'.repeat(40),
       producer: repo.producer,
     });
-    let run = promote('777');
-    assert.ok(run.ok, run.failed?.stderr);
-    assert.equal(run.outputs.promote['promoted-from'], undefined, 'another tree is never promoted');
-    assert.match(stepStdout(run, PROMOTE_STEP), /building the release pair/);
-    assert.equal(existsSync(appApk), false);
+    notPromoted(promote('777'), 'another tree is never promoted');
 
     rmSync(candidate, { recursive: true, force: true });
     retainedAndroidPair(candidate, {
@@ -3360,12 +3374,7 @@ test('a release promotes only the named candidate pair built from its own Androi
       tree: repo.tree,
       producer: 'e'.repeat(40),
     });
-    run = promote('777');
-    assert.equal(
-      run.outputs.promote['promoted-from'],
-      undefined,
-      'another producer workflow is never promoted',
-    );
+    notPromoted(promote('777'), 'another producer workflow is never promoted');
 
     rmSync(candidate, { recursive: true, force: true });
     retainedAndroidPair(candidate, {
@@ -3374,10 +3383,13 @@ test('a release promotes only the named candidate pair built from its own Androi
       tree: repo.tree,
       producer: repo.producer,
     });
-    run = promote('778');
-    assert.equal(run.outputs.promote['promoted-from'], undefined, 'another run is never promoted');
+    notPromoted(promote('778'), 'another run is never promoted');
+    notPromoted(
+      promote('777', SHA_B),
+      "a pair whose recorded source commit is not the run's head commit is never promoted",
+    );
 
-    run = promote('777');
+    const run = promote('777');
     assert.ok(run.ok, run.failed?.stderr);
     assert.equal(run.outputs.promote['promoted-from'], '777');
     assert.equal(readFileSync(appApk, 'utf8'), 'candidate app');
@@ -3385,9 +3397,7 @@ test('a release promotes only the named candidate pair built from its own Androi
 
     rmSync(join(candidate, 'android-runner-sidecar.json'));
     rmSync(appApk);
-    run = promote('777');
-    assert.equal(run.outputs.promote['promoted-from'], undefined, 'no sidecar, no promotion');
-    assert.equal(existsSync(appApk), false);
+    notPromoted(promote('777'), 'no sidecar, no promotion');
   } finally {
     repo.cleanup();
     rmSync(runnerTemp, { recursive: true, force: true });
@@ -3443,17 +3453,20 @@ test("an Android-only candidate's tarball manifest names this run's verified And
 const CANDIDATE_SEARCH_STEP =
   "Find a retained Android runner candidate built from the candidate's runner tree";
 
-test("a release picks the newest unexpired attempt for its pinned commit's runner tree, or none", () => {
+test("a release picks the newest unexpired develop-push attempt for its pinned commit's runner tree, or none", () => {
   const repo = androidProducerRepo();
   const root = mkdtempSync(join(tmpdir(), 'android-candidate-search-'));
   const attempt = (n: number) => `qaren-android-runner-tree-${repo.tree}-attempt-${n}`;
-  const dispatched = (id: number, head_branch = 'develop', conclusion = 'success') => ({
+  // A run of the candidate workflow as the REST API reports it: by default a successful develop push.
+  const pushed = (id: number, overrides: Partial<GhDispatchedRun> = {}): GhDispatchedRun => ({
     id,
     path: '.github/workflows/android-runner-candidate.yml',
-    head_branch,
-    event: 'workflow_dispatch',
+    head_branch: 'develop',
+    head_sha: `${String(id).padStart(3, '0')}${'d'.repeat(37)}`,
+    event: 'push',
     status: 'completed',
-    conclusion,
+    conclusion: 'success',
+    ...overrides,
   });
   const artifact = (id: number, name: string, created_at: string, expired = false) => ({
     id,
@@ -3463,11 +3476,12 @@ test("a release picks the newest unexpired attempt for its pinned commit's runne
   });
   const search = (runIds: number[]) => {
     const all = [
-      dispatched(100),
-      dispatched(101),
-      dispatched(102),
-      dispatched(103, 'develop', 'failure'),
-      dispatched(104, 'feature'),
+      pushed(100),
+      pushed(101),
+      pushed(102),
+      pushed(103, { conclusion: 'failure' }),
+      pushed(104, { head_branch: 'feature' }),
+      pushed(105, { event: 'workflow_dispatch' }),
     ];
     const gh = installGhStub(join(root, String(runIds.join('-'))), {
       workflowRuns: {
@@ -3489,6 +3503,7 @@ test("a release picks the newest unexpired attempt for its pinned commit's runne
         ],
         '103': [artifact(1031, attempt(1), '2026-12-04T00:00:00Z')],
         '104': [artifact(1041, attempt(1), '2026-12-05T00:00:00Z')],
+        '105': [artifact(1051, attempt(1), '2026-12-06T00:00:00Z')],
       },
     });
     return runJobSteps({
@@ -3505,13 +3520,14 @@ test("a release picks the newest unexpired attempt for its pinned commit's runne
     });
   };
   try {
-    const found = search([100, 101, 102, 103, 104]);
+    const found = search([100, 101, 102, 103, 104, 105]);
     assert.ok(found.ok, found.failed?.stderr);
     assert.deepEqual(found.outputs['android-candidate'], {
       'run-id': '101',
       'artifact-id': '1012',
+      commit: `101${'d'.repeat(37)}`,
     });
-    const none = search([102, 103, 104]);
+    const none = search([102, 103, 104, 105]);
     assert.ok(none.ok, none.failed?.stderr);
     assert.deepEqual(none.outputs['android-candidate'], {});
   } finally {
@@ -3520,7 +3536,7 @@ test("a release picks the newest unexpired attempt for its pinned commit's runne
   }
 });
 
-test('a release hands prepare only the exact candidate IDs it found; the candidate workflow is a develop-only Android producer', () => {
+test('a release hands prepare only the exact candidate IDs it found; the candidate workflow is an Android producer of qualifying develop pushes', () => {
   assert.deepEqual(release.jobs.version.permissions, {
     contents: 'write',
     'pull-requests': 'write',
@@ -3533,13 +3549,22 @@ test('a release hands prepare only the exact candidate IDs it found; the candida
     version: '${{ needs.version.outputs.version }}',
     'android-candidate-run-id': '${{ needs.version.outputs.android-candidate-run-id }}',
     'android-candidate-artifact-id': '${{ needs.version.outputs.android-candidate-artifact-id }}',
+    'android-candidate-commit': '${{ needs.version.outputs.android-candidate-commit }}',
   });
   const candidate = loadWorkflow(
     join(repoRoot, '.github', 'workflows', 'android-runner-candidate.yml'),
   );
-  assert.deepEqual(Object.keys((candidate as unknown as { on: Record<string, unknown> }).on), [
-    'workflow_dispatch',
-  ]);
+  assert.deepEqual((candidate as unknown as { on: unknown }).on, {
+    push: {
+      branches: ['develop'],
+      paths: [
+        'packages/qaren-android-runner/**',
+        '.github/workflows/android-runner-candidate.yml',
+        '.github/workflows/runner-artifacts.yml',
+        'scripts/android-runner-handoff.ts',
+      ],
+    },
+  });
   assert.deepEqual((candidate as unknown as { permissions: unknown }).permissions, {
     contents: 'read',
   });
@@ -3552,46 +3577,52 @@ test('a release hands prepare only the exact candidate IDs it found; the candida
   assert.deepEqual(build.permissions, { contents: 'read', actions: 'read' });
   assert.equal(build.with['include-ios'], false);
   assert.equal(build.with.ref, '${{ github.sha }}');
-  for (const ref of ['refs/heads/main', 'refs/heads/feature']) {
-    const run = runJobSteps({
+  const admit = (ctx: Record<string, string>) =>
+    runJobSteps({
       workflow: candidate,
       jobId: 'verify',
       cwd: repoRoot,
-      ctx: { 'inputs.sha': SHA_A, 'github.ref': ref, 'github.sha': SHA_A },
+      ctx: {
+        'github.event_name': 'push',
+        'github.repository': REPO,
+        'github.ref': 'refs/heads/develop',
+        'github.event.deleted': 'false',
+        'github.sha': SHA_A,
+        ...ctx,
+      },
       env: {},
-      only: ['Refuse anything but a full SHA dispatched from develop'],
+      only: ['Refuse anything but a live develop push in this repository'],
     });
-    assert.equal(run.ok, false, ref);
-  }
-  const ok = runJobSteps({
-    workflow: candidate,
-    jobId: 'verify',
-    cwd: repoRoot,
-    ctx: { 'inputs.sha': SHA_A, 'github.ref': 'refs/heads/develop', 'github.sha': SHA_A },
-    env: {},
-    only: ['Refuse anything but a full SHA dispatched from develop'],
-  });
+  const ok = admit({});
   assert.ok(ok.ok, ok.failed?.stderr);
-  const moved = runJobSteps({
-    workflow: candidate,
-    jobId: 'verify',
-    cwd: repoRoot,
-    ctx: { 'inputs.sha': SHA_A, 'github.ref': 'refs/heads/develop', 'github.sha': 'b'.repeat(40) },
-    env: {},
-    only: ['Refuse anything but a full SHA dispatched from develop'],
-  });
-  assert.equal(moved.ok, false, 'only the dispatch commit is built');
+  for (const [ctx, why] of [
+    [{ 'github.event_name': 'workflow_dispatch' }, 'a dispatch builds nothing'],
+    [{ 'github.event_name': 'pull_request' }, 'a pull request builds nothing'],
+    [{ 'github.ref': 'refs/heads/main' }, 'a push to main builds nothing'],
+    [{ 'github.ref': 'refs/tags/v2.4.0' }, 'a tag push builds nothing'],
+    [{ 'github.repository': 'someone/fork' }, "a fork's develop builds nothing"],
+    [{ 'github.event.deleted': 'true' }, 'a branch deletion builds nothing'],
+    [{ 'github.sha': SHA_A.slice(0, 12) }, 'only a full commit SHA is built'],
+  ] as const) {
+    assert.equal(admit(ctx).ok, false, why);
+  }
 });
 
-test('the candidate workflow names its build by the release version and the dispatch commit', () => {
-  const run = runJobSteps({
-    workflow: loadWorkflow(join(repoRoot, '.github', 'workflows', 'android-runner-candidate.yml')),
-    jobId: 'verify',
-    cwd: repoRoot,
-    ctx: { 'inputs.sha': SHA_A },
-    env: {},
-    only: ['Derive the candidate version'],
-  });
+test('the candidate workflow names its build by the release version and the pushed commit it checked out', () => {
+  const candidate = loadWorkflow(
+    join(repoRoot, '.github', 'workflows', 'android-runner-candidate.yml'),
+  );
+  const derive = (sha: string) =>
+    runJobSteps({
+      workflow: candidate,
+      jobId: 'verify',
+      cwd: repoRoot,
+      ctx: { 'github.sha': sha },
+      env: {},
+      only: ['Derive the candidate version from the pushed commit'],
+    });
+  const head = git(repoRoot, 'rev-parse', 'HEAD').trim();
+  const run = derive(head);
   assert.ok(run.ok, run.failed?.stderr);
   const release = JSON.parse(
     readFileSync(
@@ -3600,8 +3631,10 @@ test('the candidate workflow names its build by the release version and the disp
     ),
   ).version;
   assert.deepEqual(run.outputs.candidate, {
-    version: `${release}-dev.${SHA_A.slice(0, 12)}`,
+    version: `${release}-dev.${head.slice(0, 12)}`,
   });
+  const other = head === SHA_A ? 'b'.repeat(40) : SHA_A;
+  assert.equal(derive(other).ok, false, 'a checkout that is not the pushed commit builds nothing');
 });
 
 // --- structure pinned across both workflows ---

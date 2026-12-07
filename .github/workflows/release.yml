@@ -15,8 +15,8 @@ name: Release
 #   prepare   -> build both runner zips and the Apple silicon qaren tarball at P
 #                (runner-artifacts.yml, read-only, no persisted credential) and
 #                retain them with producer digests; the Android pair reuses the
-#                exact APK bytes of a retained develop candidate built from P's
-#                Android runner tree (android-runner-candidate.yml) when one is
+#                exact APK bytes of a retained develop-push candidate built from
+#                P's Android runner tree (android-runner-candidate.yml) when one is
 #                found and still verifies, and is built otherwise. It takes the
 #                newest eligible attempt for that tree, so a later attempt may
 #                differ from the candidate QA exercised; its exact run and
@@ -102,6 +102,7 @@ jobs:
       advertised-version: ${{ steps.pending.outputs.advertised-version }}
       android-candidate-run-id: ${{ steps.android-candidate.outputs.run-id }}
       android-candidate-artifact-id: ${{ steps.android-candidate.outputs.artifact-id }}
+      android-candidate-commit: ${{ steps.android-candidate.outputs.commit }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2 — same pin as ci.yml
         with:
@@ -229,8 +230,10 @@ jobs:
             echo "version=$V"
           } >> "$GITHUB_OUTPUT"
 
-      # A hint only: prepare's build-android revalidates the sidecar and both APKs against P's
-      # Android tree, and builds the pair itself when this finds nothing or the handoff fails.
+      # Only successful develop pushes of the candidate workflow qualify; each artifact is read from its
+      # own run, and the run's head commit is handed on with it. prepare's build-android revalidates the
+      # sidecar and both APKs against that run, that commit and P's Android tree, and builds the pair
+      # itself when this finds nothing or the handoff fails.
       - id: android-candidate
         name: Find a retained Android runner candidate built from the candidate's runner tree
         if: steps.candidate.outputs.sha
@@ -240,20 +243,22 @@ jobs:
           P: ${{ steps.candidate.outputs.sha }}
         run: |
           TREE=$(git rev-parse "$P:packages/qaren-android-runner")
-          RUNS=$(gh api "repos/{owner}/{repo}/actions/workflows/android-runner-candidate.yml/runs?branch=develop&event=workflow_dispatch&status=success&per_page=20" \
-            --jq '.workflow_runs[] | select(.path == ".github/workflows/android-runner-candidate.yml" and .head_branch == "develop" and .conclusion == "success") | .id') || RUNS=""
-          for RUN in $RUNS; do
+          RUNS=$(gh api "repos/{owner}/{repo}/actions/workflows/android-runner-candidate.yml/runs?branch=develop&event=push&status=success&per_page=20" \
+            --jq '.workflow_runs[] | select(.path == ".github/workflows/android-runner-candidate.yml" and .event == "push" and .head_branch == "develop" and .conclusion == "success") | "\(.id) \(.head_sha)"') || RUNS=""
+          while read -r RUN COMMIT; do
+            [ -n "$RUN" ] || continue
             ARTIFACT=$(gh api "repos/{owner}/{repo}/actions/runs/$RUN/artifacts?per_page=100" \
               --jq "[.artifacts[] | select((.name | startswith(\"qaren-android-runner-tree-$TREE-attempt-\")) and .expired == false)] | sort_by(.created_at) | last | .id // empty") || continue
             if [ -n "$ARTIFACT" ]; then
-              echo "Android runner tree $TREE: candidate run $RUN, artifact $ARTIFACT"
+              echo "Android runner tree $TREE: candidate run $RUN of develop commit $COMMIT, artifact $ARTIFACT"
               {
                 echo "run-id=$RUN"
                 echo "artifact-id=$ARTIFACT"
+                echo "commit=$COMMIT"
               } >> "$GITHUB_OUTPUT"
               exit 0
             fi
-          done
+          done <<< "$RUNS"
           echo "no retained candidate pair for Android runner tree $TREE; prepare builds it"
 
   # Native builds at the pinned candidate: read-only, no persisted credential,
@@ -270,6 +275,7 @@ jobs:
       version: ${{ needs.version.outputs.version }}
       android-candidate-run-id: ${{ needs.version.outputs.android-candidate-run-id }}
       android-candidate-artifact-id: ${{ needs.version.outputs.android-candidate-artifact-id }}
+      android-candidate-commit: ${{ needs.version.outputs.android-candidate-commit }}
 
   finalize:
     needs: [version, prepare]

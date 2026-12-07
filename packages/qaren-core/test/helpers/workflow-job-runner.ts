@@ -280,6 +280,7 @@ export type GhDispatchedRun = {
   id: number;
   path: string;
   head_branch: string;
+  head_sha: string;
   event: string;
   status: string;
   conclusion: string | null;

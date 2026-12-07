@@ -1,21 +1,22 @@
 name: Android runner candidate
 
-# Builds a shared <release>-dev.<12-char SHA> candidate of the protected develop commit this run is
-# dispatched at, through the release producer (runner-artifacts.yml), with the iOS runner left to its
-# source build. It builds only that commit: the sha input must equal it, and an older develop commit
-# cannot be built here. It retains the Android ZIP and its sidecar under
-# qaren-android-runner-tree-<tree>-attempt-<n> and the candidate tarball; release.yml may promote that
-# exact APK pair when its own Android runner tree and producer workflow match.
-# GitHub dispatches only workflows present on the default branch, so this one is usable once it is on main.
+# Builds a shared <release>-dev.<12-char SHA> candidate of the protected develop commit a qualifying
+# push lands, through the release producer (runner-artifacts.yml), with the iOS runner left to its
+# source build. The push event names the only commit it builds; nothing selects another revision,
+# and a rerun rebuilds that same commit. It runs only when the Android runner tree, this workflow,
+# the shared producer or the Android handoff script changes. It retains the Android ZIP and its
+# sidecar under qaren-android-runner-tree-<tree>-attempt-<n> and the candidate tarball; release.yml
+# may promote that exact APK pair when its own Android runner tree and producer workflow match.
 # Read-only: nothing here publishes, tags or pushes.
 
 on:
-  workflow_dispatch:
-    inputs:
-      sha:
-        description: Full SHA of the develop commit this run is dispatched at (the only commit it builds)
-        type: string
-        required: true
+  push:
+    branches: [develop]
+    paths:
+      - packages/qaren-android-runner/**
+      - .github/workflows/android-runner-candidate.yml
+      - .github/workflows/runner-artifacts.yml
+      - scripts/android-runner-handoff.ts
 
 permissions:
   contents: read
@@ -27,30 +28,34 @@ jobs:
     outputs:
       version: ${{ steps.candidate.outputs.version }}
     steps:
-      # The producer workflow comes from the dispatch commit, so only that commit is built: the
-      # sidecar's producer workflow then names the workflow that actually built the APKs.
-      - name: Refuse anything but a full SHA dispatched from develop
+      # The producer workflow comes from the pushed commit, so the sidecar's producer workflow names
+      # the workflow that actually built the APKs.
+      - name: Refuse anything but a live develop push in this repository
         env:
-          SHA: ${{ inputs.sha }}
-          DISPATCHED_FROM: ${{ github.ref }}
-          DISPATCHED_AT: ${{ github.sha }}
+          EVENT: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          DELETED: ${{ github.event.deleted }}
+          SHA: ${{ github.sha }}
         run: |
-          [ "$DISPATCHED_FROM" = refs/heads/develop ] || { echo "::error::dispatch this workflow from develop, not $DISPATCHED_FROM" >&2; exit 1; }
+          [ "$EVENT" = push ] || { echo "::error::only a push to develop builds a candidate, not $EVENT" >&2; exit 1; }
+          [ "$REPOSITORY" = Lykhoyda/QaReN ] || { echo "::error::candidates are built only in Lykhoyda/QaReN, not $REPOSITORY" >&2; exit 1; }
+          [ "$REF" = refs/heads/develop ] || { echo "::error::only a push to develop builds a candidate, not $REF" >&2; exit 1; }
+          [ "$DELETED" != true ] || { echo "::error::a branch deletion builds nothing" >&2; exit 1; }
           case "$SHA" in
-            *[!0-9a-f]* | '') echo "::error::sha must be a full commit SHA, got '$SHA'" >&2; exit 1 ;;
+            *[!0-9a-f]* | '') echo "::error::the pushed commit must be a full SHA, got '$SHA'" >&2; exit 1 ;;
           esac
-          [ "${#SHA}" = 40 ] || { echo "::error::sha must be a full commit SHA, got '$SHA'" >&2; exit 1; }
-          [ "$SHA" = "$DISPATCHED_AT" ] ||
-            { echo "::error::sha $SHA is not the develop commit this dispatch runs ($DISPATCHED_AT); dispatch again when develop is at that commit" >&2; exit 1; }
+          [ "${#SHA}" = 40 ] || { echo "::error::the pushed commit must be a full SHA, got '$SHA'" >&2; exit 1; }
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2 — SHA pin
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
       - id: candidate
-        name: Derive the candidate version
+        name: Derive the candidate version from the pushed commit
         env:
-          SHA: ${{ inputs.sha }}
+          SHA: ${{ github.sha }}
         run: |
+          [ "$(git rev-parse HEAD)" = "$SHA" ] || { echo "::error::checkout is not the pushed commit $SHA" >&2; exit 1; }
           VERSION="$(jq -r '.version' packages/qaren-plugin/.claude-plugin/plugin.json)-dev.${SHA:0:12}"
           echo "candidate $SHA builds v$VERSION (Android runner tree $(git rev-parse HEAD:packages/qaren-android-runner))"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"

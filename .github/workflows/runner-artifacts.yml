@@ -14,10 +14,12 @@ name: Runner artifacts
 # to the ZIP and both APK hashes and lengths (scripts/android-runner-handoff.ts). Each tarball embeds
 # that ZIP's two APKs unchanged. A release may pass the exact run and artifact IDs of a retained
 # candidate pair built from the same Android tree and producer workflow (android-runner-candidate.yml,
-# which builds only its dispatch commit, so the workflow it runs is the one it records): build-android then
-# revalidates it and repackages those exact APK bytes under the release name, or, if the handoff is
-# expired or does not match, builds the release pair itself. include-ios false (candidates only)
-# skips the iOS runner, whose source build the candidate tarball keeps.
+# which builds only the develop commit a push lands, so the workflow it runs is the one it records):
+# release.yml names the run, its artifact and the run's head commit; build-android revalidates the
+# sidecar against that run, that commit, the tree and the producer, and repackages those exact APK
+# bytes under the release name, or, if the handoff is expired or does not match, builds the release
+# pair itself. include-ios false (candidates only) skips the iOS runner, whose source build the
+# candidate tarball keeps.
 #
 # Callable only. Delivery verification and manifest-asset repair live in
 # runner-artifacts-sweep.yml, which needs contents: write — a write-requesting
@@ -46,6 +48,10 @@ on:
         default: ''
       android-candidate-artifact-id:
         description: Artifact ID of that candidate's retained Android ZIP and sidecar
+        type: string
+        default: ''
+      android-candidate-commit:
+        description: Head commit of that candidate run, which its sidecar must record as its source
         type: string
         default: ''
     outputs:
@@ -154,14 +160,17 @@ jobs:
           REF: ${{ inputs.ref }}
           CANDIDATE_RUN: ${{ inputs.android-candidate-run-id }}
           CANDIDATE_ARTIFACT: ${{ inputs.android-candidate-artifact-id }}
+          CANDIDATE_COMMIT: ${{ inputs.android-candidate-commit }}
         run: |
           case "$REF" in
             *[!0-9a-f]* | '') echo "::error::candidate ref must be a full commit SHA, got '$REF'" >&2; exit 1 ;;
           esac
           [ "${#REF}" = 40 ] || { echo "::error::candidate ref must be a full commit SHA, got '$REF'" >&2; exit 1; }
           case "$CANDIDATE_RUN$CANDIDATE_ARTIFACT" in *[!0-9]*) echo "::error::candidate run and artifact IDs must be numeric" >&2; exit 1 ;; esac
-          if { [ -n "$CANDIDATE_RUN" ] && [ -z "$CANDIDATE_ARTIFACT" ]; } || { [ -z "$CANDIDATE_RUN" ] && [ -n "$CANDIDATE_ARTIFACT" ]; }; then
-            echo "::error::a candidate pair is named by both its run ID and its artifact ID" >&2; exit 1
+          case "$CANDIDATE_COMMIT" in *[!0-9a-f]*) echo "::error::the candidate commit must be a full commit SHA" >&2; exit 1 ;; esac
+          if [ -n "$CANDIDATE_RUN$CANDIDATE_ARTIFACT$CANDIDATE_COMMIT" ] &&
+            { [ -z "$CANDIDATE_RUN" ] || [ -z "$CANDIDATE_ARTIFACT" ] || [ "${#CANDIDATE_COMMIT}" != 40 ]; }; then
+            echo "::error::a candidate pair is named by its run ID, its artifact ID and the run's full head commit" >&2; exit 1
           fi
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2 — SHA pin
         with:
@@ -187,6 +196,7 @@ jobs:
         if: inputs.android-candidate-artifact-id != '' && steps.candidate.outcome == 'success'
         env:
           CANDIDATE_RUN: ${{ inputs.android-candidate-run-id }}
+          CANDIDATE_COMMIT: ${{ inputs.android-candidate-commit }}
         run: |
           TREE=$(git rev-parse HEAD:packages/qaren-android-runner)
           shopt -s nullglob
@@ -195,7 +205,7 @@ jobs:
           if [ "${#ZIPS[@]}" = 1 ] && [ -f "$RUNNER_TEMP/candidate/android-runner-sidecar.json" ] &&
             node scripts/android-runner-handoff.ts extract --sidecar "$RUNNER_TEMP/candidate/android-runner-sidecar.json" \
               --zip "${ZIPS[0]}" --tree "$TREE" --producer "$(git rev-parse HEAD:.github/workflows/runner-artifacts.yml)" \
-              --run-id "$CANDIDATE_RUN" --out-dir "$RUNNER_TEMP/promoted"; then
+              --run-id "$CANDIDATE_RUN" --commit "$CANDIDATE_COMMIT" --out-dir "$RUNNER_TEMP/promoted"; then
             mkdir -p "$(dirname "$APP")" "$(dirname "$TEST")"
             cp "$RUNNER_TEMP/promoted/app-debug.apk" "$APP"
             cp "$RUNNER_TEMP/promoted/app-debug-androidTest.apk" "$TEST"

@@ -12,7 +12,7 @@
 //   node scripts/android-runner-handoff.ts verify --sidecar <json> --zip <zip> --tree <sha> \
 //     --producer <blob> [--run-id <id>] [--commit <sha>] [--version <v>] [--zip-sha256 <hex> --zip-bytes <n>]
 //   node scripts/android-runner-handoff.ts extract --sidecar <json> --zip <zip> --tree <sha> \
-//     --producer <blob> --run-id <id> --out-dir <dir>
+//     --producer <blob> --run-id <id> --commit <sha> --out-dir <dir>
 //
 // --tree is the commit's packages/qaren-android-runner tree and --producer its
 // .github/workflows/runner-artifacts.yml blob: together they name the build's inputs.
@@ -302,8 +302,8 @@ function main(): void {
     if (!args.tree || !args.producer || !args.sidecar || !args.zip) {
       throw new Error('--sidecar, --zip, --tree and --producer are required');
     }
-    if (verb === 'extract' && (!args['run-id'] || !args['out-dir'])) {
-      throw new Error('extract needs the exact producer --run-id and an --out-dir');
+    if (verb === 'extract' && (!args['run-id'] || !args.commit || !args['out-dir'])) {
+      throw new Error('extract needs the exact producer --run-id, its --commit and an --out-dir');
     }
     const { sidecar, apks } = verifyHandoff(
       readFileSync(args.sidecar, 'utf8'),
