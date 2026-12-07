@@ -181,7 +181,8 @@ impl Report {
     }
 }
 
-// Host probes never change a device or start a service; watch-project may establish a watch.
+// Doctor's Git probes inspect layout and corpus state without refreshing the index.
+// Host probes never change a device or start a service; Watchman may establish a watch and write a cookie.
 pub fn doctor(
     runner: &mut dyn Runner,
     home: &Path,
@@ -1516,6 +1517,7 @@ fn saved_blocks_check(runner: &mut dyn Runner, root: &Path) -> Check {
                 "git-corpus-status",
                 root,
                 &[
+                    "--no-optional-locks",
                     "status",
                     "--porcelain=v1",
                     "-z",
@@ -4614,6 +4616,74 @@ mod tests {
         assert_eq!(check.status, Status::Skip);
         assert_eq!(check.detail, "not a Git checkout");
         assert!(check.fix.is_none());
+    }
+
+    #[test]
+    fn saved_blocks_check_leaves_a_refreshable_linked_index_unchanged() {
+        let scratch = crate::test_tmp::TestDir::new("doctor-linked-index");
+        let primary = scratch.join("primary");
+        let linked = scratch.join("linked");
+        let git = |root: &Path, args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(root)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_OPTIONAL_LOCKS", "1")
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}: {output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        git(&scratch, &["init", "--template=", "primary"]);
+        let corpus = primary.join(".qaren/actions");
+        std::fs::create_dir_all(&corpus).unwrap();
+        std::fs::write(
+            corpus.join("sign-in.yaml"),
+            "appId: com.example.app\n---\n# id: sign-in\n- tapOn: { id: sign-in }\n",
+        )
+        .unwrap();
+        git(&primary, &["add", ".qaren/actions"]);
+        git(
+            &primary,
+            &[
+                "-c",
+                "user.name=Doctor Test",
+                "-c",
+                "user.email=doctor@example.invalid",
+                "commit",
+                "-m",
+                "Add a saved sign-in block",
+            ],
+        );
+        git(&primary, &["worktree", "add", "--detach", "../linked"]);
+        let index = git(
+            &linked,
+            &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+        );
+        let index = Path::new(index.trim());
+
+        // #1263: unchanged contents with stale stat data make plain Git status refresh the index.
+        let block = std::fs::File::open(linked.join(".qaren/actions/sign-in.yaml")).unwrap();
+        block
+            .set_times(
+                std::fs::FileTimes::new()
+                    .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1)),
+            )
+            .unwrap();
+        let before = std::fs::read(index).unwrap();
+        let row = saved_blocks_check(&mut crate::exec::RealRunner::new(), &linked);
+        assert_eq!(row.status, Status::Pass, "{row:?}");
+        assert!(
+            std::fs::read(index).unwrap() == before,
+            "Doctor refreshed the linked worktree index"
+        );
+
+        assert!(git(&linked, &["status", "--porcelain=v1", "--", ".qaren/actions"]).is_empty());
+        assert!(
+            std::fs::read(index).unwrap() != before,
+            "the fixture's index was not refreshable"
+        );
     }
 
     #[test]

@@ -40,7 +40,9 @@ for the remedies. The check neither installs Pods nor changes storage.
 Doctor prints the running binary's version, path, build, runtime and the
 [`QAREN_HOME`](#release-and-source-builds-side-by-side) in use, then one
 `PASS`, `WARN`, `FAIL` or `SKIP` row per check, each problem with its manual fix.
-It reads files and runs bounded version, package-resolution, process-group, inventory, host-statistics and Watchman probes.
+It reads files and runs bounded version, package-resolution, process-group,
+inventory, host-statistics, Git and Watchman probes. The Git probes inspect
+checkout metadata and saved-block status without refreshing the Git index.
 When an app config is valid, the five-second `watch-project` probe may establish a watch on its candidate directory;
 the subsequent [cookie sync](#ios-simulator-lifecycle) writes a cookie in the resolved watch root and may leave it there on timeout.
 Doctor never starts a Watchman service, starts a device or resets a service. It does not run ADB
@@ -49,8 +51,10 @@ file contents, credentials or unrelated config values;
 it may name the configured iOS runtime and Android AVD. Android device rows also
 report device serials, adb server ports, invalid adb server settings and server
 error replies. It also prints diagnostic
-paths, key names and environment variable names. It exits 1 when any row fails,
-0 otherwise, and 2 on a usage error. `--json` prints
+paths, key names and environment variable names. The saved-block diagnostics
+may name a block identifier, its first-screen selector, and runtime input
+names. They do not print the values supplied for those inputs. Doctor exits 1
+when any row fails, 0 otherwise, and 2 on a usage error. `--json` prints
 `{identity, checks: [{id, status, detail, fix?}], verdict}` and nothing else.
 
 `FAIL` means a host prerequisite or an explicitly selected device check failed.
@@ -84,6 +88,8 @@ applicable or its subject was not assessed, as explained in the row's detail.
 | `runtime-dirs` | Interrupted installs and other versions under `$QAREN_HOME/runtime/` |
 | `source-checkout` | From a QaReN checkout: its source version (`<version>-dev.<commit>`) matches this binary |
 | `config` | `.qaren/config.yaml` (or `--config`) loads and validates; a file it cannot see (including a missing one) is skipped; a failing row gives the code and, for the stated parse faults and value rules of the [configuration refusal contract](#check-a-plan), the statement and next step; it never prints a value from the file |
+| `login` | For each configured platform, checks a saved login block and its first-screen marker, or suggests a likely saved sign-in block |
+| `saved-blocks` | Distinguishes a primary checkout, a linked worktree with a committed or uncommitted local corpus, and an approved link to the main copy; warns if a linked worktree has no supported shared corpus |
 | `ios-lane` | Only with `--device <simulator-UUID>`: read-only check of that simulator against the [warm-lane contract](#warm-lane) |
 | `ios-simulator-log` | Reports the [simulator system-log policy](#ios-admission-and-cleanup); this policy row does not inspect or clear a log |
 | `raw-logs` | Reports the process-log policy (see **Process logs** under [iOS admission and cleanup](#ios-admission-and-cleanup)); this policy row does not inspect any log |
