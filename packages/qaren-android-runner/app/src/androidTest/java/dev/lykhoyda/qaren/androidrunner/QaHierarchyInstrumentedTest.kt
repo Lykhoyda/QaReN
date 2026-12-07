@@ -49,7 +49,7 @@ class QaHierarchyInstrumentedTest {
         val intent = Intent()
             .setClassName(testPackage, QaHierarchyFixtureActivity::class.java.name)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-        instrumentation.context.startActivity(intent)
+        instrumentation.targetContext.startActivity(intent)
         assertTrue(
             UiDevice.getInstance(instrumentation).wait(
                 Until.hasObject(By.desc(QaHierarchyFixtureActivity.COVER_IDENTIFIER)),
@@ -490,7 +490,7 @@ class QaHierarchyInstrumentedTest {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
                 .putExtra(QaHierarchyFixtureActivity.COUNTER_VISIT, token)
                 .putExtra(QaHierarchyFixtureActivity.COUNTER_REPLIES, replies)
-            instrumentation.context.startActivity(intent)
+            instrumentation.targetContext.startActivity(intent)
             val ready = receive(QaHierarchyFixtureActivity.COUNTER_READY)
             try {
                 controller = checkNotNull(ready.replyTo)
