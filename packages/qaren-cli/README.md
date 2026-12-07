@@ -1939,6 +1939,22 @@ so focus can still change between them. When the guard stops a step before it se
 anything and a fresh focus read shows the app in front again, QaReN reads the screen
 and restarts the step once.
 
+A check's Back also needs WindowManager's current focus to name the app. The
+runner reads the live focus section of `dumpsys window` within 2 seconds, after any
+idle wait and the accessibility read. A foreign, unknown or disagreeing owner stops
+the Back with nothing sent, under the same restart. The key follows the second read
+with no further wait, so a focus change after it can still take the key. Before
+sending, the client refuses `QA_BACK_UNSCOPED` for a check's Back without the bound
+app or this guard, and `RUNNER_COMMANDS_STALE` when the active runner lacks
+`QA_BACK_GUARD_V1`. `core.log` records each guarded Back as one value-free line:
+`qaren-core: android-back-guard v=1 scoped=true sampledAtMs=<n>
+accessibility=<app|foreign|unknown> windowManager=<app|foreign|unknown> key=<n|none>`.
+If a Back sent or may have sent its key and the screen did not change, QaReN does
+not send it again. It passes only when two fresh reads show the next step's quoted
+target newly present. Otherwise it ends `ACTION_OUTCOME_UNCERTAIN`, and the
+[Back-left-app diagnosis](#back-left-app) still applies. Only a Back proven to have
+sent nothing is sent once more.
+
 When Google Play Protect's optional prompt to send an app for a security check
 (the Play Store's `PlayProtectDialogsActivity` with one "Don't send" control
 and a separate send control) covers a running walk, QaReN answers it
