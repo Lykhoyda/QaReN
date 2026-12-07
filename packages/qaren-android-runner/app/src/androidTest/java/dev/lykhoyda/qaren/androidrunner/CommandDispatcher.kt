@@ -331,9 +331,9 @@ class CommandDispatcher(
             AndroidInputFront.KeyOwner.UNKNOWN
         }
         val deadline = SystemClock.uptimeMillis() + BACK_FOCUS_READ_MS
-        // The windows section only: a full dump can print an earlier ANR's saved focus first.
+        // The live focus section only: a full dump can print an earlier ANR's saved focus first.
         val focus = try {
-            readFocus(deadline, "dumpsys window windows")
+            readFocus(deadline, if (Build.VERSION.SDK_INT >= 29) "dumpsys window displays" else "dumpsys window windows")
         } catch (e: Exception) {
             null
         }
