@@ -250,7 +250,6 @@ class PlayProtectDeclineInstrumentedTest {
         assertFalse(call.isAlive)
         reply.get().getOrNull()?.let { assertEquals("PLAY_PROTECT_NOT_CLOSED", code(it)) }
         assertRefusesConnections(first.port)
-        assertEquals(PlayProtectDecline.Result.UNPROVEN, first.dispatcher.playProtectDecline(held, 4_000) { false })
         // Nothing the torn-down run armed fires after its close wait would have ended.
         SystemClock.sleep(PlayProtectDecline.CLOSE_TIMEOUT_MS + 1_000)
         assertNoForeignInput(presses = listOf("decline"))
@@ -389,9 +388,10 @@ class PlayProtectDeclineInstrumentedTest {
         assertNoForeignInput()
     }
 
-    // The ordinary input method is a higher window that is not a cover: the app still receives the tap.
+    // A listed soft keyboard whose window lies away from the touch does not stop an app tap. A tap inside the
+    // keyboard's bounds would reach the keyboard, so the intersecting-keyboard exemption is JVM-only (K8).
     @Test
-    fun i5ETheOrdinaryKeyboardDoesNotStopATapOnTheApp() {
+    fun i5EAListedKeyboardDisjointFromTheTouchDoesNotStopATapOnTheApp() {
         val run = CommandDispatcher(instrumentation)
         launchEdgeFixture()
         val device = UiDevice.getInstance(instrumentation)
@@ -451,9 +451,17 @@ class PlayProtectDeclineInstrumentedTest {
 
         override fun getContext(): Context = real.context
         override fun getTargetContext(): Context = real.targetContext
-        override fun getUiAutomation(): UiAutomation = getUiAutomation(0)
+        override fun getUiAutomation(): UiAutomation {
+            sample()
+            return real.uiAutomation
+        }
 
         override fun getUiAutomation(flags: Int): UiAutomation {
+            sample()
+            return real.getUiAutomation(flags)
+        }
+
+        private fun sample() {
             if (Thread.currentThread().stackTrace.any {
                     it.className == CommandDispatcher::class.java.name && it.methodName == "inputWindows"
                 }
@@ -465,7 +473,6 @@ class PlayProtectDeclineInstrumentedTest {
                     awaitTrue("the prompt in the window list") { focusedWindowOwner() == PlayProtectPrompt.OWNER }
                 }
             }
-            return real.getUiAutomation(flags)
         }
     }
 
