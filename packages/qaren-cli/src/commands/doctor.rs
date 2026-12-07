@@ -4435,7 +4435,7 @@ mod tests {
 
     #[test]
     fn login_rows_check_the_configured_marker_and_runtime_inputs() {
-        // A different marker on the same screen can still trigger recovery (#1262).
+        // A different marker on the same screen can still trigger recovery.
         let s = Scratch::new("login-marker");
         let mut config: CheckConfig = serde_yaml::from_str(
             "appId: com.example.app\ndevClientScheme: exp+example\nloginBlock: sign-in\nloginMarker:\n  text: Welcome back\n",
