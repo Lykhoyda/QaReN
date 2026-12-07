@@ -240,4 +240,31 @@ class PresenceRulesTest {
         }
         assertFalse(PresenceRules.sameEnumeration(nodes, nodes.dropLast(1)))
     }
+
+    // AI-859: a sampled leaf binds its revalidation pair by platform source, not by index or label alone.
+    @Test fun aSampledLeafRevalidatesOnlyAgainstItsOwnSourceParentAndWholeProjection() {
+        val leafHandle = Any()
+        val parentHandle = Any()
+        fun tree(
+            handle: Any? = leafHandle,
+            parent: Any? = parentHandle,
+            text: String = "Button presses 1",
+            sampled: Boolean = true,
+            drawingOrder: Int? = 0,
+        ) = assembled(raw(className = "android.widget.FrameLayout", viewId = null, children = listOf(
+            raw(className = QaHierarchy.REFRESHED_LEAF_CLASS, viewId = "count", text = text, drawingOrder = drawingOrder)
+                .copy(sampled = sampled, handle = handle, sampledParent = parent),
+            raw(viewId = "other"),
+        )))
+        val first = tree()
+        assertTrue(PresenceRules.sameSampledSources(first, tree()))
+        assertFalse("another source with the same label", PresenceRules.sameSampledSources(first, tree(handle = Any())))
+        assertFalse("the same leaf under another parent", PresenceRules.sameSampledSources(first, tree(parent = Any())))
+        assertFalse("a changed label", PresenceRules.sameSampledSources(first, tree(text = "Button presses 2")))
+        assertFalse("a changed draw order", PresenceRules.sameSampledSources(first, tree(drawingOrder = 1)))
+        assertFalse("a leaf no longer sampled", PresenceRules.sameSampledSources(first, tree(sampled = false)))
+        assertFalse("a leaf newly sampled", PresenceRules.sameSampledSources(tree(sampled = false), first))
+        assertTrue("unsampled trees bind nothing", PresenceRules.sameSampledSources(tree(sampled = false), tree(sampled = false)))
+        assertTrue("different lengths bind no pair", PresenceRules.sameSampledSources(first, first.dropLast(1)))
+    }
 }

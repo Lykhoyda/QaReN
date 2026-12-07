@@ -2283,6 +2283,28 @@ function presenceCaptureUnavailable(reason: string, code: ToolErrorCode): ToolRe
   );
 }
 
+// The greatest QA snapshot generation received from each admitted runner, complete or not.
+const qaGenerationHighWater = new WeakMap<AndroidRunnerState, number>();
+
+// A reply that arrives after its runner was replaced, or after a newer generation, must not rebind refs.
+function admitQaSnapshotReply(
+  admitted: AndroidRunnerState | null,
+  generation: unknown,
+  qaContext: QaDispatchContext | undefined,
+): void {
+  const highWater = admitted ? qaGenerationHighWater.get(admitted) : undefined;
+  if (
+    !admitted ||
+    runnerState !== admitted ||
+    (isNonNegativeSafeInteger(generation) && highWater !== undefined && generation < highWater)
+  ) {
+    qaContext?.invalidate();
+    throw new QaDispatchError('ACTION_CONTEXT_CHANGED');
+  }
+  if (isNonNegativeSafeInteger(generation) && (highWater === undefined || generation > highWater))
+    qaGenerationHighWater.set(admitted, generation);
+}
+
 export function shouldRecoverAndroidAccessibility(
   command: string,
   response: Pick<RunnerResponse, 'ok' | 'error'>,
@@ -2299,6 +2321,7 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
     if (args.qaContext) args.qaContext.invalidate();
     throw new QaDispatchError('ACTION_CONTEXT_CHANGED');
   }
+  let admitted: AndroidRunnerState | null = null;
   if (args.qaContext || args.qaReadOnly) {
     args.qaContext?.assertComplete();
     const before = runnerState;
@@ -2323,6 +2346,7 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
       if (args.qaContext) args.qaContext.invalidate();
       throw new QaDispatchError('ACTION_CONTEXT_CHANGED');
     }
+    admitted = before;
   }
   if (args._staleRef) {
     args.qaContext?.invalidate();
@@ -2575,6 +2599,7 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
       pointScale?: unknown;
     };
     if (Array.isArray(data.nodes)) {
+      if (qaReadOnly) admitQaSnapshotReply(admitted, data.snapshotGeneration, args.qaContext);
       const flat = mapRunnerNodesToFlat(data.nodes, qaReadOnly);
       const freshness = {
         ...(isNonNegativeSafeInteger(data.snapshotGeneration)

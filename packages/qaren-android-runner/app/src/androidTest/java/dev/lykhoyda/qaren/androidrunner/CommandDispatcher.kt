@@ -315,8 +315,33 @@ class CommandDispatcher(
             .put("normalizationDroppedNodes", normalizationDroppedNodes)
     }
 
+    // The source-free scalar baseline of the last complete QA read, which provenance compares against.
+    private val baselineLock = Any()
     private var qaSnapshotGeneration = 0
     private var qaSnapshotNodes: List<QaHierarchy.QaNode> = emptyList()
+
+    private fun reserveGeneration(): Int = synchronized(baselineLock) {
+        qaSnapshotGeneration += 1
+        qaSnapshotNodes = emptyList()
+        qaSnapshotGeneration
+    }
+
+    private fun publishBaseline(generation: Int, nodes: List<QaHierarchy.QaNode>) = synchronized(baselineLock) {
+        if (qaSnapshotGeneration == generation) qaSnapshotNodes = nodes.map { it.copy(source = null) }
+    }
+
+    private fun pinnedBaseline(): Pair<Int, List<QaHierarchy.QaNode>> =
+        synchronized(baselineLock) { qaSnapshotGeneration to qaSnapshotNodes }
+
+    private fun baselineCurrent(generation: Int, nodes: List<QaHierarchy.QaNode>): Boolean =
+        synchronized(baselineLock) { qaSnapshotGeneration == generation && qaSnapshotNodes === nodes }
+
+    private fun sampleAllowance(deadlineUptimeMs: Long?) = QaHierarchy.SampleAllowance(
+        QaHierarchy.SampleAllowance.TOTAL_MS * 1_000_000L,
+        System::nanoTime,
+        SystemClock::uptimeMillis,
+        deadlineUptimeMs,
+    )
 
     private fun qaLabelProvenance(appPackage: String, cmd: JSONObject): JSONObject {
         val result = JSONObject()
@@ -334,70 +359,102 @@ class CommandDispatcher(
         }
         val requested = cmd.optJSONArray("labelProvenance") ?: return finish("baseline-unavailable")
         val indices = (0 until requested.length()).map { requested.optInt(it, -1) }
-        if (!cmd.optBoolean("platformPresence") || cmd.optInt("snapshotGeneration", -1) != qaSnapshotGeneration ||
+        val (generation, pinned) = pinnedBaseline()
+        if (!cmd.optBoolean("platformPresence") || cmd.optInt("snapshotGeneration", -1) != generation ||
             indices.isEmpty() || indices.size > 64 || indices.distinct().size != indices.size ||
-            indices.any { it !in qaSnapshotNodes.indices }) return finish("baseline-unavailable")
-        val baseline = indices.map { qaSnapshotNodes[it] }
+            indices.any { it !in pinned.indices }) return finish("baseline-unavailable")
+        // Authority holds only while the baseline it compared against is still the current one.
+        fun authority(outcome: String): JSONObject {
+            if (baselineCurrent(generation, pinned)) return finish(outcome)
+            result.remove("labelProvenance")
+            return finish("baseline-unavailable")
+        }
+        val baseline = indices.map { pinned[it] }
+        val allowance = sampleAllowance(started + budget)
+        // Owned copies of each requested sampled leaf and its traversal parent, held until comparison ends.
+        val identities = mutableMapOf<Int, Pair<AccessibilityNodeInfo, AccessibilityNodeInfo>>()
+        var sampledIndices: Set<Int>? = null
         var previous: List<QaHierarchy.QaNode>? = null
         var previousSources: List<String>? = null
-        while (SystemClock.uptimeMillis() - started < budget) {
-            val handles = mutableListOf<AccessibilityNodeInfo>()
-            try {
-                val enumerated = enumerateQa(appPackage, handles) ?: return finish("read-unavailable")
-                val (windows, assembled, exhausted) = enumerated
-                diagnostic.put("sampleCount", diagnostic.getInt("sampleCount") + 1)
-                if (!assembled.eligible || assembled.truncated || exhausted ||
-                    indices.any { it !in assembled.nodes.indices }) return finish("enumeration-incomplete")
-                val selected = indices.map { assembled.nodes[it] }
-                val pass = PresencePass(appPackage, qaSnapshotGeneration, started, budget,
-                    windows, assembled, exhausted, indices.toSet()).run()
-                val sources = indices.map { pass.node(it).optString("labelSource") }
-                indices.forEachIndexed { offset, index -> if (sources[offset] == "direct") directLabelIndices.add(index) }
-                val observed = indices.all { pass.node(it).optString("status") == "observed" }
-                val comparison = if (PresenceRules.sameEnumeration(baseline, selected)) previous else baseline
-                comparison?.indices?.firstOrNull { !PresenceRules.sameEnumeration(listOf(comparison[it]), listOf(selected[it])) }?.let { offset ->
-                    diagnostic.put("nodeIndex", indices[offset]).put("fieldMask", candidateFieldMask(comparison[offset], selected[offset]))
+        try {
+            while (SystemClock.uptimeMillis() - started < budget) {
+                val handles = mutableListOf<AccessibilityNodeInfo>()
+                try {
+                    val enumerated = enumerateQa(appPackage, handles, allowance) ?: return finish("read-unavailable")
+                    val (windows, assembled, exhausted) = enumerated
+                    diagnostic.put("sampleCount", diagnostic.getInt("sampleCount") + 1)
+                    if (!assembled.eligible || assembled.truncated || exhausted || enumerated.sampleFailed ||
+                        assembled.droppedNodes != 0 ||
+                        indices.any { it !in assembled.nodes.indices }) return finish("enumeration-incomplete")
+                    val selected = indices.map { assembled.nodes[it] }
+                    val sampled = indices.filter { assembled.nodes[it].source?.sampled == true }.toSet()
+                    if (sampledIndices != null && sampled != sampledIndices) return finish("identity-mismatch")
+                    sampledIndices = sampled
+                    for (index in sampled) {
+                        val source = assembled.nodes[index].source!!
+                        val leaf = source.handle as AccessibilityNodeInfo
+                        val parent = source.sampledParent as AccessibilityNodeInfo
+                        val held = identities[index]
+                        if (held == null) {
+                            @Suppress("DEPRECATION")
+                            identities[index] = AccessibilityNodeInfo.obtain(leaf) to AccessibilityNodeInfo.obtain(parent)
+                        } else if (held.first != leaf || held.second != parent) {
+                            return finish("identity-mismatch")
+                        }
+                    }
+                    val pass = PresencePass(appPackage, generation, started, budget,
+                        windows, assembled, exhausted, indices.toSet(), allowance = allowance).run()
+                    if (pass.invalidated) return finish("identity-mismatch")
+                    val sources = indices.map { pass.node(it).optString("labelSource") }
+                    indices.forEachIndexed { offset, index -> if (sources[offset] == "direct") directLabelIndices.add(index) }
+                    val observed = indices.all { pass.node(it).optString("status") == "observed" }
+                    val comparison = if (PresenceRules.sameEnumeration(baseline, selected)) previous else baseline
+                    comparison?.indices?.firstOrNull { !PresenceRules.sameEnumeration(listOf(comparison[it]), listOf(selected[it])) }?.let { offset ->
+                        diagnostic.put("nodeIndex", indices[offset]).put("fieldMask", candidateFieldMask(comparison[offset], selected[offset]))
+                    }
+                    previousSources?.indices?.firstOrNull { previousSources?.get(it) != sources[it] }?.let { offset ->
+                        val mask = if (diagnostic.optInt("nodeIndex", -1) == indices[offset]) diagnostic.getInt("fieldMask") else 0
+                        diagnostic.put("nodeIndex", indices[offset]).put("fieldMask", mask or 256)
+                    }
+                    if (!PresenceRules.sameEnumeration(baseline, selected) ||
+                        (previous != null && !PresenceRules.sameEnumeration(previous, selected))) return finish("identity-mismatch")
+                    if (previousSources != null && previousSources != sources) return finish("source-changed")
+                    if (!observed) {
+                        val node = indices.first { pass.node(it).optString("status") != "observed" }
+                        diagnostic.put("nodeIndex", node)
+                        val reason = pass.node(node).optString("unknownReason")
+                        val failure = pass.capture().optJSONObject("diagnostics")?.optJSONObject("failure")?.optString("reason")
+                        return finish(if (reason.isNotEmpty()) reason else if (failure == "deadline") "deadline" else "observation-unavailable")
+                    }
+                    if (previous != null && previousSources == sources) {
+                        result.put("labelProvenance", JSONArray().apply {
+                            indices.forEachIndexed { offset, index -> put(JSONObject().put("index", index).put("labelSource", sources[offset])) }
+                        })
+                        return authority("available")
+                    }
+                    previous = selected.map { it.copy(source = null) }
+                    previousSources = sources
+                } finally {
+                    if (Build.VERSION.SDK_INT < 33) handles.forEach { it.recycle() }
                 }
-                previousSources?.indices?.firstOrNull { previousSources?.get(it) != sources[it] }?.let { offset ->
-                    val mask = if (diagnostic.optInt("nodeIndex", -1) == indices[offset]) diagnostic.getInt("fieldMask") else 0
-                    diagnostic.put("nodeIndex", indices[offset]).put("fieldMask", mask or 256)
-                }
-                if (!PresenceRules.sameEnumeration(baseline, selected) ||
-                    (previous != null && !PresenceRules.sameEnumeration(previous, selected))) return finish("identity-mismatch")
-                if (previousSources != null && previousSources != sources) return finish("source-changed")
-                if (!observed) {
-                    val node = indices.first { pass.node(it).optString("status") != "observed" }
-                    diagnostic.put("nodeIndex", node)
-                    val reason = pass.node(node).optString("unknownReason")
-                    val failure = pass.capture().optJSONObject("diagnostics")?.optJSONObject("failure")?.optString("reason")
-                    return finish(if (reason.isNotEmpty()) reason else if (failure == "deadline") "deadline" else "observation-unavailable")
-                }
-                if (previous != null && previousSources == sources) {
-                    result.put("labelProvenance", JSONArray().apply {
-                        indices.forEachIndexed { offset, index -> put(JSONObject().put("index", index).put("labelSource", sources[offset])) }
-                    })
-                    return finish("available")
-                }
-                previous = selected.map { it.copy(source = null) }
-                previousSources = sources
-            } finally {
-                if (Build.VERSION.SDK_INT < 33) handles.forEach { it.recycle() }
+                val remaining = budget - (SystemClock.uptimeMillis() - started)
+                if (remaining <= 0) break
+                SystemClock.sleep(minOf(100L, remaining))
             }
-            val remaining = budget - (SystemClock.uptimeMillis() - started)
-            if (remaining <= 0) break
-            SystemClock.sleep(minOf(100L, remaining))
+        } finally {
+            if (Build.VERSION.SDK_INT < 33) identities.values.forEach { (leaf, parent) -> leaf.recycle(); parent.recycle() }
         }
         if (previous == null || diagnostic.getInt("fieldMask") != 0) return finish("deadline")
         for (index in indices) {
             var child = index
-            var parent = qaSnapshotNodes[child].parentIndex
+            var parent = pinned[child].parentIndex
             while (parent != null && parent in 0 until child) {
                 if (parent in directLabelIndices) return finish("deadline")
                 child = parent
-                parent = qaSnapshotNodes[child].parentIndex
+                parent = pinned[child].parentIndex
             }
         }
-        return finish("deadline-clean")
+        return authority("deadline-clean")
     }
 
     private fun candidateFieldMask(a: QaHierarchy.QaNode, b: QaHierarchy.QaNode): Int {
@@ -425,35 +482,40 @@ class CommandDispatcher(
             SystemClock.sleep(100)
         }
         val handles = if (presenceBudgetMs != null) mutableListOf<AccessibilityNodeInfo>() else null
+        val allowance = sampleAllowance(presenceBudgetMs?.let { started + it })
+        val generation = reserveGeneration()
         try {
-            val enumerated = enumerateQa(appPackage, handles)
+            val enumerated = enumerateQa(appPackage, handles, allowance)
                 ?: throw AccessibilityUnavailableException(
                     "App $appPackage is foreground but absent from UIAutomator accessibility after 10000ms; restart the qaren-android-runner session or fix the app's accessibility exposure"
                 )
-            val (windows, assembled, exhausted) = enumerated
-            qaSnapshotGeneration += 1
-            qaSnapshotNodes = assembled.nodes.map { it.copy(source = null) }
+            val (windows, assembled, exhausted, sampleFailed) = enumerated
             val presence = presenceBudgetMs?.let {
-                PresencePass(appPackage, qaSnapshotGeneration, started, it, windows, assembled, exhausted).run()
+                PresencePass(appPackage, generation, started, it, windows, assembled, exhausted,
+                    sampleFailed = sampleFailed, allowance = allowance).run()
             }
+            // A contradicted sample invalidates the whole first tree: it is reported as dropped, never emitted.
+            val invalidated = presence?.invalidated == true
+            val complete = !invalidated && !sampleFailed && !exhausted && !assembled.truncated && assembled.droppedNodes == 0
+            if (complete) publishBaseline(generation, assembled.nodes)
             val nodes = JSONArray()
-            assembled.nodes.forEachIndexed { index, node ->
-                val json = qaNodeJson(node)
-                presence?.let { json.put("presence", it.node(index)) }
-                nodes.put(json)
+            if (!invalidated) {
+                assembled.nodes.forEachIndexed { index, node ->
+                    val json = qaNodeJson(node)
+                    presence?.let { json.put("presence", it.node(index)) }
+                    nodes.put(json)
+                }
             }
             return JSONObject()
                 .put("nodes", nodes)
                 .put("truncated", assembled.truncated || exhausted)
-                .put("normalizationDroppedNodes", assembled.droppedNodes)
-                .put("snapshotGeneration", qaSnapshotGeneration)
+                .put("normalizationDroppedNodes", assembled.droppedNodes + if (invalidated) assembled.nodes.size else 0)
+                .put("snapshotGeneration", generation)
                 .put("keyboardVisible", assembled.keyboardVisible)
                 .put("pointScale", instrumentation.targetContext.resources.displayMetrics.density.toDouble())
                 .apply {
                     val alertIndex = if (presence == null) assembled.appAlertWindowIndex else presence.appAlertWindowIndex()
-                    if (!exhausted && !assembled.truncated && assembled.droppedNodes == 0) {
-                        alertIndex?.let { put("appAlertWindowIndex", it) }
-                    }
+                    if (complete) alertIndex?.let { put("appAlertWindowIndex", it) }
                     presence?.let { put("presenceCapture", it.capture()) }
                 }
         } finally {
@@ -461,28 +523,58 @@ class CommandDispatcher(
         }
     }
 
-    private data class Enumerated(
-        val windows: List<QaHierarchy.RawWindow>,
-        val assembled: QaHierarchy.Assembled,
-        val exhausted: Boolean,
-    )
+    // Instrumented tests replace the child read to hand the traversal an owned handle they hold.
+    internal var childGetter: (AccessibilityNodeInfo, Int) -> AccessibilityNodeInfo? = { parent, index -> parent.getChild(index) }
+
+    private val liveTree = object : QaHierarchy.LiveTree<AccessibilityNodeInfo> {
+        override fun childCount(node: AccessibilityNodeInfo): Int = node.childCount
+        override fun child(parent: AccessibilityNodeInfo, index: Int): AccessibilityNodeInfo? = childGetter(parent, index)
+        override fun shape(node: AccessibilityNodeInfo) = QaHierarchy.LeafShape(
+            packageName = node.packageName?.toString(),
+            windowId = node.windowId,
+            className = node.className?.toString(),
+            resourceName = node.viewIdResourceName,
+            childCount = node.childCount,
+            visibleToUser = node.isVisibleToUser,
+            editable = node.isEditable,
+            password = node.isPassword,
+        )
+        override fun refreshedCopy(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+            @Suppress("DEPRECATION")
+            val copy = AccessibilityNodeInfo.obtain(node)
+            val refreshed = try {
+                copy.refresh()
+            } catch (e: RuntimeException) {
+                false
+            }
+            if (refreshed) return copy
+            release(copy)
+            return null
+        }
+        override fun parent(node: AccessibilityNodeInfo): AccessibilityNodeInfo? = node.parent
+        override fun sameSource(a: AccessibilityNodeInfo, b: AccessibilityNodeInfo): Boolean = a == b
+        override fun raw(
+            node: AccessibilityNodeInfo,
+            children: List<QaHierarchy.RawNode?>,
+            handle: AccessibilityNodeInfo?,
+        ): QaHierarchy.RawNode = rawNode(node, children, handle)
+        override fun release(node: AccessibilityNodeInfo) {
+            @Suppress("DEPRECATION")
+            if (Build.VERSION.SDK_INT < 33) node.recycle()
+        }
+    }
 
     // One live traversal of the front windows; with handles, every live node is kept for the presence pass.
-    private fun enumerateQa(appPackage: String, handles: MutableList<AccessibilityNodeInfo>?): Enumerated? {
+    private fun enumerateQa(
+        appPackage: String,
+        handles: MutableList<AccessibilityNodeInfo>?,
+        allowance: QaHierarchy.SampleAllowance? = null,
+    ): QaHierarchy.Enumerated? {
         val live = instrumentation.uiAutomation.windows.map { info ->
             val root = info.root
             rawWindow(info, root?.packageName?.toString()) to root
         }
-        val front = QaHierarchy.front(live.map { it.first }, appPackage) ?: return null
-        val read = when (front) {
-            is QaHierarchy.Front.App -> front.windows.map { it.id }.toSet()
-            is QaHierarchy.Front.Alert -> setOf(front.window.id)
-        }
-        val budget = CopyBudget(QaHierarchy.MAX_NODES + 1)
-        val windows = live.map { (window, root) ->
-            if (window.id in read && root != null) window.copy(root = copyNode(root, budget, handles)) else window
-        }
-        return Enumerated(windows, QaHierarchy.assemble(windows, appPackage, displayBounds()), budget.exhausted)
+        return QaHierarchy.enumerate(live, appPackage, displayBounds(), liveTree, handles, allowance)
     }
 
     /**
@@ -499,6 +591,8 @@ class CommandDispatcher(
         private val assembled: QaHierarchy.Assembled,
         private val exhausted: Boolean,
         private val candidateIndices: Set<Int>? = null,
+        private val sampleFailed: Boolean = false,
+        private val allowance: QaHierarchy.SampleAllowance? = null,
     ) {
         private val captureId = "android-${java.util.UUID.randomUUID()}"
         private val phaseMs = JSONObject()
@@ -508,6 +602,15 @@ class CommandDispatcher(
         private var observations: List<PresenceRules.Observation> = emptyList()
         private var observedAt: LongArray = LongArray(0)
         private var ended = started
+
+        // A sampled leaf failed or contradicted a later read: the first tree must not be published.
+        var invalidated = false
+            private set
+
+        private fun invalidate(phase: String, reason: String) {
+            if (failure == null) invalidated = true
+            fail(phase, reason)
+        }
 
         private fun expired(phase: String, read: String): Boolean {
             if (SystemClock.uptimeMillis() - started < budgetMs) return false
@@ -527,7 +630,7 @@ class CommandDispatcher(
         }
 
         private fun eligible(assembled: QaHierarchy.Assembled): Boolean =
-            assembled.eligible && !assembled.truncated && !exhausted && isPackageForeground(appPackage)
+            assembled.eligible && !assembled.truncated && !exhausted && !sampleFailed && isPackageForeground(appPackage)
 
         fun run(): PresencePass {
             val nodes = assembled.nodes
@@ -550,15 +653,17 @@ class CommandDispatcher(
                     val again = QaHierarchy.front(liveWindows(), appPackage)
                     val same = again is QaHierarchy.Front.App &&
                         again.windows.map { it.id } == windows.filter { it.root != null }.map { it.id }
-                    if (!same || !isPackageForeground(appPackage)) fail("final-eligibility", "ineligible")
+                    if (!same || !isPackageForeground(appPackage)) invalidate("final-eligibility", "ineligible")
                 }
             }
             phase("revalidation") {
                 if (candidateIndices == null && !expired("revalidation", "revalidation")) {
                     val handles = mutableListOf<AccessibilityNodeInfo>()
                     try {
-                        val again = enumerateQa(appPackage, handles)
-                        if (again == null || again.exhausted ||
+                        val again = enumerateQa(appPackage, handles, allowance)
+                        if (again != null && (again.sampleFailed || !PresenceRules.sameSampledSources(nodes, again.assembled.nodes))) {
+                            invalidate("revalidation", "enumeration-changed")
+                        } else if (again == null || again.exhausted ||
                             !PresenceRules.sameEnumeration(nodes, again.assembled.nodes)
                         ) {
                             fail("revalidation", "enumeration-changed")
@@ -576,21 +681,42 @@ class CommandDispatcher(
         }
 
         // The refresh, hit check and re-read of one node; null when the live node cannot be refreshed.
+        // A sampled leaf must also still be the same eligible leaf under its traversal parent, with the same evidence.
         private fun live(nodes: List<QaHierarchy.QaNode>, index: Int): PresenceRules.Live? {
-            val handle = nodes[index].source?.handle as? AccessibilityNodeInfo ?: return null
+            val source = nodes[index].source
+            val handle = source?.handle as? AccessibilityNodeInfo ?: return null
             val refreshed = try {
-                handle.refresh()
+                handle.refresh() && (!source.sampled || stillBound(handle, source, nodes[index].windowId))
             } catch (e: RuntimeException) {
                 false
             }
-            if (!refreshed) return null
+            if (!refreshed) {
+                if (source.sampled) invalidate("observation", "read-unavailable")
+                return null
+            }
             val hit = PresenceRules.hit(nodes, index, windows)
             val reread = try {
                 QaHierarchy.node(rawNode(handle, emptyList(), null))
             } catch (e: RuntimeException) {
                 null
             }
+            if (source.sampled && (reread == null || !PresenceRules.sameEvidence(nodes[index], reread))) {
+                invalidate("observation", "read-unavailable")
+            }
             return PresenceRules.Live(hit, reread)
+        }
+
+        private fun stillBound(handle: AccessibilityNodeInfo, source: QaHierarchy.RawNode, windowId: Int?): Boolean {
+            val shape = liveTree.shape(handle)
+            if (windowId == null || !QaHierarchy.refreshesLeaf(shape, appPackage, windowId) ||
+                shape.className != source.className || shape.resourceName != source.viewIdResourceName
+            ) return false
+            val parent = handle.parent ?: return false
+            return try {
+                parent == source.sampledParent
+            } finally {
+                liveTree.release(parent)
+            }
         }
 
         fun appAlertWindowIndex(): Int? = revalidatedAppAlert.takeIf { failure == null }
@@ -627,52 +753,6 @@ class CommandDispatcher(
                 .put("pointScale", instrumentation.targetContext.resources.displayMetrics.density.toDouble())
                 .put("diagnostics", diagnostics)
         }
-    }
-
-    private class CopyBudget(private val limit: Int) {
-        private var used = 0
-        var exhausted = false
-            private set
-
-        fun take(): Boolean {
-            if (used >= limit) {
-                exhausted = true
-                return false
-            }
-            used += 1
-            return true
-        }
-    }
-
-    // A node that cannot be read is null, which the assembly counts as dropped. With
-    // handles, the live children are kept (and recycled by the caller) for the presence pass.
-    private fun copyNode(
-        node: AccessibilityNodeInfo,
-        budget: CopyBudget,
-        handles: MutableList<AccessibilityNodeInfo>? = null,
-    ): QaHierarchy.RawNode? = try {
-        val children = mutableListOf<QaHierarchy.RawNode?>()
-        for (index in 0 until node.childCount) {
-            if (!budget.take()) break
-            val child = node.getChild(index)
-            children.add(
-                child?.let {
-                    if (handles != null) {
-                        handles.add(it)
-                        copyNode(it, budget, handles)
-                    } else {
-                        try {
-                            copyNode(it, budget)
-                        } finally {
-                            it.recycle()
-                        }
-                    }
-                },
-            )
-        }
-        rawNode(node, children, if (handles != null) node else null)
-    } catch (e: RuntimeException) {
-        null
     }
 
     private fun rawNode(
@@ -925,7 +1005,7 @@ class CommandDispatcher(
         val alertRoot = (front as? QaHierarchy.Front.Alert)?.let { alert -> live.first { it.first.id == alert.window.id }.second }
         val copied = when (front) {
             is QaHierarchy.Front.Alert ->
-                front.copy(window = front.window.copy(root = alertRoot?.let { copyNode(it, CopyBudget(QaHierarchy.MAX_NODES + 1)) }))
+                front.copy(window = front.window.copy(root = alertRoot?.let { QaHierarchy.copy(it, liveTree, QaHierarchy.CopyBudget(QaHierarchy.MAX_NODES + 1)) }))
             else -> front
         }
         val button = when (val match = QaHierarchy.dialogMatch(copied, labels, QaHierarchy.SYSTEM_DIALOG_OWNERS)) {

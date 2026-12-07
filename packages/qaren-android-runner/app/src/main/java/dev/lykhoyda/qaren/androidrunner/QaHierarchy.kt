@@ -75,6 +75,10 @@ object QaHierarchy {
         val focused: Boolean = false,
         // AccessibilityNodeInfo.isScrollable: a navigation wrapper reported as a ScrollView says false.
         val scrollable: Boolean = false,
+        // Read from one refreshed copy of this leaf, bound to its traversal parent.
+        val sampled: Boolean = false,
+        // The traversal parent's live node, kept with [handle] for the presence pass.
+        val sampledParent: Any? = null,
     )
 
     data class RawWindow(
@@ -260,6 +264,228 @@ object QaHierarchy {
             eligible = front is Front.App && front.windows.size == 1,
             appAlertWindowIndex = appAlertWindowIndex,
         )
+    }
+
+    /**
+     * The live accessibility tree a QA enumeration copies. The dispatcher adapts the platform
+     * nodes; the copy, its budget and its leaf sampling stay framework-free.
+     */
+    interface LiveTree<N : Any> {
+        fun childCount(node: N): Int
+        fun child(parent: N, index: Int): N?
+
+        // The selection fields only: no text or description is read.
+        fun shape(node: N): LeafShape
+
+        // One owned copy of [node], refreshed once; null when the refresh fails or throws.
+        fun refreshedCopy(node: N): N?
+        fun parent(node: N): N?
+
+        // Platform node equality: the same source node in the same window.
+        fun sameSource(a: N, b: N): Boolean
+        fun raw(node: N, children: List<RawNode?>, handle: N?): RawNode
+
+        // Ends this enumeration's ownership of a node it does not retain.
+        fun release(node: N)
+    }
+
+    data class LeafShape(
+        val packageName: String?,
+        val windowId: Int,
+        val className: String?,
+        val resourceName: String?,
+        val childCount: Int,
+        val visibleToUser: Boolean,
+        val editable: Boolean,
+        val password: Boolean,
+    )
+
+    const val REFRESHED_LEAF_CLASS = "android.widget.TextView"
+
+    /**
+     * A visible, app-owned, resource-identified, noneditable, nonpassword TextView leaf of a selected app
+     * window: the one shape whose text a QA read refreshes before copying it.
+     */
+    fun refreshesLeaf(shape: LeafShape, appPackage: String, windowId: Int): Boolean =
+        shape.packageName == appPackage && shape.windowId == windowId && shape.visibleToUser &&
+            shape.className == REFRESHED_LEAF_CLASS && !shape.resourceName.isNullOrBlank() &&
+            shape.childCount == 0 && !shape.editable && !shape.password
+
+    /**
+     * The time one request may spend sampling leaves, shared across its windows and enumerations, and
+     * the request's own uptime deadline. A sample that ends at either limit is not used.
+     */
+    class SampleAllowance(
+        private val totalNanos: Long,
+        private val nanos: () -> Long,
+        private val uptimeMs: () -> Long,
+        private val deadlineUptimeMs: Long?,
+    ) {
+        private var spent = 0L
+        var exhausted = false
+            private set
+
+        private fun limited(): Boolean =
+            spent >= totalNanos || (deadlineUptimeMs != null && uptimeMs() >= deadlineUptimeMs)
+
+        /** The sample's start, or null when no further sample may start. */
+        fun begin(): Long? {
+            if (exhausted || limited()) {
+                exhausted = true
+                return null
+            }
+            return nanos()
+        }
+
+        /** Charges the sample; false when it reached a limit and must be discarded. */
+        fun end(start: Long): Boolean {
+            spent += nanos() - start
+            if (limited()) exhausted = true
+            return !exhausted
+        }
+
+        companion object {
+            const val TOTAL_MS = 1_000L
+        }
+    }
+
+    class CopyBudget(private val limit: Int) {
+        private var used = 0
+        var exhausted = false
+            private set
+
+        fun take(): Boolean {
+            if (used >= limit) {
+                exhausted = true
+                return false
+            }
+            used += 1
+            return true
+        }
+    }
+
+    data class Enumerated(
+        val windows: List<RawWindow>,
+        val assembled: Assembled,
+        val exhausted: Boolean,
+        // A sampled leaf was lost: the tree carries its drop and grants no baseline or alert authority.
+        val sampleFailed: Boolean = false,
+    )
+
+    /**
+     * One traversal of the front windows from their live roots, sharing one child budget across them.
+     * With [handles], every live child is kept for the presence pass and released by its owner.
+     */
+    fun <N : Any> enumerate(
+        live: List<Pair<RawWindow, N?>>,
+        appPackage: String,
+        display: Bounds,
+        tree: LiveTree<N>,
+        handles: MutableList<N>?,
+        allowance: SampleAllowance? = null,
+    ): Enumerated? {
+        val front = front(live.map { it.first }, appPackage) ?: return null
+        val read = when (front) {
+            is Front.App -> front.windows.map { it.id }.toSet()
+            is Front.Alert -> setOf(front.window.id)
+        }
+        val copier = Copier(tree, CopyBudget(MAX_NODES + 1), handles, allowance?.let { SampleScope(appPackage, it) })
+        val windows = live.map { (window, root) ->
+            if (window.id in read && root != null) {
+                window.copy(root = copier.copy(root, window.id.takeIf { front is Front.App }))
+            } else {
+                window
+            }
+        }
+        return Enumerated(windows, assemble(windows, appPackage, display), copier.budget.exhausted, copier.sampleFailed)
+    }
+
+    /** One copy of a live subtree within the budget; a node that cannot be read is null (dropped). */
+    fun <N : Any> copy(node: N, tree: LiveTree<N>, budget: CopyBudget): RawNode? =
+        Copier(tree, budget, null, null).copy(node, null)
+
+    private class SampleScope(val appPackage: String, val allowance: SampleAllowance)
+
+    private class Copier<N : Any>(
+        val tree: LiveTree<N>,
+        val budget: CopyBudget,
+        val handles: MutableList<N>?,
+        val sampling: SampleScope?,
+    ) {
+        var sampleFailed = false
+            private set
+
+        // [windowId] names the selected app window whose eligible leaves are sampled.
+        fun copy(node: N, windowId: Int?): RawNode? = try {
+            val children = mutableListOf<RawNode?>()
+            for (index in 0 until tree.childCount(node)) {
+                if (!budget.take()) break
+                val child = tree.child(node, index)
+                children.add(child?.let { owned(it, node, windowId) })
+            }
+            tree.raw(node, children, if (handles != null) node else null)
+        } catch (e: RuntimeException) {
+            null
+        }
+
+        private fun owned(child: N, parent: N, windowId: Int?): RawNode? {
+            if (handles != null) {
+                handles.add(child)
+                return read(child, parent, windowId)
+            }
+            return try {
+                read(child, parent, windowId)
+            } finally {
+                tree.release(child)
+            }
+        }
+
+        private fun read(child: N, parent: N, windowId: Int?): RawNode? {
+            val scope = sampling
+            if (scope == null || windowId == null) return copy(child, windowId)
+            val shape = try {
+                tree.shape(child)
+            } catch (e: RuntimeException) {
+                return null
+            }
+            if (!refreshesLeaf(shape, scope.appPackage, windowId)) return copy(child, windowId)
+            return sample(child, parent, shape, scope, windowId).also { if (it == null) sampleFailed = true }
+        }
+
+        // One refreshed copy of the exact leaf, still eligible and still under its traversal parent.
+        private fun sample(child: N, parent: N, shape: LeafShape, scope: SampleScope, windowId: Int): RawNode? {
+            val start = scope.allowance.begin() ?: return null
+            var accepted: RawNode? = null
+            try {
+                val copy = tree.refreshedCopy(child)
+                if (copy != null) {
+                    try {
+                        val again = tree.shape(copy)
+                        if (tree.sameSource(copy, child) && again.className == shape.className &&
+                            again.resourceName == shape.resourceName && refreshesLeaf(again, scope.appPackage, windowId) &&
+                            boundTo(copy, parent)
+                        ) {
+                            accepted = tree.raw(copy, emptyList(), handles?.let { child })
+                                .copy(sampled = true, sampledParent = handles?.let { parent })
+                        }
+                    } finally {
+                        tree.release(copy)
+                    }
+                }
+            } catch (e: RuntimeException) {
+                accepted = null
+            }
+            return accepted.takeIf { scope.allowance.end(start) }
+        }
+
+        private fun boundTo(copy: N, parent: N): Boolean {
+            val current = tree.parent(copy) ?: return false
+            return try {
+                tree.sameSource(current, parent)
+            } finally {
+                tree.release(current)
+            }
+        }
     }
 
     fun confirmedAppAlertWindow(before: Assembled, after: Assembled): Int? {
