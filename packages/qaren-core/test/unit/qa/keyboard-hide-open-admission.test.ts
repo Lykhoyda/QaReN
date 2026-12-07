@@ -65,7 +65,7 @@ function check(t: TestContext, pair: Pair, plan: string) {
     const keyboardCommands = pair === 'identity-only' ? [] : ['qaKeyboardState', 'qaKeyboardHide'];
     const capabilities = [...protocol.REQUIRED_ANDROID_FEATURES,
       ...(pair === 'no-read-only' ? [] : [QA_READ_ONLY_CAPABILITY]),
-      ...(pair === 'identity-only' ? [] : [client.QA_KEYBOARD_HIDE_CAPABILITY])];
+      ...(pair === 'identity-only' ? [] : ['QA_KEYBOARD_HIDE_V1'])];
     client._setFetchForTest(async (url, init) => {
       if (String(url).endsWith('/health')) {
         event('health');

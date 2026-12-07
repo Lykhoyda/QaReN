@@ -1858,8 +1858,7 @@ async function walkBlockScoped(
       latestObservation = id;
       lineRead = undefined;
       const startedAt = deps.now();
-      // Hide's proof is native and keyboard state only, so its reads leave the walk's React coverage alone.
-      const screen = await deps.captureScreen({ observation: id, hideGuardRead: true, budgetMs });
+      const screen = await captureScreen({ observation: id, hideGuardRead: true, budgetMs });
       captured.set(screen, { at: startedAt, id });
       if (
         screen.front === 'dev-redbox' ||

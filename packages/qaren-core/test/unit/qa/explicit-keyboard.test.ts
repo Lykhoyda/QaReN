@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
@@ -20,7 +20,6 @@ import {
   planHasKeyboardHide,
 } from '../../../dist/qa/keyboard-hide-session.js';
 import {
-  QA_KEYBOARD_HIDE_CAPABILITY,
   runAndroid,
   withSingleNativeRead,
   _setAndroidRunnerStateForTest,
@@ -39,7 +38,8 @@ import {
 } from '../../../dist/runners/protocol.js';
 import { QA_READ_ONLY_CAPABILITY } from '../../../dist/runners/qa-native-policy.js';
 import { typedBoolean } from '../../../dist/cdp-client.js';
-import { DISPATCH_ACTIONS } from '../../../dist/qa/diagnostics.js';
+import { cleanDiagnostic } from '../../../dist/qa/diagnostics.js';
+import { ReactCaptureIncomplete } from '../../../dist/qa/private-input.js';
 import { runKeyboardHideLine } from '../../../dist/qa/keyboard-hide.js';
 import type { Screen } from '../../../dist/qa/screen.js';
 import { scriptedJudge, walker } from './judgment-fixtures.ts';
@@ -80,7 +80,7 @@ interface Device {
   healthApp?: string;
   // Health reads that never answer: the adapter's own deadline ends them.
   healthHangsAfter?: number;
-  reactLost?: boolean;
+  react?: 'reconnected' | 'lost';
   cancelAfter?: string;
   // A development button or an app alert over the app, from this capture on (1-based).
   overlay?: { kind: 'fab' | 'alert'; from: number };
@@ -127,7 +127,7 @@ function healthBody(d: Device) {
     capabilities: d.capabilities ?? [
       ...REQUIRED_ANDROID_FEATURES,
       QA_READ_ONLY_CAPABILITY,
-      QA_KEYBOARD_HIDE_CAPABILITY,
+      'QA_KEYBOARD_HIDE_V1',
     ],
     instanceId: runner.instanceId,
     sessionId: runner.sessionId,
@@ -312,6 +312,10 @@ interface Run {
   log: string[];
   sends: number;
   path?: string;
+  rowOutcome?: string;
+  reactCoverage?: string;
+  reactConnections?: string[];
+  diagnostics: Record<string, unknown>[];
 }
 
 async function run(
@@ -334,6 +338,8 @@ async function run(
   fixture.deps.presenceUnavailable = true;
   fixture.deps.cancelled = () => d.cancelled === true;
   fixture.deps.hideDevMenu = async () => assert.fail('unexpected overlay action');
+  const diagnostics: Record<string, unknown>[] = [];
+  fixture.deps.diagnostic = (event) => diagnostics.push({ ...event });
   const clock = fixture.deps.now;
   fixture.deps.now = () => clock() + (d.shift ?? 0);
   const worlds = new WeakMap<Screen, number>();
@@ -400,12 +406,18 @@ async function run(
           };
         return raw(keyboard, options.title?.() ?? 'Profile', overlay, d.doneButton);
       },
-      react: async () => ({
-        ...(d.reactLost && d.log.includes('blur') ? { reconnected: true as const } : {}),
-        verdict: { state: 'ok', path: 'interactive', complete: true },
-        hostEvidence: { hosts: [], complete: true },
-        interactive: [],
-      }),
+      react: async () => {
+        if (d.react === 'lost' && d.log.includes('blur'))
+          throw new ReactCaptureIncomplete('disconnected');
+        return {
+          ...(d.react === 'reconnected' && d.log.includes('blur')
+            ? { reconnected: true as const }
+            : {}),
+          verdict: { state: 'ok', path: 'interactive', complete: true },
+          hostEvidence: { hosts: [], complete: true },
+          interactive: [],
+        };
+      },
     });
     if (d.world) worlds.set(screen, 1);
     return screen;
@@ -476,8 +488,12 @@ async function run(
         }
       : {}),
     ...(row && typeof row.reason === 'string' ? { reason: row.reason } : {}),
+    ...(row ? { rowOutcome: row.outcome } : {}),
+    ...(row?.reactCoverage ? { reactCoverage: row.reactCoverage } : {}),
+    ...(row?.reactConnections ? { reactConnections: [...row.reactConnections] } : {}),
     log: d.log,
     sends,
+    diagnostics,
     ...('path' in result && typeof result.path === 'string' ? { path: result.path } : {}),
   };
 }
@@ -682,7 +698,22 @@ test('keyboard replies decode strictly per verb', () => {
     assert.equal(decodeKeyboardRefusal(bad), undefined, JSON.stringify(bad));
   assert.equal(isMutatingCommand('qaKeyboardHide'), true);
   assert.equal(isMutatingCommand('qaKeyboardState'), false);
-  assert.ok(DISPATCH_ACTIONS.includes('keyboard-hide'));
+});
+
+test('a Hide send reports one keyboard-hide dispatch trace that survives the report contract', async () => {
+  const outcome = await run(device());
+  assert.equal(outcome.verdict, 'PASS', JSON.stringify(outcome));
+  const dispatches = outcome.diagnostics
+    .filter((event) => event.stage === 'dispatch')
+    .map((event) => cleanDiagnostic({ kind: 'timing', ...event }));
+  assert.deepEqual(
+    dispatches.map((event) => [event?.code, event?.action, event?.authorizations]),
+    [
+      ['ACCEPTED', 'keyboard-hide', 1],
+      ['COMPLETED', 'keyboard-hide', 1],
+    ],
+    JSON.stringify(outcome.diagnostics),
+  );
 });
 
 test('only a validated typed CDP Boolean is a blur reply', () => {
@@ -951,10 +982,37 @@ test('a health read that outlives its budget is a typed outcome, before and afte
   assert.equal(after.sends, 1);
 });
 
-test('a React reconnect after the blur leaves the Hide proof and its verdict alone', async () => {
-  const outcome = await run(device({ reactLost: true }));
+test('a React reconnect after the blur passes Hide and records the recovery on its row', async () => {
+  const outcome = await run(device({ react: 'reconnected' }));
   assert.equal(outcome.verdict, 'PASS', JSON.stringify(outcome));
   assert.equal(outcome.reason, 'Keyboard hidden');
+  assert.equal(outcome.reactCoverage, 'reconnected');
+  assert.deepEqual(outcome.reactConnections, ['reconnected']);
+});
+
+test('a React loss after the blur keeps the native Hide pass but refuses the run and saves nothing', async (t) => {
+  const plan = '### Keyboard actions\n1. Hide the keyboard\n';
+  const stores = ['lost', 'control'].map((name) => {
+    const appRoot = mkdtempSync(join(tmpdir(), `qaren-hide-${name}-`));
+    t.after(() => rmSync(appRoot, { recursive: true, force: true }));
+    mkdirSync(join(appRoot, '.qaren'));
+    return { appRoot, platform: 'android', appId: APP } satisfies BlockStore;
+  });
+  const control = await run(device(), { plan, store: stores[1] });
+  assert.equal(control.verdict, 'PASS', JSON.stringify(control));
+  assert.ok(existsSync(join(stores[1]!.appRoot, '.qaren', 'actions', 'keyboard-actions.yaml')));
+  const outcome = await run(device({ react: 'lost' }), { plan, store: stores[0] });
+  assert.equal(outcome.rowOutcome, 'pass', JSON.stringify(outcome));
+  assert.equal(outcome.reason, 'Keyboard hidden');
+  assert.equal(outcome.reactCoverage, 'lost');
+  assert.deepEqual(outcome.reactConnections, ['lost']);
+  assert.equal(outcome.verdict, 'REFUSED');
+  assert.equal(outcome.code, 'REACT_COVERAGE_LOST');
+  assert.equal(outcome.sends, 1);
+  assert.equal(
+    existsSync(join(stores[0]!.appRoot, '.qaren', 'actions', 'keyboard-actions.yaml')),
+    false,
+  );
 });
 
 test('an admission that throws is a typed refusal, never an escaped error', async () => {
