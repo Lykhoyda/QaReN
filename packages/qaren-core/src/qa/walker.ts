@@ -4603,6 +4603,8 @@ async function walkBlockScoped(
     let pixelBaseline:
       | { target: NonNullable<ReturnType<typeof pixelTarget>>; crop: PixelCrop }
       | undefined;
+    // The pre-send baseline's own refusal: the planned press never left, so only a front check may follow.
+    let pixelMoved: QaDispatchError | undefined;
     attempts: for (;;) {
       interruptionWithheld = undefined;
       overlayRows.delete(item.line);
@@ -6518,7 +6520,8 @@ async function walkBlockScoped(
                 const target = element && !unnamedArmed() && pixelTarget(before.screen, element);
                 if (target) {
                   const shot = await pixelShot(item, target, true);
-                  if (!shot.stable) throw new QaDispatchError('TARGET_MOVED_BEFORE_DISPATCH');
+                  if (!shot.stable)
+                    throw (pixelMoved = new QaDispatchError('TARGET_MOVED_BEFORE_DISPATCH'));
                   if (shot.observation) {
                     before = shot.observation;
                     element = pixelTarget(before.screen, target.target)!.target;
@@ -7371,7 +7374,9 @@ async function walkBlockScoped(
             refusal,
           };
         };
+        const baselineMoved = pixelMoved !== undefined && error === pixelMoved;
         const frontCandidate =
+          baselineMoved ||
           error instanceof NativeCaptureError ||
           error instanceof DialogInFrontError ||
           (error instanceof ResolutionError && error.code === 'SYSTEM_DIALOG_INTERRUPTED') ||
@@ -7459,7 +7464,11 @@ async function walkBlockScoped(
                   if (item.kind === 'fill') {
                     const verify = operation.takeFillVerifier();
                     if (verify && (await verify()) === 'exact') proof = 'native-fill-exact';
-                  } else if ((item.kind === 'press' || item.kind === 'back') && frontBase) {
+                  } else if (
+                    (item.kind === 'press' || item.kind === 'back') &&
+                    frontBase &&
+                    !baselineMoved
+                  ) {
                     const next =
                       block.items[block.items.indexOf(item) + 1] ?? opts.nextBlockItem?.();
                     const first = await captureScreen();

@@ -1,0 +1,222 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { recoverAndroidFront } from '../../../dist/qa/android-front.js';
+import { QaDispatchError } from '../../../dist/domain/qa-dispatch.js';
+import { parsePlan } from '../../../dist/qa/plan.js';
+import { join } from '../../../dist/qa/screen.js';
+import type { Screen } from '../../../dist/qa/screen.js';
+import { runPlan } from '../../../dist/qa/walker.js';
+import { element, screen, scriptedJudge, walker } from './judgment-fixtures.ts';
+
+const appId = 'dev.qaren.testfixture';
+const promptFocus = (token: string) =>
+  `mCurrentFocus=Window{${token} u0 com.android.vending/com.google.android.finsky.verifier.impl.PlayProtectDialogsActivity}`;
+const appFocus = `mCurrentFocus=Window{a0 u0 ${appId}/${appId}.MainActivity}`;
+
+function native(y: number, extra: { label: string; id: string }[] = []): Screen {
+  const nodes = [{ label: 'Save', id: 'save' }, ...extra].map(({ label, id }, index) => ({
+    ref: `@${id}`,
+    index,
+    type: 'Button',
+    label,
+    identifier: id,
+    hittable: true,
+    rect: { x: 0, y: y + index * 60, width: 120, height: 44 },
+  }));
+  return {
+    ...join(nodes, []),
+    front: 'app',
+    pointScale: 3,
+    coverage: { native: 'complete', react: 'complete' },
+  };
+}
+
+type Focus = 'app' | 'prompt' | 'unreadable';
+type Scenario = {
+  // What covers the app once the pre-send pixel baseline is taken.
+  cover: Focus;
+  // The decline reply of the controlled stand-in.
+  reply?: string;
+  // The screen after the cover is gone.
+  after?: () => Screen;
+  // A possibly delivered scroll before the press, which also opens the item's dispatch history.
+  scrollFirst?: boolean;
+  // The cover arrives with the press, which reports its own target move instead of the pixel baseline.
+  atPress?: boolean;
+};
+
+let serials = 0;
+
+// A controlled stand-in for the device: the real recovery reads its focus line and sends its one decline.
+async function walk(plan: string, scenario: Scenario) {
+  const serial = `presend-moved-${++serials}`;
+  const f = walker(
+    [native(100)],
+    scriptedJudge(() => ({})),
+  );
+  f.deps.platform = 'android';
+  const counts = { presses: 0, scrolls: 0, declines: 0, focusReads: 0, cuts: [] as string[] };
+  const notes: string[] = [];
+  let covered = false;
+  let gone = false;
+  let shots = 0;
+  let offscreen = scenario.scrollFirst === true;
+  f.deps.note = (line) => notes.push(line);
+  f.deps.captureScreen = async () => {
+    if (offscreen) return screen([element('@save', 'Save', { testID: 'save', offscreen: true })]);
+    if (gone) return (scenario.after ?? (() => native(100)))();
+    return covered ? native(400) : native(100);
+  };
+  f.deps.comparisonScreenshot = async () => {
+    if (++shots === 1 && !scenario.atPress) covered = true;
+    return undefined;
+  };
+  f.deps.press = async (_ref, context) => {
+    counts.presses++;
+    if (scenario.atPress) {
+      covered = true;
+      throw new QaDispatchError('TARGET_MOVED_BEFORE_DISPATCH');
+    }
+    context.authorize();
+    context.settleSend?.('completed');
+    return { ok: true, proven: true };
+  };
+  f.deps.scroll = async (_direction, context) => {
+    counts.scrolls++;
+    context.authorize();
+    context.settleSend?.('possible');
+    offscreen = false;
+    return { ok: true, proven: true };
+  };
+  f.deps.failureFront = async () => undefined;
+  f.deps.recoverFront = (request) =>
+    recoverAndroidFront(
+      serial,
+      appId,
+      {
+        ...request,
+        cut: () => {
+          const cut = request.cut();
+          counts.cuts.push(String(cut));
+          return cut;
+        },
+      },
+      {
+        shell: async () => {
+          counts.focusReads++;
+          if (gone || !covered) return appFocus;
+          if (scenario.cover === 'unreadable') throw new Error('focus read failed');
+          return scenario.cover === 'prompt' ? promptFocus('f1') : appFocus;
+        },
+        process: async () => true,
+        log: () => undefined,
+        decline: async () => {
+          counts.declines++;
+          const reply = scenario.reply ?? 'closed';
+          if (reply === 'closed') gone = true;
+          return reply as never;
+        },
+      },
+    );
+  const result = await runPlan(parsePlan(plan).blocks!, f.deps);
+  return { result, counts, notes };
+}
+
+test('P1: a pre-send pixel move under the optional prompt declines once, re-reads and presses the app once', async () => {
+  const { result, counts, notes } = await walk('1. Tap "Save"', { cover: 'prompt' });
+  assert.equal(result.verdict, 'PASS', JSON.stringify(result));
+  assert.equal(counts.presses, 1);
+  assert.equal(counts.declines, 1);
+  assert.deepEqual(counts.cuts, ['restartable']);
+  assert.ok(
+    notes.includes(
+      'play-protect-recovery scope=item line=1 cut=restartable result=restored proof=none',
+    ),
+    notes.join('\n'),
+  );
+});
+
+test('P2: an ordinary pre-send move with the app in front keeps its refusal and sends nothing', async () => {
+  const { result, counts } = await walk('1. Tap "Save"', { cover: 'app' });
+  assert.equal(result.verdict, 'FAIL', JSON.stringify(result));
+  assert.match(JSON.stringify(result.steps), /TARGET_MOVED_BEFORE_DISPATCH/);
+  assert.deepEqual(
+    { presses: counts.presses, declines: counts.declines, cuts: counts.cuts },
+    { presses: 0, declines: 0, cuts: [] },
+  );
+  assert.equal(counts.focusReads, 1);
+});
+
+test('P3: an unreadable front owner keeps the refusal with no cut, decline or press', async () => {
+  const { result, counts } = await walk('1. Tap "Save"', { cover: 'unreadable' });
+  assert.equal(result.verdict, 'FAIL', JSON.stringify(result));
+  assert.match(JSON.stringify(result.steps), /TARGET_MOVED_BEFORE_DISPATCH/);
+  assert.deepEqual(
+    { presses: counts.presses, declines: counts.declines, cuts: counts.cuts },
+    { presses: 0, declines: 0, cuts: [] },
+  );
+  assert.equal(counts.focusReads, 1);
+});
+
+test('P4: after the decline the target no longer resolves, so the app gets no press', async () => {
+  const { result, counts } = await walk('1. Tap "Save"', {
+    cover: 'prompt',
+    after: () => screen([element('@other', 'Other', { testID: 'other' })]),
+  });
+  assert.notEqual(result.verdict, 'PASS', JSON.stringify(result));
+  assert.equal(counts.presses, 0);
+  assert.equal(counts.declines, 1);
+  assert.deepEqual(counts.cuts, ['restartable']);
+});
+
+test('P5: a possibly delivered earlier input makes the cut verify-only: no press and no successor pass', async () => {
+  const { result, counts, notes } = await walk('1. Tap "Save"\n✓ "Review"', {
+    cover: 'prompt',
+    scrollFirst: true,
+    after: () => native(100, [{ label: 'Review', id: 'review' }]),
+  });
+  assert.equal(counts.scrolls, 1);
+  assert.deepEqual(counts.cuts, ['verify-only']);
+  assert.equal(counts.presses, 0);
+  assert.notEqual(result.verdict, 'PASS', JSON.stringify(result));
+  assert.ok(
+    notes.includes(
+      'play-protect-recovery scope=item line=1 cut=verify-only result=restored proof=none',
+    ),
+    notes.join('\n'),
+  );
+});
+
+for (const reply of ['not-closed', 'press-refused']) {
+  test(`P6: a prompt that does not close (${reply}) stays held for the user with no app press`, async () => {
+    const { result, counts } = await walk('1. Tap "Save"', { cover: 'prompt', reply });
+    assert.equal(result.verdict, 'REFUSED', JSON.stringify(result));
+    assert.equal(result.code, 'ANDROID_WALK_PLAY_PROTECT_IN_FRONT');
+    assert.match(result.message ?? '', new RegExp(`hold: ${reply}$`));
+    assert.equal(counts.presses, 0);
+    assert.equal(counts.declines, 1);
+  });
+}
+
+test('P7: a second pre-send move after the one recovery keeps the plain refusal with no second probe', async () => {
+  let moves = 0;
+  const { result, counts } = await walk('1. Tap "Save"', {
+    cover: 'prompt',
+    after: () => native(++moves % 2 ? 100 : 400),
+  });
+  assert.equal(result.verdict, 'FAIL', JSON.stringify(result));
+  assert.match(result.failure?.seen ?? '', /^TARGET_MOVED_BEFORE_DISPATCH/);
+  assert.deepEqual(
+    { presses: counts.presses, declines: counts.declines, focusReads: counts.focusReads },
+    { presses: 0, declines: 1, focusReads: 2 },
+  );
+});
+
+test('P8: a target move reported by the press itself is not offered to the front check', async () => {
+  const { result, counts } = await walk('1. Tap "Save"', { cover: 'prompt', atPress: true });
+  assert.notEqual(result.verdict, 'PASS', JSON.stringify(result));
+  assert.deepEqual(
+    { presses: counts.presses, declines: counts.declines, focusReads: counts.focusReads },
+    { presses: 1, declines: 0, focusReads: 0 },
+  );
+});
