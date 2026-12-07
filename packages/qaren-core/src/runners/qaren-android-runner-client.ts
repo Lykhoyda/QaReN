@@ -1,4 +1,9 @@
 import {
+  ANDROID_RUNNER_APP,
+  ANDROID_RUNNER_PACKAGES,
+  ANDROID_RUNNER_TEST,
+} from '../domain/android-runner-identity.js';
+import {
   cleanProvenanceReadDiagnostic,
   labelProvenanceFromWire,
   type LabelProvenance,
@@ -41,11 +46,8 @@ import {
 } from '../fast-runner-ref-map.js';
 import { findFreePort } from './free-port.js';
 import { PlayProtectGuard } from './play-protect-guard.js';
-import {
-  PLAY_PROTECT_REFUSAL,
-  PlayProtectPromptError,
-  playProtectRefusalText,
-} from '../domain/play-protect-prompt.js';
+import { PlayProtectPromptError } from '../domain/play-protect-prompt.js';
+import { runnerInstallRefusal } from '../domain/runner-start-refusal.js';
 import { withAndroidRunnerApkLock } from './android-runner-apk-lock.js';
 import { join } from 'node:path';
 import { withKeyboardGuard } from './keyboard-guard.js';
@@ -87,10 +89,8 @@ const execFileAsync = promisify(execFile);
 
 const DEFAULT_PORT = 22089;
 const READY_TIMEOUT_MS = 30_000;
-const INSTRUMENTATION =
-  'dev.lykhoyda.rndevagent.androidrunner.test/androidx.test.runner.AndroidJUnitRunner';
-const MAIN_LOOP_CLASS =
-  'dev.lykhoyda.rndevagent.androidrunner.QarenAndroidRunnerInstrumentedTest#mainLoop';
+const INSTRUMENTATION = `${ANDROID_RUNNER_TEST}/androidx.test.runner.AndroidJUnitRunner`;
+const MAIN_LOOP_CLASS = `${ANDROID_RUNNER_APP}.QarenAndroidRunnerInstrumentedTest#mainLoop`;
 const HEALTH_POLL_INTERVAL_MS = 150;
 const HEALTH_PROBE_TIMEOUT_MS = 1_000;
 
@@ -241,6 +241,7 @@ interface RunnerSnapshotNode {
   hittable?: boolean;
   selected?: boolean;
   visibleToUser?: boolean;
+  clickable?: boolean;
   heading?: boolean;
   scrollable?: boolean;
   secure?: boolean;
@@ -493,7 +494,7 @@ const PROCESSES_HEADER = 'ACTIVITY MANAGER RUNNING PROCESSES (dumpsys activity p
 export function androidRunnerProcessListed(stdout: string): boolean | undefined {
   const first = stdout.split('\n').find((line) => line.trim() !== '');
   if (first?.trim() !== PROCESSES_HEADER) return undefined;
-  return stdout.includes('dev.lykhoyda.rndevagent.androidrunner');
+  return stdout.includes(ANDROID_RUNNER_APP);
 }
 
 async function installedAndroidApkHash(
@@ -529,10 +530,7 @@ async function installedAndroidApkHash(
   }
 }
 
-const RUNNER_PACKAGES = [
-  'dev.lykhoyda.rndevagent.androidrunner',
-  'dev.lykhoyda.rndevagent.androidrunner.test',
-] as const;
+const RUNNER_PACKAGES = [ANDROID_RUNNER_APP, ANDROID_RUNNER_TEST] as const;
 
 export type RunnerInstallBlock = 'signature' | 'downgrade';
 
@@ -722,12 +720,8 @@ async function ensureAndroidRunnerInstalled(
       let installedBuild: AndroidRunnerBuildIdentity | undefined;
       if (instrumentationRegistered) {
         const [appSha256, testSha256] = await Promise.all([
-          installedAndroidApkHash('dev.lykhoyda.rndevagent.androidrunner', deviceId, opts.signal),
-          installedAndroidApkHash(
-            'dev.lykhoyda.rndevagent.androidrunner.test',
-            deviceId,
-            opts.signal,
-          ),
+          installedAndroidApkHash(ANDROID_RUNNER_APP, deviceId, opts.signal),
+          installedAndroidApkHash(ANDROID_RUNNER_TEST, deviceId, opts.signal),
         ]);
         if (appSha256 && testSha256) installedBuild = { appSha256, testSha256 };
       }
@@ -1041,11 +1035,7 @@ export async function reapMismatchedAndroidRunner(
     });
   const receipt = await releaseSlot({ deviceId, includeLegacy: false });
   throwIfCancelled(signal);
-  const requiredPackages = [
-    'dev.lykhoyda.rndevagent.androidrunner.test',
-    'dev.lykhoyda.rndevagent.androidrunner',
-  ];
-  const missingPackages = requiredPackages.filter(
+  const missingPackages = ANDROID_RUNNER_PACKAGES.filter(
     (pkg) => !receipt.forceStoppedPackages.includes(pkg),
   );
   if (!receipt.stoppedOwnRunner || missingPackages.length > 0) {
@@ -1078,7 +1068,7 @@ export async function reapMismatchedAndroidRunner(
                   'dumpsys',
                   'activity',
                   'processes',
-                  'dev.lykhoyda.rndevagent.androidrunner',
+                  ANDROID_RUNNER_APP,
                 ],
                 {
                   timeout: ADB_CLEANUP_TIMEOUT_MS,
@@ -1133,9 +1123,9 @@ export function classifyAndroidHealth(info: AndroidHealthInfo) {
 }
 
 // GH #418: mid-flow refusal + retry-once signal. The message prefix is the
-// wire contract — device-session.ts and agent-device-wrapper.ts map it to the
-// RUNNER_COMMANDS_STALE ToolErrorCode by startsWith, mirroring
-// RUNNER_PROTOCOL_MISMATCH.
+// wire contract — domain/runner-start-refusal.ts maps it to the
+// RUNNER_COMMANDS_STALE ToolErrorCode for device-session.ts and
+// agent-device-wrapper.ts, as it does RUNNER_PROTOCOL_MISMATCH.
 export class AndroidCommandsStaleError extends Error {
   constructor(
     readonly missing: string[],
@@ -1147,8 +1137,7 @@ export class AndroidCommandsStaleError extends Error {
       `RUNNER_COMMANDS_STALE: ${
         detail ??
         `installed qaren-android-runner lacks required commands ` +
-          `(missing: ${missing.join(', ') || 'unknown'}). Re-open the device session ` +
-          `(device_snapshot action=open appId=${bundleId ?? '<your.app.id>'} platform=android) to rebuild it.`
+          `(missing: ${missing.join(', ') || 'unknown'}). Re-run to rebuild it.`
       }`,
     );
   }
@@ -2253,6 +2242,7 @@ function mapRunnerNodesToFlat(nodes: RunnerSnapshotNode[], qa = false): FlatNode
     if (qa && Object.hasOwn(n, 'presence')) flat.presence = n.presence;
     if (qa && n.selected === true) flat.selected = true;
     if (qa && typeof n.visibleToUser === 'boolean') flat.visibleToUser = n.visibleToUser;
+    if (qa && typeof n.clickable === 'boolean') flat.clickable = n.clickable;
     if (qa && n.heading === true) flat.heading = true;
     if (qa && n.focused === true) flat.focused = true;
     if (qa && typeof n.scrollable === 'boolean') flat.scrollable = n.scrollable;
@@ -2329,7 +2319,7 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
         reResolution: 'self-heal-disabled',
         candidates: [],
         mutation: 'none',
-        hint: 'Call device_snapshot action=snapshot to refresh refs, then retry the action with the new ref.',
+        hint: 'Read the screen again to refresh refs, then retry the action with the new ref.',
       },
     );
   }
@@ -2337,7 +2327,7 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
   // An older runner has no proven system dialog tap.
   if (args.command === 'systemAlertTap' && !lastKnownCapabilities.includes('SYSTEM_ALERT_TAP_V1')) {
     return failResult(
-      'RUNNER_COMMANDS_STALE: the active Android runner cannot tap a system dialog button by its label; reopen the device session to rebuild before retrying.',
+      'RUNNER_COMMANDS_STALE: the active Android runner cannot tap a system dialog button by its label; re-run, and if it repeats, update or reinstall the plugin.',
       'RUNNER_COMMANDS_STALE',
       { missingFeatures: ['SYSTEM_ALERT_TAP_V1'], dispatched: false, mutation: 'none' },
     );
@@ -2414,9 +2404,8 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
         hint: 'The installed runner APK predates this plugin version. Rebuild + reinstall (command in the error), then retry.',
       });
     }
-    if (m.startsWith('RUNNER_INSTALL_BLOCKED')) return failResult(m, 'RUNNER_INSTALL_BLOCKED');
-    const playProtect = playProtectRefusalText(m);
-    if (playProtect !== undefined) return failResult(playProtect, PLAY_PROTECT_REFUSAL);
+    const installRefusal = runnerInstallRefusal(m);
+    if (installRefusal) return failResult(installRefusal.text, installRefusal.code);
     // GH#243: a connection failure (runner just restarted after a flow, or can't bind
     // its port) must surface as a structured, retryable error — never a bare
     // "fetch failed". RUNNER_TIMEOUT (a wedged-but-bound instrument) is NOT a connection
@@ -2443,9 +2432,8 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
       throwIfCancelled();
       if (isAbort(err)) throw err;
       const m = errMessage(err);
-      if (m.startsWith('RUNNER_INSTALL_BLOCKED')) return failResult(m, 'RUNNER_INSTALL_BLOCKED');
-      const playProtect = playProtectRefusalText(m);
-      if (playProtect !== undefined) return failResult(playProtect, PLAY_PROTECT_REFUSAL);
+      const installRefusal = runnerInstallRefusal(m);
+      if (installRefusal) return failResult(installRefusal.text, installRefusal.code);
       throw err;
     }
     ({ resp, recovery } = await postCommandWithRecovery(
@@ -2565,6 +2553,7 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
       nodes?: RunnerSnapshotNode[];
       truncated?: unknown;
       normalizationDroppedNodes?: unknown;
+      appAlertWindowIndex?: unknown;
       snapshotGeneration?: unknown;
       keyboardVisible?: unknown;
       presenceCapture?: unknown;
@@ -2608,6 +2597,9 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
           ...(typeof data.truncated === 'boolean' ? { truncated: data.truncated } : {}),
           ...(Number.isSafeInteger(dropped) ? { normalizationDroppedNodes: dropped } : {}),
           ...freshness,
+          ...(qaReadOnly && isNonNegativeSafeInteger(data.appAlertWindowIndex)
+            ? { appAlertWindowIndex: data.appAlertWindowIndex }
+            : {}),
           ...(qaReadOnly && Object.hasOwn(data, 'presenceCapture')
             ? { presenceCapture: data.presenceCapture }
             : {}),

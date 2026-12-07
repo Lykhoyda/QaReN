@@ -68,7 +68,8 @@ test('gh-418 android: AndroidCommandsStaleError message carries the typed prefix
   const err = new AndroidCommandsStaleError(['dismissKeyboard'], 'com.example');
   assert.ok(err.message.startsWith('RUNNER_COMMANDS_STALE'));
   assert.match(err.message, /dismissKeyboard/);
-  assert.match(err.message, /device_snapshot action=open/);
+  assert.match(err.message, /Re-run to rebuild it/);
+  assert.doesNotMatch(err.message, /device_snapshot|qaren check/);
   assert.deepEqual(err.missing, ['dismissKeyboard']);
 });
 

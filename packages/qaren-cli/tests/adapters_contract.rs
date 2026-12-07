@@ -2635,8 +2635,8 @@ fn runner_forwards_matches_only_this_serial_and_port() {
     assert_eq!(
         android::RUNNER_PACKAGES,
         [
-            "dev.lykhoyda.rndevagent.androidrunner.test",
-            "dev.lykhoyda.rndevagent.androidrunner"
+            "dev.lykhoyda.qaren.androidrunner.test",
+            "dev.lykhoyda.qaren.androidrunner"
         ]
     );
 }
@@ -2724,7 +2724,7 @@ fn borrowed_runner_release_commands_go_through_the_borrowed_server() {
                 "shell",
                 "am",
                 "force-stop",
-                "dev.lykhoyda.rndevagent.androidrunner.test",
+                "dev.lykhoyda.qaren.androidrunner.test",
             ],
         ),
         (
@@ -2738,7 +2738,7 @@ fn borrowed_runner_release_commands_go_through_the_borrowed_server() {
                 "20",
                 "activity",
                 "processes",
-                "dev.lykhoyda.rndevagent.androidrunner",
+                "dev.lykhoyda.qaren.androidrunner",
             ],
         ),
     ] {

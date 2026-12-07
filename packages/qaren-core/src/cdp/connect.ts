@@ -42,11 +42,8 @@ class DevCandidateUnavailableError extends Error {
 // Budget for the status-scoped React-reachability probe. Generous enough to
 // clear a normal Bridgeless reload (React ready in <~2s) but far below setup()'s
 // 30s waitForReact, so cdp_status fails fast instead of hanging when the Dev
-// Client picker blocks the bundle. Env-overridable for tuning/tests.
-const PICKER_PROBE_BUDGET_MS = (() => {
-  const n = parseInt(process.env.RN_PICKER_PROBE_BUDGET_MS ?? '', 10);
-  return Number.isFinite(n) && n > 0 ? n : 5000;
-})();
+// Client picker blocks the bundle.
+const PICKER_PROBE_BUDGET_MS = 5000;
 
 /**
  * GH #184: thrown when a status-scoped connect can't reach React within the
@@ -61,7 +58,7 @@ export class PickerBlockingBundleError extends Error {
     super(
       `Dev Client picker appears to be blocking the bundle: React was not reachable on target ` +
         `"${target.title}" (vm=${target.vm}). If the Expo "Development servers" picker is showing on ` +
-        `the simulator, select your Metro server, then retry cdp_status. (If the bundle is still building, just retry.)`,
+        `the simulator, select your Metro server, then re-run. (If the bundle is still building, just re-run.)`,
     );
     this.name = 'PickerBlockingBundleError';
     this.target = target;
@@ -160,10 +157,6 @@ export async function autoConnect(
     throw new Error('Client is disposed. Create a new CDPClient instance.');
   }
   const effective: ConnectFilters = { ...filters };
-  if (!effective.platform) {
-    const envPlatform = process.env.RN_PREFERRED_PLATFORM;
-    if (envPlatform && envPlatform !== 'auto') effective.platform = envPlatform;
-  }
   // B111 (D643): auto-populate preferredBundleId from project-config so the
   // smart auto-selection in selectTarget fires for callers that didn't pass
   // explicit filters. resolveBundleId returns null when no app.json — graceful no-op.
@@ -433,7 +426,7 @@ export function formatConnectFailureMessage(
     return (
       `CDP probe timeout after ${retries} attempts: WebSocket handshake succeeded but Runtime.evaluate('1+1') consistently timed out — JS thread paused. ` +
       `The target app is most likely backgrounded. ` +
-      `Recovery: call cdp_restart with hardReset=true (kills the fast-runner, terminates+relaunches ${bid}, reconnects — no /reload-plugins required). ` +
+      `Recovery: bring ${bid} to the foreground and re-run. ` +
       `Or manually: xcrun simctl terminate booted ${bid} && xcrun simctl launch booted ${bid} (iOS), or restart the app from the launcher (Android).`
     );
   }

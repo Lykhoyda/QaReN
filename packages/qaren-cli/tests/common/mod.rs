@@ -703,13 +703,27 @@ impl std::io::Write for BuildStart {
         assert_eq!(bytes, b"start\n");
         let record: RunRecord =
             serde_json::from_slice(&std::fs::read(self.run_dir.join("run.json")).unwrap()).unwrap();
-        assert!(matches!(
-            record.resources.build_process(),
-            Some(qaren::runrecord::BuildProcess::Running {
-                identity: Some(_),
-                ..
-            })
-        ));
+        let Some(qaren::runrecord::BuildProcess::Running {
+            pgid,
+            identity: Some(_),
+        }) = record.resources.build_process()
+        else {
+            panic!("the build group must be recorded before opening the gate");
+        };
+        if self.label == "expo-prebuild" {
+            let slot = record
+                .resources
+                .build_slot
+                .as_ref()
+                .expect("prebuild must hold the machine build slot before opening the gate");
+            assert!(matches!(slot.work, qaren::runrecord::BuildSlotWork::Finite));
+            assert!(slot.lock.lock_dir.ends_with("native-build-slot"));
+            let holder = qaren::buildplan::read_holder(&slot.lock.lock_dir)
+                .expect("prebuild machine slot must be held on disk");
+            assert_eq!(holder.holder, slot.lock.holder);
+            assert_eq!(holder.run_id, record.run_id);
+            assert_eq!(holder.group, Some(*pgid));
+        }
         // Metro starts only after the build lock is released.
         assert!(record.resources.metro.is_none());
         let lock = record.resources.build_lock.unwrap();
@@ -794,6 +808,9 @@ impl qaren::exec::Runner for IosBuildRunner {
     }
     fn child_exited(&mut self, pid: i32) -> bool {
         self.inner.child_exited(pid)
+    }
+    fn host_reading(&mut self) -> Option<qaren::host_capacity::HostReading> {
+        self.inner.host_reading()
     }
     fn adb_server_version(&self, port: u16) -> Result<u32, String> {
         self.inner.adb_server_version(port)
@@ -945,6 +962,9 @@ impl qaren::exec::Runner for IosBuildRunner {
         spec: &qaren::exec::CmdSpec,
         log: &std::path::Path,
     ) -> std::io::Result<qaren::exec::PipedChild> {
+        if let Some(observe) = self.observe.as_mut() {
+            observe(spec);
+        }
         if let Some(fault) = self
             .build_spawn_fault
             .filter(|_| matches!(spec.label.as_str(), "expo-run-ios" | "xcodebuild-ios"))
@@ -1300,8 +1320,14 @@ pub fn timeline_failures(
     failures
 }
 
-// A cached debug APK whose native fingerprint matches the test app, so an Android run reuses it.
+// A cached debug APK whose native fingerprint matches the test app built for the scripted emulator's
+// ABI, so an Android check on that emulator reuses it.
 pub fn seed_cached_apk(repo: &Path, app: &Path) -> std::path::PathBuf {
+    seed_cached_apk_for(repo, app, Some("x86_64"))
+}
+
+// The same, recorded as a build for one device ABI (the value a borrowed device's run mixes in).
+pub fn seed_cached_apk_for(repo: &Path, app: &Path, abi: Option<&str>) -> std::path::PathBuf {
     use qaren::buildplan::{
         hash_artifact, save_json, state_path, ArtifactKind, CachedArtifact, NativeCacheState,
         CACHE_SCHEMA,
@@ -1311,7 +1337,9 @@ pub fn seed_cached_apk(repo: &Path, app: &Path) -> std::path::PathBuf {
     std::fs::write(&apk, b"cached apk").unwrap();
     let mut fp_runner = qaren::exec::MockRunner::new();
     fp_runner.expect_run("ls-files", CmdOutput::success(""));
-    let fp = qaren::fingerprint::compute(&mut fp_runner, repo, app, "android").unwrap();
+    let fp = qaren::fingerprint::compute(&mut fp_runner, repo, app, "android")
+        .unwrap()
+        .with_android_abi(abi);
     save_json(
         &state_path(repo, "android", "com.rndevagent.testapp"),
         &NativeCacheState {
@@ -1334,4 +1362,42 @@ pub fn seed_cached_apk(repo: &Path, app: &Path) -> std::path::PathBuf {
     )
     .unwrap();
     apk
+}
+
+pub fn seed_generated_native_state(repo: &Path, platform: &str, fingerprint: &str) -> PathBuf {
+    use qaren::buildplan::{save_json, state_path, NativeCacheState, CACHE_SCHEMA};
+    let app_id = "com.rndevagent.testapp";
+    let path = state_path(repo, platform, app_id);
+    save_json(
+        &path,
+        &NativeCacheState {
+            schema: CACHE_SCHEMA.to_string(),
+            platform: platform.to_string(),
+            app_id: app_id.to_string(),
+            worktree_root: repo.canonicalize().unwrap(),
+            fingerprint: fingerprint.to_string(),
+            built_at: "2026-10-11T00:00:00Z".to_string(),
+            candidate_sha: "b".repeat(40),
+            lockfile_sha256: String::new(),
+            generated_native_dirs: vec![platform.to_string()],
+            artifact: None,
+            fingerprint_parts: Default::default(),
+        },
+    )
+    .unwrap();
+    path
+}
+
+pub fn native_cache_state(path: &Path) -> qaren::buildplan::NativeCacheState {
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+pub fn set_native_cache_writable(repo: &Path, writable: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = if writable { 0o700 } else { 0o500 };
+    std::fs::set_permissions(
+        qaren::buildplan::cache_dir(repo),
+        std::fs::Permissions::from_mode(mode),
+    )
+    .unwrap();
 }

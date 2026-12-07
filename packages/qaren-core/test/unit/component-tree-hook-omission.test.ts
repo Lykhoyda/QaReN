@@ -1,10 +1,5 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import vm from 'node:vm';
-import { HELPERS_VERSION } from '../../dist/injected-helpers.js';
-import { createComponentTreeHandler } from '../../dist/handlers/component-tree.js';
-import { createMockClient } from '../helpers/mock-cdp-client.js';
-import { parseEnvelope } from '../helpers/result-helpers.js';
 import { buildFiber, createSandbox } from './helpers/inject-harness.js';
 
 const token = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJzeW50aGV0aWMifQ.SYNTHETIC_INVALID_SIGNATURE';
@@ -12,7 +7,7 @@ const person = 'SYNTHETIC_PERSON_SENTINEL';
 const address = 'SYNTHETIC_ADDRESS_SENTINEL';
 
 for (const filter of [undefined, 'carousel']) {
-  test(`component tree omits queued hooks without inspecting payloads (${filter ?? 'unfiltered'})`, async () => {
+  test(`component tree omits queued hooks without inspecting payloads (${filter ?? 'unfiltered'})`, () => {
     let payloadReads = 0;
     const root = buildFiber({
       name: 'SyntheticCarousel',
@@ -47,29 +42,17 @@ for (const filter of [undefined, 'carousel']) {
       },
     };
     const sandbox = createSandbox({ fiberRoot: root });
-    const client = createMockClient({
-      evaluate: async (expression: string) => ({ value: vm.runInContext(expression, sandbox) }),
-      probeHelperFreshness: async () => ({
-        fresh: sandbox.__QAREN.__v === HELPERS_VERSION,
-        version: sandbox.__QAREN.__v,
-        probed: true,
-      }),
-    });
     const helperText = sandbox.__QAREN.getTree({ filter, maxDepth: 4 });
-    const result = await createComponentTreeHandler(() => client)({ filter, depth: 4 });
-    const envelope = parseEnvelope(result);
+    const tree = JSON.parse(helperText);
 
-    assert.equal(envelope.ok, true);
-    assert.equal(envelope.meta.treeVerdict.state, 'ok');
-    assert.equal(envelope.meta.treeVerdict.complete, true);
-    assert.equal(envelope.meta.treeVerdict.path, filter ? 'filter' : 'full');
-    for (const serialized of [helperText, JSON.stringify(result)]) {
-      for (const omitted of ['hookStates', token, person, address]) {
-        assert.equal(serialized.includes(omitted), false, `tree must omit ${omitted}`);
-      }
+    assert.equal(tree.verdict.state, 'ok');
+    assert.equal(tree.verdict.complete, true);
+    assert.equal(tree.verdict.path, filter ? 'filter' : 'full');
+    for (const omitted of ['hookStates', token, person, address]) {
+      assert.equal(helperText.includes(omitted), false, `tree must omit ${omitted}`);
     }
     assert.equal(payloadReads, 0, 'tree reads must not call hook payload getters or toJSON');
-    assert.deepEqual(envelope.data.tree, {
+    assert.deepEqual(tree.tree, {
       component: 'SyntheticCarousel',
       testID: 'synthetic-carousel',
       children: [

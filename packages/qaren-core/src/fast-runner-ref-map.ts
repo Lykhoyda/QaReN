@@ -40,6 +40,8 @@ export interface FlatNode {
   selected?: boolean;
   /** Android QA reads: the accessibility visible-to-user fact. */
   visibleToUser?: boolean;
+  /** Android QA reads: the native accessibility clickability fact. */
+  clickable?: boolean;
   /** Android QA reads: the accessibility heading fact, present only when true. */
   heading?: boolean;
   /** Android QA reads: input focus, present only when true. */

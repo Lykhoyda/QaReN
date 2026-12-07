@@ -193,6 +193,10 @@ const localCapabilities = new WeakMap<
   Pick<NonNullable<Element['semantic']>, 'press' | 'fill'>
 >();
 
+export function localPressCapability(element: Element): EvidenceStatus | undefined {
+  return localCapabilities.get(element)?.press;
+}
+
 // Elements React lists as interactive: any matched entry, except one that is only a role on a label.
 const reactInteractive = new WeakSet<Element>();
 
@@ -338,6 +342,12 @@ export function ancestorsOf(element: Element): readonly Element[] {
   return nativeAncestors.get(element) ?? [];
 }
 
+const nativeClicks = new WeakMap<Element, boolean>();
+
+export function nativeClickability(element: Element): boolean | undefined {
+  return nativeClicks.get(element);
+}
+
 export function nativeTypeOf(element: Element): string | undefined {
   return nativeTypes.get(element);
 }
@@ -390,6 +400,8 @@ export interface NativeNode {
   selected?: boolean;
   // Android only: a scrolled-out node keeps an empty clipped rect inside the viewport.
   visibleToUser?: boolean;
+  // Android QA snapshot only. Absence from a mixed-version runner remains unknown.
+  clickable?: boolean;
   // Android only: the accessibility heading fact; header-role text is exposed as android.view.View.
   heading?: boolean;
   // Android only: the node holds input focus.
@@ -1486,6 +1498,7 @@ export function join(
   const textDescendants = new Map<number, number[]>();
   nodes.forEach((n, i) => {
     if (n.type) nativeTypes.set(elements[i], n.type);
+    if (typeof n.clickable === 'boolean') nativeClicks.set(elements[i], n.clickable);
     if (n.rect) elementFrames.set(elements[i], n.rect);
     if (underKeyboard(n, i)) keyboardCoveredElements.add(elements[i]);
     const ancestors: Element[] = [];

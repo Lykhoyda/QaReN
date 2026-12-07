@@ -18,6 +18,7 @@ fn request() -> CoreRequest {
         run_id: RUN.to_string(),
         t0: 1_770_000_000_000,
         walk_budget_ms: 60_000,
+        step_budget_ms: None,
         attach_budget_ms: 20_000,
         plan: "1. Tap \"Tasks\"\n".to_string(),
         prepared: serde_json::json!({"hash":"test","blocks":[]}),
@@ -76,7 +77,6 @@ fn core_refusal(code: &str, facts: Option<&str>, admitted: bool, log: &Path) -> 
         Path::new("/runtime"),
         Path::new("/tmp/app"),
         &request().lease,
-        PORT,
         None,
     );
     let child = core::spawn(&mut mock, &spec, log, &request()).unwrap();

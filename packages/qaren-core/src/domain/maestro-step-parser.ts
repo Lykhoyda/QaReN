@@ -1,7 +1,7 @@
 // src/domain/maestro-step-parser.ts
 // GH #211: structure maestro_run results from maestro-runner stdout. Pure, no
 // I/O, fail-open: unparseable output yields []. Generalizes the #263 step-line
-// parser (tap-latency.ts derives parseTapLatencies from parseSteps).
+// parser.
 
 import { parseMaestroFailure } from './maestro-error-parser.js';
 import { stripAnsi } from './ansi.js';

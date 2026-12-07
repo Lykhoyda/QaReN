@@ -8,7 +8,6 @@ packages/qaren-core/test/helpers/result-helpers.js
 packages/qaren-core/test/helpers/tmp-project.js
 packages/qaren-core/test/integration/cdp-client-lifecycle.test.js
 packages/qaren-core/test/integration/maestro-grammar.test.js
-packages/qaren-core/test/unit/action-inventory.test.js
 packages/qaren-core/test/unit/action-store-splityaml.test.js
 packages/qaren-core/test/unit/android-runner-ports.test.js
 packages/qaren-core/test/unit/android-shortcircuit-ensure.test.js
@@ -23,12 +22,10 @@ packages/qaren-core/test/unit/auto-connect-config.test.js
 packages/qaren-core/test/unit/b130-recovery-refmap-clear.test.js
 packages/qaren-core/test/unit/build-run-android-args.test.js
 packages/qaren-core/test/unit/cdp-004-android-package-scoped.test.js
-packages/qaren-core/test/unit/cdp-013-maestro-yaml-injection.test.js
 packages/qaren-core/test/unit/cdp-client-proxy.test.js
 packages/qaren-core/test/unit/cdp-connect.test.js
 packages/qaren-core/test/unit/cdp-discovery.test.js
 packages/qaren-core/test/unit/cdp-flow-replay.test.js
-packages/qaren-core/test/unit/cdp-replay-dispatch.test.js
 packages/qaren-core/test/unit/cdp-state.test.js
 packages/qaren-core/test/unit/cdp-timeout-config.test.js
 packages/qaren-core/test/unit/cdp-transport.test.js
@@ -51,13 +48,11 @@ packages/qaren-core/test/unit/gh-110-test-seam-fuse.test.js
 packages/qaren-core/test/unit/gh-111-atomic-writer-unique-tmp.test.js
 packages/qaren-core/test/unit/gh-112-sidecar-windows-path.test.js
 packages/qaren-core/test/unit/gh-113-saveaction-precondition.test.js
-packages/qaren-core/test/unit/gh-116-run-action-params.test.js
 packages/qaren-core/test/unit/gh-126-extra-roots.test.js
 packages/qaren-core/test/unit/gh-126-set-field-value.test.js
 packages/qaren-core/test/unit/gh-136-dev-client-picker.test.js
 packages/qaren-core/test/unit/gh-136-screenshot-raw-platform.test.js
 packages/qaren-core/test/unit/gh-173-run-action-force-reload.test.js
-packages/qaren-core/test/unit/gh-182-parent-watch.test.js
 packages/qaren-core/test/unit/gh-184-picker-blocking-probe.test.js
 packages/qaren-core/test/unit/gh-186-foreign-flow-gate.test.js
 packages/qaren-core/test/unit/gh-186-reacquire-tier.test.js
@@ -67,7 +62,6 @@ packages/qaren-core/test/unit/gh-201-resolve-ios-app-file.test.js
 packages/qaren-core/test/unit/gh-202-detect-ios-external-runner.test.js
 packages/qaren-core/test/unit/gh-202-ensure-single-runner.test.js
 packages/qaren-core/test/unit/gh-202-foreign-runner-notice.test.js
-packages/qaren-core/test/unit/gh-202-maestro-flow-parks-l2.test.js
 packages/qaren-core/test/unit/gh-202-phase4-eradicate-legacy-apps.test.js
 packages/qaren-core/test/unit/gh-202-recover-wedge.test.js
 packages/qaren-core/test/unit/gh-202-runner-reuse-guard.test.js
@@ -84,7 +78,6 @@ packages/qaren-core/test/unit/gh-250-interact-handler-throw.test.js
 packages/qaren-core/test/unit/gh-262-app-installed-probe.test.js
 packages/qaren-core/test/unit/gh-262-find-snapshot.test.js
 packages/qaren-core/test/unit/gh-262-recover-not-installed.test.js
-packages/qaren-core/test/unit/gh-263-tap-latency.test.js
 packages/qaren-core/test/unit/gh-336-interact-value-injection.test.js
 packages/qaren-core/test/unit/gh-370-keyboard-guard.test.js
 packages/qaren-core/test/unit/gh-383-android-protocol-gate.test.js
@@ -122,7 +115,6 @@ packages/qaren-core/test/unit/gh-port-task1-match.test.js
 packages/qaren-core/test/unit/gh-task2-hostkind.test.js
 packages/qaren-core/test/unit/gh-task3-role.test.js
 packages/qaren-core/test/unit/gh-task6-interact-truncation.test.js
-packages/qaren-core/test/unit/graceful-shutdown.test.js
 packages/qaren-core/test/unit/harness-smoke.test.js
 packages/qaren-core/test/unit/helpers/inject-harness.js
 packages/qaren-core/test/unit/injected-helpers.test.js
@@ -144,7 +136,6 @@ packages/qaren-core/test/unit/reconnect-delay.test.js
 packages/qaren-core/test/unit/reconnection-passive-mode.test.js
 packages/qaren-core/test/unit/reusable-action.test.js
 packages/qaren-core/test/unit/ring-buffer.test.js
-packages/qaren-core/test/unit/run-action-handler.test.js
 packages/qaren-core/test/unit/run-native-no-agent-device.test.js
 packages/qaren-core/test/unit/run-native-rename.test.js
 packages/qaren-core/test/unit/runner-disable-errors.test.js
@@ -161,8 +152,6 @@ packages/qaren-core/test/unit/stale-ref-detection.test.js
 packages/qaren-core/test/unit/status-actionstore.test.js
 packages/qaren-core/test/unit/suppress-ios-autocorrect.test.js
 packages/qaren-core/test/unit/task7-resolve-ladder.test.js
-packages/qaren-core/test/unit/test-recorder-generators.test.js
-packages/qaren-core/test/unit/test-recorder-tap-nav-and-preamble.test.js
 packages/qaren-core/test/unit/tools/find-orchestration.test.js
 packages/qaren-core/test/unit/tools/scrollintoview-orchestration.test.js
 packages/qaren-core/test/unit/utils.test.js

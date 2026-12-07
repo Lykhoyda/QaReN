@@ -729,7 +729,7 @@ test(
     const time = clock(t);
     await runIOS({ command: 'type', text: 'exact' });
     emptySnapshots = 1;
-    healthReplies = ['alive', 'alive', 'down', 'alive', 'alive'];
+    healthReplies = ['alive', 'down', 'alive'];
     let reads = 0;
     const capture = privateCapture(time.now, () => reads++).catch((error: Error) => error);
     await nextTurn();

@@ -17,6 +17,7 @@ use common::IosBuildRunner as MockRunner;
 use qaren::core::Budgets;
 use qaren::exec::{CmdOutput, CmdSpec, HoldStdout, PipedChild, Runner, Spawned};
 use qaren::failure::FailureCode;
+use qaren::host_capacity::{HostReading, Pressure};
 use qaren::receipt::ReceiptResult;
 use qaren::run::{run, RunRequest};
 use qaren::runrecord::{Phase, RunRecord};
@@ -1074,6 +1075,41 @@ fn pre_spawn_build_error_retires_pending_before_releasing_ownership() {
     assert!(mock.piped_stdin.is_empty());
     assert_eq!(mock.remaining(), 0);
     assert!(!receipt.cleanup.contains_key("metro"));
+}
+
+#[test]
+fn ios_check_withdraws_an_absent_generated_dir_before_expo_run() {
+    for writable in [true, false] {
+        if !writable && unsafe { libc::geteuid() } == 0 {
+            continue;
+        }
+        let (repo, app) = app_repo();
+        assert!(!app.join("ios").exists());
+        let state_path = common::seed_generated_native_state(&repo, "ios", "rnfp1:previous");
+        common::set_native_cache_writable(&repo, writable);
+        let req = request(&repo, &app, 30);
+        let mut mock = MockRunner::new();
+        mock.build_spawn_fault = Some(common::BuildSpawnFault::Error);
+        script_preflight(&mut mock, &repo);
+        common::script_ios_deps(&mut mock);
+        script_non_dev_probe(&mut mock);
+        mock.expect_run("ls-files", CmdOutput::success(""));
+        common::script_xcode(&mut mock);
+
+        let receipt = run(&mut mock, &req);
+
+        assert_eq!(receipt.failure.unwrap().code, FailureCode::BuildFailed);
+        assert_eq!(mock.remaining(), 0);
+        assert!(labels(&mock).iter().any(|label| label == "expo-run-ios"));
+        let state = common::native_cache_state(&state_path);
+        if writable {
+            assert!(state.generated_native_dirs.is_empty());
+        } else {
+            assert_eq!(state.generated_native_dirs, ["ios"]);
+            assert!(receipt.outcomes["native_cache_state_withdrawal"]
+                .contains("the state could not be removed either"));
+        }
+    }
 }
 
 #[test]
@@ -3064,16 +3100,13 @@ fn check_runs_the_phases_in_order_and_ends_pass_with_a_report() {
         .join(qaren::lease::lock_name(Platform::Ios, UDID))
         .exists());
 
-    // The child ran in the app root with the lease and Metro port in its environment.
+    // The child ran in the app root with the lease in its environment; the Metro port travels in the request line.
     let core = mock.calls.iter().find(|c| c.label == "core-walk").unwrap();
     assert_eq!(core.cwd.as_deref(), Some(app.as_path()));
     assert!(core.env.iter().any(|(k, _)| k == "QAREN_DEVICE_LEASE"));
-    assert!(core
-        .env
-        .iter()
-        .any(|(k, v)| k == "QAREN_METRO_PORT" && v == "8791"));
     let request_line: serde_json::Value =
         serde_json::from_str(mock.piped_stdin_text(1).trim()).unwrap();
+    assert_eq!(request_line["payload"]["target"]["metroPort"], 8791);
     assert_eq!(request_line["payload"]["appId"], "com.rndevagent.testapp");
     assert_eq!(request_line["payload"]["target"]["deviceId"], UDID);
     assert_eq!(
@@ -3909,7 +3942,7 @@ fn a_blocked_runner_install_is_a_device_refusal_with_its_cause_and_next_step() {
     );
     assert_eq!(
         failure.next_action,
-        "QaReN could not replace its own runner apps on the device (adb's reason is in the detail); only if nothing else is using the device, remove them with `adb -s <serial> uninstall dev.lykhoyda.rndevagent.androidrunner` and the same for `dev.lykhoyda.rndevagent.androidrunner.test`, then re-run"
+        "QaReN could not replace its own runner apps on the device (adb's reason is in the detail); only if nothing else is using the device, remove them with `adb -s <serial> uninstall dev.lykhoyda.qaren.androidrunner` and the same for `dev.lykhoyda.qaren.androidrunner.test`, then re-run"
     );
     assert_eq!(receipt.cleanup["device_lease"], "removed");
     assert_eq!(mock.remaining(), 0);
@@ -4735,7 +4768,6 @@ fn no_hold_keeps_the_normal_teardown_after_a_failed_check() {
 fn every_core_refusal_code_ends_through_teardown() {
     for (code, expected) in [
         ("METRO_ORIGIN_MISMATCH", FailureCode::MetroOriginMismatch),
-        ("PLAN_INPUT_MISSING", FailureCode::PlanInputMissing),
         ("PLAN_UNPARSEABLE", FailureCode::PlanUnparseable),
         ("BLOCK_START_MISSING", FailureCode::BlockStartMissing),
         ("LANE_NOT_WARM", FailureCode::LaneNotWarm),
@@ -5278,6 +5310,10 @@ fn script_borrow(mock: &mut MockRunner, devices: &str, serial: &str) {
 }
 
 fn script_borrow_api(mock: &mut MockRunner, devices: &str, serial: &str, api: u16) {
+    script_borrow_abi(mock, devices, serial, api, "x86_64");
+}
+
+fn script_borrow_abi(mock: &mut MockRunner, devices: &str, serial: &str, api: u16, abi: &str) {
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
     mock.expect_run("adb devices", CmdOutput::success(devices));
     mock.expect_run(
@@ -5288,7 +5324,10 @@ fn script_borrow_api(mock: &mut MockRunner, devices: &str, serial: &str, api: u1
         "getprop ro.build.version.sdk",
         CmdOutput::success(&format!("{api}\n")),
     );
-    mock.expect_run("getprop ro.product.cpu.abi", CmdOutput::success("x86_64\n"));
+    mock.expect_run(
+        "getprop ro.product.cpu.abi",
+        CmdOutput::success(&format!("{abi}\n")),
+    );
     mock.expect_run(
         &format!("-s {serial} emu avd name"),
         CmdOutput::success("Pixel_9_API_37\r\nOK\r\n"),
@@ -5562,6 +5601,95 @@ const GRADLE: &str =
     "./gradlew :app:assembleDebug -PreactNativeArchitectures=x86_64 --no-daemon --console=plain";
 
 #[test]
+fn android_finite_build_host_peak_samples_each_command_in_process() {
+    const GIB: u64 = 1 << 30;
+    let (repo, app) = app_repo();
+    let req = android_request(&repo, &app);
+    let mut mock = android_mock();
+    mock.scripted_host_readings = [
+        (2.0, Pressure::Normal, 0),
+        (2.6, Pressure::Normal, 0),
+        (3.0, Pressure::Normal, GIB),
+        (16.5, Pressure::Warning, 3 * GIB),
+        (11.0, Pressure::Critical, 2 * GIB),
+        (9.0, Pressure::Critical, 2 * GIB),
+    ]
+    .into_iter()
+    .map(|(load, pressure, swap)| {
+        Some(HostReading {
+            load_1m: Some(load),
+            cores: Some(8),
+            pressure: Some(pressure),
+            swap_used_bytes: Some(swap),
+        })
+    })
+    .collect();
+    script_android_preflight(&mut mock, &repo, ONE_EMULATOR, EMULATOR);
+    mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
+    mock.expect_run("ls-files", CmdOutput::success(""));
+    mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
+    script_android_finite_build(&mut mock, PREBUILD, 5000, 0);
+    mock.expect_spawn_piped_exiting_after(GRADLE, 5001, 0, 12_300);
+    mock.expect_run("ps", CmdOutput::success(LSTART));
+    mock.expect_run("ps", CmdOutput::success("qaren-build"));
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+    script_android_launch_walk_teardown(&mut mock);
+
+    let receipt = run(&mut mock, &req);
+
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    assert_eq!(
+        receipt.outcomes["build_policy:expo-prebuild"],
+        "priority nice 10; jobs none"
+    );
+    assert_eq!(
+        receipt.outcomes["build_host_peak:expo-prebuild"],
+        "load 2.6 on 8 cores, pressure normal (0 s warning, 0 s critical), swap +0.0 GiB"
+    );
+    let peak = "load 16.5 on 8 cores, pressure critical (5 s warning, 2 s critical), swap +2.0 GiB";
+    assert_eq!(receipt.outcomes["build_host_peak:gradle-assemble"], peak);
+    let report = std::fs::read_to_string(&receipt.artifacts["report"]).unwrap();
+    assert!(report.contains(&format!("Host during gradle-assemble: peak {peak}.")));
+    assert!(mock.scripted_host_readings.is_empty());
+    let [_, _, start, warning, critical, end] = mock.host_read_times.as_slice() else {
+        panic!("expected two prebuild readings and four Gradle readings");
+    };
+    assert_eq!(warning - start, 5000);
+    assert_eq!(critical - warning, 5000);
+    assert_eq!(end - start, 12_300);
+    assert_eq!(mock.remaining(), 0);
+}
+
+#[test]
+fn ios_finite_build_host_peak_reaches_the_receipt_through_the_deadline() {
+    let (repo, app) = app_repo();
+    let mut mock = MockRunner::new();
+    mock.scripted_host_readings.push_back(Some(HostReading {
+        load_1m: Some(4.5),
+        cores: Some(8),
+        pressure: Some(Pressure::Warning),
+        swap_used_bytes: Some(0),
+    }));
+    script_preflight(&mut mock, &repo);
+    script_provision(&mut mock);
+    script_drift_status(&mut mock);
+    script_host_probe(&mut mock, UDID, hosts_absent());
+    mock.expect_spawn_piped("walk.js", 9000, &pass_stdout(), Some(0));
+    script_core_identity(&mut mock);
+    script_teardown(&mut mock);
+
+    let receipt = run(&mut mock, &request(&repo, &app, 30));
+
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    assert_eq!(
+        receipt.outcomes["build_host_peak:expo-run-ios"],
+        "load 4.5 on 8 cores, pressure warning (0 s warning, 0 s critical), swap +0.0 GiB"
+    );
+    assert_eq!(mock.host_read_times.len(), 2);
+    assert_eq!(mock.remaining(), 0);
+}
+
+#[test]
 fn android_check_does_not_cache_an_apk_replaced_after_install() {
     let (repo, app) = app_repo();
     let req = android_request(&repo, &app);
@@ -5578,6 +5706,11 @@ fn android_check_does_not_cache_an_apk_replaced_after_install() {
     let receipt = run(&mut mock, &req);
     assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
     assert_eq!(mock.remaining(), 0);
+    assert!(!receipt
+        .outcomes
+        .keys()
+        .any(|key| key.starts_with("build_host_peak:")));
+    assert_eq!(mock.host_read_times.len(), 4);
     assert!(mock.apk_replacement_after_install.is_none());
     let record = RunRecord::load(&req.runs_root, &receipt.run_id).unwrap();
     let installed = record.resources.app_install.unwrap().artifact;
@@ -6032,7 +6165,75 @@ fn android_check_does_not_require_the_shared_configs_ios_workspace() {
     assert!(record.scenario.build.ios_workspace.is_none());
 }
 
-// A native cache entry whose APK matches the worktree, so the run decides Reuse.
+#[test]
+fn android_check_reuses_the_same_abi_apk_on_an_emulator_and_after_a_phone_reset() {
+    let (repo, app) = app_repo();
+    let apk = common::seed_cached_apk_for(&repo, &app, Some("arm64-v8a"));
+    let mut req = android_request(&repo, &app);
+    let mut mock = android_mock();
+    android_until_borrow(&repo, &mut mock);
+    script_borrow_abi(&mut mock, ONE_EMULATOR, EMULATOR, 37, "arm64-v8a");
+    script_android_after_borrow(&mut mock, &repo);
+    mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
+    mock.expect_run("ls-files", CmdOutput::success(""));
+    script_android_launch_walk_teardown(&mut mock);
+
+    let emulator = run(&mut mock, &req);
+    assert_eq!(
+        emulator.result,
+        ReceiptResult::Pass,
+        "{:?}",
+        emulator.failure
+    );
+    assert_eq!(mock.remaining(), 0);
+    assert!(adb_calls(&mock)
+        .iter()
+        .any(|c| c == &format!("-s {EMULATOR} install -r -d {}", apk.display())));
+
+    req.runs_root = repo.join("runs-phone");
+    req.fresh_install = true;
+    let mut mock = android_mock();
+    android_until_borrow(&repo, &mut mock);
+    script_phone_borrow(&mut mock, PHONE_BESIDE_OFFLINE_EMULATOR);
+    script_android_after_borrow(&mut mock, &repo);
+    script_android_admission_for(&mut mock, PHONE, "clear");
+    android_package_list(&mut mock, APP_PACKAGE_LISTED);
+    mock.expect_run(
+        &format!("-s {PHONE} uninstall com.rndevagent.testapp"),
+        CmdOutput::success("Success\n"),
+    );
+    android_package_list(&mut mock, "");
+    mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
+    mock.expect_run("ls-files", CmdOutput::success(""));
+    script_android_launch(&mut mock, 0);
+    script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
+    script_android_walk_release(&mut mock, false);
+    the_two_runner_packages_are_removed(&mut mock);
+
+    let receipt = run(&mut mock, &req);
+
+    assert_eq!(
+        receipt.result,
+        ReceiptResult::Pass,
+        "{:?} {:?}",
+        receipt.failure,
+        receipt.build
+    );
+    assert_eq!(mock.remaining(), 0);
+    let emulator_build = emulator.build.unwrap();
+    let phone_build = receipt.build.unwrap();
+    for build in [&emulator_build, &phone_build] {
+        assert_eq!(build.decision, qaren::buildplan::BuildDecision::Reuse);
+    }
+    assert_eq!(emulator_build.fingerprint, phone_build.fingerprint);
+    assert_eq!(receipt.outcomes["fresh_install"], "proven_absent");
+    assert!(!labels(&mock)
+        .iter()
+        .any(|l| l == "expo-prebuild" || l == "gradle-assemble"));
+    assert!(adb_calls(&mock)
+        .iter()
+        .any(|c| c == &format!("-s {PHONE} install -r -d {}", apk.display())));
+}
 
 #[test]
 fn android_check_reuse_installs_the_cached_apk_by_serial() {
@@ -6427,7 +6628,7 @@ fn the_two_runner_packages_are_removed(mock: &mut MockRunner) {
 #[test]
 fn android_check_borrows_the_only_ready_phone_and_leaves_only_the_app_behind() {
     let (repo, app) = app_repo();
-    // An emulator-ABI cache from an earlier run: the phone's ABI is in its fingerprint, so it rebuilds.
+    // The earlier x86_64 emulator build differs from the phone's arm64-v8a build.
     seed_cached_apk(&repo, &app);
     let req = android_request(&repo, &app);
     let mut mock = android_mock();
@@ -7185,12 +7386,16 @@ fn android_check_wakes_and_dismisses_a_swipe_keyguard_once_and_decides_on_the_re
 }
 
 fn script_android_admission(mock: &mut MockRunner, status: &str) {
+    script_android_admission_for(mock, EMULATOR, status);
+}
+
+fn script_android_admission_for(mock: &mut MockRunner, serial: &str, status: &str) {
     mock.expect_run(
-        &format!("fresh-install-preflight.js --platform android --device {EMULATOR}"),
+        &format!("fresh-install-preflight.js --platform android --device {serial}"),
         CmdOutput {
             exit_code: Some(if status == "clear" { 0 } else { 4 }),
             stdout: serde_json::json!({
-                "v": 1, "platform": "android", "deviceId": EMULATOR, "status": status
+                "v": 1, "platform": "android", "deviceId": serial, "status": status
             })
             .to_string(),
             ..Default::default()
@@ -10184,17 +10389,17 @@ fn shutdown_device_on_exit_keeps_simulator_when_cancelled_before_arm_and_stops_i
         );
         assert_eq!(
             receipt.cleanup["simulator"],
-            if stage == "before_arm" {
-                "kept"
-            } else {
-                "removed"
-            },
+            if stage == "before_arm" { "kept" } else { "removed" },
             "{stage}"
         );
         assert_eq!(receipt.cleanup["device_lease"], "removed", "{stage}");
         assert_eq!(
             receipt.cleanup["simulator_log"],
-            if stage == "before_arm" { "kept" } else { "removed" },
+            if stage == "before_arm" {
+                "kept"
+            } else {
+                "removed"
+            },
             "{stage}"
         );
         assert_eq!(
@@ -10848,6 +11053,7 @@ fn pr_runtime_input_recording_obeys_video_policy_and_secret_inventory() {
         let stdout = pr_pass_stdout().replace(
             r#""recoveries":0,"#,
             &format!(r#""recoveries":0,"videoPublication":"withheld-fill","nonStrictPublication":"{non_strict}","#),
+
         );
         mock.expect_spawn_piped("walk.js", 9000, &stdout, Some(0));
         script_core_identity(mock);
@@ -10857,10 +11063,7 @@ fn pr_runtime_input_recording_obeys_video_policy_and_secret_inventory() {
         script_pr_teardown_after_drift(mock);
         mock.expect_run("du -sk", CmdOutput::success("4\n"));
         mock.expect_run("worktree remove --force", CmdOutput::success(""));
-        mock.expect_run(
-            "gh pr view https://github.com/o/r/pull/12",
-            pr_view_json(PR_HEAD),
-        );
+        mock.expect_run("gh pr view https://github.com/o/r/pull/12", pr_view_json(PR_HEAD));
         let mut entries = vec![("QAREN_INPUT_PASSWORD".into(), secret.into())];
         if unused {
             entries.push(("QAREN_INPUT_UNUSED".into(), "unused-synthetic".into()));
@@ -10951,7 +11154,6 @@ fn walk_files(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     files
 }
 
-
 // AI-725: a no-input PR run on an ordinary accessibility value; the core writes strict withheld-privacy
 // and non-strict eligible. The PR record keeps both and a withholding reason only under strict rules.
 // The selected config's basename carries a token-shaped canary; the record names no config path.
@@ -10998,7 +11200,10 @@ fn a_pr_record_keeps_divergent_ordinary_value_verdicts_and_no_config_path() {
         script_pr_teardown_after_drift(mock);
         mock.expect_run("du -sk", CmdOutput::success("4\n"));
         mock.expect_run("worktree remove --force", CmdOutput::success(""));
-        mock.expect_run("gh pr view https://github.com/o/r/pull/12", pr_view_json(PR_HEAD));
+        mock.expect_run(
+            "gh pr view https://github.com/o/r/pull/12",
+            pr_view_json(PR_HEAD),
+        );
         let receipt = run(&mut runner, &req);
         assert_eq!(receipt.result, ReceiptResult::Pass, "{policy:?} {:?}", receipt.failure);
         let raw = std::fs::read_to_string(req.runs_root.join(run_id()).join("pr.json")).unwrap();
@@ -16865,6 +17070,76 @@ fn script_android_launch_refused(mock: &mut MockRunner, refusal: &serde_json::Va
         4,
     );
     script_borrowed_release(mock, false);
+}
+
+#[test]
+fn midwalk_front_name_keeps_refusal_and_uncertain_guidance_separate() {
+    let codes = [
+        ("ANDROID_WALK_PLAY_PROTECT_IN_FRONT", "play-protect-prompt",
+         "front: system-dialog (com.android.vending); reason: play-protect-prompt",
+         "Google Play Protect asked about an app while the run was in progress. Answer it with 'Don't send' on the device, then run again."),
+        ("ANDROID_WALK_OTHER_APP_IN_FRONT", "other-app", "front: other-app",
+         "Bring the app under test to the front, then run again."),
+        ("ANDROID_WALK_SYSTEM_DIALOG_IN_FRONT", "system-dialog", "front: system-dialog",
+         "Resolve the system dialog on the device. Run again when the app is in front."),
+        ("ANDROID_WALK_LAUNCHER_IN_FRONT", "launcher", "front: launcher",
+         "Open the app under test from the Android launcher, then run again."),
+    ];
+    for (code, cause, message, next_action) in codes {
+        let (req, mut mock, _repo) = android_reuse_check();
+        let wire = serde_json::json!({"verdict": "REFUSED", "code": code, "message": message});
+        if code == "ANDROID_WALK_PLAY_PROTECT_IN_FRONT" {
+            script_android_launch(&mut mock, 0);
+            script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
+            let mut wire = wire;
+            wire["failure"] = serde_json::json!({"step": 2, "seen": message});
+            let stdout = format!(
+                "{}\n{}\n",
+                envelope(2, "admitted", "{}"),
+                envelope(3, "result", &wire.to_string())
+            );
+            script_android_walk_result(&mut mock, &stdout, 4);
+            script_borrowed_release(&mut mock, false);
+        } else {
+            script_android_launch_refused(&mut mock, &wire);
+        }
+        let (receipt, _) = run_with_events(&mut mock, &req);
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(receipt.result, ReceiptResult::Refused);
+        assert_eq!(failure.code, FailureCode::DeviceUnavailable);
+        assert_eq!(failure.subreason.as_deref(), Some(cause));
+        assert_eq!(failure.detail, format!("{code}: {message}"));
+        assert_eq!(failure.next_action, next_action);
+        assert_eq!(receipt.cleanup["device_lease"], "removed");
+        assert_eq!(mock.remaining(), 0);
+    }
+
+    let (req, mut mock, _repo) = android_reuse_check();
+    script_android_launch(&mut mock, 0);
+    script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
+    let ledger = HELD_FAIL.replace(
+        r#""seen":"no Tasks","kind":"step"}"#,
+        r#""seen":"ACTION_OUTCOME_UNCERTAIN; front: system-dialog (com.android.vending)","kind":"step","subreason":"dispatch-unconfirmed"}"#,
+    );
+    let stdout = format!("{}\n{}\n", envelope(2, "admitted", "{}"), envelope(3, "result", &ledger));
+    script_android_walk_result(&mut mock, &stdout, 1);
+    script_borrowed_release(&mut mock, false);
+    let (receipt, _) = run_with_events(&mut mock, &req);
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(receipt.result, ReceiptResult::Fail);
+    assert_eq!(failure.code, FailureCode::PlanStepFailed);
+    assert_eq!(failure.subreason.as_deref(), Some("dispatch-unconfirmed"));
+    assert!(failure.detail.contains("front: system-dialog (com.android.vending)"));
+    assert!(failure.next_action.as_str().contains("review any available evidence without repeating the action"));
+    assert!(!failure.next_action.as_str().contains("then run again"));
+    assert_eq!(receipt.cleanup["device_lease"], "removed");
+    let request: serde_json::Value =
+        serde_json::from_str(mock.piped_stdin_text(0).trim()).unwrap();
+    assert_eq!(
+        request["payload"]["stepBudgetMs"],
+        req.budgets.step_seconds.saturating_mul(1000)
+    );
+    assert_eq!(mock.remaining(), 0);
 }
 
 fn android_refusal_run(

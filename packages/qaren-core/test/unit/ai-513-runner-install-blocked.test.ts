@@ -35,7 +35,7 @@ if (previousRoot === undefined) delete process.env.QAREN_NATIVE_RUNNER_ROOT;
 else process.env.QAREN_NATIVE_RUNNER_ROOT = previousRoot;
 
 const SERIAL = 'emulator-5560';
-const MAIN = 'dev.lykhoyda.rndevagent.androidrunner';
+const MAIN = 'dev.lykhoyda.qaren.androidrunner';
 const TEST = `${MAIN}.test`;
 const PROCESSES_HEADER = 'ACTIVITY MANAGER RUNNING PROCESSES (dumpsys activity processes)';
 
@@ -203,11 +203,14 @@ function harness(t: TestContext, fx: Fixture = {}) {
     },
   });
   childProcess.execFile = execute;
-  t.mock.method(childProcess, 'spawn', () => {
+  const launches: string[][] = [];
+  t.mock.method(childProcess, 'spawn', (file: string, args: string[]) => {
+    assert.equal(file, 'adb');
+    launches.push(args);
     throw new Error('instrumentation launch reached');
   });
   syncBuiltinESMExports();
-  return { device, commands, effects };
+  return { device, commands, effects, launches };
 }
 
 const LAUNCHED = /instrumentation launch reached/;
@@ -415,6 +418,24 @@ test('AI-513: the open note remains available as result metadata', () => {
   assert.equal(unwrap(attachMetaNote(okResult({}), note)).meta?.note, note);
 });
 
+test('AI-513: a failed session-open leaves no replacement note for a later result', async (t) => {
+  const { device } = harness(t, { foreign: [MAIN, TEST] });
+  const handler = createDeviceSnapshotHandler({
+    startAndroidRunner: () => client.startAndroidRunner(SERIAL, 'com.example', 0),
+    reapAndroidRunner: async () => {},
+  });
+  const result = await handler({
+    action: 'open',
+    platform: 'android',
+    deviceId: SERIAL,
+    appId: 'com.example',
+  });
+  const body = JSON.parse(result.content[0]!.text) as { code?: string };
+  assert.equal(body.code, 'RN_ANDROID_RUNNER_DOWN');
+  assert.equal(device.get(MAIN), 'this-host');
+  assert.equal(client.consumePendingAndroidUpgradeNote(), undefined);
+});
+
 test('AI-513: session-open reports RUNNER_INSTALL_BLOCKED, not runner-down', async () => {
   const handler = createDeviceSnapshotHandler({
     startAndroidRunner: async () => {
@@ -494,4 +515,17 @@ test('AI-513: a timed-out uninstall refuses and keeps the killed child as its ca
     return true;
   });
   assert.equal(effects.installs, 1);
+});
+
+test('the runner starts only the QaReN Android Runner instrumentation component and class', async (t) => {
+  const { launches } = harness(t);
+  await assert.rejects(client.startAndroidRunner(SERIAL, 'com.example', 0), LAUNCHED);
+  assert.equal(launches.length, 1);
+  assert.deepEqual(launches[0].slice(0, 5), ['-s', SERIAL, 'shell', 'am', 'instrument']);
+  assert.deepEqual(launches[0].slice(-4), [
+    '-e',
+    'class',
+    'dev.lykhoyda.qaren.androidrunner.QarenAndroidRunnerInstrumentedTest#mainLoop',
+    'dev.lykhoyda.qaren.androidrunner.test/androidx.test.runner.AndroidJUnitRunner',
+  ]);
 });

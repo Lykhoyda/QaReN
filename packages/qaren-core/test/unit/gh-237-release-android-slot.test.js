@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { OWNED_PACKAGES } from '../../dist/runners/release-android-slot.js';
+import { ANDROID_RUNNER_PACKAGES } from '../../dist/domain/android-runner-identity.js';
 
-test('GH#237 OWNED_PACKAGES: exactly our two in-tree runner packages', () => {
-  assert.deepEqual(OWNED_PACKAGES, [
-    'dev.lykhoyda.rndevagent.androidrunner.test',
-    'dev.lykhoyda.rndevagent.androidrunner',
+test('GH#237 ANDROID_RUNNER_PACKAGES: exactly our two in-tree runner packages', () => {
+  assert.deepEqual(ANDROID_RUNNER_PACKAGES, [
+    'dev.lykhoyda.qaren.androidrunner.test',
+    'dev.lykhoyda.qaren.androidrunner',
   ]);
 });
 
@@ -42,13 +42,13 @@ test('GH#237 release: order is stopOwnRunner → force-stop both pkgs → daemon
   );
   assert.deepEqual(order, [
     'stop',
-    'force:dev.lykhoyda.rndevagent.androidrunner.test',
-    'force:dev.lykhoyda.rndevagent.androidrunner',
+    'force:dev.lykhoyda.qaren.androidrunner.test',
+    'force:dev.lykhoyda.qaren.androidrunner',
   ]);
   assert.equal(r.stoppedOwnRunner, true);
   assert.deepEqual(r.forceStoppedPackages, [
-    'dev.lykhoyda.rndevagent.androidrunner.test',
-    'dev.lykhoyda.rndevagent.androidrunner',
+    'dev.lykhoyda.qaren.androidrunner.test',
+    'dev.lykhoyda.qaren.androidrunner',
   ]);
 });
 
@@ -146,8 +146,8 @@ test('GH#653 release: exact cleanup is serial- and owned-package-scoped', async 
   );
   assert.deepEqual(calls, [
     ['stop', 'emulator-5580'],
-    ['force-stop', ['-s', 'emulator-5580'], 'dev.lykhoyda.rndevagent.androidrunner.test'],
-    ['force-stop', ['-s', 'emulator-5580'], 'dev.lykhoyda.rndevagent.androidrunner'],
+    ['force-stop', ['-s', 'emulator-5580'], 'dev.lykhoyda.qaren.androidrunner.test'],
+    ['force-stop', ['-s', 'emulator-5580'], 'dev.lykhoyda.qaren.androidrunner'],
   ]);
 });
 

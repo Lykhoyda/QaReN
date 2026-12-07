@@ -46,7 +46,7 @@ impl NativeFingerprint {
         self
     }
 
-    // shortcut: one Android build state per worktree, so alternating emulator and phone rebuilds each time; give each ABI its own state when users alternate.
+    // shortcut: one Android build state per worktree, so alternating devices of different ABIs recompiles each time; give each ABI its own state when users alternate.
     pub fn with_android_abi(mut self, abi: Option<&str>) -> Self {
         if let Some(abi) = abi {
             let bytes = serde_json::to_vec(&("qaren-android-abi/1", &self.value, abi))

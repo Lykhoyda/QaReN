@@ -10,9 +10,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 
 import { INJECTED_HELPERS } from '../../dist/injected-helpers.js';
-import { createMockClient } from '../helpers/mock-cdp-client.js';
 import { parseEnvelope } from '../helpers/result-helpers.js';
-import { createComponentTreeHandler } from '../../dist/handlers/component-tree.js';
 import { updateRefMapFromFlat, clearRefMap } from '../../dist/fast-runner-ref-map.js';
 import { buildRunIOSArgs, _setRunAgentDeviceForTest } from '../../dist/agent-device-wrapper.js';
 import {
@@ -256,44 +254,6 @@ test('getTree: missing hook fails with a no-renderer verdict', () => {
   assert.equal(result.verdict.state, 'failed');
   assert.ok(result.verdict.reasons.includes('no-renderer'));
   assert.equal(result.verdict.complete, false);
-});
-
-// ── cdp_component_tree renders the verdict as meta.treeVerdict ───────
-
-test('component_tree: lifts the capture verdict into meta.treeVerdict', async () => {
-  const payload = {
-    tree: { component: 'App' },
-    totalNodes: 12,
-    rootsSeeded: 1,
-    verdict: { state: 'degraded', path: 'full', reasons: ['renderer-error'], complete: false },
-  };
-  const client = createMockClient({
-    evaluate: async () => ({ value: JSON.stringify(payload) }),
-  });
-  const handler = createComponentTreeHandler(() => client);
-  const result = await handler({ depth: 3 });
-  const env = parseEnvelope(result);
-  assert.equal(env.ok, true);
-  assert.equal(env.meta?.treeVerdict?.state, 'degraded');
-  assert.deepEqual(env.meta?.treeVerdict?.reasons, ['renderer-error']);
-  assert.equal(env.meta?.treeVerdict?.complete, false);
-  assert.equal(env.data.verdict, undefined, 'verdict renders once, in meta');
-});
-
-test('component_tree: failed capture returns failResult carrying the verdict', async () => {
-  const payload = {
-    error: 'React DevTools hook not available or no fiber roots — app may still be loading',
-    verdict: { state: 'failed', path: 'none', reasons: ['no-renderer'] },
-  };
-  const client = createMockClient({
-    evaluate: async () => ({ value: JSON.stringify(payload) }),
-  });
-  const handler = createComponentTreeHandler(() => client);
-  const result = await handler({ depth: 3 });
-  const env = parseEnvelope(result);
-  assert.equal(env.ok, false);
-  assert.equal(result.isError, true);
-  assert.equal(env.meta?.treeVerdict?.state, 'failed');
 });
 
 // ── ref map: sparse captures never overwrite last-known-good ─────────

@@ -110,7 +110,7 @@ export const groups: Group[] = [
         label: 'rn-flow/1 replay dialect',
         title: 'rn-flow@1 replay dialect',
         description:
-          'The contract for replaying saved actions — which Maestro-format commands compile, how selectors resolve, which domain runs each step, and the budgets every wait uses.',
+          "The compile contract for saved actions — which Maestro-format commands compile, how selectors are written, which domain each step is assigned, and each step's budget.",
       },
       {
         slug: 'configuration',

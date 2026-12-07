@@ -1,23 +1,19 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import vm from 'node:vm';
-import { createComponentTreeHandler } from '../../../dist/handlers/component-tree.js';
 import { captureScreen } from '../../../dist/qa/capture.js';
 import { parsePlan } from '../../../dist/qa/plan.js';
 import { PRIVATE_INPUT_LIMITS } from '../../../dist/qa/private-input-limits.js';
 import { validateReactHostEvidence } from '../../../dist/qa/screen.js';
 import { runPlan } from '../../../dist/qa/walker.js';
-import { createMockClient } from '../../helpers/mock-cdp-client.js';
-import { parseEnvelope } from '../../helpers/result-helpers.js';
 import { buildFiber, createSandbox } from '../helpers/inject-harness.js';
 import { scriptedJudge, walker } from './judgment-fixtures.ts';
 
 function producer(children: Parameters<typeof buildFiber>[0]['children']) {
   const sandbox = createSandbox({ fiberRoot: buildFiber({ name: 'Screen', children }) });
-  const client = createMockClient({
-    evaluate: async (expression: string) => ({ value: vm.runInContext(expression, sandbox) }),
-  });
-  return createComponentTreeHandler(() => client);
+  return () =>
+    JSON.parse(
+      sandbox.__QAREN.getTree({ maxDepth: 12, interactiveOnly: true, semanticEvidence: true }),
+    );
 }
 
 test('real host producer survives the handler and capture without becoming visual proof', async () => {
@@ -30,11 +26,9 @@ test('real host producer survives the handler and capture without becoming visua
     { hostType: 'RCTText', props: { testID: 'save' } },
   ]);
   const read = async () => {
-    const envelope = parseEnvelope(
-      await tree({ depth: 12, interactiveOnly: true, semanticEvidence: true }),
-    );
-    assert.equal(envelope.ok, true);
-    return { ...envelope.data, verdict: envelope.meta.treeVerdict };
+    const result = tree();
+    assert.equal(result.error, undefined);
+    return result;
   };
   const screen = await captureScreen({
     native: async () => ({
@@ -84,26 +78,6 @@ test('real host producer survives the handler and capture without becoming visua
   const literal = await runPlan(parsePlan('1. Wait for "Welcome"').blocks!, f.deps);
   assert.equal(literal.verdict, 'PASS', literal.failure?.seen);
   assert.deepEqual(f.actions, []);
-});
-
-test('the component tree handler forwards host capture only with the interactive opt-in', async () => {
-  const tree = producer([{ hostType: 'RCTText', props: { role: 'heading' } }]);
-  for (const args of [
-    { depth: 4 },
-    { depth: 4, interactiveOnly: true },
-    { depth: 4, semanticEvidence: true },
-  ]) {
-    const envelope = parseEnvelope(await tree(args));
-    assert.equal(envelope.ok, true);
-    assert.equal(envelope.data.hostEvidence, undefined);
-  }
-  const envelope = parseEnvelope(
-    await tree({ depth: 4, interactiveOnly: true, semanticEvidence: true }),
-  );
-  assert.deepEqual(envelope.data.hostEvidence.hosts, [
-    { role: 'heading', roleSource: 'role', capabilities: {}, order: 0 },
-  ]);
-  assert.equal(envelope.meta.treeVerdict.complete, true);
 });
 
 test('host admission rejects malformed facts and retains independent identities without coercion', () => {

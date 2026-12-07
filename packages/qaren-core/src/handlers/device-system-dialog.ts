@@ -1,4 +1,3 @@
-import { sleep as cancellableSleep } from '../domain/cancellation.js';
 import type { ToolResult } from '../utils.js';
 import type { ToolErrorCode } from '../types.js';
 import type { QaDispatchContext } from '../domain/qa-dispatch.js';
@@ -68,15 +67,12 @@ export interface SystemDialogArgs {
 // GH #545 test seams — same pattern as dev-client-picker.ts: production code
 // calls through these indirections so unit tests can swap mocks without
 // touching the fast-runner or a live session.
-const realSleep = cancellableSleep;
-
 let fetchSnapshotNodesFn: typeof fetchSnapshotNodes = fetchSnapshotNodes;
 type TapSystemAlert = (label: string, qaContext?: QaDispatchContext) => Promise<ToolResult>;
 const tapSystemAlert: TapSystemAlert = (label, qaContext) =>
   runNative(['system-alert-tap', label], { qaContext });
 let tapSystemAlertFn: TapSystemAlert = tapSystemAlert;
 let runMaestroInlineFn: typeof runMaestroInline = runMaestroInline;
-let sleepFn: (ms: number) => Promise<void> = realSleep;
 // The platform of the active session whose runner taps a system alert by its label.
 type DialogRunner = () => 'ios' | 'android' | null;
 const dialogRunner: DialogRunner = () => {
@@ -94,12 +90,6 @@ export function _setFetchSnapshotNodesForTest(fn: typeof fetchSnapshotNodes): vo
 }
 export function _resetFetchSnapshotNodesForTest(): void {
   fetchSnapshotNodesFn = fetchSnapshotNodes;
-}
-export function _setSleepForTest(fn: (ms: number) => Promise<void>): void {
-  sleepFn = fn;
-}
-export function _resetSleepForTest(): void {
-  sleepFn = realSleep;
 }
 export function _setTapSystemAlertForTest(fn: TapSystemAlert): void {
   tapSystemAlertFn = fn;
@@ -251,25 +241,6 @@ export async function tapSystemDialogViaRunner(
     dialogTitle: root.label,
     availableButtons: buttons.map((n) => n.label ?? n.identifier ?? '').filter((l) => l.length > 0),
   };
-}
-
-// GH #545: `simctl openurl` for a custom scheme raises a SpringBoard
-// "Open in <app>?" confirmation on newer iOS runtimes (observed on 26.2).
-// Accepting it is the deeplink caller's declared intent, so only "Open" is
-// probed. The dialog animates in after openurl returns — when no modal is
-// visible yet, one short retry covers the animation window.
-const OPEN_CONFIRMATION_LABELS = ['Open'];
-const OPEN_CONFIRMATION_RETRY_DELAY_MS = 750;
-
-export async function acceptDeeplinkOpenConfirmation(): Promise<RunnerDialogOutcome | null> {
-  // Without an open iOS session the runner cannot reach a SpringBoard dialog
-  // at all — bail before the retry timer so a session-less deeplink (the common
-  // CLI path) never eats a dead 750ms wait for a probe that must return null.
-  if (dialogRunnerFn() !== 'ios') return null;
-  const first = await tapSystemDialogViaRunner(OPEN_CONFIRMATION_LABELS);
-  if (first) return first;
-  await sleepFn(OPEN_CONFIRMATION_RETRY_DELAY_MS);
-  return tapSystemDialogViaRunner(OPEN_CONFIRMATION_LABELS);
 }
 
 // Keep the no-dialog fallback bounded while allowing longer explicit waits.

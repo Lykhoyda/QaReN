@@ -1,4 +1,5 @@
 import { DISPATCH_ACTIONS, DISPATCH_RESULT_CODES } from './diagnostics.js';
+import type { AndroidFailureFront } from './android-front.js';
 import {
   frameKey,
   promptSignature,
@@ -78,6 +79,8 @@ import {
   type ScreenDecision,
   CHECK,
   ResolutionError,
+  quotedTapDiagnostic,
+  QUOTED_TAP_UNIQUE_ID,
   decideScreen,
   elementSelector,
   centreCovered,
@@ -132,7 +135,7 @@ import {
   MAX_HIT_PROBES,
   type CandidateExclusion,
 } from './resolve.js';
-import { literalEvidence, type LiteralNearMiss } from './evidence.js';
+import { literalEvidence, soleKeyboardLiteralMiss, type LiteralNearMiss } from './evidence.js';
 import { scrollMotion } from './scroll-motion.js';
 import { scrollBandTooSmall } from '../domain/scroll-gesture.js';
 import { scrollNavigationChange } from './scroll-navigation.js';
@@ -234,6 +237,7 @@ import { renderReason, segments, type Reason } from './untrusted.js';
 import type { RunnerRecovery } from './runner-recovery.js';
 import { NativeSnapshotIncomplete, PrivateInputCaptureError } from './private-input.js';
 import {
+  appAlertProven,
   AppProcessGoneError,
   CaptureDeadline,
   emitCaptureDiagnostics,
@@ -416,6 +420,7 @@ export interface WalkerDeps {
   back(context: QaDispatchContext): Promise<ActResult>;
   // Android only: what is in front after a planned Back lost its dispatch context; read-only, never resends.
   frontAfterBack?(): Promise<BackFront>;
+  failureFront?(budgetMs: number): Promise<AndroidFailureFront | undefined>;
   dialog(action: 'accept' | 'dismiss', context: QaDispatchContext): Promise<ActResult>;
   screenshot(name: string): Promise<string | undefined>;
   comparisonScreenshot?(): Promise<Uint8Array | undefined>;
@@ -493,6 +498,9 @@ interface Observation {
 // The Fill ladder steps to rung 3 only inside this budget from the item's start.
 const FILL_LADDER_BUDGET_MS = 120_000;
 const ITEM_DEADLINE_EXCEEDED = 'VISIBILITY_UNSURE: ITEM_DEADLINE_EXCEEDED';
+const APP_ALERT_SEEN = 'a native alert from the app is in front';
+const APP_ALERT_NEXT =
+  'QaReN can retry the Wait once the app closes its alert and the target is visible.';
 const KEYBOARD_DISMISSED = '; the keyboard was dismissed before this tap';
 const KEYBOARD_COVER_SUGGESTION =
   'Dismiss the keyboard with an in-app control before this step, or make the target accessible above it.';
@@ -581,14 +589,19 @@ const unresolvedText = (quoted: string) =>
   });
 
 // Under a system dialog nothing of the app can be scrolled, left or reached; a scroll or back there would go to whatever answers it.
-const dialogInFront = (phrase?: string) =>
-  new ResolutionError({
-    refuse: 'TARGET_NOT_FOUND',
-    reason:
-      phrase === undefined
-        ? 'a system dialog is in front of the app; nothing behind it can be scrolled, left or reached until the dialog is answered'
-        : `"${phrase}" is behind a system dialog; nothing of the app can be scrolled to or reached until the dialog is answered`,
-  });
+class DialogInFrontError extends ResolutionError {
+  constructor(phrase?: string) {
+    super({
+      refuse: 'TARGET_NOT_FOUND',
+      reason:
+        phrase === undefined
+          ? 'a system dialog is in front of the app; nothing behind it can be scrolled, left or reached until the dialog is answered'
+          : `"${phrase}" is behind a system dialog; nothing of the app can be scrolled to or reached until the dialog is answered`,
+    });
+  }
+}
+
+const dialogInFront = (phrase?: string) => new DialogInFrontError(phrase);
 
 // Refusals about the step's own target; their failure carries the last observed screen.
 export const LAUNCH_MISS = 'TARGET_NOT_FOUND_AFTER_LAUNCH';
@@ -969,7 +982,9 @@ async function walkBlockScoped(
   // The newest observation that passed admission, recovery's captures included.
   let newest: Screen | undefined;
   // The newest admitted observation of the current line only; `newest` outlives the line.
-  let lineRead: Screen | undefined;
+  let lineRead: Observation | undefined;
+  // The admitted read a terminal literal miss may explain. Cleared before each acquisition.
+  let literalReportRead: Screen | undefined;
   // A quoted iOS Tap whose text is hidden from accessibility may press its proven button once per
   // line: `element` authorizes presses until the runner executes one, then it is gone for good.
   // Without a test id (`id`) the button is unnamed: it is proven afresh on a presence read before each
@@ -1047,6 +1062,7 @@ async function walkBlockScoped(
     startPressGuardRead?: () => void,
   ): Promise<Observation> => {
     assertActive();
+    literalReportRead = undefined;
     cached = undefined;
     captureStage = undefined;
     const target =
@@ -1180,10 +1196,11 @@ async function walkBlockScoped(
         });
       admitted = true;
       newest = latest;
-      lineRead = latest;
+      const observation = { screen: latest, timing, id, platformPresence };
+      lineRead = observation;
+      literalReportRead = latest;
       metadataOnly = false;
       if (!startPressGuardRead) emitCaptureDiagnostics(latest);
-      const observation = { screen: latest, timing, id, platformPresence };
       return latest.front === 'dev-redbox' && !recovery
         ? await postActionOverlay(activeItem!, observation, until)
         : observation;
@@ -1426,9 +1443,12 @@ async function walkBlockScoped(
     current.frame.y === target.frame.y &&
     current.frame.width === target.frame.width &&
     current.frame.height === target.frame.height;
+  // opened: the caller found the target on the read it holds, so that read opens the bracket around the
+  // screenshot and only the closing read is taken here.
   const pixelShot = async (
     item: Exclude<Item, { kind: 'check' }>,
     target: NonNullable<ReturnType<typeof pixelTarget>>,
+    opened = false,
   ): Promise<{ stable: boolean; crop?: PixelCrop; observation?: Observation }> => {
     assertActive();
     const allowed = () =>
@@ -1440,9 +1460,11 @@ async function walkBlockScoped(
         : currentInputs()?.hasInputs);
     if (!allowed() || !deps.comparisonScreenshot) return { stable: true };
     try {
-      const before = await captureOnce(item);
-      if (!samePixelTarget(pixelTarget(before.screen, target.target), target))
-        return { stable: false };
+      if (!opened) {
+        const before = await captureOnce(item);
+        if (!samePixelTarget(pixelTarget(before.screen, target.target), target))
+          return { stable: false };
+      }
       let bytes: Uint8Array | undefined;
       if (allowed()) {
         try {
@@ -2220,7 +2242,19 @@ async function walkBlockScoped(
     // A Wait's definite stable absence: only then is the reported read checked for an element hidden in place.
     stableWaitMiss = false,
     duplicateWaitMiss = false,
+    options?: { nameAppAlert: true },
   ): WalkOutcome => {
+    const appAlertMiss =
+      options?.nameAppAlert &&
+      deps.platform === 'android' &&
+      !opts.login &&
+      item.kind === 'wait' &&
+      !item.precondition &&
+      item.target.quoted !== undefined &&
+      lineRead !== undefined &&
+      appAlertProven(lineRead.screen) &&
+      observationUsable(lineRead.timing, deps.now());
+    const lineScreen = lineRead?.screen;
     const notes = [
       ...new Set(
         (overlayRows.get(item.line)?.checks ?? []).map(({ liveHit }) => hitProbeNote(liveHit)),
@@ -2243,6 +2277,10 @@ async function walkBlockScoped(
           item.kind === 'scroll',
           privacy,
           item.kind,
+          deps.platform === 'android' &&
+            stableWaitMiss &&
+            target.quoted !== undefined &&
+            target.exact !== 'id',
         );
         if (waitOrScroll) {
           if (
@@ -2254,6 +2292,8 @@ async function walkBlockScoped(
             reason = typeof reason === 'string' ? reason + detail : [...segments(reason), detail];
           }
           deps.targetMiss?.(diagnostic);
+          if (diagnostic.labelsWithheld)
+            reason = [...segments(reason), '; candidate labels are masked by the privacy rule'];
         }
         const pairingGap = placeholderPairingGap(target, last, item.kind);
         if (pairingGap) {
@@ -2265,12 +2305,12 @@ async function walkBlockScoped(
           deps.platform === 'ios' &&
           (item.kind === 'press' || item.kind === 'wait') &&
           target.quoted !== undefined &&
-          lineRead &&
-          (lineRead === screen
+          lineScreen &&
+          (lineScreen === screen
             ? diagnostic.reason
-            : targetMissDiagnostic(target, lineRead, item.line, false, privacy, item.kind)
+            : targetMissDiagnostic(target, lineScreen, item.line, false, privacy, item.kind)
                 .reason) === 'absent'
-            ? hiddenFromAccessibility(target, lineRead, 'exact')
+            ? hiddenFromAccessibility(target, lineScreen, 'exact')
             : undefined;
         if (hidden) {
           const detail = hiddenTextClause(hidden, target.quoted!, privacy);
@@ -2448,7 +2488,11 @@ async function walkBlockScoped(
       ...(ref ? { ref } : {}),
       ...(screenshot ? { screenshot } : {}),
       outcome: miss ? 'retry' : 'fail',
-      reason: miss ? [...segments(reason), '; re-walking from this line'] : reason,
+      reason: appAlertMiss
+        ? APP_ALERT_SEEN
+        : miss
+          ? [...segments(reason), '; re-walking from this line']
+          : reason,
     });
     return {
       block: { key: block.slug, outcome: 'fail', source: 'discovered' },
@@ -2458,16 +2502,19 @@ async function walkBlockScoped(
       ...(recoveries ? { recoveries } : {}),
       failure: {
         step: item.line,
-        seen: [
-          ...segments(reason),
-          '; last observed on screen: ',
-          {
-            app: privacy.screenText(last).slice(0, 40).join(' | '),
-            ...(withheld ? { withheld } : {}),
-          },
-        ],
+        seen: appAlertMiss
+          ? APP_ALERT_SEEN
+          : [
+              ...segments(reason),
+              '; last observed on screen: ',
+              {
+                app: privacy.screenText(last).slice(0, 40).join(' | '),
+                ...(withheld ? { withheld } : {}),
+              },
+            ],
         ...(screenshot ? { screenshot } : {}),
         ...lastScreen,
+        ...(appAlertMiss ? { subreason: 'app-alert-in-front', suggestion: APP_ALERT_NEXT } : {}),
       },
     };
   };
@@ -2513,7 +2560,7 @@ async function walkBlockScoped(
     outcome.failure && screen.front === 'app' && latest.front === 'app'
       ? { ...outcome, failure: { ...outcome.failure, kind: 'step' } }
       : outcome;
-  const shoot = async (item: Item): Promise<string | undefined> => {
+  const shoot = async (item: Item, foreignFront = false): Promise<string | undefined> => {
     assertActive();
     const latch = privacy.screenshotLatch(deps.videoPolicy);
     if (latch) {
@@ -2528,7 +2575,7 @@ async function walkBlockScoped(
       withheldRows.set(item.line, latch.reason);
       return undefined;
     }
-    if (sequence.captureUnknown || metadataOnly || latest.devError) {
+    if (foreignFront || sequence.captureUnknown || metadataOnly || latest.devError) {
       metric('screenshot', undefined, { outcome: 'withheld' });
       return undefined;
     }
@@ -3327,6 +3374,68 @@ async function walkBlockScoped(
   let recoveryVeto: { item: Item; veto: InterruptionDiagnostic['veto'] } | undefined;
   // Explanations are local to this attempt, never part of the receipt or structured event.
   let interruptionWithheld: { item: Item; clause: string } | undefined;
+  // Names a finished miss. No capture, timer, judgment, runner call, or return before the decision.
+  const reportLiteralReadFailure = (
+    outcome: WalkOutcome,
+    item: Extract<Item, { kind: 'check' | 'wait' }>,
+    rejectedWaitPoll = false,
+  ): WalkOutcome => {
+    if (deps.platform !== 'android' || !outcome.failure) return outcome;
+    const read = literalReportRead;
+    if (!read) return outcome;
+    try {
+      const target =
+        item.kind === 'check'
+          ? { phrase: item.text, quoted: item.text, exact: 'text' as const }
+          : item.target;
+      const text = target.quoted;
+      if (text === undefined || target.exact === 'id') return outcome;
+      let failure = outcome.failure;
+      if (item.kind === 'check' && privacy.textWithheld(read) !== undefined) {
+        deps.targetMiss?.(
+          targetMissDiagnostic(target, read, item.line, false, privacy, 'wait', true),
+        );
+        failure = {
+          ...failure,
+          seen: [...segments(failure.seen), '; candidate labels are masked by the privacy rule'],
+        };
+      }
+      const interruption = interruptions.get(item.line);
+      if (
+        !rejectedWaitPoll &&
+        interruptionWithheld?.item !== item &&
+        pressVetoed !== item &&
+        (!interruption ||
+          (interruption.outcome === 'vetoed' &&
+            interruption.veto !== 'later-target' &&
+            interruption.provenance !== 'ownership')) &&
+        failure.subreason !== 'duplicate-id' &&
+        failure.subreason !== 'app-alert-in-front' &&
+        (item.kind !== 'wait' ||
+          (targetEvidence(target, read, captured.get(read)?.overlayHits) === 'fail' &&
+            !presenceMiss(target, read, captured.get(read)?.overlayHits)?.duplicateId)) &&
+        soleKeyboardLiteralMiss(
+          read,
+          text,
+          item.kind === 'wait' ? 'equals' : 'contains',
+          (element) =>
+            centreCovered(element, { ...read, keyboardVisible: false }) ||
+            'owner' in coverOwner(element, read),
+        )
+      ) {
+        failure = {
+          ...failure,
+          subreason: 'keyboard-covered',
+          suggestion:
+            'The keyboard covers this text. Wait on the field or on text above the keyboard, or dismiss the keyboard with an in-app control first.',
+        };
+      }
+      return failure === outcome.failure ? outcome : { ...outcome, failure };
+    } catch {
+      // Diagnosis is optional. The existing verdict and recovery path already finished.
+      return outcome;
+    }
+  };
   const optInWithheldClauses: Record<OptInWithheld, string> = {
     'private-or-unreadable-text':
       '; the opt-in text is private or unreadable, so nothing was dismissed',
@@ -4426,6 +4535,7 @@ async function walkBlockScoped(
     let keyboardClearedOnStep = false;
     let androidClearance: Observation | 'spent' | undefined;
     lineRead = undefined;
+    literalReportRead = undefined;
     hiddenTried = false;
     hiddenTap = undefined;
     let pixelBaseline:
@@ -4461,8 +4571,12 @@ async function walkBlockScoped(
         emit({ ...base(item, 1), outcome: 'pass' });
         continue items;
       }
+      let ordinaryTapRefusal:
+        | { error: ResolutionError; observation: number; exclusions?: CandidateExclusion[] }
+        | undefined;
       let currentAttempt = 1;
       let targetPending = false;
+      let terminalWaitMiss = false;
       resolvedBy = item.source === 'jev' && !replay ? 'jev' : 'exact';
       if (item.kind === 'fill' && !typed.includes(fillText(item))) typed.push(fillText(item));
       try {
@@ -4523,12 +4637,13 @@ async function walkBlockScoped(
           }
           let hidden: HiddenText | undefined;
           try {
+            const read = (lineRead as Observation | undefined)?.screen;
             // A literal check matches screen text by containing it, never an identifier.
             hidden =
-              deps.platform === 'ios' && item.literal && decision.check === 'fail' && lineRead
+              deps.platform === 'ios' && item.literal && decision.check === 'fail' && read
                 ? hiddenFromAccessibility(
                     { quoted: item.text, phrase: item.text, exact: 'text' },
-                    lineRead,
+                    read,
                     'contains',
                   )
                 : undefined;
@@ -4634,9 +4749,9 @@ async function walkBlockScoped(
             failScreen,
             failShot,
           );
-          return decision.check === 'fail' && !undecided
-            ? judged(checkFailure, before.screen)
-            : checkFailure;
+          if (decision.check !== 'fail' || undecided) return checkFailure;
+          const outcome = judged(checkFailure, before.screen);
+          return item.literal ? reportLiteralReadFailure(outcome, item) : outcome;
         }
 
         if (item.kind === 'wait') {
@@ -4714,6 +4829,7 @@ async function walkBlockScoped(
           // The one presence capture that reads React's layout, once a lone React-only identity holds still.
           let facts: Observation | undefined;
           let expired = false;
+          let rejectedWaitPoll = false;
           let fresh = false;
           let scrolled:
             | { before: Screen; signature: string; container: Element; act: ActResult }
@@ -4725,6 +4841,7 @@ async function walkBlockScoped(
             // The first check's evidence refresh is bounded like every poll; judge what was observed.
             if (!(error instanceof CaptureDeadline)) throw error;
             expired = true;
+            rejectedWaitPoll = true;
           }
           while (!found && deps.now() < deadline) {
             const lone = fresh ? reactOnlyTarget(item.target, observation.screen) : undefined;
@@ -4839,6 +4956,7 @@ async function walkBlockScoped(
               if (navigation)
                 throw new ResolutionError({ refuse: 'SCROLL_NAVIGATED', reason: navigation });
               found = await visible(next);
+              rejectedWaitPoll = false;
               if (enrich && observation.platformPresence) facts = observation;
               fresh = facts === observation;
             } catch (error) {
@@ -4853,6 +4971,7 @@ async function walkBlockScoped(
                 error instanceof ResolutionError &&
                 error.code === 'SCREEN_EVIDENCE_INCOMPLETE';
               if (!late && !refused) throw error;
+              rejectedWaitPoll = true;
               if (refused && deps.now() < deadline) continue;
               expired = enrich || error instanceof CaptureDeadline;
               break;
@@ -4932,6 +5051,10 @@ async function walkBlockScoped(
                 undefined,
                 false,
                 'TARGET_NOT_FOUND',
+                undefined,
+                false,
+                false,
+                { nameAppAlert: true },
               );
             const reason =
               reactOnly ||
@@ -4953,7 +5076,7 @@ async function walkBlockScoped(
               const miss = reactOnly
                 ? undefined
                 : presenceMiss(item.target, observation.screen, observation.overlayHits);
-              return judged(
+              const outcome = judged(
                 failed(
                   item,
                   1,
@@ -4966,10 +5089,15 @@ async function walkBlockScoped(
                   undefined,
                   !reactOnly,
                   miss?.duplicateId,
+                  { nameAppAlert: true },
                 ),
                 observation.screen,
               );
+              return reactOnly
+                ? outcome
+                : reportLiteralReadFailure(outcome, item, rejectedWaitPoll);
             }
+            terminalWaitMiss = true;
             usable(observation, item, deadline);
             throw new EvidenceExpired(true);
           }
@@ -5544,7 +5672,7 @@ async function walkBlockScoped(
                           }
                         : { ...decided, reason };
                     // The one fresh decision says so in its refusal, wherever that refusal is reported.
-                    throw new ResolutionError(
+                    const error = new ResolutionError(
                       fresh
                         ? {
                             ...refusal,
@@ -5552,6 +5680,14 @@ async function walkBlockScoped(
                           }
                         : refusal,
                     );
+                    if (item.kind === 'press' && !refusedIdentity && !unnamedArmed()) {
+                      ordinaryTapRefusal = {
+                        error,
+                        observation: before.id,
+                        exclusions: decided.candidateExclusions,
+                      };
+                    }
+                    throw error;
                   }
                   fellBack = true;
                   fillIdentity = fallback.oracleTestID;
@@ -6316,10 +6452,10 @@ async function walkBlockScoped(
               )
                 throw dialogInFront();
               if (item.kind === 'press' && !pixelBaselineTaken) {
-                // Its two reads would follow the proof, and identity cannot tell unnamed buttons apart.
+                // Its read would follow the proof, and identity cannot tell unnamed buttons apart.
                 const target = element && !unnamedArmed() && pixelTarget(before.screen, element);
                 if (target) {
-                  const shot = await pixelShot(item, target);
+                  const shot = await pixelShot(item, target, true);
                   if (!shot.stable) throw new QaDispatchError('TARGET_MOVED_BEFORE_DISPATCH');
                   if (shot.observation) {
                     before = shot.observation;
@@ -7213,7 +7349,7 @@ async function walkBlockScoped(
         ) {
           hiddenTried = true;
           // Captures assign lineRead inside closures, which control-flow narrowing cannot see.
-          const read = lineRead as Screen | undefined;
+          const read = (lineRead as Observation | undefined)?.screen;
           const named = read && hiddenTextButton(item.target, read);
           // A button with neither label nor test id is armed only; its pass proves it again.
           // A merely located one arms too: its pass may scroll once and must prove it before any press.
@@ -7421,6 +7557,59 @@ async function walkBlockScoped(
         }
         // The runner answered (or was not asked): the deferred result stands, emitted only now.
         if (error instanceof RunnerQuestion) return error.answer();
+        const useBackFront =
+          item.kind === 'back' &&
+          error instanceof QaDispatchError &&
+          error.code === 'ACTION_OUTCOME_UNCERTAIN' &&
+          error.uncertainReason === 'context-unverified' &&
+          deps.frontAfterBack !== undefined;
+        const refusedRead =
+          error instanceof NativeCaptureError ||
+          error instanceof DialogInFrontError ||
+          (error instanceof ResolutionError && error.code === 'SYSTEM_DIALOG_INTERRUPTED');
+        const interrupted =
+          error instanceof QaDispatchError &&
+          (error.code === 'ACTION_OUTCOME_UNCERTAIN' || error.code === 'ACTION_CONTEXT_CHANGED');
+        const front =
+          deps.platform === 'android' &&
+          !useBackFront &&
+          (refusedRead || interrupted) &&
+          !deps.cancelled?.()
+            ? await deps.failureFront?.(Math.min(1_000, (itemDeadline ?? Infinity) - deps.now()))
+            : undefined;
+        const skipFailureStill =
+          error instanceof QaDispatchError ||
+          error instanceof EvidenceExpired ||
+          (error instanceof ResolutionError &&
+            (error.code === 'APP_PROCESS_CHANGED' ||
+              error.code === 'APP_PROCESS_UNKNOWN' ||
+              (item.kind === 'check' && !item.literal))) ||
+          deps.cancelled?.();
+        if (front) {
+          assertActive();
+          if (!postActionTried && !skipFailureStill && !(error instanceof NativeCaptureError))
+            await shoot(item, true);
+          if (
+            !mutationStarted &&
+            !itemDispatched &&
+            !(error instanceof QaDispatchError && error.code === 'ACTION_OUTCOME_UNCERTAIN')
+          ) {
+            const { message } = front.refusal;
+            targetRows.delete(item.line);
+            overlayRows.delete(item.line);
+            groundProofs.delete(item.line);
+            scrollBands.delete(item.line);
+            emit({ ...base(item, currentAttempt), outcome: 'fail', reason: message });
+            return {
+              block: { key: block.slug, outcome: 'fail', source: 'discovered' },
+              rows,
+              ...(privateFills.length ? { privateFills } : {}),
+              ...(recoveries ? { recoveries } : {}),
+              failure: { step: item.line, seen: message },
+              refusal: front.refusal,
+            };
+          }
+        }
         if (error instanceof RenderError)
           return failed(
             item,
@@ -7451,10 +7640,11 @@ async function walkBlockScoped(
             : error instanceof NativeSnapshotIncomplete
               ? 'native-snapshot'
               : 'private-input-capture';
+          const message = front ? `${safe.message}${front.clause}` : safe.message;
           emit({
             block: key,
             line: item.line,
-            text: safe.message,
+            text: message,
             attempt: currentAttempt,
             kind: item.kind === 'check' ? 'check' : 'step',
             resolvedBy,
@@ -7467,8 +7657,8 @@ async function walkBlockScoped(
             rows,
             ...(privateFills.length ? { privateFills } : {}),
             ...(recoveries ? { recoveries } : {}),
-            failure: { step: item.line, seen: safe.message },
-            refusal: { code: safe.code, message: safe.message },
+            failure: { step: item.line, seen: message },
+            refusal: { code: safe.code, message },
           };
         }
         if (
@@ -7483,22 +7673,18 @@ async function walkBlockScoped(
           error instanceof JevError && error.isRefusal
             ? { code: error.code, message: error.message }
             : undefined;
-        const shot = postActionTried
-          ? postActionShot
-          : error instanceof QaDispatchError ||
-              error instanceof EvidenceExpired ||
-              (error instanceof ResolutionError &&
-                (error.code === 'APP_PROCESS_CHANGED' ||
-                  error.code === 'APP_PROCESS_UNKNOWN' ||
-                  (item.kind === 'check' && !item.literal))) ||
-              deps.cancelled?.()
-            ? undefined
-            : refusal
-              ? await shoot(item).catch((error) => {
-                  if (isAbort(error)) throw error;
-                  return undefined;
-                })
-              : await shoot(item);
+        const shot = front
+          ? undefined
+          : postActionTried
+            ? postActionShot
+            : skipFailureStill
+              ? undefined
+              : refusal
+                ? await shoot(item).catch((error) => {
+                    if (isAbort(error)) throw error;
+                    return undefined;
+                  })
+                : await shoot(item);
         const miss =
           replay &&
           !mutationStarted &&
@@ -7525,12 +7711,7 @@ async function walkBlockScoped(
         // Android: a planned Back whose dispatch context was lost afterwards is judged from one
         // read of what is in front; nothing is sent again and the app is not reopened.
         const backFront =
-          item.kind === 'back' &&
-          error instanceof QaDispatchError &&
-          error.code === 'ACTION_OUTCOME_UNCERTAIN' &&
-          error.uncertainReason === 'context-unverified' &&
-          deps.frontAfterBack &&
-          !deps.cancelled?.()
+          useBackFront && deps.frontAfterBack && !deps.cancelled?.()
             ? judgeBackFront(
                 await deps.frontAfterBack().catch((frontError: unknown) => {
                   if (isAbort(frontError)) throw frontError;
@@ -7551,11 +7732,35 @@ async function walkBlockScoped(
               }
             : left;
         }
+        const read = (lineRead as Observation | undefined)?.screen;
+        const tapDiagnostic =
+          item.kind === 'press' &&
+          !itemDispatched &&
+          ordinaryTapRefusal &&
+          error === ordinaryTapRefusal.error &&
+          read &&
+          quotedTapDiagnostic(
+            item,
+            read,
+            ordinaryTapRefusal.error.code,
+            captured.get(read)?.id === ordinaryTapRefusal.observation
+              ? ordinaryTapRefusal.exclusions
+              : undefined,
+          );
+        if (tapDiagnostic) {
+          const { candidateExclusions: _previous, ...facts } = targetRows.get(item.line) ?? {};
+          targetRows.set(item.line, {
+            ...facts,
+            ...(tapDiagnostic.exclusions.length
+              ? { candidateExclusions: [...tapDiagnostic.exclusions] }
+              : {}),
+          });
+        }
         const caughtOutcome = withSubreason(
           failed(
             item,
             currentAttempt,
-            backFront?.kind === 'named' ? `${error.message}${backFront.clause}` : error.message,
+            `${error.message}${front?.clause ?? (backFront?.kind === 'named' ? backFront.clause : '')}`,
             latest,
             shot,
             undefined,
@@ -7565,11 +7770,25 @@ async function walkBlockScoped(
               : error instanceof EvidenceExpired && error.itemExpired && targetPending
                 ? 'TARGET_NOT_FOUND'
                 : false,
+            undefined,
+            false,
+            false,
+            terminalWaitMiss && error instanceof EvidenceExpired
+              ? { nameAppAlert: true }
+              : undefined,
           ),
           error instanceof QaDispatchError && error.code === 'ACTION_OUTCOME_UNCERTAIN'
             ? uncertainReason(error.uncertainReason)
             : undefined,
         );
+        if (
+          tapDiagnostic &&
+          tapDiagnostic.advice === 'unique-id' &&
+          caughtOutcome.failure &&
+          caughtOutcome.failure.subreason !== 'previous-plan-press' &&
+          interruptions.get(item.line)?.provenance !== 'ownership'
+        )
+          caughtOutcome.failure.suggestion = QUOTED_TAP_UNIQUE_ID;
         return {
           ...(error instanceof ResolutionError && error.missing
             ? judged(caughtOutcome, tapWaitEnded ? (newest ?? latest) : latest)

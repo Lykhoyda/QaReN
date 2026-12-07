@@ -1321,6 +1321,7 @@ fn review_s2_core_wait_releases_a_late_gradle_completion_before_teardown() {
         run_id: ctx.record.run_id.clone(),
         t0: ctx.runner.now_epoch_ms(),
         walk_budget_ms: 60_000,
+        step_budget_ms: None,
         attach_budget_ms: 10_000,
         plan: "1. Check app\n".into(),
         prepared: json!({"hash":"fixture","blocks":[]}),

@@ -28,6 +28,8 @@ pub struct CoreRequest {
     pub run_id: String,
     pub t0: u64,
     pub walk_budget_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step_budget_ms: Option<u64>,
     pub attach_budget_ms: u64,
     pub plan: String,
     pub prepared: Value,
@@ -752,6 +754,7 @@ pub enum ExclusionReason {
     ClippedByViewport,
     UnderKeyboard,
     NotHittable,
+    StaticText,
 }
 
 impl ExclusionReason {
@@ -761,6 +764,7 @@ impl ExclusionReason {
             Self::ClippedByViewport => "clipped-by-viewport",
             Self::UnderKeyboard => "under-keyboard",
             Self::NotHittable => "not-hittable",
+            Self::StaticText => "static-text",
         }
     }
 }
@@ -1516,7 +1520,6 @@ pub fn spawn_spec(
     runtime_dir: &Path,
     worktree: &Path,
     lease: &str,
-    metro_port: u16,
     android: Option<&AndroidEnv>,
 ) -> CmdSpec {
     let spec = CmdSpec::new(
@@ -1526,8 +1529,7 @@ pub fn spawn_spec(
         0,
     )
     .cwd(worktree)
-    .env("QAREN_DEVICE_LEASE", lease)
-    .env("QAREN_METRO_PORT", &metro_port.to_string());
+    .env("QAREN_DEVICE_LEASE", lease);
     match android {
         Some(android) => with_android_env(spec, android),
         None => spec,

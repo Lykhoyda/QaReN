@@ -22,7 +22,7 @@ const { startAndroidRunner, _setAndroidRunnerStateForTest } =
 if (previousRoot === undefined) delete process.env.QAREN_NATIVE_RUNNER_ROOT;
 else process.env.QAREN_NATIVE_RUNNER_ROOT = previousRoot;
 
-const MAIN = 'dev.lykhoyda.rndevagent.androidrunner';
+const MAIN = 'dev.lykhoyda.qaren.androidrunner';
 const TEST = `${MAIN}.test`;
 const expectedApp = Buffer.from('current app APK, versionCode=1 versionName=0.1.0');
 const expectedTest = Buffer.from('current test APK, versionCode=0 versionName=null');

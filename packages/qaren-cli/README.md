@@ -752,15 +752,21 @@ See [iOS simulator lifecycle](#ios-simulator-lifecycle) for power options and
 `ANDROID_HOME` must name
 the SDK whose `platform-tools/adb` reaches that server. The build is a Gradle
 `:app:assembleDebug` limited to the device's ABI, preceded by
-`expo prebuild --platform android --clean` when `android/` is absent. A phone's
-ABI is part of the native build fingerprint, so a cached build for another ABI
-is rebuilt rather than installed; an emulator build is never reused on a phone,
-even with the same ABI. Emulator fingerprints are unchanged. An absent
-`android/` must be git-ignored: one git would track would change the candidate's
-native inputs mid-run, so the build fails with `BUILD_FAILED` before generating
-it. Add `android/` to `.gitignore`, or generate and commit it before the run.
-The APK is installed with `adb -s <serial>`, and a fingerprint-matched cached APK is reused
-the same way. The run keeps the app and the device. An install refused with
+`expo prebuild --platform android --clean` when `android/` is absent.
+With automatic build selection, a borrowed emulator and phone targeting the
+same ABI can share a cached APK, including after `--fresh-install`. Reuse
+requires state for the same worktree, platform and app, a matching complete
+native fingerprint (including the ABI),
+an APK whose SHA-256 matches the recorded hash, and a configured dev-client
+scheme. If the ABI differs, QaReN compiles incrementally over an existing
+QaReN-generated `android/` when the fingerprint is complete and all recorded
+native input parts match. An older emulator cache without an ABI can use that
+same incremental path on its first run after upgrading.
+An absent `android/` must be git-ignored. If Git would track it, the build fails
+with `BUILD_FAILED` before generating it, since generation would change the
+candidate's native inputs. Add `android/` to `.gitignore`, or generate and commit
+it before the run. The APK is installed with `adb -s <serial>`. The run keeps
+the app and the device. An install refused with
 `INSTALL_FAILED_UPDATE_INCOMPATIBLE` means the device holds the app from another
 signer; the next step names `--fresh-install`, which deletes that app's data.
 
@@ -818,6 +824,17 @@ app and running device: `--remove-app` on a borrowed Android device refuses
 `APP_REMOVAL_NOT_CONFIRMED` (uninstall the app yourself), and `qaren status`
 probes the device only through the borrowed adb server, rechecking compatibility
 before device probes and reporting them as inconclusive if that check fails.
+
+### App-owned native alerts on Android
+
+A quoted Android Wait uses the usual matching and recovery rules while an app's
+native alert is open. If the Wait reaches a terminal miss and the latest
+admitted read proves the app alert is in front, QaReN reports
+`PLAN_STEP_FAILED` with subreason `app-alert-in-front`. Its `failure.seen` names
+the alert instead of the last observed screen text, and its suggestion and
+`next_action` say that QaReN can retry the Wait once the app closes its alert
+and the target is visible. A [repeat](#plan-checks-and-screen-evidence) appends
+the earlier run after that sentence.
 
 ### Test an installed release build
 
@@ -967,6 +984,18 @@ Refusals before a run directory exists carry the samples in the receipt only.
 `qaren publish` does not include these samples in PR comments or descriptions.
 Sampling starts no device or service and introduces no cleanup resource.
 
+For each finite build command, the receipt records
+`outcomes["build_host_peak:<command label>"]` and the local report includes
+a `Host during <command label>` line. QaReN reads the host in-process at
+build start, every five seconds, and when the command ends. The line shows
+peak one-minute load and logical CPU count, the worst memory pressure,
+estimated seconds at warning and critical pressure, and maximum swap growth
+from the start in GiB.
+Unreadable measurements say `unavailable`. If no measurements are readable,
+the outcome is omitted. This covers iOS builds, Gradle builds in `check` and
+`pr`, and finite Expo prebuilds. The `prepare` route that runs
+`expo run:android` for build and Metro has no build peak measurement.
+
 Right after the start sample on macOS and Linux, the run checks the
 [emulator helper processes](#emulator-helper-processes). Each finding is recorded
 in `device_helpers` with `name`, `pid`, whole-percent `cpu`, `class`, `outcome`
@@ -1032,6 +1061,9 @@ Package versions and the launch-supplied runner version do not prove freshness.
 Provisioning requires the Android SDK and a JDK on PATH; unchanged source uses
 Gradle's incremental build.
 
+The runner apps are `dev.lykhoyda.qaren.androidrunner` (QaReN Android Runner)
+and `dev.lykhoyda.qaren.androidrunner.test` (QaReN Android Runner Tests).
+
 An outputs lock in the resolved Android runner directory covers refresh, hash
 comparison and both installs; stale-retry APK invalidation takes the same lock.
 Retries acquire the existing
@@ -1065,13 +1097,13 @@ for this runner directory stopped before removing that fence and any SQLite
 sidecars. Separate runner directories remain independent.
 
 A runner build is signed with the debug key of the Android user home that built
-it. Runner apps left by rn-dev-agent 1.x, another host or another working home
+it. Runner apps left by another host or another working home
 block the install when their signing key differs (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`),
 as does a newer runner version (`INSTALL_FAILED_VERSION_DOWNGRADE`). On physical
 Android devices and emulators, provisioning then replaces them once on the
 selected device: it confirms the runner is stopped,
-uninstalls `dev.lykhoyda.rndevagent.androidrunner` and
-`dev.lykhoyda.rndevagent.androidrunner.test`, proves both absent with
+uninstalls `dev.lykhoyda.qaren.androidrunner` and
+`dev.lykhoyda.qaren.androidrunner.test`, proves both absent with
 `pm list packages`, installs again and writes `runner-apps-replaced
 reason=signature|downgrade` to `core.log`. It removes whatever is installed under
 those two names, which hold no user data; the device lease is local to this
@@ -1273,6 +1305,15 @@ subtrees with the same label still refuse as ambiguous. The
 The refusal lists
 each candidate without its label or value: kind, testID or `no-id`, and the
 rounded frame.
+
+For an ordinary quoted Tap that refuses on a label shared by caption text and a
+control, QaReN suggests quoting the intended control's unique testID. A
+provably passive caption is reported with the `static-text` exclusion reason.
+An ordinary target-not-found refusal for a comma-delimited quote receives the
+same advice only when a fully observed, visible label holds the quote's
+comma-separated parts as consecutive segments of a longer label, ignoring
+whitespace differences. This reporting leaves the action's candidate
+set and standard recovery in place.
 
 ### Text hidden from accessibility on iOS
 
@@ -1539,7 +1580,12 @@ single native application root's dimensions in points; a derived scale must
 agree on both axes. Before comparing pixels, QaReN re-finds the same target in
 the post-tap tree and requires its frame and scale to match the original baseline.
 One screenshot immediately before the first dispatch adds about 200 ms per
-eligible press; that baseline is retained across the retry. Only an otherwise
+eligible press; that baseline is retained across the retry. The screenshot
+follows the read that found the target. After it QaReN reads the tree once,
+requires the target at the same frame and scale, and sends the press on that
+read. When that read shows the target moved, no press is sent on it; when it
+shows private content that withholds screenshots, the baseline is discarded.
+Either way the screenshot was already taken. Only an otherwise
 unproven press with an unchanged screen comparison that has not passed as already
 selected takes two after-shots, 200 ms apart. After both shots, QaReN reads the
 tree again and re-finds the target;
@@ -1817,6 +1863,26 @@ component, the step is exactly as before. QaReN sends no second Back and does
 not reopen the app inside the step; the next run launches the app as usual.
 iOS has no system Back and is unchanged.
 
+<a id="android-failure-front"></a>
+When the app's opening, a warm lane's first screen or an Android step stops
+because its screen could not be read or its dispatch was interrupted, QaReN
+reads the device's focused window once more (the same focus line, within one
+second and the remaining step and walk budgets, never a screen hierarchy) and
+can name a foreign window in the receipt. When no input can have reached the
+app, the run refuses `DEVICE_UNAVAILABLE` (exit 4) with `subreason`
+`system-dialog`, `other-app`, `launcher` or `play-protect-prompt`, a detail
+such as `ANDROID_WALK_OTHER_APP_IN_FRONT: front: other-app`, and a next action
+to clear that window and run again. For a Play Protect dialog the detail reads
+`front: system-dialog (com.android.vending); reason: play-protect-prompt`;
+follow the receipt's instruction to choose **Don't send** on the device. If
+the step may have run, its uncertain failure, subreason and advice to review
+the available evidence without repeating the action stay in force, with
+`; front: …` added to `failure.seen` and the detail. No other package, window
+title or text is printed. The app's own window, an unreadable focus or a read
+that runs out of time adds nothing. QaReN withholds the failed step's still
+when the read shows a foreign window. A window that takes focus between the
+step's last screen read and its input can still receive that input.
+
 <a id="covered-target-recovery"></a>
 
 Before dispatch, the walker also treats a press or fill target, including a
@@ -1984,8 +2050,8 @@ keep their existing rules.
 | `STRICT_LIVE_HIT_V1` | Strict overlay presses and Fill focus |
 | `LIVE_HIT_PROBE_V1` | Read-only overlay probes and the runner generation supporting strict Fill focus |
 
-A missing required capability refuses before dispatch; reopen the device session
-to rebuild the runner. A target hit point never authorizes a drag corridor:
+A missing required capability refuses before dispatch; re-run, and if it repeats,
+update or reinstall the plugin. A target hit point never authorizes a drag corridor:
 scroll-until drags retain the static cuts required by the
 [scroll-until overlay policy](#scroll-until-overlay-policy). A zero or undersized band still refuses
 `SCROLL_BAND_TOO_SMALL`. For scroll-until, the row's `scrollBand.status`
@@ -2336,7 +2402,8 @@ age (`ageMs`) and whether a device action ran after it (`afterDispatch`);
 `counts` covers all controls in the first 2,000 captured elements, before the
 20-control cap. Failed checks after interruption recovery was considered also
 carry `failure.screen` from the newest admitted observation, without target-miss
-`subreason` or `suggestion`; a previous-planned-press veto may supply the
+`subreason` or `suggestion` other than the Android `keyboard-covered` diagnosis
+below; a previous-planned-press veto may supply the
 [recovery suggestion](#step-recovery). Other non-target causes, including render
 errors and scroll dispatches that returned a failed result, carry none of these three
 failure fields, except an Android [Back that left the app](#back-left-app), which
@@ -2437,8 +2504,8 @@ all before tapping. A button that is not exposed to accessibility is never
 tapped by coordinates. Dismiss steps recognize both `Don't allow` and
 `Don’t allow`. The Android `systemAlertTap` command requires
 `SYSTEM_ALERT_TAP_V1`; the client refuses `RUNNER_COMMANDS_STALE` before
-dispatch if the active runner lacks it. Reopen the device session to rebuild
-before retrying.
+dispatch if the active runner lacks it. Re-run, and if it repeats, update or
+reinstall the plugin.
 
 Android QA reads take one live traversal of the accessibility windows instead
 of the window dump that device tools keep: an `Application` root with the
@@ -2485,7 +2552,7 @@ the requested capture budget. The version-2 capture uses `android-a11y-live`,
 [presence validator](../qaren-core/src/qa/native-presence.ts) requires matching
 app, capture and generation identities, the requested budget and complete,
 in-budget evidence. An incomplete capture resets every node to `unknown`.
-The [Android cover rule](../qaren-android-runner/app/src/main/java/dev/lykhoyda/rndevagent/androidrunner/PresenceRules.kt)
+The [Android cover rule](../qaren-android-runner/app/src/main/java/dev/lykhoyda/qaren/androidrunner/PresenceRules.kt)
 requires the node's visible centre to be clear of higher windows and of unrelated
 enabled, visible, clickable nodes of its window drawn above it; its own ancestors
 and descendants do not count as native covers. Transparent chrome that
@@ -2672,6 +2739,14 @@ hidden `other` node. The explanation repeats only the plan's literal, never
 the rest of the node's label. An absent match or uncertain literal evidence
 adds no node-label near-miss explanation. For iOS text omitted from accessibility,
 see [hidden-text diagnostics](#text-hidden-from-accessibility-on-ios).
+
+On Android, a failed quoted Wait or literal check reports `keyboard-covered`
+when its last admitted observation shows exactly one matching label and keyboard
+cover is the sole reason the text did not count. The next action is “The keyboard
+covers this text. Wait on the field or on text above the keyboard, or dismiss the
+keyboard with an in-app control first.” The read follows its existing timing,
+recovery and replay. When privacy masks the candidate labels, the receipt names
+that rule separately from the visibility reason.
 
 The [native geometry model](../qaren-core/src/qa/native-presence.ts) clips nodes
 on both axes against the Application screen and trusted Window, ScrollView,
@@ -2961,7 +3036,8 @@ missing cards. Successful step attempts and literal checks emit no such failure 
 diagnostic errors do not change the failed step's outcome. The
 [capture implementation](../qaren-core/src/qa/capture.ts) owns the field layout.
 
-Failed waits and scroll-until steps also retain a `target-miss` event in the private
+Failed waits and scroll-until steps, and failed Android literal checks whose
+screen text is withheld, also retain a `target-miss` event in the private
 `logs/core-diagnostics.jsonl`, including runs without runtime inputs. It contains
 at most 20 nearby candidate labels and identifiers, each limited to 256 characters
 after [input value masking](#input-value-masking). Exact identifier
@@ -3279,10 +3355,14 @@ SECRET runtime inputs keep their screen-text context under the other masking rul
 and the secure-field rule above.
 
 When either rule withholds screen text, target-miss diagnostic candidate labels
-become `•••`. In `failure.screen`, control labels become `•••`, except an exact
-label from the [recovery decline list](#step-recovery)
-or `Allow`, `Enable` or `Turn on` that is not on a possible input and matches no
-private value, so the blocking control is still named. Possible-input labels are
+become `•••`. For an Android literal check, or an Android quoted Wait with a stable
+miss that does not quote a testID, the event also sets `labelsWithheld: true` and
+masks candidate identifiers as `•••`; the check's `failure.seen` or the Wait's
+reason then notes that candidate labels are masked by the privacy rule. In
+`failure.screen`, control labels become `•••`, except an exact label from the
+[recovery decline list](#step-recovery) or `Allow`, `Enable` or `Turn on` that
+is not on a possible input and matches no private value, so the blocking
+control is still named. Possible-input labels are
 also withheld without runtime inputs.
 
 The Android runner keeps exact-fill values and reconstructable fallback
@@ -7108,10 +7188,14 @@ runs still need the same correctly configured `QAREN_LOCK_ROOT` independently.
 Per-worktree cache state lives at
 `<worktree>/.qaren/native-cache/<platform>-<app_id>.json`
 (`qaren-native-cache/2`; a state with an older schema is invalid), bound to the
-exact worktree, platform, app id, fingerprint, and building candidate sha; it
-records whether qaren generated the native directory, which decides incremental
-versus clean. Android never reads or writes the machine store: its state also
-holds the cached APK, kept under this worktree's `.qaren/native-cache/artifacts/`.
+exact worktree, platform, app id, fingerprint, and building candidate sha.
+Incremental compilation in a generated native directory requires a passing
+build to have recorded its provenance and the record to remain valid when the
+build lock is held. When QaReN must generate or regenerate `android/` and can
+neither update nor remove the build record that names it, it stops before
+generation and explains how to restore write access.
+Android's worktree state also holds the cached APK, kept under
+`.qaren/native-cache/artifacts/` in that worktree.
 
 1. **Reuse** — on iOS, the machine store holds a build of this complete
    fingerprint whose content hash verifies against its record, its kind matches
@@ -7129,10 +7213,11 @@ holds the cached APK, kept under this worktree's `.qaren/native-cache/artifacts/
    records which candidate built the binary and which serves JS — native
    compatibility is proven by the fingerprint, never inferred from the sha.
 2. **Incremental** — reuse is invalid (committed native inputs changed, stored
-   artifact stale/missing/unverified, no scheme, incomplete fingerprint) but the
-   worktree-keyed caches are provably this project's: the state binds this
+   artifact stale/missing/unverified, no scheme, incomplete fingerprint or
+   different Android target ABI) but the worktree-keyed caches are provably this
+   project's. The state binds this
    exact worktree/app and any generated native dir was created by a
-   recorded qaren build with unchanged, completely fingerprinted inputs.
+   recorded QaReN build with unchanged, completely fingerprinted inputs.
    Committed native directories keep incremental builds for changed or
    incomplete fingerprints. iOS follows the
    [CLI-owned build routes](#cli-owned-ios-build-routes); borrowed Android
@@ -7140,8 +7225,9 @@ holds the cached APK, kept under this worktree's `.qaren/native-cache/artifacts/
    `prepare` recompiles with `expo run:android` over the existing Gradle caches.
 3. **Clean** — `build.strategy: clean` always bypasses reuse. Otherwise, mandatory
    whenever compatibility is unprovable and no verified
-   stored build exists: no/corrupt state, cross-worktree state, unproven generated-dir provenance, changed or
-   incomplete fingerprints for an existing generated native directory.
+   stored build exists: missing or invalid state, cross-worktree state,
+   unproven generated-dir provenance, changed native inputs or an incomplete
+   fingerprint for an existing generated native directory.
    A generated (git-ignored) native dir is regenerated
    using only `expo prebuild --platform <platform> --clean`, which deletes the
    directory with its installed native dependencies and build outputs; build
@@ -7163,9 +7249,10 @@ run-specific generation and atomically saving cache state with the
 readiness-rechecked fingerprint, retaining the Android plan-time fingerprint when
 plan-time Expo evaluation was unavailable. Native-input drift during the build
 fails the run as `CANDIDATE_DRIFTED`.
-Cancellation before that publication removes staging and preserves the previous
-state without rebinding installation ownership. A failed state save removes the
-new generation and retains the previous state. On iOS a complete fingerprint then
+Cancellation before publication removes staging without changing cache state or
+installation ownership. A failed state save removes the new generation and
+leaves cache state as it stood after any earlier provenance withdrawal.
+On iOS a complete fingerprint then
 publishes `artifact.json` (`path` relative to the entry, `sha256`, `kind`, `built_at`, `candidate_sha`)
 create-new: the first build of a fingerprint wins, a concurrent or later build of
 the same fingerprint keeps its own generation and never rewrites the record, and
@@ -7247,6 +7334,12 @@ The receipt's `outcomes` record what each build got as
 `build_policy:<command label>`, for example
 `priority nice 10; jobs 8 (machine: 18 cores, 24 GiB); arch arm64` or
 `priority nice 10; jobs uncapped (the xcodebuild wrapper did not run); arch all (build.arch: all)`.
+Whenever QaReN runs `expo prebuild`, whether to regenerate a native
+directory or to generate an absent Android directory, it holds the machine
+build slot and records the build process group for cancellation and
+cleanup. The `build_policy:expo-prebuild` outcome shows
+`priority nice 10; jobs none`, or `priority normal; jobs none` when
+`build.priority: normal` is set.
 The dry-run command list shows the bare build commands. Nothing new is
 refused: a busy machine still builds, slower. `nice` does not bound memory,
 `-jobs` bounds build operations rather than compiler processes one for one,
