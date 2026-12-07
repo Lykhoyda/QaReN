@@ -825,7 +825,9 @@ exact packages with `pm list packages`; when both are installed it records them
 as kept in the run record before any claim or lease is released and reports
 `kept`, so the next run can reuse the pair. A failed, refused or cancelled run, a
 held or retained lease, an unclean leg, a missing package or a disposition that
-cannot be saved instead uninstalls both packages and proves them absent. Then
+cannot be saved instead uninstalls both packages and proves them absent;
+cancellation is read again after that package read, just before the disposition
+is saved, and a signal after the save leaves the kept pair in place. Then
 `usb_device_claim` releases the claim. An unproven leg keeps the claim and the
 lease, so a later `qaren cleanup <run-id>` can finish; for a kept pair that retry
 reports `kept` again and releases only what is left, without uninstalling.

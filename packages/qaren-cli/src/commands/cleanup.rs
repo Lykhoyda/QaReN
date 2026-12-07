@@ -1416,10 +1416,10 @@ pub(crate) fn release_runner_packages(
     }
     let adb = record.resources.adb_path.clone()?;
     let mut cleanup_runner = crate::exec::CleanupRunner(runner);
-    let runner: &mut dyn Runner = &mut cleanup_runner;
     if keep
         && outcomes.iter().all(|(_, outcome)| outcome.clean())
-        && runner_pair_installed(runner, &adb, phone.server_port, &phone.serial)
+        && runner_pair_installed(&mut cleanup_runner, &adb, phone.server_port, &phone.serial)
+        && cleanup_runner.0.cancellation().is_none()
     {
         record.resources.android_runner_packages_kept = true;
         if record.save(runs_root).is_ok() {
@@ -1427,6 +1427,7 @@ pub(crate) fn release_runner_packages(
         }
         record.resources.android_runner_packages_kept = false;
     }
+    let runner: &mut dyn Runner = &mut cleanup_runner;
     let mut removed = false;
     for package in android::RUNNER_PACKAGES {
         let uninstalled = runner.run(&android::uninstall_spec(

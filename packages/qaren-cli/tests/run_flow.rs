@@ -6765,7 +6765,12 @@ fn a_phone_uninstalls_the_runner_pair_after_a_partial_pair_a_failed_walk_or_a_ca
         envelope(2, "admitted", "{}"),
         envelope(3, "result", HELD_FAIL)
     );
-    for case in ["partial pair", "failed walk", "cancelled"] {
+    for case in [
+        "partial pair",
+        "failed walk",
+        "cancelled",
+        "cancelled during the pair read",
+    ] {
         let (repo, app) = app_repo();
         let req = android_request(&repo, &app);
         let mut mock = phone_check_until_walk(&repo, &app);
@@ -6778,9 +6783,16 @@ fn a_phone_uninstalls_the_runner_pair_after_a_partial_pair_a_failed_walk_or_a_ca
                 script_android_walk_result(&mut mock, &fail, 1);
                 script_borrowed_release(&mut mock, false);
             }
-            _ => {
+            "cancelled" => {
                 script_android_walk_release(&mut mock, false);
                 mock.cancel_after = Some(("activity processes".into(), "SIGTERM".into()));
+            }
+            _ => {
+                script_android_walk_release(&mut mock, false);
+                the_runner_pair_is_listed(&mut mock, true);
+                let [_, runner_app] = qaren::adapters::android::RUNNER_PACKAGES;
+                mock.cancel_after =
+                    Some((format!("pm list packages {runner_app}"), "SIGTERM".into()));
             }
         }
         the_two_runner_packages_are_removed(&mut mock);
@@ -6797,11 +6809,11 @@ fn a_phone_uninstalls_the_runner_pair_after_a_partial_pair_a_failed_walk_or_a_ca
         assert!(adb.iter().all(|c| !c.contains("uninstall com.rndevagent.testapp")), "{case}");
         let expected = match case {
             "failed walk" => ReceiptResult::Fail,
-            "cancelled" => ReceiptResult::Refused,
-            _ => ReceiptResult::Pass,
+            "partial pair" => ReceiptResult::Pass,
+            _ => ReceiptResult::Refused,
         };
         assert_eq!(receipt.result, expected, "{case}: {:?}", receipt.failure);
-        if case == "cancelled" {
+        if case.starts_with("cancelled") {
             assert_eq!(receipt.failure.as_ref().unwrap().code, FailureCode::RunCancelled);
         }
     }
