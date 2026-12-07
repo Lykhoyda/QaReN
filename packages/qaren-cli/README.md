@@ -1178,18 +1178,17 @@ label only if it is still the one such label and in the same place. QaReN then
 waits up to 3 seconds for the prompt to go. It never presses a send control or
 any other control, changes no Play Protect setting, takes no screenshot and
 keeps none of the prompt's text; the dump file is removed from the device at
-once. It never presses one prompt window twice, answers at most four prompts
-per device in a run, and writes
+once. It shares the [run's prompt allowance](#android-play-protect-recovery)
+and writes
 `play-protect: pressed prompt=<n> at=<x>,<y> during=<look|install>` and
 `play-protect: declined prompt=<n>` to `core.log`. A prompt it cannot answer
 (labels in another language, another kind of Play Protect prompt, a device it
 cannot read, a press the device rejects, a prompt that stays, or a fifth
 prompt) while it holds the runner install stops that install at once and refuses
 `DEVICE_UNAVAILABLE` with `subreason: play-protect-prompt` and the reason in the
-detail, instead of running out the attach deadline as `CDP_NOT_CONNECTED`. One
-that holds no install is left in front and logged as `play-protect: left
-prompt`, and the run continues as before. Only the English labels are
-recognised.
+detail, instead of running out the attach deadline as `CDP_NOT_CONNECTED`. The
+install guard leaves a prompt that holds no install in front and logs
+`play-protect: left prompt`. Only the English labels are recognised.
 
 Plans contain a `## QA` section, named `###` blocks, numbered actions and
 `✓` checks. See the executable
@@ -1625,11 +1624,13 @@ single native application root's dimensions in points; a derived scale must
 agree on both axes. Before comparing pixels, QaReN re-finds the same target in
 the post-tap tree and requires its frame and scale to match the original baseline.
 One screenshot immediately before the first dispatch adds about 200 ms per
-eligible press; that baseline is retained across the retry. The screenshot
+eligible press. Ordinary retries retain that baseline. The screenshot
 follows the read that found the target. After it QaReN reads the tree once,
 requires the target at the same frame and scale, and sends the press on that
-read. When that read shows the target moved, no press is sent on it; when it
-shows private content that withholds screenshots, the baseline is discarded.
+read. When that read shows the target moved, no press is sent on it. On Android
+this can trigger [Play Protect recovery](#android-play-protect-recovery).
+When the read shows private content that withholds screenshots, the baseline
+is discarded.
 Either way the screenshot was already taken. Only an otherwise
 unproven press with an unchanged screen comparison that has not passed as already
 selected takes two after-shots, 200 ms apart. After both shots, QaReN reads the
@@ -1931,10 +1932,14 @@ On Android the runner checks, just before each tap, Back, key or gesture it
 sends for a check, that the app's window has focus on the main display and that
 no window of another or unknown owner covers the touch; the ordinary keyboard
 is allowed, and an action on the app's own input node needs only that node's
-window to be the app's. Otherwise it sends nothing; when a fresh focus read
-then shows the app in front again, the step is read and sent once more, and
-otherwise it stops. When
-Google Play Protect's optional prompt to send an app for a security check
+window to be the app's. A guarded pinch uses the app's root on the main display
+and checks the area its pointers can reach within the gesture margins. A missing
+app root stops the pinch before any touch. The window check and input are separate,
+so focus can still change between them. When the guard stops a step before it sends
+anything and a fresh focus read shows the app in front again, QaReN reads the screen
+and restarts the step once.
+
+When Google Play Protect's optional prompt to send an app for a security check
 (the Play Store's `PlayProtectDialogsActivity` with one "Don't send" control
 and a separate send control) covers a running walk, QaReN answers it
 "Don't send" once through its runner's own accessibility action, never a
@@ -1942,14 +1947,24 @@ coordinate, then reads the focused window again. A step that had sent nothing
 is read and sent once more; a step that may have been sent is never sent again
 and passes only when two fresh reads show the next step's quoted target newly
 present (a Tap or Back) or the original write reads back exactly (a Fill);
-otherwise it keeps its first uncertainty. Each prompt window is declined at
-most once per run and device, shared with the runner-install guard and its
-limit of four windows, and each step recovers at most once: a foreign window
-again afterwards ends with the refusal above. The same single decline runs once
+otherwise it keeps its first uncertainty. The runner-install guard, app opening
+and walk share an allowance of four prompt windows per device per run. Each
+window gets at most one decline press, and each step recovers at most once. A
+foreign window again afterwards ends with the refusal above. The same single decline runs
 during the app's opening, before its launch: when the app is in front again the
 launch is skipped, and when the device's exact home activity is in front QaReN
 launches the app once; anything else refuses with nothing launched. Scan requests, blocked installs,
 harmful-app warnings, verification and settings screens are never touched.
+
+If the pixel baseline detects a moved Tap target before dispatch, QaReN reads
+the focused window and uses this recovery only for the optional prompt. Once
+the app returns, a step that sent nothing resolves the Tap again and takes a
+fresh baseline if eligible. If earlier input may have reached the app, the next
+step's target cannot prove this unsent Tap passed. If the focus read cannot
+identify the prompt, or the pre-send check finds movement again after recovery,
+the original `TARGET_MOVED_BEFORE_DISPATCH` applies. A target move reported by
+the Tap dispatch itself follows the [bounded observation path](#occluded-taps-and-focus).
+
 When QaReN cannot decline, the refusal's detail adds a fixed reason, for example
 `; hold: not-closed`: `runner-stale` (the device's runner predates this check;
 the next action is to update QaReN so the device gets its matching runner),
