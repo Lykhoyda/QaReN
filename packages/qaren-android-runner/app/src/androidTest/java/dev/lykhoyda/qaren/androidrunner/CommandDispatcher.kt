@@ -12,12 +12,14 @@ import android.graphics.Point
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Base64
 import android.view.InputDevice
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.WindowManager
+import android.view.Display
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.test.uiautomator.By
@@ -61,6 +63,10 @@ class FocusTargetOccludedException(message: String) :
 class SetTextRejectedException(message: String, mutation: MutationDisposition) :
     TypedRunnerException("SET_TEXT_REJECTED", message, mutation)
 
+// A scoped Back refused at its focus reads; the receipt names the reads, never a package.
+class BackGuardRefusal(val guard: JSONObject, mutation: MutationDisposition) :
+    TypedRunnerException("QA_FRONT_BLOCKED", "QA_FRONT_BLOCKED", mutation)
+
 class AccessibilityUnavailableException(message: String) : IllegalStateException(message)
 class ExactPressException(
     val pressCode: String,
@@ -79,8 +85,14 @@ class CommandDispatcher(
         val SUPPORTED_COMMANDS = listOf(
             "snapshot", "tap", "press", "type", "fill", "verifyInput", "drag", "swipe",
             "scroll", "screenshot", "back", "dismissKeyboard", "keyboard", "longPress",
-            "pinch", "findText", "isWindowUpdating", "status", "systemAlertTap",
+            "pinch", "findText", "isWindowUpdating", "status", "systemAlertTap", PlayProtectPrompt.COMMAND,
         )
+
+        private val INPUT_COMMANDS = setOf(
+            "tap", "press", "type", "fill", "drag", "swipe", "scroll", "back",
+            "dismissKeyboard", "keyboard", "longPress", "pinch", "systemAlertTap",
+        )
+        private const val OTHER_LABEL = "\u0000"
 
         // GH #378: cold-start-only relaunch wait. The windows-based fast-path below
         // means this is reached only on a confirmed cold state (no app window, hence
@@ -93,6 +105,9 @@ class CommandDispatcher(
 
         // Within the client's 10s command budget: the dialog animates out and the app's window returns.
         const val SYSTEM_ALERT_CLOSE_TIMEOUT_MS = 3_000L
+
+        // The WindowManager focus read before a scoped Back; past it the focus counts as unknown.
+        const val BACK_FOCUS_READ_MS = 2_000L
 
         // GH #581: actual Android input class spellings — fully qualified only
         // (RN TextInput reports android.widget.EditText; bare names never match).
@@ -118,9 +133,18 @@ class CommandDispatcher(
         }
     }
 
+    private class InputEdge(val app: String) {
+        var attempted = false
+    }
+
+    private val inputMonitor = Any()
+    private val inputEdge = ThreadLocal<InputEdge?>()
+    private val decline = PlayProtectDecline(SystemClock::uptimeMillis)
+
     fun dispatch(cmd: JSONObject): JSONObject {
         val command = cmd.getString("command")
         val appPackage = cmd.optString("appBundleId").ifBlank { null }
+        val edgeApp = appPackage?.takeIf { cmd.opt("qaFrontEdge") == true }
 
         if (cmd.has("qaReadOnly") && cmd.opt("qaReadOnly") !is Boolean) {
             return error("INVALID_ARGUMENT", "qaReadOnly must be a boolean")
@@ -134,12 +158,18 @@ class CommandDispatcher(
             }
         }
         if (cmd.optBoolean("qaReadOnly", false)) {
-            if (command !in setOf("snapshot", "verifyInput", "isWindowUpdating", "findText", "screenshot", "status") ||
-                appPackage == null || QaHierarchy.front(liveWindows(), appPackage) == null
-            ) {
-                return error("ACTION_CONTEXT_CHANGED", "QA read requires the unchanged foreground target; no recovery attempted")
+            val front = appPackage
+                ?.takeIf { command in setOf("snapshot", "verifyInput", "isWindowUpdating", "findText", "screenshot", "status") }
+                ?.let { QaHierarchy.front(liveWindows(), it) }
+                ?: return error("ACTION_CONTEXT_CHANGED", "QA read requires the unchanged foreground target; no recovery attempted")
+            if (edgeApp != null && front is QaHierarchy.Front.Alert && front.window.packageName == PlayProtectPrompt.OWNER) {
+                return error(
+                    "ACTION_CONTEXT_CHANGED",
+                    "QA read requires the unchanged foreground target; no recovery attempted",
+                    "foreign-front",
+                )
             }
-        } else if (appPackage != null && command in setOf(
+        } else if (edgeApp == null && appPackage != null && command in setOf(
                 "snapshot", "findText", "tap", "press", "type", "fill",
                 "longPress", "drag", "swipe", "scroll", "pinch",
             )
@@ -153,7 +183,7 @@ class CommandDispatcher(
             recordedTypeTarget = null
         }
 
-        val data = when (command) {
+        val data = inputRequest(edgeApp, command in INPUT_COMMANDS) { when (command) {
             // Fork A: QA reads take one live traversal of the windows; device tools keep the XML dump.
             "snapshot" -> if (cmd.optBoolean("qaReadOnly", false)) {
                 if (cmd.has("labelProvenance")) {
@@ -169,7 +199,7 @@ class CommandDispatcher(
             "verifyInput" -> verifyInput(cmd)
             "drag", "swipe", "scroll" -> drag(cmd)
             "screenshot" -> screenshot()
-            "back" -> JSONObject().put("pressed", device.pressBack())
+            "back" -> scopedBack()
             "dismissKeyboard", "keyboard" -> dismissKeyboard(appPackage)
             // Settle probe (#385): read-only window-gate, deliberately absent from
             // the foregrounding whitelist above — it must never steal foreground,
@@ -203,9 +233,194 @@ class CommandDispatcher(
             // Note: TS-side `device_find` is a snapshot-based orchestrator (mirrors iOS).
             // The runner exposes `findText` only as an opt-in fast-path for existence checks.
             else -> return error("UNSUPPORTED_COMMAND", "Unsupported Android runner command: $command")
-        }
+        } }
 
         return JSONObject().put("ok", true).put("data", data)
+    }
+
+    private inline fun <T> inputRequest(edgeApp: String?, input: Boolean, block: () -> T): T {
+        if (!input) return block()
+        synchronized(inputMonitor) {
+            inputEdge.set(edgeApp?.let(::InputEdge))
+            try {
+                return block()
+            } finally {
+                inputEdge.remove()
+            }
+        }
+    }
+
+    // One window sample before an existing global input call; zero input only if this request sent none yet.
+    private fun edgeBlocked(edge: InputEdge): Nothing = throw TypedRunnerException(
+        "QA_FRONT_BLOCKED",
+        "QA_FRONT_BLOCKED",
+        if (edge.attempted) MutationDisposition.POSSIBLE else MutationDisposition.NONE,
+    )
+
+    private fun guardTouch(region: QaHierarchy.Bounds?) {
+        val edge = inputEdge.get() ?: return
+        if (!AndroidInputFront.allowsTouchInput(inputWindows(), edge.app, region)) edgeBlocked(edge)
+        edge.attempted = true
+    }
+
+    private fun guardPoint(x: Int, y: Int) = guardTouch(QaHierarchy.Bounds(x, y, x + 1, y + 1))
+
+    private fun guardKey() {
+        val edge = inputEdge.get() ?: return
+        if (!AndroidInputFront.allowsKeyInput(inputWindows(), edge.app)) edgeBlocked(edge)
+        edge.attempted = true
+    }
+
+    // A node action reaches the bound node itself, so only that node's own window must be the app's.
+    private fun guardNode(node: AccessibilityNodeInfo) {
+        val edge = inputEdge.get() ?: return
+        val window = node.window
+        if (window == null || window.type != AccessibilityWindowInfo.TYPE_APPLICATION ||
+            window.root?.packageName?.toString() != edge.app || node.packageName?.toString() != edge.app
+        ) edgeBlocked(edge)
+        edge.attempted = true
+    }
+
+    private fun inputWindows(): List<AndroidInputFront.Window> {
+        val automation = instrumentation.uiAutomation
+        val sampled = if (Build.VERSION.SDK_INT >= 30) {
+            val all = automation.windowsOnAllDisplays
+            (0 until all.size()).flatMap { index -> all.valueAt(index).map { all.keyAt(index) to it } }
+        } else {
+            automation.windows.map { Display.DEFAULT_DISPLAY to it }
+        }
+        return sampled.map { (display, info) ->
+            val bounds = Rect().also { info.getBoundsInScreen(it) }
+            AndroidInputFront.Window(
+                owner = info.root?.packageName?.toString(),
+                layer = info.layer,
+                focused = info.isFocused,
+                application = info.type == AccessibilityWindowInfo.TYPE_APPLICATION,
+                defaultDisplay = display == Display.DEFAULT_DISPLAY,
+                bounds = QaHierarchy.Bounds(bounds.left, bounds.top, bounds.right, bounds.bottom),
+                ordinaryKeyboard = info.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD,
+            )
+        }
+    }
+
+    fun playProtectDecline(token: String, budgetMs: Int, accepting: () -> Boolean): PlayProtectDecline.Result {
+        val deadline = SystemClock.uptimeMillis() + budgetMs
+        val thread = Thread.currentThread()
+        synchronized(inputMonitor) {
+            return decline.run(
+                token,
+                deadline,
+                alive = { accepting() && !thread.isInterrupted },
+                prove = { proveDecline(deadline) },
+                focus = ::readFocus,
+                sleep = SystemClock::sleep,
+            )
+        }
+    }
+
+    // Outside the input edge a Back stays UiDevice's. Under it any idle wait comes first, then the accessibility
+    // sample and WindowManager's focus must both name the app before key-down, which follows with no further wait.
+    // A later focus switch can still take the key: only app-bound delivery could rule that out.
+    private fun scopedBack(): JSONObject {
+        val edge = inputEdge.get() ?: return JSONObject().put("pressed", device.pressBack())
+        device.waitForIdle()
+        val sampledAt = SystemClock.uptimeMillis()
+        val accessibility = try {
+            AndroidInputFront.keyOwner(inputWindows(), edge.app)
+        } catch (e: Exception) {
+            AndroidInputFront.KeyOwner.UNKNOWN
+        }
+        val deadline = SystemClock.uptimeMillis() + BACK_FOCUS_READ_MS
+        // The live focus section only: a full dump can print an earlier ANR's saved focus first.
+        val focus = try {
+            readFocus(deadline, if (Build.VERSION.SDK_INT >= 29) "dumpsys window displays" else "dumpsys window windows")
+        } catch (e: Exception) {
+            null
+        }
+        val windowManager = if (SystemClock.uptimeMillis() < deadline) {
+            AndroidInputFront.keyOwner(focus, edge.app)
+        } else {
+            AndroidInputFront.KeyOwner.UNKNOWN
+        }
+        val guard = JSONObject()
+            .put("v", 1)
+            .put("scoped", true)
+            .put("sampledAtMs", sampledAt)
+            .put("accessibility", accessibility.wire)
+            .put("windowManager", windowManager.wire)
+        if (!AndroidInputFront.allowsBack(accessibility, windowManager)) {
+            throw BackGuardRefusal(guard, if (edge.attempted) MutationDisposition.POSSIBLE else MutationDisposition.NONE)
+        }
+        edge.attempted = true
+        val keyAt = SystemClock.uptimeMillis()
+        guard.put("keyAtMs", keyAt)
+        return JSONObject().put("pressed", sendKey(KeyEvent.KEYCODE_BACK, 0, keyAt)).put("backGuard", guard)
+    }
+
+    private fun readFocus(until: Long, dump: String = "dumpsys window"): PlayProtectPrompt.Focus? {
+        val fd = instrumentation.uiAutomation.executeShellCommand(dump)
+        return ParcelFileDescriptor.AutoCloseInputStream(fd).use { stream ->
+            PlayProtectPrompt.readFocusLine(stream, until, SystemClock::uptimeMillis, SystemClock::sleep)
+        }?.let(PlayProtectPrompt::focus)
+    }
+
+    // Strict copy of the focused prompt window: only the fixed labels survive, other text is one sentinel.
+    private fun proveDecline(deadline: Long): PlayProtectDecline.BoundDecline? {
+        val window = instrumentation.uiAutomation.windows.singleOrNull { it.isFocused } ?: return null
+        if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION) return null
+        if (Build.VERSION.SDK_INT >= 30 && window.displayId != Display.DEFAULT_DISPLAY) return null
+        val rootNode = window.root ?: return null
+        if (rootNode.packageName?.toString() != PlayProtectPrompt.OWNER) return null
+        val handles = HashMap<List<Int>, AccessibilityNodeInfo>()
+        var count = 0
+        var label: AccessibilityNodeInfo? = null
+        fun copy(node: AccessibilityNodeInfo, path: List<Int>): QaHierarchy.RawNode? {
+            if (++count > PlayProtectPrompt.MAX_NODES || path.size > PlayProtectPrompt.MAX_DEPTH) return null
+            if (SystemClock.uptimeMillis() >= deadline || node.childCount > PlayProtectPrompt.MAX_NODES - count) return null
+            handles[path] = node
+            val raw = node.text?.toString()
+            if (raw in PlayProtectPrompt.DECLINE_LABELS) label = node
+            val children = ArrayList<QaHierarchy.RawNode?>(node.childCount)
+            for (index in 0 until node.childCount) {
+                children.add(copy(node.getChild(index) ?: return null, path + index) ?: return null)
+            }
+            val bounds = Rect().also { node.getBoundsInScreen(it) }
+            return QaHierarchy.RawNode(
+                className = null,
+                text = when {
+                    raw.isNullOrEmpty() -> null
+                    raw in PlayProtectPrompt.DECLINE_LABELS || raw in PlayProtectPrompt.SEND_LABELS -> raw
+                    else -> OTHER_LABEL
+                },
+                contentDescription = null,
+                viewIdResourceName = null,
+                packageName = node.packageName?.toString(),
+                bounds = QaHierarchy.Bounds(bounds.left, bounds.top, bounds.right, bounds.bottom),
+                enabled = node.isEnabled,
+                visibleToUser = node.isVisibleToUser,
+                selected = false,
+                checked = false,
+                password = false,
+                heading = false,
+                children = children,
+                clickable = node.isClickable,
+            )
+        }
+        val target = PlayProtectPrompt.declineTarget(copy(rootNode, emptyList()) ?: return null) ?: return null
+        val control = handles[target.path] ?: return null
+        val labelNode = label ?: return null
+        val labelText = labelNode.text?.toString()
+        val windowId = window.id
+        return PlayProtectDecline.BoundDecline(
+            refresh = {
+                control.refresh() && labelNode.refresh() && control.windowId == windowId &&
+                    control.window?.isFocused == true &&
+                    control.packageName?.toString() == PlayProtectPrompt.OWNER &&
+                    control.isEnabled && control.isVisibleToUser && control.isClickable &&
+                    labelNode.isVisibleToUser && labelNode.text?.toString() == labelText
+            },
+            click = { control.performAction(AccessibilityNodeInfo.ACTION_CLICK) },
+        )
     }
 
     private fun dismissKeyboard(appPackage: String?): JSONObject {
@@ -217,6 +432,7 @@ class CommandDispatcher(
             if (read.exhausted || read.assembled.truncated || read.assembled.droppedNodes != 0) return null
             return front.windows.map { it.id } to KeyboardGuard.screenContent(read.assembled.nodes)
         }
+        var edgeRefusal: TypedRunnerException? = null
         val result = try {
             KeyboardGuard.dismiss(
                 shown = { KeyboardGuard.inputShown(device.executeShellCommand("dumpsys input_method")) },
@@ -225,11 +441,20 @@ class CommandDispatcher(
                     if (baseline == null) baseline = current
                     current != null && current == baseline
                 },
-                pressBack = { device.pressBack() },
+                pressBack = {
+                    try {
+                        guardKey()
+                        device.pressBack()
+                    } catch (e: TypedRunnerException) {
+                        edgeRefusal = e
+                        false
+                    }
+                },
                 now = { SystemClock.uptimeMillis() },
                 sleep = { SystemClock.sleep(it) },
             )
         } catch (e: KeyboardGuard.DismissRefused) {
+            edgeRefusal?.let { throw it }
             throw TypedRunnerException(
                 e.code,
                 "Keyboard dismissal could not prove an unchanged foreground screen and hidden input method",
@@ -989,6 +1214,7 @@ class CommandDispatcher(
             )
             val editable = target.isEditable
             val dispatched = try {
+                guardNode(target)
                 target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             } finally {
                 target.recycle()
@@ -1032,6 +1258,7 @@ class CommandDispatcher(
         val kbStart = SystemClock.uptimeMillis()
         val kb = applyKeyboardGuard(cmd, x, y)
         val kbMs = SystemClock.uptimeMillis() - kbStart
+        guardPoint(x, y)
         return JSONObject().put("x", x).put("y", y).put("tapped", device.click(x, y))
             .put("keyboardGuard", kb).put("keyboardGuardMs", kbMs)
     }
@@ -1419,6 +1646,7 @@ class CommandDispatcher(
         if (!cmd.optBoolean("guardKeyboard", true)) return "off"
         val b = imeBoundsInScreen() ?: return "no_keyboard"
         return if (KeyboardGuard.shouldDismiss(b.left, b.top, b.right, b.bottom, x, y, 150)) {
+            guardKey()
             device.pressBack()
             device.waitForIdle(1500)
             "dismissed"
@@ -1455,6 +1683,7 @@ class CommandDispatcher(
                 }
             }
             requireFocusTapUnoccluded(target, cmd.optString("appBundleId").ifBlank { null }, fx, fy)
+            guardPoint(fx, fy)
             device.click(fx, fy)
             val deadline = SystemClock.uptimeMillis() + cmd.optLong("focusWaitMs", 1500L)
             var focused = false
@@ -1487,6 +1716,7 @@ class CommandDispatcher(
             )
         }
         val before = readInput(node).text
+        guardNode(node)
         node.performAction(
             AccessibilityNodeInfo.ACTION_SET_TEXT,
             Bundle().apply {
@@ -1611,6 +1841,7 @@ class CommandDispatcher(
             )
         }
         val before = readInput(node).text
+        guardNode(node)
         node.performAction(
             AccessibilityNodeInfo.ACTION_SET_TEXT,
             Bundle().apply {
@@ -2034,7 +2265,11 @@ class CommandDispatcher(
     // every keycode and would let a typed value be rebuilt from logcat.
     private fun injectKey(keyCode: Int, metaState: Int) {
         device.waitForIdle()
-        val time = SystemClock.uptimeMillis()
+        guardKey()
+        sendKey(keyCode, metaState, SystemClock.uptimeMillis())
+    }
+
+    private fun sendKey(keyCode: Int, metaState: Int, time: Long): Boolean {
         val automation = instrumentation.uiAutomation
         for (action in intArrayOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
             val event = KeyEvent(
@@ -2049,8 +2284,9 @@ class CommandDispatcher(
                 0,
                 InputDevice.SOURCE_KEYBOARD,
             )
-            if (!automation.injectInputEvent(event, true)) return
+            if (!automation.injectInputEvent(event, true)) return false
         }
+        return true
     }
 
     private fun drag(cmd: JSONObject): JSONObject {
@@ -2059,6 +2295,7 @@ class CommandDispatcher(
         val x2 = cmd.getDouble("x2").roundToInt()
         val y2 = cmd.getDouble("y2").roundToInt()
         val steps = durationToSteps(cmd.optInt("durationMs", 300))
+        guardTouch(QaHierarchy.Bounds(minOf(x1, x2), minOf(y1, y2), maxOf(x1, x2) + 1, maxOf(y1, y2) + 1))
         val ok = device.swipe(x1, y1, x2, y2, steps)
         return JSONObject().put("x1", x1).put("y1", y1).put("x2", x2).put("y2", y2).put("durationMs", cmd.optInt("durationMs", 300)).put("dragged", ok)
     }
@@ -2070,6 +2307,7 @@ class CommandDispatcher(
         val kbStart = SystemClock.uptimeMillis()
         val kb = applyKeyboardGuard(cmd, x, y)
         val kbMs = SystemClock.uptimeMillis() - kbStart
+        guardPoint(x, y)
         val ok = device.swipe(x, y, x, y, durationToSteps(durationMs))
         return JSONObject().put("x", x).put("y", y).put("durationMs", durationMs).put("pressed", ok)
             .put("keyboardGuard", kb).put("keyboardGuardMs", kbMs)
@@ -2077,13 +2315,20 @@ class CommandDispatcher(
 
     private fun pinch(cmd: JSONObject): JSONObject {
         val scale = cmd.optDouble("scale", 1.0)
-        val root = device.findObject(By.depth(0)) ?: throw IllegalStateException("No root object available for pinch")
+        // Under the input edge the gesture and its guard share the app's own default-display root and the area the pointers touch.
+        val edge = inputEdge.get()
+        val root = device.findObject(edge?.let { By.pkg(it.app).displayId(Display.DEFAULT_DISPLAY).depth(0) } ?: By.depth(0))
+            ?: edge?.let(::edgeBlocked)
+            ?: throw IllegalStateException("No root object available for pinch")
+        root.setGestureMarginPercentage(AndroidInputFront.PINCH_MARGIN)
         // UIAutomator's pinchOpen/pinchClose take a Float ratio (0.0-1.0)
         // representing the percentage of the object's diagonal length.
         // The local `percent` (1-100, derived from `abs(scale - 1.0) * 100`)
         // is converted to that ratio by dividing by 100f.
         val percent = max(1, (abs(scale - 1.0) * 100).roundToInt()).coerceAtMost(100)
         val ratio = percent / 100f
+        val area = root.visibleBounds
+        guardTouch(AndroidInputFront.pinchArea(QaHierarchy.Bounds(area.left, area.top, area.right, area.bottom)))
         if (scale >= 1.0) root.pinchOpen(ratio, 500) else root.pinchClose(ratio, 500)
         return JSONObject().put("scale", scale).put("percent", percent)
     }
@@ -2148,9 +2393,9 @@ class CommandDispatcher(
         return (durationMs / 5).coerceIn(1, 200)
     }
 
-    private fun error(code: String, message: String): JSONObject {
-        return JSONObject()
-            .put("ok", false)
-            .put("error", JSONObject().put("code", code).put("message", message))
+    private fun error(code: String, message: String, reason: String? = null): JSONObject {
+        val error = JSONObject().put("code", code).put("message", message)
+        if (reason != null) error.put("reason", reason)
+        return JSONObject().put("ok", false).put("error", error)
     }
 }

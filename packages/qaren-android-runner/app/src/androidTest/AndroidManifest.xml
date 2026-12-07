@@ -21,6 +21,10 @@
             android:exported="true"
             android:theme="@android:style/Theme.Material.Light.NoActionBar" />
         <activity
+            android:name="dev.lykhoyda.qaren.androidrunner.PlayProtectEdgeFixtureActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+        <activity
             android:name="dev.lykhoyda.qaren.androidrunner.SystemDialogFixtureActivity"
             android:exported="true"
             android:theme="@android:style/Theme.Material.Light.NoActionBar" />

@@ -1,6 +1,11 @@
 import { DISPATCH_ACTIONS, DISPATCH_RESULT_CODES } from './diagnostics.js';
 import type { AndroidFailureFront } from './android-front.js';
 import {
+  AndroidFrontOperation,
+  androidFrontScope,
+  type AndroidRecoveryCut,
+} from '../domain/android-front-operation.js';
+import {
   frameKey,
   promptSignature,
   PressRetryEvidence,
@@ -10,6 +15,7 @@ import {
   LOGIN_BLOCK_FAILED,
   PRESS_RETRY_CONFIRM_LIMIT_MS,
   PRESS_RETRY_POLL_MS,
+  recoveredPressProven,
   PRESS_RETRY_READS,
   PRESS_RETRY_WINDOW_MS,
 } from './press-retry.js';
@@ -324,6 +330,24 @@ export interface ActResult {
   liveCheck?: LiveCheckReason;
 }
 
+export type AndroidFrontHold =
+  | 'runner-stale'
+  | 'unproven'
+  | 'moved'
+  | 'not-closed'
+  | 'press-refused'
+  | 'repeated'
+  | 'budget-exhausted'
+  | 'app-not-restored';
+
+export type AndroidFrontRecovery =
+  | { kind: 'not-applicable' }
+  | { kind: 'restored'; declined: boolean }
+  | { kind: 'held'; reason: AndroidFrontHold; front?: AndroidFailureFront };
+
+const RUNNER_EDGE_STALE =
+  'RUNNER_COMMANDS_STALE: the active Android runner cannot check that the app is in front at its input; re-run, and if it repeats, update or reinstall the plugin.';
+
 export interface WalkerDeps {
   hitProbe?(
     ref: string,
@@ -423,6 +447,14 @@ export interface WalkerDeps {
   // Android only: what is in front after a planned Back lost its dispatch context; read-only, never resends.
   frontAfterBack?(): Promise<BackFront>;
   failureFront?(budgetMs: number): Promise<AndroidFailureFront | undefined>;
+  // Android only: one decline of the optional Play Protect submission prompt for the current item.
+  // cut() closes the item's sends before any decline; it reports whether the item may send again.
+  recoverFront?(request: {
+    marker: boolean;
+    stale: boolean;
+    budgetMs: number;
+    cut(): AndroidRecoveryCut | undefined;
+  }): Promise<AndroidFrontRecovery>;
   dialog(action: 'accept' | 'dismiss', context: QaDispatchContext): Promise<ActResult>;
   screenshot(name: string): Promise<string | undefined>;
   comparisonScreenshot?(): Promise<Uint8Array | undefined>;
@@ -677,6 +709,8 @@ export interface WalkOptions {
   singleAttempt?: boolean;
   laterTargets?: readonly RecoveryTarget[];
   nextBlockItem?(): Item | undefined;
+  // A nested login sends under its parent item's Android front operation and never recovers itself.
+  frontOperation?: AndroidFrontOperation;
 }
 
 const recoveryTarget = (item: Item): RecoveryTarget | undefined => {
@@ -941,6 +975,11 @@ async function walkBlockScoped(
     | undefined;
   let latest: Screen = { elements: [], visibleText: [], front: 'app' };
   let pressBase: Screen | undefined;
+  let frontOp: AndroidFrontOperation | undefined = opts.frontOperation;
+  let frontBase: Screen | undefined;
+  let frontCut = false;
+  const frontRecovered = new Set<Item>();
+  const scoped = <T>(run: () => T): T => (frontOp ? androidFrontScope(frontOp, run) : run());
   let pressAct: ActResult | undefined;
   let pressMayHaveActed = false;
   let pressReadbackStarted = false;
@@ -1012,7 +1051,7 @@ async function walkBlockScoped(
   // The capture stage last started, which a capture cut off at a wait deadline was in.
   let captureStage: string | undefined;
   const captureScreen: WalkerDeps['captureScreen'] = async (options) => {
-    const screen = await deps.captureScreen(options);
+    const screen = await scoped(() => deps.captureScreen(options));
     const react = screen.reactConnection ?? screen.captureCoverage?.react;
     if ((react === 'lost' || react === 'reconnected') && reactConnections.at(-1) !== react)
       reactConnections.push(react);
@@ -1285,7 +1324,7 @@ async function walkBlockScoped(
           if (!deps.readLabelProvenance) return undefined;
           provenanceDiagnostic = unavailableProvenance();
           // Leave time for the native timeout diagnostic to reach the walker.
-          return deps.readLabelProvenance(refs, deadline - 1_500, report);
+          return scoped(() => deps.readLabelProvenance!(refs, deadline - 1_500, report));
         },
       );
     } catch (error) {
@@ -1687,13 +1726,26 @@ async function walkBlockScoped(
         super.check();
         dispatchedOn = observation.id;
       }
-    })(observationDeadline(observation.timing, deadline), deps.now, deps.cancelled, item.line);
+    })(
+      observationDeadline(observation.timing, deadline),
+      deps.now,
+      deps.cancelled,
+      item.line,
+      frontOp && {
+        operation: frontOp,
+        generation: frontOp.readGeneration,
+        planned: !opts.login && owner === 'step',
+      },
+    );
+    if (owner === 'step') frontBase ??= observation.screen;
     try {
       context.check();
       if (item.kind === 'fill') privacy.didFill(fillText(item));
       // A scroll step's momentum outlives the step and its block; the next targeted dispatch settles first.
       if (item.kind === 'scroll') sequence.momentum = true;
-      const result = await send(context);
+      const result = await scoped(() => send(context));
+      // A front stop reported while this action was still bound goes to the item's recovery.
+      if (frontOp?.frontStopped) context.invalidate(context.authorizations === 0);
       observeRowSettle(result);
       if (kind === 'press' && result.liveCheck) {
         const counts = (guardRow(item.line).inconclusivePresses ??= {});
@@ -1772,6 +1824,7 @@ async function walkBlockScoped(
       }
       throw error;
     } finally {
+      context.releaseSends();
       if (deps.timing)
         metric('mutation', observation, {
           edge: 'end',
@@ -3483,6 +3536,7 @@ async function walkBlockScoped(
       recover: false,
       login: true,
       nextBlockItem: () => next,
+      ...(frontOp ? { frontOperation: frontOp } : {}),
     });
     shots += taken;
     separateRowOperations(nested.rows);
@@ -4481,6 +4535,14 @@ async function walkBlockScoped(
     }
     itemObservationStart = sequence.observation;
     activeItem = item;
+    if (!opts.frontOperation) {
+      frontOp =
+        deps.platform === 'android' && deps.recoverFront
+          ? new AndroidFrontOperation(Infinity, deps.now, deps.cancelled)
+          : undefined;
+      frontBase = undefined;
+      frontCut = false;
+    }
     pressVetoed = undefined;
     recoveryVeto = undefined;
     pressBase = undefined;
@@ -4543,6 +4605,8 @@ async function walkBlockScoped(
     let pixelBaseline:
       | { target: NonNullable<ReturnType<typeof pixelTarget>>; crop: PixelCrop }
       | undefined;
+    // The pre-send baseline's own refusal: the planned press never left, so only a front check may follow.
+    let pixelMoved: QaDispatchError | undefined;
     attempts: for (;;) {
       interruptionWithheld = undefined;
       overlayRows.delete(item.line);
@@ -6463,7 +6527,8 @@ async function walkBlockScoped(
                 const target = element && !unnamedArmed() && pixelTarget(before.screen, element);
                 if (target) {
                   const shot = await pixelShot(item, target, true);
-                  if (!shot.stable) throw new QaDispatchError('TARGET_MOVED_BEFORE_DISPATCH');
+                  if (!shot.stable)
+                    throw (pixelMoved = new QaDispatchError('TARGET_MOVED_BEFORE_DISPATCH'));
                   if (shot.observation) {
                     before = shot.observation;
                     element = pixelTarget(before.screen, target.target)!.target;
@@ -7231,6 +7296,27 @@ async function walkBlockScoped(
           }
           // Named, never decisive: a shown keyboard is no pass and a missing one no refusal by itself.
           const noKeyboard = act!.keyboardShown === false ? 'the keyboard did not open; ' : '';
+          // An Android Back is sent again only after proof the first sent nothing; after a send, reads decide.
+          if (
+            item.kind === 'back' &&
+            deps.platform === 'android' &&
+            pressDisposition(act!) !== 'none'
+          ) {
+            const next = block.items[block.items.indexOf(item) + 1] ?? opts.nextBlockItem?.();
+            const first = await readback();
+            usable(first, item);
+            const second = await readback();
+            usable(second, item);
+            if (!recoveredPressProven(next, before.screen, first.screen, second.screen))
+              throw new QaDispatchError('ACTION_OUTCOME_UNCERTAIN', 'context-unverified');
+            const proofShot = await shoot(item);
+            emit({
+              ...base(item, attempt),
+              outcome: 'pass',
+              ...(proofShot ? { screenshot: proofShot } : {}),
+            });
+            continue items;
+          }
           if (item.kind !== 'press' && attempt < maxAttempts) {
             if (
               item.kind === 'fill' &&
@@ -7301,6 +7387,141 @@ async function walkBlockScoped(
       } catch (caught) {
         if (isAbort(caught)) throw caught;
         let error = caught instanceof CaptureDeadline ? new EvidenceExpired(true) : caught;
+        const frontRefusal = (refusal: { code: string; message: string }): WalkOutcome => {
+          targetRows.delete(item.line);
+          overlayRows.delete(item.line);
+          groundProofs.delete(item.line);
+          scrollBands.delete(item.line);
+          emit({ ...base(item, currentAttempt), outcome: 'fail', reason: refusal.message });
+          return {
+            block: { key: block.slug, outcome: 'fail', source: 'discovered' },
+            rows,
+            ...(privateFills.length ? { privateFills } : {}),
+            ...(recoveries ? { recoveries } : {}),
+            failure: { step: item.line, seen: refusal.message },
+            refusal,
+          };
+        };
+        const baselineMoved = pixelMoved !== undefined && error === pixelMoved;
+        const frontCandidate =
+          baselineMoved ||
+          error instanceof NativeCaptureError ||
+          error instanceof DialogInFrontError ||
+          (error instanceof ResolutionError && error.code === 'SYSTEM_DIALOG_INTERRUPTED') ||
+          (error instanceof QaDispatchError &&
+            (error.code === 'ACTION_OUTCOME_UNCERTAIN' || error.code === 'ACTION_CONTEXT_CHANGED'));
+        if (
+          frontOp &&
+          deps.recoverFront &&
+          !opts.frontOperation &&
+          !deps.cancelled?.() &&
+          (frontOp.frontStopped || frontCandidate)
+        ) {
+          const operation = frontOp;
+          const marker = operation.frontStopped;
+          const frontBudget = (): number =>
+            Math.max(0, Math.min(5_000, (itemDeadline ?? Infinity) - deps.now()));
+          if (frontRecovered.has(item)) {
+            const named = marker
+              ? await deps.failureFront?.(Math.min(1_000, frontBudget()))
+              : undefined;
+            if (named) return frontRefusal(named.refusal);
+          } else {
+            let cut: AndroidRecoveryCut | undefined;
+            const recovery = await deps.recoverFront({
+              marker,
+              stale: operation.runnerStale,
+              budgetMs: frontBudget(),
+              cut: () => (cut ??= operation.cutForRecovery()),
+            });
+            if (recovery.kind !== 'not-applicable') {
+              frontRecovered.add(item);
+              if (cut) frontCut = true;
+              const note = (result: 'restored' | 'held', proof: string): void => {
+                try {
+                  deps.note?.(
+                    `play-protect-recovery scope=item line=${item.line} cut=${cut ?? 'none'} result=${result} proof=${proof}`,
+                  );
+                } catch {
+                  /* Diagnostics cannot change recovery. */
+                }
+              };
+              if (recovery.kind === 'held') {
+                note('held', 'none');
+                const named =
+                  recovery.front ?? (await deps.failureFront?.(Math.min(1_000, frontBudget())));
+                if (named)
+                  return frontRefusal({
+                    code: named.refusal.code,
+                    message: `${named.refusal.message}; hold: ${recovery.reason}`,
+                  });
+                if (recovery.reason === 'runner-stale')
+                  return frontRefusal({
+                    code: 'RUNNER_COMMANDS_STALE',
+                    message: RUNNER_EDGE_STALE,
+                  });
+              } else if (cut === 'restartable' && operation.restart(operation.restored())) {
+                note('restored', 'none');
+                emit({
+                  ...base(item, currentAttempt),
+                  outcome: 'retry',
+                  reason: recovery.declined
+                    ? 'a Google Play Protect prompt to send an app for a security check covered the app before the step sent anything; QaReN answered "Don\'t send" and reads the screen again'
+                    : 'another window covered the app before the step sent anything and the app is back in front; QaReN reads the screen again',
+                });
+                cached = undefined;
+                pixelBaselineTaken = false;
+                pixelBaseline = undefined;
+                enrichment = undefined;
+                pressVetoed = undefined;
+                recoveryVeto = undefined;
+                pressBase = undefined;
+                pressAct = undefined;
+                lineRead = undefined;
+                frontBase = undefined;
+                mutationStarted = false;
+                stepDispatched = false;
+                itemDispatched = false;
+                itemAuthorizations = sequence.authorizations ?? 0;
+                if (interruptions.get(item.line)?.outcome !== 'dismissed')
+                  interruptions.delete(item.line);
+                continue attempts;
+              } else if (cut === 'verify-only') {
+                let proof: 'press-successor' | 'native-fill-exact' | undefined;
+                try {
+                  if (item.kind === 'fill') {
+                    const verify = operation.takeFillVerifier();
+                    if (verify && (await verify()) === 'exact') proof = 'native-fill-exact';
+                  } else if (
+                    (item.kind === 'press' || item.kind === 'back') &&
+                    frontBase &&
+                    !baselineMoved
+                  ) {
+                    const next =
+                      block.items[block.items.indexOf(item) + 1] ?? opts.nextBlockItem?.();
+                    const first = await captureScreen();
+                    const second = await captureScreen();
+                    if (recoveredPressProven(next, frontBase, first, second))
+                      proof = 'press-successor';
+                  }
+                } catch (verifyError) {
+                  if (isAbort(verifyError)) throw verifyError;
+                }
+                note('restored', proof ?? 'none');
+                if (proof) {
+                  const shot = await shoot(item);
+                  emit({
+                    ...base(item, currentAttempt),
+                    ...(item.kind === 'press' ? stored(pressSelector) : {}),
+                    outcome: 'pass',
+                    ...(shot ? { screenshot: shot } : {}),
+                  });
+                  continue items;
+                }
+              }
+            }
+          }
+        }
         const pressTerminal =
           item.kind === 'press' && (androidClearance || pressMayHaveActed || pressReadbackStarted);
         // Read before recovery captures again: the front this refusal was decided on.
@@ -7694,6 +7915,7 @@ async function walkBlockScoped(
                 : await shoot(item);
         const miss =
           replay &&
+          !frontCut &&
           !mutationStarted &&
           !pressTerminal &&
           item.kind !== 'check' &&

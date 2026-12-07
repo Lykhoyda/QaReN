@@ -26,6 +26,10 @@ afterEach(() => {
   androidFetch(fetch);
 });
 
+// An Android QA Back now needs the input-edge scope, so the Android send seams use a tap.
+const sent = (platform: 'ios' | 'android') =>
+  platform === 'ios' ? { command: 'back' } : { command: 'tap', x: 1, y: 2 };
+
 function fixture(
   platform: 'ios' | 'android',
   capable = true,
@@ -90,7 +94,7 @@ for (const platform of ['ios', 'android'] as const) {
     const { requests, run } = fixture(platform);
     let now = 1;
     const context = new QaDispatchContext(10, () => now);
-    await run({ command: 'back', bundleId: 'qa.app', qaContext: context });
+    await run({ ...sent(platform), bundleId: 'qa.app', qaContext: context });
     now = 11;
     const probes = (platform === 'ios' ? buildIosProbes : buildAndroidProbes)('qa.app', context);
     await probes.snapshotHash();
@@ -116,7 +120,7 @@ for (const platform of ['ios', 'android'] as const) {
   test(`${platform} a sent mutation does not acquire the native read-only policy`, async () => {
     const { requests, run } = fixture(platform);
     await run({
-      command: 'back',
+      ...sent(platform),
       bundleId: 'qa.app',
       qaContext: new QaDispatchContext(10, () => 1),
     });

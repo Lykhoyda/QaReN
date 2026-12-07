@@ -1,4 +1,5 @@
 import type { ToolErrorCode } from '../types.js';
+import type { AndroidFrontOperation, AndroidSendDisposition } from './android-front-operation.js';
 
 export type QaDispatchRefusal =
   | 'EVIDENCE_EXPIRED'
@@ -182,17 +183,27 @@ export class QaDispatchError extends Error {
   }
 }
 
+// An Android walk send belongs to one item operation and the generation it was decided in.
+export type AndroidFrontGate = Readonly<{
+  operation: AndroidFrontOperation;
+  generation: number;
+  planned: boolean;
+}>;
+
 export class QaDispatchContext {
   private failure?: QaDispatchError;
   private sends = 0;
   private attested = false;
   private diagnostic?: QaDispatchDiagnostic;
+  private admission?: ReturnType<AndroidFrontOperation['admit']>;
+  private readonly handles: NonNullable<ReturnType<AndroidFrontOperation['beginSend']>>[] = [];
 
   constructor(
     readonly deadline: number,
     private readonly now: () => number,
     private readonly cancelled: () => boolean = () => false,
     readonly line?: number,
+    readonly frontGate?: AndroidFrontGate,
   ) {}
 
   get authorizations(): number {
@@ -261,7 +272,31 @@ export class QaDispatchContext {
 
   authorize(): void {
     this.check();
+    const gate = this.frontGate;
+    if (gate) {
+      this.admission ??= gate.operation.admit(gate.generation, gate.planned);
+      const handle = this.admission && gate.operation.beginSend(this.admission);
+      if (!handle) this.refuse('ACTION_CONTEXT_CHANGED');
+      this.handles.push(handle);
+    }
     this.sends++;
+  }
+
+  settleSend(disposition: AndroidSendDisposition): void {
+    const handle = this.handles.shift();
+    if (handle) this.frontGate?.operation.settle(handle, disposition);
+  }
+
+  // A send its transport never settled may have reached the device.
+  releaseSends(): void {
+    while (this.handles.length) this.settleSend('possible');
+  }
+
+  // The runner refused at its input edge; only a correlated zero-input refusal attests no delivery.
+  refuseFrontEdge(mutation: 'none' | 'possible'): never {
+    this.settleSend(mutation);
+    if (this.frontGate) this.frontGate.operation.markFrontStop(this.frontGate.generation);
+    return this.invalidate(mutation === 'none');
   }
 
   invalidate(attestedNoMutation = false): never {

@@ -2,17 +2,19 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { execFile, isAbort, sleep, throwIfCancelled } from '../domain/cancellation.js';
 import {
+  clearPlayProtectWindowsForTest,
   DECLINE_LABELS,
   declineTarget,
+  enterPlayProtectWindow,
   isPlayProtectPrompt,
   labelCentre,
-  MAX_PROMPTS,
   parseFocusedWindow,
   parseUiDump,
   PlayProtectPromptError,
+  reservePlayProtectPress,
   type Bounds,
   type FocusRead,
-  type PlayProtectRefusalReason,
+  type PlayProtectWindow,
 } from '../domain/play-protect-prompt.js';
 
 const execFileAsync = promisify(execFile);
@@ -71,20 +73,12 @@ export function pressCommand(token: string, label: Bounds, path = DUMP_PATH): st
 const DEFAULT_TIMING = { pollMs: 1_000, settleMs: 400, decideMs: 10_000, closeMs: 3_000 };
 let timing = DEFAULT_TIMING;
 
-// Per device, for the life of this run: the prompt windows QaReN met, and the ones it pressed with
-// what a later sighting of the same window means.
-interface DeviceMemory {
-  met: Set<string>;
-  pressed: Map<string, PlayProtectRefusalReason>;
-}
-const memory = new Map<string, DeviceMemory>();
-
 export function _setPlayProtectTimingForTest(next?: Partial<typeof DEFAULT_TIMING>): void {
   timing = { ...DEFAULT_TIMING, ...next };
 }
 
 export function _resetPlayProtectForTest(): void {
-  memory.clear();
+  clearPlayProtectWindowsForTest();
   timing = DEFAULT_TIMING;
 }
 
@@ -99,13 +93,7 @@ type Phase = 'look' | 'install';
  * pending install refuses the run; one that holds nothing is left as before.
  */
 export class PlayProtectGuard {
-  private readonly state: DeviceMemory;
-
-  constructor(private readonly serial: string) {
-    let state = memory.get(serial);
-    if (!state) memory.set(serial, (state = { met: new Set(), pressed: new Map() }));
-    this.state = state;
-  }
+  constructor(private readonly serial: string) {}
 
   // A failed read returns nothing: an empty focus line is unreadable, an empty dump unproven, and an
   // empty press result unconfirmed.
@@ -150,10 +138,7 @@ export class PlayProtectGuard {
     settled: () => boolean,
     signal?: AbortSignal,
   ): Promise<void> {
-    const pressed = this.state.pressed.get(token);
-    if (pressed) throw new PlayProtectPromptError(pressed);
-    this.state.met.add(token);
-    if (this.state.met.size > MAX_PROMPTS) throw new PlayProtectPromptError('repeated');
+    const window = enterPlayProtectWindow(this.serial, token);
     const started = performance.now();
     let last: string = 'unread';
     for (;;) {
@@ -180,13 +165,14 @@ export class PlayProtectGuard {
       if (decision.kind === 'press') {
         if (settled()) return;
         // `moved`: the device's own read just before the press disagreed; read again.
-        if (await this.press(token, decision.label, phase, started, signal)) return;
+        if (await this.press(window, token, decision.label, phase, started, signal)) return;
       }
       await sleep(timing.settleMs, signal);
     }
   }
 
   private async press(
+    window: PlayProtectWindow,
     token: string,
     label: Bounds,
     phase: Phase,
@@ -196,18 +182,21 @@ export class PlayProtectGuard {
     const at = labelCentre(label);
     // Built before anything is sent: a bad label is a fault, never a press that might have happened.
     const command = pressCommand(token, label);
+    reservePlayProtectPress(window);
     const out = await this.adb(['shell', command], 15_000, signal);
     const result = /qaren-press=(\S+)/.exec(out)?.[1];
-    if (result === 'moved') return false;
+    if (result === 'moved') {
+      window.attempted = undefined;
+      return false;
+    }
     // Sent, possibly: an unconfirmed press counts as made, so this window is never pressed again.
     // This window's place among the prompt windows met in this run.
-    const n = [...this.state.met].indexOf(token) + 1;
+    const n = window.ordinal;
     if (result !== '0') {
-      this.state.pressed.set(token, 'press-refused');
       log(`press unconfirmed prompt=${n} at=${at.x},${at.y} during=${phase}`);
       throw new PlayProtectPromptError('press-refused');
     }
-    this.state.pressed.set(token, 'not-closed');
+    window.attempted = 'not-closed';
     log(`pressed prompt=${n} at=${at.x},${at.y} during=${phase}`);
     const deadline = performance.now() + timing.closeMs;
     for (;;) {

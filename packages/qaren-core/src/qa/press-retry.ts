@@ -133,20 +133,14 @@ function idEvidence(step: Step, target: Target, screen: Screen): LiteralVerdict 
   return 'unsure';
 }
 
-function appVote(
+function successorVotes(
   next: Item | undefined,
-  before: Screen,
-  first: Screen,
-  current: Screen,
-): string | undefined {
-  if (!next || !appFront(first) || !appFront(current)) return;
-  const screens = [before, first, current];
+  screens: [Screen, Screen, Screen],
+): { source: string; votes: LiteralVerdict[] } | undefined {
+  if (!next) return;
   if (next.kind === 'check' && next.literal) {
-    const [a, b, c] = screens.map(
-      (screen) => literalEvidence(screen, next.text, 'contains').verdict,
-    );
-    if (a === 'fail' && b === 'fail' && c === 'pass') return 'check';
-    return;
+    const votes = screens.map((screen) => literalEvidence(screen, next.text, 'contains').verdict);
+    return { source: 'check', votes };
   }
   if (next.kind !== 'wait' && next.kind !== 'press' && next.kind !== 'fill') return;
   const target = next.target;
@@ -167,8 +161,40 @@ function appVote(
       return 'unsure';
     }
   };
-  const [a, b, c] = screens.map(verdict);
-  if (a === 'fail' && b === 'fail' && c === 'pass') return useId ? 'id' : 'text';
+  return { source: useId ? 'id' : 'text', votes: screens.map(verdict) };
+}
+
+function appVote(
+  next: Item | undefined,
+  before: Screen,
+  first: Screen,
+  current: Screen,
+): string | undefined {
+  if (!appFront(first) || !appFront(current)) return;
+  const evidence = successorVotes(next, [before, first, current]);
+  const [a, b, c] = evidence?.votes ?? [];
+  if (a === 'fail' && b === 'fail' && c === 'pass') return evidence?.source;
+}
+
+/** The caller supplies consecutive fresh, same-authority read-only captures. */
+export function recoveredPressProven(
+  next: Item | undefined,
+  before: Screen,
+  first: Screen,
+  second: Screen,
+): boolean {
+  const screens: [Screen, Screen, Screen] = [before, first, second];
+  if (!screens.every(appFront)) return false;
+  const processes = screens.map((screen) => screen.appProcessIdentifier);
+  if (
+    processes.some((pid) => pid !== undefined) &&
+    (!Number.isSafeInteger(processes[0]) ||
+      processes[0]! <= 0 ||
+      !processes.every((pid) => pid === processes[0]))
+  )
+    return false;
+  const [a, b, c] = successorVotes(next, screens)?.votes ?? [];
+  return a === 'fail' && b === 'pass' && c === 'pass';
 }
 
 export class PressRetryEvidence {

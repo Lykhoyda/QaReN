@@ -17,6 +17,11 @@ import { currentInputs } from '../qa/inputs.js';
  * SPDX-License-Identifier: MIT
  */
 import { QaDispatchError, type QaDispatchContext } from '../domain/qa-dispatch.js';
+import {
+  currentAndroidFrontOperation,
+  markAndroidFrontStop,
+  markAndroidRunnerStale,
+} from '../domain/android-front-operation.js';
 import { QA_READ_ONLY_CAPABILITY, checkQaNativeOutcome } from './qa-native-policy.js';
 import { DEVICE_LEASE_REQUIRED, leaseFromEnvironment } from './lease-env.js';
 import {
@@ -28,6 +33,8 @@ import {
   throwIfCancelled,
   isAbort,
   withCancellation,
+  withDeadline,
+  interruptible,
 } from '../domain/cancellation.js';
 import type { ChildProcess } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -2044,6 +2051,7 @@ async function sendCommandOnce(
     if (isMutatingCommand(body.command)) qaContext?.authorize();
     resp = await cancellableFetch(fetchImpl, `http://127.0.0.1:${hostPort}/command`, {
       method: 'POST',
+      ...(body.command === 'playProtectDecline' ? { redirect: 'error' } : {}),
       headers: {
         'content-type': 'application/json; charset=UTF-8',
         authorization: `Bearer ${capability}`,
@@ -2062,9 +2070,13 @@ async function sendCommandOnce(
   } finally {
     clearTimeout(timer);
   }
+  if (body.command === 'playProtectDecline' && resp.status === 401)
+    throw new DeclineOwnershipError();
   let parsed: RunnerResponse;
   try {
-    parsed = (await resp.json()) as RunnerResponse;
+    parsed = (
+      body.command === 'playProtectDecline' ? await boundedRunnerJson(resp, 512) : await resp.json()
+    ) as RunnerResponse;
   } catch {
     throwIfCancelled();
     throw new Error('qaren-android-runner returned a non-JSON response body');
@@ -2159,6 +2171,224 @@ async function postCommandWithRecovery(
 
 async function postCommand(body: { command?: unknown }): Promise<RunnerResponse> {
   return (await postCommandWithRecovery(body)).resp;
+}
+
+const PLAY_PROTECT_DECLINE_CAPABILITY = 'PLAY_PROTECT_DECLINE_V1';
+const QA_BACK_GUARD_CAPABILITY = 'QA_BACK_GUARD_V1';
+const BACK_GUARD_OWNERS = new Set(['app', 'foreign', 'unknown']);
+
+// One line of fixed words and device-uptime numbers: never a package, window or screen text.
+function logBackGuard(guard: unknown): void {
+  const g = guard && typeof guard === 'object' ? (guard as Record<string, unknown>) : undefined;
+  const ms = (value: unknown) =>
+    Number.isSafeInteger(value) && (value as number) >= 0 ? String(value) : 'invalid';
+  const owner = (value: unknown) =>
+    typeof value === 'string' && BACK_GUARD_OWNERS.has(value) ? value : 'invalid';
+  const line = !g
+    ? 'guard=absent'
+    : `scoped=${typeof g.scoped === 'boolean' ? g.scoped : 'invalid'} sampledAtMs=${ms(g.sampledAtMs)} accessibility=${owner(g.accessibility)} windowManager=${owner(g.windowManager)} key=${g.keyAtMs === undefined || g.keyAtMs === null ? 'none' : ms(g.keyAtMs)}`;
+  process.stderr.write(`qaren-core: android-back-guard v=1 ${line}\n`);
+}
+const declineError = {
+  RUNNER_OWNERSHIP_MISMATCH: 'authority-changed',
+  PLAY_PROTECT_UNPROVEN: 'unproven',
+  PLAY_PROTECT_MOVED: 'moved',
+  PLAY_PROTECT_NOT_CLOSED: 'not-closed',
+  PLAY_PROTECT_PRESS_REFUSED: 'press-refused',
+  PLAY_PROTECT_REPEATED: 'repeated',
+} as const;
+
+async function boundedRunnerJson(response: Response, maxBytes: number): Promise<unknown> {
+  if (!response.ok || !response.body) throw new Error('Invalid runner response');
+  const reader = response.body.getReader();
+  const buffer = new Uint8Array(maxBytes);
+  let length = 0;
+  try {
+    for (;;) {
+      const { done, value } = await interruptible(() => reader.read());
+      if (done)
+        return JSON.parse(
+          new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, length)),
+        );
+      if (length + value.byteLength > maxBytes) throw new Error('Runner response limit');
+      buffer.set(value, length);
+      length += value.byteLength;
+    }
+  } finally {
+    void reader.cancel().catch(() => undefined);
+  }
+}
+
+class DeclineOwnershipError extends Error {}
+
+async function probeDeclineHealth(
+  port: number,
+  capability: string,
+): Promise<AndroidHealthInfo | undefined> {
+  const response = await cancellableFetch(fetchImpl, `http://127.0.0.1:${port}/health`, {
+    redirect: 'error',
+    headers: { authorization: `Bearer ${capability}` },
+  });
+  if (response.status === 401) throw new DeclineOwnershipError();
+  const body = await boundedRunnerJson(response, 8_192);
+  if (!body || typeof body !== 'object') return;
+  const {
+    ok,
+    v,
+    protocolVersion,
+    runnerVersion,
+    capabilities,
+    commands,
+    instanceId,
+    sessionId,
+    claimEpoch,
+    deviceId,
+    appId,
+  } = body as Record<string, unknown>;
+  if (
+    ok !== true ||
+    v !== RUNNER_PROTOCOL_VERSION ||
+    protocolVersion !== RUNNER_PROTOCOL_VERSION ||
+    (runnerVersion !== undefined && typeof runnerVersion !== 'string') ||
+    !stringList(capabilities) ||
+    !stringList(commands)
+  )
+    return;
+  // Do not fill missing identity from process state. The caller validates every field.
+  return {
+    reachable: true,
+    ok,
+    protocolVersion,
+    runnerVersion,
+    capabilities,
+    commands,
+    instanceId: typeof instanceId === 'string' ? instanceId : undefined,
+    sessionId: typeof sessionId === 'string' ? sessionId : undefined,
+    claimEpoch: typeof claimEpoch === 'number' ? claimEpoch : undefined,
+    deviceId: typeof deviceId === 'string' ? deviceId : undefined,
+    appId: typeof appId === 'string' ? appId : undefined,
+  };
+}
+
+function stringList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((part) => typeof part === 'string');
+}
+
+function hasExactKeys(value: unknown, keys: string[]): value is Record<string, unknown> {
+  return (
+    !!value &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    Object.keys(value).length === keys.length &&
+    keys.every((key) => Object.hasOwn(value, key))
+  );
+}
+
+function decodePlayProtectDecline(value: unknown): PlayProtectDeclineReply {
+  if (
+    hasExactKeys(value, ['v', 'ok', 'data']) &&
+    value.v === RUNNER_PROTOCOL_VERSION &&
+    value.ok === true &&
+    hasExactKeys(value.data, ['status']) &&
+    value.data.status === 'closed'
+  )
+    return 'closed';
+
+  if (
+    hasExactKeys(value, ['v', 'ok', 'error']) &&
+    value.v === RUNNER_PROTOCOL_VERSION &&
+    value.ok === false &&
+    hasExactKeys(value.error, ['code']) &&
+    typeof value.error.code === 'string' &&
+    Object.hasOwn(declineError, value.error.code)
+  )
+    return declineError[value.error.code as keyof typeof declineError];
+
+  return 'press-refused';
+}
+
+type PlayProtectDeclineReply =
+  | 'closed'
+  | 'runner-stale'
+  | (typeof declineError)[keyof typeof declineError];
+
+/** Decline through the already-owned runner exactly once. No runner provisioning or retry. */
+export async function sendActiveAndroidPlayProtectDecline(
+  deviceId: string,
+  appId: string,
+  expected: AndroidRunnerState | null,
+  token: string,
+  timeoutMs: number,
+): Promise<PlayProtectDeclineReply> {
+  throwIfCancelled();
+  const bearer = expected?.capability;
+  const leaseMatches = () => {
+    const lease = leaseFromEnvironment();
+    return (
+      testAuthorityState ||
+      (lease?.sessionId === expected?.sessionId && lease?.claimEpoch === expected?.claimEpoch)
+    );
+  };
+  if (
+    !expected ||
+    !bearer ||
+    !expected.instanceId ||
+    !expected.sessionId ||
+    !Number.isSafeInteger(expected.claimEpoch) ||
+    (expected.claimEpoch ?? 0) < 1 ||
+    runnerState !== expected ||
+    expected.deviceId !== deviceId ||
+    expected.bundleId !== appId ||
+    !leaseMatches()
+  )
+    return 'authority-changed';
+
+  if (!/^[0-9a-f]{1,32}$/.test(token) || !Number.isSafeInteger(timeoutMs) || timeoutMs <= 0)
+    return 'unproven';
+
+  const deadline = performance.now() + Math.min(timeoutMs, 4_000);
+  const timedOut = new Error('Decline deadline');
+  try {
+    return await withDeadline(deadline, timedOut, async () => {
+      const info = await probeDeclineHealth(expected.hostPort, bearer);
+      if (runnerState !== expected || !leaseMatches()) return 'authority-changed';
+      if (!info) return 'press-refused';
+      if (
+        !androidHealthMatchesAuthority(info, {
+          instanceId: expected.instanceId,
+          sessionId: expected.sessionId,
+          claimEpoch: expected.claimEpoch,
+          deviceId,
+          appId,
+        })
+      )
+        return 'authority-changed';
+      if (!classifyAndroidHealth(info).compatible) return 'press-refused';
+      const capability = info.capabilities?.includes(PLAY_PROTECT_DECLINE_CAPABILITY);
+      const command = info.commands?.includes('playProtectDecline');
+      if (!capability && !command) return 'runner-stale';
+      if (!capability || !command) return 'press-refused';
+      throwIfCancelled();
+      const remaining = Math.floor(deadline - performance.now());
+      if (remaining <= 0) return 'press-refused';
+      const request = {
+        command: 'playProtectDecline',
+        commandId: generateCommandId(),
+        appBundleId: appId,
+        token,
+        budgetMs: remaining,
+      };
+      const response = await sendCommandOnce(expected.hostPort, request, remaining);
+      if (runnerState !== expected || !leaseMatches()) return 'authority-changed';
+      return performance.now() < deadline ? decodePlayProtectDecline(response) : 'press-refused';
+    });
+  } catch (error) {
+    throwIfCancelled();
+    if (isAbort(error)) throw error;
+    if (error instanceof DeclineOwnershipError || runnerState !== expected || !leaseMatches())
+      return 'authority-changed';
+    return 'press-refused';
+  }
 }
 
 export function getAndroidRunnerHostPort(): number | null {
@@ -2322,6 +2552,14 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
     if (args.qaContext) args.qaContext.invalidate();
     throw new QaDispatchError('ACTION_CONTEXT_CHANGED');
   }
+  const authorityBefore = runnerState;
+  // A 2b Android walk call: checked at the runner's input edge, or held when the runner cannot check.
+  const edgeScoped =
+    currentAndroidFrontOperation() !== undefined &&
+    (args.qaContext !== undefined || args.qaReadOnly === true) &&
+    args.command !== 'systemAlertTap';
+  let edgeCapable = false;
+  let backGuarded = false;
   let admitted: AndroidRunnerState | null = null;
   if (args.qaContext || args.qaReadOnly) {
     args.qaContext?.assertComplete();
@@ -2347,7 +2585,35 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
       if (args.qaContext) args.qaContext.invalidate();
       throw new QaDispatchError('ACTION_CONTEXT_CHANGED');
     }
+    edgeCapable =
+      info.capabilities?.includes(PLAY_PROTECT_DECLINE_CAPABILITY) === true &&
+      info.commands?.includes('playProtectDecline') === true;
+    backGuarded = info.capabilities?.includes(QA_BACK_GUARD_CAPABILITY) === true;
     admitted = before;
+  }
+  // A QA Back leaves only for the bound app under the runner's input-edge check.
+  const qaBack = args.command === 'back' && args.qaContext !== undefined;
+  if (qaBack && (!edgeScoped || !args.bundleId))
+    return failResult(
+      'QA_BACK_UNSCOPED: a QA Back on Android needs the bound app and the input-edge check; nothing was sent',
+      'QA_BACK_UNSCOPED',
+      { dispatched: false, mutation: 'none' },
+    );
+  if (qaBack && edgeCapable && !backGuarded) {
+    markAndroidRunnerStale();
+    return failResult(
+      'RUNNER_COMMANDS_STALE: the active Android runner cannot check both focus reads before a Back; re-run, and if it repeats, update or reinstall the plugin.',
+      'RUNNER_COMMANDS_STALE',
+      { missingFeatures: [QA_BACK_GUARD_CAPABILITY], dispatched: false, mutation: 'none' },
+    );
+  }
+  if (edgeScoped && !edgeCapable && isMutatingCommand(args.command)) {
+    markAndroidRunnerStale();
+    return failResult(
+      'RUNNER_COMMANDS_STALE: the active Android runner cannot check that the app is in front at its input; re-run, and if it repeats, update or reinstall the plugin.',
+      'RUNNER_COMMANDS_STALE',
+      { missingFeatures: [PLAY_PROTECT_DECLINE_CAPABILITY], dispatched: false, mutation: 'none' },
+    );
   }
   if (args._staleRef) {
     args.qaContext?.invalidate();
@@ -2390,6 +2656,7 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
 
   const body: Record<string, unknown> = { command: args.command };
   if (qaReadOnly) body.qaReadOnly = true;
+  if (edgeScoped && edgeCapable) body.qaFrontEdge = true;
   if (presenceRequested) {
     body.platformPresence = true;
     body.presenceBudgetMs = args.presenceBudgetMs;
@@ -2490,6 +2757,26 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
     ...(recovery ? { transportRecovery: recovery } : {}),
     ...(accessibilityRecovery ? { accessibilityRecovery } : {}),
   };
+  if (qaBack && body.qaFrontEdge === true)
+    logBackGuard(
+      resp.ok
+        ? (resp.data as { backGuard?: unknown } | undefined)?.backGuard
+        : (resp.error as { backGuard?: unknown } | undefined)?.backGuard,
+    );
+  const edgeCode = body.qaFrontEdge === true && !resp.ok ? resp.error?.code : undefined;
+  if (
+    edgeCode === 'QA_FRONT_BLOCKED' ||
+    (edgeCode === 'ACTION_CONTEXT_CHANGED' && resp.error?.reason === 'foreign-front')
+  )
+    markAndroidFrontStop();
+  if (args.qaContext && isMutatingCommand(args.command)) {
+    const correlated = runnerState === authorityBefore && !recovery && !accessibilityRecovery;
+    if (edgeCode === 'QA_FRONT_BLOCKED')
+      args.qaContext.refuseFrontEdge(
+        correlated && resp.error?.mutation === 'none' ? 'none' : 'possible',
+      );
+    else args.qaContext.settleSend(resp.ok ? 'completed' : 'possible');
+  }
   checkQaNativeOutcome(
     args.qaContext,
     resp.error?.code,

@@ -30,6 +30,7 @@ const MUTATING_COMMANDS = new Set([
   'dismissKeyboard',
   'keyboard',
   'systemAlertTap',
+  'playProtectDecline',
   'pinch',
   'activate',
   'terminate',
