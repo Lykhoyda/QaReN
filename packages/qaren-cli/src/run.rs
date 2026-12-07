@@ -156,12 +156,12 @@ struct PrState {
     app_rel: String,
 }
 
-struct Device {
-    id: String,
+pub(crate) struct Device {
+    pub(crate) id: String,
     // The AVD name of an emulator, the sanitized model of a phone, the simulator name on iOS.
-    name: String,
+    pub(crate) name: String,
     ios: Option<(String, String)>,
-    android: Option<BorrowedAndroid>,
+    pub(crate) android: Option<BorrowedAndroid>,
     needs_boot: bool,
     // Wall-clock time the inventory showed the simulator Booted.
     booted_at_ms: Option<u64>,
@@ -1698,6 +1698,7 @@ fn run_inner(
             outcome.group_survived,
             false,
             hold,
+            matches!(outcome.verdict, Verdict::Pass),
         );
         cleanup.splice(..0, early_cleanup);
         let t = ctx.mark("teardown", t);
@@ -1885,7 +1886,7 @@ fn run_inner(
         };
         if cancelled && ctx.record.held.take().is_some() {
             let (released, clean, proven) =
-                teardown(&mut ctx, &node, &req.runtime_dir, false, false, false);
+                teardown(&mut ctx, &node, &req.runtime_dir, false, false, false, false);
             cleanup.extend(released);
             all_clean = clean;
             ownership_proven = proven;
@@ -1916,7 +1917,7 @@ fn run_inner(
             }
             if ctx.record.held.take().is_some() {
                 let (released, clean, proven) =
-                    teardown(&mut ctx, &node, &req.runtime_dir, false, false, false);
+                    teardown(&mut ctx, &node, &req.runtime_dir, false, false, false, false);
                 cleanup.extend(released);
                 all_clean = clean;
                 ownership_proven = proven;
@@ -2435,6 +2436,7 @@ fn refusal_code(code: &str) -> FailureCode {
         "JEV_UNREACHABLE" => FailureCode::JevUnreachable,
         "RUN_CANCELLED" => FailureCode::RunCancelled,
         "RUNNER_INSTALL_BLOCKED"
+        | "ANDROID_RUNNER_ARTIFACT_UNAVAILABLE"
         | "ANDROID_PLAY_PROTECT_PROMPT"
         | "ANDROID_WALK_PLAY_PROTECT_IN_FRONT"
         | "ANDROID_WALK_SYSTEM_DIALOG_IN_FRONT"
@@ -2985,6 +2987,7 @@ fn finish_failed(
         false,
         retain_device_lease,
         false,
+        false,
     );
     let mut receipt = ctx.fail(failure);
     for (name, rendered) in cleanup {
@@ -3051,6 +3054,7 @@ fn teardown(
     wait_unresolved: bool,
     retain_device_lease: bool,
     hold: bool,
+    keep_runner: bool,
 ) -> (Vec<(String, String)>, bool, bool) {
     events::stage("cleanup", StageState::Running, None, None);
     let held = Outcome::Held(format!(
@@ -3142,10 +3146,13 @@ fn teardown(
         ctx.runner,
         &ctx.record,
     ));
+    let keep_runner = keep_runner && !hold && !retain_device_lease && ctx.runner.cancellation().is_none();
     outcomes.extend(crate::commands::cleanup::release_runner_packages(
         ctx.runner,
-        &ctx.record,
+        &mut ctx.record,
+        &ctx.runs_root,
         &outcomes,
+        keep_runner,
     ));
     // A held or retained lease keeps the phone's claim with it; `qaren cleanup` releases both.
     if !hold && !retain_device_lease {
@@ -3519,7 +3526,7 @@ pub(crate) fn device_refusal((subreason, detail, next): android::DeviceProblem) 
     failure
 }
 
-fn adb_server_note(port: u16) -> (String, String) {
+pub(crate) fn adb_server_note(port: u16) -> (String, String) {
     (
         "adb_server".to_string(),
         format!(
@@ -3529,7 +3536,7 @@ fn adb_server_note(port: u16) -> (String, String) {
 }
 
 // Borrowing never stops or restarts a server; it starts one, once, only when none answers.
-fn borrow_android(
+pub(crate) fn borrow_android(
     runner: &mut dyn Runner,
     device: Option<&str>,
     android_home: Option<&str>,
@@ -4079,10 +4086,10 @@ fn start_events(runner: &dyn Runner, req: &RunRequest, run_id: &str, run_dir: &P
     crate::progress::watch_hint(run_id);
 }
 
-struct RunDirClaim {
-    run_id: String,
+pub(crate) struct RunDirClaim {
+    pub(crate) run_id: String,
     path: PathBuf,
-    record_owned: bool,
+    pub(crate) record_owned: bool,
 }
 
 impl Drop for RunDirClaim {
@@ -4434,7 +4441,7 @@ fn repeat_note(failure: &Failure, repeat: &Repeat) -> String {
     )
 }
 
-fn claim_run_dir(runs_root: &Path, base_id: &str) -> Result<RunDirClaim, Failure> {
+pub(crate) fn claim_run_dir(runs_root: &Path, base_id: &str) -> Result<RunDirClaim, Failure> {
     let cannot = |what: &Path, e: std::io::Error| {
         Failure::new(
             "record",

@@ -298,7 +298,7 @@ fn dynamic_android_phone_build_passes_the_recheck_with_its_abi() {
             script_fingerprint(&mut mock, *evaluation);
         }
         script_walk(&mut mock);
-        the_two_runner_packages_are_removed(&mut mock);
+        the_runner_pair_is_listed(&mut mock, true);
 
         let receipt = run(&mut mock, &req);
 
@@ -424,7 +424,7 @@ fn dynamic_android_phone_never_reuses_an_emulator_build() {
     script_phone_prepare(&mut mock, &repo, &app);
     script_fingerprint(&mut mock, STABLE);
     script_walk(&mut mock);
-    the_two_runner_packages_are_removed(&mut mock);
+    the_runner_pair_is_listed(&mut mock, true);
 
     let receipt = run(&mut mock, &req);
 
@@ -698,7 +698,7 @@ fn native_cache_readonly_still_builds_incrementally_for_another_abi() {
     script_phone_prepare(&mut mock, &repo, &app);
     script_fingerprint(&mut mock, STABLE);
     script_walk(&mut mock);
-    the_two_runner_packages_are_removed(&mut mock);
+    the_runner_pair_is_listed(&mut mock, true);
 
     let receipt = run(&mut mock, &req);
 

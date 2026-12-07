@@ -19,6 +19,7 @@ import { gunzipSync } from 'node:zlib';
 import test from 'node:test';
 import {
   copyDarwinNative,
+  embeddedRunnerManifest,
   packDirectory,
   releaseOf,
   runtimeRunnerManifest,
@@ -311,5 +312,93 @@ test('a source build is its own version and its runtime vouches for no published
   assert.deepEqual(JSON.parse(sourceRunnerManifest(dev)), {
     version: dev,
     assets: { ios: [], android: [] },
+    androidRunnerMode: 'local',
   });
+});
+
+function retainedZip(dir: string, version: string, entries: Record<string, string>): string {
+  const zip = join(dir, `qaren-android-runner-${version}.zip`);
+  for (const [name, body] of Object.entries(entries)) writeFileSync(join(dir, name), body);
+  execFileSync('zip', ['-q', '-j', zip, ...Object.keys(entries).map((name) => join(dir, name))]);
+  return zip;
+}
+
+function androidManifest(version: string, zip: string, ios: unknown[] = []): string {
+  const bytes = readFileSync(zip);
+  return JSON.stringify({
+    version,
+    assets: {
+      ios,
+      android: [
+        {
+          name: `qaren-android-runner-${version}.zip`,
+          sha256: createHash('sha256').update(bytes).digest('hex'),
+          bytes: bytes.length,
+        },
+      ],
+    },
+  });
+}
+
+test('P4 the runtime embeds exactly the two APK byte strings of the retained ZIP its manifest vouches for', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'qaren-retained-runner-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const version = '2.4.0-dev.012345abcdef';
+  const zip = retainedZip(dir, version, {
+    'app-debug.apk': 'the app APK',
+    'app-debug-androidTest.apk': 'the test APK',
+  });
+  const { manifest, apks } = embeddedRunnerManifest(androidManifest(version, zip), version, zip);
+  assert.deepEqual(
+    apks.map((apk) => apk.data.toString()),
+    ['the app APK', 'the test APK'],
+  );
+  const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+  assert.deepEqual(JSON.parse(manifest), {
+    ...JSON.parse(androidManifest(version, zip)),
+    androidRunnerMode: 'embedded',
+    embeddedAndroidRunner: [
+      { name: 'app-debug.apk', sha256: sha('the app APK'), bytes: 11 },
+      { name: 'app-debug-androidTest.apk', sha256: sha('the test APK'), bytes: 12 },
+    ],
+  });
+  const stale = JSON.parse(androidManifest(version, zip));
+  stale.assets.android[0].sha256 = '0'.repeat(64);
+  assert.throws(
+    () => embeddedRunnerManifest(JSON.stringify(stale), version, zip),
+    /does not match the runner manifest/,
+  );
+  assert.throws(
+    () => embeddedRunnerManifest(androidManifest(version, zip), '2.4.0-dev.ffffffffffff', zip),
+    /vouches for/,
+  );
+});
+
+test('the packer refuses an unexplained Android runner source before building anything', () => {
+  const run = (...args: string[]) =>
+    spawnSync(
+      process.execPath,
+      [
+        join(import.meta.dirname, '..', 'build-qaren-tarball.ts'),
+        '--platform',
+        'darwin-arm64',
+        ...args,
+      ],
+      { encoding: 'utf8' },
+    );
+  const release = JSON.parse(
+    readFileSync(
+      join(import.meta.dirname, '..', '..', 'packages', 'qaren-cli', 'Cargo.toml'),
+      'utf8',
+    ).match(/^version\s*=\s*("[^"]+")/m)![1],
+  ) as string;
+  for (const args of [
+    ['--version', release],
+    ['--version', release, '--local-android-runner'],
+    ['--version', release, '--runner-manifest', 'runner-manifest.json'],
+  ]) {
+    const result = run(...args);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /--local-android-runner/);
+  }
 });

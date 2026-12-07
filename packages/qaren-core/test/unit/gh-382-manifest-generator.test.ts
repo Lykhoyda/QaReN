@@ -4,7 +4,11 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { hashAsset, assembleManifest } from '../../../../scripts/build-runner-manifest.mts';
+import {
+  hashAsset,
+  assembleManifest,
+  checkRunnerInputs,
+} from '../../../../scripts/build-runner-manifest.mts';
 
 function withTempFile(name, content, fn) {
   const dir = mkdtempSync(join(tmpdir(), 'gh382-manifest-'));
@@ -66,4 +70,22 @@ test('assembleManifest: qaren tarballs are keyed by macOS platform and omitted w
     assert.equal(manifest.assets.qaren['darwin-arm64'].bytes, content.byteLength);
   });
   assert.equal('qaren' in assembleManifest({ version: '0.62.3' }).assets, false);
+});
+
+test('runner zips come as a pair unless an explicit Android-only candidate names its dev version', () => {
+  const candidate = '2.4.0-dev.0123456789ab';
+  checkRunnerInputs({ version: '2.4.0', iosZip: 'i.zip', androidZip: 'a.zip' });
+  checkRunnerInputs({ version: candidate });
+  checkRunnerInputs({ version: candidate, androidZip: 'a.zip', androidOnlyCandidate: true });
+  assert.throws(() => checkRunnerInputs({ version: candidate, androidZip: 'a.zip' }), /pair/);
+  assert.throws(() => checkRunnerInputs({ version: '2.4.0', iosZip: 'i.zip' }), /pair/);
+  for (const input of [
+    { version: '2.4.0', androidZip: 'a.zip' },
+    { version: candidate, iosZip: 'i.zip', androidZip: 'a.zip' },
+    { version: candidate },
+  ])
+    assert.throws(
+      () => checkRunnerInputs({ ...input, androidOnlyCandidate: true }),
+      /android-only-candidate/,
+    );
 });

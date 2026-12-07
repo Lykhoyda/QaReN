@@ -2626,12 +2626,16 @@ fn verify_artifact(artifact: &CachedArtifact) -> ArtifactStatus {
 }
 
 fn lock_holder_for(ctx: &mut Ctx) -> LockHolder {
-    let (home, qaren_home) = crate::lease::holder_homes(ctx.runner);
+    record_lock_holder(ctx.runner, &ctx.record)
+}
+
+fn record_lock_holder(runner: &mut dyn Runner, record: &RunRecord) -> LockHolder {
+    let (home, qaren_home) = crate::lease::holder_homes(runner);
     LockHolder {
-        holder: android::holder(&ctx.record.run_id),
-        run_id: ctx.record.run_id.clone(),
-        identity: ctx.record.prepare.clone(),
-        at: timefmt::iso8601_utc(ctx.runner.now_epoch_ms()),
+        holder: android::holder(&record.run_id),
+        run_id: record.run_id.clone(),
+        identity: record.prepare.clone(),
+        at: timefmt::iso8601_utc(runner.now_epoch_ms()),
         home,
         qaren_home,
         group: None,
@@ -3261,32 +3265,39 @@ pub(crate) fn claim_usb_device(
     lock_root: &Path,
     serial: &str,
 ) -> Result<(), Failure> {
-    let holder = lock_holder_for(ctx);
+    let note = claim_usb_device_for(ctx.runner, &mut ctx.record, &ctx.runs_root, lock_root, serial)?;
+    ctx.notes.extend(note.map(|note| ("usb_device_lock".to_string(), note)));
+    Ok(())
+}
+
+// Returns the note for an orphaned claim it released first.
+pub(crate) fn claim_usb_device_for(
+    runner: &mut dyn Runner,
+    record: &mut RunRecord,
+    runs_root: &Path,
+    lock_root: &Path,
+    serial: &str,
+) -> Result<Option<String>, Failure> {
+    let holder = record_lock_holder(runner, record);
     let lock_name = android::usb_lock_name(serial);
     let lock_dir = buildplan::lock_dir(lock_root, &lock_name);
     // Persist-before-claim: an interrupted claim stays discoverable, and a
     // foreign holder at cleanup proves this run never owned the device.
-    ctx.record.resources.usb_device = Some(UsbDeviceResource {
+    record.resources.usb_device = Some(UsbDeviceResource {
         serial: serial.to_string(),
         lock_dir: lock_dir.clone(),
         holder: holder.holder.clone(),
     });
-    ctx.save()?;
+    record.save(runs_root)?;
     match crate::lease::claim_reclaiming_orphan(
-        ctx.runner,
+        runner,
         lock_root,
         &lock_name,
         &holder,
         LockPolicy::Strict,
     ) {
         (LockOutcome::Claimed { .. }, orphan) => {
-            if let Some(run_id) = orphan {
-                ctx.notes.push((
-                    "usb_device_lock".to_string(),
-                    crate::lease::orphan_note(&lock_dir, &run_id),
-                ));
-            }
-            Ok(())
+            Ok(orphan.map(|run_id| crate::lease::orphan_note(&lock_dir, &run_id)))
         }
         (
             LockOutcome::Contended {

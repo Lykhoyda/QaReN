@@ -1,0 +1,69 @@
+name: Android runner candidate
+
+# Builds a shared <release>-dev.<12-char SHA> candidate at one exact commit of protected develop
+# through the release producer (runner-artifacts.yml) with the iOS runner left to its source build.
+# It retains the Android ZIP and its sidecar under qaren-android-runner-tree-<tree>-attempt-<n> and the
+# candidate tarball; release.yml may promote that exact APK pair when its own Android runner tree matches.
+# GitHub dispatches only workflows present on the default branch, so this one is usable once it is on main.
+# Read-only: nothing here publishes, tags or pushes.
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Full commit SHA on develop to build
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify the candidate commit
+    runs-on: ubuntu-latest
+    outputs:
+      ref: ${{ steps.candidate.outputs.ref }}
+      version: ${{ steps.candidate.outputs.version }}
+    steps:
+      # The producer workflow comes from the dispatch commit, so only that commit is built: the
+      # sidecar's producer workflow then names the workflow that actually built the APKs.
+      - name: Refuse anything but a full SHA dispatched from develop
+        env:
+          SHA: ${{ inputs.sha }}
+          DISPATCHED_FROM: ${{ github.ref }}
+          DISPATCHED_AT: ${{ github.sha }}
+        run: |
+          [ "$DISPATCHED_FROM" = refs/heads/develop ] || { echo "::error::dispatch this workflow from develop, not $DISPATCHED_FROM" >&2; exit 1; }
+          case "$SHA" in
+            *[!0-9a-f]* | '') echo "::error::sha must be a full commit SHA, got '$SHA'" >&2; exit 1 ;;
+          esac
+          [ "${#SHA}" = 40 ] || { echo "::error::sha must be a full commit SHA, got '$SHA'" >&2; exit 1; }
+          [ "$SHA" = "$DISPATCHED_AT" ] ||
+            { echo "::error::sha $SHA is not the develop commit this dispatch runs ($DISPATCHED_AT); dispatch again when develop is at that commit" >&2; exit 1; }
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2 — SHA pin
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - id: candidate
+        name: Derive the candidate version
+        env:
+          SHA: ${{ inputs.sha }}
+        run: |
+          VERSION="$(jq -r '.version' packages/qaren-plugin/.claude-plugin/plugin.json)-dev.${SHA:0:12}"
+          echo "candidate $SHA builds v$VERSION (Android runner tree $(git rev-parse HEAD:packages/qaren-android-runner))"
+          {
+            echo "ref=$SHA"
+            echo "version=$VERSION"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: verify
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/runner-artifacts.yml
+    with:
+      ref: ${{ needs.verify.outputs.ref }}
+      version: ${{ needs.verify.outputs.version }}
+      include-ios: false

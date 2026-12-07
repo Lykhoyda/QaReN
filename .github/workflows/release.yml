@@ -14,7 +14,10 @@ name: Release
 #                pin the generated candidate P (one commit on top of main B)
 #   prepare   -> build both runner zips and the Apple silicon qaren tarball at P
 #                (runner-artifacts.yml, read-only, no persisted credential) and
-#                retain them with producer digests
+#                retain them with producer digests; the Android pair reuses the
+#                exact APK bytes of a retained develop candidate built from P's
+#                Android runner tree (android-runner-candidate.yml) when one is
+#                found and still verifies, and is built otherwise
 #   finalize  -> generate runner-manifest.json + its packages/qaren-plugin
 #                copy from the retained bytes, commit onto the version branch:
 #                candidate H
@@ -86,6 +89,7 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      actions: read
     outputs:
       pr-number: ${{ steps.pending.outputs.pr-number || steps.changesets.outputs.pullRequestNumber }}
       resume: ${{ steps.pending.outputs.resume }}
@@ -93,6 +97,8 @@ jobs:
       candidate-sha: ${{ steps.candidate.outputs.sha }}
       version: ${{ steps.pending.outputs.version || steps.candidate.outputs.version }}
       advertised-version: ${{ steps.pending.outputs.advertised-version }}
+      android-candidate-run-id: ${{ steps.android-candidate.outputs.run-id }}
+      android-candidate-artifact-id: ${{ steps.android-candidate.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2 — same pin as ci.yml
         with:
@@ -220,6 +226,33 @@ jobs:
             echo "version=$V"
           } >> "$GITHUB_OUTPUT"
 
+      # A hint only: prepare's build-android revalidates the sidecar and both APKs against P's
+      # Android tree, and builds the pair itself when this finds nothing or the handoff fails.
+      - id: android-candidate
+        name: Find a retained Android runner candidate built from the candidate's runner tree
+        if: steps.candidate.outputs.sha
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          P: ${{ steps.candidate.outputs.sha }}
+        run: |
+          TREE=$(git rev-parse "$P:packages/qaren-android-runner")
+          RUNS=$(gh api "repos/{owner}/{repo}/actions/workflows/android-runner-candidate.yml/runs?branch=develop&event=workflow_dispatch&status=success&per_page=20" \
+            --jq '.workflow_runs[] | select(.path == ".github/workflows/android-runner-candidate.yml" and .head_branch == "develop" and .conclusion == "success") | .id') || RUNS=""
+          for RUN in $RUNS; do
+            ARTIFACT=$(gh api "repos/{owner}/{repo}/actions/runs/$RUN/artifacts?per_page=100" \
+              --jq "[.artifacts[] | select((.name | startswith(\"qaren-android-runner-tree-$TREE-attempt-\")) and .expired == false)] | sort_by(.created_at) | last | .id // empty") || continue
+            if [ -n "$ARTIFACT" ]; then
+              echo "Android runner tree $TREE: candidate run $RUN, artifact $ARTIFACT"
+              {
+                echo "run-id=$RUN"
+                echo "artifact-id=$ARTIFACT"
+              } >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "no retained candidate pair for Android runner tree $TREE; prepare builds it"
+
   # Native builds at the pinned candidate: read-only, no persisted credential,
   # retained as run artifacts with the producer's own digest and length.
   prepare:
@@ -227,10 +260,13 @@ jobs:
     if: needs.version.outputs.pr-number && needs.version.outputs.resume != 'true'
     permissions:
       contents: read
+      actions: read
     uses: ./.github/workflows/runner-artifacts.yml
     with:
       ref: ${{ needs.version.outputs.candidate-sha }}
       version: ${{ needs.version.outputs.version }}
+      android-candidate-run-id: ${{ needs.version.outputs.android-candidate-run-id }}
+      android-candidate-artifact-id: ${{ needs.version.outputs.android-candidate-artifact-id }}
 
   finalize:
     needs: [version, prepare]

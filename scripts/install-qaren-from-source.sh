@@ -37,7 +37,8 @@ OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
 TARBALL="$OUT/qaren-$V-darwin-arm64.tar.gz"
 
-node scripts/build-qaren-tarball.ts --version "$V" --platform darwin-arm64 --out-dir "$OUT" >&2
+# A source build builds its Android runner with the local SDK, JDK and debug signing.
+node scripts/build-qaren-tarball.ts --version "$V" --platform darwin-arm64 --local-android-runner --out-dir "$OUT" >&2
 cp -R packages/qaren-plugin "$OUT/plugin"
 node scripts/build-runner-manifest.mts --version "$V" --qaren-darwin-arm64 "$TARBALL" --out "$OUT/plugin/runner-manifest.json" >&2
 bash "$OUT/plugin/scripts/ensure-qaren.sh" --install --from-file "$TARBALL" ${LINK[@]+"${LINK[@]}"}

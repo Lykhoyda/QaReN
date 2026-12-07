@@ -1,5 +1,6 @@
 import type { ToolErrorCode } from '../types.js';
 import { PLAY_PROTECT_REFUSAL, playProtectRefusalText } from './play-protect-prompt.js';
+import { ANDROID_RUNNER_ARTIFACT_UNAVAILABLE } from './android-runner-build.js';
 
 /**
  * The typed refusals a device runner start raises as an error whose message begins with its code.
@@ -19,11 +20,16 @@ const COMPATIBILITY_REFUSALS = [
   'RUNNER_OWNERSHIP_MISMATCH',
 ] as const satisfies readonly ToolErrorCode[];
 
-/** The runner apps could not be put on the device. Every start site names these. */
+/** The runner apps could not be put on the device, or their packaged bytes are unproven. Every start site names these. */
 export function runnerInstallRefusal(message: string): RunnerStartRefusal | undefined {
   if (message.startsWith('RUNNER_INSTALL_BLOCKED'))
     return { code: 'RUNNER_INSTALL_BLOCKED', text: message };
-  // The Play Protect text goes without its code, which the result line already carries.
+  // These texts go without their code, which the result line already carries.
+  if (message.startsWith(`${ANDROID_RUNNER_ARTIFACT_UNAVAILABLE}: `))
+    return {
+      code: ANDROID_RUNNER_ARTIFACT_UNAVAILABLE,
+      text: message.slice(ANDROID_RUNNER_ARTIFACT_UNAVAILABLE.length + 2),
+    };
   const playProtect = playProtectRefusalText(message);
   return playProtect === undefined ? undefined : { code: PLAY_PROTECT_REFUSAL, text: playProtect };
 }
