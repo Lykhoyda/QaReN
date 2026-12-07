@@ -818,6 +818,9 @@ impl Failure {
 
     pub fn core_refusal_next_action(code: &str) -> &'static str {
         match code {
+            "KEYBOARD_ENTER_UNAVAILABLE" | "KEYBOARD_PLATFORM_UNSUPPORTED" => {
+                "Tap the app's own submit control."
+            }
             "DEV_MENU_HIDE_UNVERIFIED_READ_FAILED" | "DEV_MENU_HIDE_UNVERIFIED_EVALUATE_TIMEOUT" =>
                 "re-run once without --fresh-install or --restart-device; if build work is active, wait for it to finish first",
             "DEV_MENU_HIDE_UNVERIFIED_NOT_HIDDEN" | "DEV_MENU_HIDE_UNVERIFIED_EVALUATE_FAILED" =>

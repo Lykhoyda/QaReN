@@ -23,6 +23,7 @@ export type Step =
   | { kind: 'scroll'; direction: 'down' | 'up'; until?: Target }
   | { kind: 'wait'; target: Target; precondition?: true }
   | { kind: 'back' }
+  | { kind: 'keyboard-enter' }
   | { kind: 'dialog'; action: 'accept' | 'dismiss' }
   | { kind: 'echo'; input: string };
 
@@ -60,8 +61,10 @@ export interface PlanDiagnostic {
 }
 
 const NEEDS_MODEL = 'this line needs the model, and installed-app mode runs quoted lines only';
+const KEYBOARD_REPAIR = 'keyboard action needs one explicit Enter or Done';
 
 const PLAN_REPAIRS: Record<string, string> = {
+  [KEYBOARD_REPAIR]: 'use Keyboard Enter or Keyboard Done',
   'another block is already named': 'give each block a distinct heading',
   'distinct block titles produce the same action ID':
     'rename one block so its action ID is distinct',
@@ -208,7 +211,19 @@ function parseFillBody(rest: string): Grammar {
   return { kind: 'fill', target: targetFrom(after), text };
 }
 
+export function parseKeyboardStep(
+  rest: string,
+): Extract<Step, { kind: 'keyboard-enter' }> | { refuse: string } | null {
+  const text = rest.trim();
+  if (!/^keyboard\b/i.test(text)) return null;
+  return /^keyboard\s+(?:enter|done)$/i.test(text)
+    ? { kind: 'keyboard-enter' }
+    : { refuse: KEYBOARD_REPAIR };
+}
+
 export function parseStep(rest: string): Grammar {
+  const keyboard = parseKeyboardStep(rest);
+  if (keyboard) return keyboard;
   if (
     !FILL.test(rest) &&
     (RELAXING_NOTE.test(rest) || /\bwith\s+input\b/i.test(rest.replace(/"[^"]*"|“[^”]*”/g, '""')))

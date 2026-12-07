@@ -4988,6 +4988,44 @@ fn a_walk_time_runner_down_refusal_carries_the_recovery_ladder_on_the_receipt() 
 }
 
 #[test]
+fn keyboard_refusal_carries_submit_control_advice_even_with_private_prose_withheld() {
+    for (code, message) in [
+        ("KEYBOARD_ENTER_UNAVAILABLE", "[private output withheld]"),
+        (
+            "KEYBOARD_PLATFORM_UNSUPPORTED",
+            "Keyboard Enter and Keyboard Done are unavailable. Tap the app's own submit control.",
+        ),
+    ] {
+        let (repo, app) = app_repo();
+        let mut mock = MockRunner::new();
+        script_preflight(&mut mock, &repo);
+        script_provision(&mut mock);
+        script_drift_status(&mut mock);
+        script_host_probe(&mut mock, UDID, hosts_absent());
+        let refusal = serde_json::json!({
+            "verdict": "REFUSED", "code": code, "message": message, "videoPublication": "unknown"
+        });
+        let stdout = format!(
+            "{}\n{}\n",
+            envelope(2, "row", &row(0, "step")),
+            envelope(3, "result", &refusal.to_string())
+        );
+        mock.expect_spawn_piped("walk.js", 9000, &stdout, Some(4));
+        script_core_identity(&mut mock);
+        script_teardown(&mut mock);
+
+        let receipt = run(&mut mock, &request(&repo, &app, 30));
+        assert_eq!(receipt.result, ReceiptResult::Refused, "{code}");
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(failure.code, FailureCode::CoreRefused, "{code}");
+        assert_eq!(failure.detail, format!("{code}: {message}"));
+        assert_eq!(failure.next_action, "Tap the app's own submit control.");
+        assert_eq!(receipt.cleanup["device_lease"], "removed", "{code}");
+        assert_eq!(mock.remaining(), 0, "{code}");
+    }
+}
+
+#[test]
 fn an_unresolved_metro_group_retains_the_device_lease_for_cleanup() {
     let (repo, app) = app_repo();
     let mut mock = MockRunner::new();

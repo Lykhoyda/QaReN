@@ -475,7 +475,10 @@ function collapseWrappers(
 }
 
 export function stepTarget(step: Step): Target | undefined {
-  return step.kind === 'back' || step.kind === 'dialog' || step.kind === 'echo'
+  return step.kind === 'back' ||
+    step.kind === 'dialog' ||
+    step.kind === 'echo' ||
+    step.kind === 'keyboard-enter'
     ? undefined
     : step.kind === 'scroll'
       ? step.until

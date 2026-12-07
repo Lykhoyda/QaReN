@@ -180,6 +180,34 @@ test('a two-step replay miss keeps one operation through re-walk completion', as
   }
 });
 
+test('a later selector miss patches from the missed line without revisiting a Keyboard prefix', async (t) => {
+  const dir = root();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const plan = '### Onboarding\n1. Tap "Skip"\n2. Tap "Done"';
+  const first = await run(plan, dir);
+  assert.equal(first.result.verdict, 'PASS');
+  const authored = blocks(plan);
+  const [prefix, done] = authored[0].items;
+  const keyboard = blocks(plan.replace('Tap "Skip"', 'Keyboard Enter'))[0].items[0];
+  const fake = app({ doneId: 'onboarding-finish' });
+  const starts: { line: number; operationId: number }[] = [];
+  fake.deps.start = ({ line, operationId }) => {
+    starts.push({ line, operationId });
+    // The closed entry cannot pass Enter. Swap a refusal canary into the
+    // authored prefix while replay tries the stale selector.
+    if (line === done.line) authored[0].items[0] = starts.length === 2 ? keyboard : prefix;
+  };
+  const result = await runPlan(authored, fake.deps, [], store(dir));
+  assert.equal(result.verdict, 'PASS');
+  assert.equal(result.path, `replay→walk@${done.line}`);
+  assert.deepEqual(
+    starts.map(({ line }) => line),
+    [keyboard.line, done.line, done.line],
+  );
+  assert.equal(starts[1].operationId, starts[2].operationId);
+  assert.deepEqual(fake.actions, ['press @skip', 'press @done']);
+});
+
 test('an edited plan line changes planHash, so the block is walked and rewritten', async () => {
   const dir = root();
   await run(literal, dir);

@@ -1,0 +1,8 @@
+import type { BlockPlatform } from './blocks.js';
+
+export function keyboardEnterRefusal(platform: BlockPlatform | undefined) {
+  return {
+    code: platform === 'ios' ? 'KEYBOARD_PLATFORM_UNSUPPORTED' : 'KEYBOARD_ENTER_UNAVAILABLE',
+    message: "Keyboard Enter and Keyboard Done are unavailable. Tap the app's own submit control.",
+  };
+}

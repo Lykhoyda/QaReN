@@ -149,12 +149,14 @@ import {
   type BlockPlatform,
   type StoredBlock,
   loadBlock,
+  loginStepsAllowed,
   readBlock,
   recipeMarkdown,
   serializeBlock,
   storedFits,
   writeBlock,
 } from './blocks.js';
+import { keyboardEnterRefusal } from './keyboard-enter.js';
 import {
   type Judge,
   type JevCall,
@@ -4578,6 +4580,11 @@ async function walkBlockScoped(
       let targetPending = false;
       let terminalWaitMiss = false;
       resolvedBy = item.source === 'jev' && !replay ? 'jev' : 'exact';
+      if (item.kind === 'keyboard-enter') {
+        assertActive();
+        const refusal = keyboardEnterRefusal(deps.platform);
+        return { ...failed(item, 1, refusal.message, latest, undefined), refusal };
+      }
       if (item.kind === 'fill' && !typed.includes(fillText(item))) typed.push(fillText(item));
       try {
         if (item.kind === 'check') {
@@ -7991,7 +7998,9 @@ function hiddenInPlaceNeed(item: Item, element: Element, screen: Screen): Hidden
 
 // A saved block replayed on its own, as the login recovery does: every target is its stored identity.
 export function loginBlock(slug: string, stored: StoredBlock): Block {
-  const items = stored.steps.map((step, i): Item => {
+  const { steps } = stored;
+  if (!loginStepsAllowed(steps)) throw new Error('a login block cannot contain a keyboard action');
+  const items = steps.map((step, i): Item => {
     const at = { line: i + 1, raw: step.raw, source: 'grammar' as const };
     switch (step.kind) {
       case 'press':

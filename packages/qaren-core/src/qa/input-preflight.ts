@@ -1,5 +1,5 @@
 import { isAbsolute } from 'node:path';
-import { loadBlock, readBlock } from './blocks.js';
+import { loadBlock, loginStepsAllowed, readBlock } from './blocks.js';
 import { collectInputInventory, planDiagnostics, planHash, type RefusedLine } from './plan.js';
 import { RunInputs, withInputs } from './inputs.js';
 import { ObservedPrivacy } from './privacy.js';
@@ -25,7 +25,12 @@ export function eligibleLogin(
 ): LoginSnapshot {
   if (content !== null) {
     const stored = readBlock(content);
-    if ('invalid' in stored || stored.header.appId !== appId || stored.header.platform !== platform)
+    if (
+      'invalid' in stored ||
+      stored.header.appId !== appId ||
+      stored.header.platform !== platform ||
+      !loginStepsAllowed(stored.steps)
+    )
       content = null;
   }
   return { slug, content };
