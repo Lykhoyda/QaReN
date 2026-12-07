@@ -406,7 +406,9 @@ bash scripts/ensure-qaren.sh --print-bin
 
 `--install` verifies the tarball's SHA-256 and byte length against the plugin's
 [`runner-manifest.json`](../qaren-plugin/runner-manifest.json) before installing
-under `$QAREN_HOME/runtime/<version>/`. `--install --from-file <tarball>` uses a
+under `$QAREN_HOME/runtime/<version>/`. The tarball carries the release's
+Android runner APKs, which provisioning verifies again before each install (see
+[Android runner provisioning](#android-runner-provisioning)). `--install --from-file <tarball>` uses a
 local asset with the same verification. Re-run `--install` to recover an
 interrupted installation. The installed binary discovers its adjacent runtime;
 it does not require the source checkout's `dist/` or `QAREN_RUNTIME` override.
@@ -455,7 +457,8 @@ installs in two homes still refuse each other's simulators.
 `scripts/install-qaren-from-source.sh` and `qaren update` name a source build
 `<plugin version>-dev.<12-character commit>`. It installs into its own runtime
 directory beside any release, never matches a published runner manifest (its runners
-build from the shipped source) and `qaren --version` prints that version. A build
+build from the shipped source; the installer packs it with `--local-android-runner`)
+and `qaren --version` prints that version. A build
 from a checkout with local changes takes its HEAD's version and replaces that build.
 
 To keep a source build fully apart from a release install, give it its own home and
@@ -815,11 +818,21 @@ required to release the lease.
 
 A walk that never started a runner reads as `absent`; a run that never reached
 the walk needs no runner release. On a phone, once that leg proves the runner
-stopped, the `android_runner_packages` leg uninstalls both runner packages and
-proves them absent with `pm list packages` (they are QaReN's own and hold no
-user data; emulators keep them), then `usb_device_claim` releases the claim.
-An unproven leg keeps the claim and the lease, so a later
-`qaren cleanup <run-id>` can finish. Cleanup preserves the adb server, installed
+stopped, the `android_runner_packages` leg decides what happens to the two runner
+packages (they are QaReN's own and hold no user data; emulators keep them). After
+a passing, uncancelled walk whose cleanup legs are all clean so far, it reads both
+exact packages with `pm list packages`; when both are installed it records them
+as kept in the run record before any claim or lease is released and reports
+`kept`, so the next run can reuse the pair. A failed, refused or cancelled run, a
+held or retained lease, an unclean leg, a missing package or a disposition that
+cannot be saved instead uninstalls both packages and proves them absent;
+cancellation is read again after that package read, just before the disposition
+is saved, and a signal after the save leaves the kept pair in place. Then
+`usb_device_claim` releases the claim. An unproven leg keeps the claim and the
+lease, so a later `qaren cleanup <run-id>` can finish; for a kept pair that retry
+reports `kept` again and releases only what is left, without uninstalling.
+`qaren cleanup --remove-runner --device <serial>` removes a kept pair on demand;
+see [Android runner provisioning](#android-runner-provisioning). Cleanup preserves the adb server, installed
 app and running device: `--remove-app` on a borrowed Android device refuses
 `APP_REMOVAL_NOT_CONFIRMED` (uninstall the app yourself), and `qaren status`
 probes the device only through the borrowed adb server, rechecking compatibility
@@ -1052,14 +1065,43 @@ starts and the outcome when it ends.
 
 ### Android runner provisioning
 
-The Android runner uses the runtime's shipped source; no published runner APK
-is downloaded or installed. Before starting instrumentation, provisioning asks
-Gradle to refresh the main and test APKs from the shipped source, then compares
-their SHA-256 hashes with both installed packages. It reuses only a matching
-pair; a mismatch or unreadable installed identity reinstalls both expected APKs.
-Package versions and the launch-supplied runner version do not prove freshness.
-Provisioning requires the Android SDK and a JDK on PATH; unchanged source uses
-Gradle's incremental build.
+An installed release runtime carries the runner's two APKs in
+`runtime/android-runner-apks/`, and its `runner-manifest.json` records their
+SHA-256 hashes and byte lengths (`androidRunnerMode: embedded`). Before starting
+instrumentation, provisioning checks that both files are regular files of the
+recorded length and hash, and checks again after reading them. A missing,
+linked, resized or changed APK, or a manifest that does not name exactly the two
+APKs for this runtime's version, refuses `DEVICE_UNAVAILABLE` with `subreason:
+runner-artifact-unavailable` before anything is installed. That runtime never
+falls back to building the runner; reinstall the release, or extract the
+verified tarball again into a new directory. Do not edit the APKs or their
+recorded hashes.
+
+A source build (`<version>-dev.<commit>`, packed with `--local-android-runner`)
+and a source checkout build the runner from the shipped source instead: Gradle
+refreshes the main and test APKs, which needs the Android SDK and a JDK on PATH;
+unchanged source uses Gradle's incremental build. A release version cannot be
+packed that way.
+
+Either way, provisioning then compares the APKs' SHA-256 hashes with both
+installed packages. It reuses only a matching pair; a mismatch or unreadable
+installed identity reinstalls both expected APKs. Package versions and the
+launch-supplied runner version do not prove freshness.
+
+A phone keeps the stopped runner pair after a passing run (see
+[Android cleanup](#check-a-plan)), so the next run on that phone with the same
+runtime reuses it without installing. To remove the pair, run
+`qaren cleanup --remove-runner --device <serial> [--json]`. It borrows the phone
+like a check, takes the same device lease and `usb-<serial>` claim before it
+touches anything, stops only `dev.lykhoyda.qaren.androidrunner` and
+`dev.lykhoyda.qaren.androidrunner.test` with read-back, uninstalls exactly those two
+and proves them absent, then releases the claim and the lease. It refuses an
+emulator serial, a held lease (`DEVICE_BUSY`) or a claim held elsewhere
+(`DEVICE_CLAIM_CONTENDED`) without stopping or uninstalling anything. It never
+touches the app under test, device settings or the adb server, apart from
+starting one when none runs, as a check does. Its receipt names a
+`remove-runner-<time>` run id; when a leg stays unproven, it keeps the claim and
+the lease and `qaren cleanup <run-id>` finishes the removal.
 
 The runner apps are `dev.lykhoyda.qaren.androidrunner` (QaReN Android Runner)
 and `dev.lykhoyda.qaren.androidrunner.test` (QaReN Android Runner Tests).
@@ -1121,9 +1163,9 @@ must succeed before app reset.
 
 On a device with Google Play, Android hands every `adb install` to Google Play
 Protect's verifier and `adb install` waits for its answer. When Play Protect
-asks to send an app for a security check while QaReN installs its runner (a
-phone keeps no QaReN app behind, so this install happens on every phone run),
-QaReN answers the prompt itself. It reads only the focused window over adb;
+asks to send an app for a security check while QaReN installs its runner (on a
+phone this happens on the first run, and again after a run that did not keep the
+runner pair), QaReN answers the prompt itself. It reads only the focused window over adb;
 when that window is the Play Store's `PlayProtectDialogsActivity`, it reads the
 prompt's controls with `uiautomator dump` and presses "Don't send" once, only
 when exactly one control carries that label and a send control sits beside it.
@@ -6667,6 +6709,7 @@ qaren status  <run-id> [--json]
 qaren complete <run-id> <build-log> [--json]   # cooperative handoff only
 qaren cleanup <run-id> [--json]
 qaren cleanup <run-id> [--json] --remove-app --confirm-remove-app <run-id>/<remote-serial>/<app-id>
+qaren cleanup --remove-runner --device <android-serial> [--json]
 ```
 
 Every syntactically valid preparation invocation writes exactly one `qaren/1` JSON
@@ -6680,7 +6723,9 @@ evidence).
 
 `--remove-app` and `--confirm-remove-app` must be supplied together and only
 on `cleanup`; a missing flag or confirmation value, or use on another verb,
-is a usage error (exit `2`, no receipt).
+is a usage error (exit `2`, no receipt). `--remove-runner` needs `--device` and
+takes no run id, `--deps-cache` or app removal; see
+[Android runner provisioning](#android-runner-provisioning).
 
 `status`, `cleanup` and `complete` load the host-level run record described
 under [iOS admission and cleanup](#ios-admission-and-cleanup). `--dry-run` on `prepare`

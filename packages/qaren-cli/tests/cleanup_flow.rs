@@ -3007,6 +3007,40 @@ fn android_phone_cleanup_removes_its_runner_apps_and_releases_the_claim_before_t
 }
 
 #[test]
+fn a_kept_runner_pair_is_never_uninstalled_by_a_retry_that_releases_only_the_claim_and_lease() {
+    for case in ["claim release pending", "completion saved"] {
+        let repo = common::temp_repo();
+        let mut record = phone_record(&repo);
+        record.resources.android_runner_packages_kept = true;
+        record.resources.android_cleanup_complete = case == "completion saved";
+        let lease = record.resources.lease.as_ref().unwrap().lock_dir.clone();
+        let claim = record.resources.usb_device.as_ref().unwrap().lock_dir.clone();
+        record.save(&repo).unwrap();
+        let mut mock = borrowed_mock();
+        if case == "claim release pending" {
+            script_phone_reverse_and_stopped_runner(&mut mock);
+        }
+
+        let receipt = cleanup(&mut mock, &repo, "borrowed-run");
+
+        assert_eq!(receipt.result, ReceiptResult::Cleaned, "{case}: {:?}", receipt.cleanup);
+        if case == "claim release pending" {
+            assert_eq!(receipt.cleanup["android_runner_packages"], "kept", "{case}");
+        } else {
+            assert!(adb_commands(&mock).is_empty(), "{case}: {:?}", adb_commands(&mock));
+        }
+        assert_eq!(receipt.cleanup["usb_device_claim"], "removed", "{case}");
+        assert_eq!(receipt.cleanup["device_lease"], "removed", "{case}");
+        assert!(!claim.exists() && !lease.exists(), "{case}");
+        assert!(
+            adb_commands(&mock).iter().all(|c| !c.contains("uninstall") && !c.contains("pm list")),
+            "{case}"
+        );
+        assert_eq!(mock.remaining(), 0, "{case}");
+    }
+}
+
+#[test]
 fn android_phone_cleanup_keeps_claim_and_lease_while_a_runner_app_remains_or_no_server_answers() {
     let repo = common::temp_repo();
     let record = phone_record(&repo);

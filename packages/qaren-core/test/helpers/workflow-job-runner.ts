@@ -276,6 +276,16 @@ export type GhWorkflowRun = {
   conclusion: string | null;
   html_url: string;
 };
+export type GhDispatchedRun = {
+  id: number;
+  path: string;
+  head_branch: string;
+  head_sha: string;
+  event: string;
+  status: string;
+  conclusion: string | null;
+};
+export type GhArtifact = { id: number; name: string; expired: boolean; created_at: string };
 // What CI does when the stub opens a pull request: parked for approval when
 // `gh pr create` ran with `workflowToken`, a run that reports `checks` when it
 // ran with `appToken`, refused for any other credential.
@@ -286,6 +296,10 @@ export type GhState = {
   checks: Record<string, GhCheckRun[]>;
   // ci.yml runs per head commit, in creation order.
   runs: Record<string, GhWorkflowRun[]>;
+  // Runs of other workflows by workflow file, in creation order.
+  workflowRuns?: Record<string, GhDispatchedRun[]>;
+  // Artifacts by run id.
+  artifacts?: Record<string, GhArtifact[]>;
   ciOnOpen?: GhCiOnOpen;
   // Per head commit: the parked run is approved after `reads` more check-list
   // reads and CI then reports `checks`.
@@ -306,6 +320,8 @@ export type GhSeed = {
   prs?: GhPullRequest[];
   nextPr?: number;
   gitDir?: string;
+  workflowRuns?: Record<string, GhDispatchedRun[]>;
+  artifacts?: Record<string, GhArtifact[]>;
 };
 
 export function installGhStub(root: string, seed: GhSeed = {}): GhStub {
@@ -320,6 +336,8 @@ export function installGhStub(root: string, seed: GhSeed = {}): GhStub {
     tags: seed.tags ?? {},
     checks: seed.checks ?? {},
     runs: {},
+    workflowRuns: seed.workflowRuns,
+    artifacts: seed.artifacts,
     prs: seed.prs ?? [],
     nextPr: seed.nextPr ?? 1,
   };

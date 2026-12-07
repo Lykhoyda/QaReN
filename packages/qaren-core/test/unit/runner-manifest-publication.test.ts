@@ -44,6 +44,7 @@ import {
   runJobSteps,
   shellCommands,
   type GhCheckRun,
+  type GhDispatchedRun,
   type GhPullRequest,
   type GhSeedRelease,
   type GhState,
@@ -52,6 +53,7 @@ import {
   type Workflow,
   type WorkflowStep,
 } from '../helpers/workflow-job-runner.ts';
+import { writeSidecar } from '../../../../scripts/android-runner-handoff.ts';
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
 const release = loadWorkflow(join(repoRoot, '.github', 'workflows', 'release.yml'));
@@ -3224,13 +3226,415 @@ test('the producer refuses anything but a full candidate SHA before checking out
         workflow: artifacts,
         jobId,
         cwd: repoRoot,
-        ctx: { 'inputs.ref': ref },
+        ctx: {
+          'inputs.ref': ref,
+          'inputs.android-candidate-run-id': '',
+          'inputs.android-candidate-artifact-id': '',
+          'inputs.android-candidate-commit': '',
+        },
         env: {},
         only: ['Refuse anything but a full candidate SHA'],
       });
       assert.equal(run.ok, ok, `${jobId} ref='${ref}'`);
     }
   }
+  for (const [run, artifact, commit, ok] of [
+    ['', '', '', true],
+    ['123', '456', SHA_B, true],
+    ['123', '', SHA_B, false],
+    ['', '456', SHA_B, false],
+    ['123', '456', '', false],
+    ['', '', SHA_B, false],
+    ['123', '456', SHA_B.slice(0, 12), false],
+    ['123', '456', 'develop', false],
+    ['123', '456', SHA_B.toUpperCase(), false],
+    ['latest', '456', SHA_B, false],
+    ['123', '45 6', SHA_B, false],
+  ] as const) {
+    const result = runJobSteps({
+      workflow: artifacts,
+      jobId: 'build-android',
+      cwd: repoRoot,
+      ctx: {
+        'inputs.ref': SHA_A,
+        'inputs.android-candidate-run-id': run,
+        'inputs.android-candidate-artifact-id': artifact,
+        'inputs.android-candidate-commit': commit,
+      },
+      env: {},
+      only: ['Refuse anything but a full candidate SHA'],
+    });
+    assert.equal(result.ok, ok, `candidate run='${run}' artifact='${artifact}' commit='${commit}'`);
+  }
+});
+
+// --- the Android runner handoff: candidate promotion and the Android-only consumer ---
+
+const CANDIDATE_VERSION = '2.4.0-dev.0123456789ab';
+const PROMOTE_STEP = "Promote the candidate pair only if it is this tree's exact distribution pair";
+const RUNTIME_MANIFEST_STEP = "Runtime runner manifest from this run's runner zips";
+
+// A git checkout holding the two handoff scripts and an Android runner tree, like the producer's.
+function androidProducerRepo(): {
+  root: string;
+  head: string;
+  tree: string;
+  producer: string;
+  cleanup: () => void;
+} {
+  const root = mkdtempSync(join(tmpdir(), 'android-handoff-repo-'));
+  mkdirSync(join(root, 'scripts'));
+  for (const script of ['android-runner-handoff.ts', 'build-runner-manifest.mts']) {
+    copyFileSync(join(repoRoot, 'scripts', script), join(root, 'scripts', script));
+  }
+  mkdirSync(join(root, '.github', 'workflows'), { recursive: true });
+  copyFileSync(
+    join(repoRoot, '.github', 'workflows', 'runner-artifacts.yml'),
+    join(root, '.github', 'workflows', 'runner-artifacts.yml'),
+  );
+  mkdirSync(join(root, 'packages', 'qaren-android-runner'), { recursive: true });
+  writeFileSync(join(root, 'packages', 'qaren-android-runner', 'build.gradle.kts'), '// runner\n');
+  git(root, 'init', '-q');
+  git(root, 'add', '.');
+  git(root, 'commit', '-q', '-m', 'fixture');
+  return {
+    root,
+    head: git(root, 'rev-parse', 'HEAD').trim(),
+    tree: git(root, 'rev-parse', 'HEAD:packages/qaren-android-runner').trim(),
+    producer: git(root, 'rev-parse', 'HEAD:.github/workflows/runner-artifacts.yml').trim(),
+    cleanup: () => rmSync(root, { recursive: true, force: true }),
+  };
+}
+
+function retainedAndroidPair(
+  dir: string,
+  opts: { runId: string; commit: string; tree: string; producer: string },
+) {
+  mkdirSync(dir, { recursive: true });
+  const zip = join(dir, `qaren-android-runner-${CANDIDATE_VERSION}.zip`);
+  writeFileSync(join(dir, 'app-debug.apk'), 'candidate app');
+  writeFileSync(join(dir, 'app-debug-androidTest.apk'), 'candidate test');
+  execFileSync('zip', [
+    '-q',
+    '-j',
+    zip,
+    join(dir, 'app-debug.apk'),
+    join(dir, 'app-debug-androidTest.apk'),
+  ]);
+  rmSync(join(dir, 'app-debug.apk'));
+  rmSync(join(dir, 'app-debug-androidTest.apk'));
+  const sidecar = writeSidecar({
+    zip,
+    version: CANDIDATE_VERSION,
+    signerSha256: 'c'.repeat(64),
+    ...opts,
+  });
+  writeFileSync(join(dir, 'android-runner-sidecar.json'), JSON.stringify(sidecar));
+  return { zip, sidecar };
+}
+
+test("a release promotes only the named candidate pair built from its own Android tree at its run's head commit, else builds it", () => {
+  const repo = androidProducerRepo();
+  const runnerTemp = mkdtempSync(join(tmpdir(), 'android-handoff-temp-'));
+  try {
+    const promote = (runId: string, commit = SHA_A) =>
+      runJobSteps({
+        workflow: artifacts,
+        jobId: 'build-android',
+        cwd: repo.root,
+        ctx: {
+          'inputs.android-candidate-run-id': runId,
+          'inputs.android-candidate-commit': commit,
+        },
+        env: { RUNNER_TEMP: runnerTemp },
+        only: [PROMOTE_STEP],
+      });
+    const appApk = join(repo.root, artifacts.jobs['build-android'].env!.APP);
+    const testApk = join(repo.root, artifacts.jobs['build-android'].env!.TEST);
+    const candidate = join(runnerTemp, 'candidate');
+    const notPromoted = (run: ReturnType<typeof promote>, why: string) => {
+      assert.ok(run.ok, run.failed?.stderr);
+      assert.equal(run.outputs.promote['promoted-from'], undefined, why);
+      assert.match(stepStdout(run, PROMOTE_STEP), /building the release pair/, why);
+      assert.equal(existsSync(appApk), false, why);
+    };
+
+    retainedAndroidPair(candidate, {
+      runId: '777',
+      commit: SHA_A,
+      tree: 'f'.repeat(40),
+      producer: repo.producer,
+    });
+    notPromoted(promote('777'), 'another tree is never promoted');
+
+    rmSync(candidate, { recursive: true, force: true });
+    retainedAndroidPair(candidate, {
+      runId: '777',
+      commit: SHA_A,
+      tree: repo.tree,
+      producer: 'e'.repeat(40),
+    });
+    notPromoted(promote('777'), 'another producer workflow is never promoted');
+
+    rmSync(candidate, { recursive: true, force: true });
+    retainedAndroidPair(candidate, {
+      runId: '777',
+      commit: SHA_A,
+      tree: repo.tree,
+      producer: repo.producer,
+    });
+    notPromoted(promote('778'), 'another run is never promoted');
+    notPromoted(
+      promote('777', SHA_B),
+      "a pair whose recorded source commit is not the run's head commit is never promoted",
+    );
+
+    const run = promote('777');
+    assert.ok(run.ok, run.failed?.stderr);
+    assert.equal(run.outputs.promote['promoted-from'], '777');
+    assert.equal(readFileSync(appApk, 'utf8'), 'candidate app');
+    assert.equal(readFileSync(testApk, 'utf8'), 'candidate test');
+
+    rmSync(join(candidate, 'android-runner-sidecar.json'));
+    rmSync(appApk);
+    notPromoted(promote('777'), 'no sidecar, no promotion');
+  } finally {
+    repo.cleanup();
+    rmSync(runnerTemp, { recursive: true, force: true });
+  }
+});
+
+test("an Android-only candidate's tarball manifest names this run's verified Android pair and no iOS runner", () => {
+  const repo = androidProducerRepo();
+  const runnerTemp = mkdtempSync(join(tmpdir(), 'android-handoff-temp-'));
+  try {
+    const { sidecar } = retainedAndroidPair(join(repo.root, 'handoff'), {
+      runId: '4242',
+      commit: repo.head,
+      tree: repo.tree,
+      producer: repo.producer,
+    });
+    const consume = (runId: string, tree = repo.tree) =>
+      runJobSteps({
+        workflow: artifacts,
+        jobId: 'build-qaren',
+        cwd: repo.root,
+        ctx: {
+          'inputs.version': CANDIDATE_VERSION,
+          'inputs.ref': repo.head,
+          'inputs.include-ios': 'false',
+          'github.run_id': runId,
+          'needs.build-ios.outputs.sha256': '',
+          'needs.build-ios.outputs.bytes': '',
+          'needs.build-android.outputs.sha256': sidecar.zip.sha256,
+          'needs.build-android.outputs.bytes': String(sidecar.zip.bytes),
+          'needs.build-android.outputs.tree': tree,
+        },
+        env: { RUNNER_TEMP: runnerTemp },
+        only: [RUNTIME_MANIFEST_STEP],
+      });
+    assert.equal(consume('4243').ok, false, "another run's sidecar is refused");
+    assert.equal(consume('4242', 'f'.repeat(40)).ok, false, 'another tree is refused');
+    const run = consume('4242');
+    assert.ok(run.ok, run.failed?.stderr);
+    const manifest = JSON.parse(
+      readFileSync(join(runnerTemp, 'runtime-runner-manifest.json'), 'utf8'),
+    );
+    assert.deepEqual(manifest, {
+      version: CANDIDATE_VERSION,
+      assets: { ios: [], android: [sidecar.zip] },
+    });
+  } finally {
+    repo.cleanup();
+    rmSync(runnerTemp, { recursive: true, force: true });
+  }
+});
+
+const CANDIDATE_SEARCH_STEP =
+  "Find a retained Android runner candidate built from the candidate's runner tree";
+
+test("a release picks the newest unexpired develop-push attempt for its pinned commit's runner tree, or none", () => {
+  const repo = androidProducerRepo();
+  const root = mkdtempSync(join(tmpdir(), 'android-candidate-search-'));
+  const attempt = (n: number) => `qaren-android-runner-tree-${repo.tree}-attempt-${n}`;
+  // A run of the candidate workflow as the REST API reports it: by default a successful develop push.
+  const pushed = (id: number, overrides: Partial<GhDispatchedRun> = {}): GhDispatchedRun => ({
+    id,
+    path: '.github/workflows/android-runner-candidate.yml',
+    head_branch: 'develop',
+    head_sha: `${String(id).padStart(3, '0')}${'d'.repeat(37)}`,
+    event: 'push',
+    status: 'completed',
+    conclusion: 'success',
+    ...overrides,
+  });
+  const artifact = (id: number, name: string, created_at: string, expired = false) => ({
+    id,
+    name,
+    expired,
+    created_at,
+  });
+  const search = (runIds: number[]) => {
+    const all = [
+      pushed(100),
+      pushed(101),
+      pushed(102),
+      pushed(103, { conclusion: 'failure' }),
+      pushed(104, { head_branch: 'feature' }),
+      pushed(105, { event: 'workflow_dispatch' }),
+    ];
+    const gh = installGhStub(join(root, String(runIds.join('-'))), {
+      workflowRuns: {
+        'android-runner-candidate.yml': all.filter((run) => runIds.includes(run.id)),
+      },
+      artifacts: {
+        '100': [artifact(1001, attempt(1), '2026-12-01T00:00:00Z')],
+        '101': [
+          artifact(1012, attempt(2), '2026-12-02T02:00:00Z'),
+          artifact(1011, attempt(1), '2026-12-02T01:00:00Z'),
+        ],
+        '102': [
+          artifact(1021, attempt(1), '2026-12-03T00:00:00Z', true),
+          artifact(
+            1022,
+            `qaren-android-runner-tree-${'f'.repeat(40)}-attempt-1`,
+            '2026-12-03T01:00:00Z',
+          ),
+        ],
+        '103': [artifact(1031, attempt(1), '2026-12-04T00:00:00Z')],
+        '104': [artifact(1041, attempt(1), '2026-12-05T00:00:00Z')],
+        '105': [artifact(1051, attempt(1), '2026-12-06T00:00:00Z')],
+      },
+    });
+    return runJobSteps({
+      workflow: release,
+      jobId: 'version',
+      cwd: repo.root,
+      ctx: {
+        'secrets.GITHUB_TOKEN': 'stub-token',
+        'github.repository': REPO,
+        'steps.candidate.outputs.sha': repo.head,
+      },
+      env: gh.env,
+      only: [CANDIDATE_SEARCH_STEP],
+    });
+  };
+  try {
+    const found = search([100, 101, 102, 103, 104, 105]);
+    assert.ok(found.ok, found.failed?.stderr);
+    assert.deepEqual(found.outputs['android-candidate'], {
+      'run-id': '101',
+      'artifact-id': '1012',
+      commit: `101${'d'.repeat(37)}`,
+    });
+    const none = search([102, 103, 104, 105]);
+    assert.ok(none.ok, none.failed?.stderr);
+    assert.deepEqual(none.outputs['android-candidate'], {});
+  } finally {
+    repo.cleanup();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a release hands prepare only the exact candidate IDs it found; the candidate workflow is an Android producer of qualifying develop pushes', () => {
+  assert.deepEqual(release.jobs.version.permissions, {
+    contents: 'write',
+    'pull-requests': 'write',
+    actions: 'read',
+  });
+  const search = steps(release, 'version').find((s) => s.id === 'android-candidate');
+  assert.equal(search?.if, 'steps.candidate.outputs.sha');
+  assert.deepEqual((release.jobs.prepare as unknown as { with: Record<string, string> }).with, {
+    ref: '${{ needs.version.outputs.candidate-sha }}',
+    version: '${{ needs.version.outputs.version }}',
+    'android-candidate-run-id': '${{ needs.version.outputs.android-candidate-run-id }}',
+    'android-candidate-artifact-id': '${{ needs.version.outputs.android-candidate-artifact-id }}',
+    'android-candidate-commit': '${{ needs.version.outputs.android-candidate-commit }}',
+  });
+  const candidate = loadWorkflow(
+    join(repoRoot, '.github', 'workflows', 'android-runner-candidate.yml'),
+  );
+  assert.deepEqual((candidate as unknown as { on: unknown }).on, {
+    push: {
+      branches: ['develop'],
+      paths: [
+        'packages/qaren-android-runner/**',
+        '.github/workflows/android-runner-candidate.yml',
+        '.github/workflows/runner-artifacts.yml',
+        'scripts/android-runner-handoff.ts',
+      ],
+    },
+  });
+  assert.deepEqual((candidate as unknown as { permissions: unknown }).permissions, {
+    contents: 'read',
+  });
+  const build = candidate.jobs.build as unknown as {
+    uses: string;
+    permissions: unknown;
+    with: Record<string, unknown>;
+  };
+  assert.equal(build.uses, './.github/workflows/runner-artifacts.yml');
+  assert.deepEqual(build.permissions, { contents: 'read', actions: 'read' });
+  assert.equal(build.with['include-ios'], false);
+  assert.equal(build.with.ref, '${{ github.sha }}');
+  const admit = (ctx: Record<string, string>) =>
+    runJobSteps({
+      workflow: candidate,
+      jobId: 'verify',
+      cwd: repoRoot,
+      ctx: {
+        'github.event_name': 'push',
+        'github.repository': REPO,
+        'github.ref': 'refs/heads/develop',
+        'github.event.deleted': 'false',
+        'github.sha': SHA_A,
+        ...ctx,
+      },
+      env: {},
+      only: ['Refuse anything but a live develop push in this repository'],
+    });
+  const ok = admit({});
+  assert.ok(ok.ok, ok.failed?.stderr);
+  for (const [ctx, why] of [
+    [{ 'github.event_name': 'workflow_dispatch' }, 'a dispatch builds nothing'],
+    [{ 'github.event_name': 'pull_request' }, 'a pull request builds nothing'],
+    [{ 'github.ref': 'refs/heads/main' }, 'a push to main builds nothing'],
+    [{ 'github.ref': 'refs/tags/v2.4.0' }, 'a tag push builds nothing'],
+    [{ 'github.repository': 'someone/fork' }, "a fork's develop builds nothing"],
+    [{ 'github.event.deleted': 'true' }, 'a branch deletion builds nothing'],
+    [{ 'github.sha': SHA_A.slice(0, 12) }, 'only a full commit SHA is built'],
+  ] as const) {
+    assert.equal(admit(ctx).ok, false, why);
+  }
+});
+
+test('the candidate workflow names its build by the release version and the pushed commit it checked out', () => {
+  const candidate = loadWorkflow(
+    join(repoRoot, '.github', 'workflows', 'android-runner-candidate.yml'),
+  );
+  const derive = (sha: string) =>
+    runJobSteps({
+      workflow: candidate,
+      jobId: 'verify',
+      cwd: repoRoot,
+      ctx: { 'github.sha': sha },
+      env: {},
+      only: ['Derive the candidate version from the pushed commit'],
+    });
+  const head = git(repoRoot, 'rev-parse', 'HEAD').trim();
+  const run = derive(head);
+  assert.ok(run.ok, run.failed?.stderr);
+  const release = JSON.parse(
+    readFileSync(
+      join(repoRoot, 'packages', 'qaren-plugin', '.claude-plugin', 'plugin.json'),
+      'utf8',
+    ),
+  ).version;
+  assert.deepEqual(run.outputs.candidate, {
+    version: `${release}-dev.${head.slice(0, 12)}`,
+  });
+  const other = head === SHA_A ? 'b'.repeat(40) : SHA_A;
+  assert.equal(derive(other).ok, false, 'a checkout that is not the pushed commit builds nothing');
 });
 
 // --- structure pinned across both workflows ---
@@ -3265,7 +3669,8 @@ function everyRun(workflow: Workflow): Array<{ jobId: string; step: WorkflowStep
 }
 
 test('the producer is a read-only callable: no release writes, no branch pushes, no persisted credential', () => {
-  assert.deepEqual(artifacts.permissions, { contents: 'read' });
+  // actions: read only lets build-android download a named candidate artifact from another run.
+  assert.deepEqual(artifacts.permissions, { contents: 'read', actions: 'read' });
   // GitHub validates a called workflow's nested-job permissions against the
   // CALLING job at run startup and ignores the nested `if:`, so any job here
   // asking for more than the caller's contents: read rejects every release run.
@@ -3338,7 +3743,7 @@ test('the release transaction is ordered: prepare -> finalize -> validate -> pub
     (release.jobs.prepare as unknown as { uses: string }).uses,
     './.github/workflows/runner-artifacts.yml',
   );
-  assert.deepEqual(release.jobs.prepare.permissions, { contents: 'read' });
+  assert.deepEqual(release.jobs.prepare.permissions, { contents: 'read', actions: 'read' });
   for (const [id, job] of Object.entries(artifacts.jobs)) {
     for (const [scope, level] of Object.entries(job.permissions ?? {})) {
       assert.ok(

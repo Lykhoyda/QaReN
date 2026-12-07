@@ -79,6 +79,7 @@ import {
 import { readProcessBirth } from '../lifecycle/process-birth.js';
 import { openAuthorityStore } from '../util/sqlite-store.js';
 import {
+  ANDROID_RUNNER_ARTIFACT_UNAVAILABLE,
   resolveAndroidInstallAction,
   type AndroidRunnerBuildIdentity,
 } from '../domain/android-runner-build.js';
@@ -255,6 +256,12 @@ let testAuthorityState = false;
 
 export function _setFetchForTest(fn: typeof fetch): void {
   fetchImpl = fn;
+}
+
+// Points the artifact resolver at a fixture installed runtime; undefined restores this module's own.
+let runtimeModuleDirForTest: string | undefined;
+export function _setAndroidRunnerRuntimeForTest(moduleDir: string | undefined): void {
+  runtimeModuleDirForTest = moduleDir;
 }
 
 export function _setAndroidRunnerStateForTest(state: AndroidRunnerState | null): void {
@@ -650,7 +657,11 @@ async function ensureAndroidRunnerInstalled(
     );
   }
 
-  if (!existsSync(GRADLEW)) {
+  const artifacts = resolveAndroidRunnerArtifacts(
+    { appApk: APK_APP, testApk: APK_TEST },
+    runtimeModuleDirForTest,
+  );
+  if (artifacts.provenance === 'build-local' && !existsSync(GRADLEW)) {
     const hint = legacyNativeRunnerDirHint('qaren-android-runner');
     throw new Error(
       `Android runner not found at ${RN_ANDROID_RUNNER_DIR} (no gradlew).${hint ? ` ${hint}` : ''}`,
@@ -681,17 +692,12 @@ async function ensureAndroidRunnerInstalled(
   return withAndroidRunnerApkLock(
     ANDROID_APK_LOCK,
     async () => {
-      const artifacts = resolveAndroidRunnerArtifacts({ appApk: APK_APP, testApk: APK_TEST });
       const provenance = artifactProvenanceToState(artifacts.provenance);
       if (artifacts.note) pendingUpgradeNote = artifacts.note;
 
       // Gradle's incremental build establishes the expected bytes for the current
       // shipped source, even when APKs from an earlier checkout still exist.
-      if (
-        artifacts.provenance === 'build-local' ||
-        !existsSync(artifacts.appApk) ||
-        !existsSync(artifacts.testApk)
-      ) {
+      if (artifacts.provenance === 'build-local') {
         try {
           await execFileAsync(GRADLEW, buildGradleAssembleArgs(), {
             cwd: RN_ANDROID_RUNNER_DIR,
@@ -715,6 +721,15 @@ async function ensureAndroidRunnerInstalled(
         appSha256: createHash('sha256').update(readFileSync(artifacts.appApk)).digest('hex'),
         testSha256: createHash('sha256').update(readFileSync(artifacts.testApk)).digest('hex'),
       };
+      if (
+        artifacts.expectedBuild &&
+        (expectedBuild.appSha256 !== artifacts.expectedBuild.appSha256 ||
+          expectedBuild.testSha256 !== artifacts.expectedBuild.testSha256)
+      ) {
+        throw new Error(
+          `${ANDROID_RUNNER_ARTIFACT_UNAVAILABLE}: this QaReN runtime's packaged Android runner apps changed while it read them; nothing was installed and QaReN does not rebuild them`,
+        );
+      }
       const instrumentationRegistered =
         !opts.forceReinstall && isInstrumentationRegistered(pmOut, INSTRUMENTATION);
       let installedBuild: AndroidRunnerBuildIdentity | undefined;

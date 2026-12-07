@@ -833,6 +833,9 @@ impl Failure {
             // Replacement could not complete; manual removal requires the user's device coordination.
             "RUNNER_INSTALL_BLOCKED" =>
                 "QaReN could not replace its own runner apps on the device (adb's reason is in the detail); only if nothing else is using the device, remove them with `adb -s <serial> uninstall dev.lykhoyda.qaren.androidrunner` and the same for `dev.lykhoyda.qaren.androidrunner.test`, then re-run",
+            // The packaged runner pair is the only one an installed runtime may install.
+            "ANDROID_RUNNER_ARTIFACT_UNAVAILABLE" =>
+                "this QaReN runtime's packaged Android runner apps are missing or changed, and QaReN does not rebuild them; reinstall this QaReN release, or extract the verified tarball again into a new directory, then re-run. Do not edit or replace the APK files or their recorded hashes",
             // The device's own prompt: QaReN answers "Don't send" only; the detail says why it did not.
             "ANDROID_PLAY_PROTECT_PROMPT" =>
                 "QaReN answers the Google Play Protect prompt that holds its runner install with \"Don't send\" only, and the detail says why it did not this time; re-run once; if it refuses again, report the code with the run id. QaReN never sends the app, presses no other control and changes no Play Protect setting",
@@ -881,6 +884,7 @@ impl Failure {
     pub fn core_refusal_subreason(code: &str) -> Option<String> {
         match code {
             "RUNNER_INSTALL_BLOCKED" => Some("runner-install-blocked".to_string()),
+            "ANDROID_RUNNER_ARTIFACT_UNAVAILABLE" => Some("runner-artifact-unavailable".to_string()),
             "ANDROID_PLAY_PROTECT_PROMPT" => Some("play-protect-prompt".to_string()),
             "ANDROID_WALK_PLAY_PROTECT_IN_FRONT" => Some("play-protect-prompt".to_string()),
             "ANDROID_WALK_SYSTEM_DIALOG_IN_FRONT" => Some("system-dialog".to_string()),
