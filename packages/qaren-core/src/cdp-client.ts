@@ -107,6 +107,31 @@ export async function discoverAuthoritativeTarget(
   return { ...result, targets: [target] };
 }
 
+// An authored blur: the send is witnessed, and only a primitive typed Boolean is a reply.
+export interface AuthoredEvaluation {
+  onDispatched(): void;
+}
+
+const ownValue = (record: object, key: string): unknown =>
+  Object.getOwnPropertyDescriptor(record, key)?.value;
+
+// The RemoteObject is validated before its value is read: own type 'boolean', own Boolean value,
+// an optional matching description, and nothing else.
+export function typedBoolean(reply: unknown): boolean | undefined {
+  if (!reply || typeof reply !== 'object' || Array.isArray(reply)) return undefined;
+  if (Object.keys(reply).some((key) => key !== 'result')) return undefined;
+  const remote = ownValue(reply, 'result');
+  if (!remote || typeof remote !== 'object' || Array.isArray(remote)) return undefined;
+  const keys = Object.keys(remote);
+  if (keys.some((key) => key !== 'type' && key !== 'value' && key !== 'description'))
+    return undefined;
+  const value = ownValue(remote, 'value');
+  if (ownValue(remote, 'type') !== 'boolean' || typeof value !== 'boolean') return undefined;
+  if (Object.hasOwn(remote, 'description') && ownValue(remote, 'description') !== String(value))
+    return undefined;
+  return value;
+}
+
 export class CDPClient {
   private ws: WebSocket | null = null;
   private msgId = 0;
@@ -400,7 +425,11 @@ export class CDPClient {
 
   async withPrivateHelperWorld<T>(
     operation: (
-      evaluate: (expression: string, timeoutMs: number) => Promise<unknown>,
+      evaluate: (
+        expression: string,
+        timeoutMs: number,
+        authored?: AuthoredEvaluation,
+      ) => Promise<unknown>,
     ) => Promise<T>,
   ): Promise<T> {
     const token = this._helperToken;
@@ -415,13 +444,17 @@ export class CDPClient {
         throw new Error('Private helper world unavailable');
       }
     };
-    const evaluate = async (expression: string, timeoutMs: number): Promise<unknown> => {
+    const evaluate = async (
+      expression: string,
+      timeoutMs: number,
+      authored?: AuthoredEvaluation,
+    ): Promise<unknown> => {
       try {
         assertCurrent();
         if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
           throw new Error('Private helper world unavailable');
         }
-        const result = await this.evaluateForHelperToken(token, expression, timeoutMs);
+        const result = await this.evaluateForHelperToken(token, expression, timeoutMs, authored);
         assertCurrent();
         if (Object.hasOwn(result, 'error')) throw new Error('Private helper world unavailable');
         return result.value;
@@ -511,6 +544,7 @@ export class CDPClient {
     token: CDPClient['_helperToken'],
     expression: string,
     timeoutMs: number,
+    authored?: AuthoredEvaluation,
   ): Promise<EvaluateResult> {
     if (!this.isHelperTokenCurrent(token)) throw new Error('helper world superseded');
     const params: { expression: string; returnByValue: true; contextId?: number } = {
@@ -518,11 +552,20 @@ export class CDPClient {
       returnByValue: true,
     };
     if (token.contextId !== null) params.contextId = token.contextId;
-    const result = (await this.sendWithTimeout('Runtime.evaluate', params, timeoutMs)) as {
+    const result = (await this.sendWithTimeout(
+      'Runtime.evaluate',
+      params,
+      timeoutMs,
+      authored?.onDispatched,
+    )) as {
       result?: { value?: unknown };
       exceptionDetails?: unknown;
     };
     if (!this.isHelperTokenCurrent(token)) throw new Error('helper world superseded');
+    if (authored) {
+      const value = typedBoolean(result);
+      return value === undefined ? { error: 'helper-world expression failed' } : { value };
+    }
     if (
       !result ||
       typeof result !== 'object' ||

@@ -59,6 +59,7 @@ copy; see the [saved-block contract](https://github.com/Lykhoyda/QaReN/blob/deve
 | Back     | back, go back, navigate back, press back, tap back button               | `Go back`                            |
 | Dialog   | accept, allow, dismiss, deny, decline, cancel with dialog, prompt, alert or permission | `Accept the permission dialog` |
 | Echo     | expect input NAME on screen, expect input NAME on this screen          | `Expect input USERNAME on screen`   |
+| Keyboard | the exact line `Hide the keyboard`, Android only                       | `Hide the keyboard`                  |
 
 For plain-scroll no-op results and when to use `Scroll down until "Settings"`, see the
 [plain scroll contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#occluded-taps-and-focus).
@@ -68,6 +69,11 @@ verification and the `(any method)` and `(always retype)` labels, see the author
 [Fill ladder contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#fill-ladder).
 A dialog step needs exactly one unconditional
 action: `Accept the dialog if it appears` and `Do not dismiss the alert` refuse.
+
+`Hide the keyboard` passes only when two independent reads of the app prove the keyboard is
+gone, and it sends at most one action. For its refusals, iOS behavior and runner
+requirements, see the
+[Hide the keyboard contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#hide-the-keyboard-on-android).
 
 For real-tap verification, including already-selected controls and selection toggles, see the
 [press evidence contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#occluded-taps-and-focus).

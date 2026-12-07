@@ -145,6 +145,29 @@ object QaHierarchy {
     fun normalizeIdentifier(resourceId: String): String =
         resourceId.substringAfter(":id/", resourceId).substringAfterLast("/")
 
+    enum class ImeState(val wire: String) { ABSENT("absent"), SHOWN("shown"), UNKNOWN("unknown") }
+
+    /** The app's one top window when it holds input focus with real bounds; null otherwise. */
+    fun focusedTop(app: Front.App): RawWindow? {
+        val top = app.windows.lastOrNull() ?: return null
+        return top.takeIf { it.focused && !it.bounds.isEmpty && app.windows.count { w -> w.layer == top.layer } == 1 }
+    }
+
+    /**
+     * The input method's state for the app in front, from window metadata alone. Absent needs a readable
+     * inventory, the app alone in front with its focused top window, and no input-method window at all;
+     * an input-method window without real bounds is never read as shown or absent.
+     */
+    fun imeState(windows: List<RawWindow>?, appPackage: String): ImeState {
+        if (windows == null) return ImeState.UNKNOWN
+        val app = front(windows, appPackage) as? Front.App ?: return ImeState.UNKNOWN
+        if (focusedTop(app) == null) return ImeState.UNKNOWN
+        val ime = windows.filter { it.kind == WindowKind.INPUT_METHOD }
+        if (ime.isEmpty()) return ImeState.ABSENT
+        if (ime.any { it.bounds.isEmpty }) return ImeState.UNKNOWN
+        return ImeState.SHOWN
+    }
+
     /** Which windows the snapshot reads, from window metadata alone; null when the app has no window. */
     fun front(windows: List<RawWindow>, appPackage: String): Front? {
         val appWindows = windows

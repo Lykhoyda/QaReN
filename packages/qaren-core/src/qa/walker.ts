@@ -1,5 +1,11 @@
 import { DISPATCH_ACTIONS, DISPATCH_RESULT_CODES } from './diagnostics.js';
 import type { AndroidFailureFront } from './android-front.js';
+import { HIDE_LINE_BUDGET_MS, HIDE_UNCERTAIN } from '../domain/keyboard-hide.js';
+import {
+  type HideObservation,
+  type KeyboardHideAdapter,
+  runKeyboardHideLine,
+} from './keyboard-hide.js';
 import {
   AndroidFrontOperation,
   androidFrontScope,
@@ -382,6 +388,7 @@ export interface WalkerDeps {
     // A wait's remaining time: the capture rejects with CaptureDeadline once it is spent.
     budgetMs?: number;
     pressGuardRead?: true;
+    hideGuardRead?: true;
   }): Promise<Screen>;
   // requireLiveHit: the runner taps only when its live hit read proves the target hittable.
   press(
@@ -455,6 +462,8 @@ export interface WalkerDeps {
     budgetMs: number;
     cut(): AndroidRecoveryCut | undefined;
   }): Promise<AndroidFrontRecovery>;
+  // Android only: authored Hide the keyboard's session adapter.
+  keyboardHide?: KeyboardHideAdapter;
   dialog(action: 'accept' | 'dismiss', context: QaDispatchContext): Promise<ActResult>;
   screenshot(name: string): Promise<string | undefined>;
   comparisonScreenshot?(): Promise<Uint8Array | undefined>;
@@ -1833,6 +1842,114 @@ async function walkBlockScoped(
           ms: deps.now() - preparedAt,
         });
     }
+  };
+  // Authored Hide the keyboard: its own line outcome, never the generic recovery or retry ladder.
+  const hideKeyboard = async (
+    item: Item & { kind: 'keyboard-hide' },
+  ): Promise<WalkOutcome | undefined> => {
+    const deadline = Math.min(
+      deps.now() + HIDE_LINE_BUDGET_MS,
+      itemDeadline ?? Infinity,
+      deps.walkDeadlineMs ?? Infinity,
+    );
+    const hideCapture = async (budgetMs: number): Promise<HideObservation> => {
+      assertActive();
+      const id = ++sequence.observation;
+      latestObservation = id;
+      lineRead = undefined;
+      const startedAt = deps.now();
+      // Hide's proof is native and keyboard state only, so its reads leave the walk's React coverage alone.
+      const screen = await deps.captureScreen({ observation: id, hideGuardRead: true, budgetMs });
+      captured.set(screen, { at: startedAt, id });
+      if (
+        screen.front === 'dev-redbox' ||
+        screen.front === 'dev-menu' ||
+        screen.front === 'dev-fab'
+      )
+        markContinuity(sequence, { signal: 'dev-overlay', line, detail: { front: screen.front } });
+      privacy.observe(screen);
+      recordMediaLatch(privacy, sequence, deps, line);
+      assertActive();
+      const timing = admitObservation(startedAt, deps.now());
+      if (!timing) throw new CaptureDeadline();
+      captured.set(screen, { at: timing.completedAt, id });
+      newest = screen;
+      const observation: Observation = { screen, timing, id, platformPresence: false };
+      lineRead = observation;
+      literalReportRead = screen;
+      return observation;
+    };
+    const result = await runKeyboardHideLine({
+      platform: deps.platform,
+      adapter: deps.keyboardHide,
+      now: deps.now,
+      deadline,
+      assertActive,
+      cancelled: () => deps.cancelled?.() === true,
+      capture: hideCapture,
+      mutate: async (observation, send) => {
+        await mutate(
+          item,
+          observation as Observation,
+          'keyboard-hide',
+          async (context) => {
+            await send(context);
+            return { ok: true, proven: false };
+          },
+          deadline,
+        );
+      },
+      pause,
+      foreignFront: async () =>
+        (await deps.failureFront?.(Math.min(1_000, deadline - deps.now())))?.refusal,
+      devOverlayMessage: sequence.devOverlayAccepted
+        ? DEV_ERROR_RECURRENCE
+        : DEV_ERROR_REFUSALS.NO_SAFE_DISMISS,
+    });
+    if (result.kind === 'pass') {
+      const shot = await shoot(item);
+      emit({
+        ...base(item, 1),
+        ...(shot ? { screenshot: shot } : {}),
+        reason: result.already
+          ? 'Keyboard already hidden'
+          : result.screenChanged
+            ? 'Keyboard hidden; app screen changed'
+            : 'Keyboard hidden',
+        outcome: 'pass',
+      });
+      return undefined;
+    }
+    const captureCode = (result.captureError as { code?: unknown } | undefined)?.code;
+    const captureRefusal =
+      captureCode === 'PRIVATE_INPUT_CAPTURE_UNKNOWN' ||
+      captureCode === 'NATIVE_SNAPSHOT_INCOMPLETE' ||
+      captureCode === 'NATIVE_CAPTURE_UNAVAILABLE'
+        ? captureCode
+        : undefined;
+    if (result.captureError) sequence.captureUnknown = true;
+    const ended = (seen: string, extra: Partial<WalkOutcome> & { subreason?: UncertainReason }) => {
+      const { subreason, ...rest } = extra;
+      emit({ ...base(item, 1), outcome: 'fail', reason: seen });
+      return {
+        block: { key: block.slug, outcome: 'fail', source: 'discovered' },
+        rows,
+        ...(privateFills.length ? { privateFills } : {}),
+        ...(recoveries ? { recoveries } : {}),
+        failure: { step: item.line, seen, ...(subreason ? { subreason } : {}) },
+        ...rest,
+      } satisfies WalkOutcome;
+    };
+    if (result.kind === 'uncertain') {
+      const outcome = ended(HIDE_UNCERTAIN, { subreason: result.reason });
+      return { ...outcome, failure: { ...outcome.failure, cause: 'keyboard_hide' } };
+    }
+    const code = captureRefusal ?? result.code;
+    const message = captureRefusal
+      ? 'The screen could not be read completely for Hide the keyboard; nothing was sent.'
+      : result.message;
+    const outcome = ended(message, { refusal: { code, message } });
+    return { ...outcome, failure: { ...outcome.failure, cause: 'keyboard_hide' } };
   };
   let shots = shotIndex;
   const operationFor = (line: number): number => {
@@ -4648,6 +4765,11 @@ async function walkBlockScoped(
         assertActive();
         const refusal = keyboardEnterRefusal(deps.platform);
         return { ...failed(item, 1, refusal.message, latest, undefined), refusal };
+      }
+      if (item.kind === 'keyboard-hide') {
+        const outcome = await hideKeyboard(item);
+        if (outcome) return outcome;
+        continue items;
       }
       if (item.kind === 'fill' && !typed.includes(fillText(item))) typed.push(fillText(item));
       try {

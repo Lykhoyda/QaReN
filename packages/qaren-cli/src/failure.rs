@@ -219,6 +219,9 @@ pub struct Failure {
     // What ran out when a native build step was stopped for time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<Box<LimitFacts>>,
+    // The walker's typed cause of a failed step; it selects the words of an uncertain outcome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_cause: Option<crate::core::StepCause>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -417,6 +420,22 @@ pub(crate) fn uncertain_words(subreason: &str) -> Option<&'static str> {
         "unknown" => "QaReN recorded no classified reason for the uncertain outcome",
         _ => return None,
     })
+}
+
+// The words for an uncertain step, in Hide the keyboard's own terms when the walker typed it so.
+pub(crate) fn uncertain_words_for(
+    subreason: &str,
+    cause: Option<crate::core::StepCause>,
+) -> Option<&'static str> {
+    if cause == Some(crate::core::StepCause::KeyboardHide) {
+        return Some(match subreason {
+            "keyboard-visible" => "Hide the keyboard may have acted, and the keyboard was still shown afterwards",
+            "deadline-expired" => "Hide the keyboard may have acted, and the time allowed ran out before the keyboard was proven hidden",
+            "context-unverified" => "Hide the keyboard may have acted, and QaReN could no longer prove the same app in front afterwards",
+            _ => return uncertain_words(subreason),
+        });
+    }
+    uncertain_words(subreason)
 }
 
 impl From<RecoveryReason> for Recovery {
@@ -780,6 +799,7 @@ impl Failure {
             repeat: None,
             recovery: None,
             limit: None,
+            step_cause: None,
         }
     }
 
@@ -861,7 +881,24 @@ impl Failure {
                 "re-run once; if it repeats, report the code with the run id: QaReN's runner could not read the installed app",
             "NATIVE_SNAPSHOT_INCOMPLETE" =>
                 "QaReN could not prove it read the whole screen. Report the run id with the available snapshot detail.",
+            // Authored Hide the keyboard: each refusal is decided before anything was sent.
+            "KEYBOARD_RUNNER_PAIR_REQUIRED" =>
+                "Hide the keyboard needs the QaReN Android runner apps that ship with this QaReN version; an older or different runner pair is never used for it. Install this QaReN release's own runner apps on the device, then re-run.",
+            "KEYBOARD_HIDE_UNAVAILABLE" =>
+                "Nothing was sent. Make sure the app under test is in front with its keyboard open and nothing above it, then re-run. If it repeats, tap a control in the app that closes the keyboard.",
             _ => "resolve the refusal, then re-run",
+        }
+    }
+
+    // A Hide the keyboard line's refusal, chosen by the walker's typed step cause: these codes are
+    // shared with other steps, whose own advice stays as it is.
+    pub fn keyboard_hide_refusal_next_action(code: &str, message: &str) -> &'static str {
+        match code {
+            "KEYBOARD_PLATFORM_UNSUPPORTED" =>
+                "Hide the keyboard runs on Android only. On iOS, tap a control in the app that closes the keyboard.",
+            "ACTION_CONTEXT_CHANGED" =>
+                "Nothing was sent. Bring the app under test to the front on the same device, then re-run.",
+            _ => Self::core_refusal_next_action_for(code, message),
         }
     }
 
@@ -1076,6 +1113,43 @@ mod log_pointer_tests {
         assert!(json["log"].get("bytes").is_none(), "{json}");
         assert_eq!(json["log"]["file"], missing.display().to_string());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod keyboard_hide_next_action_tests {
+    use super::*;
+
+    #[test]
+    fn keyboard_hide_refusals_name_their_own_next_action() {
+        for code in ["KEYBOARD_RUNNER_PAIR_REQUIRED", "KEYBOARD_HIDE_UNAVAILABLE"] {
+            let next = Failure::core_refusal_next_action(code);
+            assert_ne!(next, Failure::core_refusal_next_action("UNLISTED_CODE"), "{code}");
+            assert_eq!(Failure::core_refusal_next_action_for(code, "any detail"), next);
+            assert_eq!(Failure::keyboard_hide_refusal_next_action(code, "any detail"), next);
+            assert_eq!(Failure::core_refusal_subreason(code), None);
+        }
+        assert!(Failure::core_refusal_next_action("KEYBOARD_RUNNER_PAIR_REQUIRED")
+            .contains("runner apps that ship with this QaReN version"));
+        // Shared codes keep their own advice everywhere else; only a typed Hide line names Hide.
+        assert_eq!(
+            Failure::core_refusal_next_action("KEYBOARD_PLATFORM_UNSUPPORTED"),
+            "Tap the app's own submit control."
+        );
+        assert_eq!(
+            Failure::core_refusal_next_action("ACTION_CONTEXT_CHANGED"),
+            Failure::core_refusal_next_action("UNLISTED_CODE")
+        );
+        assert!(
+            Failure::keyboard_hide_refusal_next_action("KEYBOARD_PLATFORM_UNSUPPORTED", "x")
+                .contains("Android only")
+        );
+        assert!(Failure::keyboard_hide_refusal_next_action("ACTION_CONTEXT_CHANGED", "x")
+            .starts_with("Nothing was sent."));
+        assert_eq!(
+            Failure::keyboard_hide_refusal_next_action("DEV_REDBOX_NO_SAFE_DISMISS", "x"),
+            Failure::core_refusal_next_action("DEV_REDBOX_NO_SAFE_DISMISS")
+        );
     }
 }
 

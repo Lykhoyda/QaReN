@@ -24,6 +24,7 @@ export type Step =
   | { kind: 'wait'; target: Target; precondition?: true }
   | { kind: 'back' }
   | { kind: 'keyboard-enter' }
+  | { kind: 'keyboard-hide' }
   | { kind: 'dialog'; action: 'accept' | 'dismiss' }
   | { kind: 'echo'; input: string };
 
@@ -135,6 +136,7 @@ export function targetFrom(text: string): Target {
 }
 
 const BACK = /^(?:go|navigate|press|tap)?\s*back(?:\s+(?:button|arrow))?$/i;
+const KEYBOARD_HIDE = /^hide\s+the\s+keyboard$/i;
 const DIALOG =
   /^(accept|allow|dismiss|deny|decline|cancel)\b.*\b(?:dialog|prompt|alert|permissions?)\b/i;
 const SCROLL =
@@ -237,6 +239,7 @@ export function parseStep(rest: string): Grammar {
       : { refuse: 'expect input needs a declared input name and "on screen"' };
   }
   if (BACK.test(rest)) return { kind: 'back' };
+  if (KEYBOARD_HIDE.test(rest.trim())) return { kind: 'keyboard-hide' };
   const dialog = DIALOG.exec(rest);
   if (dialog) return explicitDialog(rest);
   const scroll = SCROLL.exec(rest);

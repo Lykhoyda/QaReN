@@ -86,6 +86,7 @@ class CommandDispatcher(
             "snapshot", "tap", "press", "type", "fill", "verifyInput", "drag", "swipe",
             "scroll", "screenshot", "back", "dismissKeyboard", "keyboard", "longPress",
             "pinch", "findText", "isWindowUpdating", "status", "systemAlertTap", PlayProtectPrompt.COMMAND,
+            KeyboardHidePolicy.STATE_COMMAND, KeyboardHidePolicy.HIDE_COMMAND,
         )
 
         private val INPUT_COMMANDS = setOf(
@@ -159,7 +160,12 @@ class CommandDispatcher(
         }
         if (cmd.optBoolean("qaReadOnly", false)) {
             val front = appPackage
-                ?.takeIf { command in setOf("snapshot", "verifyInput", "isWindowUpdating", "findText", "screenshot", "status") }
+                ?.takeIf {
+                    command in setOf(
+                        "snapshot", "verifyInput", "isWindowUpdating", "findText", "screenshot", "status",
+                        KeyboardHidePolicy.STATE_COMMAND,
+                    )
+                }
                 ?.let { QaHierarchy.front(liveWindows(), it) }
                 ?: return error("ACTION_CONTEXT_CHANGED", "QA read requires the unchanged foreground target; no recovery attempted")
             if (edgeApp != null && front is QaHierarchy.Front.Alert && front.window.packageName == PlayProtectPrompt.OWNER) {
@@ -177,9 +183,16 @@ class CommandDispatcher(
             foreground(appPackage)
         }
 
+        if (command == KeyboardHidePolicy.STATE_COMMAND && !cmd.optBoolean("qaReadOnly", false)) {
+            return error("INVALID_ARGUMENT", "qaKeyboardState is a scoped QA read")
+        }
         // GH #581: the recorded type target is only valid until the screen can
         // change under it — any verb other than the type/verify pair drops it.
-        if (command !in setOf("type", "fill", "verifyInput", "snapshot", "status", "isWindowUpdating", "screenshot")) {
+        if (command !in setOf(
+                "type", "fill", "verifyInput", "snapshot", "status", "isWindowUpdating", "screenshot",
+                KeyboardHidePolicy.STATE_COMMAND,
+            )
+        ) {
             recordedTypeTarget = null
         }
 
@@ -211,6 +224,9 @@ class CommandDispatcher(
             "longPress" -> longPress(cmd)
             "pinch" -> pinch(cmd)
             "systemAlertTap" -> systemAlertTap(cmd, appPackage)
+            KeyboardHidePolicy.STATE_COMMAND ->
+                JSONObject().put("imeState", QaHierarchy.imeState(liveWindowsOrNull(), appPackage!!).wire)
+            KeyboardHidePolicy.HIDE_COMMAND -> keyboardHide(cmd, appPackage)
             // GH #444: optString defaults missing text to "" and By.textContains("")
             // matches an arbitrary node — refuse malformed requests instead.
             "findText" -> {
@@ -1073,6 +1089,54 @@ class CommandDispatcher(
             bounds = QaHierarchy.Bounds(bounds.left, bounds.top, bounds.right, bounds.bottom),
             focused = info.isFocused,
         )
+    }
+
+    private fun liveWindowsOrNull(): List<QaHierarchy.RawWindow>? =
+        try {
+            liveWindows()
+        } catch (e: RuntimeException) {
+            null
+        }
+
+    // Authored Hide: every refusal here is before anything acted, and says so.
+    private fun keyboardHide(cmd: JSONObject, appPackage: String?): JSONObject {
+        fun refuse(code: String, message: String): Nothing =
+            throw TypedRunnerException(code, message, MutationDisposition.NONE)
+        if (cmd.has("qaReadOnly")) refuse("INVALID_ARGUMENT", "Hide the keyboard is not a QA read")
+        val budgetMs = KeyboardHidePolicy.budget(cmd.opt("budgetMs"))
+            ?: refuse("INVALID_ARGUMENT", "Hide the keyboard needs a positive integer budgetMs")
+        val deadline = SystemClock.uptimeMillis() + budgetMs
+        val app = appPackage ?: refuse(KeyboardHidePolicy.CONTEXT_CHANGED, "Hide the keyboard needs the app under test")
+        val windows = liveWindowsOrNull() ?: refuse(KeyboardHidePolicy.UNAVAILABLE, "the window inventory is unreadable")
+        val front = QaHierarchy.front(windows, app) as? QaHierarchy.Front.App
+            ?: refuse(KeyboardHidePolicy.CONTEXT_CHANGED, "the app under test is not alone in front")
+        val top = QaHierarchy.focusedTop(front)
+            ?: refuse(KeyboardHidePolicy.CONTEXT_CHANGED, "the app's top window does not hold focus")
+        if (QaHierarchy.imeState(windows, app) != QaHierarchy.ImeState.SHOWN) {
+            refuse(KeyboardHidePolicy.UNAVAILABLE, "the keyboard is not proven shown")
+        }
+        if (!KeyboardHidePolicy.qualified(Build.FINGERPRINT)) {
+            refuse(KeyboardHidePolicy.UNAVAILABLE, "this device build is not qualified for Hide the keyboard")
+        }
+        val info = instrumentation.uiAutomation.windows.firstOrNull { it.id == top.id }
+            ?: refuse(KeyboardHidePolicy.CONTEXT_CHANGED, "the app's top window changed")
+        val root = info.root ?: refuse(KeyboardHidePolicy.UNAVAILABLE, "the app's top window is unreadable")
+        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        try {
+            if (focused == null || !focused.isEditable || focused.packageName?.toString() != app) {
+                refuse(KeyboardHidePolicy.UNAVAILABLE, "no single focused text input of the app")
+            }
+            if (!focused.refresh() || !focused.isFocused || SystemClock.uptimeMillis() >= deadline) {
+                refuse(KeyboardHidePolicy.UNAVAILABLE, "the focused text input changed before Hide")
+            }
+            focused.performAction(AccessibilityNodeInfo.ACTION_CLEAR_FOCUS)
+        } finally {
+            @Suppress("DEPRECATION")
+            focused?.recycle()
+            @Suppress("DEPRECATION")
+            root.recycle()
+        }
+        return JSONObject().put("imeState", QaHierarchy.imeState(liveWindowsOrNull(), app).wire)
     }
 
     private fun liveWindows(): List<QaHierarchy.RawWindow> =

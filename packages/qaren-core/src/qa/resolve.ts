@@ -478,7 +478,8 @@ export function stepTarget(step: Step): Target | undefined {
   return step.kind === 'back' ||
     step.kind === 'dialog' ||
     step.kind === 'echo' ||
-    step.kind === 'keyboard-enter'
+    step.kind === 'keyboard-enter' ||
+    step.kind === 'keyboard-hide'
     ? undefined
     : step.kind === 'scroll'
       ? step.until

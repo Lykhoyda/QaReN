@@ -651,6 +651,7 @@ fn clean(value: &Value) -> Option<Value> {
                 "dialog",
                 "dismiss-keyboard",
                 "blur",
+                "keyboard-hide",
             ]),
             "resultCode" => Some(&[
                 "KEYBOARD_DISMISS_FAILED",
@@ -958,6 +959,7 @@ mod tests {
             "dialog",
             "dismiss-keyboard",
             "blur",
+            "keyboard-hide",
         ] {
             let mut valid = event.clone();
             valid["action"] = action.into();

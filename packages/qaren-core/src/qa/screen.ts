@@ -193,6 +193,10 @@ const localCapabilities = new WeakMap<
   Pick<NonNullable<Element['semantic']>, 'press' | 'fill'>
 >();
 
+export function isKeyboardElement(element: Element): boolean {
+  return keyboards.has(element);
+}
+
 export function localPressCapability(element: Element): EvidenceStatus | undefined {
   return localCapabilities.get(element)?.press;
 }

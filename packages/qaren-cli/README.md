@@ -855,6 +855,42 @@ the alert instead of the last observed screen text, and its suggestion and
 and the target is visible. A [repeat](#plan-checks-and-screen-evidence) appends
 the earlier run after that sentence.
 
+### Hide the keyboard on Android
+
+The plan line `Hide the keyboard` is matched exactly; no other wording and no
+[Jev](#check-a-plan) reading becomes this step. It runs on Android only. On
+iOS the line refuses with `KEYBOARD_PLATFORM_UNSUPPORTED` when it is reached,
+before anything is read or sent. Unlike `Keyboard Enter`, it is not refused at
+preflight, so device selection and earlier steps run first.
+
+When the plan holds the line, `check` admits the feature once the session has
+opened and before the first step runs, and again when the line starts.
+Admission needs the QaReN Android runner apps that ship with this QaReN
+version. An older or different runner pair refuses with
+`KEYBOARD_RUNNER_PAIR_REQUIRED`, and QaReN never uses it for this line.
+
+Each read on the line is a pair: the app's process, one complete screen read,
+a separate read-only keyboard read, then the app's process again. Both process
+readings must be the same app process. If the first pair proves the keyboard
+is already hidden, a second pair must agree, and the step passes as `Keyboard
+already hidden` with nothing sent. Otherwise QaReN sends at most one action: a
+blur of the focused input in a development build, or the runner's native clear
+of focus. The native route ships disabled, so on a device it refuses before
+acting. The step passes only when a later pair proves the keyboard is gone.
+The row then reads `Keyboard hidden`, or `Keyboard hidden; app screen changed`
+when the app's own elements differ. No Back, Escape, tap or submit is ever
+sent, and nothing is sent twice.
+
+Before anything is sent, a problem refuses with a typed code and exit 4:
+`KEYBOARD_HIDE_UNAVAILABLE`, `ACTION_CONTEXT_CHANGED` when the app is not
+proven in front in the same process, the usual screen-read codes, or the
+development-overlay refusal. After an action may have been sent, a failure is
+`PLAN_STEP_FAILED` with `ACTION_OUTCOME_UNCERTAIN` and one of the subreasons
+`keyboard-visible`, `deadline-expired` or `context-unverified`. A run that is
+cancelled still ends as `RUN_CANCELLED`. A saved block stores the line with
+the comment `# qaren: keyboard-hide` and replays it only on Android. A
+[login block](#saved-blocks) never holds it.
+
 ### Test an installed release build
 
 ```sh
