@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { readBlock, serializeBlock, storedFits, storedMatches } from '../../../dist/qa/blocks.js';
-import { eligibleLogin } from '../../../dist/qa/input-preflight.js';
+import { eligibleLogin, parseInputPreflight } from '../../../dist/qa/input-preflight.js';
 import {
   type Block,
   parsePlan,
@@ -225,3 +225,108 @@ for (const [platform, expected] of [
     }
   });
 }
+
+const refusals = {
+  android: 'KEYBOARD_ENTER_UNAVAILABLE',
+  ios: 'KEYBOARD_PLATFORM_UNSUPPORTED',
+} as const;
+const refusalMessage =
+  "Keyboard Enter and Keyboard Done are unavailable. Tap the app's own submit control.";
+
+function planPreflight(plan: string, platform: 'android' | 'ios', extra: object = {}) {
+  return {
+    v: 1,
+    phase: 'plan-preflight',
+    plan,
+    platform,
+    appId: android.appId,
+    inputProtocol: 1,
+    inputs: {},
+    ...extra,
+  };
+}
+
+for (const platform of ['android', 'ios'] as const) {
+  for (const spelling of ['Keyboard Enter', 'Keyboard Done']) {
+    test(`plan preflight: ${platform} ${spelling} refuses the whole plan before any device work`, async () => {
+      for (const [plan, extra] of [
+        [`1. ${spelling}`, {}],
+        [`### First\n1. Go back\n2. Tap "Next"\n### Submit\n1. ${spelling}`, {}],
+        [`1. Tap "Next"\n2. ${spelling}\n3. Go back`, { quotedOnly: true }],
+      ] as const) {
+        const result = await parseInputPreflight(planPreflight(plan, platform, extra), noJev());
+        assert.deepEqual(result, {
+          ok: false,
+          code: refusals[platform],
+          message: refusalMessage,
+          jev: { calls: 0, medianMs: 0, inputTokens: 0, callDetails: [] },
+        });
+      }
+    });
+  }
+}
+
+test('plan preflight keeps the Jev accounting of a refused plan that needed the model', async () => {
+  const judge = scriptedJudge(() => ({ preflight: { type: 'noul', noul: 0.99 } }));
+  const result = (await parseInputPreflight(
+    planPreflight('1. Keyboard Done\n✓ the header shows the name', 'android'),
+    judge,
+  )) as { ok: boolean; code: string; jev: { calls: number; callDetails: { scope: string }[] } };
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'KEYBOARD_ENTER_UNAVAILABLE');
+  assert.equal(result.jev.calls, judge.calls.length);
+  assert.equal(result.jev.callDetails[0].scope, 'preflight');
+});
+
+test('plan preflight: malformed, strict-input and model-only refusals keep their precedence', async () => {
+  const unparseable = await parseInputPreflight(
+    planPreflight('1. Keyboard Done\n2. Keyboard Done twice', 'android'),
+    noJev(),
+  );
+  assert.equal((unparseable as { code: string }).code, 'PLAN_UNPARSEABLE');
+  const modelOnly = await parseInputPreflight(
+    planPreflight('1. Keyboard Enter\n2. Visit profile', 'ios', { quotedOnly: true }),
+    noJev(),
+  );
+  assert.equal((modelOnly as { code: string }).code, 'PLAN_UNPARSEABLE');
+  await assert.rejects(
+    parseInputPreflight(
+      planPreflight('1. Fill "pin" with input PIN\n2. Keyboard Done', 'android'),
+      noJev(),
+    ),
+    /runtime inputs are invalid/,
+  );
+  await assert.rejects(
+    parseInputPreflight(
+      { ...planPreflight('1. Keyboard Done', 'ios'), platform: ['ios'] },
+      noJev(),
+    ),
+    /runtime input preflight refused/,
+  );
+  const ordinary = (await parseInputPreflight(
+    planPreflight('1. Fill "pin" with input PIN\n2. Press "Enter"', 'android', {
+      inputs: { PIN: 'ordinary-pin-value' },
+    }),
+    noJev(),
+  )) as { ok: boolean };
+  assert.equal(ordinary.ok, true);
+});
+
+test('stock private preflight exits 4 with the typed refusal and no prepared plan', () => {
+  for (const platform of ['android', 'ios'] as const) {
+    const child = spawnSync(
+      process.execPath,
+      [new URL('../../../dist/qa/walk.js', import.meta.url).pathname, '--preflight-stdin'],
+      {
+        input: `${JSON.stringify(planPreflight('1. Go back\n2. Keyboard Done', platform))}\n`,
+        encoding: 'utf8',
+        env: { PATH: process.env.PATH },
+      },
+    );
+    assert.equal(child.status, 4, child.stderr);
+    const value = JSON.parse(child.stdout);
+    assert.equal(value.code, refusals[platform]);
+    assert.equal(value.message, refusalMessage);
+    assert.ok(!('prepared' in value));
+  }
+});

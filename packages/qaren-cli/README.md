@@ -1195,10 +1195,11 @@ Plans contain a `## QA` section, named `###` blocks, numbered actions and
 [parser](../qaren-core/src/qa/plan.ts) for accepted grammar.
 
 Check recognizes `Keyboard Enter` and `Keyboard Done` as standalone numbered
-steps, ignoring case. A plan containing either step refuses before opening a walk
-session with `KEYBOARD_ENTER_UNAVAILABLE` on Android or
-`KEYBOARD_PLATFORM_UNSUPPORTED` on iOS. Use a Tap on the app's own submit
-control in the plan.
+steps, ignoring case. A plan containing either step refuses at preflight, before
+Check selects, boots, builds or installs anything on a device, with `CORE_REFUSED`
+carrying `KEYBOARD_ENTER_UNAVAILABLE` on Android or
+`KEYBOARD_PLATFORM_UNSUPPORTED` on iOS. No earlier step of the plan runs. Use a
+Tap on the app's own submit control in the plan.
 
 Quoted press and fill targets resolve observed labels or test IDs locally. A Fill also accepts an input's
 React placeholder. For an unnamed positional input on iOS, dispatch uses one additional
