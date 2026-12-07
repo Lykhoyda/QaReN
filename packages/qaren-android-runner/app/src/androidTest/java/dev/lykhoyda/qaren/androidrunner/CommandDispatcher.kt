@@ -2139,7 +2139,12 @@ class CommandDispatcher(
 
     private fun pinch(cmd: JSONObject): JSONObject {
         val scale = cmd.optDouble("scale", 1.0)
-        val root = device.findObject(By.depth(0)) ?: throw IllegalStateException("No root object available for pinch")
+        // Under the input edge the gesture and its guard share the app's own default-display root and the area the pointers touch.
+        val edge = inputEdge.get()
+        val root = device.findObject(edge?.let { By.pkg(it.app).displayId(Display.DEFAULT_DISPLAY).depth(0) } ?: By.depth(0))
+            ?: edge?.let(::edgeBlocked)
+            ?: throw IllegalStateException("No root object available for pinch")
+        root.setGestureMarginPercentage(AndroidInputFront.PINCH_MARGIN)
         // UIAutomator's pinchOpen/pinchClose take a Float ratio (0.0-1.0)
         // representing the percentage of the object's diagonal length.
         // The local `percent` (1-100, derived from `abs(scale - 1.0) * 100`)
@@ -2147,7 +2152,7 @@ class CommandDispatcher(
         val percent = max(1, (abs(scale - 1.0) * 100).roundToInt()).coerceAtMost(100)
         val ratio = percent / 100f
         val area = root.visibleBounds
-        guardTouch(QaHierarchy.Bounds(area.left, area.top, area.right, area.bottom))
+        guardTouch(AndroidInputFront.pinchArea(QaHierarchy.Bounds(area.left, area.top, area.right, area.bottom)))
         if (scale >= 1.0) root.pinchOpen(ratio, 500) else root.pinchClose(ratio, 500)
         return JSONObject().put("scale", scale).put("percent", percent)
     }

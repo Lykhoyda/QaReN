@@ -8,6 +8,7 @@ import android.app.Instrumentation
 import android.app.UiAutomation
 import android.content.Context
 import android.content.Intent
+import android.graphics.Rect
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
@@ -36,10 +37,8 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.IOException
-import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Socket
-import java.net.URL
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
@@ -246,11 +245,18 @@ class PlayProtectDeclineInstrumentedTest {
         val held = showPrompt("stays")
         val reply = AtomicReference<Result<JSONObject>>()
         val call = thread { reply.set(runCatching { first.decline(held) }) }
-        awaitTrue("the decline press") { "decline" in presses() }
+        // A call that ends before its press is the failure, not a press that never appears.
+        awaitTrue("the decline press") {
+            if ("decline" in presses()) return@awaitTrue true
+            reply.get()?.let { throw AssertionError("the decline call ended before its press: $it", it.exceptionOrNull()) }
+            false
+        }
         first.server.stop()
         call.join(15_000)
         assertFalse(call.isAlive)
-        reply.get().getOrNull()?.let { assertEquals("PLAY_PROTECT_NOT_CLOSED", code(it)) }
+        // A complete reply must be the close refusal; otherwise only the torn-down transport may end the call.
+        reply.get().onSuccess { assertEquals("PLAY_PROTECT_NOT_CLOSED", code(it)) }
+            .onFailure { assertTrue("$it", it is IOException) }
         assertRefusesConnections(first.port)
         // Nothing the torn-down run armed fires after its close wait would have ended.
         SystemClock.sleep(PlayProtectDecline.CLOSE_TIMEOUT_MS + 1_000)
@@ -332,7 +338,11 @@ class PlayProtectDeclineInstrumentedTest {
         val run = CommandDispatcher(latch)
         val pinch = JSONObject().put("command", "pinch").put("scale", 1.5)
         launchEdgeFixture()
-        assertTrue(run.dispatch(edge(JSONObject(pinch.toString()))).optBoolean("ok"))
+        // A refused positive names the windows listed right after it, keeping the refusal as the cause.
+        val sent = runCatching { run.dispatch(edge(JSONObject(pinch.toString()))) }
+        if (sent.getOrNull()?.optBoolean("ok") != true) {
+            throw AssertionError("$sent; windows after dispatch: ${runCatching { windowSample() }}", sent.exceptionOrNull())
+        }
         assertEquals(listOf("pinch"), gestures())
         launchEdgeFixture()
         latch.raisePromptAt(latch.samples + 1)
@@ -507,27 +517,32 @@ class PlayProtectDeclineInstrumentedTest {
             port = server.listeningPort
         }
 
+        // The runner's network policy refuses cleartext HttpURLConnection on API 30, so this one POST to its own
+        // loopback server is written over a plain socket; the server, its bearer check and its replies are unchanged.
         fun decline(token: String, appId: String = app, bearer: String = capability): JSONObject {
-            val connection = URL("http://127.0.0.1:$port/command").openConnection() as HttpURLConnection
-            return try {
-                connection.connectTimeout = 2_000
-                connection.readTimeout = 15_000
-                connection.requestMethod = "POST"
-                connection.doOutput = true
-                connection.setRequestProperty("Content-Type", "application/json")
-                connection.setRequestProperty("Authorization", "Bearer $bearer")
-                val body = JSONObject()
-                    .put("command", PlayProtectPrompt.COMMAND)
-                    .put("appBundleId", appId)
-                    .put("token", token)
-                    .put("budgetMs", 4_000)
-                    .put("commandId", "c-${UUID.randomUUID()}")
-                connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-                val stream = if (connection.responseCode < 400) connection.inputStream else connection.errorStream
-                JSONObject(stream.bufferedReader(Charsets.UTF_8).use { it.readText() })
-            } finally {
-                connection.disconnect()
+            val body = JSONObject()
+                .put("command", PlayProtectPrompt.COMMAND)
+                .put("appBundleId", appId)
+                .put("token", token)
+                .put("budgetMs", 4_000)
+                .put("commandId", "c-${UUID.randomUUID()}")
+                .toString().toByteArray(Charsets.UTF_8)
+            val head = "POST /command HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nContent-Type: application/json\r\n" +
+                "Authorization: Bearer $bearer\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
+            val reply = Socket().use { socket ->
+                socket.connect(InetSocketAddress("127.0.0.1", port), 2_000)
+                socket.soTimeout = 15_000
+                socket.getOutputStream().run {
+                    write(head.toByteArray(Charsets.US_ASCII))
+                    write(body)
+                    flush()
+                }
+                socket.getInputStream().readBytes().toString(Charsets.UTF_8)
             }
+            if (reply.isEmpty()) throw IOException("the runner closed the connection without a reply")
+            val (status, json) = reply.split("\r\n\r\n", limit = 2).also { assertEquals(reply, 2, it.size) }
+            assertTrue(status, Regex("HTTP/1\\.1 (200|401) .*").matches(status.substringBefore("\r\n")))
+            return JSONObject(json)
         }
     }
 
@@ -709,6 +724,12 @@ class PlayProtectDeclineInstrumentedTest {
 
     private fun focusedWindowOwner(): String? =
         instrumentation.uiAutomation.windows.singleOrNull { it.isFocused }?.root?.packageName?.toString()
+
+    // Each listed window's package, type, layer, focus and screen bounds, for a refusal's failure message.
+    private fun windowSample(): String = instrumentation.uiAutomation.windows.joinToString("; ") {
+        val bounds = Rect().also { rect -> it.getBoundsInScreen(rect) }
+        "${it.root?.packageName} type=${it.type} layer=${it.layer} focused=${it.isFocused} $bounds"
+    }
 
     private fun keyboardListed(): Boolean =
         instrumentation.uiAutomation.windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }

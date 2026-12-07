@@ -39,6 +39,18 @@ internal object AndroidInputFront {
         }
     }
 
+    // UiObject2 pinches inside a node's visible bounds less this fraction of each side, moving its two
+    // pointers to or from that inner area's opposite corners.
+    const val PINCH_MARGIN = 0.1f
+
+    // The region a pinch on a node with these visible bounds touches, far corner pixels included.
+    fun pinchArea(visible: QaHierarchy.Bounds): QaHierarchy.Bounds {
+        if (visible.isEmpty) return visible
+        val dx = ((visible.right - visible.left) * PINCH_MARGIN).toInt()
+        val dy = ((visible.bottom - visible.top) * PINCH_MARGIN).toInt()
+        return QaHierarchy.Bounds(visible.left + dx, visible.top + dy, visible.right - dx + 1, visible.bottom - dy + 1)
+    }
+
     private fun focusedApp(windows: List<Window>, appId: String): Window? =
         windows.singleOrNull { it.focused }?.takeIf {
             it.owner == appId && it.application && it.defaultDisplay

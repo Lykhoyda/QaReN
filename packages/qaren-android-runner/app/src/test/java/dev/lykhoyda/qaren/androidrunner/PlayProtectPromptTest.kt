@@ -213,6 +213,28 @@ class AndroidInputFrontTest {
     private val app = AndroidInputFront.Window("dev.qa.app", 1, true, true, true, QaHierarchy.Bounds(0, 0, 100, 100))
     private val prompt = AndroidInputFront.Window(PlayProtectPrompt.OWNER, 2, true, true, true)
 
+    // A full-screen app root reaches under the status and navigation bars; the pinch pointers never do.
+    @Test
+    fun K15_aPinchIsGuardedOnTheAreaItsPointersTouchNotTheWholeRoot() {
+        val root = QaHierarchy.Bounds(0, 0, 1080, 1920)
+        val screen = app.copy(bounds = root)
+        val bars = listOf(QaHierarchy.Bounds(0, 0, 1080, 63), QaHierarchy.Bounds(0, 1794, 1080, 1920))
+            .map { AndroidInputFront.Window("com.android.systemui", 3, false, false, true, it) }
+        val area = AndroidInputFront.pinchArea(root)
+        assertEquals(QaHierarchy.Bounds(108, 192, 973, 1729), area)
+        assertFalse(AndroidInputFront.allowsTouchInput(listOf(screen) + bars, "dev.qa.app", root))
+        assertTrue(AndroidInputFront.allowsTouchInput(listOf(screen) + bars, "dev.qa.app", area))
+        val inside = prompt.copy(focused = false, bounds = QaHierarchy.Bounds(900, 1600, 1000, 1700))
+        assertFalse(AndroidInputFront.allowsTouchInput(listOf(screen, inside) + bars, "dev.qa.app", area))
+        assertFalse(AndroidInputFront.allowsTouchInput(listOf(screen, inside.copy(owner = null)) + bars, "dev.qa.app", area))
+        assertFalse(AndroidInputFront.allowsTouchInput(listOf(screen, inside.copy(bounds = null)) + bars, "dev.qa.app", area))
+        val corner = prompt.copy(focused = false, bounds = QaHierarchy.Bounds(972, 192, 1080, 300))
+        assertFalse(AndroidInputFront.allowsTouchInput(listOf(screen, corner) + bars, "dev.qa.app", area))
+        assertFalse(AndroidInputFront.allowsTouchInput(listOf(screen.copy(focused = false), prompt) + bars, "dev.qa.app", area))
+        val flat = QaHierarchy.Bounds(10, 10, 10, 50)
+        assertFalse(AndroidInputFront.allowsTouchInput(listOf(screen), "dev.qa.app", AndroidInputFront.pinchArea(flat)))
+    }
+
     @Test
     fun K8_blocksIntersectingForeignOrUnknownCoversAndKeepsTheOrdinaryIme() {
         val touch = QaHierarchy.Bounds(10, 10, 40, 40)
