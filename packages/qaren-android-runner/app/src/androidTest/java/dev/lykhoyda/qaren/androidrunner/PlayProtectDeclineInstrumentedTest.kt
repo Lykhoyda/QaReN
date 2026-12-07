@@ -27,6 +27,8 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Assume.assumeTrue
@@ -422,6 +424,18 @@ class PlayProtectDeclineInstrumentedTest {
         assertNoForeignInput()
     }
 
+    @Test
+    fun c1EachStandInLogReadsAKnownRowResetsEmptyAndFailsWhenMissingOrUnreadable() = proveCarrier(PlayProtectPrompt.OWNER)
+
+    @Test
+    fun c2EachOtherOwnerLogReadsAKnownRowResetsEmptyAndFailsWhenMissingOrUnreadable() {
+        assumeTrue(resolves(OTHER_OWNER, STAND_IN_ACTIVITY))
+        proveCarrier(OTHER_OWNER)
+    }
+
+    @Test
+    fun c3TheEdgeLogReadsAKnownRowResetsEmptyAndFailsWhenMissingOrUnreadable() = proveCarrier(testPackage)
+
     // Test-local latch on the decline bind: its third liveness read is the last one before revalidation.
     private class BeforeRevalidation(private val act: () -> Unit) : () -> Boolean {
         var reads = 0
@@ -701,8 +715,7 @@ class PlayProtectDeclineInstrumentedTest {
     private fun resolves(owner: String, activity: String): Boolean =
         shell("cmd package resolve-activity --brief -n $owner/$activity").trim().lines().lastOrNull() == "$owner/$activity"
 
-    private fun clearLogs(owner: String) =
-        reset(owner, "mkdir -p files && : > files/presses.log && : > files/input.log && : > files/windows.log && : > files/reception.log")
+    private fun clearLogs(owner: String) = reset(owner)
 
     private fun presses(): List<String> = log("presses.log")
 
@@ -723,9 +736,8 @@ class PlayProtectDeclineInstrumentedTest {
 
     // The rows of a fixture witness log; an unreadable log fails the test.
     private fun lines(owner: String, name: String): List<String> {
-        val output = shell("run-as $owner sh -c 'cat files/$name && echo $LOG_END'").lines()
-        assertTrue(output.toString(), output.contains(LOG_END))
-        return output.takeWhile { it != LOG_END }.filter { it.isNotBlank() }.map { it.trim() }
+        val run = asOwner(owner, "cat ${logPath(owner, name)}")
+        return run.rows ?: throw AssertionError("$owner $name is unreadable: ${run.output}")
     }
 
     private fun edge(): List<String> = edgeRows().map { it.second }
@@ -739,12 +751,73 @@ class PlayProtectDeclineInstrumentedTest {
 
     private fun writes(field: String): Int = edge().count { it == "write $field" }
 
-    private fun clearEdge() = reset(testPackage, "mkdir -p files && : > files/${PlayProtectEdgeFixtureActivity.LOG}")
+    private fun clearEdge() = reset(testPackage)
 
-    // A reset that did not empty every log fails the test, so no earlier row can satisfy a later count.
-    private fun reset(owner: String, script: String) {
-        val output = shell("run-as $owner sh -c '$script && echo $LOG_END'")
-        assertTrue(output, output.lines().contains(LOG_END))
+    // A reset that did not leave every log an existing empty file fails the test, so no earlier row can satisfy a
+    // later count. It first restores the owner's access, which the unreadable-log probe removes.
+    private fun reset(owner: String) {
+        val script = witnessLogs.getValue(owner).joinToString(" && ") {
+            val path = logPath(owner, it)
+            "{ [ ! -e $path ] || chmod 600 $path; } && : > $path && [ -f $path ] && [ ! -s $path ]"
+        }
+        val run = asOwner(owner, "mkdir -p files && $script")
+        assertNotNull(run.output, run.rows)
+    }
+
+    // The synthetic witness logs of the two stand-in owners and the edge fixture; no other file is read or reset.
+    private val witnessLogs: Map<String, List<String>> = mapOf(
+        PlayProtectPrompt.OWNER to PROMPT_LOGS,
+        OTHER_OWNER to PROMPT_LOGS,
+        testPackage to listOf(PlayProtectEdgeFixtureActivity.LOG),
+    )
+
+    private fun logPath(owner: String, name: String): String {
+        assertTrue("$owner $name is not a witness log", name in witnessLogs.getValue(owner))
+        return "files/$name"
+    }
+
+    // A script's stdout and, only when it ended on its success trailer, the non-blank lines before it.
+    private class OwnerRun(val output: String, val rows: List<String>?)
+
+    // A fixed script run by a fixture owner's shell. Android 11's UiAutomation splits a command on spaces without
+    // shell quoting, so the script goes in on stdin, and only its fresh success trailer as the exact last stdout line
+    // counts as success. Before API 31 executeShellCommandRw is a TestApi, which instrumentation may call unless
+    // launched without it.
+    private fun asOwner(owner: String, script: String): OwnerRun {
+        assertTrue("$owner owns no witness log", owner in witnessLogs)
+        val end = "$LOG_END-${UUID.randomUUID()}"
+        val (stdout, stdin) = instrumentation.uiAutomation.executeShellCommandRw("run-as $owner sh")
+        val output = ParcelFileDescriptor.AutoCloseInputStream(stdout).bufferedReader().use { reader ->
+            ParcelFileDescriptor.AutoCloseOutputStream(stdin).use {
+                it.write("exec 2>&1\n$script && echo && echo $end\n".toByteArray())
+            }
+            reader.readText()
+        }
+        val lines = output.removeSuffix("\n").lines()
+        val rows = if (lines.lastOrNull() == end) lines.dropLast(1).map { it.trim() }.filter { it.isNotEmpty() } else null
+        return OwnerRun(output, rows)
+    }
+
+    // A known row reads back, a reset empties every log, and a missing or unreadable log fails the read, never reads empty.
+    private fun proveCarrier(owner: String) {
+        val logs = witnessLogs.getValue(owner)
+        reset(owner)
+        for (name in logs) {
+            assertNotNull(asOwner(owner, "echo 1 carrier-probe >> ${logPath(owner, name)}").rows)
+            assertEquals(listOf("1 carrier-probe"), lines(owner, name))
+        }
+        reset(owner)
+        logs.forEach { assertEquals("$owner $it", emptyList<String>(), lines(owner, it)) }
+        for (name in logs) {
+            val path = logPath(owner, name)
+            assertNotNull(asOwner(owner, "rm $path").rows)
+            assertThrows("$owner missing $name", AssertionError::class.java) { lines(owner, name) }
+            reset(owner)
+            assertNotNull(asOwner(owner, "chmod 000 $path").rows)
+            assertThrows("$owner unreadable $name", AssertionError::class.java) { lines(owner, name) }
+            reset(owner)
+            assertEquals(emptyList<String>(), lines(owner, name))
+        }
     }
 
     private fun shell(command: String): String {
@@ -763,6 +836,7 @@ class PlayProtectDeclineInstrumentedTest {
         const val OTHER_OWNER = "dev.qaren.fixture.playprotect"
         const val WRONG_APP = "dev.qaren.fixture.wrongapp"
         const val LOG_END = "qaren-log-end"
+        val PROMPT_LOGS = listOf("presses.log", "input.log", "windows.log", "reception.log")
         const val TAG = "PlayProtectDeclineTest"
 
         // Long enough that a latch's bounded window change never spends the decline's own deadline.
