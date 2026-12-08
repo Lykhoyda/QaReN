@@ -1913,3 +1913,32 @@ test('a failed block-start precondition is not an authored Wait for the masked-i
   assert.deepEqual(f.actions, ['fill @a', 'press @submit']);
   assert.ok(!JSON.stringify(result).includes('maskedInputState'));
 });
+
+test('a failed saved login during recovery keeps its receipt without masked-input facts', async () => {
+  const f = maskedForm();
+  const capture = f.deps.captureScreen;
+  f.deps.captureScreen = async (...args) =>
+    f.actions.includes('press @submit')
+      ? screen([
+          element('@password', 'Password', {
+            kind: 'input',
+            testID: 'qa-login-password',
+            secure: true,
+          }),
+          element('@signin', 'Sign in', { testID: 'login-screen' }),
+        ])
+      : capture(...args);
+  f.deps.login = {
+    marker: { id: 'login-screen' },
+    block: {
+      ...parsePlan('1. Wait for "qa-login-never-ready" to appear').blocks![0],
+      slug: 'login',
+    },
+  };
+  const result = await maskedRun(MASKED_PLAN, f);
+  assert.equal(result.verdict, 'FAIL');
+  assert.equal(result.failure?.step, 3);
+  assert.ok(result.steps.some((row) => row.block === 'login'));
+  assert.deepEqual(f.actions, ['fill @a', 'press @submit']);
+  assert.ok(!JSON.stringify(result).includes('maskedInputState'));
+});

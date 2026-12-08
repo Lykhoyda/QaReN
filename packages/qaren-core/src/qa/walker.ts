@@ -2443,7 +2443,8 @@ async function walkBlockScoped(
     // A Wait's definite stable absence: only then is the reported read checked for an element hidden in place.
     stableWaitMiss = false,
     duplicateWaitMiss = false,
-    options?: { nameAppAlert: true },
+    // recovery: the failure recovery returned, which keeps its own receipt.
+    options?: { nameAppAlert?: true; recovery?: true },
   ): WalkOutcome => {
     const appAlertMiss =
       options?.nameAppAlert &&
@@ -2472,6 +2473,7 @@ async function walkBlockScoped(
     const maskedInputs =
       opts.maskedInputReceipt === true &&
       !miss &&
+      !options?.recovery &&
       item.kind === 'wait' &&
       !item.precondition &&
       sequence.maskedInputPhase === 'submitted';
@@ -4261,7 +4263,25 @@ async function walkBlockScoped(
     const shot = await shoot(item);
     if ('fail' in result) {
       const outcome = withSuggestion(
-        withSubreason(failed(item, attempt, result.fail, shown, shot), result.subreason),
+        withSubreason(
+          failed(
+            item,
+            attempt,
+            result.fail,
+            shown,
+            shot,
+            undefined,
+            false,
+            undefined,
+            undefined,
+            false,
+            false,
+            {
+              recovery: true,
+            },
+          ),
+          result.subreason,
+        ),
         result.suggestion,
       );
       return result.repeatedOptIn ? askedAgain(outcome, result.repeatedOptIn) : outcome;
