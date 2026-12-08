@@ -4155,11 +4155,16 @@ fn plan_step_failure(ledger: Option<&core::LedgerFailure>) -> Failure {
     failure
 }
 
+// The ledger lands whole or not at all, so a failed rewrite keeps the one already written.
 fn write_ledger(path: &Path, ledger: &core::Ledger, notes: &mut Vec<(String, String)>) {
-    if let Err(e) = std::fs::write(
-        path,
+    let tmp = path.with_extension("json.tmp");
+    let saved = std::fs::write(
+        &tmp,
         crate::redact::durable_json(ledger).unwrap_or_default(),
-    ) {
+    )
+    .and_then(|()| std::fs::rename(&tmp, path));
+    if let Err(e) = saved {
+        let _ = std::fs::remove_file(&tmp);
         notes.push((
             "ledger".to_string(),
             format!("could not persist {}: {e}", path.display()),
