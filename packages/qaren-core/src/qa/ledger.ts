@@ -13,7 +13,8 @@ import type { MediaLatch, WithholdCause } from './privacy.js';
 import type { Item } from './plan.js';
 import type { RequestFaultRuleSummary, RequestFaultSummary } from './request-faults.js';
 import type { InterruptionDiagnostic, InterruptionScreenClass } from './recover.js';
-export type RowOutcome = 'pass' | 'fail' | 'retry';
+// A declared row retains the plan line without recording a screen observation.
+export type RowOutcome = 'pass' | 'fail' | 'retry' | 'declared';
 
 export interface Selector {
   id?: string;

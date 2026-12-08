@@ -2872,8 +2872,9 @@ async function walkBlockScoped(
       // Row timing is passive; the row is recorded without it.
     }
     const timed = timing ? { ...row, timing } : row;
-    if (row.outcome === 'pass' && !opts.login) {
+    if ((row.outcome === 'pass' || row.outcome === 'declared') && !opts.login)
       sequence.planPassed = true;
+    if (row.outcome === 'pass' && !opts.login) {
       const press = sequence.plannedPress;
       if (
         opts.recover !== false &&
@@ -5526,7 +5527,7 @@ async function walkBlockScoped(
       });
       if (item.kind === 'echo') {
         declareEcho(item.input);
-        emit({ ...base(item, 1), outcome: 'pass' });
+        emit({ ...base(item, 1), resolvedBy: 'exact', outcome: 'declared' });
         continue items;
       }
       let ordinaryTapRefusal:
