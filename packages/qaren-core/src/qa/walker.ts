@@ -709,7 +709,7 @@ export interface WalkOutcome {
   // Fill lines that typed into a private input; their block is never saved.
   privateFills?: number[];
   recoveries?: number;
-  // The failure screen with masked-input facts; only a final, non-refused failure adopts it.
+  // The failure screen with masked-input facts; the run adopts it only while this failure stays its result.
   maskedInputScreen?: ScreenNow;
 }
 
@@ -1056,6 +1056,8 @@ async function walkBlockScoped(
   const captured = new WeakMap<Screen, { at: number; id: number; overlayHits?: OverlayHits }>();
   // The newest observation that passed admission, recovery's captures included.
   let newest: Screen | undefined;
+  // The current Wait's own newest admitted read within its deadline; recovery's captures never count.
+  let waitRead: Screen | undefined;
   // The newest admitted observation of the current line only; `newest` outlives the line.
   let lineRead: Observation | undefined;
   // The admitted read a terminal literal miss may explain. Cleared before each acquisition.
@@ -1271,6 +1273,13 @@ async function walkBlockScoped(
         });
       admitted = true;
       newest = latest;
+      if (
+        !recovery &&
+        activeItem?.kind === 'wait' &&
+        itemDeadline !== undefined &&
+        timing.completedAt <= itemDeadline
+      )
+        waitRead = latest;
       const observation = { screen: latest, timing, id, platformPresence };
       lineRead = observation;
       literalReportRead = latest;
@@ -2538,24 +2547,24 @@ async function walkBlockScoped(
                   privacy,
                   item.kind,
                 ).reason;
-          const now = screenNow(
+          const shownNow = screenNow(
             last,
             target,
             row.t - seen.at,
             dispatchedOn === seen.id,
             privacy,
             item.kind,
+            maskedInputs,
           );
-          if (maskedInputs)
-            maskedInputScreen = screenNow(
-              last,
-              target,
-              row.t - seen.at,
-              dispatchedOn === seen.id,
-              privacy,
-              item.kind,
-              true,
-            );
+          if (maskedInputs) maskedInputScreen = shownNow;
+          const now: ScreenNow = maskedInputs
+            ? {
+                ...shownNow,
+                controls: shownNow.controls.map(
+                  ({ maskedInputState: _masked, ...control }) => control,
+                ),
+              }
+            : shownNow;
           const ambiguous =
             targetCode === 'TARGET_AMBIGUOUS' &&
             exactIdentities(last, target, item.kind).filter(
@@ -2702,17 +2711,16 @@ async function walkBlockScoped(
       reason = [...segments(reason), interruptionWithheld.clause];
     // Without a failure screen, only this Wait's own admitted app read with masked native inputs may supply one.
     if (maskedInputs && !lastScreen.screen) maskedInputScreen = undefined;
-    if (maskedInputs && options?.ownDeadline && !lastScreen.screen && newest) {
+    if (maskedInputs && options?.ownDeadline && !lastScreen.screen && waitRead) {
       try {
-        const seen = captured.get(newest);
+        const seen = captured.get(waitRead);
         if (
           seen &&
-          seen.id > itemObservationStart &&
-          newest.front === 'app' &&
-          (newest.captureCoverage?.native ?? newest.coverage?.native) === 'complete'
+          waitRead.front === 'app' &&
+          (waitRead.captureCoverage?.native ?? waitRead.coverage?.native) === 'complete'
         ) {
           const now = screenNow(
-            newest,
+            waitRead,
             target ?? { phrase: '' },
             row.t - seen.at,
             dispatchedOn === seen.id,
@@ -4726,6 +4734,7 @@ async function walkBlockScoped(
     }
     itemObservationStart = sequence.observation;
     activeItem = item;
+    waitRead = undefined;
     if (!opts.frontOperation) {
       frontOp =
         deps.platform === 'android' && deps.recoverFront
@@ -8676,7 +8685,7 @@ export async function runPlan(
           : recipeMarkdown(title, blocks, privacy.privateSet('persisted'));
       const refusal = outcome?.refusal ?? (ledger.verdict === 'REFUSED' ? ledger : undefined);
       if (!refusal && outcome?.maskedInputScreen && ledger.verdict === 'FAIL' && ledger.failure)
-        ledger.failure = { ...ledger.failure, screen: outcome.maskedInputScreen };
+        ledger.maskedInputScreen = outcome.maskedInputScreen;
       const captureUnknown =
         sequence.captureUnknown ||
         refusal?.code === 'PRIVATE_INPUT_CAPTURE_UNKNOWN' ||

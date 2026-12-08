@@ -3569,10 +3569,14 @@ yet, so every platform and runner reports both as `null`; a fact becomes `true`
 or `false` only once a provider for it is qualified. The object carries no value,
 length, placeholder, error text or media, and adds no capture or action. If such a
 Wait reaches its own deadline without a `failure.screen`, the receipt shows one from
-the Wait's own newest admitted app read, only when that read lists masked native
-inputs. Recovery and login taps, a failure that recovery returns, retried replay
-lines, refusals, CLI-owned failures (also in `ledger.json`), other controls and
-older receipts carry no object. Both media modes keep the masking rules above. The
+the Wait's own newest admitted app read within that deadline, only when that read
+lists masked native inputs; recovery's reads never supply it. `ledger.json` takes
+the same screen only once the run's last cancellation check has passed with that
+Wait's failure still the result. Recovery and login taps, a failure that recovery
+returns, retried replay lines, refusals, other controls and older receipts carry no
+object. A CLI-owned failure or a late cancellation keeps the Wait's original
+`failure.screen`, or none, in the receipt, `run.json` and `ledger.json`, and
+`report.md` always shows the original screen. Both media modes keep the masking rules above. The
 CLI decodes only an object: other keys are dropped, a missing or non-boolean fact
 becomes `null`, and any other shape drops the object and keeps its control.
 

@@ -1683,8 +1683,20 @@ function maskedForm(options: { secure?: boolean; offscreenB?: boolean; submitId?
 const strictInputs = () => new RunInputs({ AI807_PASSWORD: MASKED_CANARY }, ['AI807_PASSWORD']);
 const maskedRun = (text: string, f: ReturnType<typeof maskedForm>, inputs = strictInputs()) =>
   withInputs(inputs, () => runPlan(parsePlan(text).blocks!, f.deps));
-const maskedStates = (result: Awaited<ReturnType<typeof runPlan>>) =>
-  (result.verdict === 'REFUSED' ? undefined : result.failure?.screen)?.controls.map((control) => [
+type MaskedResult = Awaited<ReturnType<typeof runPlan>>;
+// The facts travel beside the failure screen, which stays exactly as it was without them.
+const maskedScreen = (result: MaskedResult) => {
+  if (result.verdict === 'REFUSED') return undefined;
+  const decorated = result.maskedInputScreen;
+  if (decorated && result.failure?.screen)
+    assert.deepEqual(result.failure.screen, {
+      ...decorated,
+      controls: decorated.controls.map(({ maskedInputState: _masked, ...control }) => control),
+    });
+  return decorated ?? result.failure?.screen;
+};
+const maskedStates = (result: MaskedResult) =>
+  maskedScreen(result)?.controls.map((control) => [
     control.role,
     'maskedInputState' in control ? control.maskedInputState : 'omitted',
   ]);
@@ -1727,7 +1739,7 @@ test('the masked-input facts leave captures, actions and the failure unchanged',
 test('an offscreen masked input keeps its row and reports unknown facts', async () => {
   const result = await maskedRun(MASKED_PLAN, maskedForm({ offscreenB: true }));
   assert.equal(result.verdict, 'FAIL');
-  const controls = result.verdict === 'REFUSED' ? [] : (result.failure?.screen?.controls ?? []);
+  const controls = maskedScreen(result)?.controls ?? [];
   assert.deepEqual(
     controls.map((control) => [control.offscreen, control.maskedInputState]),
     [
@@ -1792,10 +1804,11 @@ test('a phrase Wait without a failure screen gains one only from its own admitte
     );
     assert.equal(result.verdict, 'FAIL', String(secure));
     assert.match(result.failure?.seen ?? '', /VISIBILITY_UNSURE: ITEM_DEADLINE_EXCEEDED/);
+    assert.equal(result.failure?.screen, undefined, String(secure));
     if (secure) {
       assert.deepEqual(maskedStates(result), DECORATED);
-      assert.equal(result.failure?.screen?.front, 'app');
-    } else assert.equal(result.failure?.screen, undefined);
+      assert.equal(maskedScreen(result)?.front, 'app');
+    } else assert.equal(maskedScreen(result), undefined);
     assert.deepEqual(f.actions, ['fill @a', 'press @submit']);
     assert.ok(!JSON.stringify(result).includes(MASKED_CANARY));
   }
@@ -1967,4 +1980,36 @@ test('an interruption that returns after recovery declines it keeps its receipt 
     assert.deepEqual(f.actions, ['fill @a', 'press @submit', 'press @decline'], String(repeated));
     assert.ok(!JSON.stringify(result).includes('maskedInputState'), String(repeated));
   }
+});
+
+test('a phrase Wait never takes its fallback screen from a read after its own deadline', async () => {
+  const f = maskedForm({ secure: false });
+  f.deps.judge = scriptedJudge((questions) =>
+    Object.fromEntries(Object.keys(questions).map((id) => [id, { type: 'noul', noul: 0.1 }])),
+  );
+  let waitStart: number | undefined;
+  f.deps.row = (row) => {
+    if (row.line === 2 && row.outcome === 'pass') waitStart = f.deps.now();
+  };
+  const capture = f.deps.captureScreen;
+  const lateMasked: boolean[] = [];
+  f.deps.captureScreen = async (...args) => {
+    const shown = await capture(...args);
+    const late = waitStart !== undefined && f.deps.now() >= waitStart + PHRASE_WAIT_BUDGET_MS;
+    if (waitStart !== undefined) lateMasked.push(late);
+    return late
+      ? screen(shown.elements.map((e) => (e.kind === 'input' ? { ...e, secure: true } : e)))
+      : shown;
+  };
+  const result = await maskedRun(
+    '1. Fill "qa-ai807-a" with input AI807_PASSWORD (secret)\n2. Tap "qa-ai807-submit"\n3. Wait for the welcome banner to appear',
+    f,
+  );
+  assert.equal(result.verdict, 'FAIL');
+  assert.match(result.failure?.seen ?? '', /VISIBILITY_UNSURE: ITEM_DEADLINE_EXCEEDED/);
+  assert.ok(lateMasked.includes(false), JSON.stringify(lateMasked));
+  assert.ok(lateMasked.includes(true), JSON.stringify(lateMasked));
+  assert.deepEqual(f.actions, ['fill @a', 'press @submit']);
+  assert.equal(result.failure?.screen, undefined);
+  assert.ok(!JSON.stringify(result).includes('maskedInputState'));
 });

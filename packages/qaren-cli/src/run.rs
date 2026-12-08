@@ -1602,33 +1602,28 @@ fn run_inner(
                 ctx.notes.push(("candidate_drift".to_string(), detail));
             }
         }
-        // A CLI-owned failure supersedes the walk, so its masked-input facts stay out of the ledger.
-        if outcome.failure.is_some() {
-            if let Some(screen) = outcome
-                .ledger
-                .failure
-                .as_mut()
-                .and_then(|seen| seen.screen.as_mut())
-            {
-                for control in &mut screen.controls {
-                    control.masked_input_state = None;
-                }
-            }
-        }
         // The canonical plan copy goes to .qaren/plans only, never into run evidence.
         outcome.ledger.video_policy = config.video;
         outcome.ledger.video_policy_source = Some(video_policy_source.clone());
         let recipe = outcome.ledger.recipe.take();
         let ledger_path = run_dir.join("ledger.json");
-        if let Err(e) = std::fs::write(
-            &ledger_path,
-            crate::redact::durable_json(&outcome.ledger).unwrap_or_default(),
-        ) {
-            ctx.notes.push((
-                "ledger".to_string(),
-                format!("could not persist {}: {e}", ledger_path.display()),
-            ));
-        }
+        write_ledger(&ledger_path, &outcome.ledger, &mut ctx.notes);
+        // The failed Wait's masked-input screen speaks only for that Wait: a CLI-owned failure never takes it.
+        let masked_seen = outcome
+            .ledger
+            .masked_input_screen
+            .take()
+            .filter(|_| matches!(outcome.verdict, Verdict::Fail) && outcome.failure.is_none())
+            .and_then(|screen| {
+                outcome
+                    .ledger
+                    .failure
+                    .clone()
+                    .map(|seen| core::LedgerFailure {
+                        screen: Some(screen),
+                        ..seen
+                    })
+            });
         let mut hints = Vec::new();
         let written = outcome.ledger.blocks_written.as_deref().unwrap_or_default();
         let slugs: std::collections::BTreeSet<_> = written
@@ -1742,11 +1737,12 @@ fn run_inner(
         if let Some(hint) = report::generic_value_hint(&outcome.ledger, req.installed_app) {
             hints.push(hint);
         }
+        let seen = masked_seen.as_ref().or(outcome.ledger.failure.as_ref());
         let boundary = |core: &dyn Fn() -> Failure| {
             walk_failure(
                 outcome.failure.clone(),
                 core,
-                outcome.ledger.failure.as_ref(),
+                seen,
                 &ctx.runs_root,
                 &ctx.record,
                 req.installed_app,
@@ -1756,9 +1752,7 @@ fn run_inner(
             Verdict::Pass => (ReceiptResult::Pass, None),
             Verdict::Fail => (
                 ReceiptResult::Fail,
-                Some(boundary(&|| {
-                    plan_step_failure(outcome.ledger.failure.as_ref())
-                })),
+                Some(boundary(&|| plan_step_failure(seen))),
             ),
             Verdict::Refused { code, message } => (
                 ReceiptResult::Refused,
@@ -1953,6 +1947,13 @@ fn run_inner(
             if let Err(f) = ctx.save() {
                 return ctx.fail(f);
             }
+        }
+        // Past the last cancellation check the Wait's failure is final, so the ledger may carry its facts.
+        if let Some(seen) =
+            masked_seen.filter(|_| ctx.record.terminal.as_ref().is_some_and(|t| !t.cancelled))
+        {
+            outcome.ledger.failure = Some(seen);
+            write_ledger(&ledger_path, &outcome.ledger, &mut ctx.notes);
         }
         if let (Some(pr), Some(video)) = (&pr_state, published_video) {
             let video_publication = outcome.ledger.video_publication.clone().unwrap_or_default();
@@ -4152,6 +4153,18 @@ fn plan_step_failure(ledger: Option<&core::LedgerFailure>) -> Failure {
     );
     failure.step = Some(seen.step);
     failure
+}
+
+fn write_ledger(path: &Path, ledger: &core::Ledger, notes: &mut Vec<(String, String)>) {
+    if let Err(e) = std::fs::write(
+        path,
+        crate::redact::durable_json(ledger).unwrap_or_default(),
+    ) {
+        notes.push((
+            "ledger".to_string(),
+            format!("could not persist {}: {e}", path.display()),
+        ));
+    }
 }
 
 // Forward target diagnostics while preserving the failure code and matching repeats.

@@ -296,6 +296,9 @@ pub struct Ledger {
     pub speed: Option<LedgerSpeed>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<LedgerFailure>,
+    // The failed Wait's screen with masked-input facts; adopted only while that failure is the run's final result.
+    #[serde(default, skip_serializing, deserialize_with = "passive")]
+    pub masked_input_screen: Option<crate::failure::ScreenNow>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -3214,6 +3217,7 @@ pub fn synthesized_ledger(rows: &[Row], verdict: &str, seen: &str) -> Ledger {
         blocks: Vec::new(),
         blocks_written: None,
         failure: Some(synthesized_failure(&steps, seen)),
+        masked_input_screen: None,
         steps,
         jev: JevRollup::default(),
         llm_turns: 0,
