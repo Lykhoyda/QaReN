@@ -64,7 +64,10 @@ For symbolic runtime-input slots, tier encoding, run-wide policy hashes and refr
 policy-stale login blocks, follow the CLI guide's
 [runtime-input persistence contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#runtime-inputs).
 An `Expect input NAME on screen` line is saved as its plan line and a `# qaren: echo NAME`
-marker. Older qaren versions cannot replay such a block.
+marker. `Expect field "testID" on screen` is saved as its plan line and a `# qaren: field`
+marker. Field assertions replay in `qaren check` or `qaren pr`; the flow compiler refuses
+them rather than dropping the check. Older QaReN versions cannot replay blocks with a
+marker they do not recognize.
 
 An edited or incompatible block file is treated as new and walked again. Existing saved
 blocks are never removed.

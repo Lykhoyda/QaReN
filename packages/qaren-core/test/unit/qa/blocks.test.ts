@@ -850,6 +850,24 @@ test('a declared echo saves as its plan line and a name-only marker', () => {
   }
 });
 
+test('a field assertion round-trips through its canonical marker and login replay plan', () => {
+  const block = blockOf('### Login\n1. Tap "next"\n2. Expect field "email" on screen\n');
+  const result = serializeBlock(block, passRows(block, { 2: { id: 'next' } }), ios);
+  assert.ok('yaml' in result, JSON.stringify(result));
+  const { yaml } = result;
+  assert.match(yaml, /# 2\. Expect field "email" on screen\n# qaren: field\n/);
+  const read = readBlock(yaml);
+  assert.ok(!('invalid' in read), JSON.stringify(read));
+  assert.deepEqual(read.steps[1], { raw: block.items[1].raw, kind: 'field' });
+  assert.ok(storedMatches(block, read));
+  assert.ok(storedFits(block, read, yaml, ios));
+  const item = loginBlock('login', read).items[1];
+  assert.equal(item.kind, 'field');
+  assert.deepEqual(item.target, { quoted: 'email', phrase: 'email', exact: 'id' });
+  assert.ok('invalid' in readBlock(yaml.replace('# qaren: field\n', '')));
+  assert.ok('invalid' in readBlock(yaml.replace('Expect field "email" on screen', 'Tap "email"')));
+});
+
 const recipeSource = [
   '# Add a task',
   '',

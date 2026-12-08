@@ -879,8 +879,10 @@ its centre clear. If the alert stays open for the whole Wait, the Wait fails and
 its reason says the element carrying the identifier is behind the app's alert.
 When recovery finds nothing it may dismiss after a planned tap, the reason also
 says that only a plan step answers that alert. A Scroll until line does not
-count such a target as found either. Recovery never taps a button of that
-alert, so a Wait never answers it; tap one of its buttons in the plan first.
+count such a target as found either. An `Expect field` line that still finds
+its control behind the alert at the deadline reports `FIELD_PRESENCE_UNSURE`
+with the `covered` gap. Recovery never taps a button of that alert, so a Wait
+never answers it; tap one of its buttons in the plan first.
 
 ### Double tap
 
@@ -4724,6 +4726,63 @@ secret despite artifact redaction.
   as the lockfile, dirty-file, config and session-path hashes, keep their exact bytes. The
   settle engine no longer uses the iOS screenshot-equality tier; it settles on the Android
   window gate or snapshot equality.
+
+#### Field-presence assertion
+
+`Expect field "testID" on screen` (also `on this screen`) checks for one native control
+carrying the exact testID. Quote the control's own testID: a label, placeholder, visible
+text or current value cannot identify it. A malformed line refuses `PLAN_UNPARSEABLE`
+before device selection, without asking Jev.
+
+An input, button, switch or link qualifies by native type. A native element also
+qualifies when its own React node provides a positively identified press or fill
+handler. A plain native view with a joined React control role qualifies even without
+a handler and even if the role pairing is not unique. That role-only exception does
+not apply to Text or images. A pressable parent does not establish that its child
+is a control. If several React nodes carry a pressable's testID, the handler does not
+establish control. Native cells, sliders and pickers need React role or handler
+evidence; a non-editable iOS text view qualifies by its input type.
+
+QaReN polls every 500 ms with a 15 s allowance. It passes on the first read that
+proves the control is on screen and clear. A supported Android text input hidden in
+place counts under the same geometry rule as a quoted presence Wait. Absence and
+inconclusive evidence are reported only when the allowance ends. The report names
+the outcome and, where a plan edit applies, gives a suggestion:
+
+| Result or gap | What QaReN can establish | Next step |
+| --- | --- | --- |
+| Pass | One matching native control is on screen and not covered | None |
+| `FIELD_ABSENT` | The app is in front, native and React reads are complete, and no element carries the testID | Quote the control's exact testID or open the screen that shows it first |
+| `front` | The app is not in front | Answer or close a system dialog first; for other front surfaces add a Wait or Tap before the field line |
+| `capture` | No complete native read proves presence or absence | No plan edit applies |
+| `ambiguous` | More than one identity carries the testID | Give the control a unique testID |
+| `react-only` | The testID appears only in React, not on a native control | If the field sits inside a native wrapper with its own testID, quote that testID to assert the wrapper is present. Otherwise, no plan edit applies |
+| `not-control` | A carrier exists, but QaReN found no proof it is a control | Quote the control's own testID |
+| `offscreen`, `under-keyboard` or `covered` | The control is outside the viewport, behind the keyboard, behind the app's own iOS alert or covered by another view | Bring it into view with a prior step |
+| `react-coverage` without `kind=` | No carrier was found and the React read was not complete | No plan edit applies |
+| `react-coverage` with `kind=` | A carrier was found but QaReN could not look for a handler | Quote the control's own testID |
+
+Gap results use `FIELD_PRESENCE_UNSURE`. In `--installed-app` mode only natively typed
+controls can pass, and an absent testID cannot produce `FIELD_ABSENT`. On iOS, `covered`
+uses capture geometry; the assertion does not probe a live hit to override it.
+An incomplete native snapshot, unavailable capture or development error overlay keeps
+its existing typed refusal. An app restart or unknown app process keeps its existing
+result. The line performs no app recovery, replay or dismissal within the assertion.
+QaReN can ask its own runner once to recover from a failed capture or an allowance
+with no admitted read. On relaunch it restarts the read window and excludes runner
+restart time from the allowance.
+
+The assertion decides from a projection of booleans and fixed tokens. It decides
+from, records and publishes no value, label, placeholder or screen text, takes no
+screenshot in dev or strict mode and sends nothing to the app. QaReN's privacy guard
+still inspects each screen read during the line, as it does on every line. This preserves
+the media-withholding cause, line and video decision of a quoted Wait on the same
+testID; the field line does not request the Wait's screenshot. A passing field line
+never lapses planned-press protection. A later failure may still be described as
+following the previous planned press.
+
+Saved blocks retain the plan line and `# qaren: field` for replay. The flow compiler
+refuses this marker: field assertions need `qaren check` or `qaren pr`.
 
 ### iOS admission and cleanup
 

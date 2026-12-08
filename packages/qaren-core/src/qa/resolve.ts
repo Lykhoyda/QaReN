@@ -7,6 +7,7 @@ import type { OverlayHits } from './live-hit.js';
 import { fillText } from './inputs.js';
 import type { Check, Step, Target } from './plan.js';
 import type { Selector } from './ledger.js';
+import type { FieldCover, FieldView } from './field-presence.js';
 import { hostPath } from './host-association.js';
 import {
   type Element,
@@ -2146,6 +2147,43 @@ export function wrapperPresence(
   return fillHostInside(screen, quoted, wrapper) && idSeen(wrapper.testID, screen, hits)
     ? wrapper
     : undefined;
+}
+
+const CONTROL_KINDS: ReadonlySet<Element['kind']> = new Set(['input', 'button', 'switch', 'link']);
+
+export function fieldView(screen: Screen, testID: string): FieldView {
+  return {
+    front: screen.front,
+    native: screen.captureCoverage?.native ?? screen.coverage?.native ?? 'unknown',
+    react: screen.coverage?.react ?? 'unknown',
+    carriers: idIdentities(testID, screen).map(({ element }) => {
+      const native = !element.ref.startsWith('react:');
+      const kind = element.nativeKind ?? element.kind;
+      let cover: FieldCover = 'none';
+      if (native && behindAppAlert(element, screen)) cover = 'overlay';
+      else if (native) centreCovered(element, screen, (facts) => (cover = facts.branch));
+      return {
+        origin: native ? 'native' : 'react-only',
+        kind,
+        control: !native
+          ? 'no'
+          : CONTROL_KINDS.has(kind) ||
+              CONTROL_KINDS.has(element.kind) ||
+              element.semantic?.press === 'supported' ||
+              element.semantic?.fill === 'supported'
+            ? 'yes'
+            : !element.semantic ||
+                element.semantic.press === 'unknown' ||
+                element.semantic.fill === 'unknown'
+              ? 'unknown'
+              : 'no',
+        offscreen: element.offscreen,
+        hiddenInPlace:
+          native && !!element.hiddenInView && hiddenInputGap(element, screen) === undefined,
+        cover,
+      };
+    }),
+  };
 }
 
 // The one identity carrying a quoted id when it is React-only; a native carrier drops its twin first.

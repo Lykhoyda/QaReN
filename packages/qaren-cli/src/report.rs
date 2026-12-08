@@ -27,6 +27,8 @@ const PUBLISHED: &[(&str, &str, &str)] = &[
     ("TARGET_NOT_FOUND", "", "TARGET_NOT_FOUND: QaReN reported a target-not-found condition."),
     ("TARGET_AMBIGUOUS", "", "TARGET_AMBIGUOUS: QaReN reported target ambiguity."),
     ("CHECK_UNSURE", "", "CHECK_UNSURE: QaReN reported an uncertain check."),
+    ("FIELD_ABSENT", "", "FIELD_ABSENT: QaReN reported that a named control was not on screen."),
+    ("FIELD_PRESENCE_UNSURE", "", "FIELD_PRESENCE_UNSURE: QaReN could not prove whether a named control was on screen."),
     ("UNVERIFIED_FILL", "", "UNVERIFIED_FILL: QaReN reported an unverified fill."),
     ("UNVERIFIED_PRESS", "", "UNVERIFIED_PRESS: QaReN reported an unverified press."),
 ];
@@ -1936,6 +1938,34 @@ mod tests {
             "RN_ANDROID_RUNNER_DOWN:x".to_string(),
         ] {
             assert_eq!(published(&text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn field_assertion_comments_publish_fixed_reasons_without_the_local_tail() {
+        let local = "login-email; reads=30; elapsed_ms=15000; budget_ms=15000";
+        for (code, expected) in [
+            (
+                "FIELD_ABSENT",
+                r"- ✗ line 1 — FIELD\_ABSENT: QaReN reported that a named control was not on screen.",
+            ),
+            (
+                "FIELD_PRESENCE_UNSURE",
+                r"- ✗ line 1 — FIELD\_PRESENCE\_UNSURE: QaReN could not prove whether a named control was on screen.",
+            ),
+        ] {
+            let ledger = press_guard_ledger(
+                "FAIL",
+                serde_json::json!([{
+                    "block": "login", "line": 1, "attempt": 1, "kind": "step",
+                    "resolvedBy": "exact", "t": 15000, "outcome": "fail",
+                    "reason": format!("{code}: {local}")
+                }]),
+            );
+            let comment = press_guard_comment(&ledger);
+            assert!(comment.lines().any(|line| line == expected), "{comment}");
+            assert!(!comment.contains("login-email"), "{comment}");
+            assert!(!comment.contains("elapsed_ms"), "{comment}");
         }
     }
 

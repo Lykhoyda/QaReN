@@ -4180,7 +4180,10 @@ fn continuous_diagnostics_before_any_row_cannot_extend_the_total_watchdog() {
       reader.once('line', input => {
         const {runId} = JSON.parse(input);
         let seq = 1;
-        setInterval(() => process.stdout.write(JSON.stringify({v:1,runId,seq:++seq,type:'diagnostic',payload:{kind:'metric',stage:'admission',edge:'point',outcome:'unknown',at:seq,admission:'retry',walkBudgetMs:1000,attachBudgetMs:120000}}) + '\n'), 10);
+        const diagnostic = () => JSON.stringify({v:1,runId,seq:++seq,type:'diagnostic',payload:{kind:'metric',stage:'admission',edge:'point',outcome:'unknown',at:seq,admission:'retry',walkBudgetMs:1000,attachBudgetMs:120000}}) + '\n';
+        // Observe diagnostic traffic even if the host coalesces timer ticks.
+        process.stdout.write(Array.from({length: 11}, diagnostic).join(''));
+        setInterval(() => process.stdout.write(diagnostic()), 10);
       });
     "#;
     let inputs = std::sync::Arc::new(qaren::redact::InputValues::from_entries([(
