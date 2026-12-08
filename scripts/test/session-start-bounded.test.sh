@@ -103,10 +103,6 @@ timed_hook_attempt() {
     my $status = $?;
     my $returned = clock_gettime(CLOCK_MONOTONIC);
     my $ms = ($returned - $start) * 1000;
-    my $reap = sub {
-      return unless $ENV{TEST_SLOW_REAPER} && clock_gettime(CLOCK_MONOTONIC) >= $returned + $ENV{TEST_SLOW_REAPER};
-      1 while waitpid(-1, WNOHANG) > 0;
-    };
     my $snapshot = sub {
       my @states;
       my %seen;
@@ -137,21 +133,25 @@ timed_hook_attempt() {
       close $elapsed;
     }
     # One 0.5 s window for every zombie, from the return (or the end of the SIGKILL cleanup
-    # window), with the last sample taken at the cutoff.
+    # window). The last sample is taken at the cutoff, or at once when scheduling crossed it.
     $_->[2] ||= "-" for @states;
     my @zombies = grep { $_->[2] =~ /^Z/ } @states;
     $_->[3] = $_->[2] for @zombies;
     my $zombie_deadline = ($ENV{TEST_KILL_HOOK} ? clock_gettime(CLOCK_MONOTONIC) : $returned) + 0.5;
+    # An injected reaper whose delay ends after the cutoff reaps only once every state is
+    # recorded, so a late harness cannot erase the zombie it stands for.
+    my $reap_at = $ENV{TEST_SLOW_REAPER} && $returned + $ENV{TEST_SLOW_REAPER} < $zombie_deadline
+      ? $returned + $ENV{TEST_SLOW_REAPER} : undef;
     while (my @waiting = grep { $_->[3] =~ /^Z/ } @zombies) {
       my $left = $zombie_deadline - clock_gettime(CLOCK_MONOTONIC);
-      last if $left <= 0;
-      Time::HiRes::sleep($left < 0.05 ? $left : 0.05);
-      $reap->();
+      Time::HiRes::sleep($left < 0.05 ? $left : 0.05) if $left > 0;
+      1 while defined $reap_at && clock_gettime(CLOCK_MONOTONIC) >= $reap_at && waitpid(-1, WNOHANG) > 0;
       for my $entry (@waiting) {
         my $state = `/bin/ps -o stat= -p $entry->[0] 2>/dev/null`;
         $state =~ s/^\s+|\s+$//g;
         $entry->[3] = $state || "-";
       }
+      last if $left <= 0.05;
     }
     1 while $ENV{TEST_SLOW_REAPER} && waitpid(-1, WNOHANG) > 0;
     open(my $states, ">", "$record.states") or die $!;
