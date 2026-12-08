@@ -3352,7 +3352,7 @@ fn refusal_ledger(result: &Value, rows: &[Row], seen: &str) -> Result<Ledger, St
         || ledger.steps.iter().any(|row| {
             !matches!(row.kind.as_str(), "step" | "check")
                 || !matches!(row.resolved_by.as_str(), "exact" | "jev")
-                || !matches!(row.outcome.as_str(), "pass" | "fail" | "retry")
+                || !matches!(row.outcome.as_str(), "pass" | "fail" | "retry" | "declared")
         })
     {
         return Err("invalid ledger steps".into());

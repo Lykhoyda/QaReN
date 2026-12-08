@@ -1193,7 +1193,7 @@ test('ledger block names hide input values whole, not their fragments', async ()
   );
 });
 
-test('known input labels stay masked across declared blocks and nested login', async () => {
+test('Runtime input contract: input declarations report neutral rows and retain hash masking across nested login', async () => {
   const email = 'qa-synth-1234@example.test';
   const otp = '482913';
   const hint = (label: string) => [
@@ -1236,7 +1236,7 @@ test('known input labels stay masked across declared blocks and nested login', a
     const row = f.deps.row;
     const echoRows: string[][] = [];
     f.deps.row = (r) => {
-      if (r.line === 2) echoRows.push([r.outcome, ...actions]);
+      if (r.line === 2) echoRows.push([r.outcome, r.resolvedBy, ...actions]);
       return row?.(r);
     };
     return { f, echoRows, run: () => walkBlock(block, f.deps, 0, [], undefined, undefined, opts) };
@@ -1245,7 +1245,7 @@ test('known input labels stay masked across declared blocks and nested login', a
     const first = walk(declared);
     const outcome = await first.run();
     assert.equal(outcome.failure, undefined);
-    assert.deepEqual(first.echoRows, [['pass']]);
+    assert.deepEqual(first.echoRows, [['declared', 'exact']]);
     assert.doesNotThrow(() => hashSnapshotNodes(hint(`We sent a code to ${email}`)));
   });
   await withInputs(inputs(), async () => {

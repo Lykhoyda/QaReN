@@ -401,6 +401,7 @@ fn mark(state: &str) -> char {
         "failed" | "fail" => '✗',
         "skipped" => '–',
         "retry" => '↻',
+        "declared" => '·',
         _ => '·',
     }
 }
@@ -449,7 +450,12 @@ fn rendered_stage(s: &State, stage: &Stage, label: &str) -> String {
                 }
             }
             if name == "steps" {
-                details.push(format!("{}/{} passed", s.counts().0, s.rows.len()));
+                let checked = s
+                    .rows
+                    .values()
+                    .filter(|row| row.outcome != "declared")
+                    .count();
+                details.push(format!("{}/{} passed", s.counts().0, checked));
             }
             if let Some(ms) = stage.ms {
                 details.push(duration(ms));
@@ -596,7 +602,7 @@ fn frame(s: &State, width: u16, height: u16) -> Vec<String> {
     let mut rows: Vec<_> = s.rows.values().collect();
     rows.sort_by_key(|row| {
         (
-            matches!(row.outcome.as_str(), "pass" | "fail"),
+            matches!(row.outcome.as_str(), "pass" | "fail" | "declared"),
             std::cmp::Reverse(row.seq),
         )
     });
@@ -763,7 +769,7 @@ fn plain(s: &State, printed: &mut PlainState) -> Vec<String> {
         }
     }
     for step in s.rows.values() {
-        if matches!(step.outcome.as_str(), "pass" | "fail")
+        if matches!(step.outcome.as_str(), "pass" | "fail" | "declared")
             && printed
                 .seen
                 .insert(format!("row:{}:{}", step.operation_id, step.attempt))
@@ -1312,6 +1318,38 @@ mod tests {
             2
         );
         assert!(!output.iter().any(|line| line.contains('↻')));
+        assert!(plain(&state, &mut printed).is_empty());
+    }
+
+    #[test]
+    fn watch_counts_and_prints_a_declaration_as_neutral() {
+        let state = folded(&[
+            row(1, 1, 1, "pass", "exact", [1, 1, 0]),
+            row(2, 2, 1, "declared", "exact", [0, 0, 0]),
+            row(3, 3, 1, "pass", "exact", [1, 1, 0]),
+            stage(4, 100_000, "steps", "passed", json!({"ms": 3})),
+        ]);
+        assert_eq!(state.counts(), (2, 0));
+        let frame = frame(&state, 200, 100);
+        assert!(
+            frame.iter().any(|line| line.contains("2/2 passed")),
+            "{frame:?}"
+        );
+        assert!(
+            frame.iter().any(|line| line.contains("✓2  ✗0")),
+            "{frame:?}"
+        );
+        assert!(
+            frame.iter().any(|line| line.starts_with("·     2  action")),
+            "{frame:?}"
+        );
+        let mut printed = PlainState::default();
+        let output = plain(&state, &mut printed);
+        assert_eq!(
+            output.iter().filter(|line| line.starts_with("  ·")).count(),
+            1,
+            "{output:?}"
+        );
         assert!(plain(&state, &mut printed).is_empty());
     }
 

@@ -442,14 +442,17 @@ test('a later pass with static Later text permits recovery, but uncertain press 
   }
 });
 
-test('an input declaration cannot lapse protection using the previous press loading capture', async () => {
+test('Runtime input contract: an input declaration cannot lapse protection using the previous press loading capture', async () => {
   const f = app(opener(), {
     '@open': () => screen([element('@loading', 'Loading', { kind: 'text' })]),
     '@skip': ready,
   });
+  let showedInterruption = false;
   f.deps.row = (row) => {
-    if (row.line === 2 && row.outcome === 'pass')
+    if (row.line === 2 && row.outcome === 'declared') {
       f.show(screen([element('@skip', 'Skip'), element('@allow', 'Allow')]));
+      showedInterruption = true;
+    }
   };
   const result = await withInputs(new RunInputs({ EMAIL: 'fixture@example.test' }, ['EMAIL']), () =>
     run(
@@ -457,7 +460,7 @@ test('an input declaration cannot lapse protection using the previous press load
       f,
     ),
   );
-  assert.ok(result.steps.some((row) => row.line === 2 && row.outcome === 'pass'));
+  assert.ok(showedInterruption, 'the interruption followed the emitted declaration');
   assert.equal(result.verdict, 'FAIL');
   assert.equal(result.failure?.step, 3);
   assert.equal(result.failure?.subreason, 'previous-plan-press');

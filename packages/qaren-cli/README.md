@@ -356,6 +356,7 @@ Steps fold by value-free numeric operation identity, keeping login and plan
 operations distinct even when line numbers match. Replay-to-walk retries retain
 the same identity. The latest event in sequence order determines the outcome,
 including recovery that resets the attempt number. Startup line zero is ignored.
+A `declared` row shows `·` and counts in neither side of the passed total.
 Each plan line streams a value-free start (operation identity, line and kind)
 before it runs, so its TTY and JSON row shows as running until its outcome
 arrives; a started line that never reports before the run ends is shown as
@@ -365,7 +366,7 @@ On a TTY, the view redraws every 250 ms; Ctrl-C exits only the viewer.
 The owner's identity is checked at most every two seconds and never after the
 end event, so a finished run's snapshot does not wait on a process probe.
 `--plain`, non-TTY stdout, `CI` or `NO_COLOR` prints each observed final stage
-and passed or failed step attempt once, without escape codes or stdin reads;
+and each passed, failed or declared step attempt once, without escape codes or stdin reads;
 build queue updates follow the [waiting contract](#native-fingerprint-build-selection).
 `--json` prints a single folded snapshot and exits without following the run;
 a live snapshot still performs the initial owner check.
@@ -4710,7 +4711,8 @@ secret despite artifact redaction.
   whole-value strict echoes are all of declared inputs hashes as the same constant marker; a
   label that also holds an undeclared input's value uses verified redaction instead. Every
   identifier and type stays guarded. Replay uses the same block scope; resuming from a patched line restores earlier
-  declarations, and a nested login replay gets its own scope.
+  declarations, and a nested login replay gets its own scope. The row is `declared`;
+  runs recorded by earlier builds keep `pass` on those rows.
 - Snapshot hashes refuse `CORE_REFUSED` before any hashing when an identifier, type or
   unmasked label contains a strict input's whole value in its raw, trimmed, NFC, NFD or JSON-escaped form, or a numeric
   value's complete digit sequence with only separators between; partial echoes do not
@@ -5846,8 +5848,8 @@ is still on screen keeps it. After the
 lapse, a later step targeting the interruption still keeps it through the later-target
 veto, which is checked before planned-press protection. Static decline text does not
 keep protection; an on-screen, non-structural decline with supported or unknown press
-capability, or a button, link, cell or switch kind, does. Declaration-only passes such
-as Expect input never lapse protection using a previous item's capture.
+capability, or a button, link, cell or switch kind, does. Declarations such as
+`Expect input` are not passes and never lapse protection.
 A planned Accept re-arms protection for its own
 destination, even when it closes an identified modal. If that destination has no
 identifiable container, protection remains on, including against later sheets,
@@ -6387,8 +6389,9 @@ passing and failing attempt of one operation sums into one logical-step duration
 even when a capture refusal changes the block name. `stepMedianMs`
 and nearest-rank `stepP95Ms` cover all those logical steps; `steps`, `passed`
 and `failed` count them, with the last attempt determining whether a step
-passed. `walkMs` sums all timed row windows, not app preparation or teardown.
-`report.md` prints these summary values under Run details; inspect the ledger
+passed. Declarations are excluded from the step counts and percentiles. Their time
+still contributes to `walkMs`, which sums all timed row windows, not app preparation
+or teardown. `report.md` prints these summary values under Run details; inspect the ledger
 for individual timing breakdowns.
 
 Without timed rows, `speed` is omitted. With timed rows but no timed actions
