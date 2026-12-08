@@ -153,7 +153,9 @@ export interface LedgerFailure {
     | 'scroll_dispatch_failed'
     | 'scroll_context_changed'
     | 'scroll_target_absent'
-    | 'scroll_container_unreachable';
+    | 'scroll_container_unreachable'
+    // An authored Hide the keyboard line ended uncertain or refused.
+    | 'keyboard_hide';
 }
 
 export interface BlockResult {

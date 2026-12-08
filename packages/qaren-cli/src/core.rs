@@ -1467,7 +1467,7 @@ pub struct LedgerFailure {
     pub cause: Option<StepCause>,
 }
 
-// Why a scroll step failed, as the walker typed it; an unknown cause is dropped.
+// Why a scroll step failed, or that a Hide the keyboard line ended, as the walker typed it; an unknown cause is dropped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StepCause {
@@ -1475,6 +1475,7 @@ pub enum StepCause {
     ScrollContextChanged,
     ScrollTargetAbsent,
     ScrollContainerUnreachable,
+    KeyboardHide,
 }
 
 // Only a plan step's own judgment is a step failure; anything else, or an older core, has no kind.

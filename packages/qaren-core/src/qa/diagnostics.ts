@@ -143,6 +143,7 @@ export const DISPATCH_ACTIONS = [
   'dialog',
   'dismiss-keyboard',
   'blur',
+  'keyboard-hide',
 ] as const;
 export const DISPATCH_RESULT_CODES = [
   'KEYBOARD_DISMISS_FAILED',

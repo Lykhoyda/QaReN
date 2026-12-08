@@ -1750,11 +1750,17 @@ fn run_inner(
             Verdict::Refused { code, message } => (
                 ReceiptResult::Refused,
                 Some(boundary(&|| {
+                    let hide_line = outcome.ledger.failure.as_ref().and_then(|seen| seen.cause)
+                        == Some(core::StepCause::KeyboardHide);
                     let failure = Failure::new(
                         "prove",
                         refusal_code(code),
                         format!("{code}: {message}"),
-                        Failure::core_refusal_next_action_for(code, message),
+                        if hide_line {
+                            Failure::keyboard_hide_refusal_next_action(code, message)
+                        } else {
+                            Failure::core_refusal_next_action_for(code, message)
+                        },
                     );
                     Failure {
                         subreason: Failure::core_refusal_subreason(code),
@@ -2601,6 +2607,18 @@ mod block_start_tests {
             Failure::core_refusal_next_action("ANDROID_PLAY_PROTECT_PROMPT"),
             "QaReN answers the Google Play Protect prompt that holds its runner install with \"Don't send\" only, and the detail says why it did not this time; re-run once; if it refuses again, report the code with the run id. QaReN never sends the app, presses no other control and changes no Play Protect setting"
         );
+    }
+
+    #[test]
+    fn keyboard_hide_refusals_stay_core_refusals() {
+        for code in [
+            "KEYBOARD_PLATFORM_UNSUPPORTED",
+            "KEYBOARD_RUNNER_PAIR_REQUIRED",
+            "KEYBOARD_HIDE_UNAVAILABLE",
+            "ACTION_CONTEXT_CHANGED",
+        ] {
+            assert_eq!(refusal_code(code), FailureCode::CoreRefused, "{code}");
+        }
     }
 
     #[test]
@@ -4142,6 +4160,7 @@ fn walk_failure(
     }) {
         failure.step = Some(seen.step);
         failure.subreason = seen.subreason.clone();
+        failure.step_cause = seen.cause.filter(|cause| *cause == core::StepCause::KeyboardHide);
         failure.screen = seen.screen.clone();
         if let Some(suggestion) = &seen.suggestion {
             failure.next_action = suggestion.clone();
@@ -4163,7 +4182,7 @@ fn walk_failure(
         failure
             .subreason
             .as_deref()
-            .and_then(crate::failure::uncertain_words)
+            .and_then(|subreason| crate::failure::uncertain_words_for(subreason, failure.step_cause))
     } else {
         None
     };
@@ -4290,7 +4309,11 @@ fn settle_uncertain(receipt: &mut Receipt, owed: &Owed) {
     else {
         return;
     };
-    let Some(words) = failure.subreason.as_deref().and_then(crate::failure::uncertain_words) else {
+    let Some(words) = failure
+        .subreason
+        .as_deref()
+        .and_then(|subreason| crate::failure::uncertain_words_for(subreason, failure.step_cause))
+    else {
         return;
     };
     let run_id = receipt.run_id.as_str();
@@ -4631,20 +4654,39 @@ fn input_inventory(
 
 const KEYBOARD_REFUSAL: &str =
     "Keyboard Enter and Keyboard Done are unavailable. Tap the app's own submit control.";
+const KEYBOARD_HIDE_IOS_REFUSAL: &str =
+    "Hide the keyboard is not available on iOS; nothing was sent.";
 
-fn keyboard_refusal_code(value: &Value, platform: Platform) -> Option<&'static str> {
+// The core's prose is never echoed: only its fixed iOS Hide reply selects the Hide copy and advice.
+fn keyboard_refusal(value: &Value, platform: Platform) -> Option<Failure> {
     let code = match platform {
         Platform::Ios => "KEYBOARD_PLATFORM_UNSUPPORTED",
         Platform::Android => "KEYBOARD_ENTER_UNAVAILABLE",
     };
     let fields = value.as_object()?;
-    (fields.get("ok") == Some(&Value::Bool(false))
-        && fields.get("code").and_then(Value::as_str) == Some(code)
-        && fields.get("message").is_some_and(Value::is_string)
-        && fields
+    let message = fields.get("message").and_then(Value::as_str)?;
+    if fields.get("ok") != Some(&Value::Bool(false))
+        || fields.get("code").and_then(Value::as_str) != Some(code)
+        || !fields
             .keys()
-            .all(|key| ["ok", "code", "message", "jev"].contains(&key.as_str())))
-    .then_some(code)
+            .all(|key| ["ok", "code", "message", "jev"].contains(&key.as_str()))
+    {
+        return None;
+    }
+    let (copy, next_action) = if platform == Platform::Ios && message == KEYBOARD_HIDE_IOS_REFUSAL {
+        (
+            KEYBOARD_HIDE_IOS_REFUSAL,
+            Failure::keyboard_hide_refusal_next_action(code, KEYBOARD_HIDE_IOS_REFUSAL),
+        )
+    } else {
+        (KEYBOARD_REFUSAL, Failure::core_refusal_next_action(code))
+    };
+    Some(Failure::new(
+        "preflight",
+        FailureCode::CoreRefused,
+        format!("{code}: {copy}"),
+        next_action,
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4759,15 +4801,9 @@ fn preflight_inputs(
                 )
             },
         ),
-        (Some(4), _) if !output.timed_out() => Err(keyboard_refusal_code(&value, platform)
-            .map_or_else(unavailable, |code| {
-                Failure::new(
-                    "preflight",
-                    FailureCode::CoreRefused,
-                    format!("{code}: {KEYBOARD_REFUSAL}"),
-                    Failure::core_refusal_next_action(code),
-                )
-            })),
+        (Some(4), _) if !output.timed_out() => {
+            Err(keyboard_refusal(&value, platform).unwrap_or_else(unavailable))
+        }
         _ => Err(unavailable()),
     }
 }
@@ -4906,6 +4942,7 @@ mod last_screen_tests {
             "scroll_context_changed",
             "scroll_target_absent",
             "scroll_container_unreachable",
+            "keyboard_hide",
         ] {
             let wire = json!({ "step": 3, "seen": "scroll failed", "cause": cause });
             let failure: core::LedgerFailure = serde_json::from_value(wire.clone()).unwrap();
@@ -5737,6 +5774,56 @@ mod uncertain_reason_tests {
         assert_eq!(
             failure.next_action.as_str(),
             format!("QaReN could not confirm the outcome of the action; {suggestion}")
+        );
+    }
+
+    #[test]
+    fn keyboard_hide_uncertain_words_name_hide_not_a_tap() {
+        let none = Path::new("/nonexistent-qaren-runs");
+        let hide = |subreason: &str| -> core::LedgerFailure {
+            serde_json::from_value(json!({
+                "step": 7,
+                "seen": "ACTION_OUTCOME_UNCERTAIN: Hide the keyboard may have acted, and the keyboard was not proven hidden afterwards",
+                "subreason": subreason,
+                "cause": "keyboard_hide",
+            }))
+            .unwrap()
+        };
+        for (subreason, words) in [
+            ("keyboard-visible", "Hide the keyboard may have acted, and the keyboard was still shown afterwards"),
+            ("deadline-expired", "Hide the keyboard may have acted, and the time allowed ran out before the keyboard was proven hidden"),
+            ("context-unverified", "Hide the keyboard may have acted, and QaReN could no longer prove the same app in front afterwards"),
+        ] {
+            let record = record("check-1", "android");
+            let failure = walk(&hide(subreason), none, &record, false);
+            assert_eq!(failure.code, FailureCode::PlanStepFailed);
+            assert_eq!(failure.step_cause, Some(core::StepCause::KeyboardHide));
+            assert_eq!(failure.next_action.as_str(), format!("{words}; {GENERIC}"));
+            let mut receipt = Receipt::new(
+                "check",
+                &record.run_id,
+                ReceiptResult::Fail,
+                "cleaned",
+                "2026-10-30T08:15:00Z".into(),
+            );
+            let stored: Failure =
+                serde_json::from_value(serde_json::to_value(&failure).unwrap()).unwrap();
+            receipt.failure = Some(stored);
+            settle_uncertain(&mut receipt, &Owed::read(&record, true));
+            assert!(receipt.next_action.starts_with(&format!("{words}; ")), "{subreason}");
+            assert!(!receipt.next_action.contains("tap"), "{subreason}");
+        }
+        // A scroll cause keeps the receipt exactly as before: no step cause, the shared words.
+        let scroll: core::LedgerFailure = serde_json::from_value(json!({
+            "step": 7, "seen": "x", "subreason": "keyboard-visible", "cause": "scroll_dispatch_failed",
+        }))
+        .unwrap();
+        let failure = walk(&scroll, none, &record("check-1", "android"), false);
+        assert_eq!(failure.step_cause, None);
+        assert!(serde_json::to_value(&failure).unwrap().get("step_cause").is_none());
+        assert_eq!(
+            failure.next_action.as_str(),
+            format!("The device runner refused the tap because of the on-screen keyboard; {GENERIC}")
         );
     }
 

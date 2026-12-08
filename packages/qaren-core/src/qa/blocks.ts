@@ -45,10 +45,10 @@ export interface StoredBlock {
   steps: StoredStep[];
 }
 
-export function loginStepsAllowed(
-  steps: StoredStep[],
-): steps is (StoredStep & { kind: Exclude<StoredStep['kind'], 'keyboard-enter'> })[] {
-  return steps.every((step) => step.kind !== 'keyboard-enter');
+export function loginStepsAllowed(steps: StoredStep[]): steps is (StoredStep & {
+  kind: Exclude<StoredStep['kind'], 'keyboard-enter' | 'keyboard-hide'>;
+})[] {
+  return steps.every((step) => step.kind !== 'keyboard-enter' && step.kind !== 'keyboard-hide');
 }
 
 export class BlockWriteError extends Error {
@@ -69,8 +69,10 @@ const selectorYaml = (selector: Selector): string =>
     : `{ text: ${quote(selector.text!)} }`;
 
 const KEYBOARD_ENTER_MARKER = '# qaren: keyboard-enter';
+const KEYBOARD_HIDE_MARKER = '# qaren: keyboard-hide';
 const RESERVED_KEYBOARD_MARKER = /^\s*#\s*qaren:\s*keyboard/i;
 const keyboardEnterComment = Symbol();
+const keyboardHideComment = Symbol();
 
 function commandsFor(item: Item, selector: Selector | undefined, platform: BlockPlatform) {
   switch (item.kind) {
@@ -93,6 +95,8 @@ function commandsFor(item: Item, selector: Selector | undefined, platform: Block
       return [platform === 'android' ? '- back' : '# qaren: back'];
     case 'keyboard-enter':
       return [KEYBOARD_ENTER_MARKER];
+    case 'keyboard-hide':
+      return [KEYBOARD_HIDE_MARKER];
     case 'dialog':
       return [`# qaren: dialog ${item.action}`];
     case 'echo':
@@ -187,7 +191,10 @@ export function serializeBlock(
     '',
   ];
   for (const item of block.items) {
-    if (item.kind === 'keyboard-enter' && meta.platform !== 'android')
+    if (
+      (item.kind === 'keyboard-enter' || item.kind === 'keyboard-hide') &&
+      meta.platform !== 'android'
+    )
       return { unsavable: 'a keyboard action requires an Android block' };
     let selector: Selector | undefined;
     if (needsSelector(item)) {
@@ -229,7 +236,11 @@ function selectorFrom(value: unknown): Selector | undefined {
   return undefined;
 }
 
-type Command = Record<string, unknown> | string | typeof keyboardEnterComment;
+type Command =
+  | Record<string, unknown>
+  | string
+  | typeof keyboardEnterComment
+  | typeof keyboardHideComment;
 
 function parseCommand(line: string): Command | undefined {
   let parsed: unknown;
@@ -276,6 +287,15 @@ function storedStep(
       : undefined;
   }
   const declared = parseStep(body);
+  const hide = !!declared && !('refuse' in declared) && declared.kind === 'keyboard-hide';
+  if (hide || commands.includes(keyboardHideComment))
+    return hide &&
+      platform === 'android' &&
+      body !== raw &&
+      commands.length === 1 &&
+      first === keyboardHideComment
+      ? { raw, kind: 'keyboard-hide' }
+      : undefined;
   const echo =
     declared && !('refuse' in declared) && declared.kind === 'echo' ? declared : undefined;
   if (commands.length === 0) return echo ? undefined : { raw, kind: 'check' };
@@ -386,9 +406,14 @@ export function readBlock(text: string): StoredBlock | { invalid: string } {
   for (const line of rest.slice(blank + 1)) {
     if (!line.trim()) continue;
     if (RESERVED_KEYBOARD_MARKER.test(line)) {
-      if (line !== KEYBOARD_ENTER_MARKER || !open)
-        return { invalid: 'unexpected keyboard action marker' };
-      open.commands.push(keyboardEnterComment);
+      const comment =
+        line === KEYBOARD_ENTER_MARKER
+          ? keyboardEnterComment
+          : line === KEYBOARD_HIDE_MARKER
+            ? keyboardHideComment
+            : undefined;
+      if (!comment || !open) return { invalid: 'unexpected keyboard action marker' };
+      open.commands.push(comment);
       continue;
     }
     const marker = /^# qaren: (back|dialog (?:accept|dismiss)|echo [A-Z][A-Z0-9_]{0,31})$/.exec(

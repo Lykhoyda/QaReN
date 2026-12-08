@@ -47,7 +47,7 @@ class CommandServer(
             val body = JSONObject()
                 .put("ok", true)
                 .put("protocolVersion", RunnerProtocol.VERSION)
-                .put("capabilities", JSONArray(listOf("WINDOW_UPDATE", "HONEST_HITTABLE", "APP_SCOPED_EXACT_INTERACTION", "QA_READ_ONLY_V1", "FILL_EVIDENCE_V1", "DISPATCH_OCCLUSION_GUARD_V1", "SYSTEM_ALERT_TAP_V1", "A11Y_PRESENCE_V2", "FOCUSED_HIDDEN_INPUT_V1", "SCROLLABLE_FACT_V1", PlayProtectPrompt.CAPABILITY, "QA_BACK_GUARD_V1")))
+                .put("capabilities", JSONArray(listOf("WINDOW_UPDATE", "HONEST_HITTABLE", "APP_SCOPED_EXACT_INTERACTION", "QA_READ_ONLY_V1", "FILL_EVIDENCE_V1", "DISPATCH_OCCLUSION_GUARD_V1", "SYSTEM_ALERT_TAP_V1", "A11Y_PRESENCE_V2", "FOCUSED_HIDDEN_INPUT_V1", "SCROLLABLE_FACT_V1", PlayProtectPrompt.CAPABILITY, "QA_BACK_GUARD_V1", KeyboardHidePolicy.CAPABILITY)))
                 .put("commands", JSONArray(CommandDispatcher.SUPPORTED_COMMANDS))
                 .put("instanceId", authority.instanceId)
                 .put("sessionId", authority.sessionId)
@@ -88,6 +88,23 @@ class CommandServer(
                 (parsed.opt("qaFrontEdge") != true || parsed.opt("appBundleId") != authority.appId)
             ) {
                 return errorResponse(parsed, "INVALID_ARGUMENT", "qaFrontEdge must be true for the bound app", Response.Status.OK)
+            }
+            val verb = parsed.optString("command")
+            if ((verb == KeyboardHidePolicy.STATE_COMMAND || verb == KeyboardHidePolicy.HIDE_COMMAND) &&
+                !KeyboardHidePolicy.ownedTarget(
+                    parsed.opt("appBundleId") as? String,
+                    parsed.opt("deviceId") as? String,
+                    authority.appId,
+                    authority.deviceId,
+                )
+            ) {
+                return errorResponse(
+                    command,
+                    KeyboardHidePolicy.CONTEXT_CHANGED,
+                    "the keyboard request names another app or device; nothing was sent",
+                    Response.Status.OK,
+                    MutationDisposition.NONE.wire,
+                )
             }
             val body = RunnerRuntime.dispatcher.dispatch(parsed)
             record(parsed, body)

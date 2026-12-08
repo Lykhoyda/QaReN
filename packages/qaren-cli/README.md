@@ -855,6 +855,50 @@ the alert instead of the last observed screen text, and its suggestion and
 and the target is visible. A [repeat](#plan-checks-and-screen-evidence) appends
 the earlier run after that sentence.
 
+### Hide the keyboard on Android
+
+The plan line `Hide the keyboard` is matched exactly; no other wording and no
+[Jev](#check-a-plan) reading becomes this step. It runs on Android only. An iOS
+plan that holds the line refuses at preflight, before Check selects, boots,
+builds or installs anything on a device, with `CORE_REFUSED` carrying
+`KEYBOARD_PLATFORM_UNSUPPORTED`. No earlier step of the plan runs, and the
+receipt advises a tap on an app control that closes the keyboard. A plan that
+also holds `Keyboard Enter` or `Keyboard Done` keeps their refusal and advice.
+If the line is reached on iOS any other way, it refuses with the same code
+before anything is read or sent.
+
+When the plan holds the line, `check` admits the feature once the session has
+opened and before the first step runs, and again when the line starts.
+Admission needs the QaReN Android runner apps that ship with this QaReN
+version. An older or different runner pair refuses with
+`KEYBOARD_RUNNER_PAIR_REQUIRED`, and QaReN never uses it for this line.
+
+Each read on the line is a pair: the app's process, one complete screen read,
+a separate read-only keyboard read of the app window the screen read found in
+focus, then the app's process again. Both process readings must be the same
+app process. The keyboard read counts only when the window list and the
+system input method agree; if another window, such as an app alert, has taken
+focus, the pair proves nothing: it refuses before a send and leaves the
+outcome uncertain after one. If the first pair proves the keyboard
+is already hidden, a second pair must agree, and the step passes as `Keyboard
+already hidden` with nothing sent. Otherwise QaReN sends at most one action: a
+blur of the focused input in a development build, or the runner's native clear
+of focus. The native route ships disabled, so on a device it refuses before
+acting. The step passes only when a later pair proves the keyboard is gone.
+The row then reads `Keyboard hidden`, or `Keyboard hidden; app screen changed`
+when the app's own elements differ. No Back, Escape, tap or submit is ever
+sent, and nothing is sent twice.
+
+Before anything is sent, a problem refuses with a typed code and exit 4:
+`KEYBOARD_HIDE_UNAVAILABLE`, `ACTION_CONTEXT_CHANGED` when the app is not
+proven in front in the same process, the usual screen-read codes, or the
+development-overlay refusal. After an action may have been sent, a failure is
+`PLAN_STEP_FAILED` with `ACTION_OUTCOME_UNCERTAIN` and one of the subreasons
+`keyboard-visible`, `deadline-expired` or `context-unverified`. A run that is
+cancelled still ends as `RUN_CANCELLED`. A saved block stores the line with
+the comment `# qaren: keyboard-hide` and replays it only on Android. A
+[login block](#saved-blocks) never holds it.
+
 ### Test an installed release build
 
 ```sh
@@ -1832,8 +1876,15 @@ one of the fixed reasons below.
 | `unknown` | no classified reason; any other value is recorded as `unknown` | QaReN recorded no classified reason for the uncertain outcome |
 
 The first refusal of an action decides the reason; a cancellation keeps
-`RUN_CANCELLED`. On Android, `keyboard-visible` and `alert-blocked` do not
-occur. No input value, screen label or app text reaches the word, its
+`RUN_CANCELLED`. On Android, `alert-blocked` does not occur, and
+`keyboard-visible` occurs only for [Hide the keyboard](#hide-the-keyboard-on-android).
+For that step the failure also carries `step_cause: keyboard_hide`, and
+`keyboard-visible`, `deadline-expired` and `context-unverified` use their own
+explanations: “Hide the keyboard may have acted, and the keyboard was still
+shown afterwards”, “Hide the keyboard may have acted, and the time allowed ran
+out before the keyboard was proven hidden” and “Hide the keyboard may have
+acted, and QaReN could no longer prove the same app in front afterwards”.
+No input value, screen label or app text reaches the word, its
 explanation or a diagnostic that carries the reason; existing fields such as
 `failure.screen` keep their own masking rules. When the final receipt's failure is this `PLAN_STEP_FAILED`, it keeps that
 `subreason`, and its two next-action values (`failure.next_action` and the

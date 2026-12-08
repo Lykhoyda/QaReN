@@ -28,6 +28,7 @@ const MUTATING_COMMANDS = new Set([
   'appSwitcher',
   'keyboardDismiss',
   'dismissKeyboard',
+  'qaKeyboardHide',
   'keyboard',
   'systemAlertTap',
   'playProtectDecline',

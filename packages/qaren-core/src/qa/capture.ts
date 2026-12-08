@@ -73,6 +73,7 @@ export function boundedCapture<T>(budgetMs: number | undefined, op: () => Promis
 
 export interface NativeObservation {
   appAlertWindowIndex?: unknown;
+  focusedWindowId?: unknown;
   appProcessIdentifier?: unknown;
   pointScale?: unknown;
   keyboardVisible?: unknown;
@@ -277,6 +278,8 @@ export interface CaptureDeps {
   timing?: TimingObserver;
   requirePrivateInputs?: boolean;
   pressGuardRead?: boolean;
+  // Hide the keyboard: one native acquisition, and the Android overlay judged on that same raw read.
+  hideGuardRead?: boolean;
   appId?: string;
   // An installed release build: no capture is read as a development surface.
   releaseApp?: boolean;
@@ -290,6 +293,20 @@ export interface CaptureDeps {
 
 // Only fresh native capture can attach this evidence to a screen.
 const provenAppAlerts = new WeakSet<Screen>();
+// The Android overlay observation of the raw read a Hide capture joined; the nodes are not kept.
+const hideOverlays = new WeakMap<Screen, DevOverlayObservation>();
+
+export function hideOverlayClear(screen: Screen): boolean {
+  const observation = hideOverlays.get(screen);
+  return observation?.state === 'clear' && observation.front === 'app';
+}
+
+const hideWindows = new WeakMap<Screen, number>();
+
+// The app's focused top window a complete Hide read saw; its paired state read must see the same one.
+export function hideWindowId(screen: Screen): number | undefined {
+  return hideWindows.get(screen);
+}
 
 export function appAlertProven(screen: Screen): boolean {
   return provenAppAlerts.has(screen);
@@ -784,7 +801,7 @@ async function capture(deps: CaptureDeps): Promise<Screen> {
         throw retryRefusal.withReads(nativeReads, Math.round(now() - started));
       }
       if (error instanceof AppProcessGoneError) throw error;
-      if (deps.pressGuardRead) throw new NativeCaptureError();
+      if (deps.pressGuardRead || deps.hideGuardRead) throw new NativeCaptureError();
       if (!deps.requirePrivateInputs) throw error;
       if (
         !(error instanceof HandlerError) ||
@@ -794,7 +811,7 @@ async function capture(deps: CaptureDeps): Promise<Screen> {
         throw new NativeCaptureError();
       runnerDown = true;
     }
-    if (deps.pressGuardRead) break;
+    if (deps.pressGuardRead || deps.hideGuardRead) break;
     const retryDropped =
       !runnerDown &&
       deps.requirePrivateInputs &&
@@ -878,7 +895,10 @@ async function capture(deps: CaptureDeps): Promise<Screen> {
       react: reactCaptureCoverage(react),
     };
     // Privacy comes from the native tree, so one not proven complete cannot be masked safely.
-    if ((deps.requirePrivateInputs || deps.pressGuardRead) && captureCoverage.native !== 'complete')
+    if (
+      (deps.requirePrivateInputs || deps.pressGuardRead || deps.hideGuardRead) &&
+      captureCoverage.native !== 'complete'
+    )
       throw new NativeSnapshotIncomplete(
         nodes.length,
         captureCoverage.native === 'unknown'
@@ -960,6 +980,11 @@ async function capture(deps: CaptureDeps): Promise<Screen> {
       appAlertWindowValid(nodes, native.appAlertWindowIndex)
     )
       provenAppAlerts.add(screen);
+    if (deps.hideGuardRead) {
+      hideOverlays.set(screen, nativeDevOverlayObservation(native, 'android'));
+      if (Number.isSafeInteger(native.focusedWindowId))
+        hideWindows.set(screen, native.focusedWindowId as number);
+    }
     if (!withinBudget) {
       screen.coverage!.native = 'incomplete';
       // Preserve screen/element identities: private observations are weak-map bound.

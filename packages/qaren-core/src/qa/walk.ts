@@ -1,5 +1,10 @@
 import { dismissAndroidKeyboardForQa } from './android-ime.js';
 import { keyboardEnterRefusal, planHasKeyboardEnter } from './keyboard-enter.js';
+import {
+  admitPlannedKeyboardHide,
+  androidKeyboardHideAdapter,
+  planHasKeyboardHide,
+} from './keyboard-hide-session.js';
 import type { Screen } from './screen.js';
 import { routeWalkDiagnostic } from './diagnostics.js';
 import { androidStartGate } from './android-start-gate.js';
@@ -16,6 +21,7 @@ import { ownedLogin, parseInputPreflight } from './input-preflight.js';
 import {
   readAndroidLabelProvenance,
   recoverDownAndroidRunner,
+  withSingleNativeRead,
 } from '../runners/qaren-android-runner-client.js';
 import { ObservedPrivacy } from './privacy.js';
 import { InputPrivacyRefusal, withInputs, currentInputs, type RunInputs } from './inputs.js';
@@ -970,6 +976,19 @@ export async function openSession(
       );
   if (gate) log(`android start: admission returned at ${now()} ms`);
   cancellationSignal();
+  // A plan holding Hide the keyboard admits the feature here, before the walk's first QA read.
+  if (
+    platform === 'android' &&
+    planHasKeyboardHide(readPreparedPlan(request.plan, request.prepared) ?? [])
+  ) {
+    const refused = await stop.track(() =>
+      admitPlannedKeyboardHide(appId, target.deviceId, Math.min(5_000, remainingMs())),
+    );
+    if (refused) {
+      await close();
+      throw new HandlerError(refused.code, refused.message);
+    }
+  }
   log(
     proof
       ? `bundle proven: ${proof.scriptURL} (${proof.appModules} app modules under ${target.worktree}) on device ${JSON.stringify(devicePin ?? target.deviceId)}`
@@ -1005,6 +1024,7 @@ export async function openSession(
         truncated: data.truncated,
         normalizationDroppedNodes: data.normalizationDroppedNodes,
         appAlertWindowIndex: data.appAlertWindowIndex,
+        focusedWindowId: data.focusedWindowId,
         snapshotVerdict: meta?.snapshotVerdict,
         systemModal: meta?.systemModal,
         snapshotDiagnostics: data.snapshotDiagnostics,
@@ -1124,27 +1144,37 @@ export async function openSession(
       stop.track(() =>
         boundedCapture(options?.budgetMs, async () => {
           const generation = cdp.helperWorldGeneration;
-          const screen = await captureScreen({
-            appId,
-            requirePrivateInputs: true,
-            releaseApp: installed,
-            observation: options?.observation,
-            platformPresence: options?.platformPresence,
-            budgetMs: options?.budgetMs,
-            now,
-            timing: options?.timing,
-            ...(options?.pressGuardRead ? { pressGuardRead: true } : { warn: log }),
-            native: (presenceBudgetMs) =>
-              rawSnapshot(
-                options?.platformPresence,
-                presenceBudgetMs,
-                options?.timing ? { now, observe: options.timing } : undefined,
-              ),
-            react: installed
-              ? async () => ({})
-              : () =>
-                  captureReact(options?.platformPresence === true || options?.typography === true),
-          });
+          const read = () =>
+            captureScreen({
+              appId,
+              requirePrivateInputs: true,
+              releaseApp: installed,
+              observation: options?.observation,
+              platformPresence: options?.platformPresence,
+              budgetMs: options?.budgetMs,
+              now,
+              timing: options?.timing,
+              ...(options?.pressGuardRead
+                ? { pressGuardRead: true }
+                : options?.hideGuardRead
+                  ? { hideGuardRead: true }
+                  : { warn: log }),
+              native: (presenceBudgetMs) =>
+                rawSnapshot(
+                  options?.platformPresence,
+                  presenceBudgetMs,
+                  options?.timing ? { now, observe: options.timing } : undefined,
+                ),
+              react: installed
+                ? async () => ({})
+                : () =>
+                    captureReact(
+                      options?.platformPresence === true || options?.typography === true,
+                    ),
+            });
+          const screen = await (options?.hideGuardRead && platform === 'android'
+            ? withSingleNativeRead(read)
+            : read());
           if (
             platform === 'android' &&
             screen.captureCoverage?.react === 'complete' &&
@@ -1282,6 +1312,18 @@ export async function openSession(
       currentLine = start.line;
       emitStart(start);
     },
+    ...(platform === 'android' && !installed
+      ? {
+          keyboardHide: androidKeyboardHideAdapter({
+            appId,
+            deviceId: target.deviceId,
+            helperWorld: cdp,
+            runtimeWorld: (screen) => androidImeWorld.get(screen),
+            appProcess: androidAppProcessId,
+            track: (operation) => stop.track(operation),
+          }),
+        }
+      : {}),
     ...(platform === 'android' && !installed && resolveKeyboardGuard(process.env)
       ? {
           dismissAndroidKeyboard: (context: QaDispatchContext, screen: Screen) =>
@@ -1630,7 +1672,7 @@ export async function mainRequest(
           release,
         );
     }
-    return refuse(code, message, undefined, error instanceof HandlerError ? error.meta : undefined);
+    return refuse(code, message, release, error instanceof HandlerError ? error.meta : undefined);
   }
   if (stop.stopping)
     return refuse('RUN_CANCELLED', 'the run was cancelled before the walk started', () =>

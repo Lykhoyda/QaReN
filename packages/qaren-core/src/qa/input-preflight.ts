@@ -6,6 +6,8 @@ import { ObservedPrivacy } from './privacy.js';
 import { isRecord, type Judge } from './questions.js';
 import { preflightPlan } from './preflight.js';
 import { keyboardEnterRefusal, planHasKeyboardEnter } from './keyboard-enter.js';
+import { planHasKeyboardHide } from './keyboard-hide-session.js';
+import { HIDE_MESSAGES, KEYBOARD_PLATFORM_UNSUPPORTED } from '../domain/keyboard-hide.js';
 
 export interface LoginSnapshot {
   slug: string;
@@ -182,6 +184,13 @@ async function inputPreflight(value: unknown, judge: Judge): Promise<object> {
     });
     if (result.ok && planHasKeyboardEnter(result.prepared.blocks))
       return { ok: false, ...keyboardEnterRefusal(platform), jev: result.jev };
+    if (result.ok && platform === 'ios' && planHasKeyboardHide(result.prepared.blocks))
+      return {
+        ok: false,
+        code: KEYBOARD_PLATFORM_UNSUPPORTED,
+        message: HIDE_MESSAGES[KEYBOARD_PLATFORM_UNSUPPORTED],
+        jev: result.jev,
+      };
     return { ...result, inputProtocol: 1, ...inventory };
   });
 }

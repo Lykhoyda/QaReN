@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   ANDROID_RUNNER_APP,
   ANDROID_RUNNER_PACKAGES,
@@ -22,6 +23,19 @@ import {
   markAndroidFrontStop,
   markAndroidRunnerStale,
 } from '../domain/android-front-operation.js';
+import {
+  HIDE_CONTEXT_CHANGED,
+  HideStop,
+  KEYBOARD_HIDE_UNAVAILABLE,
+  KEYBOARD_RUNNER_PAIR_REQUIRED,
+  hideReadFailure,
+  type HideAdmission,
+  type HideEvidence,
+  type HideRead,
+  type HideReadFailureCode,
+  type ImeState,
+  type NativeOutcome,
+} from '../domain/keyboard-hide.js';
 import { QA_READ_ONLY_CAPABILITY, checkQaNativeOutcome } from './qa-native-policy.js';
 import { DEVICE_LEASE_REQUIRED, leaseFromEnvironment } from './lease-env.js';
 import {
@@ -2033,11 +2047,19 @@ function commandTimeoutMs(body: { command?: unknown; keyboardWaitMs?: unknown })
 // RUNNER_TIMEOUT map, the non-JSON-body error (AMBIGUOUS — a reply arrived but
 // was garbled, so the command may have executed), and the /command v-stamp check
 // all live here so postCommandWithRecovery's catch wraps them.
+// Keyboard verbs keep their request deadline through the body and see the HTTP status; Hide marks
+// its route at the invocation of the underlying POST fetcher, with nothing awaited in between.
+interface KeyboardSend {
+  beforeFetch?(): void;
+  httpStatus?(ok: boolean): void;
+}
+
 async function sendCommandOnce(
   hostPort: number,
   body: { command?: unknown; commandId?: string },
   timeoutMs: number,
   qaContext?: QaDispatchContext,
+  keyboard?: KeyboardSend,
 ): Promise<RunnerResponse> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -2049,7 +2071,14 @@ async function sendCommandOnce(
     }
     const serialized = JSON.stringify(body);
     if (isMutatingCommand(body.command)) qaContext?.authorize();
-    resp = await cancellableFetch(fetchImpl, `http://127.0.0.1:${hostPort}/command`, {
+    const beforeFetch = keyboard?.beforeFetch;
+    const fetcher = beforeFetch
+      ? (((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+          beforeFetch();
+          return fetchImpl(input, init);
+        }) as typeof fetch)
+      : fetchImpl;
+    resp = await cancellableFetch(fetcher, `http://127.0.0.1:${hostPort}/command`, {
       method: 'POST',
       ...(body.command === 'playProtectDecline' ? { redirect: 'error' } : {}),
       headers: {
@@ -2060,6 +2089,7 @@ async function sendCommandOnce(
       signal: controller.signal,
     });
   } catch (err) {
+    clearTimeout(timer);
     throwIfCancelled();
     if ((err as { name?: string } | undefined)?.name === 'AbortError') {
       throw new Error(
@@ -2068,18 +2098,25 @@ async function sendCommandOnce(
     }
     throw err;
   } finally {
-    clearTimeout(timer);
+    if (!keyboard) clearTimeout(timer);
   }
   if (body.command === 'playProtectDecline' && resp.status === 401)
     throw new DeclineOwnershipError();
   let parsed: RunnerResponse;
   try {
+    keyboard?.httpStatus?.(resp.ok);
     parsed = (
       body.command === 'playProtectDecline' ? await boundedRunnerJson(resp, 512) : await resp.json()
     ) as RunnerResponse;
   } catch {
     throwIfCancelled();
+    if (keyboard && controller.signal.aborted)
+      throw new Error(
+        `RUNNER_TIMEOUT: qaren-android-runner did not finish "${String(body.command)}" within ${timeoutMs}ms`,
+      );
     throw new Error('qaren-android-runner returned a non-JSON response body');
+  } finally {
+    clearTimeout(timer);
   }
   // GH #383: mirror the iOS /command v-stamp check — a runner hot-swapped to an
   // incompatible wire protocol mid-session is caught here (the reuse gate only
@@ -2126,6 +2163,13 @@ async function probeCommandStatus(
 // rethrows and runAndroid's catch maps it to RN_ANDROID_RUNNER_DOWN). Recovery
 // info travels in the return value so callers that don't surface meta (the
 // settle probes) discard it with the response.
+const singleNativeRead = new AsyncLocalStorage<true>();
+
+// A Hide read takes one native snapshot: a lost reply is never read again with a second snapshot.
+export function withSingleNativeRead<T>(operation: () => Promise<T>): Promise<T> {
+  return singleNativeRead.run(true, operation);
+}
+
 async function postCommandWithRecovery(
   body: {
     command?: unknown;
@@ -2156,7 +2200,7 @@ async function postCommandWithRecovery(
         recovery: { commandId, outcome: decision.outcome },
       };
     }
-    if (decision.action === 'resend-once') {
+    if (decision.action === 'resend-once' && singleNativeRead.getStore() !== true) {
       const resent = await sendCommandOnce(
         state.hostPort,
         { ...body, commandId: generateCommandId() },
@@ -2391,6 +2435,399 @@ export async function sendActiveAndroidPlayProtectDecline(
   }
 }
 
+// --- Authored Hide the keyboard: feature admission, the two keyboard verbs and their strict replies.
+
+export const QA_KEYBOARD_HIDE_CAPABILITY = 'QA_KEYBOARD_HIDE_V1';
+const KEYBOARD_COMMANDS = ['qaKeyboardState', 'qaKeyboardHide'] as const;
+const IME_STATES: readonly ImeState[] = ['absent', 'shown', 'unknown'];
+// Server refusals the runner returns only before it acts; each states mutation none.
+const HIDE_PRE_ACT_CODES = new Set([
+  'RUNNER_OWNERSHIP_MISMATCH',
+  'ACTION_CONTEXT_CHANGED',
+  'KEYBOARD_HIDE_UNAVAILABLE',
+  'INVALID_ARGUMENT',
+]);
+const CONTEXT_READ_CODES = new Set(['RUNNER_OWNERSHIP_MISMATCH', 'ACTION_CONTEXT_CHANGED']);
+const KEYBOARD_COMMAND_TIMEOUT_MS = 10_000;
+
+// The admitted runner claim itself: its identity is the authority a Hide line pins.
+export type AndroidKeyboardAuthority = { readonly __androidKeyboardAuthority: unique symbol };
+
+const asAuthority = (state: AndroidRunnerState): AndroidKeyboardAuthority =>
+  state as unknown as AndroidKeyboardAuthority;
+const stateOf = (authority: AndroidKeyboardAuthority): AndroidRunnerState =>
+  authority as unknown as AndroidRunnerState;
+
+class KeyboardDeadline extends Error {
+  constructor() {
+    super('the keyboard read deadline passed');
+    this.name = 'KeyboardDeadline';
+  }
+}
+
+const plainRecord = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === 'object' && !Array.isArray(value);
+const own = (record: Record<string, unknown>, key: string): unknown =>
+  Object.getOwnPropertyDescriptor(record, key)?.value;
+const keysWithin = (record: Record<string, unknown>, allowed: readonly string[]): boolean =>
+  Object.keys(record).every((key) => allowed.includes(key));
+const wireStampValid = (record: Record<string, unknown>): boolean => {
+  if (!Object.hasOwn(record, 'v')) return true;
+  const v = own(record, 'v');
+  return (
+    Number.isSafeInteger(v) &&
+    (v as number) >= MIN_SUPPORTED_RUNNER_PROTOCOL &&
+    (v as number) <= RUNNER_PROTOCOL_VERSION
+  );
+};
+
+// One closed success: literal ok true, no error, and data with exactly one known imeState.
+export function decodeKeyboardSuccess(body: unknown): ImeState | undefined {
+  if (!plainRecord(body) || !keysWithin(body, ['ok', 'data', 'v']) || !wireStampValid(body))
+    return undefined;
+  if (own(body, 'ok') !== true || Object.hasOwn(body, 'error')) return undefined;
+  const data = own(body, 'data');
+  if (!plainRecord(data)) return undefined;
+  const keys = Object.keys(data);
+  if (keys.length !== 1 || keys[0] !== 'imeState') return undefined;
+  const ime = own(data, 'imeState');
+  return IME_STATES.find((state) => state === ime);
+}
+
+// One closed pre-act refusal: literal ok false, no data, and an error with a known code, a string
+// message and mutation none. The message text is never read.
+export function decodeKeyboardRefusal(body: unknown): string | undefined {
+  if (!plainRecord(body) || !keysWithin(body, ['ok', 'error', 'v']) || !wireStampValid(body))
+    return undefined;
+  if (own(body, 'ok') !== false || Object.hasOwn(body, 'data')) return undefined;
+  const error = own(body, 'error');
+  if (!plainRecord(error) || !keysWithin(error, ['code', 'message', 'mutation'])) return undefined;
+  const code = own(error, 'code');
+  if (
+    typeof code !== 'string' ||
+    !HIDE_PRE_ACT_CODES.has(code) ||
+    typeof own(error, 'message') !== 'string' ||
+    own(error, 'mutation') !== 'none'
+  )
+    return undefined;
+  return code;
+}
+
+// A read failure states mutation none; the code is read only to name ownership.
+function readFailureOf(body: unknown): HideRead {
+  const error = plainRecord(body) ? own(body, 'error') : undefined;
+  const code = plainRecord(error) ? own(error, 'code') : undefined;
+  return hideReadFailure(
+    typeof code === 'string' && CONTEXT_READ_CODES.has(code)
+      ? HIDE_CONTEXT_CHANGED
+      : KEYBOARD_HIDE_UNAVAILABLE,
+  );
+}
+
+function nativeRefusal(body: unknown): NativeOutcome {
+  const read = readFailureOf(body);
+  return { refusedBeforeAct: read.kind === 'failure' ? read.code : KEYBOARD_HIDE_UNAVAILABLE };
+}
+
+function decodeStateReply(body: unknown, httpOk: boolean): HideRead {
+  const ime = httpOk ? decodeKeyboardSuccess(body) : undefined;
+  if (ime) return { kind: 'state', ime };
+  return readFailureOf(body);
+}
+
+interface KeyboardProbe {
+  state: 'completed' | 'failed' | 'unknown';
+  result: unknown;
+}
+
+// The one correlated status read of a keyboard command; the raw retained body is kept for the
+// keyboard decoder, and nothing here ever schedules a resend.
+async function probeKeyboardStatus(
+  hostPort: number,
+  commandId: string,
+  timeoutMs: number,
+): Promise<KeyboardProbe | undefined> {
+  let httpOk = false;
+  let reply: RunnerResponse;
+  try {
+    reply = await sendCommandOnce(
+      hostPort,
+      { command: 'status', commandId },
+      timeoutMs,
+      undefined,
+      {
+        httpStatus: (ok) => {
+          httpOk = ok;
+        },
+      },
+    );
+  } catch {
+    throwIfCancelled();
+    return undefined;
+  }
+  if (
+    !httpOk ||
+    !plainRecord(reply) ||
+    !keysWithin(reply, ['ok', 'data', 'v']) ||
+    !wireStampValid(reply) ||
+    own(reply, 'ok') !== true
+  )
+    return undefined;
+  const data = own(reply, 'data');
+  if (!plainRecord(data) || own(data, 'commandId') !== commandId) return undefined;
+  const state = own(data, 'state');
+  if (state !== 'completed' && state !== 'failed' && state !== 'unknown') return undefined;
+  return { state, result: own(data, 'result') };
+}
+
+interface KeyboardHealthBody {
+  ok?: unknown;
+  protocolVersion?: unknown;
+  runnerVersion?: unknown;
+  capabilities?: unknown;
+  commands?: unknown;
+  instanceId?: unknown;
+  sessionId?: unknown;
+  claimEpoch?: unknown;
+  deviceId?: unknown;
+  appId?: unknown;
+}
+
+const strings = (value: unknown): string[] | undefined =>
+  Array.isArray(value) && value.every((entry) => typeof entry === 'string')
+    ? (value as string[])
+    : undefined;
+
+// Authenticated live health of the one admitted runner, read from the reply alone.
+export async function admitAndroidKeyboard(
+  appId: string,
+  deviceId: string,
+): Promise<HideAdmission<AndroidKeyboardAuthority>> {
+  const refuse = (code: HideReadFailureCode): HideAdmission<AndroidKeyboardAuthority> => ({
+    ok: false,
+    code,
+  });
+  const before = runnerState;
+  if (!before?.capability || before.deviceId !== deviceId || before.bundleId !== appId)
+    return refuse(HIDE_CONTEXT_CHANGED);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), HEALTH_PROBE_TIMEOUT_MS);
+  let body: KeyboardHealthBody;
+  try {
+    const resp = await cancellableFetch(fetchImpl, `http://127.0.0.1:${before.hostPort}/health`, {
+      signal: controller.signal,
+      headers: { authorization: `Bearer ${before.capability}` },
+    });
+    if (resp.status === 401) return refuse(HIDE_CONTEXT_CHANGED);
+    if (!resp.ok) return refuse(KEYBOARD_HIDE_UNAVAILABLE);
+    body = (await resp.json()) as KeyboardHealthBody;
+  } catch (error) {
+    throwIfCancelled();
+    if (isAbort(error) && !controller.signal.aborted) throw error;
+    return refuse(KEYBOARD_HIDE_UNAVAILABLE);
+  } finally {
+    clearTimeout(timer);
+  }
+  if (runnerState !== before) return refuse(HIDE_CONTEXT_CHANGED);
+  if (!plainRecord(body) || body.ok !== true) return refuse(KEYBOARD_HIDE_UNAVAILABLE);
+  if (
+    body.instanceId !== before.instanceId ||
+    body.sessionId !== before.sessionId ||
+    body.claimEpoch !== before.claimEpoch ||
+    body.deviceId !== deviceId ||
+    body.appId !== appId ||
+    typeof body.instanceId !== 'string' ||
+    typeof body.sessionId !== 'string' ||
+    typeof body.claimEpoch !== 'number'
+  )
+    return refuse(HIDE_CONTEXT_CHANGED);
+  const capabilities = strings(body.capabilities);
+  const commands = strings(body.commands);
+  const info: AndroidHealthInfo = {
+    reachable: true,
+    ok: true,
+    ...(Number.isSafeInteger(body.protocolVersion)
+      ? { protocolVersion: body.protocolVersion as number }
+      : {}),
+    ...(typeof body.runnerVersion === 'string' ? { runnerVersion: body.runnerVersion } : {}),
+    ...(capabilities ? { capabilities } : {}),
+    ...(commands ? { commands } : {}),
+  };
+  if (
+    !classifyAndroidHealth(info).compatible ||
+    !capabilities?.includes(QA_READ_ONLY_CAPABILITY) ||
+    !capabilities.includes(QA_KEYBOARD_HIDE_CAPABILITY) ||
+    !KEYBOARD_COMMANDS.every((command) => commands?.includes(command))
+  )
+    return refuse(KEYBOARD_RUNNER_PAIR_REQUIRED);
+  return { ok: true, authority: asAuthority(before) };
+}
+
+export function androidKeyboardAuthorityCurrent(authority: AndroidKeyboardAuthority): boolean {
+  return runnerState === stateOf(authority);
+}
+
+function keyboardBody(authority: AndroidKeyboardAuthority, command: string) {
+  const state = stateOf(authority);
+  return { command, appBundleId: state.bundleId, deviceId: state.deviceId };
+}
+
+function transportFailure(error: unknown): HideReadFailureCode {
+  const message = errMessage(error);
+  if (message.startsWith('RUNNER_PROTOCOL_MISMATCH')) return KEYBOARD_RUNNER_PAIR_REQUIRED;
+  if (message.startsWith('RUNNER_OWNERSHIP_MISMATCH')) return HIDE_CONTEXT_CHANGED;
+  return KEYBOARD_HIDE_UNAVAILABLE;
+}
+
+// The independent read-only focused keyboard state. Its own health, command, body, single status
+// probe and decoding all run under one deadline; every failure is a typed read failure with mutation none.
+export async function androidKeyboardState(
+  authority: AndroidKeyboardAuthority,
+  budgetMs: number,
+  windowId: number,
+): Promise<HideRead> {
+  if (!(budgetMs > 0) || !Number.isSafeInteger(windowId))
+    return hideReadFailure(KEYBOARD_HIDE_UNAVAILABLE);
+  const deadline = performance.now() + budgetMs;
+  const reason = new KeyboardDeadline();
+  try {
+    return await withDeadline(deadline, reason, async () => {
+      const state = stateOf(authority);
+      const admission = await admitAndroidKeyboard(state.bundleId ?? '', state.deviceId ?? '');
+      if (!admission.ok) return hideReadFailure(admission.code);
+      if (admission.authority !== authority || runnerState !== state)
+        return hideReadFailure(HIDE_CONTEXT_CHANGED);
+      const commandId = generateCommandId();
+      const timeoutMs = () => Math.max(1, Math.floor(deadline - performance.now()));
+      let httpOk = false;
+      let reply: RunnerResponse;
+      try {
+        reply = await sendCommandOnce(
+          state.hostPort,
+          {
+            ...keyboardBody(authority, 'qaKeyboardState'),
+            qaReadOnly: true,
+            windowId,
+            commandId,
+          } as {
+            command: string;
+            commandId: string;
+          },
+          Math.min(KEYBOARD_COMMAND_TIMEOUT_MS, timeoutMs()),
+          undefined,
+          {
+            httpStatus: (ok) => {
+              httpOk = ok;
+            },
+          },
+        );
+      } catch (error) {
+        throwIfCancelled();
+        if (runnerState !== state) return hideReadFailure(HIDE_CONTEXT_CHANGED);
+        const code = transportFailure(error);
+        if (code !== KEYBOARD_HIDE_UNAVAILABLE || !isAmbiguousTransportFailure(errMessage(error)))
+          return hideReadFailure(code);
+        const probe = await probeKeyboardStatus(
+          state.hostPort,
+          commandId,
+          Math.min(STATUS_PROBE_TIMEOUT_MS, timeoutMs()),
+        );
+        if (runnerState !== state) return hideReadFailure(HIDE_CONTEXT_CHANGED);
+        if (probe?.state === 'completed') {
+          const ime = decodeKeyboardSuccess(probe.result);
+          return ime ? { kind: 'state', ime } : hideReadFailure(KEYBOARD_HIDE_UNAVAILABLE);
+        }
+        return probe?.state === 'failed' && plainRecord(probe.result)
+          ? readFailureOf(probe.result)
+          : hideReadFailure(KEYBOARD_HIDE_UNAVAILABLE);
+      }
+      if (runnerState !== state) return hideReadFailure(HIDE_CONTEXT_CHANGED);
+      return decodeStateReply(reply, httpOk);
+    });
+  } catch (error) {
+    throwIfCancelled();
+    return hideReadFailure(error === reason ? KEYBOARD_HIDE_UNAVAILABLE : transportFailure(error));
+  }
+}
+
+export interface AndroidKeyboardHideRequest {
+  authority: AndroidKeyboardAuthority;
+  context: QaDispatchContext;
+  evidence: HideEvidence;
+  budgetMs: number;
+  preSend(): Promise<void>;
+}
+
+// The one native Hide POST. Health, capability and the request are prepared first; then the line's
+// final pair; then only synchronous checks before the fetch, which alone opens the route.
+export async function androidKeyboardHide(
+  request: AndroidKeyboardHideRequest,
+): Promise<NativeOutcome> {
+  const { authority, context, evidence } = request;
+  const state = stateOf(authority);
+  const deadline = performance.now() + request.budgetMs;
+  const admission = await admitAndroidKeyboard(state.bundleId ?? '', state.deviceId ?? '');
+  throwIfCancelled();
+  if (!admission.ok) throw new HideStop(admission.code, 'admission');
+  if (admission.authority !== authority || runnerState !== state)
+    throw new HideStop(HIDE_CONTEXT_CHANGED, 'admission');
+  const body = keyboardBody(authority, 'qaKeyboardHide');
+  await request.preSend();
+  if (runnerState !== state) throw new HideStop(HIDE_CONTEXT_CHANGED, 'admission');
+  const remaining = Math.min(KEYBOARD_COMMAND_TIMEOUT_MS, Math.floor(deadline - performance.now()));
+  if (!(remaining > 0)) throw new HideStop(KEYBOARD_HIDE_UNAVAILABLE, 'deadline');
+  const commandId = generateCommandId();
+  let posted = false;
+  let httpOk = false;
+  let reply: RunnerResponse;
+  try {
+    reply = await sendCommandOnce(
+      state.hostPort,
+      { ...body, budgetMs: remaining, commandId } as { command: string; commandId: string },
+      remaining,
+      context,
+      {
+        beforeFetch: () => {
+          if (runnerState !== state) throw new HideStop(HIDE_CONTEXT_CHANGED, 'admission');
+          if (performance.now() >= deadline)
+            throw new HideStop(KEYBOARD_HIDE_UNAVAILABLE, 'deadline');
+          context.check();
+          evidence.nativeDispatched();
+          posted = true;
+        },
+        httpStatus: (ok) => {
+          httpOk = ok;
+        },
+      },
+    );
+  } catch (error) {
+    throwIfCancelled();
+    if (!posted) throw error;
+    if (!isAmbiguousTransportFailure(errMessage(error)) || runnerState !== state)
+      return 'unresolved';
+    const probe = await probeKeyboardStatus(
+      state.hostPort,
+      commandId,
+      Math.max(1, Math.min(STATUS_PROBE_TIMEOUT_MS, Math.floor(deadline - performance.now()))),
+    );
+    if (runnerState !== state || !probe) return 'unresolved';
+    if (probe.state === 'completed' && decodeKeyboardSuccess(probe.result) === 'absent')
+      return 'acknowledged';
+    if (probe.state === 'failed' && decodeKeyboardRefusal(probe.result)) {
+      evidence.nativeRetired();
+      return nativeRefusal(probe.result);
+    }
+    return 'unresolved';
+  }
+  if (runnerState !== state) return 'unresolved';
+  if (httpOk && decodeKeyboardSuccess(reply) === 'absent') return 'acknowledged';
+  if (httpOk && decodeKeyboardRefusal(reply)) {
+    evidence.nativeRetired();
+    return nativeRefusal(reply);
+  }
+  return 'unresolved';
+}
+
 export function getAndroidRunnerHostPort(): number | null {
   return runnerState?.hostPort ?? null;
 }
@@ -2546,6 +2983,14 @@ export function shouldRecoverAndroidAccessibility(
 }
 
 export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
+  if (KEYBOARD_COMMANDS.some((command) => command === (args.command as string))) {
+    args.qaContext?.invalidate();
+    return failResult(
+      'INVALID_ARGUMENT: the keyboard verbs run only through their scoped Hide adapters.',
+      'INVALID_ARGUMENT',
+      { dispatched: false, mutation: 'none' },
+    );
+  }
   const qaReadOnly =
     (args.qaContext !== undefined || args.qaReadOnly === true) && !isMutatingCommand(args.command);
   if (args.qaReadOnly && isMutatingCommand(args.command)) {
@@ -2881,6 +3326,7 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
       truncated?: unknown;
       normalizationDroppedNodes?: unknown;
       appAlertWindowIndex?: unknown;
+      focusedWindowId?: unknown;
       snapshotGeneration?: unknown;
       keyboardVisible?: unknown;
       presenceCapture?: unknown;
@@ -2932,6 +3378,9 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
           ...freshness,
           ...(qaReadOnly && isNonNegativeSafeInteger(data.appAlertWindowIndex)
             ? { appAlertWindowIndex: data.appAlertWindowIndex }
+            : {}),
+          ...(qaReadOnly && Number.isSafeInteger(data.focusedWindowId)
+            ? { focusedWindowId: data.focusedWindowId }
             : {}),
           ...(qaReadOnly && Object.hasOwn(data, 'presenceCapture')
             ? { presenceCapture: data.presenceCapture }
