@@ -327,7 +327,10 @@ function appAlertWindowValid(nodes: NativeNode[], index: unknown): boolean {
 }
 
 const captureDiagnostics = new WeakMap<Screen, () => void>();
-const quotedTargetDiagnostics = new WeakMap<Screen, (quoted: string, line: number) => void>();
+const quotedTargetDiagnostics = new WeakMap<
+  Screen,
+  { report(quoted: string, line: number): void; count(identifier: string): number }
+>();
 
 export function emitCaptureDiagnostics(screen: Screen): void {
   const emit = captureDiagnostics.get(screen);
@@ -337,10 +340,15 @@ export function emitCaptureDiagnostics(screen: Screen): void {
 
 export function emitQuotedTargetDiagnostic(screen: Screen, quoted: string, line: number): void {
   try {
-    quotedTargetDiagnostics.get(screen)?.(quoted, line);
+    quotedTargetDiagnostics.get(screen)?.report(quoted, line);
   } catch {
     // Diagnostics cannot change the failed step's outcome.
   }
+}
+
+// How many raw native nodes of this read carry exactly this identifier; labels never count.
+export function nativeIdentifierCount(screen: Screen, identifier: string): number | undefined {
+  return quotedTargetDiagnostics.get(screen)?.count(identifier);
 }
 
 type Coverage = NonNullable<Screen['coverage']>;
@@ -1020,7 +1028,7 @@ async function capture(deps: CaptureDeps): Promise<Screen> {
       screen.keyboardVisible = native.keyboardVisible;
     if (deps.warn) {
       const warn = deps.warn;
-      quotedTargetDiagnostics.set(screen, (quoted, line) => {
+      const report = (quoted: string, line: number): void => {
         const outside = outsideViewport(nodes);
         const depth = (node: NativeNode) =>
           typeof node.depth === 'number' && Number.isSafeInteger(node.depth) && node.depth >= 0
@@ -1056,6 +1064,10 @@ async function capture(deps: CaptureDeps): Promise<Screen> {
             }, null),
           })}`,
         );
+      };
+      quotedTargetDiagnostics.set(screen, {
+        report,
+        count: (identifier) => nodes.filter((node) => node.identifier === identifier).length,
       });
     }
     if (deps.warn && captureCoverage.native === 'complete' && withinBudget) {

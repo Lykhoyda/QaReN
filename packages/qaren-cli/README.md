@@ -5075,6 +5075,27 @@ diagnostic that never changes the verdict,
 diagnostic is separate from the
 [candidate provenance check](#candidate-provenance), which can fail the run.
 
+On Android, the first time a top-level Tap whose plan line quotes its target is
+refused as `TARGET_NOT_FOUND` or `REPLAY_SELECTOR` before it authorizes anything,
+`logs/core.log` records one value-free `press-selector-miss` note for that line's
+operation in that pass (`walk`, `stored` replay, or the `repair` re-walk at the
+missed line), even when a later read in the step passes. It names the deciding
+observation, its front, presence mode, native and React acquisition coverage (as
+the failure receipt reports it), whether a held read decided, the selector kind
+and whether the stored and authored quotes agree. It also records
+the raw native and joined ID counts for the decision operand, the React-only ID count
+and the identity count left after twin, wrapper and reach exclusions, each as `0`,
+`1`, `many` or `unknown`. For a single identity it adds that identity's action-view
+membership, both disabled bits, hittability and offscreen state. For a stored testID
+with an authored quote it adds the quote's same-read decision in memory
+(`selected`, `scroll`, `absent`, `unavailable`, `ambiguous`, `needs-provenance` or
+`unassessed`); that decision is never used to tap. When that pass's failure receipt
+summarises the step, a `press-selector-report` note pairs the deciding observation
+with the one `failure.screen` describes; they can differ. Neither note carries a ref,
+selector, label, value, frame or count of characters, and neither changes the
+verdict, retries or saved bytes. A run with any [runtime input](#runtime-inputs)
+writes neither note.
+
 The receipt's `ledger.blocks` counts `replayed`, `patched` and `discovered` blocks.
 For blocks reached by the run, the local report prints, for example,
 `Replayed 1 of 3 blocks (33%); patched 1; walked 1.` The percentage rounds down;

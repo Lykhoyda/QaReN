@@ -226,6 +226,13 @@ import {
   type TargetMissDiagnostic,
 } from './target-miss.js';
 import {
+  PRESS_SELECTOR_MISS,
+  PRESS_SELECTOR_REPORT,
+  pressSelectorMiss,
+  type PressPass,
+  type PressSelectorReport,
+} from './replay-press-diagnostic.js';
+import {
   buttonId,
   hiddenFromAccessibility,
   frameText,
@@ -1006,6 +1013,8 @@ async function walkBlockScoped(
   // The sequence's dispatch count when the current item started: a nested recovery walk that sent
   // anything has moved it on, even before this item's own `mutationStarted` is set.
   let itemAuthorizations = 0;
+  // The dispatch count when the item started; a front-recovery restart never moves it.
+  let itemStartAuthorizations = 0;
   // The Fill ladder rung of the current item's last fill dispatch, and when the item began.
   let fillMethod: FillMethod | undefined;
   let fillMismatch: EntryMismatch | undefined;
@@ -1951,6 +1960,10 @@ async function walkBlockScoped(
     return { ...outcome, failure: { ...outcome.failure, cause: 'keyboard_hide' } };
   };
   let shots = shotIndex;
+  // This pass's first missed Android Tap per operation: the read that decided it, once its note is built.
+  const pressMisses = new Map<number, number | undefined>();
+  const pressPass = (item: Item): PressPass =>
+    replay ? 'stored' : opts.fromLine === item.line ? 'repair' : 'walk';
   const operationFor = (line: number): number => {
     let operationId = operations.get(line);
     if (operationId === undefined) {
@@ -2439,6 +2452,8 @@ async function walkBlockScoped(
     const last = targetCode || rejectedCheck ? (newest ?? screen) : screen;
     const waitOrScroll = item.kind === 'wait' || item.kind === 'scroll';
     let lastScreen: Pick<LedgerFailure, 'screen' | 'suggestion' | 'subreason'> = {};
+    // The summary failure.screen may carry and the read it was built from.
+    let summarised: { screen: LedgerFailure['screen']; read: number } | undefined;
     if (item.kind !== 'check' && target && (waitOrScroll || targetCode)) {
       try {
         const diagnostic = targetMissDiagnostic(
@@ -2508,6 +2523,7 @@ async function walkBlockScoped(
             privacy,
             item.kind,
           );
+          summarised = { screen: now, read: seen.id };
           const ambiguous =
             targetCode === 'TARGET_AMBIGUOUS' &&
             exactIdentities(last, target, item.kind).filter(
@@ -2665,7 +2681,7 @@ async function walkBlockScoped(
           ? [...segments(reason), '; re-walking from this line']
           : reason,
     });
-    return {
+    const outcome: WalkOutcome = {
       block: { key: block.slug, outcome: 'fail', source: 'discovered' },
       rows,
       ...(miss ? { miss: item.line } : {}),
@@ -2688,6 +2704,31 @@ async function walkBlockScoped(
         ...(appAlertMiss ? { subreason: 'app-alert-in-front', suggestion: APP_ALERT_NEXT } : {}),
       },
     };
+    const operationId = operations.get(item.line);
+    const decision = operationId === undefined ? undefined : pressMisses.get(operationId);
+    if (
+      operationId !== undefined &&
+      decision !== undefined &&
+      summarised &&
+      outcome.failure?.screen === summarised.screen &&
+      !currentInputs()?.hasInputs
+    ) {
+      pressMisses.set(operationId, undefined);
+      try {
+        const report: PressSelectorReport = {
+          line: item.line,
+          operationId,
+          pass: pressPass(item),
+          decision,
+          summary: summarised.read,
+        };
+        deps.note?.(`${PRESS_SELECTOR_REPORT} ${JSON.stringify(report)}`);
+      } catch (error) {
+        // Passive: only cancellation leaves the failure's path.
+        if (isAbort(error)) throw error;
+      }
+    }
+    return outcome;
   };
   const finishPress = (
     item: Item,
@@ -4674,6 +4715,7 @@ async function walkBlockScoped(
     pressReadbackStarted = false;
     mutationStarted = false;
     itemAuthorizations = sequence.authorizations ?? 0;
+    itemStartAuthorizations = itemAuthorizations;
     stepDispatched = false;
     itemDispatched = false;
     fillMethod = undefined;
@@ -5878,6 +5920,40 @@ async function walkBlockScoped(
                         observation: before.id,
                         exclusions: decided.candidateExclusions,
                       };
+                      if (
+                        deps.platform === 'android' &&
+                        deps.note &&
+                        !opts.login &&
+                        opts.recover !== false &&
+                        (item.declared ?? item.target).quoted !== undefined &&
+                        (decided.refuse === 'TARGET_NOT_FOUND' ||
+                          decided.refuse === 'REPLAY_SELECTOR') &&
+                        !itemDispatched &&
+                        (sequence.authorizations ?? 0) === itemStartAuthorizations &&
+                        !currentInputs()?.hasInputs
+                      ) {
+                        const operationId = operationFor(item.line);
+                        if (!pressMisses.has(operationId)) {
+                          pressMisses.set(operationId, undefined);
+                          try {
+                            const miss = pressSelectorMiss({
+                              line: item.line,
+                              operationId,
+                              pass: pressPass(item),
+                              read: before,
+                              held: held?.observation.id,
+                              target: item.target,
+                              declared: item.declared,
+                              refusal: decided,
+                            });
+                            deps.note(`${PRESS_SELECTOR_MISS} ${JSON.stringify(miss)}`);
+                            pressMisses.set(operationId, miss.observation);
+                          } catch (noteError) {
+                            // Passive: only cancellation leaves this refusal's path.
+                            if (isAbort(noteError)) throw noteError;
+                          }
+                        }
+                      }
                     }
                     throw error;
                   }

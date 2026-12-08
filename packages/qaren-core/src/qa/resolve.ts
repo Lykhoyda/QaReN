@@ -417,12 +417,16 @@ export function contend(
     ...(exclusions.length ? { candidateExclusions: exclusions } : {}),
     ...(collapsed.length ? { collapsed } : {}),
   };
-  if (!left.length)
-    return {
+  if (!left.length) {
+    const refusal: Resolution = {
       refuse: 'TARGET_NOT_FOUND',
       reason: `no element labelled or identified "${quoted}" can be reached on screen; ${excluded}`,
       ...recorded,
     };
+    // Every candidate was set aside on this Screen: zero is proven, not a subset's verdict.
+    eligibilityTraces.set(refusal, { screen, identities: 0, projected: [] });
+    return refusal;
+  }
   if (left.length > 1)
     return {
       refuse: 'TARGET_AMBIGUOUS',
@@ -484,6 +488,48 @@ export function stepTarget(step: Step): Target | undefined {
     : step.kind === 'scroll'
       ? step.until
       : step.target;
+}
+
+// What a quoted target's zero-eligible refusal saw on its own Screen, after twin, wrapper and reach
+// exclusions. Diagnostics only: eligibility never reads it.
+export interface EligibilityTrace {
+  screen: Screen;
+  identities: number;
+  only?: {
+    actionView: boolean;
+    disabled: boolean;
+    semanticDisabled: boolean;
+    hittable: boolean;
+    offscreen: boolean;
+  };
+}
+
+// References only: the facts are read when a diagnostic asks, never on the refusal's own path.
+const eligibilityTraces = new WeakMap<
+  Resolution,
+  { screen: Screen; identities: number; only?: Element; projected: readonly Element[] }
+>();
+
+// Undefined for any refusal another branch built, including contention over a subset.
+export function eligibilityTrace(resolution: Resolution): EligibilityTrace | undefined {
+  const trace = eligibilityTraces.get(resolution);
+  if (!trace) return undefined;
+  const { screen, identities, only, projected } = trace;
+  return {
+    screen,
+    identities,
+    ...(only
+      ? {
+          only: {
+            actionView: projected.includes(only),
+            disabled: only.disabled,
+            semanticDisabled: semanticDisabled(only),
+            hittable: only.hittable,
+            offscreen: only.offscreen,
+          },
+        }
+      : {}),
+  };
 }
 
 // Stored IDs name native targets; React-only twins cannot receive the runner's tap.
@@ -582,18 +628,25 @@ export function prepareTarget(step: Step, screen: Screen): Resolution | TargetQu
       (step.kind !== 'fill' || only.kind === 'input');
     if (!eligible) {
       const count = only ? 0 : identities.length;
-      if (target.exact)
-        return {
-          refuse: 'REPLAY_SELECTOR',
-          reason: `${count} eligible elements match the stored ${target.exact === 'id' ? 'testID' : 'label'} "${target.quoted}"`,
-          ...recorded,
-        };
-      return {
-        refuse: 'TARGET_NOT_FOUND',
-        reason: `no eligible element labelled or identified "${target.quoted}" is on screen`,
-        ...(only ? {} : { missing: true as const }),
-        ...recorded,
-      };
+      const refusal: Resolution = target.exact
+        ? {
+            refuse: 'REPLAY_SELECTOR',
+            reason: `${count} eligible elements match the stored ${target.exact === 'id' ? 'testID' : 'label'} "${target.quoted}"`,
+            ...recorded,
+          }
+        : {
+            refuse: 'TARGET_NOT_FOUND',
+            reason: `no eligible element labelled or identified "${target.quoted}" is on screen`,
+            ...(only ? {} : { missing: true as const }),
+            ...recorded,
+          };
+      eligibilityTraces.set(refusal, {
+        screen,
+        identities: identities.length,
+        only,
+        projected: projected.elements,
+      });
+      return refusal;
     }
     // A scroll cannot reveal an input hidden in place; a Fill types into it only while it holds focus.
     if (step.kind === 'fill' && only.hiddenInView === 'focused')
