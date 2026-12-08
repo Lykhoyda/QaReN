@@ -1159,6 +1159,18 @@ pub fn pm_path_spec(
     )
 }
 
+pub fn install_reuse_path_spec(
+    adb: &Path,
+    server_port: u16,
+    serial: &str,
+    app_id: &str,
+    budget_seconds: u64,
+) -> CmdSpec {
+    let mut spec = pm_path_spec(adb, server_port, serial, app_id, budget_seconds.min(10));
+    spec.label = "adb-install-reuse-path".into();
+    spec
+}
+
 pub fn pm_list_packages_spec(adb: &Path, server_port: u16, serial: &str, app_id: &str) -> CmdSpec {
     adb_client(
         "adb-pm-list-packages",
@@ -1196,6 +1208,31 @@ pub fn pm_path_packages(stdout: &str) -> Vec<String> {
         .filter_map(|l| l.trim().strip_prefix("package:"))
         .map(str::to_string)
         .collect()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum InstalledBaseApk {
+    Single(String),
+    NotInstalled,
+    Multiple,
+    Unrecognised,
+    Unreadable,
+}
+
+pub fn installed_base_apk(output: &CmdOutput) -> InstalledBaseApk {
+    use InstalledBaseApk::*;
+
+    if output.timed_out || output.exit_code.is_none() || !output.stderr.is_empty() {
+        return Unreadable;
+    }
+    let paths = pm_path_packages(&output.stdout);
+    match paths.as_slice() {
+        [] => NotInstalled,
+        _ if !output.ok() => Unreadable,
+        [path] if is_user_base_apk_path(path) => Single(path.clone()),
+        [_] => Unrecognised,
+        _ => Multiple,
+    }
 }
 
 // Device-provided paths become remote shell arguments, so restrict them to user base APKs.
@@ -1613,6 +1650,48 @@ mod tests {
     use super::*;
     use std::io::Write;
     use std::process::{Command, Stdio};
+
+    // CLI README, Android cache hits: only an unambiguous user base APK is eligible for a hash read.
+    #[test]
+    fn installed_base_apk_admits_only_a_single_user_base() {
+        use InstalledBaseApk::*;
+
+        let base = "/data/app/~~Ab3dEf==/com.rndevagent.testapp-Zy9xWv==/base.apk";
+        let line = format!("package:{base}\n");
+        let split = format!("{line}package:/data/app/~~Ab3dEf==/com.rndevagent.testapp-Zy9xWv==/split_config.en.apk\n");
+        let rows = [
+            (CmdOutput::failed(1, ""), NotInstalled),
+            (CmdOutput::failed(1, "error: device offline\n"), Unreadable),
+            (CmdOutput::default(), Unreadable),
+            (
+                CmdOutput {
+                    timed_out: true,
+                    ..CmdOutput::success(&line)
+                },
+                Unreadable,
+            ),
+            (
+                CmdOutput {
+                    stdout: line.clone(),
+                    ..CmdOutput::failed(1, "")
+                },
+                Unreadable,
+            ),
+            (CmdOutput::success(&line), Single(base.into())),
+            (CmdOutput::success(&split), Multiple),
+            (
+                CmdOutput::success("package:/system/app/TestApp/base.apk\n"),
+                Unrecognised,
+            ),
+            (
+                CmdOutput::success("package:/data/app/com.rndevagent.testapp;/base.apk\n"),
+                Unrecognised,
+            ),
+        ];
+        for (output, expected) in rows {
+            assert_eq!(installed_base_apk(&output), expected, "{output:?}");
+        }
+    }
 
     const FRESH_PREFS: &str = "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n    <boolean name=\"showFab\" value=\"false\" />\n</map>\n";
 

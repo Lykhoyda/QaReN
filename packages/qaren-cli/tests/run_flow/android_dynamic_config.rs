@@ -60,8 +60,10 @@ fn script_prepare(
         }
         script_android_finite_build(mock, PREBUILD, 5000, 0);
         script_android_finite_build(mock, GRADLE, 5001, 0);
+        script_android_launch(mock, 0);
+    } else {
+        script_android_reuse_launch(mock, 0);
     }
-    script_android_launch(mock, 0);
     script_android_app_tick(mock, CmdOutput::success("4242\n"));
 }
 

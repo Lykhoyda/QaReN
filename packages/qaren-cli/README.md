@@ -4092,6 +4092,24 @@ resources before retrying those errors.
 Android APK installs issued directly by QaReN use `adb install -r -d` with a
 300-second first-attempt limit. This covers fresh builds for borrowed Android
 devices or tunnelled emulators and cached installs on emulators or USB devices.
+
+On an Android cache hit, `qaren check` and `qaren pr` can skip the install on a
+borrowed device. QaReN verifies that the installed app is a single user
+`base.apk` with the same SHA-256 as the cached APK, confirms the foreground user
+is user 0, and force-stops the app and verifies its process is absent before
+launching it again. The entire check gets at most 20 seconds. A mismatch,
+unreadable result or timeout falls back to the normal install. With
+`--fresh-install`, after a fresh build, or in `qaren prepare`, QaReN does not
+check for an identical install.
+
+For borrowed-device runs, the receipt's `outcomes.install_reuse` is
+`sha256-match` or `no (<reason>)`, for example `no (sha256-differs)` or
+`no (fresh-install)`. It contains no device output, APK path or hash.
+`outcomes.install_reuse_check_ms` records elapsed milliseconds when the first
+probe ran. A skipped install records `resources.app_install.via` as
+`installed-identical` instead of `adb-install`. `prepare` does not report the
+reuse outcomes.
+
 Fresh scenario-based `prepare` builds through `android_usb:` remain built and
 installed by `expo run:android` and do not use this recovery. If the
 first attempt fails or lacks `Success`, an `INSTALL_FAILED_` or
@@ -7352,8 +7370,9 @@ Android's worktree state also holds the cached APK, kept under
    APK verifies, with `dev_client_scheme` configured. The
    verified dev client is installed and deep-linked onto candidate-bound Metro;
    iOS startup ordering follows [CLI-owned iOS build routes](#cli-owned-ios-build-routes).
-   Android installs with `adb install -r -d`, then starts Metro with
-   `expo start --port` and launches with package-constrained `am start`,
+   Android installs with `adb install -r -d` unless the borrowed-device reuse
+   check proves the installed APK is identical and the app has stopped. It then
+   starts Metro with `expo start --port` and launches with package-constrained `am start`,
    with Expo's `EXDevMenuDisableAutoLaunch` extra so the dev menu
    does not open at launch, after trying to turn the dev client's floating button off in its saved preferences. Fresh candidate JS always comes from Metro; the evidence
    records which candidate built the binary and which serves JS — native
