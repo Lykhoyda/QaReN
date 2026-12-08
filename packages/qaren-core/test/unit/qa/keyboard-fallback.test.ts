@@ -4033,3 +4033,148 @@ test('prefilled input comparison propagates an abort without sending the focus t
   await assert.rejects(walkBlock(blocks(plan(EMAIL, INNER.testID, ''))[0], fake.deps), abort);
   assert.deepEqual(fake.log, ['capture']);
 });
+
+// One-time-code Fill on the iOS focused routes: the tap fallback and the field React reports focused.
+const singleDeliveryFill = (focused: boolean, marked: boolean) => {
+  const testID = focused ? 'qa-otp-code' : INNER.testID;
+  const host = { ...INNER, testID, ...(marked ? { oneTimeCode: true as const } : {}) };
+  const fake = app({
+    ...(focused ? { initial: [submit], initialKeyboard: true, reactFocused: true } : {}),
+    ...(focused || marked ? { hosts: [host] } : {}),
+  });
+  const counts = { values: 0, typeCallbacks: 0, handlerCallbacks: 0 };
+  const markers: Array<true | undefined> = [];
+  const typeFocused = fake.deps.typeFocused!;
+  const useType = (reply: ActResult, delivers: boolean) => {
+    fake.deps.typeFocused = async (...args) => {
+      counts.typeCallbacks++;
+      markers.push(args[8]);
+      if (!delivers) {
+        args[3].authorize();
+        return reply;
+      }
+      counts.values++;
+      await typeFocused(...args);
+      return reply;
+    };
+  };
+  fake.deps.setByHandler = async (_testID, _text, context) => {
+    context.authorize();
+    counts.handlerCallbacks++;
+    counts.values++;
+    return { ok: true, proven: true };
+  };
+  return { fake, testID, counts, markers, useType };
+};
+
+for (const focused of [false, true]) {
+  for (const marked of [false, true]) {
+    test(`a protected observed mismatch ${marked ? 'withholds' : 'keeps'} the handler step-up through ${focused ? 'proven focus' : 'tap fallback'}`, async () => {
+      const { fake, testID, counts, markers, useType } = singleDeliveryFill(focused, marked);
+      useType(MISMATCH, true);
+      const outcome = await walkBlock(blocks(plan(EMAIL, testID, ''))[0], fake.deps);
+      assert.equal(counts.typeCallbacks, 1);
+      assert.deepEqual(markers, [marked ? true : undefined]);
+      if (marked) {
+        assert.equal(counts.values, 1);
+        assert.equal(counts.handlerCallbacks, 0);
+        assert.equal(outcome.block.outcome, 'fail');
+        assert.match(
+          renderReason(outcome.failure?.seen ?? '', (text) => text),
+          /^TEXT_ENTRY_UNVERIFIED: /,
+        );
+      } else {
+        assert.equal(counts.values, 2);
+        assert.equal(counts.handlerCallbacks, 1);
+        assert.equal(outcome.block.outcome, 'pass', JSON.stringify(outcome.failure));
+        assert.equal(outcome.rows[0].method, 'set-handler');
+      }
+      assert.equal(JSON.stringify(outcome).includes(EMAIL), false);
+    });
+  }
+  test(`a marked field refused before typing keeps one eligible first setter through ${focused ? 'proven focus' : 'tap fallback'}`, async () => {
+    const { fake, testID, counts, markers, useType } = singleDeliveryFill(focused, true);
+    useType(
+      {
+        ok: false,
+        proven: false,
+        mutation: 'none',
+        error: 'TEXT_ENTRY_UNVERIFIED: The input could not be cleared; no text was entered.',
+      },
+      false,
+    );
+    const outcome = await walkBlock(blocks(plan(EMAIL, testID, ''))[0], fake.deps);
+    assert.deepEqual(markers, [true]);
+    assert.equal(counts.typeCallbacks, 1);
+    assert.equal(counts.handlerCallbacks, 1);
+    assert.equal(counts.values, 1);
+    assert.equal(outcome.block.outcome, 'pass', JSON.stringify(outcome.failure));
+    assert.equal(outcome.rows[0].method, 'set-handler');
+  });
+}
+
+for (const focused of [false, true]) {
+  for (const marked of [false, true]) {
+    test(`a refused final focus proof ${marked ? 'keeps one eligible first setter' : 'stays a refusal'} through ${focused ? 'proven focus' : 'tap fallback'}`, async () => {
+      const { fake, testID, counts, markers } = singleDeliveryFill(focused, marked);
+      fake.deps.typeFocused = async (...args) => {
+        counts.typeCallbacks++;
+        markers.push(args[8]);
+        assert.equal(args[3].authorizations, 0);
+        return {
+          ok: false,
+          proven: false,
+          mutation: 'none',
+          error: 'NO_TEXT_INPUT_TARGET: The intended input is not focused; no text was entered.',
+        };
+      };
+      const outcome = await walkBlock(blocks(plan(EMAIL, testID, ''))[0], fake.deps);
+      assert.equal(counts.typeCallbacks, 1);
+      assert.deepEqual(markers, [marked ? true : undefined]);
+      assert.equal(counts.handlerCallbacks, marked ? 1 : 0);
+      assert.equal(counts.values, marked ? 1 : 0);
+      assert.equal(outcome.block.outcome, marked ? 'pass' : 'fail');
+      if (marked) assert.equal(outcome.rows[0].method, 'set-handler');
+    });
+  }
+}
+
+test('a passive host sharing the identity does not hide the marked input', async () => {
+  const { fake, testID, counts, markers, useType } = singleDeliveryFill(true, true);
+  const capture = fake.deps.captureScreen;
+  fake.deps.captureScreen = async (...args) => {
+    const screen = await capture(...args);
+    return screen.reactHostEvidence
+      ? {
+          ...screen,
+          reactHostEvidence: {
+            ...screen.reactHostEvidence,
+            hosts: [
+              ...screen.reactHostEvidence.hosts,
+              { nativeID: testID, role: null, roleSource: 'none', capabilities: {} },
+            ],
+          },
+        }
+      : screen;
+  };
+  useType(MISMATCH, true);
+  await walkBlock(blocks(plan(EMAIL, testID, ''))[0], fake.deps);
+  assert.deepEqual(markers, [true]);
+  assert.equal(counts.values, 1);
+  assert.equal(counts.handlerCallbacks, 0);
+});
+
+test('an incomplete host inventory does not mark a one-time-code field', async () => {
+  const { fake, testID, counts, markers, useType } = singleDeliveryFill(true, true);
+  const capture = fake.deps.captureScreen;
+  fake.deps.captureScreen = async (...args) => {
+    const screen = await capture(...args);
+    return screen.reactHostEvidence
+      ? { ...screen, reactHostEvidence: { ...screen.reactHostEvidence, complete: false } }
+      : screen;
+  };
+  useType(MISMATCH, true);
+  await walkBlock(blocks(plan(EMAIL, testID, ''))[0], fake.deps);
+  assert.deepEqual(markers, [undefined]);
+  assert.equal(counts.handlerCallbacks, 1);
+});

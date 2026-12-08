@@ -446,6 +446,7 @@ export interface ReactHostObservation {
   disabled?: true;
   readOnly?: true;
   hidden?: true;
+  oneTimeCode?: true;
   // Touch facts for the React hit test: absent pointerEvents is auto and absent zIndex is 0.
   pointerEvents?: (typeof POINTER_EVENTS)[number];
   zIndex?: number;
@@ -488,7 +489,7 @@ export function validateReactHostEvidence(value: unknown): ReactHostEvidence | u
       ['testID', 'nativeID'].some(
         (key) => host[key] !== undefined && typeof host[key] !== 'string',
       ) ||
-      ['disabled', 'readOnly', 'hidden'].some(
+      ['disabled', 'readOnly', 'hidden', 'oneTimeCode'].some(
         (key) => host[key] !== undefined && host[key] !== true,
       ) ||
       (host.pointerEvents !== undefined &&
@@ -508,6 +509,7 @@ export function validateReactHostEvidence(value: unknown): ReactHostEvidence | u
       ...(host.disabled === true ? { disabled: true } : {}),
       ...(host.readOnly === true ? { readOnly: true } : {}),
       ...(host.hidden === true ? { hidden: true as const } : {}),
+      ...(host.oneTimeCode === true ? { oneTimeCode: true as const } : {}),
       ...(host.pointerEvents !== undefined
         ? { pointerEvents: host.pointerEvents as (typeof POINTER_EVENTS)[number] }
         : {}),

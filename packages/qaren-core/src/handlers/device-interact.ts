@@ -1110,6 +1110,8 @@ export function createDeviceLongPressHandler(
 // --- Fill (exact target + final verification — GH #581) ---
 
 export interface FillArgs {
+  /** A QA Fill into a field the capture marks one-time-code: no second value delivery. */
+  qaSingleDelivery?: true;
   requireLiveHit?: boolean;
   qaTiming?: TimingContext;
   qaContext?: QaDispatchContext;
@@ -2338,6 +2340,13 @@ async function focusedFill(
     result.observed.endsWith(args.text) &&
     result.observed.length > args.text.length;
   if (retainedPrefix(verification)) {
+    if (args.qaContext && args.qaSingleDelivery) {
+      return fillFailure(
+        'TEXT_ENTRY_UNVERIFIED',
+        'The input retained its prior value after typing; a one-time-code field is not typed again.',
+        { mutation: 'observed', pathsTried },
+      );
+    }
     const observed = verification.observed!;
     if (observed.length <= 256 && !args.qaContext?.expired) {
       const replacement = await dispatchFill(observed);

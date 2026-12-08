@@ -1379,6 +1379,7 @@ export async function openSession(
             privateValue,
             onPrivateInput,
             alwaysRetype,
+            qaSingleDelivery,
           ) =>
             act(
               () =>
@@ -1392,6 +1393,7 @@ export async function openSession(
                   skipFinalValidation: true,
                   clearFirst: true,
                   alwaysRetype,
+                  ...(qaSingleDelivery ? { qaSingleDelivery } : {}),
                   privateValue,
                   onPrivateInput,
                   qaContext,

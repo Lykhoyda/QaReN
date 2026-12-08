@@ -415,6 +415,7 @@ export interface WalkerDeps {
     privateValue?: boolean,
     onPrivateInput?: () => void,
     alwaysRetype?: boolean,
+    qaSingleDelivery?: true,
   ): Promise<ActResult>;
   // iOS only: two exact enabled React reads before a focus tap; no dispatch context.
   fillAlreadySet?(
@@ -3040,21 +3041,37 @@ async function walkBlockScoped(
         : entry.caseNormalized
           ? { caseNormalized: { chars: entry.caseNormalized.chars } }
           : {};
+  // Exactly one fillable host in complete React evidence carries this identity and the capture's marker.
+  const singleDeliveryFill = (screen: Screen, identity: string): true | undefined => {
+    const evidence = screen.reactHostEvidence;
+    if (evidence?.complete !== true) return undefined;
+    const hosts = evidence.hosts.filter(
+      (host) =>
+        host.capabilities.fill === true && (host.testID === identity || host.nativeID === identity),
+    );
+    return hosts.length === 1 && hosts[0].oneTimeCode === true ? true : undefined;
+  };
   // Fill ladder: one automatic step to rung 3 after a typing refusal that left the field in a known state.
+  // A one-time-code field steps only when no value reached it, including after a refused focus proof.
   const stepUpFill = async (
     item: Item & { kind: 'fill' },
     failure: ActResult,
     testID: string | undefined,
     present: (screen: Screen) => boolean,
+    singleDelivery?: true,
   ): Promise<ActResult | undefined> => {
     const deadline = itemStartedAt + FILL_LADDER_BUDGET_MS;
     if (
+      (singleDelivery && failure.mutation !== 'none') ||
       fillHandlerAttempted ||
       !deps.setByHandler ||
       !testID ||
       failure.ok ||
       failure.ambiguous ||
-      !failure.error?.startsWith('TEXT_ENTRY_UNVERIFIED') ||
+      !(
+        failure.error?.startsWith('TEXT_ENTRY_UNVERIFIED') ||
+        (singleDelivery && failure.error?.startsWith('NO_TEXT_INPUT_TARGET:'))
+      ) ||
       (failure.mutation !== 'none' && failure.mutation !== 'observed') ||
       deps.now() >= deadline
     )
@@ -3401,6 +3418,7 @@ async function walkBlockScoped(
         `the keyboard was already up and focus on "${quoted}" is not proven`,
         after.screen,
       );
+    const singleDelivery = singleDeliveryFill(after.screen, again.oracleTestID);
     let entry: ActResult;
     currentInputs()?.expectEcho(again.element.testID ?? again.oracleTestID, item.input);
     try {
@@ -3414,6 +3432,7 @@ async function walkBlockScoped(
           secretFill(item, again.element),
           () => promoteFill(item, again.element.testID ?? again.oracleTestID),
           item.alwaysRetype,
+          singleDelivery,
         ),
       );
     } catch (error) {
@@ -3429,6 +3448,7 @@ async function walkBlockScoped(
         entry,
         again.oracleTestID,
         (screen) => bindFillIdentity(item, screen, again.oracleTestID) !== undefined,
+        singleDelivery,
       )) ?? entry;
     if (!entry.ok)
       return refuse(
@@ -3478,6 +3498,7 @@ async function walkBlockScoped(
     privacy.concealFallback(fillText(item), false, quoted);
     recordMediaLatch(privacy, sequence, deps, line);
     if (item.input === undefined) privateFills.push(item.line);
+    const singleDelivery = singleDeliveryFill(before.screen, quoted);
     let entry: ActResult;
     currentInputs()?.expectEcho(quoted, item.input);
     try {
@@ -3491,6 +3512,7 @@ async function walkBlockScoped(
           secretFill(item),
           () => promoteFill(item, quoted),
           item.alwaysRetype,
+          singleDelivery,
         ),
       );
     } catch (error) {
@@ -3515,6 +3537,7 @@ async function walkBlockScoped(
           !screen.elements.some(
             (e) => e.testID === quoted && (e.secure || e.semantic?.disabled === true),
           ),
+        singleDelivery,
       )) ?? entry;
     if (!entry.ok)
       return failed(

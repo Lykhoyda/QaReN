@@ -2440,7 +2440,9 @@ After typing, an exact controlled non-secure value verifies the fill. Readable
 mismatches, including dropped characters and app formatting such as `123456`
 becoming `123 456`, remain honestly unverified. Only a proven retained prefix from
 the prior value followed by the requested text permits one bounded clear-and-retype,
-with the same focus and empty-state proofs. A retained prefix after that recovery
+with the same focus and empty-state proofs. A QA Fill into a
+[one-time-code field](#one-time-code-fields) is not retyped: its retained prefix
+fails with `TEXT_ENTRY_UNVERIFIED` and mutation `observed`. A retained prefix after that recovery
 fails with `TEXT_ENTRY_UNVERIFIED`; other mismatches remain unverified. Unreadable
 final values also remain unverified. SECRET non-secure runtime inputs instead
 require an exact length/content match; a confirmed mismatch is never retyped, and it
@@ -2525,6 +2527,24 @@ result and method standing, with the value-free `FILL_HANDLER_REFUSED` qualifier
 That handler attempt is not repeated by an ordinary step retry; the allowance resets
 only for a new Fill item. A value-free `fill-ladder` line in the run log records each
 handler result.
+
+#### One-time-code fields
+
+The capture marks a fillable React text input as one-time-code when it reads
+`textContentType="oneTimeCode"`, `autoComplete="one-time-code"` or
+`autoComplete="sms-otp"`. Only a positive read marks a host; an unreadable hint
+leaves it unmarked. On the iOS focused routes (the tap fallback and the field React
+reports focused), a Fill marks its delivery as single when complete host evidence
+holds exactly one fillable host with the target's testID or nativeID and that host
+carries the marker. The marker must be on the input host that carries the Fill's
+own identity; an input reached through a wrapper with another identity counts as
+unmarked. A single delivery is never retyped after a retained prefix. Rung 3 runs
+only after a refusal with mutation `none`: `TEXT_ENTRY_UNVERIFIED` (for example a
+refused clear) or `NO_TEXT_INPUT_TARGET` (for example a final focus proof refused
+before the dispatch was authorized, or an Xcode that cannot synthesize text). The
+change handler can then set the value once. Unmarked fields keep the
+behaviour above, including no rung 3 after `NO_TEXT_INPUT_TARGET`; the exact fill
+route and Android are unchanged.
 
 Verified rungs 1 and 2 count as proof that the value was typed as a user would. A verified rung-3 pass counts
 only when the plan labels the step `(any method)`, for example
