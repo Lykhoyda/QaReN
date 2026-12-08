@@ -2,7 +2,8 @@
 # The SessionStart hook runs ensure-qaren.sh --print-bin: it never touches the
 # network, never changes an installed runtime, always exits 0 and returns
 # within 2 s, printing either the verified binary or the exact install command,
-# with diagnostics on stderr.
+# with diagnostics on stderr. No child it started is still running when it
+# returns, and every child that exited is reaped within a bounded poll.
 #
 # Run: bash scripts/test/session-start-bounded.test.sh
 
@@ -71,7 +72,7 @@ NODE=$(command -v node)
 export TEST_UPTIME="$(command -v uptime)"
 export TEST_LOAD_CEILING=10
 timed_hook_attempt() {
-  "$PERL" -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC -e '
+  "$PERL" -MPOSIX=WNOHANG -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC -e '
     my $record = shift @ARGV;
     my $load = sub {
       my $value = qx{$ENV{TEST_UPTIME}};
@@ -79,6 +80,11 @@ timed_hook_attempt() {
       return 0 + $1;
     };
     my $before = $load->();
+    # TEST_SLOW_REAPER stands in for a slow system reaper: as a Linux child subreaper this
+    # process inherits the orphans of the killed check group and reaps them only after the delay.
+    if ($ENV{TEST_SLOW_REAPER}) {
+      syscall($ENV{TEST_PRCTL_NR}, 36, 1, 0, 0, 0) == 0 or die "PR_SET_CHILD_SUBREAPER: $!";
+    }
     my $start = clock_gettime(CLOCK_MONOTONIC);
     my $pid = fork();
     defined($pid) or die "fork: $!";
@@ -95,7 +101,8 @@ timed_hook_attempt() {
     }
     waitpid($pid, 0);
     my $status = $?;
-    my $ms = (clock_gettime(CLOCK_MONOTONIC) - $start) * 1000;
+    my $returned = clock_gettime(CLOCK_MONOTONIC);
+    my $ms = ($returned - $start) * 1000;
     my $snapshot = sub {
       my @states;
       my %seen;
@@ -125,20 +132,28 @@ timed_hook_attempt() {
       printf $elapsed "%.0f\n", (clock_gettime(CLOCK_MONOTONIC) - $killed_at) * 1000;
       close $elapsed;
     }
-    for my $entry (@states) {
-      $entry->[2] ||= "-";
-      next unless $entry->[2] =~ /^Z/;
-      my $deadline = clock_gettime(CLOCK_MONOTONIC) + 0.5;
-      my $state = $entry->[2];
-      for (1..10) {
-        last if clock_gettime(CLOCK_MONOTONIC) + 0.05 > $deadline;
-        Time::HiRes::sleep(0.05);
-        $state = `/bin/ps -o stat= -p $entry->[0] 2>/dev/null`;
+    # One 0.5 s window for every zombie, from the return (or the end of the SIGKILL cleanup
+    # window). The last sample is taken at the cutoff, or at once when scheduling crossed it.
+    $_->[2] ||= "-" for @states;
+    my @zombies = grep { $_->[2] =~ /^Z/ } @states;
+    $_->[3] = $_->[2] for @zombies;
+    my $zombie_deadline = ($ENV{TEST_KILL_HOOK} ? clock_gettime(CLOCK_MONOTONIC) : $returned) + 0.5;
+    # An injected reaper whose delay ends after the cutoff reaps only once every state is
+    # recorded, so a late harness cannot erase the zombie it stands for.
+    my $reap_at = $ENV{TEST_SLOW_REAPER} && $returned + $ENV{TEST_SLOW_REAPER} < $zombie_deadline
+      ? $returned + $ENV{TEST_SLOW_REAPER} : undef;
+    while (my @waiting = grep { $_->[3] =~ /^Z/ } @zombies) {
+      my $left = $zombie_deadline - clock_gettime(CLOCK_MONOTONIC);
+      Time::HiRes::sleep($left < 0.05 ? $left : 0.05) if $left > 0;
+      1 while defined $reap_at && clock_gettime(CLOCK_MONOTONIC) >= $reap_at && waitpid(-1, WNOHANG) > 0;
+      for my $entry (@waiting) {
+        my $state = `/bin/ps -o stat= -p $entry->[0] 2>/dev/null`;
         $state =~ s/^\s+|\s+$//g;
-        last unless $state =~ /^Z/;
+        $entry->[3] = $state || "-";
       }
-      push @$entry, $state || "-";
+      last if $left <= 0.05;
     }
+    1 while $ENV{TEST_SLOW_REAPER} && waitpid(-1, WNOHANG) > 0;
     open(my $states, ">", "$record.states") or die $!;
     print $states join(" ", @$_), "\n" for @states;
     close $states;
@@ -229,10 +244,11 @@ child_states() {
     case "$state" in
       ""|-) ;;
       Z*)
+        # The watchdog's group kill takes a grandchild's parent shell with it, so the system
+        # reaper, not the hook, collects that orphan and it can still be a zombie at return.
+        # Only a zombie that outlives the bounded poll fails.
         zombie_sightings=$((zombie_sightings + 1))
-        fail_count=$((fail_count + 1))
-        fail=1
-        echo "FAIL: $1: $kind pid $pid zombie at return ($state)"
+        echo "note: $1: $kind pid $pid had exited and was awaiting the system reaper at return ($state)"
         case "$final" in
           Z*) zombie_gaps=$((zombie_gaps + 1)); fail_count=$((fail_count + 1)); fail=1; echo "FAIL: $1: $kind pid $pid remains zombie after bounded 0.5 s poll" ;;
           -) ;;
@@ -554,6 +570,29 @@ else
 fi
 check "$stalled_calls stalled checks: zero running survivors" 0 "$running_survivors"
 echo "timings: stalled ${stalled_min}-${stalled_max} ms"
+
+# A system reaper slower than the hook's return left a Node zombie at return on a CI runner;
+# it cleared within the bounded poll. A Linux child subreaper replays that deterministically.
+PRCTL_NR=$("$PERL" -MConfig -e 'my %nr = (x86_64 => 157, aarch64 => 167); print $nr{$1} // "" if $^O eq "linux" && $Config{archname} =~ /^(x86_64|aarch64)-linux/')
+if [ -n "$PRCTL_NR" ]; then
+  TEST_PRCTL_NR="$PRCTL_NR" TEST_SLOW_REAPER=0.3 TEST_REQUIRE_NODE=1 hook "slow system reaper"
+  bounded "slow system reaper"
+  check "slow system reaper: names the install command" yes "$(contains "$out" "did not finish in time")"
+  check "slow system reaper: Node was a zombie at return" yes \
+    "$(awk '$2 == "node" && $3 ~ /^Z/ { found = 1 } END { print found ? "yes" : "no" }' "$tmp/hook-ms.states")"
+  : > "$TEST_CHECK_PIDS"
+  TEST_PRCTL_NR="$PRCTL_NR" TEST_SLOW_REAPER=0.8 TEST_REQUIRE_NODE=1 TEST_CASE="reaper beyond the poll" \
+    HOME="$tmp/home" PATH="$tmp/bin" timed_hook "$tmp/bin/bash" "$tmp/plugin/scripts/ensure-qaren.sh" --print-bin >/dev/null 2>&1
+  check "reaper beyond the 0.5 s poll: hook exits 0" 0 "$?"
+  late_node=$(awk '$2 == "node" { print $1; exit }' "$tmp/hook-ms.states")
+  # A subshell keeps this expected failure out of the suite's own verdict.
+  late=$(fail=0 zombie_gaps=0; child_states "reaper beyond the poll"; echo "verdict: fail=$fail persistent=$zombie_gaps")
+  check "reaper beyond the 0.5 s poll: only the Node zombie fails the case" \
+    "FAIL: reaper beyond the poll: node pid $late_node remains zombie after bounded 0.5 s poll
+verdict: fail=1 persistent=1" "$(printf '%s\n' "$late" | grep -E '^(FAIL|verdict):')"
+else
+  gap "slow system reaper: needs a Linux child subreaper on x86_64 or arm64; not run"
+fi
 ln -sf "$NODE" "$tmp/bin/node"
 
 printf '{"version":"%s","assets":{"ios":[],"android":[]}}\n' "$VERSION" > "$tmp/plugin/runner-manifest.json"
