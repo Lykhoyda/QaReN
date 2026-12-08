@@ -1876,8 +1876,15 @@ one of the fixed reasons below.
 | `unknown` | no classified reason; any other value is recorded as `unknown` | QaReN recorded no classified reason for the uncertain outcome |
 
 The first refusal of an action decides the reason; a cancellation keeps
-`RUN_CANCELLED`. On Android, `keyboard-visible` and `alert-blocked` do not
-occur. No input value, screen label or app text reaches the word, its
+`RUN_CANCELLED`. On Android, `alert-blocked` does not occur, and
+`keyboard-visible` occurs only for [Hide the keyboard](#hide-the-keyboard-on-android).
+For that step the failure also carries `step_cause: keyboard_hide`, and
+`keyboard-visible`, `deadline-expired` and `context-unverified` use their own
+explanations: “Hide the keyboard may have acted, and the keyboard was still
+shown afterwards”, “Hide the keyboard may have acted, and the time allowed ran
+out before the keyboard was proven hidden” and “Hide the keyboard may have
+acted, and QaReN could no longer prove the same app in front afterwards”.
+No input value, screen label or app text reaches the word, its
 explanation or a diagnostic that carries the reason; existing fields such as
 `failure.screen` keep their own masking rules. When the final receipt's failure is this `PLAN_STEP_FAILED`, it keeps that
 `subreason`, and its two next-action values (`failure.next_action` and the
