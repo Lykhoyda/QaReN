@@ -5222,6 +5222,146 @@ fn a_preflight_keyboard_refusal_renders_only_the_cli_copy_for_its_code() {
     assert_eq!(mock.remaining(), 0);
 }
 
+const KEYBOARD_HIDE_IOS_MESSAGE: &str =
+    "Hide the keyboard is not available on iOS; nothing was sent.";
+const KEYBOARD_HIDE_IOS_NEXT: &str =
+    "Hide the keyboard runs on Android only. On iOS, tap a control in the app that closes the keyboard.";
+
+#[test]
+fn an_ios_hide_plan_refuses_at_preflight_with_hide_advice_before_any_device_preparation() {
+    for (path, plan) in [
+        (
+            "warm",
+            "1. Tap \"Name\"\n2. Hide the keyboard\n✓ \"Saved\"\n",
+        ),
+        (
+            "cold",
+            "### Open\n1. Tap \"Tasks\"\n### Close\n1. Hide the keyboard\n2. Tap \"Done\"\n",
+        ),
+        ("cold-restart", "1. Hide the keyboard\n"),
+        ("installed-app", "1. Tap \"Name\"\n2. Hide the keyboard\n"),
+        (
+            "strict-input",
+            "1. Fill \"pin\" with input PIN\n2. Hide the keyboard\n",
+        ),
+    ] {
+        let (repo, app) = app_repo();
+        std::fs::write(app.join("plan.md"), plan).unwrap();
+        let mut req = request(&repo, &app, 30);
+        let mut mock = MockRunner::new();
+        match path {
+            "cold" => {
+                req.device = Some(UDID.into());
+                req.boot_device = true;
+                req.shutdown_device_on_exit = true;
+                req.fresh_install = true;
+            }
+            "cold-restart" => {
+                req.device = Some(UDID.into());
+                req.restart_device = true;
+                req.fresh_install = true;
+            }
+            "installed-app" => req.installed_app = true,
+            _ => {}
+        }
+        let required: &[&str] = if path == "strict-input" {
+            &["PIN"]
+        } else {
+            &[]
+        };
+        script_keyboard_preflight(
+            &mut mock,
+            required,
+            keyboard_preflight_refusal("KEYBOARD_PLATFORM_UNSUPPORTED", KEYBOARD_HIDE_IOS_MESSAGE),
+        );
+        let inputs = std::sync::Arc::new(qaren::redact::InputValues::from_entries(
+            required
+                .iter()
+                .map(|name| (format!("QAREN_INPUT_{name}").into(), "synthetic-pin".into())),
+        ));
+        let receipt = qaren::redact::with_input_scope(inputs, || run(&mut mock, &req));
+
+        assert_eq!(receipt.result, ReceiptResult::Refused, "{path}");
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(failure.phase, "preflight", "{path}");
+        assert_eq!(failure.code, FailureCode::CoreRefused, "{path}");
+        assert_eq!(
+            failure.detail,
+            format!("KEYBOARD_PLATFORM_UNSUPPORTED: {KEYBOARD_HIDE_IOS_MESSAGE}"),
+            "{path}"
+        );
+        assert_eq!(failure.next_action, KEYBOARD_HIDE_IOS_NEXT, "{path}");
+        assert_eq!(receipt.run_id, "none", "{path}");
+        assert_eq!(receipt.preflight_jev.as_ref().map(|jev| jev.calls), Some(1));
+        assert_eq!(mock.remaining(), 0, "{path}");
+        assert_eq!(mock.calls.len(), 3, "{path}");
+        assert!(!repo.join(".locks").exists());
+        assert!(!repo.join("runs").exists());
+        assert!(!receipt.to_json().contains("synthetic-pin"));
+        let sent: serde_json::Value = serde_json::from_slice(&mock.private_inputs[1]).unwrap();
+        assert_eq!(sent["phase"], "plan-preflight", "{path}");
+        assert_eq!(sent["platform"], "ios", "{path}");
+        assert_eq!(sent["plan"], plan, "{path}");
+    }
+}
+
+#[test]
+fn only_the_fixed_ios_hide_reply_earns_hide_advice() {
+    // Any other iOS prose keeps the Enter/Done copy and advice, and is never echoed.
+    for message in [
+        "synthetic-private-prose".to_string(),
+        format!("{KEYBOARD_HIDE_IOS_MESSAGE} synthetic-suffix"),
+        format!("{KEYBOARD_HIDE_IOS_MESSAGE} "),
+    ] {
+        let (repo, app) = app_repo();
+        let mut mock = MockRunner::new();
+        script_keyboard_preflight(
+            &mut mock,
+            &[],
+            keyboard_preflight_refusal("KEYBOARD_PLATFORM_UNSUPPORTED", &message),
+        );
+        let receipt = run(&mut mock, &request(&repo, &app, 30));
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(failure.code, FailureCode::CoreRefused, "{message}");
+        assert_eq!(
+            failure.detail,
+            format!("KEYBOARD_PLATFORM_UNSUPPORTED: {KEYBOARD_REFUSAL_MESSAGE}")
+        );
+        assert_eq!(failure.next_action, "Tap the app's own submit control.");
+        let json = receipt.to_json();
+        assert!(!json.contains("synthetic-private-prose"));
+        assert!(!json.contains("synthetic-suffix"));
+        assert_eq!(mock.remaining(), 0, "{message}");
+    }
+
+    // The Hide reply is iOS-only: Android with either code earns no Hide advice.
+    for code in [
+        "KEYBOARD_PLATFORM_UNSUPPORTED",
+        "KEYBOARD_ENTER_UNAVAILABLE",
+    ] {
+        let (repo, app) = app_repo();
+        let mut mock = android_mock();
+        script_keyboard_preflight(
+            &mut mock,
+            &[],
+            keyboard_preflight_refusal(code, KEYBOARD_HIDE_IOS_MESSAGE),
+        );
+        let receipt = run(&mut mock, &android_request(&repo, &app));
+        let failure = receipt.failure.as_ref().unwrap();
+        if code == "KEYBOARD_ENTER_UNAVAILABLE" {
+            assert_eq!(
+                failure.detail,
+                format!("KEYBOARD_ENTER_UNAVAILABLE: {KEYBOARD_REFUSAL_MESSAGE}")
+            );
+            assert_eq!(failure.next_action, "Tap the app's own submit control.");
+        } else {
+            assert_eq!(failure.code, FailureCode::JevUnreachable, "{:?}", failure);
+            assert!(!failure.detail.contains("KEYBOARD_"), "{:?}", failure);
+        }
+        assert_eq!(mock.remaining(), 0, "{code}");
+    }
+}
+
 #[test]
 fn an_unresolved_metro_group_retains_the_device_lease_for_cleanup() {
     let (repo, app) = app_repo();

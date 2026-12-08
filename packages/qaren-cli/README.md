@@ -858,10 +858,14 @@ the earlier run after that sentence.
 ### Hide the keyboard on Android
 
 The plan line `Hide the keyboard` is matched exactly; no other wording and no
-[Jev](#check-a-plan) reading becomes this step. It runs on Android only. On
-iOS the line refuses with `KEYBOARD_PLATFORM_UNSUPPORTED` when it is reached,
-before anything is read or sent. Unlike `Keyboard Enter`, it is not refused at
-preflight, so device selection and earlier steps run first.
+[Jev](#check-a-plan) reading becomes this step. It runs on Android only. An iOS
+plan that holds the line refuses at preflight, before Check selects, boots,
+builds or installs anything on a device, with `CORE_REFUSED` carrying
+`KEYBOARD_PLATFORM_UNSUPPORTED`. No earlier step of the plan runs, and the
+receipt advises a tap on an app control that closes the keyboard. A plan that
+also holds `Keyboard Enter` or `Keyboard Done` keeps their refusal and advice.
+If the line is reached on iOS any other way, it refuses with the same code
+before anything is read or sent.
 
 When the plan holds the line, `check` admits the feature once the session has
 opened and before the first step runs, and again when the line starts.

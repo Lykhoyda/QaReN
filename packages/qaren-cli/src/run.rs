@@ -4654,20 +4654,39 @@ fn input_inventory(
 
 const KEYBOARD_REFUSAL: &str =
     "Keyboard Enter and Keyboard Done are unavailable. Tap the app's own submit control.";
+const KEYBOARD_HIDE_IOS_REFUSAL: &str =
+    "Hide the keyboard is not available on iOS; nothing was sent.";
 
-fn keyboard_refusal_code(value: &Value, platform: Platform) -> Option<&'static str> {
+// The core's prose is never echoed: only its fixed iOS Hide reply selects the Hide copy and advice.
+fn keyboard_refusal(value: &Value, platform: Platform) -> Option<Failure> {
     let code = match platform {
         Platform::Ios => "KEYBOARD_PLATFORM_UNSUPPORTED",
         Platform::Android => "KEYBOARD_ENTER_UNAVAILABLE",
     };
     let fields = value.as_object()?;
-    (fields.get("ok") == Some(&Value::Bool(false))
-        && fields.get("code").and_then(Value::as_str) == Some(code)
-        && fields.get("message").is_some_and(Value::is_string)
-        && fields
+    let message = fields.get("message").and_then(Value::as_str)?;
+    if fields.get("ok") != Some(&Value::Bool(false))
+        || fields.get("code").and_then(Value::as_str) != Some(code)
+        || !fields
             .keys()
-            .all(|key| ["ok", "code", "message", "jev"].contains(&key.as_str())))
-    .then_some(code)
+            .all(|key| ["ok", "code", "message", "jev"].contains(&key.as_str()))
+    {
+        return None;
+    }
+    let (copy, next_action) = if platform == Platform::Ios && message == KEYBOARD_HIDE_IOS_REFUSAL {
+        (
+            KEYBOARD_HIDE_IOS_REFUSAL,
+            Failure::keyboard_hide_refusal_next_action(code, KEYBOARD_HIDE_IOS_REFUSAL),
+        )
+    } else {
+        (KEYBOARD_REFUSAL, Failure::core_refusal_next_action(code))
+    };
+    Some(Failure::new(
+        "preflight",
+        FailureCode::CoreRefused,
+        format!("{code}: {copy}"),
+        next_action,
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4782,15 +4801,9 @@ fn preflight_inputs(
                 )
             },
         ),
-        (Some(4), _) if !output.timed_out() => Err(keyboard_refusal_code(&value, platform)
-            .map_or_else(unavailable, |code| {
-                Failure::new(
-                    "preflight",
-                    FailureCode::CoreRefused,
-                    format!("{code}: {KEYBOARD_REFUSAL}"),
-                    Failure::core_refusal_next_action(code),
-                )
-            })),
+        (Some(4), _) if !output.timed_out() => {
+            Err(keyboard_refusal(&value, platform).unwrap_or_else(unavailable))
+        }
         _ => Err(unavailable()),
     }
 }

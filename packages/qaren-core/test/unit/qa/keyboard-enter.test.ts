@@ -330,3 +330,102 @@ test('stock private preflight exits 4 with the typed refusal and no prepared pla
     assert.ok(!('prepared' in value));
   }
 });
+
+const hideRefusal = {
+  ok: false,
+  code: 'KEYBOARD_PLATFORM_UNSUPPORTED',
+  message: 'Hide the keyboard is not available on iOS; nothing was sent.',
+};
+const hidePlans = [
+  ['1. Hide the keyboard', {}],
+  ['1. Tap "Name"\n2. Hide the keyboard\n3. Tap "Next"', {}],
+  ['### Open\n1. Go back\n### Close\n1. Tap "Name"\n2. Hide the keyboard', { quotedOnly: true }],
+  ['1. Fill "pin" with input PIN\n2. Hide the keyboard', { inputs: { PIN: 'ordinary-pin-value' } }],
+] as const;
+
+test('plan preflight: an iOS Hide the keyboard plan refuses before any device work', async () => {
+  for (const [plan, extra] of hidePlans) {
+    const result = await parseInputPreflight(planPreflight(plan, 'ios', extra), noJev());
+    assert.deepEqual(result, {
+      ...hideRefusal,
+      jev: { calls: 0, medianMs: 0, inputTokens: 0, callDetails: [] },
+    });
+  }
+});
+
+test('plan preflight: an iOS plan with Hide and Keyboard Done keeps the submit advice', async () => {
+  for (const plan of [
+    '1. Hide the keyboard\n2. Keyboard Done',
+    '### Close\n1. Hide the keyboard\n### Submit\n1. Keyboard Enter',
+  ]) {
+    const result = await parseInputPreflight(planPreflight(plan, 'ios'), noJev());
+    assert.deepEqual(result, {
+      ok: false,
+      code: 'KEYBOARD_PLATFORM_UNSUPPORTED',
+      message: refusalMessage,
+      jev: { calls: 0, medianMs: 0, inputTokens: 0, callDetails: [] },
+    });
+  }
+});
+
+test('plan preflight: an iOS tap on a control labelled Hide the keyboard still passes', async () => {
+  const result = (await parseInputPreflight(
+    planPreflight('1. Tap "Hide the keyboard"', 'ios'),
+    noJev(),
+  )) as { ok: boolean; code?: string };
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.code, undefined);
+});
+
+test('plan preflight: an Android Hide the keyboard plan still passes', async () => {
+  for (const [plan, extra] of hidePlans) {
+    const result = (await parseInputPreflight(planPreflight(plan, 'android', extra), noJev())) as {
+      ok: boolean;
+      code?: string;
+      prepared?: { blocks: Block[] };
+    };
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(result.code, undefined);
+    assert.ok(
+      result.prepared?.blocks.some((block) =>
+        block.items.some((item) => item.kind === 'keyboard-hide'),
+      ),
+    );
+  }
+});
+
+test('plan preflight keeps the Jev accounting of a refused iOS Hide plan that needed the model', async () => {
+  const judge = scriptedJudge(() => ({ preflight: { type: 'noul', noul: 0.99 } }));
+  const result = (await parseInputPreflight(
+    planPreflight('1. Hide the keyboard\n✓ the header shows the name', 'ios'),
+    judge,
+  )) as { ok: boolean; code: string; message: string; jev: { calls: number } };
+  assert.equal(result.ok, false);
+  assert.equal(result.code, hideRefusal.code);
+  assert.equal(result.message, hideRefusal.message);
+  assert.equal(result.jev.calls, judge.calls.length);
+});
+
+test('stock private preflight exits 4 for an iOS Hide plan and passes the Android plan', () => {
+  for (const platform of ['android', 'ios'] as const) {
+    const child = spawnSync(
+      process.execPath,
+      [new URL('../../../dist/qa/walk.js', import.meta.url).pathname, '--preflight-stdin'],
+      {
+        input: `${JSON.stringify(planPreflight('1. Tap "Name"\n2. Hide the keyboard', platform))}\n`,
+        encoding: 'utf8',
+        env: { PATH: process.env.PATH },
+      },
+    );
+    const value = JSON.parse(child.stdout);
+    if (platform === 'ios') {
+      assert.equal(child.status, 4, child.stderr);
+      assert.equal(value.code, hideRefusal.code);
+      assert.equal(value.message, hideRefusal.message);
+      assert.ok(!('prepared' in value));
+    } else {
+      assert.equal(child.status, 0, child.stderr);
+      assert.equal(value.ok, true);
+    }
+  }
+});
