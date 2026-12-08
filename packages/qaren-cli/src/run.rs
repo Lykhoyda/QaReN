@@ -1602,6 +1602,19 @@ fn run_inner(
                 ctx.notes.push(("candidate_drift".to_string(), detail));
             }
         }
+        // A CLI-owned failure supersedes the walk, so its masked-input facts stay out of the ledger.
+        if outcome.failure.is_some() {
+            if let Some(screen) = outcome
+                .ledger
+                .failure
+                .as_mut()
+                .and_then(|seen| seen.screen.as_mut())
+            {
+                for control in &mut screen.controls {
+                    control.masked_input_state = None;
+                }
+            }
+        }
         // The canonical plan copy goes to .qaren/plans only, never into run evidence.
         outcome.ledger.video_policy = config.video;
         outcome.ledger.video_policy_source = Some(video_policy_source.clone());

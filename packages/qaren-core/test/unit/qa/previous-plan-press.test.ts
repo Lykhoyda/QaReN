@@ -1942,3 +1942,29 @@ test('a failed saved login during recovery keeps its receipt without masked-inpu
   assert.deepEqual(f.actions, ['fill @a', 'press @submit']);
   assert.ok(!JSON.stringify(result).includes('maskedInputState'));
 });
+
+test('an interruption that returns after recovery declines it keeps its receipt without masked-input facts', async () => {
+  for (const repeated of [false, true]) {
+    const f = maskedForm();
+    const capture = f.deps.captureScreen;
+    f.deps.captureScreen = async (...args) => {
+      const shown = await capture(...args);
+      if (!f.actions.includes('press @submit')) return shown;
+      if (!f.actions.includes('press @decline')) return permission();
+      const field = element('@a', 'Password A', {
+        kind: 'input',
+        testID: 'qa-ai807-a',
+        secure: true,
+      });
+      return repeated
+        ? permission('Not now', 'Allow', NOTIFY, field)
+        : screen([field, element('@decline', 'Not now')]);
+    };
+    const result = await maskedRun(MASKED_PLAN, f);
+    assert.equal(result.verdict, 'FAIL', String(repeated));
+    assert.equal(result.failure?.step, 3, String(repeated));
+    assert.match(result.failure?.seen ?? '', /still in front after its decline/, String(repeated));
+    assert.deepEqual(f.actions, ['fill @a', 'press @submit', 'press @decline'], String(repeated));
+    assert.ok(!JSON.stringify(result).includes('maskedInputState'), String(repeated));
+  }
+});

@@ -2443,8 +2443,8 @@ async function walkBlockScoped(
     // A Wait's definite stable absence: only then is the reported read checked for an element hidden in place.
     stableWaitMiss = false,
     duplicateWaitMiss = false,
-    // recovery: the failure recovery returned, which keeps its own receipt.
-    options?: { nameAppAlert?: true; recovery?: true },
+    // ownDeadline: the Wait's own item deadline ended it, not recovery or another cause.
+    options?: { nameAppAlert?: true; ownDeadline?: true },
   ): WalkOutcome => {
     const appAlertMiss =
       options?.nameAppAlert &&
@@ -2473,7 +2473,6 @@ async function walkBlockScoped(
     const maskedInputs =
       opts.maskedInputReceipt === true &&
       !miss &&
-      !options?.recovery &&
       item.kind === 'wait' &&
       !item.precondition &&
       sequence.maskedInputPhase === 'submitted';
@@ -2703,7 +2702,7 @@ async function walkBlockScoped(
       reason = [...segments(reason), interruptionWithheld.clause];
     // Without a failure screen, only this Wait's own admitted app read with masked native inputs may supply one.
     if (maskedInputs && !lastScreen.screen) maskedInputScreen = undefined;
-    if (maskedInputs && !lastScreen.screen && newest) {
+    if (maskedInputs && options?.ownDeadline && !lastScreen.screen && newest) {
       try {
         const seen = captured.get(newest);
         if (
@@ -4263,25 +4262,7 @@ async function walkBlockScoped(
     const shot = await shoot(item);
     if ('fail' in result) {
       const outcome = withSuggestion(
-        withSubreason(
-          failed(
-            item,
-            attempt,
-            result.fail,
-            shown,
-            shot,
-            undefined,
-            false,
-            undefined,
-            undefined,
-            false,
-            false,
-            {
-              recovery: true,
-            },
-          ),
-          result.subreason,
-        ),
+        withSubreason(failed(item, attempt, result.fail, shown, shot), result.subreason),
         result.suggestion,
       );
       return result.repeatedOptIn ? askedAgain(outcome, result.repeatedOptIn) : outcome;
@@ -8217,9 +8198,14 @@ async function walkBlockScoped(
             undefined,
             false,
             false,
-            terminalWaitMiss && error instanceof EvidenceExpired
-              ? { nameAppAlert: true }
-              : undefined,
+            {
+              ...(terminalWaitMiss && error instanceof EvidenceExpired
+                ? { nameAppAlert: true as const }
+                : {}),
+              ...(error instanceof EvidenceExpired && error.itemExpired
+                ? { ownDeadline: true as const }
+                : {}),
+            },
           ),
           error instanceof QaDispatchError && error.code === 'ACTION_OUTCOME_UNCERTAIN'
             ? uncertainReason(error.uncertainReason)

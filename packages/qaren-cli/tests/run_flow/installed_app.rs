@@ -543,6 +543,52 @@ fn installed_app_fails_when_the_installed_javascript_changes_during_the_walk() {
     }
 }
 
+#[test]
+fn a_cli_owned_failure_after_the_walk_keeps_masked_input_state_out_of_the_ledger() {
+    let fail = r#"{"verdict":"FAIL","path":"walk","blocks":[{"key":"plan","outcome":"fail","source":"discovered"}],"steps":[],"jev":{"calls":0,"medianMs":0},"llmTurns":0,"escapes":0,"recoveries":0,"failure":{"step":3,"seen":"no Ready","subreason":"previous-plan-press","screen":{"ageMs":300,"afterDispatch":false,"front":"app","coverage":"complete","controls":[{"role":"input","id":"qa-ai807-a","enabled":true,"hittable":true,"offscreen":false,"maskedInputState":{"empty":null,"hasError":null}}],"counts":{"controls":1,"enabled":1,"hidden":0}}}}"#;
+    let stdout = format!(
+        "{}\n{}\n",
+        envelope(2, "admitted", "{}"),
+        envelope(3, "result", fail)
+    );
+    for change in [None, Some(false), Some(true)] {
+        let (repo, app) = app_repo();
+        let bundle = installed_bundle(&repo, Some("release javascript"));
+        let mut mock = MockRunner::new();
+        script_installed_preflight(&mut mock, &repo);
+        script_installed_launch(&mut mock, &bundle);
+        script_installed_walk(&mut mock, &stdout, 1, container(&bundle));
+        if let Some(remove) = change {
+            change_before_second_read(&mut mock, bundle.join("main.jsbundle"), remove);
+        }
+        let mut req = installed_request(&repo, &app);
+        req.hold = Some(false);
+
+        let receipt = run(&mut mock, &req);
+
+        let failure = receipt.failure.as_ref().unwrap();
+        let expected = match change {
+            None => FailureCode::PlanStepFailed,
+            Some(false) => FailureCode::CandidateDrifted,
+            Some(true) => FailureCode::CandidateUnavailable,
+        };
+        assert_eq!(failure.code, expected, "{change:?}");
+        let ledger: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&receipt.artifacts["ledger"]).unwrap())
+                .unwrap();
+        let control = &ledger["failure"]["screen"]["controls"][0];
+        assert_eq!(control["id"], "qa-ai807-a", "{change:?}");
+        assert_eq!(
+            control.get("maskedInputState"),
+            change
+                .is_none()
+                .then(|| serde_json::json!({"empty": null, "hasError": null}))
+                .as_ref(),
+            "{change:?}"
+        );
+    }
+}
+
 fn plant_simulator_owner(repo: &Path, borrowed: bool) -> qaren::lease::Lease {
     plant_holder(repo, |r| {
         r.resources.device_borrowed = borrowed;
