@@ -5759,12 +5759,14 @@ supported React TextInput; a label alone does not establish private-fill admissi
    Doctor fails the login check if a configured block's stored YAML is malformed,
    including its appId document or trailing content, without printing the body
    or parser diagnostics. Re-run the plan containing `### Sign in` to save it again.
-   Doctor and later runs warn `LOGIN_MARKER_MISMATCH`, printing the block's first
-   selector as `loginMarker` lines, when the configured marker differs from it; a
-   different marker can work, so make sure it is visible only on the sign-in
-   screen. They warn `LOGIN_BLOCK_NO_INPUTS` when the configured block fills no
-   runtime inputs. Required inputs include non-secret ones, but only a strict
-   fill makes a block a likely login block by position.
+   Doctor and later runs warn `LOGIN_MARKER_MISMATCH` when they cannot confirm
+   the configured marker against the block's first selector. Doctor reports
+   a caution, not a replay failure. A different marker can still trigger login
+   recovery if it is visible only on the sign-in screen. The hint prints the
+   first selector as `loginMarker` lines when one is available. The separate
+   `LOGIN_BLOCK_NO_INPUTS` warning means the configured block fills no runtime
+   inputs. Required inputs include non-secret ones, but only a strict fill makes
+   a block a likely login block by position.
 
 5. Keep the named inputs exported and run a later feature plan. When its step
    meets the configured sign-in marker, QaReN replays `sign-in` from its first
