@@ -36,6 +36,11 @@ still checked. A `SKIP` means compiler compatibility was not assessed.
 Doctor reads static app config
 without executing it. See [native build recovery](#native-fingerprint-build-selection)
 for the remedies. The check neither installs Pods nor changes storage.
+It reads the Swift version with a new private temporary folder as `TMPDIR` and
+then removes that folder with the Swift driver's own temporary folder inside it.
+If the private folder cannot be created, the probe uses the inherited `TMPDIR` as
+before; if it cannot be removed, it stays in the system temp folder. The version
+reading is used either way.
 
 Doctor prints the running binary's version, path, build, runtime and the
 [`QAREN_HOME`](#release-and-source-builds-side-by-side) in use, then one
