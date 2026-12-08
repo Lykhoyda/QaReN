@@ -11201,8 +11201,10 @@ fn pr_view_json(head: &str) -> CmdOutput {
     )
 }
 
-// Plays git for the PR worktree: add materializes the app at the head (with a block the
-// walk saves), remove deletes it. A recorder spawn must find its resource already persisted.
+const PR_TASKS_BLOCK: &str = "appId: com.rndevagent.testapp\n---\n# id: tasks\n# intent: Sign in\n# appId: com.rndevagent.testapp\n# platform: ios\n\n# 1. Fill password\n- tapOn: { id: login-password }\n- inputText: { input: PASSWORD }\n";
+const PR_TASKS_BLOCK_PATH: &str = ".qaren/actions/tasks.yaml";
+
+// A recorder spawn must find its resource already persisted.
 struct PrRunner {
     inner: MockRunner,
     app: PathBuf,
@@ -11226,6 +11228,11 @@ impl PrRunner {
         }
         if self.app.join("App.tsx").is_file() {
             std::fs::copy(self.app.join("App.tsx"), app.join("App.tsx")).unwrap();
+        }
+        let committed_block = self.app.join(PR_TASKS_BLOCK_PATH);
+        if committed_block.is_file() {
+            std::fs::create_dir_all(app.join(".qaren/actions")).unwrap();
+            std::fs::copy(committed_block, app.join(PR_TASKS_BLOCK_PATH)).unwrap();
         }
         if let Some(yaml) = &self.planted_worktree_config {
             let config = app.join(".qaren");
@@ -11326,9 +11333,11 @@ impl Runner for PrRunner {
         }
         if spec.label == "core-walk" {
             let app = spec.cwd.as_ref().unwrap();
-            std::fs::create_dir_all(app.join(".qaren/actions")).unwrap();
-            std::fs::write(app.join(".qaren/actions/tasks.yaml"),
-                "appId: com.rndevagent.testapp\n---\n# id: tasks\n# intent: Sign in\n# appId: com.rndevagent.testapp\n# platform: ios\n\n# 1. Fill password\n- tapOn: { id: login-password }\n- inputText: { input: PASSWORD }\n").unwrap();
+            let block = app.join(PR_TASKS_BLOCK_PATH);
+            if !block.is_file() {
+                std::fs::create_dir_all(app.join(".qaren/actions")).unwrap();
+                std::fs::write(block, PR_TASKS_BLOCK).unwrap();
+            }
         }
         self.inner.spawn_piped_unchecked(spec, log)
     }
@@ -11361,6 +11370,14 @@ fn script_pr_preflight_requiring(
     required: &[&str],
     non_secret: &[&str],
 ) {
+    script_pr_fetch_head(mock, repo);
+    script_plan_requiring(mock, repo, required, non_secret);
+    mock.expect_run("simctl list devices -j", CmdOutput::success(&booted_json()));
+    mock.expect_run("worktree add --detach", CmdOutput::success(""));
+    script_pr_admit(mock, wt);
+}
+
+fn script_pr_fetch_head(mock: &mut MockRunner, repo: &Path) {
     mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", repo.display()))); // invoking checkout
     mock.expect_run("gh pr view", pr_view_json(PR_HEAD));
@@ -11370,9 +11387,9 @@ fn script_pr_preflight_requiring(
         CmdOutput::success(&format!("{PR_HEAD}\n")),
     );
     mock.expect_run("update-ref -d", CmdOutput::success(""));
-    script_plan_requiring(mock, repo, required, non_secret);
-    mock.expect_run("simctl list devices -j", CmdOutput::success(&booted_json()));
-    mock.expect_run("worktree add --detach", CmdOutput::success(""));
+}
+
+fn script_pr_admit(mock: &mut MockRunner, wt: &Path) {
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", wt.display()))); // toplevel of the worktree
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", wt.display()))); // explicit worktree
     mock.expect_run("git", CmdOutput::success(&format!("{PR_HEAD}\n")));
@@ -11464,6 +11481,159 @@ fn pr_request(repo: &Path, app: &Path) -> RunRequest {
         target: "12".into(),
     });
     req
+}
+
+#[test]
+fn pr_login_hint_withholds_yaml_for_a_configured_block_saved_only_in_the_run() {
+    let receipt = pr_configured_login_hint(false);
+    let [hint] = receipt.hints.as_slice() else {
+        panic!("expected one login hint: {:?}", receipt.hints);
+    };
+    eprintln!("{}\n{}", hint.code, hint.text);
+    assert!(!hint.text.contains("loginBlock:"), "{}", hint.text);
+    assert!(!hint.text.contains("loginMarker:"), "{}", hint.text);
+    assert_eq!(hint.code, "LOGIN_BLOCK_RUN_ONLY");
+    assert!(hint.text.contains("saved only to this PR run's evidence"));
+    assert!(hint
+        .text
+        .contains("save it with `qaren check` in the main copy"));
+}
+
+#[test]
+fn pr_login_hint_keeps_marker_yaml_for_a_configured_block_replayed_from_the_head() {
+    let receipt = pr_configured_login_hint(true);
+    let [hint] = receipt.hints.as_slice() else {
+        panic!("expected one login hint: {:?}", receipt.hints);
+    };
+    eprintln!("{}\n{}", hint.code, hint.text);
+    assert_eq!(hint.code, "LOGIN_MARKER_MISMATCH");
+    assert!(hint
+        .text
+        .ends_with("loginMarker:\n      id: \"login-password\""));
+}
+
+fn pr_configured_login_hint(committed: bool) -> qaren::receipt::Receipt {
+    let (repo, app) = app_repo();
+    let req = pr_request(&repo, &app);
+    let config = std::fs::read_to_string(&req.config_path).unwrap();
+    std::fs::write(
+        &req.config_path,
+        config + "loginBlock: tasks\nloginMarker: { id: login-screen }\nvideo: strict\n",
+    )
+    .unwrap();
+    let plan = "### Sign in\n1. Fill \"password\" with input PASSWORD\n";
+    std::fs::write(&req.plan_file, plan).unwrap();
+    let block = app.join(PR_TASKS_BLOCK_PATH);
+    if committed {
+        std::fs::create_dir_all(block.parent().unwrap()).unwrap();
+        std::fs::write(&block, PR_TASKS_BLOCK).unwrap();
+    }
+    let wt = repo.join("runs").join(run_id()).join("wt");
+    let mut runner = PrRunner {
+        inner: MockRunner::new(),
+        app,
+        recorder_persisted_before_spawn: None,
+        fail_core_spawn: false,
+        planted_worktree_config: None,
+        worktree_config_planted: false,
+        fail_host_checkpoint: false,
+    };
+    let mock = &mut runner.inner;
+    script_pr_fetch_head(mock, &repo);
+    for path in ["test-app", "test-app/.qaren", "test-app/.qaren/actions"] {
+        let tree = if !committed && path.ends_with("/actions") {
+            String::new()
+        } else {
+            format!("040000 tree {PR_HEAD}\t{path}\0")
+        };
+        mock.expect_run(
+            &format!("ls-tree -z {PR_HEAD} -- {path}"),
+            CmdOutput::success(&tree),
+        );
+    }
+    if committed {
+        mock.expect_run(
+            "tasks.yaml",
+            CmdOutput::success(&format!(
+                "100644 blob {PR_HEAD}\ttest-app/{PR_TASKS_BLOCK_PATH}\0"
+            )),
+        );
+        mock.expect_run("tasks.yml", CmdOutput::success(""));
+        mock.expect_run("git show", CmdOutput::success(PR_TASKS_BLOCK));
+    }
+    let inventory = serde_json::json!({"ok":true,"inputProtocol":1,"requiredInputs":["PASSWORD"],
+        "loginSnapshot":{"slug":"tasks","content":committed.then_some(PR_TASKS_BLOCK)}})
+    .to_string();
+    let inventory_reply = || CmdOutput::success(&inventory);
+    mock.expect_run("walk.js --preflight-stdin", inventory_reply());
+    mock.expect_run("walk.js --preflight-stdin", inventory_reply());
+    let preflight = serde_json::json!({"ok":true,"inputProtocol":1,"requiredInputs":["PASSWORD"],
+        "prepared":{"hash":qaren::candidate::sha256_hex(plan.as_bytes()),"blocks":[]},
+        "jev":{"calls":0,"medianMs":0},"jevRequired":false});
+    mock.expect_run(
+        "walk.js --preflight-stdin",
+        CmdOutput::success(&preflight.to_string()),
+    );
+    mock.expect_run("simctl list devices -j", CmdOutput::success(&booted_json()));
+    mock.expect_run("worktree add --detach", CmdOutput::success(""));
+    mock.expect_run("walk.js --preflight-stdin", inventory_reply());
+    script_pr_admit(mock, &wt);
+    script_pr_provision(mock);
+    script_pr_provenance_recheck(mock);
+    script_drift_status(mock);
+    script_host_probe(mock, UDID, hosts_absent());
+    let mut ledger = serde_json::json!({"verdict":"PASS","path":"walk","blocks":[],"steps":[],
+        "jev":{"calls":0,"medianMs":0},"llmTurns":0,"escapes":0,"recoveries":0});
+    if committed {
+        ledger["blocks"] =
+            serde_json::json!([{"key":"tasks","outcome":"pass","source":"replayed"}]);
+    } else {
+        ledger["blocksWritten"] = serde_json::json!(["tasks"]);
+    }
+    mock.expect_spawn_piped(
+        "walk.js",
+        9000,
+        &format!("{}\n", envelope(2, "result", &ledger.to_string())),
+        Some(0),
+    );
+    script_core_identity(mock);
+    script_drift_status(mock);
+    mock.expect_run("git", CmdOutput::success(&format!("{PR_HEAD}\n")));
+    let status = if committed {
+        ""
+    } else {
+        "?? test-app/.qaren/actions/tasks.yaml\0"
+    };
+    mock.expect_run("git", CmdOutput::success(status));
+    script_pr_teardown_after_drift(mock);
+    mock.expect_run("du -sk", CmdOutput::success("4\n"));
+    mock.expect_run("worktree remove --force", CmdOutput::success(""));
+    mock.expect_run(
+        "gh pr view https://github.com/o/r/pull/12",
+        pr_view_json(PR_HEAD),
+    );
+
+    let inputs = std::sync::Arc::new(qaren::redact::InputValues::from_entries([(
+        "QAREN_INPUT_PASSWORD".into(),
+        "test-password-fixture".into(),
+    )]));
+    let receipt = qaren::redact::with_input_scope(inputs, || run(&mut runner, &req));
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    assert_eq!(runner.inner.remaining(), 0);
+    assert_eq!(receipt.cleanup["device_lease"], "removed");
+    assert!(!wt.exists());
+    let evidence_block = req.runs_root.join(run_id()).join("blocks/tasks.yaml");
+    if committed {
+        assert_eq!(std::fs::read_to_string(block).unwrap(), PR_TASKS_BLOCK);
+        assert!(!evidence_block.exists());
+    } else {
+        assert!(!block.exists());
+        assert_eq!(
+            std::fs::read_to_string(evidence_block).unwrap(),
+            PR_TASKS_BLOCK
+        );
+    }
+    receipt
 }
 
 #[test]
