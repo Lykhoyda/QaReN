@@ -45,7 +45,8 @@ export type Step =
   | { kind: 'dialog'; action: 'accept' | 'dismiss' }
   | { kind: 'echo'; input: string }
   | { kind: 'draw'; style: DrawStyle; target: Target }
-  | { kind: 'request-fault'; fault: RequestFault };
+  | { kind: 'request-fault'; fault: RequestFault }
+  | { kind: 'field'; target: Target };
 
 export interface Check {
   kind: 'check';
@@ -112,6 +113,8 @@ const PLAN_REPAIRS: Record<string, string> = {
     'add the target after the text: Type "text" into "field"',
   'expect input needs a declared input name and "on screen"':
     'use Expect input NAME on screen with a name declared by a fill step',
+  'expect field needs a quoted testID and "on screen"':
+    'use Expect field "testID" on screen, quoting the control\'s testID',
   'expect input names an input no fill step in this plan uses':
     'add a Fill "field" with input NAME step for this input, or use an already declared name',
   'conflicting runtime input declarations':
@@ -205,6 +208,7 @@ const DRAW_WORD = /^(?:sign|draw)\b/i;
 const SIGN_BUTTON = /^sign(?:\s+|-)(?:in|up|out|off)\b/i;
 export const DRAW_REPAIR =
   'sign or draw needs only the drawing area in quotes, such as Sign "signature-pad" or Draw on "canvas"';
+const FIELD = /^expect\s+field\b(.*)$/i;
 
 type Grammar = Step | { refuse: string } | null;
 
@@ -343,6 +347,13 @@ export function parseDrawStep(
 export function parseStep(rest: string): Grammar {
   const keyboard = parseKeyboardStep(rest);
   if (keyboard) return keyboard;
+  const field = FIELD.exec(rest);
+  if (field) {
+    const named = /^\s+("[^"]+"|“[^”]+”)\s+on\s+(?:this\s+)?screen$/i.exec(field[1]);
+    return named
+      ? { kind: 'field', target: { ...targetFrom(named[1]), exact: 'id' } }
+      : { refuse: 'expect field needs a quoted testID and "on screen"' };
+  }
   if (
     !FILL.test(rest) &&
     (RELAXING_NOTE.test(rest) || /\bwith\s+input\b/i.test(rest.replace(/"[^"]*"|“[^”]*”/g, '""')))

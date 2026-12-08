@@ -88,6 +88,14 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 const MAX_RUN_FLOW_DEPTH = 5;
 
 function readBody(text: string, file?: string): Body {
+  const field = text.split('\n').findIndex((line) => line.trim() === '# qaren: field');
+  if (field >= 0)
+    throw new FlowCompileError(
+      field + 1,
+      '',
+      'field-presence assertions require qaren check or pr',
+      file,
+    );
   const lines = new LineCounter();
   const docs = yaml.parseAllDocuments(text, { lineCounter: lines, strict: true });
   const all = Array.isArray(docs) ? docs : [];
