@@ -73,7 +73,7 @@ pub struct CompilerIdentity {
 impl CompilerIdentity {
     pub fn collect(runner: &mut dyn Runner) -> Self {
         let mut identity = Self::collect_xcode(runner);
-        let swift = runner.run_private(&crate::adapters::ios::swift_version_spec(), &[]);
+        let swift = swift_version(runner);
         let text = swift.stdout().trim();
         if swift.exit_code() == Some(0)
             && !swift.timed_out()
@@ -108,6 +108,42 @@ impl CompilerIdentity {
                 .then(|| sha256_hex(xcode_text.as_bytes())),
         }
     }
+}
+
+// `swift --version` runs the Swift driver, which leaves a TemporaryDirectory.XXXXXX folder in
+// TMPDIR whenever it hands its one job to the frontend (swift-driver issue 2049), once per
+// Doctor run and iOS fingerprint. The probe gets a new private folder as its TMPDIR and the
+// folder is removed afterwards. When no such folder can be made, the probe runs as before,
+// because the reading feeds compatibility verdicts and a leftover folder does not.
+fn swift_version(runner: &mut dyn Runner) -> crate::exec::PrivateOutput {
+    let spec = crate::adapters::ios::swift_version_spec();
+    let Some((dir, dir_text)) = private_probe_dir() else {
+        return runner.run_private(&spec, &[]);
+    };
+    let output = runner.run_private(&spec.env("TMPDIR", &dir_text), &[]);
+    // A folder that cannot be removed stays in the system temp folder, as it did before this
+    // probe had its own; the version reading does not depend on it.
+    let _ = std::fs::remove_dir_all(&dir);
+    output
+}
+
+// A new folder only this process made, inside the system temp folder, with its path as text.
+fn private_probe_dir() -> Option<(std::path::PathBuf, String)> {
+    use std::os::unix::fs::DirBuilderExt;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static PROBES: AtomicU32 = AtomicU32::new(0);
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let dir = std::env::temp_dir().canonicalize().ok()?.join(format!(
+        "qaren-swift-probe-{}-{}-{nonce}",
+        std::process::id(),
+        PROBES.fetch_add(1, Ordering::Relaxed)
+    ));
+    let text = dir.to_str()?.to_string();
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).ok()?;
+    Some((dir, text))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -260,4 +296,113 @@ pub fn classify_failure(log: &str, observation: Option<&Observation>) -> Option<
         fallback.get_or_insert(failure);
     }
     fallback
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::exec::{CmdOutput, CmdSpec, PipedChild, PrivateOutput, RealRunner, Spawned};
+    use std::time::Duration;
+
+    // A real runner whose commands find the fixture's tools first on PATH.
+    struct OnPath {
+        inner: RealRunner,
+        path: String,
+    }
+
+    impl OnPath {
+        fn spec(&self, spec: &CmdSpec) -> CmdSpec {
+            spec.clone().env("PATH", &self.path)
+        }
+    }
+
+    impl Runner for OnPath {
+        fn execute(&mut self, spec: &CmdSpec, interruptible: bool) -> CmdOutput {
+            let spec = self.spec(spec);
+            self.inner.execute(&spec, interruptible)
+        }
+        fn execute_private(
+            &mut self,
+            spec: &CmdSpec,
+            input: &[u8],
+            interruptible: bool,
+        ) -> PrivateOutput {
+            let spec = self.spec(spec);
+            self.inner.execute_private(&spec, input, interruptible)
+        }
+        fn spawn_group_unchecked(
+            &mut self,
+            spec: &CmdSpec,
+            log: &Path,
+        ) -> std::io::Result<Spawned> {
+            let spec = self.spec(spec);
+            self.inner.spawn_group_unchecked(&spec, log)
+        }
+        fn spawn_piped_unchecked(
+            &mut self,
+            spec: &CmdSpec,
+            log: &Path,
+        ) -> std::io::Result<PipedChild> {
+            let spec = self.spec(spec);
+            self.inner.spawn_piped_unchecked(&spec, log)
+        }
+        fn sleep(&mut self, duration: Duration) {
+            self.inner.sleep(duration)
+        }
+        fn now_epoch_ms(&self) -> u64 {
+            self.inner.now_epoch_ms()
+        }
+        fn commands_executed(&self) -> u64 {
+            self.inner.commands_executed()
+        }
+    }
+
+    // On macOS every `xcrun swift --version` left a TemporaryDirectory.XXXXXX folder in TMPDIR,
+    // seven per guarded `cargo test` run. The stand-in xcrun leaves one the same way.
+    #[test]
+    fn the_swift_probe_leaves_nothing_in_the_callers_temp_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let s = crate::test_tmp::TestDir::new("swift-probe-tmp");
+        let bin = s.join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let seen = s.join("xcrun-tmpdir");
+        for (name, script) in [
+            (
+                "xcrun",
+                format!(
+                    "#!/bin/sh\nprintf '%s' \"${{TMPDIR:-unset}}\" > '{}'\n[ \"$1\" = swift ] || exit 2\nmktemp -d \"$TMPDIR/TemporaryDirectory.XXXXXX\" >/dev/null || exit 3\nprintf 'swift-driver version: 1.0 Apple Swift version 6.4 (swiftlang-test clang-test)\\n'\n",
+                    seen.display()
+                ),
+            ),
+            (
+                "xcodebuild",
+                "#!/bin/sh\nprintf 'Xcode 27.0\\nBuild version 27A1\\n'\n".to_string(),
+            ),
+        ] {
+            let tool = bin.join(name);
+            std::fs::write(&tool, script).unwrap();
+            std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let mut runner = OnPath {
+            inner: RealRunner::new(),
+            path: format!("{}:/usr/bin:/bin", bin.display()),
+        };
+
+        let identity = CompilerIdentity::collect(&mut runner);
+
+        assert_eq!(identity.swift, SwiftVersion::parse("6.4"));
+        let probe_tmp = std::path::PathBuf::from(std::fs::read_to_string(&seen).unwrap());
+        let caller_tmp = std::env::temp_dir().canonicalize().unwrap();
+        assert_eq!(
+            probe_tmp.parent(),
+            Some(caller_tmp.as_path()),
+            "the probe ran in the caller's own temp folder: {}",
+            probe_tmp.display()
+        );
+        assert!(
+            !probe_tmp.exists(),
+            "the probe's folder was not removed: {}",
+            probe_tmp.display()
+        );
+    }
 }
