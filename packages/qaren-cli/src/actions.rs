@@ -217,19 +217,24 @@ pub fn login_hint(
 ) -> Option<crate::receipt::Hint> {
     let text = show_for(runner, app_root, slug, platform, &config.app_id)?;
     let slug_quoted = serde_json::to_string(slug).ok()?;
+    let run_only_hint = |description| crate::receipt::Hint {
+        code: "LOGIN_BLOCK_RUN_ONLY".into(),
+        text: format!("▸ login: block {slug_quoted} {description}, but it was saved only to this PR run's evidence.\n  To reuse it, save it with `qaren check` in the main copy, then configure loginBlock and\n  loginMarker from that run's hint."),
+    };
     match config.login_block.as_deref() {
         Some(block) if block == slug => {
-            login_block(&text)?.config_hint(slug, config.login_marker.as_ref())
+            let candidate = login_block(&text)?;
+            if kept {
+                candidate.config_hint(slug, config.login_marker.as_ref())
+            } else {
+                Some(run_only_hint("is configured for login recovery"))
+            }
         }
         Some(_) => login_candidate(&text)?.signs_out_hint(&slug_quoted),
         None if kept => login_candidate(&text)?.hint(slug),
-        None => {
-            let candidate = login_candidate(&text)?;
-            candidate.signs_out_hint(&slug_quoted).or_else(|| Some(crate::receipt::Hint {
-                code: "LOGIN_BLOCK_RUN_ONLY".into(),
-                text: format!("▸ login: block {slug_quoted} is a likely login block, but it was saved only to this PR run's evidence.\n  To reuse it, save it with `qaren check` in the main copy, then configure loginBlock and\n  loginMarker from that run's hint."),
-            }))
-        }
+        None => login_candidate(&text)?
+            .signs_out_hint(&slug_quoted)
+            .or_else(|| Some(run_only_hint("is a likely login block"))),
     }
 }
 

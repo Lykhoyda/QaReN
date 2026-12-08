@@ -5843,10 +5843,13 @@ main-copy link described under [Saved blocks](#saved-blocks). `CORPUS_NOT_SHARED
 points this out after a check writes blocks there; `qaren doctor` warns while
 that corpus holds untracked, modified or ignored blocks and passes once they are committed.
 `qaren pr` reads login from the PR head's committed corpus; local hints do not
-publish configuration or blocks. A likely login block that a PR run writes exists
-only in that run's evidence, so the run prints `LOGIN_BLOCK_RUN_ONLY` instead of
-`loginBlock` lines: save it with `qaren check` in the main copy, then configure
-login from that run's hint. See [Test a pull request](#test-a-pull-request).
+publish configuration or blocks. When the run saves the configured login block or
+suggests a newly saved sign-in candidate, that saved version exists only in the
+run's evidence. `LOGIN_BLOCK_RUN_ONLY` replaces paste-ready `loginBlock` and
+`loginMarker` YAML: save the block with `qaren check` in the main copy, then use
+that run's hint. A marker mismatch for a configured block replayed unchanged
+from the committed corpus still gets the usual guidance.
+See [Test a pull request](#test-a-pull-request).
 
 ### Walk timing
 
