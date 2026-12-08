@@ -301,108 +301,77 @@ pub fn classify_failure(log: &str, observation: Option<&Observation>) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::exec::{CmdOutput, CmdSpec, PipedChild, PrivateOutput, RealRunner, Spawned};
-    use std::time::Duration;
 
-    // A real runner whose commands find the fixture's tools first on PATH.
-    struct OnPath {
-        inner: RealRunner,
-        path: String,
-    }
-
-    impl OnPath {
-        fn spec(&self, spec: &CmdSpec) -> CmdSpec {
-            spec.clone().env("PATH", &self.path)
+    #[test]
+    fn swift_probe_child() {
+        if std::env::var_os("QAREN_TEST_SWIFT_PROBE_CHILD").is_none() {
+            return;
         }
-    }
-
-    impl Runner for OnPath {
-        fn execute(&mut self, spec: &CmdSpec, interruptible: bool) -> CmdOutput {
-            let spec = self.spec(spec);
-            self.inner.execute(&spec, interruptible)
-        }
-        fn execute_private(
-            &mut self,
-            spec: &CmdSpec,
-            input: &[u8],
-            interruptible: bool,
-        ) -> PrivateOutput {
-            let spec = self.spec(spec);
-            self.inner.execute_private(&spec, input, interruptible)
-        }
-        fn spawn_group_unchecked(
-            &mut self,
-            spec: &CmdSpec,
-            log: &Path,
-        ) -> std::io::Result<Spawned> {
-            let spec = self.spec(spec);
-            self.inner.spawn_group_unchecked(&spec, log)
-        }
-        fn spawn_piped_unchecked(
-            &mut self,
-            spec: &CmdSpec,
-            log: &Path,
-        ) -> std::io::Result<PipedChild> {
-            let spec = self.spec(spec);
-            self.inner.spawn_piped_unchecked(&spec, log)
-        }
-        fn sleep(&mut self, duration: Duration) {
-            self.inner.sleep(duration)
-        }
-        fn now_epoch_ms(&self) -> u64 {
-            self.inner.now_epoch_ms()
-        }
-        fn commands_executed(&self) -> u64 {
-            self.inner.commands_executed()
-        }
+        let identity = CompilerIdentity::collect(&mut crate::exec::RealRunner::new());
+        assert_eq!(identity.swift, SwiftVersion::parse("6.4"));
     }
 
     // On macOS every `xcrun swift --version` left a TemporaryDirectory.XXXXXX folder in TMPDIR,
-    // seven per guarded `cargo test` run. The stand-in xcrun leaves one the same way.
+    // seven per guarded `cargo test` run. The stand-in xcrun leaves one the same way and records
+    // the TMPDIR it was given. The probe runs in a child whose TMPDIR, PATH and working folder
+    // are this fixture's, so a regression leaves its folders here, not in the caller's TMPDIR.
     #[test]
     fn the_swift_probe_leaves_nothing_in_the_callers_temp_folder() {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
         let s = crate::test_tmp::TestDir::new("swift-probe-tmp");
         let bin = s.join("bin");
+        let tmp = s.join("tmp");
         std::fs::create_dir(&bin).unwrap();
-        let seen = s.join("xcrun-tmpdir");
+        std::fs::DirBuilder::new().mode(0o700).create(&tmp).unwrap();
         for (name, script) in [
             (
                 "xcrun",
-                format!(
-                    "#!/bin/sh\nprintf '%s' \"${{TMPDIR:-unset}}\" > '{}'\n[ \"$1\" = swift ] || exit 2\nmktemp -d \"$TMPDIR/TemporaryDirectory.XXXXXX\" >/dev/null || exit 3\nprintf 'swift-driver version: 1.0 Apple Swift version 6.4 (swiftlang-test clang-test)\\n'\n",
-                    seen.display()
-                ),
+                "#!/bin/sh\nprintf '%s' \"${TMPDIR:-unset}\" > xcrun-tmpdir\n[ \"$1\" = swift ] || exit 2\nmktemp -d \"$TMPDIR/TemporaryDirectory.XXXXXX\" >/dev/null || exit 3\nprintf 'swift-driver version: 1.0 Apple Swift version 6.4 (swiftlang-test clang-test)\\n'\n",
             ),
             (
                 "xcodebuild",
-                "#!/bin/sh\nprintf 'Xcode 27.0\\nBuild version 27A1\\n'\n".to_string(),
+                "#!/bin/sh\nprintf 'Xcode 27.0\\nBuild version 27A1\\n'\n",
             ),
         ] {
             let tool = bin.join(name);
             std::fs::write(&tool, script).unwrap();
             std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
-        let mut runner = OnPath {
-            inner: RealRunner::new(),
-            path: format!("{}:/usr/bin:/bin", bin.display()),
-        };
 
-        let identity = CompilerIdentity::collect(&mut runner);
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "ios_toolchain::tests::swift_probe_child",
+                "--nocapture",
+            ])
+            .current_dir(&*s)
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("TMPDIR", &tmp)
+            .env("QAREN_TEST_SWIFT_PROBE_CHILD", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
 
-        assert_eq!(identity.swift, SwiftVersion::parse("6.4"));
-        let probe_tmp = std::path::PathBuf::from(std::fs::read_to_string(&seen).unwrap());
-        let caller_tmp = std::env::temp_dir().canonicalize().unwrap();
+        let probe_tmp =
+            std::path::PathBuf::from(std::fs::read_to_string(s.join("xcrun-tmpdir")).unwrap());
         assert_eq!(
             probe_tmp.parent(),
-            Some(caller_tmp.as_path()),
+            Some(tmp.as_path()),
             "the probe ran in the caller's own temp folder: {}",
             probe_tmp.display()
         );
+        let left: Vec<_> = std::fs::read_dir(&tmp)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
         assert!(
-            !probe_tmp.exists(),
-            "the probe's folder was not removed: {}",
-            probe_tmp.display()
+            left.is_empty(),
+            "the probe left {left:?} in the caller's temp folder"
         );
     }
 }
