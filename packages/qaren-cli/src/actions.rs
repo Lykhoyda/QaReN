@@ -162,14 +162,8 @@ impl LoginCandidate {
         configured: Option<&crate::config::LoginMarker>,
     ) -> Option<crate::receipt::Hint> {
         let slug_quoted = serde_json::to_string(slug).ok()?;
-        if let Some(hint) = self.signs_out_hint(&slug_quoted) {
+        if let Some(hint) = self.config_block_warning(&slug_quoted) {
             return Some(hint);
-        }
-        if self.inputs.is_empty() {
-            return Some(crate::receipt::Hint {
-                code: "LOGIN_BLOCK_NO_INPUTS".into(),
-                text: format!("▸ login: loginBlock {slug_quoted} fills no runtime inputs, so login recovery replays it without credentials.\n  Re-save it from a `### Sign in` block that fills `input USERNAME` and `input PASSWORD`."),
-            });
         }
         if configured.is_some_and(|marker| {
             self.marker
@@ -185,6 +179,15 @@ impl LoginCandidate {
         Some(crate::receipt::Hint {
             code: "LOGIN_MARKER_MISMATCH".into(),
             text,
+        })
+    }
+
+    fn config_block_warning(&self, slug_quoted: &str) -> Option<crate::receipt::Hint> {
+        self.signs_out_hint(slug_quoted).or_else(|| {
+            self.inputs.is_empty().then(|| crate::receipt::Hint {
+                code: "LOGIN_BLOCK_NO_INPUTS".into(),
+                text: format!("▸ login: loginBlock {slug_quoted} fills no runtime inputs, so login recovery replays it without credentials.\n  Re-save it from a `### Sign in` block that fills `input USERNAME` and `input PASSWORD`."),
+            })
         })
     }
 
@@ -227,7 +230,9 @@ pub fn login_hint(
             if kept {
                 candidate.config_hint(slug, config.login_marker.as_ref())
             } else {
-                Some(run_only_hint("is configured for login recovery"))
+                candidate
+                    .config_block_warning(&slug_quoted)
+                    .or_else(|| Some(run_only_hint("is configured for login recovery")))
             }
         }
         Some(_) => login_candidate(&text)?.signs_out_hint(&slug_quoted),
@@ -713,6 +718,41 @@ mod tests {
         .unwrap();
         assert_eq!(hint.code, "LOGIN_BLOCK_NO_INPUTS");
         assert!(!hint.text.contains("someone"));
+    }
+
+    #[test]
+    fn configured_run_only_login_hints_keep_non_yaml_warnings() {
+        let root = crate::test_tmp::TestDir::new("run-only-login");
+        let corpus = root.join(".qaren/actions");
+        std::fs::create_dir_all(&corpus).unwrap();
+        let config: crate::config::CheckConfig = serde_yaml::from_str(
+            "appId: com.example.app\nloginBlock: sign-in\nloginMarker: { id: login-email }\n",
+        )
+        .unwrap();
+        let hints = [
+            "# 1. Tap Log out\n- tapOn: { text: Log out }\n# 2. Fill email\n- tapOn: { id: login-email }\n- inputText: { input: USERNAME }\n",
+            "# 1. Tap Sign in\n- tapOn: { text: Sign in }\n",
+        ]
+        .map(|commands| {
+            std::fs::write(corpus.join("sign-in.yaml"), block(commands)).unwrap();
+            login_hint(
+                &mut crate::exec::MockRunner::new(),
+                &root,
+                "sign-in",
+                "ios",
+                &config,
+                false,
+            )
+            .unwrap()
+        });
+        assert_eq!(
+            hints.each_ref().map(|hint| hint.code.as_str()),
+            ["LOGIN_BLOCK_SIGNS_OUT", "LOGIN_BLOCK_NO_INPUTS"]
+        );
+        for hint in hints {
+            assert!(!hint.text.contains("loginMarker:"));
+            assert!(!hint.text.contains("loginBlock:"));
+        }
     }
 
     #[test]
