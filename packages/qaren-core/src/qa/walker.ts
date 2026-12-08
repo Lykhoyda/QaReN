@@ -223,6 +223,7 @@ import {
   screenNow,
   targetMissDiagnostic,
   placeholderPairingGap,
+  type ScreenNow,
   type TargetMissDiagnostic,
 } from './target-miss.js';
 import {
@@ -708,6 +709,8 @@ export interface WalkOutcome {
   // Fill lines that typed into a private input; their block is never saved.
   privateFills?: number[];
   recoveries?: number;
+  // The failure screen with masked-input facts; only a final, non-refused failure adopts it.
+  maskedInputScreen?: ScreenNow;
 }
 
 export interface WalkOptions {
@@ -720,6 +723,8 @@ export interface WalkOptions {
   nextBlockItem?(): Item | undefined;
   // A nested login sends under its parent item's Android front operation and never recovers itself.
   frontOperation?: AndroidFrontOperation;
+  // Top-level authored walks only: their passed rows advance the masked-input receipt phase.
+  maskedInputReceipt?: true;
 }
 
 const recoveryTarget = (item: Item): RecoveryTarget | undefined => {
@@ -787,6 +792,26 @@ export interface WalkSequence {
   // Armed by each passed top-level Tap, with its line; the next top-level Tap spends it. startedAt is set only
   // when a replay miss hands the allowance on to the re-walk of the same line, which keeps its deadline.
   tapWait?: { line: number; startedAt?: number };
+  // Authored order only: a passed Fill in a secret run, then a passed planned Tap. Diagnostic; it authorizes nothing.
+  maskedInputPhase?: 'filled' | 'submitted';
+}
+
+function nextMaskedInputPhase(
+  phase: WalkSequence['maskedInputPhase'],
+  kind: Item['kind'],
+): WalkSequence['maskedInputPhase'] {
+  switch (kind) {
+    case 'fill':
+      return currentInputs()?.hasStrictInputs === true ? 'filled' : undefined;
+    case 'press':
+      return phase ? 'submitted' : undefined;
+    case 'wait':
+    case 'check':
+    case 'echo':
+      return phase;
+    default:
+      return undefined;
+  }
 }
 
 function recordMediaLatch(
@@ -2336,6 +2361,11 @@ async function walkBlockScoped(
     const timed = timing ? { ...row, timing } : row;
     if (row.outcome === 'pass' && !opts.login) {
       sequence.planPassed = true;
+      const authored = opts.maskedInputReceipt
+        ? block.items.find((item) => item.line === row.line)
+        : undefined;
+      if (authored)
+        sequence.maskedInputPhase = nextMaskedInputPhase(sequence.maskedInputPhase, authored.kind);
       const press = sequence.plannedPress;
       if (
         opts.recover !== false &&
@@ -2439,6 +2469,13 @@ async function walkBlockScoped(
     const last = targetCode || rejectedCheck ? (newest ?? screen) : screen;
     const waitOrScroll = item.kind === 'wait' || item.kind === 'scroll';
     let lastScreen: Pick<LedgerFailure, 'screen' | 'suggestion' | 'subreason'> = {};
+    const maskedInputs =
+      opts.maskedInputReceipt === true &&
+      !miss &&
+      item.kind === 'wait' &&
+      !item.precondition &&
+      sequence.maskedInputPhase === 'submitted';
+    let maskedInputScreen: ScreenNow | undefined;
     if (item.kind !== 'check' && target && (waitOrScroll || targetCode)) {
       try {
         const diagnostic = targetMissDiagnostic(
@@ -2508,6 +2545,16 @@ async function walkBlockScoped(
             privacy,
             item.kind,
           );
+          if (maskedInputs)
+            maskedInputScreen = screenNow(
+              last,
+              target,
+              row.t - seen.at,
+              dispatchedOn === seen.id,
+              privacy,
+              item.kind,
+              true,
+            );
           const ambiguous =
             targetCode === 'TARGET_AMBIGUOUS' &&
             exactIdentities(last, target, item.kind).filter(
@@ -2652,6 +2699,32 @@ async function walkBlockScoped(
       };
     if (interruptionWithheld?.item === item)
       reason = [...segments(reason), interruptionWithheld.clause];
+    // Without a failure screen, only this Wait's own admitted app read with masked native inputs may supply one.
+    if (maskedInputs && !lastScreen.screen) maskedInputScreen = undefined;
+    if (maskedInputs && !lastScreen.screen && newest) {
+      try {
+        const seen = captured.get(newest);
+        if (
+          seen &&
+          seen.id > itemObservationStart &&
+          newest.front === 'app' &&
+          (newest.captureCoverage?.native ?? newest.coverage?.native) === 'complete'
+        ) {
+          const now = screenNow(
+            newest,
+            target ?? { phrase: '' },
+            row.t - seen.at,
+            dispatchedOn === seen.id,
+            privacy,
+            item.kind,
+            true,
+          );
+          if (now.controls.some((control) => control.maskedInputState)) maskedInputScreen = now;
+        }
+      } catch {
+        // Diagnostics cannot change the failed step's outcome.
+      }
+    }
     const withheld = privacy.textWithheld(last);
     emit({
       ...row,
@@ -2671,6 +2744,7 @@ async function walkBlockScoped(
       ...(miss ? { miss: item.line } : {}),
       ...(privateFills.length ? { privateFills } : {}),
       ...(recoveries ? { recoveries } : {}),
+      ...(maskedInputScreen ? { maskedInputScreen } : {}),
       failure: {
         step: item.line,
         seen: appAlertMiss
@@ -8471,6 +8545,7 @@ export async function runPlan(
         sequence,
         {
           ...opts,
+          maskedInputReceipt: true,
           nextBlockItem: () => {
             const next = laterBlocks.find((later) => later.items.length > 0);
             if (!next) return undefined;
@@ -8594,6 +8669,8 @@ export async function runPlan(
           ? { unsavable: `line ${Math.min(...privateFills)}: fills a private input` }
           : recipeMarkdown(title, blocks, privacy.privateSet('persisted'));
       const refusal = outcome?.refusal ?? (ledger.verdict === 'REFUSED' ? ledger : undefined);
+      if (!refusal && outcome?.maskedInputScreen && ledger.verdict === 'FAIL' && ledger.failure)
+        ledger.failure = { ...ledger.failure, screen: outcome.maskedInputScreen };
       const captureUnknown =
         sequence.captureUnknown ||
         refusal?.code === 'PRIVATE_INPUT_CAPTURE_UNKNOWN' ||

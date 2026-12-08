@@ -1355,7 +1355,7 @@ impl Ledger {
 }
 
 // Timing is diagnostics only: a malformed value is dropped, never a reason to reject the row or ledger.
-fn passive<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+pub(crate) fn passive<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: serde::de::DeserializeOwned,

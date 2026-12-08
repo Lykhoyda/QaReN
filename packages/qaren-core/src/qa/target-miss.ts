@@ -163,6 +163,12 @@ export function targetMissDiagnostic(
   };
 }
 
+// Two independent facts about a masked input on the shown observation; null means the source did not establish it.
+export interface MaskedInputState {
+  empty: boolean | null;
+  hasError: boolean | null;
+}
+
 // The last observed screen's controls for a failed step's receipt: roles, states and protected names only.
 export interface ScreenNow {
   ageMs: number;
@@ -177,9 +183,21 @@ export interface ScreenNow {
     enabled: boolean;
     hittable: boolean;
     offscreen: boolean;
+    maskedInputState?: MaskedInputState;
   }>;
   counts: { controls: number; enabled: number; hidden: number };
 }
+
+// No qualified source reports either fact yet, so every masked native input carries two unknowns.
+const UNKNOWN_MASKED_INPUT: Readonly<MaskedInputState> = Object.freeze({
+  empty: null,
+  hasError: null,
+});
+
+const maskedNativeInput = (element: Element): boolean =>
+  element.secure &&
+  !element.ref.startsWith('react:') &&
+  (element.semantic?.nativePresence?.kind ?? element.kind) === 'input';
 
 const CONTROL_KINDS: ReadonlySet<Kind> = new Set(['button', 'input', 'switch', 'link', 'cell']);
 
@@ -204,6 +222,8 @@ export function screenNow(
   afterDispatch: boolean,
   privacy: ObservedPrivacy,
   kind: Step['kind'],
+  // A failed authored Wait after a secret Fill and a planned submit only.
+  maskedInputs = false,
 ): ScreenNow {
   const withheld = privacy.textWithheld(screen) !== undefined;
   const all = screen.elements
@@ -263,6 +283,9 @@ export function screenNow(
       enabled: !semanticDisabled(element),
       hittable: element.hittable,
       offscreen: element.offscreen,
+      ...(maskedInputs && maskedNativeInput(element)
+        ? { maskedInputState: { ...UNKNOWN_MASKED_INPUT } }
+        : {}),
     })),
     counts: {
       controls: all.length,

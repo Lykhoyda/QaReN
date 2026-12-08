@@ -169,6 +169,34 @@ pub struct ScreenControl {
     pub enabled: bool,
     pub hittable: bool,
     pub offscreen: bool,
+    #[serde(
+        rename = "maskedInputState",
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_masked_input_state"
+    )]
+    pub masked_input_state: Option<MaskedInputState>,
+}
+
+// Two independent facts about a masked input on the shown observation; null means the source did not establish it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MaskedInputState {
+    #[serde(default, deserialize_with = "crate::core::passive")]
+    pub empty: Option<bool>,
+    #[serde(default, deserialize_with = "crate::core::passive")]
+    pub has_error: Option<bool>,
+}
+
+// Only an object decodes: Serde would otherwise read a positional array into the struct.
+fn deserialize_masked_input_state<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<MaskedInputState>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .is_object()
+        .then(|| serde_json::from_value(value).ok())
+        .flatten())
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
