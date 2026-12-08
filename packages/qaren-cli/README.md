@@ -5844,12 +5844,15 @@ points this out after a check writes blocks there; `qaren doctor` warns while
 that corpus holds untracked, modified or ignored blocks and passes once they are committed.
 `qaren pr` reads login from the PR head's committed corpus; local hints do not
 publish configuration or blocks. A block the PR run saves stays only in that
-run's evidence. When the CLI would otherwise print `loginBlock` or `loginMarker`
-YAML for that block, it instead prints `LOGIN_BLOCK_RUN_ONLY`: save the block
-with `qaren check` in the main copy, then use that run's hint. Sign-out and
-no-input warnings still take precedence for the configured block. A marker
-mismatch for a configured block replayed unchanged from the committed corpus
-still gets the usual guidance. See [Test a pull request](#test-a-pull-request).
+run's evidence. For a configured login block saved there, the CLI prints
+`LOGIN_BLOCK_RUN_ONLY` even if the marker matches or the block has no first
+selector. The sign-out and no-input warnings still take precedence. Without a
+configured login block, the same run-only hint replaces the suggestion for a
+newly saved sign-in candidate unless it triggers the sign-out warning. The
+run-only hint includes no `loginBlock` or `loginMarker` YAML: save the block
+with `qaren check` in the main copy, then use that run's hint. A configured
+block replayed unchanged from the committed corpus still gets the usual marker
+mismatch guidance. See [Test a pull request](#test-a-pull-request).
 
 ### Walk timing
 
