@@ -3913,13 +3913,21 @@ pub(crate) fn run_reuse_path(ctx: &mut Ctx, plan: &BuildPlan, t: u64) -> Result<
             if ctx.record.resources.borrowed_android().is_some() {
                 wake_and_unlock(ctx, &adb, server_port, &serial)?;
             }
-            install_cached_android_apk(ctx, &artifact, &adb, server_port, &serial, deadline)?;
+            let via = install_cached_android_apk(
+                ctx,
+                &artifact,
+                &adb,
+                server_port,
+                &serial,
+                deadline,
+                plan.decision,
+            )?;
             ctx.record.resources.app_install = Some(AppInstallResource {
                 app_id: ctx.record.candidate.app_id.clone(),
                 serial: serial.clone(),
                 server_port,
                 artifact: artifact.clone(),
-                via: "adb-install".to_string(),
+                via: via.to_string(),
                 installed_at: timefmt::iso8601_utc(ctx.runner.now_epoch_ms()),
                 removal: None,
             });
@@ -4467,6 +4475,129 @@ fn install_cached_ios_app(
     ))
 }
 
+const ANDROID_REUSE_CHECK_BUDGET_MS: u64 = 20_000;
+
+fn installed_apk_reuse(
+    ctx: &mut Ctx,
+    artifact: &CachedArtifact,
+    adb: &Path,
+    server_port: u16,
+    serial: &str,
+    deadline: u64,
+    decision: BuildDecision,
+) -> Result<Result<(), &'static str>, Failure> {
+    if ctx.record.resources.fresh_install.is_some() {
+        return Ok(Err("fresh-install"));
+    }
+    if decision != BuildDecision::Reuse {
+        return Ok(Err("fresh-build"));
+    }
+    let app_id = &ctx.record.candidate.app_id;
+    if app_id.is_empty()
+        || !app_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_'))
+    {
+        return Ok(Err("app id"));
+    }
+
+    let check_deadline = deadline.min(
+        ctx.runner
+            .monotonic_ms()
+            .saturating_add(ANDROID_REUSE_CHECK_BUDGET_MS),
+    );
+    let mut started = None;
+    let mut probe = |mut spec: CmdSpec| {
+        ensure_running(ctx.runner, "build")?;
+        let now = ctx.runner.monotonic_ms();
+        let left = check_deadline.saturating_sub(now) / 1000;
+        if left == 0 {
+            return Ok(None);
+        }
+        spec.timeout_seconds = spec.timeout_seconds.min(left);
+        started.get_or_insert(now);
+        let out = ctx.runner.run(&spec);
+        ensure_running(ctx.runner, "build")?;
+        Ok::<_, Failure>((ctx.runner.monotonic_ms() <= check_deadline).then_some(out))
+    };
+    let result = (|| {
+        let Some(path_read) = probe(android::install_reuse_path_spec(
+            adb,
+            server_port,
+            serial,
+            app_id,
+            10,
+        ))?
+        else {
+            return Ok(Err("budget"));
+        };
+        use android::InstalledBaseApk::*;
+        let path = match android::installed_base_apk(&path_read) {
+            Single(path) => path,
+            NotInstalled => return Ok(Err("not-installed")),
+            Multiple => return Ok(Err("multiple-apks")),
+            Unrecognised => return Ok(Err("path-unrecognised")),
+            Unreadable => return Ok(Err("unreadable: pm path")),
+        };
+        let Some(hash_read) = probe(android::sha256sum_spec(adb, server_port, serial, &path))?
+        else {
+            return Ok(Err("budget"));
+        };
+        let Some(hash) = hash_read
+            .ok()
+            .then(|| android::parse_sha256sum(&hash_read.stdout, &path))
+            .flatten()
+        else {
+            return Ok(Err("unreadable: sha256sum"));
+        };
+        if hash != artifact.sha256 {
+            return Ok(Err("sha256-differs"));
+        }
+        let Some(user_read) = probe(android::devmenu_current_user_spec(adb, server_port, serial))?
+        else {
+            return Ok(Err("budget"));
+        };
+        let user = user_read.stdout.trim();
+        if !user_read.ok() || user.is_empty() || !user.bytes().all(|b| b.is_ascii_digit()) {
+            return Ok(Err("unreadable: am get-current-user"));
+        }
+        if user != "0" {
+            return Ok(Err("user"));
+        }
+        // A replace install would stop the app before the dev-client launch.
+        let Some(stop) = probe(android::force_stop_spec(adb, server_port, serial, app_id))? else {
+            return Ok(Err("budget"));
+        };
+        if !stop.ok() {
+            return Ok(Err("unreadable: am force-stop"));
+        }
+        let Some(pid) = probe(android::devmenu_pidof_spec(
+            adb,
+            server_port,
+            serial,
+            app_id,
+        ))?
+        else {
+            return Ok(Err("budget"));
+        };
+        Ok(match android::devmenu_process_read(&pid) {
+            android::ProcessRead::Absent => Ok(()),
+            android::ProcessRead::Running => Err("app-running"),
+            android::ProcessRead::Unreadable => Err("unreadable: pidof"),
+        })
+    })();
+    if let Some(started) = started {
+        ctx.notes.push((
+            "install_reuse_check_ms".into(),
+            ctx.runner
+                .monotonic_ms()
+                .saturating_sub(started)
+                .to_string(),
+        ));
+    }
+    result
+}
+
 // The run owns recovery: one missing acknowledgement may be retried after the
 // package manager answers steadily. A package-manager verdict is terminal.
 fn install_cached_android_apk(
@@ -4476,13 +4607,26 @@ fn install_cached_android_apk(
     server_port: u16,
     serial: &str,
     deadline: u64,
-) -> Result<(), Failure> {
+    decision: BuildDecision,
+) -> Result<&'static str, Failure> {
     ensure_running(ctx.runner, "build")?;
+    if ctx.record.resources.borrowed_android().is_some() {
+        match installed_apk_reuse(ctx, artifact, adb, server_port, serial, deadline, decision)? {
+            Ok(()) => {
+                ctx.notes
+                    .push(("install_reuse".into(), "sha256-match".into()));
+                return Ok("installed-identical");
+            }
+            Err(reason) => ctx
+                .notes
+                .push(("install_reuse".into(), format!("no ({reason})"))),
+        }
+    }
     let spec = android::adb_install_spec(adb, server_port, serial, &artifact.path);
     let first = ctx.runner.run(&spec);
     let wait_started = ctx.runner.monotonic_ms();
     if first.ok() && first.stdout.contains("Success") {
-        return Ok(());
+        return Ok("adb-install");
     }
     ensure_running(ctx.runner, "build")?;
     if [&first.stdout, &first.stderr]
@@ -4581,7 +4725,7 @@ fn install_cached_android_apk(
         "install_recovery_wait_ms".into(),
         recovery_wait_ms.to_string(),
     ));
-    Ok(())
+    Ok("adb-install")
 }
 
 // check and pr only: prepare rejects --fresh-install, so its text stays.

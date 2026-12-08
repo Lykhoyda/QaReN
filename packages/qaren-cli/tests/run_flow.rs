@@ -5884,6 +5884,26 @@ fn script_android_launch(mock: &mut MockRunner, no_pid_ticks: usize) {
     script_android_install_launch(mock, no_pid_ticks);
 }
 
+fn script_android_app_not_installed(mock: &mut MockRunner) {
+    mock.expect_run(REUSE_PATH_COMMAND, CmdOutput::failed(1, ""));
+}
+
+fn script_android_reuse_launch(mock: &mut MockRunner, no_pid_ticks: usize) {
+    script_lock_read(mock, POWER, WINDOW_POLICY);
+    script_android_app_not_installed(mock);
+    script_android_install_launch(mock, no_pid_ticks);
+}
+
+fn script_android_reuse_walk_release(mock: &mut MockRunner, runner_running: bool) {
+    script_android_reuse_launch(mock, 0);
+    script_android_app_tick(mock, CmdOutput::success("4242\n"));
+    script_android_walk_release(mock, runner_running);
+}
+
+fn script_android_reuse_walk_teardown(mock: &mut MockRunner) {
+    script_android_reuse_walk_release(mock, false);
+}
+
 // The dev-client button is already off: the user read, one process read, one preference read, no write.
 fn script_android_dev_button_hidden(mock: &mut MockRunner) {
     mock.expect_run("get-current-user", CmdOutput::success("0\n"));
@@ -5916,6 +5936,15 @@ fn script_android_install_launch_probe(
         "install -r -d",
         CmdOutput::success("Performing Streamed Install\nSuccess\n"),
     );
+    script_android_after_install(mock, no_pid_ticks, probe, dev_button);
+}
+
+fn script_android_after_install(
+    mock: &mut MockRunner,
+    no_pid_ticks: usize,
+    probe: Option<CmdOutput>,
+    dev_button: impl FnOnce(&mut MockRunner),
+) {
     mock.expect_run(
         "reverse --no-rebind tcp:8791 tcp:8791",
         CmdOutput::success("8791\n"),
@@ -6131,6 +6160,16 @@ fn android_check_does_not_cache_an_apk_replaced_after_install() {
         .any(|key| key.starts_with("build_host_peak:")));
     assert_eq!(mock.host_read_times.len(), 4);
     assert!(mock.apk_replacement_after_install.is_none());
+    // CLI README, Android cache hits: a fresh build installs without reading the installed APK.
+    assert_eq!(
+        receipt.outcomes.get("install_reuse").map(String::as_str),
+        Some("no (fresh-build)")
+    );
+    assert!(!receipt.outcomes.contains_key("install_reuse_check_ms"));
+    assert!(!mock
+        .calls
+        .iter()
+        .any(|c| c.label == "adb-install-reuse-path"));
     let record = RunRecord::load(&req.runs_root, &receipt.run_id).unwrap();
     let installed = record.resources.app_install.unwrap().artifact;
     assert_eq!(installed.sha256, qaren::candidate::sha256_hex(b"built apk"));
@@ -6453,7 +6492,7 @@ fn android_check_records_generated_android_dir_then_reuses() {
     script_android_preflight(&mut mock, &repo, ONE_EMULATOR, EMULATOR);
     mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
     mock.expect_run("ls-files", CmdOutput::success(""));
-    script_android_launch_walk_teardown(&mut mock);
+    script_android_reuse_walk_teardown(&mut mock);
     let second = run(&mut mock, &req);
     assert_eq!(second.result, ReceiptResult::Pass, "{:?}", second.failure);
     assert_eq!(
@@ -6595,7 +6634,7 @@ fn android_check_reuses_the_same_abi_apk_on_an_emulator_and_after_a_phone_reset(
     script_android_after_borrow(&mut mock, &repo);
     mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
     mock.expect_run("ls-files", CmdOutput::success(""));
-    script_android_launch_walk_teardown(&mut mock);
+    script_android_reuse_walk_teardown(&mut mock);
 
     let emulator = run(&mut mock, &req);
     assert_eq!(
@@ -6663,7 +6702,7 @@ fn android_check_reuse_installs_the_cached_apk_by_serial() {
     script_android_preflight(&mut mock, &repo, ONE_EMULATOR, EMULATOR);
     mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
     mock.expect_run("ls-files", CmdOutput::success(""));
-    script_android_launch_walk_teardown(&mut mock);
+    script_android_reuse_walk_teardown(&mut mock);
 
     let (receipt, events) = run_with_events(&mut mock, &req);
 
@@ -7836,6 +7875,7 @@ fn android_check_wakes_and_dismisses_a_swipe_keyguard_once_and_decides_on_the_re
             script_lock_read(&mut mock, read_power, read_window);
         }
         if passes {
+            script_android_app_not_installed(&mut mock);
             script_android_install_launch(&mut mock, 0);
             script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
             script_android_walk_release(&mut mock, false);
@@ -7960,6 +8000,16 @@ fn android_fresh_install_with_clear_admission_uninstalls_and_proves_absence() {
         format!("-s {EMULATOR} uninstall com.rndevagent.testapp")
     );
     assert!(position("uninstall") < position("install -r -d"));
+    // CLI README, Android cache hits: explicit reset bypasses identity checking even on a cache hit.
+    assert_eq!(
+        receipt.outcomes.get("install_reuse").map(String::as_str),
+        Some("no (fresh-install)")
+    );
+    assert!(!receipt.outcomes.contains_key("install_reuse_check_ms"));
+    assert!(!mock
+        .calls
+        .iter()
+        .any(|c| c.label == "adb-install-reuse-path"));
     let labels = labels(&mock);
     let at = |label: &str| labels.iter().position(|l| l == label).unwrap();
     assert!(at("fresh-install-admission") < at("adb-pm-list-packages"));
@@ -14150,7 +14200,7 @@ fn android_check_waits_out_a_slow_first_app_process() {
     mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
     mock.expect_run("ls-files", CmdOutput::success(""));
     // Twelve ticks span 55s without a PID, inside the first-PID grace.
-    script_android_launch(&mut mock, 12);
+    script_android_reuse_launch(&mut mock, 12);
     script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
     script_android_walk_release(&mut mock, false);
 
@@ -14369,7 +14419,7 @@ fn android_check_fails_when_the_launched_app_never_shows_a_process() {
     script_android_preflight(&mut mock, &repo, ONE_EMULATOR, EMULATOR);
     mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
     mock.expect_run("ls-files", CmdOutput::success(""));
-    script_android_launch(&mut mock, 13);
+    script_android_reuse_launch(&mut mock, 13);
     script_metro_teardown(&mut mock, EMULATOR, None);
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
     mock.expect_run("reverse --remove tcp:8791", CmdOutput::success(""));
@@ -14398,7 +14448,7 @@ fn android_teardown_releases_before_the_lease() {
     mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
     mock.expect_run("ls-files", CmdOutput::success(""));
     // The walk's runner is still up at teardown.
-    script_android_launch_walk_release(&mut mock, true);
+    script_android_reuse_walk_release(&mut mock, true);
 
     let receipt = run(&mut mock, &req);
 
@@ -14431,7 +14481,7 @@ fn android_teardown_retries_a_slow_runner_read_and_releases_the_lease() {
     script_android_preflight(&mut mock, &repo, ONE_EMULATOR, EMULATOR);
     mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
     mock.expect_run("ls-files", CmdOutput::success(""));
-    script_android_launch(&mut mock, 0);
+    script_android_reuse_launch(&mut mock, 0);
     script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
     script_android_walk(&mut mock);
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
@@ -14471,8 +14521,7 @@ fn android_teardown_retries_a_slow_runner_read_and_releases_the_lease() {
     assert_ne!(record.phase, Phase::Walking);
 }
 
-// Recovery contracts exercise check's install, receipt and teardown path through the scripted runner.
-fn android_install_recovery_fixture() -> (RunRequest, MockRunner, common::TempRepo) {
+fn android_reuse_install_fixture() -> (RunRequest, MockRunner, common::TempRepo) {
     let (repo, app) = app_repo();
     seed_cached_apk(&repo, &app);
     let req = android_request(&repo, &app);
@@ -14482,6 +14531,245 @@ fn android_install_recovery_fixture() -> (RunRequest, MockRunner, common::TempRe
     mock.expect_run("ls-files", CmdOutput::success(""));
     script_lock_read(&mut mock, POWER, WINDOW_POLICY);
     (req, mock, repo)
+}
+
+fn android_install_recovery_fixture() -> (RunRequest, MockRunner, common::TempRepo) {
+    let (req, mut mock, repo) = android_reuse_install_fixture();
+    script_android_app_not_installed(&mut mock);
+    (req, mock, repo)
+}
+
+const INSTALLED_APP_PATH: &str = "/data/app/~~Ab3dEf==/com.rndevagent.testapp-Zy9xWv==/base.apk";
+const CACHED_APK_HASH: &str = "e31b11fd2672218829d7c43c28bb255773e8c8f91f37e95ecb90e9bbd7748c55";
+const REUSE_PATH_COMMAND: &str = "shell pm path com.rndevagent.testapp";
+const REUSE_USER_COMMAND: &str = "shell am get-current-user";
+const REUSE_STOP_COMMAND: &str = "shell am force-stop com.rndevagent.testapp";
+const REUSE_PID_COMMAND: &str = "shell pidof com.rndevagent.testapp";
+
+fn installed_app_path() -> CmdOutput {
+    CmdOutput::success(&format!("package:{INSTALLED_APP_PATH}\n"))
+}
+
+fn installed_app_hash(hash: &str) -> CmdOutput {
+    CmdOutput::success(&format!("{hash}  {INSTALLED_APP_PATH}\n"))
+}
+
+fn script_installed_app_hash(mock: &mut MockRunner, hash: &str) {
+    mock.expect_run(REUSE_PATH_COMMAND, installed_app_path());
+    mock.expect_run(
+        &format!("shell sha256sum {INSTALLED_APP_PATH}"),
+        installed_app_hash(hash),
+    );
+}
+
+fn script_android_install_fallback(mock: &mut MockRunner) {
+    script_android_install_launch(mock, 0);
+    script_android_app_tick(mock, CmdOutput::success("4242\n"));
+    script_android_walk_release(mock, false);
+}
+
+// CLI README, Android cache hits: byte identity only skips installation if the next launch starts from a stopped app.
+#[test]
+fn android_install_reuse_skips_identical_apk_and_launches() {
+    let (req, mut mock, _repo) = android_reuse_install_fixture();
+    script_installed_app_hash(&mut mock, CACHED_APK_HASH);
+    mock.expect_run(REUSE_USER_COMMAND, CmdOutput::success("0\n"));
+    mock.expect_run(REUSE_STOP_COMMAND, CmdOutput::success(""));
+    mock.expect_run(REUSE_PID_COMMAND, CmdOutput::failed(1, ""));
+    script_android_after_install(
+        &mut mock,
+        0,
+        Some(CmdOutput::success("")),
+        script_android_dev_button_hidden,
+    );
+    script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
+    script_android_walk_release(&mut mock, false);
+
+    let receipt = run(&mut mock, &req);
+
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    assert_eq!(receipt.outcomes["install_reuse"], "sha256-match");
+    assert_eq!(receipt.outcomes["install_reuse_check_ms"], "0");
+    assert!(!mock.calls.iter().any(|c| c.label == "adb-install"));
+    assert_subsequence(
+        &labels(&mock),
+        &[
+            "adb-install-reuse-path",
+            "adb-sha256sum",
+            "adb-devmenu-user",
+            "adb-force-stop",
+            "adb-devmenu-pidof",
+            "adb-reverse",
+            "adb-am-start",
+        ],
+    );
+    let record = RunRecord::load(&req.runs_root, &receipt.run_id).unwrap();
+    let install = record.resources.app_install.unwrap();
+    assert_eq!(install.via, "installed-identical");
+    assert_eq!(install.serial, EMULATOR);
+    assert_eq!(install.artifact.sha256, CACHED_APK_HASH);
+    assert_eq!(receipt.cleanup["device_lease"], "removed");
+    assert_eq!(mock.remaining(), 0);
+}
+
+// CLI README, Android cache hits: a different digest installs without stopping the app in the reuse check.
+#[test]
+fn android_install_reuse_installs_a_different_apk() {
+    let (req, mut mock, _repo) = android_reuse_install_fixture();
+    script_installed_app_hash(
+        &mut mock,
+        "d1f9bc368876b2b3128ea8502bdb04b114dfbdd54661999dce17ef6582e50b50",
+    );
+    script_android_install_fallback(&mut mock);
+
+    let receipt = run(&mut mock, &req);
+
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    assert_eq!(receipt.outcomes["install_reuse"], "no (sha256-differs)");
+    assert_eq!(receipt.outcomes["install_reuse_check_ms"], "0");
+    assert_eq!(
+        mock.calls
+            .iter()
+            .filter(|c| c.label == "adb-install")
+            .count(),
+        1
+    );
+    assert!(!mock.calls.iter().any(|c| c.label == "adb-force-stop"));
+    let record = RunRecord::load(&req.runs_root, &receipt.run_id).unwrap();
+    assert_eq!(record.resources.app_install.unwrap().via, "adb-install");
+    assert_eq!(mock.remaining(), 0);
+}
+
+// CLI README, Android cache hits: every inconclusive read falls back without exposing the device output.
+#[test]
+fn android_install_reuse_falls_back_when_unproven() {
+    let path = || (REUSE_PATH_COMMAND, installed_app_path());
+    let hash = || ("shell sha256sum", installed_app_hash(CACHED_APK_HASH));
+    let user = || (REUSE_USER_COMMAND, CmdOutput::success("0\n"));
+    let stop = || (REUSE_STOP_COMMAND, CmdOutput::success(""));
+    let rows = [
+        ("no (not-installed)", vec![(REUSE_PATH_COMMAND, CmdOutput::failed(1, ""))]),
+        ("no (multiple-apks)", vec![(REUSE_PATH_COMMAND, CmdOutput::success(&format!("package:{INSTALLED_APP_PATH}\npackage:/data/app/~~Ab3dEf==/com.rndevagent.testapp-Zy9xWv==/split_config.en.apk\n")))]),
+        ("no (unreadable: sha256sum)", vec![path(), (hash().0, CmdOutput::failed(1, "sha256sum: Permission denied\n"))]),
+        ("no (unreadable: sha256sum)", vec![path(), (hash().0, CmdOutput::success(&hash().1.stdout.repeat(2)))]),
+        ("no (user)", vec![path(), hash(), (REUSE_USER_COMMAND, CmdOutput::success("10\n"))]),
+        ("no (unreadable: am get-current-user)", vec![path(), hash(), (REUSE_USER_COMMAND, CmdOutput::success("Current user: 0\n"))]),
+        ("no (unreadable: am force-stop)", vec![path(), hash(), user(), (REUSE_STOP_COMMAND, CmdOutput::failed(1, "error: device offline\n"))]),
+        ("no (app-running)", vec![path(), hash(), user(), stop(), (REUSE_PID_COMMAND, CmdOutput::success("4242\n"))]),
+        ("no (unreadable: pidof)", vec![path(), hash(), user(), stop(), (REUSE_PID_COMMAND, CmdOutput::failed(1, "error: device offline\n"))]),
+    ];
+    for (reason, answers) in rows {
+        let (req, mut mock, _repo) = android_reuse_install_fixture();
+        let path_admitted = answers.len() > 1;
+        for (command, output) in answers {
+            mock.expect_run(command, output);
+        }
+        script_android_install_fallback(&mut mock);
+
+        let receipt = run(&mut mock, &req);
+
+        assert_eq!(
+            receipt.result,
+            ReceiptResult::Pass,
+            "{reason}: {:?}",
+            receipt.failure
+        );
+        assert_eq!(receipt.outcomes["install_reuse"], reason);
+        assert_eq!(receipt.outcomes["install_reuse_check_ms"], "0");
+        assert_eq!(
+            mock.calls
+                .iter()
+                .filter(|c| c.label == "adb-install")
+                .count(),
+            1,
+            "{reason}"
+        );
+        if !path_admitted {
+            assert!(
+                !mock.calls.iter().any(|c| c.label == "adb-sha256sum"),
+                "{reason}"
+            );
+        }
+        assert_eq!(mock.remaining(), 0, "{reason}");
+    }
+}
+
+// CLI README, Android cache hits: a shared budget bounds the optional probe without changing the install timeout.
+#[test]
+fn android_install_reuse_leaves_a_subsecond_budget_to_the_install() {
+    let (req, mut mock, _repo) = android_reuse_install_fixture();
+    script_installed_app_hash(&mut mock, CACHED_APK_HASH);
+    mock.advance_on = Some(("shell sha256sum".into(), 19_500));
+    script_android_install_fallback(&mut mock);
+
+    let receipt = run(&mut mock, &req);
+
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    assert_eq!(receipt.outcomes["install_reuse"], "no (budget)");
+    assert_eq!(receipt.outcomes["install_reuse_check_ms"], "19500");
+    let install = mock
+        .calls
+        .iter()
+        .position(|c| c.label == "adb-install")
+        .unwrap();
+    assert_eq!(mock.calls[install].timeout_seconds, 300);
+    let hash_read = mock.calls[..install]
+        .iter()
+        .find(|c| c.label == "adb-sha256sum")
+        .unwrap();
+    assert_eq!(hash_read.timeout_seconds, 20);
+    assert!(!mock.calls[..install]
+        .iter()
+        .any(|c| c.label == "adb-devmenu-user"));
+    assert_eq!(mock.remaining(), 0);
+}
+
+// CLI README, Android cache hits: a timed-out pm path probe is not an install failure.
+#[test]
+fn android_install_reuse_installs_after_path_probe_times_out() {
+    let (req, mut mock, _repo) = android_reuse_install_fixture();
+    mock.timeouts
+        .push_back(("adb-install-reuse-path".into(), 10_000));
+    script_android_install_fallback(&mut mock);
+
+    let receipt = run(&mut mock, &req);
+
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    assert_eq!(
+        receipt.outcomes.get("install_reuse").map(String::as_str),
+        Some("no (unreadable: pm path)")
+    );
+    assert_eq!(receipt.outcomes["install_reuse_check_ms"], "10000");
+    let probe = mock
+        .calls
+        .iter()
+        .find(|c| c.label == "adb-install-reuse-path")
+        .unwrap();
+    assert_eq!(probe.timeout_seconds, 10);
+    assert!(mock.calls.iter().any(|c| c.label == "adb-install"));
+    assert_eq!(mock.remaining(), 0);
+}
+
+// CLI README, Android cache hits: cancellation is the only reuse-check outcome that stops installation.
+#[test]
+fn android_install_reuse_cancellation_releases_the_lease_without_installing() {
+    let (req, mut mock, _repo) = android_reuse_install_fixture();
+    mock.expect_run(REUSE_PATH_COMMAND, installed_app_path());
+    mock.cancel_after = Some((REUSE_PATH_COMMAND.into(), "received SIGTERM".into()));
+
+    let receipt = run(&mut mock, &req);
+
+    assert_eq!(receipt.failure.unwrap().code, FailureCode::RunCancelled);
+    assert!(!mock
+        .calls
+        .iter()
+        .any(|c| c.label == "adb-install" || c.label == "adb-sha256sum"));
+    assert_eq!(receipt.cleanup["device_lease"], "removed");
+    let record = RunRecord::load(&req.runs_root, &receipt.run_id).unwrap();
+    assert!(record.resources.lease.is_none());
+    assert!(record.resources.app_install.is_none());
+    assert!(record.resources.adb_reverse_port.is_none());
+    assert_eq!(mock.remaining(), 0);
 }
 
 fn script_package_manager_recovery(mock: &mut MockRunner) {
@@ -14846,6 +15134,7 @@ fn android_check_install_failure_and_timeout_keep_verified_apk_and_release_only_
         mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
         mock.expect_run("ls-files", CmdOutput::success(""));
         script_lock_read(&mut mock, POWER, WINDOW_POLICY);
+        script_android_app_not_installed(&mut mock);
         mock.expect_run("install -r -d", installed.clone());
         script_package_manager_recovery(&mut mock);
         script_lock_read(&mut mock, POWER, WINDOW_POLICY);
@@ -14946,6 +15235,7 @@ fn android_check_refuses_a_metro_port_already_reversed_on_the_emulator() {
     mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
     mock.expect_run("ls-files", CmdOutput::success(""));
     script_lock_read(&mut mock, POWER, WINDOW_POLICY);
+    script_android_app_not_installed(&mut mock);
     mock.expect_run(
         "install -r -d",
         CmdOutput::success("Performing Streamed Install\nSuccess\n"),
@@ -14982,6 +15272,7 @@ fn android_check_cancelled_before_reverse_leaves_an_existing_mapping() {
     mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
     mock.expect_run("ls-files", CmdOutput::success(""));
     script_lock_read(&mut mock, POWER, WINDOW_POLICY);
+    script_android_app_not_installed(&mut mock);
     mock.expect_run(
         "install -r -d",
         CmdOutput::success("Performing Streamed Install\nSuccess\n"),
@@ -17300,7 +17591,7 @@ fn seed_android_counts(mock: &mut MockRunner, runs_root: &Path) {
 fn android_check_passes_the_bundle_counts_read_before_the_launch() {
     let (req, mut mock, _repo) = android_reuse_check();
     seed_android_counts(&mut mock, &req.runs_root);
-    script_android_launch_walk_teardown(&mut mock);
+    script_android_reuse_walk_teardown(&mut mock);
 
     let (receipt, _) = run_with_events(&mut mock, &req);
 
@@ -17326,7 +17617,7 @@ fn android_check_passes_the_bundle_counts_read_before_the_launch() {
 fn android_check_passes_its_own_launch_url_to_the_core() {
     let (req, mut mock, _repo) = android_reuse_check();
     seed_android_counts(&mut mock, &req.runs_root);
-    script_android_launch_walk_teardown(&mut mock);
+    script_android_reuse_walk_teardown(&mut mock);
 
     let (receipt, _) = run_with_events(&mut mock, &req);
 
@@ -17350,6 +17641,7 @@ fn android_request_probe_runs_only_with_fifteen_seconds_of_warm_up_left() {
         .unwrap();
         mock.advance_on = Some(("install -r -d".into(), advance));
         script_lock_read(&mut mock, POWER, WINDOW_POLICY);
+        script_android_app_not_installed(&mut mock);
         script_android_install_launch_probe(
             &mut mock,
             0,
@@ -17408,6 +17700,7 @@ fn android_request_probe_runs_only_with_fifteen_seconds_of_warm_up_left() {
 fn android_private_inputs_without_devmenu() -> usize {
     let (req, mut mock, _repo) = android_reuse_check();
     script_lock_read(&mut mock, POWER, WINDOW_POLICY);
+    script_android_app_not_installed(&mut mock);
     script_android_install_launch_probe(&mut mock, 0, Some(CmdOutput::success("")), |mock| {
         mock.expect_run("get-current-user", CmdOutput::success("10\n"));
     });
@@ -17426,6 +17719,7 @@ fn android_check_writes_and_reads_back_dev_menu_preferences_before_start() {
 
     let (req, mut mock, _repo) = android_reuse_check();
     script_lock_read(&mut mock, POWER, WINDOW_POLICY);
+    script_android_app_not_installed(&mut mock);
     script_android_install_launch_probe(&mut mock, 0, Some(CmdOutput::success("")), |mock| {
         mock.expect_run("get-current-user", CmdOutput::success("0\n"));
         mock.expect_run("shell pidof", CmdOutput::failed(1, ""));
@@ -17504,6 +17798,7 @@ fn android_check_records_unconfirmed_read_and_continues_launch() {
     ] {
         let (req, mut mock, _repo) = android_reuse_check();
         script_lock_read(&mut mock, POWER, WINDOW_POLICY);
+        script_android_app_not_installed(&mut mock);
         script_android_install_launch_probe(&mut mock, 0, Some(CmdOutput::success("")), |mock| {
             mock.expect_run("get-current-user", CmdOutput::success("0\n"));
             mock.expect_run("shell pidof", CmdOutput::failed(1, ""));
@@ -17692,6 +17987,7 @@ fn android_check_dev_menu_preference_guards_record_unconfirmed_notes_without_fai
     for (case, expected_note, expects_write, script) in cases {
         let (req, mut mock, _repo) = android_reuse_check();
         script_lock_read(&mut mock, POWER, WINDOW_POLICY);
+        script_android_app_not_installed(&mut mock);
         script_android_install_launch_probe(&mut mock, 0, Some(CmdOutput::success("")), script);
         script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
         script_android_walk_release(&mut mock, false);
@@ -17732,7 +18028,7 @@ fn android_check_dev_menu_preference_guards_record_unconfirmed_notes_without_fai
 
 // An Android check whose core refuses at the admission, then the ordinary teardown.
 fn script_android_launch_refused(mock: &mut MockRunner, refusal: &serde_json::Value) {
-    script_android_launch(mock, 0);
+    script_android_reuse_launch(mock, 0);
     script_android_app_tick(mock, CmdOutput::success("4242\n"));
     script_android_walk_result(
         mock,
@@ -17759,7 +18055,7 @@ fn midwalk_front_name_keeps_refusal_and_uncertain_guidance_separate() {
         let (req, mut mock, _repo) = android_reuse_check();
         let wire = serde_json::json!({"verdict": "REFUSED", "code": code, "message": message});
         if code == "ANDROID_WALK_PLAY_PROTECT_IN_FRONT" {
-            script_android_launch(&mut mock, 0);
+            script_android_reuse_launch(&mut mock, 0);
             script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
             let mut wire = wire;
             wire["failure"] = serde_json::json!({"step": 2, "seen": message});
@@ -17785,7 +18081,7 @@ fn midwalk_front_name_keeps_refusal_and_uncertain_guidance_separate() {
     }
 
     let (req, mut mock, _repo) = android_reuse_check();
-    script_android_launch(&mut mock, 0);
+    script_android_reuse_launch(&mut mock, 0);
     script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
     let ledger = HELD_FAIL.replace(
         r#""seen":"no Tasks","kind":"step"}"#,
@@ -17817,7 +18113,7 @@ fn android_play_protect_decline_resume_held_by_a_stale_runner_names_the_runner_u
     let message =
         "front: system-dialog (com.android.vending); reason: play-protect-prompt; hold: runner-stale";
     let (req, mut mock, _repo) = android_reuse_check();
-    script_android_launch(&mut mock, 0);
+    script_android_reuse_launch(&mut mock, 0);
     script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
     let wire = serde_json::json!({
         "verdict": "REFUSED",
@@ -17905,7 +18201,7 @@ fn android_refused_target_list_with_metro_gone_keeps_the_metro_exit_cause() {
         "verdict": "REFUSED", "code": "CDP_NOT_CONNECTED", "message": "admission refused",
         "admission": facts
     });
-    script_android_launch(&mut mock, 0);
+    script_android_reuse_launch(&mut mock, 0);
     script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
     mock.expect_run("ls-files", CmdOutput::success(""));
     script_drift_status(&mut mock);
