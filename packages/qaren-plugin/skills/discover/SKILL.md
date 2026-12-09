@@ -13,7 +13,6 @@ Run these steps in order from the app's root directory. Until the user approves 
 
 - **The qaren command.** Use the qaren path the `setup` skill resolved earlier in this conversation. Otherwise use the path `command -v qaren` prints. If neither exists, follow `setup` step 1 only, which resolves or installs the CLI, and return here. Use that one path for every `qaren` command below.
 - If `.qaren/config.yaml` is missing, run the `setup` skill instead of this one; it offers this skill when it ends. When setup sent you here, never go back to it.
-- If a `qaren check` or `qaren pr` you started in this conversation has not ended, wait for it. A profile written during a run can fail that run with `CANDIDATE_DRIFTED`.
 - If `.qaren/QA.md` exists, read it and the playbooks it links. This run then proposes changes to them: keep every line the user has, Lessons included, unless the user approves changing it.
 
 ## 2. Read the app
@@ -119,16 +118,15 @@ Before you show anything, read each draft once more and remove any line that bre
 Show every draft file in full in your reply, not only its path. Then say:
 
 - what you did not read, and which journeys have no tour;
-- which writes you found that are not under **Writes never to run**, asking whether any of them must never run in QA;
-- when the app's root is below its repository root (`git rev-parse --show-toplevel` prints another directory): that a QaReN check of this app running anywhere else, in another terminal or agent session, fails when these files are written, so the user should say yes only when none is running.
+- which writes you found that are not under **Writes never to run**, asking whether any of them must never run in QA.
 
 Ask the user to reply with changes or with yes, and say they can name a recurring QA procedure, such as release QA, to record as a playbook.
 
-Write nothing in the app until the user says yes to the exact draft you last showed. A reply that asks for changes or names a procedure is not that yes, even when it also says yes: update the drafts, show each changed file in full again, repeat the warning about a check running elsewhere when it applies, and wait. If they decline, remove `<dir>` and stop.
+Write nothing in the app until the user says yes to the exact draft you last showed. A reply that asks for changes or names a procedure is not that yes, even when it also says yes: update the drafts, show each changed file in full again, and wait. If they decline, remove `<dir>` and stop.
 
 ## 5. Write after yes
 
-Copy `<dir>/QA.md` to `.qaren/QA.md` and each playbook to `.qaren/playbooks/`. For a file that already exists, apply only the approved changes. Write nothing else in the app: never a file under `.qaren/plans/` or `.qaren/actions/`, and never `git add`, a commit or a `.gitignore` change. Tell the user once that these files describe the app's screens and are theirs to commit with the app or to ignore. When the app's root is below its repository root, add that until they do either, a check's receipt reports uncommitted changes and QaReN pauses its upkeep of saved plans' broken status.
+Copy `<dir>/QA.md` to `.qaren/QA.md` and each playbook to `.qaren/playbooks/`. For a file that already exists, apply only the approved changes. Write nothing else in the app: never a file under `.qaren/plans/` or `.qaren/actions/`, and never `git add`, a commit or a `.gitignore` change. Tell the user once that these files describe the app's screens and are theirs to commit with the app or to ignore.
 
 ## 6. Tours (optional)
 
