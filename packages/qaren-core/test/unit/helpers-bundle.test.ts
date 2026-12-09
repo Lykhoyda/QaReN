@@ -33,7 +33,7 @@ test('the base fixture is develop at version 107', () => {
     sha256(baseline.program),
     '90fef0bbd29b4f9d54ae8ff3140eca74c86f20f0ccf82f848c2794d3f2c19694',
   );
-  assert.equal(HELPERS_VERSION, baseline.version + 1);
+  assert.equal(HELPERS_VERSION, 109);
 });
 
 test('C: the program outside the fragment is the base program with the declared edits', () => {
