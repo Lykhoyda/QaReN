@@ -42,6 +42,8 @@ interface Shape {
   reactComplete?: boolean;
   // The wrapper's frame lies below the window.
   wrapperY?: number;
+  // The app's own native iOS alert is up, away from the wrapper's centre.
+  appAlert?: boolean;
 }
 
 // An ordinary capture: no typography, as a real one without platform presence reports it.
@@ -61,6 +63,14 @@ function capture(shape: Shape = {}): Screen {
   ];
   if (shape.secondWrapper)
     nodes.push({ ...nodes[2], ref: '@wrap2', rect: { x: 20, y: 400, width: 360, height: 50 } });
+  if (shape.appAlert)
+    nodes.push({
+      ref: '@alert',
+      type: 'Element(7)',
+      label: 'Discard changes?',
+      parentIndex: 1,
+      rect: { x: 40, y: 500, width: 320, height: 200 },
+    });
   if (shape.nativeInput)
     nodes.push({
       ref: '@field',
@@ -218,12 +228,24 @@ for (const [name, shape] of [
   ['the wrapper holds a second input', { entryInputs: [1, 2], hosts: [OTHER_INPUT] }],
   ['two wrappers carry the wrapper id', { secondWrapper: true }],
   ['React saw only part of the screen', { reactComplete: false }],
-  ['the wrapper lies below the window', { wrapperY: 900 }],
 ] as Array<[string, Shape]>) {
   test(`Expect field keeps the react-only gap when ${name}`, () => {
     assert.deepEqual(fieldPresence(fieldView(capture(shape), ID, 'ios')), {
       verdict: 'unsure',
       gap: 'react-only',
     });
+  });
+}
+
+// A wrapper that stands for the field but is hidden names the gap the docs give for a hidden control, as a
+// native carrier would, instead of react-only; neither passes, as a Wait does not pass either.
+for (const [name, shape, gap] of [
+  ['the wrapper lies below the window', { wrapperY: 900 }, 'offscreen'],
+  ["the app's own iOS alert is up", { appAlert: true }, 'covered'],
+] as Array<[string, Shape, string]>) {
+  test(`Expect field reports ${gap} when ${name}, and Wait does not pass either`, async () => {
+    const screen = capture(shape);
+    assert.equal(wrapperPresence(quoted, screen), undefined);
+    assert.deepEqual(fieldPresence(fieldView(screen, ID, 'ios')), { verdict: 'unsure', gap });
   });
 }
