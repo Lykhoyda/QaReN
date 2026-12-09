@@ -315,8 +315,133 @@ fn ios_start_persists_the_resource_and_waits_for_recording_started() {
     assert_eq!(mock.remaining(), 0);
 }
 
+// A recorder still alive at its deadline: interrupted, then proven gone.
+fn script_silent_attempt(mock: &mut MockRunner, pid: i32) {
+    mock.expect_spawn_with_log("recordVideo", Spawned { pid, pgid: pid }, "booting\n");
+    script_identity(mock);
+    mock.expect_run("ps", CmdOutput::success(&format!("{LSTART}\n")));
+    mock.expect_run("ps", CmdOutput::success("S\n"));
+    mock.expect_run(&format!("/bin/kill -INT {pid}"), CmdOutput::success(""));
+    mock.expect_run("ps", CmdOutput::failed(1, ""));
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+}
+
+// A recorder that exits on its own before reporting recording: never signalled, proven gone.
+fn script_exited_attempt(mock: &mut MockRunner, pid: i32) {
+    mock.expect_spawn_with_log("recordVideo", Spawned { pid, pgid: pid }, "booting\n");
+    script_identity(mock);
+    mock.exited_children.push((pid, 0));
+    mock.expect_run(&format!("ps -p {pid}"), CmdOutput::failed(1, ""));
+    mock.expect_run(&format!("ps -p {pid}"), CmdOutput::failed(1, ""));
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+}
+
+fn recorder_spawns(mock: &MockRunner) -> Vec<&qaren::exec::CmdSpec> {
+    mock.calls
+        .iter()
+        .filter(|c| c.label == "simctl-record-video")
+        .collect()
+}
+
 #[test]
-fn ios_start_without_recording_started_is_unavailable_and_the_run_continues() {
+fn ios_start_without_recording_started_retries_once_then_is_unavailable_and_the_run_continues() {
+    let (root, mut record) = walking_record();
+    let mut mock = MockRunner::new();
+    script_silent_attempt(&mut mock, 7100);
+    script_silent_attempt(&mut mock, 7101);
+
+    let status = record::start(
+        &mut mock,
+        &mut record,
+        &root,
+        record::RecordTarget::Ios("U"),
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        status,
+        VideoStatus::unavailable(
+            "recording did not start after 2 attempts: the recorder did not report recording within 10s (stop: removed)".into()
+        )
+    );
+    assert_eq!(status.reason(), Some(record::VideoReason::RecorderFailed));
+    assert_eq!(recorder_spawns(&mock).len(), 2);
+    assert!(record.resources.recorder.is_none());
+    assert!(RunRecord::load(&root, &record.run_id)
+        .unwrap()
+        .resources
+        .recorder
+        .is_none());
+    assert_eq!(mock.remaining(), 0);
+}
+
+#[test]
+fn ios_start_retries_once_after_the_recorder_exits_early_and_the_second_start_records() {
+    let (root, mut record) = walking_record();
+    let run_dir = RunRecord::run_dir(&root, &record.run_id);
+    let mut mock = MockRunner::new();
+    script_exited_attempt(&mut mock, 7100);
+    mock.expect_spawn_with_log(
+        "recordVideo",
+        Spawned {
+            pid: 7101,
+            pgid: 7101,
+        },
+        "Note: No display specified.\nRecording started\n",
+    );
+    script_identity(&mut mock);
+
+    record::start(
+        &mut mock,
+        &mut record,
+        &root,
+        record::RecordTarget::Ios("U"),
+    )
+    .unwrap();
+
+    let spawns = recorder_spawns(&mock);
+    assert_eq!(spawns.len(), 2);
+    assert!(spawns.iter().all(|s| s.args.last().unwrap().ends_with("media/raw.mov")));
+    assert!(run_dir.join("logs/recorder-2.started").is_file());
+    assert!(!run_dir.join("logs/recorder-1.started").exists());
+    let saved = RunRecord::load(&root, &record.run_id).unwrap();
+    assert_eq!(saved.resources.recorder.unwrap().pid, Some(7101));
+    assert!(
+        saved.history.iter().any(|h| h.note
+            == "iOS recorder start 1: the recorder exited before it reported recording; starting it once more"),
+        "{:?}",
+        saved.history
+    );
+    assert_eq!(mock.remaining(), 0);
+}
+
+#[test]
+fn a_recorder_that_exits_early_twice_is_named_as_the_cause() {
+    let (root, mut record) = walking_record();
+    let mut mock = MockRunner::new();
+    script_exited_attempt(&mut mock, 7100);
+    script_exited_attempt(&mut mock, 7101);
+
+    let status = record::start(
+        &mut mock,
+        &mut record,
+        &root,
+        record::RecordTarget::Ios("U"),
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        status,
+        VideoStatus::unavailable(
+            "recording did not start after 2 attempts: the recorder exited before it reported recording (stop: removed)".into()
+        )
+    );
+    assert!(record.resources.recorder.is_none());
+    assert_eq!(mock.remaining(), 0);
+}
+
+#[test]
+fn a_first_recorder_not_proven_gone_is_kept_for_teardown_and_never_started_again() {
     let (root, mut record) = walking_record();
     let mut mock = MockRunner::new();
     mock.expect_spawn_with_log(
@@ -332,7 +457,7 @@ fn ios_start_without_recording_started_is_unavailable_and_the_run_continues() {
     mock.expect_run("ps", CmdOutput::success("S\n"));
     mock.expect_run("/bin/kill -INT 7100", CmdOutput::success(""));
     mock.expect_run("ps", CmdOutput::failed(1, ""));
-    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+    mock.expect_run("ps -A", CmdOutput::failed(1, "ps unavailable"));
 
     let status = record::start(
         &mut mock,
@@ -342,16 +467,17 @@ fn ios_start_without_recording_started_is_unavailable_and_the_run_continues() {
     )
     .unwrap_err();
 
+    let VideoStatus::Unavailable { detail, .. } = &status else {
+        panic!("{status}");
+    };
     assert!(
-        matches!(&status, VideoStatus::Unavailable { detail: r, .. } if r.contains("did not start")),
-        "{status}"
+        detail.starts_with(
+            "recording did not start after 1 attempt: the recorder did not report recording within 10s (stop: "
+        ),
+        "{detail}"
     );
-    assert!(record.resources.recorder.is_none());
-    assert!(RunRecord::load(&root, &record.run_id)
-        .unwrap()
-        .resources
-        .recorder
-        .is_none());
+    assert_eq!(recorder_spawns(&mock).len(), 1);
+    assert!(record.resources.recorder.is_some());
     assert_eq!(mock.remaining(), 0);
 }
 

@@ -48,6 +48,7 @@ fn ssh_base(host: &str, args: &[String], label: &str, timeout_seconds: u64) -> C
     CmdSpec {
         core_log: false,
         count_lines: false,
+        recording_started: None,
         label: label.to_string(),
         program: "ssh".to_string(),
         args: full,
@@ -105,6 +106,7 @@ pub fn tunnel_spec(host: &str, adb_port: u16) -> CmdSpec {
     CmdSpec {
         core_log: false,
         count_lines: false,
+        recording_started: None,
         label: "ssh-tunnel".to_string(),
         program: "ssh".to_string(),
         args: vec![

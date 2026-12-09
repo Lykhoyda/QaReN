@@ -1029,6 +1029,11 @@ The receipt's `outcomes` gains these keys:
 - `video`: the final status, `available`, `too-large` or `unavailable(<reason>)`.
   A check that ends after the recorder started, before the video was finalized,
   carries `unavailable(recording started; the run ended before it was finalized; the raw capture is kept in media/)`.
+  On iOS the recorder counts as started once it prints its start line, which the
+  log drain notes even when the run's runtime inputs withhold `logs/recorder.log`.
+  A recorder that exits first, or stays silent for 10 s, is stopped and started
+  once more; when that fails too, the status names the cause, for example
+  `unavailable(recording did not start after 2 attempts: the recorder exited before it reported recording (stop: removed))`.
 - `video_file`: `media/video-published.mp4`, only when the status is `available`
   and that file exists.
 - `video_policy_verdict`: present only with `video_file`. It is the effective
