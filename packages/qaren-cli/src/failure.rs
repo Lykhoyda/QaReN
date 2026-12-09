@@ -234,6 +234,48 @@ pub struct Failure {
     // A refusal after the walk reached the app: how far it got, so the verdict never hides a changed app.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<crate::core::WalkProgress>,
+    // Value-free facts of the app alert a step could not answer or close.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_alert: Option<AppAlertFacts>,
+}
+
+// Kinds, counts and gap words only, never a label, message or frame.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppAlertFacts {
+    pub kind: AppAlertKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actions: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack: Option<u64>,
+    #[serde(default, deserialize_with = "known_alert_gaps")]
+    pub missing: Vec<AppAlertGap>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AppAlertKind {
+    Alert,
+    ActionSheet,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AppAlertGap {
+    Front,
+    SingleAction,
+    Acknowledgement,
+    Outcome,
+}
+
+// A newer core's gap word is dropped, never a reason to refuse the ledger.
+fn known_alert_gaps<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<AppAlertGap>, D::Error> {
+    let words: Vec<serde_json::Value> = serde::Deserialize::deserialize(d)?;
+    Ok(words
+        .into_iter()
+        .filter_map(|word| serde_json::from_value(word).ok())
+        .collect())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -813,6 +855,7 @@ impl Failure {
             limit: None,
             step_cause: None,
             progress: None,
+            app_alert: None,
         }
     }
 
