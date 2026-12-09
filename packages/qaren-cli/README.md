@@ -2903,7 +2903,10 @@ screen appears unchanged; prior observations do not establish current presence.
 Literal checks, quoted text waits, quoted scroll-until-text and replay text waits
 share [`literalEvidence`](../qaren-core/src/qa/evidence.ts): a trusted visible
 occurrence passes; otherwise matching unresolved text is unsure; otherwise
-complete native coverage proves failure. Literal checks match substrings;
+complete native coverage proves failure. The text compared is the accessibility
+text the app exposes (labels, input field values and merged labels), never the drawn letters:
+truncated ("Nummer ei…") or clipped ("Num") text still passes, so check
+truncation in the step screenshot. Literal checks match substrings;
 text targets match the whole contribution, with an additional
 [aggregate visibility fallback](#check-a-plan) for quoted waits and scroll-until.
 React-only text, structural and
@@ -2925,7 +2928,8 @@ populate the heading evidence used by phrase checks.
 A visible, hittable native `Other` element with
 a label and no accessibility text descendant contributes its merged label;
 this also admits an icon-only control's explicit label. A literal check passing
-through that contribution records `matched an accessibility label` in the ledger.
+through that contribution records `matched an accessibility label` in the ledger,
+even when the label is drawn truncated or clipped.
 Quoted waits and scroll-until targets also accept a unique visible testID as
 identity evidence, independently of literal text; a React-only twin of a native
 element carrying that testID does not break its uniqueness.
