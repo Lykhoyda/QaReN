@@ -13,6 +13,7 @@ mod continuity;
 pub use continuity::{detect_continuity, VideoStall};
 
 const START_WAIT_MS: u64 = 10_000;
+const IOS_START_ATTEMPTS: u32 = 2;
 const STOP_WAIT_MS: u64 = 30_000;
 const POLL_MS: u64 = 250;
 pub const MAX_VIDEO_BYTES: u64 = 100 * 1024 * 1024;
@@ -65,7 +66,7 @@ impl VideoReason {
             | "recorder identity was not persisted"
             | "could not clear recorder device file"
             | "the recorder did not stop cleanly" => Self::RecorderFailed,
-            _ if detail.starts_with("recording did not start within ")
+            _ if detail.starts_with("recording did not start ")
                 || detail.starts_with("recorder did not start (stop: ")
                 || detail.starts_with("recorder identity was not persisted (stop: ") =>
             {
@@ -306,6 +307,35 @@ fn segment_log(run_dir: &Path) -> PathBuf {
     run_dir.join("logs").join("recorder.log")
 }
 
+// One marker per attempt, so a late line from a stopped attempt cannot start the next one.
+fn recording_started_marker(run_dir: &Path, attempt: u32) -> PathBuf {
+    run_dir
+        .join("logs")
+        .join(format!("recorder-{attempt}.started"))
+}
+
+enum NotStarted {
+    Exited,
+    Silent,
+}
+
+impl NotStarted {
+    fn describe(&self) -> String {
+        match self {
+            Self::Exited => "the recorder exited before it reported recording".into(),
+            Self::Silent => format!(
+                "the recorder did not report recording within {}s",
+                START_WAIT_MS / 1000
+            ),
+        }
+    }
+}
+
+enum IosStart {
+    Failed(VideoStatus),
+    NotStarted(NotStarted, Outcome),
+}
+
 fn now_ms(runner: &dyn Runner) -> u64 {
     runner.monotonic_ms()
 }
@@ -350,17 +380,58 @@ pub fn start(
             return start_android(runner, record, runs_root, adb, port, serial)
         }
     };
+    let mut attempt = 1;
+    loop {
+        let (cause, outcome) = match start_ios(runner, record, runs_root, udid, attempt) {
+            Ok(()) => return Ok(()),
+            Err(IosStart::Failed(status)) => return Err(status),
+            Err(IosStart::NotStarted(cause, outcome)) => (cause, outcome),
+        };
+        // A retry needs the first recorder proven gone; one still held stays for teardown.
+        if attempt < IOS_START_ATTEMPTS && outcome.clean() {
+            record.push_history(
+                crate::timefmt::iso8601_utc(runner.now_epoch_ms()),
+                &format!(
+                    "iOS recorder start {attempt}: {}; starting it once more",
+                    cause.describe()
+                ),
+            );
+            let _ = record.save(runs_root);
+            attempt += 1;
+            continue;
+        }
+        let plural = if attempt == 1 { "" } else { "s" };
+        return Err(VideoStatus::unavailable(format!(
+            "recording did not start after {attempt} attempt{plural}: {} (stop: {})",
+            cause.describe(),
+            outcome.render()
+        )));
+    }
+}
+
+fn start_ios(
+    runner: &mut dyn Runner,
+    record: &mut RunRecord,
+    runs_root: &Path,
+    udid: &str,
+    attempt: u32,
+) -> Result<(), IosStart> {
     if let Some(reason) = runner.cancellation() {
-        return Err(VideoStatus::Unavailable {
+        return Err(IosStart::Failed(VideoStatus::Unavailable {
             code: VideoReason::Cancelled,
             detail: reason,
-        });
+        }));
     }
     let run_dir = RunRecord::run_dir(runs_root, &record.run_id);
-    let unavailable = |why: &str| VideoStatus::unavailable(why.to_string());
+    let unavailable = |why: &str| IosStart::Failed(VideoStatus::unavailable(why.to_string()));
     std::fs::create_dir_all(media_dir(&run_dir)).map_err(|_| unavailable("media directory"))?;
     let raw = media_dir(&run_dir).join("raw.mov");
-    let spec = record_spec(udid, &raw);
+    // An earlier attempt's capture holds only pre-walk frames.
+    let _ = std::fs::remove_file(&raw);
+    let log = segment_log(&run_dir);
+    let marker = recording_started_marker(&run_dir, attempt);
+    let _ = std::fs::remove_file(&marker);
+    let spec = record_spec(udid, &raw).recording_started_marker(&marker);
     record.resources.recorder = Some(RecorderResource {
         pid: None,
         birth: None,
@@ -373,7 +444,6 @@ pub fn start(
         record.resources.recorder = None;
         return Err(unavailable("run record not persisted"));
     }
-    let log = segment_log(&run_dir);
     let spawned = match runner.spawn_group(&spec, &log) {
         Ok(spawned) => spawned,
         Err(_) => {
@@ -407,28 +477,28 @@ pub fn start(
         return Err(unavailable("recorder identity was not persisted"));
     }
     let deadline = now_ms(runner) + START_WAIT_MS;
-    loop {
+    let cause = loop {
         if let Some(reason) = runner.cancellation() {
             stop(runner, record, runs_root);
-            return Err(VideoStatus::Unavailable {
+            return Err(IosStart::Failed(VideoStatus::Unavailable {
                 code: VideoReason::Cancelled,
                 detail: reason,
-            });
+            }));
         }
-        if std::fs::read_to_string(&log).is_ok_and(|l| l.contains("Recording started")) {
+        // The drain's marker, never the log: a run with runtime inputs withholds the log's lines.
+        if marker.is_file() {
             return Ok(());
         }
+        if runner.child_exited(spawned.pid) {
+            break NotStarted::Exited;
+        }
         if now_ms(runner) >= deadline {
-            break;
+            break NotStarted::Silent;
         }
         runner.sleep(Duration::from_millis(POLL_MS));
-    }
+    };
     let outcome = stop(runner, record, runs_root);
-    Err(unavailable(&format!(
-        "recording did not start within {}s (stop: {})",
-        START_WAIT_MS / 1000,
-        outcome.render()
-    )))
+    Err(IosStart::NotStarted(cause, outcome))
 }
 
 fn start_android(
@@ -895,6 +965,10 @@ mod tests {
             ("recorder did not spawn", VideoReason::RecorderFailed),
             (
                 "recording did not start within 10s (stop: clean)",
+                VideoReason::RecorderFailed,
+            ),
+            (
+                "recording did not start after 2 attempts: the recorder exited before it reported recording (stop: removed)",
                 VideoReason::RecorderFailed,
             ),
             ("ffmpeg", VideoReason::FfmpegMissing),

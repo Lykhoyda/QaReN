@@ -20,6 +20,10 @@ pub struct CmdSpec {
     // A spawn_group drain also keeps a count of output lines beside the log.
     #[serde(skip)]
     pub(crate) count_lines: bool,
+    // A spawn_group drain creates this file when the child prints the recorder's start line,
+    // even while it withholds the log itself.
+    #[serde(skip)]
+    pub(crate) recording_started: Option<PathBuf>,
     pub label: String,
     pub program: String,
     pub args: Vec<String>,
@@ -39,6 +43,7 @@ impl CmdSpec {
         CmdSpec {
             core_log: false,
             count_lines: false,
+            recording_started: None,
             label: label.to_string(),
             program: program.to_string(),
             args: args.iter().map(|s| s.to_string()).collect(),
@@ -52,6 +57,11 @@ impl CmdSpec {
 
     pub fn count_lines(mut self) -> Self {
         self.count_lines = true;
+        self
+    }
+
+    pub fn recording_started_marker(mut self, path: &Path) -> Self {
+        self.recording_started = Some(path.to_path_buf());
         self
     }
 
@@ -713,6 +723,7 @@ impl Runner for RealRunner {
                     .iter()
                     .any(|(key, value)| key == "DEBUG" && value == log::METRO_REQUEST_LOG),
                 line_count.as_deref(),
+                spec.recording_started.as_deref(),
             )?;
             let mut cmd = Command::new(&spec.program);
             cmd.args(&spec.args)
@@ -791,6 +802,7 @@ impl Runner for RealRunner {
                     true,
                     false,
                     Some(&count),
+                    None,
                 )?;
                 (log, Stdio::from(OwnedFd::from(stdout)), stderr)
             } else {
@@ -1214,6 +1226,9 @@ pub struct MockRunner {
     // How long one loopback connect takes on the scripted clock.
     pub connect_takes_ms: u64,
     script: VecDeque<MockExpectation>,
+    // Spawn_group logs hold only the withheld line, as in a run with runtime inputs; the
+    // recording-started marker still follows the scripted output.
+    pub withhold_logs: bool,
     // Shared with scripted children that exit at a clock time.
     now_ms: Arc<AtomicU64>,
 }
@@ -1244,6 +1259,7 @@ impl MockRunner {
             refusing_ports: Vec::new(),
             connect_takes_ms: 0,
             script: VecDeque::new(),
+            withhold_logs: false,
             now_ms: Arc::new(AtomicU64::new(1_770_000_000_000)),
         }
     }
@@ -1508,7 +1524,18 @@ impl Runner for MockRunner {
         match self.next_for(spec).result {
             MockResult::Spawn(result, log_content) => {
                 if let Some(content) = log_content {
-                    let _ = std::fs::write(log_path, content);
+                    let logged = if self.withhold_logs {
+                        "[private output withheld]\n"
+                    } else {
+                        content.as_str()
+                    };
+                    let _ = std::fs::write(log_path, logged);
+                    // As the drain does: the marker follows the child's output, not the log file.
+                    if let Some(marker) = &spec.recording_started {
+                        if content.contains(log::RECORDING_STARTED) {
+                            let _ = std::fs::write(marker, "1\n");
+                        }
+                    }
                 }
                 result
             }
