@@ -867,6 +867,7 @@ Wait counts only the alert's own title, message and buttons as present: a
 control or text behind it is not present, even where the alert's box leaves
 its centre clear. If the alert stays open for the whole Wait, the Wait fails and
 its reason says the element carrying the identifier is behind the app's alert.
+A Scroll until line does not count such a target as found either.
 A Wait never answers the alert; tap one of its buttons in the plan first.
 
 ### Hide the keyboard on Android

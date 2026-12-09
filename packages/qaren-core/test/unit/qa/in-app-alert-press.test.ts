@@ -325,7 +325,7 @@ test('Keep editing after a title fill is not proven by the keyboard coming back'
 });
 
 // The app's own alert (iOS raw type 7) or action sheet (type 5) is modal: a control behind it is not
-// present for a Wait even where the alert box leaves its centre clear (iOS 26.5 Test App, "Discard changes?").
+// present for a Wait even where the alert box leaves its centre clear.
 for (const alertType of ['Element(7)', 'Element(5)']) {
   test(`a Wait for a control behind an in-app ${alertType} does not pass while it stays`, async () => {
     const f = walker([wizard(true, 'New task', true, false, alertType)], noJudge);
