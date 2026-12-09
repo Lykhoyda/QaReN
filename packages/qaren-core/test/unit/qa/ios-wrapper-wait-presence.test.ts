@@ -169,6 +169,11 @@ test('a stored id or an exact text never resolves through the wrapper', () => {
   assert.equal(wrapperPresence({ ...quoted, exact: 'text' }, screen), undefined);
 });
 
-test('the wrapper itself is present by its own id on the ordinary path', () => {
+test('the wrapper itself is present by its own id on the ordinary path', async () => {
   assert.equal(wrapperPresence({ quoted: WRAP, phrase: WRAP }, capture()), undefined);
+  const { result, rows } = await waitRun(capture(), PLAN.replace(`"${ID}"`, `"${WRAP}"`));
+  assert.equal(result.verdict, 'PASS', JSON.stringify(result.failure));
+  const row = rows.find((r) => r.kind === 'step' && r.outcome === 'pass');
+  assert.deepEqual(row?.selector, { id: WRAP });
+  assert.notEqual(row?.reason, WRAPPER_PRESENT_REASON);
 });
