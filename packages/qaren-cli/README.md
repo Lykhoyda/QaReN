@@ -874,11 +874,12 @@ the earlier run after that sentence.
 An app's own alert or action sheet on iOS is modal. While one is open, a quoted
 Wait counts only the alert's own title, message and buttons as present: a
 control or text behind it is not present, even where the alert's box leaves
-its centre clear. If the alert stays open for the whole Wait, the Wait fails and
-its reason says the element carrying the identifier is behind the app's alert.
-When recovery finds nothing it may dismiss after a planned tap, the reason also
-says that only a plan step answers that alert. A Scroll until line does not
-count such a target as found either. Recovery never taps a button of that
+its centre clear. If a quoted Wait reaches a terminal miss while the latest
+usable read still shows an app alert in front, it fails as on Android: subreason
+`app-alert-in-front`, a `failure.seen` that names the alert instead of the last
+observed screen text, and the same suggestion. A forgotten tap on the second of
+two stacked alerts therefore fails on the next Wait, naming the alert. A Scroll
+until line does not count a target behind the alert as found either. Recovery never taps a button of that
 alert, so a Wait never answers it; tap one of its buttons in the plan first.
 
 ### Double tap

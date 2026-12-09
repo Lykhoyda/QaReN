@@ -432,3 +432,61 @@ test('a Wait failing behind an in-app alert names the alert, not a decline contr
   assert.match(reason, /the app's own alert is in front, and only a plan step answers it/);
   assert.doesNotMatch(reason, /a decline control is in front/);
 });
+
+function iosWalker(screens: Screen[]) {
+  let current = screens[0];
+  const f = walker(screens, noJudge);
+  f.deps.platform = 'ios';
+  f.deps.captureScreen = async () => current;
+  f.deps.hideDevMenu = async () => assert.fail('no dev menu is in front');
+  return { f, set: (screen: Screen) => (current = screen) };
+}
+
+test('an iOS Wait that misses while an app alert stays open names the alert', async () => {
+  const { f } = iosWalker([wizard(true, 'New task', true, false, 'Element(7)', true)]);
+  const ledger = await runPlan([plan('1. Wait for "Alerts closed: 2" to appear')], f.deps);
+  assert.deepEqual(f.actions, []);
+  assert.equal(ledger.failure?.subreason, 'app-alert-in-front');
+  assert.equal(ledger.failure?.seen, 'a native alert from the app is in front');
+  assert.equal(
+    ledger.failure?.suggestion,
+    'QaReN can retry the Wait once the app closes its alert and the target is visible.',
+  );
+  assert.doesNotMatch(JSON.stringify(ledger.failure), /Discard changes\?/);
+});
+
+test('an iOS Wait for a control behind an open app alert names the alert', async () => {
+  const { f } = iosWalker([wizard(true, 'New task', true, false, 'Element(7)', true)]);
+  const ledger = await runPlan([plan('1. Wait for "save-btn" to appear')], f.deps);
+  assert.deepEqual(f.actions, []);
+  assert.equal(ledger.failure?.subreason, 'app-alert-in-front');
+});
+
+test('an iOS Wait that misses with no app alert keeps the ordinary miss', async () => {
+  const { f } = iosWalker([wizard(false, 'New task', true, false, 'Element(7)', true)]);
+  const ledger = await runPlan([plan('1. Wait for "Alerts closed: 2" to appear')], f.deps);
+  assert.ok(ledger.failure);
+  assert.notEqual(ledger.failure.subreason, 'app-alert-in-front');
+  assert.notEqual(ledger.failure.seen, 'a native alert from the app is in front');
+});
+
+test('on iOS the alert raised after a planned tap is named by the app-alert subreason', async () => {
+  let current = wizard(false, 'New task', true, false, 'Element(7)', true, true);
+  const f = walker([current], noJudge);
+  f.deps.platform = 'ios';
+  f.deps.captureScreen = async () => current;
+  f.deps.hideDevMenu = async () => assert.fail('no dev menu is in front');
+  f.deps.press = async (ref) => {
+    f.actions.push(`press ${ref}`);
+    current = wizard(true, 'New task', true, false, 'Element(7)', true, true);
+    return { ok: true, proven: true, executed: true };
+  };
+  const outcome = await walkBlock(
+    plan('1. Tap "Cancel"\n✓ "Discard changes?"\n2. Wait for "save-btn" to appear'),
+    f.deps,
+  );
+  assert.deepEqual(f.actions, ['press @close']);
+  assert.equal(outcome.failure?.subreason, 'app-alert-in-front');
+  assert.equal(outcome.failure?.seen, 'a native alert from the app is in front');
+  assert.doesNotMatch(JSON.stringify(outcome.failure), /a decline control is in front/);
+});

@@ -81,6 +81,7 @@ import {
   type VisibilityBlockerDiagnostic,
   screenSignature,
   alertPressEffect,
+  appAlertInFront,
   insideAlert,
   elementFrame,
   elementViewport,
@@ -2492,13 +2493,15 @@ async function walkBlockScoped(
   ): WalkOutcome => {
     const appAlertMiss =
       options?.nameAppAlert &&
-      deps.platform === 'android' &&
       !opts.login &&
       item.kind === 'wait' &&
       !item.precondition &&
       item.target.quoted !== undefined &&
       lineRead !== undefined &&
-      appAlertProven(lineRead.screen) &&
+      // Android proves the alert by its window marker; iOS reads the alert node the runner sends.
+      (deps.platform === 'android'
+        ? appAlertProven(lineRead.screen)
+        : deps.platform === 'ios' && appAlertInFront(lineRead.screen)) &&
       observationUsable(lineRead.timing, deps.now());
     const lineScreen = lineRead?.screen;
     const notes = [
