@@ -184,8 +184,10 @@ or the step refuses `TARGET_NOT_FOUND`.
 ## Checks
 
 A check is **literal** only when its whole payload is one quoted string: `✓ "Welcome"`.
-It passes when that text is visible on screen as a substring. Text hidden under the
-keyboard, React-only text and images do not count.
+It passes when that text is a substring of the text the app gives to accessibility on
+screen, including merged accessibility labels. It does not read the drawn letters, so text
+the app truncates ("Nummer ei…") or clips ("Num") still passes; check truncation in the
+step screenshot. Text hidden under the keyboard, React-only text and images do not count.
 
 Any other check is a **phrase** check, such as `✓ The tasks screen shows the task count`.
 Jev judges it against the captured screen.
