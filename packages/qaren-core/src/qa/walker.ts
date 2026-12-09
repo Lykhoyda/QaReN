@@ -787,6 +787,9 @@ export interface WalkSequence {
   // Armed by each passed top-level Tap, with its line; the next top-level Tap spends it. startedAt is set only
   // when a replay miss hands the allowance on to the re-walk of the same line, which keeps its deadline.
   tapWait?: { line: number; startedAt?: number };
+  // The top-level item being walked and the dispatch count when it started: a refusal on its line
+  // says whether anything, its nested recoveries included, was sent to the app before it.
+  planItem?: { line: number; authorizations: number };
 }
 
 function recordMediaLatch(
@@ -1017,6 +1020,8 @@ async function walkBlockScoped(
   let stepDispatched = false;
   // Whether the current item ever authorized an action of its own; unlike stepDispatched, a login replay keeps it.
   let itemDispatched = false;
+  // Whether the current item, after sending something, already asked QaReN's runner about a lost read.
+  let sentReadAsked = false;
   // The current item's absent-target allowance, from when it was spent (afterTap: the passed Tap that armed it;
   // none: launch); its measured poll; preparation resets its captures saw.
   let launchWait: { startedAt: number; afterTap?: number } | undefined;
@@ -1103,6 +1108,30 @@ async function walkBlockScoped(
     await deps.sleep(ms);
     assertActive();
   };
+  // A step that sent its action cannot start again, so a read lost to QaReN's own runner is asked
+  // about at the read, once per step: a runner restarted beside the same app process reads the screen
+  // again and nothing is resent. Any other answer leaves the read's refusal standing. The step's
+  // deadlines are already held by its read and probe loops, so the restart counts against them.
+  const recoverSentRead = async (): Promise<boolean> => {
+    if (
+      !deps.recoverRunner ||
+      opts.recover === false ||
+      sentReadAsked ||
+      (!mutationStarted && (sequence.authorizations ?? 0) === itemAuthorizations) ||
+      deps.cancelled?.()
+    )
+      return false;
+    sentReadAsked = true;
+    const runner = await deps.recoverRunner();
+    assertActive();
+    if (runner === 'app-changed') {
+      markContinuity(sequence, { signal: 'app-process-changed', line });
+      throw processChanged();
+    }
+    if (runner !== 'relaunched') return false;
+    deps.note?.(`line ${line}: ${RUNNER_RELAUNCHED_READ}`);
+    return true;
+  };
   const captureOnce = async (
     step?: Exclude<Item, { kind: 'check' }>,
     assertion = false,
@@ -1172,6 +1201,10 @@ async function walkBlockScoped(
           } catch (error) {
             if (error instanceof CaptureDeadline && incomplete)
               throw incomplete.withReads(reads, deps.now() - startedAt);
+            if (error instanceof NativeCaptureError && !startPressGuardRead) {
+              if (!(await recoverSentRead())) throw error;
+              continue;
+            }
             if (!(error instanceof NativeSnapshotIncomplete) || deadline === undefined) throw error;
             incomplete = new NativeSnapshotIncomplete(error.nodes, error.causes);
             sequence.captureUnknown = true;
@@ -4674,8 +4707,12 @@ async function walkBlockScoped(
     pressReadbackStarted = false;
     mutationStarted = false;
     itemAuthorizations = sequence.authorizations ?? 0;
+    // Nested login and recovery walks never recover themselves; only the plan's own walk does.
+    if (opts.recover !== false)
+      sequence.planItem = { line: item.line, authorizations: itemAuthorizations };
     stepDispatched = false;
     itemDispatched = false;
+    sentReadAsked = false;
     fillMethod = undefined;
     fillMismatch = undefined;
     keyboardCleared = undefined;
@@ -8226,6 +8263,8 @@ function valueFree(row: Omit<LedgerRow, 'reason'>): LedgerRow {
 // Fixed, value-free words for QaReN's own runner: nothing here comes from the app or the plan.
 const RUNNER_RELAUNCHED =
   'QaReN restarted its own device runner, which had stopped answering before this step sent anything; the step starts again';
+const RUNNER_RELAUNCHED_READ =
+  'QaReN restarted its own device runner, which had stopped answering after this step sent its action; the screen is read again and nothing is sent twice';
 const RUNNER_DOWN =
   "QaReN's own device runner stopped answering before this step sent anything, and QaReN could not bring it back; nothing was sent to the app, and neither the app nor the plan is the cause";
 
@@ -8602,12 +8641,18 @@ export async function runPlan(
       const publication = captureUnknown
         ? { ...withoutNonStrict, videoPublication: 'unknown' as const }
         : ledger;
+      const refusedLine = publication.failure?.step;
+      const refusedLineSent =
+        refusedLine !== undefined &&
+        sequence.planItem?.line === refusedLine &&
+        (sequence.authorizations ?? 0) > sequence.planItem.authorizations;
       return refusal
         ? {
             ...publication,
             code: refusal.code,
             message: refusal.message,
             ...(outcome?.pressEvidence ? { pressEvidence: outcome.pressEvidence } : {}),
+            ...(refusedLineSent ? { refusedLineSent: true as const } : {}),
             verdict: 'REFUSED',
           }
         : publication;
