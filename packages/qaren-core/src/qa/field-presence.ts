@@ -4,7 +4,9 @@ export type FieldCover = 'none' | 'viewport' | 'keyboard' | 'overlay';
 type Coverage = 'complete' | 'incomplete' | 'unknown';
 
 export interface FieldCarrier {
-  origin: 'native' | 'react-only';
+  // wrapper: iOS's one native wrapper standing for a React-only input, as a presence Wait counts it
+  // (wrapperPresence); its facts are the wrapper's own.
+  origin: 'native' | 'react-only' | 'wrapper';
   kind: Kind;
   control: 'yes' | 'no' | 'unknown';
   offscreen: boolean;
@@ -31,7 +33,7 @@ export type FieldPresenceGap =
   | 'react-coverage';
 
 export type FieldVerdict =
-  | { verdict: 'present' }
+  | { verdict: 'present'; via?: 'wrapper' }
   | { verdict: 'absent' }
   | { verdict: 'unsure'; gap: FieldPresenceGap; kind?: Kind };
 
@@ -54,5 +56,7 @@ export function fieldPresence(view: FieldView): FieldVerdict {
     return { verdict: 'unsure', gap: 'offscreen' };
   if (carrier.cover === 'keyboard') return { verdict: 'unsure', gap: 'under-keyboard' };
   if (carrier.cover === 'overlay') return { verdict: 'unsure', gap: 'covered' };
-  return { verdict: 'present' };
+  return carrier.origin === 'wrapper'
+    ? { verdict: 'present', via: 'wrapper' }
+    : { verdict: 'present' };
 }
