@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
-import { captureScreen } from '../../../dist/qa/capture.js';
+import { NativeCaptureError, captureScreen } from '../../../dist/qa/capture.js';
 import { parsePlan, parseStep, preparePlan, readPreparedPlan } from '../../../dist/qa/plan.js';
 import { loginBlock, runPlan, type BlockStore } from '../../../dist/qa/walker.js';
 import {
@@ -97,6 +97,10 @@ interface Device {
   emptyFirstSampleAt?: number;
   // This capture runs past the line's whole budget and then fails (1-based).
   captureOverrunAt?: number;
+  // QaReN's own runner stops answering at the first screen read after the blur, and what asking
+  // the runner recovery port then answers; without it the walker has no recovery port.
+  runnerDiesAfterBlur?: boolean;
+  recover?: 'relaunched' | 'down';
   protocolVersion?: number;
   // The app's own Done button, by its testID.
   doneButton?: string;
@@ -392,6 +396,8 @@ async function run(
     }
     d.log.push('capture');
     captures++;
+    if (d.runnerDiesAfterBlur && d.log.includes('blur') && !d.log.includes('recover'))
+      throw new NativeCaptureError();
     if (d.captureOverrunAt === captures) {
       d.shift = (d.shift ?? 0) + 20_000;
       throw new Error('the capture ran out of time');
@@ -446,6 +452,13 @@ async function run(
       d.focusedWindow = 5;
     return screen;
   };
+  if (d.recover) {
+    const answer = d.recover;
+    fixture.deps.recoverRunner = async () => {
+      d.log.push('recover');
+      return answer;
+    };
+  }
   let sends = 0;
   const helperWorld = {
     helperWorldGeneration: 1,
@@ -853,6 +866,34 @@ test('a lost native reply is read once from the journal and never resent', async
   assert.equal(outcome.verdict, 'PASS', JSON.stringify(outcome));
   assert.equal(outcome.log.filter((entry) => entry === 'hide').length, 1);
   assert.equal(outcome.log.filter((entry) => entry === 'status').length, 1);
+});
+
+test('a read lost to the runner after the blur reads again once the runner restarts, never resent', async () => {
+  const outcome = await run(device({ runnerDiesAfterBlur: true, recover: 'relaunched' }));
+  assert.equal(outcome.verdict, 'PASS', JSON.stringify(outcome));
+  assert.equal(outcome.reason, 'Keyboard hidden');
+  assert.equal(outcome.sends, 1);
+  assert.equal(outcome.log.filter((entry) => entry === 'recover').length, 1);
+  const recovered = outcome.log.indexOf('recover');
+  assert.ok(recovered > outcome.log.indexOf('blur'));
+  assert.deepEqual(outcome.log.slice(recovered - 1, recovered + 2), [
+    'capture',
+    'recover',
+    'capture',
+  ]);
+});
+
+test('a read lost after the blur stays uncertain when the runner does not come back', async () => {
+  for (const d of [
+    device({ runnerDiesAfterBlur: true, recover: 'down' }),
+    device({ runnerDiesAfterBlur: true }),
+  ]) {
+    const outcome = await run(d);
+    assert.equal(outcome.verdict, 'FAIL', JSON.stringify(outcome));
+    assert.match(outcome.seen ?? '', /^ACTION_OUTCOME_UNCERTAIN: /);
+    assert.equal(outcome.sends, 1);
+    assert.equal(outcome.log.filter((entry) => entry === 'recover').length, d.recover ? 1 : 0);
+  }
 });
 
 test('iOS refuses before any read or send', async () => {

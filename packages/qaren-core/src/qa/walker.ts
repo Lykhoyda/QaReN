@@ -1890,8 +1890,22 @@ async function walkBlockScoped(
       const id = ++sequence.observation;
       latestObservation = id;
       lineRead = undefined;
-      const startedAt = deps.now();
-      const screen = await captureScreen({ observation: id, hideGuardRead: true, budgetMs });
+      const until = deps.now() + budgetMs;
+      let startedAt: number;
+      let screen: Screen;
+      for (;;) {
+        startedAt = deps.now();
+        try {
+          screen = await captureScreen({
+            observation: id,
+            hideGuardRead: true,
+            budgetMs: Math.max(0, until - startedAt),
+          });
+          break;
+        } catch (error) {
+          if (!(error instanceof NativeCaptureError) || !(await recoverSentRead())) throw error;
+        }
+      }
       captured.set(screen, { at: startedAt, id });
       if (
         screen.front === 'dev-redbox' ||
