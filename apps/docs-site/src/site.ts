@@ -51,7 +51,7 @@ export const groups: Group[] = [
         file: 'plugin.mdx',
         label: 'Use it from your agent',
         title: 'Use QaReN from your agent',
-        description: "The QaReN plugin's three skills and what each host loads.",
+        description: "The QaReN plugin's four skills and what each host loads.",
       },
     ],
   },

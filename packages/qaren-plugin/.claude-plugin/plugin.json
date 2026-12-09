@@ -21,7 +21,8 @@
   "skills": [
     "./skills/using-qaren",
     "./skills/setup",
-    "./skills/feedback"
+    "./skills/feedback",
+    "./skills/discover"
   ],
   "agents": [],
   "commands": []

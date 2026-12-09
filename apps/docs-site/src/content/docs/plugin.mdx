@@ -1,6 +1,6 @@
 ---
 title: Use QaReN from your agent
-description: The QaReN plugin's three skills and what each host loads.
+description: The QaReN plugin's four skills and what each host loads.
 ---
 
 Once [setup](../getting-started/) has passed, ask your agent in plain words. The plugin's
@@ -11,6 +11,7 @@ skills tell it what to run; none of them drives a device directly.
 | "QA this feature"      | Checks a matching saved plan against the feature's screens in source, writes a temporary plan for the journeys it lacks, then runs them on your working tree. |
 | "QA PR #12"            | Runs the plan at the pull request's head. It posts the result to the pull request only when you ask, after you confirm the plan and recording may be posted. |
 | "Follow the run"       | Follows the latest run live.                                                                                                                          |
+| "Map this app for QA"  | Reads the app's source, drafts a project profile and tour plans, and shows the draft in full before it writes or runs anything.                        |
 | "Report a QaReN bug"   | Drafts a sanitized GitHub issue about QaReN, shows it in full, and files it only after you confirm.                                                    |
 
 ## What comes back
@@ -24,7 +25,7 @@ To read what the agent wrote or ran, see [Write a plan](../plans/),
 
 ## Skills
 
-The `qaren` plugin teaches a coding agent to drive the `qaren` CLI. It ships three skills.
+The `qaren` plugin teaches a coding agent to drive the `qaren` CLI. It ships four skills.
 Each one runs the CLI; none of them drives a device directly.
 
 | Skill         | Claude Code name    | Use it to                                                                                                           |
@@ -32,6 +33,7 @@ Each one runs the CLI; none of them drives a device directly.
 | `setup`       | `/qaren:setup`      | install `qaren` onto PATH, write `.qaren/config.yaml`, pick the simulator and run a first smoke check. See [Getting started](../getting-started/). |
 | `using-qaren` | `/qaren:using-qaren` | write a plan for a feature, then run [`qaren check`](../cli/#qaren-check) on the working tree or [`qaren pr`](../cli/#qaren-pr) on a pull request, and report the receipt. |
 | `feedback`    | `/qaren:feedback`   | draft a sanitized GitHub issue about QaReN, show it in full, and file it only after you confirm.                   |
+| `discover`    | `/qaren:discover`   | draft an optional project QA profile and tour plans from the app's source, and show the draft before writing or running anything. |
 
 Codex and Cursor invoke the same skills with their own syntax. In Claude Code, Codex or
 Cursor, you can also ask in plain words, such as "QA this pull request with QaReN"; the
@@ -45,7 +47,7 @@ loads.
 
 | Host        | Manifest                        | What it loads                                                                                                    |
 | ----------- | ------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| Claude Code | `.claude-plugin/plugin.json`    | The three skills it lists, and the SessionStart hook in `hooks/hooks.json`.                                      |
+| Claude Code | `.claude-plugin/plugin.json`    | The four skills it lists, and the SessionStart hook in `hooks/hooks.json`.                                      |
 | Codex       | `.codex-plugin/plugin.json`     | Every skill under `skills/`.                                                                                     |
 | Cursor      | `.cursor-plugin/plugin.json`    | Every skill under `skills/`, found in its default folder. The manifest sets hooks empty, so no SessionStart hook. |
 
