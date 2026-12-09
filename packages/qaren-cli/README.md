@@ -946,7 +946,7 @@ place. Add those screens to the plan, including any sign-in steps.
 | Startup exhausts the attach budget (120 seconds by default) or the remaining walk budget | `CORE_REFUSED` with `INSTALLED_APP_OPEN_TIMEOUT` | Rerun once. A first start may build or download the runner. If it repeats, report the code and run ID. |
 | A quoted target is visible only to React | `PLAN_STEP_FAILED` | Give the control a `testID` or exact visible label. |
 | An unplanned app screen or login wall covers the target | `PLAN_STEP_FAILED` | Add the missing steps to the plan. |
-| A tap target matches a wrapper and its inner control | `TARGET_AMBIGUOUS` | Quote the inner control's own identifier. |
+| A tap target matches a labelled container of unproven role and a control inside it | `TARGET_AMBIGUOUS` | Quote the inner control's own identifier. |
 | A fill target does not appear as an input in the native tree | Fill refusal | Use an input exposed in the native tree, or omit `--installed-app`. |
 | The installed app's JavaScript changes during the walk | `CANDIDATE_DRIFTED` | Rerun against an unchanged build. |
 
@@ -1285,11 +1285,17 @@ identity and reach proofs below. Two or more remaining matches refuse with
 `TARGET_AMBIGUOUS`, without a Jev tie-break, even if the target adds positional words
 such as `Tap "Save" at the bottom`. For a press, wrapper collapse runs first; a
 press or fill then narrows the count only on proof of what a user can reach.
-A press counts a same-label wrapper as the control it wraps when native ancestry,
-a React host anchored by the wrapper's own unique testID
-with no press handler, no other content and strict frame containment all hold; an
-inner control that is offscreen, disabled or not hittable never collapses, and the
-wrapper is never chosen. When a quoted press or fill still has multiple matches,
+A press counts an outer match as the innermost same-label match inside it when
+the matches inside it form one chain by native ancestry, the innermost is a
+pressable control, hittable, enabled and on screen in the same window, strictly
+inside the outer's frame, and the outer is either a control itself (a button,
+switch or link, with or without a press handler of its own and whatever else it
+holds, such as a full-screen backdrop around a sheet's close button) or a wrapper
+whose React host, anchored by its own unique testID, has no press handler and
+holds nothing but that chain. A tap on the innermost control lands inside every
+match of the chain. A labelled container of unproven role, two same-label
+branches inside one outer, and an inner control that is offscreen, disabled or
+not hittable never collapse, and the outer match is never chosen. When a quoted press or fill still has multiple matches,
 a match whose whole frame is off screen, outside its list's
 clip or under the keyboard is set aside unless it is nested with another match; a
 later window or an inferred overlay sets nothing aside. On iOS, when every remaining
@@ -2640,7 +2646,11 @@ not matched as a repeat.
 When one of the last 20 `check` runs failed the same plan line with the same code and
 subreason on the same platform, app, recorded Git revision, worktree fingerprint
 and plan hash, `failure.repeat` names it and the walk's guidance leads with
-"same failure, plan unchanged". For `evidence-incomplete`, the notice instead
+"same failure, plan unchanged". When a run of the same plan on the same subject
+passed after that failure, `failure.repeat.passed_since` names it and the
+guidance says the app can show the step a different screen on a re-run, such as
+a prompt it shows only once, instead of saying a re-run is unlikely to differ.
+For `evidence-incomplete`, the notice instead
 follows the existing re-run advice; `previous-plan-press` keeps its
 `inspect_last_observed_screen` next action and records only `failure.repeat`
 ([step recovery](#step-recovery)). Plan identity and step-line comparison ignore

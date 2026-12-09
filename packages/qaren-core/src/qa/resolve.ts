@@ -80,7 +80,7 @@ import { clip } from './native-presence.js';
 export { ACT, CHECK } from './questions.js';
 export const MAX_CANDIDATES = 30;
 type Rect = NonNullable<NativeNode['rect']>;
-// A same-label wrapper counted as the control it wraps; value-free.
+// A same-label candidate counted as the innermost same-label control inside it; value-free.
 export interface CollapsedCandidate {
   ref: string;
   kind: Element['kind'];
@@ -196,21 +196,14 @@ function strictlyInside(inner: Rect | undefined, outer: Rect | undefined): boole
   );
 }
 
-// The outer offers no action of its own and holds nothing but the inner (and wrappers already counted as it).
-function wraps(
-  outer: Element,
-  inner: Element,
-  absorbed: readonly Element[],
-  target: Target,
-  screen: Screen,
-): boolean {
+// A control a user can press, named like the outer, inside it by native ancestry and strictly by frame, in its window.
+function pressableInside(outer: Element, inner: Element, target: Target): boolean {
   const quoted = target.quoted;
   const named = (key: 'label' | 'testID') => outer[key] === quoted && inner[key] === quoted;
   return (
     !outer.ref.startsWith('react:') &&
     !inner.ref.startsWith('react:') &&
     ancestorsOf(inner).includes(outer) &&
-    matchedHostPress(outer) === false &&
     inner.semantic?.press === 'supported' &&
     matchedHostPress(inner) !== false &&
     (target.exact === 'id'
@@ -223,15 +216,7 @@ function wraps(
     !inner.disabled &&
     inner.semantic?.disabled !== true &&
     ancestorsOf(inner).find(isWindow) === ancestorsOf(outer).find(isWindow) &&
-    strictlyInside(elementFrame(inner), elementFrame(outer)) &&
-    screen.elements.every(
-      (e) =>
-        e === outer ||
-        e === inner ||
-        absorbed.includes(e) ||
-        !ancestorsOf(e).includes(outer) ||
-        ancestorsOf(e).includes(inner),
-    )
+    strictlyInside(elementFrame(inner), elementFrame(outer))
   );
 }
 
@@ -441,35 +426,52 @@ export function contend(
   return { ...result, ...recorded };
 }
 
-// Press only: collapses wrappers from the innermost outward; never resolves to a wrapper.
-function collapseWrappers(
+// Press only: an outer candidate whose same-label candidates form one chain inside it counts as the innermost
+// when it is a control itself, since a tap on the innermost lands inside every control of the chain, or when it
+// is a wrapper proven to have no press handler and to hold nothing but that chain. A labelled container of
+// unproven role stays a candidate, as do two same-label branches inside one outer. Never resolves to an outer.
+function collapseNested(
   identities: Identity[],
   target: Target,
   screen: Screen,
 ): { identities: Identity[]; collapsed: CollapsedCandidate[] } {
   const collapsed: CollapsedCandidate[] = [];
-  const absorbed = new Map<Element, Element[]>();
   let kept = identities;
-  for (let changed = true; changed && kept.length > 1; ) {
-    changed = false;
-    for (const { element: outer } of kept) {
-      const inner = kept.find(
-        ({ element }) =>
-          element !== outer && wraps(outer, element, absorbed.get(element) ?? [], target, screen),
-      )?.element;
-      if (!inner) continue;
-      absorbed.set(inner, [...(absorbed.get(inner) ?? []), outer, ...(absorbed.get(outer) ?? [])]);
-      const frame = elementFrame(outer);
-      collapsed.push({
-        ref: outer.ref,
-        kind: outer.kind,
-        ...(frame ? { frame } : {}),
-        into: inner.ref,
-      });
-      kept = kept.filter(({ element }) => element !== outer);
-      changed = true;
-      break;
-    }
+  const depth = ({ element }: Identity) => ancestorsOf(element).length;
+  // Innermost outward, so each outer is recorded against the control a press reaches.
+  for (const { element: outer } of [...identities].sort((a, b) => depth(b) - depth(a))) {
+    const inside = kept
+      .map(({ element }) => element)
+      .filter((element) => element !== outer && ancestorsOf(element).includes(outer));
+    const innermost = inside.filter(
+      (element) =>
+        !inside.some((other) => other !== element && ancestorsOf(other).includes(element)),
+    );
+    if (innermost.length !== 1 || !pressableInside(outer, innermost[0], target)) continue;
+    const inner = innermost[0];
+    const chain = identities
+      .map(({ element }) => element)
+      .filter((element) => ancestorsOf(inner).includes(element));
+    const control = outer.semantic?.press === 'supported';
+    const bareWrapper =
+      matchedHostPress(outer) === false &&
+      screen.elements.every(
+        (element) =>
+          element === outer ||
+          !ancestorsOf(element).includes(outer) ||
+          element === inner ||
+          chain.includes(element) ||
+          ancestorsOf(element).includes(inner),
+      );
+    if (!control && !bareWrapper) continue;
+    const frame = elementFrame(outer);
+    collapsed.push({
+      ref: outer.ref,
+      kind: outer.kind,
+      ...(frame ? { frame } : {}),
+      into: inner.ref,
+    });
+    kept = kept.filter(({ element }) => element !== outer);
   }
   return { identities: kept, collapsed };
 }
@@ -526,7 +528,7 @@ export function prepareTarget(step: Step, screen: Screen): Resolution | TargetQu
     const named = replayIdentities(exactIdentities(screen, target, step.kind), target, step.kind);
     const collapse =
       step.kind === 'press' && named.length > 1
-        ? collapseWrappers(named, target, screen)
+        ? collapseNested(named, target, screen)
         : { identities: named, collapsed: [] };
     const { collapsed } = collapse;
     let { identities } = collapse;
