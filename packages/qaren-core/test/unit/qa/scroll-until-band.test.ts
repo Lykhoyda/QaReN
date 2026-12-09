@@ -2,7 +2,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseStep } from '../../../dist/qa/plan.js';
-import { KEYBOARD_EDGE_INSET, clearanceBand, scrollUntilBand } from '../../../dist/qa/resolve.js';
+import {
+  KEYBOARD_EDGE_INSET,
+  clearanceBand,
+  scrollUntilBand,
+  scrollUntilContainer,
+} from '../../../dist/qa/resolve.js';
 import { join } from '../../../dist/qa/screen.js';
 import { buildDirectionalScrollCliArgs } from '../../../dist/handlers/device-interact.js';
 import { clearRefMap, updateRefMapFromFlat } from '../../../dist/fast-runner-ref-map.js';
@@ -640,3 +645,61 @@ for (const direction of ['up', 'down'] as const) {
     assert.ok(y1 < 730 && y2 < 730);
   });
 }
+
+// A native tab bar floats over the bottom of a tab's list; the list's last nested row peeks out
+// under it, so that row's visible part is only the strip the tab bar covers.
+const TABS_SCREEN = { x: 0, y: 0, width: 402, height: 874 };
+const TABS_LIST = { x: 0, y: 0, width: 402, height: 874 };
+const PEEKING_ROW = { x: 17.67, y: 847.67, width: 367, height: 220 };
+function nativeTabsScreen(
+  tabBar = { x: 0, y: 790, width: 402, height: 84 },
+  extra: NativeNode[] = [],
+) {
+  return join(
+    [
+      { ref: '@app', index: 0, type: 'Application', rect: TABS_SCREEN },
+      { ref: '@win', index: 1, parentIndex: 0, type: 'Window', rect: TABS_SCREEN },
+      { ref: '@list', index: 2, parentIndex: 1, type: 'ScrollView', rect: TABS_LIST },
+      {
+        ref: '@carousel',
+        index: 3,
+        parentIndex: 2,
+        type: 'ScrollView',
+        rect: { x: 17.67, y: 180, width: 367, height: 30 },
+      },
+      { ref: '@row', index: 4, parentIndex: 2, type: 'ScrollView', rect: PEEKING_ROW },
+      { ref: '@tab-bar', index: 5, parentIndex: 1, type: 'TabBar', hittable: true, rect: tabBar },
+      ...extra,
+    ],
+    [],
+  );
+}
+
+test('a nested row peeking out under a native tab bar hands the drag to the list holding it', () => {
+  const screen = nativeTabsScreen();
+  assert.equal(scrollUntilContainer(option20, screen), byRef(screen, '@list'));
+  const band = scrollUntilBand(option20, screen)!;
+  assert.deepEqual(band, { ...TABS_LIST, height: 790 - 4 });
+  const [, y1, , y2] = bandDrag(band, TABS_SCREEN, 874);
+  assert.ok(y1 - y2 >= 48, `${y1} -> ${y2}`);
+  for (const y of [y1, y2]) assert.ok(y > 20 && y < 790, `${y}`);
+});
+
+test('a last list that can take the drag keeps it, a peeking row elsewhere notwithstanding', () => {
+  const screen = nativeTabsScreen(undefined, [
+    {
+      ref: '@sheet-list',
+      index: 6,
+      parentIndex: 1,
+      type: 'ScrollView',
+      rect: { x: 20, y: 300, width: 362, height: 300 },
+    },
+  ]);
+  assert.equal(scrollUntilContainer(option20, screen), byRef(screen, '@sheet-list'));
+});
+
+test('with no list able to take the drag, the last list and its 0 px refusal stand', () => {
+  const screen = nativeTabsScreen(TABS_SCREEN);
+  assert.equal(scrollUntilContainer(option20, screen), byRef(screen, '@row'));
+  assert.equal(scrollUntilBand(option20, screen)!.height, 0);
+});
