@@ -1,0 +1,179 @@
+// AI-78: on iOS an accessible Pressable around a TextInput (the Test App's Input Libraries row 2, a form
+// library's Controller field) hides the input from the native capture. A presence Wait on the input's own
+// testID counts the one native `<id>-pressable` wrapper whose React view holds exactly that input, and stores
+// the wrapper's id so a saved block replays against the native capture.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { parsePlan } from '../../../dist/qa/plan.js';
+import { join } from '../../../dist/qa/screen.js';
+import type {
+  DigestEntry,
+  NativeNode,
+  ReactHostObservation,
+  Screen,
+} from '../../../dist/qa/screen.js';
+import { wrapperPresence } from '../../../dist/qa/resolve.js';
+import { WRAPPER_PRESENT_REASON, runPlan } from '../../../dist/qa/walker.js';
+import { scriptedJudge, walker } from './judgment-fixtures.ts';
+
+const ID = 'custom-pressable';
+const WRAP = `${ID}-pressable`;
+const quoted = { quoted: ID, phrase: ID };
+
+const INPUT: ReactHostObservation = {
+  testID: ID,
+  role: null,
+  roleSource: 'none',
+  capabilities: { fill: true },
+};
+const OTHER_INPUT: ReactHostObservation = { ...INPUT, testID: 'custom-other' };
+
+interface Shape {
+  // The wrapper's React entry lists these input hosts (default: the field's own host only).
+  entryInputs?: number[];
+  // Extra React hosts after the wrapper (0) and the field (1).
+  hosts?: ReactHostObservation[];
+  // A second native element carrying the wrapper id.
+  secondWrapper?: boolean;
+  // The field is also a native text input (the ordinary visible-id path).
+  nativeInput?: boolean;
+  reactComplete?: boolean;
+  // The wrapper's frame lies below the window.
+  wrapperY?: number;
+}
+
+// An ordinary capture: no typography, as a real one without platform presence reports it.
+function capture(shape: Shape = {}): Screen {
+  const nodes: NativeNode[] = [
+    { ref: '@app', type: 'Application', rect: { x: 0, y: 0, width: 400, height: 800 } },
+    { ref: '@win', type: 'Window', parentIndex: 0, rect: { x: 0, y: 0, width: 400, height: 800 } },
+    {
+      ref: '@wrap',
+      type: 'Other',
+      identifier: WRAP,
+      label: 'Street',
+      parentIndex: 1,
+      hittable: true,
+      rect: { x: 20, y: shape.wrapperY ?? 200, width: 360, height: 50 },
+    },
+  ];
+  if (shape.secondWrapper)
+    nodes.push({ ...nodes[2], ref: '@wrap2', rect: { x: 20, y: 400, width: 360, height: 50 } });
+  if (shape.nativeInput)
+    nodes.push({
+      ref: '@field',
+      type: 'TextField',
+      identifier: ID,
+      parentIndex: 2,
+      hittable: true,
+      rect: { x: 28, y: (shape.wrapperY ?? 200) + 8, width: 340, height: 34 },
+    });
+  const digest = [
+    {
+      role: 'button',
+      testID: WRAP,
+      capabilities: { press: true, fill: false },
+      hostIndex: 0,
+      inputHostIndices: shape.entryInputs ?? [1],
+    },
+    {
+      role: 'textinput',
+      testID: ID,
+      placeholder: ID,
+      hostIndex: 1,
+      inputHostIndices: [1],
+      capabilities: { fill: true, press: false },
+    },
+  ] as unknown as DigestEntry[];
+  return join(
+    nodes,
+    digest,
+    'app',
+    { native: 'complete', react: 'complete' },
+    {
+      complete: shape.reactComplete ?? true,
+      hosts: [
+        { testID: WRAP, role: 'button', roleSource: 'role', capabilities: { press: true } },
+        { ...INPUT },
+        ...(shape.hosts ?? []),
+      ],
+    },
+  );
+}
+
+const PLAN = `## QA\n\n### Wrapped field\n\n1. Wait for "${ID}"\n`;
+
+async function waitRun(screen: Screen, plan = PLAN, platform: 'ios' | 'android' = 'ios') {
+  const judge = scriptedJudge(() => assert.fail('a quoted Wait must not call Jev'));
+  const f = walker([screen], judge);
+  f.deps.platform = platform;
+  const result = await runPlan(parsePlan(plan).blocks!, f.deps);
+  // The walk's own steps keep the stored selector and reason; the streamed rows are value-free.
+  return { result, rows: result.steps, actions: f.actions };
+}
+
+test('the field inside its one pressable wrapper is present by its own testID', async () => {
+  const screen = capture();
+  assert.equal(wrapperPresence(quoted, screen)?.ref, '@wrap');
+  const { result, rows, actions } = await waitRun(screen);
+  assert.equal(result.verdict, 'PASS', JSON.stringify(result.failure));
+  const row = rows.find((r) => r.kind === 'step' && r.outcome === 'pass');
+  assert.deepEqual(row?.selector, { id: WRAP });
+  assert.equal(row?.reason, WRAPPER_PRESENT_REASON);
+  assert.deepEqual(actions, []);
+});
+
+test('the field in its wrapper counts in the "to appear" presence form too', async () => {
+  const { result } = await waitRun(capture(), PLAN.replace(`"${ID}"`, `"${ID}" to appear`));
+  assert.equal(result.verdict, 'PASS', JSON.stringify(result.failure));
+});
+
+test('a native field keeps its own id and never the wrapper', async () => {
+  const screen = capture({ nativeInput: true });
+  assert.equal(wrapperPresence(quoted, screen), undefined);
+  const { result, rows } = await waitRun(screen);
+  assert.equal(result.verdict, 'PASS', JSON.stringify(result.failure));
+  const row = rows.find((r) => r.kind === 'step' && r.outcome === 'pass');
+  assert.deepEqual(row?.selector, { id: ID });
+  assert.notEqual(row?.reason, WRAPPER_PRESENT_REASON);
+});
+
+for (const [name, shape] of [
+  ['the wrapper holds a second input', { entryInputs: [1, 2], hosts: [OTHER_INPUT] }],
+  ['the wrapper entry names another input', { entryInputs: [2], hosts: [OTHER_INPUT] }],
+  ['two wrappers carry the wrapper id', { secondWrapper: true }],
+  ['React saw only part of the screen', { reactComplete: false }],
+  ['the wrapper lies below the window', { wrapperY: 900 }],
+] as Array<[string, Shape]>) {
+  test(`no wrapper stands in when ${name}`, () => {
+    assert.equal(wrapperPresence(quoted, capture(shape)), undefined);
+  });
+}
+
+test('a Wait whose wrapper holds a second input keeps failing as before', async () => {
+  const { result, rows } = await waitRun(capture({ entryInputs: [1, 2], hosts: [OTHER_INPUT] }));
+  assert.equal(result.verdict, 'FAIL');
+  assert.match(result.failure?.seen ?? '', /^TARGET_REACT_ONLY: "custom-pressable"/);
+  assert.ok(!rows.some((r) => r.reason === WRAPPER_PRESENT_REASON));
+});
+
+test('an Android Wait never resolves through the wrapper', async () => {
+  const { result, rows } = await waitRun(capture(), PLAN, 'android');
+  assert.equal(result.verdict, 'FAIL');
+  assert.ok(!rows.some((r) => r.reason === WRAPPER_PRESENT_REASON));
+});
+
+test('a stored id or an exact text never resolves through the wrapper', () => {
+  const screen = capture();
+  assert.equal(wrapperPresence({ ...quoted, exact: 'id' }, screen), undefined);
+  assert.equal(wrapperPresence({ ...quoted, exact: 'text' }, screen), undefined);
+});
+
+test('the wrapper itself is present by its own id on the ordinary path', async () => {
+  assert.equal(wrapperPresence({ quoted: WRAP, phrase: WRAP }, capture()), undefined);
+  const { result, rows } = await waitRun(capture(), PLAN.replace(`"${ID}"`, `"${WRAP}"`));
+  assert.equal(result.verdict, 'PASS', JSON.stringify(result.failure));
+  const row = rows.find((r) => r.kind === 'step' && r.outcome === 'pass');
+  assert.deepEqual(row?.selector, { id: WRAP });
+  assert.notEqual(row?.reason, WRAPPER_PRESENT_REASON);
+});

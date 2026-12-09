@@ -133,6 +133,7 @@ import {
   hiddenInPlaceElement,
   hiddenInputGap,
   hiddenInputPresence,
+  wrapperPresence,
   reactOnlyMiss,
   reactOnlyTarget,
   reactOnlyTimeout,
@@ -2883,7 +2884,13 @@ async function walkBlockScoped(
     return async (
       observation: Observation,
       initial?: ScreenDecision,
-    ): Promise<{ observation: Observation; found: boolean; unsure?: boolean; hidden?: true }> => {
+    ): Promise<{
+      observation: Observation;
+      found: boolean;
+      unsure?: boolean;
+      hidden?: true;
+      wrapper?: Element;
+    }> => {
       let decision = initial;
       while (deps.now() < deadline) {
         checkObservation?.(observation.screen);
@@ -2937,6 +2944,11 @@ async function walkBlockScoped(
             hiddenInputPresence(target, observation.screen, observation.overlayHits)
           )
             return { observation, found: true, hidden: true };
+          const wrapper =
+            evidence !== 'pass' && deps.platform === 'ios' && presenceWait(item)
+              ? wrapperPresence(target, observation.screen, observation.overlayHits)
+              : undefined;
+          if (wrapper) return { observation, found: true, wrapper };
           if (
             evidence !== 'pass' &&
             aggregateTargetVisible(target, observation.screen, observation.overlayHits)
@@ -4985,6 +4997,8 @@ async function walkBlockScoped(
           let unsure = false;
           // The observation that passed counted a text input hidden in place (hiddenInputPresence).
           let hiddenPresent = false;
+          // The native wrapper the passing observation counted for a React-only field (wrapperPresence).
+          let wrapperPresent: Element | undefined;
           let absent = 0;
           let observations = 0;
           let reactOnlyObservations = 0;
@@ -5008,6 +5022,7 @@ async function walkBlockScoped(
             observation = observed.observation;
             unsure = observed.unsure === true;
             hiddenPresent = observed.hidden === true;
+            wrapperPresent = observed.wrapper;
             targetPending = !observed.found && item.target.quoted !== undefined;
             observations += 1;
             if (!observed.found && reactOnlyTarget(item.target, observation.screen))
@@ -5306,7 +5321,13 @@ async function walkBlockScoped(
             // A hidden pass stores the testID it counted, so a saved block replays under the same rule.
             ...(hiddenPresent
               ? { ...stored({ id: item.target.quoted! }), reason: redact(HIDDEN_PRESENT_REASON) }
-              : targetSelector(item.target, observation)),
+              : wrapperPresent?.testID
+                ? // The wrapper's id, not the field's: a saved block replays against what the native capture shows.
+                  {
+                    ...stored({ id: wrapperPresent.testID }),
+                    reason: redact(WRAPPER_PRESENT_REASON),
+                  }
+                : targetSelector(item.target, observation)),
             outcome: 'pass',
           });
           continue items;
@@ -8312,6 +8333,10 @@ const BLOCK_START = /^starts?\s+on:/i;
 // input carrying the id, never which React input it is.
 export const HIDDEN_PRESENT_REASON =
   'present: Android reports a native text input carrying this id, not visible to the user (hidden in place)';
+
+// The fixed, value-free words of a Wait row that passed on the one native wrapper of a React-only field.
+export const WRAPPER_PRESENT_REASON =
+  'present: iOS exposes this field only through its one native wrapper, whose React view holds no other input';
 
 // The quote of a plan line written in a presence form, or undefined for every other form.
 function presenceQuote(raw: string): string | undefined {
