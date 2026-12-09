@@ -138,10 +138,11 @@ function successorVotes(
   screens: [Screen, Screen, Screen],
 ): { source: string; votes: LiteralVerdict[] } | undefined {
   if (!next) return;
-  // The press reached its screen when the target an absence check names was there before and then left.
+  // The press reached its screen when the target an absence check names was there before and then left. These
+  // reads carry no React per-host text; the vote only shows the press took effect, and the check keeps its own rule.
   if (next.kind === 'check' && next.absent) {
     const votes = screens.map((screen): LiteralVerdict => {
-      const verdict = absenceEvidence(screen, next.text).verdict;
+      const verdict = absenceEvidence(screen, next.text, undefined, 'unavailable').verdict;
       return verdict === 'absent' ? 'pass' : verdict === 'present' ? 'fail' : 'unsure';
     });
     return { source: 'absence', votes };

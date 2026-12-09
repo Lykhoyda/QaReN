@@ -8,6 +8,7 @@ import type { HostTypography } from '../../../dist/qa/host-typography.js';
 import type { Ledger, LedgerRow } from '../../../dist/qa/ledger.js';
 import { NativeSnapshotIncomplete } from '../../../dist/qa/private-input.js';
 import { absenceEvidence } from '../../../dist/qa/evidence.js';
+import { recoveredPressProven } from '../../../dist/qa/press-retry.js';
 import { readBlock, serializeBlock, storedMatches } from '../../../dist/qa/blocks.js';
 import {
   ABSENCE_SETTLE_MS,
@@ -564,4 +565,15 @@ test('a walk without React text ends unsure, and an installed release build read
   release.deps.releaseApp = true;
   const passed = await ledgerOf(PLAN, release.deps);
   assert.equal(passed.verdict, 'PASS', JSON.stringify(passed.failure));
+});
+
+test('press verification reads an absence check without React text, as its reads carry none', () => {
+  const [, check] = blocks(PLAN)[0].items;
+  const bare = (screen: Screen): Screen => ({ ...screen, reactHostEvidence: undefined });
+  assert.equal(recoveredPressProven(check, bare(homeWithPromo), bare(home), bare(home)), true);
+  assert.equal(
+    recoveredPressProven(check, bare(homeWithPromo), bare(homeWithPromo), bare(home)),
+    false,
+    'the card still there after the press proves nothing',
+  );
 });
