@@ -443,6 +443,17 @@ test('a sideways scroll-until saves with LEFT or RIGHT naming the content side a
   );
 });
 
+test('a saved scroll-until reads back only a direction that is one of the four names', () => {
+  const block = blockOf('### Chips\n1. Scroll right until "chip-e"');
+  const yaml = serialized(block, passRows(block, { [block.items[0].line]: { id: 'chip-e' } }));
+  assert.ok(!('invalid' in readBlock(yaml)));
+  for (const direction of ['[RIGHT]', 'toString', 'right'])
+    assert.ok(
+      'invalid' in readBlock(yaml.replace('direction: RIGHT', `direction: ${direction}`)),
+      direction,
+    );
+});
+
 test('the selector rule: a step without a stored identity makes the block unsavable', () => {
   const block = blockOf(literal);
   const { 10: _missing, ...rest } = literalSelectors;

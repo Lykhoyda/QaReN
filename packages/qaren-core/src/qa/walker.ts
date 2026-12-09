@@ -768,19 +768,16 @@ const SIDEWAYS_MISS = {
   'other-row': 'is no longer in the list the earlier scrolls moved',
 } as const;
 
-const sentSoFar = (sent: number): string =>
-  sent === 0
-    ? 'nothing was scrolled'
-    : `${sent === 1 ? 'one scroll was' : `${sent} scrolls were`} sent`;
-
-function listMotion(
-  motion: { moved: number; still: number; unknown: number },
+// How many sideways drags went out and on how many the list's own content moved.
+function sentSoFar(
   sent: number,
+  motion: { moved: number; still: number; unknown: number },
 ): string {
+  if (sent === 0) return 'nothing was scrolled';
   const unknown = motion.unknown ? ` (${motion.unknown} not comparable)` : '';
   return motion.moved === 0 && !motion.unknown
-    ? 'the list did not move'
-    : `the list moved on ${motion.moved} of ${sent}${unknown}`;
+    ? `the list did not move on ${sent === 1 ? 'the one scroll' : `any of ${sent} scrolls`}`
+    : `the list moved on ${motion.moved} of ${sent} scrolls${unknown}`;
 }
 export const SCROLL_NO_VISIBLE_CHANGE =
   'SCROLL_NO_VISIBLE_CHANGE: two scrolls were dispatched and the screen did not change; this is not proof that the end of the content was reached';
@@ -5727,15 +5724,17 @@ async function walkBlockScoped(
             observation = observed.observation;
             unsure = observed.unsure === true;
             targetPending = !observed.found;
-            // Sideways, a found target must also have its centre in its list's visible part, so the
-            // next line acts on it; whichever way the probe found it.
+            // Sideways, a found target must also have its centre in the visible part of the list this
+            // step drags, so the next line acts on it. One already in view outside every sideways
+            // list has nothing to place; in another list, or more than one, it has not been reached.
             if (observed.found && sideways) {
               const row = ownerNow(observation.screen);
-              const placement =
-                typeof row === 'string'
-                  ? undefined
-                  : horizontalPlacement(item.until!, observation.screen, row, sideways);
-              if (placement && !placement.placed) {
+              const placed =
+                row === 'not-in-row' ||
+                (typeof row !== 'string' &&
+                  horizontalPlacement(item.until!, observation.screen, row, sideways)?.placed ===
+                    true);
+              if (!placed) {
                 targetPending = true;
                 return false;
               }
@@ -5749,8 +5748,13 @@ async function walkBlockScoped(
           const container = sideways
             ? undefined
             : scrollUntilContainer(item.until, observation.screen);
-          const unreached = async (reason: string): Promise<WalkOutcome> =>
-            withCause(
+          // Before blaming the app: a stored selector's miss re-walks, and unresolved text or an
+          // expired capture refuses with its own cause, as the loop's end does.
+          const unreached = async (reason: string): Promise<WalkOutcome> => {
+            if (replayMiss) throw replayMiss;
+            if (unsure) throw unresolvedText(item.until!.quoted!);
+            usable(observation, item, deadline);
+            return withCause(
               judged(
                 failed(
                   item,
@@ -5766,6 +5770,7 @@ async function walkBlockScoped(
               ),
               'scroll_target_absent',
             );
+          };
           while (!found && attempts < SCROLL_ATTEMPTS && deps.now() < deadline) {
             const beforeSignature = screenSignature(observation.screen);
             if (observation.screen.front === 'dialog') throw dialogInFront(item.until.phrase);
@@ -5775,15 +5780,19 @@ async function walkBlockScoped(
               const current = ownerNow(observation.screen);
               if (typeof current === 'string')
                 return unreached(
-                  `"${item.until.phrase}" ${SIDEWAYS_MISS[current]}; ${sentSoFar(attempts)}`,
+                  `TARGET_NOT_FOUND: "${item.until.phrase}" ${SIDEWAYS_MISS[current]}; ${sentSoFar(attempts, motion)}`,
                 );
               row = current;
               owner ??= current;
               const band = horizontalScrollBand(current, observation.screen);
               scrollBands.set(item.line, band);
-              if (!band.band || scrollBandTooSmall(band.band, 'horizontal'))
+              if (
+                !band.band ||
+                band.status === 'too-small' ||
+                scrollBandTooSmall(band.band, 'horizontal')
+              )
                 return unreached(
-                  `the list holding "${item.until.phrase}" ${band.status === 'overlay-cut' ? 'is covered' : 'has no room for a sideways drag'}; ${sentSoFar(attempts)}`,
+                  `TARGET_NOT_FOUND: the list holding "${item.until.phrase}" ${band.status === 'overlay-cut' ? 'is covered' : 'has no room for a sideways drag'}; ${sentSoFar(attempts, motion)}`,
                 );
               const placement = horizontalPlacement(
                 item.until,
@@ -5870,7 +5879,7 @@ async function walkBlockScoped(
           }
           return unreached(
             sideways
-              ? `"${item.until.phrase}" did not come into view after ${attempts} sideways scrolls; ${attempts ? listMotion(motion, attempts) : sentSoFar(0)}`
+              ? `TARGET_NOT_FOUND: "${item.until.phrase}" did not come into view after ${attempts} sideways scrolls; ${sentSoFar(attempts, motion)}`
               : `"${item.until.phrase}" did not come into view after ${SCROLL_ATTEMPTS} scrolls`,
           );
         }

@@ -4,12 +4,14 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { join, type NativeNode, type Screen } from '../../../dist/qa/screen.js';
 import { parsePlan } from '../../../dist/qa/plan.js';
-import { runPlan } from '../../../dist/qa/walker.js';
+import { runPlan, walkBlock } from '../../../dist/qa/walker.js';
 import {
   horizontalPlacement,
+  horizontalScrollBand,
   horizontalScrollOwner,
   sameScrollOwner,
 } from '../../../dist/qa/resolve.js';
+import { horizontalMotion } from '../../../dist/qa/scroll-motion.js';
 import { scriptedJudge, walker } from './judgment-fixtures.ts';
 
 const WIDTH = 402;
@@ -21,7 +23,16 @@ const GAP = 8;
 
 // The chip row screen: a vertical page holding one or two sideways rows of chips; `offset` is how
 // far the first row's content has moved left.
-function chipScreen(offset: number, options: { rows?: number; sideways?: boolean } = {}): Screen {
+function chipScreen(
+  offset: number,
+  options: {
+    rows?: number;
+    sideways?: boolean;
+    native?: 'complete' | 'incomplete';
+    // Chips that appear in the second row, beside its own.
+    secondRow?: string[];
+  } = {},
+): Screen {
   const nodes: NativeNode[] = [
     {
       ref: '@app',
@@ -82,11 +93,27 @@ function chipScreen(offset: number, options: { rows?: number; sideways?: boolean
         rect: { x, y: y + 8, width, height: 33 },
       });
     }
+    if (r === 1)
+      for (const id of options.secondRow ?? [])
+        nodes.push({
+          ref: `@${id}`,
+          index: nodes.length,
+          parentIndex: rowIndex,
+          type: 'Button',
+          identifier: id,
+          label: id,
+          hittable: true,
+          rect: { x: 120, y: y + 8, width: CHIP_WIDTH, height: 33 },
+        });
   }
-  return join(nodes, [], 'app', { native: 'complete', react: 'complete' });
+  return join(nodes, [], 'app', { native: options.native ?? 'complete', react: 'complete' });
 }
 
-function chipWalker(move: (direction: string, distance?: number) => number, rows = 1) {
+function chipWalker(
+  move: (direction: string, distance?: number) => number,
+  rows = 1,
+  later: (offset: number, drags: number) => Screen = (offset) => chipScreen(offset, { rows }),
+) {
   let offset = 0;
   const f = walker(
     [],
@@ -98,7 +125,7 @@ function chipWalker(move: (direction: string, distance?: number) => number, rows
     within?: unknown;
     endAtRest?: boolean;
   }[] = [];
-  f.deps.captureScreen = async () => chipScreen(offset, { rows });
+  f.deps.captureScreen = async () => later(offset, drags.length);
   f.deps.scroll = async (direction, _context, distance, within, endAtRest) => {
     drags.push({ direction, distance, within, endAtRest });
     f.actions.push(`scroll ${direction}`);
@@ -147,6 +174,20 @@ test('owners refuse rather than guess: no sideways row, or two rows for an absen
   assert.equal(horizontalScrollOwner(target('Chip row'), chipScreen(0)), 'not-in-row');
 });
 
+// The trimmed band for the full-width row: 24 points from each side edge of the screen.
+const ROW_BAND = { x: 24, y: 199, width: 354, height: 49 };
+
+function reasonOf(result: unknown): string {
+  return JSON.stringify(result);
+}
+
+function assertAbsent(result: { verdict: string }, reason: RegExp) {
+  assert.equal(result.verdict, 'FAIL', JSON.stringify(result));
+  const text = reasonOf(result);
+  assert.match(text, /"cause":"scroll_target_absent"/);
+  assert.match(text, reason);
+}
+
 test('Scroll right until places the chip inside its row with one in-row drag, then Tap acts on it', async () => {
   const { f, drags } = chipWalker((direction, distance) =>
     direction === 'right' ? (distance ?? 150) : -(distance ?? 150),
@@ -161,7 +202,7 @@ test('Scroll right until places the chip inside its row with one in-row drag, th
   const [drag] = drags;
   assert.equal(drag.endAtRest, true);
   assert.equal(drag.distance, 8 + 4 * (CHIP_WIDTH + GAP) + CHIP_WIDTH / 2 - WIDTH / 2);
-  assert.deepEqual(drag.within, ROW);
+  assert.deepEqual(drag.within, ROW_BAND);
 });
 
 test('Swipe left until is the same step: the content comes from the right', async () => {
@@ -173,43 +214,265 @@ test('Swipe left until is the same step: the content comes from the right', asyn
   assert.deepEqual(f.actions, ['scroll right']);
 });
 
-test('a target that never arrives stops after six in-row drags and says the list did not move', async () => {
+test('a target that never arrives fails after six in-row drags and says the list did not move', async () => {
   const { f, drags } = chipWalker(() => 0);
   const result = await runPlan(parsePlan('1. Scroll right until "chip-z"').blocks!, f.deps);
-  assert.notEqual(result.verdict, 'PASS');
-  const text = JSON.stringify(result);
-  assert.match(text, /"cause":"scroll_target_absent"/);
-  assert.match(text, /did not come into view after 6 sideways scrolls; the list did not move/);
+  assertAbsent(
+    result,
+    /TARGET_NOT_FOUND: \\"chip-z\\" did not come into view after 6 sideways scrolls; the list did not move on any of 6 scrolls/,
+  );
   assert.equal(drags.length, 6);
-  for (const drag of drags) assert.deepEqual(drag.within, ROW);
+  for (const drag of drags) assert.deepEqual(drag.within, ROW_BAND);
 });
 
 test('a moving list that never shows the target reports how many drags moved it', async () => {
   const { f, drags } = chipWalker((direction) => (direction === 'right' ? 40 : -40));
   const result = await runPlan(parsePlan('1. Scroll right until "chip-z"').blocks!, f.deps);
-  assert.notEqual(result.verdict, 'PASS');
-  assert.match(JSON.stringify(result), /the list moved on 6 of 6/);
+  assertAbsent(result, /the list moved on 6 of 6 scrolls/);
   assert.equal(drags.length, 6);
 });
 
-test('with no sideways list on screen the step refuses before any drag', async () => {
+test('with no sideways list on screen the step fails before any drag', async () => {
   const f = walker(
     [chipScreen(0, { sideways: false })],
     scriptedJudge(() => assert.fail('quoted lines need no model')),
   );
   const result = await runPlan(parsePlan('1. Scroll right until "chip-z"').blocks!, f.deps);
-  assert.notEqual(result.verdict, 'PASS');
-  assert.match(
-    JSON.stringify(result),
-    /"chip-z\\" is not on screen, and no list on screen scrolls sideways; nothing was scrolled/,
+  assertAbsent(
+    result,
+    /TARGET_NOT_FOUND: \\"chip-z\\" is not on screen, and no list on screen scrolls sideways; nothing was scrolled/,
   );
   assert.deepEqual(f.actions, []);
 });
 
-test('two sideways lists and an absent target refuse before any drag', async () => {
+test('two sideways lists and an absent target fail before any drag', async () => {
   const { f } = chipWalker(() => 0, 2);
   const result = await runPlan(parsePlan('1. Scroll right until "chip-z"').blocks!, f.deps);
-  assert.notEqual(result.verdict, 'PASS');
-  assert.match(JSON.stringify(result), /could be in more than one list that scrolls sideways/);
+  assertAbsent(
+    result,
+    /TARGET_NOT_FOUND: \\"chip-z\\" could be in more than one list that scrolls sideways; nothing was scrolled/,
+  );
   assert.deepEqual(f.actions, []);
+});
+
+test('a target that appears in another sideways list after a drag is not a pass', async () => {
+  const { f, drags } = chipWalker(
+    () => 40,
+    1,
+    (offset, sent) =>
+      sent ? chipScreen(offset, { rows: 2, secondRow: ['chip-z'] }) : chipScreen(offset),
+  );
+  const result = await runPlan(parsePlan('1. Scroll right until "chip-z"').blocks!, f.deps);
+  assertAbsent(
+    result,
+    /TARGET_NOT_FOUND: \\"chip-z\\" is no longer in the list the earlier scrolls moved; the list moved on 0 of 1 scrolls \(1 not comparable\)/,
+  );
+  assert.equal(drags.length, 1);
+});
+
+test('a target already in view outside every sideways list passes without a drag', async () => {
+  const { f, drags } = chipWalker(() => 0);
+  const result = await runPlan(parsePlan('1. Scroll right until "Chip row"').blocks!, f.deps);
+  assert.equal(result.verdict, 'PASS', JSON.stringify(result));
+  assert.equal(drags.length, 0);
+});
+
+test('an incomplete capture refuses with its own cause instead of failing the step', async () => {
+  const f = walker(
+    [chipScreen(0, { sideways: false, native: 'incomplete' })],
+    scriptedJudge(() => assert.fail('quoted lines need no model')),
+  );
+  const result = await runPlan(parsePlan('1. Scroll right until "chip-z"').blocks!, f.deps);
+  assert.notEqual(result.verdict, 'PASS');
+  assert.match(reasonOf(result), /SCREEN_EVIDENCE_INCOMPLETE/);
+  assert.doesNotMatch(reasonOf(result), /scroll_target_absent/);
+  assert.deepEqual(f.actions, []);
+});
+
+test('a stored ID missing before the first sideways drag keeps its replay miss, so the line re-walks', async () => {
+  const block = parsePlan('1. Scroll right until "chip-z"').blocks![0];
+  block.items[0] = {
+    ...block.items[0],
+    until: { quoted: 'chip-z', phrase: 'chip-z', exact: 'id' },
+  } as (typeof block.items)[0];
+  const f = walker(
+    [chipScreen(0, { sideways: false })],
+    scriptedJudge(() => assert.fail('exact replay cannot ask Jev')),
+  );
+  await assert.rejects(
+    walkBlock(block, f.deps, 0, [], undefined, undefined, { mode: 'replay' }),
+    /REPLAY_SELECTOR: 0 identities match the stored id "chip-z"/,
+  );
+  assert.deepEqual(f.actions, []);
+});
+
+// A screen made of the app, its window and a full-screen page of `pageType`, then `nodes`, whose
+// indexes and parents are given relative to the page (0 is the page).
+function pageScreen(
+  pageType: string,
+  nodes: (Omit<NativeNode, 'index' | 'parentIndex' | 'ref'> & { id: string; parent?: number })[],
+): Screen {
+  const all: NativeNode[] = [
+    {
+      ref: '@app',
+      index: 0,
+      type: 'Application',
+      rect: { x: 0, y: 0, width: WIDTH, height: HEIGHT },
+    },
+    {
+      ref: '@win',
+      index: 1,
+      parentIndex: 0,
+      type: 'Window',
+      rect: { x: 0, y: 0, width: WIDTH, height: HEIGHT },
+    },
+    {
+      ref: '@page',
+      index: 2,
+      parentIndex: 1,
+      type: pageType,
+      rect: { x: 0, y: 0, width: WIDTH, height: HEIGHT },
+    },
+  ];
+  for (const { id, parent, ...node } of nodes)
+    all.push({
+      ...node,
+      ref: `@${id}`,
+      index: all.length,
+      parentIndex: 2 + (parent ?? 0),
+      identifier: id,
+    });
+  return join(all, [], 'app', { native: 'complete', react: 'complete' });
+}
+
+const chips = (parent: number, y: number, from = 8) =>
+  CHIPS.map((name, i) => ({
+    id: `c${parent}-${name}`,
+    parent,
+    type: 'android.widget.Button',
+    hittable: true,
+    rect: { x: from + i * (CHIP_WIDTH + GAP), y, width: CHIP_WIDTH, height: 33 },
+  }));
+
+test('an Android vertical page with an over-wide child is not a sideways list', () => {
+  const screen = pageScreen('android.widget.ScrollView', [
+    {
+      id: 'banner',
+      type: 'android.widget.ImageView',
+      rect: { x: 0, y: 300, width: 600, height: 120 },
+    },
+  ]);
+  assert.equal(horizontalScrollOwner(target('chip-z'), screen), 'no-row');
+});
+
+test('an Android sideways list is one by its type, even when every captured child fits', () => {
+  const screen = pageScreen('android.widget.ScrollView', [
+    {
+      id: 'carousel',
+      type: 'android.widget.HorizontalScrollView',
+      rect: { ...ROW },
+    },
+    {
+      id: 'only-chip',
+      parent: 1,
+      type: 'android.widget.Button',
+      hittable: true,
+      rect: { x: 8, y: 207, width: 101, height: 33 },
+    },
+  ]);
+  const owner = horizontalScrollOwner(target('chip-z'), screen);
+  assert.ok(typeof owner !== 'string', String(owner));
+  assert.equal(owner.testID, 'carousel');
+});
+
+test('two lists sharing a testID at different heights are not the same list', () => {
+  const screen = pageScreen('ScrollView', [
+    { id: 'chip-row', type: 'ScrollView', rect: { ...ROW } },
+    ...chips(1, 207),
+    { id: 'chip-row', type: 'ScrollView', rect: { ...ROW, y: 360 } },
+    ...chips(7, 368),
+  ]);
+  const rows = screen.elements.filter((element) => element.testID === 'chip-row');
+  assert.equal(rows.length, 2);
+  assert.equal(sameScrollOwner(rows[0], rows[1], screen), false);
+  assert.equal(sameScrollOwner(rows[0], rows[0], screen), true);
+});
+
+test('a drag for an outer sideways list leaves out the nested sideways list inside it', () => {
+  const screen = pageScreen('ScrollView', [
+    { id: 'outer', type: 'ScrollView', rect: { x: 0, y: 199, width: WIDTH, height: 140 } },
+    {
+      id: 'inner',
+      parent: 1,
+      type: 'ScrollView',
+      rect: { x: 0, y: 199, width: WIDTH, height: 60 },
+    },
+    ...chips(2, 207),
+    ...chips(1, 290),
+  ]);
+  const outer = screen.elements.find((element) => element.testID === 'outer')!;
+  const receipt = horizontalScrollBand(outer, screen);
+  assert.equal(receipt.status, 'overlay-cut');
+  const band = receipt.band!;
+  assert.ok(band.y >= 199 + 60 + 4, JSON.stringify(band));
+  assert.equal(band.x, 24);
+  assert.equal(band.width, WIDTH - 48);
+});
+
+test('a narrow cover at the row end leaves a drag band beside it', () => {
+  const screen = pageScreen('ScrollView', [
+    { id: 'row', type: 'ScrollView', rect: { ...ROW } },
+    ...chips(1, 207),
+    {
+      id: 'more',
+      type: 'Button',
+      hittable: true,
+      rect: { x: WIDTH - 42, y: ROW.y, width: 42, height: ROW.height },
+    },
+  ]);
+  const row = screen.elements.find((element) => element.testID === 'row')!;
+  const receipt = horizontalScrollBand(row, screen);
+  assert.equal(receipt.status, 'overlay-cut');
+  assert.deepEqual(receipt.band, {
+    x: 24,
+    y: ROW.y,
+    width: WIDTH - 42 - 4 - 24,
+    height: ROW.height,
+  });
+});
+
+test('a row too narrow for a drag after the edge insets fails before any drag', async () => {
+  const narrow = pageScreen('ScrollView', [
+    { id: 'row', type: 'ScrollView', rect: { x: 0, y: 199, width: 60, height: 49 } },
+    ...chips(1, 207),
+  ]);
+  const f = walker(
+    [narrow],
+    scriptedJudge(() => assert.fail('quoted lines need no model')),
+  );
+  const result = await runPlan(parsePlan('1. Scroll right until "chip-z"').blocks!, f.deps);
+  assertAbsent(
+    result,
+    /TARGET_NOT_FOUND: the list holding \\"chip-z\\" has no room for a sideways drag; nothing was scrolled/,
+  );
+  assert.deepEqual(f.actions, []);
+});
+
+test('list motion is measured inside the list: moving the whole row with its chips is not motion', () => {
+  const before = chipScreen(0);
+  const shifted = pageScreen('ScrollView', [
+    { id: 'chip-row-0', type: 'ScrollView', rect: { ...ROW, x: 20 } },
+    ...CHIPS.map((name, i) => ({
+      id: `chip-${name}`,
+      parent: 1,
+      type: 'Button',
+      label: name.toUpperCase(),
+      hittable: true,
+      rect: { x: 28 + i * (CHIP_WIDTH + GAP), y: ROW.y + 8, width: CHIP_WIDTH, height: 33 },
+    })),
+  ]);
+  const row = (screen: Screen) => screen.elements.find((e) => e.testID === 'chip-row-0')!;
+  assert.equal(horizontalMotion(row(before), row(shifted), before, shifted), 'still');
+  const scrolled = chipScreen(40);
+  assert.equal(horizontalMotion(row(before), row(scrolled), before, scrolled), 'moved');
 });

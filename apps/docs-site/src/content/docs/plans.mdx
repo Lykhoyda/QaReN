@@ -56,6 +56,7 @@ copy; see the [saved-block contract](https://github.com/Lykhoyda/QaReN/blob/deve
 | Fill     | type, enter, input, write, fill in                                      | `Type "Buy milk" into "task-input"`  |
 | Fill     | the same verbs, target first                                            | `Fill "task-input" with "Buy milk"`  |
 | Scroll   | scroll, scroll down, scroll up, optionally `until` a target             | `Scroll down until "Settings"`       |
+| Scroll   | scroll left, scroll right, swipe left, swipe right, always `until` a target | `Scroll right until "chip-e"`    |
 | Wait     | wait for, wait until, optionally ending `to appear` or `is visible`, then optionally `within N s` | `Wait for "Welcome" to appear within 8 s` |
 | Back     | back, go back, navigate back, press back, tap back button               | `Go back`                            |
 | Dialog   | accept, allow, dismiss, deny, decline, cancel with dialog, prompt, alert or permission | `Accept the permission dialog` |
@@ -64,6 +65,12 @@ copy; see the [saved-block contract](https://github.com/Lykhoyda/QaReN/blob/deve
 
 For plain-scroll no-op results and when to use `Scroll down until "Settings"`, see the
 [plain scroll contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#occluded-taps-and-focus).
+
+A sideways step reaches content in a list that scrolls sideways, such as a row of chips or a
+carousel. `Scroll` names the side the content comes from and `Swipe` names the finger, so
+`Swipe left until "chip-e"` is the same step as `Scroll right until "chip-e"`. A sideways step
+without an until target is refused. For how QaReN picks the list, places the target and reports a
+target it cannot reach, see the same contract.
 
 A Wait waits up to 15 s for a quoted target and up to 65 s for a described one.
 `within N s` or `within N ms` at the end of the line shortens that limit for the step; a

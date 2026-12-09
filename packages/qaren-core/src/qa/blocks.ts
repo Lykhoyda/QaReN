@@ -371,7 +371,10 @@ function storedStep(
   if (swipe?.direction === 'DOWN') return { raw, kind: 'scroll', direction: 'up' };
   const until = only(map(first, 'scrollUntilVisible'), ['element', 'direction']);
   const untilSelector = selectorFrom(until?.element);
-  const untilDirection = UNTIL_DIRECTIONS[until?.direction as keyof typeof UNTIL_DIRECTIONS];
+  const untilDirection =
+    typeof until?.direction === 'string' && Object.hasOwn(UNTIL_DIRECTIONS, until.direction)
+      ? UNTIL_DIRECTIONS[until.direction as keyof typeof UNTIL_DIRECTIONS]
+      : undefined;
   if (untilSelector && untilDirection)
     return {
       raw,

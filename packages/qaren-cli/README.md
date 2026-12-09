@@ -2003,19 +2003,21 @@ QaReN drags only the list that holds the target: the nearest scroll container
 whose own content runs past its left or right edge and not past its top or
 bottom, or on Android a `HorizontalScrollView` or `ViewPager`. While the target
 is not in the tree, it drags the only such list on screen. Each drag runs along
-the middle of that list's visible part, clear of front overlays, the keyboard
-and 24 points from each side edge of the screen, so it does not start the
-system Back gesture or move the page behind the list. When the target is in the
-tree but outside the list's visible part, the drag is sized to bring its centre
-to the list's middle. The step passes only once the target's centre lies inside
-the list's visible part, so a following `Tap "<target>"` acts on a current
-observation. After six drags it fails with `TARGET_NOT_FOUND`, cause
-`scroll_target_absent`, and a reason that says on how many drags the list's own
-content moved, or that the list did not move. It fails the same way, after the
-drags already sent, when no sideways list is on screen, when the target could
-be in more than one, when the target is in no sideways list, when a later
-capture finds it in a different list, or when the list is covered or too narrow
-for a drag. A saved block stores the step as `scrollUntilVisible` with
+the widest part of that list's visible area that is clear of front overlays,
+lists nested inside it that scroll sideways, the keyboard, and 24 points from
+each side edge of the screen, so it does not start the system Back gesture or
+move the page behind the list. When the target is in the tree but outside the
+list's visible part, the drag is sized to bring its centre to the list's middle.
+The step passes only once the target's centre lies inside the visible part of
+the list the step drags, so a following `Tap "<target>"` acts on a current
+observation; a target already in view outside every sideways list passes
+without a drag. After six drags the step fails (exit 1) with a reason that
+starts `TARGET_NOT_FOUND:`, cause `scroll_target_absent`, and says on how many
+drags the list's own content moved, or that the list did not move. It fails the
+same way, after the drags already sent, when no sideways list is on screen, when
+the target could be in more than one, when the target is in the tree but in no
+sideways list, when a later capture finds it in a different list, or when the
+list is covered or too narrow for a drag. A saved block stores the step as `scrollUntilVisible` with
 direction `LEFT` or `RIGHT`, the side the content comes from.
 
 While it serves commands, the iOS runner contains XCTest UI automation issues,
