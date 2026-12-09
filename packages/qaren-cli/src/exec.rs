@@ -1226,6 +1226,9 @@ pub struct MockRunner {
     // How long one loopback connect takes on the scripted clock.
     pub connect_takes_ms: u64,
     script: VecDeque<MockExpectation>,
+    // Spawn_group logs hold only the withheld line, as in a run with runtime inputs; the
+    // recording-started marker still follows the scripted output.
+    pub withhold_logs: bool,
     // Shared with scripted children that exit at a clock time.
     now_ms: Arc<AtomicU64>,
 }
@@ -1256,6 +1259,7 @@ impl MockRunner {
             refusing_ports: Vec::new(),
             connect_takes_ms: 0,
             script: VecDeque::new(),
+            withhold_logs: false,
             now_ms: Arc::new(AtomicU64::new(1_770_000_000_000)),
         }
     }
@@ -1520,13 +1524,15 @@ impl Runner for MockRunner {
         match self.next_for(spec).result {
             MockResult::Spawn(result, log_content) => {
                 if let Some(content) = log_content {
-                    let _ = std::fs::write(log_path, &content);
-                    // As the drain does: the marker follows the scripted line, not the log file.
+                    let logged = if self.withhold_logs {
+                        "[private output withheld]\n"
+                    } else {
+                        content.as_str()
+                    };
+                    let _ = std::fs::write(log_path, logged);
+                    // As the drain does: the marker follows the child's output, not the log file.
                     if let Some(marker) = &spec.recording_started {
-                        if content
-                            .lines()
-                            .any(|line| line.trim() == log::RECORDING_STARTED)
-                        {
+                        if content.contains(log::RECORDING_STARTED) {
                             let _ = std::fs::write(marker, "1\n");
                         }
                     }

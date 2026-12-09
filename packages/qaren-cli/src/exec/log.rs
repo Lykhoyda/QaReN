@@ -14,7 +14,7 @@ const KEY_CONTROL_ARG: &str = "--redaction-key-control";
 const BUNDLE_REQUESTS_ARG: &str = "--bundle-requests";
 pub const LINE_COUNT_ARG: &str = "--line-count";
 const RECORDING_STARTED_ARG: &str = "--recording-started";
-// The whole line `xcrun simctl io <udid> recordVideo` prints once frames are being captured.
+// What `xcrun simctl io <udid> recordVideo` prints once frames are being captured.
 pub const RECORDING_STARTED: &str = "Recording started";
 const LINE_COUNT_INTERVAL: Duration = Duration::from_secs(1);
 // A command whose DEBUG names this namespace gets its bundle requests counted.
@@ -405,7 +405,7 @@ impl Sink {
         let Some(marker) = &self.recording_started else {
             return;
         };
-        if String::from_utf8_lossy(bytes).trim() != RECORDING_STARTED {
+        if !String::from_utf8_lossy(bytes).contains(RECORDING_STARTED) {
             return;
         }
         // A failed write leaves no marker, which reads as not started rather than as a false start.

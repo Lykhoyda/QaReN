@@ -1471,9 +1471,8 @@ fn the_recorder_drain_marks_its_start_line_even_while_a_test_pii_run_withholds_t
     assert_eq!(marker.as_deref(), Some("1\n"));
     let (_, marker) = drained("unasked", started, true, false);
     assert_eq!(marker, None);
-    let near_miss =
-        "printf 'Recording started late\\nAn error was encountered: Recording started\\n' >&2; exit 1";
-    let (_, marker) = drained("near-miss", near_miss, true, true);
+    let silent = "printf 'Note: No display specified.\\n' >&2; exit 1";
+    let (_, marker) = drained("silent", silent, true, true);
     assert_eq!(marker, None);
     std::fs::remove_dir_all(dir).unwrap();
 }

@@ -344,6 +344,39 @@ fn recorder_spawns(mock: &MockRunner) -> Vec<&qaren::exec::CmdSpec> {
 }
 
 #[test]
+fn ios_start_reads_the_drain_marker_while_runtime_inputs_withhold_the_recorder_log() {
+    let (root, mut record) = walking_record();
+    let mut mock = MockRunner::new();
+    mock.withhold_logs = true;
+    mock.expect_spawn_with_log(
+        "recordVideo",
+        Spawned {
+            pid: 7100,
+            pgid: 7100,
+        },
+        "Recording started\n",
+    );
+    script_identity(&mut mock);
+
+    record::start(
+        &mut mock,
+        &mut record,
+        &root,
+        record::RecordTarget::Ios("U"),
+    )
+    .unwrap();
+
+    let logs = RunRecord::run_dir(&root, &record.run_id).join("logs");
+    assert_eq!(
+        std::fs::read_to_string(logs.join("recorder.log")).unwrap(),
+        "[private output withheld]\n"
+    );
+    assert!(logs.join("recorder-1.started").is_file());
+    assert_eq!(recorder_spawns(&mock).len(), 1);
+    assert_eq!(mock.remaining(), 0);
+}
+
+#[test]
 fn ios_start_without_recording_started_retries_once_then_is_unavailable_and_the_run_continues() {
     let (root, mut record) = walking_record();
     let mut mock = MockRunner::new();
