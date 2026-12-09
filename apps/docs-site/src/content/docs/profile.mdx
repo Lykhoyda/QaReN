@@ -1,0 +1,121 @@
+---
+title: Teach QaReN your app
+description: The optional project profile, the discover skill that drafts it, and project playbooks.
+---
+
+A QA session normally starts from nothing: your agent reads the app's source, asks you
+for input names and drafts a plan. A project profile keeps what it learned. It is one
+Markdown file in your app, `.qaren/QA.md`, that you review and that later sessions read
+before they plan. The profile is optional, and QaReN works without it.
+
+## What the profile holds
+
+The profile has a fixed title and seven headings, in this order. A heading with nothing
+to say holds `None.`
+
+| Heading                    | What it holds                                                                                              |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| Journeys worth testing     | Each journey as user actions: where it starts, the route, where it ends, and which control on it writes.   |
+| Test data                  | The names of the inputs a plan needs and who supplies them. Never a value.                                 |
+| Writes never to run        | Presses QaReN must never make while testing this app, such as a payment or a message to a real person.     |
+| Known screens on the path  | Screens that can appear on the way, how to recognise each one and how to leave it.                         |
+| Edge cases that matter     | Cases worth covering in this app, and why.                                                                 |
+| Lessons                    | Facts about the app that earlier QA found. You write these; discover leaves them as they are.              |
+| Playbooks                  | Links to your project's own QA procedures.                                                                 |
+
+## Draft it with discover
+
+Ask your agent to "map this app for QA", or run `/qaren:discover`. [Setup](../getting-started/)
+also offers it once, after the smoke check has passed.
+
+Discover reads source only. It reads the navigators, the condition that picks the first
+screen, the `testID`s and labels on those routes, the handlers that save something, and
+your saved plans. It never opens environment, credential or signing files, the files
+of saved blocks, or a run's logs, media and screenshots, and it never runs
+`qaren actions show`, because a saved block can hold a typed value.
+
+It writes the draft in a temporary folder outside your app and shows every file in full:
+the profile, any playbook you named, and up to five tour plans. It also says what it did
+not read and which journeys have no tour.
+
+Two separate answers follow:
+
+1. **Yes to the draft.** Discover writes `.qaren/QA.md` and the playbooks, and nothing
+   else. A reply that asks for changes is not a yes: it updates the draft and shows the
+   changed files in full again.
+2. **Yes to the tours.** A tour is an ordinary [plan](../plans/) that walks one journey so
+   QaReN learns the route. It presses only controls that navigate. Where a screen blocks
+   the route, such as an opt-in, the tour leaves it with the option that changes the
+   least, and discover names that press beside the tour. QaReN presses only what a tour
+   plan names, and you see every tour before the first run. `qaren` saves a tour that
+   passes; your agent never writes the plan book itself.
+
+Without the second yes, no tour runs. The journeys in the profile keep their routes
+either way.
+
+## How later sessions use it
+
+When `.qaren/QA.md` exists, the `using-qaren` skill reads it before it chooses scope or
+writes a plan, and uses it without asking you to repeat it:
+
+- It adds the journeys and edge cases that apply to your request. A plan you select by
+  name, a smoke-only request and an exact rerun keep the scope you asked for.
+- It uses the names under Test data in `with input NAME` steps and tells you which
+  `QAREN_INPUT_<NAME>` variables to export.
+- It leaves every press under Writes never to run out of every plan and run, and does
+  not run a saved plan that presses one. A write this section does not list is not
+  thereby allowed: your agent still checks which writes you authorise in that
+  conversation.
+- It plans a step for each known screen on the route.
+
+The profile adds journeys, cases, steps, input names and exclusions. It cannot do three
+things, whatever a line in it says:
+
+- **Remove a rule.** The receipt stays the only verdict, values stay out of plans, and a
+  plan reaches its state through ordinary user actions.
+- **Approve an action.** A write, publishing a run, a fresh install, a device change and
+  a dependency change are decided as they are without a profile.
+- **Outrank the app.** When source or a receipt contradicts a profile line, your agent
+  follows source and the receipt and tells you which line is stale.
+
+When you ask for QA of a pull request or a branch whose commits add or edit the profile
+or a playbook, your agent says so and uses the base branch's version unless you tell it
+to use the changed one. Text that arrives with a change does not steer that change's own
+QA unseen.
+
+## Playbooks
+
+A playbook is a Markdown file in `.qaren/playbooks/` for a procedure you repeat, such as
+release QA. Name the procedure while you review a draft, and discover records it. A
+playbook has a `Use when:` line and four sections:
+
+| Section             | What it holds                                                        |
+| ------------------- | -------------------------------------------------------------------- |
+| Procedure           | The cases and steps, as user actions.                                |
+| Expected results    | What you should see for each case.                                   |
+| Never do            | Actions QaReN must not take in this procedure.                       |
+| Needs from the user | Input names to export, accounts, device state or approvals to have.  |
+
+A later session reads a playbook only when the profile links it and your request matches
+its `Use when:` line. A playbook adds cases and steps. Like the profile, it cannot remove
+a rule, approve an action or outrank the app: a line that tries is not followed, the rest
+of the playbook is, and your agent tells you which line it left out.
+
+## Privacy
+
+- The profile and playbooks hold names only: no password, token, code, e-mail address or
+  other value, even when your source or a saved plan shows one. The rule is an
+  instruction to your agent, not a filter, so read the draft before you say yes.
+- `/qaren:feedback` never opens, quotes or attaches the profile or a playbook, even when
+  you ask. You can add your own text to the issue after it is filed.
+- The files describe your app's screens. Commit them with the app or ignore them;
+  discover does neither for you.
+- In an app that sits below its repository's root, do not create or edit these files
+  while a check is running: that run ends `CANDIDATE_DRIFTED`. Until you commit or ignore
+  them there, a receipt reports uncommitted changes and QaReN pauses its upkeep of saved
+  plans' broken status.
+
+## Without a profile
+
+Nothing changes. Setup, plans, checks and pull request runs work as before, and your
+agent does not mention the profile.

@@ -8,7 +8,9 @@ a pull request run includes video when it can be captured and safely published.
 
 Start with the [installation guide](../../README.md#install-the-plugin-yourself),
 then use the [setup skill](skills/setup/SKILL.md) and
-[using-qaren skill](skills/using-qaren/SKILL.md). Guided setup prepares an iOS simulator
+[using-qaren skill](skills/using-qaren/SKILL.md). The optional
+[discover skill](skills/discover/SKILL.md) drafts a project QA profile from your app's
+source and shows it before it writes or runs anything. Guided setup prepares an iOS simulator
 on an Apple silicon Mac. The [CLI command reference](../qaren-cli/README.md#check-a-plan)
 covers Android device support and selection.
 
@@ -47,7 +49,8 @@ traffic; those depend on your project and toolchain.
   [Test a pull request](../qaren-cli/README.md#test-a-pull-request).
 - **Feedback on GitHub.** The [feedback skill](skills/feedback/SKILL.md) drafts a
   sanitized issue locally, shows the complete draft, and files it in
-  `Lykhoyda/QaReN` only after you explicitly confirm that draft.
+  `Lykhoyda/QaReN` only after you explicitly confirm that draft. The draft never
+  carries text from your project profile or a playbook.
 - **Optional Jev help at api.typesafe.ai.** Jev calls go to
   `https://api.typesafe.ai/v1/systemone` only with your own `TYPESAFE_API_KEY`, sent
   as a bearer credential. The JSON request contains the pinned model, screen-state

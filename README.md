@@ -191,7 +191,9 @@ What comes back: a verdict (PASS, FAIL, or a refusal that says what to fix); a r
 one line per step and screenshots when available; on a pull request, a comment with the
 verdict, the tested commit, the plan lines and the video when it can be published.
 
-The `using-qaren` skill writes plans for a feature and runs them.
+The `using-qaren` skill writes plans for a feature and runs them. The optional `discover`
+skill drafts a project QA profile, `.qaren/QA.md`, that later sessions read; you review
+the draft before anything is written.
 
 ## Keep it working
 

@@ -33,7 +33,7 @@ Each one runs the CLI; none of them drives a device directly.
 | `setup`       | `/qaren:setup`      | install `qaren` onto PATH, write `.qaren/config.yaml`, pick the simulator and run a first smoke check. See [Getting started](../getting-started/). |
 | `using-qaren` | `/qaren:using-qaren` | write a plan for a feature, then run [`qaren check`](../cli/#qaren-check) on the working tree or [`qaren pr`](../cli/#qaren-pr) on a pull request, and report the receipt. |
 | `feedback`    | `/qaren:feedback`   | draft a sanitized GitHub issue about QaReN, show it in full, and file it only after you confirm.                   |
-| `discover`    | `/qaren:discover`   | draft an optional project QA profile and tour plans from the app's source, and show the draft before writing or running anything. |
+| `discover`    | `/qaren:discover`   | draft an optional project QA profile and tour plans from the app's source, and show the draft before writing or running anything. See [Project profile](../profile/). |
 
 Codex and Cursor invoke the same skills with their own syntax. In Claude Code, Codex or
 Cursor, you can also ask in plain words, such as "QA this pull request with QaReN"; the
@@ -60,4 +60,6 @@ path or the command to install or repair it, and it never downloads.
 report about a run, the receipt's `result`, `run_id`, `failure.code` and
 `failure.next_action` with the run's `report.md`. It leaves out the run's media and
 screenshots, plan text with typed values and the values in `.qaren/config.yaml` unless you
-ask for them. It files the issue with `gh` only after you confirm the exact draft.
+ask for them. It never includes text from the [project profile](../profile/) or a
+playbook, even when you ask. It files the issue with `gh` only after you confirm the
+exact draft.

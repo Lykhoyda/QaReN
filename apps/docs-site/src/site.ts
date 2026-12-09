@@ -53,6 +53,14 @@ export const groups: Group[] = [
         title: 'Use QaReN from your agent',
         description: "The QaReN plugin's four skills and what each host loads.",
       },
+      {
+        slug: 'profile',
+        file: 'profile.mdx',
+        label: 'Project profile',
+        title: 'Teach QaReN your app',
+        description:
+          'The optional project profile, the discover skill that drafts it, and project playbooks.',
+      },
     ],
   },
   {
