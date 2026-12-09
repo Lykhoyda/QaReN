@@ -2934,14 +2934,17 @@ Quoted waits and scroll-until targets also accept a unique visible testID as
 identity evidence, independently of literal text; a React-only twin of a native
 element carrying that testID does not break its uniqueness.
 A native element taller or wider than its visible clip, such as a card at the
-largest text size, can never fit that clip. A quoted Wait counts it visible when
+largest text size, can never fit that clip. A quoted Wait, a block's starts on:
+line and a saved block's replay count it visible when
 the part of it in view fills at least half the clip along that longer side, its
 centre still inside the clip along any side it fits, and the centre of that shown
-part passes the same keyboard and overlay clearance check. When less of it shows,
+part passes the same keyboard, overlay and app-alert clearance check. When less of
+it shows to a Wait,
 the failure reads `is taller than its visible area (<frame> pt against <clip> pt)
 and only <shown> pt of it is in view` (or `wider`), and its advice is to scroll it
 further into view or wait for the testID of a part that fits, such as its title.
-An element that fits its clip keeps the centre rule below.
+A quoted scroll-until target still scrolls until its whole frame's centre passes
+that check. An element that fits its clip keeps the centre rule.
 
 On Android, an element can be on screen but hidden in place: Android reports it
 as not visible to the user although its frame overlaps the visible area with its
@@ -2993,8 +2996,8 @@ React-only identity and no native element, the wrapper must be the one
 [the fill fallback](#fill-verification-and-keyboard-fallback) maps that testID
 to, complete React host evidence must show that the wrapper's own React view
 holds exactly that one input and no other, and the wrapper must pass the visible
-testID rules above (one element carrying its testID, onscreen, centre not
-covered). The ledger row's reason reads
+testID rules above (one element carrying its testID, onscreen or shown over at
+least half its clip when larger than it, and that centre not covered). The ledger row's reason reads
 `present: iOS exposes this field only through its one native wrapper, whose React view holds no other input`,
 and its stored selector is the wrapper's testID, so a saved block replays
 against what the native capture shows. A wrapper holding a second input, a

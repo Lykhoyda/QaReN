@@ -151,3 +151,12 @@ test('a walked Wait on a sliver of a tall card fails naming it taller than its v
   assert.match(seen, /is taller than its visible area \(1406 pt against 758 pt\)/);
   assert.match(outcome.failure?.suggestion ?? '', /taller than its visible area/);
 });
+
+test('a walked Wait on a tall card covered by the keyboard names it on screen, not missing', async () => {
+  const screen = capture(card(300), {}, { x: 0, y: 538, width: 402, height: 336 });
+  const outcome = await walkBlock(block(plan), deps(screen));
+  assert.equal(outcome.block.outcome, 'fail');
+  assert.equal(outcome.failure?.subreason, 'present-but-unavailable');
+  assert.match(outcome.failure?.suggestion ?? '', /was on screen/);
+  assert.doesNotMatch(outcome.failure?.suggestion ?? '', /not on the last observed screen/);
+});
