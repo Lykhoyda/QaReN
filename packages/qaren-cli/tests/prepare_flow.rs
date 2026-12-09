@@ -9288,6 +9288,43 @@ fn an_ios_build_waiting_on_another_worktree_reuses_the_build_it_published() {
 }
 
 #[test]
+fn an_ios_build_whose_store_reread_fails_after_the_wait_releases_the_build_lock() {
+    let repo = common::temp_repo();
+    let scenario_path = write_scenario(&repo, &ios_scenario_yaml(8791));
+    let lock = seed_build_holder(&repo);
+    let mut mock = MockRunner::new();
+    script_ios_prepare_to_claim(&mut mock, &repo);
+    script_live_idle_holder_polls(&mut mock, 2);
+    // The store root becomes unreadable while this run waits, then the holder releases the lock.
+    let (released, store_root) = (lock.clone(), repo.join(".native-store"));
+    let mut polls = 0;
+    mock.observe = Some(Box::new(move |spec| {
+        if spec.label == "ps-groups" {
+            polls += 1;
+            if polls == 2 {
+                std::fs::write(&store_root, b"not a directory").unwrap();
+                std::fs::remove_dir_all(&released).unwrap();
+            }
+        }
+    }));
+
+    let receipt = prepare(&mut mock, &prepare_args(&scenario_path, false, None));
+
+    assert_eq!(receipt.result, ReceiptResult::Failed);
+    let failure = receipt.failure.expect("failure recorded");
+    assert_eq!(failure.phase, "build_decision", "{failure:?}");
+    assert_eq!(mock.remaining(), 0);
+    assert!(!mock
+        .calls
+        .iter()
+        .any(|call| call.args.iter().any(|arg| arg == "--no-bundler")));
+    assert!(!lock.exists(), "the native-build lock is still held");
+    let record = RunRecord::load(&repo, &receipt.run_id).unwrap();
+    assert!(record.resources.build_lock.is_none());
+    assert!(record.resources.build_slot.is_none());
+}
+
+#[test]
 fn ios_prepare_regenerates_when_provenance_is_withdrawn_during_the_build_lock_wait() {
     let repo = common::temp_repo();
     let scenario = write_scenario(&repo, &ios_scenario_yaml(8791));

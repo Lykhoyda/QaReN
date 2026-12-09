@@ -6089,8 +6089,13 @@ pub(crate) fn build_ios_locked(
     lock_root: &Path,
 ) -> Result<BuildPlan, Failure> {
     claim_build_lock(ctx, lock_root)?;
-    if let Some(reuse) = store_reuse_after_wait(ctx, plan)? {
-        release_ios_build_lock(ctx)?;
+    let reread = store_reuse_after_wait(ctx, plan);
+    if !matches!(reread, Ok(None)) {
+        // No build group exists yet, so a reuse or a failed reread releases the lock here; a failed
+        // prepare would otherwise block other worktrees' iOS builds until qaren cleanup.
+        let released = release_ios_build_lock(ctx);
+        let reuse = reread?.expect("a reuse");
+        released?;
         return Ok(reuse);
     }
     let result = with_build_window(ctx, |ctx| {
