@@ -28,7 +28,20 @@ struct DriverBirth {
     micros: u64,
 }
 
-fn eligible_command(saved: &str, raw: &str, argv: &[String], udid: &str) -> bool {
+// The device a recorded driver of this run drives, and the exact `-destination` it must name:
+// `platform=iOS Simulator,id=<udid>` for a simulator, exactly `id=<hardware udid>` for an iPhone.
+fn driven_device(record: &RunRecord) -> Option<(&str, String)> {
+    if let Some(sim) = &record.resources.ios_simulator {
+        return Some((&sim.udid, format!("platform=iOS Simulator,id={}", sim.udid)));
+    }
+    record
+        .resources
+        .ios_physical
+        .as_ref()
+        .map(|phone| (phone.hardware_udid.as_str(), format!("id={}", phone.hardware_udid)))
+}
+
+fn eligible_command(saved: &str, raw: &str, argv: &[String], destination: &str) -> bool {
     let raw = raw.trim();
     if raw.is_empty()
         || raw.len() > 8192
@@ -58,7 +71,7 @@ fn eligible_command(saved: &str, raw: &str, argv: &[String], udid: &str) -> bool
         || !absolute(&argv[3])
         || argv[4] != "-scheme"
         || argv[6] != "-destination"
-        || argv[7] != format!("platform=iOS Simulator,id={udid}")
+        || argv[7] != destination
         || argv[8] != "-derivedDataPath"
         || !absolute(&argv[9])
     {
@@ -123,7 +136,7 @@ pub(super) fn core_quiescent(record: &RunRecord) -> bool {
 }
 
 pub(super) fn device_lease_matches(record: &RunRecord, saved: &RunRecord) -> bool {
-    let Some(sim) = record.resources.ios_simulator.as_ref() else {
+    let Some((udid, destination)) = driven_device(record) else {
         return false;
     };
     let Some(lease) = record.resources.lease.as_ref() else {
@@ -133,11 +146,7 @@ pub(super) fn device_lease_matches(record: &RunRecord, saved: &RunRecord) -> boo
         return false;
     };
     !(record.scenario.platform != Platform::Ios
-        || saved
-            .resources
-            .ios_simulator
-            .as_ref()
-            .is_none_or(|s| s.udid != sim.udid)
+        || driven_device(saved) != Some((udid, destination))
         || lease.token.is_empty()
         || lease.run_id != record.run_id
         || saved_lease.run_id != lease.run_id
@@ -145,7 +154,7 @@ pub(super) fn device_lease_matches(record: &RunRecord, saved: &RunRecord) -> boo
         || saved_lease.token != lease.token
         || saved_lease.lock_dir != lease.lock_dir
         || lease.lock_dir.file_name().and_then(|s| s.to_str())
-            != Some(crate::lease::lock_name(Platform::Ios, &sim.udid).as_str())
+            != Some(crate::lease::lock_name(Platform::Ios, udid).as_str())
         || !crate::buildplan::read_holder(&lease.lock_dir)
             .is_some_and(|h| h.holder == lease.holder && h.run_id == lease.run_id))
 }
@@ -158,11 +167,7 @@ fn context_proof(
 ) -> Result<String, RecoveryReason> {
     use RecoveryReason::*;
     let saved = RunRecord::load(runs_root, &record.run_id).map_err(|_| LeaseUnproven)?;
-    let sim = record
-        .resources
-        .ios_simulator
-        .as_ref()
-        .ok_or(LeaseUnproven)?;
+    let (_, destination) = driven_device(record).ok_or(LeaseUnproven)?;
     if !device_lease_matches(record, &saved) {
         return Err(LeaseUnproven);
     }
@@ -189,7 +194,7 @@ fn context_proof(
             return Err(CoreUnproven);
         }
     }
-    Ok(sim.udid.clone())
+    Ok(destination)
 }
 
 fn live_proof(
@@ -202,7 +207,7 @@ fn live_proof(
     if driver.pgid <= 1 || driver.identity.pid != driver.pgid {
         return Err(IdentityMismatch);
     }
-    let udid = context_proof(runner, record, runs_root, driver)?;
+    let destination = context_proof(runner, record, runs_root, driver)?;
     match driver_liveness(runner, &driver.identity) {
         PidLiveness::AliveMatching => {}
         PidLiveness::Unknown => return Err(IdentityUnknown),
@@ -246,7 +251,7 @@ fn live_proof(
         &driver.identity.command,
         raw.stdout(),
         &observation.argv,
-        &udid,
+        &destination,
     ) {
         return Err(CommandIneligible);
     }
@@ -567,6 +572,8 @@ pub(super) fn reap(
 mod tests {
     use super::*;
 
+    const SIM: &str = "platform=iOS Simulator,id=synthetic";
+
     #[test]
     fn complete_argv_grammar_rejects_lossy_or_ambiguous_commands() {
         let argv: Vec<String> = [
@@ -590,7 +597,7 @@ mod tests {
             &command,
             &format!(" {command}\n"),
             &argv,
-            "synthetic"
+            SIM
         ));
         for (index, replacement) in [
             (0, "other-tool"),
@@ -618,17 +625,17 @@ mod tests {
                     &changed.join(" "),
                     &changed.join(" "),
                     &changed,
-                    "synthetic"
+                    SIM
                 ),
                 "index {index}"
             );
         }
-        assert!(!eligible_command("", "", &argv, "synthetic"));
+        assert!(!eligible_command("", "", &argv, SIM));
         assert!(!eligible_command(
             &command,
             &format!("{command} extra"),
             &argv,
-            "synthetic"
+            SIM
         ));
         let mut too_long = argv.clone();
         too_long[9] = format!("/{}", "x".repeat(8192));
@@ -636,7 +643,45 @@ mod tests {
             &too_long.join(" "),
             &too_long.join(" "),
             &too_long,
-            "synthetic"
+            SIM
         ));
+    }
+
+    #[test]
+    fn a_physical_destination_is_exactly_the_hardware_udid() {
+        const PHONE: &str = "id=00008130-0000000000000001";
+        let argv: Vec<String> = [
+            "xcodebuild",
+            "test-without-building",
+            "-project",
+            "/runtime/QarenIosRunner/QarenIosRunner.xcodeproj",
+            "-scheme",
+            "QarenIosRunner",
+            "-destination",
+            PHONE,
+            "-derivedDataPath",
+            "/derived",
+            "-only-testing:QarenIosRunnerUITests/QarenIosRunnerTests/testCommand",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        let command = argv.join(" ");
+        assert!(eligible_command(&command, &command, &argv, PHONE));
+        for other in [
+            "platform=iOS,id=00008130-0000000000000001",
+            "id=00008130-0000000000000002",
+            "platform=iOS Simulator,id=00008130-0000000000000001",
+            "id=00008130-0000000000000001,arch=arm64",
+        ] {
+            let mut changed = argv.clone();
+            changed[7] = other.into();
+            let changed_command = changed.join(" ");
+            assert!(
+                !eligible_command(&changed_command, &changed_command, &changed, PHONE),
+                "{other}"
+            );
+        }
+        assert!(!eligible_command(&command, &command, &argv, SIM));
     }
 }

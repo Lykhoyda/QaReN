@@ -165,6 +165,63 @@ pub struct IosSimResource {
     pub booted_proven_at: Option<String>,
 }
 
+// A physical iPhone borrowed for an installed-app check. Digests stand in for install URLs, which
+// name the owner's app container; the record never holds the device name.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct IosPhysicalResource {
+    pub hardware_udid: String,
+    pub coredevice_id: String,
+    pub team: String,
+    pub runner_bundle_ids: [String; 2],
+    pub model: String,
+    pub os_version: String,
+    // Each runner product as the phone held it before this run could install anything; only one
+    // absent here may be uninstalled.
+    pub pre_deploy: Vec<RunnerProductObservation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_pid: Option<u32>,
+    pub app_identity_sha256: String,
+    pub app_version: String,
+    pub app_build: String,
+    pub app_developer_install: crate::ios_target::DeveloperInstall,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_identity: Option<crate::ios_target::IdentityReread>,
+    // Set once no runner process remains and every product this run installed is proven gone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub retired: bool,
+}
+
+impl IosPhysicalResource {
+    pub fn device_projection(&self) -> crate::ios_target::DeviceProjection {
+        crate::ios_target::DeviceProjection::physical_iphone(&self.model, &self.os_version)
+    }
+
+    // The identity was digested at admission; only a completed re-read compares it.
+    pub fn app_projection(&self) -> crate::ios_target::AppProjection {
+        use crate::ios_target::{IdentityComparison, IdentityReread};
+        crate::ios_target::AppProjection {
+            version: self.app_version.clone(),
+            build: self.app_build.clone(),
+            developer_install: self.app_developer_install,
+            identity_comparison: match self.app_identity {
+                Some(IdentityReread::Unchanged | IdentityReread::Changed) => {
+                    IdentityComparison::InstallIdentity
+                }
+                Some(IdentityReread::Unreadable) | None => IdentityComparison::Unavailable,
+            },
+            identity: self.app_identity,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunnerProductObservation {
+    pub bundle_id: String,
+    pub present: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url_sha256: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MetroResource {
     pub port: u16,
@@ -369,6 +426,8 @@ pub struct Resources {
     build_process: Option<BuildProcess>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ios_simulator: Option<IosSimResource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ios_physical: Option<IosPhysicalResource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metro: Option<MetroResource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -615,6 +674,7 @@ impl Resources {
     pub fn any_owned(&self) -> bool {
         self.build_process.is_some()
             || self.ios_simulator.is_some()
+            || self.ios_physical.as_ref().is_some_and(|phone| !phone.retired)
             || self.metro.is_some()
             || self.farm.is_some()
             || self.tunnel.is_some()

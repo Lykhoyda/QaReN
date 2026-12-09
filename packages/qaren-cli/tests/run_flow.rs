@@ -9,6 +9,8 @@ mod host_memory_wait;
 mod host_numbers;
 #[path = "run_flow/installed_app.rs"]
 mod installed_app;
+#[path = "run_flow/installed_app_physical.rs"]
+mod installed_app_physical;
 #[path = "run_flow/non_development_notice.rs"]
 mod non_development_notice;
 #[path = "run_flow/own_runner_host.rs"]
@@ -239,6 +241,7 @@ fn request(repo: &Path, app: &Path, step_seconds: u64) -> RunRequest {
         hold: None,
         record: false,
         continuation: None,
+        team: None,
     }
 }
 
@@ -1506,7 +1509,7 @@ fn a_misplaced_attach_limit_fails_before_the_node_check_and_the_receipt_states_t
         assert_eq!(receipt.result, ReceiptResult::Failed);
         assert_eq!(receipt.phase, "config");
         assert_eq!(receipt.run_id, "none");
-        let fix = "in the config file, correct what the detail identifies; this qaren reads, at the top level: appId, video, packageManager, registryAuthEnv, metroPort, ios, android, nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, depsCache, build, deadlines; under `ios:`: deviceType, runtime, build; under `ios:` then `build:`: workspace, scheme; under `android:`: avd, playProtectAutoDecline; under `loginMarker:`: id, text; under `build:`: jobs, priority, arch; under `deadlines:`: install_deps_seconds, build_seconds, device_boot_seconds, manifest_warmup_seconds, attach_seconds; then run the same command again";
+        let fix = "in the config file, correct what the detail identifies; this qaren reads, at the top level: appId, video, packageManager, registryAuthEnv, metroPort, ios, android, nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, depsCache, build, deadlines; under `ios:`: deviceType, runtime, build, device; under `ios:` then `build:`: workspace, scheme; under `ios:` then `device:`: team; under `android:`: avd, playProtectAutoDecline; under `loginMarker:`: id, text; under `build:`: jobs, priority, arch; under `deadlines:`: install_deps_seconds, build_seconds, device_boot_seconds, manifest_warmup_seconds, attach_seconds; then run the same command again";
         assert_eq!(receipt.next_action, fix);
         let failure = receipt.failure.clone().unwrap();
         assert_eq!(failure.code, FailureCode::ScenarioInvalid);
@@ -10824,6 +10827,7 @@ fn boot_device_refreshes_the_selected_state_after_reclaim_shuts_down_the_simulat
             device_type: "com.apple.CoreSimulator.SimDeviceType.iPhone-17".into(),
             runtime: "com.apple.CoreSimulator.SimRuntime.iOS-26-5".into(),
             max_devices: None,
+            physical: false,
         });
         record.resources.ios_simulator = Some(IosSimResource {
             udid: UDID.into(),

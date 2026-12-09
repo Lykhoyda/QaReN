@@ -103,11 +103,17 @@ pub struct MetroSpec {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IosSpec {
+    // Empty on a physical iPhone, which has neither.
+    #[serde(default)]
     pub device_type: String,
+    #[serde(default)]
     pub runtime: String,
     // Cap on QaReN-created pool simulators in this QaReN home; unset means 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_devices: Option<u32>,
+    // A physical iPhone, borrowed only to test the app already installed on it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub physical: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -389,6 +395,15 @@ impl Scenario {
             )
         })?;
         scenario.validate()?;
+        // A scenario file drives prepare, which builds and installs; a physical iPhone is never a target for that.
+        if scenario.ios.as_ref().is_some_and(|ios| ios.physical) {
+            return Err(Failure::new(
+                "validate",
+                FailureCode::InstalledAppUnsupported,
+                "a scenario file cannot target a physical iPhone: QaReN never builds or installs on one",
+                "remove ios.physical; to test the app already installed on an iPhone, run qaren check --installed-app --device <udid> --team <team id>",
+            ));
+        }
         Ok((scenario, raw))
     }
 
@@ -539,10 +554,25 @@ impl Scenario {
                             .into(),
                     ));
                 }
+                // A physical iPhone has no CoreSimulator identifiers, and QaReN never builds or installs
+                // on it: only the app already installed there is tested.
+                if ios.physical
+                    && (self.build.owner == BuildOwner::Qaren
+                        || self.build.ios_workspace.is_some()
+                        || ios.max_devices.is_some())
+                {
+                    return Err(invalid(
+                        "ios.physical tests the app already installed on the iPhone; it takes no build, workspace or pool"
+                            .into(),
+                    ));
+                }
                 for (field, value) in [
                     ("ios.device_type", &ios.device_type),
                     ("ios.runtime", &ios.runtime),
-                ] {
+                ]
+                .into_iter()
+                .filter(|_| !ios.physical)
+                {
                     let ok = !value.is_empty()
                         && !value.starts_with('-')
                         && value

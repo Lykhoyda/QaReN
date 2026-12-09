@@ -44,6 +44,9 @@ pub fn scenario_identity(record: &RunRecord) -> ScenarioIdentity {
 
 pub fn device_identity(record: &RunRecord) -> DeviceIdentity {
     let mut identity = DeviceIdentity {
+        kind: None,
+        model: None,
+        ios: None,
         ios_udid: None,
         ios_name: None,
         ios_device_type: None,
@@ -67,6 +70,12 @@ pub fn device_identity(record: &RunRecord) -> DeviceIdentity {
         identity.ios_name = Some(sim.name.clone());
         identity.ios_device_type = Some(sim.device_type.clone());
         identity.ios_runtime = Some(sim.runtime.clone());
+    }
+    if let Some(phone) = &record.resources.ios_physical {
+        let projection = phone.device_projection();
+        identity.kind = Some(projection.kind);
+        identity.model = Some(projection.model);
+        identity.ios = Some(projection.ios);
     }
     if let Some(farm) = &record.resources.farm {
         identity.farm_ssh_host = Some(farm.ssh_host.clone());

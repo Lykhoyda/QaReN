@@ -108,6 +108,41 @@ fn usage_errors_exit_2_with_empty_stdout() {
 }
 
 #[test]
+fn team_is_only_valid_for_check_on_a_physical_iphone() {
+    for args in [
+        &["check", "--plan-file", "missing", "--team", "ABCDE12345"][..],
+        &[
+            "check",
+            "--plan-file",
+            "missing",
+            "--device",
+            "1DC408C4-51DA-4C4F-ACA1-39881C916FDD",
+            "--team",
+            "ABCDE12345",
+        ],
+        &[
+            "pr",
+            "12",
+            "--plan-file",
+            "missing",
+            "--device",
+            "00008130-0000000000000001",
+            "--team",
+            "ABCDE12345",
+        ],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_qaren"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr)
+            .contains("--team is only valid for check with --device <physical iPhone UDID>"));
+    }
+}
+
+#[test]
 fn hold_flags_are_check_only() {
     for flag in ["--hold", "--no-hold"] {
         let output = Command::new(env!("CARGO_BIN_EXE_qaren"))

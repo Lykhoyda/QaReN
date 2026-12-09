@@ -1,0 +1,5 @@
+---
+"qaren": minor
+---
+
+`qaren check --installed-app --device <iPhone UDID> --team <TEAMID>` tests the app already installed on a paired, unlocked, cabled iPhone with Developer Mode on. QaReN never installs, replaces or terminates that app: it uses the app's running process or launches it once. Before touching the phone it refuses with a typed code (`IOS_DEVICE_NOT_FOUND`, `IOS_DEVICE_UNPAIRED`, `IOS_DEVICE_UNAVAILABLE`, `IOS_DEVELOPER_MODE_OFF`, `IOS_DEVICE_LOCKED`, `IOS_DEVICE_STATE_UNKNOWN`, `IOS_RUNNER_SIGNING_FAILED`, `DEVICE_BUSY`) and a next step. The device lease on a phone is never reclaimed. At the end QaReN removes only the runner apps it installed and reads back that they are gone; otherwise the lease stays for `qaren cleanup`. The result describes the tested build only when the app's install identity is unchanged after the walk. The receipt and report name the phone by model and iOS version only, and take no screenshots. `--team` can also be set as `ios.device.team` in the config; Xcode must be signed in to an account in that team, and automatic provisioning may create or update App IDs, profiles and a development certificate there.

@@ -968,6 +968,44 @@ pub(crate) fn write_final(
     Ok(path)
 }
 
+// Only the public projection reaches the report: model, iOS version and the install's version and
+// build, never an identifier, a name or an install location.
+pub(crate) fn render_physical_iphone(phone: &crate::runrecord::IosPhysicalResource) -> String {
+    let device = phone.device_projection();
+    let app = phone.app_projection();
+    let identity = match app.identity {
+        Some(identity) => format!("install identity {}", identity.as_str()),
+        None => "install identity not compared".to_string(),
+    };
+    format!(
+        "\n## Physical iPhone\n\n- device: {} (iOS {})\n- app: version {}, build {}, developer install {}; {identity}\n- media: withheld on a physical device; no screenshot or recording was taken\n",
+        prose(&device.model),
+        prose(&device.ios),
+        prose(&app.version),
+        prose(&app.build),
+        app.developer_install.as_str(),
+    )
+}
+
+pub(crate) fn write_physical_iphone(
+    report: &Path,
+    phone: &crate::runrecord::IosPhysicalResource,
+) -> Result<(), Failure> {
+    use std::io::Write;
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(report)
+        .and_then(|mut file| file.write_all(render_physical_iphone(phone).as_bytes()))
+        .map_err(|e| {
+            Failure::new(
+                "report",
+                FailureCode::RunRecordUpdateFailed,
+                format!("cannot write {}: {e}", report.display()),
+                "check the run directory permissions",
+            )
+        })
+}
+
 pub(crate) fn write_host(
     receipt: &mut crate::receipt::Receipt,
     helpers: Option<String>,

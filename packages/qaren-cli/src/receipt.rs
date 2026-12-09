@@ -32,6 +32,13 @@ pub struct ScenarioIdentity {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DeviceIdentity {
+    // A physical iPhone is named by these three alone: its identifiers and name stay private.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ios: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ios_udid: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -111,6 +118,9 @@ pub struct Receipt {
     pub candidate: Option<Candidate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<DeviceIdentity>,
+    // The installed app a physical-iPhone check tested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<crate::ios_target::AppProjection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metro: Option<MetroIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -192,6 +202,7 @@ impl Receipt {
             scenario: None,
             candidate: None,
             device: None,
+            app: None,
             metro: None,
             build: None,
             outcomes: if verb == "pr" {

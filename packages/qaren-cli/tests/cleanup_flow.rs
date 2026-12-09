@@ -4122,6 +4122,7 @@ fn borrowed_ios_record(repo: &std::path::Path) -> RunRecord {
         device_type: BORROWED_IOS_TYPE.into(),
         runtime: BORROWED_IOS_RUNTIME.into(),
         max_devices: None,
+        physical: false,
     });
     record.resources.device_borrowed = true;
     record.resources.ios_simulator = Some(IosSimResource {

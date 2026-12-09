@@ -247,6 +247,7 @@ fn dead_holder_reclaim_completes_pending_borrowed_ios_stop_before_releasing_leas
         device_type: device_type.into(),
         runtime: runtime.into(),
         max_devices: None,
+        physical: false,
     });
     record.resources.device_borrowed = true;
     record.resources.ios_simulator = Some(IosSimResource {

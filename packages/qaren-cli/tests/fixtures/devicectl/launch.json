@@ -1,0 +1,30 @@
+{
+ "result": {
+  "deviceIdentifier": "11111111-2222-3333-4444-555555555555",
+  "launchOptions": {
+   "activatedWhenStarted": true,
+   "arguments": [],
+   "environmentVariables": {
+    "TERM": "vt100"
+   },
+   "platformSpecificOptions": {},
+   "startStopped": false,
+   "terminateExistingInstances": false,
+   "user": {
+    "active": true
+   }
+  },
+  "process": {
+   "auditToken": [
+    4294967295,
+    501,
+    501,
+    501,
+    501,
+    36623
+   ],
+   "executable": "file:///private/var/containers/Bundle/Application/AAAAAAAA-0000-0000-0000-000000000001/Example.app/Example",
+   "processIdentifier": 36623
+  }
+ }
+}

@@ -184,6 +184,7 @@ fn missing_check_and_pr_inputs_refuse_before_device_run_claim_or_worktree_alloca
             hold: None,
             record: false,
             continuation: None,
+            team: None,
         };
         let receipt = with_input_scope(owner(&[]), || qaren::run::run(&mut runner, &req));
         assert_eq!(receipt.result, ReceiptResult::Refused);
@@ -557,6 +558,7 @@ fn a_pr_head_login_block_cannot_request_inputs_the_owner_never_declared() {
             hold: None,
             record: false,
             continuation: None,
+            team: None,
         };
         let inputs = owner(&[
             ("QAREN_INPUT_PASSWORD", "declared-synthetic"),
@@ -656,6 +658,7 @@ fn privacy_preflight_refusal_is_distinct_from_invalid_inputs() {
             hold: None,
             record: false,
             continuation: None,
+            team: None,
         };
         let inputs = owner(&[("QAREN_INPUT_PASSWORD", "admitted-synthetic")]);
         let receipt = with_input_scope(inputs, || qaren::run::run(&mut runner, &req));
@@ -762,6 +765,7 @@ fn fixture_inventory_metadata_and_preflight_must_agree_before_device_selection()
             hold: None,
             record: false,
             continuation: None,
+            team: None,
         };
         let receipt = with_input_scope(
             owner(&[("QAREN_INPUT_PASSWORD", "synthetic-fixture")]),

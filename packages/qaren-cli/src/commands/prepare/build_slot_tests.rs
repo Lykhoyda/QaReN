@@ -1349,6 +1349,7 @@ fn review_s2_core_wait_releases_a_late_gradle_completion_before_teardown() {
             manifest_warm: None,
             warm_lane: false,
             android_launch_url: None,
+            ios_physical: None,
         },
     };
     let record = ctx.record.clone();
