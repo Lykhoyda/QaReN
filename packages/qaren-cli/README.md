@@ -2784,7 +2784,9 @@ for a safety veto even in a plan with only quoted targets.
 #### Absence checks
 
 `✓ "Promo card" is not on screen` (or `… is not visible`) passes only when the
-app proves the quoted text or testID is gone. It needs no key and never asks Jev.
+app proves the quoted text or testID is gone. Text is matched as a case-sensitive
+substring, so quote it exactly as the app shows it: a misspelled target is
+always absent. It needs no key and never asks Jev.
 Before this form existed the same line was a phrase check judged by Jev.
 
 The intended screen must be named earlier in the same block: the nearest quoted
@@ -2809,7 +2811,8 @@ Missing evidence never proves absence. The check ends `CHECK_UNSURE` with
 the screen kept changing, a system dialog or the development menu stayed in
 front, the last read was incomplete, a node carrying the target is still
 mounted but not shown (off screen, hidden, under the keyboard or React-only),
-or the anchor screen was not on the last read. A last read refused as an
+React's per-host text, which carries views iOS hides from accessibility, was
+not read completely, or the anchor screen was not on the last read. A last read refused as an
 incomplete snapshot refuses `NATIVE_SNAPSHOT_INCOMPLETE`, as a literal check
 does. In installed-app mode, without React evidence, hidden React hosts cannot
 be read and are not checked. A screen that changes continuously, such as an

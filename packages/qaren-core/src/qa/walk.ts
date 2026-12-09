@@ -1148,6 +1148,7 @@ export async function openSession(
     // An empty key refuses every question before any request; undefined would read the environment.
     judge: createJev({ apiKey: installed ? '' : apiKey, now, timing }),
     interruptionVeto: !installed && !!apiKey,
+    ...(installed ? { releaseApp: true } : {}),
     presenceUnavailable: platform === 'android',
     timing,
     publicationInterrupted: admittedSnapshots.interrupted,

@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parsePlan, planDiagnostics, planJevLines } from '../../../dist/qa/plan.js';
 import type { Block } from '../../../dist/qa/plan.js';
-import type { Element, Screen } from '../../../dist/qa/screen.js';
+import type { Element, ReactHostEvidence, Screen } from '../../../dist/qa/screen.js';
+import type { HostTypography } from '../../../dist/qa/host-typography.js';
 import type { Ledger, LedgerRow } from '../../../dist/qa/ledger.js';
 import { NativeSnapshotIncomplete } from '../../../dist/qa/private-input.js';
 import { absenceEvidence } from '../../../dist/qa/evidence.js';
@@ -24,11 +25,25 @@ function blocks(markdown: string): Block[] {
   return parsed.blocks;
 }
 
+// A complete React read with per-host text and no view hidden from accessibility.
+const typography = (nodes: HostTypography['nodes'] = [], complete = true): HostTypography => ({
+  version: 1,
+  complete,
+  durationMs: 1,
+  coordinateSpace: 'window-points',
+  nodes,
+});
+const reactRead = (
+  hosts: ReactHostEvidence['hosts'] = [],
+  text = typography(),
+): ReactHostEvidence => ({ hosts, complete: true, typography: text });
+
 const view = (elements: Element[], extra: Partial<Screen> = {}): Screen => ({
   front: 'app',
   elements,
   visibleText: elements.filter((e) => !e.offscreen).map((e) => e.label ?? ''),
   coverage: { native: 'complete', react: 'complete' },
+  reactHostEvidence: reactRead(),
   ...extra,
 });
 
@@ -383,9 +398,10 @@ test('an incomplete native snapshot on the last read refuses as a Wait does', as
     if (reads++ > 0) throw new NativeSnapshotIncomplete(3, ['timeout']);
     return screen;
   };
-  const ledger = await ledgerOf(PLAN, device.deps);
-  assert.notEqual(ledger.verdict, 'PASS');
-  assert.equal(ledger.failure?.step, 2);
+  const result = (await runPlan(blocks(PLAN), device.deps)) as Ledger & { code?: string };
+  assert.equal(result.verdict, 'REFUSED', JSON.stringify(result.failure));
+  assert.equal(result.code, 'NATIVE_SNAPSHOT_INCOMPLETE');
+  assert.notEqual(rowOf(result, 2)?.outcome, 'pass', 'the absence line never passes');
 });
 
 test('a saved block stores the absence check as assertNotVisible and matches only that plan line', () => {
@@ -470,4 +486,82 @@ test("an earlier step's recovery does not close the card a later absence check n
   assert.deepEqual(guarded.actions, [], 'the card the plan asserts gone stays for the check');
   assert.equal(guarded.ledger.verdict, 'FAIL');
   assert.equal(guarded.ledger.failure?.step, 1);
+});
+
+test('a view hidden from accessibility is read from React text, and missing React text never proves absence', () => {
+  const anchor = { kind: 'wait', quoted: 'home-welcome' } as const;
+  const hiddenHost = {
+    role: null,
+    roleSource: 'none',
+    capabilities: {},
+    hidden: true,
+  } as ReactHostEvidence['hosts'][number];
+  const promoText = (index: number): HostTypography['nodes'][number] => ({
+    hostIndex: index,
+    parentHostIndex: null,
+    rootIndex: 0,
+    hostType: 'RCTText',
+    text: {
+      kind: 'block',
+      content: 'Try premium',
+      runs: [{ start: 0, end: 11, fontSize: 14 }],
+      scaling: { allowFontScaling: true, maxFontSizeMultiplier: 0 },
+    },
+  });
+  // iOS leaves the hidden card out of the native tree; React's per-host text still carries it.
+  const hidden = view([welcome], {
+    reactHostEvidence: reactRead([hiddenHost], typography([promoText(0)])),
+  });
+  assert.deepEqual(absenceEvidence(hidden, 'Try premium', anchor), {
+    verdict: 'unsure',
+    cause: 'mounted',
+  });
+  const hiddenById = view([welcome], {
+    reactHostEvidence: reactRead([{ ...hiddenHost, testID: 'home-promo' }]),
+  });
+  assert.deepEqual(absenceEvidence(hiddenById, 'home-promo', anchor), {
+    verdict: 'unsure',
+    cause: 'mounted',
+  });
+  // A shown host with the same text is not a hidden carrier; the native tree decides it.
+  const shown = view([welcome], {
+    reactHostEvidence: reactRead(
+      [{ ...hiddenHost, hidden: undefined }],
+      typography([promoText(0)]),
+    ),
+  });
+  assert.deepEqual(absenceEvidence(shown, 'Try premium', anchor), { verdict: 'absent' });
+
+  // Without complete React text a hidden card cannot be ruled out.
+  for (const reactHostEvidence of [
+    undefined,
+    { ...reactRead(), complete: false },
+    reactRead([], typography([], false)),
+    { hosts: [], complete: true },
+  ]) {
+    const partial = view([welcome], { reactHostEvidence });
+    assert.deepEqual(absenceEvidence(partial, 'Try premium', anchor), {
+      verdict: 'unsure',
+      cause: 'incomplete',
+    });
+    // An installed release build has no React evidence at all; its limit is the native tree.
+    assert.deepEqual(absenceEvidence(partial, 'Try premium', anchor, 'unavailable'), {
+      verdict: 'absent',
+    });
+  }
+});
+
+test('a walk without React text ends unsure, and an installed release build reads the native tree', async () => {
+  const bare = view([welcome], { reactHostEvidence: undefined });
+  const dev = app(() => bare);
+  const unsure = await ledgerOf(PLAN, dev.deps);
+  assert.notEqual(unsure.verdict, 'PASS');
+  assert.match(
+    seenOf(unsure),
+    /CHECK_UNSURE: the absence of \\"Try premium\\" was not proven: the last read of the screen was incomplete/,
+  );
+  const release = app(() => bare);
+  release.deps.releaseApp = true;
+  const passed = await ledgerOf(PLAN, release.deps);
+  assert.equal(passed.verdict, 'PASS', JSON.stringify(passed.failure));
 });

@@ -168,15 +168,17 @@ export function anchorMounted(screen: Screen, anchor: AbsenceAnchor): boolean {
 }
 
 // iOS leaves a subtree hidden from accessibility out of its native tree; only React's per-host text still has it.
-function hiddenReactCarrier(screen: Screen, text: string): boolean {
+// Without complete per-host text the hidden subtree is unread, so it is unknown whether one carries the target.
+function hiddenReactCarrier(screen: Screen, text: string): 'carrier' | 'none' | 'unknown' {
   const evidence = screen.reactHostEvidence;
   const typography = evidence?.typography;
-  if (!evidence || !typography?.complete) return false;
-  return evidence.hosts.some((host, index) => {
+  if (!evidence?.complete || !typography?.complete) return 'unknown';
+  const carries = evidence.hosts.some((host, index) => {
     if (host.hidden !== true) return false;
     const node = typography.nodes[index]?.text;
     return host.testID === text || (node?.kind === 'block' && node.content.includes(text));
   });
+  return carries ? 'carrier' : 'none';
 }
 
 // One read's evidence for `✓ "X" is not on screen`: the literal check's rule inverted, widened to every node that
@@ -186,6 +188,8 @@ export function absenceEvidence(
   screen: Screen,
   text: string,
   anchor?: AbsenceAnchor,
+  // An installed release build exposes no React evidence; its documented limit is the native tree alone.
+  react: 'required' | 'unavailable' = 'required',
 ): AbsenceEvidence {
   if (screen.front !== 'app') return { verdict: 'unsure', cause: 'front' };
   const unscoped = anchor !== undefined && !anchorMounted(screen, anchor);
@@ -199,13 +203,15 @@ export function absenceEvidence(
   if (byLabel.some(shownElement)) return present('label');
   if (literal.verdict === 'unsure') return { verdict: 'unsure', cause: 'incomplete' };
   const painted = [...(screen.paintedText ?? screen.visibleText), ...(screen.labelText ?? [])];
+  const hidden = react === 'required' ? hiddenReactCarrier(screen, text) : 'none';
   if (
     byId.length > 0 ||
     byLabel.length > 0 ||
     painted.some((line) => line.includes(text)) ||
-    hiddenReactCarrier(screen, text)
+    hidden === 'carrier'
   )
     return { verdict: 'unsure', cause: 'mounted' };
+  if (hidden === 'unknown') return { verdict: 'unsure', cause: 'incomplete' };
   if (unscoped) return { verdict: 'unsure', cause: 'anchor' };
   return { verdict: 'absent' };
 }

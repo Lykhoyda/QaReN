@@ -398,6 +398,8 @@ export interface WalkerDeps {
   walkDeadlineMs?: number;
   judge?: Judge;
   interruptionVeto?: boolean;
+  // An installed release build: its reads carry no React evidence.
+  releaseApp?: boolean;
   // Android has no platform presence capture yet.
   presenceUnavailable?: boolean;
   publicationInterrupted?(): boolean;
@@ -976,7 +978,7 @@ function absenceUnsure(
     case 'front':
       return `${opening}: ${front === 'app' ? 'something other than the app' : SETTLE_ENDED_BY[front]} was in front of the app on the last read`;
     case 'incomplete':
-      return `${opening}: the last read of the screen was incomplete or could not resolve where the text is`;
+      return `${opening}: the last read of the screen was incomplete, including React's text for views hidden from accessibility, or could not resolve where the text is`;
     case 'mounted':
       return `${opening}: a node carrying it is still mounted but not shown (outside the visible area, under the keyboard or hidden); scroll to it or check after it is removed`;
     case 'anchor': {
@@ -3744,7 +3746,12 @@ async function walkBlockScoped(
         }
         incomplete = undefined;
         last = read;
-        evidence = absenceEvidence(read.screen, item.text, anchor);
+        evidence = absenceEvidence(
+          read.screen,
+          item.text,
+          anchor,
+          deps.releaseApp ? 'unavailable' : 'required',
+        );
         if (evidence.verdict !== 'absent') {
           settling = undefined;
           continue;
