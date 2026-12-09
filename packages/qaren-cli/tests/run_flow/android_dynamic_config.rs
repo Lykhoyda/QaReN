@@ -663,6 +663,7 @@ fn native_cache_readonly_still_reuses_verified_apk() {
     let mut req = android_request(&repo, &app);
     seed_build(&repo, &app, &req, STABLE, STABLE);
     let apk = state(&repo).artifact.unwrap().path;
+    std::fs::remove_file(buildplan::cache_dir(&repo).join(buildplan::CACHE_IGNORE_FILE)).unwrap();
     common::set_native_cache_writable(&repo, false);
     req.runs_root = repo.join("runs-reuse");
     let mut mock = android_mock();
@@ -675,6 +676,10 @@ fn native_cache_readonly_still_reuses_verified_apk() {
     assert_eq!(receipt.result, ReceiptResult::Pass, "{}", receipt.to_json());
     assert_eq!(mock.remaining(), 0);
     assert_eq!(receipt.build.unwrap().decision, BuildDecision::Reuse);
+    assert_eq!(
+        receipt.outcomes["native_cache_ignore"],
+        "not written: PermissionDenied"
+    );
     assert!(adb_calls(&mock)
         .iter()
         .any(|call| call == &format!("-s {EMULATOR} install -r -d {}", apk.display())));
@@ -694,6 +699,20 @@ fn native_cache_readonly_still_builds_incrementally_for_another_abi() {
     seed_build(&repo, &app, &req, STABLE, STABLE);
     let state_path = cache_record(&repo);
     let state_before = std::fs::read(&state_path).unwrap();
+    let artifacts = buildplan::cache_dir(&repo).join("artifacts/android");
+    let generations = || {
+        std::fs::read_dir(&artifacts)
+            .unwrap()
+            .flat_map(|bucket| std::fs::read_dir(bucket.unwrap().path()).unwrap())
+            .map(|entry| {
+                let generation = entry.unwrap().path();
+                let record =
+                    std::fs::read(generation.join(buildplan::ARTIFACT_STATE_RECORD)).unwrap();
+                (generation, record)
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let before = generations();
     common::set_native_cache_writable(&repo, false);
     req.runs_root = repo.join("runs-incremental");
     let mut mock = android_mock();
@@ -709,6 +728,11 @@ fn native_cache_readonly_still_builds_incrementally_for_another_abi() {
     assert_eq!(receipt.build.unwrap().decision, BuildDecision::Incremental);
     assert!(receipt.outcomes["native_cache_state"].contains("could not persist"));
     assert_eq!(std::fs::read(state_path).unwrap(), state_before);
+    assert_eq!(
+        generations(),
+        before,
+        "a failed state save must remove the new generation and its record"
+    );
     assert!(labels(&mock).contains(&"gradle-assemble".to_string()));
     assert!(!labels(&mock).contains(&"expo-prebuild".to_string()));
 }

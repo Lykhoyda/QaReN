@@ -828,6 +828,195 @@ pub fn cache_dir(worktree_root: &Path) -> PathBuf {
     worktree_root.join(".qaren").join("native-cache")
 }
 
+pub const CACHE_IGNORE_FILE: &str = ".gitignore";
+pub const CACHE_IGNORE_BODY: &str =
+    "# QaReN native build cache: local build state, never commit it.\n*\n";
+
+pub fn ensure_cache_ignored(worktree_root: &Path) -> std::io::Result<bool> {
+    use std::fs::{self, OpenOptions};
+    use std::io::{ErrorKind, Write};
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static NONCE: AtomicU64 = AtomicU64::new(0);
+    let cache = cache_dir(worktree_root);
+    for dir in [worktree_root.join(".qaren"), cache.clone()] {
+        match fs::symlink_metadata(dir) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => return Ok(false),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e),
+        }
+    }
+    let ignore = cache.join(CACHE_IGNORE_FILE);
+    match fs::symlink_metadata(&ignore) {
+        Ok(_) => return Ok(false),
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let tmp = cache.join(format!(
+        ".gitignore.qaren-{}-{stamp}-{}",
+        std::process::id(),
+        NONCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o644)
+        .open(&tmp)?;
+    // A hard link publishes complete bytes without replacing an app's ignore file.
+    let result = file.write_all(CACHE_IGNORE_BODY.as_bytes()).and_then(|()| {
+        drop(file);
+        match fs::hard_link(&tmp, ignore) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(false),
+            Err(e) => Err(e),
+        }
+    });
+    let removed = fs::remove_file(tmp);
+    result.and_then(|created| removed.map(|()| created))
+}
+
+pub const ARTIFACT_STATE_RECORD: &str = "native-cache-state.json";
+
+pub fn android_artifact_bucket(worktree_root: &Path, app_id: &str, fingerprint: &str) -> PathBuf {
+    let fp_key: String = fingerprint
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .take(16)
+        .collect();
+    cache_dir(worktree_root)
+        .join("artifacts/android")
+        .join(format!("{app_id}-{fp_key}"))
+}
+
+pub enum Reconstruction {
+    Rebuilt {
+        state: Box<NativeCacheState>,
+        record: PathBuf,
+    },
+    NotApplied(&'static str),
+}
+
+pub fn reconstruct_android_state(
+    worktree_root: &Path,
+    app_id: &str,
+    fingerprint: &str,
+) -> Reconstruction {
+    use std::fs;
+    use std::io::ErrorKind;
+    use Reconstruction::{NotApplied, Rebuilt};
+
+    let cache = cache_dir(worktree_root);
+    let artifacts = cache.join("artifacts");
+    let android = artifacts.join("android");
+    let bucket = android_artifact_bucket(worktree_root, app_id, fingerprint);
+    for dir in [
+        &worktree_root.join(".qaren"),
+        &cache,
+        &artifacts,
+        &android,
+        &bucket,
+    ] {
+        match fs::symlink_metadata(dir) {
+            Ok(meta) if meta.is_dir() => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => return NotApplied("no-retained-artifact"),
+            _ => return NotApplied("unreadable"),
+        }
+    }
+    let Ok(entries) = fs::read_dir(&bucket) else {
+        return NotApplied("unreadable");
+    };
+    let mut reason = "no-retained-artifact";
+    let mut newest: Option<(NativeCacheState, PathBuf)> = None;
+    for (count, entry) in entries.enumerate() {
+        if count == 256 {
+            return NotApplied("too-many-generations");
+        }
+        let Ok(entry) = entry else {
+            return NotApplied("unreadable");
+        };
+        let generation = entry.path();
+        if entry.file_name().as_encoded_bytes().starts_with(b".")
+            || !fs::symlink_metadata(&generation).is_ok_and(|meta| meta.is_dir())
+        {
+            continue;
+        }
+        if reason == "no-retained-artifact" {
+            reason = "no-record";
+        }
+        let record_path = generation.join(ARTIFACT_STATE_RECORD);
+        let Some(bytes) = read_android_artifact_record(&record_path) else {
+            continue;
+        };
+        let Ok(state) = serde_json::from_slice::<NativeCacheState>(&bytes) else {
+            reason = "record-mismatch";
+            continue;
+        };
+        let colocated_apk = state.artifact.as_ref().is_some_and(|apk| {
+            apk.kind == ArtifactKind::Apk
+                && apk.path.parent() == Some(generation.as_path())
+                && fs::symlink_metadata(&apk.path).is_ok_and(|meta| meta.is_file())
+        });
+        if state.schema != CACHE_SCHEMA
+            || state.platform != "android"
+            || state.app_id != app_id
+            || state.worktree_root != worktree_root
+            || state.fingerprint != fingerprint
+            || !colocated_apk
+        {
+            reason = "record-mismatch";
+            continue;
+        }
+        if newest.as_ref().is_none_or(|(previous, path)| {
+            (&state.built_at, &record_path) > (&previous.built_at, path)
+        }) {
+            newest = Some((state, record_path));
+        }
+    }
+    match newest {
+        Some((mut state, record)) => {
+            // An APK proves nothing about what last wrote a generated native directory.
+            state.generated_native_dirs.clear();
+            Rebuilt {
+                state: Box::new(state),
+                record,
+            }
+        }
+        None => NotApplied(reason),
+    }
+}
+
+fn read_android_artifact_record(path: &Path) -> Option<Vec<u8>> {
+    use std::fs::{self, OpenOptions};
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    const MAX_RECORD_BYTES: u64 = 64 * 1024;
+    let valid = |m: &fs::Metadata| m.is_file() && m.len() <= MAX_RECORD_BYTES;
+    if !valid(&fs::symlink_metadata(path).ok()?) {
+        return None;
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    let metadata = file.metadata().ok()?;
+    if !valid(&metadata) {
+        return None;
+    }
+    let len = metadata.len();
+    let mut bytes = Vec::with_capacity(len as usize);
+    file.take(len).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 == len).then_some(bytes)
+}
+
 pub fn state_path(worktree_root: &Path, platform: &str, app_id: &str) -> PathBuf {
     // Both components are grammar-validated upstream (platform from the enum,
     // app_id as dot-separated [A-Za-z0-9_-] segments), so neither can carry a

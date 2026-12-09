@@ -7524,18 +7524,26 @@ build to have recorded its provenance and the record to remain valid when the
 build lock is held. When QaReN must generate or regenerate `android/` and can
 neither update nor remove the build record that names it, it stops before
 generation and explains how to restore write access.
-Android's worktree state also holds the cached APK, kept under
-`.qaren/native-cache/artifacts/` in that worktree.
+QaReN creates the cache folder's own `.gitignore` with `*` once, without
+replacing an existing file. With that rule, untracked cache contents stay out
+of `git status` and survive `git clean -fd`. If the ignore file cannot be
+written, the run continues and reports `native_cache_ignore`. Dry runs never
+write it. Under `.qaren/native-cache/artifacts/`, QaReN keeps a recovery copy
+called `native-cache-state.json` beside the Android APK. This copy carries no
+generated-directory provenance.
 
 1. **Reuse** — on iOS, the machine store holds a build of this complete
    fingerprint whose content hash verifies against its record, its kind matches
    the platform, and `dev_client_scheme` is configured. Missing, invalid or
    other-worktree state does not block reuse and appears in the evidence, as
-   does `artifact from machine store <path>`. On Android, the state matches this
-   worktree/platform/app, fingerprints are equal and complete, and the state's
-   APK verifies, with `dev_client_scheme` configured. The
-   verified dev client is installed and deep-linked onto candidate-bound Metro;
-   iOS startup ordering follows [CLI-owned iOS build routes](#cli-owned-ios-build-routes).
+   does `artifact from machine store <path>`. On Android, QaReN uses the state
+   for this worktree and app, or, when the state file is missing, the newest
+   record beside an APK of this exact fingerprint, app and worktree. Recovery
+   is in memory only and never restores generated-directory provenance. Android
+   reuse still requires equal, complete fingerprints, a verified APK hash and
+   `dev_client_scheme`. The verified dev client is installed and deep-linked
+   onto candidate-bound Metro. iOS startup ordering follows
+   [CLI-owned iOS build routes](#cli-owned-ios-build-routes).
    Android installs with `adb install -r -d` unless the borrowed-device reuse
    check proves the installed APK is identical and the app has stopped. It then
    starts Metro with `expo start --port` and launches with package-constrained `am start`,
@@ -7556,9 +7564,10 @@ Android's worktree state also holds the cached APK, kept under
    `prepare` recompiles with `expo run:android` over the existing Gradle caches.
 3. **Clean** — `build.strategy: clean` always bypasses reuse. Otherwise, mandatory
    whenever compatibility is unprovable and no verified
-   stored build exists: missing or invalid state, cross-worktree state,
-   unproven generated-dir provenance, changed native inputs or an incomplete
-   fingerprint for an existing generated native directory.
+   stored build exists: state is missing and no record beside a retained APK
+   proves it, state is invalid or from another worktree, generated-directory
+   provenance is unproven, or an existing generated native directory has
+   changed inputs or an incomplete fingerprint.
    A generated (git-ignored) native dir is regenerated
    using only `expo prebuild --platform <platform> --clean`, which deletes the
    directory with its installed native dependencies and build outputs; build
@@ -7567,6 +7576,12 @@ Android's worktree state also holds the cached APK, kept under
    there means dropping the derived build outputs (`ios/build`,
    `android/build`, `android/app/build`, `android/.gradle`).
 
+Android receipts report `native_cache_state_source`: `recorded`, `invalid`,
+`reconstructed`, or `missing (<reason>)`. A present but invalid file never
+triggers reconstruction. If a rebuilt state's APK fails its hash, the usual
+mismatch rule applies: incremental with a committed or absent `android/`,
+or clean with regeneration for a generated `android/`.
+
 For a clean decision requiring generated-directory regeneration, `--dry-run`
 includes the same `expo prebuild --platform <platform> --clean` command before
 compilation on both platforms.
@@ -7574,15 +7589,19 @@ compilation on both platforms.
 After a successful build the dev client (single `.app` bundle / debug apk)
 is copied and content-hashed in a staging directory inside its fingerprint's
 store entry (iOS) or under `.qaren/native-cache/artifacts/android/<app_id>-<fingerprint-key>/`
-(Android). Copying checks cancellation between entries and file chunks. A final
-cancellation check precedes moving the staged bundle into an exclusively created
-run-specific generation and atomically saving cache state with the
-readiness-rechecked fingerprint, retaining the Android plan-time fingerprint when
-plan-time Expo evaluation was unavailable. Native-input drift during the build
-fails the run as `CANDIDATE_DRIFTED`.
+(Android). Android writes the recovery record in staging without
+generated-directory provenance and publishes it with the APK in the same
+rename. If the record write fails, the APK can still be cached and the receipt
+reports `artifact_cache_record`. Copying checks cancellation between entries
+and file chunks. A final cancellation check precedes moving the staged bundle
+into an exclusively created run-specific generation and atomically saving cache
+state with the readiness-rechecked fingerprint. Android retains the plan-time
+fingerprint when plan-time Expo evaluation was unavailable. Native-input drift
+during the build fails the run as `CANDIDATE_DRIFTED`.
 Cancellation before publication removes staging without changing cache state or
-installation ownership. A failed state save removes the new generation and
-leaves cache state as it stood after any earlier provenance withdrawal.
+installation ownership. A failed state save removes the new generation and its
+recovery record, leaving cache state as it stood after any earlier provenance
+withdrawal.
 On iOS a complete fingerprint then
 publishes `artifact.json` (`path` relative to the entry, `sha256`, `kind`, `built_at`, `candidate_sha`)
 create-new: the first build of a fingerprint wins, a concurrent or later build of
