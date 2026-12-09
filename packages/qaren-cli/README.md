@@ -2958,6 +2958,23 @@ that way, the failure of the step it interrupted carries the same suggestion,
 prefixed `in the saved login block:`. iOS reports no visible-to-user fact, so
 none of this applies there.
 
+On iOS, an accessible pressable around a text input, such as a form library's
+controlled field inside `<testID>-pressable`, hides the input from the native
+capture, so the input's own testID is seen only in React. The same three
+presence forms count that input present through its wrapper when the testID
+and literal-text evidence above do not pass: the quoted testID must name one
+React-only identity and no native element, the wrapper must be the one
+[the fill fallback](#fill-verification-and-keyboard-fallback) maps that testID
+to, complete React host evidence must show that the wrapper's own React view
+holds exactly that one input and no other, and the wrapper must pass the visible
+testID rules above (one element carrying its testID, onscreen, centre not
+covered). The ledger row's reason reads
+`present: iOS exposes this field only through its one native wrapper, whose React view holds no other input`,
+and its stored selector is the wrapper's testID, so a saved block replays
+against what the native capture shows. A wrapper holding a second input, a
+second element carrying the wrapper's testID or incomplete React evidence
+leaves the Wait on the rules above, which can end in `TARGET_REACT_ONLY`.
+
 When a literal check fails and a node's label contains the plan's literal, the
 failure can explain why that node did not count: `not-visible` means it was
 reported not visible to the user or was outside the viewport;

@@ -2020,6 +2020,26 @@ export function hiddenInputPresence(target: Target, screen: Screen, hits?: Overl
   return hiddenInputGap(element, screen, hits) === undefined;
 }
 
+// iOS: an accessible pressable around a TextInput (a form library's Controller field) hides the input from the
+// native capture, so a presence Wait on the input's own id sees it only in React. This is the native wrapper
+// such a Wait counts instead: the quoted id names that lone React-only identity, the wrapper is the one standing
+// for it (wrapperEquivalence), its own React entry holds exactly that input and no other (fillHostInside), and
+// the wrapper is seen on a visible id's terms (idSeen). Undefined keeps today's evidence for every other shape.
+export function wrapperPresence(
+  target: Target,
+  screen: Screen,
+  hits?: OverlayHits,
+): Element | undefined {
+  const quoted = target.quoted;
+  if (quoted === undefined || target.exact !== undefined || !reactOnlyTarget(target, screen))
+    return undefined;
+  const wrapper = wrapperEquivalence(screen, quoted);
+  if (!wrapper?.testID || wrapper.ref.startsWith('react:')) return undefined;
+  return fillHostInside(screen, quoted, wrapper) && idSeen(wrapper.testID, screen, hits)
+    ? wrapper
+    : undefined;
+}
+
 // The one identity carrying a quoted id when it is React-only; a native carrier drops its twin first.
 export function reactOnlyTarget(target: Target, screen: Screen): Element | undefined {
   if (target.quoted === undefined || target.exact === 'text') return undefined;
