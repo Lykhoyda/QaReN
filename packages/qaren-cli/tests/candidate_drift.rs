@@ -115,7 +115,7 @@ fn check_integration_drift(extra_path: Option<&str>, tracked: bool) -> bool {
 }
 
 #[test]
-fn integration_and_saved_actions_are_tolerated_in_a_real_checkout() {
+fn integration_saved_actions_and_project_profile_are_tolerated_in_a_real_checkout() {
     let accepted = [
         check_integration_drift(None, false),
         check_integration_drift(Some(".qaren/actions/new-flow.yaml"), false),
@@ -125,10 +125,15 @@ fn integration_and_saved_actions_are_tolerated_in_a_real_checkout() {
         check_integration_drift(Some(".qaren/actions/existing.yml"), true),
         check_integration_drift(Some(".qaren/actions/source.ts"), false),
         check_integration_drift(Some("App.tsx"), true),
+        check_integration_drift(Some(".qaren/QA.md"), false),
+        check_integration_drift(Some(".qaren/QA.md"), true),
+        check_integration_drift(Some(".qaren/playbooks/login.md"), false),
+        check_integration_drift(Some(".qaren/playbooks/login.md"), true),
+        check_integration_drift(Some(".qaren/playbooks/notes.txt"), false),
     ];
     assert_eq!(
         accepted,
-        [true, true, false, true, true, true, false, false]
+        [true, true, false, true, true, true, false, false, true, true, true, true, false]
     );
 }
 
