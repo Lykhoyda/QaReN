@@ -7,7 +7,7 @@ import type { MultiplexerOptions } from './cdp/multiplexer.js';
 import { detectBridge } from './bridge-detector.js';
 import { logger } from './logger.js';
 import { performSetup, waitForReact } from './cdp/setup.js';
-import { HELPERS_VERSION, INJECTED_HELPERS } from './injected-helpers.js';
+import { CONTINUED_HELPER_RESET, HELPERS_VERSION, INJECTED_HELPERS } from './injected-helpers.js';
 import { resetState, setActiveFlag, clearActiveFlag } from './cdp/state.js';
 import type { ResettableState } from './cdp/state.js';
 import { defaultTimeout, timeoutForMethod } from './cdp/timeout-config.js';
@@ -342,6 +342,16 @@ export class CDPClient {
     return bridgeWithFallbackFn(helperCall(call), this._bridgeDetected);
   }
 
+  // A continued run starts on the earlier run's app process, so it rebuilds QaReN's helpers there.
+  async resetHelpersForContinuedRun(waitTimeoutMs: number): Promise<boolean> {
+    const token = this._helperToken;
+    if (!this.isHelperTokenCurrent(token) || !this.isConnected) return false;
+    const reset = await this.evaluateForHelperToken(token, CONTINUED_HELPER_RESET, waitTimeoutMs);
+    this.markHelpersUnready(token, 'continued_reset');
+    if (reset.value !== true) return false;
+    return this.reinjectHelpers(waitTimeoutMs, true);
+  }
+
   async reinjectHelpers(waitTimeout?: number, reportReadinessTimeout = false): Promise<boolean> {
     if (!this.isConnected) {
       if (reportReadinessTimeout)
@@ -618,7 +628,8 @@ export class CDPClient {
       | 'reinject_failed'
       | 'freshness_missing'
       | 'freshness_version_mismatch'
-      | 'freshness_probe_failed',
+      | 'freshness_probe_failed'
+      | 'continued_reset',
   ): false {
     if (!this.isHelperTokenCurrent(token)) return false;
     this._helpersInjected = false;

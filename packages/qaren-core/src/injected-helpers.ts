@@ -1,6 +1,18 @@
 export { HELPERS_VERSION } from './runtime/version.js';
 export { INJECTED_HELPERS } from './injected-helpers.bundle.js';
 
+// check --continue-from: the kept app still holds the previous run's helper object and network capture. Removing
+// __QAREN makes the next injection rebuild every helper closure; the capture buffers are emptied in place because
+// the installed hook holds them, and the hook's install flag stays so fetch is never wrapped twice.
+export const CONTINUED_HELPER_RESET = `(function(){
+  delete globalThis.__QAREN;
+  var bodies = globalThis.__QAREN_RESPONSE_BODIES__;
+  if (bodies && typeof bodies.clear === 'function') bodies.clear();
+  var buffer = globalThis.__QAREN_NET_BUF__;
+  if (Array.isArray(buffer)) buffer.length = 0;
+  return typeof globalThis.__QAREN === 'undefined';
+})()`;
+
 export const NETWORK_HOOK_SCRIPT = `
 (function() {
   if (globalThis.__QAREN_NETWORK_HOOK__) return;

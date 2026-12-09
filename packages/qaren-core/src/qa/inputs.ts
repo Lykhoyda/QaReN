@@ -21,8 +21,17 @@ export const declareEcho = (name: string): void => {
   echoes.getStore()?.add(name);
 };
 
+// A runtime input an earlier run of the same app session typed. Its value may still be on screen, so it masks
+// like a declared input, but this run's plan can never fill it.
+export interface InheritedInput {
+  name: string;
+  value: string;
+  sensitivity: 'secret' | 'test-pii';
+}
+
 export class RunInputs {
   #values: ReadonlyMap<string, string>;
+  #inherited: ReadonlyMap<string, string>;
   #filled = new Set<string>();
   #strict: Map<string, string>;
   #nonSecret: readonly string[];
@@ -35,6 +44,7 @@ export class RunInputs {
     required: readonly string[],
     privacy = new ObservedPrivacy(),
     nonSecretInputs: readonly string[] = [],
+    inherited: readonly InheritedInput[] = [],
   ) {
     const invalid = () => new Error('runtime inputs are invalid');
     if (!value || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype)
@@ -48,9 +58,8 @@ export class RunInputs {
     )
       throw invalid();
     let bytes = 0;
-    for (const [name, text] of entries) {
-      if (!validInputName(name) || !names.includes(name) || typeof text !== 'string')
-        throw invalid();
+    const checkValue = (text: unknown): void => {
+      if (typeof text !== 'string') throw invalid();
       const size = Buffer.byteLength(text, 'utf8');
       bytes += size;
       if (
@@ -64,14 +73,48 @@ export class RunInputs {
         /\$\{|\$\(|\{\{/.test(text)
       )
         throw invalid();
+    };
+    for (const [name, text] of entries) {
+      if (!validInputName(name) || !names.includes(name)) throw invalid();
+      checkValue(text);
+    }
+    if (!Array.isArray(inherited) || inherited.length > 64) throw invalid();
+    const inheritedNames = new Set<string>();
+    for (const entry of inherited as unknown[]) {
+      if (
+        !entry ||
+        typeof entry !== 'object' ||
+        Object.keys(entry).sort().join(',') !== 'name,sensitivity,value'
+      )
+        throw invalid();
+      const { name, sensitivity, value: text } = entry as Record<string, unknown>;
+      if (
+        !validInputName(name) ||
+        names.includes(name) ||
+        inheritedNames.has(name) ||
+        (sensitivity !== 'secret' && sensitivity !== 'test-pii')
+      )
+        throw invalid();
+      checkValue(text);
+      inheritedNames.add(name);
     }
     this.#values = new Map(entries as [string, string][]);
+    this.#inherited = new Map(inherited.map(({ name, value }) => [name, value]));
     if (nonSecretInputs.some((name) => !validInputName(name) || !names.includes(name)))
       throw invalid();
     this.#nonSecret = Object.freeze([...new Set(nonSecretInputs)].sort());
-    this.#strict = new Map([...this.#values].filter(([name]) => !this.#nonSecret.includes(name)));
+    this.#strict = new Map([
+      ...[...this.#values].filter(([name]) => !this.#nonSecret.includes(name)),
+      ...inherited
+        .filter(({ sensitivity }) => sensitivity === 'secret')
+        .map(({ name, value }): [string, string] => [name, value]),
+    ]);
     this.#privacy = privacy;
-    privacy.classifyInputs([...this.#values.values()], [...this.#strict.values()]);
+    privacy.classifyInputs(this.#maskedValues(), [...this.#strict.values()]);
+  }
+
+  #maskedValues(): string[] {
+    return [...this.#values.values(), ...this.#inherited.values()];
   }
 
   names(): string[] {
@@ -92,7 +135,7 @@ export class RunInputs {
     );
   }
   get hasInputs(): boolean {
-    return this.#values.size > 0;
+    return this.#values.size + this.#inherited.size > 0;
   }
   get hasStrictInputs(): boolean {
     return this.#strict.size > 0;
@@ -114,7 +157,7 @@ export class RunInputs {
     return this.#privacy.redact(text);
   }
   redactDeclared(text: string): string {
-    const values = [...this.#values.values()];
+    const values = this.#maskedValues();
     return matchPrivate(
       text,
       {
