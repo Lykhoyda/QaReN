@@ -1519,12 +1519,14 @@ export function horizontalScrollOwner(
   return rows.length === 1 ? rows[0] : rows.length ? 'several-rows' : 'no-row';
 }
 
-// Whether two captures name the same sideways list: its type, its testID if any, and its top edge and
-// sideways span within 2 points. A testID alone is not enough: two lists may share one. Its height may
-// change, as when the screen below it changes on a later page; no other list starts at its top edge
-// across the same span.
+// Whether `b`, in the later `screen`, is the sideways list `a`: same type and testID, still scrolling
+// sideways, with its top edge and sideways span within 2 points. A testID alone is not enough: two
+// lists may share one. Height is left out because a pager shrinks when the controls below it grow on
+// its last page; this assumes no other sideways list of the same type and testID takes its place at
+// the same top edge and span.
 export function sameScrollOwner(a: Element, b: Element, screen: Screen): boolean {
   if (scrollContainerType(a) !== scrollContainerType(b) || a.testID !== b.testID) return false;
+  if (!horizontalTravel(b, screen)) return false;
   const first = elementFrame(a);
   const second = elementFrame(b);
   const tolerance = 2 * (screen.pointScale ?? 1);

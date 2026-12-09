@@ -153,13 +153,8 @@ test('the owner of an off-screen chip is its own sideways row, not the vertical 
   const owner = horizontalScrollOwner(target('chip-e'), screen);
   assert.ok(typeof owner !== 'string');
   assert.equal(owner.testID, 'chip-row-0');
-  assert.ok(
-    sameScrollOwner(
-      owner,
-      horizontalScrollOwner(target('chip-e'), chipScreen(120)) as never,
-      screen,
-    ),
-  );
+  const later = chipScreen(120);
+  assert.ok(sameScrollOwner(owner, horizontalScrollOwner(target('chip-e'), later) as never, later));
 });
 
 test('placement says the off-screen chip lies to the right and how far from the row centre', () => {
@@ -592,7 +587,12 @@ function pagerScreen(offset: number, height = PAGER.height): Screen {
 }
 
 // `lastHeight` is the pager's height on its last page, where a taller button row below it may shrink it.
-function pagerWalker(hit: (ref: string) => HitProbeResult, lastHeight = PAGER.height) {
+// `afterDrag`, when given, is the screen every capture after the first drag shows instead of the pager.
+function pagerWalker(
+  hit: (ref: string) => HitProbeResult,
+  lastHeight = PAGER.height,
+  afterDrag?: Screen,
+) {
   let offset = 0;
   const f = walker(
     [],
@@ -603,6 +603,7 @@ function pagerWalker(hit: (ref: string) => HitProbeResult, lastHeight = PAGER.he
   const bands: unknown[] = [];
   f.deps.captureScreen = async (request) => {
     log.push(request?.platformPresence === true ? 'presence' : 'capture');
+    if (afterDrag && offset > 0) return afterDrag;
     return pagerScreen(offset, offset === 2 * WIDTH ? lastHeight : PAGER.height);
   };
   f.deps.hitProbe = async (ref) => {
@@ -664,4 +665,42 @@ test('a pager that grows shorter on its last page is still the dragged list', as
   const missed = await runPlan(parsePlan('1. Swipe left until "title-9"').blocks!, absent.f.deps);
   assertAbsent(missed, /TARGET_NOT_FOUND: [^"]*\\"title-9\\"/);
   assert.doesNotMatch(JSON.stringify(missed), /SCROLL_NAVIGATED/);
+});
+
+// A screen the drag opened by mistake: a vertical feed whose list takes the pager's place, with no
+// testID, at its top edge and width.
+function feedScreen(): Screen {
+  const full = { x: 0, y: 0, width: WIDTH, height: HEIGHT };
+  const nodes: NativeNode[] = [
+    { ref: '@app', index: 0, type: 'Application', rect: full },
+    { ref: '@win', index: 1, parentIndex: 0, type: 'Window', rect: full },
+    { ref: '@feed', index: 2, parentIndex: 0, type: 'ScrollView', rect: PAGER },
+    {
+      ref: '@feed-content',
+      index: 3,
+      parentIndex: 2,
+      type: 'Other',
+      rect: { ...PAGER, height: 3 * PAGER.height },
+    },
+    {
+      ref: '@post',
+      index: 4,
+      parentIndex: 3,
+      type: 'StaticText',
+      identifier: 'post-0',
+      label: 'Post 0',
+      hittable: true,
+      rect: { x: 20, y: 1200, width: 200, height: 28 },
+    },
+  ];
+  const screen = join(nodes, [], 'app', { native: 'complete', react: 'complete' });
+  screen.keyboardVisible = false;
+  screen.nativeGeneration = 1;
+  return screen;
+}
+
+test("a vertical list that takes an unidentified pager's place after a drag is a navigation", async () => {
+  const { f } = pagerWalker(() => 'hittable', PAGER.height, feedScreen());
+  const result = await runPlan(parsePlan('1. Swipe left until "title-2"').blocks!, f.deps);
+  assert.match(JSON.stringify(result), /SCROLL_NAVIGATED: scrolled list disappeared or changed/);
 });

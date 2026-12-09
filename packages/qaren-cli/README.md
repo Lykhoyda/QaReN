@@ -3331,7 +3331,9 @@ clear; drag bands still exclude the overlay frame. Phrase capture policy is unch
 Selected-tab changes or disappearance/replacement of the dragged list refuse
 `SCROLL_NAVIGATED` before searching a different screen. An identified list matches
 by type and testID through keyboard/header resizing; unidentified lists retain the
-two-point frame tolerance. Native navigation-title text is not a screen marker.
+two-point frame tolerance. A sideways step's list, identified or not, matches by type,
+testID and a left edge, top edge and width within two points while it still scrolls
+sideways; its height may change. Native navigation-title text is not a screen marker.
 One clearance swipe lifts a covered row by at most its list's visible band above
 the keyboard.
 A uniquely name-matched off-screen row further away is scrolled toward again,
