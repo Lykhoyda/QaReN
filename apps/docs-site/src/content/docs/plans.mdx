@@ -55,7 +55,7 @@ copy; see the [saved-block contract](https://github.com/Lykhoyda/QaReN/blob/deve
 | Fill     | type, enter, input, write, fill in                                      | `Type "Buy milk" into "task-input"`  |
 | Fill     | the same verbs, target first                                            | `Fill "task-input" with "Buy milk"`  |
 | Scroll   | scroll, scroll down, scroll up, optionally `until` a target             | `Scroll down until "Settings"`       |
-| Wait     | wait for, wait until, optionally ending `to appear` or `is visible`     | `Wait for "Welcome" to appear`       |
+| Wait     | wait for, wait until, optionally ending `to appear` or `is visible`, then optionally `within N s` | `Wait for "Welcome" to appear within 8 s` |
 | Back     | back, go back, navigate back, press back, tap back button               | `Go back`                            |
 | Dialog   | accept, allow, dismiss, deny, decline, cancel with dialog, prompt, alert or permission | `Accept the permission dialog` |
 | Echo     | expect input NAME on screen, expect input NAME on this screen          | `Expect input USERNAME on screen`   |
@@ -63,6 +63,12 @@ copy; see the [saved-block contract](https://github.com/Lykhoyda/QaReN/blob/deve
 
 For plain-scroll no-op results and when to use `Scroll down until "Settings"`, see the
 [plain scroll contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#occluded-taps-and-focus).
+
+A Wait waits up to 15 s for a quoted target and up to 65 s for a described one.
+`within N s` or `within N ms` at the end of the line shortens that limit for the step; a
+longer time, a time below 1 s, or a limit written another way (`in 8s`, `(timeout 8s)`)
+refuses the plan at that line. See the
+[Wait deadline contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#plan-checks-and-screen-evidence).
 
 A fill needs its text in quotes, or a [runtime input](#runtime-inputs). For iOS entry methods, already-set skipping, handler recovery,
 verification and the `(any method)` and `(always retype)` labels, see the authoritative

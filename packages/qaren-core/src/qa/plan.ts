@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { ACTION_ID_MAX_LEN } from '../domain/path-safety.js';
 import { type Judge, type Questions, confidentChoice, isRecord } from './questions.js';
 import { MASK, matchPrivate, modelMask, projectPlanLine } from './privacy.js';
+import { PHRASE_WAIT_BUDGET_MS, WAIT_BUDGET_MS } from './timing.js';
 
 export interface Target {
   quoted?: string;
@@ -21,7 +22,8 @@ export type Step =
   | { kind: 'press'; target: Target }
   | Fill
   | { kind: 'scroll'; direction: 'down' | 'up'; until?: Target }
-  | { kind: 'wait'; target: Target; precondition?: true }
+  // timeoutMs: the line's own `within` limit, never above the default allowance.
+  | { kind: 'wait'; target: Target; precondition?: true; timeoutMs?: number }
   | { kind: 'back' }
   | { kind: 'keyboard-enter' }
   | { kind: 'keyboard-hide' }
@@ -62,6 +64,9 @@ export interface PlanDiagnostic {
 }
 
 const NEEDS_MODEL = 'this line needs the model, and installed-app mode runs quoted lines only';
+const WAIT_LIMIT_FORM = 'a Wait time limit must be written as Wait for <target> within N s';
+const WAIT_LIMIT_RANGE = 'a Wait time limit must lie between 1 s and the default allowance';
+const WAIT_LIMIT_MIN_MS = 1_000;
 const KEYBOARD_REPAIR = 'keyboard action needs one explicit Enter or Done';
 
 const PLAN_REPAIRS: Record<string, string> = {
@@ -99,6 +104,10 @@ const PLAN_REPAIRS: Record<string, string> = {
     'use Type "text" into "field"',
   'scroll fallback needs an explicit until target or a bare direction':
     'use Scroll down, Scroll up, or Scroll down until "target"',
+  [WAIT_LIMIT_FORM]:
+    'end the Wait with within and a time in seconds or milliseconds, such as Wait for "Welcome" to appear within 8 s',
+  [WAIT_LIMIT_RANGE]:
+    'state a time from 1 s to 15 s for a quoted target or to 65 s for a described target, or remove within to use the default',
   [NEEDS_MODEL]:
     'quote the target (its testID or exact label) or make the ✓ line a quoted literal; or run without --installed-app',
 };
@@ -143,6 +152,10 @@ const SCROLL =
   /^scroll(?:\s+(down|up))?(?:\s+(?:until|till|to)\b\s*(?:you\s+(?:see|reach|find)\s+|(?:see|reach|find)\s+)?(.+))?$/i;
 const WAIT =
   /^wait\s+(?:for|until)\s+(.+?)(?:\s+(?:to\s+)?(?:appears?|is\s+visible|shows?(?:\s+up)?))?$/i;
+const WAIT_WITHIN = /\s+within\s+(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|secs?|seconds?)\.?$/i;
+// A time limit written any other way would otherwise be read as part of the target and ignored.
+const STATED_LIMIT =
+  /\b(?:within|in|after|timeout|time\s*out|up\s+to|at\s+most)\s+\d+(?:\.\d+)?\s*(?:ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?)\b/i;
 const FILL = /^(?:type|enter|input|write|fill(?:\s+in)?)\b\s*(.*)$/i;
 const FILL_WITH = /^(.*?)\s+with\s+("[^"]+"|“[^”]+”)\s*$/i;
 const PRESS =
@@ -223,6 +236,33 @@ export function parseKeyboardStep(
     : { refuse: KEYBOARD_REPAIR };
 }
 
+const statesLimit = (text: string): boolean =>
+  STATED_LIMIT.test(text.replace(/"[^"]*"|“[^”]*”/g, '""'));
+
+// The allowance a Wait polls for its target: the line's own limit, or the default for its target kind.
+export function waitAllowanceMs(step: { target: Target; timeoutMs?: number }): number {
+  return (
+    step.timeoutMs ?? (step.target.quoted === undefined ? PHRASE_WAIT_BUDGET_MS : WAIT_BUDGET_MS)
+  );
+}
+
+function parseWait(rest: string): Grammar {
+  const limit = WAIT_WITHIN.exec(rest);
+  const wait = WAIT.exec(limit ? rest.slice(0, limit.index) : rest);
+  if (!wait) return null;
+  const target = targetFrom(wait[1]);
+  if (statesLimit(wait[1])) return { refuse: WAIT_LIMIT_FORM };
+  if (!limit) return { kind: 'wait', target };
+  const amount = Number(limit[1]);
+  const timeoutMs = /^m/i.test(limit[2]) ? amount : amount * 1000;
+  const most = waitAllowanceMs({ target });
+  if (!Number.isInteger(timeoutMs) || timeoutMs < WAIT_LIMIT_MIN_MS || timeoutMs > most)
+    return {
+      refuse: `${WAIT_LIMIT_RANGE}, ${most / 1000} s for ${target.quoted === undefined ? 'a described' : 'a quoted'} target`,
+    };
+  return { kind: 'wait', target, timeoutMs };
+}
+
 export function parseStep(rest: string): Grammar {
   const keyboard = parseKeyboardStep(rest);
   if (keyboard) return keyboard;
@@ -249,8 +289,8 @@ export function parseStep(rest: string): Grammar {
       ? { kind: 'scroll', direction, until: targetFrom(scroll[2]) }
       : { kind: 'scroll', direction };
   }
-  const wait = WAIT.exec(rest);
-  if (wait) return { kind: 'wait', target: targetFrom(wait[1]) };
+  const wait = parseWait(rest);
+  if (wait) return wait;
   const fill = FILL.exec(rest);
   if (fill) return parseFill(fill[1]);
   const press = PRESS.exec(rest);
@@ -653,8 +693,9 @@ function explicitDialog(text: string): Step | { refuse: string } {
 function fallbackItem(text: string, kind: string): Step | Check | { refuse: string } {
   const target = { phrase: text };
   switch (kind) {
-    case 'press':
     case 'wait':
+      return statesLimit(text) ? { refuse: WAIT_LIMIT_FORM } : { kind, target };
+    case 'press':
       return { kind, target };
     case 'back':
       return { kind };

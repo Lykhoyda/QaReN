@@ -663,6 +663,31 @@ test('a literal wait over an unchanged screen fails as absent at its deadline', 
   assert.ok(f.captures() > 2);
 });
 
+test('a literal wait with its own time limit fails as absent at that limit, not the default', async () => {
+  const f = walker(
+    [screen(text('Baseline'))],
+    scriptedJudge(() => assert.fail('literal wait is model-free')),
+  );
+  const result = await runPlan(
+    parsePlan('1. Wait for "Absent sentinel" to appear within 8s').blocks!,
+    f.deps,
+  );
+  assert.equal(result.verdict, 'FAIL');
+  assert.match(result.failure?.seen ?? '', /^"Absent sentinel" did not appear within 8s/);
+  assert.ok(f.deps.now() >= 8_000, `ended at ${f.deps.now()} ms`);
+  assert.ok(f.deps.now() < 8_000 + 2 * WAIT_POLL_MS, `ended at ${f.deps.now()} ms`);
+});
+
+test('a literal wait with its own time limit passes when the target appears inside it', async () => {
+  const f = walker(
+    [screen(text('Loading')), screen(text('Welcome'))],
+    scriptedJudge(() => assert.fail('literal wait is model-free')),
+  );
+  const result = await runPlan(parsePlan('1. Wait for "Welcome" within 2 s').blocks!, f.deps);
+  assert.equal(result.verdict, 'PASS');
+  assert.equal(result.steps[0].resolvedBy, 'exact');
+});
+
 test('a literal wait over a changing screen stays unsure at its deadline', async () => {
   const screens = Array.from({ length: WAIT_BUDGET_MS / WAIT_POLL_MS + 2 }, (_, i) =>
     screen(text(`Loading ${i}`)),

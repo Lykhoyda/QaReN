@@ -3069,6 +3069,17 @@ covered rows and other scroll origins still get one clearance swipe, subject to
 the [covered-target recovery exceptions](#covered-target-recovery). See the
 [scroll-until direction regressions](../qaren-core/test/unit/qa/scroll-until-direction.test.ts).
 
+A Wait's deadline is 15 s from the step's start for a quoted target and 65 s for a
+described one. A Wait line may end with its own limit, `within N s` or `within N ms`
+(`s`, `sec`, `seconds`, `ms` and `milliseconds` are accepted, with or without a space),
+such as `Wait for "Welcome" to appear within 8 s`; that time replaces the deadline for
+this step, and the failure names it (`"Welcome" did not appear within 8s`). A saved
+block stores it as the step's `extendedWaitUntil` timeout. The limit can shorten the
+deadline but not extend it: a time below 1 s or above the target's default refuses the
+plan at that line, and so does a time written any other way, such as `in 8s`,
+`after 3 seconds`, `(timeout 8s)` or `within 1 minute`, which would otherwise be read
+as part of the target. A recovery that acts starts the step again with the same
+deadline, as it does for the default.
 Waits poll unresolved text as not yet present and end with `VISIBILITY_UNSURE`
 when the final evidence remains unsure. Initial captures, polling captures and
 evidence-refresh captures, including a refresh during the first visibility check,
