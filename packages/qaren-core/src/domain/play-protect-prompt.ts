@@ -263,7 +263,7 @@ export type PlayProtectWindow = { ordinal: number; attempted?: PressedReason };
 const windowsByDevice = new Map<string, Map<string, PlayProtectWindow>>();
 const outcomesByDevice = new Map<string, Map<string, PlayProtectOutcome>>();
 let autoDeclineEnabled = true;
-let currentPhase: PlayProtectPhase = 'mid_walk';
+let currentPhase: PlayProtectPhase = 'install';
 
 export function configurePlayProtectRun(opts: {
   autoDecline: boolean;
@@ -288,7 +288,7 @@ export function getPlayProtectPhase(): PlayProtectPhase {
 export function recordPlayProtectOutcome(
   serial: string,
   token: string,
-  next: PlayProtectOutcome,
+  next: Omit<PlayProtectOutcome, 'declined'>,
   opts?: { onlyIfAbsent?: boolean },
 ): void {
   let outcomes = outcomesByDevice.get(serial);
@@ -345,7 +345,6 @@ export function enterPlayProtectWindow(
     recordPlayProtectOutcome(serial, token, {
       phase,
       pressed: true,
-      declined: false,
       outcome: 'unresolved',
       reason: window.attempted === 'not-closed' ? 'not_closed' : 'press_refused',
     });
@@ -356,7 +355,6 @@ export function enterPlayProtectWindow(
       recordPlayProtectOutcome(serial, token, {
         phase,
         pressed: false,
-        declined: false,
         outcome: 'unresolved',
         reason: 'repeated',
       });
@@ -377,7 +375,7 @@ export function clearPlayProtectWindowsForTest(): void {
   windowsByDevice.clear();
   outcomesByDevice.clear();
   autoDeclineEnabled = true;
-  currentPhase = 'mid_walk';
+  currentPhase = 'install';
 }
 
 const REASON_TEXT: Record<PlayProtectRefusalReason, string> = {

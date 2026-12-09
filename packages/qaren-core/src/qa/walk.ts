@@ -1540,8 +1540,11 @@ export async function mainRequest(
       }
       close = undefined;
     }
+    const serial = request.target?.deviceId;
     const playProtect =
-      request.platform === 'android' ? summarizePlayProtect(request.target.deviceId) : undefined;
+      request.platform === 'android' && serial !== undefined
+        ? summarizePlayProtect(serial)
+        : undefined;
     const code = (written = writer.result(
       stop.stopping
         ? {

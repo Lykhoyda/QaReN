@@ -92,10 +92,9 @@ const log = (line: string) => process.stderr.write(`qaren-core: play-protect: ${
 type Phase = 'look' | 'install';
 
 /**
- * Answers Google Play Protect's send-for-a-check prompt with "Don't send" while QaReN installs its own
- * runner, when QaReN's runner cannot be the one to read the screen. Each prompt window is pressed at
- * most once in a run, and at most MAX_PROMPTS windows are met per device. Only a prompt in front of a
- * pending install refuses the run; one that holds nothing is left as before.
+ * The Android runner cannot read the screen until it is installed. While it installs, the guard may
+ * decline the optional Play Protect prompt once per window, up to MAX_PROMPTS per device. With
+ * auto-decline disabled, it watches focus only. A prompt refuses the run only if it blocks install.
  */
 export class PlayProtectGuard {
   constructor(private readonly serial: string) {}
@@ -121,8 +120,7 @@ export class PlayProtectGuard {
     return parseFocusedWindow(await this.adb(['shell', FOCUS_COMMAND], 5_000, signal));
   }
 
-  // One look with no install pending: a prompt in front is answered when it can be; one QaReN cannot
-  // answer is left in front and logged, as the run did before.
+  // With no install to unblock, manual mode needs no preliminary focus read.
   async check(signal?: AbortSignal): Promise<void> {
     if (!isPlayProtectAutoDeclineEnabled()) return;
     try {
@@ -157,7 +155,6 @@ export class PlayProtectGuard {
       {
         phase: 'install',
         pressed,
-        declined: outcome === 'declined',
         outcome,
         ...(reason ? { reason } : {}),
       },

@@ -12,7 +12,6 @@ import {
   reservePlayProtectPress,
   type FocusRead,
   type PlayProtectOutcome,
-  type PlayProtectPhase,
   type PlayProtectWindow,
 } from '../domain/play-protect-prompt.js';
 import type { AndroidRecoveryCut } from '../domain/android-front-operation.js';
@@ -155,7 +154,6 @@ function recordPromptRead(serial: string, token: string): void {
     {
       phase,
       pressed: false,
-      declined: false,
       outcome: disabled ? 'left_to_operator' : 'unresolved',
       reason: disabled ? 'auto_decline_disabled' : 'not_recovered',
     },
@@ -179,9 +177,8 @@ const RECOVERY_DEPS: AndroidRecoveryDeps = {
 };
 
 /**
- * One recovery for a walk item: decline the exact optional Play Protect submission prompt once through
- * the active runner, then prove on a fresh focus read that the app is in front again. With no prompt in
- * front, a recorded front stop on the app itself still spends the item's one recovery without a decline.
+ * Recovery requires a fresh read of the app in front, even after an enabled decline. A recorded
+ * front stop on the app itself still spends the item's one recovery without a decline.
  */
 export async function recoverAndroidFront(
   serial: string,
@@ -189,8 +186,7 @@ export async function recoverAndroidFront(
   request: AndroidRecoveryRequest,
   deps: AndroidRecoveryDeps = RECOVERY_DEPS,
 ): Promise<AndroidFrontRecovery> {
-  return (await recoverAndroidFrontInternal(serial, appId, request, deps, getPlayProtectPhase()))
-    .recovery;
+  return (await recoverAndroidFrontInternal(serial, appId, request, deps)).recovery;
 }
 
 interface AndroidRecoveryRequest {
@@ -205,8 +201,8 @@ async function recoverAndroidFrontInternal(
   appId: string,
   request: AndroidRecoveryRequest,
   deps: AndroidRecoveryDeps,
-  phase: PlayProtectPhase,
 ): Promise<{ recovery: AndroidFrontRecovery; token?: string }> {
+  const phase = getPlayProtectPhase();
   const deadline = performance.now() + request.budgetMs;
   const focus = await readFocus(serial, deps);
   const token = isPlayProtectPrompt(focus) ? focus.token : undefined;
@@ -224,7 +220,6 @@ async function recoverAndroidFrontInternal(
       recordPlayProtectOutcome(serial, token, {
         phase,
         pressed,
-        declined: outcome === 'declined',
         outcome,
         ...(reason ? { reason } : {}),
       });
@@ -302,8 +297,8 @@ export type AndroidOpenAdmission =
   | { kind: 'held'; reason: AndroidFrontHold };
 
 /**
- * The app's opening: the same single decline before the launch. A restored app needs no launch; a
- * decline that leaves the device's exact home activity in front gets the one launch at that edge.
+ * A restored app needs no launch. Only a decline that leaves the exact home activity in front
+ * permits a recovery launch, so manual mode never launches over a held prompt.
  */
 export async function admitAndroidOpen(
   serial: string,
@@ -318,7 +313,6 @@ export async function admitAndroidOpen(
     appId,
     { marker: false, stale: false, budgetMs, cut: () => 'restartable' },
     deps,
-    'open',
   );
   if (recovery.kind === 'not-applicable') return recovery;
   if (recovery.kind === 'restored') return { kind: 'restored', launched: false };
@@ -343,9 +337,8 @@ export async function admitAndroidOpen(
   if (!launched) return { kind: 'held', reason: 'app-not-restored' };
   if (token !== undefined)
     recordPlayProtectOutcome(serial, token, {
-      phase: 'open',
+      phase: getPlayProtectPhase(),
       pressed: true,
-      declined: true,
       outcome: 'declined',
     });
   return { kind: 'restored', launched };

@@ -7,6 +7,7 @@ import { afterEach, test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import * as prompt from '../../dist/domain/play-protect-prompt.js';
+import { createDeviceSnapshotHandler } from '../../dist/handlers/device-session.js';
 import {
   _resetAndroidFrontForTest,
   admitAndroidOpen,
@@ -101,6 +102,7 @@ for (const autoDecline of [true, false]) {
 test('opening via the exact HOME activity and reading the same prompt again count one confirmed decline', async () => {
   const token = 'ab310ef';
   const device = front(promptFocus(token), homeFocus);
+  prompt.setPlayProtectPhase('open');
   assert.deepEqual(await admitAndroidOpen(serial, app, 1_000, device.launch, device.deps), {
     kind: 'restored',
     launched: true,
@@ -117,12 +119,26 @@ test('opening via the exact HOME activity and reading the same prompt again coun
 });
 
 test('manual handling makes no decline or HOME lookup before or after a possible app action', async () => {
-  prompt.configurePlayProtectRun?.({ autoDecline: false, phase: 'open' });
+  prompt.configurePlayProtectRun({ autoDecline: false, phase: 'install' });
   const open = front(promptFocus('ab310ef'));
-  assert.deepEqual(await admitAndroidOpen(serial, app, 1_000, open.launch, open.deps), {
-    kind: 'held',
-    reason: 'app-not-restored',
+  const handle = createDeviceSnapshotHandler({
+    startAndroidRunner: async () => {},
+    admitAndroidOpen: (deviceId, appId, budget, launch) =>
+      admitAndroidOpen(deviceId, appId, budget, launch, open.deps),
+    launchAndroidApp: async () => assert.fail('Manual prompt hold launched the app'),
+    probeAndroidUi: async () => assert.fail('Manual prompt hold reached readiness probe'),
+    reapAndroidRunner: async () => {},
   });
+  const opened = await handle({
+    action: 'open',
+    appId: app,
+    deviceId: serial,
+    platform: 'android',
+    attachOnly: false,
+    openDeadline: performance.now() + 1_000,
+  });
+  assert.equal(opened.isError, true);
+  assert.equal(JSON.parse(opened.content[0].text).meta?.androidFrontHold, 'app-not-restored');
   assert.deepEqual(open.declines, []);
   assert.deepEqual(open.commands, [FOCUS_COMMAND]);
 
@@ -180,7 +196,7 @@ function installFocus(t: TestContext, read: () => string, respond = (_args: stri
 }
 
 test('manual handling skips the standalone pre-install prompt check', async (t) => {
-  prompt.configurePlayProtectRun?.({ autoDecline: false, phase: 'install' });
+  prompt.configurePlayProtectRun({ autoDecline: false, phase: 'install' });
   const commands = installFocus(t, () => promptFocus('ab310ef'));
   await new PlayProtectGuard(serial).check();
   assert.deepEqual(commands, []);
@@ -188,7 +204,7 @@ test('manual handling skips the standalone pre-install prompt check', async (t) 
 
 for (const scenario of ['success', 'signature', 'downgrade', 'held']) {
   test(`manual handling observes runner install ${scenario} without dumping or tapping`, async (t) => {
-    prompt.configurePlayProtectRun?.({ autoDecline: false, phase: 'install' });
+    prompt.configurePlayProtectRun({ autoDecline: false, phase: 'install' });
     const pending = Promise.withResolvers<string>();
     const failure = Object.assign(new Error('adb install -r did not complete'), {
       stdout: scenario === 'signature' ? 'Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE]' : '',
@@ -332,11 +348,13 @@ test('confirmed declines are kept in phase order and a moved prompt is not count
   );
   await new PlayProtectGuard(serial).check();
   assert.equal(commands.filter(([, command]) => command.includes('input tap')).length, 1);
+  prompt.setPlayProtectPhase('open');
   const opening = front(promptFocus('ab310f0'));
   assert.deepEqual(await admitAndroidOpen(serial, app, 1_000, opening.launch, opening.deps), {
     kind: 'restored',
     launched: false,
   });
+  prompt.setPlayProtectPhase('mid_walk');
   const middle = front(promptFocus('ab310f1'));
   assert.deepEqual(await recoverAndroidFront(serial, app, restartable, middle.deps), {
     kind: 'restored',
@@ -439,7 +457,7 @@ test('cancellation while opening retains the Android summary and configured opt-
 
 for (const sent of [false, true]) {
   test(`an opted-out prompt ${sent ? 'after' : 'before'} an app press preserves the right verdict`, async () => {
-    prompt.configurePlayProtectRun?.({ autoDecline: false, phase: 'mid_walk' });
+    prompt.configurePlayProtectRun({ autoDecline: false, phase: 'mid_walk' });
     const draft = screen([element('@save', 'Save', { testID: 'save' })]);
     const fixture = walker(
       [draft],

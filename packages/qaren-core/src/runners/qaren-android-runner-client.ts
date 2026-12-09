@@ -691,8 +691,8 @@ async function ensureAndroidRunnerInstalled(
     if (isAbort(error)) throw error;
     // adb/pm unavailable → treat as not registered; the install/adb step below surfaces the real error.
   }
-  // Android holds each install below until a Play Protect prompt is answered; QaReN's runner cannot
-  // read the screen until it is installed, so this guard answers "Don't send" from adb.
+  // The runner cannot read the screen while a Play Protect prompt holds its install. The guard
+  // uses adb to watch focus and only answers the prompt if auto-decline is enabled.
   const playProtect = deviceId ? new PlayProtectGuard(deviceId) : undefined;
   await playProtect?.check(opts.signal);
   return withAndroidRunnerApkLock(
