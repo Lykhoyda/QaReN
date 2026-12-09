@@ -1643,7 +1643,7 @@ async function exactFill(
     }
     if (mutation === 'none') {
       const code = extractErrorCode(primary);
-      // The walker settles and retries a moved target once; under NO_TEXT_INPUT_TARGET it would fail at once.
+      // The walker's settled retry keys on this code; under NO_TEXT_INPUT_TARGET a moved field was re-sent once without waiting for it to hold still.
       if (code === 'TARGET_MOVED_BEFORE_DISPATCH') {
         return fillFailure(
           code,

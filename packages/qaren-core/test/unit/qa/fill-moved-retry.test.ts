@@ -113,11 +113,61 @@ test('a moved Fill whose field keeps moving is not typed again', async () => {
   );
 });
 
-test('a moved Fill whose field is replaced by another is not typed again', async () => {
+test('a moved Fill whose field stops resolving is not typed again', async () => {
+  // The field under the same frame now carries another id, so the moved target is absent.
   const f = fake([form(400), form(300, { id: 'city' })], [moved]);
   const outcome = await walkBlock(fill, f.deps);
   assert.equal(outcome.block.outcome, 'fail');
   assert.equal(fills(f), 1);
+  assert.match(
+    JSON.stringify(outcome.failure?.seen),
+    /TARGET_MOVED_BEFORE_DISPATCH: .*did not settle across \d+ captures \(absent \| absent \| absent \| absent\); it was not dispatched again/,
+  );
+  assert.doesNotMatch(JSON.stringify(outcome), /synthetic-street/);
+});
+
+test('a moved Fill whose phrase resolves another field after the settle is not typed again', async () => {
+  const address = (y: number, label: string, other?: string): Screen => {
+    const fields = [
+      { ref: '@a', identifier: 'addr-a', label, y },
+      ...(other ? [{ ref: '@b', identifier: 'addr-b', label: other, y: 600 }] : []),
+    ];
+    return {
+      ...join(
+        [
+          {
+            ref: '@app',
+            index: 0,
+            type: 'Application',
+            rect: { x: 0, y: 0, width: 400, height: 800 },
+          },
+          ...fields.map(({ y: top, ...field }, index) => ({
+            ...field,
+            index: index + 1,
+            parentIndex: 0,
+            type: 'TextField',
+            hittable: true,
+            rect: { x: 20, y: top, width: 300, height: 44 },
+          })),
+        ],
+        [],
+      ),
+      keyboardVisible: true,
+      coverage: { native: 'complete', react: 'complete' },
+    };
+  };
+  // addr-a settles at y=300 under its id, but the label "Street" now belongs to addr-b.
+  const f = fake([address(400, 'Street'), address(300, 'Old', 'Street')], [moved]);
+  const outcome = await walkBlock(
+    parsePlan('1. Fill "Street" with "synthetic-street"\n').blocks![0],
+    f.deps,
+  );
+  assert.equal(outcome.block.outcome, 'fail');
+  assert.equal(fills(f), 1);
+  assert.match(
+    JSON.stringify(outcome.failure?.seen),
+    /TARGET_MOVED_BEFORE_DISPATCH: .*the retry resolved .*addr-b.* at 20,600,300,44.*not the target that settled .*addr-a.* at 20,300,300,44\); it was not dispatched/,
+  );
   assert.doesNotMatch(JSON.stringify(outcome), /synthetic-street/);
 });
 
