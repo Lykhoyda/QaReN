@@ -902,9 +902,24 @@ impl Failure {
         }
     }
 
+    pub fn play_protect_opt_out_next_action(code: &str) -> Option<&'static str> {
+        match code {
+            "ANDROID_PLAY_PROTECT_PROMPT" => Some("Auto-decline is disabled. Resolve the Google Play Protect prompt on the device, then run qaren check again."),
+            "ANDROID_WALK_PLAY_PROTECT_IN_FRONT" => Some("Auto-decline is disabled. Resolve the Google Play Protect prompt on the device. Run qaren check again only when the app can stay in front and repeating earlier steps is safe."),
+            _ => None,
+        }
+    }
+
     // QaReN's own runner, never the app or the plan: the next rung after a run's own walk-time
     // restart, without overriding open-time runner-start refusals that share these codes.
     pub fn core_refusal_next_action_for(code: &str, message: &str) -> &'static str {
+        if let Some(next) = message
+            .contains("auto-decline: disabled")
+            .then(|| Self::play_protect_opt_out_next_action(code))
+            .flatten()
+        {
+            return next;
+        }
         // The runner on the device predates the in-front check at its input, so nothing was sent.
         if (code == "RUNNER_COMMANDS_STALE"
             && message.starts_with(

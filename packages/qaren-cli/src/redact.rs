@@ -110,6 +110,19 @@ pub fn redact_secrets(raw: &str) -> String {
 pub fn durable_json<T: serde::Serialize>(value: &T) -> serde_json::Result<String> {
     let mut projected = serde_json::to_value(value)?;
     let mut media = Vec::new();
+    // Closed evidence contains no input even when a phase or status happens to spell one.
+    if let Some(value) = projected.get("play_protect") {
+        if serde_json::from_value::<crate::runrecord::PlayProtectSummary>(value.clone())
+            .is_ok_and(|summary| summary.validate().is_ok())
+        {
+            media.push(("/play_protect".into(), value.clone()));
+        }
+    }
+    if let Some(value) = projected.get("playProtect") {
+        if crate::core::parse_play_protect(value).is_some() {
+            media.push(("/playProtect".into(), value.clone()));
+        }
+    }
     if let Some(value) = projected.get("host") {
         if let Ok(host) = serde_json::from_value::<crate::host_capacity::RunSamples>(value.clone())
         {

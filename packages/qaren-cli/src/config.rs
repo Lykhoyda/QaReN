@@ -129,11 +129,19 @@ pub struct IosConfig {
     pub build: Option<IosWorkspaceBuild>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct AndroidConfig {
     #[serde(default)]
     pub avd: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_optional_bool")]
+    pub play_protect_auto_decline: Option<bool>,
+}
+
+fn deserialize_optional_bool<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<bool>, D::Error> {
+    bool::deserialize(d).map(Some)
 }
 
 fn d_package_manager() -> String {
@@ -150,6 +158,13 @@ fn d_metro_port() -> u16 {
 }
 
 impl CheckConfig {
+    pub fn play_protect_auto_decline(&self) -> bool {
+        self.android
+            .as_ref()
+            .and_then(|android| android.play_protect_auto_decline)
+            .unwrap_or(true)
+    }
+
     pub fn validate_for_platform(&self, platform: Platform) -> Result<(), Failure> {
         if platform == Platform::Ios {
             if let Some(build) = self.ios.as_ref().and_then(|ios| ios.build.as_ref()) {

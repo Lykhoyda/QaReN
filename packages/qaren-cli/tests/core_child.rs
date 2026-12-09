@@ -1538,6 +1538,7 @@ fn request() -> CoreRequest {
         login_block: None,
         login_marker: None,
         app_source: None,
+        play_protect_auto_decline: None,
         target: CoreTarget {
             device_id: "AAAA-1111".to_string(),
             device_name: "qaren-check".to_string(),
@@ -4887,4 +4888,67 @@ fn reclaim_cancelled_right_before_an_action_records_none() {
     assert!(!mock.calls.iter().any(|c| c.label == "simctl-terminate"));
     assert_eq!((refused.failure.phase.as_str(), refused.failure.code), ("preflight", FailureCode::RunCancelled));
     assert!(refused.notes.is_empty(), "{:?}", refused.notes);
+}
+
+fn play_protect_wire() -> serde_json::Value {
+    serde_json::json!({
+        "autoDecline": false, "status": "left_to_operator", "promptShown": true,
+        "shown": 1, "pressed": 0, "declined": 0, "leftToOperator": 1, "unresolved": 0,
+        "outcomes": [{"phase": "open", "outcome": "left_to_operator", "pressed": false,
+            "declined": false, "reason": "auto_decline_disabled"}]
+    })
+}
+
+#[test]
+fn play_protect_accounting_is_kept_on_each_result_and_rejects_inconsistent_input() {
+    let wire = play_protect_wire();
+    for (verdict, exit) in [("PASS", 0), ("FAIL", 1), ("REFUSED", 4)] {
+        let mut result = block_ledger("walk", "discovered");
+        result["verdict"] = verdict.into();
+        if verdict == "REFUSED" {
+            result["code"] = "ANDROID_WALK_PLAY_PROTECT_IN_FRONT".into();
+        }
+        result["playProtect"] = wire.clone();
+        let outcome = run_result(&result, exit);
+        assert!(outcome.failure.is_none(), "{:?}", outcome.failure);
+        let ledger = serde_json::to_value(outcome.ledger).unwrap();
+        assert_eq!(ledger["playProtect"]["status"], "left_to_operator");
+        assert_eq!(ledger["playProtect"]["outcomes"], wire["outcomes"]);
+    }
+    for (key, bad) in [
+        ("shown", 2.into()),
+        ("autoDecline", true.into()),
+        ("untrusted", "private-wire-field".into()),
+        ("status", "private-wire-field".into()),
+    ] {
+        let mut malformed = wire.clone();
+        malformed[key] = bad;
+        let result = serde_json::json!({"verdict": "REFUSED", "playProtect": malformed});
+        let failure = run_result(&result, 4).failure.unwrap();
+        assert_eq!(failure.code, FailureCode::CoreResultMissing);
+        assert!(!failure.detail.contains("private-wire-field"));
+    }
+}
+
+#[test]
+fn play_protect_accounting_survives_a_result_received_during_cancellation() {
+    let repo = common::temp_repo();
+    let summary = play_protect_wire();
+    let result =
+        serde_json::json!({"verdict":"REFUSED","code":"RUN_CANCELLED","playProtect":summary});
+    let mut mock = MockRunner::new();
+    mock.expect_spawn_piped_holding(
+        "walk.js",
+        9000,
+        &format!("{}\n", envelope(2, "result", &result.to_string())),
+        None,
+        HoldStdout::UntilKill,
+    );
+    mock.cancel_at_ms = Some((mock.monotonic_ms() + 50, "received SIGTERM".into()));
+    let outcome = run_child(&mut mock, &repo.join("core.log"));
+    assert_eq!(outcome.failure.unwrap().code, FailureCode::RunCancelled);
+    assert_eq!(
+        serde_json::to_value(outcome.ledger).unwrap()["playProtect"],
+        summary
+    );
 }

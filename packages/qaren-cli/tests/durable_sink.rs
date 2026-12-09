@@ -367,6 +367,7 @@ fn evidence_documents_and_reports_still_withhold_opaque_output() {
     let ledger = qaren::core::Ledger {
         admission: None,
         press_evidence: None,
+        play_protect: None,
         verdict: "FAIL".into(),
         video_publication: None,
         video_policy: Default::default(),

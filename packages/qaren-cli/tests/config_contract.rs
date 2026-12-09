@@ -441,7 +441,7 @@ fn manifest_deadline_defaults_to_420_seconds_and_validates_overrides() {
 const AGAIN: &str = "; then run the same command again";
 
 // The one next step for every stated parse fault: no edit of its own, and where each key is read.
-const KEY_FAULT_NEXT: &str = "in the config file, correct what the detail identifies; this qaren reads, at the top level: appId, video, packageManager, registryAuthEnv, metroPort, ios, android, nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, depsCache, build, deadlines; under `ios:`: deviceType, runtime, build; under `ios:` then `build:`: workspace, scheme; under `android:`: avd; under `loginMarker:`: id, text; under `build:`: jobs, priority, arch; under `deadlines:`: install_deps_seconds, build_seconds, device_boot_seconds, manifest_warmup_seconds, attach_seconds; then run the same command again";
+const KEY_FAULT_NEXT: &str = "in the config file, correct what the detail identifies; this qaren reads, at the top level: appId, video, packageManager, registryAuthEnv, metroPort, ios, android, nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, depsCache, build, deadlines; under `ios:`: deviceType, runtime, build; under `ios:` then `build:`: workspace, scheme; under `android:`: avd, playProtectAutoDecline; under `loginMarker:`: id, text; under `build:`: jobs, priority, arch; under `deadlines:`: install_deps_seconds, build_seconds, device_boot_seconds, manifest_warmup_seconds, attach_seconds; then run the same command again";
 
 #[test]
 fn the_documented_attach_limit_shape_loads_as_every_2_x_release_read_it() {
@@ -698,4 +698,34 @@ fn every_value_refusal_names_its_key_and_never_what_the_file_held() {
         failure.next_action.to_string(),
         format!("in the config file, correct `workspace` and `scheme` under `ios:` then `build:`, or remove that `build:` block to use the default build route{AGAIN}")
     );
+}
+
+#[test]
+fn android_play_protect_auto_decline_accepts_only_boolean_values() {
+    // The operator can leave prompts to manual handling, but an invalid setting must not default on.
+    for value in ["true", "false"] {
+        assert_eq!(
+            load(&format!(
+                "appId: a\nandroid:\n  playProtectAutoDecline: {value}\n"
+            ))
+            .unwrap()
+            .play_protect_auto_decline(),
+            value == "true"
+        );
+    }
+    for yaml in ["appId: a\n", "appId: a\nandroid: {}\n"] {
+        assert!(load(yaml).unwrap().play_protect_auto_decline());
+    }
+    for value in ["null", "~", "0", "'private-config-value'"] {
+        let failure = load(&format!(
+            "appId: a\nandroid:\n  playProtectAutoDecline: {value}\n"
+        ))
+        .unwrap_err();
+        assert_eq!(failure.code, FailureCode::ScenarioInvalid);
+        assert!(failure.detail.contains("playProtectAutoDecline"));
+        assert!(!failure.detail.contains("private-config-value"));
+    }
+    let failure = load("appId: a\nplayProtectAutoDecline: false\n").unwrap_err();
+    assert_eq!(failure.code, FailureCode::ScenarioInvalid);
+    assert!(failure.detail.contains("playProtectAutoDecline"));
 }
