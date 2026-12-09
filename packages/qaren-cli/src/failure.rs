@@ -970,7 +970,37 @@ impl Failure {
                 "QaReN's runner did not confirm both taps of the double tap, so the app may have received one tap. Re-run once the app is back in its starting state; if it repeats, report the code with the run id.",
             "KEYBOARD_HIDE_UNAVAILABLE" =>
                 "Nothing was sent. Make sure the app under test is in front with its keyboard open and nothing above it, then re-run. If it repeats, tap a control in the app that closes the keyboard.",
+            // A Sign or Draw on line: strokes already sent are never sent again.
+            "DRAW_NOT_REGISTERED" =>
+                "Every stroke reached the drawing area but no ink appeared. Check that the area accepts drawing by touch, then re-run.",
+            "DRAW_SURFACE_CHANGED" =>
+                "The drawing area changed while QaReN drew, so it sent no more strokes. Make sure the area is open and settled before the line, then re-run.",
+            "DRAW_AREA_TOO_SMALL" =>
+                "Nothing was sent. Name a drawing area with at least 40x20 points free of controls and the screen edges, then re-run.",
+            "DRAW_PROOF_UNAVAILABLE" =>
+                "QaReN could not picture the drawing area, so the ink is unproven; the app is not the cause. Re-run once; if it repeats, report the code with the run id.",
+            "DRAW_NOT_PROVEN" =>
+                "Screenshots are withheld in this run, so the drawing needs a later step to prove it. Follow the line with a step that only works once it is drawn, such as Tap \"Continue\" or a check, then re-run.",
             _ => "resolve the refusal, then re-run",
+        }
+    }
+
+    // A Sign or Draw on refusal whose value-free subreason names a more exact next step.
+    pub fn draw_refusal_next_action(code: &str, subreason: Option<&str>) -> Option<&'static str> {
+        match (code, subreason?) {
+            ("DRAW_SURFACE_CHANGED", "front-changed") => Some(
+                "Another view came in front of the drawing area while QaReN drew, so it sent no more strokes. Add a step that opens the drawing area and waits for it before the line, then re-run.",
+            ),
+            ("DRAW_SURFACE_CHANGED", "surface-moved") => Some(
+                "The drawing area moved while QaReN drew, so it sent no more strokes. Add a step that waits for the screen to settle before the line, then re-run.",
+            ),
+            ("DRAW_SURFACE_CHANGED", "blocker-on-path") => Some(
+                "A control or the keyboard appeared over the drawing area while QaReN drew, so it sent no more strokes. Name a drawing area without controls inside it, then re-run.",
+            ),
+            ("DRAW_AREA_TOO_SMALL", "keyboard") => Some(
+                "Nothing was sent: the keyboard covers too much of the drawing area. Add a step that hides the keyboard before the line, then re-run.",
+            ),
+            _ => None,
         }
     }
 
@@ -1228,6 +1258,60 @@ mod log_pointer_tests {
 #[cfg(test)]
 mod keyboard_hide_next_action_tests {
     use super::*;
+
+    #[test]
+    fn draw_refusals_name_their_own_next_action() {
+        let generic = Failure::core_refusal_next_action("UNLISTED_CODE");
+        for code in [
+            "DRAW_NOT_REGISTERED",
+            "DRAW_SURFACE_CHANGED",
+            "DRAW_AREA_TOO_SMALL",
+            "DRAW_PROOF_UNAVAILABLE",
+            "DRAW_NOT_PROVEN",
+        ] {
+            let next = Failure::core_refusal_next_action(code);
+            assert_ne!(next, generic, "{code}");
+            assert_eq!(
+                Failure::core_refusal_next_action_for(code, "any detail"),
+                next
+            );
+            assert_eq!(
+                Failure::draw_refusal_next_action(code, None),
+                None,
+                "{code}"
+            );
+            assert_eq!(Failure::core_refusal_subreason(code), None);
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for (code, subreason, words) in [
+            (
+                "DRAW_SURFACE_CHANGED",
+                "front-changed",
+                "opens the drawing area",
+            ),
+            ("DRAW_SURFACE_CHANGED", "surface-moved", "settle"),
+            (
+                "DRAW_SURFACE_CHANGED",
+                "blocker-on-path",
+                "without controls",
+            ),
+            ("DRAW_AREA_TOO_SMALL", "keyboard", "hides the keyboard"),
+        ] {
+            let next = Failure::draw_refusal_next_action(code, Some(subreason)).unwrap();
+            assert!(next.contains(words), "{code} {subreason}: {next}");
+            assert!(seen.insert(next), "{code} {subreason}");
+        }
+        assert_eq!(
+            Failure::draw_refusal_next_action("DRAW_NOT_REGISTERED", Some("keyboard")),
+            None
+        );
+        assert_eq!(
+            Failure::draw_refusal_next_action("PRESS_NOT_REGISTERED", Some("keyboard")),
+            None
+        );
+        assert!(Failure::core_refusal_next_action("DRAW_PROOF_UNAVAILABLE")
+            .contains("the app is not the cause"));
+    }
 
     #[test]
     fn keyboard_hide_refusals_name_their_own_next_action() {

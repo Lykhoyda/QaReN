@@ -1,0 +1,484 @@
+import {
+  type Blocker,
+  type Box,
+  type DrawStyle,
+  type Segment,
+  inkBox,
+  segmentCrosses,
+  strokePlan,
+} from '../domain/stroke-path.js';
+import type { Target } from './plan.js';
+import { KEYBOARD_EDGE_INSET, bindSurface } from './resolve.js';
+import {
+  type Element,
+  type Screen,
+  ancestorsOf,
+  applicationFrame,
+  elementFrame,
+  isWindow,
+  nativeTypeOf,
+} from './screen.js';
+import { type PixelCrop, blankCrop, drawPixelChange } from './tap-pixels.js';
+
+// Sign "<area>" and Draw on "<area>": strokes inside one proven drawing surface, each sent once,
+// and a pass only on ink seen inside the ink box or a change of the surface itself.
+
+export const DRAW_REFUSALS = [
+  'DRAW_NOT_REGISTERED',
+  'DRAW_SURFACE_CHANGED',
+  'DRAW_AREA_TOO_SMALL',
+  'DRAW_PROOF_UNAVAILABLE',
+  'DRAW_NOT_PROVEN',
+] as const;
+export type DrawRefusalCode = (typeof DRAW_REFUSALS)[number];
+
+export type DrawSubreason = 'front-changed' | 'surface-moved' | 'blocker-on-path' | 'keyboard';
+
+export const DRAW_MESSAGES = {
+  notRegistered:
+    'every stroke went to the drawing area, but no ink appeared inside it and the area did not change',
+  frontChanged:
+    'another view came in front of the drawing area while strokes were sent; nothing more was sent',
+  surfaceMoved:
+    'the drawing area moved or left the screen while strokes were sent; nothing more was sent',
+  blockerOnPath:
+    'a control or the keyboard appeared on the path of the remaining strokes; nothing more was sent',
+  tooSmall:
+    'the drawing area has no free part of at least 40x20 points clear of its controls and the screen edges; nothing was sent',
+  keyboard: 'the keyboard covers too much of the drawing area; nothing was sent',
+  proofUnavailable:
+    'QaReN could not take a stable picture of the drawing area, so it cannot tell whether ink appeared; the app is not the cause',
+  notProvenBefore:
+    'screenshots are withheld for privacy in this run, so the strokes can be proven only by the next step, and the next step is not a Tap, Fill, Wait or check; nothing was sent',
+} as const;
+
+export const DRAW_PASS = {
+  ink: 'ink appeared inside the drawing area',
+  surface: 'the drawing area changed after the strokes',
+  unverified:
+    'UNVERIFIED_DRAW: screenshots are withheld for privacy in this run and the drawing area did not change, so the strokes were not verified; the next step must prove them',
+} as const;
+
+export interface DrawObservation {
+  screen: Screen;
+  id: number;
+}
+
+export type DrawSend =
+  | { kind: 'sent' }
+  // Refused before the stroke could reach the app.
+  | { kind: 'not-sent'; code: string }
+  // The stroke may have reached the app; its outcome is unknown.
+  | { kind: 'uncertain'; code: string };
+
+export type DrawPixels =
+  | { kind: 'crop'; crop: PixelCrop }
+  // Withheld by the privacy rule: declared inputs or the privacy screenshot latch.
+  | { kind: 'withheld' }
+  // Missing for a reason privacy did not cause.
+  | { kind: 'unavailable' };
+
+export interface DrawLinePort {
+  platform?: 'ios' | 'android';
+  style: DrawStyle;
+  target: Target;
+  // A fresh read of the screen.
+  capture(): Promise<DrawObservation>;
+  // The walker's one mutate around the runner's drag, for one stroke.
+  send(observation: DrawObservation, segment: Segment): Promise<DrawSend>;
+  // One screenshot cropped to the box, in frame units.
+  pixels(box: Box, screen: Screen): Promise<DrawPixels>;
+  // Whether the item after this one is a Tap, Fill, Wait or check that could prove the strokes.
+  nextProves: boolean;
+  pause(ms: number): Promise<void>;
+}
+
+export type DrawLineResult =
+  | {
+      kind: 'pass';
+      proof: 'ink' | 'surface';
+      surface: Element;
+      sent: number;
+      planned: number;
+      observation: DrawObservation;
+    }
+  | {
+      kind: 'unverified';
+      surface: Element;
+      sent: number;
+      planned: number;
+      observation: DrawObservation;
+    }
+  | {
+      kind: 'target';
+      code: 'TARGET_NOT_FOUND' | 'TARGET_AMBIGUOUS';
+      reason: string;
+      observation: DrawObservation;
+    }
+  | {
+      kind: 'refuse';
+      code: DrawRefusalCode | string;
+      message: string;
+      subreason?: DrawSubreason;
+      sent: number;
+      observation: DrawObservation;
+    };
+
+// A wait between the last stroke and the proof read, and between the two proof crops.
+const SETTLE_MS = 300;
+const CROP_GAP_MS = 250;
+// Controls are kept this far from any stroke, in points.
+const BLOCKER_PADDING = 8;
+// System gesture areas, in points: the iOS home indicator band, and Android's back-gesture edges
+// and navigation band.
+const IOS_HOME_INDICATOR = 34;
+const ANDROID_BACK_EDGE = 24;
+const ANDROID_NAV_BAND = 48;
+
+type Rect = NonNullable<ReturnType<typeof elementFrame>>;
+
+const unitsPerPoint = (screen: Screen): number =>
+  screen.pointScale !== undefined && Number.isFinite(screen.pointScale) && screen.pointScale > 0
+    ? screen.pointScale
+    : 1;
+
+const intersects = (a: Box, b: Box): boolean =>
+  a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+
+const pad = (r: Rect, by: number): Box => ({
+  x: r.x - by,
+  y: r.y - by,
+  width: r.width + 2 * by,
+  height: r.height + 2 * by,
+});
+
+// Elements a stroke must not touch: hittable controls in front of the surface or inside it, the
+// same-label elements drawn over it, the keyboard, and the system gesture areas.
+export function drawBlockers(
+  screen: Screen,
+  surface: Element,
+  frame: Rect,
+  others: readonly Element[],
+  platform: 'ios' | 'android' | undefined,
+): Blocker[] {
+  const scale = unitsPerPoint(screen);
+  const lineage = new Set<Element>([surface, ...ancestorsOf(surface)]);
+  const at = screen.elements.indexOf(surface);
+  const blockers: Blocker[] = [];
+  for (const [i, e] of screen.elements.entries()) {
+    if (lineage.has(e) || e.offscreen || e.ref.startsWith('react:')) continue;
+    const rect = elementFrame(e);
+    if (!rect || !intersects(rect, frame)) continue;
+    const inside = ancestorsOf(e).includes(surface);
+    const control =
+      ['button', 'input', 'switch', 'link', 'cell'].includes(e.kind) ||
+      e.semantic?.press === 'supported';
+    const covering = i > at && e.kind !== 'text' && e.hittable;
+    if (others.includes(e) || (e.hittable && control) || (!inside && covering))
+      blockers.push({
+        kind: 'control',
+        frame: pad(rect, BLOCKER_PADDING * scale),
+      });
+  }
+  const keyboard = screen.keyboardVisible !== false ? screen.keyboardFrame : undefined;
+  if (keyboard) {
+    const inset = KEYBOARD_EDGE_INSET * scale;
+    blockers.push({
+      kind: 'keyboard',
+      frame: {
+        x: keyboard.x,
+        y: keyboard.y - inset,
+        width: keyboard.width,
+        height: keyboard.height + inset,
+      },
+    });
+  }
+  const root = applicationFrame(screen);
+  if (root) {
+    const bottom = root.y + root.height;
+    if (platform === 'android') {
+      const edge = ANDROID_BACK_EDGE * scale;
+      const band = ANDROID_NAV_BAND * scale;
+      blockers.push(
+        {
+          kind: 'inset',
+          frame: { x: root.x, y: root.y, width: edge, height: root.height },
+        },
+        {
+          kind: 'inset',
+          frame: {
+            x: root.x + root.width - edge,
+            y: root.y,
+            width: edge,
+            height: root.height,
+          },
+        },
+        {
+          kind: 'inset',
+          frame: {
+            x: root.x,
+            y: bottom - band,
+            width: root.width,
+            height: band,
+          },
+        },
+      );
+    } else {
+      const band = IOS_HOME_INDICATOR * scale;
+      blockers.push({
+        kind: 'inset',
+        frame: { x: root.x, y: bottom - band, width: root.width, height: band },
+      });
+    }
+  }
+  return blockers;
+}
+
+// What re-proves the surface on a later read: never its label, which a pad may change once inked.
+interface SurfaceKey {
+  ref: string;
+  kind: Element['kind'];
+  testID?: string;
+  nativeType?: string;
+  depth: number;
+  frame: Rect;
+  window: number;
+  windowsAfter: number;
+}
+
+function windowsOf(screen: Screen): Element[] {
+  return screen.elements.filter(isWindow);
+}
+
+function keyOf(screen: Screen, surface: Element, frame: Rect): SurfaceKey {
+  const windows = windowsOf(screen);
+  const window = ancestorsOf(surface).find(isWindow);
+  const index = window ? windows.indexOf(window) : -1;
+  return {
+    ref: surface.ref,
+    kind: surface.kind,
+    testID: surface.testID,
+    nativeType: nativeTypeOf(surface),
+    depth: ancestorsOf(surface).length,
+    frame: { ...frame },
+    window: index,
+    windowsAfter: index >= 0 ? windows.length - index - 1 : 0,
+  };
+}
+
+const near = (a: Rect, b: Rect, tolerance: number): boolean =>
+  Math.abs(a.x - b.x) <= tolerance &&
+  Math.abs(a.y - b.y) <= tolerance &&
+  Math.abs(a.width - b.width) <= tolerance &&
+  Math.abs(a.height - b.height) <= tolerance;
+
+export type Reproof =
+  | { kind: 'same'; surface: Element; frame: Rect }
+  | { kind: 'moved' }
+  | { kind: 'front' };
+
+export function reproveSurface(screen: Screen, key: SurfaceKey): Reproof {
+  if (screen.front !== 'app') return { kind: 'front' };
+  const tolerance = unitsPerPoint(screen);
+  const matches = screen.elements.filter((e) => {
+    const frame = elementFrame(e);
+    return (
+      !e.ref.startsWith('react:') &&
+      !e.offscreen &&
+      e.kind === key.kind &&
+      e.testID === key.testID &&
+      nativeTypeOf(e) === key.nativeType &&
+      ancestorsOf(e).length === key.depth &&
+      !!frame &&
+      near(frame, key.frame, tolerance)
+    );
+  });
+  const surface = matches.length === 1 ? matches[0] : matches.find((e) => e.ref === key.ref);
+  if (!surface) return { kind: 'moved' };
+  const windows = windowsOf(screen);
+  const window = ancestorsOf(surface).find(isWindow);
+  const index = window ? windows.indexOf(window) : -1;
+  if (index >= 0 && windows.length - index - 1 > key.windowsAfter) return { kind: 'front' };
+  return { kind: 'same', surface, frame: elementFrame(surface)! };
+}
+
+// The surface's own state: its label and value, its native descendants, and anything drawn
+// strictly inside its frame. A change here after strokes is the pad answering them.
+function surfaceState(screen: Screen, surface: Element, frame: Rect): string {
+  const inside = screen.elements.filter((e) => {
+    if (e === surface || e.ref.startsWith('react:') || e.offscreen) return false;
+    if (ancestorsOf(e).includes(surface)) return true;
+    const rect = elementFrame(e);
+    return (
+      !!rect &&
+      !ancestorsOf(surface).includes(e) &&
+      rect.x >= frame.x &&
+      rect.y >= frame.y &&
+      rect.x + rect.width <= frame.x + frame.width &&
+      rect.y + rect.height <= frame.y + frame.height
+    );
+  });
+  return JSON.stringify([
+    surface.label,
+    surface.value,
+    surface.disabled,
+    inside.map((e) => [e.kind, e.label, e.testID, e.value, e.disabled, e.hittable]),
+  ]);
+}
+
+function remainingCrossesBlocker(
+  segments: readonly Segment[],
+  blockers: readonly Blocker[],
+): boolean {
+  return segments.some((s) => blockers.some((b) => segmentCrosses(s, b.frame)));
+}
+
+export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
+  let observation = await port.capture();
+  const bound = bindSurface(observation.screen, port.target);
+  if ('code' in bound)
+    return {
+      kind: 'target',
+      code: bound.code,
+      reason: bound.reason,
+      observation,
+    };
+  const { others } = bound;
+  let { surface, frame } = bound;
+  const scale = unitsPerPoint(observation.screen);
+  const blockers = drawBlockers(observation.screen, surface, frame, others, port.platform);
+  const box = inkBox(frame, blockers, scale);
+  const refuse = (
+    code: DrawRefusalCode | string,
+    message: string,
+    sent: number,
+    subreason?: DrawSubreason,
+  ): DrawLineResult => ({
+    kind: 'refuse',
+    code,
+    message,
+    sent,
+    observation,
+    ...(subreason ? { subreason } : {}),
+  });
+  if (!box.ok)
+    return box.subreason === 'keyboard'
+      ? refuse('DRAW_AREA_TOO_SMALL', DRAW_MESSAGES.keyboard, 0, 'keyboard')
+      : refuse('DRAW_AREA_TOO_SMALL', DRAW_MESSAGES.tooSmall, 0);
+  const segments = strokePlan(port.style, box.box, scale);
+  const key = keyOf(observation.screen, surface, frame);
+  const startState = surfaceState(observation.screen, surface, frame);
+
+  let baseline = await port.pixels(box.box, observation.screen);
+  if (baseline.kind === 'unavailable') baseline = await port.pixels(box.box, observation.screen);
+  if (baseline.kind === 'withheld' && !port.nextProves)
+    return refuse('DRAW_NOT_PROVEN', DRAW_MESSAGES.notProvenBefore, 0);
+
+  let sent = 0;
+  let surfaceChanged = false;
+  // Every stroke goes out on a fresh read that re-proves the surface: the first one too, since
+  // the baseline picture took time after the binding read.
+  for (const [i, segment] of segments.entries()) {
+    {
+      observation = await port.capture();
+      const proof = reproveSurface(observation.screen, key);
+      if (proof.kind === 'front')
+        return refuse('DRAW_SURFACE_CHANGED', DRAW_MESSAGES.frontChanged, sent, 'front-changed');
+      if (proof.kind === 'moved')
+        return refuse('DRAW_SURFACE_CHANGED', DRAW_MESSAGES.surfaceMoved, sent, 'surface-moved');
+      ({ surface, frame } = proof);
+      // A pad that reacts to the first strokes (a cleared prompt, a new Clear button) has proven
+      // them; no more strokes go to a pad that is no longer the one that was read.
+      if (surfaceState(observation.screen, surface, frame) !== startState) {
+        surfaceChanged = true;
+        break;
+      }
+      const now = drawBlockers(observation.screen, surface, frame, others, port.platform);
+      if (remainingCrossesBlocker(segments.slice(i), now))
+        return refuse('DRAW_SURFACE_CHANGED', DRAW_MESSAGES.blockerOnPath, sent, 'blocker-on-path');
+    }
+    const result = await port.send(observation, segment);
+    if (result.kind === 'uncertain')
+      return refuse(
+        result.code,
+        `stroke ${i + 1} of ${
+          segments.length
+        } may have reached the app, but its outcome is unknown; no stroke was sent again`,
+        sent,
+      );
+    if (result.kind === 'not-sent')
+      return i === 0
+        ? refuse(
+            result.code,
+            `the first stroke was refused before it reached the app; nothing was sent`,
+            0,
+          )
+        : refuse(
+            'DRAW_SURFACE_CHANGED',
+            `${DRAW_MESSAGES.frontChanged} (stroke ${i + 1} of ${
+              segments.length
+            } was refused before it was sent: ${result.code})`,
+            sent,
+            'front-changed',
+          );
+    sent += 1;
+  }
+
+  await port.pause(SETTLE_MS);
+  observation = await port.capture();
+  const after = reproveSurface(observation.screen, key);
+  if (after.kind === 'front')
+    return refuse('DRAW_SURFACE_CHANGED', DRAW_MESSAGES.frontChanged, sent, 'front-changed');
+  if (after.kind === 'moved')
+    return refuse('DRAW_SURFACE_CHANGED', DRAW_MESSAGES.surfaceMoved, sent, 'surface-moved');
+  ({ surface, frame } = after);
+  if (surfaceChanged || surfaceState(observation.screen, surface, frame) !== startState)
+    return {
+      kind: 'pass',
+      proof: 'surface',
+      surface,
+      sent,
+      planned: segments.length,
+      observation,
+    };
+
+  if (baseline.kind === 'withheld')
+    return {
+      kind: 'unverified',
+      surface,
+      sent,
+      planned: segments.length,
+      observation,
+    };
+  if (baseline.kind === 'crop') {
+    const before = baseline.crop;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const first = await port.pixels(box.box, observation.screen);
+      await port.pause(CROP_GAP_MS);
+      const second = await port.pixels(box.box, observation.screen);
+      if (first.kind === 'withheld' || second.kind === 'withheld')
+        return {
+          kind: 'unverified',
+          surface,
+          sent,
+          planned: segments.length,
+          observation,
+        };
+      if (first.kind !== 'crop' || second.kind !== 'crop') continue;
+      if (blankCrop(before) && blankCrop(second.crop)) break;
+      const verdict = drawPixelChange(before, first.crop, second.crop);
+      if (verdict === 'changed')
+        return {
+          kind: 'pass',
+          proof: 'ink',
+          surface,
+          sent,
+          planned: segments.length,
+          observation,
+        };
+      if (verdict === 'unchanged')
+        return refuse('DRAW_NOT_REGISTERED', DRAW_MESSAGES.notRegistered, sent);
+    }
+  }
+  return refuse('DRAW_PROOF_UNAVAILABLE', DRAW_MESSAGES.proofUnavailable, sent);
+}

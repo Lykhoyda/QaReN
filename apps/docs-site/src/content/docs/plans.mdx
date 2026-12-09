@@ -62,6 +62,7 @@ copy; see the [saved-block contract](https://github.com/Lykhoyda/QaReN/blob/deve
 | Dialog   | accept, allow, dismiss, deny, decline, cancel with dialog, prompt, alert or permission | `Accept the permission dialog` |
 | Echo     | expect input NAME on screen, expect input NAME on this screen          | `Expect input USERNAME on screen`   |
 | Keyboard | the exact line `Hide the keyboard`, Android only                       | `Hide the keyboard`                  |
+| Draw     | sign, sign on, draw, draw on, with the drawing area in quotes           | `Sign "signature-pad"`               |
 
 For plain-scroll no-op results and when to use `Scroll down until "Settings"`, see the
 [plain scroll contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#occluded-taps-and-focus).
@@ -95,6 +96,11 @@ requirements, see the
 A double tap sends two taps back to back, about a third of a second apart, and passes only when the iOS runner confirms
 it sent two; it never becomes a single tap or repeats. For its refusals and saved form, see the
 [Double tap contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#double-tap).
+
+`Sign "area"` draws the letters QA and `Draw "area"` a short line, each stroke sent once inside
+the named area. The step passes when ink appears or the area changes. For binding, proof and
+refusal codes, see the
+[Draw and sign contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#draw-and-sign).
 
 For real-tap verification, including already-selected controls and selection toggles, see the
 [press evidence contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#occluded-taps-and-focus).

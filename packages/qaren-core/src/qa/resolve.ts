@@ -2921,3 +2921,80 @@ export async function resolveTarget(step: Step, screen: Screen, judge: Judge): P
   );
   return decision.target ?? { refuse: 'NO_TARGET', reason: 'this step has no target to resolve' };
 }
+
+// The drawing surface a Sign or Draw on line names, among the elements carrying its quote.
+export type SurfaceBinding =
+  | { surface: Element; frame: Rect; others: Element[] }
+  | { code: 'TARGET_NOT_FOUND' | 'TARGET_AMBIGUOUS'; reason: string };
+
+// A same-label element a pad draws over itself: no action, no input, in the pad's window.
+function labelOver(other: Element, surface: Element): boolean {
+  return (
+    !ancestorsOf(surface).includes(other) &&
+    other.kind !== 'input' &&
+    other.semantic?.press !== 'supported' &&
+    (other.kind === 'text' || !other.hittable) &&
+    ancestorsOf(other).find(isWindow) === ancestorsOf(surface).find(isWindow)
+  );
+}
+
+// One native candidate binds. Among several, the surface is the one that strictly contains every
+// other candidate's frame, where each other is either its native descendant or a label drawn over
+// it. A surface that only contains labels it does not own must not fill the app's frame, so a
+// same-label backdrop never wins over the pad it covers. React-only twins never bind: the runner
+// draws by native frame.
+export function bindSurface(screen: Screen, target: Target): SurfaceBinding {
+  const quoted = target.quoted ?? target.phrase;
+  const named = exactIdentities(screen, { ...target, quoted }, 'draw')
+    .map(({ element }) => element)
+    .filter((e) => !e.offscreen);
+  const native = named.filter((e) => !e.ref.startsWith('react:'));
+  const finite = (e: Element): Rect | undefined => {
+    const frame = elementFrame(e);
+    return frame &&
+      [frame.x, frame.y, frame.width, frame.height].every(Number.isFinite) &&
+      frame.width > 0 &&
+      frame.height > 0
+      ? frame
+      : undefined;
+  };
+  if (!native.length)
+    return {
+      code: 'TARGET_NOT_FOUND',
+      reason: named.length
+        ? `no native element with a frame carries "${quoted}"; the drawing area must be a native view, so name it by its testID`
+        : `no element labelled or identified "${quoted}" is on screen`,
+    };
+  const root = applicationFrame(screen);
+  const surfaces = native.filter((surface) => {
+    const frame = finite(surface);
+    if (!frame || isWindow(surface) || insideAlert(surface)) return false;
+    const others = native.filter((e) => e !== surface);
+    if (!others.every((o) => strictlyInside(finite(o), frame))) return false;
+    if (others.every((o) => ancestorsOf(o).includes(surface))) return true;
+    return (
+      others.every((o) => ancestorsOf(o).includes(surface) || labelOver(o, surface)) &&
+      !!root &&
+      frame.width * frame.height < 0.9 * root.width * root.height
+    );
+  });
+  if (surfaces.length === 1) {
+    const surface = surfaces[0]!;
+    return {
+      surface,
+      frame: finite(surface)!,
+      others: native.filter((e) => e !== surface),
+    };
+  }
+  if (native.length === 1)
+    return {
+      code: 'TARGET_NOT_FOUND',
+      reason: `the element carrying "${quoted}" has no usable frame or sits in an alert, so nothing can be drawn on it`,
+    };
+  return {
+    code: 'TARGET_AMBIGUOUS',
+    reason: `multiple elements labelled or identified "${quoted}" match and none is one drawing area containing the others; candidates: ${describeCandidates(
+      native,
+    )}`,
+  };
+}

@@ -1803,6 +1803,11 @@ fn run_inner(
                 Some(boundary(&|| {
                     let hide_line = outcome.ledger.failure.as_ref().and_then(|seen| seen.cause)
                         == Some(core::StepCause::KeyboardHide);
+                    let subreason = outcome
+                        .ledger
+                        .failure
+                        .as_ref()
+                        .and_then(|seen| seen.subreason.as_deref());
                     let failure = Failure::new(
                         "prove",
                         refusal_code(code),
@@ -1815,9 +1820,11 @@ fn run_inner(
                             } else {
                                 None
                             };
-                            manual.unwrap_or_else(|| {
-                                Failure::core_refusal_next_action_for(code, message)
-                            })
+                            manual
+                                .or_else(|| Failure::draw_refusal_next_action(code, subreason))
+                                .unwrap_or_else(|| {
+                                    Failure::core_refusal_next_action_for(code, message)
+                                })
                         },
                     );
                     Failure {

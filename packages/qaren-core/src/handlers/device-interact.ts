@@ -12,7 +12,7 @@ import {
 import { randomUUID } from 'node:crypto';
 import { measureDispatchPhase, measureTiming, type TimingContext } from '../qa/timing.js';
 import type { EntryMismatch } from '../qa/ledger.js';
-import { QaDispatchContext } from '../domain/qa-dispatch.js';
+import { QaDispatchContext, QaDispatchError } from '../domain/qa-dispatch.js';
 import { currentAndroidFrontOperation } from '../domain/android-front-operation.js';
 import { execFile as execFileCb } from '../domain/cancellation.js';
 import { promisify } from 'node:util';
@@ -2907,6 +2907,62 @@ export function createDeviceScrollHandler(): (args: ScrollArgs) => Promise<ToolR
       ),
       { qaContext: args.qaContext },
     );
+  });
+}
+
+// --- Draw ---
+
+// One straight stroke of a Sign or Draw on line, in capture-frame units (points on iOS, pixels
+// on Android). iOS presses for DRAW_PRESS_MS before moving, long enough to start a touch on a web
+// canvas and short of a long press, and lifts without an end hold; Android drags over
+// DRAW_DRAG_MS.
+export const DRAW_PRESS_MS = 50;
+export const DRAW_DRAG_MS = 300;
+
+interface DrawArgs {
+  qaContext: QaDispatchContext;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+export function drawCliArgs(args: Pick<DrawArgs, 'x1' | 'y1' | 'x2' | 'y2'>): string[] {
+  return [
+    'scroll',
+    String(Math.round(args.x1)),
+    String(Math.round(args.y1)),
+    String(Math.round(args.x2)),
+    String(Math.round(args.y2)),
+    String(DRAW_DRAG_MS),
+  ];
+}
+
+export function createDeviceDrawHandler(): (args: DrawArgs) => Promise<ToolResult> {
+  return withQaSession(async (args) => {
+    const { x1, y1, x2, y2 } = args;
+    if (getActiveSession()?.platform === 'ios') {
+      if (!isFastRunnerAvailable()) args.qaContext.refuse('ACTION_CONTEXT_CHANGED');
+      const bundleId = getActiveSession()?.appId ?? resolveBundleId('ios') ?? undefined;
+      try {
+        const resp = await fastSwipe(
+          x1,
+          y1,
+          x2,
+          y2,
+          DRAW_PRESS_MS,
+          bundleId,
+          args.qaContext,
+          getActiveSession()?.deviceId,
+          undefined,
+        );
+        if (resp.ok) return okResult({ method: 'fast-runner', x1, y1, x2, y2 });
+      } catch (error) {
+        if (error instanceof QaDispatchError) throw error;
+      }
+      return args.qaContext.refuse('ACTION_OUTCOME_UNCERTAIN', 'dispatch-unconfirmed');
+    }
+    return runNative(drawCliArgs(args), { qaContext: args.qaContext });
   });
 }
 

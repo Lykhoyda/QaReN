@@ -994,6 +994,50 @@ cancelled still ends as `RUN_CANCELLED`. A saved block stores the line with
 the comment `# qaren: keyboard-hide` and replays it only on Android. A
 [login block](#saved-blocks) never holds it.
 
+### Draw and sign
+
+`Sign "area"` and `Sign on "area"` draw the letters QA; `Draw "area"` and
+`Draw on "area"` draw a short zig-zag line. Both run on iOS and Android, and the
+quoted area names the drawing view by its testID or label, such as a signature
+pad in a WebView. The line is matched by grammar, never by
+[Jev](#check-a-plan). `Sign in`, `Sign up`, `Sign out` and `Sign off` lines keep
+their usual reading; any other line that starts with `Sign` or `Draw` and does
+not name one quoted area refuses as `PLAN_UNPARSEABLE`, so it never becomes a
+tap.
+
+The area binds when one native element carrying the quote contains every other
+one: its own children, or labels drawn over it that cannot be pressed, such as
+a "Sign here" prompt. Two areas side by side, a control carrying the same
+quote, or a backdrop covering almost the whole screen refuse
+`TARGET_AMBIGUOUS`. The strokes stay inside the area with a margin of 8% (at
+least 6 points), clear of controls inside it, the keyboard and the system
+gesture edges. Each stroke is one touch sent by QaReN's own runner (a drag of
+300 ms on Android), and before each one a fresh read proves the area is still
+the same one in the same place, with the app in front. A stroke is sent at
+most once; nothing is retried or resent, also on replay of a
+[saved block](#saved-blocks), which stores the line as
+`# qaren: draw sign|line id|text "<value>"`.
+
+The line passes when ink appears in the area, judged on two stable pictures
+after the strokes, or when the area's native contents changed. Its row says
+how many strokes were sent. When screenshots are withheld for privacy, such as
+in a plan with runtime inputs, the line passes with reason `UNVERIFIED_DRAW`
+and the row flag `unverifiedDraw`; the receipt's `ledger.unverified_draws`
+lists it beside `unverified_presses`. The next step must then be a Tap, Fill,
+Wait or check that passes with its own proof; if it fails, its reason names
+the drawing's line.
+
+| Code | When | Next step |
+| --- | --- | --- |
+| `DRAW_NOT_REGISTERED` | Every stroke reached the area, the pictures were available, and neither ink nor the area's contents changed | Check that the area accepts drawing by touch, then re-run |
+| `DRAW_SURFACE_CHANGED` | Before a stroke or after the last one, another view came in front (`front-changed`), the area moved (`surface-moved`), or a control or the keyboard appeared on the remaining strokes (`blocker-on-path`); no more strokes are sent | Per subreason: open and wait for the area before the line, wait for the screen to settle, or name an area without controls |
+| `DRAW_AREA_TOO_SMALL` | No free part of the area of at least 40x20 points is left; subreason `keyboard` when the keyboard alone causes it; nothing is sent | Hide the keyboard first, or name a larger area |
+| `DRAW_PROOF_UNAVAILABLE` | QaReN could not take a stable picture for a reason privacy did not cause (a failed or unstable screenshot, or a blank secure window); the app is not the cause | Re-run once; if it repeats, report the code with the run id |
+| `DRAW_NOT_PROVEN` | Screenshots are withheld and the next step is not a Tap, Fill, Wait or check (refused before any stroke), or that step passed only unverified | Follow the line with a step that only works once the area is signed, such as `Tap "Continue"` |
+
+Each is a typed refusal with exit 4. A stroke whose outcome is unknown ends
+the line as `ACTION_OUTCOME_UNCERTAIN` without sending another.
+
 ### Test an installed release build
 
 ```sh
