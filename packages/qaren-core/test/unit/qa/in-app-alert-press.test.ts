@@ -14,6 +14,7 @@ function wizard(
   behind = true,
   keyboard = false,
   alertType = 'Element(7)',
+  observed = false,
 ): Screen {
   const nodes = [
     { ref: '@app', index: 0, type: 'Application', label: 'Tasks app', rect: app },
@@ -114,14 +115,26 @@ function wizard(
   ];
   const kept = behind ? nodes : nodes.filter((n) => n.parentIndex !== 1);
   const position = new Map(kept.map((n, i) => [n.index, i]));
-  const captured = joinScreen(
-    kept.map((n) => ({
-      ...n,
-      index: position.get(n.index)!,
-      ...(n.parentIndex === undefined ? {} : { parentIndex: position.get(n.parentIndex) }),
-    })),
-    [{ role: 'button', testID: 'save-btn', label: 'Save' }],
-  );
+  const placed = kept.map((n) => ({
+    ...n,
+    index: position.get(n.index)!,
+    ...(n.parentIndex === undefined ? {} : { parentIndex: position.get(n.parentIndex) }),
+  }));
+  const reactElements = [{ role: 'button', testID: 'save-btn', label: 'Save' }];
+  // A live XCUI presence read, which proves every captured node visible as a real capture can.
+  const captured = observed
+    ? joinScreen(
+        placed,
+        reactElements,
+        'app',
+        { native: 'complete', react: 'complete' },
+        { hosts: [], complete: true },
+        {
+          source: 'xcui-live',
+          nodes: placed.map(() => ({ status: 'observed', labelSource: 'direct' })),
+        },
+      )
+    : joinScreen(placed, reactElements);
   return { ...captured, coverage: { native: 'complete', react: 'complete' } };
 }
 
@@ -354,6 +367,25 @@ test("a Wait for an in-app alert's own button passes while the alert is shown", 
 test('a Wait for text behind an in-app alert does not pass while the alert stays', async () => {
   const f = walker([wizard(true)], noJudge);
   const outcome = await walkBlock(plan('1. Wait for "New task" to appear'), f.deps);
+  assert.deepEqual(f.actions, []);
+  assert.equal(outcome.rows.find((r) => r.line === 1)?.outcome, 'fail');
+});
+
+test("a Wait behind an in-app alert never taps the alert's lone Cancel to pass", async () => {
+  let current = wizard(true, 'New task', true, false, 'Element(7)', true);
+  const cancel = current.elements.find((e) => e.ref === '@cancel');
+  assert.equal(cancel?.semantic?.visibility, 'visible');
+  assert.equal(cancel?.semantic?.press, 'supported');
+  const f = walker([current], noJudge);
+  f.deps.captureScreen = async () => current;
+  // Recovery runs only for a walk that can hide the dev menu, as a real walk can.
+  f.deps.hideDevMenu = async () => assert.fail('no dev menu is in front');
+  f.deps.press = async (ref) => {
+    f.actions.push(`press ${ref}`);
+    current = wizard(false, 'New task', true, false, 'Element(7)', true);
+    return { ok: true, proven: false, executed: true };
+  };
+  const outcome = await walkBlock(plan('1. Wait for "save-btn" to appear'), f.deps);
   assert.deepEqual(f.actions, []);
   assert.equal(outcome.rows.find((r) => r.line === 1)?.outcome, 'fail');
 });
