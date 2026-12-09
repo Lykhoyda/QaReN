@@ -1,4 +1,11 @@
 import { DISPATCH_ACTIONS, DISPATCH_RESULT_CODES } from './diagnostics.js';
+import {
+  appAlertAnswer,
+  appAlertPressOutcome,
+  soleAlertAction,
+  type AppAlertCounts,
+  type AppAlertFacts,
+} from './app-alert.js';
 import type { AndroidFailureFront } from './android-front.js';
 import { HIDE_LINE_BUDGET_MS, HIDE_UNCERTAIN } from '../domain/keyboard-hide.js';
 import { DOUBLE_TAP_UNCONFIRMED, DOUBLE_TAP_UNCONFIRMED_REASON } from '../domain/double-tap.js';
@@ -349,6 +356,8 @@ export interface ActResult {
   liveCheck?: LiveCheckReason;
   // The runner's count of taps it sent in one double-tap gesture.
   taps?: 2;
+  // An iOS tap on an app alert: identical stacked alerts bound through, open alerts before and after.
+  appAlert?: AppAlertCounts;
 }
 
 export type AndroidFrontHold =
@@ -2475,6 +2484,42 @@ async function walkBlockScoped(
     resolvedBy,
     t: deps.now(),
   });
+  // A dialog line refused before dispatch: the app alert in front is not one it may answer.
+  const appAlertUnanswered = (
+    item: Item,
+    attempt: number,
+    screen: Screen,
+    answer: { refuse: AppAlertFacts; label?: string },
+    screenshot: string | undefined,
+  ): WalkOutcome => {
+    const { refuse: facts } = answer;
+    const why = facts.missing.includes('acknowledgement')
+      ? 'its one button is not an acknowledgement word (OK, Close, Dismiss, Got it, Done, Continue)'
+      : facts.missing.includes('single-action')
+        ? facts.kind === 'action-sheet'
+          ? 'it is an action sheet'
+          : `it has ${facts.actions ?? 0} buttons, or its one button cannot be pressed`
+        : 'QaReN could not tell which alert is in front';
+    const outcome = failed(
+      item,
+      attempt,
+      `APP_ALERT_UNANSWERED: the app's own alert is in front, and the dialog step does not answer it because ${why}; nothing was tapped`,
+      screen,
+      screenshot,
+    );
+    if (outcome.failure) {
+      outcome.failure.subreason = 'app-alert-unanswered';
+      outcome.failure.appAlert = facts;
+      const label = answer.label;
+      outcome.failure.suggestion =
+        label !== undefined &&
+        facts.missing.includes('acknowledgement') &&
+        !currentInputs()?.hasInputs
+          ? `Tap the alert's button by its label: Tap "${redact(label)}".`
+          : 'Tap the alert button you intend by its quoted label.';
+    }
+    return outcome;
+  };
   const failed = (
     item: Item,
     attempt: number,
@@ -5677,6 +5722,8 @@ async function walkBlockScoped(
               'TARGET_NOT_FOUND',
             );
           let element: Element | undefined;
+          // A press on the front app alert's one action, or the action a dialog line answers it by.
+          let alertAction: Element | undefined;
           let initial = held?.decision;
           let freshness = attempt === 1 ? 1 : 0;
           let occluded: 'up' | 'down' | undefined;
@@ -6822,7 +6869,29 @@ async function walkBlockScoped(
                   break;
                 }
               }
+              alertAction = undefined;
+              if (item.kind === 'press' && deps.platform === 'ios' && element)
+                alertAction = soleAlertAction(element, before.screen) ? element : undefined;
+              if (item.kind === 'dialog' && deps.platform === 'ios') {
+                const answer = appAlertAnswer(before.screen);
+                if (answer && 'refuse' in answer) {
+                  outcome = appAlertUnanswered(
+                    item,
+                    attempt,
+                    before.screen,
+                    answer,
+                    await shoot(item),
+                  );
+                  break;
+                }
+                if (answer) {
+                  alertAction = answer.action;
+                  ref = answer.action.ref;
+                }
+              }
               act = await mutate(item, before, item.kind, async (context) => {
+                if (item.kind === 'dialog' && alertAction)
+                  return deps.press(alertAction.ref, context, { requireLiveHit: true });
                 if (item.kind === 'press') {
                   pressBase = before.screen;
                   pressSelector =
@@ -6838,7 +6907,7 @@ async function walkBlockScoped(
                       ...gesture,
                     });
                   }
-                  return liveHit
+                  return liveHit || alertAction
                     ? deps.press(ref!, context, { requireLiveHit: true, ...gesture })
                     : item.target.quoted !== undefined &&
                         deps.platform === 'ios' &&
@@ -7392,6 +7461,59 @@ async function walkBlockScoped(
               )) ?? act!;
           }
           const noMutationRefusal = !act!.ok && act!.mutation === 'none';
+          // A press on an app alert's one action passes only when exactly that alert closed; it is never sent again.
+          if (alertAction && act!.ok && !act!.error) {
+            const closure = appAlertPressOutcome(after.screen, act!.appAlert);
+            const shot = postActionTried ? postActionShot : await shoot(item);
+            if (closure.outcome === 'closed') {
+              const target = item.kind === 'press' ? stepTarget(item) : undefined;
+              const remaining = closure.remaining ?? 0;
+              emit({
+                ...base(item, attempt),
+                ...(ref ? { ref } : {}),
+                ...(shot ? { screenshot: shot } : {}),
+                ...(item.kind === 'press'
+                  ? stored((target && exactSelector(target)) ?? elementSelector(alertAction))
+                  : {}),
+                outcome: 'pass',
+                ...(item.kind === 'dialog' || remaining > 0
+                  ? {
+                      reason: redact(
+                        [
+                          ...(item.kind === 'dialog'
+                            ? [`pressed the alert's only button, "${alertAction.label}"`]
+                            : []),
+                          ...(remaining > 0
+                            ? [
+                                `the alert closed; ${remaining} identical alert${remaining === 1 ? '' : 's'} remain${remaining === 1 ? 's' : ''} in front`,
+                              ]
+                            : []),
+                        ].join('; '),
+                      ),
+                    }
+                  : {}),
+              });
+              break;
+            }
+            outcome = failed(
+              item,
+              attempt,
+              `APP_ALERT_NOT_CLOSED: the alert's button was pressed, but ${closure.outcome === 'still-open' ? 'as many alerts stayed open as before' : 'QaReN could not prove that exactly that alert closed'}; not retrying`,
+              after.screen,
+              shot,
+              ref,
+            );
+            if (outcome.failure) {
+              outcome.failure.subreason = 'app-alert-not-closed';
+              outcome.failure.appAlert = {
+                kind: 'alert',
+                actions: 1,
+                ...(act!.appAlert?.before !== undefined ? { stack: act!.appAlert.before } : {}),
+                missing: ['outcome'],
+              };
+            }
+            break;
+          }
           if (
             item.kind === 'press' &&
             (noMutationRefusal ||

@@ -184,6 +184,8 @@ const scrollContainers = new WeakMap<Element, string>();
 const notScrollable = new WeakSet<Element>();
 const windows = new WeakSet<Element>();
 const alerts = new WeakSet<Element>();
+// The subset of alerts the runner sends as action sheets (XCUIElement type 5).
+const actionSheets = new WeakSet<Element>();
 const sheets = new WeakSet<Element>();
 const keyboards = new WeakSet<Element>();
 const applications = new WeakSet<Element>();
@@ -1543,6 +1545,7 @@ export function join(
     if (n.type === 'Window') windows.add(elements[i]);
     if (n.type === 'Application') applications.add(elements[i]);
     if (isAppAlertType(n.type)) alerts.add(elements[i]);
+    if (n.type === 'Element(5)') actionSheets.add(elements[i]);
     if (n.type === 'Sheet') sheets.add(elements[i]);
     if (n.type === 'Keyboard' || (ownWindow && windowOf(i) === keyboardWindow))
       keyboards.add(elements[i]);
@@ -1935,6 +1938,10 @@ function isAppAlertType(type: string | undefined): boolean {
 // An app-owned alert closes on any of its buttons, so its closure alone never proves which one fired.
 export function insideAlert(element: Element): boolean {
   return ancestorsOf(element).some((ancestor) => alerts.has(ancestor));
+}
+
+export function appAlertKind(element: Element): 'alert' | 'action-sheet' | undefined {
+  return actionSheets.has(element) ? 'action-sheet' : alerts.has(element) ? 'alert' : undefined;
 }
 
 export function appAlertInFront(screen: Screen): boolean {

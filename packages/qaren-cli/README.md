@@ -881,6 +881,36 @@ observed screen text, and the same suggestion. A forgotten tap on the second of
 two stacked alerts therefore fails on the next Wait, naming the alert. A Scroll
 until line does not count a target behind the alert as found either. Recovery never taps a button of that
 alert, so a Wait never answers it; tap one of its buttons in the plan first.
+The alert's own text counts as present over content of the app that the
+capture lists after it, such as a bottom sheet.
+
+A Tap on the only button of an app alert, such as the OK of a React Native
+`Alert.alert` error, is sent only when the runner's live read proves that
+button hittable, and passes only when exactly that alert closed with the app
+still in front. When an app shows the same alert more than once, the alerts
+stack and only the front one can be answered: the runner binds the Tap to the
+front alert's button, and the line passes with the reason `the alert closed;
+N identical alert(s) remain in front`. Write one Tap per alert; a forgotten
+second Tap fails on the next Wait, naming the alert. A Tap after which as many
+alerts are open as before, or after which more than one closed, fails with
+subreason `app-alert-not-closed` and is never sent again. A Tap on a button of
+an alert with two or more buttons keeps the `UNVERIFIED_PRESS` rule.
+
+`Dismiss the alert` and `Accept the alert` answer an app alert only when it
+has one button and that button's label is `OK`, `Close`, `Dismiss`, `Got it`,
+`Done` or `Continue`. They press it once under the same rules as the Tap, and
+the passing row names the label. Any other app alert, an action sheet, or an
+alert whose one button cannot be pressed refuses before anything is tapped,
+with subreason `app-alert-unanswered` and the suggestion to tap the intended
+button by its label. On iOS a dialog step never falls back to Maestro: with
+neither a system dialog nor such an alert in front it refuses
+`NO_SYSTEM_DIALOG`, and a two-button app alert is answered only by a Tap.
+
+Both subreasons carry `failure.app_alert` in the receipt: the alert's `kind`
+(`alert` or `action-sheet`), its button count `actions`, the open alert count
+`stack` when the runner read it, and `missing`, the words naming what was not
+proven (`front`, `single-action`, `acknowledgement`, `outcome`). It holds no
+label, title, message or frame, so it is kept in runs with secret inputs too.
 
 ### Double tap
 

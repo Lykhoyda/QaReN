@@ -146,6 +146,7 @@ import {
   metroDevicePin,
 } from './admission.js';
 import { type ActResult, type WalkerDeps, WAIT_BUDGET_MS, loginBlock, runPlan } from './walker.js';
+import type { AppAlertCounts } from './app-alert.js';
 import { loadBlock, readBlock } from './blocks.js';
 import {
   type ResultPayload,
@@ -510,6 +511,9 @@ function act(
           tappedLabel?: unknown;
           tappedRect?: unknown;
           taps?: unknown;
+          appAlertTwins?: unknown;
+          appAlertsBeforeDispatch?: unknown;
+          appAlertsAfterDispatch?: unknown;
         }>(result);
         const method = fillMethodOf(meta);
         const settle = logActionSettle(meta, timing);
@@ -546,12 +550,26 @@ function act(
             : undefined;
         const chars = data?.caseNormalizedChars;
         const liveCheck = actionLiveCheck(data);
+        const count = (value: unknown) =>
+          Number.isSafeInteger(value) && (value as number) >= 0 ? (value as number) : undefined;
+        const appAlert = {
+          twins: count(data?.appAlertTwins),
+          before: count(data?.appAlertsBeforeDispatch),
+          after: count(data?.appAlertsAfterDispatch),
+        };
         return {
           ...settle,
           ok: true,
           proven: proven || verified,
           ...(liveCheck ? { liveCheck } : {}),
           ...(data?.taps === 2 ? { taps: 2 as const } : {}),
+          ...(appAlert.before !== undefined
+            ? {
+                appAlert: Object.fromEntries(
+                  Object.entries(appAlert).filter(([, v]) => v !== undefined),
+                ) as AppAlertCounts,
+              }
+            : {}),
           ...(keyboard !== undefined ? { keyboardShown: keyboard } : {}),
           ...(dialog ? { dialog } : {}),
           ...(kept ? { kept } : {}),

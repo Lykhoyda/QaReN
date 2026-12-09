@@ -1,0 +1,229 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { parsePlan } from '../../../dist/qa/plan.js';
+import { join as joinScreen, type Screen } from '../../../dist/qa/screen.js';
+import { walkBlock, type ActResult } from '../../../dist/qa/walker.js';
+import { scriptedJudge, walker } from './judgment-fixtures.ts';
+
+const phone = { x: 0, y: 0, width: 402, height: 874 };
+
+// The iOS shape of an app's error alert over a bottom sheet, from a simulator capture: the alert's
+// window is listed before the app's, and the snapshot holds only the front alert of a stack.
+function sheet(alert?: { title?: string; buttons: string[] }): Screen {
+  const nodes: Array<Record<string, unknown>> = [
+    { ref: '@app', index: 0, type: 'Application', label: 'Test app', rect: phone },
+  ];
+  if (alert) {
+    nodes.push(
+      { ref: '@alertWin', index: 1, parentIndex: 0, type: 'Window', rect: phone },
+      {
+        ref: '@alert',
+        index: 2,
+        parentIndex: 1,
+        type: 'Element(7)',
+        label: alert.title ?? 'Error',
+        rect: { x: 41, y: 375, width: 320, height: 152 },
+      },
+      {
+        ref: '@message',
+        index: 3,
+        parentIndex: 2,
+        type: 'StaticText',
+        label: 'Something went wrong',
+        rect: { x: 71, y: 424, width: 260, height: 18 },
+      },
+    );
+    alert.buttons.forEach((label, i) =>
+      nodes.push({
+        ref: `@b${i}`,
+        index: 4 + i,
+        parentIndex: 2,
+        type: 'Button',
+        label,
+        hittable: true,
+        rect: { x: 57 + i * 150, y: 463, width: 140, height: 48 },
+      }),
+    );
+  }
+  const base = nodes.length;
+  nodes.push(
+    { ref: '@appWin', index: base, parentIndex: 0, type: 'Window', rect: phone },
+    {
+      ref: '@counter',
+      index: base + 1,
+      parentIndex: base,
+      type: 'StaticText',
+      label: 'Alerts closed: 0',
+      rect: { x: 20, y: 560, width: 300, height: 30 },
+    },
+    {
+      ref: '@show',
+      index: base + 2,
+      parentIndex: base,
+      type: 'Button',
+      label: 'Show error alert',
+      identifier: 'qa-ea-show-one',
+      hittable: !alert,
+      rect: { x: 20, y: 640, width: 360, height: 48 },
+    },
+  );
+  const captured = joinScreen(
+    nodes,
+    [],
+    'app',
+    { native: 'complete', react: 'complete' },
+    { hosts: [], complete: true },
+    {
+      source: 'xcui-live',
+      nodes: nodes.map(() => ({ status: 'observed', labelSource: 'direct' })),
+    },
+  );
+  return { ...captured, coverage: { native: 'complete', react: 'complete' } };
+}
+
+const ok = { buttons: ['OK'] };
+const noJudge = scriptedJudge(() => {
+  throw new Error('an exact label needs no judge');
+});
+
+function plan(markdown: string) {
+  const parsed = parsePlan(markdown);
+  assert.ok(parsed.blocks, JSON.stringify(parsed.refused));
+  return parsed.blocks[0];
+}
+
+// A walk whose press shows `after` from then on and replies with the runner's alert counts.
+function iosWalk(before: Screen, after: Screen, counts?: ActResult['appAlert']) {
+  let current = before;
+  const f = walker([before], noJudge);
+  const strict: boolean[] = [];
+  f.deps.platform = 'ios';
+  f.deps.captureScreen = async () => current;
+  f.deps.hideDevMenu = async () => assert.fail('no dev menu is in front');
+  f.deps.press = async (ref, _context, options) => {
+    f.actions.push(`press ${ref}`);
+    strict.push(options?.requireLiveHit === true);
+    current = after;
+    return { ok: true, proven: false, executed: true, ...(counts ? { appAlert: counts } : {}) };
+  };
+  return { f, strict };
+}
+
+test('Tap "OK" on a lone app alert over a sheet passes proven once that alert closed', async () => {
+  const { f, strict } = iosWalk(sheet(ok), sheet(), { before: 1, after: 0 });
+  const outcome = await walkBlock(plan('1. Tap "OK"'), f.deps);
+  assert.deepEqual(f.actions, ['press @b0']);
+  assert.deepEqual(strict, [true]);
+  const row = outcome.rows.find((r) => r.line === 1);
+  assert.equal(row?.outcome, 'pass');
+  assert.notEqual(row?.unverifiedPress, true);
+  assert.equal(row?.reason, undefined);
+});
+
+test('Tap "OK" on identical stacked alerts passes and notes the one that remains', async () => {
+  const { f } = iosWalk(sheet(ok), sheet(ok), { twins: 2, before: 2, after: 1 });
+  const outcome = await walkBlock(plan('1. Tap "OK"'), f.deps);
+  assert.deepEqual(f.actions, ['press @b0']);
+  const row = outcome.rows.find((r) => r.line === 1);
+  assert.equal(row?.outcome, 'pass');
+  assert.match(
+    [row?.reason ?? ''].flat().join(''),
+    /the alert closed; 1 identical alert remains in front/,
+  );
+});
+
+test('a forgotten second alert fails the next Wait and names the alert', async () => {
+  const { f } = iosWalk(sheet(ok), sheet(ok), { twins: 2, before: 2, after: 1 });
+  const outcome = await walkBlock(
+    plan('1. Tap "OK"\n2. Wait for "Alerts closed: 2" to appear'),
+    f.deps,
+  );
+  assert.deepEqual(f.actions, ['press @b0']);
+  assert.equal(outcome.rows.find((r) => r.line === 1)?.outcome, 'pass');
+  assert.equal(outcome.failure?.step, 2);
+});
+
+test('a press that leaves as many alerts open fails once and is never sent again', async () => {
+  const { f } = iosWalk(sheet(ok), sheet(ok), { twins: 2, before: 2, after: 2 });
+  const outcome = await walkBlock(plan('1. Tap "OK"'), f.deps);
+  assert.deepEqual(f.actions, ['press @b0']);
+  assert.equal(outcome.failure?.subreason, 'app-alert-not-closed');
+  assert.deepEqual(outcome.failure?.appAlert, {
+    kind: 'alert',
+    actions: 1,
+    stack: 2,
+    missing: ['outcome'],
+  });
+  assert.doesNotMatch(JSON.stringify(outcome.failure?.appAlert), /OK|Error/);
+});
+
+test('a press after which two alerts closed is not a pass', async () => {
+  const { f } = iosWalk(sheet(ok), sheet(), { twins: 2, before: 2, after: 0 });
+  const outcome = await walkBlock(plan('1. Tap "OK"'), f.deps);
+  assert.deepEqual(f.actions, ['press @b0']);
+  assert.equal(outcome.failure?.subreason, 'app-alert-not-closed');
+});
+
+test('a press on a two-button app alert keeps the unverified press rule and its dispatch', async () => {
+  const two = { title: 'Discard changes?', buttons: ['Keep editing', 'Discard'] };
+  const { f, strict } = iosWalk(sheet(two), sheet(), { before: 1, after: 0 });
+  const outcome = await walkBlock(plan('1. Tap "Discard"'), f.deps);
+  assert.deepEqual(f.actions, ['press @b1']);
+  assert.deepEqual(strict, [false]);
+  const row = outcome.rows.find((r) => r.line === 1);
+  assert.equal(row?.outcome, 'pass');
+  assert.equal(row?.unverifiedPress, true);
+});
+
+for (const line of ['Dismiss the alert', 'Accept the alert']) {
+  test(`"${line}" presses a lone OK once and passes when the alert closed`, async () => {
+    const { f, strict } = iosWalk(sheet(ok), sheet(), { before: 1, after: 0 });
+    const outcome = await walkBlock(plan(`1. ${line}`), f.deps);
+    assert.deepEqual(f.actions, ['press @b0']);
+    assert.deepEqual(strict, [true]);
+    const row = outcome.rows.find((r) => r.line === 1);
+    assert.equal(row?.outcome, 'pass');
+    assert.match([row?.reason ?? ''].flat().join(''), /pressed the alert's only button, "OK"/);
+  });
+}
+
+test('a dialog line on identical stacked alerts with equal depth after fails with exactly one press', async () => {
+  const { f } = iosWalk(sheet(ok), sheet(ok), { twins: 2, before: 2, after: 2 });
+  const outcome = await walkBlock(plan('1. Dismiss the alert'), f.deps);
+  assert.deepEqual(f.actions, ['press @b0']);
+  assert.equal(outcome.failure?.subreason, 'app-alert-not-closed');
+});
+
+test('a dialog line never presses a lone button that is not an acknowledgement word', async () => {
+  const { f } = iosWalk(sheet({ buttons: ['Delete'] }), sheet());
+  const outcome = await walkBlock(plan('1. Dismiss the alert'), f.deps);
+  assert.deepEqual(f.actions, []);
+  assert.equal(outcome.failure?.subreason, 'app-alert-unanswered');
+  assert.deepEqual(outcome.failure?.appAlert, {
+    kind: 'alert',
+    actions: 1,
+    missing: ['acknowledgement'],
+  });
+  assert.equal(outcome.failure?.suggestion, `Tap the alert's button by its label: Tap "Delete".`);
+});
+
+test('a dialog line refuses a two-button app alert without tapping anything', async () => {
+  const two = { title: 'Discard changes?', buttons: ['Cancel', 'Discard'] };
+  const { f } = iosWalk(sheet(two), sheet());
+  const outcome = await walkBlock(plan('1. Dismiss the alert'), f.deps);
+  assert.deepEqual(f.actions, []);
+  assert.equal(outcome.failure?.subreason, 'app-alert-unanswered');
+  assert.deepEqual(outcome.failure?.appAlert, {
+    kind: 'alert',
+    actions: 2,
+    missing: ['single-action'],
+  });
+  assert.equal(outcome.failure?.suggestion, 'Tap the alert button you intend by its quoted label.');
+  assert.doesNotMatch(JSON.stringify(outcome.failure?.appAlert), /Cancel|Discard/);
+});
+
+test('a dialog line with no app alert keeps the system dialog path', async () => {
+  const { f } = iosWalk(sheet(), sheet());
+  await walkBlock(plan('1. Dismiss the alert'), f.deps);
+  assert.deepEqual(f.actions, ['dialog dismiss']);
+});
