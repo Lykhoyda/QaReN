@@ -2160,8 +2160,8 @@ export function wrapperPresence(
 
 const CONTROL_KINDS: ReadonlySet<Element['kind']> = new Set(['input', 'button', 'switch', 'link']);
 
-// On iOS a lone React-only carrier is replaced by the native wrapper a presence Wait counts for it
-// (wrapperIdentity), so the two lines agree on the same screen; Android never has that wrapper rule. The
+// On iOS a lone React-only carrier is replaced by the one native wrapper standing for it (wrapperIdentity),
+// so this line and a presence Wait agree on the same screen; Android never has that wrapper rule. The
 // wrapper's own offscreen and cover facts below are the ones idSeen reads, so the passing screens match a
 // Wait's while a hidden wrapper reports its real gap instead of react-only.
 export function fieldView(screen: Screen, testID: string, platform?: BlockPlatform): FieldView {

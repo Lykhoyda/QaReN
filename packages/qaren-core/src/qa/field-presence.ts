@@ -4,8 +4,8 @@ export type FieldCover = 'none' | 'viewport' | 'keyboard' | 'overlay';
 type Coverage = 'complete' | 'incomplete' | 'unknown';
 
 export interface FieldCarrier {
-  // wrapper: iOS's one native wrapper standing for a React-only input, as a presence Wait counts it
-  // (wrapperPresence); its facts are the wrapper's own.
+  // wrapper: iOS's one native wrapper standing for a React-only input (wrapperIdentity); its offscreen and
+  // cover facts are the wrapper's own and are judged here, so a hidden wrapper reports its gap.
   origin: 'native' | 'react-only' | 'wrapper';
   kind: Kind;
   control: 'yes' | 'no' | 'unknown';
