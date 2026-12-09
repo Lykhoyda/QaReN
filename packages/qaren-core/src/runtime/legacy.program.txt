@@ -808,8 +808,9 @@
     // React Navigation also names a navigator's render prop layout. Reanimated builds a layout value only
     // through a callable build (builder class, builder or Keyframe) and otherwise requires a worklet, so any
     // other value animates nothing. Descriptors are read directly because ownData answers undefined for a
-    // function. A dev build turns a mounted worklet's __workletHash into an accessor; that and any other
-    // getter throws into the caller's fail-closed answer, and an unbounded prototype chain counts as animated.
+    // function. A dev build turns a mounted worklet's __workletHash into an accessor; descriptorValue throws
+    // on it, as on any getter other than RN's dev-freeze shape, into the caller's fail-closed answer. A
+    // prototype chain of 8 or more counts as animated.
     function reanimatedLayoutValue(value) {
       if (typeof value !== 'object' && typeof value !== 'function') return false;
       if (typeof value === 'function') {
