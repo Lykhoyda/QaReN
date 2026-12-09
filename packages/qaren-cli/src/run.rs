@@ -4415,7 +4415,7 @@ fn settle_uncertain(receipt: &mut Receipt, owed: &Owed) {
 
 const PREVIOUS_PLAN_PRESS: &str = "previous-plan-press";
 
-const INSTALLED_APP_STEP: &str = "This run used --installed-app: QaReN read the native screen only. A target must carry an accessibility identifier (testID) or an exact visible label; a control known only to React is not found, a name shared by a wrapper and its inner control is ambiguous, and an unplanned app screen or login wall is not handled (add those steps to the plan). Quote the control's own testID, or run without --installed-app.";
+const INSTALLED_APP_STEP: &str = "This run used --installed-app: QaReN read the native screen only. A target must carry an accessibility identifier (testID) or an exact visible label; a control known only to React is not found, a name shared by a labelled container of unproven role and a control inside it is ambiguous, and an unplanned app screen or login wall is not handled (add those steps to the plan). Quote the control's own testID, or run without --installed-app.";
 
 const REPEAT_SCAN: usize = 20;
 
@@ -4445,7 +4445,7 @@ fn plan_identity(plan: &str) -> (String, u64) {
 }
 
 // Informational: the newest of the last REPEAT_SCAN check runs that failed this plan step the same way on the same recorded revision,
-// and the newest same-subject run that passed after it, whose screen this step can meet again on a re-run.
+// and the newest same-subject run in that window that passed after the oldest such failure: a re-run can meet that run's screen.
 fn repeat_of(runs_root: &Path, record: &RunRecord, failure: &Failure) -> Option<Repeat> {
     failure.subreason.as_ref()?;
     let plan = record.plan_sha256.as_deref()?;
@@ -4480,9 +4480,10 @@ fn repeat_of(runs_root: &Path, record: &RunRecord, failure: &Failure) -> Option<
     };
     let same: Vec<&RunRecord> = same_subject.iter().filter(|r| same_failure(r)).collect();
     let newest = same.first()?;
+    let oldest = same.last()?;
     let passed_since = same_subject
         .iter()
-        .take_while(|previous| previous.run_id != newest.run_id)
+        .take_while(|previous| previous.run_id != oldest.run_id)
         .find(|previous| {
             previous.failure.is_none()
                 && previous
@@ -4515,7 +4516,7 @@ fn repeat_note(failure: &Failure, repeat: &Repeat) -> String {
     }
     if let Some(passed) = &repeat.passed_since {
         return format!(
-            "same failure, plan unchanged: run {} failed the same step the same way on this plan and recorded revision, but run {passed} passed this plan after it, so the app can show this step a different screen on a re-run, such as a prompt it shows only once; {next}",
+            "same failure, plan unchanged: run {} failed the same step the same way on this plan and recorded revision, but run {passed} passed this plan and revision since, so the app can show this step a different screen on a re-run, such as a prompt it shows only once; {next}",
             repeat.previous_run_id
         );
     }
@@ -5010,7 +5011,7 @@ mod last_screen_tests {
             );
             run.save(&root).unwrap();
         };
-        // A prompt shown once per user: the first user's run fails, its unchanged re-run passes.
+        // A prompt shown once per user: each new user's first run fails, its unchanged re-run passes.
         save_failed(&root, "check-20261208T100000Z", "abc");
         passed("check-20261208T101000Z", "PASS");
         let current = record("check-20261208T110000Z", "abc");
@@ -5023,16 +5024,36 @@ mod last_screen_tests {
         );
         let note = repeat_note(&failure, &repeat);
         assert!(note.starts_with("same failure, plan unchanged: run check-20261208T100000Z"));
-        assert!(note.contains("run check-20261208T101000Z passed this plan after it"));
+        assert!(note.contains("run check-20261208T101000Z passed this plan and revision since"));
         assert!(!note.contains("unlikely to differ"));
         assert!(note.ends_with(failure.next_action.as_str()));
         let wire = serde_json::to_value(&repeat).unwrap();
         assert_eq!(wire["passed_since"], "check-20261208T101000Z");
 
-        // A pass older than the newest same failure says nothing about the next re-run.
+        // The next new user's first run fails too: the pass still stands between the failures.
         save_failed(&root, "check-20261208T102000Z", "abc");
         let repeat = repeat_of(&root, &current, &failure).unwrap();
         assert_eq!(repeat.previous_run_id, "check-20261208T102000Z");
+        assert_eq!(repeat.count, 2);
+        assert_eq!(
+            repeat.passed_since.as_deref(),
+            Some("check-20261208T101000Z")
+        );
+        assert!(!repeat_note(&failure, &repeat).contains("unlikely to differ"));
+
+        // A pass older than every same failure in the window says nothing about the next re-run.
+        let older = crate::test_tmp::TestDir::new("qaren-repeat-passed-before");
+        let mut early = record("check-20261208T090000Z", "abc");
+        early.terminal = Some(
+            serde_json::from_value(json!({
+                "verdict": "PASS", "cancelled": false, "ownershipProven": true,
+                "finalVerification": {"tested": "candidate", "match": true},
+            }))
+            .unwrap(),
+        );
+        early.save(&older).unwrap();
+        save_failed(&older, "check-20261208T100000Z", "abc");
+        let repeat = repeat_of(&older, &current, &failure).unwrap();
         assert_eq!(repeat.passed_since, None);
         assert!(repeat_note(&failure, &repeat).contains("unlikely to differ"));
         assert!(serde_json::to_value(&repeat)
@@ -5049,10 +5070,18 @@ mod last_screen_tests {
             }))
             .unwrap(),
         );
-        other.save(&root).unwrap();
-        passed("check-20261208T104000Z", "FAIL");
+        other.save(&older).unwrap();
+        let mut failed = record("check-20261208T104000Z", "abc");
+        failed.terminal = Some(
+            serde_json::from_value(json!({
+                "verdict": "FAIL", "cancelled": false, "ownershipProven": true,
+                "finalVerification": {"tested": "candidate", "match": true},
+            }))
+            .unwrap(),
+        );
+        failed.save(&older).unwrap();
         assert_eq!(
-            repeat_of(&root, &current, &failure).unwrap().passed_since,
+            repeat_of(&older, &current, &failure).unwrap().passed_since,
             None
         );
     }
@@ -5583,7 +5612,7 @@ mod last_screen_tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    const MODE: &str = "This run used --installed-app: QaReN read the native screen only. A target must carry an accessibility identifier (testID) or an exact visible label; a control known only to React is not found, a name shared by a wrapper and its inner control is ambiguous, and an unplanned app screen or login wall is not handled (add those steps to the plan). Quote the control's own testID, or run without --installed-app.";
+    const MODE: &str = "This run used --installed-app: QaReN read the native screen only. A target must carry an accessibility identifier (testID) or an exact visible label; a control known only to React is not found, a name shared by a labelled container of unproven role and a control inside it is ambiguous, and an unplanned app screen or login wall is not handled (add those steps to the plan). Quote the control's own testID, or run without --installed-app.";
     const GENERAL: &str = "read the report, fix the app or the plan, then re-run";
 
     fn installed_failure(seen: &core::LedgerFailure, root: &Path, run_id: &str) -> Failure {

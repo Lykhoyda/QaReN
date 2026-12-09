@@ -1283,7 +1283,7 @@ suggests targeting the field by test id. Quoted targets count distinct identitie
 before kind, disabled, hittability or offscreen eligibility checks, subject to the
 identity and reach proofs below. Two or more remaining matches refuse with
 `TARGET_AMBIGUOUS`, without a Jev tie-break, even if the target adds positional words
-such as `Tap "Save" at the bottom`. For a press, wrapper collapse runs first; a
+such as `Tap "Save" at the bottom`. For a press, nested-match collapse runs first; a
 press or fill then narrows the count only on proof of what a user can reach.
 A press counts an outer match as the innermost same-label match inside it when
 the matches inside it form one chain by native ancestry, the innermost is a
@@ -2646,8 +2646,8 @@ not matched as a repeat.
 When one of the last 20 `check` runs failed the same plan line with the same code and
 subreason on the same platform, app, recorded Git revision, worktree fingerprint
 and plan hash, `failure.repeat` names it and the walk's guidance leads with
-"same failure, plan unchanged". When a run of the same plan on the same subject
-passed after that failure, `failure.repeat.passed_since` names it and the
+"same failure, plan unchanged". When one of those runs of the same plan on the same subject
+passed after the oldest such failure, `failure.repeat.passed_since` names the newest such pass and the
 guidance says the app can show the step a different screen on a re-run, such as
 a prompt it shows only once, instead of saying a re-run is unlikely to differ.
 For `evidence-incomplete`, the notice instead
