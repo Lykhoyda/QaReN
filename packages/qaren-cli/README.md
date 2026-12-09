@@ -2008,10 +2008,13 @@ lists nested inside it that scroll sideways, the keyboard, and 24 points from
 each side edge of the screen, so it does not start the system Back gesture or
 move the page behind the list. When the target is in the tree but outside the
 list's visible part, the drag is sized to bring its centre to the list's middle.
-The step passes only once the target's centre lies inside the visible part of
-the list the step drags, so a following `Tap "<target>"` acts on a current
-observation; a target already in view outside every sideways list passes
-without a drag. After six drags the step fails (exit 1) with a reason that
+A target with one exact match passes only once its centre lies inside the
+visible part of the list the step drags, so a following `Tap "<target>"` acts
+on a current observation; one already in view outside every sideways list passes
+without a drag. A target with no exact match, such as a phrase the model
+resolves, or a label with several matches in that list, passes once the
+visibility check finds it in view, unless its exact matches lie in another list
+or in more than one. After six drags the step fails (exit 1) with a reason that
 starts `TARGET_NOT_FOUND:`, cause `scroll_target_absent`, and says on how many
 drags the list's own content moved, or that the list did not move. It fails the
 same way, after the drags already sent, when no sideways list is on screen, when
