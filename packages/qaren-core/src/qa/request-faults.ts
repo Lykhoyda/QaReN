@@ -103,7 +103,7 @@ export function parseRequestFault(rest: string): RequestFault | { refuse: string
     : { scope: 'next', count, ...(method ? { method } : {}), match, action };
 }
 
-// The value-free receipt entry: the plan line names the rule, so the URL text never leaves the plan.
+// The receipt entry names each rule by its plan line instead of its URL text.
 export interface RequestFaultRuleSummary {
   line: number;
   action: RequestFaultAction['kind'];
@@ -212,6 +212,8 @@ export class RequestFaultSession {
   private stopRenew?: () => void;
   private rearmed = 0;
   private settled?: Promise<RequestFaultSummary | undefined>;
+  // Set before the first install is sent: an install may wrap the app's requests even when its arm then refuses.
+  private installSent = false;
 
   constructor(
     private readonly evaluate: FaultEvaluate,
@@ -258,7 +260,10 @@ export class RequestFaultSession {
     this.settled ??= this.serial(async () => {
       this.stopRenew?.();
       this.stopRenew = undefined;
-      if (this.rules.size === 0) return undefined;
+      if (this.rules.size === 0) {
+        if (this.installSent) await this.call(finishExpression(this.owner));
+        return undefined;
+      }
       const reply = await this.call(finishExpression(this.owner));
       if (reply.state === 'ok') this.merge(reply.counts);
       return this.summary(
@@ -279,6 +284,7 @@ export class RequestFaultSession {
   }
 
   private async install(fault: RequestFault): Promise<void> {
+    this.installSent = true;
     const reply = await this.evaluate(installExpression(this.owner), EVALUATE_TIMEOUT_MS).catch(
       (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }),
     );
