@@ -99,6 +99,15 @@ for (const shape of [
       assert.equal(events[0].outcome, 'deadline-clean');
       assert.equal(events[0].sampleCount, 3);
       assert.equal(events[0].resolvedBy, 'containment');
+    } else if (shape === 'interactive') {
+      // An outer control holding the same-label control resolves to the inner one before provenance is read.
+      assert.equal(result.verdict, 'PASS', JSON.stringify(result));
+      assert.deepEqual(f.actions, ['press @e1']);
+      const row = ('steps' in result ? result.steps : []).find((step) => step.line === 1);
+      assert.deepEqual(
+        row?.collapsed?.map(({ ref, into }) => [ref, into]),
+        [['@e0', '@e1']],
+      );
     } else {
       assert.match(JSON.stringify(result), /TARGET_AMBIGUOUS/);
       assert.deepEqual(f.actions, []);

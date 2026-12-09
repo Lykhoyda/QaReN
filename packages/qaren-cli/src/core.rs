@@ -732,7 +732,7 @@ impl InterruptionReceipt {
     }
 }
 
-// A same-label wrapper counted as the control it wraps.
+// A same-label match counted as the innermost same-label control inside it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct CollapsedCandidate {

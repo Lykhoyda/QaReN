@@ -155,7 +155,7 @@ fn installed_app_walks_the_installed_release_build_and_leaves_it_in_place() {
     assert_eq!(report.matches(line).count(), 1, "{report}");
 }
 
-const MODE_STEP: &str = "This run used --installed-app: QaReN read the native screen only. A target must carry an accessibility identifier (testID) or an exact visible label; a control known only to React is not found, a name shared by a wrapper and its inner control is ambiguous, and an unplanned app screen or login wall is not handled (add those steps to the plan). Quote the control's own testID, or run without --installed-app.";
+const MODE_STEP: &str = "This run used --installed-app: QaReN read the native screen only. A target must carry an accessibility identifier (testID) or an exact visible label; a control known only to React is not found, a name shared by a labelled container of unproven role and a control inside it is ambiguous, and an unplanned app screen or login wall is not handled (add those steps to the plan). Quote the control's own testID, or run without --installed-app.";
 
 #[test]
 fn installed_app_step_failure_leads_the_receipt_with_the_mode_next_step() {

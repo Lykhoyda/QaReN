@@ -7971,6 +7971,7 @@ mod launch_tests {
             previous_run_id: "check-0".into(),
             count: 1,
             same_recorded_revision: true,
+            passed_since: None,
         });
         assert_eq!(
             report_next_action(report(), Some(&failure)),

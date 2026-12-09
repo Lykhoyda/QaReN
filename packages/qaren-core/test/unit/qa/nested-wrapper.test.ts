@@ -1,4 +1,4 @@
-// AI-473: a wrapper whose only content is one same-label control is that control; anything else stays ambiguous.
+// A same-label candidate holding one chain of same-label controls is the innermost one; two branches stay ambiguous.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { captureScreen } from '../../../dist/qa/capture.js';
@@ -27,8 +27,7 @@ interface Spec {
 const OUTER: Rect = { x: 217, y: 62, width: 185, height: 56 };
 const INNER: Rect = { x: 341, y: 70, width: 40, height: 40 };
 
-// The recorded shape: a header item wrapping an icon button, both labelled "Close". React hosts are
-// proven only through a unique testID, so the collapse needs one on each; the recorded no-id pair stays refused.
+// The recorded shape: a header item wrapping an icon button, both labelled "Close".
 const recorded = (
   outerPress = false,
   ids: [string, string] | null = ['header-close', 'close-icon'],
@@ -153,36 +152,137 @@ test('the recorded Close wrapper without its own press handler collapses to the 
   }
 });
 
-test('the recorded no-id pair cannot prove the wrapper has no handler: refused, naming the nesting', async () => {
-  const reason = ambiguous(prepareTarget(tap(), await capture(recorded(false, null))));
-  assert.match(
-    reason,
-    /candidates: button no-id frame=217,62,185,56 native; button no-id frame=341,70,40,40 native nested inside candidate 1$/,
+function resolvesToInner(result: ReturnType<typeof prepareTarget>, outer = '@e2', inner = '@e3') {
+  assert.ok('ref' in result, JSON.stringify(result));
+  assert.equal(result.ref, inner);
+  assert.deepEqual(
+    result.collapsed?.map(({ ref, into }) => [ref, into]),
+    [[outer, inner]],
+  );
+}
+
+// A plain view is no control: it collapses only as a wrapper proven handlerless and holding nothing but the chain.
+const plainWrapper = (): Spec[] =>
+  recorded().map((spec, i) => (i === 0 ? { ...spec, type: 'Other' } : spec));
+
+test('a plain wrapper proven handlerless and holding only the inner control collapses into it', async () => {
+  const screen = await capture(plainWrapper());
+  assert.notEqual(screen.elements.find((e) => e.ref === '@e2')?.semantic?.press, 'supported');
+  resolvesToInner(prepareTarget(tap(), screen));
+});
+
+test('a plain wrapper holding other content, or without React host evidence, stays ambiguous', async () => {
+  const caption: Spec = {
+    type: 'StaticText',
+    label: 'Done',
+    rect: { x: 225, y: 70, width: 60, height: 40 },
+    parent: 0,
+  };
+  for (const screen of [
+    await capture([...plainWrapper(), caption]),
+    await capture(plainWrapper(), false),
+  ]) {
+    const result = prepareTarget(tap(), screen);
+    assert.match(ambiguous(result), /nested inside candidate 1/);
+    assert.ok('refuse' in result && !result.collapsed, JSON.stringify(result));
+  }
+});
+
+test('a plain view whose React host handles presses is a control and collapses into the inner one', async () => {
+  resolvesToInner(
+    prepareTarget(
+      tap(),
+      await capture(
+        plainWrapper().map((spec, i) => (i === 0 ? { ...spec, host: { press: true } } : spec)),
+      ),
+    ),
   );
 });
 
-test('a shared testID leaves the hosts unproven, so an id target stays ambiguous', async () => {
-  const reason = ambiguous(
+test('the no-id pair resolves to the inner control', async () => {
+  resolvesToInner(prepareTarget(tap(), await capture(recorded(false, null))));
+});
+
+test('a testID shared by the pair resolves an id target to the inner control', async () => {
+  resolvesToInner(
     prepareTarget(tap('close', 'id'), await capture(recorded(false, ['close', 'close']))),
   );
-  assert.match(reason, /id=close frame=341,70,40,40 native nested inside candidate 1$/);
 });
 
-test('without React host evidence the nested pair stays ambiguous', async () => {
-  assert.match(
-    ambiguous(prepareTarget(tap(), await capture(recorded(), false))),
-    /nested inside candidate 1$/,
-  );
+test('without React host evidence the nested pair resolves to the inner control', async () => {
+  resolvesToInner(prepareTarget(tap(), await capture(recorded(), false)));
 });
 
-test('a wrapper with its own press handler is a second action and stays ambiguous', async () => {
-  assert.match(
-    ambiguous(prepareTarget(tap(), await capture(recorded(true)))),
-    /nested inside candidate 1/,
-  );
+test('an outer control with its own press handler still resolves to the inner one', async () => {
+  resolvesToInner(prepareTarget(tap(), await capture(recorded(true))));
+  resolvesToInner(prepareTarget(tap(), await capture(recorded(true, null))));
 });
 
-test('a wrapper with any other content stays ambiguous', async () => {
+// The recorded pop-up: a full-screen backdrop button and the X inside it, both "Close", no testIDs.
+test('a full-screen backdrop holding content and an inner X resolves to the X', async () => {
+  const screen = await capture([
+    {
+      type: 'Button',
+      label: 'Close',
+      rect: { x: 0, y: 0, width: 400, height: 800 },
+      host: { press: true },
+    },
+    {
+      type: 'Button',
+      label: 'Close',
+      rect: { x: 348, y: 49, width: 40, height: 40 },
+      parent: 0,
+      host: { press: true },
+    },
+    {
+      type: 'StaticText',
+      label: 'Something new',
+      rect: { x: 40, y: 600, width: 320, height: 40 },
+      parent: 0,
+    },
+    {
+      type: 'Button',
+      label: 'Continue',
+      rect: { x: 16, y: 700, width: 368, height: 48 },
+      parent: 0,
+      host: { press: true },
+    },
+  ]);
+  resolvesToInner(prepareTarget(tap(), screen));
+  resolvesToInner(prepareTarget(tap('Close', 'text'), screen));
+});
+
+// The Test App fixture: two stacked full-screen "Close" nodes above the X, no testIDs.
+for (const top of ['Other', 'Button'])
+  test(`two stacked full-screen Close nodes (${top} over Button) above the X resolve to the X`, async () => {
+    const full = { x: 0, y: 0, width: 400, height: 800 };
+    const screen = await capture([
+      { type: top, label: 'Close', rect: full },
+      { type: 'Button', label: 'Close', rect: full, parent: 0, host: { press: true } },
+      {
+        type: 'StaticText',
+        label: 'Holiday offer',
+        rect: { x: 40, y: 300, width: 320, height: 40 },
+        parent: 1,
+      },
+      {
+        type: 'Button',
+        label: 'Close',
+        rect: { x: 320, y: 391, width: 40, height: 40 },
+        parent: 1,
+        host: { press: true },
+      },
+    ]);
+    const result = prepareTarget(tap(), screen);
+    assert.ok('ref' in result, JSON.stringify(result));
+    assert.equal(result.ref, '@e5');
+    assert.ok(
+      result.collapsed?.length && result.collapsed.every(({ into }) => into === '@e5'),
+      JSON.stringify(result),
+    );
+  });
+
+test('an outer control with any other content still resolves to the inner one', async () => {
   for (const sibling of [
     { type: 'Image', rect: { x: 225, y: 70, width: 40, height: 40 }, parent: 0 },
     {
@@ -199,7 +299,7 @@ test('a wrapper with any other content stays ambiguous', async () => {
       host: { press: true },
     },
   ] satisfies Spec[])
-    ambiguous(prepareTarget(tap(), await capture([...recorded(), sibling])));
+    resolvesToInner(prepareTarget(tap(), await capture([...recorded(), sibling])));
 });
 
 test('an inner control that a user cannot press never collapses, and never resolves to the outer', async () => {
@@ -377,23 +477,46 @@ for (const [name, keyboardHidden, drags] of [
     });
   }
 
-test('two same-label inner branches stay ambiguous', async () => {
-  ambiguous(
-    prepareTarget(
-      tap(),
-      await capture([
-        ...recorded(),
-        {
-          type: 'Button',
-          label: 'Close',
-          id: 'second-icon',
-          rect: { ...INNER, x: 230 },
-          parent: 0,
-          host: { press: true },
-        },
-      ]),
-    ),
+test('two same-label inner branches stay ambiguous and collapse nothing', async () => {
+  const result = prepareTarget(
+    tap(),
+    await capture([
+      ...recorded(),
+      {
+        type: 'Button',
+        label: 'Close',
+        id: 'second-icon',
+        rect: { ...INNER, x: 230 },
+        parent: 0,
+        host: { press: true },
+      },
+    ]),
   );
+  ambiguous(result);
+  assert.ok('refuse' in result && !result.collapsed, JSON.stringify(result));
+});
+
+test('two separate same-label controls side by side stay ambiguous and press nothing', async () => {
+  const sideBySide = (x: number): Spec => ({
+    type: 'Button',
+    label: 'Close',
+    rect: { x, y: 70, width: 40, height: 40 },
+    host: { press: true },
+  });
+  const screen = await capture([sideBySide(40), sideBySide(320)]);
+  const result = prepareTarget(tap(), screen);
+  assert.match(
+    ambiguous(result),
+    /candidates: button no-id frame=40,70,40,40 native; button no-id frame=320,70,40,40 native/,
+  );
+  assert.ok('refuse' in result && !result.collapsed);
+  const w = walker(
+    [],
+    scriptedJudge(() => assert.fail('exact targets are model-free')),
+  );
+  w.deps.captureScreen = async () => screen;
+  await runPlan(parsePlan('1. Tap "Close"').blocks!, w.deps);
+  assert.deepEqual(w.actions, []);
 });
 
 test('capture order does not change the collapse', async () => {
@@ -431,18 +554,22 @@ test('capture order does not change the collapse', async () => {
   }
 });
 
-test('the walk presses only the inner control and records the collapse on the step row', async () => {
-  const w = walker(
-    [],
-    scriptedJudge(() => assert.fail('exact targets are model-free')),
-  );
-  w.deps.captureScreen = () => capture(recorded());
-  const result = await runPlan(parsePlan('1. Tap "Close"').blocks!, w.deps);
-  assert.deepEqual(w.actions, ['press @e3']);
-  const row = ('steps' in result ? result.steps : []).find((r) => r.line === 1);
-  assert.deepEqual(row?.collapsed, [{ ref: '@e2', kind: 'button', frame: OUTER, into: '@e3' }]);
-  assert.deepEqual(w.rows.at(-1)?.collapsed, row?.collapsed, 'the streamed row carries it too');
-});
+for (const [name, specs] of [
+  ['identified', recorded()],
+  ['no-id, outer with its own press handler', recorded(true, null)],
+] as const)
+  test(`the walk presses only the inner control and records the collapse on the step row (${name})`, async () => {
+    const w = walker(
+      [],
+      scriptedJudge(() => assert.fail('exact targets are model-free')),
+    );
+    w.deps.captureScreen = () => capture(specs);
+    const result = await runPlan(parsePlan('1. Tap "Close"').blocks!, w.deps);
+    assert.deepEqual(w.actions, ['press @e3']);
+    const row = ('steps' in result ? result.steps : []).find((r) => r.line === 1);
+    assert.deepEqual(row?.collapsed, [{ ref: '@e2', kind: 'button', frame: OUTER, into: '@e3' }]);
+    assert.deepEqual(w.rows.at(-1)?.collapsed, row?.collapsed, 'the streamed row carries it too');
+  });
 
 for (const rejected of ['@e2', '@e3']) {
   test(`a live rejection of nested candidate ${rejected} cannot select its counterpart`, async () => {

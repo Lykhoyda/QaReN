@@ -735,10 +735,20 @@ test('a tree-enclosing same-label control collapses to the innermost control', (
   assert.equal(resolved.ref, '@next0');
 });
 
-test('a differently framed same-label ancestor without aggregation provenance stays ambiguous', () => {
+test('a differently framed same-label ancestor control resolves to the inner control without aggregation provenance', () => {
   const nodes = echoContainer(1);
   nodes[2] = { ...nodes[2], type: 'Button', identifier: 'page-card' };
   const resolved = prepareTarget(tapNext, join(nodes, []));
+  assert.ok('ref' in resolved, JSON.stringify(resolved));
+  assert.equal(resolved.ref, '@next0');
+  assert.deepEqual(
+    resolved.collapsed?.map(({ ref, into }) => [ref, into]),
+    [['@echo', '@next0']],
+  );
+});
+
+test('a differently framed same-label container of unproven role without aggregation provenance stays ambiguous', () => {
+  const resolved = prepareTarget(tapNext, join(echoContainer(1), []));
   assert.ok(
     'refuse' in resolved && resolved.refuse === 'TARGET_AMBIGUOUS',
     JSON.stringify(resolved),

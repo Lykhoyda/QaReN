@@ -184,6 +184,9 @@ pub struct Repeat {
     pub previous_run_id: String,
     pub count: u64,
     pub same_recorded_revision: bool,
+    // A same-subject run that passed after the repeated failure: a re-run can meet a different screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passed_since: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
