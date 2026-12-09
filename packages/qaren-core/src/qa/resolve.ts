@@ -27,6 +27,7 @@ import {
   isScrollContainer,
   reportsNotScrollable,
   isWindow,
+  behindAppAlert,
   insideAlert,
   hasNativeSheet,
   matchedHostPress,
@@ -1000,8 +1001,9 @@ export function probeIdentifiable(element: Element, screen: Screen): boolean {
 
 function presenceCovered(element: Element, screen: Screen, hits?: OverlayHits): boolean {
   return (
-    centreCovered(element, screen) &&
-    !(hits?.get(element, screen) === 'hittable' && overlayProbeCoverage(element, screen))
+    behindAppAlert(element, screen) ||
+    (centreCovered(element, screen) &&
+      !(hits?.get(element, screen) === 'hittable' && overlayProbeCoverage(element, screen)))
   );
 }
 
@@ -1943,9 +1945,11 @@ export function presenceMiss(
       ? 'is in the React tree but not the native capture'
       : only.offscreen
         ? 'is offscreen'
-        : presenceCovered(only, screen, hits)
-          ? `has its centre covered (${branch})`
-          : undefined;
+        : behindAppAlert(only, screen)
+          ? "is behind the app's alert"
+          : presenceCovered(only, screen, hits)
+            ? `has its centre covered (${branch})`
+            : undefined;
     return why
       ? { reason: `the element carrying the identifier "${quoted}" ${why}: ${list(ids)}` }
       : undefined;

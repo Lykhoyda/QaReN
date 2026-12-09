@@ -860,6 +860,18 @@ the alert instead of the last observed screen text, and its suggestion and
 and the target is visible. A [repeat](#plan-checks-and-screen-evidence) appends
 the earlier run after that sentence.
 
+### App-owned native alerts on iOS
+
+An app's own alert or action sheet on iOS is modal. While one is open, a quoted
+Wait counts only the alert's own title, message and buttons as present: a
+control or text behind it is not present, even where the alert's box leaves
+its centre clear. If the alert stays open for the whole Wait, the Wait fails and
+its reason says the element carrying the identifier is behind the app's alert.
+When recovery finds nothing it may dismiss after a planned tap, the reason also
+says that only a plan step answers that alert. A Scroll until line does not
+count such a target as found either. Recovery never taps a button of that
+alert, so a Wait never answers it; tap one of its buttons in the plan first.
+
 ### Hide the keyboard on Android
 
 The plan line `Hide the keyboard` is matched exactly; no other wording and no
@@ -5588,6 +5600,8 @@ Exactly one eligible control must be visible, hittable, enabled,
 non-secure and have proven press support, with one of these exact English labels:
 `Close`, `Not now`, `Not Now`, `Maybe later`, `Later`, `Skip`, `No thanks`,
 `Dismiss`, `Cancel`, `Don't allow`, `Don't Allow` (either apostrophe).
+A control inside the app's own iOS alert or action sheet is never eligible:
+only a plan step answers that alert.
 Zero candidates leave the original failure in place; several refuse
 `INTERRUPTION_AMBIGUOUS` without tapping.
 Within a replayed block, recovery uses the stored selector that will run the item;

@@ -14,6 +14,8 @@ function wizard(
   behind = true,
   keyboard = false,
   alertType = 'Element(7)',
+  observed = false,
+  declineBehind = false,
 ): Screen {
   const nodes = [
     { ref: '@app', index: 0, type: 'Application', label: 'Tasks app', rect: app },
@@ -36,6 +38,19 @@ function wizard(
       hittable: !alert,
       rect: { x: 20, y: 700, width: 360, height: 44 },
     },
+    ...(declineBehind
+      ? [
+          {
+            ref: '@close',
+            index: 13,
+            parentIndex: 1,
+            type: 'Button',
+            label: 'Cancel',
+            hittable: true,
+            rect: { x: 20, y: 30, width: 80, height: 40 },
+          },
+        ]
+      : []),
     ...(alert
       ? [
           {
@@ -114,14 +129,31 @@ function wizard(
   ];
   const kept = behind ? nodes : nodes.filter((n) => n.parentIndex !== 1);
   const position = new Map(kept.map((n, i) => [n.index, i]));
-  const captured = joinScreen(
-    kept.map((n) => ({
-      ...n,
-      index: position.get(n.index)!,
-      ...(n.parentIndex === undefined ? {} : { parentIndex: position.get(n.parentIndex) }),
-    })),
-    [{ role: 'button', testID: 'save-btn', label: 'Save' }],
-  );
+  const placed = kept.map((n) => ({
+    ...n,
+    index: position.get(n.index)!,
+    ...(n.parentIndex === undefined ? {} : { parentIndex: position.get(n.parentIndex) }),
+  }));
+  const reactElements = [{ role: 'button', testID: 'save-btn', label: 'Save' }];
+  // A live XCUI presence read, which proves every captured node visible as a real capture can.
+  const captured = observed
+    ? joinScreen(
+        placed,
+        reactElements,
+        'app',
+        { native: 'complete', react: 'complete' },
+        { hosts: [], complete: true },
+        {
+          source: 'xcui-live',
+          // A live read cannot prove a control behind an open alert visible.
+          nodes: placed.map((n) =>
+            alert && n.ref === '@close'
+              ? { status: 'unknown', unknownReason: 'not-hittable' }
+              : { status: 'observed', labelSource: 'direct' },
+          ),
+        },
+      )
+    : joinScreen(placed, reactElements);
   return { ...captured, coverage: { native: 'complete', react: 'complete' } };
 }
 
@@ -322,4 +354,81 @@ test('Keep editing after a title fill is not proven by the keyboard coming back'
     row?.reason ?? '',
     /^UNVERIFIED_PRESS: the alert or sheet closed and nothing behind it changed/,
   );
+});
+
+// The app's own alert (iOS raw type 7) or action sheet (type 5) is modal: a control behind it is not
+// present for a Wait even where the alert box leaves its centre clear.
+for (const alertType of ['Element(7)', 'Element(5)']) {
+  test(`a Wait for a control behind an in-app ${alertType} does not pass while it stays`, async () => {
+    const f = walker([wizard(true, 'New task', true, false, alertType)], noJudge);
+    const outcome = await walkBlock(plan('1. Wait for "save-btn" to appear'), f.deps);
+    assert.deepEqual(f.actions, []);
+    const row = outcome.rows.find((r) => r.line === 1);
+    assert.equal(row?.outcome, 'fail');
+    assert.match(row?.reason ?? '', /"save-btn" is behind the app's alert/);
+  });
+}
+
+test('a Wait for a control behind an in-app alert passes once the alert closes', async () => {
+  const f = walker([wizard(true), wizard(true), wizard(false)], noJudge);
+  const outcome = await walkBlock(plan('1. Wait for "save-btn" to appear'), f.deps);
+  assert.deepEqual(f.actions, []);
+  assert.equal(outcome.rows.find((r) => r.line === 1)?.outcome, 'pass');
+});
+
+test("a Wait for an in-app alert's own button passes while the alert is shown", async () => {
+  const f = walker([wizard(true)], noJudge);
+  const outcome = await walkBlock(plan('1. Wait for "Discard" to appear'), f.deps);
+  assert.deepEqual(f.actions, []);
+  assert.equal(outcome.rows.find((r) => r.line === 1)?.outcome, 'pass');
+});
+
+test('a Wait for text behind an in-app alert does not pass while the alert stays', async () => {
+  const f = walker([wizard(true)], noJudge);
+  const outcome = await walkBlock(plan('1. Wait for "New task" to appear'), f.deps);
+  assert.deepEqual(f.actions, []);
+  assert.equal(outcome.rows.find((r) => r.line === 1)?.outcome, 'fail');
+});
+
+test("a Wait behind an in-app alert never taps the alert's lone Cancel to pass", async () => {
+  let current = wizard(true, 'New task', true, false, 'Element(7)', true);
+  const cancel = current.elements.find((e) => e.ref === '@cancel');
+  assert.equal(cancel?.semantic?.visibility, 'visible');
+  assert.equal(cancel?.semantic?.press, 'supported');
+  const f = walker([current], noJudge);
+  f.deps.captureScreen = async () => current;
+  // Recovery runs only for a walk that can hide the dev menu, as a real walk can.
+  f.deps.hideDevMenu = async () => assert.fail('no dev menu is in front');
+  f.deps.press = async (ref) => {
+    f.actions.push(`press ${ref}`);
+    current = wizard(false, 'New task', true, false, 'Element(7)', true);
+    return { ok: true, proven: false, executed: true };
+  };
+  const outcome = await walkBlock(plan('1. Wait for "save-btn" to appear'), f.deps);
+  assert.deepEqual(f.actions, []);
+  assert.equal(outcome.rows.find((r) => r.line === 1)?.outcome, 'fail');
+});
+
+// The header Cancel behind the alert is a decline label a live read cannot prove visible; the failure
+// must still name the alert as what stopped recovery.
+test('a Wait failing behind an in-app alert names the alert, not a decline control, as why nothing was dismissed', async () => {
+  let current = wizard(false, 'New task', true, false, 'Element(7)', true, true);
+  const f = walker([current], noJudge);
+  f.deps.captureScreen = async () => current;
+  f.deps.hideDevMenu = async () => assert.fail('no dev menu is in front');
+  f.deps.press = async (ref) => {
+    f.actions.push(`press ${ref}`);
+    current = wizard(true, 'New task', true, false, 'Element(7)', true, true);
+    return { ok: true, proven: true, executed: true };
+  };
+  const outcome = await walkBlock(
+    plan('1. Tap "Cancel"\n✓ "Discard changes?"\n2. Wait for "save-btn" to appear'),
+    f.deps,
+  );
+  assert.deepEqual(f.actions, ['press @close']);
+  const row = outcome.rows.find((r) => r.line === 3);
+  assert.equal(row?.outcome, 'fail');
+  const reason = (row?.reason ?? []).join('');
+  assert.match(reason, /the app's own alert is in front, and only a plan step answers it/);
+  assert.doesNotMatch(reason, /a decline control is in front/);
 });

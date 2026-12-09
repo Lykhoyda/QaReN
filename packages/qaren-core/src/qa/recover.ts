@@ -1,9 +1,11 @@
 import type { Item, Target } from './plan.js';
 import {
   ancestorsOf,
+  appAlertInFront,
   behindPresentedModal,
   elementFrame,
   hostAssociationIdentity,
+  insideAlert,
   isWindow,
   modalCoverDiagnostic,
   type ModalCoverDiagnostic,
@@ -214,11 +216,14 @@ export interface InterruptionDiagnostic {
       | 'press-not-supported'
       | 'not-visible'
       | 'secure'
-      | 'target-ancestor';
+      | 'target-ancestor'
+      | 'app-alert';
     association?: HostAssociationDiagnostic['identity'];
   }>;
   // Why the capture did or did not prove a presented modal over the target, with counts.
   cover?: ModalCoverDiagnostic;
+  // The app's own alert or sheet is in front, which only a plan step answers.
+  appAlert?: true;
 }
 
 export function dismissCandidate(
@@ -253,6 +258,7 @@ export function dismissCandidate(
         controls: controlEvidence(screen).evidence,
         elements,
         ...(cover ? { cover } : {}),
+        ...(appAlertInFront(screen) ? { appAlert: true as const } : {}),
       });
     } catch {
       /* Diagnostics cannot change recovery. */
@@ -293,6 +299,8 @@ export function dismissCandidate(
   const failedPredicate = (
     e: Element,
   ): InterruptionDiagnostic['elements'][number]['failed'] | undefined => {
+    // Any button of the app's own alert or sheet closes it with the app's own effect: only the plan answers it.
+    if (insideAlert(e)) return 'app-alert';
     if (e.offscreen) return 'offscreen';
     if (!e.hittable) return 'not-hittable';
     if (e.disabled || e.semantic?.disabled === true) return 'disabled';
