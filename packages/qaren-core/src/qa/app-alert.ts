@@ -23,9 +23,8 @@ export interface AppAlertFacts {
   missing: AppAlertGap[];
 }
 
-// The tap reply's open alert counts, read just before the tap and once the count settled after it.
+// The tap reply's open app alert counts, read just before the tap and once the count settled after it.
 export interface AppAlertCounts {
-  twins?: number;
   before?: number;
   after?: number;
 }
@@ -57,6 +56,8 @@ const sameAlert = (a: FrontAlert, b: FrontAlert): boolean =>
 
 // The app alert in front of the app, or undefined when none is on screen or several differ.
 export function frontAppAlert(screen: Screen): FrontAlert | 'several' | undefined {
+  // A system dialog's root Alert node shares the alert type; the capture puts it in front as `dialog`.
+  if (screen.front !== 'app') return undefined;
   const open = screen.elements
     .filter((e) => appAlertKind(e) !== undefined && !e.offscreen)
     .filter((alert) => !ancestorsOf(alert).some((a) => appAlertKind(a) !== undefined))
@@ -69,7 +70,6 @@ export function frontAppAlert(screen: Screen): FrontAlert | 'several' | undefine
 export function soleAlertAction(element: Element, screen: Screen): boolean {
   const front = frontAppAlert(screen);
   return (
-    screen.front === 'app' &&
     typeof front === 'object' &&
     front.kind === 'alert' &&
     front.actions.length === 1 &&
@@ -85,7 +85,6 @@ export function appAlertAnswer(
   if (front === undefined) return undefined;
   if (front === 'several') return { refuse: { kind: 'alert', missing: ['front'] } };
   const facts = { kind: front.kind, actions: front.actions.length };
-  if (screen.front !== 'app') return { refuse: { ...facts, missing: ['front'] } };
   if (front.kind !== 'alert' || front.actions.length !== 1)
     return { refuse: { ...facts, missing: ['single-action'] } };
   const [action] = front.actions;

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parsePlan } from '../../../dist/qa/plan.js';
-import { join as joinScreen, type Screen } from '../../../dist/qa/screen.js';
+import { appAlertInFront, join as joinScreen, type Screen } from '../../../dist/qa/screen.js';
 import { walkBlock, type ActResult } from '../../../dist/qa/walker.js';
 import { scriptedJudge, walker } from './judgment-fixtures.ts';
 
@@ -121,7 +121,7 @@ test('Tap "OK" on a lone app alert over a sheet passes proven once that alert cl
 });
 
 test('Tap "OK" on identical stacked alerts passes and notes the one that remains', async () => {
-  const { f } = iosWalk(sheet(ok), sheet(ok), { twins: 2, before: 2, after: 1 });
+  const { f } = iosWalk(sheet(ok), sheet(ok), { before: 2, after: 1 });
   const outcome = await walkBlock(plan('1. Tap "OK"'), f.deps);
   assert.deepEqual(f.actions, ['press @b0']);
   const row = outcome.rows.find((r) => r.line === 1);
@@ -133,7 +133,7 @@ test('Tap "OK" on identical stacked alerts passes and notes the one that remains
 });
 
 test('a forgotten second alert fails the next Wait and names the alert', async () => {
-  const { f } = iosWalk(sheet(ok), sheet(ok), { twins: 2, before: 2, after: 1 });
+  const { f } = iosWalk(sheet(ok), sheet(ok), { before: 2, after: 1 });
   const outcome = await walkBlock(
     plan('1. Tap "OK"\n2. Wait for "Alerts closed: 2" to appear'),
     f.deps,
@@ -144,7 +144,7 @@ test('a forgotten second alert fails the next Wait and names the alert', async (
 });
 
 test('a press that leaves as many alerts open fails once and is never sent again', async () => {
-  const { f } = iosWalk(sheet(ok), sheet(ok), { twins: 2, before: 2, after: 2 });
+  const { f } = iosWalk(sheet(ok), sheet(ok), { before: 2, after: 2 });
   const outcome = await walkBlock(plan('1. Tap "OK"'), f.deps);
   assert.deepEqual(f.actions, ['press @b0']);
   assert.equal(outcome.failure?.subreason, 'app-alert-not-closed');
@@ -158,7 +158,7 @@ test('a press that leaves as many alerts open fails once and is never sent again
 });
 
 test('a press after which two alerts closed is not a pass', async () => {
-  const { f } = iosWalk(sheet(ok), sheet(), { twins: 2, before: 2, after: 0 });
+  const { f } = iosWalk(sheet(ok), sheet(), { before: 2, after: 0 });
   const outcome = await walkBlock(plan('1. Tap "OK"'), f.deps);
   assert.deepEqual(f.actions, ['press @b0']);
   assert.equal(outcome.failure?.subreason, 'app-alert-not-closed');
@@ -188,7 +188,7 @@ for (const line of ['Dismiss the alert', 'Accept the alert']) {
 }
 
 test('a dialog line on identical stacked alerts with equal depth after fails with exactly one press', async () => {
-  const { f } = iosWalk(sheet(ok), sheet(ok), { twins: 2, before: 2, after: 2 });
+  const { f } = iosWalk(sheet(ok), sheet(ok), { before: 2, after: 2 });
   const outcome = await walkBlock(plan('1. Dismiss the alert'), f.deps);
   assert.deepEqual(f.actions, ['press @b0']);
   assert.equal(outcome.failure?.subreason, 'app-alert-not-closed');
@@ -226,4 +226,56 @@ test('a dialog line with no app alert keeps the system dialog path', async () =>
   const { f } = iosWalk(sheet(), sheet());
   await walkBlock(plan('1. Dismiss the alert'), f.deps);
   assert.deepEqual(f.actions, ['dialog dismiss']);
+});
+
+// A system permission dialog as the runner sends it: a root Alert node, which the capture puts in front as dialog.
+function systemDialog(): Screen {
+  const nodes = [
+    {
+      ref: '@sys',
+      index: 0,
+      type: 'Alert',
+      label: 'Allow "Test app" to use your location?',
+      rect: { x: 41, y: 300, width: 320, height: 240 },
+    },
+    {
+      ref: '@deny',
+      index: 1,
+      parentIndex: 0,
+      type: 'Button',
+      label: "Don't Allow",
+      hittable: true,
+      rect: { x: 41, y: 480, width: 160, height: 48 },
+    },
+    {
+      ref: '@allow',
+      index: 2,
+      parentIndex: 0,
+      type: 'Button',
+      label: 'Allow',
+      hittable: true,
+      rect: { x: 201, y: 480, width: 160, height: 48 },
+    },
+  ];
+  return {
+    ...joinScreen(nodes, [], 'dialog'),
+    coverage: { native: 'complete', react: 'complete' },
+  };
+}
+
+for (const [line, action] of [
+  ['Accept the dialog', 'accept'],
+  ['Dismiss the permission prompt', 'dismiss'],
+] as const) {
+  test(`"${line}" on an iOS system dialog keeps the system dialog path`, async () => {
+    const { f } = iosWalk(systemDialog(), sheet());
+    const outcome = await walkBlock(plan(`1. ${line}`), f.deps);
+    assert.deepEqual(f.actions, [`dialog ${action}`]);
+    assert.notEqual(outcome.failure?.subreason, 'app-alert-unanswered');
+  });
+}
+
+test('a system dialog is never an app alert in front, so a Wait miss is not named after one', () => {
+  assert.equal(appAlertInFront(systemDialog()), false);
+  assert.equal(appAlertInFront(sheet(ok)), true);
 });

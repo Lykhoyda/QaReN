@@ -1944,8 +1944,11 @@ export function appAlertKind(element: Element): 'alert' | 'action-sheet' | undef
   return actionSheets.has(element) ? 'action-sheet' : alerts.has(element) ? 'alert' : undefined;
 }
 
+// A root Alert node is a system dialog, which the capture puts in front as `dialog`, never an app alert.
 export function appAlertInFront(screen: Screen): boolean {
-  return screen.elements.some((alert) => alerts.has(alert) && !alert.offscreen);
+  return (
+    screen.front === 'app' && screen.elements.some((alert) => alerts.has(alert) && !alert.offscreen)
+  );
 }
 
 // The app's own alert or action sheet is modal: an element it neither holds nor sits inside is behind
