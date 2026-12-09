@@ -1,0 +1,727 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { test } from 'node:test';
+import vm from 'node:vm';
+import { parsePlan } from '../../../dist/qa/plan.js';
+import { serializeBlock } from '../../../dist/qa/blocks.js';
+import { runPlan } from '../../../dist/qa/walker.js';
+import {
+  parseRequestFault,
+  REQUEST_FAULT_COUNT,
+  REQUEST_FAULT_DELAY,
+  REQUEST_FAULT_FORM,
+  REQUEST_FAULT_LEASE_MS,
+  REQUEST_FAULT_METHOD,
+  REQUEST_FAULT_STATUS,
+  REQUEST_FAULT_TEXT,
+  RequestFaultSession,
+  RequestFaultUnavailable,
+  requestFaultRefusal,
+  type RequestFault,
+} from '../../../dist/qa/request-faults.js';
+import {
+  addExpression,
+  finishExpression,
+  installExpression,
+  renewExpression,
+} from '../../../dist/qa/request-fault-runtime.js';
+import { scriptedJudge, walker } from './judgment-fixtures.ts';
+
+// ---------------------------------------------------------------- grammar
+
+test('a fault line parses into one rule: scope, count, method, URL text and action', () => {
+  assert.deepEqual(parseRequestFault('Fail the next POST request to "/policies" with status 503'), {
+    scope: 'next',
+    count: 1,
+    method: 'POST',
+    match: '/policies',
+    action: { kind: 'status', status: 503 },
+  });
+  assert.deepEqual(parseRequestFault('fail next 2 requests to "/home" with a network error'), {
+    scope: 'next',
+    count: 2,
+    match: '/home',
+    action: { kind: 'network-error' },
+  });
+  assert.deepEqual(parseRequestFault('Delay the next PUT request to "/save" by 4 seconds'), {
+    scope: 'next',
+    count: 1,
+    method: 'PUT',
+    match: '/save',
+    action: { kind: 'delay', ms: 4000 },
+  });
+  assert.deepEqual(parseRequestFault('Delay every request matching "/cards" by 250 ms'), {
+    scope: 'every',
+    match: '/cards',
+    action: { kind: 'delay', ms: 250 },
+  });
+  assert.equal(parseRequestFault('Tap "Fail the next request"'), null);
+  assert.equal(parseRequestFault('Delay the move'), null);
+});
+
+test('a fault line out of bounds refuses with the exact repair', () => {
+  const cases: [string, string][] = [
+    ['Fail the next 0 requests to "/a" with status 500', REQUEST_FAULT_COUNT],
+    ['Fail the next 21 requests to "/a" with status 500', REQUEST_FAULT_COUNT],
+    ['Fail the next FETCH request to "/a" with status 500', REQUEST_FAULT_METHOD],
+    ['Fail the next request to "" with status 500', REQUEST_FAULT_TEXT],
+    [`Fail the next request to "${'x'.repeat(201)}" with status 500`, REQUEST_FAULT_TEXT],
+    ['Fail the next request to "/a" with status 399', REQUEST_FAULT_STATUS],
+    ['Fail the next request to "/a" with status 600', REQUEST_FAULT_STATUS],
+    ['Delay the next request to "/a" by 0 ms', REQUEST_FAULT_DELAY],
+    ['Delay the next request to "/a" by 61 seconds', REQUEST_FAULT_DELAY],
+    ['Fail the next request to "/a"', REQUEST_FAULT_FORM],
+    ['Delay the next request to "/a" with status 500', REQUEST_FAULT_FORM],
+    ['Fail requests somewhere', REQUEST_FAULT_FORM],
+  ];
+  for (const [line, refuse] of cases) assert.deepEqual(parseRequestFault(line), { refuse }, line);
+});
+
+test('a plan carries a fault step, and a refused fault line refuses the plan at its line', () => {
+  const parsed = parsePlan(
+    '1. Fail the next POST request to "/save" with status 503\n2. Tap "Save"',
+  );
+  assert.ok(parsed.blocks, JSON.stringify(parsed.refused));
+  assert.equal(parsed.blocks[0].items[0].kind, 'request-fault');
+  assert.equal(parsed.blocks[0].items[1].kind, 'press');
+  const refused = parsePlan('1. Tap "Save"\n2. Fail the next request to "/a" with status 200');
+  assert.equal(refused.blocks, undefined);
+  assert.equal(refused.refused?.[0].line, 2);
+  assert.match(refused.refused?.[0].reason ?? '', /status must be from 400 to 599/);
+});
+
+test('a block with a fault step is never saved', () => {
+  const block = parsePlan(
+    '### Save\n1. Fail the next request to "/save" with status 500\n2. Tap "Save"',
+  ).blocks![0];
+  const rows = block.items.map((item) => ({
+    block: block.slug,
+    line: item.line,
+    outcome: 'pass' as const,
+  }));
+  assert.deepEqual(serializeBlock(block, rows, { appId: 'com.example', platform: 'ios' }), {
+    unsavable: `line ${block.items[0].line}: a request fault step is not saved in a block`,
+  });
+});
+
+test('fault steps run on an iOS development build only', () => {
+  const blocks = parsePlan('1. Fail the next request to "/a" with status 500').blocks!;
+  assert.equal(
+    requestFaultRefusal(blocks, 'android', undefined)?.code,
+    'REQUEST_FAULT_PLATFORM_UNSUPPORTED',
+  );
+  assert.equal(requestFaultRefusal(blocks, 'ios', 'installed')?.code, 'REQUEST_FAULT_UNAVAILABLE');
+  assert.equal(requestFaultRefusal(blocks, 'ios', undefined), undefined);
+  assert.equal(
+    requestFaultRefusal(parsePlan('1. Tap "A"').blocks!, 'android', 'installed'),
+    undefined,
+  );
+});
+
+test('the stock plan preflight refuses a fault plan on Android or an installed app, and passes it otherwise', () => {
+  const walk = fileURLToPath(new URL('../../../dist/qa/walk.js', import.meta.url));
+  const plan = '1. Fail the next POST request to "/save" with status 503\n2. Tap "Save"';
+  for (const [platform, extra, code] of [
+    ['android', {}, 'REQUEST_FAULT_PLATFORM_UNSUPPORTED'],
+    ['ios', { quotedOnly: true }, 'REQUEST_FAULT_UNAVAILABLE'],
+    ['ios', {}, undefined],
+  ] as const) {
+    const child = spawnSync(process.execPath, [walk, '--preflight-stdin'], {
+      input: `${JSON.stringify({ v: 1, phase: 'plan-preflight', plan, platform, appId: 'com.example', inputProtocol: 1, inputs: {}, ...extra })}\n`,
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH },
+    });
+    const value = JSON.parse(child.stdout);
+    if (code) {
+      assert.equal(child.status, 4, child.stderr);
+      assert.deepEqual(Object.keys(value).sort(), ['code', 'jev', 'message', 'ok']);
+      assert.equal(value.code, code);
+      assert.equal(JSON.stringify(value).includes('/save'), false);
+    } else {
+      assert.equal(child.status, 0, child.stderr);
+      assert.equal(value.ok, true);
+    }
+  }
+});
+
+// ---------------------------------------------------------------- in-app runtime
+
+interface Sent {
+  method: string;
+  url: string;
+}
+
+// A JavaScript runtime shaped like React Native's: XMLHttpRequest completes through its __did* callbacks,
+// and fetch is built over XMLHttpRequest, so a fetch reaches XMLHttpRequest.send synchronously.
+function appRuntime() {
+  const sent: Sent[] = [];
+  const clock = { now: 1_000 };
+  const context = vm.createContext({
+    setTimeout,
+    clearTimeout,
+    Promise,
+    TypeError,
+    Error,
+    String,
+    JSON,
+    Date: { now: () => clock.now },
+    __sent: sent,
+  });
+  vm.runInContext(
+    `
+    function XMLHttpRequest() {
+      this.readyState = 0; this.status = 0; this._sent = false; this._aborted = false;
+      this._requestId = null; this._response = ''; this._hasError = false; this._responseType = '';
+    }
+    Object.defineProperty(XMLHttpRequest.prototype, 'responseType', {
+      get: function () { return this._responseType; },
+      set: function (v) { this._responseType = v; },
+    });
+    Object.defineProperty(XMLHttpRequest.prototype, 'responseText', {
+      get: function () { return this._response; },
+    });
+    XMLHttpRequest.prototype.open = function (method, url) {
+      if (this.readyState !== 0) throw new Error('Cannot open, already sending');
+      this._method = method.toUpperCase(); this._url = url; this._aborted = false;
+      this.readyState = 1;
+    };
+    XMLHttpRequest.prototype.send = function () {
+      if (this.readyState !== 1) throw new Error('Request has not been opened');
+      if (this._sent) throw new Error('Request has already been sent');
+      this._sent = true;
+      var xhr = this;
+      __sent.push({ method: this._method, url: this._url });
+      setTimeout(function () {
+        if (xhr._aborted) return;
+        xhr.__didCreateRequest('net-' + __sent.length);
+        xhr.__didReceiveResponse(xhr._requestId, 200, {}, xhr._url);
+        xhr.__didReceiveData(xhr._requestId, '{"ok":true}');
+        xhr.__didCompleteResponse(xhr._requestId, '', false);
+      }, 0);
+    };
+    XMLHttpRequest.prototype.abort = function () { this._aborted = true; this.readyState = 0; };
+    XMLHttpRequest.prototype.__didCreateRequest = function (id) { this._requestId = id; };
+    XMLHttpRequest.prototype.__didReceiveResponse = function (id, status) {
+      if (id === this._requestId) { this.status = status; this.readyState = 2; }
+    };
+    XMLHttpRequest.prototype.__didReceiveData = function (id, data) {
+      if (id === this._requestId) { this._response = data; this.readyState = 3; }
+    };
+    XMLHttpRequest.prototype.__didCompleteResponse = function (id, error) {
+      if (id !== this._requestId) return;
+      if (error) { this._response = error; this._hasError = true; }
+      this._requestId = null; this.readyState = 4;
+      if (this._hasError) { if (this.onerror) this.onerror(); }
+      else if (this.onload) this.onload();
+    };
+    function Response(body, init) { this.body = body; this.status = (init && init.status) || 200; this.ok = this.status < 300; }
+    function fetch(input, init) {
+      return new Promise(function (resolve, reject) {
+        var signal = init && init.signal;
+        if (signal && signal.aborted) return reject(new Error('Aborted'));
+        var xhr = new XMLHttpRequest();
+        xhr.onload = function () { resolve(new Response(xhr.responseText, { status: xhr.status })); };
+        xhr.onerror = function () { reject(new TypeError('Network request failed')); };
+        xhr.open((init && init.method) || 'GET', typeof input === 'string' ? input : input.url);
+        xhr.send(init && init.body);
+      });
+    }
+    globalThis.XMLHttpRequest = XMLHttpRequest;
+    globalThis.Response = Response;
+    globalThis.fetch = fetch;
+    globalThis.__originalFetch = fetch;
+    globalThis.__originalSend = XMLHttpRequest.prototype.send;
+    `,
+    context,
+  );
+  const run = (expression: string): unknown => vm.runInContext(expression, context);
+  // Values made in the app's realm compared as plain data.
+  const read = (expression: string): unknown =>
+    JSON.parse(JSON.stringify(run(expression)) ?? 'null');
+  return {
+    context,
+    sent,
+    clock,
+    run,
+    read,
+    evaluate: async (expression: string) => ({ value: read(expression) }),
+    fetch: (url: string, init?: Record<string, unknown>) =>
+      run(
+        `fetch(${JSON.stringify(url)}, ${init ? JSON.stringify(init) : 'undefined'})`,
+      ) as Promise<{
+        status: number;
+        body: string;
+      }>,
+    xhr(method: string, url: string, responseType = '') {
+      return new Promise<{ event: string; status: number; text: string; xhr: unknown }>(
+        (resolve) => {
+          const xhr = run('new XMLHttpRequest()') as Record<string, unknown> & {
+            open(m: string, u: string): void;
+            send(): void;
+          };
+          xhr.responseType = responseType;
+          xhr.onload = () =>
+            resolve({
+              event: 'load',
+              status: xhr.status as number,
+              text: xhr.responseText as string,
+              xhr,
+            });
+          xhr.onerror = () =>
+            resolve({
+              event: 'error',
+              status: xhr.status as number,
+              text: xhr.responseText as string,
+              xhr,
+            });
+          xhr.open(method, url);
+          xhr.send();
+        },
+      );
+    },
+  };
+}
+
+function rule(
+  key: string,
+  fault: Pick<RequestFault, 'scope' | 'count' | 'method' | 'match' | 'action'>,
+) {
+  return {
+    key,
+    scope: fault.scope,
+    method: fault.method ?? null,
+    match: fault.match,
+    action: fault.action,
+    matched: 0,
+    remaining: fault.scope === 'next' ? (fault.count ?? 1) : null,
+  };
+}
+
+function arm(app: ReturnType<typeof appRuntime>, ...rules: ReturnType<typeof rule>[]) {
+  const caps = app.read(installExpression('run-1')) as Record<string, unknown>;
+  assert.deepEqual(caps, {
+    state: 'ok',
+    fetch: true,
+    fetchCanFail: true,
+    xhr: true,
+    xhrCanFail: true,
+  });
+  for (const one of rules)
+    assert.equal(
+      (app.read(addExpression('run-1', one, REQUEST_FAULT_LEASE_MS)) as { state: string }).state,
+      'ok',
+    );
+}
+
+const counts = (app: ReturnType<typeof appRuntime>) =>
+  (app.read(renewExpression('run-1', REQUEST_FAULT_LEASE_MS)) as { counts: unknown }).counts;
+
+test('a fetch over XMLHttpRequest fails once with the status, and the next one reaches the network', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', {
+      scope: 'next',
+      method: 'POST',
+      match: '/save',
+      action: { kind: 'status', status: 503 },
+    }),
+  );
+  const failed = await app.fetch('https://api.example/v1/save', { method: 'POST' });
+  assert.equal(failed.status, 503);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+  const passed = await app.fetch('https://api.example/v1/save', { method: 'POST' });
+  assert.equal(passed.status, 200);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [
+    { method: 'POST', url: 'https://api.example/v1/save' },
+  ]);
+  assert.deepEqual(counts(app), [{ key: 'a:1', matched: 1, remaining: 0 }]);
+});
+
+test('a fetch fails with a network error the way the app sees an offline request', async () => {
+  const app = appRuntime();
+  arm(app, rule('a:1', { scope: 'next', match: '/home', action: { kind: 'network-error' } }));
+  await assert.rejects(app.fetch('https://api.example/home'), (error: Error) => {
+    assert.equal(error.name, 'TypeError');
+    assert.equal(error.message, 'Network request failed');
+    return true;
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+});
+
+test('a delayed fetch reaches the network once, after the delay, not delayed again at XMLHttpRequest', async () => {
+  const app = appRuntime();
+  arm(app, rule('a:1', { scope: 'every', match: '/save', action: { kind: 'delay', ms: 60 } }));
+  const started = Date.now();
+  const response = await app.fetch('https://api.example/save', { method: 'POST' });
+  assert.equal(response.status, 200);
+  assert.ok(Date.now() - started >= 55, `delayed ${Date.now() - started} ms`);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [
+    { method: 'POST', url: 'https://api.example/save' },
+  ]);
+  assert.deepEqual(counts(app), [{ key: 'a:1', matched: 1, remaining: null }]);
+});
+
+test('XMLHttpRequest fails through its own completion callbacks: status with a body, or an error event', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', {
+      scope: 'next',
+      method: 'PUT',
+      match: '/policy',
+      action: { kind: 'status', status: 500 },
+    }),
+    rule('a:2', { scope: 'next', match: '/cards', action: { kind: 'network-error' } }),
+  );
+  const status = await app.xhr('PUT', 'https://api.example/policy/7');
+  assert.deepEqual([status.event, status.status, status.text], ['load', 500, '{}']);
+  const offline = await app.xhr('GET', 'https://api.example/cards');
+  assert.deepEqual([offline.event, offline.status], ['error', 0]);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+  const blob = await (async () => {
+    arm(
+      app,
+      rule('a:3', { scope: 'next', match: '/file', action: { kind: 'status', status: 404 } }),
+    );
+    return app.xhr('GET', 'https://api.example/file', 'blob');
+  })();
+  assert.deepEqual([blob.event, blob.status, blob.text], ['load', 404, '']);
+});
+
+test('an XMLHttpRequest aborted during its delay is never sent', async () => {
+  const app = appRuntime();
+  arm(app, rule('a:1', { scope: 'next', match: '/save', action: { kind: 'delay', ms: 30 } }));
+  const xhr = app.run('new XMLHttpRequest()') as {
+    open(m: string, u: string): void;
+    send(): void;
+    abort(): void;
+  };
+  xhr.open('POST', 'https://api.example/save');
+  xhr.send();
+  xhr.abort();
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+});
+
+test('a method or URL text that does not match passes the request through untouched', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', {
+      scope: 'next',
+      method: 'POST',
+      match: '/Save',
+      action: { kind: 'status', status: 503 },
+    }),
+  );
+  assert.equal((await app.fetch('https://api.example/Save')).status, 200);
+  assert.equal((await app.fetch('https://api.example/save', { method: 'POST' })).status, 200);
+  assert.deepEqual(counts(app), [{ key: 'a:1', matched: 0, remaining: 1 }]);
+});
+
+test('the next N scope stops after N, and every scope shapes each request', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', {
+      scope: 'next',
+      count: 2,
+      match: '/two',
+      action: { kind: 'status', status: 502 },
+    }),
+    rule('a:2', { scope: 'every', match: '/all', action: { kind: 'status', status: 429 } }),
+  );
+  const two = [];
+  for (let i = 0; i < 3; i++) two.push((await app.fetch('https://api.example/two')).status);
+  const all = [];
+  for (let i = 0; i < 3; i++) all.push((await app.fetch('https://api.example/all')).status);
+  assert.deepEqual(two, [502, 502, 200]);
+  assert.deepEqual(all, [429, 429, 429]);
+  assert.deepEqual(counts(app), [
+    { key: 'a:1', matched: 2, remaining: 0 },
+    { key: 'a:2', matched: 3, remaining: null },
+  ]);
+});
+
+test('rules stop shaping once the lease runs out, and a renewal resumes them', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', { scope: 'every', match: '/save', action: { kind: 'status', status: 503 } }),
+  );
+  app.clock.now += REQUEST_FAULT_LEASE_MS;
+  assert.equal((await app.fetch('https://api.example/save')).status, 200);
+  counts(app);
+  assert.equal((await app.fetch('https://api.example/save')).status, 503);
+});
+
+test('finishing returns the counts, releases held requests and restores the app', async () => {
+  const app = appRuntime();
+  arm(app, rule('a:1', { scope: 'every', match: '/save', action: { kind: 'delay', ms: 60_000 } }));
+  const held = app.fetch('https://api.example/save');
+  const reply = app.read(finishExpression('run-1')) as { state: string; counts: unknown };
+  assert.deepEqual(reply, { state: 'ok', counts: [{ key: 'a:1', matched: 1, remaining: null }] });
+  assert.equal((await held).status, 200);
+  assert.equal(app.run('globalThis.fetch === globalThis.__originalFetch'), true);
+  assert.equal(app.run('XMLHttpRequest.prototype.send === globalThis.__originalSend'), true);
+  assert.equal(app.run('globalThis.__QAREN_REQUEST_FAULTS__'), undefined);
+});
+
+test('another run taking the app over drops the earlier run’s rules and refuses its writes', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', { scope: 'every', match: '/save', action: { kind: 'status', status: 503 } }),
+  );
+  app.run(installExpression('run-2'));
+  assert.equal((await app.fetch('https://api.example/save')).status, 200);
+  assert.deepEqual(app.read(renewExpression('run-1', REQUEST_FAULT_LEASE_MS)), {
+    state: 'foreign',
+  });
+  assert.deepEqual(app.read(finishExpression('run-1')), { state: 'foreign' });
+});
+
+test('installing twice wraps once', () => {
+  const app = appRuntime();
+  app.run(installExpression('run-1'));
+  const wrapped = app.run('globalThis.fetch');
+  app.run(installExpression('run-1'));
+  assert.equal(app.run('globalThis.fetch'), wrapped);
+  app.run(finishExpression('run-1'));
+  assert.equal(app.run('globalThis.fetch === globalThis.__originalFetch'), true);
+});
+
+// ---------------------------------------------------------------- session
+
+function manualTimers() {
+  const ticks: (() => void)[] = [];
+  return {
+    ticks,
+    timers: {
+      every(_ms: number, tick: () => void) {
+        ticks.push(tick);
+        return () => {
+          ticks.splice(ticks.indexOf(tick), 1);
+        };
+      },
+    },
+  };
+}
+
+const failNext: RequestFault = {
+  scope: 'next',
+  count: 1,
+  method: 'POST',
+  match: '/save',
+  action: { kind: 'status', status: 503 },
+};
+
+test('a session arms a rule, renews it, and settles with counts and cleared cleanup', async () => {
+  const app = appRuntime();
+  const { ticks, timers } = manualTimers();
+  const session = new RequestFaultSession(app.evaluate, 'run-1', timers);
+  await session.arm('qa:3', 3, failNext);
+  assert.equal(ticks.length, 1);
+  assert.equal((await app.fetch('https://api.example/save', { method: 'POST' })).status, 503);
+  assert.deepEqual(await session.settle(), {
+    rules: [
+      {
+        line: 3,
+        action: 'status',
+        status: 503,
+        method: 'POST',
+        scope: 'next',
+        count: 1,
+        matched: 1,
+      },
+    ],
+    cleanup: 'cleared',
+  });
+  assert.equal(ticks.length, 0);
+  assert.equal(app.run('globalThis.fetch === globalThis.__originalFetch'), true);
+  assert.deepEqual(await session.settle(), {
+    rules: [
+      {
+        line: 3,
+        action: 'status',
+        status: 503,
+        method: 'POST',
+        scope: 'next',
+        count: 1,
+        matched: 1,
+      },
+    ],
+    cleanup: 'cleared',
+  });
+});
+
+test('a session with nothing armed settles to nothing', async () => {
+  const app = appRuntime();
+  assert.equal(
+    await new RequestFaultSession(app.evaluate, 'run-1', manualTimers().timers).settle(),
+    undefined,
+  );
+});
+
+test('after the app’s JavaScript restarts, a renewal sets the unspent rules again with their counts', async () => {
+  let app = appRuntime();
+  const { ticks, timers } = manualTimers();
+  const session = new RequestFaultSession((e) => app.evaluate(e), 'run-1', timers);
+  await session.arm('qa:3', 3, { ...failNext, scope: 'every', count: undefined });
+  assert.equal((await app.fetch('https://api.example/save', { method: 'POST' })).status, 503);
+  ticks[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  app = appRuntime();
+  ticks[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal((await app.fetch('https://api.example/save', { method: 'POST' })).status, 503);
+  assert.deepEqual(await session.settle(), {
+    rules: [{ line: 3, action: 'status', status: 503, method: 'POST', scope: 'every', matched: 2 }],
+    cleanup: 'cleared',
+    rearmed: 1,
+  });
+});
+
+test('a spent rule is not set again after a restart, and the end reports the restart', async () => {
+  let app = appRuntime();
+  const { ticks, timers } = manualTimers();
+  const session = new RequestFaultSession((e) => app.evaluate(e), 'run-1', timers);
+  await session.arm('qa:3', 3, failNext);
+  assert.equal((await app.fetch('https://api.example/save', { method: 'POST' })).status, 503);
+  ticks[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  app = appRuntime();
+  ticks[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal((await app.fetch('https://api.example/save', { method: 'POST' })).status, 200);
+  assert.deepEqual(await session.settle(), {
+    rules: [
+      {
+        line: 3,
+        action: 'status',
+        status: 503,
+        method: 'POST',
+        scope: 'next',
+        count: 1,
+        matched: 1,
+      },
+    ],
+    cleanup: 'reloaded',
+  });
+});
+
+test('an app the session cannot reach refuses to arm, and an unreachable end lapses', async () => {
+  const unreachable = new RequestFaultSession(
+    async () => ({ error: 'Runtime.evaluate timed out' }),
+    'run-1',
+    manualTimers().timers,
+  );
+  await assert.rejects(unreachable.arm('qa:3', 3, failNext), (error: unknown) => {
+    assert.ok(error instanceof RequestFaultUnavailable);
+    assert.equal(error.code, 'REQUEST_FAULT_UNAVAILABLE');
+    assert.match(error.message, /could not be reached: Runtime.evaluate timed out/);
+    return true;
+  });
+
+  const app = appRuntime();
+  let reachable = true;
+  const session = new RequestFaultSession(
+    async (e) => (reachable ? app.evaluate(e) : { error: 'socket closed' }),
+    'run-1',
+    manualTimers().timers,
+  );
+  await session.arm('qa:3', 3, failNext);
+  reachable = false;
+  assert.deepEqual(await session.settle(), {
+    rules: [
+      {
+        line: 3,
+        action: 'status',
+        status: 503,
+        method: 'POST',
+        scope: 'next',
+        count: 1,
+        matched: 0,
+      },
+    ],
+    cleanup: 'lapsed',
+  });
+  await assert.rejects(session.arm('qa:4', 4, failNext), RequestFaultUnavailable);
+});
+
+test('an app without Response cannot fail a fetch, but can still delay one', async () => {
+  const app = appRuntime();
+  app.run('globalThis.Response = undefined');
+  const session = new RequestFaultSession(app.evaluate, 'run-1', manualTimers().timers);
+  await assert.rejects(session.arm('qa:3', 3, failNext), /no Response to build a failed fetch/);
+  await session.arm('qa:4', 4, {
+    scope: 'next',
+    count: 1,
+    match: '/save',
+    action: { kind: 'delay', ms: 1 },
+  });
+  assert.equal((await session.settle())?.cleanup, 'cleared');
+});
+
+// ---------------------------------------------------------------- walker
+
+test('the walker arms a fault step, records it value-free, and walks on', async () => {
+  const blocks = parsePlan('1. Fail the next POST request to "/save" with status 503').blocks!;
+  const f = walker(
+    [],
+    scriptedJudge(() => ({})),
+  );
+  const armed: [string, number, RequestFault][] = [];
+  f.deps.requestFaults = {
+    async arm(key, line, fault) {
+      armed.push([key, line, fault]);
+    },
+  };
+  const result = await runPlan(blocks, f.deps);
+  assert.equal(result.verdict, 'PASS');
+  assert.deepEqual(armed, [
+    [
+      `${blocks[0].slug}:1`,
+      1,
+      blocks[0].items[0].kind === 'request-fault' && blocks[0].items[0].fault,
+    ],
+  ]);
+  assert.equal(result.steps.length, 1);
+  assert.equal(result.steps[0].outcome, 'pass');
+  assert.deepEqual(result.steps[0].requestFault, {
+    line: 1,
+    action: 'status',
+    status: 503,
+    method: 'POST',
+    scope: 'next',
+    count: 1,
+  });
+  assert.equal(JSON.stringify(result.steps[0].requestFault).includes('/save'), false);
+});
+
+test('a fault step without a reachable app refuses the walk with REQUEST_FAULT_UNAVAILABLE', async () => {
+  const blocks = parsePlan(
+    '1. Fail the next request to "/save" with status 503\n2. Tap "Save"',
+  ).blocks!;
+  const f = walker(
+    [],
+    scriptedJudge(() => ({})),
+  );
+  const unarmed = await runPlan(blocks, f.deps);
+  assert.equal(unarmed.verdict, 'REFUSED');
+  assert.equal(unarmed.code, 'REQUEST_FAULT_UNAVAILABLE');
+  assert.deepEqual(f.actions, []);
+  f.deps.requestFaults = {
+    async arm() {
+      throw new RequestFaultUnavailable('the app did not accept the rule');
+    },
+  };
+  const refused = await runPlan(blocks, f.deps);
+  assert.deepEqual(
+    [refused.verdict, refused.code, refused.message],
+    ['REFUSED', 'REQUEST_FAULT_UNAVAILABLE', 'the app did not accept the rule'],
+  );
+  assert.deepEqual(f.actions, []);
+});

@@ -19917,3 +19917,58 @@ fn play_protect_opt_out_keeps_guidance_and_closed_evidence_on_a_secret_run() {
     assert_eq!(ledger["playProtect"], wire["playProtect"]);
     assert_eq!(receipt.cleanup["device_lease"], "removed");
 }
+
+#[test]
+fn request_fault_steps_refuse_at_preflight_with_fixed_copy_before_any_device_preparation() {
+    for (platform, installed, code, copy, next) in [
+        (
+            Platform::Android,
+            false,
+            "REQUEST_FAULT_PLATFORM_UNSUPPORTED",
+            "request fault steps run on the iOS simulator only; nothing was started.",
+            "run the plan on an iOS simulator, or remove its request fault steps",
+        ),
+        (
+            Platform::Ios,
+            true,
+            "REQUEST_FAULT_UNAVAILABLE",
+            "request fault steps need the debugger connection of a development build; nothing was started.",
+            "run the plan against a development build with Metro (not --installed-app), or remove its request fault steps; if a development build refused, re-run once and report the code with the run id if it repeats",
+        ),
+    ] {
+        let (repo, app) = app_repo();
+        let (mut req, mut mock) = if platform == Platform::Android {
+            (android_request(&repo, &app), android_mock())
+        } else {
+            (request(&repo, &app, 30), MockRunner::new())
+        };
+        req.installed_app = installed;
+        script_keyboard_preflight(
+            &mut mock,
+            &[],
+            keyboard_preflight_refusal(code, "core prose private-synthetic"),
+        );
+        let receipt = run(&mut mock, &req);
+        assert_eq!(receipt.result, ReceiptResult::Refused, "{code}");
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(failure.phase, "preflight");
+        assert_eq!(failure.code, FailureCode::CoreRefused);
+        assert_eq!(failure.detail, format!("{code}: {copy}"));
+        assert_eq!(failure.next_action, next);
+        assert!(!receipt.to_json().contains("private-synthetic"));
+        assert_eq!(receipt.run_id, "none");
+        assert_eq!(mock.remaining(), 0);
+        assert!(!repo.join(".locks").exists());
+        assert!(!repo.join("runs").exists());
+    }
+    let (repo, app) = app_repo();
+    let req = request(&repo, &app, 30);
+    let mut mock = MockRunner::new();
+    script_keyboard_preflight(
+        &mut mock,
+        &[],
+        keyboard_preflight_refusal("REQUEST_FAULT_SOMETHING_ELSE", "x"),
+    );
+    let failure = run(&mut mock, &req).failure.unwrap();
+    assert_eq!(failure.code, FailureCode::JevUnreachable, "{failure:?}");
+}

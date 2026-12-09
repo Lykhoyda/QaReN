@@ -1,0 +1,373 @@
+// Request faults: a plan step that fails or delays the app's own requests whose URL contains a text.
+// The rules live in the app's JavaScript runtime, so nothing outside the app under test is shaped.
+// RequestFaultSession owns a run's rules from armed to settled; the in-app script and the walker are adapters.
+import { randomUUID } from 'node:crypto';
+import {
+  addExpression,
+  finishExpression,
+  installExpression,
+  renewExpression,
+} from './request-fault-runtime.js';
+
+export const REQUEST_FAULT_METHODS = [
+  'GET',
+  'POST',
+  'PUT',
+  'PATCH',
+  'DELETE',
+  'HEAD',
+  'OPTIONS',
+] as const;
+export type RequestFaultMethod = (typeof REQUEST_FAULT_METHODS)[number];
+
+export const REQUEST_FAULT_MAX_DELAY_MS = 60_000;
+export const REQUEST_FAULT_MAX_MATCH = 200;
+export const REQUEST_FAULT_MAX_COUNT = 20;
+// The app stops applying rules once the lease runs out; the core renews it well inside that window.
+export const REQUEST_FAULT_LEASE_MS = 8_000;
+export const REQUEST_FAULT_RENEW_MS = 2_000;
+const EVALUATE_TIMEOUT_MS = 2_000;
+
+export type RequestFaultAction =
+  | { kind: 'delay'; ms: number }
+  | { kind: 'status'; status: number }
+  | { kind: 'network-error' };
+
+export interface RequestFault {
+  // next: the first `count` matching requests after the step; every: each one until the walk ends.
+  scope: 'next' | 'every';
+  count?: number;
+  method?: RequestFaultMethod;
+  // A case-sensitive substring of the request URL.
+  match: string;
+  action: RequestFaultAction;
+}
+
+export const REQUEST_FAULT_FORM =
+  'request fault needs Fail the next request to "text" with status 500, Fail the next request to "text" with a network error, or Delay the next request to "text" by 3 seconds';
+export const REQUEST_FAULT_COUNT = `request fault count must be from 1 to ${REQUEST_FAULT_MAX_COUNT}`;
+export const REQUEST_FAULT_METHOD = `request fault method must be one of ${REQUEST_FAULT_METHODS.join(', ')}`;
+export const REQUEST_FAULT_TEXT = `request fault URL text must be 1 to ${REQUEST_FAULT_MAX_MATCH} characters in quotes`;
+export const REQUEST_FAULT_STATUS = 'request fault status must be from 400 to 599';
+export const REQUEST_FAULT_DELAY = `request fault delay must be from 1 ms to ${REQUEST_FAULT_MAX_DELAY_MS / 1000} seconds`;
+export const REQUEST_FAULT_REPAIR =
+  'use Fail the next request to "/path" with status 500, Fail the next request to "/path" with a network error, or Delay the next request to "/path" by 3 seconds; write the next 3 requests for a count, or every request for all of them';
+
+// A line that starts like a fault step is decided here, never by the model.
+const CLAIM = /^(?:fail|delay)\b.*\brequests?\b/i;
+const FORM =
+  /^(fail|delay)\s+(?:(every|all)|(?:the\s+)?next(?:\s+(\d+))?)\s+(?:([a-z]+)\s+)?requests?\s+(?:to|for|matching)\s+(?:"([^"]*)"|“([^”]*)”)\s*(.*)$/i;
+const STATUS = /^with\s+(?:an?\s+)?(?:http\s+)?status(?:\s+code)?\s+(\d{3})$/i;
+const NETWORK = /^with\s+a\s+network\s+error$/i;
+const DELAY = /^by\s+(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|secs?|seconds?)$/i;
+
+export function parseRequestFault(rest: string): RequestFault | { refuse: string } | null {
+  const text = rest.trim();
+  if (!CLAIM.test(text)) return null;
+  const form = FORM.exec(text);
+  if (!form) return { refuse: REQUEST_FAULT_FORM };
+  const [, verb, every, countText, methodText, straight, curly, tail] = form;
+  const count = countText === undefined ? 1 : Number(countText);
+  if (!Number.isInteger(count) || count < 1 || count > REQUEST_FAULT_MAX_COUNT)
+    return { refuse: REQUEST_FAULT_COUNT };
+  let method: RequestFaultMethod | undefined;
+  if (methodText !== undefined) {
+    const upper = methodText.toUpperCase();
+    if (!(REQUEST_FAULT_METHODS as readonly string[]).includes(upper))
+      return { refuse: REQUEST_FAULT_METHOD };
+    method = upper as RequestFaultMethod;
+  }
+  const match = straight ?? curly ?? '';
+  if (match.length === 0 || match.length > REQUEST_FAULT_MAX_MATCH)
+    return { refuse: REQUEST_FAULT_TEXT };
+  const ending = tail.trim();
+  let action: RequestFaultAction | undefined;
+  if (verb.toLowerCase() === 'fail') {
+    const status = STATUS.exec(ending);
+    if (status) {
+      const code = Number(status[1]);
+      if (code < 400 || code > 599) return { refuse: REQUEST_FAULT_STATUS };
+      action = { kind: 'status', status: code };
+    } else if (NETWORK.test(ending)) action = { kind: 'network-error' };
+  } else {
+    const delay = DELAY.exec(ending);
+    if (delay) {
+      const ms = Math.round(Number(delay[1]) * (delay[2].toLowerCase().startsWith('m') ? 1 : 1000));
+      if (ms < 1 || ms > REQUEST_FAULT_MAX_DELAY_MS) return { refuse: REQUEST_FAULT_DELAY };
+      action = { kind: 'delay', ms };
+    }
+  }
+  if (!action) return { refuse: REQUEST_FAULT_FORM };
+  return every
+    ? { scope: 'every', ...(method ? { method } : {}), match, action }
+    : { scope: 'next', count, ...(method ? { method } : {}), match, action };
+}
+
+// The value-free receipt entry: the plan line names the rule, so the URL text never leaves the plan.
+export interface RequestFaultRuleSummary {
+  line: number;
+  action: RequestFaultAction['kind'];
+  status?: number;
+  delayMs?: number;
+  method?: RequestFaultMethod;
+  scope: RequestFault['scope'];
+  count?: number;
+  matched: number;
+}
+
+// cleared: the app acknowledged the end of shaping. lapsed: the app could not be reached at the end, so its
+// rules stop on their own when the in-app lease runs out. reloaded: the app's JavaScript had restarted and
+// held no rules at the end.
+export type RequestFaultCleanup = 'cleared' | 'lapsed' | 'reloaded';
+
+export interface RequestFaultSummary {
+  rules: RequestFaultRuleSummary[];
+  cleanup: RequestFaultCleanup;
+  // Times the rules were set again after the app's JavaScript restarted during the walk.
+  rearmed?: number;
+}
+
+export function ruleSummary(
+  line: number,
+  fault: RequestFault,
+  matched: number,
+): RequestFaultRuleSummary {
+  return {
+    line,
+    action: fault.action.kind,
+    ...(fault.action.kind === 'status' ? { status: fault.action.status } : {}),
+    ...(fault.action.kind === 'delay' ? { delayMs: fault.action.ms } : {}),
+    ...(fault.method ? { method: fault.method } : {}),
+    scope: fault.scope,
+    ...(fault.scope === 'next' ? { count: fault.count ?? 1 } : {}),
+    matched,
+  };
+}
+
+export type FaultEvaluate = (
+  expression: string,
+  timeoutMs: number,
+) => Promise<{ value?: unknown; error?: string }>;
+
+export interface FaultTimers {
+  every(ms: number, tick: () => void): () => void;
+}
+
+const realTimers: FaultTimers = {
+  every(ms, tick) {
+    const handle = setInterval(tick, ms);
+    handle.unref();
+    return () => clearInterval(handle);
+  },
+};
+
+interface Armed {
+  key: string;
+  line: number;
+  fault: RequestFault;
+  matched: number;
+  remaining: number | null;
+}
+
+interface AppCount {
+  key: string;
+  matched: number;
+  remaining: number | null;
+}
+
+type AppReply =
+  | { state: 'ok'; counts?: AppCount[] }
+  | { state: 'missing' | 'foreign' }
+  | { state: 'unreachable'; reason: string };
+
+// iOS simulator only for now; installed release builds have no debugger to reach the app's JavaScript.
+export function requestFaultRefusal(
+  blocks: readonly { items: readonly { kind: string }[] }[],
+  platform: string | undefined,
+  appSource: 'installed' | undefined,
+): { code: string; message: string } | undefined {
+  if (!blocks.some((block) => block.items.some((item) => item.kind === 'request-fault')))
+    return undefined;
+  if (platform !== 'ios')
+    return {
+      code: 'REQUEST_FAULT_PLATFORM_UNSUPPORTED',
+      message: 'request fault steps run on the iOS simulator only',
+    };
+  if (appSource === 'installed')
+    return {
+      code: 'REQUEST_FAULT_UNAVAILABLE',
+      message:
+        'request fault steps need the debugger connection of a development build; an installed app has none',
+    };
+  return undefined;
+}
+
+export class RequestFaultUnavailable extends Error {
+  readonly code = 'REQUEST_FAULT_UNAVAILABLE';
+}
+
+export class RequestFaultSession {
+  private readonly rules = new Map<string, Armed>();
+  private queue: Promise<unknown> = Promise.resolve();
+  private stopRenew?: () => void;
+  private rearmed = 0;
+  private settled?: Promise<RequestFaultSummary | undefined>;
+
+  constructor(
+    private readonly evaluate: FaultEvaluate,
+    private readonly owner: string = randomUUID(),
+    private readonly timers: FaultTimers = realTimers,
+  ) {}
+
+  get armed(): boolean {
+    return this.rules.size > 0;
+  }
+
+  // Arms one plan line's rule. Arming the same line again (a recovery walking it again) replaces it.
+  arm(key: string, line: number, fault: RequestFault): Promise<void> {
+    return this.serial(async () => {
+      if (this.settled) throw new RequestFaultUnavailable('the walk has already ended');
+      await this.install(fault);
+      const previous = this.rules.get(key);
+      const armed: Armed = {
+        key,
+        line,
+        fault,
+        matched: previous?.matched ?? 0,
+        remaining: fault.scope === 'next' ? (fault.count ?? 1) : null,
+      };
+      const reply = await this.call(
+        addExpression(this.owner, this.appRule(armed), REQUEST_FAULT_LEASE_MS),
+      );
+      if (reply.state !== 'ok')
+        throw new RequestFaultUnavailable(
+          reply.state === 'unreachable'
+            ? `the app did not accept the rule: ${reply.reason}`
+            : 'the app did not accept the rule',
+        );
+      this.rules.set(key, armed);
+      this.merge(reply.counts);
+      this.stopRenew ??= this.timers.every(REQUEST_FAULT_RENEW_MS, () => {
+        void this.serial(() => this.renew()).catch(() => undefined);
+      });
+    });
+  }
+
+  // Reads the counts and ends shaping in the app. Bounded and idempotent; undefined when nothing was armed.
+  settle(): Promise<RequestFaultSummary | undefined> {
+    this.settled ??= this.serial(async () => {
+      this.stopRenew?.();
+      this.stopRenew = undefined;
+      if (this.rules.size === 0) return undefined;
+      const reply = await this.call(finishExpression(this.owner));
+      if (reply.state === 'ok') this.merge(reply.counts);
+      return this.summary(
+        reply.state === 'ok' ? 'cleared' : reply.state === 'unreachable' ? 'lapsed' : 'reloaded',
+      );
+    });
+    return this.settled;
+  }
+
+  private summary(cleanup: RequestFaultCleanup): RequestFaultSummary {
+    return {
+      rules: [...this.rules.values()]
+        .sort((a, b) => a.line - b.line)
+        .map((rule) => ruleSummary(rule.line, rule.fault, rule.matched)),
+      cleanup,
+      ...(this.rearmed > 0 ? { rearmed: this.rearmed } : {}),
+    };
+  }
+
+  private async install(fault: RequestFault): Promise<void> {
+    const reply = await this.evaluate(installExpression(this.owner), EVALUATE_TIMEOUT_MS).catch(
+      (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }),
+    );
+    if ('error' in reply && reply.error !== undefined)
+      throw new RequestFaultUnavailable(
+        `the app's JavaScript could not be reached: ${reply.error}`,
+      );
+    const caps = (reply as { value?: unknown }).value as
+      | {
+          state?: string;
+          fetch?: boolean;
+          fetchCanFail?: boolean;
+          xhr?: boolean;
+          xhrCanFail?: boolean;
+        }
+      | undefined;
+    if (!caps || caps.state !== 'ok')
+      throw new RequestFaultUnavailable("the app's JavaScript did not accept the request hook");
+    if (!caps.fetch && !caps.xhr)
+      throw new RequestFaultUnavailable('the app has neither fetch nor XMLHttpRequest to shape');
+    if (
+      fault.action.kind !== 'delay' &&
+      ((caps.fetch && !caps.fetchCanFail) || (caps.xhr && !caps.xhrCanFail))
+    )
+      throw new RequestFaultUnavailable(
+        caps.xhr && !caps.xhrCanFail
+          ? "this React Native version's XMLHttpRequest cannot be failed from JavaScript"
+          : 'the app has no Response to build a failed fetch with',
+      );
+  }
+
+  private async renew(): Promise<void> {
+    if (this.settled || this.rules.size === 0) return;
+    const reply = await this.call(renewExpression(this.owner, REQUEST_FAULT_LEASE_MS));
+    if (reply.state === 'ok') {
+      this.merge(reply.counts);
+      return;
+    }
+    if (reply.state === 'unreachable') return;
+    // The app's JavaScript restarted (or another run took it over): set the unspent rules again.
+    const live = [...this.rules.values()].filter((rule) => rule.remaining !== 0);
+    if (live.length === 0) return;
+    await this.install(live[0].fault);
+    for (const rule of live)
+      await this.call(addExpression(this.owner, this.appRule(rule), REQUEST_FAULT_LEASE_MS));
+    this.rearmed += 1;
+  }
+
+  private appRule(rule: Armed) {
+    return {
+      key: rule.key,
+      scope: rule.fault.scope,
+      method: rule.fault.method ?? null,
+      match: rule.fault.match,
+      action: rule.fault.action,
+      matched: rule.matched,
+      remaining: rule.remaining,
+    };
+  }
+
+  private merge(counts: AppCount[] | undefined): void {
+    for (const count of counts ?? []) {
+      const rule = this.rules.get(count.key);
+      if (!rule) continue;
+      rule.matched = count.matched;
+      rule.remaining = count.remaining;
+    }
+  }
+
+  private async call(expression: string): Promise<AppReply> {
+    let result: { value?: unknown; error?: string };
+    try {
+      result = await this.evaluate(expression, EVALUATE_TIMEOUT_MS);
+    } catch (error) {
+      return {
+        state: 'unreachable',
+        reason: error instanceof Error ? error.message : String(error),
+      };
+    }
+    if (result.error !== undefined) return { state: 'unreachable', reason: result.error };
+    const value = result.value as { state?: unknown; counts?: unknown } | undefined;
+    if (value?.state === 'missing' || value?.state === 'foreign') return { state: value.state };
+    if (value?.state !== 'ok') return { state: 'unreachable', reason: 'the app gave no answer' };
+    return { state: 'ok', counts: Array.isArray(value.counts) ? (value.counts as AppCount[]) : [] };
+  }
+
+  private serial<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.queue.then(work, work);
+    this.queue = next.catch(() => undefined);
+    return next;
+  }
+}

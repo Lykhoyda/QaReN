@@ -12,6 +12,7 @@ import { ObservedPrivacy } from './privacy.js';
 import { isRecord, type Judge } from './questions.js';
 import { preflightPlan } from './preflight.js';
 import { keyboardEnterRefusal, planHasKeyboardEnter } from './keyboard-enter.js';
+import { requestFaultRefusal } from './request-faults.js';
 import { planHasKeyboardHide } from './keyboard-hide-session.js';
 import { HIDE_MESSAGES, KEYBOARD_PLATFORM_UNSUPPORTED } from '../domain/keyboard-hide.js';
 import { DOUBLE_TAP_ANDROID_REFUSAL, DOUBLE_TAP_UNSUPPORTED } from '../domain/double-tap.js';
@@ -222,6 +223,14 @@ async function inputPreflight(value: unknown, judge: Judge): Promise<object> {
         message: DOUBLE_TAP_ANDROID_REFUSAL,
         jev: result.jev,
       };
+    const fault = result.ok
+      ? requestFaultRefusal(
+          result.prepared.blocks,
+          platform,
+          value.quotedOnly === true ? 'installed' : undefined,
+        )
+      : undefined;
+    if (fault) return { ok: false, ...fault, jev: result.jev };
     return { ...result, inputProtocol: 1, ...inventory };
   });
 }

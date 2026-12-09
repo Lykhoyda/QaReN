@@ -4952,3 +4952,143 @@ fn play_protect_accounting_survives_a_result_received_during_cancellation() {
         summary
     );
 }
+
+fn request_fault_wire() -> serde_json::Value {
+    serde_json::json!({
+        "rules": [
+            {"line": 2, "action": "status", "status": 503, "method": "POST", "scope": "next", "count": 1, "matched": 1},
+            {"line": 4, "action": "delay", "delayMs": 4000, "scope": "every", "matched": 0}
+        ],
+        "cleanup": "cleared",
+        "rearmed": 1
+    })
+}
+
+fn request_fault_row() -> String {
+    let mut row: serde_json::Value = serde_json::from_str(&row(2, 1, "pass")).unwrap();
+    row["requestFault"] = serde_json::json!(
+        {"line": 2, "action": "status", "status": 503, "method": "POST", "scope": "next", "count": 1}
+    );
+    row.to_string()
+}
+
+#[test]
+fn request_fault_accounting_is_kept_on_each_result_and_rejects_inconsistent_input() {
+    let wire = request_fault_wire();
+    for (verdict, exit) in [("PASS", 0), ("FAIL", 1), ("REFUSED", 4)] {
+        let mut result = block_ledger("walk", "discovered");
+        result["verdict"] = verdict.into();
+        if verdict == "REFUSED" {
+            result["code"] = "REQUEST_FAULT_UNAVAILABLE".into();
+        }
+        result["requestFaults"] = wire.clone();
+        let outcome = run_result(&result, exit);
+        assert!(
+            outcome.failure.is_none() || verdict != "PASS",
+            "{:?}",
+            outcome.failure
+        );
+        assert_ne!(
+            outcome.failure.as_ref().map(|failure| failure.code),
+            Some(FailureCode::CoreResultMissing)
+        );
+        let ledger = serde_json::to_value(&outcome.ledger).unwrap();
+        assert_eq!(ledger["requestFaults"], wire, "{verdict}");
+        let summary = qaren::report::summarize(&outcome.ledger);
+        assert_eq!(
+            summary.request_faults.unwrap().summary_line(),
+            "line 2: 1 of 1 POST request failed with 503; line 4: 0 requests delayed by 4000 ms; \
+             rules cleared in the app; set again 1 time after the app's JavaScript restarted"
+        );
+    }
+    for (rule, bad) in [
+        ("status", serde_json::json!(200)),
+        ("status", serde_json::json!(null)),
+        ("count", serde_json::json!(21)),
+        ("matched", serde_json::json!(null)),
+        ("untrusted", serde_json::json!("private-wire-field")),
+        ("method", serde_json::json!("private-wire-field")),
+    ] {
+        let mut malformed = wire.clone();
+        malformed["rules"][0][rule] = bad;
+        if malformed["rules"][0][rule].is_null() {
+            malformed["rules"][0].as_object_mut().unwrap().remove(rule);
+        }
+        let mut result = block_ledger("walk", "discovered");
+        result["requestFaults"] = malformed;
+        let failure = run_result(&result, 0).failure.unwrap();
+        assert_eq!(failure.code, FailureCode::CoreResultMissing, "{rule}");
+        assert!(!failure.detail.contains("private-wire-field"));
+    }
+    let mut empty = block_ledger("walk", "discovered");
+    empty["requestFaults"] = serde_json::json!({"rules": [], "cleanup": "cleared"});
+    assert_eq!(
+        run_result(&empty, 0).failure.unwrap().code,
+        FailureCode::CoreResultMissing
+    );
+}
+
+#[test]
+fn armed_rules_without_a_settled_count_are_reported_as_lapsed_with_unknown_counts() {
+    let repo = common::temp_repo();
+    let fault = request_fault_row();
+    let stdout = format!(
+        "{}\n{}\n",
+        envelope(2, "row", &fault),
+        envelope(3, "row", &row(3, 1, "pass")),
+    );
+    let mut mock = MockRunner::new();
+    mock.expect_spawn_piped("walk.js", 9000, &stdout, Some(1));
+    let outcome = run_child(&mut mock, &repo.join("core.log"));
+    assert_eq!(
+        outcome.failure.as_ref().map(|failure| failure.code),
+        Some(FailureCode::CoreResultMissing)
+    );
+    let faults = outcome
+        .ledger
+        .request_faults
+        .expect("rules read from the rows");
+    assert_eq!(
+        serde_json::to_value(&faults).unwrap(),
+        serde_json::json!({
+            "rules": [{"line": 2, "action": "status", "status": 503, "method": "POST", "scope": "next", "count": 1}],
+            "cleanup": "lapsed"
+        })
+    );
+    assert_eq!(
+        faults.summary_line(),
+        "line 2: an unknown number of POST requests failed with 503; the app was not reached at the end; \
+         its rules stop on their own within 8 s"
+    );
+
+    let mut result: serde_json::Value = serde_json::from_str(&pass_ledger(&[fault])).unwrap();
+    result["verdict"] = "PASS".into();
+    let outcome = run_result(&result, 0);
+    assert_eq!(
+        outcome.ledger.request_faults.map(|faults| faults.cleanup),
+        Some(core::RequestFaultCleanup::Lapsed)
+    );
+}
+
+#[test]
+fn request_fault_accounting_survives_a_result_received_during_cancellation() {
+    let repo = common::temp_repo();
+    let summary = request_fault_wire();
+    let result =
+        serde_json::json!({"verdict":"REFUSED","code":"RUN_CANCELLED","requestFaults":summary});
+    let mut mock = MockRunner::new();
+    mock.expect_spawn_piped_holding(
+        "walk.js",
+        9000,
+        &format!("{}\n", envelope(2, "result", &result.to_string())),
+        None,
+        HoldStdout::UntilKill,
+    );
+    mock.cancel_at_ms = Some((mock.monotonic_ms() + 50, "received SIGTERM".into()));
+    let outcome = run_child(&mut mock, &repo.join("core.log"));
+    assert_eq!(outcome.failure.unwrap().code, FailureCode::RunCancelled);
+    assert_eq!(
+        serde_json::to_value(outcome.ledger).unwrap()["requestFaults"],
+        summary
+    );
+}
