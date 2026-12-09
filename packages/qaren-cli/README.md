@@ -866,10 +866,10 @@ An app's own alert or action sheet on iOS is modal. While one is open, a quoted
 Wait counts only the alert's own title, message and buttons as present: a
 control or text behind it is not present, even where the alert's box leaves
 its centre clear. If the alert stays open for the whole Wait, the Wait fails and
-its reason says the element carrying the identifier is behind the app's alert.
-A Scroll until line does not count such a target as found either.
-Recovery never taps a button of that alert, so a Wait never answers it; tap one
-of its buttons in the plan first.
+its reason says the element carrying the identifier is behind the app's alert
+and that only a plan step answers that alert. A Scroll until line does not
+count such a target as found either. Recovery never taps a button of that
+alert, so a Wait never answers it; tap one of its buttons in the plan first.
 
 ### Hide the keyboard on Android
 

@@ -3870,6 +3870,12 @@ async function walkBlockScoped(
       if (record.veto === 'previous-plan-press') pressVetoed = item;
       if (record.veto === 'previous-plan-press' && record.optInWithheld)
         interruptionWithheld = { item, clause: optInWithheldClauses[record.optInWithheld] };
+      else if (record.veto === 'no-candidate' && sequence.plannedPress && record.appAlert)
+        interruptionWithheld = {
+          item,
+          clause:
+            "; the app's own alert is in front, and only a plan step answers it, so nothing was dismissed",
+        };
       else if (
         record.veto === 'no-candidate' &&
         sequence.plannedPress &&

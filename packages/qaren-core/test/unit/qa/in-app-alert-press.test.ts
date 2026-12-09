@@ -15,6 +15,7 @@ function wizard(
   keyboard = false,
   alertType = 'Element(7)',
   observed = false,
+  declineBehind = false,
 ): Screen {
   const nodes = [
     { ref: '@app', index: 0, type: 'Application', label: 'Tasks app', rect: app },
@@ -37,6 +38,19 @@ function wizard(
       hittable: !alert,
       rect: { x: 20, y: 700, width: 360, height: 44 },
     },
+    ...(declineBehind
+      ? [
+          {
+            ref: '@close',
+            index: 13,
+            parentIndex: 1,
+            type: 'Button',
+            label: 'Cancel',
+            hittable: true,
+            rect: { x: 20, y: 30, width: 80, height: 40 },
+          },
+        ]
+      : []),
     ...(alert
       ? [
           {
@@ -131,7 +145,12 @@ function wizard(
         { hosts: [], complete: true },
         {
           source: 'xcui-live',
-          nodes: placed.map(() => ({ status: 'observed', labelSource: 'direct' })),
+          // A live read cannot prove a control behind an open alert visible.
+          nodes: placed.map((n) =>
+            alert && n.ref === '@close'
+              ? { status: 'unknown', unknownReason: 'not-hittable' }
+              : { status: 'observed', labelSource: 'direct' },
+          ),
         },
       )
     : joinScreen(placed, reactElements);
@@ -388,4 +407,28 @@ test("a Wait behind an in-app alert never taps the alert's lone Cancel to pass",
   const outcome = await walkBlock(plan('1. Wait for "save-btn" to appear'), f.deps);
   assert.deepEqual(f.actions, []);
   assert.equal(outcome.rows.find((r) => r.line === 1)?.outcome, 'fail');
+});
+
+// The header Cancel behind the alert is a decline label a live read cannot prove visible; the failure
+// must still name the alert as what stopped recovery.
+test('a Wait failing behind an in-app alert names the alert, not a decline control, as why nothing was dismissed', async () => {
+  let current = wizard(false, 'New task', true, false, 'Element(7)', true, true);
+  const f = walker([current], noJudge);
+  f.deps.captureScreen = async () => current;
+  f.deps.hideDevMenu = async () => assert.fail('no dev menu is in front');
+  f.deps.press = async (ref) => {
+    f.actions.push(`press ${ref}`);
+    current = wizard(true, 'New task', true, false, 'Element(7)', true, true);
+    return { ok: true, proven: true, executed: true };
+  };
+  const outcome = await walkBlock(
+    plan('1. Tap "Cancel"\n✓ "Discard changes?"\n2. Wait for "save-btn" to appear'),
+    f.deps,
+  );
+  assert.deepEqual(f.actions, ['press @close']);
+  const row = outcome.rows.find((r) => r.line === 3);
+  assert.equal(row?.outcome, 'fail');
+  const reason = (row?.reason ?? []).join('');
+  assert.match(reason, /the app's own alert is in front, and only a plan step answers it/);
+  assert.doesNotMatch(reason, /a decline control is in front/);
 });

@@ -1,6 +1,7 @@
 import type { Item, Target } from './plan.js';
 import {
   ancestorsOf,
+  appAlertInFront,
   behindPresentedModal,
   elementFrame,
   hostAssociationIdentity,
@@ -221,6 +222,8 @@ export interface InterruptionDiagnostic {
   }>;
   // Why the capture did or did not prove a presented modal over the target, with counts.
   cover?: ModalCoverDiagnostic;
+  // The app's own alert or sheet is in front, which only a plan step answers.
+  appAlert?: true;
 }
 
 export function dismissCandidate(
@@ -255,6 +258,7 @@ export function dismissCandidate(
         controls: controlEvidence(screen).evidence,
         elements,
         ...(cover ? { cover } : {}),
+        ...(appAlertInFront(screen) ? { appAlert: true as const } : {}),
       });
     } catch {
       /* Diagnostics cannot change recovery. */

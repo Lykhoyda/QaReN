@@ -1920,6 +1920,10 @@ export function insideAlert(element: Element): boolean {
   return ancestorsOf(element).some((ancestor) => alerts.has(ancestor));
 }
 
+export function appAlertInFront(screen: Screen): boolean {
+  return screen.elements.some((alert) => alerts.has(alert) && !alert.offscreen);
+}
+
 // The app's own alert or action sheet is modal: an element it neither holds nor sits inside is behind
 // it, even where the alert's box leaves that element's centre clear.
 export function behindAppAlert(element: Element, screen: Screen): boolean {
