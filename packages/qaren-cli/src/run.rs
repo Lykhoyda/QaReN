@@ -1639,15 +1639,23 @@ fn run_inner(
         outcome.ledger.video_policy_source = Some(video_policy_source.clone());
         let recipe = outcome.ledger.recipe.take();
         let ledger_path = run_dir.join("ledger.json");
-        if let Err(e) = std::fs::write(
-            &ledger_path,
-            crate::redact::durable_json(&outcome.ledger).unwrap_or_default(),
-        ) {
-            ctx.notes.push((
-                "ledger".to_string(),
-                format!("could not persist {}: {e}", ledger_path.display()),
-            ));
-        }
+        write_ledger(&ledger_path, &outcome.ledger, &mut ctx.notes);
+        // The failed Wait's masked-input screen speaks only for that Wait: a CLI-owned failure never takes it.
+        let masked_seen = outcome
+            .ledger
+            .masked_input_screen
+            .take()
+            .filter(|_| matches!(outcome.verdict, Verdict::Fail) && outcome.failure.is_none())
+            .and_then(|screen| {
+                outcome
+                    .ledger
+                    .failure
+                    .clone()
+                    .map(|seen| core::LedgerFailure {
+                        screen: Some(screen),
+                        ..seen
+                    })
+            });
         let mut hints = Vec::new();
         let written = outcome.ledger.blocks_written.as_deref().unwrap_or_default();
         let slugs: std::collections::BTreeSet<_> = written
@@ -1761,11 +1769,12 @@ fn run_inner(
         if let Some(hint) = report::generic_value_hint(&outcome.ledger, req.installed_app) {
             hints.push(hint);
         }
+        let seen = masked_seen.as_ref().or(outcome.ledger.failure.as_ref());
         let boundary = |core: &dyn Fn() -> Failure| {
             walk_failure(
                 outcome.failure.clone(),
                 core,
-                outcome.ledger.failure.as_ref(),
+                seen,
                 &ctx.runs_root,
                 &ctx.record,
                 req.installed_app,
@@ -1775,9 +1784,7 @@ fn run_inner(
             Verdict::Pass => (ReceiptResult::Pass, None),
             Verdict::Fail => (
                 ReceiptResult::Fail,
-                Some(boundary(&|| {
-                    plan_step_failure(outcome.ledger.failure.as_ref())
-                })),
+                Some(boundary(&|| plan_step_failure(seen))),
             ),
             Verdict::Refused { code, message } => (
                 ReceiptResult::Refused,
@@ -1979,6 +1986,13 @@ fn run_inner(
             if let Err(f) = ctx.save() {
                 return ctx.fail(f);
             }
+        }
+        // Past the last cancellation check the Wait's failure is final, so the ledger may carry its facts.
+        if let Some(seen) =
+            masked_seen.filter(|_| ctx.record.terminal.as_ref().is_some_and(|t| !t.cancelled))
+        {
+            outcome.ledger.failure = Some(seen);
+            write_ledger(&ledger_path, &outcome.ledger, &mut ctx.notes);
         }
         if let (Some(pr), Some(video)) = (&pr_state, published_video) {
             let video_publication = outcome.ledger.video_publication.clone().unwrap_or_default();
@@ -4180,6 +4194,23 @@ fn plan_step_failure(ledger: Option<&core::LedgerFailure>) -> Failure {
     failure
 }
 
+// The ledger lands whole or not at all, so a failed rewrite keeps the one already written.
+fn write_ledger(path: &Path, ledger: &core::Ledger, notes: &mut Vec<(String, String)>) {
+    let tmp = path.with_extension("json.tmp");
+    let saved = std::fs::write(
+        &tmp,
+        crate::redact::durable_json(ledger).unwrap_or_default(),
+    )
+    .and_then(|()| std::fs::rename(&tmp, path));
+    if let Err(e) = saved {
+        let _ = std::fs::remove_file(&tmp);
+        notes.push((
+            "ledger".to_string(),
+            format!("could not persist {}: {e}", path.display()),
+        ));
+    }
+}
+
 // Forward target diagnostics while preserving the failure code and matching repeats.
 fn walk_failure(
     cli: Option<Failure>,
@@ -5237,6 +5268,208 @@ mod last_screen_tests {
         );
         assert!(kept.recovery.is_none());
         assert_eq!(kept.next_action.as_str(), "re-run");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    const MASKED_CANARY: &str = "zq-masked-canary-7781";
+
+    fn masked_control(id: &str, label: &str, state: Option<Value>) -> Value {
+        let mut control = json!({"role": "input", "id": id, "label": label,
+            "enabled": true, "hittable": true, "offscreen": false});
+        if let Some(state) = state {
+            control["maskedInputState"] = state;
+        }
+        control
+    }
+
+    fn masked_screen(a: Option<Value>, b: Option<Value>) -> Value {
+        json!({
+            "ageMs": 300, "afterDispatch": false, "front": "app", "coverage": "complete",
+            "controls": [
+                masked_control("qa-ai807-a", "Password A", a),
+                masked_control("qa-ai807-b", &format!("Password {MASKED_CANARY}"), b),
+                {"role": "button", "id": "qa-ai807-close", "label": "Close",
+                    "enabled": true, "hittable": true, "offscreen": false}
+            ],
+            "counts": {"controls": 3, "enabled": 3, "hidden": 0}
+        })
+    }
+
+    fn masked_scope() -> std::sync::Arc<crate::redact::InputValues> {
+        std::sync::Arc::new(crate::redact::InputValues::from_values(vec![
+            "empty".into(),
+            MASKED_CANARY.into(),
+        ]))
+    }
+
+    // The failed Wait's original receipt after a planned press, as the core reports it.
+    fn masked_wait_receipt(screen: Value, run_id: &str, root: &Path) -> (Failure, Value, Value) {
+        crate::redact::with_input_scope(masked_scope(), || {
+            let seen: core::LedgerFailure = serde_json::from_value(json!({
+                "step": 4,
+                "seen": "\"qa-ai807-never-ready\" did not appear; VISIBILITY_UNSURE: ITEM_DEADLINE_EXCEEDED; the previous planned press succeeded; the next target was not found; automatic app dismissal was withheld",
+                "subreason": "previous-plan-press",
+                "screen": screen,
+            }))
+            .unwrap();
+            let ledger = crate::redact::durable_json(&json!({ "failure": seen.clone() })).unwrap();
+            let failure = walk_failure(
+                None,
+                &|| plan_step_failure(Some(&seen)),
+                Some(&seen),
+                root,
+                &record(run_id, "abc"),
+                false,
+            );
+            let mut receipt = Receipt::new(
+                "check",
+                run_id,
+                ReceiptResult::Fail,
+                "cleaned",
+                "2026-12-08T08:15:00Z".into(),
+            );
+            receipt.next_action = failure.next_action.to_string();
+            receipt.recovery = failure.build_recovery().cloned();
+            receipt.failure = Some(failure.clone());
+            let text = receipt.to_json();
+            assert!(!text.contains(MASKED_CANARY));
+            assert!(!ledger.contains(MASKED_CANARY));
+            (
+                failure,
+                serde_json::from_str(&text).unwrap(),
+                serde_json::from_str(&ledger).unwrap(),
+            )
+        })
+    }
+
+    #[test]
+    fn a_failed_wait_after_a_planned_press_reports_each_masked_input_state_on_the_original_receipt()
+    {
+        let root = runs_root("masked-input-state");
+        let run_id = "check-20261208T081500Z";
+        let (failure, json, ledger) = masked_wait_receipt(
+            masked_screen(
+                Some(json!({"empty": true, "hasError": false})),
+                Some(json!({"empty": null, "hasError": null})),
+            ),
+            run_id,
+            &root,
+        );
+        assert_eq!(json["run_id"], run_id);
+        assert_eq!(json["result"], "fail");
+        assert_eq!(json["failure"]["code"], "PLAN_STEP_FAILED");
+        assert_eq!(json["failure"]["step"], 4);
+        assert!(json["failure"]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("VISIBILITY_UNSURE: ITEM_DEADLINE_EXCEEDED"));
+        assert_eq!(json["failure"]["subreason"], "previous-plan-press");
+        assert_eq!(json["next_action"], "inspect_last_observed_screen");
+        assert_eq!(
+            json["failure"]["next_action"],
+            "inspect_last_observed_screen"
+        );
+        assert_eq!(json["recovery"]["reason"], "previous_plan_press");
+        assert!(json["failure"].get("suggestion").is_none());
+        for (path, view) in [("receipt", &json), ("ledger", &ledger)] {
+            let controls = view["failure"]["screen"]["controls"].as_array().unwrap();
+            assert_eq!(controls.len(), 3, "{path}");
+            assert_eq!(
+                controls[0]["maskedInputState"],
+                json!({"empty": true, "hasError": false}),
+                "{path}"
+            );
+            assert_eq!(
+                controls[1]["maskedInputState"],
+                json!({"empty": null, "hasError": null}),
+                "{path}"
+            );
+            assert!(controls[2].get("maskedInputState").is_none(), "{path}");
+            assert_eq!(controls[0]["id"], "qa-ai807-a", "{path}");
+        }
+        let mut current = record(run_id, "abc");
+        current.failure = Some(failure);
+        crate::redact::with_input_scope(masked_scope(), || current.save(&root)).unwrap();
+        let stored = std::fs::read_to_string(RunRecord::path(&root, run_id)).unwrap();
+        assert!(!stored.contains(MASKED_CANARY));
+        let stored: Value = serde_json::from_str(&stored).unwrap();
+        assert_eq!(
+            stored["failure"]["screen"]["controls"][1]["maskedInputState"],
+            json!({"empty": null, "hasError": null})
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_masked_input_state_keeps_each_fact_independent_and_drops_only_a_malformed_object() {
+        let root = runs_root("masked-input-state-shapes");
+        let fixed = |empty: Value, has_error: Value| json!({"empty": empty, "hasError": has_error});
+        let cases = [
+            (
+                json!({"empty": true, "hasError": true}),
+                Some(fixed(json!(true), json!(true))),
+            ),
+            (
+                json!({"empty": false, "hasError": false}),
+                Some(fixed(json!(false), json!(false))),
+            ),
+            (
+                json!({"empty": true, "hasError": false}),
+                Some(fixed(json!(true), json!(false))),
+            ),
+            (
+                json!({"empty": false, "hasError": null}),
+                Some(fixed(json!(false), Value::Null)),
+            ),
+            (
+                json!({"empty": null, "hasError": true}),
+                Some(fixed(Value::Null, json!(true))),
+            ),
+            (
+                json!({"empty": null, "hasError": null}),
+                Some(fixed(Value::Null, Value::Null)),
+            ),
+            (json!({}), Some(fixed(Value::Null, Value::Null))),
+            (
+                json!({"empty": "yes", "hasError": true}),
+                Some(fixed(Value::Null, json!(true))),
+            ),
+            (
+                json!({"empty": false, "hasError": 1}),
+                Some(fixed(json!(false), Value::Null)),
+            ),
+            (
+                json!({"empty": true, "hasError": false, "note": MASKED_CANARY}),
+                Some(fixed(json!(true), json!(false))),
+            ),
+            (json!([true, false]), None),
+            (json!("empty"), None),
+            (json!(true), None),
+            (Value::Null, None),
+        ];
+        for (raw, expected) in cases {
+            let (_, json, ledger) = masked_wait_receipt(
+                masked_screen(Some(raw.clone()), None),
+                "check-20261208T082000Z",
+                &root,
+            );
+            for view in [&json, &ledger] {
+                let control = &view["failure"]["screen"]["controls"][0];
+                assert_eq!(control["role"], "input", "{raw}");
+                assert_eq!(control["id"], "qa-ai807-a", "{raw}");
+                assert_eq!(control.get("maskedInputState"), expected.as_ref(), "{raw}");
+                assert!(view["failure"]["screen"]["controls"][1]
+                    .get("maskedInputState")
+                    .is_none());
+            }
+            assert_eq!(json["failure"]["subreason"], "previous-plan-press", "{raw}");
+            assert_eq!(json["next_action"], "inspect_last_observed_screen", "{raw}");
+        }
+        let (_, json, _) =
+            masked_wait_receipt(masked_screen(None, None), "check-20261208T083000Z", &root);
+        for control in json["failure"]["screen"]["controls"].as_array().unwrap() {
+            assert!(control.get("maskedInputState").is_none());
+        }
         let _ = std::fs::remove_dir_all(root);
     }
 

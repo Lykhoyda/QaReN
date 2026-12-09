@@ -3641,6 +3641,29 @@ is not on a possible input and matches no private value, so the blocking
 control is still named. Possible-input labels are
 also withheld without runtime inputs.
 
+**Masked input state after a failed Wait.** When the run's final failure is an
+authored Wait step (not a block's `Starts on:` line), and earlier in authored order a Fill passed while the run held a
+SECRET runtime input and a planned Tap passed after it, each masked native input
+control kept in `failure.screen.controls` carries
+`maskedInputState: {"empty": null, "hasError": null}`. Waits, checks and echoes
+between them keep that order; any other passed action clears it, and a later
+passed Fill starts it again. The two facts are independent, and `null` means the
+observation did not establish the fact. No qualified source reports either fact
+yet, so every platform and runner reports both as `null`; a fact becomes `true`
+or `false` only once a provider for it is qualified. The object carries no value,
+length, placeholder, error text or media, and adds no capture or action. If such a
+Wait reaches its own deadline without a `failure.screen`, the receipt shows one from
+the Wait's own newest admitted app read within that deadline, only when that read
+lists masked native inputs; recovery's reads never supply it. `ledger.json` takes
+the same screen only once the run's last cancellation check has passed with that
+Wait's failure still the result. Recovery and login taps, a failure that recovery
+returns, retried replay lines, refusals, other controls and older receipts carry no
+object. A CLI-owned failure or a late cancellation keeps the Wait's original
+`failure.screen`, or none, in the receipt, `run.json` and `ledger.json`, and
+`report.md` always shows the original screen. Both media modes keep the masking rules above. The
+CLI decodes only an object: other keys are dropped, a missing or non-boolean fact
+becomes `null`, and any other shape drops the object and keeps its control.
+
 The Android runner keeps exact-fill values and reconstructable fallback
 keycodes out of device logs. Its device-tool snapshots also avoid logging
 off-screen node text while preserving the snapshot's node fields and order.

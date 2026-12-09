@@ -160,6 +160,32 @@ pub fn durable_json<T: serde::Serialize>(value: &T) -> serde_json::Result<String
             }
         }
     }
+    // A masked input's two facts keep their fixed keys even when an input value equals one.
+    if let Some(controls) = projected
+        .pointer("/failure/screen/controls")
+        .and_then(serde_json::Value::as_array)
+    {
+        for (index, control) in controls.iter().enumerate() {
+            let Some(state) = control
+                .get("maskedInputState")
+                .and_then(serde_json::Value::as_object)
+            else {
+                continue;
+            };
+            let closed = state.len() == 2
+                && ["empty", "hasError"].iter().all(|key| {
+                    state
+                        .get(*key)
+                        .is_some_and(|fact| fact.is_boolean() || fact.is_null())
+                });
+            if closed {
+                media.push((
+                    format!("/failure/screen/controls/{index}/maskedInputState"),
+                    serde_json::Value::Object(state.clone()),
+                ));
+            }
+        }
+    }
     if let Some(steps) = projected.get("steps").and_then(serde_json::Value::as_array) {
         for (index, row) in steps.iter().enumerate() {
             if let Some(value) = row.get("screenshotWithheld") {

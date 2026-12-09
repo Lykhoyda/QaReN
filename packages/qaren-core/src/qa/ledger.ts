@@ -234,6 +234,9 @@ export interface Ledger {
   declinedOptIns?: DeclinedOptIn[];
   speed?: LedgerSpeed;
   failure?: LedgerFailure;
+  // The failed Wait's screen with masked-input facts beside the unchanged failure screen; the CLI adopts it
+  // only when that Wait's failure is still the run's final result.
+  maskedInputScreen?: ScreenNow;
   recipe?: { slug: string; markdown: string } | { unsavable: string };
 }
 

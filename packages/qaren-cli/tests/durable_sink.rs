@@ -390,6 +390,7 @@ fn evidence_documents_and_reports_still_withhold_opaque_output() {
         declined_opt_ins: Vec::new(),
         speed: None,
         recipe: None,
+        masked_input_screen: None,
         failure: Some(qaren::core::LedgerFailure {
             step: 1,
             seen: KEY.into(),

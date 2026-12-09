@@ -543,6 +543,171 @@ fn installed_app_fails_when_the_installed_javascript_changes_during_the_walk() {
     }
 }
 
+// Synthetic known facts: the wire and receipt keep each one; no producer sends them yet.
+const MASKED_FACTS: &str = r#"{"empty": false, "hasError": true}"#;
+
+// The core sends the Wait's masked-input screen beside an unchanged failure screen, or beside none.
+fn masked_wait_result(original: bool) -> String {
+    let control = |facts: bool| {
+        let mut control = serde_json::json!({"role": "input", "id": "qa-ai807-a",
+            "enabled": true, "hittable": true, "offscreen": false});
+        if facts {
+            control["maskedInputState"] = serde_json::from_str(MASKED_FACTS).unwrap();
+        }
+        control
+    };
+    let screen = |facts: bool| {
+        serde_json::json!({"ageMs": 300, "afterDispatch": false, "front": "app",
+            "coverage": "complete", "controls": [control(facts)],
+            "counts": {"controls": 1, "enabled": 1, "hidden": 0}})
+    };
+    let mut failure = serde_json::json!({"step": 3, "seen": "no Ready",
+        "subreason": "previous-plan-press"});
+    if original {
+        failure["screen"] = screen(false);
+    }
+    serde_json::json!({"verdict": "FAIL", "path": "walk",
+        "blocks": [{"key": "plan", "outcome": "fail", "source": "discovered"}],
+        "steps": [], "jev": {"calls": 0, "medianMs": 0}, "llmTurns": 0, "escapes": 0,
+        "recoveries": 0, "failure": failure, "maskedInputScreen": screen(true)})
+    .to_string()
+}
+
+#[test]
+fn only_the_waits_own_final_failure_takes_its_masked_input_screen() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum End {
+        Walk,
+        Drifted,
+        Unavailable,
+        LateCancel,
+    }
+    for original in [true, false] {
+        let stdout = format!(
+            "{}\n{}\n",
+            envelope(2, "admitted", "{}"),
+            envelope(3, "result", &masked_wait_result(original))
+        );
+        for end in [End::Walk, End::Drifted, End::Unavailable, End::LateCancel] {
+            let case = format!("{end:?} original={original}");
+            let (repo, app) = app_repo();
+            let bundle = installed_bundle(&repo, Some("release javascript"));
+            let mut mock = MockRunner::new();
+            script_installed_preflight(&mut mock, &repo);
+            script_installed_launch(&mut mock, &bundle);
+            script_installed_walk(&mut mock, &stdout, 1, container(&bundle));
+            match end {
+                End::Drifted => {
+                    change_before_second_read(&mut mock, bundle.join("main.jsbundle"), false)
+                }
+                End::Unavailable => {
+                    change_before_second_read(&mut mock, bundle.join("main.jsbundle"), true)
+                }
+                End::Walk | End::LateCancel => {}
+            }
+            let mut req = installed_request(&repo, &app);
+            req.hold = Some(false);
+
+            let receipt = if end == End::LateCancel {
+                let mut runner =
+                    CancelAfterRunSave(mock, repo.join("runs"), |r| r.terminal.is_some());
+                run(&mut runner, &req)
+            } else {
+                run(&mut mock, &req)
+            };
+
+            let failure = receipt.failure.as_ref().unwrap();
+            let expected = match end {
+                End::Walk => FailureCode::PlanStepFailed,
+                End::Drifted => FailureCode::CandidateDrifted,
+                End::Unavailable => FailureCode::CandidateUnavailable,
+                End::LateCancel => FailureCode::RunCancelled,
+            };
+            assert_eq!(failure.code, expected, "{case}");
+            let text = std::fs::read_to_string(&receipt.artifacts["ledger"]).unwrap();
+            assert!(!text.contains("maskedInputScreen"), "{case}");
+            let ledger: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let screen = ledger["failure"].get("screen");
+            let record = RunRecord::load(&repo.join("runs"), &run_id()).unwrap();
+            let stored = serde_json::to_value(record.failure.as_ref().unwrap()).unwrap();
+            let emitted: serde_json::Value = serde_json::from_str(&receipt.to_json()).unwrap();
+            let receipt_failure = &emitted["failure"];
+            if end == End::Walk {
+                let facts: serde_json::Value = serde_json::from_str(MASKED_FACTS).unwrap();
+                for view in [
+                    screen.unwrap(),
+                    &receipt_failure["screen"],
+                    &stored["screen"],
+                ] {
+                    assert_eq!(view["controls"][0]["id"], "qa-ai807-a", "{case}");
+                    assert_eq!(view["controls"][0]["maskedInputState"], facts, "{case}");
+                }
+                continue;
+            }
+            assert!(!text.contains("maskedInputState"), "{case}");
+            assert!(
+                !receipt_failure.to_string().contains("maskedInputState"),
+                "{case}"
+            );
+            assert!(!stored.to_string().contains("maskedInputState"), "{case}");
+            assert_eq!(screen.is_some(), original, "{case}");
+            if let Some(screen) = screen {
+                assert_eq!(screen["controls"][0]["id"], "qa-ai807-a", "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_failed_final_ledger_rewrite_keeps_the_ledger_already_written() {
+    thread_local! {
+        static BLOCK: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    }
+    let stdout = format!(
+        "{}\n{}\n",
+        envelope(2, "admitted", "{}"),
+        envelope(3, "result", &masked_wait_result(true))
+    );
+    let (repo, app) = app_repo();
+    let bundle = installed_bundle(&repo, Some("release javascript"));
+    let mut mock = MockRunner::new();
+    script_installed_preflight(&mut mock, &repo);
+    script_installed_launch(&mut mock, &bundle);
+    script_installed_walk(&mut mock, &stdout, 1, container(&bundle));
+    let mut req = installed_request(&repo, &app);
+    req.hold = Some(false);
+    let run_dir = repo.join("runs").join(run_id());
+    BLOCK.with(|block| *block.borrow_mut() = Some(run_dir.join("ledger.json.tmp")));
+    // Past the terminal save, a directory in the replacement's place makes the rewrite fail.
+    let mut runner = CancelAfterRunSave(mock, repo.join("runs"), |record| {
+        if record.terminal.is_some() {
+            if let Some(path) = BLOCK.with(|block| block.borrow_mut().take()) {
+                std::fs::create_dir(path).unwrap();
+            }
+        }
+        false
+    });
+
+    let receipt = run(&mut runner, &req);
+
+    assert_eq!(
+        receipt.failure.as_ref().unwrap().code,
+        FailureCode::PlanStepFailed
+    );
+    assert!(BLOCK.with(|block| block.borrow().is_none()));
+    let emitted: serde_json::Value = serde_json::from_str(&receipt.to_json()).unwrap();
+    assert_eq!(
+        emitted["failure"]["screen"]["controls"][0]["maskedInputState"],
+        serde_json::from_str::<serde_json::Value>(MASKED_FACTS).unwrap()
+    );
+    let ledger: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(run_dir.join("ledger.json")).unwrap())
+            .unwrap();
+    let control = &ledger["failure"]["screen"]["controls"][0];
+    assert_eq!(control["id"], "qa-ai807-a");
+    assert!(control.get("maskedInputState").is_none());
+}
+
 fn plant_simulator_owner(repo: &Path, borrowed: bool) -> qaren::lease::Lease {
     plant_holder(repo, |r| {
         r.resources.device_borrowed = borrowed;

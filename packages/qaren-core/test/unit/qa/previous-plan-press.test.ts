@@ -8,6 +8,10 @@ import { join, type NativeNode, type Screen } from '../../../dist/qa/screen.js';
 import type { ActResult, WalkerDeps } from '../../../dist/qa/walker.js';
 import { element, screen, scriptedJudge } from './judgment-fixtures.ts';
 import { replayBlock } from '../../../dist/qa/walker.js';
+import { PHRASE_WAIT_BUDGET_MS } from '../../../dist/qa/timing.js';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join as joinPath } from 'node:path';
 
 const opener = () => screen([element('@open', 'Open')]);
 const ready = () => screen([element('@ready', 'Ready')]);
@@ -1604,4 +1608,408 @@ test('a system permission alert after a planned tap is still declined by the dia
   assert.equal(result.verdict, 'PASS');
   assert.deepEqual(f.actions, ['press @open', 'dialog dismiss']);
   assert.equal(result.declinedOptIns, undefined);
+});
+
+const MASKED_CANARY = 'zq-ai807-canary-5513';
+const MASKED_PLAN =
+  '1. Fill "qa-ai807-a" with input AI807_PASSWORD (secret)\n2. Tap "qa-ai807-submit"\n3. Wait for "qa-ai807-never-ready" to appear';
+const UNKNOWN = { empty: null, hasError: null };
+
+// Two masked fields; Submit leaves both mounted beside a Close control and a status that changes on every read.
+function maskedForm(options: { secure?: boolean; offscreenB?: boolean; submitId?: string } = {}) {
+  const secure = options.secure ?? true;
+  let submitted = false;
+  let reads = 0;
+  let screenshots = 0;
+  let clock = 0;
+  const actions: string[] = [];
+  const fields = () => [
+    element('@a', 'Password A', { kind: 'input', testID: 'qa-ai807-a', secure }),
+    element('@b', 'Password B', {
+      kind: 'input',
+      testID: 'qa-ai807-b',
+      secure,
+      ...(options.offscreenB ? { offscreen: true } : {}),
+    }),
+  ];
+  const deps: WalkerDeps = {
+    async captureScreen() {
+      reads += 1;
+      return submitted
+        ? screen([
+            ...fields(),
+            element('@status', `Status ${reads}`, { kind: 'text' }),
+            element('@close', 'Close', { testID: 'qa-ai807-close' }),
+          ])
+        : screen([
+            ...fields(),
+            element('@submit', 'Submit', { testID: options.submitId ?? 'qa-ai807-submit' }),
+          ]);
+    },
+    async press(ref) {
+      actions.push(`press ${ref}`);
+      if (ref === '@submit') submitted = true;
+      return { ok: true, proven: false, executed: true };
+    },
+    async fill(ref) {
+      actions.push(`fill ${ref}`);
+      return { ok: true, proven: true, executed: true };
+    },
+    async scroll() {
+      throw new Error('unexpected scroll');
+    },
+    async back() {
+      throw new Error('unexpected back');
+    },
+    async dialog() {
+      throw new Error('unexpected dialog');
+    },
+    async hideDevMenu() {
+      throw new Error('unexpected dev menu');
+    },
+    async screenshot(name) {
+      screenshots += 1;
+      return name;
+    },
+    now: () => clock,
+    async sleep(ms) {
+      clock += ms;
+    },
+    row() {},
+  };
+  return { deps, actions, reads: () => reads, screenshots: () => screenshots };
+}
+
+const strictInputs = () => new RunInputs({ AI807_PASSWORD: MASKED_CANARY }, ['AI807_PASSWORD']);
+const maskedRun = (text: string, f: ReturnType<typeof maskedForm>, inputs = strictInputs()) =>
+  withInputs(inputs, () => runPlan(parsePlan(text).blocks!, f.deps));
+type MaskedResult = Awaited<ReturnType<typeof runPlan>>;
+// The facts travel beside the failure screen, which stays exactly as it was without them.
+const maskedScreen = (result: MaskedResult) => {
+  if (result.verdict === 'REFUSED') return undefined;
+  const decorated = result.maskedInputScreen;
+  if (decorated && result.failure?.screen)
+    assert.deepEqual(result.failure.screen, {
+      ...decorated,
+      controls: decorated.controls.map(({ maskedInputState: _masked, ...control }) => control),
+    });
+  return decorated ?? result.failure?.screen;
+};
+const maskedStates = (result: MaskedResult) =>
+  maskedScreen(result)?.controls.map((control) => [
+    control.role,
+    'maskedInputState' in control ? control.maskedInputState : 'omitted',
+  ]);
+const DECORATED = [
+  ['input', UNKNOWN],
+  ['input', UNKNOWN],
+  ['button', 'omitted'],
+];
+const UNDECORATED = [
+  ['input', 'omitted'],
+  ['input', 'omitted'],
+  ['button', 'omitted'],
+];
+
+test('a failed Wait after a secret Fill and a planned submit reports two unknown facts per masked input', async () => {
+  const f = maskedForm();
+  const result = await maskedRun(MASKED_PLAN, f);
+  assert.equal(result.verdict, 'FAIL');
+  assert.equal(result.failure?.step, 3);
+  assert.equal(result.failure?.subreason, 'previous-plan-press');
+  assert.match(result.failure?.seen ?? '', /VISIBILITY_UNSURE: ITEM_DEADLINE_EXCEEDED/);
+  assert.deepEqual(maskedStates(result), DECORATED);
+  assert.deepEqual(f.actions, ['fill @a', 'press @submit']);
+  assert.equal(result.recoveries, 0);
+  assert.equal(f.screenshots(), 0);
+  assert.ok(!JSON.stringify(result).includes(MASKED_CANARY));
+});
+
+test('the masked-input facts leave captures, actions and the failure unchanged', async () => {
+  const decorated = maskedForm();
+  const plain = maskedForm({ secure: false });
+  const withFacts = await maskedRun(MASKED_PLAN, decorated);
+  const without = await maskedRun(MASKED_PLAN, plain);
+  assert.equal(decorated.reads(), plain.reads());
+  assert.deepEqual(decorated.actions, plain.actions);
+  assert.equal(withFacts.verdict, without.verdict);
+  assert.deepEqual(maskedStates(without), UNDECORATED);
+});
+
+test('an offscreen masked input keeps its row and reports unknown facts', async () => {
+  const result = await maskedRun(MASKED_PLAN, maskedForm({ offscreenB: true }));
+  assert.equal(result.verdict, 'FAIL');
+  const controls = maskedScreen(result)?.controls ?? [];
+  assert.deepEqual(
+    controls.map((control) => [control.offscreen, control.maskedInputState]),
+    [
+      [false, UNKNOWN],
+      [false, undefined],
+      [true, UNKNOWN],
+    ],
+  );
+});
+
+test('the masked-input facts follow authored Fill and submit order across blocks and passing waits', async () => {
+  for (const text of [
+    '### Fill\n1. Fill "qa-ai807-a" with input AI807_PASSWORD (secret)\n\n### Submit\n2. Tap "qa-ai807-submit"\n\n### Wait\n3. Wait for "qa-ai807-never-ready" to appear',
+    '1. Fill "qa-ai807-a" with input AI807_PASSWORD (secret)\n2. Tap "qa-ai807-submit"\n3. Wait for "qa-ai807-close" to appear\n4. Wait for "qa-ai807-never-ready" to appear',
+  ]) {
+    const result = await maskedRun(text, maskedForm());
+    assert.equal(result.verdict, 'FAIL', text);
+    assert.deepEqual(maskedStates(result), DECORATED, text);
+  }
+});
+
+test('without a secret Fill then a planned submit before the failed Wait, no masked-input facts appear', async () => {
+  const cases: Array<[string, RunInputs | undefined]> = [
+    ['1. Tap "qa-ai807-submit"\n2. Wait for "qa-ai807-never-ready" to appear', strictInputs()],
+    [
+      '1. Fill "qa-ai807-a" with input AI807_PASSWORD (secret)\n2. Wait for "qa-ai807-never-ready" to appear',
+      strictInputs(),
+    ],
+    [
+      '1. Fill "qa-ai807-a" with input AI807_PASSWORD (secret)\n2. Tap "qa-ai807-submit"\n3. Fill "qa-ai807-b" with input AI807_PASSWORD (secret)\n4. Wait for "qa-ai807-never-ready" to appear',
+      strictInputs(),
+    ],
+    [
+      '1. Fill "qa-ai807-a" with "fixture-literal-4471"\n2. Tap "qa-ai807-submit"\n3. Wait for "qa-ai807-never-ready" to appear',
+      undefined,
+    ],
+    [
+      '1. Fill "qa-ai807-a" with input AI807_PASSWORD (secret)\n2. Tap "qa-ai807-missing"',
+      strictInputs(),
+    ],
+  ];
+  for (const [text, inputs] of cases) {
+    const f = maskedForm();
+    const result = inputs
+      ? await maskedRun(text, f, inputs)
+      : await runPlan(parsePlan(text).blocks!, f.deps);
+    assert.equal(result.verdict, 'FAIL', text);
+    for (const [id, state] of maskedStates(result) ?? [])
+      assert.equal(state, 'omitted', `${text}: ${id}`);
+  }
+});
+
+test('a phrase Wait without a failure screen gains one only from its own admitted masked read', async () => {
+  for (const secure of [true, false]) {
+    const f = maskedForm({ secure });
+    f.deps.judge = scriptedJudge((questions) =>
+      Object.fromEntries(Object.keys(questions).map((id) => [id, { type: 'noul', noul: 0.1 }])),
+    );
+    const result = await maskedRun(
+      '1. Fill "qa-ai807-a" with input AI807_PASSWORD (secret)\n2. Tap "qa-ai807-submit"\n3. Wait for the welcome banner to appear',
+      f,
+    );
+    assert.equal(result.verdict, 'FAIL', String(secure));
+    assert.match(result.failure?.seen ?? '', /VISIBILITY_UNSURE: ITEM_DEADLINE_EXCEEDED/);
+    assert.equal(result.failure?.screen, undefined, String(secure));
+    if (secure) {
+      assert.deepEqual(maskedStates(result), DECORATED);
+      assert.equal(maskedScreen(result)?.front, 'app');
+    } else assert.equal(maskedScreen(result), undefined);
+    assert.deepEqual(f.actions, ['fill @a', 'press @submit']);
+    assert.ok(!JSON.stringify(result).includes(MASKED_CANARY));
+  }
+});
+
+test('saved replay and its re-walk keep the authored Fill and submit order for the masked-input facts', async () => {
+  const dir = mkdtempSync(joinPath(tmpdir(), 'qaren-masked-'));
+  try {
+    mkdirSync(joinPath(dir, '.qaren'));
+    const store = { appRoot: dir, platform: 'ios' as const, appId: 'com.example.app' };
+    const text =
+      '### Fill\n1. Fill "qa-ai807-a" with input AI807_PASSWORD (secret)\n\n### Submit\n2. Tap "Submit"\n\n### Wait\n3. Wait for "qa-ai807-never-ready" to appear';
+    const tapLine = parsePlan(text).blocks![1].items[0].line;
+    // Saved from a run over plain fields: a secure screen keeps its identifiers out of the action file.
+    const first = await withInputs(strictInputs(), () =>
+      runPlan(parsePlan(text).blocks!, maskedForm({ secure: false }).deps, [], store),
+    );
+    assert.equal(first.verdict, 'FAIL');
+    assert.ok(first.blocksWritten?.includes('submit'), JSON.stringify(first.blocks));
+    for (const stale of [false, true]) {
+      const f = maskedForm(stale ? { submitId: 'qa-ai807-submit-renamed' } : {});
+      const result = await withInputs(strictInputs(), () =>
+        runPlan(parsePlan(text).blocks!, f.deps, [], store),
+      );
+      assert.equal(result.verdict, 'FAIL', String(stale));
+      if (result.verdict === 'REFUSED') continue;
+      assert.equal(result.path, stale ? `replay→walk@${tapLine}` : 'walk', String(stale));
+      assert.equal(
+        result.blocks.find((block) => block.key === 'submit')?.source,
+        stale ? 'patched' : 'replayed',
+      );
+      assert.deepEqual(maskedStates(result), DECORATED, String(stale));
+      assert.deepEqual(f.actions, ['fill @a', 'press @submit'], String(stale));
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a recovery tap is not a planned submit for the masked-input facts', async () => {
+  const f = maskedForm();
+  let interrupted = true;
+  const capture = f.deps.captureScreen;
+  f.deps.captureScreen = async (...args) => {
+    const shown = await capture(...args);
+    return interrupted && f.actions.includes('fill @a')
+      ? screen([element('@skip', 'Skip'), element('@allow', 'Allow')])
+      : shown;
+  };
+  const press = f.deps.press;
+  f.deps.press = async (ref, context) => {
+    if (ref === '@skip') interrupted = false;
+    return press(ref, context);
+  };
+  const result = await maskedRun(
+    '1. Fill "qa-ai807-a" with input AI807_PASSWORD (secret)\n2. Wait for "qa-ai807-never-ready" to appear',
+    f,
+  );
+  assert.equal(result.verdict, 'FAIL');
+  assert.deepEqual(f.actions, ['fill @a', 'press @skip']);
+  assert.equal(result.recoveries, 1);
+  for (const [role, state] of maskedStates(result) ?? []) assert.equal(state, 'omitted', role);
+});
+
+test('another passed mutation after the submit clears the masked-input phase', async () => {
+  const f = maskedForm();
+  f.deps.back = async () => {
+    f.actions.push('back');
+    return { ok: true, proven: true, executed: true };
+  };
+  const result = await maskedRun(
+    '1. Fill "qa-ai807-a" with input AI807_PASSWORD (secret)\n2. Tap "qa-ai807-submit"\n3. Go back\n4. Wait for "qa-ai807-never-ready" to appear',
+    f,
+  );
+  assert.equal(result.verdict, 'FAIL');
+  assert.equal(result.failure?.step, 4);
+  assert.deepEqual(f.actions, ['fill @a', 'press @submit', 'back']);
+  assert.deepEqual(maskedStates(result), UNDECORATED);
+});
+
+test('a Wait whose first read overruns its deadline never borrows an earlier read for masked-input facts', async () => {
+  for (const phrase of [false, true]) {
+    const f = maskedForm();
+    f.deps.judge = scriptedJudge((questions) =>
+      Object.fromEntries(Object.keys(questions).map((id) => [id, { type: 'noul', noul: 0.1 }])),
+    );
+    const capture = f.deps.captureScreen;
+    let late = false;
+    f.deps.row = (row) => {
+      if (row.line === 2 && row.outcome === 'pass') late = true;
+    };
+    f.deps.captureScreen = async (...args) => {
+      if (late) await f.deps.sleep(PHRASE_WAIT_BUDGET_MS + 1);
+      return capture(...args);
+    };
+    const result = await maskedRun(
+      `1. Fill "qa-ai807-a" with input AI807_PASSWORD (secret)\n2. Tap "qa-ai807-submit"\n3. Wait for ${phrase ? 'the welcome banner' : '"qa-ai807-never-ready"'} to appear`,
+      f,
+    );
+    assert.notEqual(result.verdict, 'PASS', String(phrase));
+    assert.deepEqual(f.actions, ['fill @a', 'press @submit'], String(phrase));
+    for (const [role, state] of maskedStates(result) ?? [])
+      assert.equal(state, 'omitted', `${phrase} ${role}`);
+  }
+});
+
+test('a failed block-start precondition is not an authored Wait for the masked-input facts', async () => {
+  const f = maskedForm();
+  const result = await maskedRun(
+    '### Submit\n1. Fill "qa-ai807-a" with input AI807_PASSWORD (secret)\n2. Tap "qa-ai807-submit"\n\n### Next\nStarts on: "qa-ai807-never-ready"\n3. Tap "qa-ai807-close"',
+    f,
+  );
+  assert.equal(result.verdict, 'REFUSED');
+  assert.equal(result.verdict === 'REFUSED' ? result.code : undefined, 'BLOCK_START_MISSING');
+  assert.deepEqual(f.actions, ['fill @a', 'press @submit']);
+  assert.ok(!JSON.stringify(result).includes('maskedInputState'));
+});
+
+test('a failed saved login during recovery keeps its receipt without masked-input facts', async () => {
+  const f = maskedForm();
+  const capture = f.deps.captureScreen;
+  f.deps.captureScreen = async (...args) =>
+    f.actions.includes('press @submit')
+      ? screen([
+          element('@password', 'Password', {
+            kind: 'input',
+            testID: 'qa-login-password',
+            secure: true,
+          }),
+          element('@signin', 'Sign in', { testID: 'login-screen' }),
+        ])
+      : capture(...args);
+  f.deps.login = {
+    marker: { id: 'login-screen' },
+    block: {
+      ...parsePlan('1. Wait for "qa-login-never-ready" to appear').blocks![0],
+      slug: 'login',
+    },
+  };
+  const result = await maskedRun(MASKED_PLAN, f);
+  assert.equal(result.verdict, 'FAIL');
+  assert.equal(result.failure?.step, 3);
+  assert.ok(result.steps.some((row) => row.block === 'login'));
+  assert.deepEqual(f.actions, ['fill @a', 'press @submit']);
+  assert.ok(!JSON.stringify(result).includes('maskedInputState'));
+});
+
+test('an interruption that returns after recovery declines it keeps its receipt without masked-input facts', async () => {
+  for (const repeated of [false, true]) {
+    const f = maskedForm();
+    const capture = f.deps.captureScreen;
+    f.deps.captureScreen = async (...args) => {
+      const shown = await capture(...args);
+      if (!f.actions.includes('press @submit')) return shown;
+      if (!f.actions.includes('press @decline')) return permission();
+      const field = element('@a', 'Password A', {
+        kind: 'input',
+        testID: 'qa-ai807-a',
+        secure: true,
+      });
+      return repeated
+        ? permission('Not now', 'Allow', NOTIFY, field)
+        : screen([field, element('@decline', 'Not now')]);
+    };
+    const result = await maskedRun(MASKED_PLAN, f);
+    assert.equal(result.verdict, 'FAIL', String(repeated));
+    assert.equal(result.failure?.step, 3, String(repeated));
+    assert.match(result.failure?.seen ?? '', /still in front after its decline/, String(repeated));
+    assert.deepEqual(f.actions, ['fill @a', 'press @submit', 'press @decline'], String(repeated));
+    assert.ok(!JSON.stringify(result).includes('maskedInputState'), String(repeated));
+  }
+});
+
+test('a phrase Wait never takes its fallback screen from a read after its own deadline', async () => {
+  const f = maskedForm({ secure: false });
+  f.deps.judge = scriptedJudge((questions) =>
+    Object.fromEntries(Object.keys(questions).map((id) => [id, { type: 'noul', noul: 0.1 }])),
+  );
+  let waitStart: number | undefined;
+  f.deps.row = (row) => {
+    if (row.line === 2 && row.outcome === 'pass') waitStart = f.deps.now();
+  };
+  const capture = f.deps.captureScreen;
+  const lateMasked: boolean[] = [];
+  f.deps.captureScreen = async (...args) => {
+    const shown = await capture(...args);
+    const late = waitStart !== undefined && f.deps.now() >= waitStart + PHRASE_WAIT_BUDGET_MS;
+    if (waitStart !== undefined) lateMasked.push(late);
+    return late
+      ? screen(shown.elements.map((e) => (e.kind === 'input' ? { ...e, secure: true } : e)))
+      : shown;
+  };
+  const result = await maskedRun(
+    '1. Fill "qa-ai807-a" with input AI807_PASSWORD (secret)\n2. Tap "qa-ai807-submit"\n3. Wait for the welcome banner to appear',
+    f,
+  );
+  assert.equal(result.verdict, 'FAIL');
+  assert.match(result.failure?.seen ?? '', /VISIBILITY_UNSURE: ITEM_DEADLINE_EXCEEDED/);
+  assert.ok(lateMasked.includes(false), JSON.stringify(lateMasked));
+  assert.ok(lateMasked.includes(true), JSON.stringify(lateMasked));
+  assert.deepEqual(f.actions, ['fill @a', 'press @submit']);
+  assert.equal(result.failure?.screen, undefined);
+  assert.ok(!JSON.stringify(result).includes('maskedInputState'));
 });

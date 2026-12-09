@@ -231,6 +231,7 @@ import {
   screenNow,
   targetMissDiagnostic,
   placeholderPairingGap,
+  type ScreenNow,
   type TargetMissDiagnostic,
 } from './target-miss.js';
 import {
@@ -725,6 +726,8 @@ export interface WalkOutcome {
   // Fill lines that typed into a private input; their block is never saved.
   privateFills?: number[];
   recoveries?: number;
+  // The failure screen with masked-input facts; the run adopts it only while this failure stays its result.
+  maskedInputScreen?: ScreenNow;
 }
 
 export interface WalkOptions {
@@ -737,6 +740,8 @@ export interface WalkOptions {
   nextBlockItem?(): Item | undefined;
   // A nested login sends under its parent item's Android front operation and never recovers itself.
   frontOperation?: AndroidFrontOperation;
+  // Top-level authored walks only: their passed rows advance the masked-input receipt phase.
+  maskedInputReceipt?: true;
 }
 
 const recoveryTarget = (item: Item): RecoveryTarget | undefined => {
@@ -804,6 +809,26 @@ export interface WalkSequence {
   // Armed by each passed top-level Tap, with its line; the next top-level Tap spends it. startedAt is set only
   // when a replay miss hands the allowance on to the re-walk of the same line, which keeps its deadline.
   tapWait?: { line: number; startedAt?: number };
+  // Authored order only: a passed Fill in a secret run, then a passed planned Tap. Diagnostic; it authorizes nothing.
+  maskedInputPhase?: 'filled' | 'submitted';
+}
+
+function nextMaskedInputPhase(
+  phase: WalkSequence['maskedInputPhase'],
+  kind: Item['kind'],
+): WalkSequence['maskedInputPhase'] {
+  switch (kind) {
+    case 'fill':
+      return currentInputs()?.hasStrictInputs === true ? 'filled' : undefined;
+    case 'press':
+      return phase ? 'submitted' : undefined;
+    case 'wait':
+    case 'check':
+    case 'echo':
+      return phase;
+    default:
+      return undefined;
+  }
 }
 
 function recordMediaLatch(
@@ -1048,6 +1073,8 @@ async function walkBlockScoped(
   const captured = new WeakMap<Screen, { at: number; id: number; overlayHits?: OverlayHits }>();
   // The newest observation that passed admission, recovery's captures included.
   let newest: Screen | undefined;
+  // The current Wait's own newest admitted read within its deadline; recovery's captures never count.
+  let waitRead: Screen | undefined;
   // The newest admitted observation of the current line only; `newest` outlives the line.
   let lineRead: Observation | undefined;
   // The admitted read a terminal literal miss may explain. Cleared before each acquisition.
@@ -1263,6 +1290,13 @@ async function walkBlockScoped(
         });
       admitted = true;
       newest = latest;
+      if (
+        !recovery &&
+        activeItem?.kind === 'wait' &&
+        itemDeadline !== undefined &&
+        timing.completedAt <= itemDeadline
+      )
+        waitRead = latest;
       const observation = { screen: latest, timing, id, platformPresence };
       lineRead = observation;
       literalReportRead = latest;
@@ -2353,6 +2387,11 @@ async function walkBlockScoped(
     const timed = timing ? { ...row, timing } : row;
     if (row.outcome === 'pass' && !opts.login) {
       sequence.planPassed = true;
+      const authored = opts.maskedInputReceipt
+        ? block.items.find((item) => item.line === row.line)
+        : undefined;
+      if (authored)
+        sequence.maskedInputPhase = nextMaskedInputPhase(sequence.maskedInputPhase, authored.kind);
       const press = sequence.plannedPress;
       if (
         opts.recover !== false &&
@@ -2430,7 +2469,8 @@ async function walkBlockScoped(
     // A Wait's definite stable absence: only then is the reported read checked for an element hidden in place.
     stableWaitMiss = false,
     duplicateWaitMiss = false,
-    options?: { nameAppAlert: true },
+    // ownDeadline: the Wait's own item deadline ended it, not recovery or another cause.
+    options?: { nameAppAlert?: true; ownDeadline?: true },
   ): WalkOutcome => {
     const appAlertMiss =
       options?.nameAppAlert &&
@@ -2456,6 +2496,13 @@ async function walkBlockScoped(
     const last = targetCode || rejectedCheck ? (newest ?? screen) : screen;
     const waitOrScroll = item.kind === 'wait' || item.kind === 'scroll';
     let lastScreen: Pick<LedgerFailure, 'screen' | 'suggestion' | 'subreason'> = {};
+    const maskedInputs =
+      opts.maskedInputReceipt === true &&
+      !miss &&
+      item.kind === 'wait' &&
+      !item.precondition &&
+      sequence.maskedInputPhase === 'submitted';
+    let maskedInputScreen: ScreenNow | undefined;
     if (item.kind !== 'check' && target && (waitOrScroll || targetCode)) {
       try {
         const diagnostic = targetMissDiagnostic(
@@ -2517,14 +2564,24 @@ async function walkBlockScoped(
                   privacy,
                   item.kind,
                 ).reason;
-          const now = screenNow(
+          const shownNow = screenNow(
             last,
             target,
             row.t - seen.at,
             dispatchedOn === seen.id,
             privacy,
             item.kind,
+            maskedInputs,
           );
+          if (maskedInputs) maskedInputScreen = shownNow;
+          const now: ScreenNow = maskedInputs
+            ? {
+                ...shownNow,
+                controls: shownNow.controls.map(
+                  ({ maskedInputState: _masked, ...control }) => control,
+                ),
+              }
+            : shownNow;
           const ambiguous =
             targetCode === 'TARGET_AMBIGUOUS' &&
             exactIdentities(last, target, item.kind).filter(
@@ -2669,6 +2726,31 @@ async function walkBlockScoped(
       };
     if (interruptionWithheld?.item === item)
       reason = [...segments(reason), interruptionWithheld.clause];
+    // Without a failure screen, only this Wait's own admitted app read with masked native inputs may supply one.
+    if (maskedInputs && !lastScreen.screen) maskedInputScreen = undefined;
+    if (maskedInputs && options?.ownDeadline && !lastScreen.screen && waitRead) {
+      try {
+        const seen = captured.get(waitRead);
+        if (
+          seen &&
+          waitRead.front === 'app' &&
+          (waitRead.captureCoverage?.native ?? waitRead.coverage?.native) === 'complete'
+        ) {
+          const now = screenNow(
+            waitRead,
+            target ?? { phrase: '' },
+            row.t - seen.at,
+            dispatchedOn === seen.id,
+            privacy,
+            item.kind,
+            true,
+          );
+          if (now.controls.some((control) => control.maskedInputState)) maskedInputScreen = now;
+        }
+      } catch {
+        // Diagnostics cannot change the failed step's outcome.
+      }
+    }
     const withheld = privacy.textWithheld(last);
     emit({
       ...row,
@@ -2688,6 +2770,7 @@ async function walkBlockScoped(
       ...(miss ? { miss: item.line } : {}),
       ...(privateFills.length ? { privateFills } : {}),
       ...(recoveries ? { recoveries } : {}),
+      ...(maskedInputScreen ? { maskedInputScreen } : {}),
       failure: {
         step: item.line,
         seen: appAlertMiss
@@ -4685,6 +4768,7 @@ async function walkBlockScoped(
     }
     itemObservationStart = sequence.observation;
     activeItem = item;
+    waitRead = undefined;
     if (!opts.frontOperation) {
       frontOp =
         deps.platform === 'android' && deps.recoverFront
@@ -8165,9 +8249,14 @@ async function walkBlockScoped(
             undefined,
             false,
             false,
-            terminalWaitMiss && error instanceof EvidenceExpired
-              ? { nameAppAlert: true }
-              : undefined,
+            {
+              ...(terminalWaitMiss && error instanceof EvidenceExpired
+                ? { nameAppAlert: true as const }
+                : {}),
+              ...(error instanceof EvidenceExpired && error.itemExpired
+                ? { ownDeadline: true as const }
+                : {}),
+            },
           ),
           error instanceof QaDispatchError && error.code === 'ACTION_OUTCOME_UNCERTAIN'
             ? uncertainReason(error.uncertainReason)
@@ -8523,6 +8612,7 @@ export async function runPlan(
         sequence,
         {
           ...opts,
+          maskedInputReceipt: true,
           nextBlockItem: () => {
             const next = laterBlocks.find((later) => later.items.length > 0);
             if (!next) return undefined;
@@ -8646,6 +8736,8 @@ export async function runPlan(
           ? { unsavable: `line ${Math.min(...privateFills)}: fills a private input` }
           : recipeMarkdown(title, blocks, privacy.privateSet('persisted'));
       const refusal = outcome?.refusal ?? (ledger.verdict === 'REFUSED' ? ledger : undefined);
+      if (!refusal && outcome?.maskedInputScreen && ledger.verdict === 'FAIL' && ledger.failure)
+        ledger.maskedInputScreen = outcome.maskedInputScreen;
       const captureUnknown =
         sequence.captureUnknown ||
         refusal?.code === 'PRIVATE_INPUT_CAPTURE_UNKNOWN' ||
