@@ -11,7 +11,10 @@ use crate::config::CheckConfig;
 use crate::core::{self, Budgets, CoreRequest, CoreTarget, Verdict};
 use crate::events::{self, StageState};
 use crate::exec::{CmdSpec, Runner};
-use crate::failure::{Failure, FailureCode, RecoveryReason, Repeat};
+use crate::failure::{
+    Failure, FailureCode, RecoveryReason, Repeat, DOUBLE_TAP_ANDROID_NEXT,
+    DOUBLE_TAP_ANDROID_REFUSAL,
+};
 use crate::github::{self, PrInfo};
 use crate::lease;
 use crate::publish::PrRunRecord;
@@ -4773,8 +4776,6 @@ fn keyboard_refusal(value: &Value, platform: Platform) -> Option<Failure> {
     ))
 }
 
-const DOUBLE_TAP_ANDROID_REFUSAL: &str = "Double tap is available on iOS only; nothing was sent.";
-
 // An Android plan with a Double tap line: only the core's fixed reply is accepted, never other prose.
 fn double_tap_refusal(value: &Value, platform: Platform) -> Option<Failure> {
     let code = "DOUBLE_TAP_UNSUPPORTED";
@@ -4793,7 +4794,7 @@ fn double_tap_refusal(value: &Value, platform: Platform) -> Option<Failure> {
         "preflight",
         FailureCode::CoreRefused,
         format!("{code}: {DOUBLE_TAP_ANDROID_REFUSAL}"),
-        Failure::core_refusal_next_action(code),
+        DOUBLE_TAP_ANDROID_NEXT,
     ))
 }
 

@@ -8319,7 +8319,6 @@ class RenderError extends Error {
   }
 }
 
-// The streamed row channel cannot be retracted, so it carries no text, reason, selector or app identifier.
 // A runner refusal before any tap keeps its own code; anything that may have tapped is unconfirmed.
 function doubleTapRefusal(act: ActResult): { code: string; message: string } | undefined {
   if (pressDisposition(act) !== 'none') return undefined;
@@ -8327,6 +8326,7 @@ function doubleTapRefusal(act: ActResult): { code: string; message: string } | u
   return match ? { code: match[1], message: match[2] } : undefined;
 }
 
+// The streamed row channel cannot be retracted, so it carries no text, reason, selector or app identifier.
 function valueFree(row: Omit<LedgerRow, 'reason'>): LedgerRow {
   const {
     operationId,
@@ -8507,7 +8507,12 @@ export function loginBlock(slug: string, stored: StoredBlock): Block {
     const at = { line: i + 1, raw: step.raw, source: 'grammar' as const };
     switch (step.kind) {
       case 'press':
-        return { kind: step.kind, target: exact(step.selector!), ...at };
+        return {
+          kind: step.kind,
+          target: exact(step.selector!),
+          ...(step.double ? { double: true as const } : {}),
+          ...at,
+        };
       case 'wait':
         return {
           kind: 'wait',

@@ -92,6 +92,12 @@ pub enum FailureCode {
     InstalledAppNotStandalone,
 }
 
+// An Android plan's Double tap line: the core's fixed reply, matched exactly, and its advice.
+pub const DOUBLE_TAP_ANDROID_REFUSAL: &str =
+    "Double tap is available on iOS only; nothing was sent.";
+pub const DOUBLE_TAP_ANDROID_NEXT: &str =
+    "Double tap runs on iOS only. On Android, remove the Double tap line or run the plan on an iOS simulator.";
+
 impl FailureCode {
     // Refusals exit 4 rather than claiming an app failure.
     pub fn is_refusal(&self) -> bool {
@@ -909,8 +915,9 @@ impl Failure {
             "KEYBOARD_RUNNER_PAIR_REQUIRED" =>
                 "Hide the keyboard needs the QaReN Android runner apps that ship with this QaReN version; an older or different runner pair is never used for it. Install this QaReN release's own runner apps on the device, then re-run.",
             // A Double tap line: nothing was sent when it is unsupported; one tap may have landed when unconfirmed.
+            // Android's own refusal is chosen by its fixed message in core_refusal_next_action_for.
             "DOUBLE_TAP_UNSUPPORTED" =>
-                "Double tap runs on iOS only. On Android, remove the Double tap line or run the plan on an iOS simulator.",
+                "Nothing was tapped. Double tap needs an app control QaReN can locate on screen by its testID or label; a keyboard key or a text-only target cannot be double-tapped. Point the line at the app's own control, then re-run.",
             "DOUBLE_TAP_UNCONFIRMED" =>
                 "QaReN's runner did not confirm both taps of the double tap, so the app may have received one tap. Re-run once the app is back in its starting state; if it repeats, report the code with the run id.",
             "KEYBOARD_HIDE_UNAVAILABLE" =>
@@ -942,6 +949,9 @@ impl Failure {
     // QaReN's own runner, never the app or the plan: the next rung after a run's own walk-time
     // restart, without overriding open-time runner-start refusals that share these codes.
     pub fn core_refusal_next_action_for(code: &str, message: &str) -> &'static str {
+        if code == "DOUBLE_TAP_UNSUPPORTED" && message == DOUBLE_TAP_ANDROID_REFUSAL {
+            return DOUBLE_TAP_ANDROID_NEXT;
+        }
         if let Some(next) = message
             .contains("auto-decline: disabled")
             .then(|| Self::play_protect_opt_out_next_action(code))
@@ -1197,6 +1207,37 @@ mod keyboard_hide_next_action_tests {
         assert_eq!(
             Failure::keyboard_hide_refusal_next_action("DEV_REDBOX_NO_SAFE_DISMISS", "x"),
             Failure::core_refusal_next_action("DEV_REDBOX_NO_SAFE_DISMISS")
+        );
+    }
+}
+
+#[cfg(test)]
+mod double_tap_next_action_tests {
+    use super::*;
+
+    #[test]
+    fn an_ios_double_tap_refusal_never_gets_the_android_advice() {
+        let android = Failure::core_refusal_next_action_for(
+            "DOUBLE_TAP_UNSUPPORTED",
+            DOUBLE_TAP_ANDROID_REFUSAL,
+        );
+        assert_eq!(android, DOUBLE_TAP_ANDROID_NEXT);
+        let ios = Failure::core_refusal_next_action_for(
+            "DOUBLE_TAP_UNSUPPORTED",
+            "a keyboard key cannot be double-tapped; no gesture was performed.",
+        );
+        assert_eq!(
+            ios,
+            Failure::core_refusal_next_action("DOUBLE_TAP_UNSUPPORTED")
+        );
+        assert!(!ios.contains("Android"), "{ios}");
+        let unconfirmed = Failure::core_refusal_next_action_for(
+            "DOUBLE_TAP_UNCONFIRMED",
+            DOUBLE_TAP_ANDROID_REFUSAL,
+        );
+        assert!(
+            unconfirmed.contains("may have received one tap"),
+            "{unconfirmed}"
         );
     }
 }

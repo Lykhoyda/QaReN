@@ -501,6 +501,10 @@ test('a Double tap saves as doubleTapOn, replays as a double press, and never sw
   });
   assert.equal(read.steps[1].double, undefined);
   assert.ok(storedMatches(block, read));
+  // A saved login block replays the same gestures as the plan's own replay.
+  const login = loginBlock('save', read).items;
+  assert.equal(login[0].kind === 'press' && login[0].double, true);
+  assert.equal(login[1].kind === 'press' && login[1].double, undefined);
   const dir = mkdtempSync(join(tmpdir(), 'qaren-double-tap-compile-'));
   const file = join(dir, 'save.yaml');
   writeFileSync(file, yaml);
