@@ -559,12 +559,24 @@ fn run_inner(
         config.deadlines.device_boot_seconds,
         adb_server_started,
     )?;
-    // Proven on emulators only; a phone adds a USB claim and its own install protection to the start.
-    if req.installed_app && device.android.as_ref().is_some_and(|a| a.physical) {
-        return Err(installed_app_unsupported(
-            "installed-app mode on Android supports emulators only in this version",
-            "install the release APK on an Android emulator and pass its serial with --device; or drop --installed-app",
-        ));
+    if let Some(android) = device.android.as_ref().filter(|_| req.installed_app) {
+        // Proven on emulators only; a phone adds a USB claim and its own install protection to the start.
+        if android.physical {
+            return Err(installed_app_unsupported(
+                "installed-app mode on Android supports emulators only in this version",
+                "install the release APK on an Android emulator and pass its serial with --device; or drop --installed-app",
+            ));
+        }
+        // The APK is read in place with the device's own unzip, which Android ships from 9 (API 28).
+        if android.api_level < 28 {
+            return Err(installed_app_unsupported(
+                &format!(
+                    "installed-app mode on Android needs Android 9 (API 28) or later; {} runs API {}",
+                    android.serial, android.api_level
+                ),
+                "install the release APK on an emulator running Android 9 or later and pass its serial with --device; or drop --installed-app",
+            ));
+        }
     }
     let android_env = device.android.as_ref().map(|borrowed| core::AndroidEnv {
         serial: borrowed.serial.clone(),

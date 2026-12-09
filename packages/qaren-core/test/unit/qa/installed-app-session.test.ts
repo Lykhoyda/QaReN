@@ -672,7 +672,7 @@ test('installed-app start logs while open is pending and stops after admission',
     for (const line of progress) {
       assert.match(
         line,
-        /^session-open running for \d+ s of 120 s; a first start on a simulator builds or downloads the runner$/,
+        /^session-open running for \d+ s of 120 s; a first start on a device builds or downloads the runner$/,
       );
     }
   } finally {

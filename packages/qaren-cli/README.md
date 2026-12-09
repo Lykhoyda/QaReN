@@ -963,6 +963,7 @@ place. Add those screens to the plan, including any sign-in steps.
 | --- | --- | --- |
 | `--installed-app` on a verb other than `check`, including `pr` | Usage error (exit 2) | Use `qaren check`. |
 | An Android phone | `INSTALLED_APP_UNSUPPORTED` | Install the release APK on an Android emulator, or omit `--installed-app`. |
+| An Android emulator below Android 9 (API 28) | `INSTALLED_APP_UNSUPPORTED` | Install the release APK on an emulator running Android 9 or later, or omit `--installed-app`. |
 | The Android app is installed as split APKs | `INSTALLED_APP_UNSUPPORTED` | Install the universal APK. |
 | `--fresh-install` | `INSTALLED_APP_UNSUPPORTED` | Omit `--fresh-install` to keep the installed app, or omit `--installed-app`. |
 | `--record` | `INSTALLED_APP_UNSUPPORTED` | Omit `--record`. |
@@ -971,12 +972,14 @@ place. Add those screens to the plan, including any sign-in steps.
 | A dead run holds the lease for a simulator it created | `DEVICE_BUSY` | Use a simulator QaReN did not create, or clean up the earlier run if its simulator can be deleted. |
 | The app is missing | `INSTALLED_APP_MISSING` | Install the build to test or omit `--installed-app`. |
 | The bundle has no `main.jsbundle` (iOS), or the APK has no `assets/index.android.bundle` (Android) | `INSTALLED_APP_NOT_STANDALONE` | Install a release build or omit `--installed-app` to test a development build with Metro. |
-| The Android APK, its version or its listing cannot be read | `APP_PRESENCE_UNKNOWN` | Check that the emulator answers `adb` and runs Android 9 or later, then rerun. |
+| The Android APK, its version or its listing cannot be read | `APP_PRESENCE_UNKNOWN` | Check that the emulator answers `adb` and the app is still installed, then rerun. |
 | The selected app is one of QaReN's own runner apps | `CORE_REFUSED` | Choose another app. |
-| The launched app exited or its process identity cannot be proven | `CORE_REFUSED` with `INSTALLED_APP_PROCESS_UNPROVEN` | Start the app by hand on the simulator and check that it stays open, then rerun. |
+| The launched app exited or its process identity cannot be proven | `CORE_REFUSED` with `INSTALLED_APP_PROCESS_UNPROVEN` | Start the app by hand on the device and check that it stays open, then rerun. |
+| The Android app shows no process within 10 seconds of its launcher start | `CORE_REFUSED` | Start the app by hand on the emulator and check that it stays open, then rerun. |
 | The runner cannot bind or read the app | `CORE_REFUSED` with `INSTALLED_APP_BIND_FAILED` or `INSTALLED_APP_READ_FAILED` | Rerun once. If it repeats, report the code and run ID. |
 | QaReN's own iOS runner does not finish starting within the start deadline | `CORE_REFUSED` with `RN_FAST_RUNNER_START_TIMEOUT` | Follow `next_action`; see [iOS admission and cleanup](#ios-admission-and-cleanup). |
 | Startup exhausts the attach budget (120 seconds by default) or the remaining walk budget | `CORE_REFUSED` with `INSTALLED_APP_OPEN_TIMEOUT` | Rerun once. A first start may build or download the runner. If it repeats, report the code and run ID. |
+| An Android plan holds `Hide the keyboard` | `PLAN_UNPARSEABLE`, with an entry for that line before device access | Tap a control in the app that closes the keyboard, or omit `--installed-app`. |
 | A quoted target is visible only to React | `PLAN_STEP_FAILED` | Give the control a `testID` or exact visible label. |
 | An unplanned app screen or login wall covers the target | `PLAN_STEP_FAILED` | Add the missing steps to the plan. |
 | A tap target matches a wrapper and its inner control | `TARGET_AMBIGUOUS` | Quote the inner control's own identifier. |
@@ -997,8 +1000,8 @@ run text. Without protected inputs, screenshots stop when a secure field or
 input value is observed. App-displayed text, such as a name or balance, can
 still appear in local report text and earlier screenshots. Protected values
 travel locally over the private input channel and in the runner's typing and
-verification commands. The simulator's system log can contain typed and displayed
-field text. For runs with inputs, see `platform_log` for clearing guidance.
+verification commands. The simulator's or emulator's system log can contain typed
+and displayed field text. For runs with inputs, see `platform_log` for clearing guidance.
 When QaReN taps a system dialog button, its label is written to the run log.
 
 This mode skips Metro, the app build, and all pnpm commands. The checkout can

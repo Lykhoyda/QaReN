@@ -377,7 +377,7 @@ async function openInstalled({
     const heartbeat = setInterval(() => {
       const note =
         name === 'session-open'
-          ? '; a first start on a simulator builds or downloads the runner'
+          ? '; a first start on a device builds or downloads the runner'
           : '';
       log(
         `installed app: ${name} running for ${Math.floor(elapsed() / 1000)} s of ${budgetSeconds} s${note}`,

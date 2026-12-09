@@ -4324,7 +4324,7 @@ fn installed_app_unreadable(app_id: &str, what: &str) -> Failure {
         "launch",
         FailureCode::AppPresenceUnknown,
         format!("the installed {app_id} could not be read: {what}"),
-        "check that the app is still installed on the device, then re-run",
+        "check that the emulator answers adb and the app is still installed, then re-run",
     )
 }
 
@@ -4424,7 +4424,7 @@ fn launch_installed_android(ctx: &mut Ctx) -> Result<String, Failure> {
         android::EmbeddedBundle::Unreadable => {
             return Err(installed_app_unreadable(
                 &app_id,
-                "the APK listing (adb shell unzip -l needs Android 9 or later)",
+                "the APK listing",
             ));
         }
     }

@@ -874,9 +874,9 @@ impl Failure {
             "RN_FAST_RUNNER_START_TIMEOUT" =>
                 "QaReN's own iOS runner did not finish starting in this run, after one restart when the attach budget had room for it; the app and the plan are not the cause. Next rungs, in order: re-run once (the new run starts the runner fresh; if the interrupted start is still exiting, the new run finishes this run's cleanup first or reports DEVICE_BUSY until it has exited); if it repeats on a busy machine, raise deadlines.attach_seconds in .qaren/config.yaml (the user's setting) so a slow start keeps more time; if it repeats on an idle machine or after that, restart the simulator (this ends the app's session and any unsaved app state, so ask the user first); rebuilding the app does not help a slow runner start; then run qaren cleanup with this run's id and a fresh qaren prepare (this also restarts the app; ask the user first)",
             "INSTALLED_APP_OPEN_TIMEOUT" =>
-                "re-run once: a first start on a simulator builds or downloads QaReN's runner, and a later start is faster; if it repeats, report the code with the run id",
+                "re-run once: a first start on a device builds or downloads QaReN's runner, and a later start is faster; if it repeats, report the code with the run id",
             "INSTALLED_APP_PROCESS_UNPROVEN" =>
-                "start the app by hand on the simulator and check that it stays open, then re-run: installed-app mode needs the launched app to keep running",
+                "start the app by hand on the device and check that it stays open, then re-run: installed-app mode needs the launched app to keep running",
             "INSTALLED_APP_BIND_FAILED" | "INSTALLED_APP_READ_FAILED" =>
                 "re-run once; if it repeats, report the code with the run id: QaReN's runner could not read the installed app",
             "NATIVE_SNAPSHOT_INCOMPLETE" =>
