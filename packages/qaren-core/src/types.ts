@@ -1,4 +1,5 @@
 import type { ReplayEngineStatus } from './domain/engine-pin.js';
+import type { IosPhysicalTarget } from './domain/ios-physical-target.js';
 
 export interface CDPMessage {
   id?: number;
@@ -250,6 +251,7 @@ export type ToolErrorCode =
   | 'BUNDLE_IDENTITY_MISMATCH'
   | 'CDP_TARGET_AUTHORITY_MISMATCH'
   | 'RUNNER_OWNERSHIP_MISMATCH'
+  | 'IOS_RUNNER_SIGNING_FAILED' // the team could not sign QaReN's runner for a physical iPhone
   | 'RUNNER_INSTALL_BLOCKED' // runner apps from another signer or version could not be replaced
   | 'ANDROID_PLAY_PROTECT_PROMPT' // a Play Protect prompt held the runner install and was not answered
   | 'ANDROID_RUNNER_ARTIFACT_UNAVAILABLE' // the runtime's packaged runner APKs are missing or changed
@@ -481,4 +483,6 @@ export interface FastRunnerState {
   claimEpoch?: number;
   capability?: string;
   processBirth?: string;
+  // A runner on a physical iPhone: reached at its tunnel address and bound to the CLI's app process.
+  physical?: IosPhysicalTarget;
 }

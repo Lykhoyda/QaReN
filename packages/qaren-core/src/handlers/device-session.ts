@@ -63,6 +63,7 @@ import {
   type RunnerLeakNode,
 } from './runner-leak-recovery.js';
 import { closeDeviceSession } from './device-session-close.js';
+import type { IosPhysicalTarget } from '../domain/ios-physical-target.js';
 import { recommendForegroundSurfaceRemedy } from '../domain/foreground-surface-remedy.js';
 import { foregroundSurfaceFromSnapshot } from './expo-dev-menu.js';
 
@@ -90,6 +91,8 @@ interface SnapshotArgs {
   attachOnly?: boolean;
   /** AI-523: performance.now() ms by which the open must finish; its iOS runner start fits inside. */
   openDeadline?: number;
+  /** An attach-only open on a physical iPhone: the CLI launched and proved the app; no simctl runs. */
+  iosPhysical?: IosPhysicalTarget;
   platformPresence?: boolean;
   presenceBudgetMs?: number;
 }
@@ -311,6 +314,8 @@ interface DeviceSnapshotDependencies {
   ensureIosRunner?: typeof ensureRunnerForCommand;
   stopIosRunner?: typeof stopFastRunner;
   terminateIosRunnerHost?: typeof terminateRunnerHost;
+  ensureSingleIosRunner?: typeof ensureSingleRunner;
+  suppressIosAutocorrect?: typeof suppressIOSAutocorrect;
   reapAndroidRunner?: typeof reapActiveAndroidRunner;
   remedyAuthorityAvailable?: () => boolean | Promise<boolean>;
 }
@@ -414,10 +419,22 @@ export function createDeviceSnapshotHandler(
         );
       }
 
+      const physical = args.iosPhysical;
+      if (
+        physical &&
+        (lockPlatform !== 'ios' || physical.hardwareUdid !== deviceId || args.attachOnly !== true)
+      ) {
+        return failResult(
+          'A physical iPhone opens attach-only, on iOS, for the device the run named.',
+          'DEVICE_AUTHORITY_MISMATCH',
+        );
+      }
+
       // B112 (D641): attachOnly mode — skip the app launch when the user knows
       // the app is already running. Avoids the unconditional relaunch that
       // invalidates CDP sessions and can race Metro bundle loading.
-      if (args.attachOnly) {
+      // A phone has no simctl: the CLI proved its app process, and the runner binds only that pid.
+      if (args.attachOnly && !physical) {
         const running = await interruptible(() => isAppRunningFn(platform, appId, deviceId));
         if (!running) {
           return failResult(
@@ -453,6 +470,7 @@ export function createDeviceSnapshotHandler(
               allowArtifactRebuild: true,
               attachOnly: args.attachOnly === true,
               ...(readyDeadline !== undefined ? { readyDeadline } : {}),
+              ...(physical ? { physical } : {}),
             }),
           );
           if (!ready.ok) {
@@ -641,9 +659,15 @@ export function createDeviceSnapshotHandler(
       // known here (device-open), so scope-kill any stale AgentDeviceRunner
       // targeting THIS simulator and clear orphaned daemon lock files.
       // Default-on; opt out with RN_DEVICE_KILL_LEGACY=0.
-      if (process.env.RN_DEVICE_KILL_LEGACY !== '0' && platform === 'ios' && deviceId) {
+      // Its legacy-app sweep is simctl's; a phone's runner products are the CLI's to retire.
+      if (
+        process.env.RN_DEVICE_KILL_LEGACY !== '0' &&
+        platform === 'ios' &&
+        deviceId &&
+        !physical
+      ) {
         try {
-          const r = await ensureSingleRunner({ udid: deviceId });
+          const r = await (deps.ensureSingleIosRunner ?? ensureSingleRunner)({ udid: deviceId });
           if (r.killedPids.length) {
             logger.info(
               'rn-device',
@@ -687,10 +711,11 @@ export function createDeviceSnapshotHandler(
           });
       }
 
-      if (platform === 'ios') {
+      // QaReN never changes a phone's settings.
+      if (platform === 'ios' && !physical) {
         // #191 prong 3 — best-effort predictive-keyboard suppression. Gated on
         // iOS+udid only (NOT the kill-legacy opt-out — orthogonal concern).
-        await suppressIOSAutocorrect(deviceId)
+        await (deps.suppressIosAutocorrect ?? suppressIOSAutocorrect)(deviceId)
           .then((sup) => {
             if (sup.warnings.length)
               logger.info('rn-device', `suppressIOSAutocorrect: ${sup.warnings.join('; ')}`);

@@ -347,6 +347,87 @@ test('a continued request names the kept iOS process by pid, and nothing else', 
   );
 });
 
+const iosPhysical = {
+  hardwareUdid: '00008130-0000000000000001',
+  coredeviceId: '11111111-2222-3333-4444-555555555555',
+  tunnelAddress: 'fd00::1',
+  teamId: 'ABCDE12345',
+  runnerBundleId: 'dev.qaren.runner.abcde12345',
+  appPid: 36623,
+};
+
+const physicalLine = (
+  physical: unknown,
+  extra: Record<string, unknown> = {},
+  deviceId: string = iosPhysical.hardwareUdid,
+) =>
+  JSON.stringify({
+    v: 1,
+    runId: 'check-1',
+    seq: 1,
+    type: 'request',
+    payload: {
+      ...request,
+      appSource: 'installed',
+      ...extra,
+      target: { ...request.target, deviceId, iosPhysical: physical },
+    },
+  });
+
+test('an installed-app iOS request may name a physical iPhone, with every field valid', () => {
+  assert.deepEqual(parseRequest(physicalLine(iosPhysical)).target.iosPhysical, iosPhysical);
+  const older = { ...iosPhysical, hardwareUdid: 'A'.repeat(40) };
+  assert.deepEqual(
+    parseRequest(physicalLine(older, {}, older.hardwareUdid)).target.iosPhysical,
+    older,
+  );
+  const ipv4 = { ...iosPhysical, tunnelAddress: '192.0.2.10' };
+  assert.deepEqual(parseRequest(physicalLine(ipv4)).target.iosPhysical, ipv4);
+  assert.equal(parseRequest(physicalLine(undefined)).target.iosPhysical, undefined);
+});
+
+test('a physical iPhone target refuses any missing, extra or malformed field', () => {
+  const { appPid: _pid, ...withoutPid } = iosPhysical;
+  for (const bad of [
+    null,
+    'physical',
+    [],
+    { ...iosPhysical, extra: true },
+    withoutPid,
+    { ...iosPhysical, hardwareUdid: '00000000-0000-0000-0000-000000000000' },
+    { ...iosPhysical, coredeviceId: 'not-a-uuid' },
+    { ...iosPhysical, tunnelAddress: '' },
+    { ...iosPhysical, tunnelAddress: ' fd00::1' },
+    { ...iosPhysical, tunnelAddress: 'phone.local' },
+    { ...iosPhysical, tunnelAddress: 'fe80::1%en0' },
+    { ...iosPhysical, teamId: 'abcde12345' },
+    { ...iosPhysical, teamId: 'ABCDE1234' },
+    { ...iosPhysical, runnerBundleId: 'dev.qaren.runner.other12345' },
+    { ...iosPhysical, appPid: 0 },
+    { ...iosPhysical, appPid: -1 },
+    { ...iosPhysical, appPid: 1.5 },
+    { ...iosPhysical, appPid: '36623' },
+  ])
+    assert.throws(
+      () => parseRequest(physicalLine(bad)),
+      /missing required fields/,
+      JSON.stringify(bad),
+    );
+});
+
+test('a physical iPhone is accepted only for an installed iOS app on the device it names', () => {
+  for (const extra of [{ appSource: undefined }, { platform: 'android' }])
+    assert.throws(
+      () => parsePublicRequest(physicalLine(iosPhysical, extra)),
+      /missing required fields/,
+      JSON.stringify(extra),
+    );
+  assert.throws(
+    () => parsePublicRequest(physicalLine(iosPhysical, {}, request.target.deviceId)),
+    /missing required fields/,
+  );
+});
+
 test('a multibyte character split across chunks still decodes', async () => {
   const line = `${JSON.stringify({ v: 1, runId: 'check-1', seq: 1, type: 'request', payload: { ...request, plan: '✓ "Tasks"\n' } })}\n`;
   const bytes = Buffer.from(line, 'utf8');

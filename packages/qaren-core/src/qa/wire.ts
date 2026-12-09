@@ -14,6 +14,7 @@ import { type JevCall, isRecord } from './questions.js';
 import type { LoginMarker } from './recover.js';
 import { isValidActionId } from '../domain/path-safety.js';
 import { isAndroidDevClientLaunchUrl } from '../handlers/app-lifecycle.js';
+import { parseIosPhysicalTarget, type IosPhysicalTarget } from '../domain/ios-physical-target.js';
 
 export const WIRE_VERSION = 1 as const;
 
@@ -56,6 +57,8 @@ export interface WireTarget {
   warmLane?: true;
   // Android: the CLI's dev-client deep link of this run's own launch, for the admission's one restart.
   androidLaunchUrl?: string;
+  // An installed-app run on a physical iPhone; deviceId is then its hardware UDID.
+  iosPhysical?: IosPhysicalTarget;
 }
 
 export interface WireRequest {
@@ -78,7 +81,7 @@ export interface WireRequest {
   loginBlock?: string;
   loginMarker?: LoginMarker;
   loginSnapshot?: { slug: string; content: string | null };
-  // The app already installed on the simulator: no debugger, no bundle proof, no model.
+  // The app already installed on the device: no debugger, no bundle proof, no model.
   appSource?: 'installed';
   // check --continue-from: the CLI proved this iOS process is the one an earlier run left on screen and did
   // not launch it again; the walk must start and stay on it.
@@ -292,7 +295,11 @@ export function parsePublicRequest(line: string): WireRequest {
         Object.keys(p.continued).join(',') !== 'pid' ||
         !Number.isSafeInteger(p.continued.pid) ||
         p.continued.pid < 1)) ||
-    (p.privateHistory !== undefined && (p.privateHistory !== true || p.platform !== 'ios'));
+    (p.privateHistory !== undefined && (p.privateHistory !== true || p.platform !== 'ios')) ||
+    (target.iosPhysical !== undefined &&
+      (p.platform !== 'ios' ||
+        p.appSource !== 'installed' ||
+        parseIosPhysicalTarget(target.iosPhysical)?.hardwareUdid !== target.deviceId));
   if (bad) throw new WireError('the request payload is missing required fields');
   if (p.runId !== envelope.runId) throw new WireError('the request payload names another run');
   const {

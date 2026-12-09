@@ -31,6 +31,8 @@ import {
   seconds,
 } from './runners/qaren-ios-runner-client.js';
 import type { HealthDetail } from './qa/timing.js';
+import type { IosPhysicalTarget } from './domain/ios-physical-target.js';
+import { IosRunnerSigningError } from './runners/ios-physical-runner.js';
 export { ensureFastRunner } from './runners/qaren-ios-runner-client.js';
 import { getPluginVersion } from './runners/protocol.js';
 import type {
@@ -1056,6 +1058,8 @@ export interface EnsureRunnerDeps {
   /** GH #418: open-path only — permits DerivedData invalidation + cold rebuild. */
   allowArtifactRebuild?: boolean;
   attachOnly?: boolean;
+  /** A physical iPhone: every start, rebuild and artifact check uses its team's own build. */
+  physical?: IosPhysicalTarget;
   /** GH #418: test seams for the rebuild tier. */
   invalidateArtifact?: () => void;
   reap?: () => Promise<void>;
@@ -1231,7 +1235,7 @@ async function rebuildStaleRunnerArtifact(
     await reap();
     const invalidate =
       deps.invalidateArtifact ??
-      (() => rmSync(derivedDataPathForRunner(), { recursive: true, force: true }));
+      (() => rmSync(derivedDataPathForRunner(deps.physical), { recursive: true, force: true }));
     invalidate();
     if (plugin !== null) budget.recordRebuild(plugin);
     const ensure = deps.ensure ?? ensureFastRunner;
@@ -1241,6 +1245,7 @@ async function rebuildStaleRunnerArtifact(
     await ensure(deviceId, bundleId, {
       forceLocalBuild: true,
       ...(deps.attachOnly === true ? { attachOnly: true } : {}),
+      ...(deps.physical ? { physical: deps.physical } : {}),
     });
   } finally {
     release();
@@ -1277,9 +1282,25 @@ export async function ensureRunnerForCommand(
   bundleId: string,
   deps: EnsureRunnerDeps = {},
 ): Promise<EnsureRunnerResult> {
+  try {
+    return await startRunnerForCommand(deviceId, bundleId, deps);
+  } catch (error) {
+    // A signing refusal is the team's to fix: neither a restart nor a rebuild can change it.
+    if (error instanceof IosRunnerSigningError)
+      return { ok: false, code: 'IOS_RUNNER_SIGNING_FAILED', message: error.message };
+    throw error;
+  }
+}
+
+async function startRunnerForCommand(
+  deviceId: string | null,
+  bundleId: string,
+  deps: EnsureRunnerDeps,
+): Promise<EnsureRunnerResult> {
   const probe = deps.probe ?? probeFastRunnerLivenessDetailed;
   const ensure = deps.ensure ?? ensureFastRunner;
-  const prebuilt = deps.prebuilt ?? (() => hasBuiltTestProduct(derivedDataPathForRunner()));
+  const prebuilt =
+    deps.prebuilt ?? (() => hasBuiltTestProduct(derivedDataPathForRunner(deps.physical)));
   const adopt = deps.adopt ?? adoptPersistedFastRunnerState;
 
   adopt(deviceId ?? undefined);
@@ -1333,6 +1354,7 @@ export async function ensureRunnerForCommand(
   const spawnOpts: FastRunnerStartOptions = {
     ...(deps.attachOnly === true ? { attachOnly: true } : {}),
     ...(deps.readyDeadline !== undefined ? { readyDeadline: deps.readyDeadline } : {}),
+    ...(deps.physical ? { physical: deps.physical } : {}),
   };
   const launchCount = deps.launchCount ?? getRunnerLaunchCount;
   const launchesBefore = launchCount();

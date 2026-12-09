@@ -53,6 +53,7 @@ func runnerPayload(_ payload: DataPayload, appProcessIdentifier: Int?) -> DataPa
 struct Response { let ok: Bool; var data: DataPayload? = nil; var error: ErrorPayload? = nil }
 enum RunnerErrorDomain { static let exception = "exception"; static let general = "general" }
 enum RunnerErrorCode { static let objcException = 1; static let commandReturnedNoResponse = 2 }
+enum RunnerEnv { static func isPhysical() -> Bool { false } }
 var activations = 0
 var existenceWaits = 0
 class XCUIApplication {
@@ -115,6 +116,7 @@ class Harness {
   func observedProcessIdentifier(_ target: XCUIApplication) -> Int? { 7 }
   var alertTaps = 0
   func systemAlertTap(label: String?) -> Response { alertTaps += 1; return Response(ok: true) }
+  func physicalCommandRefusal(_ command: Command) -> Response? { nil }
 ${helpers}
 ${safe}
 ${prepare}

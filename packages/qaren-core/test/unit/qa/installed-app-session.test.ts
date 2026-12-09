@@ -747,3 +747,123 @@ test('installed-app start logs while open is pending and stops after admission',
     await session.close();
   }
 });
+
+const iosPhysical = {
+  hardwareUdid: '00008130-0000000000000001',
+  coredeviceId: '11111111-2222-3333-4444-555555555555',
+  tunnelAddress: 'fd00::1',
+  teamId: 'ABCDE12345',
+  runnerBundleId: 'dev.qaren.runner.abcde12345',
+  appPid: 36623,
+};
+
+// A phone has no simctl: the driver check and the host process read fail the test if they run.
+function startPhysical(handler: SnapshotHandler, appId = 'com.example.synthetic') {
+  const plan = '1. Tap "Start"';
+  const request: WireRequest = {
+    runId: 'synthetic-installed-physical',
+    t0: Date.now(),
+    walkBudgetMs: 6000,
+    attachBudgetMs: 2000,
+    plan,
+    prepared: preparePlan(plan, parsePlan(plan).blocks!),
+    platform: 'ios',
+    appId,
+    appRoot: root,
+    runDir: root,
+    lease: 'synthetic-installed-physical:0123456789abcdef0123456789abcdef',
+    target: {
+      deviceId: iosPhysical.hardwareUdid,
+      deviceName: 'Synthetic iPhone',
+      metroPort: 65535,
+      metroUrlForDevice: 'http://127.0.0.1:65535',
+      worktree: root,
+      iosPhysical,
+    },
+    appSource: 'installed',
+  };
+  return openSession(
+    request,
+    () => undefined,
+    () => undefined,
+    () => undefined,
+    new ObservedPrivacy(),
+    undefined,
+    () => undefined,
+    undefined,
+    undefined,
+    () => handler,
+    async () => assert.fail('the simulator driver check ran for a physical iPhone'),
+    async () => assert.fail('the simulator process read ran for a physical iPhone'),
+  );
+}
+
+function physicalHandler(calls: string[], opens: Record<string, unknown>[], pid?: number) {
+  return (async (args: Record<string, unknown>) => {
+    if (args.action === 'snapshot') {
+      calls.push(args.qaReadOnly ? 'proof-read' : `bind:${args.leakRecovery}`);
+      return completeTree(pid);
+    }
+    calls.push(String(args.action));
+    if (args.action === 'open') opens.push(args);
+    return okResult({});
+  }) as unknown as SnapshotHandler;
+}
+
+test('a physical iPhone opens attach-only on the proven process with no simulator reads', async () => {
+  const calls: string[] = [];
+  const opens: Record<string, unknown>[] = [];
+  const session = await startPhysical(physicalHandler(calls, opens, iosPhysical.appPid));
+  try {
+    assert.equal(opens.length, 1);
+    assert.equal(opens[0].attachOnly, true);
+    assert.equal(opens[0].deviceId, iosPhysical.hardwareUdid);
+    assert.deepEqual(opens[0].iosPhysical, iosPhysical);
+    assert.deepEqual(calls, ['open', bindCall, 'proof-read']);
+    const { deps } = session;
+    assert.deepEqual(deps.mediaUnavailable, { reason: 'physical-device' });
+    assert.equal(deps.comparisonScreenshot, undefined);
+    assert.equal(await deps.screenshot('01-line1.png'), undefined);
+    assert.deepEqual(calls, ['open', bindCall, 'proof-read'], 'no screenshot request');
+  } finally {
+    await session.close();
+  }
+});
+
+for (const [name, pid] of [
+  ['another process', 41],
+  ['no process id', undefined],
+] as const)
+  test(`a physical iPhone refuses a first read of ${name} as a runner ownership mismatch`, async () => {
+    const calls: string[] = [];
+    await assert.rejects(
+      startPhysical(physicalHandler(calls, [], pid)),
+      refusal('RUNNER_OWNERSHIP_MISMATCH', /did not read the app process the run proved/),
+    );
+    assert.deepEqual(calls, ['open', bindCall, 'close']);
+  });
+
+test("a physical iPhone refuses to test its own team's runner apps", async () => {
+  for (const appId of [
+    iosPhysical.runnerBundleId,
+    `${iosPhysical.runnerBundleId}.uitests.xctrunner`,
+  ])
+    await assert.rejects(
+      startPhysical(physicalHandler([], []), appId),
+      refusal('CORE_REFUSED', /own runner apps/),
+    );
+});
+
+for (const [code, message] of [
+  ['RUNNER_OWNERSHIP_MISMATCH', /did not read the app process the run proved/],
+  ['IOS_OWNER_PROMPT_PRESENT', /only the iPhone's owner may answer/],
+] as const)
+  test(`a phone runner's ${code} at bind keeps its own code`, async () => {
+    const calls: string[] = [];
+    const handler = (async (args: Record<string, unknown>) => {
+      calls.push(args.action === 'snapshot' ? `bind:${args.leakRecovery}` : String(args.action));
+      return args.action === 'snapshot' ? failResult('private diagnostic', code) : okResult({});
+    }) as unknown as SnapshotHandler;
+    await assert.rejects(startPhysical(handler), refusal(code, message));
+    assert.deepEqual(calls, ['open', bindCall, 'close']);
+  });

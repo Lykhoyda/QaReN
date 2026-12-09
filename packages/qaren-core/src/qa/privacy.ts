@@ -10,6 +10,8 @@ export const WITHHOLD_CAUSES = [
   'code-row',
   'echo',
   'continued-private',
+  // Not a privacy latch: the run's device gives no screenshots in this build.
+  'physical-device',
 ] as const;
 export type WithholdCause = (typeof WITHHOLD_CAUSES)[number];
 export const MEDIA_KINDS = [
