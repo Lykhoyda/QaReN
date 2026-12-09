@@ -64,7 +64,14 @@ import {
 } from './inputs.js';
 import { isAbort, cancellationSignal, withDeadline } from '../domain/cancellation.js';
 import { MIN_SCROLL_BAND_HEIGHT } from '../domain/scroll-gesture.js';
-import { fillLabels, waitAllowanceMs, type Block, type Item, type Target } from './plan.js';
+import {
+  fillLabels,
+  waitAllowanceMs,
+  withoutWaitLimit,
+  type Block,
+  type Item,
+  type Target,
+} from './plan.js';
 import {
   type Element,
   nativeTypeOf,
@@ -687,6 +694,14 @@ function withStepReason(
 }
 
 export { WAIT_BUDGET_MS };
+
+// A Wait's own within limit can be shorter than one screen read or judgment: a deadline failure that would
+// otherwise blame capture health or uncertainty names that limit as the cause.
+function lineLimitNote(item: Item, unfinished: string): string {
+  return item.kind === 'wait' && item.timeoutMs !== undefined
+    ? `; the ${item.timeoutMs / 1000} s within limit on line ${item.line} ended before ${unfinished}; raise or remove that limit if the screen needs longer`
+    : '';
+}
 export const WAIT_POLL_MS = 500;
 export const SCROLL_ATTEMPTS = 6;
 export const SCROLL_NO_VISIBLE_CHANGE =
@@ -4964,7 +4979,7 @@ async function walkBlockScoped(
               failed(
                 item,
                 1,
-                `TARGET_WAIT_TIMEOUT: target was not observed within ${budget}ms; no capture completed before the wait deadline; cause=capture-deadline; elapsed_ms=${Math.round(deps.now() - waitStarted)}; next_action=inspect_capture_health`,
+                `TARGET_WAIT_TIMEOUT: target was not observed within ${budget}ms; no capture completed before the wait deadline; cause=capture-deadline; elapsed_ms=${Math.round(deps.now() - waitStarted)}; next_action=inspect_capture_health${lineLimitNote(item, 'a screen read finished')}`,
                 { elements: [], visibleText: [], front: 'app' },
                 undefined,
               );
@@ -5237,7 +5252,7 @@ async function walkBlockScoped(
                   enrichmentWaitMs: enrichment?.waited ?? 0,
                   requestedPresenceBudgetMs: enrichment?.budget ?? 0,
                   attempt: waitAttempt,
-                }),
+                }) + (expired ? lineLimitNote(item, 'a screen read finished') : ''),
                 observation.screen,
                 undefined,
                 undefined,
@@ -5252,7 +5267,7 @@ async function walkBlockScoped(
               reactOnly ||
               (unchanged
                 ? `"${item.target.quoted}" did not appear within ${budget / 1000}s; the screen did not change across ${absent} observations`
-                : ITEM_DEADLINE_EXCEEDED);
+                : ITEM_DEADLINE_EXCEEDED + lineLimitNote(item, 'the target could be decided'));
             // The wait's deadline has passed; a React-only miss still gets one bounded recovery capture.
             const recovering = await recovery(
               item,
@@ -8110,7 +8125,7 @@ async function walkBlockScoped(
           failed(
             item,
             currentAttempt,
-            `${error.message}${front?.clause ?? (backFront?.kind === 'named' ? backFront.clause : '')}`,
+            `${error.message}${error instanceof EvidenceExpired && error.itemExpired ? lineLimitNote(item, 'the target could be decided') : ''}${front?.clause ?? (backFront?.kind === 'named' ? backFront.clause : '')}`,
             latest,
             shot,
             undefined,
@@ -8309,7 +8324,7 @@ export const HIDDEN_PRESENT_REASON =
 
 // The quote of a plan line written in a presence form, or undefined for every other form.
 function presenceQuote(raw: string): string | undefined {
-  const match = PRESENCE_WAIT.exec(planLineBody(raw).trim());
+  const match = PRESENCE_WAIT.exec(withoutWaitLimit(planLineBody(raw).trim()));
   return match ? (match[1] ?? match[2] ?? match[3] ?? match[4]) : undefined;
 }
 

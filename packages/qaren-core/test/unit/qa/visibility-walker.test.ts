@@ -701,6 +701,25 @@ test('a literal wait over a changing screen stays unsure at its deadline', async
   assert.match(result.failure?.seen ?? '', /VISIBILITY_UNSURE: ITEM_DEADLINE_EXCEEDED/);
 });
 
+test('a literal wait with its own limit over a changing screen names that limit beside the unsure ending', async () => {
+  const screens = Array.from({ length: 3_000 / WAIT_POLL_MS + 2 }, (_, i) =>
+    screen(text(`Loading ${i}`)),
+  );
+  const f = walker(
+    screens,
+    scriptedJudge(() => assert.fail('literal wait is model-free')),
+  );
+  const result = await runPlan(
+    parsePlan('1. Wait for "Absent sentinel" within 3 s').blocks!,
+    f.deps,
+  );
+  assert.equal(result.verdict, 'FAIL');
+  assert.match(
+    result.failure?.seen ?? '',
+    /VISIBILITY_UNSURE: ITEM_DEADLINE_EXCEEDED; the 3 s within limit on line 1 ended before the target could be decided;/,
+  );
+});
+
 test('a literal wait over an unchanged screen still fails as absent when its last capture ends past the deadline', async () => {
   const f = walker(
     [screen(text('Baseline'))],

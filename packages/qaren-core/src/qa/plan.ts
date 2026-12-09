@@ -152,7 +152,7 @@ const SCROLL =
   /^scroll(?:\s+(down|up))?(?:\s+(?:until|till|to)\b\s*(?:you\s+(?:see|reach|find)\s+|(?:see|reach|find)\s+)?(.+))?$/i;
 const WAIT =
   /^wait\s+(?:for|until)\s+(.+?)(?:\s+(?:to\s+)?(?:appears?|is\s+visible|shows?(?:\s+up)?))?$/i;
-const WAIT_WITHIN = /\s+within\s+(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|secs?|seconds?)\.?$/i;
+const WAIT_WITHIN = /\s+within\s+(\d+(?:\.\d{1,3})?)\s*(ms|milliseconds?|s|secs?|seconds?)\.?$/i;
 // A time limit written any other way would otherwise be read as part of the target and ignored.
 const STATED_LIMIT =
   /\b(?:within|in|after|timeout|time\s*out|up\s+to|at\s+most)\s+\d+(?:\.\d+)?\s*(?:ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?)\b/i;
@@ -246,17 +246,24 @@ export function waitAllowanceMs(step: { target: Target; timeoutMs?: number }): n
   );
 }
 
+// A Wait line without its trailing within limit, so a form check reads the same words with or without one.
+export function withoutWaitLimit(text: string): string {
+  const limit = WAIT_WITHIN.exec(text);
+  return limit ? text.slice(0, limit.index) : text;
+}
+
 function parseWait(rest: string): Grammar {
   const limit = WAIT_WITHIN.exec(rest);
-  const wait = WAIT.exec(limit ? rest.slice(0, limit.index) : rest);
+  const wait = WAIT.exec(withoutWaitLimit(rest));
   if (!wait) return null;
   const target = targetFrom(wait[1]);
   if (statesLimit(wait[1])) return { refuse: WAIT_LIMIT_FORM };
   if (!limit) return { kind: 'wait', target };
   const amount = Number(limit[1]);
-  const timeoutMs = /^m/i.test(limit[2]) ? amount : amount * 1000;
+  // At most three decimals: rounding only removes binary floating-point error, such as 8.05 * 1000.
+  const timeoutMs = Math.round(/^m/i.test(limit[2]) ? amount : amount * 1000);
   const most = waitAllowanceMs({ target });
-  if (!Number.isInteger(timeoutMs) || timeoutMs < WAIT_LIMIT_MIN_MS || timeoutMs > most)
+  if (timeoutMs < WAIT_LIMIT_MIN_MS || timeoutMs > most)
     return {
       refuse: `${WAIT_LIMIT_RANGE}, ${most / 1000} s for ${target.quoted === undefined ? 'a described' : 'a quoted'} target`,
     };

@@ -19,6 +19,9 @@ test('a Wait line ending in within N s or N ms carries that limit and keeps its 
     ['Wait until "Welcome" is visible within 1500ms', 1_500],
     ['Wait for "Welcome" to appear within 15s.', 15_000],
     ['Wait for "Welcome" to appear within 1 s', 1_000],
+    ['Wait for "Welcome" to appear within 2.01 s', 2_010],
+    ['Wait for "Welcome" to appear within 8.05 s', 8_050],
+    ['Wait for "Welcome" to appear within 1.001 s', 1_001],
   ];
   for (const [line, timeoutMs] of cases)
     assert.deepEqual(parseStep(line), { kind: 'wait', target: welcome, timeoutMs }, line);
@@ -27,6 +30,13 @@ test('a Wait line ending in within N s or N ms carries that limit and keeps its 
     target: { quoted: undefined, phrase: 'the welcome text' },
     timeoutMs: 40_000,
   });
+  for (const [line, timeoutMs] of [
+    ['Wait for the welcome text to appear within 16.1 s', 16_100],
+    ['Wait for the welcome text to appear within 32.2 s', 32_200],
+  ] as const) {
+    const step = parseStep(line);
+    assert.equal(step && 'kind' in step && step.kind === 'wait' && step.timeoutMs, timeoutMs, line);
+  }
   assert.deepEqual(parseStep('Wait for "Welcome" to appear'), { kind: 'wait', target: welcome });
 });
 
