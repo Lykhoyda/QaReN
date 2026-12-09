@@ -356,7 +356,7 @@ export interface ActResult {
   liveCheck?: LiveCheckReason;
   // The runner's count of taps it sent in one double-tap gesture.
   taps?: 2;
-  // An iOS tap on an app alert: identical stacked alerts bound through, open alerts before and after.
+  // An iOS tap on an app alert: the open app alerts before and after it.
   appAlert?: AppAlertCounts;
 }
 

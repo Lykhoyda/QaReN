@@ -511,7 +511,6 @@ function act(
           tappedLabel?: unknown;
           tappedRect?: unknown;
           taps?: unknown;
-          appAlertTwins?: unknown;
           appAlertsBeforeDispatch?: unknown;
           appAlertsAfterDispatch?: unknown;
         }>(result);
@@ -553,7 +552,6 @@ function act(
         const count = (value: unknown) =>
           Number.isSafeInteger(value) && (value as number) >= 0 ? (value as number) : undefined;
         const appAlert = {
-          twins: count(data?.appAlertTwins),
           before: count(data?.appAlertsBeforeDispatch),
           after: count(data?.appAlertsAfterDispatch),
         };

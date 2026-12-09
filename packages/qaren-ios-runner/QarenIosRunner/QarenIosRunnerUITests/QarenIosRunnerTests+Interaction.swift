@@ -696,7 +696,7 @@ extension QarenIosRunnerTests {
   // Several live matches of a target inside an app alert are one per identical stacked alert;
   // the sole hittable one is the front alert's. nil leaves the matches ambiguous.
   private func frontAppAlertTwin(predicate: NSPredicate, type: String, index: Int, app: XCUIApplication) -> XCUIElement? {
-    guard retainedInsideAppAlert(index), let twins = liveAppAlertTwins(app: app) else { return nil }
+    guard let twins = liveAppAlertTwins(app: app) else { return nil }
     var matches: [XCUIElement] = []
     var live: [AppAlertFront.LiveMatch] = []
     let exception = RunnerObjCExceptionCatcher.catchException({
