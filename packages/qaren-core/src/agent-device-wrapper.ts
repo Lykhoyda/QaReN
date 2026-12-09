@@ -1122,6 +1122,12 @@ function isHealthMiss(probe: FastRunnerLivenessDetail): boolean {
   );
 }
 
+// Value-free: liveness, stale reason and health detail only.
+function describeReadiness(probe: FastRunnerLivenessDetail): string {
+  const why = [probe.staleReason, probe.healthDetail].filter((part) => part !== undefined);
+  return why.length > 0 ? `${probe.liveness} (${why.join(', ')})` : probe.liveness;
+}
+
 function describeHealthMiss(miss: HealthMiss): string {
   return `it reported ready, then did not answer its health check (${miss.detail ?? 'other'}) for ${seconds(miss.waitedMs)} s`;
 }
@@ -1144,7 +1150,11 @@ async function settleRunnerHealth(
   }
   const waitedMs = now() - from;
   if (!isHealthMiss(after)) {
-    console.error(`Fast runner answered its health check ${seconds(waitedMs)} s after a miss`);
+    console.error(
+      after.liveness === 'alive'
+        ? `Fast runner answered its health check ${seconds(waitedMs)} s after a miss`
+        : `Fast runner readiness read ${describeReadiness(after)} ${seconds(waitedMs)} s after a health miss`,
+    );
     return { after };
   }
   return { after, miss: { detail: after.healthDetail ?? first.healthDetail, waitedMs } };
@@ -1482,11 +1492,14 @@ export async function ensureRunnerForCommand(
       message: runnerStartRefusal(undefined, undefined, firstStartRetried, unsettledMs, health),
       ...(unsettledMs !== undefined ? { settled: false as const } : {}),
     };
+  console.error(
+    `Fast runner not ready after auto-spawn: readiness read ${describeReadiness(after)}`,
+  );
   return {
     ok: false,
     message:
-      `qaren-ios-runner did not become ready after auto-spawn${firstStartRetried ? ' (one internal retry included)' : ''}. ` +
-      'Re-run.',
+      `qaren-ios-runner did not become ready after auto-spawn${firstStartRetried ? ' (one internal retry included)' : ''}; ` +
+      `its readiness read ${describeReadiness(after)}. Re-run.`,
     ...(unsettledMs !== undefined ? { settled: false as const } : {}),
   };
 }

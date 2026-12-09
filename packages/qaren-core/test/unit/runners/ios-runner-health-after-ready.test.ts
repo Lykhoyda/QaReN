@@ -150,6 +150,7 @@ test('H6 a 4xx answer is another credential and is neither waited out nor restar
   const { deps, events } = fixture([[forbidden]]);
   const result = await ensureRunnerForCommand('SIM-UDID', 'com.example.app', deps);
   assert.ok(!result.ok);
+  assert.match(result.message, /its readiness read stale \(health, http-4xx\)\. Re-run\.$/);
   assert.deepEqual(
     events.filter((e) => !e.startsWith('probe')),
     ['ensure'],
@@ -160,9 +161,27 @@ test('H7 a runner this call did not launch is not waited out or stopped', async 
   const { deps, events } = fixture([[MISS]], { launches: false });
   const result = await ensureRunnerForCommand('SIM-UDID', 'com.example.app', deps);
   assert.ok(!result.ok);
+  assert.match(result.message, /its readiness read stale \(health, abort\)\. Re-run\.$/);
   assert.deepEqual(
     events.filter((e) => !e.startsWith('probe')),
     ['ensure'],
+  );
+});
+
+test('H10 a runner that dies during the settle is restarted once and never logged as answering', async (t) => {
+  const logged = t.mock.method(console, 'error', () => {});
+  const { deps, events } = fixture([[MISS, DEAD], [ALIVE]]);
+  const result = await ensureRunnerForCommand('SIM-UDID', 'com.example.app', deps);
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(
+    events.filter((e) => !e.startsWith('probe')),
+    ['ensure', 'awaitSpawnExit', 'ensure'],
+  );
+  const lines = logged.mock.calls.map((call) => String(call.arguments[0]));
+  assert.ok(!lines.some((line) => /answered its health check/.test(line)), lines.join('\n'));
+  assert.ok(
+    lines.some((line) => /readiness read dead .* after a health miss/.test(line)),
+    lines.join('\n'),
   );
 });
 

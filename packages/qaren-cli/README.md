@@ -4738,13 +4738,17 @@ before the deadline) and starts the runner once more. When a second start does n
 budget after a missed window, the start in progress keeps waiting until the
 deadline instead. A start whose `xcodebuild` ends by itself keeps its one retry
 while a whole window remains, and its stage facts when a window had already passed. QaReN
-never starts a second driver while the first is alive, never sends `SIGKILL` and
-never signals the XCTest helpers; at the attach deadline the existing cancellation
-still sends the driver `SIGTERM`. A runner that reports ready and then does not answer its
-`/health` request (a timeout, refused or reset connection, a 5xx or a wedged reply)
-is asked again every half second for up to 10 seconds, never past the start's deadline. One that
-answers is used as it is; one that still does not answer is stopped the way QaReN stops
-any stale runner of its own, and the start counts as a missed window: QaReN starts it once
+never starts a second driver while the first is alive, and while a start is still
+waiting for readiness it never sends `SIGKILL` and never signals the XCTest helpers; at
+the attach deadline the existing cancellation still sends the driver `SIGTERM`. A runner
+that reports ready and then does not answer its `/health` request (a timeout after
+2 seconds, a refused or reset connection, a 5xx or a wedged reply) is asked again half a
+second after each miss, for up to 10 seconds from the first miss and never past the
+start's deadline; a request already sent may end up to 2 seconds after that bound. One
+that answers is used as it is. One that still does not answer is past readiness, so QaReN
+stops it the way it stops any stale runner of its own: an authenticated shutdown request
+with up to 3 seconds to exit, then `SIGTERM` to the driver's process group and `SIGKILL` after 500 ms if the group
+remains. The start then counts as a missed window: QaReN starts it once
 more when the rule above leaves time, and settles that start the same way. A `4xx` reply
 belongs to another credential and is never waited out or restarted, and QaReN only waits
 out or stops a runner its own start launched. A start that is still not ready refuses the run
