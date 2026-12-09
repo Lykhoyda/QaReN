@@ -4798,16 +4798,18 @@ value before running qaren; qaren reads no `.env` file, reference or secret stor
 Inputs are SECRET unless their named Fill explicitly opts in to TEST-PII with
 `(test-pii)` (or the older spelling `(non-secret)`), for example
 `Fill "email-field" with input TEST_EMAIL (test-pii)` for a staging test account; `(secret)`
-states the default. A secure field or a field whose check subject cannot be read safely
-promotes its runtime input to SECRET whatever the plan says; literal plan text is PUBLIC.
+states the default. A secure field, including a hidden one the app reports secure while
+typing, promotes its runtime input to SECRET whatever the plan says; a field whose check
+subject cannot be read safely promotes only an input that is not TEST-PII. Literal plan text
+is PUBLIC.
 A SECRET value is never read back to the host: for a controlled non-secure field,
 the app compares it in place, and a mismatch records only value-free `entryMismatch` facts
 (`len`, `exp`, `prefix`, `suffix`, `caseEq`) on the ledger row. Secure fields retain the
 [focused-fill verification limits](#fill-verification-and-keyboard-fallback).
 A TEST-PII value uses ordinary in-memory readback on a readable, non-secure field unless
 it collides with a SECRET value. A native label classified as possibly containing the
-field's value does not alone promote an explicitly opted-in TEST-PII Fill to SECRET;
-label masking and media withholding still apply.
+field's value, or a field QaReN cannot read back, does not alone promote an explicitly
+opted-in TEST-PII Fill to SECRET; label masking and strict media withholding still apply.
 The tier also relaxes execution hash and echo checks: pure fixture labels, identifiers
 and types retain their original hash operands, even at the filled field, and a redundant expected-echo declaration
 does not mask them to a constant. SECRET matches win on equal or overlapping values; a
@@ -7240,7 +7242,7 @@ video: non-strict
 ```
 
 - `strict`: privacy mode; today's privacy checks apply; clean walks can publish.
-- `non-strict`: use only when the app shows test data. Non-SECRET observations, literal fills and TEST-PII inputs can publish video and screenshots. Detected SECRET causes still withhold them: secure fields (including empty fields), fills into unreadable fields, concealed fills of protected values, code rows and echoes attributable to protected values. A readable, non-secure field whose native label may contain its value does not alone veto a PUBLIC or TEST-PII fill. A run holding SECRET runtime inputs also withholds video and screenshots, even if they are unused.
+- `non-strict`: use only when the app shows test data. Non-SECRET observations, literal fills and TEST-PII inputs can publish video and screenshots. Detected SECRET causes still withhold them: secure fields (including empty fields), SECRET or literal fills into unreadable fields, concealed fills of protected values, code rows and echoes attributable to protected values. A TEST-PII Fill that cannot be read back is not protected unless its field is secure or its value collides with a SECRET value. A readable, non-secure field whose native label may contain its value does not alone veto a PUBLIC or TEST-PII fill. A run holding SECRET runtime inputs also withholds video and screenshots, even if they are unused.
 - Absent: dev mode, the default: non-strict rules apply, recorded as default-non-strict in the receipt, ledger.json and pr.json; doctor warns so the choice is visible. Runs recorded by earlier versions without a declaration keep their recorded undeclared policy and strict rules when published later. Any other value, including null, refuses SCENARIO_INVALID.
 
 The run receipt and local report name the selected config using the existing local redaction: its app-relative path for files inside the invoking project, or its filename for external configs, with private values redacted. The PR comment names the policy and refers to the selected app config. The optional proof section uses the same fixed reference when it gives legacy policy guidance. Both public bodies omit the config path. Policy and eligibility are persisted with the run; `qaren publish` never re-reads the current app config. A missing or unknown eligibility verdict still withholds video. Saved-block publication retains strict rules; temporary tap-comparison screenshots follow the selected mode.
