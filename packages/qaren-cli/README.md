@@ -2904,7 +2904,7 @@ Literal checks, quoted text waits, quoted scroll-until-text and replay text wait
 share [`literalEvidence`](../qaren-core/src/qa/evidence.ts): a trusted visible
 occurrence passes; otherwise matching unresolved text is unsure; otherwise
 complete native coverage proves failure. The text compared is the accessibility
-text the app exposes (labels, values and merged labels), never the drawn letters:
+text the app exposes (labels, input field values and merged labels), never the drawn letters:
 truncated ("Nummer ei…") or clipped ("Num") text still passes, so check
 truncation in the step screenshot. Literal checks match substrings;
 text targets match the whole contribution, with an additional
