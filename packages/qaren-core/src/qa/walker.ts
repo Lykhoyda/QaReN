@@ -2,6 +2,7 @@ import { DISPATCH_ACTIONS, DISPATCH_RESULT_CODES } from './diagnostics.js';
 import {
   appAlertAnswer,
   appAlertPressOutcome,
+  sameFrontAppAlert,
   soleAlertAction,
   type AppAlertCounts,
   type AppAlertFacts,
@@ -7485,7 +7486,9 @@ async function walkBlockScoped(
                             : []),
                           ...(remaining > 0
                             ? [
-                                `the alert closed; ${remaining} identical alert${remaining === 1 ? '' : 's'} remain${remaining === 1 ? 's' : ''} in front`,
+                                sameFrontAppAlert(before.screen, after.screen)
+                                  ? `the alert closed; ${remaining} identical alert${remaining === 1 ? '' : 's'} remain${remaining === 1 ? 's' : ''} in front`
+                                  : `the alert closed; ${remaining} app alert${remaining === 1 ? '' : 's'} remain${remaining === 1 ? 's' : ''} open`,
                               ]
                             : []),
                         ].join('; '),

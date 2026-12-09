@@ -886,11 +886,15 @@ capture lists after it, such as a bottom sheet.
 
 A Tap on the only button of an app alert, such as the OK of a React Native
 `Alert.alert` error, is sent only when the runner's live read proves that
-button hittable, and passes only when exactly that alert closed with the app
-still in front. When an app shows the same alert more than once, the alerts
-stack and only the front one can be answered: the runner binds the Tap to the
-front alert's button, and the line passes with the reason `the alert closed;
-N identical alert(s) remain in front`. Write one Tap per alert; a forgotten
+button hittable, and passes only when exactly that alert closed. The runner
+counts the open app alerts before the tap and again at the first drop after
+it, so a drop of one passes even when the alert's button opens a system
+permission prompt or a different alert; without those counts the line passes
+only when no app alert is left on the app's screen. When an app shows the same
+alert more than once, the alerts stack and only the front one can be answered:
+the runner binds the Tap to the front alert's button, and the line passes with
+the reason `the alert closed; N identical alert(s) remain in front`, or `N app
+alert(s) remain open` when the alert now in front differs. Write one Tap per alert; a forgotten
 second Tap fails on the next Wait, naming the alert. A Tap after which as many
 alerts are open as before, or after which more than one closed, fails with
 subreason `app-alert-not-closed` and is never sent again. A Tap on a button of

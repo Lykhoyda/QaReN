@@ -275,6 +275,32 @@ for (const [line, action] of [
   });
 }
 
+test('Tap "OK" whose alert opens a system permission prompt passes on the proven count drop', async () => {
+  const { f } = iosWalk(sheet(ok), systemDialog(), { before: 1, after: 0 });
+  const outcome = await walkBlock(plan('1. Tap "OK"'), f.deps);
+  assert.deepEqual(f.actions, ['press @b0']);
+  const row = outcome.rows.find((r) => r.line === 1);
+  assert.equal(row?.outcome, 'pass');
+  assert.notEqual(row?.unverifiedPress, true);
+});
+
+const followUp = { title: 'Saved', buttons: ['Done'] };
+
+test('Tap "OK" whose alert is followed by a different alert passes on the proven count drop', async () => {
+  const { f } = iosWalk(sheet(ok), sheet(followUp), { before: 1, after: 0 });
+  const outcome = await walkBlock(plan('1. Tap "OK"'), f.deps);
+  assert.deepEqual(f.actions, ['press @b0']);
+  assert.equal(outcome.rows.find((r) => r.line === 1)?.outcome, 'pass');
+});
+
+test('the remaining-alerts note says identical only when the alert left in front matches the pressed one', async () => {
+  const { f } = iosWalk(sheet(ok), sheet(followUp), { before: 2, after: 1 });
+  const outcome = await walkBlock(plan('1. Tap "OK"'), f.deps);
+  const reason = [outcome.rows.find((r) => r.line === 1)?.reason ?? ''].flat().join('');
+  assert.match(reason, /the alert closed; 1 app alert remains open/);
+  assert.doesNotMatch(reason, /identical/);
+});
+
 test('a system dialog is never an app alert in front, so a Wait miss is not named after one', () => {
   assert.equal(appAlertInFront(systemDialog()), false);
   assert.equal(appAlertInFront(sheet(ok)), true);

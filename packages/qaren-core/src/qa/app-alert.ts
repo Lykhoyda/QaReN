@@ -95,21 +95,29 @@ export function appAlertAnswer(
   return { action };
 }
 
+// Whether the app alert in front on `after` reads the same as the one in front on `before`.
+export function sameFrontAppAlert(before: Screen, after: Screen): boolean {
+  const pressed = frontAppAlert(before);
+  const front = frontAppAlert(after);
+  return typeof pressed === 'object' && typeof front === 'object' && sameAlert(pressed, front);
+}
+
 // Whether a press on an app alert's action closed exactly that alert. Equal depth is never closed, so
 // an identical alert taking the pressed one's place cannot pass by resemblance; any other drop is unknown.
+// The runner reads its count at the first drop after the tap, so a drop of one proves the pressed alert
+// closed whatever came to the front afterwards, such as a system prompt or a follow-up alert.
 export function appAlertPressOutcome(
   after: Screen,
   counts: AppAlertCounts | undefined,
 ): { outcome: 'closed' | 'still-open' | 'unknown'; remaining?: number } {
-  if (after.front !== 'app') return { outcome: 'unknown' };
-  const open = frontAppAlert(after) !== undefined;
   if (counts?.before !== undefined && counts.after !== undefined) {
     if (counts.after === counts.before) return { outcome: 'still-open' };
     if (counts.after !== counts.before - 1) return { outcome: 'unknown' };
-    // A later read that still shows an alert after the last one closed saw a new alert.
-    if (counts.after === 0 && open) return { outcome: 'unknown' };
     return { outcome: 'closed', remaining: counts.after };
   }
-  // Without the runner's counts only an empty screen proves the one alert closed.
-  return open ? { outcome: 'unknown' } : { outcome: 'closed', remaining: 0 };
+  // Without the runner's counts only an empty app screen proves the one alert closed.
+  if (after.front !== 'app') return { outcome: 'unknown' };
+  return frontAppAlert(after) !== undefined
+    ? { outcome: 'unknown' }
+    : { outcome: 'closed', remaining: 0 };
 }
