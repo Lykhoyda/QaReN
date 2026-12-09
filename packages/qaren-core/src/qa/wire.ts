@@ -74,6 +74,7 @@ export interface WireRequest {
   lease: string;
   target: WireTarget;
   videoPolicy?: 'strict' | 'non-strict' | 'undeclared';
+  playProtectAutoDecline?: boolean;
   loginBlock?: string;
   loginMarker?: LoginMarker;
   loginSnapshot?: { slug: string; content: string | null };
@@ -277,6 +278,7 @@ export function parsePublicRequest(line: string): WireRequest {
     (p.loginMarker !== undefined && !validMarker(p.loginMarker)) ||
     (p.videoPolicy !== undefined &&
       !['strict', 'non-strict', 'undeclared'].includes(p.videoPolicy)) ||
+    (p.playProtectAutoDecline !== undefined && typeof p.playProtectAutoDecline !== 'boolean') ||
     (p.appSource !== undefined && p.appSource !== 'installed');
   if (bad) throw new WireError('the request payload is missing required fields');
   if (p.runId !== envelope.runId) throw new WireError('the request payload names another run');
@@ -301,6 +303,7 @@ export function parsePublicRequest(line: string): WireRequest {
     'lease',
     'target',
     'videoPolicy',
+    'playProtectAutoDecline',
     'loginBlock',
     'loginMarker',
     'loginSnapshot',

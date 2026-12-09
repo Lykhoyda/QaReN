@@ -1223,7 +1223,7 @@ On a device with Google Play, Android hands every `adb install` to Google Play
 Protect's verifier and `adb install` waits for its answer. When Play Protect
 asks to send an app for a security check while QaReN installs its runner (on a
 phone this happens on the first run, and again after a run that did not keep the
-runner pair), QaReN answers the prompt itself. It reads only the focused window over adb;
+runner pair), QaReN answers the prompt itself by default. It reads only the focused window over adb;
 when that window is the Play Store's `PlayProtectDialogsActivity`, it reads the
 prompt's controls with `uiautomator dump` and presses "Don't send" once, only
 when exactly one control carries that label and a send control sits beside it.
@@ -1244,6 +1244,11 @@ prompt) while it holds the runner install stops that install at once and refuses
 detail, instead of running out the attach deadline as `CDP_NOT_CONNECTED`. The
 install guard leaves a prompt that holds no install in front and logs
 `play-protect: left prompt`. Only the English labels are recognised.
+
+With [auto-decline disabled](#android-play-protect-recovery), QaReN does not
+read or press the prompt's controls. A runner install waits for the operator
+within its existing deadline. If the prompt still holds the failed install,
+QaReN reports `DEVICE_UNAVAILABLE` with `subreason: play-protect-prompt`.
 
 Plans contain a `## QA` section, named `###` blocks, numbered actions and
 `✓` checks. See the executable
@@ -2028,7 +2033,7 @@ sent nothing is sent once more.
 
 When Google Play Protect's optional prompt to send an app for a security check
 (the Play Store's `PlayProtectDialogsActivity` with one "Don't send" control
-and a separate send control) covers a running walk, QaReN answers it
+and a separate send control) covers a running walk, QaReN by default answers it
 "Don't send" once through its runner's own accessibility action, never a
 coordinate, then reads the focused window again. A step that had sent nothing
 is read and sent once more; a step that may have been sent is never sent again
@@ -2042,6 +2047,32 @@ during the app's opening, before its launch: when the app is in front again the
 launch is skipped, and when the device's exact home activity is in front QaReN
 launches the app once; anything else refuses with nothing launched. Scan requests, blocked installs,
 harmful-app warnings, verification and settings screens are never touched.
+
+To handle these prompts yourself, set this in `.qaren/config.yaml`:
+
+```yaml
+android:
+  playProtectAutoDecline: false
+```
+
+Omit `playProtectAutoDecline` or set it to `true` to keep automatic handling.
+`null` and other non-boolean values refuse as `SCENARIO_INVALID`. With `false`,
+QaReN leaves the prompt untouched. A prompt in front at opening or before a step
+can send input produces a refusal; when a step might already have sent input,
+QaReN keeps `ACTION_OUTCOME_UNCERTAIN` and does not replay the step.
+
+Android `check` and `pr` put `play_protect` in `run.json` and the JSON receipt;
+`qaren status` shows the saved value. The field includes whether a prompt was
+seen, counts for observations, presses and confirmed declines, and an outcome
+for each recorded window (up to eight) in `install`, `open` or `mid_walk`.
+It distinguishes `none`, `declined`, `cleared` without a press,
+`left_to_operator`, and `unresolved`. A stop before Core reports `not_reached`
+once the config is valid. An interrupted or missing Core result without
+accounting reports `unresolved` with `core_interrupted` or `core_result_missing`,
+respectively. The field contains no prompt text, screenshots, package IDs or
+input values, so it remains available on secret-input runs. `qaren check`
+also prints a short `play protect:` summary on stderr, for example
+`play protect: 1 shown, 1 declined (install: 1 declined)`.
 
 If the pixel baseline detects a moved Tap target before dispatch, QaReN reads
 the focused window and uses this recovery only for the optional prompt. Once

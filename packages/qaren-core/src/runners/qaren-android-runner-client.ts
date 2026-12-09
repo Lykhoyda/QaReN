@@ -102,11 +102,14 @@ import { readProcessBirth } from '../lifecycle/process-birth.js';
 import { openAuthorityStore } from '../util/sqlite-store.js';
 import {
   ANDROID_RUNNER_ARTIFACT_UNAVAILABLE,
+  failureText,
   resolveAndroidInstallAction,
+  runnerInstallBlock,
   type AndroidRunnerBuildIdentity,
+  type RunnerInstallBlock,
 } from '../domain/android-runner-build.js';
-export { resolveAndroidInstallAction } from '../domain/android-runner-build.js';
-export type { AndroidInstallAction } from '../domain/android-runner-build.js';
+export { resolveAndroidInstallAction, runnerInstallBlock } from '../domain/android-runner-build.js';
+export type { AndroidInstallAction, RunnerInstallBlock } from '../domain/android-runner-build.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -561,28 +564,9 @@ async function installedAndroidApkHash(
 
 const RUNNER_PACKAGES = [ANDROID_RUNNER_APP, ANDROID_RUNNER_TEST] as const;
 
-export type RunnerInstallBlock = 'signature' | 'downgrade';
-
-/** The install refusals a copy of the runner apps from another signer, or a newer one, causes. */
-export function runnerInstallBlock(text: string): RunnerInstallBlock | undefined {
-  if (text.includes('INSTALL_FAILED_UPDATE_INCOMPATIBLE')) return 'signature';
-  if (text.includes('INSTALL_FAILED_VERSION_DOWNGRADE')) return 'downgrade';
-  return undefined;
-}
-
-// adb may print its reason on stdout, which a failed command's message does not include.
-function adbFailureText(error: unknown): string {
-  const failure = error as { stdout?: unknown; stderr?: unknown } | undefined;
-  return [failure?.stdout, failure?.stderr, errMessage(error)]
-    .filter((part) => typeof part === 'string' || Buffer.isBuffer(part))
-    .map(String)
-    .join('\n');
-}
-
 function adbReason(error: unknown): string {
   return (
-    /\b(?:INSTALL|DELETE)_FAILED_[A-Z_]+[^\n\]]*/.exec(adbFailureText(error))?.[0] ??
-    errMessage(error)
+    /\b(?:INSTALL|DELETE)_FAILED_[A-Z_]+[^\n\]]*/.exec(failureText(error))?.[0] ?? errMessage(error)
   );
 }
 
@@ -707,8 +691,8 @@ async function ensureAndroidRunnerInstalled(
     if (isAbort(error)) throw error;
     // adb/pm unavailable → treat as not registered; the install/adb step below surfaces the real error.
   }
-  // Android holds each install below until a Play Protect prompt is answered; QaReN's runner cannot
-  // read the screen until it is installed, so this guard answers "Don't send" from adb.
+  // The runner cannot read the screen while a Play Protect prompt holds its install. The guard
+  // uses adb to watch focus and only answers the prompt if auto-decline is enabled.
   const playProtect = deviceId ? new PlayProtectGuard(deviceId) : undefined;
   await playProtect?.check(opts.signal);
   return withAndroidRunnerApkLock(
@@ -788,7 +772,7 @@ async function ensureAndroidRunnerInstalled(
       } catch (err) {
         throwIfCancelled(opts.signal);
         if (isAbort(err) || err instanceof PlayProtectPromptError) throw err;
-        const block = runnerInstallBlock(adbFailureText(err));
+        const block = runnerInstallBlock(failureText(err));
         if (!block || !deviceId) {
           throw new Error(
             `qaren-android-runner APK install failed (adb install -r). Is the emulator/device online? ` +

@@ -7,6 +7,7 @@ import {
   withCancellation,
 } from '../domain/cancellation.js';
 import { QaDispatchError, type QaDispatchContext } from '../domain/qa-dispatch.js';
+import { setPlayProtectPhase } from '../domain/play-protect-prompt.js';
 import type { TimingContext } from '../qa/timing.js';
 import { admitAndroidOpen, type AndroidOpenAdmission } from '../qa/android-front.js';
 import type { AndroidFrontHold } from '../qa/walker.js';
@@ -486,6 +487,7 @@ export function createDeviceSnapshotHandler(
           // GH #418: open may invalidate stale runner APKs + Gradle-rebuild.
           await startAndroidRunnerFn(deviceId, appId);
           upgradeNote = consumePendingAndroidUpgradeNote();
+          setPlayProtectPhase('open');
           const sendLaunch = async (): Promise<void> => {
             try {
               await interruptible(() => launchAndroidApp(deviceId, appId));
@@ -496,7 +498,8 @@ export function createDeviceSnapshotHandler(
               );
             }
           };
-          // A QA walk's open: one decline of the optional Play Protect prompt before the launch.
+          // Check before launch so an optional Play Protect prompt can be declined once, or left
+          // in front for the operator when auto-decline is disabled.
           const walkOpen = args.openDeadline !== undefined && !args.attachOnly;
           let launch: 'sent' | 'skipped' | undefined;
           if (walkOpen) {

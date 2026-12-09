@@ -751,7 +751,7 @@ fn a_misplaced_attach_limit_fails_before_the_node_check_and_the_receipt_states_t
         assert_eq!(receipt.result, ReceiptResult::Failed);
         assert_eq!(receipt.phase, "config");
         assert_eq!(receipt.run_id, "none");
-        let fix = "in the config file, correct what the detail identifies; this qaren reads, at the top level: appId, video, packageManager, registryAuthEnv, metroPort, ios, android, nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, depsCache, build, deadlines; under `ios:`: deviceType, runtime, build; under `ios:` then `build:`: workspace, scheme; under `android:`: avd; under `loginMarker:`: id, text; under `build:`: jobs, priority, arch; under `deadlines:`: install_deps_seconds, build_seconds, device_boot_seconds, manifest_warmup_seconds, attach_seconds; then run the same command again";
+        let fix = "in the config file, correct what the detail identifies; this qaren reads, at the top level: appId, video, packageManager, registryAuthEnv, metroPort, ios, android, nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, depsCache, build, deadlines; under `ios:`: deviceType, runtime, build; under `ios:` then `build:`: workspace, scheme; under `android:`: avd, playProtectAutoDecline; under `loginMarker:`: id, text; under `build:`: jobs, priority, arch; under `deadlines:`: install_deps_seconds, build_seconds, device_boot_seconds, manifest_warmup_seconds, attach_seconds; then run the same command again";
         assert_eq!(receipt.next_action, fix);
         let failure = receipt.failure.clone().unwrap();
         assert_eq!(failure.code, FailureCode::ScenarioInvalid);
@@ -5998,9 +5998,13 @@ fn script_android_walk(mock: &mut MockRunner) {
 }
 
 fn script_android_walk_result(mock: &mut MockRunner, stdout: &str, exit: i32) {
+    script_android_walk_exit(mock, stdout, Some(exit));
+}
+
+fn script_android_walk_exit(mock: &mut MockRunner, stdout: &str, exit: Option<i32>) {
     mock.expect_run("ls-files", CmdOutput::success(""));
     script_drift_status(mock);
-    mock.expect_spawn_piped("walk.js", 9000, stdout, Some(exit));
+    mock.expect_spawn_piped("walk.js", 9000, stdout, exit);
     script_core_identity(mock);
     script_drift_status(mock);
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", "b".repeat(40))));
@@ -19231,4 +19235,169 @@ fn remove_runner_keeps_its_claim_and_lease_while_a_runner_app_remains_and_cleanu
     assert!(!claim.exists() && !lease.exists());
     assert_only_the_runner_pair_was_addressed(&again);
     assert_eq!(again.remaining(), 0);
+}
+
+#[test]
+fn play_protect_receipt_and_status_distinguish_no_prompt_decline_timeout_and_crash() {
+    use serde_json::{json, Value};
+    for (status, reason, exit) in [
+        ("none", Value::Null, Some(0)),
+        ("declined", Value::Null, Some(0)),
+        ("unresolved", json!("core_interrupted"), None),
+        ("unresolved", json!("core_result_missing"), Some(1)),
+    ] {
+        let (mut req, mut mock, _repo) = android_reuse_check();
+        if exit.is_none() {
+            req.budgets.walk_seconds = 1;
+        }
+        script_android_reuse_launch(&mut mock, 0);
+        script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
+        let declined = status == "declined";
+        let outcomes = if declined {
+            json!([{"phase": "mid_walk", "outcome": "declined", "pressed": true, "declined": true}])
+        } else {
+            json!([])
+        };
+        if exit == Some(0) {
+            let count = u32::from(declined);
+            let wire = json!({
+                "autoDecline": true, "status": status, "promptShown": declined, "shown": count,
+                "pressed": count, "declined": count, "leftToOperator": 0, "unresolved": 0, "outcomes": outcomes
+            });
+            let stdout = pass_stdout().replace(
+                r#""recoveries":0}"#,
+                &format!(r#""recoveries":0,"playProtect":{wire}}}"#),
+            );
+            script_android_walk_result(&mut mock, &stdout, 0);
+        } else {
+            let stdout = format!("{}\n", envelope(2, "admitted", "{}"));
+            script_android_walk_exit(&mut mock, &stdout, exit);
+        }
+        script_borrowed_release(&mut mock, false);
+        let receipt = run(&mut mock, &req);
+        assert_eq!(mock.remaining(), 0, "{status}: {:?}", receipt.failure);
+        assert_eq!(core_request_payload(&mock)["playProtectAutoDecline"], true);
+        let stdout: Value = serde_json::from_str(&receipt.to_json()).unwrap();
+        let record: Value = serde_json::from_slice(
+            &std::fs::read(RunRecord::path(&req.runs_root, &receipt.run_id)).unwrap(),
+        )
+        .unwrap();
+        let receipt_status = qaren::commands::status::status(
+            &mut MockRunner::new(),
+            &req.runs_root,
+            &receipt.run_id,
+        );
+        let projected: Value = serde_json::from_str(&receipt_status.to_json()).unwrap();
+        let summary = &stdout["play_protect"];
+        assert_eq!(summary["status"], status, "{:?}", receipt.failure);
+        assert_eq!(summary["reason"], reason);
+        assert_eq!(summary["outcomes"], outcomes);
+        assert_eq!(record["play_protect"], *summary);
+        assert_eq!(projected["play_protect"], *summary);
+        assert_eq!(receipt.cleanup["device_lease"], "removed");
+    }
+}
+
+#[test]
+fn play_protect_not_reached_requires_a_parsed_android_config() {
+    use serde_json::{json, Value};
+    for (platform, value, expected) in [
+        (Platform::Android, "null", Value::Null),
+        (Platform::Ios, "false", Value::Null),
+        (
+            Platform::Android,
+            "false",
+            json!({
+                "auto_decline": false, "status": "not_reached", "prompt_shown": false,
+                "shown": 0, "pressed": 0, "declined": 0, "left_to_operator": 0, "unresolved": 0,
+                "outcomes": []
+            }),
+        ),
+    ] {
+        let (repo, app) = app_repo();
+        let mut req = android_request(&repo, &app);
+        req.platform = platform;
+        req.plan_file = app.join("missing-plan.md");
+        let yaml = std::fs::read_to_string(&req.config_path).unwrap();
+        std::fs::write(
+            &req.config_path,
+            format!("{yaml}android:\n  playProtectAutoDecline: {value}\n"),
+        )
+        .unwrap();
+        let mut mock = MockRunner::new();
+        if value != "null" {
+            mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
+        }
+        let receipt = run(&mut mock, &req);
+        assert_eq!(receipt.run_id, "none");
+        assert_eq!(mock.remaining(), 0);
+        let json: Value = serde_json::from_str(&receipt.to_json()).unwrap();
+        assert_eq!(json["play_protect"], expected, "{:?}", receipt.failure);
+    }
+}
+
+#[test]
+fn play_protect_opt_out_keeps_guidance_and_closed_evidence_on_a_secret_run() {
+    let (repo, app) = app_repo();
+    seed_cached_apk(&repo, &app);
+    let req = android_request(&repo, &app);
+    std::fs::write(&req.plan_file, "1. Fill \"password\" with input PASSWORD\n").unwrap();
+    let yaml = std::fs::read_to_string(&req.config_path).unwrap();
+    std::fs::write(
+        &req.config_path,
+        format!("{yaml}android:\n  playProtectAutoDecline: false\n"),
+    )
+    .unwrap();
+    let mut mock = android_mock();
+    script_android_preflight_requiring(
+        &mut mock,
+        &repo,
+        ONE_EMULATOR,
+        EMULATOR,
+        &["PASSWORD"],
+        &[],
+    );
+    mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
+    mock.expect_run("ls-files", CmdOutput::success(""));
+    let wire = serde_json::json!({
+        "verdict": "REFUSED", "code": "ANDROID_PLAY_PROTECT_PROMPT", "message": "auto-decline: disabled",
+        "playProtect": {
+            "autoDecline": false, "status": "left_to_operator", "promptShown": true, "shown": 1,
+            "pressed": 0, "declined": 0, "leftToOperator": 1, "unresolved": 0,
+            "outcomes": [{"phase": "install", "outcome": "left_to_operator", "pressed": false,
+                "declined": false, "reason": "auto_decline_disabled"}]
+        }
+    });
+    script_android_launch_refused(&mut mock, &wire);
+    let inputs = std::sync::Arc::new(qaren::redact::InputValues::from_entries([
+        ("QAREN_INPUT_PASSWORD".into(), "fixture password 83".into()),
+        ("QAREN_INPUT_REASON".into(), "auto-decline: disabled".into()),
+        ("QAREN_INPUT_UNUSED".into(), "left_to_operator".into()),
+    ]));
+    let (receipt, stdout) = qaren::redact::with_input_scope(inputs, || {
+        let receipt = run(&mut mock, &req);
+        let stdout = receipt.to_json();
+        (receipt, stdout)
+    });
+    assert_eq!(mock.remaining(), 0, "{:?}", receipt.failure);
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    assert!(receipt
+        .next_action
+        .starts_with("Auto-decline is disabled. Resolve the Google Play Protect prompt"));
+    assert!(!stdout.contains("auto-decline: disabled"));
+    assert!(!stdout.contains("fixture password 83"));
+    assert_eq!(core_request_payload(&mock)["playProtectAutoDecline"], false);
+    let persisted: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(persisted["play_protect"]["auto_decline"], false);
+    assert_eq!(persisted["play_protect"]["status"], "left_to_operator");
+    assert_eq!(
+        persisted["play_protect"]["outcomes"],
+        wire["playProtect"]["outcomes"]
+    );
+    let ledger: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(req.runs_root.join(&receipt.run_id).join("ledger.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(ledger["playProtect"], wire["playProtect"]);
+    assert_eq!(receipt.cleanup["device_lease"], "removed");
 }

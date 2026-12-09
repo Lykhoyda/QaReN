@@ -70,6 +70,7 @@ enum Finding {
         block: &'static str,
         name: &'static str,
     },
+    PlayProtectNotBoolean,
     Unknown {
         block: &'static str,
         index: usize,
@@ -105,6 +106,9 @@ fn walk(block: &'static str, map: &Mapping, blocks: &[Block], found: &mut Vec<Fi
             } else {
                 format!("{block}.{name}")
             };
+            if path == "android.playProtectAutoDecline" && !matches!(value, Value::Bool(_)) {
+                found.push(Finding::PlayProtectNotBoolean);
+            }
             if let (Some((child, _)), Value::Mapping(inner)) =
                 (blocks.iter().find(|(child, _)| *child == path), value)
             {
@@ -179,6 +183,9 @@ fn state(finding: &Finding) -> String {
                 label(block)
             )
         }
+        Finding::PlayProtectNotBoolean => {
+            "`playProtectAutoDecline` under `android:` must be true or false".to_string()
+        }
         Finding::Unknown {
             block,
             index,
@@ -229,7 +236,7 @@ fn audit(raw: &str, blocks: &[Block]) -> Vec<Finding> {
     found
 }
 
-// None when no parse fault can be stated: the fault is then a value, a missing key, a key written
+// None when no parse fault can be stated: the fault is then an unnamed value, a missing key, a key written
 // twice, or a key fault in a file that contains `!`.
 pub(super) fn name_faults(raw: &str) -> Option<Named> {
     let blocks = blocks();
@@ -315,7 +322,7 @@ mod tests {
         );
         assert_eq!(
             key_map(&blocks),
-            "at the top level: appId, video, packageManager, registryAuthEnv, metroPort, ios, android, nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, depsCache, build, deadlines; under `ios:`: deviceType, runtime, build; under `ios:` then `build:`: workspace, scheme; under `android:`: avd; under `loginMarker:`: id, text; under `build:`: jobs, priority, arch; under `deadlines:`: install_deps_seconds, build_seconds, device_boot_seconds, manifest_warmup_seconds, attach_seconds"
+            "at the top level: appId, video, packageManager, registryAuthEnv, metroPort, ios, android, nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, depsCache, build, deadlines; under `ios:`: deviceType, runtime, build; under `ios:` then `build:`: workspace, scheme; under `android:`: avd, playProtectAutoDecline; under `loginMarker:`: id, text; under `build:`: jobs, priority, arch; under `deadlines:`: install_deps_seconds, build_seconds, device_boot_seconds, manifest_warmup_seconds, attach_seconds"
         );
     }
 

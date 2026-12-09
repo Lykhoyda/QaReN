@@ -3622,6 +3622,7 @@ mod tests {
         let mut runner = MockRunner::new();
         let config = AndroidConfig {
             avd: Some("Pixel".into()),
+            ..Default::default()
         };
         let checks = android_checks(&mut runner, Some(&config), s.path("sdk").to_str());
         assert_eq!(checks[0].status, Status::Fail);
@@ -3658,7 +3659,7 @@ mod tests {
         let mut runner = adb_host(env, servers);
         let [sdk, _, devices] = android_checks(
             &mut runner,
-            Some(&AndroidConfig { avd: None }),
+            Some(&AndroidConfig::default()),
             s.path("sdk").to_str(),
         );
         assert_eq!(sdk.status, Status::Pass);
@@ -4136,7 +4137,7 @@ mod tests {
     }
 
     // The one next step for every stated parse fault: no edit of its own, and where each key is read.
-    const KEY_FAULT_NEXT: &str = "in the config file, correct what the detail identifies; this qaren reads, at the top level: appId, video, packageManager, registryAuthEnv, metroPort, ios, android, nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, depsCache, build, deadlines; under `ios:`: deviceType, runtime, build; under `ios:` then `build:`: workspace, scheme; under `android:`: avd; under `loginMarker:`: id, text; under `build:`: jobs, priority, arch; under `deadlines:`: install_deps_seconds, build_seconds, device_boot_seconds, manifest_warmup_seconds, attach_seconds; then run the same command again";
+    const KEY_FAULT_NEXT: &str = "in the config file, correct what the detail identifies; this qaren reads, at the top level: appId, video, packageManager, registryAuthEnv, metroPort, ios, android, nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, depsCache, build, deadlines; under `ios:`: deviceType, runtime, build; under `ios:` then `build:`: workspace, scheme; under `android:`: avd, playProtectAutoDecline; under `loginMarker:`: id, text; under `build:`: jobs, priority, arch; under `deadlines:`: install_deps_seconds, build_seconds, device_boot_seconds, manifest_warmup_seconds, attach_seconds; then run the same command again";
 
     #[test]
     fn the_config_row_names_the_key_and_its_place_and_never_a_value() {

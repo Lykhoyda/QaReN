@@ -16,6 +16,11 @@ import {
 } from './live-hit.js';
 import type { PressEvidence } from './selection-press.js';
 import { devOverlayDeadline } from '../domain/dev-overlay.js';
+import {
+  configurePlayProtectRun,
+  setPlayProtectPhase,
+  summarizePlayProtect,
+} from '../domain/play-protect-prompt.js';
 import { QaDispatchError } from '../domain/qa-dispatch.js';
 import { ownedLogin, parseInputPreflight } from './input-preflight.js';
 import {
@@ -1483,6 +1488,11 @@ export async function mainRequest(
   open: typeof openSession = openSession,
   readFailureFront = readAndroidFailureFront,
 ): Promise<void> {
+  if (request.platform === 'android')
+    configurePlayProtectRun({
+      autoDecline: request.playProtectAutoDecline ?? true,
+      phase: 'install',
+    });
   let pinnedLogin = readLoginBlock(request);
   if (request.loginSnapshot) {
     const actual = ownedLogin(
@@ -1530,6 +1540,11 @@ export async function mainRequest(
       }
       close = undefined;
     }
+    const serial = request.target?.deviceId;
+    const playProtect =
+      request.platform === 'android' && serial !== undefined
+        ? summarizePlayProtect(serial)
+        : undefined;
     const code = (written = writer.result(
       stop.stopping
         ? {
@@ -1546,8 +1561,9 @@ export async function mainRequest(
               ? { pressEvidence: pressReadback }
               : {}),
             jev: payload.jev,
+            ...(playProtect ? { playProtect } : {}),
           }
-        : payload,
+        : { ...payload, ...(playProtect ? { playProtect } : {}) },
     ));
     if (close) await close();
     return exitAfterDrain(code);
@@ -1713,6 +1729,7 @@ export async function mainRequest(
   opened.deps.pressReadback = (evidence) => {
     pressReadback = evidence;
   };
+  if (request.platform === 'android') setPlayProtectPhase('mid_walk');
   writer.admitted();
   try {
     const ledger = await stop.track(() =>

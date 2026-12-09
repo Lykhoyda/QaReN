@@ -1,6 +1,7 @@
 use crate::exec::{CmdOutput, CmdSpec, Runner};
 use crate::failure::{AdmissionCause, AdmissionFacts, Failure, FailureCode};
 use crate::redact::redact_secrets;
+use crate::runrecord::{PlayProtectOutcome, PlayProtectStatus, PlayProtectSummary};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -46,6 +47,8 @@ pub struct CoreRequest {
     pub login_marker: Option<crate::config::LoginMarker>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app_source: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub play_protect_auto_decline: Option<bool>,
     pub target: CoreTarget,
 }
 
@@ -230,6 +233,13 @@ pub struct Ledger {
     pub admission: Option<AdmissionFacts>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub press_evidence: Option<PressEvidence>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "WirePlayProtect::serialize_optional",
+        deserialize_with = "WirePlayProtect::deserialize_optional"
+    )]
+    pub play_protect: Option<PlayProtectSummary>,
     pub verdict: String,
     #[serde(
         default,
@@ -2959,12 +2969,18 @@ fn interpret(
         );
     }
     if let Some(failure) = deadline_failure {
+        let play_protect = inbox
+            .result
+            .as_ref()
+            .and_then(|result| result.get("playProtect"))
+            .and_then(parse_play_protect);
         let seen = failure.detail.to_string();
         if matches!(
             failure.code,
             FailureCode::RunCancelled | FailureCode::CoreRefused
         ) {
             let mut ledger = synthesized_ledger(&inbox.rows, "REFUSED", &seen);
+            ledger.play_protect = play_protect;
             if failure.code == FailureCode::RunCancelled {
                 ledger.press_evidence = inbox
                     .result
@@ -2986,11 +3002,9 @@ fn interpret(
                 Some(failure),
             );
         }
-        return (
-            synthesized_ledger(&inbox.rows, "FAIL", &seen),
-            Verdict::Fail,
-            Some(failure),
-        );
+        let mut ledger = synthesized_ledger(&inbox.rows, "FAIL", &seen);
+        ledger.play_protect = play_protect;
+        return (ledger, Verdict::Fail, Some(failure));
     }
     let exit_text = exit.map_or("unknown".to_string(), |c| c.to_string());
     let Some(result) = inbox.result else {
@@ -3038,6 +3052,16 @@ fn interpret(
             );
         }
     }
+    if result
+        .get("playProtect")
+        .is_some_and(|raw| parse_play_protect(raw).is_none())
+    {
+        return missing(
+            &inbox.rows,
+            "invalid play protect accounting".into(),
+            FailureCode::CoreResultMissing,
+        );
+    }
     if verdict == "REFUSED" {
         let code = (result
             .get("code")
@@ -3082,6 +3106,79 @@ fn interpret(
     }
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WirePlayProtect {
+    auto_decline: bool,
+    status: PlayProtectStatus,
+    prompt_shown: bool,
+    shown: u32,
+    pressed: u32,
+    declined: u32,
+    left_to_operator: u32,
+    unresolved: u32,
+    outcomes: Vec<PlayProtectOutcome>,
+}
+
+impl WirePlayProtect {
+    fn into_summary(self) -> Result<PlayProtectSummary, &'static str> {
+        if self.status == PlayProtectStatus::NotReached {
+            return Err("Core cannot report Play Protect as not reached");
+        }
+        let summary = PlayProtectSummary {
+            auto_decline: self.auto_decline,
+            status: self.status,
+            prompt_shown: self.prompt_shown,
+            shown: self.shown,
+            pressed: self.pressed,
+            declined: self.declined,
+            left_to_operator: self.left_to_operator,
+            unresolved: self.unresolved,
+            outcomes: self.outcomes,
+            reason: None,
+        };
+        summary.validate()?;
+        Ok(summary)
+    }
+
+    fn deserialize_optional<'de, D: serde::Deserializer<'de>>(
+        d: D,
+    ) -> Result<Option<PlayProtectSummary>, D::Error> {
+        Self::deserialize(d)?
+            .into_summary()
+            .map(Some)
+            .map_err(serde::de::Error::custom)
+    }
+
+    fn serialize_optional<S: serde::Serializer>(
+        summary: &Option<PlayProtectSummary>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        match summary {
+            None => s.serialize_none(),
+            Some(summary) => Self {
+                auto_decline: summary.auto_decline,
+                status: summary.status,
+                prompt_shown: summary.prompt_shown,
+                shown: summary.shown,
+                pressed: summary.pressed,
+                declined: summary.declined,
+                left_to_operator: summary.left_to_operator,
+                unresolved: summary.unresolved,
+                outcomes: summary.outcomes.clone(),
+            }
+            .serialize(s),
+        }
+    }
+}
+
+pub(crate) fn parse_play_protect(value: &Value) -> Option<PlayProtectSummary> {
+    WirePlayProtect::deserialize(value)
+        .ok()?
+        .into_summary()
+        .ok()
+}
+
 fn parse_press_evidence(value: &Value) -> Option<PressEvidence> {
     serde_json::from_value::<PressEvidence>(value.clone())
         .ok()
@@ -3115,6 +3212,7 @@ fn refusal_ledger(result: &Value, rows: &[Row], seen: &str) -> Result<Ledger, St
         "failure",
         "blocksWritten",
         "pressEvidence",
+        "playProtect",
         "admission",
     ] {
         if let Some(value) = result.get(field) {
@@ -3199,6 +3297,7 @@ pub fn synthesized_ledger(rows: &[Row], verdict: &str, seen: &str) -> Ledger {
     Ledger {
         admission: None,
         press_evidence: None,
+        play_protect: None,
         verdict: verdict.to_string(),
         video_publication: None,
         video_policy: Default::default(),

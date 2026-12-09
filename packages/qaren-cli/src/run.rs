@@ -23,8 +23,8 @@ use crate::redact::OutputText;
 use crate::report::{self, ReportInput};
 use crate::runrecord::{
     capture_pid_identity, BorrowedAndroid, BorrowedDeviceResource, BorrowedEmulatorResource,
-    FinalVerification, IosSimResource, Phase, PrWorktreeResource, Resources, RunRecord,
-    TerminalResult, RUN_SCHEMA,
+    FinalVerification, IosSimResource, Phase, PlayProtectSummary, PrWorktreeResource, Resources,
+    RunRecord, TerminalResult, RUN_SCHEMA,
 };
 use crate::scenario::{
     is_emulator_serial, is_usb_serial, is_wireless_serial, AndroidDeviceSpec, AndroidEmulatorSpec,
@@ -250,6 +250,7 @@ fn run_scoped(runner: &mut dyn Runner, req: &RunRequest) -> Receipt {
     let host_start = crate::host_capacity::sample(runner, os);
     let helpers = crate::device_helpers::stop_orphans(runner, os, true);
     let mut preflight_jev = None;
+    let mut preflight_play_protect = None;
     // A PR worktree created before the run record owns it; removed here if the run never got that far.
     let mut unowned_worktree = None;
     // The port of an adb server this run started; every receipt says so, refusals included.
@@ -259,6 +260,7 @@ fn run_scoped(runner: &mut dyn Runner, req: &RunRequest) -> Receipt {
         req,
         started_ms,
         &mut preflight_jev,
+        &mut preflight_play_protect,
         &mut unowned_worktree,
         &mut adb_server_started,
     ) {
@@ -282,6 +284,7 @@ fn run_scoped(runner: &mut dyn Runner, req: &RunRequest) -> Receipt {
             );
             receipt.next_action = failure.next_action.to_string();
             receipt.failure = Some(failure);
+            receipt.play_protect = preflight_play_protect;
             receipt.commands_executed = runner.commands_executed();
             receipt
         }
@@ -369,6 +372,7 @@ fn run_inner(
     req: &RunRequest,
     started_ms: u64,
     preflight_jev: &mut Option<core::JevRollup>,
+    preflight_play_protect: &mut Option<PlayProtectSummary>,
     unowned_worktree: &mut Option<(PathBuf, PathBuf)>,
     adb_server_started: &mut Option<u16>,
 ) -> Result<Receipt, Failure> {
@@ -384,6 +388,9 @@ fn run_inner(
         refuse_installed_app_pairs(req)?;
     }
     let (mut config, config_raw) = CheckConfig::load(&req.config_path)?;
+    let play_protect_auto_decline =
+        (req.platform == Platform::Android).then(|| config.play_protect_auto_decline());
+    *preflight_play_protect = play_protect_auto_decline.map(PlayProtectSummary::not_reached);
     let mut video_policy_source =
         match req
             .config_path
@@ -828,6 +835,7 @@ fn run_inner(
         build_lock_waits: Vec::new(),
         runtime_version: None,
         metro_bind: None,
+        play_protect: preflight_play_protect.clone(),
     };
     if let Err(f) = record.save(&req.runs_root) {
         return Err(lease::release_or_annotate(&lease, f));
@@ -1368,6 +1376,7 @@ fn run_inner(
             video_policy: config.video.rules(),
             login_marker: config.login_marker.clone(),
             app_source: req.installed_app.then_some("installed"),
+            play_protect_auto_decline,
             target: CoreTarget {
                 device_id: device.id.clone(),
                 device_name: device.name.clone(),
@@ -1431,7 +1440,16 @@ fn run_inner(
             login_snapshot.as_ref(),
         ) {
             Ok(child) => child,
-            Err(f) => return finish_failed(ctx, f),
+            Err(f) => {
+                ctx.record.play_protect = play_protect_auto_decline.map(|auto_decline| {
+                    if f.code == FailureCode::RunCancelled {
+                        PlayProtectSummary::unresolved_interrupted(auto_decline)
+                    } else {
+                        PlayProtectSummary::unresolved_missing_core(auto_decline)
+                    }
+                });
+                return finish_failed(ctx, f);
+            }
         };
         ctx.record.resources.runner_host_absent = false;
         ctx.record.resources.core = Some(crate::runrecord::CoreResource {
@@ -1441,6 +1459,8 @@ fn run_inner(
         ctx.record.resources.runner_host = runner_host;
         if let Err(f) = ctx.save() {
             core::abort(core_child);
+            ctx.record.play_protect =
+                play_protect_auto_decline.map(PlayProtectSummary::unresolved_interrupted);
             return finish_failed(ctx, f);
         }
         let mut driver_notes = Vec::new();
@@ -1472,6 +1492,18 @@ fn run_inner(
                 }
             })
         };
+        ctx.record.play_protect = play_protect_auto_decline.map(|auto_decline| {
+            outcome.ledger.play_protect.clone().unwrap_or_else(|| {
+                if outcome.failure.as_ref().is_some_and(|failure| matches!(
+                    failure.code,
+                    FailureCode::RunCancelled | FailureCode::WalkDeadlineExceeded | FailureCode::CoreRefused
+                )) || matches!(&outcome.verdict, Verdict::Refused { code, .. } if code == "RUN_CANCELLED") {
+                    PlayProtectSummary::unresolved_interrupted(auto_decline)
+                } else {
+                    PlayProtectSummary::unresolved_missing_core(auto_decline)
+                }
+            })
+        });
         for note in driver_notes {
             ctx.notes.push(("runner_driver".to_string(), note));
         }
@@ -1759,7 +1791,14 @@ fn run_inner(
                         if hide_line {
                             Failure::keyboard_hide_refusal_next_action(code, message)
                         } else {
-                            Failure::core_refusal_next_action_for(code, message)
+                            let manual = if play_protect_auto_decline == Some(false) {
+                                Failure::play_protect_opt_out_next_action(code)
+                            } else {
+                                None
+                            };
+                            manual.unwrap_or_else(|| {
+                                Failure::core_refusal_next_action_for(code, message)
+                            })
                         },
                     );
                     Failure {

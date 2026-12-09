@@ -702,6 +702,9 @@ fn main_inner(args: Vec<String>) -> ExitCode {
     for line in check_video_summary(&receipt) {
         eprintln!("{line}");
     }
+    if let Some(line) = check_play_protect_summary(&receipt) {
+        eprintln!("{line}");
+    }
     if let Some(report) = receipt.artifacts.get("report") {
         eprintln!("report: {}", report.display());
     }
@@ -798,6 +801,16 @@ fn check_video_summary(receipt: &Receipt) -> Vec<String> {
         .collect()
 }
 
+fn check_play_protect_summary(receipt: &Receipt) -> Option<String> {
+    if receipt.verb != "check" {
+        return None;
+    }
+    receipt
+        .play_protect
+        .as_ref()
+        .map(|summary| format!("play protect: {}", summary.summary_line()))
+}
+
 fn result_str(result: ReceiptResult) -> &'static str {
     match result {
         ReceiptResult::Ready => "ready",
@@ -832,6 +845,69 @@ mod tests {
                 &[]
             };
             assert_eq!(super::check_video_summary(&receipt), expected);
+        }
+    }
+
+    #[test]
+    fn play_protect_stderr_is_check_only_and_names_the_observed_outcome() {
+        use qaren::receipt::{Receipt, ReceiptResult};
+        use qaren::runrecord::PlayProtectSummary;
+        use serde_json::json;
+        let mut receipt = Receipt::new(
+            "check",
+            "check-test",
+            ReceiptResult::Pass,
+            "cleaned",
+            "t".into(),
+        );
+        assert_eq!(super::check_play_protect_summary(&receipt), None);
+        let declined =
+            json!({"phase": "install", "outcome": "declined", "declined": true, "pressed": true});
+        let cleared = json!({"phase": "open", "outcome": "cleared", "declined": false, "pressed": false, "reason": "moved"});
+        let manual = json!({"phase": "install", "outcome": "left_to_operator", "declined": false, "pressed": false, "reason": "cleared_during_install"});
+        let unresolved = json!({"phase": "mid_walk", "outcome": "unresolved", "declined": false, "pressed": true, "reason": "not_closed"});
+        for (auto, status, pressed, declined_count, left, unresolved_count, entries, expected) in [
+            (true, "none", 0, 0, 0, 0, vec![], "0 shown"),
+            (false, "none", 0, 0, 0, 0, vec![], "0 shown (auto-decline disabled)"),
+            (true, "declined", 1, 1, 0, 0, vec![declined.clone()], "1 shown, 1 declined (install: 1 declined)"),
+            (true, "declined", 1, 1, 0, 0, vec![declined, cleared.clone()], "2 shown, 1 declined, 1 cleared without press (install: 1 declined; open: 1 cleared without press)"),
+            (true, "cleared", 0, 0, 0, 0, vec![cleared], "1 shown, 0 declined, 1 cleared without press (open: 1 cleared without press)"),
+            (false, "left_to_operator", 0, 0, 1, 0, vec![manual], "1 shown, 0 declined, 1 left to operator (install: 1 left to operator; auto-decline disabled)"),
+            (true, "unresolved", 1, 0, 0, 1, vec![unresolved], "1 shown, 1 pressed, 0 declined, 1 unresolved (mid_walk: 1 unresolved)"),
+        ] {
+            let summary: PlayProtectSummary = serde_json::from_value(json!({
+                "auto_decline": auto, "status": status, "prompt_shown": !entries.is_empty(),
+                "shown": entries.len(), "pressed": pressed, "declined": declined_count,
+                "left_to_operator": left, "unresolved": unresolved_count, "outcomes": entries
+            })).unwrap();
+            assert!(summary.validate().is_ok());
+            receipt.play_protect = Some(summary);
+            assert_eq!(super::check_play_protect_summary(&receipt), Some(format!("play protect: {expected}")));
+        }
+        for (summary, expected) in [
+            (PlayProtectSummary::not_reached(true), "not reached"),
+            (
+                PlayProtectSummary::not_reached(false),
+                "not reached (auto-decline disabled)",
+            ),
+            (
+                PlayProtectSummary::unresolved_interrupted(false),
+                "unresolved (core_interrupted)",
+            ),
+            (
+                PlayProtectSummary::unresolved_missing_core(true),
+                "unresolved (core_result_missing)",
+            ),
+        ] {
+            receipt.play_protect = Some(summary);
+            assert_eq!(
+                super::check_play_protect_summary(&receipt),
+                Some(format!("play protect: {expected}"))
+            );
+        }
+        for verb in ["pr", "status"] {
+            receipt.verb = verb.into();
+            assert_eq!(super::check_play_protect_summary(&receipt), None);
         }
     }
 

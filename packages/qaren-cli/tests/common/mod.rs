@@ -304,6 +304,7 @@ pub fn base_record(
         build_lock_waits: Vec::new(),
         runtime_version: None,
         metro_bind: None,
+        play_protect: None,
     }
 }
 

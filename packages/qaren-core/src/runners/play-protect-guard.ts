@@ -1,19 +1,24 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { execFile, isAbort, sleep, throwIfCancelled } from '../domain/cancellation.js';
+import { failureText, runnerInstallBlock } from '../domain/android-runner-build.js';
 import {
   clearPlayProtectWindowsForTest,
   DECLINE_LABELS,
   declineTarget,
   enterPlayProtectWindow,
+  isPlayProtectAutoDeclineEnabled,
   isPlayProtectPrompt,
   labelCentre,
+  MAX_OUTCOMES,
   parseFocusedWindow,
   parseUiDump,
   PlayProtectPromptError,
+  recordPlayProtectOutcome,
   reservePlayProtectPress,
   type Bounds,
   type FocusRead,
+  type PlayProtectOutcome,
   type PlayProtectWindow,
 } from '../domain/play-protect-prompt.js';
 
@@ -87,10 +92,9 @@ const log = (line: string) => process.stderr.write(`qaren-core: play-protect: ${
 type Phase = 'look' | 'install';
 
 /**
- * Answers Google Play Protect's send-for-a-check prompt with "Don't send" while QaReN installs its own
- * runner, when QaReN's runner cannot be the one to read the screen. Each prompt window is pressed at
- * most once in a run, and at most MAX_PROMPTS windows are met per device. Only a prompt in front of a
- * pending install refuses the run; one that holds nothing is left as before.
+ * The Android runner cannot read the screen until it is installed. While it installs, the guard may
+ * decline the optional Play Protect prompt once per window, up to MAX_PROMPTS per device. With
+ * auto-decline disabled, it watches focus only. A prompt refuses the run only if it blocks install.
  */
 export class PlayProtectGuard {
   constructor(private readonly serial: string) {}
@@ -116,9 +120,9 @@ export class PlayProtectGuard {
     return parseFocusedWindow(await this.adb(['shell', FOCUS_COMMAND], 5_000, signal));
   }
 
-  // One look with no install pending: a prompt in front is answered when it can be; one QaReN cannot
-  // answer is left in front and logged, as the run did before.
+  // With no install to unblock, manual mode needs no preliminary focus read.
   async check(signal?: AbortSignal): Promise<void> {
+    if (!isPlayProtectAutoDeclineEnabled()) return;
     try {
       await this.look('look', () => false, signal);
     } catch (error) {
@@ -129,7 +133,33 @@ export class PlayProtectGuard {
 
   private async look(phase: Phase, settled: () => boolean, signal?: AbortSignal): Promise<void> {
     const focus = await this.focus(signal);
-    if (isPlayProtectPrompt(focus)) await this.answer(focus.token, phase, settled, signal);
+    if (!isPlayProtectPrompt(focus)) return;
+    try {
+      await this.answer(focus.token, phase, settled, signal);
+    } catch (error) {
+      this.record(focus.token, 'unresolved', false, 'not_recovered', { onlyIfAbsent: true });
+      throw error;
+    }
+  }
+
+  private record(
+    token: string,
+    outcome: PlayProtectOutcome['outcome'],
+    pressed: boolean,
+    reason?: PlayProtectOutcome['reason'],
+    opts?: { onlyIfAbsent?: boolean },
+  ): void {
+    recordPlayProtectOutcome(
+      this.serial,
+      token,
+      {
+        phase: 'install',
+        pressed,
+        outcome,
+        ...(reason ? { reason } : {}),
+      },
+      opts,
+    );
   }
 
   private async answer(
@@ -138,16 +168,22 @@ export class PlayProtectGuard {
     settled: () => boolean,
     signal?: AbortSignal,
   ): Promise<void> {
-    const window = enterPlayProtectWindow(this.serial, token);
+    const window = enterPlayProtectWindow(this.serial, token, 'install');
     const started = performance.now();
+    // A settled install no longer needs a press, but its result cannot prove the prompt moved.
+    const stopIfSettled = () => {
+      if (!settled()) return false;
+      this.record(token, 'unresolved', false, 'not_recovered', { onlyIfAbsent: true });
+      return true;
+    };
     let last: string = 'unread';
     for (;;) {
       throwIfCancelled(signal);
-      // The install finished while QaReN was deciding: the prompt holds nothing and is left as it is.
-      if (settled()) return;
+      if (stopIfSettled()) return;
       // No new read starts once the window is spent; one read in flight may finish after it.
       if (performance.now() - started >= timing.decideMs) {
         log(`unproven reason=${last}`);
+        this.record(token, 'unresolved', false, 'unproven');
         throw new PlayProtectPromptError('unproven');
       }
       const xml = await this.adb(['exec-out', dumpCommand()], 10_000, signal);
@@ -160,10 +196,13 @@ export class PlayProtectGuard {
         continue;
       }
       // The prompt went away on its own: nothing was pressed and nothing is owed.
-      if (!isPlayProtectPrompt(now) || now.token !== token) return;
+      if (!isPlayProtectPrompt(now) || now.token !== token) {
+        this.record(token, 'cleared', false, 'moved');
+        return;
+      }
       last = decision.kind === 'unproven' ? decision.reason : 'unsettled';
       if (decision.kind === 'press') {
-        if (settled()) return;
+        if (stopIfSettled()) return;
         // `moved`: the device's own read just before the press disagreed; read again.
         if (await this.press(window, token, decision.label, phase, started, signal)) return;
       }
@@ -183,7 +222,10 @@ export class PlayProtectGuard {
     // Built before anything is sent: a bad label is a fault, never a press that might have happened.
     const command = pressCommand(token, label);
     reservePlayProtectPress(window);
-    const out = await this.adb(['shell', command], 15_000, signal);
+    const out = await this.adb(['shell', command], 15_000, signal).catch((error: unknown) => {
+      this.record(token, 'unresolved', true, 'press_refused');
+      throw error;
+    });
     const result = /qaren-press=(\S+)/.exec(out)?.[1];
     if (result === 'moved') {
       window.attempted = undefined;
@@ -194,14 +236,17 @@ export class PlayProtectGuard {
     const n = window.ordinal;
     if (result !== '0') {
       log(`press unconfirmed prompt=${n} at=${at.x},${at.y} during=${phase}`);
+      this.record(token, 'unresolved', true, 'press_refused');
       throw new PlayProtectPromptError('press-refused');
     }
     window.attempted = 'not-closed';
+    this.record(token, 'unresolved', true, 'not_closed');
     log(`pressed prompt=${n} at=${at.x},${at.y} during=${phase}`);
     const deadline = performance.now() + timing.closeMs;
     for (;;) {
       const now = await this.focus(signal);
       if (now.state !== 'unreadable' && !(isPlayProtectPrompt(now) && now.token === token)) {
+        this.record(token, 'declined', true);
         log(`declined prompt=${n} ms=${Math.round(performance.now() - started)}`);
         return true;
       }
@@ -211,10 +256,22 @@ export class PlayProtectGuard {
   }
 
   /**
-   * Runs one install while watching for the prompt that holds it. A prompt QaReN cannot answer stops
-   * the install at once and refuses, instead of waiting out the install's own timeout.
+   * With default handling, refuse an unanswerable prompt without waiting out the install timeout.
+   * With manual handling, leave the install running within its own deadline.
    */
   async during<T>(install: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T> {
+    const manual = !isPlayProtectAutoDeclineEnabled();
+    const seen = new Set<string>();
+    const observe = (focus: FocusRead) => {
+      if (!isPlayProtectPrompt(focus) || seen.has(focus.token) || seen.size >= MAX_OUTCOMES) return;
+      seen.add(focus.token);
+      this.record(focus.token, 'left_to_operator', false, 'auto_decline_disabled');
+      log('left to operator during=install');
+    };
+    const cleared = () => {
+      for (const token of seen)
+        this.record(token, 'left_to_operator', false, 'cleared_during_install');
+    };
     const stop = new AbortController();
     const combined = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal;
     let settled = false;
@@ -226,7 +283,8 @@ export class PlayProtectGuard {
       await Promise.race([done, delay(timing.pollMs, undefined, { ref: false })]);
       if (settled) break;
       try {
-        await this.look('install', () => settled, signal);
+        if (manual) observe(await this.focus(signal));
+        else await this.look('install', () => settled, signal);
       } catch (error) {
         // The install ended on its own meanwhile: the prompt held nothing, so it is left as before.
         if (settled && error instanceof PlayProtectPromptError) {
@@ -239,6 +297,24 @@ export class PlayProtectGuard {
         throw error;
       }
     }
-    return running;
+    if (!manual) return running;
+    try {
+      const result = await running;
+      cleared();
+      return result;
+    } catch (error) {
+      throwIfCancelled(signal);
+      if (isAbort(error)) throw error;
+      const now = await this.focus(signal);
+      if (now.state !== 'unreadable' && !isPlayProtectPrompt(now)) {
+        cleared();
+        throw error;
+      }
+      observe(now);
+      // Package replacement still needs the original adb error, even if a prompt is in front.
+      if (runnerInstallBlock(failureText(error)) !== undefined) throw error;
+      if (seen.size > 0) throw new PlayProtectPromptError('auto-decline-disabled');
+      throw error;
+    }
   }
 }

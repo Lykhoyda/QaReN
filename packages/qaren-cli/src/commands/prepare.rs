@@ -285,6 +285,7 @@ pub(crate) fn finish_receipt(ctx: Ctx, result: ReceiptResult, failure: Option<Fa
     receipt.build_lock_waits = ctx.record.build_lock_waits.clone();
     receipt.runtime_version = ctx.record.runtime_version.clone();
     receipt.metro_bind = ctx.record.metro_bind;
+    receipt.play_protect = ctx.record.play_protect.clone();
     for (name, value) in &ctx.notes {
         receipt.outcomes.insert(name.clone(), value.clone());
     }
@@ -670,6 +671,7 @@ fn prepare_validated(
         build_lock_waits: Vec::new(),
         runtime_version: None,
         metro_bind: None,
+        play_protect: None,
     };
     if let Err(f) = record.save(&args.runs_root) {
         return Err(match &record.resources.lease {
@@ -7968,6 +7970,7 @@ mod launch_tests {
                 build_lock_waits: Vec::new(),
                 runtime_version: None,
                 metro_bind: None,
+                play_protect: None,
             };
             let run_dir = RunRecord::run_dir(&root, &record.run_id);
             let output = run_dir.join("ios-build");
