@@ -1032,14 +1032,16 @@ the drawing's line.
 | `DRAW_NOT_REGISTERED` | Every stroke reached the area, the pictures were available, and neither ink nor the area's contents changed | Check that the area accepts drawing by touch, then re-run |
 | `DRAW_SURFACE_CHANGED` | Before a stroke or after the last one, another view came in front (`front-changed`), the area moved (`surface-moved`), or a control or the keyboard appeared on the remaining strokes (`blocker-on-path`); no more strokes are sent | Per subreason: open and wait for the area before the line, wait for the screen to settle, or name an area without controls |
 | `DRAW_AREA_TOO_SMALL` | No free part of the area of at least 40x20 points is left; subreason `keyboard` when the keyboard alone causes it; nothing is sent | Hide the keyboard first, or name a larger area |
-| `DRAW_PROOF_UNAVAILABLE` | QaReN could not take a stable picture for a reason privacy did not cause (a failed or unstable screenshot, or a blank secure window); the app is not the cause | Re-run once; if it repeats, report the code with the run id |
+| `DRAW_PROOF_UNAVAILABLE` | QaReN could not take a stable picture for a reason privacy did not cause (a failed or unstable screenshot, or a blank secure window), or the area kept changing before the first stroke and nothing was sent | Re-run once; if it repeats, report the code with the run id |
 | `DRAW_NOT_PROVEN` | Screenshots are withheld and the next step is not a Tap, Fill, Wait or check (refused before any stroke, or after the strokes when screenshots became withheld during the line), or that step passed only unverified | Follow the line with a step that only works once the area is signed, such as `Tap "Continue"` |
 
 Each is a typed refusal with exit 4. A stroke whose outcome is unknown ends
 the line as `ACTION_OUTCOME_UNCERTAIN` without sending another. A stroke the
 runner refuses before sending ends the line with that refusal's own code and
 the count of strokes already sent. A change inside the area before the first
-stroke is the area still settling: it is never proof.
+stroke is the area still settling, never proof: QaReN takes the area's state
+and picture again, up to twice, and an area that keeps changing refuses
+`DRAW_PROOF_UNAVAILABLE` before any stroke.
 
 ### Test an installed release build
 

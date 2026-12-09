@@ -230,23 +230,47 @@ test('a pad that changes while drawn passes as a surface change', async () => {
   assert.equal(f.sent.length, 8);
 });
 
-test('a pad still settling before the first stroke is never proof: every stroke goes out and ink decides', async () => {
+test('a pad still settling before the first stroke is never proof: its start is taken again and ink decides', async () => {
   const counter = node(
     { x: 60, y: 360, width: 120, height: 20 },
     { type: 'StaticText', label: '0 / 1', depth: 3 },
   );
-  // Read 0 binds; the pad's contents change on read 1, before stroke 1, and then hold.
-  const settled = fake((read) => (read < 1 ? signatureScreen() : signatureScreen([counter])), {
-    pixels: ink(),
+  // Read 0 binds; the pad's contents change on read 1, before stroke 1, and then hold. The
+  // counter also changes the picture: the first baseline is blank, the retaken one shows it.
+  const settling = (read: number) => (read < 1 ? signatureScreen() : signatureScreen([counter]));
+  const settled = fake(settling, {
+    pixels: [
+      { kind: 'crop', crop: crop() },
+      { kind: 'crop', crop: crop(300) },
+      { kind: 'crop', crop: crop(900) },
+    ],
   });
   const result = await runDrawLine(settled.port);
   assert.equal(result.kind === 'pass' && result.proof, 'ink');
   assert.equal(settled.sent.length, 8);
 
-  const blank = fake((read) => (read < 1 ? signatureScreen() : signatureScreen([counter])));
-  const unregistered = await runDrawLine(blank.port);
+  const noInk = fake(settling, {
+    pixels: [
+      { kind: 'crop', crop: crop() },
+      { kind: 'crop', crop: crop(300) },
+    ],
+  });
+  const unregistered = await runDrawLine(noInk.port);
   assert.equal(unregistered.kind === 'refuse' && unregistered.code, 'DRAW_NOT_REGISTERED');
-  assert.equal(blank.sent.length, 8);
+  assert.equal(noInk.sent.length, 8);
+});
+
+test('a pad that keeps changing before the first stroke refuses DRAW_PROOF_UNAVAILABLE without sending', async () => {
+  const counter = (read: number) =>
+    node(
+      { x: 60, y: 360, width: 120, height: 20 },
+      { type: 'StaticText', label: `${read} s`, depth: 3 },
+    );
+  const f = fake((read) => signatureScreen([counter(read)]));
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind === 'refuse' && result.code, 'DRAW_PROOF_UNAVAILABLE');
+  assert.equal(result.kind === 'refuse' && result.sent, 0);
+  assert.equal(f.sent.length, 0);
 });
 
 test('the keyboard over the pad refuses DRAW_AREA_TOO_SMALL with the keyboard subreason', async () => {

@@ -48,6 +48,8 @@ export const DRAW_MESSAGES = {
   keyboard: 'the keyboard covers too much of the drawing area; nothing was sent',
   proofUnavailable:
     'QaReN could not take a stable picture of the drawing area, so it cannot tell whether ink appeared; the app is not the cause',
+  unsettled:
+    'the drawing area kept changing before the first stroke, so QaReN cannot tell ink from its own changes; nothing was sent',
   notProvenBefore:
     'screenshots are withheld for privacy in this run, so the strokes can be proven only by the next step, and the next step is not a Tap, Fill, Wait or check; nothing was sent',
   notProvenAfter:
@@ -129,6 +131,8 @@ export type DrawLineResult =
 // A wait between the last stroke and the proof read, and between the two proof crops.
 const SETTLE_MS = 300;
 const CROP_GAP_MS = 250;
+// How often the start is taken again while the area keeps changing before the first stroke.
+const SETTLE_TRIES = 2;
 // Controls are kept this far from any stroke, in points.
 const BLOCKER_PADDING = 8;
 // System gesture areas, in points: the iOS home indicator band, and Android's back-gesture edges
@@ -371,16 +375,21 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
   const key = keyOf(observation.screen, surface, frame);
   let startState = surfaceState(observation.screen, surface, frame);
 
-  let baseline = await port.pixels(box.box, observation.screen);
-  if (baseline.kind === 'unavailable') baseline = await port.pixels(box.box, observation.screen);
+  const picture = async (screen: Screen): Promise<DrawPixels> => {
+    const first = await port.pixels(box.box, screen);
+    return first.kind === 'unavailable' ? port.pixels(box.box, screen) : first;
+  };
+  let baseline = await picture(observation.screen);
   if (baseline.kind === 'withheld' && !port.nextProves)
     return refuse('DRAW_NOT_PROVEN', DRAW_MESSAGES.notProvenBefore, 0);
 
   let sent = 0;
   let surfaceChanged = false;
+  let settles = 0;
   // Every stroke goes out on a fresh read that re-proves the surface: the first one too, since
   // the baseline picture took time after the binding read.
-  for (const [i, segment] of segments.entries()) {
+  for (let i = 0; i < segments.length; ) {
+    const segment = segments[i]!;
     {
       observation = await port.capture();
       const proof = reproveSurface(observation.screen, key);
@@ -389,12 +398,22 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
       if (proof.kind === 'moved')
         return refuse('DRAW_SURFACE_CHANGED', DRAW_MESSAGES.surfaceMoved, sent, 'surface-moved');
       ({ surface, frame } = proof);
-      // A pad that reacts to the first strokes (a cleared prompt, a new Clear button) has proven
-      // them; no more strokes go to a pad that is no longer the one that was read. Before the
-      // first stroke a change is the pad still settling, never proof, so it becomes the start.
       const state = surfaceState(observation.screen, surface, frame);
-      if (sent === 0) startState = state;
-      else if (state !== startState) {
+      // Before the first stroke a change is the pad still settling (a counter, a late WebView
+      // render), never proof: the start state and the baseline picture are taken again, and the
+      // stroke waits for a fresh read.
+      if (sent === 0 && state !== startState) {
+        if (settles++ === SETTLE_TRIES)
+          return refuse('DRAW_PROOF_UNAVAILABLE', DRAW_MESSAGES.unsettled, 0);
+        startState = state;
+        baseline = await picture(observation.screen);
+        if (baseline.kind === 'withheld' && !port.nextProves)
+          return refuse('DRAW_NOT_PROVEN', DRAW_MESSAGES.notProvenBefore, 0);
+        continue;
+      }
+      // A pad that reacts to the first strokes (a cleared prompt, a new Clear button) has proven
+      // them; no more strokes go to a pad that is no longer the one that was read.
+      if (state !== startState) {
         surfaceChanged = true;
         break;
       }
@@ -422,6 +441,7 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
         sent,
       );
     sent += 1;
+    i += 1;
   }
 
   await port.pause(SETTLE_MS);
