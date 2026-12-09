@@ -861,12 +861,14 @@ export interface BandCut {
 }
 
 // Keyboard-owned targets bypass keyboard and overlay coverage, never the trusted viewport clip.
+// `shown`: a presence Wait's shown part of a frame longer than its clip, tested in place of the whole frame.
 export function centreCovered(
   element: Element,
   screen: Screen,
   observe?: (diagnostic: Readonly<CentreCoverageDiagnostic>) => void,
+  shown?: Rect,
 ): boolean {
-  const frame = elementFrame(element);
+  const frame = shown ?? elementFrame(element);
   const facts: CentreCoverageDiagnostic = {
     framePresent: frame !== undefined,
     viewportPresent: null,
@@ -904,7 +906,8 @@ export function centreCovered(
     const keyboardFramePresent = screen.keyboardFrame !== undefined;
     facts.keyboardFramePresent = keyboardFramePresent;
     if (keyboardFramePresent) {
-      const keyboardCoverage = keyboardCoversElement(element);
+      // The keyboard fact is judged at the whole frame's centre; a shown part's centre is judged where it is.
+      const keyboardCoverage = shown !== undefined || keyboardCoversElement(element);
       facts.keyboardCoverage = keyboardCoverage;
       if (keyboardCoverage) {
         const centreInsideKeyboard = inside(screen.keyboardFrame!);
@@ -999,12 +1002,81 @@ export function probeIdentifiable(element: Element, screen: Screen): boolean {
   return same.length === 1;
 }
 
-function presenceCovered(element: Element, screen: Screen, hits?: OverlayHits): boolean {
+function presenceCovered(
+  element: Element,
+  screen: Screen,
+  hits?: OverlayHits,
+  shown?: Rect,
+): boolean {
   return (
     behindAppAlert(element, screen) ||
-    (centreCovered(element, screen) &&
+    (centreCovered(element, screen, undefined, shown) &&
       !(hits?.get(element, screen) === 'hittable' && overlayProbeCoverage(element, screen)))
   );
+}
+
+// A native frame longer than its clip along an axis, and the part of it the clip shows. Along such an axis it
+// counts in view when it covers at least half the clip, as a frame that fits counts when its centre is inside;
+// along an axis it fits, the centre rule stands. Undefined for a frame that fits its clip on both axes or lies
+// wholly outside it, and for a node not reported as visible to the user or with contradicted frames.
+export interface OversizedView {
+  frame: Rect;
+  viewport: Rect;
+  shown: Rect;
+  inView: boolean;
+  // The longer-than-clip axis whose shown part covers less than half the clip.
+  short?: 'vertical' | 'horizontal';
+}
+
+export function oversizedView(element: Element): OversizedView | undefined {
+  if (
+    element.ref.startsWith('react:') ||
+    reportedNotVisibleToUser(element) ||
+    element.visibilityEvidence === 'unresolved'
+  )
+    return undefined;
+  const frame = elementFrame(element);
+  const viewport = elementViewport(element);
+  if (!frame || !viewport || !(frame.width > 0 && frame.height > 0)) return undefined;
+  if (!(viewport.width > 0 && viewport.height > 0)) return undefined;
+  const tall = frame.height > viewport.height;
+  const wide = frame.width > viewport.width;
+  if (!tall && !wide) return undefined;
+  const shown = clip(frame, viewport);
+  if (!(shown.width > 0 && shown.height > 0)) return undefined;
+  const centred = (start: number, length: number, from: number, span: number) =>
+    start + length / 2 >= from && start + length / 2 < from + span;
+  const short: OversizedView['short'] =
+    tall && shown.height * 2 < viewport.height
+      ? 'vertical'
+      : wide && shown.width * 2 < viewport.width
+        ? 'horizontal'
+        : undefined;
+  const inView =
+    !short &&
+    (tall || centred(frame.y, frame.height, viewport.y, viewport.height)) &&
+    (wide || centred(frame.x, frame.width, viewport.x, viewport.width));
+  return { frame, viewport, shown, inView, ...(short ? { short } : {}) };
+}
+
+const points = (value: number) => `${Math.round(value)} pt`;
+
+// Why an oversized identity is not counted in view, in frame sizes only.
+export function oversizedWords({ frame, viewport, shown, short }: OversizedView): string {
+  const tall = short !== 'horizontal';
+  const side = tall ? 'taller' : 'wider';
+  const [length, span, part] = tall
+    ? [frame.height, viewport.height, shown.height]
+    : [frame.width, viewport.width, shown.width];
+  return `is ${side} than its visible area (${points(length)} against ${points(span)}) and only ${points(part)} of it is in view; a Wait counts such an element present once it fills at least half of that area`;
+}
+
+// A Wait's rule for one identity: in view and clear at its centre, or, for a frame longer than its clip, shown
+// over at least half the clip and clear at the centre of the shown part.
+function idInView(element: Element, screen: Screen, hits?: OverlayHits): boolean {
+  if (!element.offscreen) return !presenceCovered(element, screen, hits);
+  const view = oversizedView(element);
+  return !!view?.inView && !presenceCovered(element, screen, hits, view.shown);
 }
 
 export function overlayProbeCandidates(target: Target, screen: Screen): Element[] {
@@ -1842,7 +1914,7 @@ export function targetEvidence(target: Target, screen: Screen, hits?: OverlayHit
         refuse: matches.length > 1 ? 'TARGET_AMBIGUOUS' : 'REPLAY_SELECTOR',
         reason: `${matches.length} identities match the stored id "${target.quoted}"`,
       });
-    return !matches[0].offscreen && !presenceCovered(matches[0], screen, hits) ? 'pass' : 'fail';
+    return idInView(matches[0], screen, hits) ? 'pass' : 'fail';
   }
   if (!target.exact && idSeen(target.quoted, screen, hits)) return 'pass';
   const text = literalEvidence(screen, target.quoted, 'equals').verdict;
@@ -1877,9 +1949,7 @@ function idIdentities(id: string, screen: Screen): Identity[] {
 
 function idSeen(id: string | undefined, screen: Screen, hits?: OverlayHits): boolean {
   const ids = id ? idIdentities(id, screen) : [];
-  return (
-    ids.length === 1 && !ids[0].element.offscreen && !presenceCovered(ids[0].element, screen, hits)
-  );
+  return ids.length === 1 && idInView(ids[0].element, screen, hits);
 }
 
 export function targetOnScreen(
@@ -1893,8 +1963,7 @@ export function targetOnScreen(
   if (
     target.exact !== 'text' &&
     idIdentities(quoted, screen).some(
-      ({ element }) =>
-        includeHidden || (!element.offscreen && !presenceCovered(element, screen, hits)),
+      ({ element }) => includeHidden || idInView(element, screen, hits),
     )
   )
     return true;
@@ -1939,22 +2008,37 @@ export function presenceMiss(
     };
   if (ids.length === 1) {
     const [only] = ids;
+    const oversized = only.offscreen ? oversizedView(only) : undefined;
+    // An oversized identity in view is tested at the centre of its shown part, as idInView tests it.
+    const shown = oversized?.inView ? oversized.shown : undefined;
     let branch = 'none';
-    centreCovered(only, screen, (facts) => (branch = facts.branch));
+    centreCovered(only, screen, (facts) => (branch = facts.branch), shown);
     const why = only.ref.startsWith('react:')
       ? 'is in the React tree but not the native capture'
-      : only.offscreen
-        ? 'is offscreen'
-        : behindAppAlert(only, screen)
-          ? "is behind the app's alert"
-          : presenceCovered(only, screen, hits)
-            ? `has its centre covered (${branch})`
-            : undefined;
+      : oversized?.short
+        ? oversizedWords(oversized)
+        : only.offscreen && !shown
+          ? 'is offscreen'
+          : behindAppAlert(only, screen)
+            ? "is behind the app's alert"
+            : presenceCovered(only, screen, hits, shown)
+              ? `has its ${shown ? 'shown part' : 'centre'} covered (${branch})`
+              : undefined;
     return why
       ? { reason: `the element carrying the identifier "${quoted}" ${why}: ${list(ids)}` }
       : undefined;
   }
   return { reason: `no captured element carries the identifier "${quoted}"` };
+}
+
+// The one native identity carrying a quoted id whose frame is longer than its clip and shows over less than
+// half of it; read only to word a Wait's failure.
+export function oversizedMiss(target: Target, screen: Screen): OversizedView | undefined {
+  const quoted = target.quoted;
+  if (quoted === undefined || target.exact === 'text') return undefined;
+  const ids = idIdentities(quoted, screen);
+  const view = ids.length === 1 ? oversizedView(ids[0].element) : undefined;
+  return view?.short ? view : undefined;
 }
 
 // Android: the one native identity carrying a quoted id that this read reports as not visible to the user while

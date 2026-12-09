@@ -372,6 +372,11 @@ export function hiddenInPlaceSuggestion(need: HiddenInPlaceNeed, line: number): 
   }
 }
 
+// A Wait's quoted testID names an element longer than its clip that shows over less than half of it.
+export function oversizedSuggestion(line: number, side: 'taller' | 'wider'): string {
+  return `the target of line ${line} is ${side} than its visible area and shows over less than half of that area; scroll it further into view before line ${line}, or wait for the testID of a part of it that fits on screen, such as its title`;
+}
+
 // Whether a failure's advice is that fixed hidden-in-place edit (carried through a nested login replay).
 export function isHiddenInPlaceSuggestion(suggestion: string | undefined): boolean {
   return suggestion !== undefined && suggestion.startsWith(HIDDEN_ADVICE_OPENING);
