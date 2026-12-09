@@ -860,6 +860,15 @@ the alert instead of the last observed screen text, and its suggestion and
 and the target is visible. A [repeat](#plan-checks-and-screen-evidence) appends
 the earlier run after that sentence.
 
+### App-owned native alerts on iOS
+
+An app's own alert or action sheet on iOS is modal. While one is open, a quoted
+Wait counts only the alert's own title, message and buttons as present: a
+control or text behind it is not present, even where the alert's box leaves
+its centre clear. If the alert stays open for the whole Wait, the Wait fails and
+its reason says the element carrying the identifier is behind the app's alert.
+A Wait never answers the alert; tap one of its buttons in the plan first.
+
 ### Hide the keyboard on Android
 
 The plan line `Hide the keyboard` is matched exactly; no other wording and no

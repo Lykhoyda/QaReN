@@ -323,3 +323,37 @@ test('Keep editing after a title fill is not proven by the keyboard coming back'
     /^UNVERIFIED_PRESS: the alert or sheet closed and nothing behind it changed/,
   );
 });
+
+// The app's own alert (iOS raw type 7) or action sheet (type 5) is modal: a control behind it is not
+// present for a Wait even where the alert box leaves its centre clear (iOS 26.5 Test App, "Discard changes?").
+for (const alertType of ['Element(7)', 'Element(5)']) {
+  test(`a Wait for a control behind an in-app ${alertType} does not pass while it stays`, async () => {
+    const f = walker([wizard(true, 'New task', true, false, alertType)], noJudge);
+    const outcome = await walkBlock(plan('1. Wait for "save-btn" to appear'), f.deps);
+    assert.deepEqual(f.actions, []);
+    const row = outcome.rows.find((r) => r.line === 1);
+    assert.equal(row?.outcome, 'fail');
+    assert.match(row?.reason ?? '', /"save-btn" is behind the app's alert/);
+  });
+}
+
+test('a Wait for a control behind an in-app alert passes once the alert closes', async () => {
+  const f = walker([wizard(true), wizard(true), wizard(false)], noJudge);
+  const outcome = await walkBlock(plan('1. Wait for "save-btn" to appear'), f.deps);
+  assert.deepEqual(f.actions, []);
+  assert.equal(outcome.rows.find((r) => r.line === 1)?.outcome, 'pass');
+});
+
+test("a Wait for an in-app alert's own button passes while the alert is shown", async () => {
+  const f = walker([wizard(true)], noJudge);
+  const outcome = await walkBlock(plan('1. Wait for "Discard" to appear'), f.deps);
+  assert.deepEqual(f.actions, []);
+  assert.equal(outcome.rows.find((r) => r.line === 1)?.outcome, 'pass');
+});
+
+test('a Wait for text behind an in-app alert does not pass while the alert stays', async () => {
+  const f = walker([wizard(true)], noJudge);
+  const outcome = await walkBlock(plan('1. Wait for "New task" to appear'), f.deps);
+  assert.deepEqual(f.actions, []);
+  assert.equal(outcome.rows.find((r) => r.line === 1)?.outcome, 'fail');
+});
