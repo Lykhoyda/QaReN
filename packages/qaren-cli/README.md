@@ -4891,7 +4891,8 @@ secret despite artifact redaction.
   plan row's `line` when known.
   When a runtime Fill target has privacy evidence, `fill-privacy` records only the
   plan `line`, a fixed `cause` and the resulting `privateValue` protection flag; a private
-  label can therefore record `privateValue: false` for TEST-PII. The
+  label or an unreadable check subject can therefore record `privateValue: false` for
+  TEST-PII. The
   [diagnostic implementation](../qaren-core/src/qa/diagnostics.ts) owns the allowed causes
   and field validation.
   Attachment emits an `admission` point metric at each retry decision and once on cancellation
