@@ -1296,6 +1296,22 @@ extension QarenIosRunnerTests {
     case .firstWindow, .outsideAlerts: return (decision, interactionRoot(app: app))
     }
   }
+
+  // The open app alert count once it drops below the count read before the tap, or the last count read
+  // when it has not dropped within 1.5 s: a closing alert stays counted while it fades out. nil when no
+  // read succeeded.
+  func appAlertsAfterDispatch(app: XCUIApplication, before: Int) -> Int? {
+    let deadline = ProcessInfo.processInfo.systemUptime + 1.5
+    var last: Int?
+    while true {
+      var count: Int?
+      let exception = RunnerObjCExceptionCatcher.catchException({ count = app.alerts.count })
+      if exception == nil, let count { last = count }
+      if let last, last < before { return last }
+      if ProcessInfo.processInfo.systemUptime >= deadline { return last }
+      Thread.sleep(forTimeInterval: 0.1)
+    }
+  }
 #endif
 
   private func tapElementCenter(app: XCUIApplication, element: XCUIElement) {

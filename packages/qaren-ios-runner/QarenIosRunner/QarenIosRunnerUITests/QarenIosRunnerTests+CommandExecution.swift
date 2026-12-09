@@ -600,7 +600,10 @@ extension QarenIosRunnerTests {
         payload.liveCheckReason = DispatchGuard.sentAfterUnavailable(liveCheck, reason: lastLiveCheckUnavailable)
         if doubleTap { payload.taps = 2 }
         payload.appAlertTwins = lastAppAlertTwins
-        if lastAppAlertsBeforeDispatch.map({ $0 > 0 }) == true { payload.appAlertsBeforeDispatch = lastAppAlertsBeforeDispatch }
+        if let before = lastAppAlertsBeforeDispatch, before > 0 {
+          payload.appAlertsBeforeDispatch = before
+          payload.appAlertsAfterDispatch = appAlertsAfterDispatch(app: activeApp, before: before)
+        }
         return Response(ok: true, data: payload)
       }
       return Response(ok: false, error: ErrorPayload(message: "tap requires text or x/y"))

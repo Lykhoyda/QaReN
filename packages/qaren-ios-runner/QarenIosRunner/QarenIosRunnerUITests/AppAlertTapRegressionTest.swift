@@ -116,6 +116,7 @@ final class AppAlertTapRegressionTest: QarenIosRunnerTests {
     XCTAssertTrue(tap.ok, "tap should succeed; error=\(String(describing: tap.error?.message))")
     XCTAssertNil(tap.data?.appAlertTwins)
     XCTAssertEqual(tap.data?.appAlertsBeforeDispatch, 1)
+    XCTAssertEqual(tap.data?.appAlertsAfterDispatch, 0)
     XCTAssertTrue(waitForFixtureResult("ok"))
     XCTAssertEqual(app.alerts.count, 0)
   }
@@ -140,6 +141,7 @@ final class AppAlertTapRegressionTest: QarenIosRunnerTests {
     XCTAssertTrue(first.ok, "first tap should succeed; error=\(String(describing: first.error?.message))")
     XCTAssertEqual(first.data?.appAlertTwins, 2)
     XCTAssertEqual(first.data?.appAlertsBeforeDispatch, 2)
+    XCTAssertEqual(first.data?.appAlertsAfterDispatch, 1)
     XCTAssertTrue(waitForFixtureResult("ok1"), "the newest alert is in front")
     let one = XCTNSPredicateExpectation(predicate: NSPredicate(format: "count == 1"), object: app.alerts)
     XCTAssertEqual(XCTWaiter.wait(for: [one], timeout: 5), .completed, "one alert stays open")
@@ -147,6 +149,7 @@ final class AppAlertTapRegressionTest: QarenIosRunnerTests {
     XCTAssertTrue(second.ok, "second tap should succeed; error=\(String(describing: second.error?.message))")
     XCTAssertNil(second.data?.appAlertTwins)
     XCTAssertEqual(second.data?.appAlertsBeforeDispatch, 1)
+    XCTAssertEqual(second.data?.appAlertsAfterDispatch, 0)
     XCTAssertTrue(waitForFixtureResult("ok0"))
     XCTAssertEqual(app.alerts.count, 0)
   }
