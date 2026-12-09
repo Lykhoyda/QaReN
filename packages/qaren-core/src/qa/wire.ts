@@ -1,5 +1,5 @@
 import { cleanAdmissionFacts, type AdmissionFacts } from './admission-facts.js';
-import { RunInputs, withInputs, currentInputs } from './inputs.js';
+import { RunInputs, withInputs, currentInputs, type InheritedInput } from './inputs.js';
 import { cleanDiagnostic } from './diagnostics.js';
 import { INPUT_FREE_DIAGNOSTIC_STAGES } from './timing.js';
 import { ObservedPrivacy } from './privacy.js';
@@ -80,6 +80,9 @@ export interface WireRequest {
   loginSnapshot?: { slug: string; content: string | null };
   // The app already installed on the simulator: no debugger, no bundle proof, no model.
   appSource?: 'installed';
+  // check --continue-from: the CLI proved this iOS process is the one an earlier run left on screen and did
+  // not launch it again; the walk must start and stay on it.
+  continued?: { pid: number };
 }
 
 // Exactly one of id or text, never empty.
@@ -279,7 +282,14 @@ export function parsePublicRequest(line: string): WireRequest {
     (p.videoPolicy !== undefined &&
       !['strict', 'non-strict', 'undeclared'].includes(p.videoPolicy)) ||
     (p.playProtectAutoDecline !== undefined && typeof p.playProtectAutoDecline !== 'boolean') ||
-    (p.appSource !== undefined && p.appSource !== 'installed');
+    (p.appSource !== undefined && p.appSource !== 'installed') ||
+    (p.continued !== undefined &&
+      (p.platform !== 'ios' ||
+        p.appSource !== undefined ||
+        !isRecord(p.continued) ||
+        Object.keys(p.continued).join(',') !== 'pid' ||
+        !Number.isSafeInteger(p.continued.pid) ||
+        p.continued.pid < 1));
   if (bad) throw new WireError('the request payload is missing required fields');
   if (p.runId !== envelope.runId) throw new WireError('the request payload names another run');
   const {
@@ -308,6 +318,7 @@ export function parsePublicRequest(line: string): WireRequest {
     'loginMarker',
     'loginSnapshot',
     'appSource',
+    'continued',
   ];
   return Object.fromEntries(
     Object.entries(publicRequest).filter(([key]) => keys.includes(key)),
@@ -364,14 +375,25 @@ export function parsePrivateRequest(line: string): {
   const inventory = inputInventory(request.plan, request.loginSnapshot);
   const names = inventory.requiredInputs;
   if (
-    (names.length || payload.inputs !== undefined || payload.inputProtocol !== undefined) &&
+    (names.length ||
+      payload.inputs !== undefined ||
+      payload.inheritedInputs !== undefined ||
+      payload.inputProtocol !== undefined) &&
     payload.inputProtocol !== 1
   )
+    throw new WireError('runtime inputs are invalid');
+  if (payload.inheritedInputs !== undefined && request.continued === undefined)
     throw new WireError('runtime inputs are invalid');
   if (request.loginBlock && names.length && !request.loginSnapshot)
     throw new WireError('runtime inputs are invalid');
   const privacy = new ObservedPrivacy();
-  const inputs = new RunInputs(payload.inputs ?? {}, names, privacy, inventory.nonSecretInputs);
+  const inputs = new RunInputs(
+    payload.inputs ?? {},
+    names,
+    privacy,
+    inventory.nonSecretInputs,
+    (payload.inheritedInputs ?? []) as InheritedInput[],
+  );
   withInputs(inputs, () => {
     assertLoginPolicy(request.loginSnapshot, inputs);
     for (const text of [request.runId, request.appId, request.lease, request.loginBlock ?? ''])

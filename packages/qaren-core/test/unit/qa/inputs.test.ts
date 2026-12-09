@@ -627,3 +627,70 @@ test('private wire derives policy from source rather than arbitrary policy or pr
       /runtime inputs are invalid/,
     );
 });
+
+test("a continued run masks the inputs an earlier run typed, at that run's tier, and never fills them", () => {
+  const inherited = [
+    { name: 'USER_EMAIL', value: 'first.user@example.test', sensitivity: 'test-pii' },
+  ];
+  const pii = parsePrivateRequest(
+    runtimeLine('1. Tap "Next"\n', {}, { continued: { pid: 41 }, inheritedInputs: inherited }),
+  ).inputs;
+  assert.equal(pii.hasInputs, true);
+  assert.equal(pii.hasStrictInputs, false);
+  assert.deepEqual(pii.names(), []);
+  assert.equal(pii.redactDeclared('Signed in as first.user@example.test'), `Signed in as ${MASK}`);
+  assert.throws(() => pii.textFor({ input: 'USER_EMAIL' }), /runtime inputs are invalid/);
+
+  const secret = parsePrivateRequest(
+    runtimeLine(
+      source,
+      { SLOT_A: 'own-slot-value' },
+      {
+        continued: { pid: 41 },
+        inheritedInputs: [{ name: 'PASSWORD', value: 'first-run-secret', sensitivity: 'secret' }],
+      },
+    ),
+  ).inputs;
+  assert.equal(secret.hasStrictInputs, true);
+  assert.throws(() => secret.assertHashSafe('first-run-secret'), InputPrivacyRefusal);
+});
+
+test('inherited inputs travel only on a continued request and only in their exact shape', () => {
+  const plan = '1. Tap "Next"\n';
+  const entry = { name: 'USER_EMAIL', value: 'first.user@example.test', sensitivity: 'test-pii' };
+  assert.throws(
+    () => parsePrivateRequest(runtimeLine(plan, {}, { inheritedInputs: [entry] })),
+    /runtime inputs are invalid/,
+  );
+  for (const bad of [
+    {},
+    [{ ...entry, sensitivity: 'public' }],
+    [{ ...entry, extra: true }],
+    [{ ...entry, name: 'lower' }],
+    [entry, entry],
+    [{ ...entry, value: 'op://vault/item' }],
+  ])
+    assert.throws(
+      () =>
+        parsePrivateRequest(
+          runtimeLine(plan, {}, { continued: { pid: 41 }, inheritedInputs: bad }),
+        ),
+      /runtime inputs are invalid/,
+      JSON.stringify(bad),
+    );
+  assert.throws(
+    () =>
+      parsePrivateRequest(
+        runtimeLine(
+          source,
+          { SLOT_A: 'own-slot-value' },
+          {
+            continued: { pid: 41 },
+            inheritedInputs: [{ ...entry, name: 'SLOT_A' }],
+          },
+        ),
+      ),
+    /runtime inputs are invalid/,
+    'a name this plan fills is its own input, never an inherited one',
+  );
+});
