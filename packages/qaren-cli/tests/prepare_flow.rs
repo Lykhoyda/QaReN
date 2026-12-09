@@ -4591,6 +4591,47 @@ fn android_dry_run_plans_adb_connect_and_state_check() {
     );
 }
 
+// The read-only Android plan never creates the cache directory or its ignore file.
+#[test]
+fn android_dry_run_does_not_create_cache_state_or_ignore_rules() {
+    for existing in [false, true] {
+        let repo = common::temp_repo();
+        let scenario_path = write_scenario(&repo, &common::android_scenario_yaml(8792));
+        let sdk = android_sdk(&repo);
+        let cache = qaren::buildplan::cache_dir(&repo);
+        if existing {
+            std::fs::create_dir_all(&cache).unwrap();
+        }
+        let mut mock = MockRunner::new();
+        script_validation(&mut mock, &repo, ANDROID_TOOLS);
+        mock.expect_run("lsof", free_port());
+        mock.expect_run("lsof", free_port());
+        mock.expect_run("ls-files", CmdOutput::success(""));
+
+        let receipt = prepare(
+            &mut mock,
+            &prepare_args(
+                &scenario_path,
+                true,
+                Some(sdk.to_string_lossy().into_owned()),
+            ),
+        );
+
+        assert_eq!(
+            receipt.result,
+            ReceiptResult::Planned,
+            "{}",
+            receipt.to_json()
+        );
+        assert_eq!(mock.remaining(), 0);
+        if existing {
+            assert_eq!(std::fs::read_dir(cache).unwrap().count(), 0);
+        } else {
+            assert!(!cache.exists());
+        }
+    }
+}
+
 #[test]
 fn candidate_dirty_drift_during_build_fails_prepare() {
     let repo = common::temp_repo();

@@ -1,3 +1,5 @@
+#[path = "run_flow/android_cache_state.rs"]
+mod android_cache_state;
 #[path = "run_flow/android_dynamic_config.rs"]
 mod android_dynamic_config;
 mod common;
@@ -340,6 +342,13 @@ fn workspace_check_uses_a_gated_finite_build_and_persists_the_verified_artifact(
         assert_eq!(std::fs::read_to_string(path).unwrap(), "keep");
     }
     assert_eq!(receipt.cleanup["device_lease"], "removed");
+    assert_eq!(
+        std::fs::read_to_string(
+            qaren::buildplan::cache_dir(&repo).join(qaren::buildplan::CACHE_IGNORE_FILE)
+        )
+        .unwrap(),
+        qaren::buildplan::CACHE_IGNORE_BODY
+    );
 }
 
 #[test]
@@ -628,6 +637,7 @@ fn a_fresh_clone_reuses_another_clones_build_and_never_overwrites_the_store() {
             receipt.failure
         );
         assert_eq!(mock.remaining(), 0, "{case}");
+        assert!(!receipt.outcomes.contains_key("native_cache_state_source"));
         if reuse {
             assert!(receipt.build_lock_waits.is_empty());
             assert!(req.lock_root.join("native-build-slot").is_dir());
@@ -6507,19 +6517,13 @@ fn android_check_records_generated_android_dir_then_reuses() {
     assert!(!labels(&mock)
         .iter()
         .any(|l| l == "expo-prebuild" || l == "gradle-assemble"));
-    let cached = second.build.unwrap().artifact.unwrap().path;
+    let build = second.build.unwrap();
+    let cached = build.artifact.unwrap().path;
+    let (_, hash) = build.fingerprint.split_once(':').unwrap();
     assert!(
         cached.ends_with(format!(
-            ".qaren/native-cache/artifacts/android/{}/{}/app-debug.apk",
-            cached
-                .parent()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .file_name()
-                .unwrap()
-                .to_str()
-                .unwrap(),
+            ".qaren/native-cache/artifacts/android/com.rndevagent.testapp-f1{}/{}/app-debug.apk",
+            &hash[..14],
             run_id()
         )),
         "{}",

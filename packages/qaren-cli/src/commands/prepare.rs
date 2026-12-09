@@ -12,7 +12,7 @@ use crate::fingerprint::{self, NativeFingerprint};
 use crate::handoff::{self, ExpectedReceipt, HandoffDocument, HandoffState, HANDOFF_SCHEMA};
 use crate::pool::{self, PoolMember};
 use crate::receipt::{Receipt, ReceiptResult};
-use crate::redact::redact_secrets;
+use crate::redact::{redact_secrets, OutputText};
 use crate::runrecord::{
     capture_pid_identity, probe_pid_identity, AppInstallResource, BuildLockObservation,
     BuildLockResource, BuildSlotResource, BuildSlotWork, Cleanup, FarmResource, IosSimResource,
@@ -2415,6 +2415,55 @@ fn allocate_android(ctx: &mut Ctx, android_home: Option<&str>) -> Result<(), Fai
     Ok(())
 }
 
+fn load_cache_state(
+    repo_root: &Path,
+    platform: &str,
+    app_id: &str,
+    fingerprint: &str,
+    notes: &mut Vec<(String, String)>,
+) -> (StateStatus, Option<String>) {
+    let state = buildplan::load_state(repo_root, platform, app_id);
+    if platform != "android" {
+        return (state, None);
+    }
+    let (state, source, evidence) = match state {
+        StateStatus::Loaded(_) => (state, "recorded".into(), None),
+        StateStatus::Invalid(_) => (state, "invalid".into(), None),
+        StateStatus::Missing => match buildplan::reconstruct_android_state(
+            repo_root,
+            app_id,
+            fingerprint,
+        ) {
+            buildplan::Reconstruction::Rebuilt { state, record } => (
+                StateStatus::Loaded(state),
+                "reconstructed".into(),
+                Some(format!(
+                    "native cache state was missing; rebuilt in memory from the artifact record {}",
+                    record.display()
+                )),
+            ),
+            buildplan::Reconstruction::NotApplied(reason) => (
+                StateStatus::Missing,
+                format!("missing ({reason})"),
+                Some(format!(
+                    "no artifact record beside a retained APK proves this fingerprint: {reason}"
+                )),
+            ),
+        },
+    };
+    notes.push(("native_cache_state_source".into(), source));
+    (state, evidence)
+}
+
+fn note_cache_ignore(repo_root: &Path, notes: &mut Vec<(String, String)>) {
+    if let Err(e) = buildplan::ensure_cache_ignored(repo_root) {
+        notes.push((
+            "native_cache_ignore".into(),
+            format!("not written: {:?}", e.kind()),
+        ));
+    }
+}
+
 pub(crate) fn plan_build(ctx: &mut Ctx) -> Result<BuildPlan, Failure> {
     if ctx.record.scenario.platform == Platform::Android {
         ctx.record.runtime_version = Some(crate::expo_updates::RuntimeVersion::android());
@@ -2426,7 +2475,14 @@ pub(crate) fn plan_build(ctx: &mut Ctx) -> Result<BuildPlan, Failure> {
         .with_ios_workspace(ctx.record.scenario.build.ios_workspace.as_ref())
         .with_android_abi(device_abi(ctx).as_deref());
     record_fingerprint_timings(ctx, "plan", &fp);
-    let state = buildplan::load_state(&repo_root, platform, &ctx.record.candidate.app_id);
+    let (state, state_evidence) = load_cache_state(
+        &repo_root,
+        platform,
+        &ctx.record.candidate.app_id,
+        &fp.value,
+        &mut ctx.notes,
+    );
+    note_cache_ignore(&repo_root, &mut ctx.notes);
     if let Some(compiler) = &fp.ios_compiler {
         ctx.ios_generated_native = !fp.native_dir_in_candidate;
         ctx.ios_observation = Some(crate::ios_toolchain::inspect(
@@ -2464,7 +2520,10 @@ pub(crate) fn plan_build(ctx: &mut Ctx) -> Result<BuildPlan, Failure> {
         None
     };
     ctx.notes.extend(fingerprint_notes(&fp));
-    let plan = buildplan::decide(&build_decision_inputs(ctx, &fp), &state, store);
+    let mut plan = buildplan::decide(&build_decision_inputs(ctx, &fp), &state, store);
+    if let Some(evidence) = state_evidence {
+        plan.evidence.insert(0, OutputText::from_output(&evidence));
+    }
     ctx.plan_fingerprint = Some(fp);
     Ok(plan)
 }
@@ -5001,16 +5060,7 @@ pub(crate) fn record_build_result(
     let bucket = if ios {
         buildplan::store_dir(&ctx.native_cache_root, platform, &app_id, &fp.value)
     } else {
-        let fp_key: String = fp
-            .value
-            .chars()
-            .filter(|c| c.is_ascii_hexdigit())
-            .take(16)
-            .collect();
-        buildplan::cache_dir(&repo_root)
-            .join("artifacts")
-            .join(platform)
-            .join(format!("{app_id}-{fp_key}"))
+        buildplan::android_artifact_bucket(&repo_root, &app_id, &fp.value)
     };
     let staging = bucket.join(format!(
         ".staging-{}-{}",
@@ -5105,6 +5155,18 @@ pub(crate) fn record_build_result(
         artifact: (!ios).then(|| artifact.clone()),
         fingerprint_parts: fp.parts.clone(),
     };
+    if !ios {
+        let mut recovery = state.clone();
+        recovery.generated_native_dirs.clear();
+        if let Err(e) =
+            buildplan::save_json(&staging.join(buildplan::ARTIFACT_STATE_RECORD), &recovery)
+        {
+            ctx.notes.push((
+                "artifact_cache_record".into(),
+                format!("not written: {:?}", e.kind()),
+            ));
+        }
+    }
     let path = buildplan::state_path(&repo_root, platform, &app_id);
     if let Err(f) = ensure_running(ctx.runner, "native_cache") {
         if !ios {
@@ -5137,6 +5199,7 @@ pub(crate) fn record_build_result(
         ));
         return Ok(None);
     }
+    note_cache_ignore(&repo_root, &mut ctx.notes);
     if let Some(copy) = private_copy.take() {
         copy.retain();
     }
@@ -7002,8 +7065,14 @@ fn dry_run_receipt(
     match fingerprint::compute(runner, &cand.repo_root, &cand.project_root, platform) {
         Ok(fp) => {
             let fp = fp.with_ios_workspace(scenario.build.ios_workspace.as_ref());
-            let state = buildplan::load_state(&cand.repo_root, platform, &cand.app_id);
             let mut notes = Vec::new();
+            let (state, state_evidence) = load_cache_state(
+                &cand.repo_root,
+                platform,
+                &cand.app_id,
+                &fp.value,
+                &mut notes,
+            );
             let store = cached_artifact(
                 native_cache_root,
                 platform,
@@ -7028,7 +7097,11 @@ fn dry_run_receipt(
                 native_dir_exists: cand.project_root.join(platform).is_dir(),
                 native_dir_in_candidate: fp.native_dir_in_candidate,
             };
-            receipt.build = Some(buildplan::decide(&inputs, &state, store));
+            let mut plan = buildplan::decide(&inputs, &state, store);
+            if let Some(evidence) = state_evidence {
+                plan.evidence.insert(0, OutputText::from_output(&evidence));
+            }
+            receipt.build = Some(plan);
             receipt.outcomes.extend(fingerprint_notes(&fp));
         }
         Err(failure) => {

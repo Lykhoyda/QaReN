@@ -904,3 +904,6 @@ fn an_abi_only_difference_keeps_the_generated_android_dir() {
         (BuildDecision::Clean, true)
     );
 }
+
+#[path = "buildplan_decision/android_cache_state.rs"]
+mod android_cache_state;
