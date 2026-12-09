@@ -931,11 +931,21 @@ the comment `# qaren: keyboard-hide` and replays it only on Android. A
 qaren check --installed-app --plan-file <plan.md>
 ```
 
-`qaren check --installed-app` requires an iOS simulator with a release build of
-the app you installed yourself. The checkout still needs `package.json`, an
-existing `pnpm-lock.yaml`, and `devClientScheme` in `.qaren/config.yaml`.
-QaReN checks for `git`, `node`, `ps`, and `xcrun`. It launches the installed
-app without replacing it or attaching a debugger.
+`qaren check --installed-app` requires a release build of the app that you
+installed yourself, on an iOS simulator or an Android emulator
+(`--platform android`). The checkout still needs `package.json`, an existing
+`pnpm-lock.yaml`, and `devClientScheme` in `.qaren/config.yaml`. QaReN checks
+for `git`, `node` and `ps`, plus `xcrun` on iOS or `adb` under `ANDROID_HOME`
+on Android. It launches the installed app without replacing it or attaching a
+debugger.
+
+On Android the app must be installed as one universal APK, for example
+`bundletool build-apks --mode=universal` followed by `adb install` of the APK
+inside, on an emulator running Android 9 or later. QaReN reads the APK in place
+with the device's `unzip`, records its `versionName` as the version and
+`versionCode` as the build, stops the app with `am force-stop` (its data stays)
+and starts it from its launcher. A physical Android phone is not supported in
+this mode.
 
 QaReN taps and types as the plan directs, so a run can change the app's data,
 including data on its servers. QaReN cannot make the run read-only. Use an account
@@ -952,14 +962,16 @@ place. Add those screens to the plan, including any sign-in steps.
 | Case | Result | Next step |
 | --- | --- | --- |
 | `--installed-app` on a verb other than `check`, including `pr` | Usage error (exit 2) | Use `qaren check`. |
-| Android | `INSTALLED_APP_UNSUPPORTED` | Omit `--installed-app` or use an iOS simulator. |
+| An Android phone | `INSTALLED_APP_UNSUPPORTED` | Install the release APK on an Android emulator, or omit `--installed-app`. |
+| The Android app is installed as split APKs | `INSTALLED_APP_UNSUPPORTED` | Install the universal APK. |
 | `--fresh-install` | `INSTALLED_APP_UNSUPPORTED` | Omit `--fresh-install` to keep the installed app, or omit `--installed-app`. |
 | `--record` | `INSTALLED_APP_UNSUPPORTED` | Omit `--record`. |
 | A missing `devClientScheme`, `package.json` or `pnpm-lock.yaml` | Standard configuration or checkout refusal | Supply the required configuration and checkout files. |
 | A plan line needs model interpretation or does not match the grammar | `PLAN_UNPARSEABLE`, with an entry per invalid line before device access | Quote each target and `✓` literal, use supported plan syntax, or omit `--installed-app`. |
 | A dead run holds the lease for a simulator it created | `DEVICE_BUSY` | Use a simulator QaReN did not create, or clean up the earlier run if its simulator can be deleted. |
 | The app is missing | `INSTALLED_APP_MISSING` | Install the build to test or omit `--installed-app`. |
-| The bundle has no `main.jsbundle` | `INSTALLED_APP_NOT_STANDALONE` | Install a release build with `main.jsbundle` or omit `--installed-app` to test a development build with Metro. |
+| The bundle has no `main.jsbundle` (iOS), or the APK has no `assets/index.android.bundle` (Android) | `INSTALLED_APP_NOT_STANDALONE` | Install a release build or omit `--installed-app` to test a development build with Metro. |
+| The Android APK, its version or its listing cannot be read | `APP_PRESENCE_UNKNOWN` | Check that the emulator answers `adb` and runs Android 9 or later, then rerun. |
 | The selected app is one of QaReN's own runner apps | `CORE_REFUSED` | Choose another app. |
 | The launched app exited or its process identity cannot be proven | `CORE_REFUSED` with `INSTALLED_APP_PROCESS_UNPROVEN` | Start the app by hand on the simulator and check that it stays open, then rerun. |
 | The runner cannot bind or read the app | `CORE_REFUSED` with `INSTALLED_APP_BIND_FAILED` or `INSTALLED_APP_READ_FAILED` | Rerun once. If it repeats, report the code and run ID. |
@@ -969,11 +981,13 @@ place. Add those screens to the plan, including any sign-in steps.
 | An unplanned app screen or login wall covers the target | `PLAN_STEP_FAILED` | Add the missing steps to the plan. |
 | A tap target matches a wrapper and its inner control | `TARGET_AMBIGUOUS` | Quote the inner control's own identifier. |
 | A fill target does not appear as an input in the native tree | Fill refusal | Use an input exposed in the native tree, or omit `--installed-app`. |
-| The installed app's JavaScript changes during the walk | `CANDIDATE_DRIFTED` | Rerun against an unchanged build. |
+| The installed app's JavaScript (iOS) or base APK (Android) changes during the walk | `CANDIDATE_DRIFTED` | Rerun against an unchanged build. |
 
 The report identifies the installed version and build when that information
 is available. It identifies that build as tested only when the final check
-proves its JavaScript is unchanged.
+proves it unchanged: the sha256 of `main.jsbundle` on iOS, recorded as
+`installed_app_js_sha256`, or of the base APK on Android, recorded as
+`installed_app_apk_sha256`.
 
 Installed-app mode always uses strict media rules and records
 `video_policy_source: installed-app mode`. A `non-strict` declaration produces

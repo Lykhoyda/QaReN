@@ -165,9 +165,12 @@ function start(
     attachBudgetMs?: number;
     walkBudgetMs?: number;
     checkDriver?: () => Promise<unknown>;
+    platform?: 'ios' | 'android';
+    appId?: string;
   } = {},
 ) {
   const plan = '1. Tap "Start"';
+  const android = options.platform === 'android';
   const request: WireRequest = {
     runId: 'synthetic-installed-start',
     t0: Date.now(),
@@ -175,14 +178,14 @@ function start(
     attachBudgetMs: options.attachBudgetMs ?? 2000,
     plan,
     prepared: preparePlan(plan, parsePlan(plan).blocks!),
-    platform: 'ios',
-    appId: 'com.example.synthetic',
+    platform: options.platform ?? 'ios',
+    appId: options.appId ?? 'com.example.synthetic',
     appRoot: root,
     runDir: root,
     lease: 'synthetic-installed-start:0123456789abcdef0123456789abcdef',
     target: {
-      deviceId: '00000000-0000-0000-0000-000000000000',
-      deviceName: 'Synthetic iPhone',
+      deviceId: android ? 'emulator-5554' : '00000000-0000-0000-0000-000000000000',
+      deviceName: android ? 'Synthetic_AVD' : 'Synthetic iPhone',
       metroPort: 65535,
       metroUrlForDevice: 'http://127.0.0.1:65535',
       worktree: root,
@@ -205,6 +208,10 @@ function start(
       return { active: false, warning: null, fromCache: false, scanMs: 0 };
     },
     appProcessId,
+    async () => {
+      await options.checkDriver?.();
+      return undefined;
+    },
   );
 }
 
@@ -371,6 +378,127 @@ for (const entry of bindingCases) {
     }
   });
 }
+
+const androidProcessRead = 'process-read:com.example.synthetic:emulator-5554';
+// An Android tree names no app process: the start reads the process again after each runner read.
+const androidTree = () =>
+  okResult(
+    { nodes, truncated: false, normalizationDroppedNodes: 0 },
+    {
+      meta: {
+        snapshotVerdict: { state: 'ok', nodeCount: nodes.length, refMapUpdated: true, reasons: [] },
+      },
+    },
+  );
+
+const androidCases: {
+  name: string;
+  pids: (number | undefined)[];
+  code?: string;
+  message?: RegExp;
+  calls: string[];
+}[] = [
+  {
+    name: 'proves the same process after the bind and the proof read',
+    pids: [41, 41, 41],
+    calls: [
+      androidProcessRead,
+      'open',
+      bindCall,
+      androidProcessRead,
+      proofCall,
+      androidProcessRead,
+    ],
+  },
+  {
+    name: 'refuses a process that changed by the bind',
+    pids: [41, 42],
+    code: processUnproven,
+    message: /bind: process 41 became 42/,
+    calls: [androidProcessRead, 'open', bindCall, androidProcessRead, 'close'],
+  },
+  {
+    name: 'refuses a process gone by the bind',
+    pids: [41, undefined],
+    code: processUnproven,
+    message: /bind: no process/,
+    calls: [androidProcessRead, 'open', bindCall, androidProcessRead, 'close'],
+  },
+  {
+    name: 'refuses a process that changed by the proof read',
+    pids: [41, 41, 42],
+    code: processUnproven,
+    message: /proof-read: process 41 became 42/,
+    calls: [
+      androidProcessRead,
+      'open',
+      bindCall,
+      androidProcessRead,
+      proofCall,
+      androidProcessRead,
+      'close',
+    ],
+  },
+];
+
+for (const entry of androidCases) {
+  test(`Android installed-app start ${entry.name}`, async () => {
+    const calls: string[] = [];
+    const pids = [...entry.pids];
+    const starting = start(
+      async (args) => {
+        if (args.action !== 'snapshot') {
+          calls.push(args.action);
+          if (args.action === 'open') {
+            assert.equal(args.platform, 'android');
+            assert.equal(args.attachOnly, false);
+          }
+          return okResult({});
+        }
+        calls.push(
+          args.qaReadOnly ? `proof-read:${args.leakRecovery}` : `bind:${args.leakRecovery}`,
+        );
+        return androidTree();
+      },
+      async (appId, deviceId) => {
+        calls.push(`process-read:${appId}:${deviceId}`);
+        return pids.shift();
+      },
+      { platform: 'android' },
+    );
+
+    if (entry.code) {
+      await assert.rejects(starting, refusal(entry.code, entry.message));
+      assert.deepEqual(calls, entry.calls);
+    } else {
+      const session = await starting;
+      try {
+        assert.deepEqual(calls, entry.calls);
+      } finally {
+        await session.close();
+      }
+    }
+  });
+}
+
+test("Android installed-app start refuses QaReN's own runner app before any device read", async () => {
+  const calls: string[] = [];
+  await assert.rejects(
+    start(
+      async (args) => {
+        calls.push(args.action ?? 'snapshot');
+        return okResult({});
+      },
+      async () => {
+        calls.push('process-read');
+        return 41;
+      },
+      { platform: 'android', appId: 'dev.lykhoyda.qaren.androidrunner' },
+    ),
+    refusal('CORE_REFUSED', /QaReN's own runner apps/),
+  );
+  assert.deepEqual(calls, []);
+});
 
 const openTimeout = refusal('INSTALLED_APP_OPEN_TIMEOUT', /stage session-open/);
 

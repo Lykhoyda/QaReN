@@ -339,12 +339,6 @@ fn installed_app_unsupported(detail: &str, next: &str) -> Failure {
 
 // Returned before a run record exists, so each next step reaches the receipt as written.
 fn refuse_installed_app_pairs(req: &RunRequest) -> Result<(), Failure> {
-    if req.platform != Platform::Ios {
-        return Err(installed_app_unsupported(
-            "installed-app mode supports the iOS simulator only in this version",
-            "run without --installed-app, or use --platform ios with a simulator",
-        ));
-    }
     if req.fresh_install {
         return Err(installed_app_unsupported(
             "--fresh-install uninstalls the app, and installed-app mode never removes the app it tests",
@@ -565,6 +559,13 @@ fn run_inner(
         config.deadlines.device_boot_seconds,
         adb_server_started,
     )?;
+    // Proven on emulators only; a phone adds a USB claim and its own install protection to the start.
+    if req.installed_app && device.android.as_ref().is_some_and(|a| a.physical) {
+        return Err(installed_app_unsupported(
+            "installed-app mode on Android supports emulators only in this version",
+            "install the release APK on an Android emulator and pass its serial with --device; or drop --installed-app",
+        ));
+    }
     let android_env = device.android.as_ref().map(|borrowed| core::AndroidEnv {
         serial: borrowed.serial.clone(),
         server_port: borrowed.server_port,
@@ -639,7 +640,7 @@ fn run_inner(
         }
     }
     let probe = if req.installed_app {
-        prepare::check_installed_prereqs(runner)?;
+        prepare::check_installed_prereqs(runner, req.platform, req.android_home.as_deref())?;
         ensure_running(runner, "prereqs")?;
         None
     } else {
@@ -1098,14 +1099,14 @@ fn run_inner(
             }
         }
 
-        if req.platform == Platform::Android {
+        if req.platform == Platform::Android && !req.installed_app {
             if let Err(f) = install_run_deps(&mut ctx, &config, pr_state.as_ref()) {
                 return finish_failed(ctx, f);
             }
         }
         let t = ctx.mark("deps", t);
         events::stage("deps", StageState::Passed, None, None);
-        let (t, installed_js) = if req.installed_app {
+        let (t, installed_identity) = if req.installed_app {
             events::stage(
                 "build_decision",
                 StageState::Passed,
@@ -1563,23 +1564,25 @@ fn run_inner(
         }
 
         // Captured before teardown removes the candidate worktree.
-        let verified = match &installed_js {
-            Some(before) => {
-                let app_id = ctx.record.candidate.app_id.clone();
-                match prepare::installed_js_sha256(ctx.runner, &device.id, &app_id) {
-                    Some(now) if &now == before => Ok(()),
-                    Some(_) => Err(candidate::CandidateCheck::Drifted(
-                        "the installed app's JavaScript changed during the run".to_string(),
-                    )),
-                    None => Err(candidate::CandidateCheck::Unreadable(
-                        "the installed app could not be read after the walk".to_string(),
-                    )),
-                }
-            }
+        let verified = match &installed_identity {
+            Some(before) => match prepare::installed_app_identity(&mut ctx) {
+                Some(now) if &now == before => Ok(()),
+                Some(_) => Err(candidate::CandidateCheck::Drifted(
+                    if req.platform == Platform::Android {
+                        "the installed app's APK changed during the run"
+                    } else {
+                        "the installed app's JavaScript changed during the run"
+                    }
+                    .to_string(),
+                )),
+                None => Err(candidate::CandidateCheck::Unreadable(
+                    "the installed app could not be read after the walk".to_string(),
+                )),
+            },
             None => candidate::verify_unchanged(ctx.runner, &ctx.record.candidate),
         };
         let final_verification = FinalVerification {
-            tested: installed_js
+            tested: installed_identity
                 .clone()
                 .unwrap_or_else(|| ctx.record.candidate.git_sha.clone()),
             matched: verified.is_ok(),
@@ -1603,12 +1606,12 @@ fn run_inner(
                     .push(("candidate_drift".to_string(), check.detail().to_string()));
             }
             Err(candidate::CandidateCheck::Unreadable(detail)) => {
-                let unavailable = if installed_js.is_some() {
+                let unavailable = if installed_identity.is_some() {
                     Failure::new(
                         "verify",
                         FailureCode::CandidateUnavailable,
                         "the installed app could not be read after the walk",
-                        "check that the app is still installed on the simulator, then re-run",
+                        "check that the app is still installed on the device, then re-run",
                     )
                 } else {
                     Failure::candidate_unavailable("verify")

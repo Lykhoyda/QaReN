@@ -86,6 +86,7 @@ import {
 import { foregroundSurfaceFromSnapshot } from '../handlers/expo-dev-menu.js';
 import { compileFlow, FlowCompileError } from '../flow/compile.js';
 import { type ForeignCheckResult, foreignFlowGate } from '../lifecycle/foreign-flow-gate.js';
+import { ANDROID_RUNNER_PACKAGES } from '../domain/android-runner-identity.js';
 import { LEGACY_BUNDLE_IDS } from '../runners/ensure-single-runner.js';
 import { androidForeignDriverMessage } from '../runners/external-runner-detect.js';
 import {
@@ -311,7 +312,16 @@ const QAREN_RUNNER_APP_IDS: readonly string[] = [
   ...LEGACY_BUNDLE_IDS,
   RUNNER_HOST_BUNDLE_ID,
   RUNNER_TEST_BUNDLE_ID,
+  ...ANDROID_RUNNER_PACKAGES,
 ];
+
+type AppProcessRead = (bundleId: string, deviceId: string) => Promise<number | undefined>;
+
+function platformAppProcessRead(platform: string): AppProcessRead {
+  return platform === 'android'
+    ? (bundleId, deviceId) => androidAppProcessId(bundleId, deviceId)
+    : iosAppProcessId;
+}
 
 type InstalledStartStage = 'driver-check' | 'process-read' | 'session-open' | 'bind' | 'proof-read';
 
@@ -321,6 +331,7 @@ async function openInstalled({
   walkDeadline,
   foreignDriver,
   appProcessId,
+  snapshotCarriesProcess,
   open,
   close,
   snapshots,
@@ -330,6 +341,8 @@ async function openInstalled({
   walkDeadline: number;
   foreignDriver: () => Promise<string | undefined>;
   appProcessId: () => Promise<number | undefined>;
+  // iOS snapshots name the app's process; Android's do not, so the process is read again after each read.
+  snapshotCarriesProcess: boolean;
   open: (deadline: number) => Promise<void>;
   close: () => Promise<void>;
   snapshots: {
@@ -409,7 +422,7 @@ async function openInstalled({
             : { action: 'snapshot', leakRecovery: false },
         ),
       );
-      observed = data?.appProcessIdentifier;
+      observed = snapshotCarriesProcess ? data?.appProcessIdentifier : undefined;
     } catch (error) {
       if (isAbort(error)) throw error;
       if (readOnly && error instanceof HandlerError && error.meta?.reason === 'app-not-running')
@@ -427,6 +440,7 @@ async function openInstalled({
             `the runner could not bind the installed app (${inner})`,
           );
     }
+    if (!snapshotCarriesProcess) observed = await readProcess();
     if (typeof observed !== 'number' || !Number.isSafeInteger(observed) || observed <= 0)
       throw processUnproven('no process id in the read');
     if (observed !== launched) throw processUnproven(`process ${launched} became ${observed}`);
@@ -734,10 +748,9 @@ export async function openSession(
   snapshotHandler = createDeviceSnapshotHandler,
   foreignFlowCheck: (udid: string) => Promise<ForeignCheckResult> = (udid) =>
     foreignFlowGate.check(udid),
-  appProcessId: (
-    bundleId: string,
-    deviceId: string,
-  ) => Promise<number | undefined> = iosAppProcessId,
+  appProcessId: AppProcessRead = platformAppProcessRead(request.platform),
+  androidForeignDriver: (serial: string) => Promise<string | undefined> = (serial) =>
+    androidForeignDriverMessage(serial),
 ): Promise<Session> {
   const { target, platform, appId } = request;
   const installed = request.appSource === 'installed';
@@ -806,7 +819,7 @@ export async function openSession(
   // The lease coordinates qaren processes only; a foreign Maestro, XCUITest or UIAutomator driver is a probe.
   const foreignDriver = async (): Promise<string | undefined> => {
     if (platform === 'android') {
-      const message = await interruptible(() => androidForeignDriverMessage(target.deviceId));
+      const message = await interruptible(() => androidForeignDriver(target.deviceId));
       if (gate && message === undefined)
         log(`android start: driver check allowed the opening at ${now()} ms`);
       return message;
@@ -838,6 +851,7 @@ export async function openSession(
       walkDeadline,
       foreignDriver,
       appProcessId: () => appProcessId(appId, target.deviceId),
+      snapshotCarriesProcess: platform === 'ios',
       open,
       close,
       snapshots: admittedSnapshots,

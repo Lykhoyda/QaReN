@@ -17,7 +17,7 @@ QaReN walks a Markdown QA plan on the iOS simulator, or with `--platform android
 
 For iOS, `check` and `pr` use the one booted simulator. If none or several are booted, pick the device as the `setup` skill does and append its `--device` or `--boot-device --device` flags. For Android device selection, follow [Check a plan](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#check-a-plan).
 
-To test the release build already installed on an iOS simulator, run `qaren check --installed-app --plan-file <plan-path> --json`. Quote each action target by `testID` or exact visible label and write checks as quoted `✓` literals. Plan every app screen on the path, including sign-in if needed. Follow [Test an installed release build](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#test-an-installed-release-build) for the native evidence and privacy limits.
+To test the release build already installed on an iOS simulator or Android emulator, run `qaren check --installed-app --plan-file <plan-path> --json`, adding `--platform android` for an emulator with a universal release APK. Quote each action target by `testID` or exact visible label and write checks as quoted `✓` literals. Plan every app screen on the path, including sign-in if needed. Follow [Test an installed release build](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#test-an-installed-release-build) for the native evidence and privacy limits.
 
 Report the receipt's `result` and `run_id`. When `result` is not `pass`, quote `failure.code` and `failure.next_action` verbatim if present; never retry a refusal by editing the plan to dodge it.
 

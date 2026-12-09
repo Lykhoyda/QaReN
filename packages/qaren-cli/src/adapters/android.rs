@@ -1351,6 +1351,97 @@ pub fn parse_sha256sum(stdout: &str, expected_path: &str) -> Option<String> {
     (well_formed && *path == expected_path).then(|| hash.to_ascii_lowercase())
 }
 
+// The device's own unzip (ziptool, Android 9 and later) lists the APK without copying it off the device.
+pub fn apk_listing_spec(adb: &Path, server_port: u16, serial: &str, apk_path: &str) -> CmdSpec {
+    adb_client(
+        "adb-apk-listing",
+        adb,
+        server_port,
+        &["-s", serial, "shell", "unzip", "-l", apk_path],
+        60,
+    )
+}
+
+// React Native's release build embeds its JavaScript as this asset; a development build loads it from Metro.
+pub const EMBEDDED_JS_ASSET: &str = "assets/index.android.bundle";
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum EmbeddedBundle {
+    Present,
+    Absent,
+    Unreadable,
+}
+
+// `unzip -l` ends each entry row with the entry name; the footer row counts the files.
+pub fn apk_embedded_bundle(output: &CmdOutput) -> EmbeddedBundle {
+    if !output.ok() || output.timed_out {
+        return EmbeddedBundle::Unreadable;
+    }
+    let entries: Vec<&str> = output
+        .stdout
+        .lines()
+        .filter_map(|line| line.split_whitespace().last())
+        .collect();
+    // Every APK holds its manifest at the root: without it the listing is not of an APK.
+    if !entries.contains(&"AndroidManifest.xml") {
+        return EmbeddedBundle::Unreadable;
+    }
+    if entries.contains(&EMBEDDED_JS_ASSET) {
+        EmbeddedBundle::Present
+    } else {
+        EmbeddedBundle::Absent
+    }
+}
+
+pub fn dumpsys_package_spec(adb: &Path, server_port: u16, serial: &str, app_id: &str) -> CmdSpec {
+    adb_client(
+        "adb-dumpsys-package",
+        adb,
+        server_port,
+        &["-s", serial, "shell", "dumpsys", "package", app_id],
+        30,
+    )
+}
+
+// The first `versionCode=` and `versionName=` under `Package [<app_id>]`: an updated system
+// package prints a second, older block after it.
+pub fn parse_package_version(stdout: &str, app_id: &str) -> Option<(String, String)> {
+    let header = format!("Package [{app_id}]");
+    let block = &stdout[stdout.find(&header)? + header.len()..];
+    let block = block.split("Package [").next().unwrap_or(block);
+    let value = |key: &str| {
+        block
+            .split_whitespace()
+            .find_map(|token| token.strip_prefix(key))
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    Some((value("versionName=")?, value("versionCode=")?))
+}
+
+// The launcher event alone: a keyless AVD aborts monkey with exit 251 while its system-key share is non-zero.
+pub fn launcher_launch_spec(adb: &Path, server_port: u16, serial: &str, app_id: &str) -> CmdSpec {
+    adb_client(
+        "adb-launch-installed",
+        adb,
+        server_port,
+        &[
+            "-s",
+            serial,
+            "shell",
+            "monkey",
+            "--pct-syskeys",
+            "0",
+            "-p",
+            app_id,
+            "-c",
+            "android.intent.category.LAUNCHER",
+            "1",
+        ],
+        60,
+    )
+}
+
 pub fn package_list_has_exact(stdout: &str, app_id: &str) -> bool {
     let wanted = format!("package:{app_id}");
     stdout.lines().any(|l| l.trim() == wanted)
@@ -1787,6 +1878,56 @@ mod tests {
         for (output, expected) in rows {
             assert_eq!(installed_base_apk(&output), expected, "{output:?}");
         }
+    }
+
+    #[test]
+    fn apk_embedded_bundle_reads_the_device_unzip_listing() {
+        let listing = |names: &[&str]| {
+            let mut out = String::from("Archive:  /data/app/base.apk\n  Length      Date    Time    Name\n---------  ---------- -----   ----\n");
+            for name in names {
+                out.push_str(&format!("     1024  2026-01-01 00:00   {name}\n"));
+            }
+            out.push_str(&format!("---------                     -------\n     4096                     {} files\n", names.len()));
+            out
+        };
+        let release = listing(&["AndroidManifest.xml", "classes.dex", EMBEDDED_JS_ASSET]);
+        let development = listing(&["AndroidManifest.xml", "classes.dex"]);
+        let rows = [
+            (CmdOutput::success(&release), EmbeddedBundle::Present),
+            (CmdOutput::success(&development), EmbeddedBundle::Absent),
+            // A nested asset of the same file name is not the embedded bundle.
+            (
+                CmdOutput::success(&listing(&["AndroidManifest.xml", "assets/x/index.android.bundle"])),
+                EmbeddedBundle::Absent,
+            ),
+            (CmdOutput::success("/system/bin/sh: unzip: inaccessible or not found\n"), EmbeddedBundle::Unreadable),
+            (CmdOutput::failed(1, "unzip: bad archive\n"), EmbeddedBundle::Unreadable),
+            (
+                CmdOutput {
+                    timed_out: true,
+                    ..CmdOutput::success(&release)
+                },
+                EmbeddedBundle::Unreadable,
+            ),
+        ];
+        for (output, expected) in rows {
+            assert_eq!(apk_embedded_bundle(&output), expected, "{output:?}");
+        }
+    }
+
+    #[test]
+    fn parse_package_version_reads_only_the_named_package_block() {
+        let dump = "Packages:\n  Package [com.example.app] (1a2b3c):\n    userId=10123\n    versionCode=1990 minSdk=24 targetSdk=35\n    versionName=19.9.0\n  Package [com.example.app] (4d5e6f):\n    versionCode=1 minSdk=24 targetSdk=35\n    versionName=0.1\n";
+        assert_eq!(
+            parse_package_version(dump, "com.example.app"),
+            Some(("19.9.0".to_string(), "1990".to_string()))
+        );
+        assert_eq!(parse_package_version(dump, "com.example"), None);
+        assert_eq!(
+            parse_package_version("  Package [com.example.app] (1a):\n    versionCode=7\n    versionName=\n", "com.example.app"),
+            None
+        );
+        assert_eq!(parse_package_version("Unable to find package: com.example.app\n", "com.example.app"), None);
     }
 
     const FRESH_PREFS: &str = "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n    <boolean name=\"showFab\" value=\"false\" />\n</map>\n";
