@@ -213,6 +213,10 @@ extension QarenIosRunnerTests {
       Thread.sleep(forTimeInterval: 35)
     }
 #endif
+    // Checked once per request, before any XCTest query or activation the command would make.
+    if RunnerEnv.isPhysical(), let refusal = physicalCommandRefusal(command) {
+      return refusal
+    }
     var hasRetried = false
     while true {
       var response: Response?
