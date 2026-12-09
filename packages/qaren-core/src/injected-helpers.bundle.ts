@@ -942,14 +942,36 @@ export const INJECTED_HELPERS = `
       return false;
     }
 
+    // React Navigation also names a navigator's render prop layout. Reanimated builds a layout value only
+    // through a callable build (builder class, builder or Keyframe) and otherwise requires a worklet, so any
+    // other value animates nothing. Descriptors are read directly because ownData answers undefined for a
+    // function. A dev build turns a mounted worklet's __workletHash into an accessor; that and any other
+    // getter throws into the caller's fail-closed answer, and an unbounded prototype chain counts as animated.
+    function reanimatedLayoutValue(value) {
+      if (typeof value !== 'object' && typeof value !== 'function') return false;
+      if (typeof value === 'function') {
+        var hash = Object.getOwnPropertyDescriptor(value, '__workletHash');
+        if (hash && descriptorValue(value, hash)) return true;
+      }
+      var owner = value;
+      for (var depth = 0; owner; depth++, owner = Object.getPrototypeOf(owner)) {
+        if (depth >= 8) return true;
+        var build = Object.getOwnPropertyDescriptor(owner, 'build');
+        if (build) return typeof descriptorValue(owner, build) === 'function';
+      }
+      return false;
+    }
+
     function animatedTypographyOwner(fiber) {
       try {
         var props = fiber.memoizedProps;
-        var layoutFields = ['entering', 'exiting', 'layout'];
+        var layoutFields = ['entering', 'exiting'];
         for (var li = 0; li < layoutFields.length; li++) {
           var configuration = ownData(props, layoutFields[li]);
           if (configuration != null && configuration !== false) return true;
         }
+        var layout = ownData(props, 'layout');
+        if (layout != null && reanimatedLayoutValue(layout)) return true;
         var fields = ['style', 'animatedProps', 'allowFontScaling', 'maxFontSizeMultiplier', 'adjustsFontSizeToFit', 'minimumFontScale', 'dynamicTypeRamp'];
         for (var pi = 0; pi < fields.length; pi++) {
           var value = ownData(props, fields[pi]);
