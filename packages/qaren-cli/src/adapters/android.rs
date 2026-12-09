@@ -159,7 +159,7 @@ fn server_query(port: u16, request: &str, max_len: u32) -> Result<Vec<u8>, Strin
     server_send(&mut stream, port, request)?;
     let deadline = Instant::now() + Duration::from_secs(1);
     let mut head = [0u8; 8];
-    read_by(&mut stream, deadline, &mut head)
+    read_by(&mut stream, deadline, READ_BUDGET, &mut head)
         .map_err(|e| format!("no adb reply from 127.0.0.1:{port}: {e}"))?;
     let not_adb = || format!("127.0.0.1:{port} did not answer as an adb server");
     let refused = match &head[..4] {
@@ -173,7 +173,7 @@ fn server_query(port: u16, request: &str, max_len: u32) -> Result<Vec<u8>, Strin
         .filter(|n| *n <= cap)
         .ok_or_else(not_adb)?;
     let mut body = vec![0u8; len as usize];
-    read_by(&mut stream, deadline, &mut body).map_err(|_| not_adb())?;
+    read_by(&mut stream, deadline, READ_BUDGET, &mut body).map_err(|_| not_adb())?;
     if refused {
         return Err(refusal(port, request, &body));
     }
@@ -196,10 +196,11 @@ fn server_send(stream: &mut std::net::TcpStream, port: u16, request: &str) -> Re
         .map_err(|e| format!("cannot ask 127.0.0.1:{port} for {request}: {e}"))
 }
 
-// Fills buf before the deadline; each read waits at most READ_BUDGET.
+// Fills buf before the deadline; each read waits at most per_read, and one that times out fails the fill.
 fn read_by(
     stream: &mut std::net::TcpStream,
     deadline: std::time::Instant,
+    per_read: std::time::Duration,
     buf: &mut [u8],
 ) -> std::io::Result<()> {
     use std::io::{ErrorKind, Read};
@@ -209,7 +210,7 @@ fn read_by(
         if left.is_zero() {
             return Err(ErrorKind::TimedOut.into());
         }
-        stream.set_read_timeout(Some(left.min(READ_BUDGET)))?;
+        stream.set_read_timeout(Some(left.min(per_read)))?;
         match stream.read(&mut buf[filled..]) {
             Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
             Ok(n) => filled += n,
@@ -240,19 +241,22 @@ pub fn server_shell(
     let deadline = Instant::now() + Duration::from_secs(3);
     let mut stream = server_connect(port)?;
     let not_adb = || format!("127.0.0.1:{port} did not answer as an adb server");
+    // The server answers shell: only once the device has opened its shell service, which a busy
+    // emulator may take well over one host read to do: only the exchange deadline bounds these reads.
+    let wait = Duration::MAX;
     let status = |stream: &mut std::net::TcpStream, request: &str| -> Result<(), String> {
         server_send(stream, port, request)?;
         let mut head = [0u8; 4];
-        read_by(stream, deadline, &mut head)
+        read_by(stream, deadline, wait, &mut head)
             .map_err(|e| format!("no adb reply from 127.0.0.1:{port} to {request}: {e}"))?;
         match &head {
             b"OKAY" => Ok(()),
             b"FAIL" => {
                 let mut len = [0u8; 4];
-                read_by(stream, deadline, &mut len).map_err(|_| not_adb())?;
+                read_by(stream, deadline, wait, &mut len).map_err(|_| not_adb())?;
                 let len = parse_hex(&len).filter(|n| *n <= 1024).ok_or_else(not_adb)?;
                 let mut message = vec![0u8; len as usize];
-                read_by(stream, deadline, &mut message).map_err(|_| not_adb())?;
+                read_by(stream, deadline, wait, &mut message).map_err(|_| not_adb())?;
                 Err(refusal(port, request, &message))
             }
             _ => Err(not_adb()),

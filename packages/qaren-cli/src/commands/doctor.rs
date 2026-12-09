@@ -981,7 +981,8 @@ fn android_devices_row(runner: &dyn Runner) -> Check {
     }
 }
 
-// `doctor --device <android serial>`: that one device, read like android-devices; anything but ready fails.
+// `doctor --device <android serial>`: that one phone, read like android-devices, or that one emulator, read as
+// check admits it; anything but ready fails.
 pub fn android_target_row(runner: &dyn Runner, serial: &str) -> Check {
     const ID: &str = "android-target";
     if crate::scenario::is_emulator_serial(serial) {

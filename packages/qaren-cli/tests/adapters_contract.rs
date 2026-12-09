@@ -2397,6 +2397,15 @@ fn adb_server_query_bounds_the_whole_reply_not_each_read() {
 // A scripted adb server for one transport-then-shell exchange: each step reads the framed request it
 // expects, then writes its reply; the last reply is followed by closing the connection.
 fn shell_server(steps: Vec<(&'static str, &'static [u8])>, hold: Option<std::time::Duration>) -> u16 {
+    shell_server_after(std::time::Duration::ZERO, steps, hold)
+}
+
+// As shell_server, each reply sent only after `delay`, as a server waiting on a slow device does.
+fn shell_server_after(
+    delay: std::time::Duration,
+    steps: Vec<(&'static str, &'static [u8])>,
+    hold: Option<std::time::Duration>,
+) -> u16 {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
@@ -2407,6 +2416,7 @@ fn shell_server(steps: Vec<(&'static str, &'static [u8])>, hold: Option<std::tim
             let mut request = vec![0u8; framed.len()];
             stream.read_exact(&mut request).unwrap();
             assert_eq!(String::from_utf8_lossy(&request), framed);
+            std::thread::sleep(delay);
             if stream.write_all(reply).is_err() {
                 return;
             }
@@ -2441,6 +2451,13 @@ fn adb_server_shell_reads_a_device_property_through_the_host_protocol() {
     let flood: &'static [u8] = Box::leak(format!("OKAY{}", "x".repeat(300)).into_bytes().into_boxed_slice());
     let oversized = shell_server(vec![(TRANSPORT, b"OKAY"), (GETPROP, flood)], None);
     assert!(shell(oversized).unwrap_err().contains("more than 256 bytes"));
+    // A device slower than one host read to open its shell is still read, within the 3 s exchange.
+    let slow = shell_server_after(
+        std::time::Duration::from_millis(1000),
+        vec![(TRANSPORT, b"OKAY"), (GETPROP, b"OKAY1\n")],
+        None,
+    );
+    assert_eq!(shell(slow), Ok("1\n".to_string()));
     // A device that never closes its shell output cannot hold the caller past the exchange deadline.
     let stalled = shell_server(
         vec![(TRANSPORT, b"OKAY"), (GETPROP, b"OKAY1")],
