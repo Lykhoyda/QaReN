@@ -525,20 +525,21 @@ test('list motion is measured inside the list: moving the whole row with its chi
 // The onboarding pager as an iOS capture lists it: the screen's own container comes after the pager
 // as an empty view beside it, holding the whole pager; `offset` is how far the pages moved left.
 const PAGER = { x: 0, y: 0, width: WIDTH, height: 758 };
-function pagerScreen(offset: number): Screen {
+function pagerScreen(offset: number, height = PAGER.height): Screen {
+  const pager = { ...PAGER, height };
   const full = { x: 0, y: 0, width: WIDTH, height: HEIGHT };
   const nodes: NativeNode[] = [
     { ref: '@app', index: 0, type: 'Application', rect: full },
     { ref: '@win', index: 1, parentIndex: 0, type: 'Window', rect: full },
     { ref: '@root', index: 2, parentIndex: 0, type: 'Other', identifier: 'app-root', rect: full },
     { ref: '@wrap', index: 3, parentIndex: 0, type: 'Other', rect: full },
-    { ref: '@pager', index: 4, parentIndex: 3, type: 'ScrollView', rect: PAGER },
+    { ref: '@pager', index: 4, parentIndex: 3, type: 'ScrollView', rect: pager },
     {
       ref: '@content',
       index: 5,
       parentIndex: 4,
       type: 'Other',
-      rect: { ...PAGER, x: -offset, width: 3 * WIDTH },
+      rect: { ...pager, x: -offset, width: 3 * WIDTH },
     },
   ];
   for (const page of [0, 1, 2]) {
@@ -550,7 +551,7 @@ function pagerScreen(offset: number): Screen {
       parentIndex: 5,
       type: 'Other',
       identifier: `page-${page}`,
-      rect: { ...PAGER, x },
+      rect: { ...pager, x },
     });
     nodes.push({
       ref: `@title-${page}`,
@@ -590,7 +591,8 @@ function pagerScreen(offset: number): Screen {
   return screen;
 }
 
-function pagerWalker(hit: (ref: string) => HitProbeResult) {
+// `lastHeight` is the pager's height on its last page, where a taller button row below it may shrink it.
+function pagerWalker(hit: (ref: string) => HitProbeResult, lastHeight = PAGER.height) {
   let offset = 0;
   const f = walker(
     [],
@@ -601,7 +603,7 @@ function pagerWalker(hit: (ref: string) => HitProbeResult) {
   const bands: unknown[] = [];
   f.deps.captureScreen = async (request) => {
     log.push(request?.platformPresence === true ? 'presence' : 'capture');
-    return pagerScreen(offset);
+    return pagerScreen(offset, offset === 2 * WIDTH ? lastHeight : PAGER.height);
   };
   f.deps.hitProbe = async (ref) => {
     log.push(`hit ${ref}`);
@@ -650,4 +652,16 @@ test('a placed pager target whose own hit read is not hittable is not reached', 
     /the list holding \\"title-1\\" is covered; the list moved on 1 of 1 scrolls/,
   );
   assert.equal(log.filter((entry) => entry === 'hit @title-1').length, 2);
+});
+
+test('a pager that grows shorter on its last page is still the dragged list', async () => {
+  const { f, log } = pagerWalker(() => 'hittable', 747);
+  const reached = await runPlan(parsePlan('1. Swipe left until "title-2"').blocks!, f.deps);
+  assert.equal(reached.verdict, 'PASS', JSON.stringify(reached));
+  assert.equal(log.filter((entry) => entry.startsWith('scroll')).length, 2);
+
+  const absent = pagerWalker(() => 'hittable', 747);
+  const missed = await runPlan(parsePlan('1. Swipe left until "title-9"').blocks!, absent.f.deps);
+  assertAbsent(missed, /TARGET_NOT_FOUND: [^"]*\\"title-9\\"/);
+  assert.doesNotMatch(JSON.stringify(missed), /SCROLL_NAVIGATED/);
 });

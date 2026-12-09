@@ -1519,8 +1519,10 @@ export function horizontalScrollOwner(
   return rows.length === 1 ? rows[0] : rows.length ? 'several-rows' : 'no-row';
 }
 
-// Whether two captures name the same list: its type, its testID if any, and its frame within 2
-// points. A testID alone is not enough: two lists may share one.
+// Whether two captures name the same sideways list: its type, its testID if any, and its top edge and
+// sideways span within 2 points. A testID alone is not enough: two lists may share one. Its height may
+// change, as when the screen below it changes on a later page; no other list starts at its top edge
+// across the same span.
 export function sameScrollOwner(a: Element, b: Element, screen: Screen): boolean {
   if (scrollContainerType(a) !== scrollContainerType(b) || a.testID !== b.testID) return false;
   const first = elementFrame(a);
@@ -1529,7 +1531,7 @@ export function sameScrollOwner(a: Element, b: Element, screen: Screen): boolean
   return (
     !!first &&
     !!second &&
-    (['x', 'y', 'width', 'height'] as const).every(
+    (['x', 'y', 'width'] as const).every(
       (axis) => Math.abs(first[axis] - second[axis]) <= tolerance,
     )
   );

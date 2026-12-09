@@ -5733,15 +5733,17 @@ async function walkBlockScoped(
             if (typeof current === 'string') return current;
             return !owner || sameScrollOwner(owner, current, screen) ? current : 'other-row';
           };
-          let beforeScroll = {
+          let beforeScroll: { screen: Screen; container: Element | undefined } = {
             screen: observation.screen,
             container: sideways ? undefined : scrollUntilContainer(item.until, observation.screen),
           };
           const probe = visibilityProbe(item, deadline, (screen) => {
+            const dragged = beforeScroll.container;
             const navigation = scrollNavigationChange(
               beforeScroll.screen,
               screen,
-              beforeScroll.container,
+              dragged,
+              sideways && dragged ? (later) => sameScrollOwner(dragged, later, screen) : undefined,
             );
             if (navigation)
               throw new ResolutionError({ refuse: 'SCROLL_NAVIGATED', reason: navigation });
