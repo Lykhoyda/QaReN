@@ -4783,13 +4783,25 @@ before the deadline) and starts the runner once more. When a second start does n
 budget after a missed window, the start in progress keeps waiting until the
 deadline instead. A start whose `xcodebuild` ends by itself keeps its one retry
 while a whole window remains, and its stage facts when a window had already passed. QaReN
-never starts a second driver while the first is alive, never sends `SIGKILL` and
-never signals the XCTest helpers; at the attach deadline the existing cancellation
-still sends the driver `SIGTERM`. A start that is still not ready refuses the run
+never starts a second driver while the first is alive, and while a start is still
+waiting for readiness it never sends `SIGKILL` and never signals the XCTest helpers; at
+the attach deadline the existing cancellation still sends the driver `SIGTERM`. A runner
+that reports ready and then does not answer its `/health` request (a timeout after
+2 seconds, a refused or reset connection, a 5xx or a wedged reply) is asked again half a
+second after each miss, for up to 10 seconds from the first miss and never past the
+start's deadline; a request already sent may end up to 2 seconds after that bound. One
+that answers is used as it is. One that still does not answer is past readiness, so QaReN
+stops it the way it stops any stale runner of its own: an authenticated shutdown request
+with up to 3 seconds to exit, then `SIGTERM` to the driver's process group and `SIGKILL` after 500 ms if the group
+remains. The start then counts as a missed window: QaReN starts it once
+more when the rule above leaves time, and settles that start the same way. A `4xx` reply
+belongs to another credential and is never waited out or restarted, and QaReN only waits
+out or stops a runner its own start launched. A start that is still not ready refuses the run
 with `RN_FAST_RUNNER_START_TIMEOUT` (exit 4; the receipt's `failure.code` is
 `CORE_REFUSED`). Its message names each start's slow stage and the seconds
 measured, for example `Start 1: XCTest had not started the runner's test after
-30.0 s.`, and says when the interrupted start had not exited; the next action lists
+30.0 s.` or `Start 1: it reported ready, then did not answer its health check (abort)
+for 10.0 s.`, and says when the interrupted start had not exited; the next action lists
 the next rungs: re-run; on a busy machine, raise `deadlines.attach_seconds` in
 `.qaren/config.yaml` (the user's setting); restart the simulator (ask the user first: it ends the app's
 session); rebuilding the app does not help; `qaren cleanup` and a fresh
@@ -4797,15 +4809,17 @@ session); rebuilding the app does not help; `qaren cleanup` and a fresh
 again: in a run, teardown interrupts its recorded driver and keeps the lease until
 it exits; outside a run (the MCP device tools) the driver's exit clears it, and a
 start asked for before then does not launch and is refused `RN_FAST_RUNNER_DOWN`. `core.log` records each start that becomes ready
-(`Fast runner ready after … s (runner test started after … s)`) and each wait for
+(`Fast runner ready after … s (runner test started after … s)`), each health check
+answered after a miss or a runner stopped for one, and each wait for
 an interrupted start to exit; with secret runtime inputs the core log and the
 message are withheld and the code still selects the next action. The Android
 runner start is unchanged: one 30-second `/health` window from the instrumentation
 start. Owners: [`startFastRunner`](../qaren-core/src/runners/qaren-ios-runner-client.ts)
 and [`ensureRunnerForCommand`](../qaren-core/src/agent-device-wrapper.ts);
 regressions in
-[ios-runner-staged-start](../qaren-core/test/unit/runners/ios-runner-staged-start.test.ts)
-and [ios-runner-start-restart](../qaren-core/test/unit/runners/ios-runner-start-restart.test.ts).
+[ios-runner-staged-start](../qaren-core/test/unit/runners/ios-runner-staged-start.test.ts),
+[ios-runner-start-restart](../qaren-core/test/unit/runners/ios-runner-start-restart.test.ts)
+and [ios-runner-health-after-ready](../qaren-core/test/unit/runners/ios-runner-health-after-ready.test.ts).
 
 Before runner readiness, graceful cleanup interrupts only the `xcodebuild` driver and
 waits for its exit without force-killing its initializing XCTest helpers. The
