@@ -254,6 +254,56 @@ for (const scenario of ['success', 'signature', 'downgrade', 'held']) {
   });
 }
 
+// An adb install result says nothing about whether the observed prompt moved.
+for (const { state, nextFocus, outcome, reason } of [
+  {
+    state: 'still focused',
+    nextFocus: promptFocus('ab310ef'),
+    outcome: 'unresolved',
+    reason: 'not_recovered',
+  },
+  { state: 'unreadable', nextFocus: '', outcome: 'unresolved', reason: 'not_recovered' },
+  { state: 'gone', nextFocus: appFocus, outcome: 'cleared', reason: 'moved' },
+]) {
+  test(`a failed install keeps its error and records the last focus evidence when the prompt is ${state}`, async (t) => {
+    prompt.configurePlayProtectRun({ autoDecline: true, phase: 'install' });
+    const pending = Promise.withResolvers<string>();
+    const failure = new Error('Failure [INSTALL_FAILED_VERSION_DOWNGRADE]');
+    let focusReads = 0;
+    const commands = installFocus(
+      t,
+      () => {
+        if (++focusReads === 1) return promptFocus('ab310ef');
+        pending.reject(failure);
+        return nextFocus;
+      },
+      () => `<hierarchy rotation="0">
+      <node text="Send this time" package="com.android.vending" clickable="true" enabled="true" bounds="[78,1074][641,1179]" />
+      <node text="Don&apos;t send" package="com.android.vending" clickable="true" enabled="true" bounds="[78,1184][641,1289]" />
+    </hierarchy>`,
+    );
+    // The guard's polling timer is unref'ed; a real adb subprocess keeps the loop alive.
+    const timeout = setTimeout(
+      () => pending.reject(new Error('runner install fixture timed out')),
+      500,
+    );
+    t.after(() => clearTimeout(timeout));
+    await assert.rejects(
+      new PlayProtectGuard(serial).during(() => pending.promise),
+      (error) => error === failure,
+    );
+    const ledger = prompt.summarizePlayProtect(serial);
+    assert.deepEqual(ledger.outcomes, [
+      { phase: 'install', pressed: false, declined: false, outcome, reason },
+    ]);
+    assert.equal(ledger.status, outcome);
+    assert.deepEqual(
+      commands.map(([command]) => command),
+      ['shell', 'exec-out', 'shell'],
+    );
+  });
+}
+
 function requestLine(autoDecline: unknown, privateValue?: string) {
   const runId = 'check-play-protect-accounting';
   return JSON.stringify({

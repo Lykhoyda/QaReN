@@ -170,16 +170,16 @@ export class PlayProtectGuard {
   ): Promise<void> {
     const window = enterPlayProtectWindow(this.serial, token, 'install');
     const started = performance.now();
-    const settle = () => {
+    // A settled install no longer needs a press, but its result cannot prove the prompt moved.
+    const stopIfSettled = () => {
       if (!settled()) return false;
-      this.record(token, 'cleared', false, 'moved', { onlyIfAbsent: true });
+      this.record(token, 'unresolved', false, 'not_recovered', { onlyIfAbsent: true });
       return true;
     };
     let last: string = 'unread';
     for (;;) {
       throwIfCancelled(signal);
-      // The install finished while QaReN was deciding: the prompt holds nothing and is left as it is.
-      if (settle()) return;
+      if (stopIfSettled()) return;
       // No new read starts once the window is spent; one read in flight may finish after it.
       if (performance.now() - started >= timing.decideMs) {
         log(`unproven reason=${last}`);
@@ -202,7 +202,7 @@ export class PlayProtectGuard {
       }
       last = decision.kind === 'unproven' ? decision.reason : 'unsettled';
       if (decision.kind === 'press') {
-        if (settle()) return;
+        if (stopIfSettled()) return;
         // `moved`: the device's own read just before the press disagreed; read again.
         if (await this.press(window, token, decision.label, phase, started, signal)) return;
       }
