@@ -142,10 +142,11 @@ export function capturePrivateScreen(
       }
     }
   }
+  const valued = new Set<Element>();
+  for (const fact of facts)
+    if (fact.values.some(Boolean)) for (const element of fact.elements) valued.add(element);
   const carriers = screen.elements.filter(
-    (element) =>
-      inputValues({ ...screen, elements: [element] }).length > 0 ||
-      facts.some((fact) => fact.elements.includes(element) && fact.values.some(Boolean)),
+    (element) => inputValues({ ...screen, elements: [element] }).length > 0 || valued.has(element),
   );
   const sensitivePixels =
     values.size > 0 ||
