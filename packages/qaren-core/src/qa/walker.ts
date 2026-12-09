@@ -2225,6 +2225,26 @@ async function walkBlockScoped(
     );
     return proven;
   };
+  // The proof a list's band is free of plain layers: the first witness whose native hit read is
+  // hittable, or why none was.
+  const readWitnesses = async (
+    item: Item,
+    observation: Observation,
+    witnesses: Element[],
+  ): Promise<GroundProof> => {
+    if (!witnesses.length) return { status: 'no-witness' };
+    let notHittable = 0;
+    for (const witness of witnesses) {
+      // A read that would outlive the observation never starts.
+      if (observationDeadline(observation.timing) - deps.now() < WITNESS_READ_RESERVE_MS) break;
+      const read = (await readHitWithReason(item, observation, witness)).result;
+      if (read === 'hittable') return { status: 'proven', ref: witness.ref, kind: witness.kind };
+      if (read === 'not-hittable') notHittable += 1;
+    }
+    return notHittable
+      ? { status: 'witness-not-hittable', count: notHittable }
+      : { status: 'witness-unavailable' };
+  };
   // A list's band that release 2.2.1 finds taken may be taken only by plain layers: empty views holding
   // the whole band. It is free when one named element of the list, wholly inside the band without them,
   // reads natively hittable now. Only on a presence read with no keyboard shown; anything solid, and
@@ -2268,24 +2288,13 @@ async function walkBlockScoped(
     if (onCover && onCover.width > 0 && onCover.height > 0) return solid(undefined);
     const foreign = foreignViewOnBand(container, band, screen, leaveOut);
     if (foreign) return solid(foreign);
-    const witnesses = groundWitnesses(container, band, screen, target);
-    if (!witnesses.length) return settle({ status: 'no-witness' });
-    let notHittable = 0;
-    for (const witness of witnesses) {
-      // A read that would outlive the observation never starts.
-      if (observationDeadline(observation.timing) - deps.now() < WITNESS_READ_RESERVE_MS) break;
-      const read = (await readHitWithReason(item, observation, witness)).result;
-      if (read === 'hittable') {
-        groundProofs.set(item.line, { status: 'proven', ref: witness.ref, kind: witness.kind });
-        return band;
-      }
-      if (read === 'not-hittable') notHittable += 1;
-    }
-    return settle(
-      notHittable
-        ? { status: 'witness-not-hittable', count: notHittable }
-        : { status: 'witness-unavailable' },
+    const proof = await readWitnesses(
+      item,
+      observation,
+      groundWitnesses(container, band, screen, target),
     );
+    groundProofs.set(item.line, proof);
+    return proof.status === 'proven' ? band : undefined;
   };
   // A sideways list read as covered may be covered only by plain layers, as proveGround reads them for
   // a press: an iOS screen container can be captured beside its list, empty and over it. The list is
@@ -2317,24 +2326,9 @@ async function walkBlockScoped(
     const frame = foreign && elementFrame(foreign);
     if (foreign && frame)
       return settle({ status: 'solid-view', ref: foreign.ref, kind: foreign.kind, frame });
-    const witnesses = groundWitnesses(owner, band.band, screen);
-    if (!witnesses.length) return settle({ status: 'no-witness' });
-    let notHittable = 0;
-    for (const witness of witnesses) {
-      // A read that would outlive the observation never starts.
-      if (observationDeadline(observation.timing) - deps.now() < WITNESS_READ_RESERVE_MS) break;
-      const read = (await readHitWithReason(item, observation, witness)).result;
-      if (read === 'hittable') {
-        groundProofs.set(item.line, { status: 'proven', ref: witness.ref, kind: witness.kind });
-        return { observation, owner, band };
-      }
-      if (read === 'not-hittable') notHittable += 1;
-    }
-    return settle(
-      notHittable
-        ? { status: 'witness-not-hittable', count: notHittable }
-        : { status: 'witness-unavailable' },
-    );
+    const proof = await readWitnesses(item, observation, groundWitnesses(owner, band.band, screen));
+    groundProofs.set(item.line, proof);
+    return proof.status === 'proven' ? { observation, owner, band } : { observation };
   };
   // After a proven cover check of a covered iOS refusal: the band of its one clearance drag, or why no
   // drag may be sent. Only a read proving nothing else takes the touch keeps today's band.
