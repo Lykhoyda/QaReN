@@ -222,6 +222,9 @@ pub struct Failure {
     // The walker's typed cause of a failed step; it selects the words of an uncertain outcome.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step_cause: Option<crate::core::StepCause>,
+    // A refusal after the walk reached the app: how far it got, so the verdict never hides a changed app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<crate::core::WalkProgress>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -800,7 +803,22 @@ impl Failure {
             recovery: None,
             limit: None,
             step_cause: None,
+            progress: None,
         }
+    }
+
+    // The progress sentence closes the detail, so a reader of the detail alone still learns it.
+    pub fn with_walk_progress(mut self, progress: crate::core::WalkProgress) -> Self {
+        let detail = self.detail.as_str().trim_end();
+        let stop = if detail.ends_with(['.', '!', '?']) {
+            ""
+        } else {
+            "."
+        };
+        self.detail =
+            OutputText::from_output(&format!("{detail}{stop} {}", progress.sentence()));
+        self.progress = Some(progress);
+        self
     }
 
     // A cut for time: its facts and the re-run recovery travel together.

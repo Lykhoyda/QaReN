@@ -1855,6 +1855,11 @@ fn run_inner(
                 }
             }
         }
+        if let (Some(failure), Verdict::Refused { .. }) = (&mut failure, &outcome.verdict) {
+            if let Some(progress) = outcome.ledger.walk_progress() {
+                *failure = failure.clone().with_walk_progress(progress);
+            }
+        }
         let mut tested_older_commit = None;
         let mut published_video = None;
         let mut video_continuity = Vec::new();
