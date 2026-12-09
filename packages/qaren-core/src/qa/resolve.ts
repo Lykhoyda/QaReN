@@ -1351,13 +1351,13 @@ export function scrollUntilContainer(target: Target, screen: Screen): Element | 
   const last = eligible.at(-1);
   if (!last || hostsUntilDrag(last, screen)) return last;
   // The last list's visible part cannot take a drag, such as a nested row peeking out under a tab
-  // bar: the nearest list holding it scrolls the same content, so it goes first, then the latest
-  // other list.
-  const fallbacks = [
-    ...ancestorsOf(last).filter((element) => eligible.includes(element)),
-    ...eligible.slice(0, -1).reverse(),
-  ];
-  return fallbacks.find((element) => hostsUntilDrag(element, screen)) ?? last;
+  // bar: the nearest list holding it scrolls the same content. An unrelated list is never guessed;
+  // without a holding list that fits, the last list and its refusal stand.
+  return (
+    ancestorsOf(last).find(
+      (element) => eligible.includes(element) && hostsUntilDrag(element, screen),
+    ) ?? last
+  );
 }
 
 // Whether a list's visible part, cut by the views in front of it, can take a scroll-until drag.

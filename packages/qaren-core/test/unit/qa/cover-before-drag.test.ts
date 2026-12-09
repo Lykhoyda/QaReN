@@ -498,8 +498,7 @@ for (const kind of ['press', 'fill'] as const) {
         list(),
         target(),
         { id: 'qa-bar', type: 'Other', rect: BAR },
-        // A later list above the target's own, tall enough to take a scroll-until drag.
-        { id: '', type: 'ScrollView', rect: { x: 0, y: 0, width: 402, height: 100 } },
+        { id: '', type: 'ScrollView', rect: { x: 0, y: 820, width: 402, height: 40 } },
         // An off-screen twin of the name: never a press candidate, still a scroll-until match.
         {
           id: '',

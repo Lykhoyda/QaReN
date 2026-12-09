@@ -3029,8 +3029,8 @@ scroll-until drag starts inside the list it is meant to move (the target's own
 scroll container, or the frontmost one above the keyboard), not at the screen
 centre. When that frontmost list's visible part, cut by the views in front of
 it, cannot take a drag, as with a nested row peeking out under a floating tab
-bar, the nearest list holding it that can takes the drag, then the latest other
-list that can; with none, the frontmost list and its refusal stand. The band excludes padded hittable non-text elements drawn after that
+bar, the nearest list holding it that can takes the drag; with none, the
+frontmost list and its refusal stand. The band excludes padded hittable non-text elements drawn after that
 list, outside its subtree, including controls in other windows. Its largest
 remaining vertical span supplies the drag band; an exhausted span refuses
 `SCROLL_BAND_TOO_SMALL`. Padding uses four points, scaled by the captured Android
