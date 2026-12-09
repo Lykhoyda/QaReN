@@ -1866,6 +1866,11 @@ across two captures, within the
 existing settle readbacks, and the retry dispatches only that target at its
 settled frame; a target that never settles, stops resolving, or is replaced by
 another resolution is not dispatched again and fails with its observed frames.
+This covers a field a keyboard-aware scroll view moves while the keyboard opens
+or focus changes. The retry row keeps the runner's value-free geometry and says
+nothing was typed, with the keyboard state the captures observed (`keyboard shown`
+or `keyboard hidden`); a Fill that passes on the retry says the same target held
+still at its settled frame and was filled once.
 A Tap refused that way is not sent again; it enters the bounded observation
 window under [occluded taps and focus](#occluded-taps-and-focus).
 When the runner instead refuses a sent tap or type because its retained target

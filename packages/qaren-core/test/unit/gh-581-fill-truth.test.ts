@@ -561,6 +561,36 @@ test('gh-581: runner refusal with mutation none maps to NO_TEXT_INPUT_TARGET', a
   assert.equal(env.meta.mutation, 'none');
 });
 
+test('gh-581: a runner moved-target refusal keeps its code so the walker can settle and retry', async () => {
+  const { result, calls } = await withFillSeam(
+    {
+      fill: () =>
+        failResult(
+          'TARGET_MOVED_BEFORE_DISPATCH: target moved before dispatch (retained 20.0,400.0,300.0,44.0; live 20.0,300.0,300.0,44.0; delta 0.0,-100.0,0.0,0.0; tolerance 1.0); no tap or typing was performed.',
+          'TARGET_MOVED_BEFORE_DISPATCH',
+          { mutation: 'none' },
+        ),
+    },
+    () => performExactFill({ alwaysRetype: true, ref: '@e3', text: 'value' }, null, NATIVE_ONLY),
+  );
+  const env = envelope(result as never);
+  assert.equal(env.code, 'TARGET_MOVED_BEFORE_DISPATCH');
+  assert.equal(env.meta.mutation, 'none');
+  assert.equal(calls.filter((c) => c.cliArgs[0] === 'fill').length, 1);
+  // The walker matches this prefix; the runner's own code is not repeated after it.
+  let thrown: unknown;
+  try {
+    unwrap(result as never);
+  } catch (error) {
+    thrown = error;
+  }
+  assert.ok(thrown instanceof HandlerError);
+  assert.match(
+    `${thrown.code}: ${thrown.message}`,
+    /^TARGET_MOVED_BEFORE_DISPATCH: The fill's native attempt was refused before mutation: target moved before dispatch \(retained /,
+  );
+});
+
 test('gh-581: occluded focus preserves its mutation-free refusal code', async () => {
   const { result } = await withFillSeam(
     {

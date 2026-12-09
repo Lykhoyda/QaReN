@@ -752,6 +752,17 @@ export const KEYBOARD_READY_MS = 1_500;
 export const KEYBOARD_READY_CAPTURES = 3;
 export const SCROLL_SETTLE_READBACKS = 3;
 
+type KeyboardState = 'shown' | 'hidden' | 'unknown';
+
+// Captures around a moved refusal only observe the keyboard; they never prove it moved the target.
+function keyboardState(...screens: Screen[]): KeyboardState {
+  if (screens.some((screen) => screen.keyboardVisible === true)) return 'shown';
+  return screens.every((screen) => screen.keyboardVisible === false) ? 'hidden' : 'unknown';
+}
+
+const movedKeyboard = ({ keyboard }: { keyboard: KeyboardState }): string =>
+  keyboard === 'unknown' ? '' : ` (keyboard ${keyboard})`;
+
 type WalkRow = Omit<LedgerRow, 'reason'> & { reason?: Reason };
 type WalkFailure = Omit<LedgerFailure, 'seen'> & { seen: Reason };
 
@@ -5784,7 +5795,7 @@ async function walkBlockScoped(
         let scrollDirection: 'up' | 'down' | null = null;
         // The hidden-text fallback's button with a test id is pressed through the refused-identity binding.
         let refusedIdentity: Element | undefined = unnamedArmed() ? undefined : hiddenTap?.element;
-        let moved: { target: Element; error: string } | undefined;
+        let moved: { target: Element; error: string; keyboard: KeyboardState } | undefined;
         // Plain-scroll attempts that dispatched cleanly onto complete, unchanged app captures.
         let stillScrolls = 0;
         let overflowScrolls = 0;
@@ -7786,6 +7797,17 @@ async function walkBlockScoped(
               }
             }
           }
+          // A Fill that passes on the settled retry says so beside any reason of its own.
+          const withSettledRetry = (row: WalkRow): WalkRow => {
+            if (item.kind !== 'fill' || !moved || settledFrame === undefined) return row;
+            const note = redact(
+              `the target moved before the first dispatch${movedKeyboard(moved)} and nothing was typed then; on the retry the same target held still at ${settledFrame} and was filled once`,
+            );
+            return {
+              ...row,
+              reason: row.reason === undefined ? note : [...segments(row.reason), `; ${note}`],
+            };
+          };
           if (
             !noMutationRefusal &&
             !dialogRefused &&
@@ -7802,58 +7824,60 @@ async function walkBlockScoped(
               deps.note?.(
                 `dialog-tap ${JSON.stringify({ v: 1, line: item.line, label: act!.dialog.label, rect: act!.dialog.rect })}`,
               );
-            emit({
-              ...base(item, attempt),
-              ...(ref ? { ref } : {}),
-              ...(shot ? { screenshot: shot } : {}),
-              // A pass through hidden text stores the button actually pressed, never the hidden text;
-              // an unnamed button has nothing to store.
-              ...stored(
-                hiddenPass
-                  ? hiddenPass.id !== undefined
-                    ? { id: hiddenPass.id }
-                    : undefined
-                  : ((target && exactSelector(target)) ??
-                      (element ? elementSelector(element) : undefined)),
-              ),
-              outcome: 'pass',
-              ...(act!.dialog ? { dialog: act!.dialog } : {}),
-              ...(fillReason
-                ? { reason: redact(fillReason) }
-                : unverified && recased
-                  ? {
-                      reason: redact(
-                        'UNVERIFIED_FILL: the field changed only the letter case, so the fill was not verified',
-                      ),
-                      ...(!currentInputs()?.hasStrictInputs
-                        ? { caseNormalized: { chars: [...fillText(item)].length } }
-                        : {}),
-                    }
-                  : unverified
+            emit(
+              withSettledRetry({
+                ...base(item, attempt),
+                ...(ref ? { ref } : {}),
+                ...(shot ? { screenshot: shot } : {}),
+                // A pass through hidden text stores the button actually pressed, never the hidden text;
+                // an unnamed button has nothing to store.
+                ...stored(
+                  hiddenPass
+                    ? hiddenPass.id !== undefined
+                      ? { id: hiddenPass.id }
+                      : undefined
+                    : ((target && exactSelector(target)) ??
+                        (element ? elementSelector(element) : undefined)),
+                ),
+                outcome: 'pass',
+                ...(act!.dialog ? { dialog: act!.dialog } : {}),
+                ...(fillReason
+                  ? { reason: redact(fillReason) }
+                  : unverified && recased
                     ? {
                         reason: redact(
-                          `UNVERIFIED_FILL: the field's final value ${act!.evidence === 'masked' ? 'reads back masked' : 'could not be read back'}, so the fill was not verified`,
+                          'UNVERIFIED_FILL: the field changed only the letter case, so the fill was not verified',
                         ),
+                        ...(!currentInputs()?.hasStrictInputs
+                          ? { caseNormalized: { chars: [...fillText(item)].length } }
+                          : {}),
                       }
-                    : alreadySelected
-                      ? { reason: redact('already selected, no change') }
-                      : alertOnly
-                        ? {
-                            unverifiedPress: true,
-                            reason: redact(
-                              alertEffect === 'uncaptured'
-                                ? 'UNVERIFIED_PRESS: nothing behind the alert or sheet was captured while it was open; any of its buttons closes it, so the press was not verified'
-                                : 'UNVERIFIED_PRESS: the alert or sheet closed and nothing behind it changed; any of its buttons closes it, so the press was not verified',
-                            ),
-                          }
-                        : hiddenPass
+                    : unverified
+                      ? {
+                          reason: redact(
+                            `UNVERIFIED_FILL: the field's final value ${act!.evidence === 'masked' ? 'reads back masked' : 'could not be read back'}, so the fill was not verified`,
+                          ),
+                        }
+                      : alreadySelected
+                        ? { reason: redact('already selected, no change') }
+                        : alertOnly
                           ? {
+                              unverifiedPress: true,
                               reason: redact(
-                                `resolved through text hidden from accessibility; tapped ${hiddenPass.id !== undefined ? 'its' : 'the'} ${hiddenButton(hiddenPass)}`,
+                                alertEffect === 'uncaptured'
+                                  ? 'UNVERIFIED_PRESS: nothing behind the alert or sheet was captured while it was open; any of its buttons closes it, so the press was not verified'
+                                  : 'UNVERIFIED_PRESS: the alert or sheet closed and nothing behind it changed; any of its buttons closes it, so the press was not verified',
                               ),
                             }
-                          : {}),
-            });
+                          : hiddenPass
+                            ? {
+                                reason: redact(
+                                  `resolved through text hidden from accessibility; tapped ${hiddenPass.id !== undefined ? 'its' : 'the'} ${hiddenButton(hiddenPass)}`,
+                                ),
+                              }
+                            : {}),
+              }),
+            );
             break;
           }
           if (dialogRefused && act!.mutation !== 'none') {
@@ -7908,7 +7932,11 @@ async function walkBlockScoped(
               act!.mutation === 'none' &&
               act!.error?.startsWith('TARGET_MOVED_BEFORE_DISPATCH')
             )
-              moved = { target: element, error: act!.error };
+              moved = {
+                target: element,
+                error: act!.error,
+                keyboard: keyboardState(before.screen, after.screen),
+              };
             metric('replay', after);
             emit({
               ...base(item, attempt),
@@ -7916,7 +7944,9 @@ async function walkBlockScoped(
               ...(shot ? { screenshot: shot } : {}),
               outcome: 'retry',
               reason: redact(
-                `${act!.error ? `${act!.error}; ` : ''}${noKeyboard}${item.kind === 'scroll' && changed ? 'the scroll was not dispatched' : 'the screen did not change'}; retrying once`,
+                moved
+                  ? `${moved.error}; nothing was typed${movedKeyboard(moved)}; retrying once on the same target after its frame holds still`
+                  : `${act!.error ? `${act!.error}; ` : ''}${noKeyboard}${item.kind === 'scroll' && changed ? 'the scroll was not dispatched' : 'the screen did not change'}; retrying once`,
               ),
             });
             continue;

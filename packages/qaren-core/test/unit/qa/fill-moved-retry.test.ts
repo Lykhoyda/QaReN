@@ -1,0 +1,147 @@
+// AI-871: a Fill the runner refused as moved before typing settles and retries once on the same field.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { parsePlan } from '../../../dist/qa/plan.js';
+import { join, type Screen } from '../../../dist/qa/screen.js';
+import { walkBlock } from '../../../dist/qa/walker.js';
+import type { ActResult, WalkerDeps } from '../../../dist/qa/walker.js';
+
+const MOVED =
+  "TARGET_MOVED_BEFORE_DISPATCH: The fill's native attempt was refused before mutation: target moved before dispatch (retained 20.0,400.0,300.0,44.0; live 20.0,300.0,300.0,44.0; delta 0.0,-100.0,0.0,0.0; tolerance 1.0); no tap or typing was performed.";
+
+function form(
+  y: number,
+  { id = 'street', keyboard = true }: { id?: string; keyboard?: boolean } = {},
+): Screen {
+  return {
+    ...join(
+      [
+        {
+          ref: '@app',
+          index: 0,
+          type: 'Application',
+          rect: { x: 0, y: 0, width: 400, height: 800 },
+        },
+        {
+          ref: '@field',
+          index: 1,
+          parentIndex: 0,
+          type: 'TextField',
+          identifier: id,
+          hittable: true,
+          rect: { x: 20, y, width: 300, height: 44 },
+        },
+      ],
+      [],
+    ),
+    keyboardVisible: keyboard,
+    coverage: { native: 'complete', react: 'complete' },
+  };
+}
+
+function fake(screens: Screen[], fills: ActResult[]) {
+  const calls: string[] = [];
+  const queue = [...screens];
+  let clock = 0;
+  const deps: WalkerDeps = {
+    platform: 'ios',
+    async captureScreen() {
+      calls.push('capture');
+      return queue.length > 1 ? queue.shift()! : queue[0];
+    },
+    async press() {
+      calls.push('press');
+      return { ok: true, proven: false };
+    },
+    async fill(ref) {
+      calls.push(`fill ${ref}`);
+      return fills.shift() ?? { ok: true, proven: true };
+    },
+    async scroll() {
+      calls.push('scroll');
+      return { ok: true, proven: false };
+    },
+    async back() {
+      return { ok: true, proven: false };
+    },
+    async dialog() {
+      return { ok: true, proven: true };
+    },
+    async screenshot(name) {
+      return name;
+    },
+    now: () => (clock += 100),
+    async sleep(ms) {
+      clock += ms;
+    },
+    row: () => undefined,
+  };
+  return { deps, calls };
+}
+
+const fill = parsePlan('1. Fill "street" with "synthetic-street"\n').blocks![0];
+const fills = (f: ReturnType<typeof fake>) => f.calls.filter((c) => c.startsWith('fill')).length;
+const moved: ActResult = { ok: false, proven: false, mutation: 'none', error: MOVED };
+
+test('a Fill refused as moved retries once on the same field after its frame holds still', async () => {
+  // Attempt 1 reads y=400; the refusal's readback sees the field mid-scroll; it then settles at y=300.
+  const f = fake([form(400), form(350), form(300), form(300), form(300)], [moved]);
+  const outcome = await walkBlock(fill, f.deps);
+  assert.equal(outcome.block.outcome, 'pass', JSON.stringify(outcome.failure?.seen));
+  assert.equal(fills(f), 2);
+  const retry = outcome.rows.find((row) => row.outcome === 'retry');
+  assert.match(
+    String(retry?.reason),
+    /^TARGET_MOVED_BEFORE_DISPATCH: .*; nothing was typed \(keyboard shown\); retrying once on the same target after its frame holds still$/,
+  );
+  const pass = outcome.rows.find((row) => row.outcome === 'pass');
+  assert.match(
+    String(pass?.reason),
+    /the target moved before the first dispatch \(keyboard shown\) and nothing was typed then; on the retry the same target held still at 20,300,300,44 and was filled once/,
+  );
+  assert.doesNotMatch(JSON.stringify(outcome), /synthetic-street/);
+});
+
+test('a moved Fill whose field keeps moving is not typed again', async () => {
+  const f = fake([form(400), form(380), form(360), form(340), form(320), form(300)], [moved]);
+  const outcome = await walkBlock(fill, f.deps);
+  assert.equal(outcome.block.outcome, 'fail');
+  assert.equal(fills(f), 1);
+  assert.match(
+    JSON.stringify(outcome.failure?.seen),
+    /TARGET_MOVED_BEFORE_DISPATCH: .*did not settle across \d+ captures .*it was not dispatched again/,
+  );
+});
+
+test('a moved Fill whose field is replaced by another is not typed again', async () => {
+  const f = fake([form(400), form(300, { id: 'city' })], [moved]);
+  const outcome = await walkBlock(fill, f.deps);
+  assert.equal(outcome.block.outcome, 'fail');
+  assert.equal(fills(f), 1);
+  assert.doesNotMatch(JSON.stringify(outcome), /synthetic-street/);
+});
+
+test('a moved refusal that may have typed is never retried', async () => {
+  const f = fake([form(400), form(300)], [{ ...moved, mutation: 'possible' }]);
+  const outcome = await walkBlock(fill, f.deps);
+  assert.equal(outcome.block.outcome, 'fail');
+  assert.equal(fills(f), 1);
+  assert.match(
+    JSON.stringify(outcome.failure?.seen),
+    /the fill may have mutated the field; not retrying/,
+  );
+});
+
+test('a moved Fill with the keyboard hidden names that state', async () => {
+  const hidden = { keyboard: false };
+  const f = fake(
+    [form(400, hidden), form(350, hidden), form(300, hidden), form(300, hidden), form(300, hidden)],
+    [moved],
+  );
+  const outcome = await walkBlock(fill, f.deps);
+  assert.equal(outcome.block.outcome, 'pass', JSON.stringify(outcome.failure?.seen));
+  assert.match(
+    String(outcome.rows.find((row) => row.outcome === 'retry')?.reason),
+    /\(keyboard hidden\)/,
+  );
+});
