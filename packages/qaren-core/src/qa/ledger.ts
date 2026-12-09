@@ -5,6 +5,7 @@ import type {
   GroundProof,
   ScrollBandReceipt,
 } from './resolve.js';
+import type { WirePlayProtect } from '../domain/play-protect-prompt.js';
 import type { LiveCheckReason, OverlayHitReceipt } from './live-hit.js';
 import type { PressEvidence } from './selection-press.js';
 import type { MediaLatch, WithholdCause } from './privacy.js';
@@ -207,6 +208,7 @@ export function appendContinuityEvent(events: ContinuityEvent[], event: Continui
 }
 
 export interface Ledger {
+  playProtect?: WirePlayProtect;
   pressEvidence?: PressEvidence;
   verdict: 'PASS' | 'FAIL';
   videoPublication?: 'eligible' | 'withheld-fill' | 'withheld-privacy' | 'unknown';

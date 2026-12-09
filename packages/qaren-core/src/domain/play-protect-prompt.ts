@@ -214,21 +214,154 @@ export function labelCentre(label: Bounds): { x: number; y: number } {
   };
 }
 
-export type PlayProtectRefusalReason = 'unproven' | 'not-closed' | 'press-refused' | 'repeated';
+export const MAX_OUTCOMES = 8;
+export type PlayProtectPhase = 'install' | 'open' | 'mid_walk';
+export type PlayProtectOutcomeKind = 'declined' | 'left_to_operator' | 'cleared' | 'unresolved';
+export type PlayProtectReason =
+  | 'auto_decline_disabled'
+  | 'cleared_during_install'
+  | 'unproven'
+  | 'press_refused'
+  | 'not_closed'
+  | 'repeated'
+  | 'runner_stale'
+  | 'budget_exhausted'
+  | 'app_not_restored'
+  | 'moved'
+  | 'not_recovered';
+export type PlayProtectStatus = 'none' | PlayProtectOutcomeKind;
+export interface PlayProtectOutcome {
+  phase: PlayProtectPhase;
+  pressed: boolean;
+  declined: boolean;
+  outcome: PlayProtectOutcomeKind;
+  reason?: PlayProtectReason;
+}
+export interface WirePlayProtect {
+  autoDecline: boolean;
+  status: PlayProtectStatus;
+  promptShown: boolean;
+  shown: number;
+  pressed: number;
+  declined: number;
+  leftToOperator: number;
+  unresolved: number;
+  outcomes: PlayProtectOutcome[];
+}
+
+export type PlayProtectRefusalReason =
+  | 'unproven'
+  | 'not-closed'
+  | 'press-refused'
+  | 'repeated'
+  | 'auto-decline-disabled';
 
 type PressedReason = 'press-refused' | 'not-closed';
 export type PlayProtectWindow = { ordinal: number; attempted?: PressedReason };
 
 // One walk process owns this registry for the whole run, shared by the install guard and the walk.
 const windowsByDevice = new Map<string, Map<string, PlayProtectWindow>>();
+const outcomesByDevice = new Map<string, Map<string, PlayProtectOutcome>>();
+let autoDeclineEnabled = true;
+let currentPhase: PlayProtectPhase = 'mid_walk';
 
-export function enterPlayProtectWindow(serial: string, token: string): PlayProtectWindow {
+export function configurePlayProtectRun(opts: {
+  autoDecline: boolean;
+  phase: PlayProtectPhase;
+}): void {
+  autoDeclineEnabled = opts.autoDecline;
+  currentPhase = opts.phase;
+}
+
+export function isPlayProtectAutoDeclineEnabled(): boolean {
+  return autoDeclineEnabled;
+}
+
+export function setPlayProtectPhase(phase: PlayProtectPhase): void {
+  currentPhase = phase;
+}
+
+export function getPlayProtectPhase(): PlayProtectPhase {
+  return currentPhase;
+}
+
+export function recordPlayProtectOutcome(
+  serial: string,
+  token: string,
+  next: PlayProtectOutcome,
+  opts?: { onlyIfAbsent?: boolean },
+): void {
+  let outcomes = outcomesByDevice.get(serial);
+  if (!outcomes) outcomesByDevice.set(serial, (outcomes = new Map()));
+  const prev = outcomes.get(token);
+  if (prev ? opts?.onlyIfAbsent : outcomes.size >= MAX_OUTCOMES) return;
+  // A later read can refine the verdict but cannot un-send an attempted press.
+  outcomes.set(
+    token,
+    next.outcome === 'declined'
+      ? { phase: next.phase, pressed: true, declined: true, outcome: 'declined' }
+      : { ...next, pressed: Boolean(prev?.pressed || next.pressed), declined: false },
+  );
+}
+
+export function summarizePlayProtect(serial: string): WirePlayProtect {
+  const outcomes = [...(outcomesByDevice.get(serial)?.values() ?? [])];
+  const shown = outcomes.length;
+  const pressed = outcomes.filter((entry) => entry.pressed).length;
+  const declined = outcomes.filter((entry) => entry.declined).length;
+  const leftToOperator = outcomes.filter((entry) => entry.outcome === 'left_to_operator').length;
+  const unresolved = outcomes.filter((entry) => entry.outcome === 'unresolved').length;
+  const status = unresolved
+    ? 'unresolved'
+    : leftToOperator
+      ? 'left_to_operator'
+      : declined
+        ? 'declined'
+        : shown
+          ? 'cleared'
+          : 'none';
+  return {
+    autoDecline: autoDeclineEnabled,
+    status,
+    promptShown: shown > 0,
+    shown,
+    pressed,
+    declined,
+    leftToOperator,
+    unresolved,
+    outcomes,
+  };
+}
+
+export function enterPlayProtectWindow(
+  serial: string,
+  token: string,
+  phase: PlayProtectPhase = currentPhase,
+): PlayProtectWindow {
   let windows = windowsByDevice.get(serial);
   if (!windows) windowsByDevice.set(serial, (windows = new Map()));
   let window = windows.get(token);
-  if (window?.attempted) throw new PlayProtectPromptError(window.attempted);
+  if (window?.attempted) {
+    recordPlayProtectOutcome(serial, token, {
+      phase,
+      pressed: true,
+      declined: false,
+      outcome: 'unresolved',
+      reason: window.attempted === 'not-closed' ? 'not_closed' : 'press_refused',
+    });
+    throw new PlayProtectPromptError(window.attempted);
+  }
   if (!window) {
-    if (windows.size >= MAX_PROMPTS) throw new PlayProtectPromptError('repeated');
+    if (windows.size >= MAX_PROMPTS) {
+      recordPlayProtectOutcome(serial, token, {
+        phase,
+        pressed: false,
+        declined: false,
+        outcome: 'unresolved',
+        reason: 'repeated',
+      });
+      throw new PlayProtectPromptError('repeated');
+    }
     windows.set(token, (window = { ordinal: windows.size + 1 }));
   }
   return window;
@@ -242,6 +375,9 @@ export function reservePlayProtectPress(window: PlayProtectWindow): void {
 
 export function clearPlayProtectWindowsForTest(): void {
   windowsByDevice.clear();
+  outcomesByDevice.clear();
+  autoDeclineEnabled = true;
+  currentPhase = 'mid_walk';
 }
 
 const REASON_TEXT: Record<PlayProtectRefusalReason, string> = {
@@ -252,6 +388,8 @@ const REASON_TEXT: Record<PlayProtectRefusalReason, string> = {
   'press-refused':
     'the device did not confirm QaReN\'s press on "Don\'t send"; it did not press again and pressed nothing else',
   repeated: `more than ${MAX_PROMPTS} prompts came in one run; QaReN stopped answering them`,
+  'auto-decline-disabled':
+    'QaReN left the prompt to the operator without pressing anything (auto-decline: disabled)',
 };
 
 export class PlayProtectPromptError extends Error {

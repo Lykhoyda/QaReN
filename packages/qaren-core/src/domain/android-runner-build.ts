@@ -7,6 +7,27 @@ export interface AndroidRunnerBuildIdentity {
 
 export type AndroidInstallAction = 'reuse' | 'install' | 'build-then-install';
 
+export type RunnerInstallBlock = 'signature' | 'downgrade';
+
+export function runnerInstallBlock(text: string): RunnerInstallBlock | undefined {
+  if (text.includes('INSTALL_FAILED_UPDATE_INCOMPATIBLE')) return 'signature';
+  if (text.includes('INSTALL_FAILED_VERSION_DOWNGRADE')) return 'downgrade';
+  return undefined;
+}
+
+// adb can report the install reason on stdout without including it in the error message.
+export function failureText(error: unknown): string {
+  const failure = error && typeof error === 'object' ? error : {};
+  return [
+    'stdout' in failure ? failure.stdout : undefined,
+    'stderr' in failure ? failure.stderr : undefined,
+    error instanceof Error ? error.message : String(error),
+  ]
+    .filter((part) => typeof part === 'string' || Buffer.isBuffer(part))
+    .map(String)
+    .join('\n');
+}
+
 export function resolveAndroidInstallAction(opts: {
   instrumentationRegistered: boolean;
   apksExist: boolean;

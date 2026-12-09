@@ -7,6 +7,7 @@ import {
   withCancellation,
 } from '../domain/cancellation.js';
 import { QaDispatchError, type QaDispatchContext } from '../domain/qa-dispatch.js';
+import { setPlayProtectPhase } from '../domain/play-protect-prompt.js';
 import type { TimingContext } from '../qa/timing.js';
 import { admitAndroidOpen, type AndroidOpenAdmission } from '../qa/android-front.js';
 import type { AndroidFrontHold } from '../qa/walker.js';
@@ -485,6 +486,7 @@ export function createDeviceSnapshotHandler(
         } else {
           // GH #418: open may invalidate stale runner APKs + Gradle-rebuild.
           await startAndroidRunnerFn(deviceId, appId);
+          setPlayProtectPhase('open');
           upgradeNote = consumePendingAndroidUpgradeNote();
           const sendLaunch = async (): Promise<void> => {
             try {

@@ -2,12 +2,17 @@ import { promisify } from 'node:util';
 import { execFile, isAbort, withDeadline } from '../domain/cancellation.js';
 import {
   enterPlayProtectWindow,
+  getPlayProtectPhase,
+  isPlayProtectAutoDeclineEnabled,
   isPlayProtectPrompt,
   parseFocusedWindow,
   PLAY_STORE_PACKAGE,
   PlayProtectPromptError,
+  recordPlayProtectOutcome,
   reservePlayProtectPress,
   type FocusRead,
+  type PlayProtectOutcome,
+  type PlayProtectPhase,
   type PlayProtectWindow,
 } from '../domain/play-protect-prompt.js';
 import type { AndroidRecoveryCut } from '../domain/android-front-operation.js';
@@ -129,14 +134,33 @@ async function nameFront(
     named = classifyFront(focus, appId, await homeActivity(serial, deps));
   if (named.front === 'app' || named.front === 'unknown') return undefined;
   const prompt = isPlayProtectPrompt(focus);
+  if (prompt) recordPromptRead(serial, focus.token);
   const owner = prompt ? ` (${PLAY_STORE_PACKAGE})` : '';
+  const policy = prompt && !isPlayProtectAutoDeclineEnabled() ? '; auto-decline: disabled' : '';
   return {
-    clause: `; front: ${named.front}${owner}`,
+    clause: `; front: ${named.front}${owner}${policy}`,
     refusal: {
       code: prompt ? 'ANDROID_WALK_PLAY_PROTECT_IN_FRONT' : FRONT_REFUSALS[named.front],
-      message: `front: ${named.front}${owner}${prompt ? '; reason: play-protect-prompt' : ''}`,
+      message: `front: ${named.front}${owner}${prompt ? '; reason: play-protect-prompt' : ''}${policy}`,
     },
   };
+}
+
+function recordPromptRead(serial: string, token: string): void {
+  const phase = getPlayProtectPhase();
+  const disabled = !isPlayProtectAutoDeclineEnabled();
+  recordPlayProtectOutcome(
+    serial,
+    token,
+    {
+      phase,
+      pressed: false,
+      declined: false,
+      outcome: disabled ? 'left_to_operator' : 'unresolved',
+      reason: disabled ? 'auto_decline_disabled' : 'not_recovered',
+    },
+    { onlyIfAbsent: true },
+  );
 }
 
 export interface AndroidRecoveryDeps extends AndroidFrontDeps {
@@ -162,51 +186,114 @@ const RECOVERY_DEPS: AndroidRecoveryDeps = {
 export async function recoverAndroidFront(
   serial: string,
   appId: string,
-  request: {
-    marker: boolean;
-    stale: boolean;
-    budgetMs: number;
-    cut(): AndroidRecoveryCut | undefined;
-  },
+  request: AndroidRecoveryRequest,
   deps: AndroidRecoveryDeps = RECOVERY_DEPS,
 ): Promise<AndroidFrontRecovery> {
+  return (await recoverAndroidFrontInternal(serial, appId, request, deps, getPlayProtectPhase()))
+    .recovery;
+}
+
+interface AndroidRecoveryRequest {
+  marker: boolean;
+  stale: boolean;
+  budgetMs: number;
+  cut(): AndroidRecoveryCut | undefined;
+}
+
+async function recoverAndroidFrontInternal(
+  serial: string,
+  appId: string,
+  request: AndroidRecoveryRequest,
+  deps: AndroidRecoveryDeps,
+  phase: PlayProtectPhase,
+): Promise<{ recovery: AndroidFrontRecovery; token?: string }> {
   const deadline = performance.now() + request.budgetMs;
-  const held = async (
-    reason: AndroidFrontHold,
-    focus: FocusRead,
-  ): Promise<AndroidFrontRecovery> => {
-    const front = await nameFront(focus, serial, appId, deps);
-    return { kind: 'held', reason, ...(front ? { front } : {}) };
-  };
   const focus = await readFocus(serial, deps);
-  const prompt = isPlayProtectPrompt(focus);
+  const token = isPlayProtectPrompt(focus) ? focus.token : undefined;
+  const result = (recovery: AndroidFrontRecovery) => ({ recovery, token });
+  const held = async (reason: AndroidFrontHold, read: FocusRead) => {
+    const front = await nameFront(read, serial, appId, deps);
+    return result({ kind: 'held', reason, ...(front ? { front } : {}) });
+  };
+  const record = (
+    outcome: PlayProtectOutcome['outcome'],
+    pressed: boolean,
+    reason?: PlayProtectOutcome['reason'],
+  ) => {
+    if (token !== undefined)
+      recordPlayProtectOutcome(serial, token, {
+        phase,
+        pressed,
+        declined: outcome === 'declined',
+        outcome,
+        ...(reason ? { reason } : {}),
+      });
+  };
   const onApp = (read: FocusRead) => classifyFront(read, appId, undefined).front === 'app';
-  if (!prompt && !(request.marker && (request.stale || onApp(focus))))
-    return { kind: 'not-applicable' };
+  if (token === undefined && !(request.marker && (request.stale || onApp(focus))))
+    return result({ kind: 'not-applicable' });
+  if (token !== undefined && !isPlayProtectAutoDeclineEnabled()) {
+    record('left_to_operator', false, 'auto_decline_disabled');
+    if (request.stale) return held('runner-stale', focus);
+    if (request.cut() === 'restartable') return held('app-not-restored', focus);
+    return result({ kind: 'not-applicable' });
+  }
   const cut = request.cut();
-  if (request.stale) return held('runner-stale', focus);
-  if (!cut) return held('repeated', focus);
-  if (!prompt) return { kind: 'restored', declined: false };
+  if (request.stale) {
+    record('unresolved', false, 'runner_stale');
+    return held('runner-stale', focus);
+  }
+  if (!cut) {
+    record('unresolved', false, 'repeated');
+    return held('repeated', focus);
+  }
+  if (token === undefined) return result({ kind: 'restored', declined: false });
   let window: PlayProtectWindow;
   try {
-    window = enterPlayProtectWindow(serial, focus.token);
+    window = enterPlayProtectWindow(serial, token, phase);
     reservePlayProtectPress(window);
   } catch (error) {
-    if (error instanceof PlayProtectPromptError) return held(error.reason, focus);
+    if (error instanceof PlayProtectPromptError && error.reason !== 'auto-decline-disabled')
+      return held(error.reason, focus);
     throw error;
   }
   const budget = Math.floor(deadline - performance.now());
   const reply =
-    budget > 0 ? await deps.decline(serial, appId, focus.token, budget) : 'budget-exhausted';
+    budget > 0
+      ? await deps.decline(serial, appId, token, budget).catch((error: unknown) => {
+          record('unresolved', true, 'press_refused');
+          throw error;
+        })
+      : 'budget-exhausted';
   // Only a reply proving no press reopens the window: a lost or unconfirmed one keeps it spent.
   if (reply === 'moved' || reply === 'runner-stale' || reply === 'budget-exhausted')
     window.attempted = undefined;
   else window.attempted = reply === 'closed' ? 'not-closed' : 'press-refused';
-  if (reply !== 'closed' && reply !== 'moved')
+  if (reply !== 'closed' && reply !== 'moved') {
+    const reason = {
+      'runner-stale': 'runner_stale',
+      'budget-exhausted': 'budget_exhausted',
+      unproven: 'unproven',
+      repeated: 'repeated',
+      'authority-changed': 'unproven',
+      'press-refused': 'press_refused',
+      'not-closed': 'not_closed',
+    } satisfies Record<typeof reply, PlayProtectOutcome['reason']>;
+    record(
+      'unresolved',
+      reply === 'authority-changed' || reply === 'press-refused' || reply === 'not-closed',
+      reason[reply],
+    );
     return held(reply === 'authority-changed' ? 'unproven' : reply, focus);
+  }
+  const pressed = reply === 'closed';
+  record('unresolved', pressed, pressed ? 'app_not_restored' : 'moved');
   const after = await readFocus(serial, deps);
-  if (onApp(after)) return { kind: 'restored', declined: reply === 'closed' };
-  return held(reply === 'moved' ? 'moved' : 'app-not-restored', after);
+  if (onApp(after)) {
+    record(pressed ? 'declined' : 'cleared', pressed, pressed ? undefined : 'moved');
+    return result({ kind: 'restored', declined: pressed });
+  }
+  return held(pressed ? 'app-not-restored' : 'moved', after);
 }
 
 export type AndroidOpenAdmission =
@@ -226,15 +313,17 @@ export async function admitAndroidOpen(
   deps: AndroidRecoveryDeps = RECOVERY_DEPS,
 ): Promise<AndroidOpenAdmission> {
   const deadline = performance.now() + budgetMs;
-  const recovery = await recoverAndroidFront(
+  const { recovery, token } = await recoverAndroidFrontInternal(
     serial,
     appId,
     { marker: false, stale: false, budgetMs, cut: () => 'restartable' },
     deps,
+    'open',
   );
   if (recovery.kind === 'not-applicable') return recovery;
   if (recovery.kind === 'restored') return { kind: 'restored', launched: false };
-  if (recovery.reason !== 'app-not-restored') return { kind: 'held', reason: recovery.reason };
+  if (recovery.reason !== 'app-not-restored' || !isPlayProtectAutoDeclineEnabled())
+    return { kind: 'held', reason: recovery.reason };
   const read = (command: string) =>
     deps.shell(serial, command).catch((error: unknown) => {
       if (isAbort(error)) throw error;
@@ -251,7 +340,15 @@ export async function admitAndroidOpen(
       return true;
     },
   );
-  return launched ? { kind: 'restored', launched } : { kind: 'held', reason: 'app-not-restored' };
+  if (!launched) return { kind: 'held', reason: 'app-not-restored' };
+  if (token !== undefined)
+    recordPlayProtectOutcome(serial, token, {
+      phase: 'open',
+      pressed: true,
+      declined: true,
+      outcome: 'declined',
+    });
+  return { kind: 'restored', launched };
 }
 
 /**
@@ -265,6 +362,7 @@ export async function readAndroidFrontAfterBack(
   deps: AndroidFrontDeps = DEFAULT_DEPS,
 ): Promise<BackFront> {
   const focus = await readFocus(serial, deps);
+  if (isPlayProtectPrompt(focus)) recordPromptRead(serial, focus.token);
   const foreign = frontNeedsHome(focus, appId);
   const home = foreign ? await homeActivity(serial, deps) : undefined;
   const read: BackFront = classifyFront(focus, appId, home);
