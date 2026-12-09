@@ -32,6 +32,7 @@ export interface StoredStep {
   raw: string;
   kind: Item['kind'];
   selector?: Selector;
+  double?: true;
   text?: string;
   input?: string;
   sensitivity?: 'non-secret';
@@ -79,7 +80,7 @@ const keyboardHideComment = Symbol();
 function commandsFor(item: Item, selector: Selector | undefined, platform: BlockPlatform) {
   switch (item.kind) {
     case 'press':
-      return [`- tapOn: ${selectorYaml(selector!)}`];
+      return [`- ${item.double ? 'doubleTapOn' : 'tapOn'}: ${selectorYaml(selector!)}`];
     case 'fill':
       return [
         `- tapOn: ${selectorYaml(selector!)}`,
@@ -312,7 +313,14 @@ function storedStep(
   if (commands.length === 1 && (first === '#dialog accept' || first === '#dialog dismiss'))
     return { raw, kind: 'dialog', action: first === '#dialog accept' ? 'accept' : 'dismiss' };
   const tap = selectorFrom(map(first, 'tapOn'));
-  if (commands.length === 1 && tap) return { raw, kind: 'press', selector: tap };
+  const double =
+    !!declared && !('refuse' in declared) && declared.kind === 'press' && declared.double;
+  // The stored gesture must be the one the plan line names: a single tap never replays a Double tap line.
+  if (commands.length === 1 && tap)
+    return double ? undefined : { raw, kind: 'press', selector: tap };
+  const doubleTap = selectorFrom(map(first, 'doubleTapOn'));
+  if (commands.length === 1 && doubleTap)
+    return double ? { raw, kind: 'press', selector: doubleTap, double: true } : undefined;
   const typed = map(second, 'inputText');
   const alwaysRetype =
     declared && !('refuse' in declared) && declared.kind === 'fill' && declared.alwaysRetype
@@ -473,6 +481,7 @@ export function storedMatches(block: Block, stored: StoredBlock): boolean {
         );
       if (item.kind === 'scroll')
         return step.direction === item.direction && !!step.until === !!item.until;
+      if (item.kind === 'press') return step.double === item.double;
       if (item.kind === 'dialog') return step.action === item.action;
       if (item.kind === 'echo') return step.input === item.input;
       return true;

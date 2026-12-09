@@ -908,6 +908,11 @@ impl Failure {
             // Authored Hide the keyboard: each refusal is decided before anything was sent.
             "KEYBOARD_RUNNER_PAIR_REQUIRED" =>
                 "Hide the keyboard needs the QaReN Android runner apps that ship with this QaReN version; an older or different runner pair is never used for it. Install this QaReN release's own runner apps on the device, then re-run.",
+            // A Double tap line: nothing was sent when it is unsupported; one tap may have landed when unconfirmed.
+            "DOUBLE_TAP_UNSUPPORTED" =>
+                "Double tap runs on iOS only. On Android, remove the Double tap line or run the plan on an iOS simulator.",
+            "DOUBLE_TAP_UNCONFIRMED" =>
+                "QaReN's runner did not confirm both taps of the double tap, so the app may have received one tap. Re-run once the app is back in its starting state; if it repeats, report the code with the run id.",
             "KEYBOARD_HIDE_UNAVAILABLE" =>
                 "Nothing was sent. Make sure the app under test is in front with its keyboard open and nothing above it, then re-run. If it repeats, tap a control in the app that closes the keyboard.",
             _ => "resolve the refusal, then re-run",

@@ -130,6 +130,31 @@ test('every grammar shape parses to its step kind', () => {
   }
 });
 
+test('a Double tap is a press that asks for two taps in one gesture', () => {
+  for (const line of [
+    'Double tap "Save once"',
+    'Double-tap "Save once"',
+    'double tap on the "Save once"',
+    'Doubletap "Save once"',
+  ])
+    assert.deepEqual(
+      parseStep(line),
+      { kind: 'press', target: { quoted: 'Save once', phrase: 'Save once' }, double: true },
+      line,
+    );
+  assert.deepEqual(parseStep('Double tap the like button'), {
+    kind: 'press',
+    target: { quoted: undefined, phrase: 'like button' },
+    double: true,
+  });
+  assert.equal(
+    'double' in (parseStep('Tap "Save once"') as object),
+    false,
+    'a plain Tap stays a single tap',
+  );
+  assert.equal(planNeedsJev('## QA\n### Save\n1. Double tap "Save once"'), false);
+});
+
 test('lines the grammar cannot read return null', () => {
   assert.equal(parseStep('Frobnicate the widget'), null);
   assert.equal(

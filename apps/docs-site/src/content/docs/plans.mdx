@@ -52,6 +52,7 @@ copy; see the [saved-block contract](https://github.com/Lykhoyda/QaReN/blob/deve
 | Kind     | Verbs                                                                   | Example                              |
 | -------- | ----------------------------------------------------------------------- | ------------------------------------ |
 | Press    | tap, press, click, open, select, choose, toggle, hit, go to             | `Tap "tab-tasks"`                    |
+| Double tap | double tap, double-tap, doubletap; iOS only                           | `Double tap "save-button"`           |
 | Fill     | type, enter, input, write, fill in                                      | `Type "Buy milk" into "task-input"`  |
 | Fill     | the same verbs, target first                                            | `Fill "task-input" with "Buy milk"`  |
 | Scroll   | scroll, scroll down, scroll up, optionally `until` a target             | `Scroll down until "Settings"`       |
@@ -80,6 +81,10 @@ action: `Accept the dialog if it appears` and `Do not dismiss the alert` refuse.
 gone, and it sends at most one action. For its refusals, iOS behavior and runner
 requirements, see the
 [Hide the keyboard contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#hide-the-keyboard-on-android).
+
+A double tap sends both taps as one gesture and passes only when the iOS runner confirms
+it sent two; it never becomes a single tap or repeats. For its refusals and saved form, see the
+[Double tap contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#double-tap).
 
 For real-tap verification, including already-selected controls and selection toggles, see the
 [press evidence contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#occluded-taps-and-focus).

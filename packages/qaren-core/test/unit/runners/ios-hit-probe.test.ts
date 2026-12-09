@@ -43,6 +43,7 @@ struct DataPayload: Codable {
   var snapshotGeneration: Int? = nil; var hitProbe: String? = nil
   var occlusionCheck: String? = nil
   var liveCheckReason: String? = nil
+  var taps: Int? = nil
 }
 struct Response { let ok: Bool; var data: DataPayload? = nil; var error: ErrorPayload? = nil }
 struct QuiescenceStatus { var capabilities: [String] = []; static func current() -> Self { Self() } }
@@ -59,6 +60,7 @@ final class XCUIElement {
   var focused = false
   var taps = 0
   func tap() { taps += 1; focused = true }
+  func doubleTap() { taps += 2; focused = true }
   var isHittable: Bool { Thread.sleep(forTimeInterval: delay); return hit }
 }
 struct FakeQuery {
@@ -99,6 +101,7 @@ final class Harness {
   var resolutionDelay = 0.0
   var typed = 0
   var coordinateTaps = 0
+  var coordinateDoubleTaps = 0
   var forbidCoordinates = false
   func withTemporaryScrollIdleTimeoutIfSupported(_ app: XCUIApplication, _ operation: () -> Void) { operation() }
   func resolveTypeCommandTarget(app: XCUIApplication, command: Command) -> TypeTargetOutcome {
@@ -111,6 +114,10 @@ final class Harness {
   func tapAt(app: XCUIApplication, x: Double, y: Double, anchor: XCUIElement? = nil) -> RunnerInteractionOutcome {
     precondition(!forbidCoordinates, "strict focus must never use coordinates")
     coordinateTaps += 1
+    return .performed
+  }
+  func doubleTapAt(app: XCUIApplication, x: Double, y: Double, anchor: XCUIElement? = nil) -> RunnerInteractionOutcome {
+    coordinateDoubleTaps += 1
     return .performed
   }
   func findElement(app: XCUIApplication, text: String) -> XCUIElement? { app.nodes.first }
@@ -240,6 +247,10 @@ reset(); RunnerObjCExceptionCatcher.fail = true; sent("search threw", word: "exc
 reset(); RunnerObjCExceptionCatcher.failOn = 2; sent("frame read threw", word: "read-failed", check: "unavailable")
 reset(); RunnerObjCExceptionCatcher.failOn = 3; sent("hit read threw", word: "read-failed", check: "unavailable")
 reset(); target.delay = 0.32; sent("deadline", word: "deadline", check: "unavailable")
+reset(); h.coordinateTaps = 0; h.coordinateDoubleTaps = 0; target.taps = 0
+let double = h.tap(try! decoder.decode(Command.self, from: Data(#"{"command":"tap","x":40,"y":40,"doubleTap":true,"snapshotGeneration":7,"snapshotNodeIndex":6}"#.utf8)))
+precondition(double.ok && double.data?.taps == 2, "a double tap must read back two taps")
+precondition(h.coordinateDoubleTaps == 1 && h.coordinateTaps == 0 && target.taps == 0, "a double tap is one double-tap gesture")
 reset(); target.hit = false
 let occluded = ordinaryTap()
 precondition(!occluded.ok && occluded.error?.code == "FOCUS_TARGET_OCCLUDED" && h.coordinateTaps == 0 && target.taps == 0)

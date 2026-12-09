@@ -96,6 +96,8 @@ export interface LedgerRow {
   inconclusivePresses?: Partial<Record<LiveCheckReason, number>>;
   // Authorised taps of this row whose reply was lost and whose journal answered unknown or was unreadable.
   pressOutcomeUnknown?: number;
+  // A Double tap row: the runner's read-back that it sent both taps in one gesture.
+  taps?: 2;
 }
 
 export interface InterruptionReceipt {

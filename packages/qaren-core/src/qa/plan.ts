@@ -18,8 +18,9 @@ export type Fill = { kind: 'fill'; target: Target; anyMethod?: true; alwaysRetyp
   | { input: string; text?: never; sensitivity?: 'non-secret' }
 );
 
+// double: two taps sent as one runner gesture, with no capture between them.
 export type Step =
-  | { kind: 'press'; target: Target }
+  | { kind: 'press'; target: Target; double?: true }
   | Fill
   | { kind: 'scroll'; direction: 'down' | 'up'; until?: Target }
   // timeoutMs: the line's own `within` limit, never above the default allowance.
@@ -162,6 +163,7 @@ const STATED_LIMIT =
   /\b(?:within|in|after|timeout|time\s*out|up\s+to|at\s+most)\s+\d+(?:\.\d+)?\s*(?:ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?)\b/i;
 const FILL = /^(?:type|enter|input|write|fill(?:\s+in)?)\b\s*(.*)$/i;
 const FILL_WITH = /^(.*?)\s+with\s+("[^"]+"|“[^”]+”)\s*$/i;
+const DOUBLE_TAP = /^double[\s-]?tap\b\s*(?:on\s+)?(?:the\s+)?(.+)$/i;
 const PRESS =
   /^(?:tap|press|click|open|select|choose|toggle|hit|go\s+to)\b\s*(?:on\s+)?(?:the\s+)?(.+)$/i;
 const ECHO = /^expect\s+input\b(.*)$/i;
@@ -304,6 +306,8 @@ export function parseStep(rest: string): Grammar {
   if (wait) return wait;
   const fill = FILL.exec(rest);
   if (fill) return parseFill(fill[1]);
+  const double = DOUBLE_TAP.exec(rest);
+  if (double) return { kind: 'press', target: targetFrom(double[1]), double: true };
   const press = PRESS.exec(rest);
   if (press) return { kind: 'press', target: targetFrom(press[1]) };
   return null;

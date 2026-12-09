@@ -482,6 +482,51 @@ test('a hand-edited non-canonical command is invalid', () => {
   assert.ok('invalid' in extra);
 });
 
+test('a Double tap saves as doubleTapOn, replays as a double press, and never swaps gestures', () => {
+  const block = blockOf('### Save\n1. Double tap "Save once"\n2. Tap "Close"');
+  const rows = passRows(block, {
+    [block.items[0].line]: { id: 'save-once' },
+    [block.items[1].line]: { id: 'close' },
+  });
+  const yaml = serialized(block, rows);
+  assert.match(yaml, /# 1\. Double tap "Save once"\n- doubleTapOn: \{ id: "save-once" \}\n/);
+  assert.match(yaml, /# 2\. Tap "Close"\n- tapOn: \{ id: "close" \}\n/);
+  const read = readBlock(yaml);
+  assert.ok(!('invalid' in read), JSON.stringify(read));
+  assert.deepEqual(read.steps[0], {
+    raw: '1. Double tap "Save once"',
+    kind: 'press',
+    selector: { id: 'save-once' },
+    double: true,
+  });
+  assert.equal(read.steps[1].double, undefined);
+  assert.ok(storedMatches(block, read));
+  const dir = mkdtempSync(join(tmpdir(), 'qaren-double-tap-compile-'));
+  const file = join(dir, 'save.yaml');
+  writeFileSync(file, yaml);
+  assert.deepEqual(
+    compileFlow({ file, params: {}, platform: 'ios' }).steps.map((step) => [
+      step.op,
+      step.selector,
+    ]),
+    [
+      ['doubleTapOn', { id: 'save-once' }],
+      ['tapOn', { id: 'close' }],
+    ],
+  );
+  // A single tap stored under a Double tap line, or a double tap under a Tap line, is not this plan's block.
+  assert.ok(
+    'invalid' in
+      readBlock(yaml.replace('- doubleTapOn: { id: "save-once" }', '- tapOn: { id: "save-once" }')),
+  );
+  assert.ok(
+    'invalid' in
+      readBlock(yaml.replace('- tapOn: { id: "close" }', '- doubleTapOn: { id: "close" }')),
+  );
+  const single = blockOf('### Save\n1. Tap "Save once"\n2. Tap "Close"');
+  assert.ok(!storedMatches(single, read));
+});
+
 test('a stored block whose lines differ from the plan does not match it', () => {
   const block = blockOf(literal);
   const read = readBlock(serialized(block, passRows(block, literalSelectors)));

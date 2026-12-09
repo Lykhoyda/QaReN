@@ -573,6 +573,13 @@ pub struct Row {
         deserialize_with = "press_outcome_unknown"
     )]
     pub press_outcome_unknown: Option<u32>,
+    // A Double tap row: the runner's read-back of the taps it sent in one gesture; only 2 is kept.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "double_tap_count"
+    )]
+    pub taps: Option<u8>,
 }
 
 // Why an iOS tap was sent although its live check gave no answer; `unreported` when the runner named no listed word.
@@ -615,6 +622,12 @@ fn inconclusive_presses<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<BTreeMap<LiveCheckReason, u32>>, D::Error> {
     Ok(inconclusive_counts(Value::deserialize(deserializer)?))
+}
+
+fn double_tap_count<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<u8>, D::Error> {
+    Ok(passive(deserializer)?.filter(|&count: &u8| count == 2))
 }
 
 fn press_outcome_unknown<'de, D: serde::Deserializer<'de>>(

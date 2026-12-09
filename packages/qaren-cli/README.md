@@ -881,6 +881,34 @@ says that only a plan step answers that alert. A Scroll until line does not
 count such a target as found either. Recovery never taps a button of that
 alert, so a Wait never answers it; tap one of its buttons in the plan first.
 
+### Double tap
+
+`Double tap "<target>"` (also `Double-tap`, `Doubletap` and `Double tap on the`)
+is a press: the target is resolved, checked for a live hit and proven the same way
+as for `Tap`, and the line is one ledger row. The difference is the gesture. The
+iOS runner sends both taps as one XCTest double-tap gesture, so no screen read,
+settle or wait happens between them, and QaReN settles once after the pair. Use
+it for controls that act on a double tap, or to check that a control guarded
+against repeated taps acts once, for example `Double tap "Save"` followed by
+`✓ "Saved: 1"`.
+
+A Double tap line passes only on the runner's read-back that it sent two taps;
+the row then reads `2 taps sent in one gesture` and the ledger row carries
+`taps: 2`, and the receipt's `ledger.double_taps` lists the line. A changed
+screen never stands in for that read-back, because one tap on a guarded control
+looks the same as two. Without it the line refuses (exit 4) and is never sent
+again, so a double tap is never repeated and never becomes a single tap:
+
+| Code | When | Taps sent |
+|---|---|---|
+| `DOUBLE_TAP_UNSUPPORTED` | an Android plan holds the line (refused at preflight, before any device work); the target is a keyboard key or has no coordinates | none |
+| `RN_FAST_RUNNER_STALE` | the iOS runner does not report capability `DOUBLE_TAP_V1` | none |
+| `DOUBLE_TAP_UNCONFIRMED` | the runner's reply did not confirm both taps | one or two may have landed |
+
+A passed block saves the line as `doubleTapOn` with the target's stored identity
+and replays it as a double tap. A stored `tapOn` under a Double tap line, or a
+`doubleTapOn` under any other line, is an invalid block and is walked again.
+
 ### Hide the keyboard on Android
 
 The plan line `Hide the keyboard` is matched exactly; no other wording and no

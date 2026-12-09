@@ -181,6 +181,7 @@ const HTTP_TIMEOUT_MS = 10_000;
 const STRICT_LIVE_HIT_CAPABILITY = 'STRICT_LIVE_HIT_V1';
 const LIVE_HIT_PROBE_CAPABILITY = 'LIVE_HIT_PROBE_V1';
 const DRAG_END_HOLD_CAPABILITY = 'DRAG_END_HOLD_V1';
+const DOUBLE_TAP_CAPABILITY = 'DOUBLE_TAP_V1';
 const FAST_RUNNER_PROJECT = resolveNativeRunnerDir('qaren-ios-runner');
 
 // xcodebuild chunks can split handshake lines, so the parser retains incomplete lines.
@@ -1966,6 +1967,8 @@ export interface RunIOSArgs {
   platformPresence?: boolean;
   /** Tap only when the live hit read proves the target hittable; refuse otherwise. */
   requireLiveHit?: boolean;
+  /** Send two taps as one gesture; the runner answers with taps: 2. */
+  doubleTap?: boolean;
   labelProvenance?: number[];
   presenceBudgetMs?: number;
   interactiveOnly?: boolean;
@@ -2928,6 +2931,7 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
   if (args.focusWaitMs !== undefined) body.focusWaitMs = args.focusWaitMs;
   if (args.focused === true) body.focused = true;
   if (args.requireLiveHit === true) body.requireLiveHit = true;
+  if (args.doubleTap === true) body.doubleTap = true;
   if (args.operationToken !== undefined) body.operationToken = args.operationToken;
 
   // Transport-level refusals must surface as typed results from every runner
@@ -2977,6 +2981,19 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
         : 'RN_FAST_RUNNER_STALE: the active iOS runner cannot require a live hit read before focus; no focus or typing was performed. Re-run, and if it repeats, update or reinstall the plugin.',
       'RN_FAST_RUNNER_STALE',
       { missingFeatures: missingStrictFeatures, dispatched: false, mutation: 'none' },
+    );
+  }
+
+  // An older runner ignores the field and would send one tap.
+  if (
+    args.command === 'tap' &&
+    args.doubleTap === true &&
+    !lastKnownCapabilities.includes(DOUBLE_TAP_CAPABILITY)
+  ) {
+    return failResult(
+      'RN_FAST_RUNNER_STALE: the active iOS runner cannot send a double tap as one gesture; nothing was tapped. Re-run, and if it repeats, update or reinstall the plugin.',
+      'RN_FAST_RUNNER_STALE',
+      { missingFeatures: [DOUBLE_TAP_CAPABILITY], dispatched: false, mutation: 'none' },
     );
   }
 

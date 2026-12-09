@@ -14,6 +14,7 @@ import { preflightPlan } from './preflight.js';
 import { keyboardEnterRefusal, planHasKeyboardEnter } from './keyboard-enter.js';
 import { planHasKeyboardHide } from './keyboard-hide-session.js';
 import { HIDE_MESSAGES, KEYBOARD_PLATFORM_UNSUPPORTED } from '../domain/keyboard-hide.js';
+import { DOUBLE_TAP_ANDROID_REFUSAL, DOUBLE_TAP_UNSUPPORTED } from '../domain/double-tap.js';
 
 export interface LoginSnapshot {
   slug: string;
@@ -208,6 +209,19 @@ async function inputPreflight(value: unknown, judge: Judge): Promise<object> {
           jev: result.jev,
         };
     }
+    if (
+      result.ok &&
+      platform === 'android' &&
+      result.prepared.blocks.some((block) =>
+        block.items.some((item) => item.kind === 'press' && item.double),
+      )
+    )
+      return {
+        ok: false,
+        code: DOUBLE_TAP_UNSUPPORTED,
+        message: DOUBLE_TAP_ANDROID_REFUSAL,
+        jev: result.jev,
+      };
     return { ...result, inputProtocol: 1, ...inventory };
   });
 }

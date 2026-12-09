@@ -1,6 +1,7 @@
 import { DISPATCH_ACTIONS, DISPATCH_RESULT_CODES } from './diagnostics.js';
 import type { AndroidFailureFront } from './android-front.js';
 import { HIDE_LINE_BUDGET_MS, HIDE_UNCERTAIN } from '../domain/keyboard-hide.js';
+import { DOUBLE_TAP_UNCONFIRMED, DOUBLE_TAP_UNCONFIRMED_REASON } from '../domain/double-tap.js';
 import {
   type HideObservation,
   type KeyboardHideAdapter,
@@ -345,6 +346,8 @@ export interface ActResult {
   method?: FillMethod;
   // An iOS tap sent after its live check gave no answer, and the reason.
   liveCheck?: LiveCheckReason;
+  // The runner's count of taps it sent in one double-tap gesture.
+  taps?: 2;
 }
 
 export type AndroidFrontHold =
@@ -405,7 +408,12 @@ export interface WalkerDeps {
   press(
     ref: string,
     context: QaDispatchContext,
-    options?: { requireLiveHit?: true; deferKeyboardDismissal?: true; requireExactAndroid?: true },
+    options?: {
+      requireLiveHit?: true;
+      deferKeyboardDismissal?: true;
+      requireExactAndroid?: true;
+      doubleTap?: true;
+    },
   ): Promise<ActResult>;
   fill(
     ref: string,
@@ -1812,6 +1820,7 @@ async function walkBlockScoped(
         const counts = (guardRow(item.line).inconclusivePresses ??= {});
         counts[result.liveCheck] = (counts[result.liveCheck] ?? 0) + 1;
       }
+      if (plannedPress && result.taps) guardRow(item.line).taps = result.taps;
       if (result.entryMismatch) fillMismatch = result.entryMismatch;
       context.assertComplete();
       if (plannedPress && pressDisposition(result) !== 'none') pressMayHaveActed = true;
@@ -2032,7 +2041,7 @@ async function walkBlockScoped(
   const overlayRows = new Map<number, { observation: number; checks: OverlayHitReceipt[] }>();
   const guardRows = new Map<
     number,
-    Pick<LedgerRow, 'inconclusivePresses' | 'pressOutcomeUnknown'>
+    Pick<LedgerRow, 'inconclusivePresses' | 'pressOutcomeUnknown' | 'taps'>
   >();
   const guardRow = (line: number) => {
     let row = guardRows.get(line);
@@ -2653,7 +2662,9 @@ async function walkBlockScoped(
       const detail =
         hiddenAct.executed !== false && hiddenAct.mutation !== 'none'
           ? targetCode === 'TARGET_NOT_FOUND'
-            ? `; its ${button} was tapped once through that text and the tap showed no change`
+            ? item.kind === 'press' && item.double
+              ? `; its ${button} was double-tapped once through that text and the double tap showed no change`
+              : `; its ${button} was tapped once through that text and the tap showed no change`
             : ''
           : `; its ${button} was not tapped: the runner refused the press: ${hiddenAct.error ?? 'no reason given'}`;
       if (detail)
@@ -6814,21 +6825,25 @@ async function walkBlockScoped(
                   pressSelector =
                     exactSelector(item.target) ?? (element ? elementSelector(element) : undefined);
                   pressDispatch = pressRecord(before.screen, element);
+                  const gesture = item.double ? { doubleTap: true as const } : {};
                   if (androidClearance) {
                     if (androidClearance !== before)
                       throw new QaDispatchError('ACTION_CONTEXT_CHANGED');
                     return deps.press(ref!, context, {
                       deferKeyboardDismissal: true,
                       requireExactAndroid: true,
+                      ...gesture,
                     });
                   }
                   return liveHit
-                    ? deps.press(ref!, context, { requireLiveHit: true })
+                    ? deps.press(ref!, context, { requireLiveHit: true, ...gesture })
                     : item.target.quoted !== undefined &&
                         deps.platform === 'ios' &&
                         deps.dismissKeyboard
-                      ? deps.press(ref!, context, { deferKeyboardDismissal: true })
-                      : deps.press(ref!, context);
+                      ? deps.press(ref!, context, { deferKeyboardDismissal: true, ...gesture })
+                      : item.double
+                        ? deps.press(ref!, context, gesture)
+                        : deps.press(ref!, context);
                 }
                 return item.kind === 'fill'
                   ? deps.fill(
@@ -6883,6 +6898,33 @@ async function walkBlockScoped(
                   );
                   break;
                 }
+              }
+              // A double tap counts only on the runner's read-back of both taps: a changed screen
+              // cannot stand in for it, since one tap on a guarded control looks the same as two.
+              // The gap is QaReN's, so the line refuses rather than failing the app. Other refusals
+              // before any tap keep their own handling below.
+              const refused =
+                item.kind === 'press' && item.double ? doubleTapRefusal(act) : undefined;
+              if (
+                item.kind === 'press' &&
+                item.double &&
+                act.taps !== 2 &&
+                (refused || pressDisposition(act) !== 'none')
+              ) {
+                const code = refused?.code ?? DOUBLE_TAP_UNCONFIRMED;
+                const message = refused?.message ?? DOUBLE_TAP_UNCONFIRMED_REASON;
+                outcome = {
+                  ...failed(
+                    item,
+                    attempt,
+                    `${code}: ${message}`,
+                    before.screen,
+                    await shoot(item),
+                    ref,
+                  ),
+                  refusal: { code, message },
+                };
+                break;
               }
               if (item.kind === 'fill') fillMethod = act.method ?? 'keyboard';
               if (
@@ -8278,6 +8320,13 @@ class RenderError extends Error {
 }
 
 // The streamed row channel cannot be retracted, so it carries no text, reason, selector or app identifier.
+// A runner refusal before any tap keeps its own code; anything that may have tapped is unconfirmed.
+function doubleTapRefusal(act: ActResult): { code: string; message: string } | undefined {
+  if (pressDisposition(act) !== 'none') return undefined;
+  const match = /\b(DOUBLE_TAP_UNSUPPORTED|RN_FAST_RUNNER_STALE): (.+)$/s.exec(act.error ?? '');
+  return match ? { code: match[1], message: match[2] } : undefined;
+}
+
 function valueFree(row: Omit<LedgerRow, 'reason'>): LedgerRow {
   const {
     operationId,
@@ -8320,6 +8369,7 @@ function valueFree(row: Omit<LedgerRow, 'reason'>): LedgerRow {
     ...(row.screenshotWithheld ? { screenshotWithheld: row.screenshotWithheld } : {}),
     ...(row.inconclusivePresses ? { inconclusivePresses: row.inconclusivePresses } : {}),
     ...(row.pressOutcomeUnknown ? { pressOutcomeUnknown: row.pressOutcomeUnknown } : {}),
+    ...(row.taps ? { taps: row.taps } : {}),
     ...(screenshot ? { screenshot } : {}),
     ...(timing ? { timing } : {}),
     ...(reactCoverage ? { reactCoverage } : {}),

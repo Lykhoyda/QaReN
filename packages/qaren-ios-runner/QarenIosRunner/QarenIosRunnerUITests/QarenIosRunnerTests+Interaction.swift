@@ -997,14 +997,14 @@ extension QarenIosRunnerTests {
 #endif
   }
 
-  func doubleTapAt(app: XCUIApplication, x: Double, y: Double) -> RunnerInteractionOutcome {
+  func doubleTapAt(app: XCUIApplication, x: Double, y: Double, anchor: XCUIElement? = nil) -> RunnerInteractionOutcome {
     if let outcome = selectFocusedTvElement(app: app, point: CGPoint(x: x, y: y), action: "double tap") {
       guard case .performed = outcome else { return outcome }
       sleepFor(0.1)
       _ = pressTvRemote(.select)
       return .performed
     }
-    return performCoordinateDoubleTap(app: app, x: x, y: y)
+    return performCoordinateDoubleTap(app: app, x: x, y: y, anchor: anchor)
   }
 
   func longPressAt(app: XCUIApplication, x: Double, y: Double, duration: TimeInterval) -> RunnerInteractionOutcome {
@@ -1185,11 +1185,11 @@ extension QarenIosRunnerTests {
 #endif
   }
 
-  private func performCoordinateDoubleTap(app: XCUIApplication, x: Double, y: Double) -> RunnerInteractionOutcome {
+  private func performCoordinateDoubleTap(app: XCUIApplication, x: Double, y: Double, anchor: XCUIElement? = nil) -> RunnerInteractionOutcome {
 #if os(tvOS)
     return .unsupported("coordinate double tap is not supported on tvOS; move focus with swipe or scroll, then select the focused element")
 #else
-    let coordinate = interactionCoordinate(app: app, x: x, y: y)
+    let coordinate = interactionCoordinate(app: app, x: x, y: y, anchor: anchor)
     gesture { coordinate.doubleTap() }
     return .performed
 #endif

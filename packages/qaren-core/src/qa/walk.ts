@@ -509,6 +509,7 @@ function act(
           caseNormalizedChars?: unknown;
           tappedLabel?: unknown;
           tappedRect?: unknown;
+          taps?: unknown;
         }>(result);
         const method = fillMethodOf(meta);
         const settle = logActionSettle(meta, timing);
@@ -550,6 +551,7 @@ function act(
           ok: true,
           proven: proven || verified,
           ...(liveCheck ? { liveCheck } : {}),
+          ...(data?.taps === 2 ? { taps: 2 as const } : {}),
           ...(keyboard !== undefined ? { keyboardShown: keyboard } : {}),
           ...(dialog ? { dialog } : {}),
           ...(kept ? { kept } : {}),

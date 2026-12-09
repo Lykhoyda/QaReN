@@ -418,6 +418,12 @@ extension QarenIosRunnerTests {
         error: ErrorPayload(code: "INVALID_ARGUMENT", message: "status is handled at the transport layer")
       )
     case .tap:
+      if command.doubleTap == true, command.text != nil {
+        return Response(
+          ok: false,
+          error: ErrorPayload(code: "DOUBLE_TAP_UNSUPPORTED", message: "DOUBLE_TAP_UNSUPPORTED: a double tap needs x/y; no gesture was performed.", mutation: "none")
+        )
+      }
       if let text = command.text {
         if let element = findElement(app: activeApp, text: text) {
           var outcome = RunnerInteractionOutcome.performed
@@ -442,6 +448,8 @@ extension QarenIosRunnerTests {
         return Response(ok: false, error: ErrorPayload(message: "element not found"))
       }
       if let x = command.x, let y = command.y {
+        // Both taps go out as one XCTest gesture, so no read or settle falls between them.
+        let doubleTap = command.doubleTap == true
         let touchFrame = resolvedTouchVisualizationFrame(app: activeApp, x: x, y: y)
         let keyboardGuardStartMs = currentUptimeMs()
         let keyboardGuardAction = applyKeyboardGuard(
@@ -474,6 +482,12 @@ extension QarenIosRunnerTests {
             error: ErrorPayload(code: "KEYBOARD_RELAYOUT_REQUIRED", message: "Keyboard dismissed; refresh the snapshot and re-resolve the target before one retry. No tap was performed.", mutation: "none")
           )
         case .keyboardTarget(let retained, let point):
+          if doubleTap {
+            return Response(
+              ok: false,
+              error: ErrorPayload(code: "DOUBLE_TAP_UNSUPPORTED", message: "DOUBLE_TAP_UNSUPPORTED: a keyboard key cannot be double-tapped; no gesture was performed.", mutation: "none")
+            )
+          }
           var activated = false
           let timing = measureGesture {
             activated = activateKeyboardTarget(
@@ -540,11 +554,15 @@ extension QarenIosRunnerTests {
 #if os(tvOS)
                 return false
 #else
-                self.gesture { target.tap() }
+                self.gesture { doubleTap ? target.doubleTap() : target.tap() }
                 return true
 #endif
               },
-              coordinate: { outcome = self.tapAt(app: activeApp, x: x, y: y, anchor: anchor) }
+              coordinate: {
+                outcome = doubleTap
+                  ? self.doubleTapAt(app: activeApp, x: x, y: y, anchor: anchor)
+                  : self.tapAt(app: activeApp, x: x, y: y, anchor: anchor)
+              }
             )
           }
         }
@@ -572,6 +590,7 @@ extension QarenIosRunnerTests {
           occlusionCheck: liveCheck.hittable == nil ? "unavailable" : "hit-tested"
         )
         payload.liveCheckReason = DispatchGuard.sentAfterUnavailable(liveCheck, reason: lastLiveCheckUnavailable)
+        if doubleTap { payload.taps = 2 }
         return Response(ok: true, data: payload)
       }
       return Response(ok: false, error: ErrorPayload(message: "tap requires text or x/y"))
