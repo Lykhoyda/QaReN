@@ -413,6 +413,36 @@ test('every command form serializes canonically and reads back', () => {
   }
 });
 
+test('a sideways scroll-until saves with LEFT or RIGHT naming the content side and reads back', () => {
+  const block = blockOf(
+    ['### Chips', '1. Scroll right until "chip-e"', '2. Swipe right until "chip-a"'].join('\n'),
+  );
+  const [right, left] = block.items.map((item) => item.line);
+  const rows = passRows(block, {
+    [right]: { id: 'chip-e' },
+    [left]: { id: 'chip-a' },
+  });
+  const yaml = serialized(block, rows);
+  assert.match(
+    yaml,
+    /# 1\. Scroll right until "chip-e"\n- scrollUntilVisible: \{ element: \{ id: "chip-e" \}, direction: RIGHT \}\n/,
+  );
+  assert.match(
+    yaml,
+    /# 2\. Swipe right until "chip-a"\n- scrollUntilVisible: \{ element: \{ id: "chip-a" \}, direction: LEFT \}\n/,
+  );
+  const read = readBlock(yaml);
+  assert.ok(!('invalid' in read), JSON.stringify(read));
+  assert.ok(storedMatches(block, read));
+  assert.deepEqual(
+    read.steps.map((s) => [s.direction, s.until]),
+    [
+      ['right', { id: 'chip-e' }],
+      ['left', { id: 'chip-a' }],
+    ],
+  );
+});
+
 test('the selector rule: a step without a stored identity makes the block unsavable', () => {
   const block = blockOf(literal);
   const { 10: _missing, ...rest } = literalSelectors;

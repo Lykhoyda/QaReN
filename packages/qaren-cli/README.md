@@ -1993,6 +1993,31 @@ content, write `Scroll down until "<text>"`: it still fails when the target
 never appears, with cause `scroll_target_absent`. These causes are diagnostic
 metadata and preserve existing guidance and repeat behavior.
 
+To reach content in a list that scrolls sideways, such as a row of chips or a
+carousel, write `Scroll right until "<target>"` or `Swipe left until "<target>"`.
+`Scroll` names the side the content comes from, as `Scroll down` does; `Swipe`
+names the finger's direction, so `Swipe left` is the same step as `Scroll right`
+and `Swipe right` the same as `Scroll left`. A sideways step needs its until
+target: a bare `Scroll right` or `Swipe left` is refused when the plan is read.
+QaReN drags only the list that holds the target: the nearest scroll container
+whose own content runs past its left or right edge and not past its top or
+bottom, or on Android a `HorizontalScrollView` or `ViewPager`. While the target
+is not in the tree, it drags the only such list on screen. Each drag runs along
+the middle of that list's visible part, clear of front overlays, the keyboard
+and 24 points from each side edge of the screen, so it does not start the
+system Back gesture or move the page behind the list. When the target is in the
+tree but outside the list's visible part, the drag is sized to bring its centre
+to the list's middle. The step passes only once the target's centre lies inside
+the list's visible part, so a following `Tap "<target>"` acts on a current
+observation. After six drags it fails with `TARGET_NOT_FOUND`, cause
+`scroll_target_absent`, and a reason that says on how many drags the list's own
+content moved, or that the list did not move. It fails the same way, after the
+drags already sent, when no sideways list is on screen, when the target could
+be in more than one, when the target is in no sideways list, when a later
+capture finds it in a different list, or when the list is covered or too narrow
+for a drag. A saved block stores the step as `scrollUntilVisible` with
+direction `LEFT` or `RIGHT`, the side the content comes from.
+
 While it serves commands, the iOS runner contains XCTest UI automation issues,
 such as a read of an element that vanished, instead of letting XCTest end its
 test, and logs only the issue type. A tap, press, drag, swipe or typing gesture

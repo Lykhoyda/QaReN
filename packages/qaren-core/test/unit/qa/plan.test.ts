@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import {
   parsePlan,
   parseStep,
+  planDiagnostics,
   planNeedsJev,
   preparePlan,
   readPreparedPlan,
@@ -153,6 +154,32 @@ test('a Double tap is a press that asks for two taps back to back', () => {
     'a plain Tap stays a single tap',
   );
   assert.equal(planNeedsJev('## QA\n### Save\n1. Double tap "Save once"'), false);
+});
+
+test('a horizontal step names where the content comes from; Swipe names the finger', () => {
+  const chip = { quoted: 'chip-e', phrase: 'chip-e' };
+  const cases = [
+    ['Scroll right until "chip-e"', { kind: 'scroll', direction: 'right', until: chip }],
+    ['Scroll left to "chip-e"', { kind: 'scroll', direction: 'left', until: chip }],
+    ['Swipe left until "chip-e"', { kind: 'scroll', direction: 'right', until: chip }],
+    ['swipe right until you see "chip-e"', { kind: 'scroll', direction: 'left', until: chip }],
+  ] as const;
+  for (const [line, expected] of cases) assert.deepEqual(parseStep(line), expected, line);
+});
+
+test('a horizontal step without an until target is refused with its repair', () => {
+  for (const line of ['Scroll right', 'Scroll left', 'Swipe left', 'Swipe right'])
+    assert.deepEqual(parseStep(line), { refuse: 'horizontal scroll needs an until target' }, line);
+  const parsed = parsePlan('## Chips\n1. Swipe left');
+  assert.equal(parsed.blocks, undefined);
+  assert.equal(parsed.refused?.[0]?.line, 2);
+  assert.deepEqual(planDiagnostics(parsed.refused!), [
+    {
+      line: 2,
+      reason: 'horizontal scroll needs an until target',
+      nextAction: 'use Scroll right until "target" or Swipe left until "target"',
+    },
+  ]);
 });
 
 test('lines the grammar cannot read return null', () => {

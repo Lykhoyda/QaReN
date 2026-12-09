@@ -1462,6 +1462,104 @@ function listClip(container: Element, screen: Screen): NativeNode['rect'] {
   return frame && aboveKeyboard(clip(frame, elementViewport(container)), screen);
 }
 
+// A list carries sideways travel when its own content, not a nested list's, runs past its left or
+// right edge and none runs past its top or bottom; Android names sideways-only lists by type.
+function horizontalTravel(container: Element, screen: Screen): boolean {
+  if (horizontalOnlyContainer(scrollContainerType(container))) return true;
+  const frame = elementFrame(container);
+  if (!frame) return false;
+  const slack = screen.pointScale ?? 1;
+  let sideways = false;
+  for (const element of screen.elements) {
+    if (ancestorsOf(element).find(isScrollContainer) !== container) continue;
+    const rect = elementFrame(element);
+    if (!rect || rect.width <= 0 || rect.height <= 0) continue;
+    if (rect.y < frame.y - slack || rect.y + rect.height > frame.y + frame.height + slack)
+      return false;
+    if (rect.x < frame.x - slack || rect.x + rect.width > frame.x + frame.width + slack)
+      sideways = true;
+  }
+  return sideways;
+}
+
+// The sideways list a horizontal scroll-until drags: the nearest one holding the target, or with no
+// target in the tree the only sideways list on screen. Anything else is named, never guessed.
+export function horizontalScrollOwner(
+  target: Target,
+  screen: Screen,
+): Element | 'not-in-row' | 'no-row' | 'several-rows' {
+  const matches = exactIdentities(screen, target, 'scroll');
+  if (matches.length) {
+    const owners = new Set(
+      matches.map(({ element }) =>
+        ancestorsOf(element)
+          .filter(isScrollContainer)
+          .find((container) => horizontalTravel(container, screen)),
+      ),
+    );
+    if (owners.size !== 1) return 'several-rows';
+    return [...owners][0] ?? 'not-in-row';
+  }
+  const rows = screen.elements.filter(
+    (element) =>
+      isScrollContainer(element) &&
+      listClip(element, screen) !== undefined &&
+      horizontalTravel(element, screen),
+  );
+  return rows.length === 1 ? rows[0] : rows.length ? 'several-rows' : 'no-row';
+}
+
+// Whether two captures name the same list: its testID, or its type and frame within 2 points.
+export function sameScrollOwner(a: Element, b: Element, screen: Screen): boolean {
+  if (scrollContainerType(a) !== scrollContainerType(b)) return false;
+  if (a.testID !== undefined || b.testID !== undefined) return a.testID === b.testID;
+  const first = elementFrame(a);
+  const second = elementFrame(b);
+  const tolerance = 2 * (screen.pointScale ?? 1);
+  return (
+    !!first &&
+    !!second &&
+    (['x', 'y', 'width', 'height'] as const).every(
+      (axis) => Math.abs(first[axis] - second[axis]) <= tolerance,
+    )
+  );
+}
+
+export interface HorizontalPlacement {
+  // The uniquely matched target's centre lies inside the list's visible part.
+  placed: boolean;
+  // Content side to bring in, and how far the target's centre is from the visible part's centre.
+  direction: 'left' | 'right';
+  distance: number;
+}
+
+export function horizontalPlacement(
+  target: Target,
+  screen: Screen,
+  owner: Element,
+  planned: 'left' | 'right',
+): HorizontalPlacement | undefined {
+  const matches = exactIdentities(screen, target, 'scroll');
+  const frame = matches.length === 1 ? elementFrame(matches[0].element) : undefined;
+  const visible = listClip(owner, screen);
+  if (!frame || !visible) return undefined;
+  const x = frame.x + frame.width / 2;
+  const y = frame.y + frame.height / 2;
+  const middle = visible.x + visible.width / 2;
+  const placed =
+    x >= visible.x &&
+    x < visible.x + visible.width &&
+    y >= visible.y &&
+    y < visible.y + visible.height;
+  const direction = x >= visible.x + visible.width ? 'right' : x < visible.x ? 'left' : planned;
+  return { placed, direction, distance: Math.abs(x - middle) };
+}
+
+// The visible part of a sideways list, less what lies in front of it.
+export function horizontalScrollBand(owner: Element, screen: Screen): ScrollBandReceipt {
+  return containerBand(owner, screen, undefined, false);
+}
+
 export interface ScrollBandReceipt {
   status: 'no-geometry' | 'overlay-cut' | 'clear' | 'unreachable' | 'too-small';
   band?: NonNullable<NativeNode['rect']>;

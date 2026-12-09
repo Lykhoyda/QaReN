@@ -22,6 +22,7 @@ import {
   summarizePlayProtect,
 } from '../domain/play-protect-prompt.js';
 import { QaDispatchError } from '../domain/qa-dispatch.js';
+import type { ScrollDirection } from '../domain/scroll-gesture.js';
 import { ownedLogin, parseInputPreflight } from './input-preflight.js';
 import {
   readAndroidLabelProvenance,
@@ -192,6 +193,14 @@ export async function reactFocused(client: CDPClient | null, testID: string): Pr
   return (await readReactInputValue(client, testID, { focusOnly: true }))?.focused === true;
 }
 
+// The scroll handler takes left and right as finger directions; the walker names the content side.
+const FINGER_DIRECTION = {
+  down: 'down',
+  up: 'up',
+  left: 'right',
+  right: 'left',
+} as const satisfies Record<ScrollDirection, ScrollDirection>;
+
 export function scrollArgs(
   direction: Parameters<WalkerDeps['scroll']>[0],
   clearance?: number,
@@ -199,7 +208,7 @@ export function scrollArgs(
   endAtRest?: boolean,
 ) {
   return {
-    direction,
+    direction: FINGER_DIRECTION[direction],
     amount: 0.6,
     ...(clearance !== undefined ? { distance: clearance } : {}),
     ...(within ? { within } : {}),

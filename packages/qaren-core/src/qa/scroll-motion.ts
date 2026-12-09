@@ -91,3 +91,34 @@ export function scrollMotion(
   });
   return overflow ? 'still-overflow' : 'still';
 }
+
+// Whether a sideways list's own content moved along x between two captures: matched by identity,
+// each identity once on both sides. `after` is the same list rebound in the later capture.
+export function horizontalMotion(
+  owner: Element,
+  after: Element,
+  before: Screen,
+  later: Screen,
+): 'moved' | 'still' | 'unknown' {
+  const content = (screen: Screen, list: Element) => {
+    const byIdentity = new Map<string, Frame | null>();
+    for (const element of screen.elements) {
+      if (ancestorsOf(element).find(isScrollContainer) !== list) continue;
+      const rect = elementFrame(element);
+      if (!rect || !nativeTypeOf(element)) continue;
+      const key = identity(element);
+      byIdentity.set(key, byIdentity.has(key) ? null : rect);
+    }
+    return byIdentity;
+  };
+  const previous = content(before, owner);
+  const current = content(later, after);
+  let compared = 0;
+  for (const [key, rect] of previous) {
+    const next = current.get(key);
+    if (!rect || !next) continue;
+    compared += 1;
+    if (Math.abs(next.x - rect.x) >= 1) return 'moved';
+  }
+  return compared ? 'still' : 'unknown';
+}
