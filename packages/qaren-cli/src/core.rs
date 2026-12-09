@@ -288,6 +288,10 @@ pub struct Ledger {
     pub continuity_events_dropped: Option<u32>,
     pub path: String,
     pub blocks: Vec<BlockResult>,
+    // The run's configured login block, set by the run and never read from or written to a ledger
+    // file: a ledger without block results still tells a login replay's rows from the plan's.
+    #[serde(skip)]
+    pub login_block: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocks_written: Option<Vec<String>>,
     pub steps: Vec<Row>,
@@ -1342,18 +1346,26 @@ fn steps(count: u64) -> String {
 impl Ledger {
     // Only a refusal says how far the walk got: a failed step's own row already names where it stopped.
     // Only the plan's own blocks count; a login block's or an interruption dismissal's rows carry
-    // their own block key and line numbers, which are not the plan's lines.
+    // their own block key and line numbers, which are not the plan's lines. A cancelled or
+    // CLI-synthesized refusal has no block results, so those nested blocks are left out by name.
     pub fn walk_progress(&self) -> Option<WalkProgress> {
         if self.verdict != "REFUSED" {
             return None;
         }
+        let plan_block = |key: &str| {
+            if self.blocks.is_empty() {
+                !key.starts_with('@') && self.login_block.as_deref() != Some(key)
+            } else {
+                self.blocks.iter().any(|block| block.key == key)
+            }
+        };
         let mut passed: Vec<(&str, u64)> = Vec::new();
         let mut last_passed_line = None;
-        for row in self.steps.iter().filter(|row| {
-            row.line != 0
-                && row.outcome == "pass"
-                && self.blocks.iter().any(|block| block.key == row.block)
-        }) {
+        for row in self
+            .steps
+            .iter()
+            .filter(|row| row.line != 0 && row.outcome == "pass" && plan_block(&row.block))
+        {
             last_passed_line = Some(row.line);
             if !passed.contains(&(row.block.as_str(), row.line)) {
                 passed.push((row.block.as_str(), row.line));
@@ -3389,6 +3401,7 @@ pub fn synthesized_ledger(rows: &[Row], verdict: &str, seen: &str) -> Ledger {
         continuity_events_dropped: None,
         path: "walk".to_string(),
         blocks: Vec::new(),
+        login_block: None,
         blocks_written: None,
         failure: Some(synthesized_failure(&steps, seen)),
         steps,

@@ -16383,6 +16383,56 @@ fn a_refusal_after_steps_ran_says_how_far_the_walk_got() {
 }
 
 #[test]
+fn a_cancelled_run_without_block_results_still_says_how_far_the_walk_got() {
+    // A cancellation result carries the streamed rows but no block results.
+    let (repo, app) = app_repo();
+    let mut mock = MockRunner::new();
+    let ledger = serde_json::json!({
+        "verdict":"REFUSED", "code":"RUN_CANCELLED", "message":"cancelled",
+        "steps":[
+            {"block":"plan","line":1,"attempt":1,"kind":"step","resolvedBy":"exact","t":10,"outcome":"pass","text":"Open settings"},
+            {"block":"plan","line":2,"attempt":1,"kind":"step","resolvedBy":"exact","t":20,"outcome":"pass","text":"Choose language"},
+            {"block":"@interruption","line":3,"attempt":1,"kind":"step","resolvedBy":"exact","t":30,"outcome":"pass","text":"Close"}
+        ]
+    });
+    script_recipe_walk(&mut mock, &repo, &ledger.to_string(), 4);
+    let receipt = run(&mut mock, &request(&repo, &app, 30));
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    let failure = receipt.failure.as_ref().unwrap();
+    let progress = serde_json::to_value(failure).unwrap()["progress"].clone();
+    assert_eq!(progress["steps_passed"], 2, "{progress}");
+    assert_eq!(progress["last_passed_line"], 2, "{progress}");
+    assert!(
+        failure
+            .detail
+            .as_str()
+            .contains("Before this refusal the walk passed 2 steps, the last at line 2"),
+        "{}",
+        failure.detail.as_str()
+    );
+    assert_eq!(mock.remaining(), 0);
+
+    // Without block results, the run's login block is left out by name, like an interruption.
+    let mut blockless: qaren::core::Ledger = serde_json::from_value(serde_json::json!({
+        "verdict":"REFUSED", "path":"walk", "blocks":[],
+        "steps":[
+            {"block":"plan","line":4,"attempt":1,"kind":"step","resolvedBy":"exact","t":10,"outcome":"pass","text":"Open settings"},
+            {"block":"sign-in","line":1,"attempt":1,"kind":"step","resolvedBy":"exact","t":20,"outcome":"pass","text":"Sign in"},
+            {"block":"sign-in","line":2,"attempt":1,"kind":"step","resolvedBy":"exact","t":30,"outcome":"pass","text":"Continue"}
+        ],
+        "jev":{"calls":0,"medianMs":0}, "llmTurns":0, "escapes":0, "recoveries":0
+    }))
+    .unwrap();
+    assert_eq!(blockless.walk_progress().unwrap().steps_passed, 3);
+    blockless.login_block = Some("sign-in".into());
+    let progress = blockless.walk_progress().unwrap();
+    assert_eq!(
+        (progress.steps_passed, progress.last_passed_line),
+        (1, Some(4))
+    );
+}
+
+#[test]
 fn first_capture_fault_requires_reprepare_after_the_walk_has_exited() {
     let (repo, app) = app_repo();
     let mut mock = MockRunner::new();

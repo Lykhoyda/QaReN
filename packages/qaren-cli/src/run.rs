@@ -1636,6 +1636,7 @@ fn run_inner(
         }
         // The canonical plan copy goes to .qaren/plans only, never into run evidence.
         outcome.ledger.video_policy = config.video;
+        outcome.ledger.login_block = config.login_block.clone();
         outcome.ledger.video_policy_source = Some(video_policy_source.clone());
         let recipe = outcome.ledger.recipe.take();
         let ledger_path = run_dir.join("ledger.json");
