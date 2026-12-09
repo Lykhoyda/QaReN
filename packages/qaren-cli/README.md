@@ -6577,16 +6577,17 @@ lockfile hash and worktree fingerprint. The fingerprint hashes normalized
 NUL-delimited Git status records plus affected file contents, symlink targets,
 absence and executable permission bits, so editing an already-dirty file is
 still detected. Repository-root `.qaren/` state is excluded, as are the selected
-app root's `.qaren/actions` entry itself, such as an untracked main-copy link, and
-direct `.yaml` and `.yml` action files under it.
+app root's `.qaren/actions` entry itself, such as an untracked main-copy link,
+direct `.yaml` and `.yml` action files under it, direct `.md` files under its
+`.qaren/plans` and `.qaren/playbooks`, and its project profile `.qaren/QA.md`.
 Untracked watchman sync cookies (`.watchman-cookie-*`) anywhere in the repository
 are excluded because watchman creates and removes them in the watch root during
 synced queries; tracked or modified files and directory entries of that name
 remain changes. This also excludes an untracked file or symlink deliberately
 named like a cookie, without any Git ignore configuration.
-Changes outside these exclusions, including a nested app's `.qaren/config.yaml`
-or source files, and renames crossing the excluded boundary remain candidate
-changes.
+Changes outside these exclusions, including a nested app's `.qaren/config.yaml`,
+other files or folders under its `.qaren/playbooks`, or source files, and
+renames crossing the excluded boundary remain candidate changes.
 
 Preparation rechecks provenance before emitting `ready`; `check` and `pr`
 recheck it before and after the walk. Detected drift fails with
