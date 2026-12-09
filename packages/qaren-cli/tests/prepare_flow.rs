@@ -4591,7 +4591,7 @@ fn android_dry_run_plans_adb_connect_and_state_check() {
     );
 }
 
-// The read-only Android plan never creates the cache directory or its ignore file.
+// The Android dry run explains a cold cache without creating or changing it.
 #[test]
 fn android_dry_run_does_not_create_cache_state_or_ignore_rules() {
     for existing in [false, true] {
@@ -4624,6 +4624,13 @@ fn android_dry_run_does_not_create_cache_state_or_ignore_rules() {
             receipt.to_json()
         );
         assert_eq!(mock.remaining(), 0);
+        assert_eq!(
+            receipt
+                .outcomes
+                .get("native_cache_state_source")
+                .map(String::as_str),
+            Some("missing (no-retained-artifact)")
+        );
         if existing {
             assert_eq!(std::fs::read_dir(cache).unwrap().count(), 0);
         } else {

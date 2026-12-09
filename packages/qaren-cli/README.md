@@ -7455,8 +7455,9 @@ QaReN creates the cache folder's own `.gitignore` with `*` once, without
 replacing an existing file. With that rule, untracked cache contents stay out
 of `git status` and survive `git clean -fd`. If the ignore file cannot be
 written, the run continues and reports `native_cache_ignore`. Dry runs never
-write it. QaReN records Android cache state in `native-cache-state.json` beside
-its APK under `.qaren/native-cache/artifacts/`.
+write it. Under `.qaren/native-cache/artifacts/`, QaReN keeps a recovery copy
+called `native-cache-state.json` beside the Android APK. This copy carries no
+generated-directory provenance.
 
 1. **Reuse** — on iOS, the machine store holds a build of this complete
    fingerprint whose content hash verifies against its record, its kind matches
