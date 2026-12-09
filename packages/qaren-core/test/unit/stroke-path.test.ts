@@ -12,6 +12,19 @@ import {
 
 const pad: Box = { x: 20, y: 300, width: 350, height: 180 };
 
+// "QA" in an ink box of 294x151.2 at (48, 314.4): the Q's four sides and its tail, then the A's two
+// legs and its bar.
+const EXPECTED_SIGN: Segment[] = [
+  { x1: 63, y1: 331, x2: 166, y2: 331 },
+  { x1: 166, y1: 331, x2: 166, y2: 434 },
+  { x1: 166, y1: 434, x2: 63, y2: 434 },
+  { x1: 63, y1: 434, x2: 63, y2: 331 },
+  { x1: 130, y1: 408, x2: 183, y2: 456 },
+  { x1: 219, y1: 449, x2: 271, y2: 328 },
+  { x1: 271, y1: 328, x2: 327, y2: 449 },
+  { x1: 239, y1: 402, x2: 307, y2: 402 },
+];
+
 function inside(s: Segment, b: Box): boolean {
   return [
     [s.x1, s.y1],
@@ -42,10 +55,10 @@ test('Sign plans 8 strokes and Draw 4, each strictly inside the ink box', () => 
   for (const s of sign) for (const v of Object.values(s)) assert.equal(v, Math.round(v));
 });
 
-test('the plan is deterministic', () => {
+test('the plan is fixed coordinates for a known ink box', () => {
   const result = inkBox(pad, []);
   assert.ok(result.ok);
-  assert.deepEqual(strokePlan('sign', result.box), strokePlan('sign', result.box));
+  assert.deepEqual(strokePlan('sign', result.box), EXPECTED_SIGN);
 });
 
 test('a control inside the pad is never crossed', () => {

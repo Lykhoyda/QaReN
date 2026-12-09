@@ -50,6 +50,8 @@ export const DRAW_MESSAGES = {
     'QaReN could not take a stable picture of the drawing area, so it cannot tell whether ink appeared; the app is not the cause',
   notProvenBefore:
     'screenshots are withheld for privacy in this run, so the strokes can be proven only by the next step, and the next step is not a Tap, Fill, Wait or check; nothing was sent',
+  notProvenAfter:
+    'screenshots became withheld for privacy after the strokes were sent, so only the next step could prove them, and the next step is not a Tap, Fill, Wait or check',
 } as const;
 
 export const DRAW_PASS = {
@@ -367,7 +369,7 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
       : refuse('DRAW_AREA_TOO_SMALL', DRAW_MESSAGES.tooSmall, 0);
   const segments = strokePlan(port.style, box.box, scale);
   const key = keyOf(observation.screen, surface, frame);
-  const startState = surfaceState(observation.screen, surface, frame);
+  let startState = surfaceState(observation.screen, surface, frame);
 
   let baseline = await port.pixels(box.box, observation.screen);
   if (baseline.kind === 'unavailable') baseline = await port.pixels(box.box, observation.screen);
@@ -388,8 +390,11 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
         return refuse('DRAW_SURFACE_CHANGED', DRAW_MESSAGES.surfaceMoved, sent, 'surface-moved');
       ({ surface, frame } = proof);
       // A pad that reacts to the first strokes (a cleared prompt, a new Clear button) has proven
-      // them; no more strokes go to a pad that is no longer the one that was read.
-      if (surfaceState(observation.screen, surface, frame) !== startState) {
+      // them; no more strokes go to a pad that is no longer the one that was read. Before the
+      // first stroke a change is the pad still settling, never proof, so it becomes the start.
+      const state = surfaceState(observation.screen, surface, frame);
+      if (sent === 0) startState = state;
+      else if (state !== startState) {
         surfaceChanged = true;
         break;
       }
@@ -407,20 +412,15 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
         sent,
       );
     if (result.kind === 'not-sent')
-      return i === 0
-        ? refuse(
-            result.code,
-            `the first stroke was refused before it reached the app; nothing was sent`,
-            0,
-          )
-        : refuse(
-            'DRAW_SURFACE_CHANGED',
-            `${DRAW_MESSAGES.frontChanged} (stroke ${i + 1} of ${
-              segments.length
-            } was refused before it was sent: ${result.code})`,
-            sent,
-            'front-changed',
-          );
+      return refuse(
+        result.code,
+        i === 0
+          ? 'the first stroke was refused before it reached the app; nothing was sent'
+          : `stroke ${i + 1} of ${segments.length} was refused before it reached the app; ${sent} ${
+              sent === 1 ? 'stroke was' : 'strokes were'
+            } sent before it and nothing more was sent`,
+        sent,
+      );
     sent += 1;
   }
 
@@ -457,13 +457,15 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
       await port.pause(CROP_GAP_MS);
       const second = await port.pixels(box.box, observation.screen);
       if (first.kind === 'withheld' || second.kind === 'withheld')
-        return {
-          kind: 'unverified',
-          surface,
-          sent,
-          planned: segments.length,
-          observation,
-        };
+        return !port.nextProves
+          ? refuse('DRAW_NOT_PROVEN', DRAW_MESSAGES.notProvenAfter, sent)
+          : {
+              kind: 'unverified',
+              surface,
+              sent,
+              planned: segments.length,
+              observation,
+            };
       if (first.kind !== 'crop' || second.kind !== 'crop') continue;
       if (blankCrop(before) && blankCrop(second.crop)) break;
       const verdict = drawPixelChange(before, first.crop, second.crop);

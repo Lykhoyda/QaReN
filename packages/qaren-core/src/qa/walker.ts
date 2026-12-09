@@ -2344,7 +2344,9 @@ async function walkBlockScoped(
   // pass becomes DRAW_NOT_PROVEN, and a failure names the draw it could not prove.
   const proveDraw = (row: WalkRow): WalkRow => {
     const pending = sequence.unverifiedDraw;
-    if (!pending || pending.proving !== row.line || opts.login) return row;
+    // Once a row of the proving line failed to prove the draw, later rows of that line keep it
+    // pending, so the line still ends in DRAW_NOT_PROVEN.
+    if (!pending || pending.proving !== row.line || opts.login || pending.notProven) return row;
     if (row.outcome === 'pass') {
       const reason = typeof row.reason === 'string' ? row.reason : undefined;
       if (!row.unverifiedPress && !reason?.startsWith('UNVERIFIED_')) {

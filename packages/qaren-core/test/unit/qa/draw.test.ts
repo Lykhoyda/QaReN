@@ -230,6 +230,25 @@ test('a pad that changes while drawn passes as a surface change', async () => {
   assert.equal(f.sent.length, 8);
 });
 
+test('a pad still settling before the first stroke is never proof: every stroke goes out and ink decides', async () => {
+  const counter = node(
+    { x: 60, y: 360, width: 120, height: 20 },
+    { type: 'StaticText', label: '0 / 1', depth: 3 },
+  );
+  // Read 0 binds; the pad's contents change on read 1, before stroke 1, and then hold.
+  const settled = fake((read) => (read < 1 ? signatureScreen() : signatureScreen([counter])), {
+    pixels: ink(),
+  });
+  const result = await runDrawLine(settled.port);
+  assert.equal(result.kind === 'pass' && result.proof, 'ink');
+  assert.equal(settled.sent.length, 8);
+
+  const blank = fake((read) => (read < 1 ? signatureScreen() : signatureScreen([counter])));
+  const unregistered = await runDrawLine(blank.port);
+  assert.equal(unregistered.kind === 'refuse' && unregistered.code, 'DRAW_NOT_REGISTERED');
+  assert.equal(blank.sent.length, 8);
+});
+
 test('the keyboard over the pad refuses DRAW_AREA_TOO_SMALL with the keyboard subreason', async () => {
   const f = fake([
     signatureScreen([], {
@@ -264,6 +283,17 @@ test('withheld screenshots: unverified when a later step can prove it, refused b
   assert.equal(proven.sent.length, 8);
 });
 
+test('screenshots withheld only after the strokes: unverified when a later step can prove it, DRAW_NOT_PROVEN otherwise', async () => {
+  const late: DrawPixels[] = [{ kind: 'crop', crop: crop() }, { kind: 'withheld' }];
+  const refused = fake([signatureScreen()], { pixels: late });
+  const result = await runDrawLine(refused.port);
+  assert.equal(result.kind === 'refuse' && result.code, 'DRAW_NOT_PROVEN');
+  assert.equal(result.kind === 'refuse' && result.sent, 8);
+
+  const proven = fake([signatureScreen()], { pixels: late, nextProves: true });
+  assert.equal((await runDrawLine(proven.port)).kind, 'unverified');
+});
+
 test('an uncertain stroke ends the line without sending another', async () => {
   const f = fake([signatureScreen()], {
     send: (n) =>
@@ -275,7 +305,7 @@ test('an uncertain stroke ends the line without sending another', async () => {
   assert.equal(f.sent.length, 3);
 });
 
-test('a first stroke refused before sending keeps its own code; a later one is a surface change', async () => {
+test('a stroke refused before sending keeps its own code, the first and a later one alike', async () => {
   const first = fake([signatureScreen()], {
     send: () => ({ kind: 'not-sent', code: 'ACTION_CONTEXT_CHANGED' }),
   });
@@ -289,8 +319,12 @@ test('a first stroke refused before sending keeps its own code; a later one is a
       n === 5 ? { kind: 'not-sent', code: 'ACTION_CONTEXT_CHANGED' } : { kind: 'sent' },
   });
   const b = await runDrawLine(later.port);
-  assert.equal(b.kind === 'refuse' && b.code, 'DRAW_SURFACE_CHANGED');
-  assert.equal(b.kind === 'refuse' && b.subreason, 'front-changed');
+  assert.equal(b.kind === 'refuse' && b.code, 'ACTION_CONTEXT_CHANGED');
+  assert.equal(b.kind === 'refuse' && b.subreason, undefined);
+  assert.equal(
+    b.kind === 'refuse' && b.message,
+    'stroke 5 of 8 was refused before it reached the app; 4 strokes were sent before it and nothing more was sent',
+  );
   assert.equal(b.kind === 'refuse' && b.sent, 4);
   assert.equal(later.sent.length, 5);
 });
@@ -328,6 +362,16 @@ test('binding: one pad binds, look-alike siblings and a full-screen backdrop sta
     sign,
   );
   assert.equal('code' in twins && twins.code, 'TARGET_AMBIGUOUS');
+
+  // A same-label heading outside the pad is not drawn over it, so neither binds.
+  const heading = bindSurface(
+    capture([
+      pad(),
+      node({ x: 37, y: 280, width: 328, height: 21 }, { label: 'Sign here', hittable: false }),
+    ]),
+    sign,
+  );
+  assert.equal('code' in heading && heading.code, 'TARGET_AMBIGUOUS');
 
   const backdrop = bindSurface(capture([node(full, { label: 'Sign here' }), prompt()]), sign);
   assert.equal('code' in backdrop && backdrop.code, 'TARGET_AMBIGUOUS');
