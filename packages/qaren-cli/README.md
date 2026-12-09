@@ -2017,8 +2017,13 @@ drags the list's own content moved, or that the list did not move. It fails the
 same way, after the drags already sent, when no sideways list is on screen, when
 the target could be in more than one, when the target is in the tree but in no
 sideways list, when a later capture finds it in a different list, or when the
-list is covered or too narrow for a drag. A saved block stores the step as `scrollUntilVisible` with
-direction `LEFT` or `RIGHT`, the side the content comes from.
+list is covered or too narrow for a drag. On Android the screen capture holds
+only what is on screen, so an off-screen target is not in the tree: with two or
+more sideways lists on screen the step cannot tell which one to drag and fails
+before any drag. A screen with one sideways list works on both platforms, and
+iOS also reaches an off-screen target in any of several lists. A saved block
+stores the step as `scrollUntilVisible` with direction `LEFT` or `RIGHT`, the
+side the content comes from.
 
 While it serves commands, the iOS runner contains XCTest UI automation issues,
 such as a read of an element that vanished, instead of letting XCTest end its

@@ -29,6 +29,7 @@ function chipScreen(
     rows?: number;
     sideways?: boolean;
     native?: 'complete' | 'incomplete';
+    seen?: boolean;
     // Chips that appear in the second row, beside its own.
     secondRow?: string[];
   } = {},
@@ -106,7 +107,16 @@ function chipScreen(
           rect: { x: 120, y: y + 8, width: CHIP_WIDTH, height: 33 },
         });
   }
-  return join(nodes, [], 'app', { native: options.native ?? 'complete', react: 'complete' });
+  const screen = join(nodes, [], 'app', {
+    native: options.native ?? 'complete',
+    react: 'complete',
+  });
+  // A phrase target is judged by the model, which reads only elements with proven visibility.
+  if (options.seen)
+    for (const element of screen.elements)
+      if (element.semantic && !element.offscreen)
+        element.semantic = { ...element.semantic, visibility: 'visible' };
+  return screen;
 }
 
 function chipWalker(
@@ -275,6 +285,40 @@ test('a target already in view outside every sideways list passes without a drag
   const result = await runPlan(parsePlan('1. Scroll right until "Chip row"').blocks!, f.deps);
   assert.equal(result.verdict, 'PASS', JSON.stringify(result));
   assert.equal(drags.length, 0);
+});
+
+test('a model-resolved target already in view passes without a drag, with or without a sideways list', async () => {
+  for (const sideways of [true, false]) {
+    const f = walker(
+      [chipScreen(0, { sideways, seen: true })],
+      scriptedJudge(() => ({ visibility_1: { type: 'noul', noul: 0.99 } })),
+    );
+    const result = await runPlan(parsePlan('1. Scroll right until the first chip').blocks!, f.deps);
+    assert.equal(result.verdict, 'PASS', JSON.stringify(result));
+    assert.deepEqual(f.actions, []);
+  }
+});
+
+test('a label with two carriers in view in the same list passes without a drag', async () => {
+  const screen = pageScreen('ScrollView', [
+    { id: 'row', type: 'ScrollView', rect: { ...ROW } },
+    ...chips(1, 207),
+    ...[40, 160].map((x, i) => ({
+      id: `same-${i}`,
+      parent: 1,
+      type: 'Button',
+      label: 'Same',
+      hittable: true,
+      rect: { x, y: 207, width: 60, height: 33 },
+    })),
+  ]);
+  const f = walker(
+    [screen],
+    scriptedJudge(() => assert.fail('quoted lines need no model')),
+  );
+  const result = await runPlan(parsePlan('1. Scroll right until "Same"').blocks!, f.deps);
+  assert.equal(result.verdict, 'PASS', JSON.stringify(result));
+  assert.deepEqual(f.actions, []);
 });
 
 test('an incomplete capture refuses with its own cause instead of failing the step', async () => {

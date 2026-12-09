@@ -69,8 +69,10 @@ For plain-scroll no-op results and when to use `Scroll down until "Settings"`, s
 A sideways step reaches content in a list that scrolls sideways, such as a row of chips or a
 carousel. `Scroll` names the side the content comes from and `Swipe` names the finger, so
 `Swipe left until "chip-e"` is the same step as `Scroll right until "chip-e"`. A sideways step
-without an until target is refused. For how QaReN picks the list, places the target and reports a
-target it cannot reach, see the same contract.
+without an until target is refused. On Android, an off-screen target with two or more sideways
+lists on screen fails before any drag, because the capture holds only what is on screen. For how
+QaReN picks the list, places the target and reports a target it cannot reach, see the same
+contract.
 
 A Wait waits up to 15 s for a quoted target and up to 65 s for a described one.
 `within N s` or `within N ms` at the end of the line shortens that limit for the step; a

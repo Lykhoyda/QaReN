@@ -5727,13 +5727,17 @@ async function walkBlockScoped(
             // Sideways, a found target must also have its centre in the visible part of the list this
             // step drags, so the next line acts on it. One already in view outside every sideways
             // list has nothing to place; in another list, or more than one, it has not been reached.
+            // A target with no exact identity (a model-resolved phrase) or several carriers in the
+            // list has no one centre to place, so the probe's answer stands.
             if (observed.found && sideways) {
               const row = ownerNow(observation.screen);
               const placed =
-                row === 'not-in-row' ||
-                (typeof row !== 'string' &&
-                  horizontalPlacement(item.until!, observation.screen, row, sideways)?.placed ===
-                    true);
+                typeof row === 'string'
+                  ? row === 'not-in-row' ||
+                    (row !== 'other-row' &&
+                      exactIdentities(observation.screen, item.until!, 'scroll').length === 0)
+                  : horizontalPlacement(item.until!, observation.screen, row, sideways)?.placed !==
+                    false;
               if (!placed) {
                 targetPending = true;
                 return false;
