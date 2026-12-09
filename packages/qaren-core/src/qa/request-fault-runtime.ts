@@ -1,0 +1,233 @@
+// The in-app half of request faults, evaluated in the app's JavaScript runtime through the debugger.
+// ES5 only: it runs inside the already-bundled Hermes runtime, like the other injected scripts.
+//
+// One state object per runtime, __QAREN_REQUEST_FAULTS__, owned by one run (owner). It wraps the global
+// fetch and XMLHttpRequest.prototype.open/send once. A fetch implemented over XMLHttpRequest (React
+// Native's own fetch) is decided once, at the fetch layer: depth counts the synchronous part of a call
+// our wrapper passes on, and any wrapper of ours, or XMLHttpRequest.send, seen inside it passes through.
+// Rules apply only while the lease holds, so a run that ends without reaching the app stops shaping on
+// its own once the lease runs out.
+export const REQUEST_FAULT_GLOBAL = '__QAREN_REQUEST_FAULTS__';
+
+const INSTALL = `function (owner) {
+  var G = globalThis;
+  var S = G.${REQUEST_FAULT_GLOBAL};
+  if (!S || S.v !== 1) {
+    S = { v: 1, owner: null, rules: [], leaseUntil: 0, pending: [], depth: 0, seq: 0, orig: {}, wrap: {} };
+    G.${REQUEST_FAULT_GLOBAL} = S;
+  }
+  function releaseAll() {
+    var pending = S.pending;
+    S.pending = [];
+    for (var i = 0; i < pending.length; i++) {
+      try { pending[i].release(); } catch (e) {}
+    }
+  }
+  function drop(entry) {
+    for (var i = 0; i < S.pending.length; i++) {
+      if (S.pending[i] === entry) { S.pending.splice(i, 1); return; }
+    }
+  }
+  function pick(method, url) {
+    if (!(Date.now() < S.leaseUntil)) return null;
+    for (var i = 0; i < S.rules.length; i++) {
+      var rule = S.rules[i];
+      if (rule.remaining === 0) continue;
+      if (rule.method && rule.method !== method) continue;
+      if (url.indexOf(rule.match) < 0) continue;
+      rule.matched++;
+      if (rule.remaining !== null) rule.remaining--;
+      return rule.action;
+    }
+    return null;
+  }
+  function through(self, fn, args) {
+    S.depth++;
+    try { return fn.apply(self, args); } finally { S.depth--; }
+  }
+  function counts() {
+    var out = [];
+    for (var i = 0; i < S.rules.length; i++) {
+      out.push({ key: S.rules[i].key, matched: S.rules[i].matched, remaining: S.rules[i].remaining });
+    }
+    return out;
+  }
+  function xhrCanFail() {
+    var X = G.XMLHttpRequest;
+    var P = X && X.prototype;
+    return !!P && typeof P.__didCreateRequest === 'function' &&
+      typeof P.__didReceiveResponse === 'function' && typeof P.__didReceiveData === 'function' &&
+      typeof P.__didCompleteResponse === 'function';
+  }
+  function wrapFetch() {
+    var inner = G.fetch;
+    if (typeof inner !== 'function' || inner === S.wrap.fetch) return;
+    var wrapper = function (input, init) {
+      var self = this;
+      var args = arguments;
+      if (S.depth > 0) return inner.apply(self, args);
+      var url = '';
+      var method = 'GET';
+      try {
+        url = typeof input === 'string' ? input : (input && input.url) || String(input);
+        method = (init && init.method) || (input && typeof input === 'object' && input.method) || 'GET';
+      } catch (e) {}
+      var action = pick(String(method).toUpperCase(), String(url));
+      if (!action) return through(self, inner, args);
+      if (action.kind === 'status') {
+        return new Promise(function (resolve) {
+          setTimeout(function () {
+            resolve(new G.Response('{}', { status: action.status, headers: { 'Content-Type': 'application/json' } }));
+          }, 0);
+        });
+      }
+      if (action.kind === 'network-error') {
+        return new Promise(function (resolve, reject) {
+          setTimeout(function () { reject(new TypeError('Network request failed')); }, 0);
+        });
+      }
+      return new Promise(function (resolve, reject) {
+        var signal = init && init.signal;
+        var timer;
+        var entry = { release: function () { clearTimeout(timer); go(); } };
+        var gone = false;
+        function go() {
+          if (gone) return;
+          gone = true;
+          drop(entry);
+          try { resolve(through(self, inner, args)); } catch (e) { reject(e); }
+        }
+        S.pending.push(entry);
+        timer = setTimeout(go, action.ms);
+        if (signal && typeof signal.addEventListener === 'function') {
+          if (signal.aborted) entry.release();
+          else signal.addEventListener('abort', function () { entry.release(); });
+        }
+      });
+    };
+    S.orig.fetch = inner;
+    S.wrap.fetch = wrapper;
+    G.fetch = wrapper;
+  }
+  function wrapXhr() {
+    var X = G.XMLHttpRequest;
+    var P = X && X.prototype;
+    if (!P || P.send === S.wrap.send) return;
+    var open = P.open;
+    var send = P.send;
+    var openWrapper = function (method, url) {
+      this.__qarenFaultMethod = method;
+      this.__qarenFaultUrl = url;
+      return open.apply(this, arguments);
+    };
+    var sendWrapper = function () {
+      var xhr = this;
+      var args = arguments;
+      if (S.depth > 0) return send.apply(xhr, args);
+      var action = pick(String(xhr.__qarenFaultMethod || 'GET').toUpperCase(), String(xhr.__qarenFaultUrl || ''));
+      if (!action) return through(xhr, send, args);
+      if (action.kind === 'delay') {
+        var timer;
+        var gone = false;
+        var entry = { release: function () { clearTimeout(timer); go(); } };
+        var go = function () {
+          if (gone) return;
+          gone = true;
+          drop(entry);
+          // An abort or a new open during the delay leaves nothing to send.
+          if (xhr.readyState !== 1 || xhr._aborted) return;
+          try { through(xhr, send, args); } catch (e) {}
+        };
+        S.pending.push(entry);
+        timer = setTimeout(go, action.ms);
+        return;
+      }
+      if (xhr.readyState !== 1 || xhr._sent || !xhrCanFail()) return through(xhr, send, args);
+      xhr._sent = true;
+      var id = 'qaren-request-fault-' + (++S.seq);
+      setTimeout(function () {
+        if (xhr._aborted || xhr.readyState !== 1) return;
+        xhr.__didCreateRequest(id);
+        if (action.kind === 'status') {
+          xhr.__didReceiveResponse(id, action.status, { 'Content-Type': 'application/json' }, xhr.__qarenFaultUrl);
+          var type = xhr.responseType;
+          if (!type || type === 'text' || type === 'json') xhr.__didReceiveData(id, '{}');
+          xhr.__didCompleteResponse(id, '', false);
+        } else {
+          xhr.__didCompleteResponse(id, 'Network request failed', false);
+        }
+      }, 0);
+    };
+    S.orig.open = open;
+    S.orig.send = send;
+    S.wrap.open = openWrapper;
+    S.wrap.send = sendWrapper;
+    P.open = openWrapper;
+    P.send = sendWrapper;
+  }
+  if (S.owner !== owner) {
+    S.rules = [];
+    releaseAll();
+    S.owner = owner;
+  }
+  wrapFetch();
+  wrapXhr();
+  S.add = function (who, rule, leaseMs) {
+    if (who !== S.owner) return { state: 'foreign' };
+    var kept = [];
+    for (var i = 0; i < S.rules.length; i++) {
+      if (S.rules[i].key !== rule.key) kept.push(S.rules[i]);
+    }
+    kept.push({ key: rule.key, scope: rule.scope, method: rule.method || null, match: rule.match,
+      action: rule.action, matched: rule.matched, remaining: rule.remaining });
+    S.rules = kept;
+    S.leaseUntil = Date.now() + leaseMs;
+    return { state: 'ok', counts: counts() };
+  };
+  S.renew = function (who, leaseMs) {
+    if (who !== S.owner) return { state: 'foreign' };
+    S.leaseUntil = Date.now() + leaseMs;
+    return { state: 'ok', counts: counts() };
+  };
+  S.finish = function (who) {
+    if (who !== S.owner) return { state: 'foreign' };
+    var out = counts();
+    S.rules = [];
+    S.leaseUntil = 0;
+    releaseAll();
+    if (S.wrap.fetch && G.fetch === S.wrap.fetch) G.fetch = S.orig.fetch;
+    var P = G.XMLHttpRequest && G.XMLHttpRequest.prototype;
+    if (P && S.wrap.send && P.send === S.wrap.send) { P.send = S.orig.send; P.open = S.orig.open; }
+    if (G.fetch !== S.wrap.fetch && (!P || P.send !== S.wrap.send)) delete G.${REQUEST_FAULT_GLOBAL};
+    return { state: 'ok', counts: out };
+  };
+  return {
+    state: 'ok',
+    fetch: typeof G.fetch === 'function' && G.fetch === S.wrap.fetch,
+    fetchCanFail: typeof G.Response === 'function',
+    xhr: !!(G.XMLHttpRequest && G.XMLHttpRequest.prototype.send === S.wrap.send),
+    xhrCanFail: xhrCanFail()
+  };
+}`;
+
+// JSON is a JavaScript literal except for these two separators in older engines.
+const literal = (value: unknown): string =>
+  JSON.stringify(value)
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+
+export function installExpression(owner: string): string {
+  return `(${INSTALL})(${literal(owner)})`;
+}
+
+export function addExpression(owner: string, rule: unknown, leaseMs: number): string {
+  return `(function () { var S = globalThis.${REQUEST_FAULT_GLOBAL}; return S && S.add ? S.add(${literal(owner)}, ${literal(rule)}, ${leaseMs}) : { state: 'missing' }; })()`;
+}
+
+export function renewExpression(owner: string, leaseMs: number): string {
+  return `(function () { var S = globalThis.${REQUEST_FAULT_GLOBAL}; return S && S.renew ? S.renew(${literal(owner)}, ${leaseMs}) : { state: 'missing' }; })()`;
+}
+
+export function finishExpression(owner: string): string {
+  return `(function () { var S = globalThis.${REQUEST_FAULT_GLOBAL}; return S && S.finish ? S.finish(${literal(owner)}) : { state: 'missing' }; })()`;
+}

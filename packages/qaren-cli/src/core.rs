@@ -243,6 +243,12 @@ pub struct Ledger {
         deserialize_with = "WirePlayProtect::deserialize_optional"
     )]
     pub play_protect: Option<PlayProtectSummary>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "passive"
+    )]
+    pub request_faults: Option<RequestFaultSummary>,
     pub verdict: String,
     #[serde(
         default,
@@ -328,6 +334,206 @@ pub struct PressEvidence {
     pub held_press: HeldPress,
     pub outside_target_change: bool,
     pub captures: u8,
+}
+
+// The walk's request fault rules, value-free: the plan line names each rule, so the URL text stays in the plan.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RequestFaultSummary {
+    pub rules: Vec<RequestFaultRule>,
+    pub cleanup: RequestFaultCleanup,
+    // Times the rules were set again after the app's JavaScript restarted during the walk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rearmed: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RequestFaultRule {
+    pub line: u64,
+    pub action: RequestFaultAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<RequestFaultMethod>,
+    pub scope: RequestFaultScope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u8>,
+    // Requests the rule shaped; absent when the walk ended without reading the app's count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matched: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum RequestFaultAction {
+    Status,
+    NetworkError,
+    Delay,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum RequestFaultMethod {
+    Get,
+    Post,
+    Put,
+    Patch,
+    Delete,
+    Head,
+    Options,
+}
+
+impl RequestFaultMethod {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Get => "GET",
+            Self::Post => "POST",
+            Self::Put => "PUT",
+            Self::Patch => "PATCH",
+            Self::Delete => "DELETE",
+            Self::Head => "HEAD",
+            Self::Options => "OPTIONS",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum RequestFaultScope {
+    Next,
+    Every,
+}
+
+// cleared: the app acknowledged the end of shaping. lapsed: the app was not reached at the end, so its rules
+// stop on their own when the in-app lease (8 s) runs out. reloaded: the app's JavaScript had restarted and held none.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum RequestFaultCleanup {
+    Cleared,
+    Lapsed,
+    Reloaded,
+}
+
+const REQUEST_FAULT_MAX_COUNT: u8 = 20;
+const REQUEST_FAULT_MAX_DELAY_MS: u32 = 60_000;
+
+impl RequestFaultRule {
+    fn valid(&self) -> bool {
+        let action = match self.action {
+            RequestFaultAction::Status => {
+                self.status
+                    .is_some_and(|status| (400..=599).contains(&status))
+                    && self.delay_ms.is_none()
+            }
+            RequestFaultAction::Delay => {
+                self.delay_ms
+                    .is_some_and(|ms| (1..=REQUEST_FAULT_MAX_DELAY_MS).contains(&ms))
+                    && self.status.is_none()
+            }
+            RequestFaultAction::NetworkError => self.status.is_none() && self.delay_ms.is_none(),
+        };
+        let scope = match self.scope {
+            RequestFaultScope::Next => self
+                .count
+                .is_some_and(|count| (1..=REQUEST_FAULT_MAX_COUNT).contains(&count)),
+            RequestFaultScope::Every => self.count.is_none(),
+        };
+        self.line >= 1 && action && scope
+    }
+}
+
+impl RequestFaultSummary {
+    // The rules a walk armed, read from its rows when no settled count came back.
+    fn from_rows(rows: &[Row]) -> Option<Self> {
+        let mut rules: Vec<RequestFaultRule> = Vec::new();
+        for row in rows {
+            let Some(rule) = row.request_fault.as_ref().filter(|rule| rule.valid()) else {
+                continue;
+            };
+            if !rules.iter().any(|known| known.line == rule.line) {
+                rules.push(RequestFaultRule {
+                    matched: None,
+                    ..rule.clone()
+                });
+            }
+        }
+        rules.sort_by_key(|rule| rule.line);
+        (!rules.is_empty()).then_some(Self {
+            rules,
+            cleanup: RequestFaultCleanup::Lapsed,
+            rearmed: None,
+        })
+    }
+}
+
+impl RequestFaultSummary {
+    // One value-free line: each rule by its plan line, what it did, how often, and how shaping ended.
+    pub fn summary_line(&self) -> String {
+        let rules: Vec<String> = self.rules.iter().map(RequestFaultRule::summary).collect();
+        let cleanup = match self.cleanup {
+            RequestFaultCleanup::Cleared => "rules cleared in the app",
+            RequestFaultCleanup::Lapsed => {
+                "the app was not reached at the end; its rules stop on their own within 8 s"
+            }
+            RequestFaultCleanup::Reloaded => "the app's JavaScript had restarted and held no rules",
+        };
+        let rearmed = match self.rearmed {
+            Some(times) if times > 0 => format!(
+                "; set again {times} time{} after the app's JavaScript restarted",
+                if times == 1 { "" } else { "s" }
+            ),
+            _ => String::new(),
+        };
+        format!("{}; {cleanup}{rearmed}", rules.join("; "))
+    }
+
+    pub fn unmatched_lines(&self) -> Vec<u64> {
+        self.rules
+            .iter()
+            .filter(|rule| rule.matched == Some(0))
+            .map(|rule| rule.line)
+            .collect()
+    }
+}
+
+impl RequestFaultRule {
+    fn summary(&self) -> String {
+        let method = self
+            .method
+            .map_or(String::new(), |method| format!("{} ", method.as_str()));
+        let effect = match self.action {
+            RequestFaultAction::Status => format!("failed with {}", self.status.unwrap_or(0)),
+            RequestFaultAction::NetworkError => "failed with a network error".to_string(),
+            RequestFaultAction::Delay => format!("delayed by {} ms", self.delay_ms.unwrap_or(0)),
+        };
+        let (counted, plural) = match (self.matched, self.scope) {
+            (Some(matched), RequestFaultScope::Next) => {
+                let count = self.count.unwrap_or(1);
+                (format!("{matched} of {count}"), count != 1)
+            }
+            (Some(matched), RequestFaultScope::Every) => (matched.to_string(), matched != 1),
+            (None, _) => ("an unknown number of".to_string(), true),
+        };
+        format!(
+            "line {}: {counted} {method}request{} {effect}",
+            self.line,
+            if plural { "s" } else { "" }
+        )
+    }
+}
+
+pub(crate) fn parse_request_faults(value: &Value) -> Option<RequestFaultSummary> {
+    let summary = RequestFaultSummary::deserialize(value).ok()?;
+    (!summary.rules.is_empty()
+        && summary.rules.len() <= MAX_ROWS
+        && summary
+            .rules
+            .iter()
+            .all(|rule| rule.valid() && rule.matched.is_some()))
+    .then_some(summary)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -501,6 +707,12 @@ pub struct Row {
         deserialize_with = "passive"
     )]
     pub retry_cause: Option<RetryCause>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "passive"
+    )]
+    pub request_fault: Option<RequestFaultRule>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -3077,6 +3289,11 @@ fn interpret(
             .as_ref()
             .and_then(|result| result.get("playProtect"))
             .and_then(parse_play_protect);
+        let request_faults = inbox
+            .result
+            .as_ref()
+            .and_then(|result| result.get("requestFaults"))
+            .and_then(parse_request_faults);
         let seen = failure.detail.to_string();
         if matches!(
             failure.code,
@@ -3084,6 +3301,9 @@ fn interpret(
         ) {
             let mut ledger = synthesized_ledger(&inbox.rows, "REFUSED", &seen);
             ledger.play_protect = play_protect;
+            if request_faults.is_some() {
+                ledger.request_faults = request_faults;
+            }
             if failure.code == FailureCode::RunCancelled {
                 ledger.press_evidence = inbox
                     .result
@@ -3107,6 +3327,9 @@ fn interpret(
         }
         let mut ledger = synthesized_ledger(&inbox.rows, "FAIL", &seen);
         ledger.play_protect = play_protect;
+        if request_faults.is_some() {
+            ledger.request_faults = request_faults;
+        }
         return (ledger, Verdict::Fail, Some(failure));
     }
     let exit_text = exit.map_or("unknown".to_string(), |c| c.to_string());
@@ -3165,6 +3388,16 @@ fn interpret(
             FailureCode::CoreResultMissing,
         );
     }
+    if result
+        .get("requestFaults")
+        .is_some_and(|raw| parse_request_faults(raw).is_none())
+    {
+        return missing(
+            &inbox.rows,
+            "invalid request fault accounting".into(),
+            FailureCode::CoreResultMissing,
+        );
+    }
     if verdict == "REFUSED" {
         let code = (result
             .get("code")
@@ -3194,6 +3427,9 @@ fn interpret(
         ),
         Ok(mut ledger) => {
             ledger.redact_evidence();
+            if ledger.request_faults.is_none() {
+                ledger.request_faults = RequestFaultSummary::from_rows(&ledger.steps);
+            }
             let verdict = if verdict == "PASS" {
                 Verdict::Pass
             } else {
@@ -3317,6 +3553,7 @@ fn refusal_ledger(result: &Value, rows: &[Row], seen: &str) -> Result<Ledger, St
         "pressEvidence",
         "refusedLineSent",
         "playProtect",
+        "requestFaults",
         "admission",
     ] {
         if let Some(value) = result.get(field) {
@@ -3404,6 +3641,7 @@ pub fn synthesized_ledger(rows: &[Row], verdict: &str, seen: &str) -> Ledger {
         press_evidence: None,
         refused_line_sent: false,
         play_protect: None,
+        request_faults: RequestFaultSummary::from_rows(&steps),
         verdict: verdict.to_string(),
         video_publication: None,
         video_policy: Default::default(),

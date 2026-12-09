@@ -916,6 +916,10 @@ impl Failure {
             "KEYBOARD_ENTER_UNAVAILABLE" | "KEYBOARD_PLATFORM_UNSUPPORTED" => {
                 "Tap the app's own submit control."
             }
+            "REQUEST_FAULT_PLATFORM_UNSUPPORTED" =>
+                "run the plan on an iOS simulator, or remove its request fault steps",
+            "REQUEST_FAULT_UNAVAILABLE" =>
+                "run the plan against a development build with Metro (not --installed-app), or remove its request fault steps; if a development build refused, re-run once and report the code with the run id if it repeats",
             "DEV_MENU_HIDE_UNVERIFIED_READ_FAILED" | "DEV_MENU_HIDE_UNVERIFIED_EVALUATE_TIMEOUT" =>
                 "re-run once without --fresh-install or --restart-device; if build work is active, wait for it to finish first",
             "DEV_MENU_HIDE_UNVERIFIED_NOT_HIDDEN" | "DEV_MENU_HIDE_UNVERIFIED_EVALUATE_FAILED" =>

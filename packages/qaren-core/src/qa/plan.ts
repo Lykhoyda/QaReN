@@ -5,6 +5,17 @@ import { ACTION_ID_MAX_LEN } from '../domain/path-safety.js';
 import { type Judge, type Questions, confidentChoice, isRecord } from './questions.js';
 import { MASK, matchPrivate, modelMask, projectPlanLine } from './privacy.js';
 import { PHRASE_WAIT_BUDGET_MS, WAIT_BUDGET_MS } from './timing.js';
+import {
+  type RequestFault,
+  REQUEST_FAULT_COUNT,
+  REQUEST_FAULT_DELAY,
+  REQUEST_FAULT_FORM,
+  REQUEST_FAULT_METHOD,
+  REQUEST_FAULT_REPAIR,
+  REQUEST_FAULT_STATUS,
+  REQUEST_FAULT_TEXT,
+  parseRequestFault,
+} from './request-faults.js';
 
 export interface Target {
   quoted?: string;
@@ -31,7 +42,8 @@ export type Step =
   | { kind: 'keyboard-enter' }
   | { kind: 'keyboard-hide' }
   | { kind: 'dialog'; action: 'accept' | 'dismiss' }
-  | { kind: 'echo'; input: string };
+  | { kind: 'echo'; input: string }
+  | { kind: 'request-fault'; fault: RequestFault };
 
 export interface Check {
   kind: 'check';
@@ -120,6 +132,13 @@ const PLAN_REPAIRS: Record<string, string> = {
   [ABSENCE_ANCHOR]:
     'add Wait for "<testID or text of the intended screen>", starts on: or a ✓ "<text>" check before the absence check in the same block',
   [HORIZONTAL_NEEDS_UNTIL]: 'use Scroll right until "target" or Swipe left until "target"',
+  [REQUEST_FAULT_FORM]: REQUEST_FAULT_REPAIR,
+  [REQUEST_FAULT_COUNT]: 'use a count from 1 to 20, or every request',
+  [REQUEST_FAULT_METHOD]:
+    'name GET, POST, PUT, PATCH, DELETE, HEAD or OPTIONS, or leave the method out',
+  [REQUEST_FAULT_TEXT]: 'quote a part of the request URL, such as "/api/orders"',
+  [REQUEST_FAULT_STATUS]: 'use an HTTP error status from 400 to 599',
+  [REQUEST_FAULT_DELAY]: 'use a delay from 1 ms to 60 seconds',
   [NEEDS_MODEL]:
     'quote the target (its testID or exact label) or make the ✓ line a quoted literal; or run without --installed-app',
   [INSTALLED_HIDE]:
@@ -306,6 +325,8 @@ export function parseStep(rest: string): Grammar {
     (RELAXING_NOTE.test(rest) || /\bwith\s+input\b/i.test(rest.replace(/"[^"]*"|“[^”]*”/g, '""')))
   )
     return { refuse: 'invalid runtime input declaration' };
+  const fault = parseRequestFault(rest);
+  if (fault) return 'refuse' in fault ? fault : { kind: 'request-fault', fault };
   const echo = ECHO.exec(rest);
   if (echo) {
     const named = /^\s+([^"“”\s]+)\s+on\s+(?:this\s+)?screen$/i.exec(echo[1]);

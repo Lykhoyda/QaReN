@@ -92,6 +92,9 @@ pub struct LedgerSummary {
     // Authorised press commands with no usable reply and an unknown or unreadable journal, per operation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub press_outcome_unknown: Vec<PressOutcomeUnknown>,
+    // The walk's request fault rules by plan line, with how many requests each shaped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_faults: Option<crate::core::RequestFaultSummary>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -239,6 +242,7 @@ pub fn summarize(ledger: &Ledger) -> LedgerSummary {
     LedgerSummary {
         inconclusive_presses,
         press_outcome_unknown,
+        request_faults: ledger.request_faults.clone(),
         verdict: ledger.verdict.clone(),
         path: ledger.path.clone(),
         steps: ledger.steps.len() as u64,
@@ -688,6 +692,12 @@ pub fn render(input: &ReportInput<'_>) -> String {
         if let Some(shot) = row.screenshot.as_deref().and_then(screenshot_link) {
             out.push_str(&format!("  ![line {}]({shot})\n", row.line));
         }
+    }
+    if let Some(faults) = &summary.request_faults {
+        out.push_str(&format!(
+            "\n## Request faults\n\n{}\n",
+            prose(&faults.summary_line())
+        ));
     }
     if !input.ledger.blocks.is_empty() {
         out.push_str("\n## Blocks\n\n");
@@ -1535,6 +1545,40 @@ mod tests {
             "Suggested plan edit: consider adding, before line 2, the step that enables it"
         ));
         assert!(report.contains("Text inside app-text tags came from the app under test"));
+    }
+
+    #[test]
+    fn the_report_and_receipt_summary_name_each_request_fault_rule_without_its_url_text() {
+        let ledger: Ledger = serde_json::from_value(serde_json::json!({
+            "verdict": "PASS", "path": "walk", "blocks": [], "steps": [],
+            "jev": { "calls": 0, "medianMs": 0 },
+            "llmTurns": 0, "escapes": 0, "recoveries": 0,
+            "requestFaults": { "rules": [
+                { "line": 3, "action": "network-error", "scope": "next", "count": 2, "matched": 2 },
+                { "line": 5, "action": "delay", "delayMs": 1500, "method": "PUT", "scope": "every", "matched": 1 }
+            ], "cleanup": "lapsed" }
+        }))
+        .unwrap();
+        let line = "line 3: 2 of 2 requests failed with a network error; line 5: 1 PUT request delayed by 1500 ms; \
+                    the app was not reached at the end; its rules stop on their own within 8 s";
+        assert_eq!(
+            summarize(&ledger).request_faults.unwrap().summary_line(),
+            line
+        );
+        let report = render(&ReportInput {
+            installed_app: None,
+            video: None,
+            run_id: "check-test",
+            platform: "ios",
+            app_id: "com.example",
+            device: "test-device",
+            ledger: &ledger,
+        });
+        assert!(report.contains("## Request faults"), "{report}");
+        assert!(
+            report.contains("line 3: 2 of 2 requests failed with a network error"),
+            "{report}"
+        );
     }
 
     #[test]

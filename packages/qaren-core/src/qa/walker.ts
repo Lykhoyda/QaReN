@@ -351,6 +351,11 @@ import {
   screenshotName,
 } from './ledger.js';
 import type { InterruptionReceipt } from './ledger.js';
+import {
+  RequestFaultUnavailable,
+  ruleSummary,
+  type RequestFaultSession,
+} from './request-faults.js';
 
 export interface ActResult {
   settle?: Pick<TimingEvent, 'method' | 'ms' | 'probes'>;
@@ -403,6 +408,8 @@ const RUNNER_EDGE_STALE =
   'RUNNER_COMMANDS_STALE: the active Android runner cannot check that the app is in front at its input; re-run, and if it repeats, update or reinstall the plugin.';
 
 export interface WalkerDeps {
+  // Absent where the run has no debugger connection to the app's JavaScript.
+  requestFaults?: Pick<RequestFaultSession, 'arm'>;
   hitProbe?(
     ref: string,
     context: QaDispatchContext,
@@ -5198,6 +5205,23 @@ async function walkBlockScoped(
       if (item.kind === 'keyboard-hide') {
         const outcome = await hideKeyboard(item);
         if (outcome) return outcome;
+        continue items;
+      }
+      if (item.kind === 'request-fault') {
+        assertActive();
+        try {
+          if (!deps.requestFaults)
+            throw new RequestFaultUnavailable(
+              'request fault steps need the debugger connection of a development build',
+            );
+          await deps.requestFaults.arm(`${block.slug}:${item.line}`, item.line, item.fault);
+        } catch (error) {
+          if (!(error instanceof RequestFaultUnavailable)) throw error;
+          const refusal = { code: error.code, message: error.message };
+          return { ...failed(item, 1, refusal.message, latest, undefined), refusal };
+        }
+        const { matched: _matched, ...rule } = ruleSummary(item.line, item.fault, 0);
+        emit({ ...base(item, 1), outcome: 'pass', requestFault: rule });
         continue items;
       }
       if (item.kind === 'fill' && !typed.includes(fillText(item))) typed.push(fillText(item));
