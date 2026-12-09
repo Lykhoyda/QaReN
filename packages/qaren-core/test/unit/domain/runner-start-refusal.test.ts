@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  runnerInstallRefusal,
+  runnerDeviceRefusal,
   runnerStartRefusal,
 } from '../../../dist/domain/runner-start-refusal.js';
 
@@ -25,20 +25,25 @@ test('a runner start refusal keeps its own code and its whole message', () => {
   assert.equal(runnerStartRefusal('saw RUNNER_INSTALL_BLOCKED later'), undefined);
 });
 
-test('an install refusal names only a blocked install or an unanswered Play Protect prompt', () => {
+test('a device refusal names a blocked install, an unanswered Play Protect prompt or a low-memory kill', () => {
   const blocked = 'RUNNER_INSTALL_BLOCKED: fixture';
-  assert.deepEqual(runnerInstallRefusal(blocked), {
+  assert.deepEqual(runnerDeviceRefusal(blocked), {
     code: 'RUNNER_INSTALL_BLOCKED',
     text: blocked,
   });
-  assert.deepEqual(runnerInstallRefusal('ANDROID_PLAY_PROTECT_PROMPT: a prompt'), {
+  assert.deepEqual(runnerDeviceRefusal('ANDROID_PLAY_PROTECT_PROMPT: a prompt'), {
     code: 'ANDROID_PLAY_PROTECT_PROMPT',
     text: 'a prompt',
   });
+  assert.deepEqual(runnerDeviceRefusal('ANDROID_DEVICE_LOW_MEMORY: the device ran out'), {
+    code: 'ANDROID_DEVICE_LOW_MEMORY',
+    text: 'the device ran out',
+  });
+  assert.equal(runnerDeviceRefusal('saw ANDROID_DEVICE_LOW_MEMORY: later'), undefined);
   for (const code of [
     'RUNNER_COMMANDS_STALE',
     'RUNNER_PROTOCOL_MISMATCH',
     'RUNNER_OWNERSHIP_MISMATCH',
   ])
-    assert.equal(runnerInstallRefusal(`${code}: fixture`), undefined);
+    assert.equal(runnerDeviceRefusal(`${code}: fixture`), undefined);
 });

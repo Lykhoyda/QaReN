@@ -348,3 +348,67 @@ fn pr_refusal_samples_bracket_the_github_commands() {
         }
     }
 }
+
+fn core_refusing(code: &str, message: &str) -> (HostRunner, RunRequest, common::TempRepo) {
+    let (repo, app) = app_repo();
+    let mut mock = MockRunner::new();
+    script_preflight(&mut mock, &repo);
+    script_provision(&mut mock);
+    script_drift_status(&mut mock);
+    script_host_probe(&mut mock, UDID, hosts_absent());
+    let refusal = serde_json::json!({ "verdict": "REFUSED", "code": code, "message": message });
+    mock.expect_spawn_piped(
+        "walk.js",
+        9000,
+        &format!("{}\n", envelope(2, "result", &refusal.to_string())),
+        Some(4),
+    );
+    script_core_identity(&mut mock);
+    script_teardown(&mut mock);
+    (HostRunner::new(mock), request(&repo, &app, 30), repo)
+}
+
+#[test]
+fn f7_a_device_low_memory_refusal_names_the_device_and_never_blames_host_load() {
+    let message = "the Android device's low-memory killer stopped QaReN's Android runner while it was starting. The device has 3.8 GiB of memory, 0.2 GiB available after the kill. The device ran out of memory, not the host running QaReN.";
+    let (mut runner, req, _repo) = core_refusing("ANDROID_DEVICE_LOW_MEMORY", message);
+    runner.low_end_memory = true;
+    let receipt = run(&mut runner, &req);
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(failure.code, FailureCode::DeviceUnavailable);
+    assert_eq!(failure.subreason.as_deref(), Some("device-low-memory"));
+    assert_eq!(
+        failure.detail.to_string(),
+        format!("ANDROID_DEVICE_LOW_MEMORY: {message}")
+    );
+    assert!(
+        failure.next_action.starts_with(
+            "give the Android device more memory, then re-run: start the emulator with -memory 8192"
+        ),
+        "{}",
+        failure.next_action
+    );
+    assert!(failure
+        .next_action
+        .contains("More memory on the machine running QaReN does not help"));
+    // The host's own numbers stay in the receipt; only the blame is gone.
+    assert_eq!(host_json(&receipt)["end"]["load_1m"], 12.0);
+    assert_eq!(runner.inner.remaining(), 0);
+
+    // Any other early runner exit on the same loaded host keeps today's refusal and its host context.
+    let (mut runner, req, _repo) = core_refusing(
+        "RN_ANDROID_RUNNER_DOWN",
+        "Failed to start device runner: Android runner instrumentation exited before readiness (code 0)",
+    );
+    let receipt = run(&mut runner, &req);
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(failure.code, FailureCode::CoreRefused);
+    assert_eq!(failure.subreason, None);
+    assert!(
+        failure.detail.contains("the host was under load:"),
+        "{}",
+        failure.detail
+    );
+    assert_eq!(failure.next_action, "resolve the refusal, then re-run");
+}

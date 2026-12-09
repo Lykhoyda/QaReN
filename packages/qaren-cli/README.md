@@ -1059,7 +1059,8 @@ The local `report.md` includes one line with both samples, including free and
 available memory and swap in GiB; unreadable values say `unavailable`. A refusal also
 includes the end host state when load reaches the logical CPU count or memory
 is constrained, except `HOST_UNDER_PRESSURE`, which already names its admission
-reading. These end samples are observations, not a diagnosis of the refusal's cause.
+reading, and an Android device that ran out of its own memory (`subreason:
+device-low-memory`), which the host's load does not explain. These end samples are observations, not a diagnosis of the refusal's cause.
 Refusals before a run directory exists carry the samples in the receipt only.
 `qaren publish` does not include these samples in PR comments or descriptions.
 Sampling starts no device or service and introduces no cleanup resource.
@@ -1157,6 +1158,22 @@ Either way, provisioning then compares the APKs' SHA-256 hashes with both
 installed packages. It reuses only a matching pair; a mismatch or unreadable
 installed identity reinstalls both expected APKs. Package versions and the
 launch-supplied runner version do not prove freshness.
+
+`am instrument` exits 0 even when Android's low-memory killer ends the runner, so
+when the runner's instrumentation exits before it answers, QaReN reads the
+runner's newest process exit record (`dumpsys activity exit-info`, Android 11
+and later) with the device's clock and memory, in one shell read repeated up to
+four times while the record is not yet written. A record from this start with
+reason `LOW_MEMORY` refuses `DEVICE_UNAVAILABLE` with `subreason:
+device-low-memory`; the detail names the device's total and available memory,
+and the next action says to give the emulator more memory (`-memory 8192`, or
+`hw.ramSize` in the AVD's `config.ini` and a cold boot), since more host memory
+does not help. Any other reason, an older record, an unreadable clock or an
+older Android keeps the `RN_ANDROID_RUNNER_DOWN` refusal. The read takes no
+logs and no app data. Owners:
+[`android-runner-exit`](../qaren-core/src/domain/android-runner-exit.ts) and
+`startAndroidRunner` in
+[the Android runner client](../qaren-core/src/runners/qaren-android-runner-client.ts).
 
 A phone keeps the stopped runner pair after a passing run (see
 [Android cleanup](#check-a-plan)), so the next run on that phone with the same

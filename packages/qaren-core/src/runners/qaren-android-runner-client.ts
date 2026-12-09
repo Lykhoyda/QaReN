@@ -69,7 +69,14 @@ import {
 import { findFreePort } from './free-port.js';
 import { PlayProtectGuard } from './play-protect-guard.js';
 import { PlayProtectPromptError } from '../domain/play-protect-prompt.js';
-import { runnerInstallRefusal } from '../domain/runner-start-refusal.js';
+import { runnerDeviceRefusal } from '../domain/runner-start-refusal.js';
+import {
+  androidDeviceLowMemoryMessage,
+  androidRunnerExitProbeCommand,
+  classifyAndroidRunnerExit,
+  parseAndroidRunnerExitProbe,
+  type AndroidRunnerExitCause,
+} from '../domain/android-runner-exit.js';
 import { withAndroidRunnerApkLock } from './android-runner-apk-lock.js';
 import { join } from 'node:path';
 import { withKeyboardGuard } from './keyboard-guard.js';
@@ -158,6 +165,11 @@ const ANDROID_REBUILD_CLEANUP_TIMEOUT_MS = 30_000;
 const ADB_CLEANUP_TIMEOUT_MS = 5_000;
 const GRADLE_BUILD_TIMEOUT_MS = 600_000; // cold assembleDebug can take minutes on a fresh machine
 const ADB_INSTALL_TIMEOUT_MS = 120_000;
+// Android writes a process's exit record once both its death and the low-memory killer's report have
+// arrived, which can trail the instrumentation's own exit by a moment.
+const EXIT_RECORD_READS = 4;
+const EXIT_RECORD_GAP_MS = 750;
+const EXIT_PROBE_TIMEOUT_MS = 3_000;
 
 interface AndroidRunnerState {
   schemaVersion: 1;
@@ -1787,6 +1799,7 @@ async function startAndroidRunnerAttempt(
       ).catch(() => {});
     };
 
+    const spawnedAt = Date.now();
     const child = spawn(
       'adb',
       [
@@ -1884,14 +1897,22 @@ async function startAndroidRunnerAttempt(
         clearAndroidStateFile();
       }
       removeForward();
-      if (!resolved) {
-        resolved = true;
-        reject(
-          new Error(
-            `Android runner instrumentation exited before readiness (code ${code})${diag ? `\n${diag.trim()}` : ''}`,
+      if (resolved) return;
+      resolved = true;
+      const exited = new Error(
+        `Android runner instrumentation exited before readiness (code ${code})${diag ? `\n${diag.trim()}` : ''}`,
+      );
+      // `am instrument` exits 0 even when the device killed the runner, so only Android's own exit
+      // record can tell a low-memory kill from any other early exit.
+      readAndroidRunnerExitCause(serial, spawnedAt, signal).then(
+        (cause) =>
+          reject(
+            cause.kind === 'low-memory'
+              ? new Error(androidDeviceLowMemoryMessage(cause.memory))
+              : exited,
           ),
-        );
-      }
+        (error: unknown) => reject(isAbort(error) ? error : exited),
+      );
     });
 
     // GH#243: readiness is the runner's own /health, not the (stale-prone) logcat
@@ -1957,6 +1978,27 @@ async function startAndroidRunnerAttempt(
       reject(error);
     });
   });
+}
+
+async function readAndroidRunnerExitCause(
+  serial: string,
+  spawnedAt: number,
+  signal?: AbortSignal,
+): Promise<AndroidRunnerExitCause> {
+  const command = androidRunnerExitProbeCommand(ANDROID_RUNNER_APP);
+  for (let read = 1; ; read++) {
+    const { stdout } = await execFileAsync('adb', [...adbSerialArgs(serial), 'shell', command], {
+      timeout: EXIT_PROBE_TIMEOUT_MS,
+      signal,
+    });
+    const cause = classifyAndroidRunnerExit(
+      parseAndroidRunnerExitProbe(String(stdout)),
+      ANDROID_RUNNER_APP,
+      Date.now() - spawnedAt,
+    );
+    if (cause.kind !== 'unrecorded' || read === EXIT_RECORD_READS) return cause;
+    await sleep(EXIT_RECORD_GAP_MS, signal);
+  }
 }
 
 // A QA step that sent nothing found the runner not answering. Probes it; with `relaunch`, the start
@@ -3140,8 +3182,8 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
         hint: 'The installed runner APK predates this plugin version. Rebuild + reinstall (command in the error), then retry.',
       });
     }
-    const installRefusal = runnerInstallRefusal(m);
-    if (installRefusal) return failResult(installRefusal.text, installRefusal.code);
+    const deviceRefusal = runnerDeviceRefusal(m);
+    if (deviceRefusal) return failResult(deviceRefusal.text, deviceRefusal.code);
     // GH#243: a connection failure (runner just restarted after a flow, or can't bind
     // its port) must surface as a structured, retryable error — never a bare
     // "fetch failed". RUNNER_TIMEOUT (a wedged-but-bound instrument) is NOT a connection
@@ -3168,8 +3210,8 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
       throwIfCancelled();
       if (isAbort(err)) throw err;
       const m = errMessage(err);
-      const installRefusal = runnerInstallRefusal(m);
-      if (installRefusal) return failResult(installRefusal.text, installRefusal.code);
+      const deviceRefusal = runnerDeviceRefusal(m);
+      if (deviceRefusal) return failResult(deviceRefusal.text, deviceRefusal.code);
       throw err;
     }
     ({ resp, recovery } = await postCommandWithRecovery(

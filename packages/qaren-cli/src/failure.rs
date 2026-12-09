@@ -859,6 +859,9 @@ impl Failure {
             // The packaged runner pair is the only one an installed runtime may install.
             "ANDROID_RUNNER_ARTIFACT_UNAVAILABLE" =>
                 "this QaReN runtime's packaged Android runner apps are missing or changed, and QaReN does not rebuild them; reinstall this QaReN release, or extract the verified tarball again into a new directory, then re-run. Do not edit or replace the APK files or their recorded hashes",
+            // The device's own memory, never the host's: the emulator's size is the user's to change.
+            "ANDROID_DEVICE_LOW_MEMORY" =>
+                "give the Android device more memory, then re-run: start the emulator with -memory 8192, or set hw.ramSize=8192 in its AVD's config.ini and cold boot it (a large development build can need 8 GB); on a phone, close other apps first. More memory on the machine running QaReN does not help",
             // The device's own prompt: QaReN answers "Don't send" only; the detail says why it did not.
             "ANDROID_PLAY_PROTECT_PROMPT" =>
                 "QaReN answers the Google Play Protect prompt that holds its runner install with \"Don't send\" only, and the detail says why it did not this time; re-run once; if it refuses again, report the code with the run id. QaReN never sends the app, presses no other control and changes no Play Protect setting",
@@ -944,12 +947,16 @@ impl Failure {
         }
     }
 
+    // The subreason of a runner the device's low-memory killer stopped; host load does not explain it.
+    pub const DEVICE_LOW_MEMORY: &'static str = "device-low-memory";
+
     // A core refusal that is a device cause carries it as a machine-readable subreason.
     pub fn core_refusal_subreason(code: &str) -> Option<String> {
         match code {
             "RUNNER_INSTALL_BLOCKED" => Some("runner-install-blocked".to_string()),
             "ANDROID_RUNNER_ARTIFACT_UNAVAILABLE" => Some("runner-artifact-unavailable".to_string()),
             "ANDROID_PLAY_PROTECT_PROMPT" => Some("play-protect-prompt".to_string()),
+            "ANDROID_DEVICE_LOW_MEMORY" => Some(Self::DEVICE_LOW_MEMORY.to_string()),
             "ANDROID_WALK_PLAY_PROTECT_IN_FRONT" => Some("play-protect-prompt".to_string()),
             "ANDROID_WALK_SYSTEM_DIALOG_IN_FRONT" => Some("system-dialog".to_string()),
             "ANDROID_WALK_OTHER_APP_IN_FRONT" => Some("other-app".to_string()),
