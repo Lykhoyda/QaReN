@@ -23,6 +23,7 @@ import { atomicWriter } from '../domain/atomic-writer.js';
 import type { Block, Item } from './plan.js';
 import { normalizedSlug, parseKeyboardStep, parseStep, slugify } from './plan.js';
 import type { LedgerRow, Selector } from './ledger.js';
+import { WAIT_BUDGET_MS } from './timing.js';
 import { type PrivateSet, matchPrivate, planLineBody, projectPlanLine } from './privacy.js';
 
 export type BlockPlatform = 'ios' | 'android';
@@ -38,6 +39,7 @@ export interface StoredStep {
   direction?: 'down' | 'up';
   until?: Selector;
   action?: 'accept' | 'dismiss';
+  timeoutMs?: number;
 }
 
 export interface StoredBlock {
@@ -90,7 +92,9 @@ function commandsFor(item: Item, selector: Selector | undefined, platform: Block
         ];
       return [item.direction === 'up' ? '- swipe: { direction: DOWN }' : '- scroll'];
     case 'wait':
-      return [`- extendedWaitUntil: { visible: ${selectorYaml(selector!)}, timeout: 15000 }`];
+      return [
+        `- extendedWaitUntil: { visible: ${selectorYaml(selector!)}, timeout: ${item.timeoutMs ?? WAIT_BUDGET_MS} }`,
+      ];
     case 'back':
       return [platform === 'android' ? '- back' : '# qaren: back'];
     case 'keyboard-enter':
@@ -361,7 +365,15 @@ function storedStep(
     };
   const wait = only(map(first, 'extendedWaitUntil'), ['visible', 'timeout']);
   const waitSelector = selectorFrom(wait?.visible);
-  if (waitSelector && wait!.timeout === 15000) return { raw, kind: 'wait', selector: waitSelector };
+  const limit =
+    declared && !('refuse' in declared) && declared.kind === 'wait' ? declared : undefined;
+  if (waitSelector && wait!.timeout === (limit?.timeoutMs ?? WAIT_BUDGET_MS))
+    return {
+      raw,
+      kind: 'wait',
+      selector: waitSelector,
+      ...(limit?.timeoutMs !== undefined ? { timeoutMs: limit.timeoutMs } : {}),
+    };
   const assert = selectorFrom(map(first, 'assertVisible'));
   if (assert?.text !== undefined) return { raw, kind: 'check', text: assert.text };
   return undefined;

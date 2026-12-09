@@ -10,6 +10,7 @@ export const CAPTURE_BUDGET_MS = 22_000;
 export const EVIDENCE_USE_MS = 10_000;
 export const MAX_EVIDENCE_AGE_MS = 32_000;
 export const PHRASE_WAIT_BUDGET_MS = 65_000;
+export const WAIT_BUDGET_MS = 15_000;
 
 export const TIMING_STAGES = [
   'walk',

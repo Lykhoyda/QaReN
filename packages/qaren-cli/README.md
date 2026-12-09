@@ -2938,7 +2938,8 @@ On Android, an element can be on screen but hidden in place: Android reports it
 as not visible to the user although its frame overlaps the visible area with its
 centre inside, such as a code field's transparent input behind its digit boxes.
 A Wait written `Wait for "<testID>"`, `Wait for "<testID>" to appear` or
-`Wait until "<testID>" appears` counts such an element present when the testID
+`Wait until "<testID>" appears`, each optionally ending with a `within` time limit,
+counts such an element present when the testID
 and literal-text evidence above do not pass, before the check for a testID
 inside a longer container label. On one capture, it must be the only element
 carrying that testID, as for a visible testID. Its frame must have a positive
@@ -3102,6 +3103,20 @@ covered rows and other scroll origins still get one clearance swipe, subject to
 the [covered-target recovery exceptions](#covered-target-recovery). See the
 [scroll-until direction regressions](../qaren-core/test/unit/qa/scroll-until-direction.test.ts).
 
+A Wait's deadline is 15 s from the step's start for a quoted target and 65 s for a
+described one. A Wait line may end with its own limit, `within N s` or `within N ms`
+(`s`, `sec`, `seconds`, `ms` and `milliseconds` are accepted, with or without a space),
+such as `Wait for "Welcome" to appear within 8 s`; that time replaces the deadline for
+this step, and the failure names it (`"Welcome" did not appear within 8s`). A saved
+block stores it as the step's `extendedWaitUntil` timeout. The limit can shorten the
+deadline but not extend it: a time below 1 s or above the target's default refuses the
+plan at that line, and so does a time written any other way, such as `in 8s`,
+`after 3 seconds`, `(timeout 8s)` or `within 1 minute`, which would otherwise be read
+as part of the target. A recovery that acts starts the step again with the same
+deadline, as it does for the default. A short limit can end before one screen read or
+judgment finishes; the `TARGET_WAIT_TIMEOUT` and `VISIBILITY_UNSURE: ITEM_DEADLINE_EXCEEDED`
+failures then add that the line's own `within` limit ended first, and suggest raising or
+removing it.
 Waits poll unresolved text as not yet present and end with `VISIBILITY_UNSURE`
 when the final evidence remains unsure. Initial captures, polling captures and
 evidence-refresh captures, including a refresh during the first visibility check,
