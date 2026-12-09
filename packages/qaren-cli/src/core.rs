@@ -336,7 +336,7 @@ pub struct PressEvidence {
     pub captures: u8,
 }
 
-// The walk's request fault rules, value-free: the plan line names each rule, so the URL text stays in the plan.
+// The walk's request fault rules, each named by its plan line instead of its URL text.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RequestFaultSummary {

@@ -4763,7 +4763,7 @@ fn request_fault_hint(summary: &core::RequestFaultSummary) -> Option<crate::rece
     Some(crate::receipt::Hint {
         code: "REQUEST_FAULT_UNMATCHED".into(),
         text: format!(
-            "▸ request faults: no request matched the rule at line {}; the quoted text must appear in the request URL exactly (case-sensitive), and the request must start after that step",
+            "▸ request faults: no request matched the rule at line {}; the quoted text must appear in the request URL exactly (case-sensitive), the request must start after that step, and an earlier rule matching the same request takes it first",
             lines.join(", ")
         ),
     })
@@ -6921,7 +6921,7 @@ mod request_fault_tests {
         assert_eq!(hint.code, "REQUEST_FAULT_UNMATCHED");
         assert_eq!(
             hint.text,
-            "▸ request faults: no request matched the rule at line 3, 5; the quoted text must appear in the request URL exactly (case-sensitive), and the request must start after that step"
+            "▸ request faults: no request matched the rule at line 3, 5; the quoted text must appear in the request URL exactly (case-sensitive), the request must start after that step, and an earlier rule matching the same request takes it first"
         );
         assert!(request_fault_hint(&summary(&[Some(1), None])).is_none());
     }

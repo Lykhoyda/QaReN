@@ -984,7 +984,12 @@ once when the walk ends first. A `fetch` built over `XMLHttpRequest` is
 shaped once. Rules only shape while the run renews them (every 2 seconds,
 holding for 8), so a run that ends without reaching the app stops shaping on
 its own within 8 seconds. If the app's JavaScript restarts during the walk,
-QaReN sets the unspent rules again.
+QaReN sets the unspent rules again. Only requests made from the app's
+JavaScript through `fetch` or `XMLHttpRequest` are shaped; native requests,
+such as image loads, native SDK calls and WebSocket traffic, are not. When
+several unspent rules match one request, the earliest armed rule takes it,
+so an earlier `every` rule on the same URL text leaves a later rule nothing
+to shape.
 
 The step runs on an iOS simulator against a development build with Metro. An
 Android plan or an [installed release build](#test-an-installed-release-build) (`--installed-app`) refuses at preflight,
@@ -999,7 +1004,9 @@ and a `request faults:` line on stderr name each rule by its plan line, never
 its URL text, with how many requests it shaped and how shaping ended:
 `cleared` in the app, `lapsed` when the app was not reached at the end, or
 `reloaded` when the app's JavaScript had restarted and held no rules. A rule
-that shaped nothing adds the `REQUEST_FAULT_UNMATCHED` hint.
+that shaped nothing adds the `REQUEST_FAULT_UNMATCHED` hint, which names the
+URL text, the request's timing and an earlier matching rule as the possible
+causes.
 
 ### Hide the keyboard on Android
 

@@ -651,6 +651,18 @@ test('an app the session cannot reach refuses to arm, and an unreachable end lap
   await assert.rejects(session.arm('qa:4', 4, failNext), RequestFaultUnavailable);
 });
 
+test('a refused arm leaves nothing behind: the end restores the app', async () => {
+  const app = appRuntime();
+  app.run('globalThis.Response = undefined');
+  const session = new RequestFaultSession(app.evaluate, 'run-1', manualTimers().timers);
+  await assert.rejects(session.arm('qa:3', 3, failNext), RequestFaultUnavailable);
+  assert.equal(app.run('globalThis.fetch === globalThis.__originalFetch'), false);
+  assert.equal(await session.settle(), undefined);
+  assert.equal(app.run('globalThis.fetch === globalThis.__originalFetch'), true);
+  assert.equal(app.run('XMLHttpRequest.prototype.send === globalThis.__originalSend'), true);
+  assert.equal(app.run('globalThis.__QAREN_REQUEST_FAULTS__'), undefined);
+});
+
 test('an app without Response cannot fail a fetch, but can still delay one', async () => {
   const app = appRuntime();
   app.run('globalThis.Response = undefined');
