@@ -203,6 +203,104 @@ fn bursty_capture_keeps_each_picture_at_its_time() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
+fn decodes_out_of_order_by_default(raw: &std::path::Path) -> bool {
+    let output = std::process::Command::new("ffmpeg")
+        .args(["-hide_banner", "-i"])
+        .arg(raw)
+        .args([
+            "-vf",
+            "showinfo",
+            "-fps_mode",
+            "passthrough",
+            "-f",
+            "null",
+            "-",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", raw.display());
+    let times: Vec<f64> = String::from_utf8_lossy(&output.stderr)
+        .split_whitespace()
+        .filter_map(|word| word.strip_prefix("pts_time:")?.parse().ok())
+        .collect();
+    times.windows(2).any(|pair| pair[1] < pair[0])
+}
+
+// The simulator recorder's fault: decode times seconds behind the presentation times, and one
+// repeated presentation time, after which a default decode stamps frames with their decode times.
+#[test]
+#[ignore = "requires ffmpeg and ffprobe on PATH"]
+fn decode_time_capture_keeps_each_picture_at_its_time() {
+    let dir = common::temp_repo();
+    std::fs::create_dir_all(dir.join("media")).unwrap();
+    let source = dir.join("media/source.mov");
+    let raw = dir.join("media/raw.mov");
+    common::checked_stdout(
+        std::process::Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=black:s=320x240:r=30:d=8,drawbox=x=0:y=0:w=iw:h=ih:color=white:t=fill:enable='gte(t,4)'",
+                "-c:v",
+                "libx264",
+                "-bf",
+                "3",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&source),
+        &source,
+    );
+    common::checked_stdout(
+        std::process::Command::new("ffmpeg")
+            .args(["-y", "-v", "error", "-i"])
+            .arg(&source)
+            .args([
+                "-c",
+                "copy",
+                "-bsf:v",
+                "setts=dts=DTS-9/TB:pts=if(eq(N\\,40)\\,PREV_OUTPTS\\,PTS)",
+            ])
+            .arg(&raw),
+        &raw,
+    );
+    std::fs::remove_file(&source).unwrap();
+    assert!(
+        decodes_out_of_order_by_default(&raw),
+        "the generated clip no longer contains the fault; this ffmpeg decodes it in order"
+    );
+
+    let mut failures = Vec::new();
+    let mut runner = qaren::exec::RealRunner::new();
+    match record::finalize(&mut runner, &dir) {
+        VideoStatus::Available => {
+            failures.extend(common::timeline_failures(
+                &raw,
+                &record::video_path(&dir),
+                0.0,
+                None,
+                &[(4.0, 3.966667)],
+            ));
+            match record::publication_copy(&mut runner, &dir, Some(3_500), Some(6_000), false) {
+                VideoStatus::Available => failures.extend(common::timeline_failures(
+                    &raw,
+                    &record::published_video_path(&dir),
+                    3.5,
+                    Some(2.5),
+                    &[(4.0, 3.966667)],
+                )),
+                other => failures.push(format!("publication: {other:?}")),
+            }
+        }
+        other => failures.push(format!("finalize: {other:?}")),
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
 #[test]
 #[ignore = "requires ffmpeg and ffprobe on PATH"]
 fn kept_capture_keeps_each_picture_at_its_time() {
