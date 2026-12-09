@@ -128,7 +128,7 @@ Write nothing in the app until the user says yes to the exact draft you last sho
 
 ## 5. Write after yes
 
-Copy `<dir>/QA.md` to `.qaren/QA.md` and each playbook to `.qaren/playbooks/`. For a file that already exists, apply only the approved changes. Write nothing else in the app: never a file under `.qaren/plans/` or `.qaren/actions/`, and never `git add`, a commit or a `.gitignore` change. Tell the user once that these files describe the app's screens and are theirs to commit with the app or to ignore.
+Copy `<dir>/QA.md` to `.qaren/QA.md` and each playbook to `.qaren/playbooks/`. For a file that already exists, apply only the approved changes. Write nothing else in the app: never a file under `.qaren/plans/` or `.qaren/actions/`, and never `git add`, a commit or a `.gitignore` change. Tell the user once that these files describe the app's screens and are theirs to commit with the app or to ignore. When the app's root is below its repository root, add that until they do either, a check's receipt reports uncommitted changes and QaReN pauses its upkeep of saved plans' broken status.
 
 ## 6. Tours (optional)
 
@@ -136,11 +136,11 @@ A yes to the draft is not a yes to a run. Ask whether to run the approved tours 
 
 1. Tell the user which `QAREN_INPUT_<NAME>` variables the tours need and wait until they say these are exported. Never ask for a value.
 2. Do the write check `using-qaren` requires before any run. A press that passes a blocking screen is a write to authorise there.
-3. Run the tours one at a time, each only after the one before it has ended: `qaren check --plan-file <dir>/tours/<file> --json` with the device flags from `setup` step 4, followed as `setup` step 6 follows a run.
+3. Run the tours one at a time, each only after the one before it has ended: `qaren check --plan-file <dir>/tours/<file> --json` with the device flags from `setup` step 4. Start and poll each run as `setup` step 6 starts and polls its check, and give each tour a new output folder made with that step's `mktemp` command: never put a run's `receipt.json`, `progress.log` or `exit` in `<dir>`, where a file left by an earlier tour would end the next poll at once. That step's "continue to step 7" and "stop" do not apply here.
 4. Report each receipt's `result`, `run_id` and `recipe` outcome. QaReN saves a passing tour in `.qaren/plans/` itself. When `result` is not `pass`, quote `failure.code` and `failure.next_action` verbatim and follow `using-qaren`; never edit a tour to dodge a refusal.
 
 Without a yes, or with no device, say the tours were not run. The journeys in the profile keep their routes.
 
 ## 7. Clean up and report
 
-When no tour run is still going, remove `<dir>` and nothing else. Report the files written, each tour's receipt or that it was not run, and what you did not read.
+When no tour run is still going, remove `<dir>` and each tour's output folder, and nothing else. Report the files written, each tour's receipt or that it was not run, and what you did not read.
