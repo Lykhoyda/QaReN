@@ -75,7 +75,12 @@ import {
   nativeLabelMayBeValue,
   privateCheckSubjects,
 } from './privacy.js';
-import { literalEvidence, literalTextProjection, type LiteralVerdict } from './evidence.js';
+import {
+  absenceEvidence,
+  literalEvidence,
+  literalTextProjection,
+  type LiteralVerdict,
+} from './evidence.js';
 import { clip } from './native-presence.js';
 
 export { ACT, CHECK } from './questions.js';
@@ -2392,6 +2397,9 @@ export function judgeCheck(
   screen: Screen,
   answer?: Answer,
 ): 'pass' | 'fail' | 'unsure' {
+  // One read cannot pass an absence check: its pass needs the walker's settled reads of the intended screen.
+  if (check.absent)
+    return absenceEvidence(screen, check.text).verdict === 'present' ? 'fail' : 'unsure';
   return check.literal
     ? literalEvidence(screen, check.text, 'contains').verdict
     : checkVerdict(checkQuestion(check), answer);

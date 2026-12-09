@@ -66,6 +66,7 @@ import {
 import { isAbort, cancellationSignal, withDeadline } from '../domain/cancellation.js';
 import { MIN_SCROLL_BAND_HEIGHT } from '../domain/scroll-gesture.js';
 import {
+  absenceAnchorOf,
   fillLabels,
   waitAllowanceMs,
   withoutWaitLimit,
@@ -157,7 +158,15 @@ import {
   MAX_HIT_PROBES,
   type CandidateExclusion,
 } from './resolve.js';
-import { literalEvidence, soleKeyboardLiteralMiss, type LiteralNearMiss } from './evidence.js';
+import {
+  absenceEvidence,
+  literalEvidence,
+  soleKeyboardLiteralMiss,
+  type AbsenceAnchor,
+  type AbsenceEvidence,
+  type AbsenceMatch,
+  type LiteralNearMiss,
+} from './evidence.js';
 import { scrollMotion } from './scroll-motion.js';
 import { scrollBandTooSmall } from '../domain/scroll-gesture.js';
 import { scrollNavigationChange } from './scroll-navigation.js';
@@ -714,6 +723,9 @@ function lineLimitNote(item: Item, unfinished: string): string {
     : '';
 }
 export const WAIT_POLL_MS = 500;
+// An absence check passes only when absence held on one unchanged screen from the start of one read to the end of
+// a later one this long after: a single read can land before a card renders or while it is still leaving.
+export const ABSENCE_SETTLE_MS = 1_000;
 export const SCROLL_ATTEMPTS = 6;
 export const SCROLL_NO_VISIBLE_CHANGE =
   'SCROLL_NO_VISIBLE_CHANGE: two scrolls were dispatched and the screen did not change; this is not proof that the end of the content was reached';
@@ -923,6 +935,56 @@ const SETTLE_ENDED_BY: Record<Exclude<Screen['front'], 'app'>, string> = {
   'dev-redbox': 'a development error overlay',
   picker: 'a picker',
 };
+
+// The screen an absence check is read on, from the same choice the parser refuses a plan without.
+export function absenceAnchor(
+  items: readonly Item[],
+  check: Item & { kind: 'check' },
+): (AbsenceAnchor & { line: number }) | undefined {
+  const anchor = absenceAnchorOf(items.slice(0, items.indexOf(check)), check.text);
+  if (anchor?.kind === 'wait' && anchor.target.quoted !== undefined)
+    return {
+      kind: 'wait',
+      quoted: anchor.target.quoted,
+      ...(anchor.target.exact ? { exact: anchor.target.exact } : {}),
+      line: anchor.line,
+    };
+  return anchor?.kind === 'check'
+    ? { kind: 'check', text: anchor.text, line: anchor.line }
+    : undefined;
+}
+
+const ABSENCE_MATCH: Record<AbsenceMatch, string> = {
+  text: 'in visible text',
+  label: 'in an accessibility label',
+  testID: 'as the testID of a visible element',
+};
+
+function absenceUnsure(
+  text: string,
+  evidence: AbsenceEvidence | undefined,
+  front: Screen['front'],
+  anchor: (AbsenceAnchor & { line: number }) | undefined,
+): string {
+  const opening = `CHECK_UNSURE: the absence of "${text}" was not proven`;
+  const allowance = `the check's ${WAIT_BUDGET_MS / 1000} s allowance`;
+  if (!evidence) return `${opening}: no read of the screen finished within ${allowance}`;
+  if (evidence.verdict === 'absent')
+    return `${opening}: the screen did not stay unchanged without it for ${ABSENCE_SETTLE_MS / 1000} s before ${allowance} ended`;
+  if (evidence.verdict === 'present') return opening;
+  switch (evidence.cause) {
+    case 'front':
+      return `${opening}: ${front === 'app' ? 'something other than the app' : SETTLE_ENDED_BY[front]} was in front of the app on the last read`;
+    case 'incomplete':
+      return `${opening}: the last read of the screen was incomplete or could not resolve where the text is`;
+    case 'mounted':
+      return `${opening}: a node carrying it is still mounted but not shown (outside the visible area, under the keyboard or hidden); scroll to it or check after it is removed`;
+    case 'anchor': {
+      const name = anchor?.kind === 'wait' ? anchor.quoted : anchor?.text;
+      return `${opening}: "${name}" from line ${anchor?.line}, the screen it is checked on, was not on the last read; add a Wait for the screen the check is meant for`;
+    }
+  }
+}
 
 // Retry a mutation once only when read-back failed and the screen provably did not move.
 // Each block, including a nested login replay, gets its own declared-echo scope.
@@ -3642,6 +3704,83 @@ async function walkBlockScoped(
   let recoveryVeto: { item: Item; veto: InterruptionDiagnostic['veto'] } | undefined;
   // Explanations are local to this attempt, never part of the receipt or structured event.
   let interruptionWithheld: { item: Item; clause: string } | undefined;
+  // `✓ "X" is not on screen`. It reads the screen until absence holds on one unchanged read of the intended screen
+  // for ABSENCE_SETTLE_MS, inside the literal check's allowance, with or without recovery enabled. No recovery runs
+  // for it: dismissing an in-app interruption could close the very surface the line says is gone.
+  const absenceCheck = async (
+    item: Extract<Item, { kind: 'check' }>,
+  ): Promise<WalkOutcome | undefined> => {
+    const anchor = absenceAnchor(block.items, item);
+    const startedAt = deps.now();
+    const deadline = startedAt + WAIT_BUDGET_MS;
+    let evidence: AbsenceEvidence | undefined;
+    let last: Observation | undefined;
+    // The first read of the current run of absent reads of one unchanged screen.
+    let settling: { since: number; signature: string } | undefined;
+    let incomplete: NativeSnapshotIncomplete | undefined;
+    let reads = 0;
+    resolvedBy = 'exact';
+    try {
+      // The poll count bounds the loop too, so a clock that does not advance cannot hold it open.
+      for (let polls = 0; polls <= WAIT_BUDGET_MS / WAIT_POLL_MS; polls += 1) {
+        if (polls > 0) {
+          const pauseMs = Math.min(WAIT_POLL_MS, deadline - deps.now());
+          if (pauseMs <= 0) break;
+          await pause(pauseMs);
+        }
+        if (deps.now() >= deadline) break;
+        reads += 1;
+        let read: Observation;
+        try {
+          // React's per-host text comes with the read, so text iOS hides from accessibility still counts.
+          read = await captureOnce(undefined, false, false, 'modal', deadline);
+        } catch (error) {
+          if (!(error instanceof NativeSnapshotIncomplete)) throw error;
+          sequence.captureUnknown = true;
+          incomplete = error;
+          evidence = { verdict: 'unsure', cause: 'incomplete' };
+          settling = undefined;
+          continue;
+        }
+        incomplete = undefined;
+        last = read;
+        evidence = absenceEvidence(read.screen, item.text, anchor);
+        if (evidence.verdict !== 'absent') {
+          settling = undefined;
+          continue;
+        }
+        const signature = screenSignature(read.screen);
+        if (settling?.signature !== signature) {
+          settling = { since: read.timing.startedAt, signature };
+          continue;
+        }
+        if (read.timing.completedAt - settling.since < ABSENCE_SETTLE_MS) continue;
+        implicitWaitMs = deps.now() - startedAt;
+        const shot = await shoot(item);
+        emit({ ...base(item, 1), ...(shot ? { screenshot: shot } : {}), outcome: 'pass' });
+        return undefined;
+      }
+    } catch (error) {
+      if (!(error instanceof CaptureDeadline)) throw error;
+    } finally {
+      implicitWaitMs = deps.now() - startedAt;
+    }
+    if (incomplete) throw incomplete.withReads(reads, Math.round(implicitWaitMs));
+    const screen = last?.screen ?? latest;
+    const shot = last ? await shoot(item, screen.front !== 'app') : undefined;
+    if (evidence?.verdict === 'present')
+      return judged(
+        failed(
+          item,
+          1,
+          `"${item.text}" is still on screen ${ABSENCE_MATCH[evidence.via]} after the check's ${WAIT_BUDGET_MS / 1000} s allowance`,
+          screen,
+          shot,
+        ),
+        screen,
+      );
+    return failed(item, 1, absenceUnsure(item.text, evidence, screen.front, anchor), screen, shot);
+  };
   // Names a finished miss. No capture, timer, judgment, runner call, or return before the decision.
   const reportLiteralReadFailure = (
     outcome: WalkOutcome,
@@ -4878,6 +5017,11 @@ async function walkBlockScoped(
       }
       if (item.kind === 'fill' && !typed.includes(fillText(item))) typed.push(fillText(item));
       try {
+        if (item.kind === 'check' && item.absent) {
+          const outcome = await absenceCheck(item);
+          if (outcome) return outcome;
+          continue items;
+        }
         if (item.kind === 'check') {
           // This attempt's start: the step's, or the moment recovery started it again.
           const checkStartedAt = deps.now();
@@ -8549,6 +8693,7 @@ export function loginBlock(slug: string, stored: StoredBlock): Block {
           kind: 'check',
           text: step.text ?? step.raw.replace(/^(?:[-*]\s*)?[✓✔]\s*/, ''),
           literal: step.text !== undefined,
+          ...(step.absent ? { absent: true as const } : {}),
           ...at,
         };
     }

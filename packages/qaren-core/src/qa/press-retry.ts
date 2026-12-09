@@ -3,7 +3,7 @@ import {
   type PressDisposition,
   type PressRetryReason,
 } from '../domain/qa-dispatch.js';
-import { literalEvidence, type LiteralVerdict } from './evidence.js';
+import { absenceEvidence, literalEvidence, type LiteralVerdict } from './evidence.js';
 import { exactIdentities, sameIdentity } from './identity.js';
 import type { Item, Step, Target } from './plan.js';
 import { elementSelector, prepareTarget, ResolutionError, targetEvidence } from './resolve.js';
@@ -138,6 +138,14 @@ function successorVotes(
   screens: [Screen, Screen, Screen],
 ): { source: string; votes: LiteralVerdict[] } | undefined {
   if (!next) return;
+  // The press reached its screen when the target an absence check names was there before and then left.
+  if (next.kind === 'check' && next.absent) {
+    const votes = screens.map((screen): LiteralVerdict => {
+      const verdict = absenceEvidence(screen, next.text).verdict;
+      return verdict === 'absent' ? 'pass' : verdict === 'present' ? 'fail' : 'unsure';
+    });
+    return { source: 'absence', votes };
+  }
   if (next.kind === 'check' && next.literal) {
     const votes = screens.map((screen) => literalEvidence(screen, next.text, 'contains').verdict);
     return { source: 'check', votes };

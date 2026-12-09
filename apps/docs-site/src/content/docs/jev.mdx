@@ -16,6 +16,7 @@ literal checks evaluate the screen text locally.
 | A line with a verb the grammar does not recognize | Yes: an unrecognized verb requires Jev. |
 | `Tap "tab-tasks"` or `Wait for "Welcome" to appear` | No: a quoted target. Prefer a `testID` over a label for action targets. |
 | `✓ "Welcome"` | No: a literal check, whose entire payload is one quoted string. |
+| `✓ "Promo card" is not on screen` | No: an absence check, read locally like a literal check. |
 | Recognized back, dialog and fixed-scroll steps | No. |
 
 An unchanged saved block replays its stored identities without Jev for quoted targets

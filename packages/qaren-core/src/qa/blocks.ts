@@ -41,6 +41,7 @@ export interface StoredStep {
   until?: Selector;
   action?: 'accept' | 'dismiss';
   timeoutMs?: number;
+  absent?: true;
 }
 
 export interface StoredBlock {
@@ -107,7 +108,10 @@ function commandsFor(item: Item, selector: Selector | undefined, platform: Block
     case 'echo':
       return [`# qaren: echo ${item.input}`];
     case 'check':
-      return item.literal ? [`- assertVisible: { text: ${quote(item.text)} }`] : [];
+      if (!item.literal) return [];
+      return [
+        `- ${item.absent ? 'assertNotVisible' : 'assertVisible'}: { text: ${quote(item.text)} }`,
+      ];
   }
 }
 
@@ -384,6 +388,8 @@ function storedStep(
     };
   const assert = selectorFrom(map(first, 'assertVisible'));
   if (assert?.text !== undefined) return { raw, kind: 'check', text: assert.text };
+  const absent = selectorFrom(map(first, 'assertNotVisible'));
+  if (absent?.text !== undefined) return { raw, kind: 'check', text: absent.text, absent: true };
   return undefined;
 }
 
@@ -471,7 +477,10 @@ export function storedMatches(block: Block, stored: StoredBlock): boolean {
     block.items.every((item, i) => {
       const step = stored.steps[i];
       if (step.raw !== item.raw || step.kind !== item.kind) return false;
-      if (item.kind === 'check') return item.literal ? step.text === item.text : !step.text;
+      if (item.kind === 'check')
+        return item.literal
+          ? step.text === item.text && !!step.absent === !!item.absent
+          : !step.text;
       if (item.kind === 'fill')
         return (
           step.text === item.text &&
