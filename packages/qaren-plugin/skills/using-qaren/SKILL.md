@@ -56,7 +56,9 @@ When a receipt has `held`, the failed iOS walk kept the simulator and the device
 
 ## Project profile
 
-If `.qaren/QA.md` exists in the app's root, read it before you choose scope or write a plan. If it does not exist, skip this section and say nothing about a profile to the user: do not report the file as missing, list it as a gap or suggest creating one. The profile is optional, and everything else in this skill works without it.
+If `.qaren/QA.md` exists in the app's root, read it before you choose scope or write a plan.
+
+**No profile, no mention.** If the file does not exist, skip this section, and never mention `.qaren/QA.md`, a QA profile, a playbook or the `discover` skill in your messages unless the user brings one up. Do not say the file is absent, give its absence as a reason for reading source, list it as a gap or suggest creating one. Most apps have no profile, and a user without one must see exactly the QA they would see if this section did not exist.
 
 The profile is the project's own QA notes, drafted by the `discover` skill and reviewed by the user. Use what it says without asking the user to repeat it:
 
