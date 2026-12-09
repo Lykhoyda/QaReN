@@ -476,34 +476,63 @@ function leadingShellWord(command: string): { word: string; rest: string } | nul
     : null;
 }
 
+// Where a shell's words put the script it runs: a command string or stdin (`-c`, `-s`), the operand at
+// word `at`, no operand, or a word this grammar cannot place. `word(0)` is argv[0]; `word` answers
+// undefined past the last word and null for text it cannot read as a word.
+type ShellScriptPlace = { kind: 'command' | 'none' | 'unknown' } | { kind: 'operand'; at: number };
+
+function shellScriptPlace(
+  shellName: string,
+  word: (index: number) => string | null | undefined,
+): ShellScriptPlace {
+  let at = 1;
+  for (let options = 0; options < 16; options++) {
+    const current = word(at);
+    if (current === undefined) return { kind: 'none' };
+    if (current === null) return { kind: 'unknown' };
+    if (current === '--') return { kind: 'operand', at: at + 1 };
+    if (shellName === 'env' && /^(?:-|\w+=)/.test(current)) return { kind: 'unknown' };
+    if (!/^[+-]/.test(current)) return { kind: 'operand', at };
+    // Command strings and stdin are not script operands; never scan their contents.
+    if (/^-[a-zA-Z]*[cs][a-zA-Z]*$/.test(current) || /^--command(?:=|$)/.test(current))
+      return { kind: 'command' };
+    at++;
+    if (/^[+-][oO]$/.test(current)) {
+      const option = word(at);
+      if (!option || !/^[a-zA-Z][\w-]*$/.test(option)) return { kind: 'unknown' };
+      at++;
+    } else if (
+      !/^(?:[+-][aefhiklmnpruvxBCEHPT]+|--(?:noprofile|norc|posix|restricted|verbose|login))$/.test(
+        current,
+      )
+    ) {
+      return { kind: 'unknown' };
+    }
+  }
+  return { kind: 'unknown' };
+}
+
+// Process-table text cannot bound an operand whose path holds a space, so the text form scans the operand
+// together with everything after it.
 function hasUnresolvedIosShellScript(command: string): boolean {
   const shell = leadingShellWord(command);
   if (!shell || !SHELL_WRAPPERS.test(executableBasename(shell.word))) return false;
-  let rest = shell.rest;
-  for (let options = 0; options < 16; options++) {
-    if (!rest) return false;
-    const next = leadingShellWord(rest);
-    if (!next) return true;
-    const { word } = next;
-    if (word === '--') return hasUnresolvedIosPathPattern(next.rest);
-    if (executableBasename(shell.word) === 'env' && /^(?:-|\w+=)/.test(word)) return true;
-    if (!/^[+-]/.test(word)) return hasUnresolvedIosPathPattern(rest);
-    // Command strings and stdin are not script operands; never scan their contents.
-    if (/^-[a-zA-Z]*[cs][a-zA-Z]*$/.test(word) || /^--command(?:=|$)/.test(word)) return false;
-    rest = next.rest;
-    if (/^[+-][oO]$/.test(word)) {
-      const option = leadingShellWord(rest);
-      if (!option || !/^[a-zA-Z][\w-]*$/.test(option.word)) return true;
-      rest = option.rest;
-    } else if (
-      !/^(?:[+-][aefhiklmnpruvxBCEHPT]+|--(?:noprofile|norc|posix|restricted|verbose|login))$/.test(
-        word,
-      )
-    ) {
-      return true;
+  // from[i] is the text that starts at word i.
+  const words: Array<string | null> = [shell.word];
+  const from = [command, shell.rest];
+  const place = shellScriptPlace(executableBasename(shell.word), (index) => {
+    while (words.length <= index) {
+      const text = from[words.length];
+      if (text === undefined) return null;
+      if (!text) return undefined;
+      const next = leadingShellWord(text);
+      words.push(next?.word ?? null);
+      if (next) from.push(next.rest);
     }
-  }
-  return true;
+    return words[index];
+  });
+  if (place.kind !== 'operand') return place.kind === 'unknown';
+  return hasUnresolvedIosPathPattern(from[place.at] ?? '');
 }
 
 function hasUnresolvedIosExecutablePath(line: string): boolean {
@@ -549,23 +578,71 @@ function observedExecutable(value: unknown, line: string, scanStartedAt: number)
   return executable;
 }
 
+// A kernel-proven shell whose argv[0] names that same shell, outside any runner path. It drives nothing
+// itself: what it starts is its own row.
+function provenShell(value: unknown, line: string, scanStartedAt: number): boolean {
+  const executable = observedExecutable(value, line, scanStartedAt);
+  if (!executable) return false;
+  const name = executable.slice(executable.lastIndexOf('/') + 1);
+  if (!/^(?:sh|bash|zsh|dash|ksh)$/i.test(name)) return false;
+  const argv0 = leadingShellWord(line.replace(/^\s*\d+\s+/, ''))?.word;
+  return (
+    argv0 !== undefined &&
+    (executableBasename(argv0) === name ||
+      // macOS reports the system sh process as /bin/bash.
+      (executable === '/bin/bash' && (argv0 === '/bin/sh' || argv0 === 'sh'))) &&
+    !hasUnresolvedIosPathPattern(executable)
+  );
+}
+
+// A proven shell running a script operand that the process-table text alone cannot classify.
+function shellScriptNeedsArgv(value: unknown, line: string, scanStartedAt: number): boolean {
+  return (
+    provenShell(value, line, scanStartedAt) &&
+    hasUnresolvedIosShellScript(line.replace(/^\s*\d+\s+/, ''))
+  );
+}
+
+// A shell running a script operand is classified by that operand alone, read from exact argv: the words
+// after it are the script's own arguments. `first` is the observation that proved the shell.
+function exactShellScriptRulesOutDriver(
+  first: unknown,
+  exact: unknown,
+  line: string,
+  scanStartedAt: number,
+): boolean {
+  if (
+    !provenShell(exact, line, scanStartedAt) ||
+    observedExecutable(exact, line, scanStartedAt) !==
+      observedExecutable(first, line, scanStartedAt)
+  )
+    return false;
+  const birth = (first as { birth: Record<string, unknown> }).birth;
+  const exactBirth = (exact as { birth: Record<string, unknown> }).birth;
+  if (birth.seconds !== exactBirth.seconds || birth.micros !== exactBirth.micros) return false;
+  const argv = attestedArgv(exact, line);
+  if (!argv) return false;
+  const place = shellScriptPlace(
+    argv[0].slice(argv[0].lastIndexOf('/') + 1),
+    (index) => argv[index],
+  );
+  if (place.kind !== 'operand') return place.kind !== 'unknown';
+  const operand = argv[place.at];
+  if (operand === undefined) return true;
+  // A bare or relative operand is still judged by its file name.
+  return !hasUnresolvedIosPathPattern(operand.startsWith('/') ? operand : `/${operand}`);
+}
+
 function identityRulesOutDriver(value: unknown, line: string, scanStartedAt: number): boolean {
   const executable = observedExecutable(value, line, scanStartedAt);
   if (!executable) return false;
   const name = executable.slice(executable.lastIndexOf('/') + 1);
-  const command = line.replace(/^\s*\d+\s+/, '');
-  // A kernel-proven shell running a -c string is not a driver; what it starts is its own row.
-  if (/^(?:sh|bash|zsh|dash|ksh)$/i.test(name)) {
-    const argv0 = leadingShellWord(command)?.word;
+  // A shell running a -c string is not a driver; one running a script operand needs exact argv first.
+  if (/^(?:sh|bash|zsh|dash|ksh)$/i.test(name))
     return (
-      argv0 !== undefined &&
-      (executableBasename(argv0) === name ||
-        // macOS reports the system sh process as /bin/bash.
-        (executable === '/bin/bash' && (argv0 === '/bin/sh' || argv0 === 'sh'))) &&
-      !hasUnresolvedIosPathPattern(executable) &&
-      !hasUnresolvedIosShellScript(command)
+      provenShell(value, line, scanStartedAt) &&
+      !hasUnresolvedIosShellScript(line.replace(/^\s*\d+\s+/, ''))
     );
-  }
   // Kernel identity rules out interpreter prompts; argv[0] may be a versioned CLI symlink.
   return !(
     SHELL_WRAPPERS.test(name) ||
@@ -577,7 +654,7 @@ function identityRulesOutDriver(value: unknown, line: string, scanStartedAt: num
 
 const XCODE_TEST_ACTIONS = new Set(['test', 'test-without-building']);
 
-function attestedXcodeArgv(value: unknown, line: string): string[] | undefined {
+function attestedArgv(value: unknown, line: string): string[] | undefined {
   const argv = (value as { argv?: unknown }).argv;
   if (
     !Array.isArray(argv) ||
@@ -963,7 +1040,7 @@ export async function probeIosExternalRunnerAdmission(
             return unknown('executable_identity_unproven', pid);
           const birth = (observation as { birth: Record<string, unknown> }).birth;
           const exactBirth = (exact as { birth: Record<string, unknown> }).birth;
-          const argv = attestedXcodeArgv(exact, line);
+          const argv = attestedArgv(exact, line);
           // Without a test action xcodebuild cannot drive a simulator; argv[0] may be an alias.
           const buildOnly = argv?.every((arg) => !XCODE_TEST_ACTIONS.has(arg));
           if (
@@ -1006,6 +1083,18 @@ export async function probeIosExternalRunnerAdmission(
           runnerApp ??= { pid, driver, birth: { seconds, micros } };
           keep();
           return undefined;
+        }
+        if (!controller && shellScriptNeedsArgv(observation, line, scanStartedAt)) {
+          const argvRemaining = Math.floor(candidateDeadline - performance.now());
+          if (argvRemaining <= 0) return unknown('observer_timeout', pid);
+          const exact = await observe(pid, argvRemaining, true);
+          if (performance.now() >= deadline) return unknown('deadline_exceeded', pid);
+          const exactFailure = observationFailure(exact);
+          if (exactFailure) return unknown(exactFailure, pid);
+          if (performance.now() >= candidateDeadline) return unknown('observer_timeout', pid);
+          return exactShellScriptRulesOutDriver(observation, exact, line, scanStartedAt)
+            ? undefined
+            : unknown('executable_identity_unproven', pid);
         }
         if (
           !(
