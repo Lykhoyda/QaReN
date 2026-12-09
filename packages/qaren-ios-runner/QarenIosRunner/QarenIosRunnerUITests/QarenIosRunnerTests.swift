@@ -88,6 +88,10 @@ class QarenIosRunnerTests: XCTestCase {
   var lastLiveTarget: XCUIElement?
   // Why the last live target check was unavailable, for a strict tap's refusal.
   var lastLiveCheckUnavailable: String?
+  // Identical stacked app alerts the latest live target check bound through to the front one.
+  var lastAppAlertTwins: Int?
+  // Open app alerts the latest tap anchor read, just before dispatch.
+  var lastAppAlertsBeforeDispatch: Int?
   var appAlertInterruptions = 0
   var servingCommands = false
   var containedIssues = 0

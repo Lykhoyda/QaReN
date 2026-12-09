@@ -71,4 +71,83 @@ final class AppAlertTapRegressionTest: QarenIosRunnerTests {
     alert.buttons["Discard"].tap()
     XCTAssertTrue(waitForFixtureResult("discarded"), "only the explicit Discard tap may answer the alert")
   }
+
+  private static let bundleId = "dev.lykhoyda.rndevagent.fastrunner"
+
+  @MainActor
+  private func presentErrorAlerts(_ button: String, count: Int) throws {
+#if !os(iOS)
+    throw XCTSkip("the alert fixture is iOS only")
+#else
+    app.launchArguments = ["-QarenIosRunnerAlertFixture"]
+    app.launch()
+    currentApp = app
+    currentBundleId = Self.bundleId
+    app.buttons[button].tap()
+    let shown = XCTNSPredicateExpectation(predicate: NSPredicate(format: "count == %d", count), object: app.alerts)
+    XCTAssertEqual(XCTWaiter.wait(for: [shown], timeout: 10), .completed, "\(count) fixture alerts should be presented")
+    // The front alert's presentation animation must settle before its frame is read.
+    let settled = XCTNSPredicateExpectation(predicate: NSPredicate { [app] _, _ in
+      app.alerts.buttons.allElementsBoundByIndex.contains { $0.label == "OK" && $0.isHittable }
+    }, object: nil)
+    XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 5), .completed)
+#endif
+  }
+
+  // The fast snapshot the core takes before a tap, and the OK button in it.
+  private func snapshotOK() throws -> (generation: Int, node: SnapshotNode) {
+    let snapshot = try execute(command: command(#"{"command":"snapshot","appBundleId":"\#(Self.bundleId)"}"#))
+    let generation = try XCTUnwrap(snapshot.data?.snapshotGeneration, "error=\(String(describing: snapshot.error?.message))")
+    let ok = try XCTUnwrap(snapshot.data?.nodes?.first(where: { $0.type == "Button" && $0.label == "OK" }), "snapshot should contain the OK button")
+    return (generation, ok)
+  }
+
+  private func tapOK() throws -> Response {
+    let (generation, ok) = try snapshotOK()
+    return try execute(command: command(
+      #"{"command":"tap","x":\#(ok.rect.x + ok.rect.width / 2),"y":\#(ok.rect.y + ok.rect.height / 2),"snapshotNodeIndex":\#(ok.index),"snapshotGeneration":\#(generation)}"#
+    ))
+  }
+
+  @MainActor
+  func testSnapshotTapOnALoneOKAnswersItsAlert() throws {
+    try presentErrorAlerts("alert-fixture-open-error", count: 1)
+    let tap = try tapOK()
+    XCTAssertTrue(tap.ok, "tap should succeed; error=\(String(describing: tap.error?.message))")
+    XCTAssertNil(tap.data?.appAlertTwins)
+    XCTAssertEqual(tap.data?.appAlertsBeforeDispatch, 1)
+    XCTAssertTrue(waitForFixtureResult("ok"))
+    XCTAssertEqual(app.alerts.count, 0)
+  }
+
+  @MainActor
+  func testLabelProvenanceReadsThroughIdenticalStackedAlerts() throws {
+    try presentErrorAlerts("alert-fixture-open-stacked", count: 2)
+    let (generation, ok) = try snapshotOK()
+    let read = try execute(command: command(
+      #"{"command":"snapshot","platformPresence":true,"presenceBudgetMs":8000,"appBundleId":"\#(Self.bundleId)","snapshotGeneration":\#(generation),"labelProvenance":[\#(ok.index)]}"#
+    ))
+    XCTAssertEqual(read.data?.labelProvenanceDiagnostics?.outcome, "available")
+    XCTAssertEqual(read.data?.labelProvenanceDiagnostics?.appAlertTwins, 2)
+    XCTAssertEqual(read.data?.labelProvenance?.map(\.index), [ok.index])
+    XCTAssertEqual(app.alerts.count, 2, "a read never answers an alert")
+  }
+
+  @MainActor
+  func testEachTapOnIdenticalStackedAlertsAnswersOnlyTheFrontOne() throws {
+    try presentErrorAlerts("alert-fixture-open-stacked", count: 2)
+    let first = try tapOK()
+    XCTAssertTrue(first.ok, "first tap should succeed; error=\(String(describing: first.error?.message))")
+    XCTAssertEqual(first.data?.appAlertTwins, 2)
+    XCTAssertEqual(first.data?.appAlertsBeforeDispatch, 2)
+    XCTAssertTrue(waitForFixtureResult("ok1"), "the newest alert is in front")
+    let one = XCTNSPredicateExpectation(predicate: NSPredicate(format: "count == 1"), object: app.alerts)
+    XCTAssertEqual(XCTWaiter.wait(for: [one], timeout: 5), .completed, "one alert stays open")
+    let second = try tapOK()
+    XCTAssertTrue(second.ok, "second tap should succeed; error=\(String(describing: second.error?.message))")
+    XCTAssertNil(second.data?.appAlertTwins)
+    XCTAssertEqual(second.data?.appAlertsBeforeDispatch, 1)
+    XCTAssertTrue(waitForFixtureResult("ok0"))
+    XCTAssertEqual(app.alerts.count, 0)
+  }
 }

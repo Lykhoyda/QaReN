@@ -7,13 +7,35 @@
 import SwiftUI
 import UIKit
 
-// Test-only in-app alert in its own window, the shape of the React Native alert in the field failure.
+// Test-only in-app alerts, each in its own window: the shape of a React Native alert in the field.
 enum AlertFixture {
   static let launchArgument = "-QarenIosRunnerAlertFixture"
   static let enabled = ProcessInfo.processInfo.arguments.contains(launchArgument)
-  private static var window: UIWindow?
+  private static var windows: [UIWindow] = []
 
   static func present(onResult: @escaping (String) -> Void) {
+    show(
+      title: "Discard changes?", message: nil,
+      actions: [("Keep editing", .cancel, "kept"), ("Discard", .destructive, "discarded")],
+      animated: false, onResult: onResult
+    )
+  }
+
+  // One "OK" per alert. A stack shows each next alert after the last one's presentation settles,
+  // so the front alert is the newest and the result names which one was answered.
+  static func presentErrors(count: Int, onResult: @escaping (String) -> Void) {
+    for n in 0..<count {
+      DispatchQueue.main.asyncAfter(deadline: .now() + Double(n) * 0.6) {
+        show(title: "Error", message: "Something went wrong",
+             actions: [("OK", .default, count == 1 ? "ok" : "ok\(n)")], animated: true, onResult: onResult)
+      }
+    }
+  }
+
+  private static func show(
+    title: String, message: String?, actions: [(String, UIAlertAction.Style, String)],
+    animated: Bool, onResult: @escaping (String) -> Void
+  ) {
     guard let scene = UIApplication.shared.connectedScenes
       .compactMap({ $0 as? UIWindowScene })
       .first(where: { $0.activationState == .foregroundActive }) else { return }
@@ -21,16 +43,16 @@ enum AlertFixture {
     host.rootViewController = UIViewController()
     host.windowLevel = .alert
     host.makeKeyAndVisible()
-    window = host
-    let alert = UIAlertController(title: "Discard changes?", message: nil, preferredStyle: .alert)
-    for (title, style, result) in [("Keep editing", UIAlertAction.Style.cancel, "kept"), ("Discard", .destructive, "discarded")] {
-      alert.addAction(UIAlertAction(title: title, style: style) { _ in
-        window?.isHidden = true
-        window = nil
+    windows.append(host)
+    let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+    for (label, style, result) in actions {
+      alert.addAction(UIAlertAction(title: label, style: style) { _ in
+        host.isHidden = true
+        windows.removeAll { $0 === host }
         onResult(result)
       })
     }
-    host.rootViewController?.present(alert, animated: false)
+    host.rootViewController?.present(alert, animated: animated)
   }
 }
 
@@ -40,6 +62,10 @@ struct AlertFixtureControls: View {
   var body: some View {
     Button("Open alert fixture") { AlertFixture.present { result = $0 } }
       .accessibilityIdentifier("alert-fixture-open")
+    Button("Open error alert") { AlertFixture.presentErrors(count: 1) { result = $0 } }
+      .accessibilityIdentifier("alert-fixture-open-error")
+    Button("Open two error alerts") { AlertFixture.presentErrors(count: 2) { result = $0 } }
+      .accessibilityIdentifier("alert-fixture-open-stacked")
     Text(result)
       .accessibilityIdentifier("alert-fixture-result")
   }
