@@ -87,7 +87,7 @@ applicable or its subject was not assessed, as explained in the row's detail.
 | `native-build-lock` | Read-only iOS lock and shared [build-slot observation](#native-fingerprint-build-selection); never claims or reclaims a lock |
 | `android-sdk`, `android-avd` | When `android` is configured: `ANDROID_HOME`, an executable `adb` file (never run; its version is not checked), the emulator binary and the configured AVD via `emulator -list-avds` |
 | `android-devices` | When `android-sdk` passes or warns: the physical devices the running adb server lists, described [below](#android-device-rows); an unusable device warns, no answering server skips unless the default-server inventory finds a ready phone |
-| `android-target` | Only with `--device <android-serial>`: that device, read the same way; anything but ready fails |
+| `android-target` | Only with `--device <android-serial>`: that phone or emulator, read [the same way](#android-device-rows); anything but ready fails |
 | `qaren-path` | The first `qaren` on `PATH` is this binary and the installed build; later copies warn, and so does a separate install that `PATH` runs instead (another `QAREN_HOME` or the other release or source-build line) |
 | `installed-build` | The runtime under `$QAREN_HOME/runtime/<version>/` and the runtime `check` would use (`QAREN_RUNTIME` when set) are complete; a binary outside it that `PATH` runs instead of an install fails |
 | `runtime-dirs` | Interrupted installs and other versions under `$QAREN_HOME/runtime/` |
@@ -148,8 +148,9 @@ the exact group QaReN started.
 
 `android-devices` requires Android configuration and an executable SDK `adb`
 file; `android-target` runs whenever an Android serial is selected,
-even without Android configuration. Select a plain serial containing only
-letters, digits, `.`, `_` or `-`, not starting with `-` or `emulator-`;
+even without Android configuration. Select a phone by a plain serial containing only
+letters, digits, `.`, `_` or `-`, not starting with `-` or `emulator-`, or an
+emulator by its `emulator-NNNN` serial (four or five digits);
 `booted` and `host:port` endpoints are not accepted, and a simulator UUID
 selects `ios-lane` instead.
 
@@ -174,6 +175,14 @@ unusable attached device makes `android-devices` warn rather than fail, so a
 phone left charging does not fail doctor; `--device <android-serial>` fails
 unless that device is ready. `check` and `pr` refuse the same causes with the
 same texts when they select a phone.
+
+For an `emulator-NNNN` serial, `android-target` passes only when `check --device`
+would admit that emulator: the run's adb server lists it as `device` and its
+`sys.boot_completed` reads `1`. Doctor reads that property through the same
+adb server protocol, still without an adb client, and gives up after three
+seconds. An emulator the server does not list, one listed in another state or
+one still booting fails with the cause and the next step; the server on 5037 is
+not consulted for an emulator.
 
 ### Host budget
 

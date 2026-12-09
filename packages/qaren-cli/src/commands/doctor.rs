@@ -981,9 +981,13 @@ fn android_devices_row(runner: &dyn Runner) -> Check {
     }
 }
 
-// `doctor --device <android serial>`: that one device, read like android-devices; anything but ready fails.
+// `doctor --device <android serial>`: that one phone, read like android-devices, or that one emulator, read as
+// check admits it; anything but ready fails.
 pub fn android_target_row(runner: &dyn Runner, serial: &str) -> Check {
     const ID: &str = "android-target";
+    if crate::scenario::is_emulator_serial(serial) {
+        return emulator_target_row(runner, serial);
+    }
     if crate::scenario::is_wireless_serial(serial) {
         return device_check(ID, Status::Fail, &[android::wireless_not_supported(serial)]);
     }
@@ -1022,6 +1026,47 @@ pub fn android_target_row(runner: &dyn Runner, serial: &str) -> Check {
             format!("Android device {serial} is ready on the adb server at port {port}"),
         ),
         Some(problem) => device_check(ID, Status::Fail, &[problem]),
+    }
+}
+
+// `doctor --device emulator-NNNN`: ready only as `check --device` admits it, listed as `device` on the
+// run's adb server and finished booting. The boot property is read through the server's own protocol.
+fn emulator_target_row(runner: &dyn Runner, serial: &str) -> Check {
+    const ID: &str = "android-target";
+    let (port, rows) = match adb_listing(runner) {
+        Ok(listing) => listing,
+        Err((_, _, detail, fix)) => return Check::fail(ID, detail, fix),
+    };
+    match rows.iter().find(|(s, _)| s == serial).map(|(_, state)| state.as_str()) {
+        None => Check::fail(
+            ID,
+            format!("Android emulator {serial} is not listed on the adb server at port {port}"),
+            "boot the emulator named by --device, then re-run",
+        ),
+        Some("device") => match runner.adb_server_getprop(port, serial, "sys.boot_completed") {
+            Ok(value) if value.trim() == "1" => Check::pass(
+                ID,
+                format!("Android emulator {serial} is booted on the adb server at port {port}"),
+            ),
+            Ok(_) => Check::fail(
+                ID,
+                format!("Android emulator {serial} has not finished booting (sys.boot_completed is not 1)"),
+                "wait for the emulator to finish booting, then re-run",
+            ),
+            Err(e) => Check::fail(
+                ID,
+                format!("cannot read sys.boot_completed of Android emulator {serial}: {e}"),
+                "check that the emulator is responsive, then re-run",
+            ),
+        },
+        Some(state) => Check::fail(
+            ID,
+            format!(
+                "Android emulator {serial}: not ready (adb: {})",
+                android::shown_state(state)
+            ),
+            "wait for the emulator to finish starting, or restart it, then re-run",
+        ),
     }
 }
 
@@ -3984,6 +4029,91 @@ mod tests {
             "{}",
             row.detail
         );
+    }
+
+    #[test]
+    fn android_target_reads_an_emulator_as_check_admits_it() {
+        const SERIAL: &str = "emulator-5554";
+        let target = |listed: Option<&str>, boot: Option<Result<&str, &str>>| {
+            let env = [("ANDROID_ADB_SERVER_PORT", "5147")];
+            let servers: Vec<_> = listed.map(|rows| (5147, Some(rows))).into_iter().collect();
+            let mut runner = adb_host(&env, &servers);
+            if let Some(answer) = boot {
+                runner.adb_props.push((
+                    5147,
+                    SERIAL.to_string(),
+                    "sys.boot_completed".to_string(),
+                    answer.map(str::to_string).map_err(str::to_string),
+                ));
+            }
+            let row = android_target_row(&runner, SERIAL);
+            assert_eq!(row.id, "android-target");
+            // Read through the server's own protocol: no adb client runs and no server starts.
+            assert!(runner.calls.is_empty(), "{:?}", runner.calls);
+            row
+        };
+        let listed = "emulator-5554\tdevice\n0A1B2C3D\tunauthorized\n";
+        let booted = target(Some(listed), Some(Ok("1\r\n")));
+        assert_eq!(booted.status, Status::Pass);
+        assert_eq!(
+            booted.detail,
+            "Android emulator emulator-5554 is booted on the adb server at port 5147"
+        );
+        for still_booting in ["", "0\n"] {
+            let row = target(Some(listed), Some(Ok(still_booting)));
+            assert_eq!(row.status, Status::Fail, "{still_booting:?}");
+            assert_eq!(row.detail, "Android emulator emulator-5554 has not finished booting (sys.boot_completed is not 1)");
+            assert_eq!(
+                row.fix.as_deref(),
+                Some("wait for the emulator to finish booting, then re-run")
+            );
+        }
+        let unreadable = target(Some(listed), Some(Err("device offline")));
+        assert_eq!(unreadable.status, Status::Fail);
+        assert_eq!(
+            unreadable.detail,
+            "cannot read sys.boot_completed of Android emulator emulator-5554: device offline"
+        );
+        let offline = target(Some("emulator-5554\toffline\n"), None);
+        assert_eq!(offline.status, Status::Fail);
+        assert_eq!(
+            offline.detail,
+            "Android emulator emulator-5554: not ready (adb: offline)"
+        );
+        assert_eq!(
+            offline.fix.as_deref(),
+            Some("wait for the emulator to finish starting, or restart it, then re-run")
+        );
+        let odd = target(Some("emulator-5554\tbad\u{1b}[31mstate\n"), None);
+        assert_eq!(
+            odd.detail,
+            "Android emulator emulator-5554: not ready (adb: an unrecognized state)"
+        );
+        for absent in ["", "emulator-5556\tdevice\n"] {
+            let row = target(Some(absent), None);
+            assert_eq!(row.status, Status::Fail, "{absent:?}");
+            assert_eq!(
+                row.detail,
+                "Android emulator emulator-5554 is not listed on the adb server at port 5147"
+            );
+            assert_eq!(
+                row.fix.as_deref(),
+                Some("boot the emulator named by --device, then re-run")
+            );
+        }
+        let no_server = target(None, None);
+        assert_eq!(no_server.status, Status::Fail);
+        assert_eq!(
+            no_server.detail,
+            "no adb server answers on port 5147 (connection refused)"
+        );
+        // An emulator is never a phone held by the server on 5037.
+        let runner = adb_host(
+            &[("ANDROID_ADB_SERVER_PORT", "5147")],
+            &[(5037, Some("emulator-5554\tdevice\n"))],
+        );
+        let elsewhere = android_target_row(&runner, SERIAL);
+        assert!(!elsewhere.detail.contains("5037"), "{}", elsewhere.detail);
     }
 
     #[test]

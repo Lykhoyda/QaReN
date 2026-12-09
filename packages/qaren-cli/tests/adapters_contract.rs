@@ -2394,6 +2394,84 @@ fn adb_server_query_bounds_the_whole_reply_not_each_read() {
     assert!(started.elapsed() < std::time::Duration::from_secs(3));
 }
 
+// A scripted adb server for one transport-then-shell exchange: each step reads the framed request it
+// expects, then writes its reply; the last reply is followed by closing the connection.
+fn shell_server(steps: Vec<(&'static str, &'static [u8])>, hold: Option<std::time::Duration>) -> u16 {
+    shell_server_after(std::time::Duration::ZERO, steps, hold)
+}
+
+// As shell_server, each reply sent only after `delay`, as a server waiting on a slow device does.
+fn shell_server_after(
+    delay: std::time::Duration,
+    steps: Vec<(&'static str, &'static [u8])>,
+    hold: Option<std::time::Duration>,
+) -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        let (mut stream, _) = listener.accept().unwrap();
+        for (expected, reply) in steps {
+            let framed = format!("{:04x}{expected}", expected.len());
+            let mut request = vec![0u8; framed.len()];
+            stream.read_exact(&mut request).unwrap();
+            assert_eq!(String::from_utf8_lossy(&request), framed);
+            std::thread::sleep(delay);
+            if stream.write_all(reply).is_err() {
+                return;
+            }
+        }
+        if let Some(hold) = hold {
+            std::thread::sleep(hold);
+        }
+    });
+    port
+}
+
+#[test]
+fn adb_server_shell_reads_a_device_property_through_the_host_protocol() {
+    const TRANSPORT: &str = "host:transport:emulator-5554";
+    const GETPROP: &str = "shell:getprop sys.boot_completed";
+    let shell = |port| android::server_shell(port, "emulator-5554", "getprop sys.boot_completed", 256);
+    let booted = shell_server(vec![(TRANSPORT, b"OKAY"), (GETPROP, b"OKAY1\r\n")], None);
+    assert_eq!(shell(booted), Ok("1\r\n".to_string()));
+    let empty = shell_server(vec![(TRANSPORT, b"OKAY"), (GETPROP, b"OKAY")], None);
+    assert_eq!(shell(empty), Ok(String::new()));
+    let missing = shell_server(
+        vec![(TRANSPORT, b"FAIL0020device 'emulator-5554' not found")],
+        None,
+    );
+    let error = shell(missing).unwrap_err();
+    assert!(error.contains("refused host:transport:emulator-5554: device 'emulator-5554' not found"), "{error}");
+    let refused = shell_server(vec![(TRANSPORT, b"OKAY"), (GETPROP, b"FAIL000eclosed by peer")], None);
+    let error = shell(refused).unwrap_err();
+    assert!(error.contains("closed by peer"), "{error}");
+    let not_adb = shell_server(vec![(TRANSPORT, b"HTTP/1.1 400")], None);
+    assert!(shell(not_adb).unwrap_err().contains("did not answer as an adb server"));
+    let flood: &'static [u8] = Box::leak(format!("OKAY{}", "x".repeat(300)).into_bytes().into_boxed_slice());
+    let oversized = shell_server(vec![(TRANSPORT, b"OKAY"), (GETPROP, flood)], None);
+    assert!(shell(oversized).unwrap_err().contains("more than 256 bytes"));
+    // A device slower than one host read to open its shell is still read, within the 3 s exchange.
+    let slow = shell_server_after(
+        std::time::Duration::from_millis(1000),
+        vec![(TRANSPORT, b"OKAY"), (GETPROP, b"OKAY1\n")],
+        None,
+    );
+    assert_eq!(shell(slow), Ok("1\n".to_string()));
+    // A device that never closes its shell output cannot hold the caller past the exchange deadline.
+    let stalled = shell_server(
+        vec![(TRANSPORT, b"OKAY"), (GETPROP, b"OKAY1")],
+        Some(std::time::Duration::from_secs(8)),
+    );
+    let started = std::time::Instant::now();
+    assert!(shell(stalled).unwrap_err().contains("within 3 s"));
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = closed.local_addr().unwrap().port();
+    drop(closed);
+    assert!(shell(port).unwrap_err().contains("cannot connect"));
+}
+
 #[test]
 fn device_problems_name_the_cause_and_the_fix_for_the_host() {
     let linux = android::device_problem("0A1B2C3D", "no permissions", true).unwrap();

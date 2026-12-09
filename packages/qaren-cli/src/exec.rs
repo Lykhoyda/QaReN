@@ -376,6 +376,9 @@ pub trait Runner {
     fn adb_server_devices(&self, port: u16) -> Result<String, String> {
         crate::adapters::android::server_devices(port)
     }
+    fn adb_server_getprop(&self, port: u16, serial: &str, prop: &str) -> Result<String, String> {
+        crate::adapters::android::server_shell(port, serial, &format!("getprop {prop}"), 256)
+    }
 }
 
 pub(crate) struct DeadlineRunner<'a> {
@@ -494,6 +497,9 @@ impl Runner for DeadlineRunner<'_> {
     fn adb_server_devices(&self, port: u16) -> Result<String, String> {
         self.inner.adb_server_devices(port)
     }
+    fn adb_server_getprop(&self, port: u16, serial: &str, prop: &str) -> Result<String, String> {
+        self.inner.adb_server_getprop(port, serial, prop)
+    }
 }
 
 pub(crate) struct CleanupRunner<'a>(pub(crate) &'a mut dyn Runner);
@@ -560,6 +566,9 @@ impl Runner for CleanupRunner<'_> {
     }
     fn adb_server_devices(&self, port: u16) -> Result<String, String> {
         self.0.adb_server_devices(port)
+    }
+    fn adb_server_getprop(&self, port: u16, serial: &str, prop: &str) -> Result<String, String> {
+        self.0.adb_server_getprop(port, serial, prop)
     }
 }
 
@@ -1189,6 +1198,8 @@ pub struct MockRunner {
     pub adb_servers: Vec<(u16, u32)>,
     // (port, host:devices reply body) of those servers; an unlisted port refuses the connection.
     pub adb_devices: Vec<(u16, String)>,
+    // (port, serial, property, answer) of getprop reads through those servers; anything else fails.
+    pub adb_props: Vec<(u16, String, String, Result<String, String>)>,
     // Answers to log_lines in read order; once empty, the real count file answers.
     pub scripted_log_lines: VecDeque<Option<u64>>,
     pub scripted_host_readings: VecDeque<Option<HostReading>>,
@@ -1224,6 +1235,7 @@ impl MockRunner {
             adb_server_after_start: None,
             adb_servers: Vec::new(),
             adb_devices: Vec::new(),
+            adb_props: Vec::new(),
             scripted_log_lines: VecDeque::new(),
             scripted_host_readings: VecDeque::new(),
             host_read_times: Vec::new(),
@@ -1388,6 +1400,13 @@ impl Runner for MockRunner {
             .find(|(p, _)| *p == port)
             .map(|(_, listed)| listed.clone())
             .ok_or_else(|| "connection refused".to_string())
+    }
+    fn adb_server_getprop(&self, port: u16, serial: &str, prop: &str) -> Result<String, String> {
+        self.adb_props
+            .iter()
+            .find(|(p, s, name, _)| *p == port && s == serial && name == prop)
+            .map(|(_, _, _, answer)| answer.clone())
+            .unwrap_or_else(|| Err(format!("no scripted {prop} for {serial} on port {port}")))
     }
     fn execute(&mut self, spec: &CmdSpec, _interruptible: bool) -> CmdOutput {
         // Unscripted diagnostics stay unavailable in fixtures for unrelated run behavior.

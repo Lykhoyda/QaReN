@@ -478,7 +478,7 @@ fn doctor_device_sends_an_android_serial_to_the_android_target_row_only() {
     for args in [
         vec!["doctor", "--device", "iPhone 15"],
         vec!["doctor", "--device", "booted"],
-        vec!["doctor", "--device", "emulator-5554"],
+        vec!["doctor", "--device", "emulator-55"],
         vec!["doctor", "--device", "127.0.0.1:5555"],
         vec!["prepare", "missing", "--device", "0A1B2C3D"],
     ] {
@@ -490,6 +490,18 @@ fn doctor_device_sends_an_android_serial_to_the_android_target_row_only() {
         assert!(output.stdout.is_empty(), "{args:?}");
         assert!(String::from_utf8_lossy(&output.stderr).contains("Android device serial"));
     }
+}
+
+#[test]
+fn doctor_device_sends_an_emulator_serial_to_the_android_target_row() {
+    let (target, code, port) = doctor_android_target("emulator-5554");
+    assert_eq!(target["status"], "fail");
+    let detail = target["detail"].as_str().unwrap();
+    assert!(
+        detail.starts_with(&format!("no adb server answers on port {port} ")),
+        "{detail}"
+    );
+    assert_eq!(code, Some(1));
 }
 
 #[test]

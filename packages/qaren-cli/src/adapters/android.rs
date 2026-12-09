@@ -154,36 +154,13 @@ pub fn borrowed_server_port(socket: Option<&str>, port: Option<&str>) -> Result<
 // Request: four hex digits of payload length, then the payload. Reply: OKAY or FAIL, four hex digits of length, that many bytes.
 // max_len bounds an OKAY body and 1024 a FAIL message; each read waits at most 500 ms and the whole reply one second.
 fn server_query(port: u16, request: &str, max_len: u32) -> Result<Vec<u8>, String> {
-    use std::io::{ErrorKind, Read, Write};
     use std::time::{Duration, Instant};
-    let budget = Duration::from_millis(500);
-    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-    let mut stream = std::net::TcpStream::connect_timeout(&addr, budget)
-        .map_err(|e| format!("cannot connect to 127.0.0.1:{port}: {e}"))?;
-    stream
-        .set_write_timeout(Some(budget))
-        .and_then(|()| stream.write_all(format!("{:04x}{request}", request.len()).as_bytes()))
-        .map_err(|e| format!("cannot ask 127.0.0.1:{port} for {request}: {e}"))?;
+    let mut stream = server_connect(port)?;
+    server_send(&mut stream, port, request)?;
     let deadline = Instant::now() + Duration::from_secs(1);
-    let mut read_exact = |buf: &mut [u8]| -> std::io::Result<()> {
-        let mut filled = 0;
-        while filled < buf.len() {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Err(ErrorKind::TimedOut.into());
-            }
-            stream.set_read_timeout(Some(left.min(budget)))?;
-            match stream.read(&mut buf[filled..]) {
-                Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
-                Ok(n) => filled += n,
-                Err(e) if e.kind() == ErrorKind::Interrupted => {}
-                Err(e) => return Err(e),
-            }
-        }
-        Ok(())
-    };
     let mut head = [0u8; 8];
-    read_exact(&mut head).map_err(|e| format!("no adb reply from 127.0.0.1:{port}: {e}"))?;
+    read_by(&mut stream, deadline, READ_BUDGET, &mut head)
+        .map_err(|e| format!("no adb reply from 127.0.0.1:{port}: {e}"))?;
     let not_adb = || format!("127.0.0.1:{port} did not answer as an adb server");
     let refused = match &head[..4] {
         b"OKAY" => false,
@@ -196,14 +173,124 @@ fn server_query(port: u16, request: &str, max_len: u32) -> Result<Vec<u8>, Strin
         .filter(|n| *n <= cap)
         .ok_or_else(not_adb)?;
     let mut body = vec![0u8; len as usize];
-    read_exact(&mut body).map_err(|_| not_adb())?;
+    read_by(&mut stream, deadline, READ_BUDGET, &mut body).map_err(|_| not_adb())?;
     if refused {
-        let message: String = String::from_utf8_lossy(&body).chars().take(200).collect();
-        return Err(format!(
-            "the adb server on 127.0.0.1:{port} refused {request}: {message}"
-        ));
+        return Err(refusal(port, request, &body));
     }
     Ok(body)
+}
+
+const READ_BUDGET: std::time::Duration = std::time::Duration::from_millis(500);
+
+fn server_connect(port: u16) -> Result<std::net::TcpStream, String> {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    std::net::TcpStream::connect_timeout(&addr, READ_BUDGET)
+        .map_err(|e| format!("cannot connect to 127.0.0.1:{port}: {e}"))
+}
+
+fn server_send(stream: &mut std::net::TcpStream, port: u16, request: &str) -> Result<(), String> {
+    use std::io::Write;
+    stream
+        .set_write_timeout(Some(READ_BUDGET))
+        .and_then(|()| stream.write_all(format!("{:04x}{request}", request.len()).as_bytes()))
+        .map_err(|e| format!("cannot ask 127.0.0.1:{port} for {request}: {e}"))
+}
+
+// Fills buf before the deadline; each read waits at most per_read, and one that times out fails the fill.
+fn read_by(
+    stream: &mut std::net::TcpStream,
+    deadline: std::time::Instant,
+    per_read: std::time::Duration,
+    buf: &mut [u8],
+) -> std::io::Result<()> {
+    use std::io::{ErrorKind, Read};
+    let mut filled = 0;
+    while filled < buf.len() {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        stream.set_read_timeout(Some(left.min(per_read)))?;
+        match stream.read(&mut buf[filled..]) {
+            Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+fn refusal(port: u16, request: &str, message: &[u8]) -> String {
+    let message: String = String::from_utf8_lossy(message).chars().take(200).collect();
+    format!("the adb server on 127.0.0.1:{port} refused {request}: {message}")
+}
+
+// One shell command on one device through the local adb server, still without any client.
+// host:transport:<serial> and then shell:<command> each answer a bare OKAY (FAIL carries a hex length and
+// a message); the command's output then streams until the device closes it. The output is capped at
+// max_len bytes and the whole exchange at three seconds, so a device still starting cannot hold doctor.
+pub fn server_shell(
+    port: u16,
+    serial: &str,
+    command: &str,
+    max_len: usize,
+) -> Result<String, String> {
+    use std::io::{ErrorKind, Read};
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut stream = server_connect(port)?;
+    let not_adb = || format!("127.0.0.1:{port} did not answer as an adb server");
+    // The server answers shell: only once the device has opened its shell service, which a busy
+    // emulator may take well over one host read to do: only the exchange deadline bounds these reads.
+    let wait = Duration::MAX;
+    let status = |stream: &mut std::net::TcpStream, request: &str| -> Result<(), String> {
+        server_send(stream, port, request)?;
+        let mut head = [0u8; 4];
+        read_by(stream, deadline, wait, &mut head)
+            .map_err(|e| format!("no adb reply from 127.0.0.1:{port} to {request}: {e}"))?;
+        match &head {
+            b"OKAY" => Ok(()),
+            b"FAIL" => {
+                let mut len = [0u8; 4];
+                read_by(stream, deadline, wait, &mut len).map_err(|_| not_adb())?;
+                let len = parse_hex(&len).filter(|n| *n <= 1024).ok_or_else(not_adb)?;
+                let mut message = vec![0u8; len as usize];
+                read_by(stream, deadline, wait, &mut message).map_err(|_| not_adb())?;
+                Err(refusal(port, request, &message))
+            }
+            _ => Err(not_adb()),
+        }
+    };
+    status(&mut stream, &format!("host:transport:{serial}"))?;
+    status(&mut stream, &format!("shell:{command}"))?;
+    let mut output = Vec::new();
+    let mut chunk = [0u8; 256];
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(format!("{serial} did not finish `{command}` within 3 s"));
+        }
+        stream
+            .set_read_timeout(Some(left.min(READ_BUDGET)))
+            .map_err(|e| format!("cannot read `{command}` from {serial}: {e}"))?;
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) if output.len() + n > max_len => {
+                return Err(format!(
+                    "`{command}` on {serial} printed more than {max_len} bytes"
+                ))
+            }
+            Ok(n) => output.extend_from_slice(&chunk[..n]),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    ErrorKind::Interrupted | ErrorKind::WouldBlock | ErrorKind::TimedOut
+                ) => {}
+            Err(e) => return Err(format!("cannot read `{command}` from {serial}: {e}")),
+        }
+    }
+    Ok(String::from_utf8_lossy(&output).into_owned())
 }
 
 // The server's own host:version reply: proves an adb server listens, without any client that could restart it.
@@ -330,16 +417,25 @@ pub fn device_problem(serial: &str, state: &str, linux: bool) -> Option<DevicePr
             "unlock the phone and accept 'Allow USB debugging' (tick 'Always allow from this computer'); if no prompt shows, replug the cable; then re-run".to_string(),
         ),
         "offline" => ("device-offline", format!("{who}: offline (adb: offline)"), replug.to_string()),
-        other => {
-            // The state is the server's text: show it only as one short plain word.
-            let shown = if other.len() <= 32 && other.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
-                other
-            } else {
-                "an unrecognized state"
-            };
-            ("device-offline", format!("{who}: not ready (adb: {shown})"), replug.to_string())
-        }
+        other => (
+            "device-offline",
+            format!("{who}: not ready (adb: {})", shown_state(other)),
+            replug.to_string(),
+        ),
     })
+}
+
+// The state is the server's text: show it only as one short plain word.
+pub fn shown_state(state: &str) -> &str {
+    if state.len() <= 32
+        && state
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        state
+    } else {
+        "an unrecognized state"
+    }
 }
 
 // One USB device is held by one adb server: name the one that holds it, never stop it.
