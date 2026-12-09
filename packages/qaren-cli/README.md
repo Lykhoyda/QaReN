@@ -2006,7 +2006,11 @@ is not in the tree, it drags the only such list on screen. Each drag runs along
 the widest part of that list's visible area that is clear of front overlays,
 lists nested inside it that scroll sideways, the keyboard, and 24 points from
 each side edge of the screen, so it does not start the system Back gesture or
-move the page behind the list. When the target is in the tree but outside the
+move the page behind the list. On iOS, an empty view that holds the whole list,
+such as a screen container the capture lists beside the list rather than around
+it, is not a front overlay once a live hit read finds an element of the list
+touchable, and a placed target such a view seems to cover passes when its own
+live hit read finds it touchable. When the target is in the tree but outside the
 list's visible part, the drag is sized to bring its centre to the list's middle.
 A target with one exact match passes only once its centre lies inside the
 visible part of the list the step drags, so a following `Tap "<target>"` acts

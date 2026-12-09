@@ -12,6 +12,7 @@ import {
   sameScrollOwner,
 } from '../../../dist/qa/resolve.js';
 import { horizontalMotion } from '../../../dist/qa/scroll-motion.js';
+import type { HitProbeResult } from '../../../dist/qa/live-hit.js';
 import { scriptedJudge, walker } from './judgment-fixtures.ts';
 
 const WIDTH = 402;
@@ -519,4 +520,134 @@ test('list motion is measured inside the list: moving the whole row with its chi
   assert.equal(horizontalMotion(row(before), row(shifted), before, shifted), 'still');
   const scrolled = chipScreen(40);
   assert.equal(horizontalMotion(row(before), row(scrolled), before, scrolled), 'moved');
+});
+
+// The onboarding pager as an iOS capture lists it: the screen's own container comes after the pager
+// as an empty view beside it, holding the whole pager; `offset` is how far the pages moved left.
+const PAGER = { x: 0, y: 0, width: WIDTH, height: 758 };
+function pagerScreen(offset: number): Screen {
+  const full = { x: 0, y: 0, width: WIDTH, height: HEIGHT };
+  const nodes: NativeNode[] = [
+    { ref: '@app', index: 0, type: 'Application', rect: full },
+    { ref: '@win', index: 1, parentIndex: 0, type: 'Window', rect: full },
+    { ref: '@root', index: 2, parentIndex: 0, type: 'Other', identifier: 'app-root', rect: full },
+    { ref: '@wrap', index: 3, parentIndex: 0, type: 'Other', rect: full },
+    { ref: '@pager', index: 4, parentIndex: 3, type: 'ScrollView', rect: PAGER },
+    {
+      ref: '@content',
+      index: 5,
+      parentIndex: 4,
+      type: 'Other',
+      rect: { ...PAGER, x: -offset, width: 3 * WIDTH },
+    },
+  ];
+  for (const page of [0, 1, 2]) {
+    const x = page * WIDTH - offset;
+    const pageIndex = nodes.length;
+    nodes.push({
+      ref: `@page-${page}`,
+      index: pageIndex,
+      parentIndex: 5,
+      type: 'Other',
+      identifier: `page-${page}`,
+      rect: { ...PAGER, x },
+    });
+    nodes.push({
+      ref: `@title-${page}`,
+      index: pageIndex + 1,
+      parentIndex: pageIndex,
+      type: 'StaticText',
+      identifier: `title-${page}`,
+      label: `Title ${page}`,
+      hittable: x >= 0 && x < WIDTH,
+      rect: { x: x + 155, y: 425, width: 92, height: 28 },
+    });
+  }
+  nodes.push(
+    {
+      ref: '@screen',
+      index: nodes.length,
+      parentIndex: 3,
+      type: 'Other',
+      identifier: 'onboarding-screen',
+      hittable: true,
+      rect: full,
+    },
+    {
+      ref: '@next',
+      index: nodes.length + 1,
+      parentIndex: 3,
+      type: 'Button',
+      identifier: 'next',
+      label: 'Next',
+      hittable: true,
+      rect: { x: 293, y: 794, width: 88, height: 38 },
+    },
+  );
+  const screen = join(nodes, [], 'app', { native: 'complete', react: 'complete' });
+  screen.keyboardVisible = false;
+  screen.nativeGeneration = 1;
+  return screen;
+}
+
+function pagerWalker(hit: (ref: string) => HitProbeResult) {
+  let offset = 0;
+  const f = walker(
+    [],
+    scriptedJudge(() => assert.fail('quoted lines need no model')),
+  );
+  f.deps.platform = 'ios';
+  const log: string[] = [];
+  const bands: unknown[] = [];
+  f.deps.captureScreen = async (request) => {
+    log.push(request?.platformPresence === true ? 'presence' : 'capture');
+    return pagerScreen(offset);
+  };
+  f.deps.hitProbe = async (ref) => {
+    log.push(`hit ${ref}`);
+    return hit(ref);
+  };
+  f.deps.scroll = async (direction, _context, _distance, within) => {
+    log.push(`scroll ${direction}`);
+    bands.push(within);
+    offset = Math.min(2 * WIDTH, offset + WIDTH);
+    return { ok: true, proven: true };
+  };
+  return { f, log, bands };
+}
+
+test('a pager under its own empty screen container drags once a page element reads hittable, and its target passes on its own hit read', async () => {
+  const { f, log, bands } = pagerWalker(() => 'hittable');
+  const result = await runPlan(parsePlan('1. Swipe left until "title-1"').blocks!, f.deps);
+  assert.equal(result.verdict, 'PASS', JSON.stringify(result));
+  assert.deepEqual(
+    log.filter((entry) => entry.startsWith('hit') || entry.startsWith('scroll')),
+    // The empty screen container also reads as covering the placed target, so its own hit read decides.
+    ['hit @title-0', 'scroll right', 'hit @title-1'],
+  );
+  // The drag stays on the pages, clear of the side edges and of the button row below the pager.
+  assert.deepEqual(bands, [{ x: 24, y: 0, width: 354, height: 758 }]);
+  assert.equal(f.rows.at(-1)?.groundProof?.status, 'proven');
+});
+
+test('a pager under its own empty screen container stays covered when no page element reads hittable', async () => {
+  const { f, log } = pagerWalker(() => 'not-hittable');
+  const result = await runPlan(parsePlan('1. Swipe left until "title-1"').blocks!, f.deps);
+  assertAbsent(
+    result,
+    /TARGET_NOT_FOUND: the list holding \\"title-1\\" is covered; nothing was scrolled/,
+  );
+  assert.equal(log.filter((entry) => entry.startsWith('scroll')).length, 0);
+  assert.equal(f.rows.at(-1)?.groundProof?.status, 'witness-not-hittable');
+});
+
+test('a placed pager target whose own hit read is not hittable is not reached', async () => {
+  const { f, log } = pagerWalker((ref) => (ref === '@title-1' ? 'not-hittable' : 'hittable'));
+  const result = await runPlan(parsePlan('1. Swipe left until "title-1"').blocks!, f.deps);
+  // After the first drag the target is the only page element left to read, so the list reads covered.
+  assertAbsent(
+    result,
+    /the list holding \\"title-1\\" is covered; the list moved on 1 of 1 scrolls/,
+  );
+  assert.equal(log.filter((entry) => entry === 'hit @title-1').length, 2);
 });

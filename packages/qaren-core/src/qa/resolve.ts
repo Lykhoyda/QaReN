@@ -1565,24 +1565,40 @@ export function horizontalPlacement(
   return { placed, direction, distance: Math.abs(x - middle) };
 }
 
-// The part of a sideways list a drag may cross: its visible part, kept 24 points from each side
-// edge of the screen where system Back gestures start, less front covers and nested sideways lists,
-// whose drag would move them instead. A cover blocks only the rows it spans, so a drag may pass
-// beside a narrow one; the widest free run wins.
-export function horizontalScrollBand(owner: Element, screen: Screen): ScrollBandReceipt {
+// A sideways list's visible part kept clear of the screen's side edges, before any cover is taken out.
+function horizontalStart(owner: Element, screen: Screen): ScrollBandReceipt {
   const visible = listClip(owner, screen);
   const root =
     applicationFrame(screen) ?? screen.elements.filter(isWindow).map(elementFrame).find(Boolean);
   if (!visible || !root) return { status: 'no-geometry' };
-  const scale = screen.pointScale ?? 1;
-  const inset = HORIZONTAL_EDGE_INSET * scale;
+  const inset = HORIZONTAL_EDGE_INSET * (screen.pointScale ?? 1);
   const left = Math.max(visible.x, root.x + inset);
   const right = Math.min(visible.x + visible.width, root.x + root.width - inset);
   const band = { ...visible, x: left, width: Math.max(0, right - left) };
   if (band.width < MIN_SCROLL_BAND_HEIGHT || band.height < 2) return { status: 'too-small', band };
-  const padding = 4 * scale;
+  return { status: 'clear', band };
+}
+
+export function horizontalStartBand(owner: Element, screen: Screen): NativeNode['rect'] {
+  const start = horizontalStart(owner, screen);
+  return start.status === 'clear' ? start.band : undefined;
+}
+
+// The part of a sideways list a drag may cross: its visible part, kept 24 points from each side
+// edge of the screen where system Back gestures start, less front covers and nested sideways lists,
+// whose drag would move them instead. A cover blocks only the rows it spans, so a drag may pass
+// beside a narrow one; the widest free run wins.
+export function horizontalScrollBand(
+  owner: Element,
+  screen: Screen,
+  leaveOut?: LeaveOut,
+): ScrollBandReceipt {
+  const start = horizontalStart(owner, screen);
+  const band = start.band;
+  if (start.status !== 'clear' || !band) return start;
+  const padding = 4 * (screen.pointScale ?? 1);
   const covers = [
-    ...frontOverlayFrames(owner, band, screen).map(({ rect }) => rect),
+    ...frontOverlayFrames(owner, band, screen, false, leaveOut).map(({ rect }) => rect),
     ...screen.elements
       .filter(
         (element) =>

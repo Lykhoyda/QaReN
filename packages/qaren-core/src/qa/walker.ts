@@ -148,10 +148,12 @@ import {
   scrollUntilStartBand,
   type CoveredBy,
   type GroundProof,
+  type ScrollBandReceipt,
   scrollUntilDirection,
   horizontalScrollOwner,
   horizontalPlacement,
   horizontalScrollBand,
+  horizontalStartBand,
   sameScrollOwner,
   targetEvidence,
   aggregateTargetVisible,
@@ -2276,6 +2278,55 @@ async function walkBlockScoped(
       if (read === 'hittable') {
         groundProofs.set(item.line, { status: 'proven', ref: witness.ref, kind: witness.kind });
         return band;
+      }
+      if (read === 'not-hittable') notHittable += 1;
+    }
+    return settle(
+      notHittable
+        ? { status: 'witness-not-hittable', count: notHittable }
+        : { status: 'witness-unavailable' },
+    );
+  };
+  // A sideways list read as covered may be covered only by plain layers, as proveGround reads them for
+  // a press: an iOS screen container can be captured beside its list, empty and over it. The list is
+  // free of them when one named element of it, inside the band without them, reads natively hittable
+  // now. Its own presence read proves those layers empty; every read that proves nothing keeps the
+  // covered miss. The next observation is returned either way.
+  const sidewaysGround = async (
+    item: Extract<Item, { kind: 'scroll' }>,
+    deadline: number,
+    ownerOf: (screen: Screen) => Element | string,
+  ): Promise<{ observation: Observation; owner?: Element; band?: ScrollBandReceipt }> => {
+    const observation = await captureOnce(item, true, false, 'resolve', deadline);
+    const screen = observation.screen;
+    const settle = (proof: GroundProof) => {
+      groundProofs.set(item.line, proof);
+      return { observation };
+    };
+    const owner = ownerOf(screen);
+    if (typeof owner === 'string' || screen.keyboardVisible !== false) return { observation };
+    const start = horizontalStartBand(owner, screen);
+    if (!start) return settle({ status: 'band-too-small' });
+    const plain = plainLayersOn(owner, start, screen);
+    if (!plain.length) return { observation };
+    const leaveOut = new Set(plain);
+    const band = horizontalScrollBand(owner, screen, leaveOut);
+    if (!band.band || band.status === 'too-small' || scrollBandTooSmall(band.band, 'horizontal'))
+      return settle({ status: 'band-too-small' });
+    const foreign = foreignViewOnBand(owner, band.band, screen, leaveOut);
+    const frame = foreign && elementFrame(foreign);
+    if (foreign && frame)
+      return settle({ status: 'solid-view', ref: foreign.ref, kind: foreign.kind, frame });
+    const witnesses = groundWitnesses(owner, band.band, screen);
+    if (!witnesses.length) return settle({ status: 'no-witness' });
+    let notHittable = 0;
+    for (const witness of witnesses) {
+      // A read that would outlive the observation never starts.
+      if (observationDeadline(observation.timing) - deps.now() < WITNESS_READ_RESERVE_MS) break;
+      const read = (await readHitWithReason(item, observation, witness)).result;
+      if (read === 'hittable') {
+        groundProofs.set(item.line, { status: 'proven', ref: witness.ref, kind: witness.kind });
+        return { observation, owner, band };
       }
       if (read === 'not-hittable') notHittable += 1;
     }
@@ -5701,6 +5752,30 @@ async function walkBlockScoped(
             if (navigation)
               throw new ResolutionError({ refuse: 'SCROLL_NAVIGATED', reason: navigation });
           });
+          // A target placed in this step's list that capture order alone reads as covered, as by an
+          // empty iOS screen container listed after the list, is reached when its own live hit read
+          // says so; every other read keeps it unreached.
+          const reachedLive = async (
+            observation: Observation,
+            direction: 'left' | 'right',
+          ): Promise<boolean> => {
+            if (deps.platform !== 'ios' || !deps.hitProbe) return false;
+            const screen = observation.screen;
+            const row = ownerNow(screen);
+            const matches = exactIdentities(screen, item.until!, 'scroll');
+            if (typeof row === 'string' || matches.length !== 1) return false;
+            const { element } = matches[0];
+            if (
+              element.offscreen ||
+              !ancestorsOf(element).includes(row) ||
+              horizontalPlacement(item.until!, screen, row, direction)?.placed !== true ||
+              !scrollTargetCovered(element, screen, observation.overlayHits)
+            )
+              return false;
+            return (
+              (await readHitWithReason(item, observation, element, deadline)).result === 'hittable'
+            );
+          };
           let replayMiss: ResolutionError | undefined;
           let unsure = false;
           const visible = async (s: Observation, initial?: ScreenDecision): Promise<boolean> => {
@@ -5724,6 +5799,15 @@ async function walkBlockScoped(
             observation = observed.observation;
             unsure = observed.unsure === true;
             targetPending = !observed.found;
+            if (
+              !observed.found &&
+              sideways &&
+              !unsure &&
+              (await reachedLive(observation, sideways))
+            ) {
+              targetPending = false;
+              return true;
+            }
             // Sideways, a found target must also have its centre in the visible part of the list this
             // step drags, so the next line acts on it. One already in view outside every sideways
             // list has nothing to place; in another list, or more than one, it has not been reached.
@@ -5776,19 +5860,31 @@ async function walkBlockScoped(
             );
           };
           while (!found && attempts < SCROLL_ATTEMPTS && deps.now() < deadline) {
-            const beforeSignature = screenSignature(observation.screen);
             if (observation.screen.front === 'dialog') throw dialogInFront(item.until.phrase);
             let send: (context: QaDispatchContext) => Promise<ActResult>;
             let row: Element | undefined;
             if (sideways) {
-              const current = ownerNow(observation.screen);
+              let current: ReturnType<typeof ownerNow> = ownerNow(observation.screen);
               if (typeof current === 'string')
                 return unreached(
                   `TARGET_NOT_FOUND: "${item.until.phrase}" ${SIDEWAYS_MISS[current]}; ${sentSoFar(attempts, motion)}`,
                 );
-              row = current;
               owner ??= current;
-              const band = horizontalScrollBand(current, observation.screen);
+              let band = horizontalScrollBand(current, observation.screen);
+              if (
+                deps.platform === 'ios' &&
+                deps.hitProbe &&
+                band.status === 'overlay-cut' &&
+                (!band.band || scrollBandTooSmall(band.band, 'horizontal'))
+              ) {
+                const ground = await sidewaysGround(item, deadline, ownerNow);
+                observation = ground.observation;
+                if (ground.owner && ground.band) {
+                  current = ground.owner;
+                  band = ground.band;
+                }
+              }
+              row = current;
               scrollBands.set(item.line, band);
               if (
                 !band.band ||
@@ -5825,6 +5921,7 @@ async function walkBlockScoped(
                 );
               beforeScroll = { screen, container };
             }
+            const beforeSignature = screenSignature(observation.screen);
             const before = observation.screen;
             let act: ActResult;
             try {
