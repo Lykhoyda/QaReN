@@ -8,6 +8,7 @@ import { fillText } from './inputs.js';
 import type { Check, Step, Target } from './plan.js';
 import type { Selector } from './ledger.js';
 import type { FieldCover, FieldView } from './field-presence.js';
+import type { BlockPlatform } from './blocks.js';
 import { hostPath } from './host-association.js';
 import {
   type Element,
@@ -2151,17 +2152,34 @@ export function wrapperPresence(
 
 const CONTROL_KINDS: ReadonlySet<Element['kind']> = new Set(['input', 'button', 'switch', 'link']);
 
-export function fieldView(screen: Screen, testID: string): FieldView {
+// On iOS a lone React-only carrier is replaced by the native wrapper a presence Wait counts for it
+// (wrapperPresence), so the two lines agree on the same screen; Android never has that wrapper rule.
+export function fieldView(screen: Screen, testID: string, platform?: BlockPlatform): FieldView {
+  const identities = idIdentities(testID, screen);
+  const wrapper =
+    platform === 'ios' && identities.length === 1 && identities[0].tag === 'react-only'
+      ? wrapperPresence({ quoted: testID, phrase: testID }, screen)
+      : undefined;
   return {
     front: screen.front,
     native: screen.captureCoverage?.native ?? screen.coverage?.native ?? 'unknown',
     react: screen.coverage?.react ?? 'unknown',
-    carriers: idIdentities(testID, screen).map(({ element }) => {
+    carriers: (wrapper ? [{ element: wrapper }] : identities).map(({ element }) => {
       const native = !element.ref.startsWith('react:');
       const kind = element.nativeKind ?? element.kind;
       let cover: FieldCover = 'none';
       if (native && behindAppAlert(element, screen)) cover = 'overlay';
       else if (native) centreCovered(element, screen, (facts) => (cover = facts.branch));
+      if (wrapper)
+        // fillHostInside proved the wrapper's own React view holds exactly this one fill-capable input.
+        return {
+          origin: 'wrapper',
+          kind,
+          control: 'yes',
+          offscreen: element.offscreen,
+          hiddenInPlace: false,
+          cover,
+        };
       return {
         origin: native ? 'native' : 'react-only',
         kind,

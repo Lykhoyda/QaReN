@@ -154,7 +154,9 @@ There is no `no longer` form or heading-level declaration.
 `Expect field "testID" on screen` is a check, not a declaration. It passes when QaReN
 finds one native control with that exact testID on screen and not covered. A native
 input, button, switch or link qualifies, as does a native element with its own React
-press or fill handler, or a plain view with a React control role. With a complete
+press or fill handler, or a plain view with a React control role. On iOS, a field
+seen only in React counts through its one native wrapper on the same terms as a Wait
+on its testID. With a complete
 React read, a testID on static text or a plain wrapper without control evidence
 reports `not-control`. No matching ID at the deadline with complete reads yields
 `FIELD_ABSENT`; a gap in proof yields `FIELD_PRESENCE_UNSURE` with the reason.

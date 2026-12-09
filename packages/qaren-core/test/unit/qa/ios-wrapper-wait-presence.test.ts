@@ -12,8 +12,10 @@ import type {
   ReactHostObservation,
   Screen,
 } from '../../../dist/qa/screen.js';
-import { wrapperPresence } from '../../../dist/qa/resolve.js';
+import { fieldPresence } from '../../../dist/qa/field-presence.js';
+import { fieldView, wrapperPresence } from '../../../dist/qa/resolve.js';
 import { WRAPPER_PRESENT_REASON, runPlan } from '../../../dist/qa/walker.js';
+import { guardFieldText } from './field-fixtures.ts';
 import { scriptedJudge, walker } from './judgment-fixtures.ts';
 
 const ID = 'custom-pressable';
@@ -177,3 +179,51 @@ test('the wrapper itself is present by its own id on the ordinary path', async (
   assert.deepEqual(row?.selector, { id: WRAP });
   assert.notEqual(row?.reason, WRAPPER_PRESENT_REASON);
 });
+
+// QA at the pull request head on a complex app: a Wait on a form field's own testID passed through its
+// one native wrapper while `Expect field` on the same testID reported the react-only gap. The field
+// assertion counts the same wrapper evidence, on the same terms, and still reads no text member.
+const FIELD = `## QA\n\n### Wrapped field\n\n1. Expect field "${ID}" on screen\n`;
+
+test('Expect field counts the field inside its one pressable wrapper as Wait does, without reading text', () => {
+  const screen = guardFieldText(capture(), (key) => {
+    throw new Error(`value-bearing ${key} read by the field projection`);
+  });
+  assert.deepEqual(fieldPresence(fieldView(screen, ID, 'ios')), {
+    verdict: 'present',
+    via: 'wrapper',
+  });
+  assert.deepEqual(fieldPresence(fieldView(screen, ID, 'android')), {
+    verdict: 'unsure',
+    gap: 'react-only',
+  });
+});
+
+test('an iOS Expect field line passes on the wrapper with the fixed wrapper reason and no selector', async () => {
+  const { result, rows, actions } = await waitRun(capture(), FIELD);
+  assert.equal(result.verdict, 'PASS', JSON.stringify(result.failure));
+  const row = rows.find((r) => r.kind === 'step' && r.outcome === 'pass');
+  assert.equal(row?.reason, WRAPPER_PRESENT_REASON);
+  assert.equal(row?.selector, undefined);
+  assert.deepEqual(actions, []);
+});
+
+test('an Android Expect field line never resolves through the wrapper', async () => {
+  const { result } = await waitRun(capture(), FIELD, 'android');
+  assert.equal(result.verdict, 'FAIL');
+  assert.match(result.failure?.seen ?? '', /^FIELD_PRESENCE_UNSURE: react-only;/);
+});
+
+for (const [name, shape] of [
+  ['the wrapper holds a second input', { entryInputs: [1, 2], hosts: [OTHER_INPUT] }],
+  ['two wrappers carry the wrapper id', { secondWrapper: true }],
+  ['React saw only part of the screen', { reactComplete: false }],
+  ['the wrapper lies below the window', { wrapperY: 900 }],
+] as Array<[string, Shape]>) {
+  test(`Expect field keeps the react-only gap when ${name}`, () => {
+    assert.deepEqual(fieldPresence(fieldView(capture(shape), ID, 'ios')), {
+      verdict: 'unsure',
+      gap: 'react-only',
+    });
+  });
+}

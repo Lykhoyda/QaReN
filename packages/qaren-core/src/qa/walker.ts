@@ -1350,7 +1350,11 @@ async function walkBlockScoped(
   };
   // Keep the run's privacy observation intact; only fixed presence facts cross into the assertion.
   const readField = async (testID: string, until: number): Promise<FieldView> =>
-    fieldView((await captureOnce(undefined, false, false, 'resolve', until)).screen, testID);
+    fieldView(
+      (await captureOnce(undefined, false, false, 'resolve', until)).screen,
+      testID,
+      deps.platform,
+    );
   // The one bounded platform-presence recapture for cover evidence an ordinary capture cannot carry;
   // a late or incomplete read returns nothing, so the cover stays unproven rather than refusing.
   const presenceRecapture = async (
@@ -4958,9 +4962,14 @@ async function walkBlockScoped(
             const view = await readField(item.target.quoted!, until);
             reads++;
             last = view;
-            if (fieldPresence(view).verdict === 'present') {
+            const verdict = fieldPresence(view);
+            if (verdict.verdict === 'present') {
               if (started > 1) implicitWaitMs = deps.now() - itemStartedAt;
-              emit({ ...base(item, 1), outcome: 'pass' });
+              emit({
+                ...base(item, 1),
+                outcome: 'pass',
+                ...(verdict.via === 'wrapper' ? { reason: WRAPPER_PRESENT_REASON } : {}),
+              });
               continue items;
             }
           } catch (error) {

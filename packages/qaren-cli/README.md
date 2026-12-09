@@ -4745,7 +4745,11 @@ evidence; a non-editable iOS text view qualifies by its input type.
 
 QaReN polls every 500 ms with a 15 s allowance. It passes on the first read that
 proves the control is on screen and clear. A supported Android text input hidden in
-place counts under the same geometry rule as a quoted presence Wait. Absence and
+place counts under the same geometry rule as a quoted presence Wait. On iOS, a
+field seen only in React inside its one native wrapper counts present through that
+wrapper on exactly the terms of a quoted presence Wait's wrapper rule (see
+[plan checks and screen evidence](#plan-checks-and-screen-evidence)). The passing
+row carries the same fixed wrapper reason and no selector. Absence and
 inconclusive evidence are reported only when the allowance ends. The report names
 the outcome and, where a plan edit applies, gives a suggestion:
 
@@ -4756,7 +4760,7 @@ the outcome and, where a plan edit applies, gives a suggestion:
 | `front` | The app is not in front | Answer or close a system dialog first; for other front surfaces add a Wait or Tap before the field line |
 | `capture` | No complete native read proves presence or absence | No plan edit applies |
 | `ambiguous` | More than one identity carries the testID | Give the control a unique testID |
-| `react-only` | The testID appears only in React, not on a native control | If the field sits inside a native wrapper with its own testID, quote that testID to assert the wrapper is present. Otherwise, no plan edit applies |
+| `react-only` | The testID appears only in React, not on a native control, and no single iOS native wrapper stands for it | If the field sits inside a native wrapper with its own testID, quote that testID to assert the wrapper is present. Otherwise, no plan edit applies |
 | `not-control` | A carrier exists, but QaReN found no proof it is a control | Quote the control's own testID |
 | `offscreen`, `under-keyboard` or `covered` | The control is outside the viewport, behind the keyboard, behind the app's own iOS alert or covered by another view | Bring it into view with a prior step |
 | `react-coverage` without `kind=` | No carrier was found and the React read was not complete | No plan edit applies |
