@@ -86,7 +86,7 @@ export interface LedgerRow {
   implicitWaitMs?: number;
   // What interruption recovery decided for this step; value-free.
   interruption?: InterruptionReceipt;
-  // Same-label wrappers counted as the control they wrap.
+  // Same-label matches counted as the innermost same-label control inside them.
   collapsed?: CollapsedCandidate[];
   // Same-label candidates set aside on proof before the target was chosen or refused.
   candidateExclusions?: CandidateExclusion[];

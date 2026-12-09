@@ -161,6 +161,44 @@ function resolvesToInner(result: ReturnType<typeof prepareTarget>, outer = '@e2'
   );
 }
 
+// A plain view is no control: it collapses only as a wrapper proven handlerless and holding nothing but the chain.
+const plainWrapper = (): Spec[] =>
+  recorded().map((spec, i) => (i === 0 ? { ...spec, type: 'Other' } : spec));
+
+test('a plain wrapper proven handlerless and holding only the inner control collapses into it', async () => {
+  const screen = await capture(plainWrapper());
+  assert.notEqual(screen.elements.find((e) => e.ref === '@e2')?.semantic?.press, 'supported');
+  resolvesToInner(prepareTarget(tap(), screen));
+});
+
+test('a plain wrapper holding other content, or without React host evidence, stays ambiguous', async () => {
+  const caption: Spec = {
+    type: 'StaticText',
+    label: 'Done',
+    rect: { x: 225, y: 70, width: 60, height: 40 },
+    parent: 0,
+  };
+  for (const screen of [
+    await capture([...plainWrapper(), caption]),
+    await capture(plainWrapper(), false),
+  ]) {
+    const result = prepareTarget(tap(), screen);
+    assert.match(ambiguous(result), /nested inside candidate 1/);
+    assert.ok('refuse' in result && !result.collapsed, JSON.stringify(result));
+  }
+});
+
+test('a plain view whose React host handles presses is a control and collapses into the inner one', async () => {
+  resolvesToInner(
+    prepareTarget(
+      tap(),
+      await capture(
+        plainWrapper().map((spec, i) => (i === 0 ? { ...spec, host: { press: true } } : spec)),
+      ),
+    ),
+  );
+});
+
 test('the no-id pair resolves to the inner control', async () => {
   resolvesToInner(prepareTarget(tap(), await capture(recorded(false, null))));
 });
