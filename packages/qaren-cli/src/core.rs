@@ -1308,28 +1308,26 @@ pub struct WalkProgress {
     pub steps_passed: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_passed_line: Option<u64>,
-    pub refused_line: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused_line: Option<u64>,
     pub refused_line_sent: bool,
 }
 
 impl WalkProgress {
     pub fn sentence(&self) -> String {
         let changed = "the app may no longer be in the state the plan started from.";
-        let sent = format!(
-            "line {} had already sent its action to the app",
-            self.refused_line
-        );
-        match (self.last_passed_line, self.refused_line_sent) {
-            (Some(last), true) => format!(
-                "Before this refusal the walk passed {}, the last at line {last}, and {sent}; {changed}",
+        let sent = self
+            .refused_line
+            .filter(|_| self.refused_line_sent)
+            .map(|line| format!("line {line} had already sent its action to the app"));
+        let passed = self.last_passed_line.map(|last| {
+            format!(
+                "the walk passed {}, the last at line {last}",
                 steps(self.steps_passed)
-            ),
-            (Some(last), false) => format!(
-                "Before this refusal the walk passed {}, the last at line {last}; {changed}",
-                steps(self.steps_passed)
-            ),
-            (None, _) => format!("Before this refusal {sent}; {changed}"),
-        }
+            )
+        });
+        let clauses: Vec<String> = [passed, sent].into_iter().flatten().collect();
+        format!("Before this refusal {}; {changed}", clauses.join(", and "))
     }
 }
 
@@ -1343,30 +1341,38 @@ fn steps(count: u64) -> String {
 
 impl Ledger {
     // Only a refusal says how far the walk got: a failed step's own row already names where it stopped.
+    // Only the plan's own blocks count; a login block's or an interruption dismissal's rows carry
+    // their own block key and line numbers, which are not the plan's lines.
     pub fn walk_progress(&self) -> Option<WalkProgress> {
         if self.verdict != "REFUSED" {
             return None;
         }
         let mut passed: Vec<(&str, u64)> = Vec::new();
         let mut last_passed_line = None;
-        for row in self
-            .steps
-            .iter()
-            .filter(|row| row.line != 0 && row.outcome == "pass")
-        {
+        for row in self.steps.iter().filter(|row| {
+            row.line != 0
+                && row.outcome == "pass"
+                && self.blocks.iter().any(|block| block.key == row.block)
+        }) {
             last_passed_line = Some(row.line);
             if !passed.contains(&(row.block.as_str(), row.line)) {
                 passed.push((row.block.as_str(), row.line));
             }
         }
-        if passed.is_empty() && !self.refused_line_sent {
+        let refused_line = self
+            .failure
+            .as_ref()
+            .map(|failure| failure.step)
+            .filter(|line| *line != 0);
+        let refused_line_sent = self.refused_line_sent && refused_line.is_some();
+        if passed.is_empty() && !refused_line_sent {
             return None;
         }
         Some(WalkProgress {
             steps_passed: passed.len() as u64,
             last_passed_line,
-            refused_line: self.failure.as_ref().map_or(0, |failure| failure.step),
-            refused_line_sent: self.refused_line_sent,
+            refused_line,
+            refused_line_sent,
         })
     }
 

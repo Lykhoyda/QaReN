@@ -2586,8 +2586,10 @@ newest admitted observation, including captures taken during step recovery;
 the failed judgment's reason retains its original screen evidence.
 A refused walk that passed a step, or whose refused line had already sent an
 action to the app (the ledger's `refusedLineSent`), says how far it got: the
-receipt's `failure.progress` carries `steps_passed` (distinct passed plan lines),
-`last_passed_line`, `refused_line` and `refused_line_sent`, and the same
+receipt's `failure.progress` carries `steps_passed` (distinct passed lines of the
+plan's own blocks; a login block's or an interruption dismissal's rows do not
+count), `last_passed_line`, `refused_line` (absent when the walk refused no line,
+as for a refusal after the walk) and `refused_line_sent`, and the same
 sentence ends `failure.detail` and follows the step in `report.md`'s Failure
 section, saying that the app may no longer be in the state the plan started
 from. A refusal before anything ran on the app carries neither.
@@ -3429,7 +3431,9 @@ counts against the step's own allowance, and `core.log` notes the restart. A run
 answers, stays down or is already over the limit leaves the read's
 `NATIVE_CAPTURE_UNAVAILABLE` refusal standing, a second lost read in the same
 step is not asked again, and a different or missing app process is
-`APP_PROCESS_CHANGED`. Press-guard reads keep their refusal. Paths that return
+`APP_PROCESS_CHANGED`. A `Hide the keyboard` read after its send is asked the
+same way; when the runner does not come back, the line keeps its uncertain
+outcome. Press-guard reads keep their refusal. Paths that return
 without the step catch—pre-dispatch refusals from an iOS live-hit probe that
 reported `unavailable`, a Wait poll cut off by its deadline after the first read,
 and a nested interruption or dev-overlay recovery that fails before authorization—

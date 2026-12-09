@@ -2881,6 +2881,15 @@ fn an_unreadable_candidate_after_the_walk_is_a_verify_refusal_whatever_the_walk_
                 },
                 "{label}"
             );
+            // The walk itself refused no line, so the progress names none.
+            let progress = serde_json::to_value(failure).unwrap()["progress"].clone();
+            if label == "pass" {
+                assert_eq!(progress["steps_passed"], 2);
+                assert!(progress.get("refused_line").is_none(), "{progress}");
+                assert_eq!(progress["refused_line_sent"], false);
+            } else {
+                assert!(progress.is_null(), "{label}: {progress}");
+            }
             assert_eq!(
                 failure.next_action.as_str(),
                 "check that the candidate's volume or path is available again, then re-run; QaReN does not recreate or move the candidate"
@@ -16312,6 +16321,8 @@ fn a_refusal_after_steps_ran_says_how_far_the_walk_got() {
                 {"block":"plan","line":1,"attempt":1,"kind":"step","resolvedBy":"exact","t":10,"outcome":"pass","text":"Open settings"},
                 {"block":"plan","line":2,"attempt":1,"kind":"step","resolvedBy":"exact","t":20,"outcome":"retry","text":"Choose language"},
                 {"block":"plan","line":2,"attempt":2,"kind":"step","resolvedBy":"exact","t":30,"outcome":"pass","text":"Choose language"},
+                {"block":"login","line":1,"attempt":1,"kind":"step","resolvedBy":"exact","t":32,"outcome":"pass","text":"Sign in"},
+                {"block":"@interruption","line":1,"attempt":1,"kind":"step","resolvedBy":"exact","t":34,"outcome":"pass","text":"Close"},
                 {"block":"plan","line":3,"attempt":1,"kind":"step","resolvedBy":"exact","t":40,"outcome":"fail","text":"Native capture is unavailable.","reason":"NATIVE_CAPTURE_UNAVAILABLE"}
             ])
         } else {
@@ -16322,7 +16333,7 @@ fn a_refusal_after_steps_ran_says_how_far_the_walk_got() {
         let mut ledger = serde_json::json!({
             "verdict":"REFUSED", "code":"NATIVE_CAPTURE_UNAVAILABLE",
             "message":"Native capture is unavailable.",
-            "path":"walk", "blocks":[{"key":"native-capture","outcome":"fail","source":"discovered"}],
+            "path":"walk", "blocks":[{"key":"plan","outcome":"fail","source":"discovered"}],
             "steps":steps, "jev":{"calls":0,"medianMs":0}, "llmTurns":0,"escapes":0,"recoveries":0,
             "failure":{"step":3,"seen":"Native capture is unavailable."}
         });
