@@ -9191,6 +9191,103 @@ fn a_contended_ios_build_waits_for_the_holder_then_builds_and_releases_before_in
 }
 
 #[test]
+fn an_ios_build_waiting_on_another_worktree_reuses_the_build_it_published() {
+    let repo = common::temp_repo();
+    let scenario_path = write_scenario(&repo, &ios_scenario_yaml(8791));
+    let source = repo.join("published.app");
+    common::write_ios_app(&source);
+    let mut fp_runner = qaren::exec::MockRunner::new();
+    fp_runner.expect_run("ls-files", CmdOutput::success(""));
+    common::script_xcode(&mut fp_runner);
+    let fingerprint =
+        qaren::fingerprint::compute(&mut fp_runner, &repo, &repo.join("test-app"), "ios")
+            .unwrap()
+            .value;
+    let lock = seed_build_holder(&repo);
+    let store = repo.join(".native-store");
+    let empty = |m: &mut MockRunner| {
+        m.expect_run("ls-files", CmdOutput::success(""));
+        common::script_xcode(m);
+    };
+    let mut mock = MockRunner::new();
+    script_ios_prepare_to_claim(&mut mock, &repo);
+    script_live_idle_holder_polls(&mut mock, 2);
+    common::script_ios_after_publish(
+        &mut mock,
+        CmdOutput::success(""),
+        |m| common::script_proven_install(m, CmdOutput::success("")),
+        common::script_ios_launch,
+    );
+    script_ios_readiness(&mut mock);
+    empty(&mut mock);
+    // The holder publishes this fingerprint's build and releases the lock during the second poll.
+    let published = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let seeded = published.clone();
+    let (released, store_root, fp) = (lock.clone(), store.clone(), fingerprint.clone());
+    let mut polls = 0;
+    mock.observe = Some(Box::new(move |spec| {
+        if spec.label == "ps-groups" {
+            polls += 1;
+            if polls == 2 {
+                *seeded.lock().unwrap() = Some(common::seed_store(
+                    &store_root,
+                    "ios",
+                    &fp,
+                    &source,
+                    qaren::buildplan::ArtifactKind::AppBundle,
+                ));
+                std::fs::remove_dir_all(&released).unwrap();
+            }
+        }
+    }));
+
+    let receipt = prepare(&mut mock, &prepare_args(&scenario_path, false, None));
+
+    assert_eq!(
+        receipt.result,
+        ReceiptResult::Ready,
+        "{:?}",
+        receipt.failure
+    );
+    assert_eq!(mock.remaining(), 0);
+    let artifact = published.lock().unwrap().clone().expect("store seeded");
+    let plan = receipt.build.expect("plan recorded");
+    assert_eq!(
+        plan.decision,
+        qaren::buildplan::BuildDecision::Reuse,
+        "{}",
+        plan.reason
+    );
+    assert_eq!(plan.fingerprint, fingerprint);
+    assert_eq!(plan.artifact.as_ref(), Some(&artifact));
+    assert!(
+        plan.evidence
+            .iter()
+            .any(|e| e.contains("published after this run planned to build it")),
+        "{:?}",
+        plan.evidence
+    );
+    assert!(!mock
+        .calls
+        .iter()
+        .any(|call| call.args.iter().any(|arg| arg == "--no-bundler")));
+    let install = mock
+        .calls
+        .iter()
+        .find(|call| call.label == "simctl-install")
+        .unwrap();
+    assert_eq!(install.args[3], artifact.path.to_string_lossy());
+    assert_eq!(receipt.build_lock.expect("the wait is recorded").waited_s, 2);
+    assert!(!lock.exists());
+    let record = RunRecord::load(&repo, &receipt.run_id).unwrap();
+    assert!(record.resources.build_lock.is_none());
+    assert!(record.resources.build_slot.is_none());
+    assert!(!RunRecord::run_dir(&repo, &receipt.run_id)
+        .join("ios-build")
+        .exists());
+}
+
+#[test]
 fn ios_prepare_regenerates_when_provenance_is_withdrawn_during_the_build_lock_wait() {
     let repo = common::temp_repo();
     let scenario = write_scenario(&repo, &ios_scenario_yaml(8791));

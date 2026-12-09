@@ -977,6 +977,123 @@ fn an_ios_check_refuses_contention_when_its_slot_wait_expires() {
 }
 
 #[test]
+fn an_ios_check_reuses_the_build_another_worktree_published_while_it_waited() {
+    use qaren::buildplan::BuildDecision;
+    let (repo, app) = app_repo();
+    let req = request(&repo, &app, 30);
+    let source = repo.join("published.app");
+    common::write_ios_app(&source);
+    let mut fp_runner = qaren::exec::MockRunner::new();
+    fp_runner.expect_run("ls-files", CmdOutput::success(""));
+    common::script_xcode(&mut fp_runner);
+    let fingerprint = qaren::fingerprint::compute(&mut fp_runner, &repo, &app, "ios")
+        .unwrap()
+        .value;
+    let holder = qaren::buildplan::LockHolder {
+        holder: "foreign-build-token".into(),
+        run_id: "check-foreign".into(),
+        identity: Some(qaren::runrecord::PidIdentity {
+            pid: 4242,
+            started_at: LSTART.into(),
+            command: qaren::redact::OutputText::from_output("qaren check"),
+        }),
+        at: qaren::timefmt::iso8601_utc(1_770_000_000_000),
+        home: None,
+        qaren_home: Some(repo.join("foreign")),
+        group: Some(777),
+    };
+    let platform_lock = req.lock_root.join("native-build-ios");
+    assert!(matches!(
+        qaren::buildplan::claim_lock(
+            &mut qaren::exec::MockRunner::new(),
+            &req.lock_root,
+            "native-build-ios",
+            &holder,
+            qaren::buildplan::LockPolicy::Strict,
+        ),
+        qaren::buildplan::LockOutcome::Claimed { .. }
+    ));
+    let mut mock = MockRunner::new();
+    script_preflight(&mut mock, &repo);
+    common::script_ios_deps(&mut mock);
+    script_non_dev_probe(&mut mock);
+    mock.expect_run("ls-files", CmdOutput::success(""));
+    script_clean_build_plan(&mut mock);
+    for _ in 0..2 {
+        mock.expect_run("ps -p 4242 -o lstart=", CmdOutput::success(LSTART));
+        mock.expect_run("ps -p 4242 -o stat=", CmdOutput::success("S"));
+        mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+    }
+    script_check_install_and_launch(&mut mock);
+    script_ready_recheck(&mut mock, "");
+    script_drift_status(&mut mock);
+    script_host_probe(&mut mock, UDID, hosts_absent());
+    mock.expect_spawn_piped("walk.js", 9000, &pass_stdout(), Some(0));
+    script_core_identity(&mut mock);
+    script_teardown(&mut mock);
+    // The holder publishes this fingerprint's build and releases its lock during the second poll.
+    let published = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let seeded = published.clone();
+    let (released, store_root, fp) = (
+        platform_lock.clone(),
+        req.native_cache_root.clone(),
+        fingerprint.clone(),
+    );
+    let mut polls = 0;
+    mock.observe = Some(Box::new(move |spec| {
+        if spec.label == "ps-groups" {
+            polls += 1;
+            if polls == 2 {
+                *seeded.lock().unwrap() = Some(common::seed_store(
+                    &store_root,
+                    "ios",
+                    &fp,
+                    &source,
+                    qaren::buildplan::ArtifactKind::AppBundle,
+                ));
+                std::fs::remove_dir_all(&released).unwrap();
+            }
+        }
+    }));
+
+    let (receipt, events) = run_with_events(&mut mock, &req);
+
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    assert_eq!(mock.remaining(), 0);
+    let artifact = published.lock().unwrap().clone().expect("store seeded");
+    let plan = receipt.build.unwrap();
+    assert_eq!(plan.decision, BuildDecision::Reuse, "{}", plan.reason);
+    assert_eq!(plan.fingerprint, fingerprint);
+    assert!(
+        plan.evidence
+            .iter()
+            .any(|e| e.contains("published after this run planned to build it")),
+        "{:?}",
+        plan.evidence
+    );
+    let install = mock
+        .calls
+        .iter()
+        .find(|c| c.label == "simctl-install")
+        .unwrap();
+    assert_eq!(install.args[3], artifact.path.to_string_lossy());
+    assert!(!mock
+        .calls
+        .iter()
+        .any(|call| call.args.iter().any(|arg| arg == "--no-bundler")));
+    let trail = stage_trail(&events);
+    assert!(trail.contains(&"build_decision passed reuse".into()), "{trail:?}");
+    assert!(trail.contains(&"native_build skipped".into()), "{trail:?}");
+    assert!(!platform_lock.exists());
+    assert!(!req.lock_root.join("native-build-slot").exists());
+    let record = RunRecord::load(&req.runs_root, &run_id()).unwrap();
+    assert!(record.resources.build_lock.is_none());
+    assert!(!RunRecord::run_dir(&req.runs_root, &run_id())
+        .join("ios-build")
+        .exists());
+}
+
+#[test]
 fn a_check_whose_candidate_moves_during_the_build_never_publishes_and_releases_the_lock() {
     let (repo, app) = app_repo();
     let req = request(&repo, &app, 30);

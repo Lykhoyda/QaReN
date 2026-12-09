@@ -2501,21 +2501,7 @@ pub(crate) fn plan_build(ctx: &mut Ctx) -> Result<BuildPlan, Failure> {
         &mut ctx.notes,
     )?;
     ctx.native_store_entry = if store.is_some() && platform == "ios" {
-        let root = buildplan::open_native_store_root(&ctx.native_cache_root, false)
-            .map_err(cache_root_failure)?
-            .ok_or_else(|| cache_root_failure("native cache root: unavailable".into()))?;
-        let dir = buildplan::store_dir(
-            &ctx.native_cache_root,
-            platform,
-            &ctx.record.candidate.app_id,
-            &fp.value,
-        );
-        root.entry(
-            dir.strip_prefix(&ctx.native_cache_root)
-                .expect("store child"),
-            false,
-        )
-        .map_err(cache_root_failure)?
+        ios_store_entry(ctx, &fp)?
     } else {
         None
     };
@@ -2526,6 +2512,72 @@ pub(crate) fn plan_build(ctx: &mut Ctx) -> Result<BuildPlan, Failure> {
     }
     ctx.plan_fingerprint = Some(fp);
     Ok(plan)
+}
+
+fn ios_store_entry(
+    ctx: &Ctx,
+    fp: &NativeFingerprint,
+) -> Result<Option<buildplan::NativeStoreEntry>, Failure> {
+    let root = buildplan::open_native_store_root(&ctx.native_cache_root, false)
+        .map_err(cache_root_failure)?
+        .ok_or_else(|| cache_root_failure("native cache root: unavailable".into()))?;
+    let dir = buildplan::store_dir(
+        &ctx.native_cache_root,
+        "ios",
+        &ctx.record.candidate.app_id,
+        &fp.value,
+    );
+    root.entry(
+        dir.strip_prefix(&ctx.native_cache_root)
+            .expect("store child"),
+        false,
+    )
+    .map_err(cache_root_failure)
+}
+
+// Another worktree may publish this fingerprint's build while this run waits for host memory or
+// the native-build lock, so a run that planned to build reads the store again before compiling.
+fn store_reuse_after_wait(ctx: &mut Ctx, plan: &BuildPlan) -> Result<Option<BuildPlan>, Failure> {
+    if plan.decision == BuildDecision::Reuse {
+        return Ok(None);
+    }
+    let fp = ctx.plan_fingerprint.clone().expect("fingerprint planned");
+    let platform = platform_dir(ctx.record.scenario.platform);
+    let repo_root = ctx.record.candidate.repo_root.clone();
+    let app_id = ctx.record.candidate.app_id.clone();
+    let state = buildplan::load_state(&repo_root, platform, &app_id);
+    let store = cached_artifact(
+        &ctx.native_cache_root,
+        platform,
+        &app_id,
+        &fp,
+        &state,
+        &mut ctx.notes,
+    )?;
+    if !matches!(store, Some((_, ArtifactStatus::Verified))) {
+        return Ok(None);
+    }
+    let mut reuse = buildplan::decide(&build_decision_inputs(ctx, &fp), &state, store);
+    if reuse.decision != BuildDecision::Reuse {
+        return Ok(None);
+    }
+    let Some(entry) = ios_store_entry(ctx, &fp)? else {
+        return Ok(None);
+    };
+    ctx.native_store_entry = Some(entry);
+    reuse
+        .evidence
+        .push(crate::redact::OutputText::from_output(
+            "the stored build of this fingerprint was published after this run planned to build it",
+        ));
+    ctx.record.build = Some(reuse.clone());
+    ctx.save()?;
+    if ctx.verb != "prepare" {
+        crate::events::stage("build_decision", StageState::Passed, Some("reuse"), None);
+    }
+    crate::events::stage("prebuild", StageState::Skipped, None, None);
+    crate::events::stage("native_build", StageState::Skipped, None, None);
+    Ok(Some(reuse))
 }
 
 fn build_decision_inputs<'a>(
@@ -6037,6 +6089,10 @@ pub(crate) fn build_ios_locked(
     lock_root: &Path,
 ) -> Result<BuildPlan, Failure> {
     claim_build_lock(ctx, lock_root)?;
+    if let Some(reuse) = store_reuse_after_wait(ctx, plan)? {
+        release_ios_build_lock(ctx)?;
+        return Ok(reuse);
+    }
     let result = with_build_window(ctx, |ctx| {
         ensure_build_budget(ctx)?;
         let refreshed = revalidate_generated_dir_plan(ctx)?;

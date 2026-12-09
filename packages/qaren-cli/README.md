@@ -7542,7 +7542,12 @@ generated-directory provenance.
    fingerprint whose content hash verifies against its record, its kind matches
    the platform, and `dev_client_scheme` is configured. Missing, invalid or
    other-worktree state does not block reuse and appears in the evidence, as
-   does `artifact from machine store <path>`. On Android, QaReN uses the state
+   does `artifact from machine store <path>`. An iOS run that planned a build
+   reads the store again once it holds the native-build lock, after any wait
+   for memory or for another run's build: when that run published a verified
+   build of the same fingerprint in the meantime, this run reuses it instead,
+   releases the lock without compiling, and its evidence says the build was
+   published after it planned to build. On Android, QaReN uses the state
    for this worktree and app, or, when the state file is missing, the newest
    record beside an APK of this exact fingerprint, app and worktree. Recovery
    is in memory only and never restores generated-directory provenance. Android
