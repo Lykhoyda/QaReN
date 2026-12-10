@@ -18,6 +18,7 @@ import {
   elementViewport,
   isWindow,
   nativeTypeOf,
+  reportedNotVisibleToUser,
 } from './screen.js';
 import { clip } from './native-presence.js';
 import { type PixelCrop, blankCrop, drawPixelChange } from './tap-pixels.js';
@@ -332,12 +333,22 @@ export function reproveSurface(screen: Screen, key: SurfaceKey): Reproof {
   return { kind: 'same', surface, frame: elementFrame(surface)! };
 }
 
-// The surface's own state: its label and value, and its native descendants and anything drawn
-// strictly inside its frame, read only where they meet `region`. A change here after strokes is the
-// pad answering them. Same-label elements drawn independently of the pad are never its state, even
-// inside its frame: they move on their own, and the blocker and picture checks judge them. Frames
-// are not part of the state, and `region` replaces each read's own offscreen flag, so a scroll that
-// hides or shows part of the pad changes nothing when both reads are judged in the same region.
+// Shown to the user: a frame of some size whose part within its own clip (a scroll view inside the
+// pad included) meets `region`, and not reported hidden by Android for a reason other than the
+// keyboard over it.
+const shownIn = (e: Element, rect: Rect, region: Rect): boolean => {
+  if (reportedNotVisibleToUser(e) && e.offscreen) return false;
+  const part = clip(clip(rect, elementViewport(e)), region);
+  return part.width > 0 && part.height > 0;
+};
+
+// The surface's own state: its label and value, and those of its native descendants and of anything
+// drawn strictly inside its frame that the read shows inside `region`. A change here after strokes
+// is the pad answering them. Same-label elements drawn independently of the pad are never its
+// state, even inside its frame: they move on their own, and the blocker and picture checks judge
+// them. Frames are not part of the state, and `region` replaces each read's own offscreen flag, so a
+// scroll that hides or shows part of the pad changes nothing when both reads are judged in the same
+// region.
 function surfaceState(
   screen: Screen,
   surface: Element,
@@ -351,10 +362,9 @@ function surfaceState(
   const inside = screen.elements.filter((e) => {
     if (e === surface || e.ref.startsWith('react:') || prompts.includes(e)) return false;
     const rect = elementFrame(e);
-    if (ancestorsOf(e).includes(surface)) return !rect || intersects(rect, region);
+    if (!rect || !shownIn(e, rect, region)) return false;
+    if (ancestorsOf(e).includes(surface)) return true;
     return (
-      !!rect &&
-      intersects(rect, region) &&
       !ancestorsOf(surface).includes(e) &&
       rect.x >= frame.x &&
       rect.y >= frame.y &&

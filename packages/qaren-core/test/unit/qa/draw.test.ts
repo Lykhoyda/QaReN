@@ -316,6 +316,50 @@ test('a scroll view hiding only a hint of the pad is no proof while the strokes 
   }
 });
 
+test('a child the pad does not show is no proof; a shown one appearing late still is', async () => {
+  // The pad (index 2) holds its own scroll view (index 3) over its top 60 points. A child mounting
+  // inside that scroll view below its viewport, or one Android reports not visible to the user,
+  // shows nothing; neither does a frame of no size. No ink appears in any run.
+  const inner = { type: 'ScrollView', rect: { ...PAD, height: 60 }, depth: 3, parentIndex: 2 };
+  const child = (rect: Rect, extra: Partial<ProjectedNode> = {}): ProjectedNode => ({
+    type: 'StaticText',
+    label: 'Signed',
+    rect,
+    hittable: false,
+    depth: 4,
+    parentIndex: 3,
+    ...extra,
+  });
+  const screen = (late: ProjectedNode[]) =>
+    capture([pad(), inner, ...late, prompt(), continueButton]);
+  const unshown = {
+    'below its own scroll view': child({ x: 60, y: 420, width: 120, height: 20 }),
+    'reported not visible': child(
+      { x: 60, y: 350, width: 120, height: 20 },
+      { visibleToUser: false },
+    ),
+    'of no size': child({ x: 60, y: 350, width: 0, height: 0 }),
+  };
+  for (const [name, late] of Object.entries(unshown))
+    for (const from of [3, 9]) {
+      const f = fake((read) => screen(read < from ? [] : [late]));
+      const result = await runDrawLine(f.port);
+      assert.equal(
+        result.kind === 'refuse' && result.code,
+        'DRAW_NOT_REGISTERED',
+        `${name}, read ${from}`,
+      );
+      assert.equal(f.sent.length, 8);
+    }
+
+  const shown = fake((read) =>
+    screen(read < 9 ? [] : [child({ x: 60, y: 350, width: 120, height: 20 })]),
+  );
+  const result = await runDrawLine(shown.port);
+  assert.equal(result.kind === 'pass' && result.proof, 'surface');
+  assert.equal(shown.sent.length, 8);
+});
+
 test('a same-label sibling entering or leaving the pad is not the pad answering', async () => {
   // Leaving: the fixture's prompt slides down across the pad's bottom edge (y=533) and out.
   const out = prompt({ rect: { ...PROMPT, y: 540 } });

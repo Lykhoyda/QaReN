@@ -1029,7 +1029,8 @@ The line passes when ink appears in the area, judged on two stable pictures
 after the strokes, or when the area's native contents changed. Neither counts
 once a scroll view hides part of where the strokes went, and the contents are
 compared only in the part shown at both reads, so a scroll that hides a hint
-is not such a change. Elements carrying the area's quote that are not the
+is not such a change. Only contents shown there count: a child hidden by its
+own scroll view, reported hidden by Android, or of no size is not. Elements carrying the area's quote that are not the
 area's own children, such as a prompt drawn over it or a heading elsewhere,
 are never its contents, wherever they move; a prompt that moved inside the pictured part
 after the strokes leaves the pictures no proof. Its row says
