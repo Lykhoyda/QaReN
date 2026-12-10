@@ -16321,7 +16321,6 @@ fn a_refusal_after_steps_ran_says_how_far_the_walk_got() {
                 {"block":"plan","line":1,"attempt":1,"kind":"step","resolvedBy":"exact","t":10,"outcome":"pass","text":"Open settings"},
                 {"block":"plan","line":2,"attempt":1,"kind":"step","resolvedBy":"exact","t":20,"outcome":"retry","text":"Choose language"},
                 {"block":"plan","line":2,"attempt":2,"kind":"step","resolvedBy":"exact","t":30,"outcome":"pass","text":"Choose language"},
-                {"block":"login","line":1,"attempt":1,"kind":"step","resolvedBy":"exact","t":32,"outcome":"pass","text":"Sign in"},
                 {"block":"@interruption","line":1,"attempt":1,"kind":"step","resolvedBy":"exact","t":34,"outcome":"pass","text":"Close"},
                 {"block":"plan","line":3,"attempt":1,"kind":"step","resolvedBy":"exact","t":40,"outcome":"fail","text":"Native capture is unavailable.","reason":"NATIVE_CAPTURE_UNAVAILABLE"}
             ])
@@ -16333,7 +16332,7 @@ fn a_refusal_after_steps_ran_says_how_far_the_walk_got() {
         let mut ledger = serde_json::json!({
             "verdict":"REFUSED", "code":"NATIVE_CAPTURE_UNAVAILABLE",
             "message":"Native capture is unavailable.",
-            "path":"walk", "blocks":[{"key":"plan","outcome":"fail","source":"discovered"}],
+            "path":"walk", "blocks":[{"key":"native-capture","outcome":"fail","source":"discovered"}],
             "steps":steps, "jev":{"calls":0,"medianMs":0}, "llmTurns":0,"escapes":0,"recoveries":0,
             "failure":{"step":3,"seen":"Native capture is unavailable."}
         });
@@ -16412,9 +16411,11 @@ fn a_cancelled_run_without_block_results_still_says_how_far_the_walk_got() {
     );
     assert_eq!(mock.remaining(), 0);
 
-    // Without block results, the run's login block is left out by name, like an interruption.
-    let mut blockless: qaren::core::Ledger = serde_json::from_value(serde_json::json!({
-        "verdict":"REFUSED", "path":"walk", "blocks":[],
+    // The run's login block is left out by name, like an interruption; a refused block's result
+    // carries the refusal's own key, never the plan block's.
+    let mut nested: qaren::core::Ledger = serde_json::from_value(serde_json::json!({
+        "verdict":"REFUSED", "path":"walk",
+        "blocks":[{"key":"native-capture","outcome":"fail","source":"discovered"}],
         "steps":[
             {"block":"plan","line":4,"attempt":1,"kind":"step","resolvedBy":"exact","t":10,"outcome":"pass","text":"Open settings"},
             {"block":"sign-in","line":1,"attempt":1,"kind":"step","resolvedBy":"exact","t":20,"outcome":"pass","text":"Sign in"},
@@ -16423,9 +16424,9 @@ fn a_cancelled_run_without_block_results_still_says_how_far_the_walk_got() {
         "jev":{"calls":0,"medianMs":0}, "llmTurns":0, "escapes":0, "recoveries":0
     }))
     .unwrap();
-    assert_eq!(blockless.walk_progress().unwrap().steps_passed, 3);
-    blockless.login_block = Some("sign-in".into());
-    let progress = blockless.walk_progress().unwrap();
+    assert_eq!(nested.walk_progress().unwrap().steps_passed, 3);
+    nested.login_block = Some("sign-in".into());
+    let progress = nested.walk_progress().unwrap();
     assert_eq!(
         (progress.steps_passed, progress.last_passed_line),
         (1, Some(4))
