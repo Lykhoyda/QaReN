@@ -464,6 +464,131 @@ test('an XMLHttpRequest reopened while its send is held or failing keeps the new
   ]);
 });
 
+test('an abort during a shaped fetch sends nothing, even after the app reuses its options with a new signal', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', {
+      scope: 'next',
+      count: 2,
+      match: '/fail',
+      action: { kind: 'status', status: 503 },
+    }),
+    rule('a:2', {
+      scope: 'next',
+      match: '/offline',
+      action: { kind: 'network-error' },
+    }),
+    rule('a:3', {
+      scope: 'next',
+      match: '/slow',
+      action: { kind: 'delay', ms: 30 },
+    }),
+  );
+  for (const path of ['/fail', '/offline', '/slow']) {
+    const reused = app.run(
+      `(function () {
+        var first = new AbortController();
+        var init = { method: 'POST', signal: first.signal };
+        var p = fetch('https://api.example${path}', init);
+        init.signal = new AbortController().signal;
+        first.abort();
+        return p;
+      })()`,
+    ) as Promise<unknown>;
+    await assert.rejects(reused, (error: Error) => error.name === 'AbortError');
+  }
+  const request = app.run(
+    `(function () {
+      var c = new AbortController();
+      var p = fetch({ url: 'https://api.example/fail', method: 'POST', signal: c.signal });
+      c.abort();
+      return p;
+    })()`,
+  ) as Promise<unknown>;
+  await assert.rejects(request, (error: Error) => error.name === 'AbortError');
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+});
+
+test('a shaped fetch leaves no listener on a signal the app keeps reusing', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', {
+      scope: 'next',
+      match: '/fail',
+      action: { kind: 'status', status: 503 },
+    }),
+    rule('a:2', {
+      scope: 'next',
+      match: '/slow',
+      action: { kind: 'delay', ms: 10 },
+    }),
+  );
+  app.run(`globalThis.__signal = {
+    aborted: false,
+    listeners: [],
+    addEventListener: function (type, listener) { this.listeners.push(listener); },
+    removeEventListener: function (type, listener) {
+      var at = this.listeners.indexOf(listener);
+      if (at >= 0) this.listeners.splice(at, 1);
+    },
+  }`);
+  const failed = (await app.run(`fetch('https://api.example/fail', { signal: __signal })`)) as {
+    status: number;
+  };
+  assert.equal(failed.status, 503);
+  const slow = (await app.run(`fetch('https://api.example/slow', { signal: __signal })`)) as {
+    status: number;
+  };
+  assert.equal(slow.status, 200);
+  assert.equal(app.run('__signal.listeners.length'), 0);
+});
+
+test('an open the app makes on a request still in flight throws and leaves that request shaped', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', {
+      scope: 'next',
+      match: '/slow',
+      action: { kind: 'delay', ms: 30 },
+    }),
+    rule('a:2', {
+      scope: 'next',
+      match: '/fail',
+      action: { kind: 'status', status: 500 },
+    }),
+  );
+  const held = app.run('new XMLHttpRequest()') as {
+    open(m: string, u: string): void;
+    send(): void;
+  };
+  held.open('POST', 'https://api.example/slow');
+  held.send();
+  assert.throws(() => held.open('POST', 'https://api.example/other'), /already sending/);
+  const failing = app.run('new XMLHttpRequest()') as Record<string, unknown> & {
+    open(m: string, u: string): void;
+    send(): void;
+  };
+  const failed = new Promise<number>((resolve) => {
+    failing.onload = () => resolve(failing.status as number);
+  });
+  failing.open('GET', 'https://api.example/fail');
+  failing.send();
+  assert.throws(() => failing.open('GET', 'https://api.example/other'), /already sending/);
+  const settled = await Promise.race([
+    failed,
+    new Promise<string>((resolve) => setTimeout(() => resolve('never completed'), 60)),
+  ]);
+  assert.equal(settled, 500);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [
+    { method: 'POST', url: 'https://api.example/slow' },
+  ]);
+});
+
 test('a method or URL text that does not match passes the request through untouched', async () => {
   const app = appRuntime();
   arm(
