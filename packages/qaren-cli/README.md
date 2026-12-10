@@ -2822,8 +2822,9 @@ and exit code, and applies the same repeat matching described below.
 newest admitted observation, including captures taken during step recovery;
 the failed judgment's reason retains its original screen evidence.
 A refused walk that passed a step, or whose refused line had already sent an
-action to the app (the ledger's `refusedLineSent`), says how far it got: the
-receipt's `failure.progress` carries `steps_passed` (distinct passed lines of the
+action to the app (the ledger's `refusedLineSent`; an action the runner
+attests it blocked before any input reached the app does not count), says how
+far it got: the receipt's `failure.progress` carries `steps_passed` (distinct passed lines of the
 plan's own blocks; a login block's or an interruption dismissal's rows do not
 count), `last_passed_line`, `refused_line` (absent when the walk refused no line,
 as for a refusal after the walk) and `refused_line_sent`, and the same

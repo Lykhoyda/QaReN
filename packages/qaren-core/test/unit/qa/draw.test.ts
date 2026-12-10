@@ -501,6 +501,7 @@ function walker(
     inks?: boolean;
     press?: { ok: boolean; proven: boolean };
     fill?: Awaited<ReturnType<WalkerDeps['fill']>>;
+    draw?: Awaited<ReturnType<NonNullable<WalkerDeps['draw']>>>;
   } = {},
 ) {
   const actions: string[] = [];
@@ -527,10 +528,12 @@ function walker(
     async dialog() {
       return { ok: true, proven: true };
     },
-    async draw(segment) {
+    async draw(segment, context) {
+      // As the runner clients do: the stroke is authorized before it goes to the device.
+      context.authorize();
       drawn++;
       actions.push(`draw ${segment.x1},${segment.y1} ${segment.x2},${segment.y2}`);
-      return { ok: true, proven: false };
+      return options.draw ?? { ok: true, proven: false };
     },
     async comparisonScreenshot() {
       return png(
@@ -581,6 +584,32 @@ test('walker: a pad that never inks refuses DRAW_NOT_REGISTERED and Continue is 
     w.actions.some((a) => a.startsWith('press')),
     false,
   );
+});
+
+test('walker: a refused Sign says its line sent only when a stroke reached or may have reached the app', async () => {
+  const refusedLineSent = async (draw: Awaited<ReturnType<NonNullable<WalkerDeps['draw']>>>) => {
+    const w = walker({ draw });
+    const report = await runPlan(parsePlan(SIGN_THEN_CONTINUE).blocks!, w.deps);
+    assert.equal(report.verdict, 'REFUSED', JSON.stringify(report.failure));
+    assert.equal(w.actions.filter((a) => a.startsWith('draw')).length, 1);
+    return (report as { refusedLineSent?: true }).refusedLineSent;
+  };
+  // The runner's front guard blocked the first stroke and attests no input reached the app.
+  const blocked = await refusedLineSent({
+    ok: false,
+    proven: false,
+    executed: false,
+    mutation: 'none',
+    error: 'FRONT_CHANGED: another view came in front',
+  });
+  assert.equal(blocked, undefined);
+  const possible = await refusedLineSent({
+    ok: false,
+    proven: false,
+    mutation: 'possible',
+    error: 'the stroke may have been sent',
+  });
+  assert.equal(possible, true);
 });
 
 async function withPrivateInput<T>(deps: WalkerDeps, run: () => Promise<T>): Promise<T> {

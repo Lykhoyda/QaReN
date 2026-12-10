@@ -897,9 +897,12 @@ export interface WalkSequence {
   // Armed by each passed top-level Tap, with its line; the next top-level Tap spends it. startedAt is set only
   // when a replay miss hands the allowance on to the re-walk of the same line, which keeps its deadline.
   tapWait?: { line: number; startedAt?: number };
-  // The top-level item being walked and the dispatch count when it started: a refusal on its line
+  // Authorized dispatches that reached or may have reached the app. One the runner attests sent no
+  // input, such as a stroke its front guard blocked, is not counted.
+  sends?: number;
+  // The top-level item being walked and the send count when it started: a refusal on its line
   // says whether anything, its nested recoveries included, was sent to the app before it.
-  planItem?: { line: number; authorizations: number };
+  planItem?: { line: number; sends: number };
   // A Sign or Draw on line that passed unverified: the next Tap, Fill, Wait or check proves it
   // (proving is that item's line), or the run refuses DRAW_NOT_PROVEN on that item.
   unverifiedDraw?: { line: number; proving?: number; notProven?: string };
@@ -1924,6 +1927,8 @@ async function walkBlockScoped(
     dispatchStarted = deps.timing ? preparedAt : undefined;
     metric('mutation', observation, { edge: 'start' });
     let completed = false;
+    // Whether this dispatch's sends are already in sequence.sends, so a later throw does not count them again.
+    let sendsCounted = false;
     const context = new (class extends QaDispatchContext {
       override authorize(): void {
         super.authorize();
@@ -1967,6 +1972,9 @@ async function walkBlockScoped(
       // A scroll step's momentum outlives the step and its block; the next targeted dispatch settles first.
       if (item.kind === 'scroll') sequence.momentum = true;
       const result = await scoped(() => send(context));
+      if (result.ok || !(result.executed === false || result.mutation === 'none'))
+        sequence.sends = (sequence.sends ?? 0) + context.authorizations;
+      sendsCounted = true;
       // A front stop reported while this action was still bound goes to the item's recovery.
       if (frontOp?.frontStopped) context.invalidate(context.authorizations === 0);
       observeRowSettle(result);
@@ -2002,6 +2010,8 @@ async function walkBlockScoped(
       completed = true;
       return result;
     } catch (error) {
+      if (!sendsCounted && !context.refusedBeforeMutation)
+        sequence.sends = (sequence.sends ?? 0) + context.authorizations;
       if (plannedPress && context.authorizations > 0 && !context.refusedBeforeMutation)
         pressMayHaveActed = true;
       if (isAbort(error)) throw error;
@@ -5313,8 +5323,7 @@ async function walkBlockScoped(
     mutationStarted = false;
     itemAuthorizations = sequence.authorizations ?? 0;
     // Nested login and recovery walks never recover themselves; only the plan's own walk does.
-    if (opts.recover !== false)
-      sequence.planItem = { line: item.line, authorizations: itemAuthorizations };
+    if (opts.recover !== false) sequence.planItem = { line: item.line, sends: sequence.sends ?? 0 };
     stepDispatched = false;
     itemDispatched = false;
     sentReadAsked = false;
@@ -9636,7 +9645,7 @@ export async function runPlan(
       const refusedLineSent =
         refusedLine !== undefined &&
         sequence.planItem?.line === refusedLine &&
-        (sequence.authorizations ?? 0) > sequence.planItem.authorizations;
+        (sequence.sends ?? 0) > sequence.planItem.sends;
       return refusal
         ? {
             ...publication,
