@@ -382,8 +382,6 @@ export function parsePrivateRequest(line: string): {
     payload.inputProtocol !== 1
   )
     throw new WireError('runtime inputs are invalid');
-  if (payload.inheritedInputs !== undefined && request.continued === undefined)
-    throw new WireError('runtime inputs are invalid');
   if (request.loginBlock && names.length && !request.loginSnapshot)
     throw new WireError('runtime inputs are invalid');
   const privacy = new ObservedPrivacy();

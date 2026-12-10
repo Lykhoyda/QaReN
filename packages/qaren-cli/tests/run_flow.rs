@@ -776,6 +776,68 @@ fn a_continued_check_refuses_before_any_install_when_the_kept_app_is_gone() {
         .any(|call| call.rendered().contains("simctl launch")));
 }
 
+// The opt-in relaunch still masks what the source run typed, though this plan types none of it: the relaunched
+// app can show values that run persisted. The core accepts them without a kept process to continue on.
+#[test]
+fn a_relaunched_check_carries_the_source_runs_inputs_without_a_kept_process() {
+    let (repo, _app, req, _artifact) = seeded_continue_check(true);
+    let mut source = RunRecord::load(&req.runs_root, "check-source").unwrap();
+    source.app_process.as_mut().unwrap().inputs = qaren::continuation::InputRecord {
+        names: vec!["USER_A_EMAIL".into()],
+        strict: false,
+    };
+    source.save(&req.runs_root).unwrap();
+    let mut mock = MockRunner::new();
+    script_continue_until_decision(&mut mock, &repo);
+    mock.expect_run(
+        &format!("simctl spawn {UDID} launchctl list"),
+        hosts_absent(),
+    );
+    script_check_inventory(&mut mock);
+    mock.expect_run("simctl install", CmdOutput::success(""));
+    mock.expect_run("ps", CmdOutput::success(LSTART));
+    mock.expect_run("ps", CmdOutput::success("S"));
+    mock.expect_run("lsof", CmdOutput::success("6001"));
+    mock.expect_run("ps", CmdOutput::success("6000"));
+    common::script_metro_bind_ready(&mut mock);
+    mock.expect_run("qaren-request-probe", CmdOutput::success(""));
+    mock.expect_run("expo-platform", CmdOutput::success(""));
+    mock.expect_run("expo-platform", CmdOutput::success(""));
+    script_check_inventory(&mut mock);
+    common::script_devmenu_defaults(&mut mock, CmdOutput::success(""));
+    common::script_ios_launch(&mut mock);
+    script_ready_recheck(&mut mock, common::IOS_NATIVE_FILES);
+    script_drift_status(&mut mock);
+    script_host_probe(&mut mock, UDID, hosts_absent());
+    mock.expect_spawn_piped("walk.js", 9000, &pass_stdout(), Some(0));
+    script_core_identity(&mut mock);
+    script_teardown(&mut mock);
+
+    let email = "first.user@example.test";
+    let inputs = std::sync::Arc::new(qaren::redact::InputValues::from_entries([(
+        std::ffi::OsString::from("QAREN_INPUT_USER_A_EMAIL"),
+        std::ffi::OsString::from(email),
+    )]));
+    let receipt = qaren::redact::with_input_scope(inputs, || run(&mut mock, &req));
+
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    assert_eq!(mock.remaining(), 0);
+    let continuation = receipt.continuation.as_ref().unwrap();
+    assert_eq!(continuation.state, qaren::continuation::State::Relaunched);
+    assert_eq!(
+        continuation.reason,
+        Some(qaren::continuation::Reason::AppNotRunning)
+    );
+    let sent: serde_json::Value =
+        serde_json::from_str(mock.piped_stdin_text(mock.piped_stdin.len() - 1).trim()).unwrap();
+    assert!(sent["payload"].get("continued").is_none(), "{sent}");
+    assert_eq!(
+        sent["payload"]["inheritedInputs"],
+        serde_json::json!([{"name": "USER_A_EMAIL", "value": email, "sensitivity": "test-pii"}])
+    );
+    assert!(!serde_json::to_string(&receipt).unwrap().contains(email));
+}
+
 #[test]
 fn a_fresh_clone_reuses_another_clones_build_and_never_overwrites_the_store() {
     use qaren::buildplan::{self, BuildDecision, STORE_RECORD};

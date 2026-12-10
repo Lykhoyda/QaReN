@@ -655,13 +655,26 @@ test("a continued run masks the inputs an earlier run typed, at that run's tier,
   assert.throws(() => secret.assertHashSafe('first-run-secret'), InputPrivacyRefusal);
 });
 
-test('inherited inputs travel only on a continued request and only in their exact shape', () => {
+// A check relaunched under --relaunch-if-unproven still masks what its source run typed: the relaunched app can
+// show persisted values from that run.
+test('a relaunched request masks inherited inputs it never fills', () => {
   const plan = '1. Tap "Next"\n';
   const entry = { name: 'USER_EMAIL', value: 'first.user@example.test', sensitivity: 'test-pii' };
+  const relaunched = parsePrivateRequest(runtimeLine(plan, {}, { inheritedInputs: [entry] }));
+  assert.equal(relaunched.request.continued, undefined);
+  assert.equal(
+    relaunched.inputs.redactDeclared('Signed in as first.user@example.test'),
+    `Signed in as ${MASK}`,
+  );
   assert.throws(
-    () => parsePrivateRequest(runtimeLine(plan, {}, { inheritedInputs: [entry] })),
+    () => relaunched.inputs.textFor({ input: 'USER_EMAIL' }),
     /runtime inputs are invalid/,
   );
+});
+
+test('inherited inputs travel only in their exact shape', () => {
+  const plan = '1. Tap "Next"\n';
+  const entry = { name: 'USER_EMAIL', value: 'first.user@example.test', sensitivity: 'test-pii' };
   for (const bad of [
     {},
     [{ ...entry, sensitivity: 'public' }],
