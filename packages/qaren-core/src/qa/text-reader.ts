@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   closeSync,
@@ -18,6 +19,8 @@ const READ_MS = 5_000;
 const WARM_MS = 120_000;
 const READY_WAIT_MS = 60_000;
 const MAX_OUTPUT = 256 * 1024;
+const SYSTEM_ENV = { PATH: '/usr/bin:/bin:/usr/sbin:/sbin' };
+const WARM_CROP = { width: 96, height: 48, rgb: new Uint8Array(96 * 48 * 3) };
 
 // Pin the entire manifest, not just its claim about the executable. CI owns both byte strings.
 const NATIVE_PAIR = {
@@ -29,6 +32,10 @@ const NATIVE_PAIR = {
     size: 377,
     sha256: '36f51b641f7422ea92afd64ece49f752825781203906ac1fb344a2fa036e7e91',
   },
+  cdhashes: [
+    '01c8a636fc7fa5b2be3bf7b522f4019616bc4c3c',
+    '1da82f06baa30d2402972165e69879266ee4fee1',
+  ],
 };
 
 export interface ReadLine {
@@ -83,6 +90,22 @@ function sameFile(a: Stats, b: Stats): boolean {
   );
 }
 
+function trustedOwner(uid: number): boolean {
+  return uid === 0 || uid === process.getuid?.();
+}
+
+function trustedDirectory(path: string): boolean {
+  const parent = dirname(path);
+  if (parent !== path && !trustedDirectory(parent)) return false;
+  const info = lstatSync(path);
+  // In a sticky scratch root, other users cannot replace the trusted child entry.
+  return (
+    info.isDirectory() &&
+    trustedOwner(info.uid) &&
+    ((info.mode & 0o022) === 0 || (info.mode & 0o1000) !== 0)
+  );
+}
+
 function verifyFile(
   path: string,
   pin: { size: number; sha256: string },
@@ -94,7 +117,7 @@ function verifyFile(
     !before.isFile() ||
     before.nlink !== 1 ||
     before.size !== pin.size ||
-    (before.uid !== 0 && before.uid !== process.getuid?.()) ||
+    !trustedOwner(before.uid) ||
     (before.mode & 0o7022) !== 0 ||
     (executable && (before.mode & 0o111) === 0)
   )
@@ -124,6 +147,7 @@ function verifyFile(
 function verified(path: string): boolean {
   try {
     return (
+      trustedDirectory(dirname(path)) &&
       verifyFile(`${path}.json`, NATIVE_PAIR.manifest, false) &&
       verifyFile(path, NATIVE_PAIR.binary, true)
     );
@@ -132,22 +156,41 @@ function verified(path: string): boolean {
   }
 }
 
+function verifiedChild(pid: number): boolean {
+  const options = {
+    encoding: 'utf8' as const,
+    env: SYSTEM_ENV,
+    killSignal: 'SIGKILL' as const,
+    maxBuffer: 8 * 1024,
+    timeout: 750,
+  };
+  const target = `+${pid}`;
+  if (spawnSync('/usr/bin/codesign', ['--verify', '--strict', target], options).status !== 0)
+    return false;
+  const identity = spawnSync('/usr/bin/codesign', ['--display', '--verbose=4', target], options);
+  const matches = identity.stderr?.matchAll(/^CDHash=([0-9a-f]{40})$/gm);
+  const hashes = matches ? Array.from(matches, (match) => match[1]) : [];
+  return identity.status === 0 && hashes.length === 1 && NATIVE_PAIR.cdhashes.includes(hashes[0]);
+}
+
 const runHelper: RunHelper = ({ path, args, input, timeout, signal }) =>
   new Promise((resolve) => {
     let inputFailed = false;
+    let bound = false;
     const child = execFile(
       path,
       args,
       {
         encoding: 'utf8',
-        env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin' },
+        env: SYSTEM_ENV,
         killSignal: 'SIGKILL',
         maxBuffer: MAX_OUTPUT,
         timeout,
         signal,
       },
       (error, stdout) => {
-        if (!error && !inputFailed) resolve({ status: 'ok', stdout });
+        if (!bound) resolve({ status: 'failed' });
+        else if (!error && !inputFailed) resolve({ status: 'ok', stdout });
         else if (error?.code === null && error.killed && error.signal === 'SIGKILL')
           resolve({ status: 'timeout' });
         else
@@ -160,7 +203,13 @@ const runHelper: RunHelper = ({ path, args, input, timeout, signal }) =>
     child.stdin?.on('error', () => {
       inputFailed = true;
     });
-    child.stdin?.end(input);
+    // The helper blocks on stdin. Check the running code, not another lookup of the pathname.
+    bound = child.pid !== undefined && verifiedChild(child.pid) && !signal.aborted;
+    if (bound) child.stdin?.end(input);
+    else {
+      child.stdin?.destroy();
+      child.kill('SIGKILL');
+    }
   });
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -283,7 +332,12 @@ export function createTextReader({
     if (!verified(path)) return;
     state = 'warming';
     const started = now();
-    const result = await invoke(['--warm'], WARM_MS);
+    // Use the built-in warm-up image through the input gate so warm-up cannot bypass binding.
+    const result = await invoke(
+      [String(WARM_CROP.width), String(WARM_CROP.height)],
+      WARM_MS,
+      WARM_CROP.rgb,
+    );
     if (owner.signal.aborted) return;
     if (result.status === 'ok') {
       state = 'ready';
