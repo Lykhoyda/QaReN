@@ -1,5 +1,8 @@
 import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
+import childProcess, { type ChildProcess } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+import { Socket } from 'node:net';
 import {
   chmodSync,
   copyFileSync,
@@ -11,8 +14,8 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
-import { createTextReader, type RunHelper } from '../../../dist/qa/text-reader.js';
+import { test, type TestContext } from 'node:test';
+import { createRunHelper, createTextReader, type RunHelper } from '../../../dist/qa/text-reader.js';
 
 const path = join(import.meta.dirname, '..', '..', '..', 'native', 'darwin-text-reader');
 const skipWithoutDarwin = process.platform !== 'darwin' && 'Darwin helper admission requires macOS';
@@ -196,6 +199,71 @@ test(
     });
   },
 );
+
+test(
+  'stopping during a real launch closes the helper without sending the warm-up image',
+  { skip: skipWithoutDarwin },
+  async (t) => {
+    const started = observeProcesses(t, (file) => {
+      if (file === path) queueMicrotask(() => reader.stop());
+    });
+    const reader = createTextReader({ path });
+    await usingReader(reader, async () => {
+      assert.equal(await reader.ready(5_000), false);
+      assert.ok(started.some(({ file }) => file === '/usr/bin/codesign'));
+      await assertNoBytes(started);
+    });
+  },
+);
+
+test(
+  'an incorrect live identity refuses the real helper before writing any pixels',
+  { skip: skipWithoutDarwin },
+  async (t) => {
+    const started = observeProcesses(t);
+    const run = createRunHelper(['0000000000000000000000000000000000000000']);
+    const result = await run({
+      path,
+      args: ['1', '1'],
+      input: crop.rgb,
+      timeout: 5000,
+      signal: new AbortController().signal,
+    });
+    assert.equal(started.filter(({ file }) => file === '/usr/bin/codesign').length, 2);
+    await assertNoBytes(started);
+    assert.equal(result.status, 'failed');
+  },
+);
+
+function observeProcesses(t: TestContext, onStart: (file: unknown) => void = () => {}) {
+  const original = childProcess.execFile;
+  const started: { file: unknown; child: ChildProcess; closed: Promise<unknown> }[] = [];
+  const spy = t.mock.method(childProcess, 'execFile', (...args: unknown[]) => {
+    const child: ChildProcess = Reflect.apply(original, undefined, args);
+    started.push({
+      file: args[0],
+      child,
+      closed: new Promise((resolve) => child.once('close', resolve)),
+    });
+    onStart(args[0]);
+    return child;
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    spy.mock.restore();
+    syncBuiltinESMExports();
+  });
+  return started;
+}
+
+async function assertNoBytes(started: ReturnType<typeof observeProcesses>) {
+  const helpers = started.filter(({ file }) => file === path);
+  assert.equal(helpers.length, 1);
+  await Promise.all(started.map(({ closed }) => closed));
+  const stdin = helpers[0].child.stdin;
+  assert.ok(stdin instanceof Socket);
+  assert.equal(stdin.bytesWritten, 0);
+}
 
 async function usingReader(
   reader: ReturnType<typeof createTextReader>,

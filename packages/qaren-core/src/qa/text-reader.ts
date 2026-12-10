@@ -1,4 +1,3 @@
-import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   closeSync,
@@ -12,7 +11,7 @@ import {
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { execFile } from '../domain/cancellation.js';
+import { cancellationSignal, execFile } from '../domain/cancellation.js';
 
 const HELPER = 'darwin-text-reader';
 const READ_MS = 5_000;
@@ -156,61 +155,102 @@ function verified(path: string): boolean {
   }
 }
 
-function verifiedChild(pid: number): boolean {
-  const options = {
-    encoding: 'utf8' as const,
-    env: SYSTEM_ENV,
-    killSignal: 'SIGKILL' as const,
-    maxBuffer: 8 * 1024,
-    timeout: 750,
-  };
-  const target = `+${pid}`;
-  if (spawnSync('/usr/bin/codesign', ['--verify', '--strict', target], options).status !== 0)
-    return false;
-  const identity = spawnSync('/usr/bin/codesign', ['--display', '--verbose=4', target], options);
-  const matches = identity.stderr?.matchAll(/^CDHash=([0-9a-f]{40})$/gm);
-  const hashes = matches ? Array.from(matches, (match) => match[1]) : [];
-  return identity.status === 0 && hashes.length === 1 && NATIVE_PAIR.cdhashes.includes(hashes[0]);
+async function verifiedChild(
+  pid: number,
+  expected: readonly string[],
+  signal: AbortSignal,
+  deadline: number,
+): Promise<boolean> {
+  function probe(flags: string[]): Promise<string | undefined> {
+    const timeout = Math.min(750, Math.floor(deadline - performance.now()));
+    if (timeout <= 0 || signal.aborted) return Promise.resolve(undefined);
+    return new Promise((resolve) => {
+      execFile(
+        '/usr/bin/codesign',
+        [...flags, `+${pid}`],
+        {
+          encoding: 'utf8',
+          env: SYSTEM_ENV,
+          killSignal: 'SIGKILL',
+          maxBuffer: 8 * 1024,
+          timeout,
+          signal,
+        },
+        (error, _stdout, stderr) => resolve(error ? undefined : stderr),
+      );
+    });
+  }
+  if ((await probe(['--verify', '--strict'])) === undefined) return false;
+  const identity = await probe(['--display', '--verbose=4']);
+  const hashes = Array.from(
+    (identity ?? '').matchAll(/^CDHash=([0-9a-f]{40})$/gm),
+    (match) => match[1],
+  );
+  return hashes.length === 1 && expected.includes(hashes[0]);
 }
 
-const runHelper: RunHelper = ({ path, args, input, timeout, signal }) =>
-  new Promise((resolve) => {
-    let inputFailed = false;
-    let bound = false;
-    const child = execFile(
-      path,
-      args,
-      {
-        encoding: 'utf8',
-        env: SYSTEM_ENV,
-        killSignal: 'SIGKILL',
-        maxBuffer: MAX_OUTPUT,
-        timeout,
-        signal,
-      },
-      (error, stdout) => {
-        if (!bound) resolve({ status: 'failed' });
-        else if (!error && !inputFailed) resolve({ status: 'ok', stdout });
-        else if (error?.code === null && error.killed && error.signal === 'SIGKILL')
-          resolve({ status: 'timeout' });
-        else
-          resolve({
-            status: 'failed',
-            code: typeof error?.code === 'number' ? error.code : undefined,
-          });
-      },
-    );
-    child.stdin?.on('error', () => {
-      inputFailed = true;
+export function createRunHelper(expected: readonly string[]): RunHelper {
+  return ({ path, args, input, timeout, signal: parent }) =>
+    new Promise((resolve) => {
+      const deadline = performance.now() + timeout;
+      const checking = new AbortController();
+      const signal = cancellationSignal(AbortSignal.any([parent, checking.signal]));
+      let inputFailed = false;
+      let deadlineReached = false;
+      let bound = false;
+      const child = execFile(
+        path,
+        args,
+        {
+          encoding: 'utf8',
+          env: SYSTEM_ENV,
+          killSignal: 'SIGKILL',
+          maxBuffer: MAX_OUTPUT,
+          timeout,
+          signal,
+        },
+        (error, stdout) => {
+          checking.abort();
+          if (
+            deadlineReached ||
+            (error?.code === null && error.killed && error.signal === 'SIGKILL')
+          )
+            resolve({ status: 'timeout' });
+          else if (bound && !error && !inputFailed) resolve({ status: 'ok', stdout });
+          else
+            resolve({
+              status: 'failed',
+              code: bound && typeof error?.code === 'number' ? error.code : undefined,
+            });
+        },
+      );
+      const stdin = child.stdin;
+      stdin?.on('error', () => {
+        inputFailed = true;
+      });
+      const send = async () => {
+        if (!stdin || child.pid === undefined || !signal) return;
+        // The helper blocks on stdin. Check the running code, not another lookup of the pathname.
+        const verified = await verifiedChild(child.pid, expected, signal, deadline);
+        if (signal.aborted) return;
+        deadlineReached = performance.now() >= deadline;
+        if (!verified || deadlineReached) return;
+        bound = true;
+        stdin.end(input);
+      };
+      void send()
+        .catch(() => {
+          inputFailed = true;
+        })
+        .finally(() => {
+          if (bound && !inputFailed) return;
+          stdin?.destroy();
+          checking.abort();
+        });
     });
-    // The helper blocks on stdin. Check the running code, not another lookup of the pathname.
-    bound = child.pid !== undefined && verifiedChild(child.pid) && !signal.aborted;
-    if (bound) child.stdin?.end(input);
-    else {
-      child.stdin?.destroy();
-      child.kill('SIGKILL');
-    }
-  });
+}
+
+const runHelper = createRunHelper(NATIVE_PAIR.cdhashes);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
