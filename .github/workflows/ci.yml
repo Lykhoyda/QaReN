@@ -299,7 +299,8 @@ jobs:
   metro-bind:
     name: Metro bind smoke (macOS)
     runs-on: macos-15
-    timeout-minutes: 60
+    # Room for the install and the three shape steps, each held to 25 minutes.
+    timeout-minutes: 110
     env:
       COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
     steps:
@@ -357,6 +358,43 @@ jobs:
             exit 1
           }
           # cargo passes when the name matches no test; the result file proves the test ran.
+          grep -qx 'bind=127.0.0.1' "$QAREN_METRO_SMOKE_OUT/runs/metro-smoke/result.txt" || {
+            echo "::error title=Metro bind smoke::METRO_SMOKE_DID_NOT_RUN: cargo passed but no result says bind=127.0.0.1; next: check that the test name in this step matches packages/qaren-cli/tests/metro_bind_smoke.rs"
+            exit 1
+          }
+      # The start an Android run makes: no host flag, so only the listen pin keeps it on 127.0.0.1.
+      - name: QaReN's Android Metro answers on 127.0.0.1 only
+        timeout-minutes: 25
+        env:
+          QAREN_METRO_SMOKE_SHAPE: android
+          QAREN_METRO_SMOKE_OUT: ${{ runner.temp }}/metro-smoke/android
+        run: |
+          mkdir -p "$QAREN_METRO_SMOKE_OUT"
+          cargo test --manifest-path packages/qaren-cli/Cargo.toml --locked --test metro_bind_smoke -- --ignored --exact qarens_own_metro_answers_on_ipv4_loopback --nocapture || {
+            failure=$(sed -n 's/^failure=//p' "$QAREN_METRO_SMOKE_OUT/runs/metro-smoke/result.txt" 2>/dev/null || true)
+            [ -n "$failure" ] || failure="METRO_SMOKE_SETUP: the test ended before it wrote a result; next: read the first cargo error or Rust panic in the log of this step"
+            echo "::error title=Metro bind smoke::$failure"
+            exit 1
+          }
+          grep -qx 'bind=127.0.0.1' "$QAREN_METRO_SMOKE_OUT/runs/metro-smoke/result.txt" || {
+            echo "::error title=Metro bind smoke::METRO_SMOKE_DID_NOT_RUN: cargo passed but no result says bind=127.0.0.1; next: check that the test name in this step matches packages/qaren-cli/tests/metro_bind_smoke.rs"
+            exit 1
+          }
+      # Last: it writes a Metro configuration into the installed fixture for its run, so localhost
+      # resolves to ::1 first inside the dev server, as on a Mac where the iOS restart was needed.
+      - name: QaReN's iOS Metro answers on 127.0.0.1 where localhost resolves to ::1 first
+        timeout-minutes: 25
+        env:
+          QAREN_METRO_SMOKE_SHAPE: ios-localhost-v6
+          QAREN_METRO_SMOKE_OUT: ${{ runner.temp }}/metro-smoke/ios-localhost-v6
+        run: |
+          mkdir -p "$QAREN_METRO_SMOKE_OUT"
+          cargo test --manifest-path packages/qaren-cli/Cargo.toml --locked --test metro_bind_smoke -- --ignored --exact qarens_own_metro_answers_on_ipv4_loopback --nocapture || {
+            failure=$(sed -n 's/^failure=//p' "$QAREN_METRO_SMOKE_OUT/runs/metro-smoke/result.txt" 2>/dev/null || true)
+            [ -n "$failure" ] || failure="METRO_SMOKE_SETUP: the test ended before it wrote a result; next: read the first cargo error or Rust panic in the log of this step"
+            echo "::error title=Metro bind smoke::$failure"
+            exit 1
+          }
           grep -qx 'bind=127.0.0.1' "$QAREN_METRO_SMOKE_OUT/runs/metro-smoke/result.txt" || {
             echo "::error title=Metro bind smoke::METRO_SMOKE_DID_NOT_RUN: cargo passed but no result says bind=127.0.0.1; next: check that the test name in this step matches packages/qaren-cli/tests/metro_bind_smoke.rs"
             exit 1

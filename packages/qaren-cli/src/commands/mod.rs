@@ -139,14 +139,40 @@ pub(crate) fn finish_host(
         }
     }
     receipt.host = Some(crate::host_capacity::RunSamples { start, end });
+    let ending = match receipt.cleanup.get("metro").map(String::as_str) {
+        Some("removed" | "absent") => " and has been stopped",
+        None if receipt.failure.is_none() && receipt.metro.is_some() => "",
+        _ => " and could not be confirmed stopped",
+    };
     if let Some(notice) = receipt.outcomes.get_mut("metro_bind_recovery") {
-        let ending = match receipt.cleanup.get("metro").map(String::as_str) {
-            Some("removed" | "absent") => " and has been stopped",
-            None if receipt.failure.is_none() && receipt.metro.is_some() => "",
-            _ => " and could not be confirmed stopped",
-        };
         *notice =
             format!("Metro was restarted once on all network interfaces during this run{ending}.");
+    }
+    if let Some(notice) = receipt.outcomes.get_mut("metro_bind_exposure") {
+        // A listener QaReN cannot place in its Metro's process group is named as the port's
+        // exposure, never as Metro's own bind.
+        let listener = match notice.as_str() {
+            "other-process" => Some("another process's listener"),
+            "unattributed" => Some("a listener QaReN could not attribute to its Metro"),
+            _ => None,
+        };
+        if let Some(listener) = listener {
+            *notice = format!(
+                "QaReN's Metro port was open beyond loopback during this run through {listener}."
+            );
+        }
+        let cause = match notice.as_str() {
+            "pin-loaded" => {
+                "the dev server opened a listener that QaReN's 127.0.0.1 bind did not cover."
+            }
+            "pin-not-loaded" => "QaReN's 127.0.0.1 bind did not take effect in the dev server.",
+            _ => "",
+        };
+        if !cause.is_empty() {
+            *notice = format!(
+                "Metro listened on all network interfaces during this run{ending}; {cause}"
+            );
+        }
     }
     if let Err(error) =
         crate::report::write_host(receipt, crate::device_helpers::report_line(helpers))

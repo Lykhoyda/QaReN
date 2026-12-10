@@ -1,7 +1,9 @@
 #![cfg(unix)]
-// The macOS CI smoke (ci.yml, job metro-bind): the dev-server start an iOS run makes, on a real Node,
-// pnpm and Expo CLI, must answer on 127.0.0.1 and listen on loopback only. Ignored by default: it
-// needs an installed Expo project (QAREN_METRO_SMOKE_APP) and an output folder (QAREN_METRO_SMOKE_OUT).
+// The macOS CI smoke (ci.yml, job metro-bind): the dev-server start an iOS or Android run makes, on a
+// real Node, pnpm and Expo CLI, must answer on 127.0.0.1 and listen on loopback only. Ignored by
+// default: it needs an installed Expo project (QAREN_METRO_SMOKE_APP) and an output folder
+// (QAREN_METRO_SMOKE_OUT). QAREN_METRO_SMOKE_SHAPE picks the start: ios (the default), android, or
+// ios-localhost-v6, an iOS start in a project whose Metro configuration resolves localhost to ::1 first.
 //
 // The test stops the Metro it started on every outcome it reaches, a caught SIGINT, SIGTERM or SIGHUP
 // and a panic of its own included. A test process that is killed before that stop leaves Metro running; nothing here covers
@@ -9,7 +11,7 @@
 mod common;
 
 use qaren::adapters::metro::{
-    self, BindClass, BindObservation, BoundAddr, Listen, Listeners, StatusProbe,
+    self, BindClass, BindObservation, BoundAddr, Exposure, Listen, Listeners, StatusProbe,
 };
 use qaren::adapters::pnpm;
 use qaren::commands::cleanup::cleanup;
@@ -27,10 +29,32 @@ const RUN_ID: &str = "metro-smoke";
 const READY_SECONDS: u64 = 300;
 const MAX_HOLD_SECONDS: u64 = 600;
 
+// The IPv6-first shape's Metro configuration, written into the installed fixture for one run: it undoes
+// --dns-result-order=ipv4first inside the dev server, as an app's own configuration can.
+const VERBATIM_CONFIG: &str = "require('node:dns').setDefaultResultOrder('verbatim');\nmodule.exports = require('expo/metro-config').getDefaultConfig(__dirname);\n";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    Ios,
+    Android,
+    IosLocalhostV6,
+}
+
+impl Shape {
+    fn name(self) -> &'static str {
+        match self {
+            Shape::Ios => "ios",
+            Shape::Android => "android",
+            Shape::IosLocalhostV6 => "ios-localhost-v6",
+        }
+    }
+}
+
 enum Seen {
     V4,
     V6Only,
     NotLoopback,
+    PinNotApplied,
     Blind(String),
     Exited,
     NotReady,
@@ -68,14 +92,21 @@ fn stop_and_prove(runner: &mut dyn Runner, runs: &Path, port: u16) -> String {
 
 // The address a Node server gets for the host name localhost under these Node options, through
 // pnpm as the start goes: what `expo start --localhost` binds.
+// With verbatim, the order is first set back to the resolver's own, as VERBATIM_CONFIG does.
 fn localhost_bind(
     runner: &mut dyn Runner,
     app: &Path,
     options: Option<&str>,
+    verbatim: bool,
 ) -> Result<String, String> {
     const LISTEN: &str = "require('node:net').createServer().listen(0, 'localhost', function () { console.log(this.address().address); this.close(); })";
+    let script = if verbatim {
+        format!("require('node:dns').setDefaultResultOrder('verbatim'); {LISTEN}")
+    } else {
+        LISTEN.to_string()
+    };
     let mut spec =
-        CmdSpec::new("localhost-bind", "pnpm", &["exec", "node", "-e", LISTEN], 60).cwd(app);
+        CmdSpec::new("localhost-bind", "pnpm", &["exec", "node", "-e", &script], 60).cwd(app);
     if let Some(options) = options {
         spec = spec
             .env("NODE_OPTIONS", options)
@@ -134,15 +165,11 @@ fn free_port(runner: &mut dyn Runner) -> Result<u16, String> {
     Err(last)
 }
 
-// The proven owner itself listens beyond loopback.
-fn exposed_by(listeners: &Listeners, owner: i32) -> bool {
+// The pin's one bind: this run's listener on 127.0.0.1 and no other row, not even [::1].
+fn only_on_ipv4_loopback(listeners: &Listeners, owner: i32) -> bool {
     matches!(listeners, Listeners::Seen(seen)
-        if seen.iter().any(|(pid, addr)| *pid == owner
-            && matches!(addr, BoundAddr::Wildcard | BoundAddr::Other)))
-}
-
-fn on_ipv4_loopback(listeners: &Listeners, owner: i32) -> bool {
-    matches!(listeners, Listeners::Seen(seen) if seen.contains(&(owner, BoundAddr::V4Loopback)))
+        if seen.contains(&(owner, BoundAddr::V4Loopback))
+            && seen.iter().all(|(_, addr)| *addr == BoundAddr::V4Loopback))
 }
 
 fn answered(seen: &BindObservation) -> bool {
@@ -154,6 +181,21 @@ fn answered(seen: &BindObservation) -> bool {
 fn qarens_own_metro_answers_on_ipv4_loopback() {
     let app = dir_from("QAREN_METRO_SMOKE_APP");
     let out = dir_from("QAREN_METRO_SMOKE_OUT");
+    let shape = match std::env::var("QAREN_METRO_SMOKE_SHAPE").as_deref() {
+        Err(_) | Ok("ios") => Shape::Ios,
+        Ok("android") => Shape::Android,
+        Ok("ios-localhost-v6") => Shape::IosLocalhostV6,
+        Ok(other) => panic!(
+            "METRO_SMOKE_SETUP: QAREN_METRO_SMOKE_SHAPE is {other:?}; next: unset it, or set ios, android or ios-localhost-v6"
+        ),
+    };
+    let config = app.join("metro.config.js");
+    // The shape replaces nothing of the fixture's: a configuration already there would be lost.
+    assert!(
+        shape != Shape::IosLocalhostV6 || !config.exists(),
+        "METRO_SMOKE_SETUP: {} already exists; next: run the ios-localhost-v6 shape on a fixture without a Metro configuration (the metro-bind job's copy has none)",
+        config.display()
+    );
     assert!(
         app.join("node_modules/.bin/expo").exists(),
         "METRO_SMOKE_SETUP: {} has no installed expo; next: run pnpm install --frozen-lockfile there",
@@ -201,6 +243,7 @@ fn qarens_own_metro_answers_on_ipv4_loopback() {
     let mut seconds = 0;
     let mut used_runs = runs.clone();
     let mut started_metro = false;
+    let mut wrote_config = false;
 
     // Every exit of this block reaches the stop below, a panic included.
     let seen = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Seen {
@@ -232,8 +275,14 @@ fn qarens_own_metro_answers_on_ipv4_loopback() {
             }
         }
 
-        // The inputs an iOS run gives the start (commands/prepare.rs, spawn_metro_only).
-        let preload = qaren::expo_updates::write_preload(&dir, &app);
+        // The inputs a run gives the start (commands/prepare.rs, spawn_metro_only); the listen pin
+        // follows once the port is picked.
+        let ios = shape != Shape::Android;
+        let runtime_pin = if ios {
+            qaren::expo_updates::write_preload(&dir, &app)
+        } else {
+            None
+        };
         let inherited = runner.env_var("NODE_OPTIONS");
         let read = runner.run_private(
             &CmdSpec::new(
@@ -254,27 +303,48 @@ fn qarens_own_metro_answers_on_ipv4_loopback() {
         // Can this host show the regression? With the base options alone a server on localhost must
         // get ::1, and with IPv4-first added 127.0.0.1; otherwise green would prove nothing. The
         // option is spelled out here, not taken from the product, so this stays a fact about the host.
+        // The IPv6-first shape needs ::1 again once the order is set back to verbatim under that option.
+        // The Android start passes no host, so its regression is a wildcard listener on any host.
         let ipv4_first = match base.as_deref() {
             Some(base) => format!("{base} --dns-result-order=ipv4first"),
             None => "--dns-result-order=ipv4first".to_string(),
         };
-        let binds = (
-            localhost_bind(&mut runner, &app, base.as_deref()),
-            localhost_bind(&mut runner, &app, Some(&ipv4_first)),
-        );
-        if let Some(reason) = runner.cancellation() {
-            return Seen::Cancelled(reason);
-        }
-        match binds {
-            (Ok(plain), Ok(first)) if plain == "::1" && first == "127.0.0.1" => {
-                say(&format!("localhost binds: base options -> {plain}; with --dns-result-order=ipv4first -> {first}"));
+        if ios {
+            let binds = (
+                localhost_bind(&mut runner, &app, base.as_deref(), false),
+                localhost_bind(
+                    &mut runner,
+                    &app,
+                    Some(&ipv4_first),
+                    shape == Shape::IosLocalhostV6,
+                ),
+            );
+            if let Some(reason) = runner.cancellation() {
+                return Seen::Cancelled(reason);
             }
-            (Ok(plain), Ok(first)) => return Seen::Blind(format!(
-                "a Node server on localhost binds {plain} with the base options and {first} with --dns-result-order=ipv4first added"
-            )),
-            (plain, first) => return Seen::Setup(format!(
-                "the localhost bind check could not run: base options {plain:?}; with --dns-result-order=ipv4first {first:?}; next: re-run once (a loaded host can time it out); if it repeats, run `pnpm exec node -e 0` in the installed fixture and fix what it reports"
-            )),
+            let wanted = if shape == Shape::IosLocalhostV6 {
+                "::1"
+            } else {
+                "127.0.0.1"
+            };
+            let second = if shape == Shape::IosLocalhostV6 {
+                "with --dns-result-order=ipv4first and the order set back to verbatim"
+            } else {
+                "with --dns-result-order=ipv4first"
+            };
+            match binds {
+                (Ok(plain), Ok(first)) if plain == "::1" && first == wanted => {
+                    say(&format!(
+                        "localhost binds: base options -> {plain}; {second} -> {first}"
+                    ));
+                }
+                (Ok(plain), Ok(first)) => return Seen::Blind(format!(
+                    "a Node server on localhost binds {plain} with the base options and {first} {second}"
+                )),
+                (plain, first) => return Seen::Setup(format!(
+                    "the localhost bind check could not run: base options {plain:?}; {second} {first:?}; next: re-run once (a loaded host can time it out); if it repeats, run `pnpm exec node -e 0` in the installed fixture and fix what it reports"
+                )),
+            }
         }
 
         // Picked last, close to the start, and read free in both families.
@@ -289,19 +359,47 @@ fn qarens_own_metro_answers_on_ipv4_loopback() {
         };
         let mut record =
             common::base_record(&root, &common::ios_scenario_yaml(port), RUN_ID, Phase::Walking);
+        let Some(listen_pin) = qaren::metro_listen_pin::write(&dir, port) else {
+            return Seen::Setup(format!(
+                "the listen pin could not be written into {}; next: check that QAREN_METRO_SMOKE_OUT is writable, the disk is not full and the path is UTF-8",
+                dir.display()
+            ));
+        };
+        let mut preloads = Vec::new();
+        if let Some(path) = runtime_pin.as_deref() {
+            preloads.push(path);
+        }
+        preloads.push(listen_pin.as_path());
         let spec = metro::start_spec(
             &app,
             port,
-            Listen::Loopback,
+            if ios { Listen::Loopback } else { Listen::Default },
             metro::expo_online(&runner),
-            preload.as_deref(),
+            &preloads,
             base.as_deref(),
         );
         command = spec.rendered();
-        // Checked before any socket opens: this job must never serve beyond loopback. A change of the
-        // loopback flag (literal-loopback binding is tracked upstream) updates this line with it.
-        if !spec.args.iter().any(|arg| arg == "--localhost") {
+        // Checked before any socket opens: this job must never serve beyond loopback. Both iOS shapes
+        // pass --localhost, and every shape passes the listen pin, which must be on disk.
+        let pinned = format!("--require \"{}\"", listen_pin.display());
+        let carries_pin = spec
+            .env
+            .iter()
+            .any(|(key, value)| key == "NODE_OPTIONS" && value.contains(&pinned));
+        if (ios && !spec.args.iter().any(|arg| arg == "--localhost"))
+            || !carries_pin
+            || !listen_pin.is_file()
+        {
             return Seen::NotLoopback;
+        }
+        if shape == Shape::IosLocalhostV6 {
+            if let Err(e) = std::fs::write(&config, VERBATIM_CONFIG) {
+                return Seen::Setup(format!(
+                    "cannot write {}: {e}; next: check that the installed fixture is writable",
+                    config.display()
+                ));
+            }
+            wrote_config = true;
         }
         if let Some(reason) = runner.cancellation() {
             return Seen::Cancelled(reason);
@@ -390,25 +488,37 @@ fn qarens_own_metro_answers_on_ipv4_loopback() {
             if let Some(owner) = owner {
                 waiting = format!("pid {owner} of this run's group owns port {port}");
                 let (mut observation, class) = metro::observe_bind(&mut runner, port, Some(owner));
-                // The listeners are read before the probes, and Expo CLI opens the port on all
-                // interfaces for an instant to test it before Metro listens. So a wider listener
-                // counts only when Metro answered and one fresh listener read, made after that
-                // answer, still shows the same owner on it; with no answer the wait goes on.
-                if exposed_by(&observation.listeners, owner) && answered(&observation) {
+                // The listeners are read before the probes, and Expo CLI opens the port for an
+                // instant to test it before Metro listens. So the verdict on the listeners comes
+                // from one fresh read made after Metro answered, as a run's own read is; with no
+                // answer the wait goes on.
+                if !answered(&observation) {
+                    last = Some(observation);
+                } else {
                     observation.listeners =
-                        metro::parse_listeners(&runner.run(&metro::listen_spec(port)), port);
-                    if exposed_by(&observation.listeners, owner) {
-                        last = Some(observation);
+                        metro::complete_listeners(&runner.run(&metro::listen_spec(port)), port);
+                    let exposure = metro::exposure(&observation.listeners);
+                    let listeners = observation.listeners.clone();
+                    last = Some(observation);
+                    // A [::1] row beside 127.0.0.1 is loopback, but not the pin's one bind.
+                    if exposure == Exposure::Wider
+                        || (exposure == Exposure::Loopback
+                            && !only_on_ipv4_loopback(&listeners, owner))
+                    {
                         break Seen::NotLoopback;
                     }
-                }
-                let listeners = observation.listeners.clone();
-                last = Some(observation);
-                match class {
-                    // Green needs the listener itself on 127.0.0.1, not only an answer there.
-                    BindClass::V4 if on_ipv4_loopback(&listeners, owner) => break Seen::V4,
-                    BindClass::V6Only => break Seen::V6Only,
-                    _ => {}
+                    match class {
+                        // Green needs this run's listener itself on 127.0.0.1 and every listener
+                        // there, not only an answer there.
+                        BindClass::V4
+                            if exposure == Exposure::Loopback
+                                && only_on_ipv4_loopback(&listeners, owner) =>
+                        {
+                            break Seen::V4
+                        }
+                        BindClass::V6Only => break Seen::V6Only,
+                        _ => {}
+                    }
                 }
             }
             if runner.monotonic_ms() >= deadline {
@@ -423,6 +533,10 @@ fn qarens_own_metro_answers_on_ipv4_loopback() {
         seconds = runner.monotonic_ms().saturating_sub(started) / 1000;
         if !matches!(seen, Seen::V4) {
             return seen;
+        }
+        // Proof that the pin rewrote this Metro's listen, not only that the address was right.
+        if !qaren::metro_listen_pin::applied(&dir) {
+            return Seen::PinNotApplied;
         }
         // The local cancel row only: keep the proven Metro up so a signal lands while it runs.
         if hold_seconds > 0 {
@@ -450,6 +564,13 @@ fn qarens_own_metro_answers_on_ipv4_loopback() {
         "nothing was started".to_string()
     };
     let _ = runner.flush_logs();
+    // On every exit path, the fixture gets back the state it was copied in.
+    let restored = !wrote_config || std::fs::remove_file(&config).is_ok();
+    let marker = if qaren::metro_listen_pin::applied(&dir) {
+        "present"
+    } else {
+        "absent"
+    };
     // The only stops that prove this run's Metro gone.
     let gone = !started_metro || stopped == "removed" || stopped == "absent";
     // A signal caught after the last check, during the hold or the stop: a green verdict then is a
@@ -460,14 +581,18 @@ fn qarens_own_metro_answers_on_ipv4_loopback() {
     };
 
     let observed = observed(port, last.as_ref());
-    let upstream = "if this change touched neither the Metro start (packages/qaren-cli/src/adapters/metro.rs, src/exec.rs) nor the fixture, compare this job's Versions step with the last green run on develop (Node, the runner image) and the fixture's lockfile history";
+    let shape_name = shape.name();
+    let upstream = "if this change touched neither the Metro start (packages/qaren-cli/src/adapters/metro.rs, src/metro_listen_pin.rs, src/exec.rs) nor the fixture, compare this job's Versions step with the last green run on develop (Node, the runner image) and the fixture's lockfile history";
     let (bind, verdict) = match &seen {
         Seen::V4 => ("127.0.0.1", None),
         Seen::V6Only => ("[::1]-only", Some(format!(
-            "METRO_SMOKE_IPV6_ONLY: QaReN's Metro, started as an iOS run starts it, answered on [::1]:{port} and never on 127.0.0.1:{port}, which QaReN and the dev client use; {observed}; next: an iOS run with this Node, Expo CLI and Metro configuration, on a Mac whose localhost resolves to ::1 first, would restart its Metro on all interfaces or refuse METRO_BIND_IPV6_ONLY; check in this order: (1) the start: start_spec and dev_server_node_options in packages/qaren-cli/src/adapters/metro.rs must pass --dns-result-order=ipv4first three ways; (2) the Metro configuration of the fixture this job installed: a metro.config.js, or a file it loads, that calls dns.setDefaultResultOrder overrides that option; (3) if neither changed, compare this job's Versions step with the last green run on develop (Node, the runner image) and the fixture's lockfile history"
+            "METRO_SMOKE_IPV6_ONLY: QaReN's Metro, started as an {shape_name} run starts it, answered on [::1]:{port} and never on 127.0.0.1:{port}, which QaReN and the dev client use; {observed}; next: an iOS run with this Node, Expo CLI and Metro configuration, on a Mac whose localhost resolves to ::1 first, would restart its Metro once on all interfaces; check in this order: (1) the start: start_spec and node_options in packages/qaren-cli/src/adapters/metro.rs must pass --dns-result-order=ipv4first and the listen pin three ways, and the pin in packages/qaren-cli/src/metro_listen_pin.rs must rewrite the listen; (2) the Metro configuration of the fixture this job installed: a metro.config.js, or a file it loads, that calls dns.setDefaultResultOrder overrides that option; (3) if neither changed, compare this job's Versions step with the last green run on develop (Node, the runner image) and the fixture's lockfile history"
         ))),
         Seen::NotLoopback => ("not-loopback", Some(format!(
-            "METRO_SMOKE_NOT_LOOPBACK: QaReN's iOS Metro start is not loopback-only (command: {command}); {observed}; next: Listen::Loopback in packages/qaren-cli/src/adapters/metro.rs must pass --localhost and Metro must then listen on 127.0.0.1 only; {upstream}"
+            "METRO_SMOKE_NOT_LOOPBACK: QaReN's {shape_name} Metro start does not listen on 127.0.0.1 alone (command: {command}); {observed}; next: start_spec in packages/qaren-cli/src/adapters/metro.rs must pass the listen pin written by packages/qaren-cli/src/metro_listen_pin.rs (and --localhost for iOS), and the pin must bind every listen on the port to 127.0.0.1; {upstream}"
+        ))),
+        Seen::PinNotApplied => ("unpinned", Some(format!(
+            "METRO_SMOKE_PIN_NOT_APPLIED: QaReN's {shape_name} Metro listened on 127.0.0.1 only but the listen pin left no marker in runs/{RUN_ID}, so it did not rewrite the listen (command: {command}); {observed}; next: check that the dev server received NODE_OPTIONS with the pin (pnpm workspace nodeOptions, a script that drops NODE_OPTIONS) and that packages/qaren-cli/src/metro_listen_pin.rs writes its marker; {upstream}"
         ))),
         Seen::Blind(detail) => ("blind", Some(format!(
             "METRO_SMOKE_BLIND: on this host {detail}; the smoke proves the IPv4-first option only where these are ::1 and 127.0.0.1; next: return the smoke to its plan owner (AI-466 slice 4) with this line"
@@ -486,13 +611,17 @@ fn qarens_own_metro_answers_on_ipv4_loopback() {
     let left = (!gone).then(|| format!(
         "METRO_SMOKE_METRO_LEFT: the stop did not prove this run's Metro gone ({stopped}); process group {group}, port {port}; QaReN signals only a process group whose leader it can prove, so nothing else was signalled; next: on CI the single-use hosted runner ends it; on a machine that is kept, read `lsof -nP -iTCP:{port} -sTCP:LISTEN` and `ps -o pgid=,command= -p <that pid>`, and only if that is this run's `expo start --port {port}` in group {group}, end it with `kill -TERM -- -{group}`; then read the group stop in packages/qaren-cli/src/commands/cleanup.rs"
     ));
-    let failure = match (verdict, left) {
-        (Some(verdict), Some(left)) => Some(format!("{verdict}; {left}")),
-        (verdict, left) => verdict.or(left),
-    }
+    let config_left = (!restored).then(|| format!(
+        "METRO_SMOKE_SETUP: {} was written by this run and could not be removed; next: delete it before another shape runs on this fixture",
+        config.display()
+    ));
+    let failure = [verdict, left, config_left]
+        .into_iter()
+        .flatten()
+        .reduce(|all, next| format!("{all}; {next}"))
     .map(|failure| failure.replace(['\n', '\r'], " "));
     let evidence = format!(
-        "bind={bind}\nobserved={observed}\nseconds={seconds}\nport={port}\ncleanup_metro={stopped}\ncommand={command}\nfailure={}\n",
+        "shape={shape_name}\nbind={bind}\nmarker={marker}\nobserved={observed}\nseconds={seconds}\nport={port}\ncleanup_metro={stopped}\ncommand={command}\nfailure={}\n",
         failure.as_deref().unwrap_or("")
     );
     // Inside the folder this run claimed, so nothing that was in the output folder is overwritten.

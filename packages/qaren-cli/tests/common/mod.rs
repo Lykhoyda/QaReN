@@ -536,11 +536,18 @@ pub fn probe_timed_out() -> CmdOutput {
     }
 }
 
-// One turn of the iOS wait once the port is ours: QaReN's Metro answers on 127.0.0.1 only.
+// One turn of the iOS wait once the port is ours: QaReN's Metro answers on 127.0.0.1 only, and the
+// listener read after that answer shows 127.0.0.1 only.
 pub fn script_metro_bind_ready(mock: &mut MockRunner) {
+    script_metro_bind_ready_then(mock, listening(&[(6001, "127.0.0.1:8791")]));
+}
+
+// The ready turn of a first iOS start, with the listener read taken after Metro answered.
+pub fn script_metro_bind_ready_then(mock: &mut MockRunner, after_answer: CmdOutput) {
     mock.expect_run(LISTEN_READ, listening(&[(6001, "127.0.0.1:8791")]));
     mock.expect_run(V4_PROBE, packager_running());
     mock.expect_run(V6_PROBE, connection_refused());
+    mock.expect_run(LISTEN_READ, after_answer);
 }
 
 // A wait turn whose Metro holds the port but answers on neither address yet.
@@ -601,6 +608,8 @@ pub struct IosBuildRunner {
     pub build_log: Option<String>,
     // Written to the Metro log when the run starts Metro.
     pub metro_log: Option<String>,
+    // The listen pin rewrote a listen in the dev server: its marker is written when Metro starts.
+    pub listen_pin_applied: bool,
     pub build_spawn_fault: Option<BuildSpawnFault>,
     pub symlink_build_root: Option<&'static str>,
     // Answers the next app-container probe with the last installed bundle path.
@@ -954,6 +963,13 @@ impl qaren::exec::Runner for IosBuildRunner {
             }
             if let Some(text) = &self.metro_log {
                 std::fs::write(log, text).unwrap();
+            }
+            if self.listen_pin_applied {
+                std::fs::write(
+                    run_dir.join(qaren::metro_listen_pin::APPLIED_MARKER),
+                    "6000 none\n",
+                )
+                .unwrap();
             }
         }
         self.inner.spawn_group_unchecked(spec, log)

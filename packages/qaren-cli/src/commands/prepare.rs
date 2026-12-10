@@ -3631,50 +3631,95 @@ fn withdraw_generated_dir(ctx: &mut Ctx, platform: &str) -> Result<(), Failure> 
     Ok(())
 }
 
+fn record_listen_exposure(ctx: &mut Ctx, port: u16, owner: i32, pgid: i32) -> u64 {
+    let run_dir = RunRecord::run_dir(&ctx.runs_root, &ctx.record.run_id);
+    let started = ctx.runner.monotonic_ms();
+    let (seen, listeners) = metro::listen_exposure(ctx.runner, port);
+    let wider = (seen == metro::Exposure::Wider).then(|| {
+        let deadline = started + metro::LISTEN_DIAGNOSIS_MS;
+        metro::wider_listener(ctx.runner, &listeners, owner, pgid, deadline)
+    });
+    let read_ms = ctx.runner.monotonic_ms().saturating_sub(started);
+    ctx.record.metro_bind = Some(match seen {
+        metro::Exposure::Loopback => MetroBind::V4,
+        metro::Exposure::Wider => MetroBind::V4Wide,
+        metro::Exposure::Unread => MetroBind::V4Unread,
+    });
+    let cause = match wider {
+        None => None,
+        Some(metro::WiderListener::Metro) if crate::metro_listen_pin::applied(&run_dir) => {
+            Some("pin-loaded")
+        }
+        Some(metro::WiderListener::Metro) => Some("pin-not-loaded"),
+        Some(metro::WiderListener::OtherProcess) => Some("other-process"),
+        Some(metro::WiderListener::Unattributed) => Some("unattributed"),
+    };
+    if let Some(cause) = cause {
+        ctx.notes.push(("metro_bind_exposure".into(), cause.into()));
+    }
+    read_ms
+}
+
 fn spawn_metro_only(ctx: &mut Ctx, listen: metro::Listen) -> Result<(), Failure> {
     let port = qaren_metro_port(&ctx.record.scenario);
     let project_root = ctx.record.candidate.project_root.clone();
     let run_dir = RunRecord::run_dir(&ctx.runs_root, &ctx.record.run_id);
     let ios = ctx.record.scenario.platform == Platform::Ios;
-    let preload = if ios {
+    let runtime_pin = if ios {
         crate::expo_updates::write_preload(&run_dir, &project_root)
     } else {
         None
     };
-    let inherited = ctx.runner.env_var("NODE_OPTIONS");
-    let configured = if ios {
-        let output = ctx.runner.run_private(
-            &crate::exec::CmdSpec::new(
-                "pnpm-node-options",
-                "pnpm",
-                &["config", "get", "node-options", "--json"],
-                15,
-            )
-            .cwd(&project_root),
-            &[],
-        );
-        let read = (output.exit_code() == Some(0)
-            && !output.timed_out()
-            && ctx.runner.cancellation().is_none())
-        .then(|| metro::parse_pnpm_node_options(output.stdout()))
-        .flatten();
-        if read.is_none() {
-            ctx.notes.push((
-                "pnpm_node_options".into(),
-                "effective configuration unavailable or unreadable; inherited NODE_OPTIONS used"
-                    .into(),
-            ));
-        }
-        read.flatten()
-    } else {
+    let listen_pin = if listen == metro::Listen::AllPinned {
         None
+    } else {
+        match crate::metro_listen_pin::write(&run_dir, port) {
+            Some(path) => Some(path),
+            None => {
+                ctx.notes.push((
+                    "metro_listen_pin".into(),
+                    "not written; Metro starts without it".into(),
+                ));
+                None
+            }
+        }
     };
+    let mut preloads = Vec::new();
+    if let Some(path) = runtime_pin.as_deref() {
+        preloads.push(path);
+    }
+    if let Some(path) = listen_pin.as_deref() {
+        preloads.push(path);
+    }
+    let inherited = ctx.runner.env_var("NODE_OPTIONS");
+    let output = ctx.runner.run_private(
+        &crate::exec::CmdSpec::new(
+            "pnpm-node-options",
+            "pnpm",
+            &["config", "get", "node-options", "--json"],
+            15,
+        )
+        .cwd(&project_root),
+        &[],
+    );
+    let read = (output.exit_code() == Some(0)
+        && !output.timed_out()
+        && ctx.runner.cancellation().is_none())
+    .then(|| metro::parse_pnpm_node_options(output.stdout()))
+    .flatten();
+    if read.is_none() {
+        ctx.notes.push((
+            "pnpm_node_options".into(),
+            "effective configuration unavailable or unreadable; inherited NODE_OPTIONS used".into(),
+        ));
+    }
+    let configured = read.flatten();
     let spec = metro::start_spec(
         &project_root,
         port,
         listen,
         metro::expo_online(ctx.runner),
-        preload.as_deref(),
+        &preloads,
         configured.as_deref().or(inherited.as_deref()),
     );
     // The restart writes its own log, so the first Metro's log is kept.
@@ -3725,7 +3770,9 @@ fn spawn_metro_only(ctx: &mut Ctx, listen: metro::Listen) -> Result<(), Failure>
     Ok(())
 }
 
-fn wait_metro_responding(ctx: &mut Ctx) -> Result<(), Failure> {
+// Ok holds the milliseconds the listener read after the answer took; the caller adds them to the
+// launch budget, because that read is a diagnosis and must not shorten the launch.
+fn wait_metro_responding(ctx: &mut Ctx) -> Result<u64, Failure> {
     let deadline = ctx.runner.monotonic_ms() + ctx.record.scenario.deadlines.build_seconds * 1000;
     let mut restarted = false;
     loop {
@@ -3752,27 +3799,46 @@ fn wait_metro_responding(ctx: &mut Ctx) -> Result<(), Failure> {
             {
                 Some(pid)
             }
+            metro::PortOwners::Multiple => metro::owner_among_listeners(
+                ctx.runner,
+                metro_resource.port,
+                metro_resource.spawned.pgid,
+                deadline,
+            ),
             _ => None,
         };
         if let Some(owner) = owner {
             if ctx.record.scenario.platform != Platform::Ios {
                 if metro::metro_responding(ctx.runner, metro_resource.port) {
+                    let read_ms = record_listen_exposure(
+                        ctx,
+                        metro_resource.port,
+                        owner,
+                        metro_resource.spawned.pgid,
+                    );
+                    ctx.save()?;
                     ensure_running(ctx.runner, "build")?;
-                    return Ok(());
+                    return Ok(read_ms);
                 }
             } else {
                 let (seen, class) =
                     metro::observe_bind(ctx.runner, metro_resource.port, Some(owner));
                 match class {
                     metro::BindClass::V4 => {
-                        ctx.record.metro_bind = Some(if restarted {
-                            MetroBind::V4AfterRestart
+                        let read_ms = if restarted {
+                            ctx.record.metro_bind = Some(MetroBind::V4AfterRestart);
+                            0
                         } else {
-                            MetroBind::V4
-                        });
+                            record_listen_exposure(
+                                ctx,
+                                metro_resource.port,
+                                owner,
+                                metro_resource.spawned.pgid,
+                            )
+                        };
                         ctx.save()?;
                         ensure_running(ctx.runner, "build")?;
-                        return Ok(());
+                        return Ok(read_ms);
                     }
                     metro::BindClass::V6Only if !restarted => {
                         restart_metro_on_all_interfaces(ctx, &metro_resource, &seen.listeners)?;
@@ -4064,7 +4130,7 @@ pub(crate) fn run_reuse_path(ctx: &mut Ctx, plan: &BuildPlan, t: u64) -> Result<
         };
         spawn_metro_only(ctx, listen)?;
     }
-    wait_metro_responding(ctx)?;
+    let deadline = deadline + wait_metro_responding(ctx)?;
     let t = ctx.mark("metro_ready", t);
 
     enter_substage(ctx, Some("dev_client_manifest"));
@@ -7392,7 +7458,7 @@ fn dry_run_receipt(
                 port,
                 metro::Listen::Loopback,
                 metro::expo_online(runner),
-                None,
+                &[],
                 None,
             ));
             planned.push(ios::build_spec(
@@ -7555,7 +7621,7 @@ fn dry_run_receipt(
                     port,
                     metro::Listen::Loopback,
                     metro::expo_online(runner),
-                    None,
+                    &[],
                     None,
                 ));
                 planned.push(ios::install_app_spec(udid, &artifact_path));
@@ -7592,7 +7658,7 @@ fn dry_run_receipt(
                     port,
                     metro::Listen::Default,
                     metro::expo_online(runner),
-                    None,
+                    &[],
                     None,
                 ));
                 planned.push(android_request_probe_spec(port));

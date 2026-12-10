@@ -20,9 +20,9 @@ use qaren::core::Budgets;
 use qaren::exec::{CmdOutput, CmdSpec, HoldStdout, PipedChild, Runner, Spawned};
 use qaren::failure::FailureCode;
 use qaren::host_capacity::{HostReading, Pressure};
-use qaren::receipt::ReceiptResult;
+use qaren::receipt::{Receipt, ReceiptResult};
 use qaren::run::{run, RunRequest};
-use qaren::runrecord::{Phase, RunRecord};
+use qaren::runrecord::{MetroBind, Phase, RunRecord};
 use qaren::scenario::Platform;
 use std::path::{Path, PathBuf};
 
@@ -6021,16 +6021,73 @@ fn script_android_install_launch_probe(
     script_android_after_install(mock, no_pid_ticks, probe, dev_button);
 }
 
+// How the Android Metro start reads the effective pnpm options, and what the listener reads after
+// Metro answered show.
+struct AndroidMetro {
+    options: CmdOutput,
+    // The reads that prove the port's owner is in Metro's group, by command hint.
+    owner: Vec<(&'static str, CmdOutput)>,
+    listeners: Vec<CmdOutput>,
+    // Reads that place a listener beyond loopback in a process group, by command hint.
+    wider_owner: Vec<(&'static str, CmdOutput)>,
+    dev_button: fn(&mut MockRunner),
+}
+
+impl Default for AndroidMetro {
+    fn default() -> Self {
+        AndroidMetro {
+            options: CmdOutput::success("undefined\n"),
+            owner: vec![
+                ("lsof", CmdOutput::success("6001")),
+                ("ps", CmdOutput::success("6000")),
+            ],
+            listeners: vec![common::listening(&[(6001, "127.0.0.1:8791")])],
+            wider_owner: Vec::new(),
+            dev_button: script_android_dev_button_hidden,
+        }
+    }
+}
+
 fn script_android_after_install(
     mock: &mut MockRunner,
     no_pid_ticks: usize,
     probe: Option<CmdOutput>,
     dev_button: impl FnOnce(&mut MockRunner),
 ) {
+    script_android_after_install_metro(
+        mock,
+        no_pid_ticks,
+        probe,
+        dev_button,
+        AndroidMetro::default(),
+    );
+}
+
+// The reuse route through the first app tick that finds the app's process, with this Metro.
+fn script_android_reuse_launch_metro(mock: &mut MockRunner, metro: AndroidMetro) {
+    script_lock_read(mock, POWER, WINDOW_POLICY);
+    script_android_app_not_installed(mock);
+    mock.expect_run(
+        "install -r -d",
+        CmdOutput::success("Performing Streamed Install\nSuccess\n"),
+    );
+    let dev_button = metro.dev_button;
+    script_android_after_install_metro(mock, 0, Some(CmdOutput::success("")), dev_button, metro);
+    script_android_app_tick(mock, CmdOutput::success("4242\n"));
+}
+
+fn script_android_after_install_metro(
+    mock: &mut MockRunner,
+    no_pid_ticks: usize,
+    probe: Option<CmdOutput>,
+    dev_button: impl FnOnce(&mut MockRunner),
+    metro: AndroidMetro,
+) {
     mock.expect_run(
         "reverse --no-rebind tcp:8791 tcp:8791",
         CmdOutput::success("8791\n"),
     );
+    mock.expect_run("pnpm config get node-options", metro.options);
     mock.expect_spawn(
         "expo start",
         Spawned {
@@ -6042,9 +6099,16 @@ fn script_android_after_install(
     mock.expect_run("ps", CmdOutput::success("node expo start"));
     mock.expect_run("ps", CmdOutput::success("Wed Aug 12 16:01:00 2026"));
     mock.expect_run("ps", CmdOutput::success("S"));
-    mock.expect_run("lsof", CmdOutput::success("6001"));
-    mock.expect_run("ps", CmdOutput::success("6000"));
+    for (hint, read) in metro.owner {
+        mock.expect_run(hint, read);
+    }
     mock.expect_run("curl", CmdOutput::success("packager-status:running"));
+    for read in metro.listeners {
+        mock.expect_run(common::LISTEN_READ, read);
+    }
+    for (hint, read) in metro.wider_owner {
+        mock.expect_run(hint, read);
+    }
     if let Some(probe) = probe {
         mock.expect_run("qaren-request-probe", probe);
     }
@@ -14303,6 +14367,251 @@ fn android_check_waits_out_a_slow_first_app_process() {
     assert!(!receipt.outcomes.contains_key("metro_bind_recovery"));
 }
 
+// Issue 1484: an Android run's own Android flow, through a passing walk, with this Metro.
+fn android_check_with_metro(
+    metro: AndroidMetro,
+    listen_pin_applied: bool,
+) -> (common::TempRepo, RunRequest, MockRunner, Receipt) {
+    android_check_with_metro_and(metro, listen_pin_applied, |_, _| {})
+}
+
+fn android_check_with_metro_and(
+    metro: AndroidMetro,
+    listen_pin_applied: bool,
+    setup: impl FnOnce(&RunRequest, &mut MockRunner),
+) -> (common::TempRepo, RunRequest, MockRunner, Receipt) {
+    let (repo, app) = app_repo();
+    seed_cached_apk(&repo, &app);
+    let req = android_request(&repo, &app);
+    let mut mock = android_mock();
+    mock.listen_pin_applied = listen_pin_applied;
+    setup(&req, &mut mock);
+    script_android_preflight(&mut mock, &repo, ONE_EMULATOR, EMULATOR);
+    mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
+    mock.expect_run("ls-files", CmdOutput::success(""));
+    script_android_reuse_launch_metro(&mut mock, metro);
+    script_android_walk_release(&mut mock, false);
+    let receipt = run(&mut mock, &req);
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    assert_eq!(mock.remaining(), 0);
+    (repo, req, mock, receipt)
+}
+
+fn expo_start_call(mock: &MockRunner) -> qaren::exec::CmdSpec {
+    let starts: Vec<_> = mock
+        .calls
+        .iter()
+        .filter(|c| c.label == "expo-start")
+        .cloned()
+        .collect();
+    assert_eq!(starts.len(), 1);
+    starts[0].clone()
+}
+
+fn env_of<'a>(spec: &'a qaren::exec::CmdSpec, key: &str) -> Option<&'a str> {
+    spec.env
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.as_str())
+}
+
+fn exposure_sentence(receipt: &Receipt) -> Option<String> {
+    let notice = receipt.outcomes.get("metro_bind_exposure").cloned();
+    if let Some(notice) = &notice {
+        let report = std::fs::read_to_string(&receipt.artifacts["report"]).unwrap();
+        assert!(report.lines().any(|line| line == notice), "{report}");
+    }
+    notice
+}
+
+// Issue 1484, R8: the Android expo start carries the listen pin and IPv4-first options, and a
+// listener read after Metro answered proves the loopback bind the receipt names.
+#[test]
+fn android_check_starts_metro_with_the_listen_pin_and_records_a_proven_loopback_listener() {
+    let (_repo, req, mock, receipt) = android_check_with_metro(AndroidMetro::default(), false);
+
+    let start = expo_start_call(&mock);
+    let pin = RunRecord::run_dir(&req.runs_root, &receipt.run_id).join("metro-listen-pin.cjs");
+    let options = format!("--dns-result-order=ipv4first --require \"{}\"", pin.display());
+    assert_eq!(env_of(&start, "NODE_OPTIONS"), Some(options.as_str()));
+    assert_eq!(start.args[0], format!("--config.node-options={options}"));
+    assert!(pin.is_file());
+    assert!(!start.args.iter().any(|a| a == "--localhost"));
+    assert_eq!(env_of(&start, "REACT_NATIVE_PACKAGER_HOSTNAME"), None);
+    assert!(receipt
+        .to_json()
+        .contains("\"metro_bind\": \"127.0.0.1\""));
+    let record = RunRecord::load(&req.runs_root, &receipt.run_id).unwrap();
+    assert_eq!(record.metro_bind, Some(MetroBind::V4));
+    assert_eq!(exposure_sentence(&receipt), None);
+    assert!(!receipt.outcomes.contains_key("metro_bind_recovery"));
+}
+
+// Issue 1484, R9: a listener wider than loopback is named, with the cause the pin's marker shows.
+#[test]
+fn android_metro_listening_on_all_interfaces_is_named_with_whether_the_bind_took_effect() {
+    for (applied, cause) in [
+        (false, "QaReN's 127.0.0.1 bind did not take effect in the dev server."),
+        (true, "the dev server opened a listener that QaReN's 127.0.0.1 bind did not cover."),
+    ] {
+        let metro = AndroidMetro {
+            listeners: vec![common::listening(&[(6001, "*:8791")])],
+            ..AndroidMetro::default()
+        };
+        let (_repo, req, _mock, receipt) = android_check_with_metro(metro, applied);
+
+        assert!(receipt
+            .to_json()
+            .contains("\"metro_bind\": \"127.0.0.1 on all interfaces\""));
+        let record = RunRecord::load(&req.runs_root, &receipt.run_id).unwrap();
+        assert_eq!(record.metro_bind, Some(MetroBind::V4Wide));
+        assert_eq!(
+            exposure_sentence(&receipt).as_deref(),
+            Some(format!("Metro listened on all network interfaces during this run and has been stopped; {cause}").as_str())
+        );
+    }
+}
+
+// Issue 1484, R11: a listener read that fails twice is never reported as loopback, and the run goes on.
+#[test]
+fn android_metro_whose_listeners_cannot_be_read_is_recorded_as_unread() {
+    let metro = AndroidMetro {
+        listeners: vec![CmdOutput::failed(1, ""), CmdOutput::failed(1, "")],
+        ..AndroidMetro::default()
+    };
+    let (_repo, req, mock, receipt) = android_check_with_metro(metro, false);
+
+    assert!(receipt
+        .to_json()
+        .contains("\"metro_bind\": \"127.0.0.1, listeners unread\""));
+    let record = RunRecord::load(&req.runs_root, &receipt.run_id).unwrap();
+    assert_eq!(record.metro_bind, Some(MetroBind::V4Unread));
+    assert_eq!(exposure_sentence(&receipt), None);
+    // Between Metro's answer and the request probe that follows readiness.
+    let answer = mock
+        .calls
+        .iter()
+        .position(|c| c.rendered().contains("/status"))
+        .unwrap();
+    let probe = mock
+        .calls
+        .iter()
+        .position(|c| c.rendered().contains("qaren-request-probe"))
+        .unwrap();
+    let reads: Vec<_> = mock.calls[answer + 1..probe]
+        .iter()
+        .map(|c| c.rendered())
+        .collect();
+    assert_eq!(
+        reads,
+        ["lsof -nP -iTCP:8791 -sTCP:LISTEN", "lsof -nP -iTCP:8791 -sTCP:LISTEN"]
+    );
+}
+
+// Review of issue 1484: listener reads that each run to their 15 second limit come after Metro
+// answered, so the launch that follows keeps its whole budget. With 30 seconds, 31 spent here would
+// leave none for the manifest warm-up.
+#[test]
+fn android_metro_listener_reads_that_time_out_do_not_spend_the_launch_budget() {
+    let timed_out = CmdOutput {
+        timed_out: true,
+        exit_code: None,
+        duration_ms: 15_000,
+        ..CmdOutput::default()
+    };
+    // A 30 second budget leaves this run no time for the dev-button write.
+    let metro = AndroidMetro {
+        listeners: vec![timed_out.clone(), timed_out],
+        dev_button: |_| {},
+        ..AndroidMetro::default()
+    };
+    let (_repo, req, mock, receipt) = android_check_with_metro_and(metro, false, |req, mock| {
+        let config = std::fs::read_to_string(&req.config_path).unwrap();
+        std::fs::write(
+            &req.config_path,
+            format!("{config}\ndeadlines:\n  build_seconds: 30\n"),
+        )
+        .unwrap();
+        mock.advance_on = Some((common::LISTEN_READ.into(), 15_000));
+    });
+
+    let record = RunRecord::load(&req.runs_root, &receipt.run_id).unwrap();
+    assert_eq!(record.metro_bind, Some(MetroBind::V4Unread));
+    assert!(mock
+        .calls
+        .iter()
+        .any(|c| c.rendered().contains("qaren-request-probe")));
+}
+
+// Review of issue 1484: another process's listener on a LAN address beside the run's own
+// 127.0.0.1 listener still lets the run prove its Metro, keeps the receipt value, and names the
+// port's exposure without blaming Metro's bind.
+#[test]
+fn android_metro_beside_another_process_listening_on_a_lan_address_is_named_wider() {
+    let rows = common::listening(&[(6001, "127.0.0.1:8791"), (7001, "192.168.0.2:8791")]);
+    let metro = AndroidMetro {
+        owner: vec![
+            ("lsof", CmdOutput::success("6001\n7001\n")),
+            (common::LISTEN_READ, rows.clone()),
+            ("pgid= -p 6001", CmdOutput::success("6000")),
+        ],
+        listeners: vec![rows],
+        wider_owner: vec![("pgid= -p 7001", CmdOutput::success("7000"))],
+        ..AndroidMetro::default()
+    };
+    let (_repo, req, _mock, receipt) = android_check_with_metro(metro, true);
+
+    let record = RunRecord::load(&req.runs_root, &receipt.run_id).unwrap();
+    assert_eq!(record.metro_bind, Some(MetroBind::V4Wide));
+    assert_eq!(
+        exposure_sentence(&receipt).as_deref(),
+        Some("QaReN's Metro port was open beyond loopback during this run through another process's listener.")
+    );
+}
+
+// Issue 1484, R14: Android keeps the project's effective pnpm options, and falls back to the
+// inherited NODE_OPTIONS as iOS does when the read fails.
+#[test]
+fn android_metro_start_appends_to_the_effective_or_inherited_node_options() {
+    let metro = AndroidMetro {
+        options: CmdOutput::success("\"--max-old-space-size=4096\"\n"),
+        ..AndroidMetro::default()
+    };
+    let (_repo, _req, mock, receipt) = android_check_with_metro(metro, false);
+    let start = expo_start_call(&mock);
+    assert!(env_of(&start, "NODE_OPTIONS")
+        .unwrap()
+        .starts_with("--max-old-space-size=4096 --dns-result-order=ipv4first --require "));
+    assert!(!receipt.outcomes.contains_key("pnpm_node_options"));
+
+    let (repo, app) = app_repo();
+    seed_cached_apk(&repo, &app);
+    let req = android_request(&repo, &app);
+    let mut mock = android_mock();
+    mock.inner
+        .environment
+        .insert("NODE_OPTIONS".into(), "--inspect=0".into());
+    script_android_preflight(&mut mock, &repo, ONE_EMULATOR, EMULATOR);
+    mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
+    mock.expect_run("ls-files", CmdOutput::success(""));
+    script_android_reuse_launch_metro(
+        &mut mock,
+        AndroidMetro {
+            options: CmdOutput::failed(1, ""),
+            ..AndroidMetro::default()
+        },
+    );
+    script_android_walk_release(&mut mock, false);
+    let receipt = run(&mut mock, &req);
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    assert_eq!(mock.remaining(), 0);
+    let start = expo_start_call(&mock);
+    assert!(env_of(&start, "NODE_OPTIONS")
+        .unwrap()
+        .starts_with("--inspect=0 --dns-result-order=ipv4first --require "));
+    assert!(receipt.outcomes.contains_key("pnpm_node_options"));
+}
+
 #[test]
 fn android_phone_failed_readiness_repeat_cleanup_is_clean_and_silent() {
     let (repo, app) = app_repo();
@@ -15425,6 +15734,10 @@ fn script_android_pr_ready(mock: &mut MockRunner) {
         "reverse --no-rebind tcp:8791 tcp:8791",
         CmdOutput::success("8791\n"),
     );
+    mock.expect_run(
+        "pnpm config get node-options",
+        CmdOutput::success("undefined\n"),
+    );
     mock.expect_spawn(
         "expo start",
         Spawned {
@@ -15439,6 +15752,10 @@ fn script_android_pr_ready(mock: &mut MockRunner) {
     mock.expect_run("lsof", CmdOutput::success("6001"));
     mock.expect_run("ps", CmdOutput::success("6000"));
     mock.expect_run("curl", CmdOutput::success("packager-status:running"));
+    mock.expect_run(
+        common::LISTEN_READ,
+        common::listening(&[(6001, "127.0.0.1:8791")]),
+    );
     mock.expect_run("qaren-request-probe", CmdOutput::success(""));
     mock.expect_run("expo-platform", CmdOutput::success(""));
     script_android_dev_button_hidden(mock);

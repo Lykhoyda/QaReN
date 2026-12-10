@@ -4208,12 +4208,19 @@ names possible per-request fingerprint recomputation first and suggests a
 fixed development `runtimeVersion`, or your own dev server from a scratch
 copy with the resolved string. Early watcher refusals keep their own cause.
 
-QaReN starts iOS Metro with `--localhost`. Before startup, it asks pnpm for its
-effective `node-options`, including workspace, user and global configuration and pnpm's interpolation
-and escaping. It composes that value (or inherited `NODE_OPTIONS` when unset)
-with IPv4-first DNS and a quoted `--require` of the preload, then passes the
-result through both `NODE_OPTIONS` and `npm_config_node_options` and pnpm's
-`--config.node-options` override so workspace settings cannot remove it.
+QaReN starts iOS Metro with `--localhost` and Android Metro with `expo start --port`.
+The Android cold-build route, `expo run:android`, is unchanged: it still listens on all
+interfaces and records no `metro_bind`. Before either `expo start`, QaReN writes
+`metro-listen-pin.cjs` in the run directory and asks pnpm for its effective `node-options`,
+including workspace, user and global configuration and pnpm's interpolation and escaping.
+It composes that value (or inherited `NODE_OPTIONS` when unset) with IPv4-first DNS and a
+quoted `--require` of the listen pin (and, on iOS, the runtime-version preload first), then
+passes the result through both `NODE_OPTIONS` and `npm_config_node_options` and pnpm's
+`--config.node-options` override so workspace settings cannot remove it. The listen pin
+rewrites the host of every listen on that run's Metro port to `127.0.0.1`; its first rewrite
+leaves `metro-listen-pin.applied` beside it, which tells the exposure notice below whether the
+bind took effect. If the pin cannot be written, the start continues without it and the receipt notes that. Every start also sets
+`EXPO_UNSTABLE_BONJOUR=0`, so the dev server is not announced on the local network.
 The query uses `--json`: pnpm 9 and later print a JSON string after any warning,
 while pnpm 8 prints the raw value, so pnpm's warning and notice lines are dropped
 (colour codes included) and one remaining raw line of Node flags is the value.
@@ -4224,7 +4231,9 @@ prevents startup.
 A native-side configuration override is not visible in the artifact.
 
 The iOS Metro wait does not trust how `localhost` resolves. Once the port's
-listener is proven to be in QaReN's Metro group, each turn reads the port's
+listener is proven to be in QaReN's Metro group (when another process also listens on the
+port at a specific network address, every listener that can take a loopback connection must
+be in that group, and each read of that check ends by the wait's deadline), each turn reads the port's
 listeners (`lsof -nP -iTCP:<port> -sTCP:LISTEN`) and probes `/status` on
 `127.0.0.1` and `[::1]` without a proxy. A successful probe requires a 2xx
 response with body `packager-status:running`; Metro is ready when `127.0.0.1`
@@ -4233,9 +4242,10 @@ passes that probe. When only `[::1]` answers, the listener is QaReN's on `[::1]`
 more looks one second apart, and the listener is unchanged, the Metro is
 `[::1]`-only. The first time an iOS run sees that, QaReN stops its Metro
 through the same process-group stop that cleanup uses, then starts it once more
-without `--localhost`, with the same Node options and preload and with
-`REACT_NATIVE_PACKAGER_HOSTNAME=127.0.0.1`. The restarted Metro listens on all
-network interfaces for that run, as every Android run's Metro does. It logs to
+without `--localhost`, with IPv4-first Node options and the runtime-version preload only
+(not the listen pin) and with `REACT_NATIVE_PACKAGER_HOSTNAME=127.0.0.1`. With the listen
+pin in place a first Metro should not be `[::1]`-only; QaReN does not prove why one is, and
+one possible cause is a script that drops `NODE_OPTIONS`, so the pin never loads. The restarted Metro listens on all network interfaces for that run. It logs to
 `logs/metro-restart.log`; the first log is kept. Once the replacement process
 spawns, the receipt's `outcomes.metro_bind_recovery` and the report say
 "Metro was restarted once on all network interfaces during this run", even if
@@ -4251,10 +4261,23 @@ for cleanup. The detail names the listener forms seen (only `127.0.0.1`,
 restarted its Metro once on all interfaces" or "the first Metro could not be
 stopped". The next step is the cleanup command, then a check of the project's
 Node DNS result order. Anything less consistent keeps waiting. The run record
-and receipt carry `metro_bind`: `127.0.0.1`, `127.0.0.1 after restart on all
-interfaces`, `[::1]-only`, or `inconclusive` when the
-deadline passed; it survives Metro's cleanup and `status` prints it. Android
-keeps its single `127.0.0.1` probe and never restarts.
+and receipt carry `metro_bind`: `127.0.0.1` when every listener is loopback and one is
+IPv4 loopback; `127.0.0.1 on all interfaces` when a listener is wider, with
+`outcomes.metro_bind_exposure` and the report saying either that the bind did not take
+effect in the dev server or that the dev server opened a listener the bind did not cover
+when the wider listener is in Metro's process group, and otherwise that the Metro port was
+open beyond loopback through another process's listener or through one QaReN could not
+attribute, also when the allowance ran out first;
+`127.0.0.1, listeners unread` when the read after the answer could not be taken;
+`127.0.0.1 after restart on all interfaces` after the one restart; `[::1]-only`; or
+`inconclusive` when the deadline passed. After Metro answers on `127.0.0.1`, QaReN reads
+the port's listeners once more, and once again one second later if that read is empty,
+fails, or exits with a warning that its listing may be incomplete; a wider listener printed
+beside such a warning still counts. Those reads, and the process-group reads that attribute a
+wider listener, share a 31 second allowance and do not count against the launch budget that follows. The value survives Metro's cleanup and `status` prints it. An older `qaren` beside
+this one cannot read a run record that uses `127.0.0.1 on all interfaces` or
+`127.0.0.1, listeners unread`. Android `expo start` uses the same listener read and never
+restarts.
 
 A request-handler timeout after `/status` responds names startup or a
 stalled watcher as possible causes; steady answers near 30 seconds also name a
@@ -7676,7 +7699,7 @@ generated-directory provenance.
    [CLI-owned iOS build routes](#cli-owned-ios-build-routes).
    Android installs with `adb install -r -d` unless the borrowed-device reuse
    check proves the installed APK is identical and the app has stopped. It then
-   starts Metro with `expo start --port` and launches with package-constrained `am start`,
+   starts Metro with `expo start --port`, the listen pin and IPv4-first Node options, and launches with package-constrained `am start`,
    with Expo's `EXDevMenuDisableAutoLaunch` extra so the dev menu
    does not open at launch, after trying to turn the dev client's floating button off in its saved preferences. Fresh candidate JS always comes from Metro; the evidence
    records which candidate built the binary and which serves JS — native

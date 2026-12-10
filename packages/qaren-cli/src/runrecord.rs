@@ -940,7 +940,7 @@ pub struct RunRecord {
     // The runtime version the installed artifact embeds and whether the resolver returned the pin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_version: Option<crate::expo_updates::RuntimeVersion>,
-    // Where QaReN's iOS Metro answered; kept when resources.metro is cleared.
+    // Where QaReN's Metro answered and listened; kept when resources.metro is cleared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metro_bind: Option<MetroBind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -957,6 +957,10 @@ pub enum MetroBind {
     Inconclusive,
     #[serde(rename = "127.0.0.1 after restart on all interfaces")]
     V4AfterRestart,
+    #[serde(rename = "127.0.0.1 on all interfaces")]
+    V4Wide,
+    #[serde(rename = "127.0.0.1, listeners unread")]
+    V4Unread,
 }
 
 // A failed walk's resources kept in the reached state until qaren cleanup or a reclaim by the next run on the device.

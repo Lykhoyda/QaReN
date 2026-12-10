@@ -907,6 +907,9 @@ pub(crate) fn write_host(
     if let Some(notice) = receipt.outcomes.get("metro_bind_recovery") {
         writeln!(file, "\n{notice}")?;
     }
+    if let Some(notice) = receipt.outcomes.get("metro_bind_exposure") {
+        writeln!(file, "\n{notice}")?;
+    }
     if let Some(line) = helpers {
         writeln!(file, "\n{line}")?;
     }
