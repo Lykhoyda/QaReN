@@ -387,6 +387,49 @@ test('a pad scroll view shrinking over a hint that stays mounted is no proof', a
   }
 });
 
+test('a visible hint gaining one point inside the ink picture is no ink, before stroke 1 or after the last', async () => {
+  // The pad's own scroll view ends at y=405, showing the top strip of a hint at y 400-415 inside
+  // the ink picture; it then grows by one point. The pictures are three pixels per point, as on an
+  // iOS simulator, and the strip the hint gains is three dark rows across the picture: no ink.
+  const screen = (bottom: number) =>
+    capture([
+      pad(),
+      { type: 'ScrollView', rect: { ...PAD, height: bottom - PAD.y }, depth: 3, parentIndex: 2 },
+      {
+        type: 'StaticText',
+        label: 'Draw here',
+        rect: { x: 100, y: 400, width: 100, height: 15 },
+        hittable: false,
+        depth: 4,
+        parentIndex: 3,
+      },
+      prompt(),
+      continueButton,
+    ]);
+  const picture = (box: Rect, strip: boolean): DrawPixels => {
+    const width = Math.round(box.width * 3),
+      height = Math.round(box.height * 3);
+    const rgb = new Uint8Array(width * height * 3).fill(255);
+    if (strip) rgb.fill(0, 0, width * 3 * 3);
+    return {
+      kind: 'crop',
+      crop: { x: 0, y: 0, width, height, imageWidth: 1206, imageHeight: 2622, rgb },
+    };
+  };
+  for (const from of [1, 9]) {
+    const f = fake((read) => screen(read < from ? 405 : 406));
+    let shots = 0;
+    f.port.pixels = async (box) => picture(box, shots++ > 0);
+    const result = await runDrawLine(f.port);
+    assert.equal(
+      result.kind,
+      'refuse',
+      `read ${from}: ${JSON.stringify(result.kind === 'pass' && result.proof)}`,
+    );
+    assert.equal(f.sent.length, 8);
+  }
+});
+
 test('a hint coming into view while a hidden copy mounts is no proof', async () => {
   // The pad's own scroll view grows from y 335-360 to y 335-395, showing the mounted hint at
   // x 25-43, y 370-385, outside the ink picture; a hidden copy of the hint mounts below it. One hint

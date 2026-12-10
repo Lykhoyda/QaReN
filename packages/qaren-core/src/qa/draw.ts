@@ -489,8 +489,16 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
       .filter((r) => r.width > 0 && r.height > 0)
       .sort((a, b) => a.y - b.y || a.x - b.x || a.width - b.width || a.height - b.height);
   };
-  const samePlaces = (a: Rect[], b: Rect[], screen: Screen): boolean =>
-    a.length === b.length && a.every((r, n) => near(r, b[n]!, unitsPerPoint(screen)));
+  // Compared edge by edge in the baseline picture's own pixels: one dark row gained across the
+  // picture already passes for ink, so a point of tolerance here would let a hint's reveal count.
+  const samePlaces = (a: Rect[], b: Rect[]): boolean => {
+    const perUnit = baseline.kind === 'crop' ? baseline.crop.width / box.box.width : 1;
+    const edges = (r: Rect): number[] =>
+      [r.x, r.y, r.x + r.width, r.y + r.height].map((v) => Math.round(v * perUnit));
+    return (
+      a.length === b.length && a.every((r, n) => edges(r).every((v, k) => v === edges(b[n]!)[k]))
+    );
+  };
 
   const picture = async (screen: Screen): Promise<DrawPixels> => {
     const first = await port.pixels(box.box, screen);
@@ -522,10 +530,7 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
       // Before the first stroke a change is the pad still settling (a counter, a late WebView
       // render, a hint coming into view in the ink picture), never proof: the start read and the
       // baseline picture are taken again, and the stroke waits for a fresh read.
-      if (
-        sent === 0 &&
-        (changed || !samePlaces(cropPlaces(observation.screen), baselinePlaces, observation.screen))
-      ) {
+      if (sent === 0 && (changed || !samePlaces(cropPlaces(observation.screen), baselinePlaces))) {
         if (settles++ === SETTLE_TRIES)
           return refuse('DRAW_PROOF_UNAVAILABLE', DRAW_MESSAGES.unsettled, 0);
         start = { screen: observation.screen, surface, frame };
@@ -604,7 +609,7 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
       observation,
     };
   if (baseline.kind === 'crop') {
-    if (!samePlaces(cropPlaces(observation.screen), baselinePlaces, observation.screen))
+    if (!samePlaces(cropPlaces(observation.screen), baselinePlaces))
       return refuse('DRAW_PROOF_UNAVAILABLE', DRAW_MESSAGES.contentsMoved, sent, 'contents-moved');
     const before = baseline.crop;
     for (let attempt = 0; attempt < 2; attempt++) {
