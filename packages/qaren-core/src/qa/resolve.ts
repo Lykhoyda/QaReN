@@ -1597,6 +1597,8 @@ export function horizontalScrollBand(
   screen: Screen,
   leaveOut?: LeaveOut,
 ): ScrollBandReceipt {
+  // The app's own alert is modal: a list behind it takes no drag, even beside the alert's box.
+  if (behindAppAlert(owner, screen)) return { status: 'overlay-cut' };
   const start = horizontalStart(owner, screen);
   const band = start.band;
   if (start.status !== 'clear' || !band) return start;

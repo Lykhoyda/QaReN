@@ -97,6 +97,7 @@ import {
   screenSignature,
   alertPressEffect,
   appAlertInFront,
+  behindAppAlert,
   insideAlert,
   elementFrame,
   elementViewport,
@@ -5763,6 +5764,7 @@ async function walkBlockScoped(
             const { element } = matches[0];
             if (
               element.offscreen ||
+              behindAppAlert(element, screen) ||
               !ancestorsOf(element).includes(row) ||
               horizontalPlacement(item.until!, screen, row, direction)?.placed !== true ||
               !scrollTargetCovered(element, screen, observation.overlayHits)
@@ -5866,8 +5868,10 @@ async function walkBlockScoped(
                   `TARGET_NOT_FOUND: "${item.until.phrase}" ${SIDEWAYS_MISS[current]}; ${sentSoFar(attempts, motion)}`,
                 );
               owner ??= current;
+              const behindAlert = behindAppAlert(current, observation.screen);
               let band = horizontalScrollBand(current, observation.screen);
               if (
+                !behindAlert &&
                 deps.platform === 'ios' &&
                 deps.hitProbe &&
                 band.status === 'overlay-cut' &&
@@ -5888,7 +5892,7 @@ async function walkBlockScoped(
                 scrollBandTooSmall(band.band, 'horizontal')
               )
                 return unreached(
-                  `TARGET_NOT_FOUND: the list holding "${item.until.phrase}" ${band.status === 'overlay-cut' ? 'is covered' : 'has no room for a sideways drag'}; ${sentSoFar(attempts, motion)}`,
+                  `TARGET_NOT_FOUND: the list holding "${item.until.phrase}" ${behindAlert ? "is behind the app's alert" : band.status === 'overlay-cut' ? 'is covered' : 'has no room for a sideways drag'}; ${sentSoFar(attempts, motion)}`,
                 );
               const placement = horizontalPlacement(
                 item.until,

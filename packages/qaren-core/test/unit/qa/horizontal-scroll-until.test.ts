@@ -33,6 +33,8 @@ function chipScreen(
     seen?: boolean;
     // Chips that appear in the second row, beside its own.
     secondRow?: string[];
+    // An app-owned alert open below the rows, its box clear of them.
+    alert?: boolean;
   } = {},
 ): Screen {
   const nodes: NativeNode[] = [
@@ -108,6 +110,26 @@ function chipScreen(
           rect: { x: 120, y: y + 8, width: CHIP_WIDTH, height: 33 },
         });
   }
+  if (options.alert)
+    nodes.push(
+      {
+        ref: '@alert',
+        index: nodes.length,
+        parentIndex: 0,
+        type: 'Alert',
+        label: 'Discard changes?',
+        rect: { x: 60, y: 560, width: 280, height: 160 },
+      },
+      {
+        ref: '@discard',
+        index: nodes.length + 1,
+        parentIndex: nodes.length,
+        type: 'Button',
+        label: 'Discard',
+        hittable: true,
+        rect: { x: 60, y: 676, width: 280, height: 44 },
+      },
+    );
   const screen = join(nodes, [], 'app', {
     native: options.native ?? 'complete',
     react: 'complete',
@@ -703,4 +725,47 @@ test("a vertical list that takes an unidentified pager's place after a drag is a
   const { f } = pagerWalker(() => 'hittable', PAGER.height, feedScreen());
   const result = await runPlan(parsePlan('1. Swipe left until "title-2"').blocks!, f.deps);
   assert.match(JSON.stringify(result), /SCROLL_NAVIGATED: scrolled list disappeared or changed/);
+});
+
+// One app-owned alert, open below the chip row with its box clear of it: the row is behind a modal.
+function alertWalker() {
+  const run = chipWalker(
+    (direction, distance) => (direction === 'right' ? (distance ?? 150) : -(distance ?? 150)),
+    1,
+    (offset) => {
+      // A native iOS read, as the live hit reads need it.
+      const screen = chipScreen(offset, { alert: true });
+      screen.keyboardVisible = false;
+      screen.nativeGeneration = 1;
+      return screen;
+    },
+  );
+  run.f.deps.platform = 'ios';
+  const hits: string[] = [];
+  run.f.deps.hitProbe = async (ref) => {
+    hits.push(ref);
+    return 'hittable';
+  };
+  return { ...run, hits };
+}
+
+test("behind the app's alert, a chip in view never passes on a hittable live read", async () => {
+  const { f, drags, hits } = alertWalker();
+  const result = await runPlan(parsePlan('1. Scroll right until "chip-a"').blocks!, f.deps);
+  assertAbsent(
+    result,
+    /TARGET_NOT_FOUND: the list holding \\"chip-a\\" is behind the app's alert; nothing was scrolled/,
+  );
+  assert.deepEqual(hits, []);
+  assert.equal(drags.length, 0);
+});
+
+test("behind the app's alert, an off-screen chip sends no drag, even beside the alert's box", async () => {
+  const { f, drags } = alertWalker();
+  const result = await runPlan(parsePlan('1. Scroll right until "chip-e"').blocks!, f.deps);
+  assertAbsent(
+    result,
+    /TARGET_NOT_FOUND: the list holding \\"chip-e\\" is behind the app's alert; nothing was scrolled/,
+  );
+  assert.equal(drags.length, 0);
 });
