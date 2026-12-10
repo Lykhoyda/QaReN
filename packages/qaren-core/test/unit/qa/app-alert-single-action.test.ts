@@ -305,3 +305,15 @@ test('a system dialog is never an app alert in front, so a Wait miss is not name
   assert.equal(appAlertInFront(systemDialog()), false);
   assert.equal(appAlertInFront(sheet(ok)), true);
 });
+
+test('Double tap "OK" on a lone app alert refuses before any tap, since a second tap would land beneath it', async () => {
+  const { f } = iosWalk(sheet(ok), sheet(), { before: 1, after: 0 });
+  const outcome = await walkBlock(plan('1. Double tap "OK"'), f.deps);
+  assert.deepEqual(f.actions, []);
+  assert.equal(outcome.block.outcome, 'fail');
+  assert.equal(outcome.failure?.step, 1);
+  assert.deepEqual(outcome.refusal, {
+    code: 'DOUBLE_TAP_UNSUPPORTED',
+    message: "an app alert's button takes a single press; nothing was sent.",
+  });
+});

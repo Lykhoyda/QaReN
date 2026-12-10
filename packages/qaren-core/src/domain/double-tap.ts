@@ -5,5 +5,9 @@ export const DOUBLE_TAP_UNCONFIRMED = 'DOUBLE_TAP_UNCONFIRMED';
 
 // Fixed copy: the CLI matches it exactly and never echoes other core prose.
 export const DOUBLE_TAP_ANDROID_REFUSAL = 'Double tap is available on iOS only; nothing was sent.';
+// An app alert's button closes its alert on the first tap, so a second tap would land on whatever the
+// alert uncovered. Fixed copy, matched exactly by the CLI like the Android refusal.
+export const DOUBLE_TAP_APP_ALERT_REFUSAL =
+  "an app alert's button takes a single press; nothing was sent.";
 export const DOUBLE_TAP_UNCONFIRMED_REASON =
   'the runner did not confirm both taps of the double tap; one tap may have landed';

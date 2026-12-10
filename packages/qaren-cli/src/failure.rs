@@ -97,6 +97,11 @@ pub const DOUBLE_TAP_ANDROID_REFUSAL: &str =
     "Double tap is available on iOS only; nothing was sent.";
 pub const DOUBLE_TAP_ANDROID_NEXT: &str =
     "Double tap runs on iOS only. On Android, remove the Double tap line or run the plan on an iOS simulator.";
+// An iOS Double tap aimed at an app alert's button: the core's fixed reply, matched exactly, and its advice.
+pub const DOUBLE_TAP_APP_ALERT_REFUSAL: &str =
+    "an app alert's button takes a single press; nothing was sent.";
+pub const DOUBLE_TAP_APP_ALERT_NEXT: &str =
+    "Nothing was tapped. An app alert's button closes the alert on the first tap, so a second tap would land on whatever it uncovers. Write Tap with the button's label, or Dismiss the alert, then re-run.";
 
 impl FailureCode {
     // Refusals exit 4 rather than claiming an app failure.
@@ -995,6 +1000,9 @@ impl Failure {
         if code == "DOUBLE_TAP_UNSUPPORTED" && message == DOUBLE_TAP_ANDROID_REFUSAL {
             return DOUBLE_TAP_ANDROID_NEXT;
         }
+        if code == "DOUBLE_TAP_UNSUPPORTED" && message == DOUBLE_TAP_APP_ALERT_REFUSAL {
+            return DOUBLE_TAP_APP_ALERT_NEXT;
+        }
         if let Some(next) = message
             .contains("auto-decline: disabled")
             .then(|| Self::play_protect_opt_out_next_action(code))
@@ -1274,6 +1282,11 @@ mod double_tap_next_action_tests {
             Failure::core_refusal_next_action("DOUBLE_TAP_UNSUPPORTED")
         );
         assert!(!ios.contains("Android"), "{ios}");
+        let alert = Failure::core_refusal_next_action_for(
+            "DOUBLE_TAP_UNSUPPORTED",
+            DOUBLE_TAP_APP_ALERT_REFUSAL,
+        );
+        assert_eq!(alert, DOUBLE_TAP_APP_ALERT_NEXT);
         let unconfirmed = Failure::core_refusal_next_action_for(
             "DOUBLE_TAP_UNCONFIRMED",
             DOUBLE_TAP_ANDROID_REFUSAL,

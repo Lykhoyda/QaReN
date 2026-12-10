@@ -9,7 +9,12 @@ import {
 } from './app-alert.js';
 import type { AndroidFailureFront } from './android-front.js';
 import { HIDE_LINE_BUDGET_MS, HIDE_UNCERTAIN } from '../domain/keyboard-hide.js';
-import { DOUBLE_TAP_UNCONFIRMED, DOUBLE_TAP_UNCONFIRMED_REASON } from '../domain/double-tap.js';
+import {
+  DOUBLE_TAP_APP_ALERT_REFUSAL,
+  DOUBLE_TAP_UNCONFIRMED,
+  DOUBLE_TAP_UNCONFIRMED_REASON,
+  DOUBLE_TAP_UNSUPPORTED,
+} from '../domain/double-tap.js';
 import {
   type HideObservation,
   type KeyboardHideAdapter,
@@ -6873,6 +6878,20 @@ async function walkBlockScoped(
               alertAction = undefined;
               if (item.kind === 'press' && deps.platform === 'ios' && element)
                 alertAction = soleAlertAction(element, before.screen) ? element : undefined;
+              if (alertAction && item.kind === 'press' && item.double) {
+                outcome = {
+                  ...failed(
+                    item,
+                    attempt,
+                    `${DOUBLE_TAP_UNSUPPORTED}: ${DOUBLE_TAP_APP_ALERT_REFUSAL}`,
+                    before.screen,
+                    await shoot(item),
+                    ref,
+                  ),
+                  refusal: { code: DOUBLE_TAP_UNSUPPORTED, message: DOUBLE_TAP_APP_ALERT_REFUSAL },
+                };
+                break;
+              }
               if (item.kind === 'dialog' && deps.platform === 'ios') {
                 const answer = appAlertAnswer(before.screen);
                 if (answer && 'refuse' in answer) {
