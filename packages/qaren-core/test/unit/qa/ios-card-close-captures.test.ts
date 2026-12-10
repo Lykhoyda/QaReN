@@ -149,3 +149,36 @@ for (const [button, change] of [
     assert.deepEqual(decide(laterText('Other offer'), change).result, { label: 'Maybe later' });
   });
 }
+
+test("device card: of two native cards at one frame, neither one's text keeps the button", () => {
+  const oneFrame = (c: typeof a) => {
+    twoCards(c);
+    c.nodes.at(-1).rect = c.nodes[nativeCard].rect;
+  };
+  assert.deepEqual(decide(laterText('Other offer'), oneFrame).result, { label: 'Maybe later' });
+});
+
+// A second native control with the button's label and frame: React's one pressable could be either.
+// It is disabled, so the button stays the only one recovery can tap.
+for (const [where, parentIndex] of [
+  ['in the same window', a.nodes[nativeClose].parentIndex],
+  ['outside every window', undefined],
+] as const) {
+  test(`device card: a link ${where} sharing the button's label and frame leaves it unprotected`, () => {
+    const withTwinLink = (c: typeof a) => {
+      const index = c.nodes.length;
+      c.nodes.push({
+        ...c.nodes[nativeClose],
+        index,
+        ref: `@e${index}`,
+        type: 'Link',
+        enabled: false,
+        parentIndex,
+      });
+      c.nativePresence.nodes.push(c.nativePresence.nodes[nativeClose]);
+    };
+    assert.deepEqual(decide([waitFor('qa-banner-card', 8)], withTwinLink).result, {
+      label: 'Maybe later',
+    });
+  });
+}

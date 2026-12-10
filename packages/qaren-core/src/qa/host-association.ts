@@ -772,9 +772,12 @@ export interface FrameMatch {
 
 // A native link or switch takes a tap as a button does, but only its label can corroborate the tie.
 const LABELLED_CONTROL_TYPES = new Set(['Link', 'Switch', 'Toggle']);
+const isRivalControl = ({ type, label }: NativeNode) =>
+  type === 'Button' || (!!label && LABELLED_CONTROL_TYPES.has(type ?? ''));
 
-// Frame-only ties require one native button across all windows and one pressable host. A labelled
-// control also needs React to give that host the same name.
+// Frame-only ties require one native control across all windows and one pressable host. A labelled
+// control also needs React to give that host the same name, and every labelled button, link or
+// switch there competes for it. An unnamed button competes with buttons only.
 export function frameTiedButtons(
   nodes: NativeNode[],
   evidence: ReactHostEvidence | undefined,
@@ -845,19 +848,15 @@ export function frameTiedButtons(
       sameFrame(host.rect, nodes[i].rect, transform),
     );
     const buttons = atFrame.filter(({ i }) => nodes[i].type === 'Button');
-    const found = buttons.length
-      ? buttons
-      : atFrame.filter(
-          ({ i }) => nodes[i].label && LABELLED_CONTROL_TYPES.has(nodes[i].type ?? ''),
-        );
+    const unnamed = buttons.length === 1 && !nodes[buttons[0].i].label;
+    const found = unnamed ? buttons : atFrame.filter(({ i }) => isRivalControl(nodes[i]));
     if (found.length !== 1) continue;
     const [{ i, transform }] = found;
     const path = nativePath(nodes, i);
     if (
       unplaced.some(
         (other) =>
-          (nodes[other].type === 'Button' ||
-            nodes[other].type === nodes[i].type ||
+          ((unnamed ? nodes[other].type === 'Button' : isRivalControl(nodes[other])) ||
             compatible(host.hostType, nodes[other].type)) &&
           sameFrame(host.rect, nodes[other].rect, transform),
       ) ||

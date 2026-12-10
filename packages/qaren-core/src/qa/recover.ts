@@ -834,7 +834,7 @@ function hasPlannedReactAncestor(
       const origin = window && elementFrame(window);
       return !!origin && sameFrame(rect, elementFrame(e), { ...unmoved, x: origin.x, y: origin.y });
     });
-    return framed.length ? framed : undefined;
+    return framed.length === 1 ? framed : undefined;
   };
   const underPlanned = (index: number): boolean => {
     for (const parent of hostPath(typography, index)?.slice(1) ?? []) {
