@@ -99,9 +99,9 @@ pub const DOUBLE_TAP_ANDROID_NEXT: &str =
     "Double tap runs on iOS only. On Android, remove the Double tap line or run the plan on an iOS simulator.";
 // An iOS Double tap aimed at an app alert's button: the core's fixed reply, matched exactly, and its advice.
 pub const DOUBLE_TAP_APP_ALERT_REFUSAL: &str =
-    "an app alert's button takes a single press; nothing was sent.";
+    "an app alert's buttons take a single press; nothing was sent.";
 pub const DOUBLE_TAP_APP_ALERT_NEXT: &str =
-    "Nothing was tapped. An app alert's button closes the alert on the first tap, so a second tap would land on whatever it uncovers. Write Tap with the button's label instead, then re-run.";
+    "Nothing was tapped. An app alert's button can close the alert on the first tap, so a second tap would land on whatever it uncovers. Write Tap with the button's label instead, then re-run.";
 
 impl FailureCode {
     // Refusals exit 4 rather than claiming an app failure.

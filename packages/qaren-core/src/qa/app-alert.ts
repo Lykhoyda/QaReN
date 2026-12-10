@@ -77,6 +77,11 @@ export function soleAlertAction(element: Element, screen: Screen): boolean {
   );
 }
 
+// Any action of an app alert or action sheet in front of the app: a tap on it may close the alert.
+export function inAppAlert(element: Element, screen: Screen): boolean {
+  return screen.front === 'app' && nearestAlert(element) !== undefined;
+}
+
 // What a dialog line may press in an app alert: its one acknowledgement action, or why not.
 export function appAlertAnswer(
   screen: Screen,

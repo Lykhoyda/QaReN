@@ -942,7 +942,7 @@ again, so a double tap is never repeated and never becomes a single tap:
 
 | Code | When | Taps sent |
 |---|---|---|
-| `DOUBLE_TAP_UNSUPPORTED` | an Android plan holds the line (refused at preflight, before any device work); the target is a keyboard key or has no coordinates; on iOS, the target is an app alert's only button, whose first tap would close the alert and leave the second to land on what it uncovered | none |
+| `DOUBLE_TAP_UNSUPPORTED` | an Android plan holds the line (refused at preflight, before any device work); the target is a keyboard key or has no coordinates; on iOS, the target is a button of the app's own alert or action sheet, whose first tap can close it and leave the second to land on what it uncovered | none |
 | `RN_FAST_RUNNER_STALE` | the iOS runner does not report capability `DOUBLE_TAP_V1` | none |
 | `DOUBLE_TAP_UNCONFIRMED` | the runner's reply did not confirm both taps | one or two may have landed |
 

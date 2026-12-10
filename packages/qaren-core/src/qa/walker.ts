@@ -2,6 +2,7 @@ import { DISPATCH_ACTIONS, DISPATCH_RESULT_CODES } from './diagnostics.js';
 import {
   appAlertAnswer,
   appAlertPressOutcome,
+  inAppAlert,
   sameFrontAppAlert,
   soleAlertAction,
   type AppAlertCounts,
@@ -6878,7 +6879,13 @@ async function walkBlockScoped(
               alertAction = undefined;
               if (item.kind === 'press' && deps.platform === 'ios' && element)
                 alertAction = soleAlertAction(element, before.screen) ? element : undefined;
-              if (alertAction && item.kind === 'press' && item.double) {
+              if (
+                item.kind === 'press' &&
+                item.double &&
+                deps.platform === 'ios' &&
+                element &&
+                inAppAlert(element, before.screen)
+              ) {
                 outcome = {
                   ...failed(
                     item,
