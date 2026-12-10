@@ -70,24 +70,59 @@ jobs:
           git diff --exit-code -- \
             packages/qaren-core/native/darwin-process-birth \
             packages/qaren-core/native/darwin-process-birth.json
-      - name: Verify Darwin text reader provenance
+      - name: Check out the exact text reader source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          path: text-reader-source
+          persist-credentials: false
+      - name: Check the text reader revision and tracked files
+        working-directory: text-reader-source
+        env:
+          READER_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          DRAFT: ${{ github.event.pull_request.draft == true }}
         run: |
           set -euo pipefail
+          head=$(git rev-parse HEAD)
+          echo "Text reader checkout: $head"
+          test "$head" = "$READER_SHA"
+          helper=packages/qaren-core/native/darwin-text-reader
+          if git ls-files --error-unmatch -- "$helper" "$helper.json" >/dev/null 2>&1; then
+            exit 0
+          fi
+          # Once packaged, a rebuild must not hide a deletion by recreating an untracked file.
+          if [[ "$DRAFT" == true && -n "$BASE_SHA" && -z "$(git ls-files -- "$helper" "$helper.json")" &&
+            ! -e "$helper" && ! -L "$helper" && ! -e "$helper.json" && ! -L "$helper.json" ]]; then
+            changed=$(git diff --name-only "$BASE_SHA"...HEAD)
+            packaged=$(git log -1 --format=%H "$BASE_SHA"..HEAD -- "$helper" "$helper.json")
+            if [[ "$changed" == $'.github/workflows/native-tests.yml\nscripts/build-darwin-text-reader-helper.ts' && -z "$packaged" ]]; then
+              exit 0
+            fi
+          fi
+          echo 'Text reader provenance needs both files tracked or the two-file bootstrap draft.' >&2
+          exit 1
+      - name: Build and verify Darwin text reader provenance
+        id: build-text-reader
+        working-directory: text-reader-source
+        run: |
+          set -euo pipefail
+          helper=packages/qaren-core/native/darwin-text-reader
           node scripts/build-darwin-text-reader-helper.ts --force-rebuild
+          artifacts=$(mktemp -d "$RUNNER_TEMP/darwin-text-reader.XXXXXXXX")
+          cp "$helper" "$helper.json" "$artifacts/"
+          echo "artifacts=$artifacts" >> "$GITHUB_OUTPUT"
           node scripts/build-darwin-text-reader-helper.ts --verify-only
-          git diff --exit-code -- \
-            packages/qaren-core/native/darwin-text-reader \
-            packages/qaren-core/native/darwin-text-reader.json
-          packages/qaren-core/native/darwin-text-reader --warm
-          shasum -a 256 packages/qaren-core/native/darwin-text-reader{,.json}
+          git diff --exit-code -- "$helper" "$helper.json"
+          "$helper" --warm
+          shasum -a 256 "$helper" "$helper.json"
       - name: Upload Darwin text reader provenance
-        if: always()
+        if: ${{ always() && steps.build-text-reader.outputs.artifacts != '' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: darwin-text-reader-provenance-${{ github.run_attempt }}
-          path: |
-            packages/qaren-core/native/darwin-text-reader
-            packages/qaren-core/native/darwin-text-reader.json
+          path: ${{ steps.build-text-reader.outputs.artifacts }}
           if-no-files-found: error
           retention-days: 7
 
