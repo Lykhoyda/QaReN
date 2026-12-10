@@ -4984,11 +4984,11 @@ async function walkBlockScoped(
               !deps.cancelled?.()
             ) {
               fieldRunnerAsked = true;
-              const asked = deps.now();
               const runner = await deps.recoverRunner();
               if (runner === 'relaunched') {
-                // The cut read and the runner's restart belong to QaReN, not the plan allowance.
-                budget.startedAt += deps.now() - asked + (deadline ? asked - readFrom : 0);
+                // The failed or cut read and the runner's restart belong to QaReN, not the plan
+                // allowance, so the restarted runner gets the whole allowance the read found left.
+                budget.startedAt += deps.now() - readFrom;
                 itemStartedAt = budget.startedAt;
                 emit({ ...base(item, 1), outcome: 'retry', reason: RUNNER_RELAUNCHED });
                 continue attempts;

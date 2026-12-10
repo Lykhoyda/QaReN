@@ -4774,8 +4774,8 @@ An incomplete native snapshot, unavailable capture or development error overlay 
 its existing typed refusal. An app restart or unknown app process keeps its existing
 result. The line performs no app recovery, replay or dismissal within the assertion.
 QaReN can ask its own runner once to recover from a failed capture or an allowance
-with no admitted read. On relaunch it restarts the read window and excludes runner
-restart time from the allowance.
+with no admitted read. On relaunch it restarts the read window and excludes the
+failed read and the runner's restart time from the allowance.
 
 The assertion decides from a projection of booleans and fixed tokens. It decides
 from, records and publishes no value, label, placeholder or screen text, takes no
