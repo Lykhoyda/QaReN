@@ -534,6 +534,32 @@ test('a view hidden from accessibility is read from React text, and missing Reac
   });
   assert.deepEqual(absenceEvidence(shown, 'Try premium', anchor), { verdict: 'absent' });
 
+  // React marks text it cannot read, such as animated text, as unsupported inside an otherwise complete read.
+  const unreadable = view([welcome], {
+    reactHostEvidence: reactRead(
+      [hiddenHost],
+      typography([{ ...promoText(0), text: { kind: 'unsupported' } }]),
+    ),
+  });
+  assert.deepEqual(absenceEvidence(unreadable, 'Try premium', anchor), {
+    verdict: 'unsure',
+    cause: 'incomplete',
+  });
+  // A hidden nested text run carries its owner's words.
+  const nested = view([welcome], {
+    reactHostEvidence: reactRead(
+      [{ ...hiddenHost, hidden: undefined }, hiddenHost],
+      typography([
+        promoText(0),
+        { ...promoText(1), parentHostIndex: 0, text: { kind: 'inline', ownerHostIndex: 0 } },
+      ]),
+    ),
+  });
+  assert.deepEqual(absenceEvidence(nested, 'Try premium', anchor), {
+    verdict: 'unsure',
+    cause: 'mounted',
+  });
+
   // Without complete React text a hidden card cannot be ruled out.
   for (const reactHostEvidence of [
     undefined,

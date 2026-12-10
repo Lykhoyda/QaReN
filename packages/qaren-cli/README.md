@@ -2814,7 +2814,8 @@ the screen kept changing, a system dialog or the development menu stayed in
 front, the last read was incomplete, a node carrying the target is still
 mounted but not shown (off screen, hidden, under the keyboard or React-only),
 React's per-host text, which carries views iOS hides from accessibility, was
-not read completely, or the anchor screen was not on the last read. A last read refused as an
+not read completely or could not read a hidden view's text (such as animated
+text), or the anchor screen was not on the last read. A last read refused as an
 incomplete snapshot refuses `NATIVE_SNAPSHOT_INCOMPLETE`, as a literal check
 does. In installed-app mode, without React evidence, hidden React hosts cannot
 be read and are not checked. A screen that changes continuously, such as an
