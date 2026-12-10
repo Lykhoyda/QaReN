@@ -39,12 +39,13 @@ function swiftHarness(): string {
   const iosPredicates = predicates
     .slice(predicates.indexOf('// GH #395'))
     .replace('#if os(macOS)', '#if false');
+  // AppAlertFront.swift imports CoreGraphics unguarded; Linux Swift has none, and Foundation carries CGRect there.
   return `
 import Foundation
 #if canImport(CoreGraphics)
 import CoreGraphics
 #endif
-${readFileSync(new URL('AppAlertFront.swift', native), 'utf8')}
+${readFileSync(new URL('AppAlertFront.swift', native), 'utf8').replace(/^import CoreGraphics$/m, '')}
 ${section(models, 'enum SnapshotViewportSource:', 'struct DataPayload:')}
 ${section(models, 'struct SnapshotRect:', 'struct SystemModalDiagnostic:')}
 ${section(models, 'struct PlatformPresenceCapture:', 'struct RecordedExactTypeTarget')}
