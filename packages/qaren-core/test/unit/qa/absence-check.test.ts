@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parsePlan, planDiagnostics, planJevLines } from '../../../dist/qa/plan.js';
 import type { Block } from '../../../dist/qa/plan.js';
-import type { Element, ReactHostEvidence, Screen } from '../../../dist/qa/screen.js';
+import { join } from '../../../dist/qa/screen.js';
+import type { Element, NativeNode, ReactHostEvidence, Screen } from '../../../dist/qa/screen.js';
 import type { HostTypography } from '../../../dist/qa/host-typography.js';
 import type { Ledger, LedgerRow } from '../../../dist/qa/ledger.js';
 import { NativeSnapshotIncomplete } from '../../../dist/qa/private-input.js';
@@ -576,4 +577,56 @@ test('press verification reads an absence check without React text, as its reads
     false,
     'the card still there after the press proves nothing',
   );
+});
+
+test('a card taller than its visible area is on screen once it fills half of that area, as a Wait counts it', () => {
+  // iPhone portrait frames: a 758 pt scroll area under a header, holding a card taller than the area.
+  const full = { x: 0, y: 0, width: 402, height: 874 };
+  const list = { x: 0, y: 116, width: 402, height: 758 };
+  const tall = (y: number): Screen => {
+    const nodes: Omit<NativeNode, 'ref' | 'index'>[] = [
+      { type: 'Application', rect: full, depth: 0 },
+      { type: 'Window', rect: full, depth: 1, parentIndex: 0 },
+      {
+        type: 'StaticText',
+        rect: { x: 16, y: 60, width: 200, height: 40 },
+        label: 'Welcome',
+        identifier: 'home-welcome',
+        depth: 2,
+        parentIndex: 1,
+      },
+      { type: 'ScrollView', rect: list, depth: 2, parentIndex: 1 },
+      {
+        type: 'Other',
+        rect: { x: 16, y, width: 370, height: 1406 },
+        identifier: 'promo-card',
+        label: 'Premium offer',
+        depth: 3,
+        parentIndex: 3,
+      },
+    ];
+    const screen = join(
+      nodes.map((node, index) => ({ hittable: true, ...node, index, ref: `@${index}` })),
+      [],
+    );
+    screen.coverage = { native: 'complete', react: 'complete' };
+    screen.keyboardVisible = false;
+    return screen;
+  };
+  const anchor = { kind: 'wait', quoted: 'home-welcome' } as const;
+  const shown = tall(200);
+  assert.equal(shown.elements.find((e) => e.testID === 'promo-card')?.offscreen, true);
+  assert.deepEqual(absenceEvidence(shown, 'promo-card', anchor), {
+    verdict: 'present',
+    via: 'testID',
+  });
+  assert.deepEqual(absenceEvidence(shown, 'Premium offer', anchor), {
+    verdict: 'present',
+    via: 'label',
+  });
+  // A sliver under half the area is not shown, and still carries the target, so it proves nothing either way.
+  assert.deepEqual(absenceEvidence(tall(874 - 74), 'promo-card', anchor), {
+    verdict: 'unsure',
+    cause: 'mounted',
+  });
 });

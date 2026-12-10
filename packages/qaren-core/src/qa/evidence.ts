@@ -8,6 +8,7 @@ import {
   type Element,
   type Screen,
 } from './screen.js';
+import { oversizedView } from './resolve.js';
 
 export type LiteralVerdict = 'pass' | 'unsure' | 'fail';
 
@@ -142,11 +143,13 @@ export type AbsenceAnchor =
   | { kind: 'wait'; quoted: string; exact?: 'id' | 'text' }
   | { kind: 'check'; text: string };
 
-// A native node in view: React-only hosts carry no frame the user sees.
+// A native node in view: React-only hosts carry no frame the user sees. A frame longer than its clip is offscreen by
+// its centre, yet shown once it fills half the clip, the rule a Wait uses, so a returning tall card fails the check.
 const shownElement = (element: Element): boolean =>
   !element.ref.startsWith('react:') &&
-  !element.offscreen &&
-  (element.visibilityEvidence ?? 'visible') === 'visible' &&
+  (element.offscreen
+    ? !!oversizedView(element)?.inView
+    : (element.visibilityEvidence ?? 'visible') === 'visible') &&
   element.hiddenInView === undefined &&
   !keyboardCoversElement(element);
 

@@ -2801,7 +2801,9 @@ checks. It passes when consecutive complete reads, from the start of the first
 to the end of the last at least 1 s apart, show the target absent with an
 unchanged screen. The target is present when its text is visible, a visible
 element's accessibility label contains it, or a visible element's testID equals
-it; once present on the last read, the check fails with
+it. An element taller or wider than its visible area counts as visible once it
+fills at least half of that area, the rule a `Wait` uses. Once present on the
+last read, the check fails with
 `"<text>" is still on screen <how it was found> after the check's 15 s allowance`.
 That failure is definite and, like a failed literal check, can mark a saved
 plan broken.
