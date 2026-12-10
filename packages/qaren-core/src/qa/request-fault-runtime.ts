@@ -68,41 +68,44 @@ const INSTALL = `function (owner) {
       if (S.depth > 0) return inner.apply(self, args);
       var url = '';
       var method = 'GET';
+      var signal = null;
       try {
         url = typeof input === 'string' ? input : (input && input.url) || String(input);
         method = (init && init.method) || (input && typeof input === 'object' && input.method) || 'GET';
+        signal = (init && init.signal) || (input && typeof input === 'object' && input.signal) || null;
       } catch (e) {}
+      if (signal && typeof signal.addEventListener !== 'function') signal = null;
+      // An aborted request ends as the app's own fetch ends it, not as a shaped failure.
+      if (signal && signal.aborted) return through(self, inner, args);
       var action = pick(String(method).toUpperCase(), String(url));
       if (!action) return through(self, inner, args);
-      if (action.kind === 'status') {
-        return new Promise(function (resolve) {
-          setTimeout(function () {
-            resolve(new G.Response('{}', { status: action.status, headers: { 'Content-Type': 'application/json' } }));
-          }, 0);
-        });
-      }
-      if (action.kind === 'network-error') {
-        return new Promise(function (resolve, reject) {
-          setTimeout(function () { reject(new TypeError('Network request failed')); }, 0);
-        });
-      }
       return new Promise(function (resolve, reject) {
-        var signal = init && init.signal;
         var timer;
-        var entry = { release: function () { clearTimeout(timer); go(); } };
         var gone = false;
-        function go() {
+        function settle(result) {
           if (gone) return;
           gone = true;
+          clearTimeout(timer);
           drop(entry);
-          try { resolve(through(self, inner, args)); } catch (e) { reject(e); }
+          try { result(); } catch (e) { reject(e); }
         }
-        S.pending.push(entry);
-        timer = setTimeout(go, action.ms);
-        if (signal && typeof signal.addEventListener === 'function') {
-          if (signal.aborted) entry.release();
-          else signal.addEventListener('abort', function () { entry.release(); });
+        function pass() { settle(function () { resolve(through(self, inner, args)); }); }
+        var entry = { release: pass };
+        if (action.kind === 'status') {
+          timer = setTimeout(function () {
+            settle(function () {
+              resolve(new G.Response('{}', { status: action.status, headers: { 'Content-Type': 'application/json' } }));
+            });
+          }, 0);
+        } else if (action.kind === 'network-error') {
+          timer = setTimeout(function () {
+            settle(function () { reject(new TypeError('Network request failed')); });
+          }, 0);
+        } else {
+          S.pending.push(entry);
+          timer = setTimeout(pass, action.ms);
         }
+        if (signal) signal.addEventListener('abort', pass);
       });
     };
     S.orig.fetch = inner;
@@ -116,6 +119,9 @@ const INSTALL = `function (owner) {
     var open = P.open;
     var send = P.send;
     var openWrapper = function (method, url) {
+      // abort() returns a React Native request to unsent and open() clears its aborted flag, so only an
+      // open count tells a held send that its request was reopened.
+      this.__qarenFaultOpened = (this.__qarenFaultOpened || 0) + 1;
       this.__qarenFaultMethod = method;
       this.__qarenFaultUrl = url;
       return open.apply(this, arguments);
@@ -126,6 +132,8 @@ const INSTALL = `function (owner) {
       if (S.depth > 0) return send.apply(xhr, args);
       var action = pick(String(xhr.__qarenFaultMethod || 'GET').toUpperCase(), String(xhr.__qarenFaultUrl || ''));
       if (!action) return through(xhr, send, args);
+      var opened = xhr.__qarenFaultOpened;
+      var current = function () { return xhr.__qarenFaultOpened === opened && xhr.readyState === 1 && !xhr._aborted; };
       if (action.kind === 'delay') {
         var timer;
         var gone = false;
@@ -135,7 +143,7 @@ const INSTALL = `function (owner) {
           gone = true;
           drop(entry);
           // An abort or a new open during the delay leaves nothing to send.
-          if (xhr.readyState !== 1 || xhr._aborted) return;
+          if (!current()) return;
           try { through(xhr, send, args); } catch (e) {}
         };
         S.pending.push(entry);
@@ -146,7 +154,7 @@ const INSTALL = `function (owner) {
       xhr._sent = true;
       var id = 'qaren-request-fault-' + (++S.seq);
       setTimeout(function () {
-        if (xhr._aborted || xhr.readyState !== 1) return;
+        if (!current()) return;
         xhr.__didCreateRequest(id);
         if (action.kind === 'status') {
           xhr.__didReceiveResponse(id, action.status, { 'Content-Type': 'application/json' }, xhr.__qarenFaultUrl);
