@@ -758,8 +758,9 @@ const iosPhysical = {
 };
 
 // A phone has no simctl: the driver check and the host process read fail the test if they run.
+// A phone's plan only reads; the walk entry refuses any other line before it opens a session.
 function startPhysical(handler: SnapshotHandler, appId = 'com.example.synthetic') {
-  const plan = '1. Tap "Start"';
+  const plan = '1. Wait for "Start"\n✓ "Start"';
   const request: WireRequest = {
     runId: 'synthetic-installed-physical',
     t0: Date.now(),
@@ -825,6 +826,23 @@ test('a physical iPhone opens attach-only on the proven process with no simulato
     assert.equal(deps.comparisonScreenshot, undefined);
     assert.equal(await deps.screenshot('01-line1.png'), undefined);
     assert.deepEqual(calls, ['open', bindCall, 'proof-read'], 'no screenshot request');
+    assert.equal(deps.readOnly, true);
+    assert.equal(deps.dismissKeyboard, undefined);
+    const sent = [
+      await deps.press('e1', undefined as never),
+      await deps.fill('e1', 'text', undefined as never),
+      await deps.scroll('down', undefined as never),
+      await deps.back(undefined as never),
+      await deps.dialog('dismiss', undefined as never),
+      await deps.dialog('accept', undefined as never),
+    ];
+    for (const result of sent) {
+      assert.equal(result.ok, false);
+      assert.equal(result.executed, false);
+      assert.equal(result.mutation, 'none');
+      assert.match(result.error ?? '', /^IOS_PHYSICAL_READ_ONLY: /);
+    }
+    assert.deepEqual(calls, ['open', bindCall, 'proof-read'], 'nothing reached the runner');
   } finally {
     await session.close();
   }

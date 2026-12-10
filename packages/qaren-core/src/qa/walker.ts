@@ -438,6 +438,8 @@ export interface WalkerDeps {
   videoPolicy?: 'strict' | 'non-strict' | 'undeclared';
   // The device gives this run no screenshots: every one is withheld with this cause from the start.
   mediaUnavailable?: MediaLatch;
+  // A physical iPhone: QaReN only reads its screen, so recovery never taps, types or replays a login.
+  readOnly?: true;
   mediaWithheld?(event: MediaWithheldDiagnostic): void;
   pressRetry?(event: PressRetryDiagnostic): void;
   walkDeadlineMs?: number;
@@ -4878,6 +4880,7 @@ async function walkBlockScoped(
     const result = await recover(
       fresh.screen,
       {
+        readOnly: deps.readOnly === true,
         hideDevMenu: deps.hideDevMenu,
         interruptionDiagnostic: (record) => interruptionRejected(record, fresh.id),
         dialog: async () => {

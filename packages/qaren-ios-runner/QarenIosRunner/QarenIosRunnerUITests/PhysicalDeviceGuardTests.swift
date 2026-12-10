@@ -77,8 +77,30 @@ final class PhysicalDeviceGuardTests: XCTestCase {
     )
   }
 
-  func testLatchedPromptRefusesEveryCommandButStatusUptimeAndShutdown() {
-    for command in CommandType.allCases {
+  private static let reads: [CommandType] = [
+    .status, .uptime, .shutdown, .snapshot, .findText, .readText, .hitProbe,
+    .interactionFrame, .verifyInput, .screenshot, .isScreenStatic,
+  ]
+
+  func testOnlyReadsAreAdmittedAndEveryOtherCommandIsRefusedBeforeAnyPidRead() {
+    for command in CommandType.allCases where !Self.reads.contains(command) {
+      var reads = 0
+      for latched in [false, true] {
+        XCTAssertEqual(
+          decide(command, latched: latched, onRead: { reads += 1 }), .readOnly, command.rawValue
+        )
+      }
+      XCTAssertEqual(decide(command, bundle: "com.example.other"), .readOnly, command.rawValue)
+      XCTAssertEqual(reads, 0, command.rawValue)
+    }
+    for command in Self.reads {
+      XCTAssertTrue(PhysicalDeviceGuard.isReadOnly(command), command.rawValue)
+      XCTAssertEqual(decide(command), .proceed, command.rawValue)
+    }
+  }
+
+  func testLatchedPromptRefusesEveryReadButStatusUptimeAndShutdown() {
+    for command in Self.reads {
       let expected: PhysicalDeviceGuard.CommandDecision =
         [.status, .uptime, .shutdown].contains(command) ? .proceed : .ownerPromptPresent
       XCTAssertEqual(decide(command, latched: true), expected, command.rawValue)
@@ -89,7 +111,7 @@ final class PhysicalDeviceGuardTests: XCTestCase {
     XCTAssertEqual(decide(.snapshot), .proceed)
     XCTAssertEqual(decide(.snapshot, observed: 36624), .ownershipMismatch)
     XCTAssertEqual(decide(.findText, observed: nil), .ownershipMismatch)
-    XCTAssertEqual(decide(.tap, bundle: "com.example.other"), .ownershipMismatch)
+    XCTAssertEqual(decide(.findText, bundle: "com.example.other"), .ownershipMismatch)
     XCTAssertEqual(decide(.snapshot, bundle: nil), .proceed)
   }
 

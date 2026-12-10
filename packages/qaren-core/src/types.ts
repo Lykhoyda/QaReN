@@ -252,6 +252,8 @@ export type ToolErrorCode =
   | 'CDP_TARGET_AUTHORITY_MISMATCH'
   | 'RUNNER_OWNERSHIP_MISMATCH'
   | 'IOS_RUNNER_SIGNING_FAILED' // the team could not sign QaReN's runner for a physical iPhone
+  | 'IOS_OWNER_PROMPT_PRESENT' // a phone's runner left an open system prompt for its owner; terminal
+  | 'IOS_PHYSICAL_READ_ONLY' // a phone's runner refused a command that would act on the app
   | 'RUNNER_INSTALL_BLOCKED' // runner apps from another signer or version could not be replaced
   | 'ANDROID_PLAY_PROTECT_PROMPT' // a Play Protect prompt held the runner install and was not answered
   | 'ANDROID_RUNNER_ARTIFACT_UNAVAILABLE' // the runtime's packaged runner APKs are missing or changed

@@ -25,6 +25,7 @@ import { reactOnlyTarget, targetOnScreen } from './resolve.js';
 import type { Reason } from './untrusted.js';
 import type { UncertainReason } from '../domain/qa-dispatch.js';
 import type { ActResult } from './walker.js';
+import { IOS_OWNER_PROMPT_REFUSAL } from './physical-read-only.js';
 
 export interface LoginMarker {
   id?: string;
@@ -73,6 +74,8 @@ export type LoginReplay =
   | { refuse: { code: string; message: string } };
 
 export interface RecoverDeps {
+  // A physical iPhone: recovery only reads, and the walk stops at a system prompt the owner must answer.
+  readOnly?: boolean;
   dialog(): Promise<ActResult>;
   hideDevMenu(): Promise<ActResult>;
   replayLogin?(): Promise<LoginReplay>;
@@ -98,6 +101,9 @@ export async function recover(
   planTargets: readonly RecoveryTarget[] = [],
   proof?: InterruptionProof,
 ): Promise<Recovery | undefined> {
+  // Recovery's answers are all taps, keyboard input or a login replay; a phone gets none of them.
+  if (deps.readOnly)
+    return screen.front === 'dialog' ? { refuse: { ...IOS_OWNER_PROMPT_REFUSAL } } : undefined;
   if (screen.front === 'dialog') {
     const acted = await deps.dialog();
     return acted.ok && acted.proven && acted.executed !== false

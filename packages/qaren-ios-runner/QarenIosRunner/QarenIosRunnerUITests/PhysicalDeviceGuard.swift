@@ -1,7 +1,7 @@
 import Foundation
 
 // Pure decisions for a runner on someone's own iPhone: it serves only the attached app process,
-// listens only on the address the host proved, and stops acting while the owner has a prompt open.
+// listens only on the address the host proved, only reads, and stops while the owner has a prompt open.
 enum PhysicalDeviceGuard {
   // Canonical text of an IPv4 or IPv6 literal. Brackets and a scope suffix are dropped, so
   // "[FD00:0::1%utun3]" and "fd00::1" compare equal; a host name is not a literal and gives nil.
@@ -80,8 +80,22 @@ enum PhysicalDeviceGuard {
     }
   }
 
+  // Commands that only read the app or the runner. On a phone QaReN sends nothing else in this slice:
+  // the host's mutating-command list (transport-recovery.ts) names every other CommandType, and
+  // shutdown, which it lists for resend safety, retires the runner without touching the app.
+  static func isReadOnly(_ command: CommandType) -> Bool {
+    switch command {
+    case .status, .uptime, .shutdown, .snapshot, .findText, .readText, .hitProbe,
+         .interactionFrame, .verifyInput, .screenshot, .isScreenStatic:
+      return true
+    default:
+      return false
+    }
+  }
+
   enum CommandDecision: Equatable {
     case proceed
+    case readOnly
     case ownerPromptPresent
     case ownershipMismatch
   }
@@ -96,6 +110,8 @@ enum PhysicalDeviceGuard {
     observedPid: () -> Int?
   ) -> CommandDecision {
     if isAlwaysAdmitted(command) { return .proceed }
+    // Before the latch and the pid read: a gesture or text is refused whatever the app's state.
+    if !isReadOnly(command) { return .readOnly }
     if promptLatched { return .ownerPromptPresent }
     let requested = requestedBundleId?.trimmingCharacters(in: .whitespacesAndNewlines)
     if let requested, !requested.isEmpty, requested != appId { return .ownershipMismatch }

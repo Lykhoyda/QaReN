@@ -9,6 +9,12 @@ extension QarenIosRunnerTests {
     mutation: "none"
   ))
 
+  static let physicalReadOnlyResponse = Response(ok: false, error: ErrorPayload(
+    code: "IOS_PHYSICAL_READ_ONLY",
+    message: "IOS_PHYSICAL_READ_ONLY: QaReN only reads a physical iPhone's screen; the command was not performed.",
+    mutation: "none"
+  ))
+
   static let physicalOwnershipMismatchResponse = Response(ok: false, error: ErrorPayload(
     code: "RUNNER_OWNERSHIP_MISMATCH",
     message: "RUNNER_OWNERSHIP_MISMATCH: the app process is not the one this run attached to; no command was performed.",
@@ -60,6 +66,9 @@ extension QarenIosRunnerTests {
     switch decision {
     case .proceed:
       return nil
+    case .readOnly:
+      NSLog("RN_FAST_RUNNER_PHYSICAL_READ_ONLY command=%@", command.command.rawValue)
+      return Self.physicalReadOnlyResponse
     case .ownerPromptPresent:
       return Self.ownerPromptPresentResponse
     case .ownershipMismatch:

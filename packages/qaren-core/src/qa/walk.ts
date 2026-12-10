@@ -1,6 +1,12 @@
 import { dismissAndroidKeyboardForQa } from './android-ime.js';
 import { keyboardEnterRefusal, planHasKeyboardEnter } from './keyboard-enter.js';
 import {
+  OwnerPromptStop,
+  isOwnerPromptReply,
+  physicalPlanRefusal,
+  physicalReadOnlyAct,
+} from './physical-read-only.js';
+import {
   admitPlannedKeyboardHide,
   androidKeyboardHideAdapter,
   planHasKeyboardHide,
@@ -1144,6 +1150,13 @@ export async function openSession(
   if (platform === 'ios' && !physical)
     observeAppProcess(() => iosAppProcessId(appId, target.deviceId));
 
+  // A phone's runner refuses every read once the owner has a prompt open: the walk stops wherever it stands.
+  const ownerPromptStop = (error: unknown): unknown => {
+    if (!physical || !isOwnerPromptReply(error)) return error;
+    const stopped = new OwnerPromptStop();
+    stop.begin(stopped);
+    return stopped;
+  };
   const rawSnapshot = async (
     platformPresence = false,
     presenceBudgetMs?: number,
@@ -1178,7 +1191,7 @@ export async function openSession(
     } catch (error) {
       if (error instanceof HandlerError && error.meta?.reason === 'app-not-running')
         throw new AppProcessGoneError();
-      throw error;
+      throw ownerPromptStop(error);
     }
   };
   const observeDevOverlay = async () => nativeDevOverlayObservation(await rawSnapshot());
@@ -1236,6 +1249,8 @@ export async function openSession(
   if (!installed) admittedSnapshots.admit();
   cancellationSignal();
 
+  // A phone is read-only in this slice: whatever the walker asks to send, nothing leaves the host.
+  const send: typeof act = physical ? () => Promise.resolve(physicalReadOnlyAct()) : act;
   const press = createDevicePressHandler(getClient);
   const fill = createDeviceFillHandler(getClient);
   const scroll = createDeviceScrollHandler();
@@ -1243,9 +1258,11 @@ export async function openSession(
   const back = createDeviceBackHandler();
   const accept = createDeviceAcceptSystemDialogHandler();
   const dismiss = createDeviceDismissSystemDialogHandler();
-  const login = request.loginMarker
-    ? { marker: request.loginMarker, block: pinnedLogin }
-    : undefined;
+  // A login replay types and taps, so a phone never replays one.
+  const login =
+    request.loginMarker && !physical
+      ? { marker: request.loginMarker, block: pinnedLogin }
+      : undefined;
   if (login && request.loginBlock && !login.block)
     log(`login block ${request.loginBlock} is missing or unreadable; a login wall fails the step`);
 
@@ -1302,7 +1319,9 @@ export async function openSession(
     platform,
     note: log,
     // This build reads a phone's screen as text only; no screenshot is requested from it.
-    ...(physical ? { mediaUnavailable: { reason: 'physical-device' as const } } : {}),
+    ...(physical
+      ? { mediaUnavailable: { reason: 'physical-device' as const }, readOnly: true as const }
+      : {}),
     mediaWithheld: diagnostic,
     pressRetry: diagnostic,
     walkDeadlineMs,
@@ -1324,7 +1343,11 @@ export async function openSession(
       const budget = Math.min(20_000, Math.floor(deadline - now()));
       if (budget <= 0) return undefined;
       const read = platform === 'ios' ? readIOSLabelProvenance : readAndroidLabelProvenance;
-      return stop.track(() => read(refs, budget, appId, target.deviceId, report));
+      return stop
+        .track(() => read(refs, budget, appId, target.deviceId, report))
+        .catch((error: unknown) => {
+          throw ownerPromptStop(error);
+        });
     },
     captureScreen: (options) =>
       stop.track(() =>
@@ -1382,12 +1405,12 @@ export async function openSession(
         }
       : {}),
     press: (ref, qaContext, options) =>
-      act(() => press({ ref, qaContext, ...options, qaTiming: { now, observe: timing } }), false, {
+      send(() => press({ ref, qaContext, ...options, qaTiming: { now, observe: timing } }), false, {
         now,
         observe: timing,
       }),
     fill: (ref, text, qaContext, privateValue, onPrivateInput, alwaysRetype, options) =>
-      act(
+      send(
         () =>
           fill({
             ref,
@@ -1407,19 +1430,19 @@ export async function openSession(
         },
       ),
     scroll: (direction, qaContext, clearance, within, endAtRest) =>
-      act(
+      send(
         () => scroll({ ...scrollArgs(direction, clearance, within, endAtRest), qaContext }),
         false,
       ),
-    back: (qaContext) => act(() => back({ qaContext }), false),
-    draw: (segment, qaContext) => act(() => draw({ ...segment, qaContext }), false),
+    back: (qaContext) => send(() => back({ qaContext }), false),
+    draw: (segment, qaContext) => send(() => draw({ ...segment, qaContext }), false),
     ...(platform === 'android'
       ? {
           frontAfterBack: () => stop.track(() => readAndroidFrontAfterBack(target.deviceId, appId)),
         }
       : {}),
     dialog: (action, qaContext) =>
-      act(
+      send(
         () =>
           action === 'accept'
             ? accept({ platform, qaContext, note: log })
@@ -1502,7 +1525,8 @@ export async function openSession(
     ...(platform === 'ios' && installed
       ? {
           appProcess: {},
-          ...(resolveKeyboardGuard(process.env)
+          // Closing a keyboard is input too; a phone's walk has none to close.
+          ...(resolveKeyboardGuard(process.env) && !physical
             ? {
                 dismissKeyboard: (qaContext: QaDispatchContext) =>
                   stop.track(() => dismissKeyboardForQa(getClient, qaContext)),
@@ -1730,16 +1754,18 @@ export async function mainRequest(
       request.platform === 'android' && serial !== undefined
         ? summarizePlayProtect(serial)
         : undefined;
+    // A refusal that stopped the walk from inside names the run's end instead of a cancellation.
+    const reason: unknown = stop.signal.reason;
+    const stopRefusal =
+      reason instanceof InputPrivacyRefusal || reason instanceof OwnerPromptStop
+        ? reason
+        : undefined;
     const code = (written = writer.result(
       stop.stopping
         ? {
             verdict: 'REFUSED',
-            code:
-              stop.signal.reason instanceof InputPrivacyRefusal ? 'CORE_REFUSED' : 'RUN_CANCELLED',
-            message:
-              stop.signal.reason instanceof InputPrivacyRefusal
-                ? stop.signal.reason.message
-                : 'the run was cancelled',
+            code: stopRefusal?.code ?? 'RUN_CANCELLED',
+            message: stopRefusal?.message ?? 'the run was cancelled',
             lease: request.lease,
             videoPublication: 'unknown',
             ...(pressReadback && !(stop.signal.reason instanceof InputPrivacyRefusal)
@@ -1813,6 +1839,9 @@ export async function mainRequest(
     const { code, message } = keyboardEnterRefusal(request.platform);
     return refuse(code, message);
   }
+  // Refused before the session opens, so the phone's runner is never started for a plan that acts.
+  const physicalRefusal = request.target?.iosPhysical ? physicalPlanRefusal(blocks) : undefined;
+  if (physicalRefusal) return refuse(physicalRefusal.code, physicalRefusal.message);
   const faultRefusal = requestFaultRefusal(blocks, request.platform, request.appSource);
   if (faultRefusal) return refuse(faultRefusal.code, faultRefusal.message);
   let opened: Session;
