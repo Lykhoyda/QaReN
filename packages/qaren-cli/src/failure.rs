@@ -997,8 +997,8 @@ impl Failure {
             ("DRAW_SURFACE_CHANGED", "blocker-on-path") => Some(
                 "A control, a prompt or the keyboard came over the remaining strokes while QaReN drew, so it sent no more strokes. Add a step that waits for the area's prompt to settle or clears what covers the area before the line, or name a drawing area without controls inside it, then re-run.",
             ),
-            ("DRAW_PROOF_UNAVAILABLE", "prompt-moved") => Some(
-                "A prompt of the drawing area moved over the drawn part after the strokes, so its pictures cannot prove ink. Add a step that waits for the prompt to settle before the line, then re-run.",
+            ("DRAW_PROOF_UNAVAILABLE", "contents-moved") => Some(
+                "A prompt or other contents of the drawing area moved or came into view over the drawn part after the strokes, so its pictures cannot prove ink. Add a step that waits for the area to settle before the line, then re-run.",
             ),
             ("DRAW_AREA_TOO_SMALL", "keyboard") => Some(
                 "Nothing was sent: the keyboard covers too much of the drawing area. Add a step that hides the keyboard before the line, then re-run.",
@@ -1301,8 +1301,8 @@ mod keyboard_hide_next_action_tests {
             ("DRAW_AREA_TOO_SMALL", "keyboard", "hides the keyboard"),
             (
                 "DRAW_PROOF_UNAVAILABLE",
-                "prompt-moved",
-                "prompt to settle before the line",
+                "contents-moved",
+                "area to settle before the line",
             ),
         ] {
             let next = Failure::draw_refusal_next_action(code, Some(subreason)).unwrap();

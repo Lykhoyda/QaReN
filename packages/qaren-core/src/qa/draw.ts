@@ -40,7 +40,7 @@ export type DrawSubreason =
   | 'surface-moved'
   | 'blocker-on-path'
   | 'keyboard'
-  | 'prompt-moved';
+  | 'contents-moved';
 
 export const DRAW_MESSAGES = {
   notRegistered:
@@ -56,8 +56,8 @@ export const DRAW_MESSAGES = {
   keyboard: 'the keyboard covers too much of the drawing area; nothing was sent',
   proofUnavailable:
     'QaReN could not take a stable picture of the drawing area, so it cannot tell whether ink appeared; the app is not the cause',
-  promptMoved:
-    'a prompt of the drawing area moved inside the pictured part after the strokes, so the pictures cannot tell ink from its move',
+  contentsMoved:
+    'a prompt or other contents of the drawing area moved or came into view inside the pictured part after the strokes, so the pictures cannot tell ink from that change',
   unsettled:
     'the drawing area kept changing before the first stroke, so QaReN cannot tell ink from its own changes; nothing was sent',
   notProvenBefore:
@@ -353,6 +353,33 @@ interface PadContents {
   entries: Map<string, { count: number; shown: number }>;
 }
 
+// The pad's native contents (its descendants and anything drawn strictly inside its frame) and its
+// same-label prompts drawn independently of it, each with a frame.
+function padMembers(
+  screen: Screen,
+  surface: Element,
+  frame: Rect,
+  target: Target,
+): { contents: Element[]; prompts: Element[] } {
+  const prompts = surfaceLabels(screen, target, surface).filter(
+    (e) => !ancestorsOf(e).includes(surface) && !!elementFrame(e),
+  );
+  const contents = screen.elements.filter((e) => {
+    if (e === surface || e.ref.startsWith('react:') || prompts.includes(e)) return false;
+    const rect = elementFrame(e);
+    if (!rect) return false;
+    return (
+      ancestorsOf(e).includes(surface) ||
+      (!ancestorsOf(surface).includes(e) &&
+        rect.x >= frame.x &&
+        rect.y >= frame.y &&
+        rect.x + rect.width <= frame.x + frame.width &&
+        rect.y + rect.height <= frame.y + frame.height)
+    );
+  });
+  return { contents, prompts };
+}
+
 function padContents(
   screen: Screen,
   surface: Element,
@@ -360,22 +387,9 @@ function padContents(
   target: Target,
   region: Rect,
 ): PadContents {
-  const prompts = surfaceLabels(screen, target, surface).filter(
-    (e) => !ancestorsOf(e).includes(surface),
-  );
   const entries = new Map<string, { count: number; shown: number }>();
-  for (const e of screen.elements) {
-    if (e === surface || e.ref.startsWith('react:') || prompts.includes(e)) continue;
-    const rect = elementFrame(e);
-    if (!rect) continue;
-    const inside =
-      ancestorsOf(e).includes(surface) ||
-      (!ancestorsOf(surface).includes(e) &&
-        rect.x >= frame.x &&
-        rect.y >= frame.y &&
-        rect.x + rect.width <= frame.x + frame.width &&
-        rect.y + rect.height <= frame.y + frame.height);
-    if (!inside) continue;
+  for (const e of padMembers(screen, surface, frame, target).contents) {
+    const rect = elementFrame(e)!;
     const key = JSON.stringify([e.kind, e.label, e.testID, e.value, e.disabled]);
     const entry = entries.get(key) ?? { count: 0, shown: 0 };
     entry.count += 1;
@@ -389,9 +403,10 @@ function padContents(
 }
 
 // The pad answered between two reads when its own label or value changed, or when an entry was
-// added or removed and the read holding more of it shows more of it. An element mounted on both
-// reads never counts, whatever each read's clips hide; one that appears or goes away counts only
-// when a read shows it, so a mount hidden by its own scroll view is no answer.
+// added or removed and a shown one must be among those added or removed: the read holding more of it
+// shows more than the other read holds in all. An element mounted on both reads never counts,
+// whatever each read's clips hide; one hint coming into view while a hidden copy mounts cannot be
+// told from a new one shown, so it is no answer and the pictures decide.
 function padAnswered(before: PadContents, after: PadContents): boolean {
   if (before.own !== after.own) return true;
   const none = { count: 0, shown: 0 };
@@ -400,7 +415,7 @@ function padAnswered(before: PadContents, after: PadContents): boolean {
     const b = after.entries.get(key) ?? none;
     if (a.count === b.count) continue;
     const [more, fewer] = a.count > b.count ? [a, b] : [b, a];
-    if (more.shown > fewer.shown) return true;
+    if (more.shown > fewer.count) return true;
   }
   return false;
 }
@@ -462,20 +477,27 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
   // the ink picture: no stroke is sent and no change counts as proof once the part shown loses it.
   const shownHoldsInk = (screen: Screen): boolean =>
     within(box.box, shownPart(screen, surface, frame));
-  // Where the pad's prompts cross the ink picture. A prompt moving there changes the picture with
-  // no ink, so the pictures prove ink only when these places are the baseline's.
-  const promptPlaces = (screen: Screen): Rect[] =>
-    surfaceLabels(screen, port.target, surface)
-      .map((e) => elementFrame(e))
-      .filter((r): r is Rect => !!r && intersects(r, box.box))
-      .sort((a, b) => a.y - b.y || a.x - b.x);
+  // What the read shows of the pad's prompts and drawn contents (text, images, controls, anything
+  // labelled) inside the ink picture. A prompt moving there or a hint coming into view changes the
+  // picture with no ink, so the pictures prove ink only when these places are the baseline's.
+  const cropPlaces = (screen: Screen): Rect[] => {
+    const { contents, prompts } = padMembers(screen, surface, frame, port.target);
+    return [...prompts, ...contents]
+      .filter((e) => e.kind !== 'other' || !!e.label || !!e.value)
+      .filter((e) => !(reportedNotVisibleToUser(e) && e.offscreen))
+      .map((e) => clip(clip(elementFrame(e)!, elementViewport(e)), box.box))
+      .filter((r) => r.width > 0 && r.height > 0)
+      .sort((a, b) => a.y - b.y || a.x - b.x || a.width - b.width || a.height - b.height);
+  };
+  const samePlaces = (a: Rect[], b: Rect[], screen: Screen): boolean =>
+    a.length === b.length && a.every((r, n) => near(r, b[n]!, unitsPerPoint(screen)));
 
   const picture = async (screen: Screen): Promise<DrawPixels> => {
     const first = await port.pixels(box.box, screen);
     return first.kind === 'unavailable' ? port.pixels(box.box, screen) : first;
   };
   let baseline = await picture(observation.screen);
-  let baselinePrompts = promptPlaces(observation.screen);
+  let baselinePlaces = cropPlaces(observation.screen);
   if (baseline.kind === 'withheld' && !port.nextProves)
     return refuse('DRAW_NOT_PROVEN', DRAW_MESSAGES.notProvenBefore, 0);
 
@@ -498,14 +520,17 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
         return refuse('DRAW_SURFACE_CHANGED', DRAW_MESSAGES.surfaceMoved, sent, 'surface-moved');
       const changed = changedSinceStart(observation.screen);
       // Before the first stroke a change is the pad still settling (a counter, a late WebView
-      // render), never proof: the start read and the baseline picture are taken again, and the
-      // stroke waits for a fresh read.
-      if (sent === 0 && changed) {
+      // render, a hint coming into view in the ink picture), never proof: the start read and the
+      // baseline picture are taken again, and the stroke waits for a fresh read.
+      if (
+        sent === 0 &&
+        (changed || !samePlaces(cropPlaces(observation.screen), baselinePlaces, observation.screen))
+      ) {
         if (settles++ === SETTLE_TRIES)
           return refuse('DRAW_PROOF_UNAVAILABLE', DRAW_MESSAGES.unsettled, 0);
         start = { screen: observation.screen, surface, frame };
         baseline = await picture(observation.screen);
-        baselinePrompts = promptPlaces(observation.screen);
+        baselinePlaces = cropPlaces(observation.screen);
         if (baseline.kind === 'withheld' && !port.nextProves)
           return refuse('DRAW_NOT_PROVEN', DRAW_MESSAGES.notProvenBefore, 0);
         continue;
@@ -579,13 +604,8 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
       observation,
     };
   if (baseline.kind === 'crop') {
-    const tolerance = unitsPerPoint(observation.screen);
-    const places = promptPlaces(observation.screen);
-    if (
-      places.length !== baselinePrompts.length ||
-      places.some((r, n) => !near(r, baselinePrompts[n]!, tolerance))
-    )
-      return refuse('DRAW_PROOF_UNAVAILABLE', DRAW_MESSAGES.promptMoved, sent, 'prompt-moved');
+    if (!samePlaces(cropPlaces(observation.screen), baselinePlaces, observation.screen))
+      return refuse('DRAW_PROOF_UNAVAILABLE', DRAW_MESSAGES.contentsMoved, sent, 'contents-moved');
     const before = baseline.crop;
     for (let attempt = 0; attempt < 2; attempt++) {
       const first = await port.pixels(box.box, observation.screen);

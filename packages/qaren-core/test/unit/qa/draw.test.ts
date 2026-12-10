@@ -387,6 +387,41 @@ test('a pad scroll view shrinking over a hint that stays mounted is no proof', a
   }
 });
 
+test('a hint coming into view while a hidden copy mounts is no proof', async () => {
+  // The pad's own scroll view grows from y 335-360 to y 335-395, showing the mounted hint at
+  // x 25-43, y 370-385, outside the ink picture; a hidden copy of the hint mounts below it. One hint
+  // more and one shown more cannot say which one is new, so the pictures decide, and they show none.
+  const inner = (height: number): ProjectedNode => ({
+    type: 'ScrollView',
+    rect: { ...PAD, height },
+    depth: 3,
+    parentIndex: 2,
+  });
+  const hint = (y: number): ProjectedNode => ({
+    type: 'StaticText',
+    label: 'Draw here',
+    rect: { x: 25, y, width: 18, height: 15 },
+    hittable: false,
+    depth: 4,
+    parentIndex: 3,
+  });
+  const screen = (later: boolean) =>
+    capture([
+      pad(),
+      inner(later ? 60 : 25),
+      hint(370),
+      ...(later ? [hint(420)] : []),
+      prompt(),
+      continueButton,
+    ]);
+  for (const from of [3, 9]) {
+    const f = fake((read) => screen(read >= from));
+    const result = await runDrawLine(f.port);
+    assert.equal(result.kind === 'refuse' && result.code, 'DRAW_NOT_REGISTERED', `read ${from}`);
+    assert.equal(f.sent.length, 8);
+  }
+});
+
 test('a same-label sibling entering or leaving the pad is not the pad answering', async () => {
   // Leaving: the fixture's prompt slides down across the pad's bottom edge (y=533) and out.
   const out = prompt({ rect: { ...PROMPT, y: 540 } });
@@ -432,7 +467,7 @@ test('a prompt moving into the ink picture after the last stroke makes the pictu
   );
   const result = await runDrawLine(f.port);
   assert.equal(result.kind === 'refuse' && result.code, 'DRAW_PROOF_UNAVAILABLE');
-  assert.equal(result.kind === 'refuse' && result.subreason, 'prompt-moved');
+  assert.equal(result.kind === 'refuse' && result.subreason, 'contents-moved');
   assert.equal(result.kind === 'refuse' && result.sent, 8);
 });
 
@@ -529,6 +564,34 @@ test('a pad still settling before the first stroke is never proof: its start is 
   const unregistered = await runDrawLine(noInk.port);
   assert.equal(unregistered.kind === 'refuse' && unregistered.code, 'DRAW_NOT_REGISTERED');
   assert.equal(noInk.sent.length, 8);
+
+  // A hint already mounted inside the ink picture comes into view before stroke 1, when the pad's
+  // own scroll view grows: its contents keep their counts, yet the picture changes, so the baseline
+  // is taken again and the hint is not ink.
+  const revealing = (read: number) =>
+    capture([
+      pad(),
+      {
+        type: 'ScrollView',
+        rect: { ...PAD, height: read < 1 ? 25 : 198 },
+        depth: 3,
+        parentIndex: 2,
+      },
+      {
+        type: 'StaticText',
+        label: 'Draw here',
+        rect: { x: 100, y: 400, width: 100, height: 15 },
+        hittable: false,
+        depth: 4,
+        parentIndex: 3,
+      },
+      prompt(),
+      continueButton,
+    ]);
+  const revealed = fake(revealing, { pixels: ink() });
+  const hint = await runDrawLine(revealed.port);
+  assert.equal(hint.kind === 'refuse' && hint.code, 'DRAW_NOT_REGISTERED');
+  assert.equal(revealed.sent.length, 8);
 });
 
 test('a pad that keeps changing before the first stroke refuses DRAW_PROOF_UNAVAILABLE without sending', async () => {
