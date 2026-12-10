@@ -871,7 +871,15 @@ pub fn finalize(runner: &mut dyn Runner, run_dir: &Path) -> VideoStatus {
     if size_of(&raw) == 0 {
         return unavailable("no capture was written");
     }
-    let input = ["-i".to_string(), raw.to_string_lossy().into_owned()];
+    // simctl writes decode times seconds before the presentation times and sometimes repeats a
+    // presentation time; the decoder then stamps later frames with decode times, moving them
+    // seconds earlier than recorded and every recording-offset trim onto the wrong moment.
+    let input = [
+        "-fflags".to_string(),
+        "+igndts".to_string(),
+        "-i".to_string(),
+        raw.to_string_lossy().into_owned(),
+    ];
     let input: Vec<&str> = input.iter().map(String::as_str).collect();
     if !ffmpeg_encode(runner, &input, &video, None) {
         return unavailable("encode failed");
@@ -1336,6 +1344,11 @@ mod tests {
         assert!(filter > input + 1, "{encode:?}");
         assert_eq!(encode[filter + 1], "fps=30", "{encode:?}");
         assert!(!encode.contains(&"-r".to_string()), "{encode:?}");
+        assert_eq!(
+            encode[input - 2..input],
+            ["-fflags", "+igndts"],
+            "{encode:?}"
+        );
     }
 
     #[test]
