@@ -481,6 +481,28 @@ test('a drag for an outer sideways list leaves out the nested sideways list insi
   assert.equal(band.width, WIDTH - 48);
 });
 
+test('a cover a few points below the row top leaves the band beside it, not the sliver above it', () => {
+  const screen = pageScreen('ScrollView', [
+    { id: 'row', type: 'ScrollView', rect: { ...ROW } },
+    ...chips(1, 207),
+    {
+      id: 'more',
+      type: 'Button',
+      hittable: true,
+      rect: { x: WIDTH - 42, y: ROW.y + 5, width: 42, height: 44 },
+    },
+  ]);
+  const row = screen.elements.find((element) => element.testID === 'row')!;
+  const receipt = horizontalScrollBand(row, screen);
+  assert.equal(receipt.status, 'overlay-cut');
+  assert.deepEqual(receipt.band, {
+    x: 24,
+    y: ROW.y + 1,
+    width: WIDTH - 42 - 4 - 24,
+    height: ROW.height - 1,
+  });
+});
+
 test('a narrow cover at the row end leaves a drag band beside it', () => {
   const screen = pageScreen('ScrollView', [
     { id: 'row', type: 'ScrollView', rect: { ...ROW } },

@@ -1643,8 +1643,12 @@ export function horizontalScrollBand(
     }
     for (const run of runs) {
       const width = run.to - run.from;
+      const candidate = { x: run.from, y: y0, width, height: y1 - y0 };
+      // A sliver left between a cover's padding and the row's edge cannot take a drag; ranked by
+      // width alone it would beat a usable band beside the cover.
+      if (scrollBandTooSmall(candidate, 'horizontal')) continue;
       if (!best || width > best.width || (width === best.width && y1 - y0 > best.height))
-        best = { x: run.from, y: y0, width, height: y1 - y0 };
+        best = candidate;
     }
   }
   if (!best || best.width < MIN_SCROLL_BAND_HEIGHT || best.height < 2)
