@@ -101,6 +101,7 @@ final class Harness {
   var typed = 0
   var coordinateTaps = 0
   var coordinateDoubleTaps = 0
+  var tapAnchors: [XCUIElement?] = []
   var forbidCoordinates = false
   func withTemporaryScrollIdleTimeoutIfSupported(_ app: XCUIApplication, _ operation: () -> Void) { operation() }
   func resolveTypeCommandTarget(app: XCUIApplication, command: Command) -> TypeTargetOutcome {
@@ -113,6 +114,7 @@ final class Harness {
   func tapAt(app: XCUIApplication, x: Double, y: Double, anchor: XCUIElement? = nil) -> RunnerInteractionOutcome {
     precondition(!forbidCoordinates, "strict focus must never use coordinates")
     coordinateTaps += 1
+    tapAnchors.append(anchor)
     return .performed
   }
   func doubleTapAt(app: XCUIApplication, x: Double, y: Double) -> RunnerInteractionOutcome {
@@ -246,10 +248,16 @@ reset(); RunnerObjCExceptionCatcher.fail = true; sent("search threw", word: "exc
 reset(); RunnerObjCExceptionCatcher.failOn = 2; sent("frame read threw", word: "read-failed", check: "unavailable")
 reset(); RunnerObjCExceptionCatcher.failOn = 3; sent("hit read threw", word: "read-failed", check: "unavailable")
 reset(); target.delay = 0.32; sent("deadline", word: "deadline", check: "unavailable")
-reset(); h.coordinateTaps = 0; h.coordinateDoubleTaps = 0; target.taps = 0
+reset(); h.coordinateTaps = 0; h.coordinateDoubleTaps = 0; h.tapAnchors = []; target.taps = 0
 let double = h.tap(try! decoder.decode(Command.self, from: Data(#"{"command":"tap","x":40,"y":40,"doubleTap":true,"snapshotGeneration":7,"snapshotNodeIndex":6}"#.utf8)))
 precondition(double.ok && double.data?.taps == 2, "a double tap must read back two taps")
 precondition(h.coordinateTaps == 2 && h.coordinateDoubleTaps == 0 && target.taps == 0, "a double tap is two taps, never XCTest's own double-tap gesture")
+precondition(h.tapAnchors.count == 2 && h.tapAnchors[0] === target && h.tapAnchors[1] == nil, "the second tap must not reuse an anchor the first tap may have removed")
+reset(); h.coordinateTaps = 0; h.coordinateDoubleTaps = 0; h.tapAnchors = []; target.taps = 0
+let strictDouble = h.tap(try! decoder.decode(Command.self, from: Data(#"{"command":"tap","x":40,"y":40,"doubleTap":true,"requireLiveHit":true,"snapshotGeneration":7,"snapshotNodeIndex":6}"#.utf8)))
+precondition(strictDouble.ok && strictDouble.data?.taps == 2, "a live-hit double tap must read back two taps")
+precondition(target.taps == 1 && h.coordinateTaps == 1 && h.coordinateDoubleTaps == 0, "a live-hit double tap activates the target once, then taps its point")
+precondition(h.tapAnchors.count == 1 && h.tapAnchors[0] == nil, "a live-hit double tap's second tap must not re-resolve the target")
 reset(); target.hit = false
 let occluded = ordinaryTap()
 precondition(!occluded.ok && occluded.error?.code == "FOCUS_TARGET_OCCLUDED" && h.coordinateTaps == 0 && target.taps == 0)

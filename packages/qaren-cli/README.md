@@ -886,14 +886,17 @@ alert, so a Wait never answers it; tap one of its buttons in the plan first.
 `Double tap "<target>"` (also `Double-tap`, `Doubletap` and `Double tap on the`)
 is a press: the target is resolved, checked for a live hit and proven the same way
 as for `Tap`, and the line is one ledger row. The difference is the gesture. The
-iOS runner sends two ordinary taps back to back in one command, so no screen
-read, settle or wait happens between them, and QaReN settles once after the pair.
-The second tap goes out as soon as XCTest can send it, about a third of a second
-after the first on a simulator; XCTest's own double-tap gesture is not used,
-because a React Native control receives it as one press. Use it to check that a
-control guarded against repeated taps acts once, for example `Double tap "Save"`
-followed by `✓ "Saved: 1"`. A control that recognizes a double tap only when the
-taps fall closer together than that may treat the pair as two single taps.
+iOS runner sends two ordinary taps back to back in one command: QaReN reads no
+screen and does not settle between them, and settles once after the pair.
+XCTest's own double-tap gesture is not used, because a React Native control
+receives it as one press. XCTest still takes about a third of a second on a
+simulator to send the second tap, so by then the app has usually drawn the
+first tap's result. The step therefore catches a control that acts on two
+separate taps, for example `Double tap "Save"` followed by `✓ "Saved: 1"` on a
+save button that should ignore a repeat. It does not reproduce two taps landing
+within one frame, so a guard that fails only when both taps arrive before the
+next render still passes. A control that recognizes a double tap only when the
+taps fall closer together may treat the pair as two single taps.
 
 A Double tap line passes only on the runner's read-back that it sent two taps;
 the row then reads `2 taps sent back to back` and the ledger row carries

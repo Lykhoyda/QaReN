@@ -448,7 +448,11 @@ extension QarenIosRunnerTests {
         return Response(ok: false, error: ErrorPayload(message: "element not found"))
       }
       if let x = command.x, let y = command.y {
-        // Both taps go out in this one command, so no read or settle falls between them.
+        // A double tap is two ordinary taps at this point: React Native counts XCTest's own
+        // doubleTap() as one press. The second tap picks its anchor afresh, because the first
+        // may remove the target or its alert. No snapshot or settle falls between the taps,
+        // but XCTest takes about a third of a second to send the second one, so the app
+        // has usually drawn the first tap's result by then.
         let doubleTap = command.doubleTap == true
         let touchFrame = resolvedTouchVisualizationFrame(app: activeApp, x: x, y: y)
         let keyboardGuardStartMs = currentUptimeMs()
@@ -554,20 +558,15 @@ extension QarenIosRunnerTests {
 #if os(tvOS)
                 return false
 #else
-                // XCTest's own doubleTap() reaches a React Native control as one press, so a
-                // double tap is two taps back to back: the second goes out as soon as the app
-                // accepts input again, with no screen read between them.
-                self.gesture {
-                  target.tap()
-                  if doubleTap { target.tap() }
-                }
+                self.gesture { target.tap() }
+                if doubleTap { outcome = self.tapAt(app: activeApp, x: x, y: y) }
                 return true
 #endif
               },
               coordinate: {
                 outcome = self.tapAt(app: activeApp, x: x, y: y, anchor: anchor)
                 if doubleTap, case .performed = outcome {
-                  outcome = self.tapAt(app: activeApp, x: x, y: y, anchor: anchor)
+                  outcome = self.tapAt(app: activeApp, x: x, y: y)
                 }
               }
             )
