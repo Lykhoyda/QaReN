@@ -738,20 +738,21 @@ extension QarenIosRunnerTests {
     var live: CGRect?
     var liveIdentity: DispatchGuard.NodeIdentity?
     // Reading a stack of alerts costs more than the hit test's budget, so it runs first and the
-    // budget starts again after it.
+    // budget starts again after it. The restarted deadline shadows the caller's so the hittability read
+    // uses it too: on a large React Native tree the caller's has passed by the time the lookup ends.
     var front: XCUIElement?
-    var checkDeadline = deadline
+    var deadline = deadline
     if retainedInsideAppAlert(index) {
       var open = 0
       let budget = deadline - ProcessInfo.processInfo.systemUptime
       _ = RunnerObjCExceptionCatcher.catchException({ open = app.alerts.count })
       if open >= 2, budget > 0 {
         front = frontAppAlertTwin(predicate: predicate, type: retained.type, index: index, app: app)
-        if front != nil { checkDeadline = ProcessInfo.processInfo.systemUptime + budget }
+        if front != nil { deadline = ProcessInfo.processInfo.systemUptime + budget }
       }
     }
     let check = DispatchGuard.hitTest(
-      deadline: checkDeadline,
+      deadline: deadline,
       now: { ProcessInfo.processInfo.systemUptime },
       resolve: {
         var matches: [XCUIElement] = []
