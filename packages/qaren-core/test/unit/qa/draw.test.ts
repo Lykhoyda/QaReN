@@ -761,6 +761,30 @@ test('unstable or blank proof crops refuse DRAW_PROOF_UNAVAILABLE, never blaming
     assert.equal(result.kind === 'refuse' && result.code, 'DRAW_PROOF_UNAVAILABLE', name);
     assert.equal(f.sent.length, 8, name);
   }
+
+  // A blank picture beside one that failed is still a withheld screen, never a pair to retry;
+  // a failed pair with no blank picture is retried, and the next pair can prove ink.
+  const ink400: DrawPixels = { kind: 'crop', crop: crop(400) };
+  const failed: DrawPixels = { kind: 'unavailable' };
+  for (const [name, pixels, code] of [
+    [
+      'blank then failed',
+      [{ kind: 'crop', crop: crop() }, black, failed, ink400],
+      'DRAW_PROOF_UNAVAILABLE',
+    ],
+    [
+      'failed then blank',
+      [{ kind: 'crop', crop: crop() }, failed, black, ink400],
+      'DRAW_PROOF_UNAVAILABLE',
+    ],
+    ['failed, no blank', [{ kind: 'crop', crop: crop() }, failed, ink400, ink400], undefined],
+  ] as const) {
+    const f = fake([signatureScreen()], { pixels: [...pixels] as DrawPixels[] });
+    const result = await runDrawLine(f.port);
+    if (code) assert.equal(result.kind === 'refuse' && result.code, code, name);
+    else assert.equal(result.kind === 'pass' && result.proof, 'ink', name);
+    assert.equal(f.sent.length, 8, name);
+  }
 });
 
 test('binding: one pad binds, look-alike siblings and a full-screen backdrop stay ambiguous', () => {
