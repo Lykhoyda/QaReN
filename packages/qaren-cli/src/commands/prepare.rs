@@ -4326,17 +4326,14 @@ pub(crate) fn decide_continuation(
     }
     let decision = match (&pending.source, target) {
         (Err(reason), _) => Decision::Unproven(*reason),
-        (Ok(_), _) if plan.decision != BuildDecision::Reuse => {
-            Decision::Unproven(Reason::BuildChanged)
-        }
-        (Ok(_), None) => Decision::Unproven(Reason::BuildChanged),
-        (Ok(recorded), Some((udid, artifact))) => {
+        (Ok(recorded), Some((udid, artifact))) if plan.decision == BuildDecision::Reuse => {
             let running = ios::observe_app_process(ctx.runner, udid, &ctx.record.candidate.app_id);
             // The bundle is read only for a process that can still be the kept one.
             let bundle_matches = matches!(&running, AppIdentity::Known(_))
                 && installed_bundle_matches(ctx, udid, artifact);
             crate::continuation::decide(recorded, &pending.here.observed(&running, bundle_matches))
         }
+        (Ok(_), _) => Decision::Unproven(Reason::BuildChanged),
     };
     let decided = match decision {
         Decision::Continue => pending.continued(),
@@ -4362,10 +4359,13 @@ fn require_kept_process(
             crate::continuation::AppIdentity::Known(now) if &now == kept
         );
     if same {
-        Ok(())
-    } else {
-        Err(pending.changed_after_continue("build"))
+        return Ok(());
     }
+    if let Some(decided) = ctx.record.continuation.as_mut() {
+        decided.lose(None);
+    }
+    ctx.save()?;
+    Err(pending.changed_after_continue("build"))
 }
 
 // Installed-app mode: admit the build already on the device and launch it as installed.
