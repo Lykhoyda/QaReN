@@ -138,8 +138,14 @@ for (const [name, answer, code] of unconfirmed)
     assert.equal(fake.rows.find((row) => row.line === 1)?.taps, undefined);
   });
 
-for (const platform of ['android', 'ios'] as const)
-  test(`plan preflight: a Double tap line ${platform === 'android' ? 'refuses on Android before any device work' : 'passes on iOS'}`, async () => {
+const preflightCases = [
+  ['android', false],
+  ['android', true],
+  ['ios', false],
+] as const;
+
+for (const [platform, installed] of preflightCases)
+  test(`plan preflight: a Double tap line ${platform === 'android' ? `refuses on Android${installed ? ' in installed-app mode' : ''} before any device work` : 'passes on iOS'}`, async () => {
     const { parseInputPreflight } = await import('../../../dist/qa/input-preflight.js');
     const { scriptedJudge } = await import('./judgment-fixtures.ts');
     const result = (await parseInputPreflight(
@@ -151,6 +157,7 @@ for (const platform of ['android', 'ios'] as const)
         appId: 'com.example.fixture',
         inputProtocol: 1,
         inputs: {},
+        ...(installed ? { quotedOnly: true } : {}),
       },
       scriptedJudge(() => assert.fail('a quoted plan needs no Jev call')),
     )) as { ok: boolean; code?: string; message?: string };
@@ -165,3 +172,28 @@ for (const platform of ['android', 'ios'] as const)
       );
     else assert.equal(result.ok, true);
   });
+
+test('plan preflight: an Android installed-app plan with Hide the keyboard and a Double tap refuses its Hide line first', async () => {
+  const { parseInputPreflight } = await import('../../../dist/qa/input-preflight.js');
+  const { scriptedJudge } = await import('./judgment-fixtures.ts');
+  const result = (await parseInputPreflight(
+    {
+      v: 1,
+      phase: 'plan-preflight',
+      plan: '### Save\n1. Tap "Name"\n2. Hide the keyboard\n3. Double tap "qa-dt-save-guarded"\n✓ "Guarded saves: 1"',
+      platform: 'android',
+      appId: 'com.example.fixture',
+      inputProtocol: 1,
+      inputs: {},
+      quotedOnly: true,
+    },
+    scriptedJudge(() => assert.fail('a quoted plan needs no Jev call')),
+  )) as { ok: boolean; code?: string; refused?: { line: number }[]; prepared?: unknown };
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'PLAN_UNPARSEABLE');
+  assert.deepEqual(
+    result.refused?.map((row) => row.line),
+    [3],
+  );
+  assert.equal(result.prepared, undefined);
+});
