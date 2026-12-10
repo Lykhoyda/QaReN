@@ -153,8 +153,40 @@ const cssLayoutModes = [
   'exiting',
   'layout',
   'layout-builder',
+  'layout-builder-class',
+  'layout-builder-prototype',
+  'layout-worklet-frozen',
+  'layout-deep-chain',
   'entering-object',
 ];
+
+// Values a non-Reanimated library passes as layout, such as a navigator's render prop.
+const inertLayoutModes = [
+  'layout-render-prop',
+  'layout-string',
+  'layout-true',
+  'layout-size',
+  'layout-build-not-callable',
+];
+
+// The worklets Babel plugin assigns these fields; in a dev build, mounting the worklet replaces each
+// with a plain accessor and makes the function non-extensible.
+function devFrozenWorklet(read: () => void) {
+  const worklet = Object.assign(() => ({ initialValues: {}, animations: {} }), {
+    __closure: {},
+    __workletHash: 1234567,
+    __initData: { code: '' },
+  });
+  for (const [key, element] of Object.entries(worklet))
+    Object.defineProperty(worklet, key, {
+      get() {
+        read();
+        return element;
+      },
+      set() {},
+    });
+  return Object.preventExtensions(worklet);
+}
 
 function animatedOwner(
   child: Fiber,
@@ -221,7 +253,51 @@ function animatedOwner(
       owner.tag = 1;
       owner.stateNode = { _cssStyle: style };
     } else owner.memoizedProps = { style: [{ fontSize: 28 }, style] };
-  } else if (['entering', 'exiting', 'layout'].includes(mode)) {
+  } else if (mode === 'layout') {
+    const worklet = () => {
+      dynamicRead();
+      return { initialValues: { fontSize: 28 }, animations: { fontSize: 14 } };
+    };
+    owner.memoizedProps = { layout: Object.assign(worklet, { __workletHash: 1234 }) };
+  } else if (mode === 'layout-worklet-frozen') {
+    owner.memoizedProps = { layout: devFrozenWorklet(dynamicRead) };
+  } else if (mode === 'layout-deep-chain') {
+    let deep = {};
+    for (let i = 0; i < 12; i++) deep = Object.create(deep);
+    owner.memoizedProps = { layout: deep };
+  } else if (mode === 'layout-builder-class') {
+    class BaseBuilder {
+      static build() {
+        dynamicRead();
+        return () => ({});
+      }
+    }
+    class SubBuilder extends BaseBuilder {}
+    owner.memoizedProps = { layout: SubBuilder };
+  } else if (mode === 'layout-builder-prototype') {
+    class Builder {
+      build() {
+        dynamicRead();
+        return () => ({});
+      }
+    }
+    owner.memoizedProps = { layout: new Builder() };
+  } else if (mode === 'layout-render-prop') {
+    owner.memoizedProps = {
+      layout: ({ children }: { children: unknown }) => {
+        dynamicRead();
+        return children;
+      },
+    };
+  } else if (mode === 'layout-string') {
+    owner.memoizedProps = { layout: 'horizontal' };
+  } else if (mode === 'layout-true') {
+    owner.memoizedProps = { layout: true };
+  } else if (mode === 'layout-size') {
+    owner.memoizedProps = { layout: { width: 390, height: 844 } };
+  } else if (mode === 'layout-build-not-callable') {
+    owner.memoizedProps = { layout: { build: 'fade' } };
+  } else if (['entering', 'exiting'].includes(mode)) {
     owner.memoizedProps = {
       [mode]: () => {
         dynamicRead();
@@ -270,6 +346,22 @@ test('captured animation ownership invalidates plain initial host font sizes wit
   }
 });
 
+test('a layout value Reanimated cannot build keeps block text without evaluating it', async () => {
+  for (const mode of inertLayoutModes) {
+    let dynamicReads = 0;
+    const child = text('Title', { style: [{ fontSize: 28, lineHeight: 40, width: 200 }] });
+    const result = await typography(
+      animatedOwner(child, mode, () => {
+        dynamicReads++;
+      }),
+    );
+    assert.equal(result.complete, true, mode);
+    assert.equal(result.nodes[0].text.kind, 'block', mode);
+    assert.equal(result.nodes[0].text.runs[0].fontSize, 28, mode);
+    assert.equal(dynamicReads, 0, mode);
+  }
+});
+
 test('static defaults and explicit inactive CSS forms retain supported text evidence', async () => {
   for (const style of [
     {},
@@ -313,6 +405,8 @@ test('CSS and layout ownership probes never execute getters and reject oversized
     'entering',
     '_cssStyle',
     'layout-build',
+    'layout-build-prototype',
+    'layout-worklet-frozen',
   ]) {
     let reads = 0;
     const owner = composite([text()]);
@@ -329,6 +423,10 @@ test('CSS and layout ownership probes never execute getters and reject oversized
     } else if (mode === 'entering') owner.memoizedProps = Object.defineProperty({}, mode, getter);
     else if (mode === 'layout-build')
       owner.memoizedProps = { layout: Object.defineProperty({}, 'build', getter) };
+    else if (mode === 'layout-build-prototype')
+      owner.memoizedProps = { layout: Object.create(Object.defineProperty({}, 'build', getter)) };
+    else if (mode === 'layout-worklet-frozen')
+      owner.memoizedProps = { layout: devFrozenWorklet(() => getter.get()) };
     else owner.memoizedProps = { style: Object.defineProperty({}, mode, getter) };
     const result = await typography(owner);
     assert.equal(result.nodes[0].text.kind, 'unsupported', mode);
@@ -418,7 +516,7 @@ test('plain animated initial sizes cannot qualify a title even when fixed layout
       rect: { x: 10, y: 70, width: 200, height: 20 },
     },
   ];
-  for (const mode of ['static', 'style', ...cssLayoutModes]) {
+  for (const mode of ['static', 'style', ...cssLayoutModes, ...inertLayoutModes]) {
     const title = text(
       'Title',
       { style: [{ fontSize: 28, lineHeight: 40, width: 200 }] },
@@ -428,7 +526,12 @@ test('plain animated initial sizes cannot qualify a title even when fixed layout
     const root = host(
       'RCTView',
       { testID: 'panel' },
-      [mode === 'static' ? composite([title]) : animatedOwner(title, mode), body],
+      [
+        mode === 'static'
+          ? composite([title])
+          : animatedOwner(title, mode, () => assert.fail('must not evaluate layout values')),
+        body,
+      ],
       frame(0, 0, 300, 300),
     );
     const result = await digest(fixture(root).sandbox);
@@ -438,7 +541,8 @@ test('plain animated initial sizes cannot qualify a title even when fixed layout
       source: 'xcui-live',
       nodes: nodes.map(() => ({ status: 'observed', labelSource: 'direct' })),
     });
-    assert.equal(headings.get(2)?.kind, mode === 'static' ? 'typographic-title' : undefined, mode);
+    const qualifies = mode === 'static' || inertLayoutModes.includes(mode);
+    assert.equal(headings.get(2)?.kind, qualifies ? 'typographic-title' : undefined, mode);
   }
 });
 
