@@ -50,9 +50,13 @@ Two separate answers follow:
    app opens on once one-time screens such as onboarding are done, so a saved tour keeps
    passing on a device that has run the app before. Those one-time screens get one tour
    of their own, which runs only while the device still shows them; your agent asks which
-   screen the app opens on now before the first run. QaReN presses only what a tour
-   plan names, and you see every tour before the first run. `qaren` saves a tour that
-   passes; your agent never writes the plan book itself.
+   screen the app opens on now before the first run. A screen is one-time only when the
+   press that tour uses saves it as done. A screen that comes back on the next launch
+   stays a step in each tour. A sign-in is never one-time, because signing out brings it
+   back: a tour gets past it with your [saved sign-in block](../saved-blocks/#login-recovery),
+   or starts on a screen behind it. QaReN presses only what a tour plan names, and you see
+   every tour before the first run. `qaren` saves a tour that passes; your agent never
+   writes the plan book itself.
 
 Without the second yes, no tour runs. The journeys in the profile keep their routes
 either way.
