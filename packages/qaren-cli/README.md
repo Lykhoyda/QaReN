@@ -1265,7 +1265,7 @@ place. Add those screens to the plan, including any sign-in steps.
 | The device list, lock state, installed apps or running processes cannot be read | `IOS_DEVICE_STATE_UNKNOWN` | Keep the iPhone connected and unlocked, check `xcrun devicectl list devices`, then rerun. |
 | The device is not an iPhone | `INSTALLED_APP_UNSUPPORTED` | Use a physical iPhone or a simulator. |
 | The iPhone is not paired with this Mac | `IOS_DEVICE_UNPAIRED` | Connect it with a cable, unlock it and tap Trust. |
-| The iPhone has no connection, or its connection stays closed or connecting for 10 seconds (QaReN opens an idle connection once with a read-only lock-state request) | `IOS_DEVICE_UNAVAILABLE` | Connect it with a data cable and unlock it. |
+| The iPhone has no connection, is reached over the network instead of a cable, or its cable connection stays closed or connecting for 10 seconds (QaReN opens an idle cable connection once with a read-only lock-state request) | `IOS_DEVICE_UNAVAILABLE` | Connect it with a data cable and unlock it. |
 | Developer Mode is off | `IOS_DEVELOPER_MODE_OFF` | Turn on Developer Mode on the iPhone. |
 | The iPhone needs its passcode | `IOS_DEVICE_LOCKED` | Unlock the iPhone and keep it unlocked during the run. |
 | Another UI test runner, WebDriverAgent or an `xcodebuild` test on this Mac is driving the iPhone, or another QaReN run holds its lease | `DEVICE_BUSY` | Stop the other driver or wait for the other run. QaReN never stops it or reclaims the lease. |

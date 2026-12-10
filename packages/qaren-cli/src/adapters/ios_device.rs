@@ -367,13 +367,21 @@ fn judge(stdout: Option<&str>, hardware_udid: &str) -> Verdict {
             "connect the iPhone with a cable, unlock it and tap Trust on the iPhone, then re-run",
         ));
     }
+    // Only a cable is supported: a phone reached over the network is refused before any request
+    // could open its tunnel.
+    if device.transport.as_deref().is_some_and(|t| t != "wired") {
+        return Verdict::Refused(refusal(
+            FailureCode::IosDeviceUnavailable,
+            "the iPhone is reached over the network, not by cable",
+            CABLE,
+        ));
+    }
+    let wired = device.transport.is_some();
     match device.connection {
-        Connection::Connected => {}
+        Connection::Connected if wired => {}
         Connection::Connecting => return Verdict::Connecting,
-        Connection::Other if device.transport.is_some() => {
-            return Verdict::Idle(device.coredevice_id)
-        }
-        Connection::Other => {
+        Connection::Other if wired => return Verdict::Idle(device.coredevice_id),
+        Connection::Connected | Connection::Other => {
             return Verdict::Refused(refusal(
                 FailureCode::IosDeviceUnavailable,
                 "the iPhone has no connection to this Mac",
@@ -768,6 +776,27 @@ mod tests {
             admit(&mut runner, UDID).unwrap_err().code,
             FailureCode::IosDeviceLocked
         );
+    }
+
+    #[test]
+    fn an_iphone_on_the_network_is_refused_for_a_cable_without_opening_its_tunnel() {
+        for state in ["connected", "disconnected"] {
+            let network = with(LIST, |d| {
+                d["properties"]["connection"]["state"] = state.into();
+                d["properties"]["connection"]["transportType"] = "localNetwork".into();
+                d["connectionProperties"]["transportType"] = "localNetwork".into();
+            });
+            let mut runner = MockRunner::new();
+            runner.expect_run("devicectl list devices", CmdOutput::success(&network));
+            let failure = admit(&mut runner, UDID).unwrap_err();
+            assert_eq!(failure.code, FailureCode::IosDeviceUnavailable);
+            assert_eq!(
+                failure.detail.to_string(),
+                "the iPhone is reached over the network, not by cable"
+            );
+            assert_eq!(failure.next_action.to_string(), CABLE);
+            assert_eq!(runner.calls.len(), 1, "{state}: no request may reach the phone");
+        }
     }
 
     #[test]
