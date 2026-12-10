@@ -1,6 +1,7 @@
 import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
 import {
+  chmodSync,
   copyFileSync,
   mkdtempSync,
   realpathSync,
@@ -25,7 +26,7 @@ test(
   async () => {
     const attempts: number[] = [];
     const run: RunHelper = async (input) => {
-      if (input.args[0] === '--warm') return ok;
+      if (input.timeout === 120_000) return ok;
       assert.deepEqual(input.args, ['1', '1']);
       assert.equal(input.input, crop.rgb);
       attempts.push(input.timeout);
@@ -70,8 +71,8 @@ test(
       path,
       now: () => 0,
       log: (line) => log.push(line),
-      run: async ({ args }) => {
-        if (args[0] === '--warm') return ok;
+      run: async ({ timeout }) => {
+        if (timeout === 120_000) return ok;
         const response = responses.shift();
         if (response) return response;
         throw Object.assign(new Error(marker), { stdout: marker, stderr: marker });
@@ -126,6 +127,37 @@ test(
   },
 );
 
+test(
+  'a writable runtime directory is refused even when both reader files match',
+  { skip: skipWithoutDarwin },
+  () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'qaren-reader-')));
+    try {
+      const candidate = join(dir, 'darwin-text-reader');
+      copyFileSync(path, candidate);
+      copyFileSync(`${path}.json`, `${candidate}.json`);
+      chmodSync(dir, 0o777);
+      let launches = 0;
+      const reader = createTextReader({
+        path: candidate,
+        run: async () => {
+          launches++;
+          return ok;
+        },
+      });
+      try {
+        assert.equal(reader.state(), 'unavailable');
+        assert.equal(launches, 0);
+      } finally {
+        reader.stop();
+      }
+    } finally {
+      chmodSync(dir, 0o700);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
 // R1.5: the readiness wait expires independently of warm-up; stop cancels its owner.
 test(
   'a 60-second readiness wait leaves the warm-up running until stopped',
@@ -136,7 +168,8 @@ test(
     const reader = createTextReader({
       path,
       run: (input) => {
-        assert.deepEqual(input.args, ['--warm']);
+        assert.deepEqual(input.args, ['96', '48']);
+        assert.equal(input.input?.byteLength, 96 * 48 * 3);
         assert.equal(input.timeout, 120_000);
         signal = input.signal;
         return new Promise((resolve) =>
