@@ -15,9 +15,11 @@ import {
   ancestorsOf,
   applicationFrame,
   elementFrame,
+  elementViewport,
   isWindow,
   nativeTypeOf,
 } from './screen.js';
+import { clip } from './native-presence.js';
 import { type PixelCrop, blankCrop, drawPixelChange } from './tap-pixels.js';
 
 // Sign "<area>" and Draw on "<area>": strokes inside one proven drawing surface, each sent once,
@@ -42,7 +44,7 @@ export const DRAW_MESSAGES = {
   surfaceMoved:
     'the drawing area moved or left the screen while strokes were sent; nothing more was sent',
   blockerOnPath:
-    'a control or the keyboard appeared on the path of the remaining strokes; nothing more was sent',
+    'a control, a prompt or the keyboard came onto the path of the remaining strokes; nothing more was sent',
   tooSmall:
     'the drawing area has no free part of at least 40x20 points clear of its controls and the screen edges; nothing was sent',
   keyboard: 'the keyboard covers too much of the drawing area; nothing was sent',
@@ -151,16 +153,14 @@ const unitsPerPoint = (screen: Screen): number =>
 const intersects = (a: Box, b: Box): boolean =>
   a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
 
-const visiblePart = (frame: Rect, root: Box): Box => {
-  const x = Math.max(frame.x, root.x);
-  const y = Math.max(frame.y, root.y);
-  return {
-    x,
-    y,
-    width: Math.max(0, Math.min(frame.x + frame.width, root.x + root.width) - x),
-    height: Math.max(0, Math.min(frame.y + frame.height, root.y + root.height) - y),
-  };
-};
+// The part of the surface shown on screen: its frame clipped by the screen, its window and any
+// scroll container around it. A pad partly scrolled out keeps its whole frame.
+const shownPart = (screen: Screen, surface: Element, frame: Rect): Rect =>
+  clip(frame, elementViewport(surface) ?? applicationFrame(screen));
+
+const segmentWithin = (s: Segment, r: Box): boolean =>
+  [s.x1, s.x2].every((x) => x >= r.x && x <= r.x + r.width) &&
+  [s.y1, s.y2].every((y) => y >= r.y && y <= r.y + r.height);
 
 const pad = (r: Rect, by: number): Box => ({
   x: r.x - by,
@@ -323,12 +323,15 @@ export function reproveSurface(screen: Screen, key: SurfaceKey): Reproof {
   return { kind: 'same', surface, frame: elementFrame(surface)! };
 }
 
-// The surface's own state: its label and value, its native descendants, and anything drawn
-// strictly inside its frame. A change here after strokes is the pad answering them.
-function surfaceState(screen: Screen, surface: Element, frame: Rect): string {
+// The surface's own state: its label and value, its native descendants, its same-label prompts
+// wherever they are, and anything drawn strictly inside its frame. A change here after strokes is
+// the pad answering them. A prompt that only moves is no answer, and frames are not part of the
+// state: a prompt sliding partly out of the frame stays in it, so the blocker check judges it.
+function surfaceState(screen: Screen, surface: Element, frame: Rect, target: Target): string {
+  const prompts = surfaceLabels(screen, target, surface);
   const inside = screen.elements.filter((e) => {
     if (e === surface || e.ref.startsWith('react:') || e.offscreen) return false;
-    if (ancestorsOf(e).includes(surface)) return true;
+    if (ancestorsOf(e).includes(surface) || prompts.includes(e)) return true;
     const rect = elementFrame(e);
     return (
       !!rect &&
@@ -368,9 +371,7 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
   let { surface, frame } = bound;
   const scale = unitsPerPoint(observation.screen);
   const blockers = drawBlockers(observation.screen, surface, frame, others, port.platform);
-  // A pad partly scrolled off the screen keeps its whole frame; strokes go only to the part shown.
-  const root = applicationFrame(observation.screen);
-  const box = inkBox(root ? visiblePart(frame, root) : frame, blockers, scale);
+  const box = inkBox(shownPart(observation.screen, surface, frame), blockers, scale);
   const refuse = (
     code: DrawRefusalCode | string,
     message: string,
@@ -390,7 +391,7 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
       : refuse('DRAW_AREA_TOO_SMALL', DRAW_MESSAGES.tooSmall, 0);
   const segments = strokePlan(port.style, box.box, scale);
   const key = keyOf(observation.screen, surface, frame);
-  let startState = surfaceState(observation.screen, surface, frame);
+  let startState = surfaceState(observation.screen, surface, frame, port.target);
 
   const picture = async (screen: Screen): Promise<DrawPixels> => {
     const first = await port.pixels(box.box, screen);
@@ -415,7 +416,7 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
       if (proof.kind === 'moved')
         return refuse('DRAW_SURFACE_CHANGED', DRAW_MESSAGES.surfaceMoved, sent, 'surface-moved');
       ({ surface, frame } = proof);
-      const state = surfaceState(observation.screen, surface, frame);
+      const state = surfaceState(observation.screen, surface, frame, port.target);
       // Before the first stroke a change is the pad still settling (a counter, a late WebView
       // render), never proof: the start state and the baseline picture are taken again, and the
       // stroke waits for a fresh read.
@@ -443,6 +444,10 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
       );
       if (remainingCrossesBlocker(segments.slice(i), now))
         return refuse('DRAW_SURFACE_CHANGED', DRAW_MESSAGES.blockerOnPath, sent, 'blocker-on-path');
+      // Scrolling around a pad leaves its frame alone; the part shown can still lose the strokes.
+      const shown = shownPart(observation.screen, surface, frame);
+      if (segments.slice(i).some((s) => !segmentWithin(s, shown)))
+        return refuse('DRAW_SURFACE_CHANGED', DRAW_MESSAGES.surfaceMoved, sent, 'surface-moved');
     }
     const result = await port.send(observation, segment);
     if (result.kind === 'uncertain')
@@ -475,7 +480,10 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
   if (after.kind === 'moved')
     return refuse('DRAW_SURFACE_CHANGED', DRAW_MESSAGES.surfaceMoved, sent, 'surface-moved');
   ({ surface, frame } = after);
-  if (surfaceChanged || surfaceState(observation.screen, surface, frame) !== startState)
+  if (
+    surfaceChanged ||
+    surfaceState(observation.screen, surface, frame, port.target) !== startState
+  )
     return {
       kind: 'pass',
       proof: 'surface',

@@ -995,7 +995,7 @@ impl Failure {
                 "The drawing area moved while QaReN drew, so it sent no more strokes. Add a step that waits for the screen to settle before the line, then re-run.",
             ),
             ("DRAW_SURFACE_CHANGED", "blocker-on-path") => Some(
-                "A control or the keyboard appeared over the drawing area while QaReN drew, so it sent no more strokes. Name a drawing area without controls inside it, then re-run.",
+                "A control, a prompt or the keyboard came over the remaining strokes while QaReN drew, so it sent no more strokes. Name a drawing area without controls inside it, then re-run.",
             ),
             ("DRAW_AREA_TOO_SMALL", "keyboard") => Some(
                 "Nothing was sent: the keyboard covers too much of the drawing area. Add a step that hides the keyboard before the line, then re-run.",

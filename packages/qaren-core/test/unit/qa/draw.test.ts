@@ -219,6 +219,42 @@ test('a pad partly above the screen draws only in its visible part', async () =>
     for (const y of [s.y1, s.y2]) assert.ok(y > 0 && y < 300, JSON.stringify(s));
 });
 
+test('a same-label prompt sliding partly out of a pad that shows no ink is no proof and stops the strokes', async () => {
+  // Ink never appears. After stroke 2 the prompt slides right, out of the pad's frame and across the
+  // A; it is the same prompt, so its move neither proves the strokes nor goes unchecked.
+  const slid = prompt({ rect: { x: 200, y: 380, width: 328, height: 21 } });
+  const f = fake((read) => (read < 3 ? signatureScreen() : capture([pad(), slid, continueButton])));
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind === 'refuse' && result.code, 'DRAW_SURFACE_CHANGED');
+  assert.equal(result.kind === 'refuse' && result.subreason, 'blocker-on-path');
+  assert.equal(f.sent.length, 2);
+});
+
+test('a pad in a scroll view draws only in the part the scroll view shows, and stops if that part loses the strokes', async () => {
+  const inScroll = (viewport: Rect) =>
+    capture([
+      { type: 'ScrollView', rect: viewport, depth: 2, parentIndex: 1 },
+      node(
+        { x: 101, y: -140, width: 200, height: 500 },
+        { label: 'Sign here', depth: 3, parentIndex: 2 },
+      ),
+    ]);
+  const viewport = { x: 0, y: 20, width: 402, height: 150 };
+  const f = fake([inScroll(viewport)], { pixels: ink() });
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind, 'pass', JSON.stringify(result.kind === 'refuse' && result.code));
+  assert.equal(f.sent.length, 8);
+  for (const s of f.sent)
+    for (const y of [s.y1, s.y2]) assert.ok(y > 20 && y < 170, JSON.stringify(s));
+
+  // The scroll view shrinks after stroke 2 while the pad's frame stays put.
+  const g = fake((read) => inScroll(read < 3 ? viewport : { ...viewport, height: 60 }));
+  const stopped = await runDrawLine(g.port);
+  assert.equal(stopped.kind === 'refuse' && stopped.code, 'DRAW_SURFACE_CHANGED');
+  assert.equal(stopped.kind === 'refuse' && stopped.subreason, 'surface-moved');
+  assert.equal(g.sent.length, 2);
+});
+
 test('a Clear button appearing in the pad after the first ink stops sending and passes', async () => {
   const clear = node(
     { x: 300, y: 345, width: 70, height: 40 },
