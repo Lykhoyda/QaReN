@@ -42,6 +42,8 @@ interface Shape {
   reactComplete?: boolean;
   // The wrapper's frame lies below the window.
   wrapperY?: number;
+  // The wrapper's frame height, such as a multiline field's at the largest text size (default 50).
+  wrapperHeight?: number;
   // The app's own native iOS alert is up, away from the wrapper's centre.
   appAlert?: boolean;
 }
@@ -58,7 +60,7 @@ function capture(shape: Shape = {}): Screen {
       label: 'Street',
       parentIndex: 1,
       hittable: true,
-      rect: { x: 20, y: shape.wrapperY ?? 200, width: 360, height: 50 },
+      rect: { x: 20, y: shape.wrapperY ?? 200, width: 360, height: shape.wrapperHeight ?? 50 },
     },
   ];
   if (shape.secondWrapper)
@@ -249,3 +251,25 @@ for (const [name, shape, gap] of [
     assert.deepEqual(fieldPresence(fieldView(screen, ID, 'ios')), { verdict: 'unsure', gap });
   });
 }
+
+// A wrapper taller than the window (a multiline field at the largest text size) has its centre below the
+// screen. A Wait counts it present once its shown part fills at least half the window; Expect field must
+// count it on the same terms, and report offscreen when only a sliver shows, as the Wait then fails too.
+test('Expect field counts a wrapper taller than the window exactly when a Wait does', async () => {
+  const tall = capture({ wrapperY: 200, wrapperHeight: 1400 });
+  assert.equal(tall.elements.find((e) => e.testID === WRAP)?.offscreen, true);
+  assert.equal(wrapperPresence(quoted, tall)?.ref, '@wrap');
+  assert.deepEqual(fieldPresence(fieldView(tall, ID, 'ios')), {
+    verdict: 'present',
+    via: 'wrapper',
+  });
+  const { result } = await waitRun(tall, FIELD);
+  assert.equal(result.verdict, 'PASS', JSON.stringify(result.failure));
+
+  const sliver = capture({ wrapperY: 700, wrapperHeight: 1400 });
+  assert.equal(wrapperPresence(quoted, sliver), undefined);
+  assert.deepEqual(fieldPresence(fieldView(sliver, ID, 'ios')), {
+    verdict: 'unsure',
+    gap: 'offscreen',
+  });
+});
