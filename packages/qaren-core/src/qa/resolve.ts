@@ -2927,15 +2927,16 @@ export type SurfaceBinding =
   | { surface: Element; frame: Rect; others: Element[] }
   | { code: 'TARGET_NOT_FOUND' | 'TARGET_AMBIGUOUS'; reason: string };
 
-// A same-label element a pad draws over itself: no action, no input, in the pad's window. iOS
-// reports a plain view that only holds the prompt's text as hittable whatever its pointer events,
-// so a hittable one counts only when it is proven to carry no press of its own.
+// A same-label element a pad draws over itself: a plain text, view or image, no proven action, in
+// the pad's window. iOS reports such a view as hittable whatever its pointer events, and a screen
+// often holds React press handlers the capture cannot tie to native views, which leaves every plain
+// view's press unknown; so neither fact decides. The label stays a stroke blocker (drawBlockers),
+// so even a handler QaReN cannot see on it is never touched.
 function labelOver(other: Element, surface: Element): boolean {
   return (
     !ancestorsOf(surface).includes(other) &&
-    other.kind !== 'input' &&
+    (other.kind === 'text' || other.kind === 'other' || other.kind === 'image') &&
     other.semantic?.press !== 'supported' &&
-    (other.kind === 'text' || !other.hittable || other.semantic?.press === 'unsupported') &&
     ancestorsOf(other).find(isWindow) === ancestorsOf(surface).find(isWindow)
   );
 }

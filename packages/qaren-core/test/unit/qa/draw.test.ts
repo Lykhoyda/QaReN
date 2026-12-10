@@ -381,22 +381,22 @@ test('binding: one pad binds, look-alike siblings and a full-screen backdrop sta
       bindSurface(capture([pad(), prompt({ type: 'StaticText', hittable: true })]), sign),
   );
 
-  // iOS reports the prompt's plain view as hittable: it binds once it is proven to carry no press,
-  // and stays ambiguous while its press is unknown.
-  const hittablePrompt = (press: 'unsupported' | 'unknown') => {
-    const screen = capture([pad(), prompt({ hittable: true })]);
-    const view = screen.elements.find(
-      (e) => e.label === 'Sign here' && elementFrame(e)?.y === PROMPT.y,
-    );
-    assert.ok(view?.semantic);
-    view.semantic.press = press;
-    return bindSurface(screen, sign);
-  };
-  const plain = hittablePrompt('unsupported');
-  assert.ok('surface' in plain);
-  assert.deepEqual(plain.frame, PAD);
-  const unknown = hittablePrompt('unknown');
-  assert.equal('code' in unknown && unknown.code, 'TARGET_AMBIGUOUS');
+  // iOS reports the prompt's plain view as hittable, and a screen with React handlers the capture
+  // cannot tie to native views leaves its press unknown: the pad still binds.
+  const live = capture([pad(), prompt({ hittable: true })]);
+  const livePrompt = live.elements.find(
+    (e) => e.label === 'Sign here' && elementFrame(e)?.y === PROMPT.y,
+  );
+  assert.equal(livePrompt?.semantic?.press, 'unknown');
+  const bound2 = bindSurface(live, sign);
+  assert.ok('surface' in bound2);
+  assert.deepEqual(bound2.frame, PAD);
+  // A same-label cell drawn over the pad is a row someone can choose, not its label.
+  const cell = bindSurface(
+    capture([pad(), node(PROMPT, { type: 'Cell', label: 'Sign here' })]),
+    sign,
+  );
+  assert.equal('code' in cell && cell.code, 'TARGET_AMBIGUOUS');
 
   const twins = bindSurface(
     capture([pad(), pad({ x: 21, y: 560, width: 360, height: 198 })]),
