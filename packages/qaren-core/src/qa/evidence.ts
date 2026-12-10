@@ -173,6 +173,8 @@ export function anchorMounted(screen: Screen, anchor: AbsenceAnchor): boolean {
 // iOS leaves a subtree hidden from accessibility out of its native tree; only React's per-host text still has it.
 // Without complete per-host text the hidden subtree is unread, so it is unknown whether one carries the target.
 // A complete read can still mark one host's text unsupported (animated text, unknown styles): that host is unread.
+// React records only whether a host has an authored accessibility label, not its words, so a hidden host with one,
+// or without that fact, is unread too. A nested text run (RCTVirtualText) never carries a label of its own.
 function hiddenReactCarrier(screen: Screen, text: string): 'carrier' | 'none' | 'unknown' {
   const evidence = screen.reactHostEvidence;
   const typography = evidence?.typography;
@@ -181,11 +183,14 @@ function hiddenReactCarrier(screen: Screen, text: string): 'carrier' | 'none' | 
   for (const [index, host] of evidence.hosts.entries()) {
     if (host.hidden !== true) continue;
     if (host.testID === text) return 'carrier';
-    let node = typography.nodes[index]?.text;
+    const node = typography.nodes[index];
+    let words = node?.text;
     // A nested run's words live in the block of the host that owns it.
-    if (node?.kind === 'inline') node = typography.nodes[node.ownerHostIndex]?.text;
-    if (node?.kind === 'block' && node.content.includes(text)) return 'carrier';
-    if (node?.kind === 'unsupported') unread = true;
+    if (words?.kind === 'inline') words = typography.nodes[words.ownerHostIndex]?.text;
+    if (words?.kind === 'block' && words.content.includes(text)) return 'carrier';
+    if (words?.kind === 'unsupported') unread = true;
+    if (node?.hostType !== 'RCTVirtualText' && node?.accessibility?.authoredLabel !== 'absent')
+      unread = true;
   }
   return unread ? 'unknown' : 'none';
 }

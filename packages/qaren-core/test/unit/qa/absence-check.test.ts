@@ -545,6 +545,41 @@ test('a view hidden from accessibility is read from React text, and missing Reac
     verdict: 'unsure',
     cause: 'incomplete',
   });
+  // React reports only whether a host has an authored accessibility label, never its words, so a hidden
+  // labelled view (an image labelled "Try premium") cannot be ruled out.
+  for (const authoredLabel of ['present', 'unknown'] as const) {
+    const labelled = view([welcome], {
+      reactHostEvidence: reactRead(
+        [hiddenHost],
+        typography([
+          {
+            ...promoText(0),
+            hostType: 'RCTImageView',
+            accessibility: { accessible: 'absent', authoredLabel },
+            text: { kind: 'none' },
+          },
+        ]),
+      ),
+    });
+    assert.deepEqual(absenceEvidence(labelled, 'Try premium', anchor), {
+      verdict: 'unsure',
+      cause: 'incomplete',
+    });
+  }
+  const unlabelled = view([welcome], {
+    reactHostEvidence: reactRead(
+      [hiddenHost],
+      typography([
+        {
+          ...promoText(0),
+          hostType: 'RCTView',
+          accessibility: { accessible: 'absent', authoredLabel: 'absent' },
+          text: { kind: 'none' },
+        },
+      ]),
+    ),
+  });
+  assert.deepEqual(absenceEvidence(unlabelled, 'Try premium', anchor), { verdict: 'absent' });
   // A hidden nested text run carries its owner's words.
   const nested = view([welcome], {
     reactHostEvidence: reactRead(
