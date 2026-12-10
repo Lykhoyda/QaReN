@@ -307,7 +307,7 @@ export function frameLocatedOf(element: Element): FrameMatch | undefined {
 
 const labelledFrameHosts = new WeakMap<Element, number>();
 
-// The React button a labelled native button without a test ID is proven to be.
+// The React control a labelled native control without a test ID is proven to be.
 export function labelledFrameHostOf(element: Element): number | undefined {
   return labelledFrameHosts.get(element);
 }
@@ -921,12 +921,15 @@ export function join(
   const associatedIndices = new Map(
     [...associations].map(([hostIndex, { nativeIndex }]) => [nativeIndex, hostIndex]),
   );
-  const frameIndices = frameTiedButtons(nodes, reactHostEvidence, presence, (host, label) =>
-    digest.some(
-      (d) =>
-        !d.hidden && d.hostIndex === host && d.label !== undefined && norm(d.label) === norm(label),
-    ),
-  );
+  const frameIndices = frameTiedButtons(nodes, reactHostEvidence, presence, (host, label) => {
+    // iOS names a control from its child text only when nothing authored a label.
+    const unlabelled =
+      reactHostEvidence?.typography?.nodes[host]?.accessibility?.authoredLabel === 'absent';
+    return digest.some((d) => {
+      const name = d.label ?? (unlabelled ? d.text : undefined);
+      return !d.hidden && d.hostIndex === host && !!name && norm(name) === norm(label);
+    });
+  });
   // React heading evidence wins over a navigation title on the same node.
   const headings = new Map<number, HeadingEvidence>([
     ...navigationTitles(nodes, presence),

@@ -5752,11 +5752,14 @@ Planned-container protection follows native ancestry and proven React host
 ancestry, so a close button stays up when it belongs to the element the current
 or a later step names, even where the native tree lists that element beside it.
 On iOS, a labelled decline control without a test ID has proven React ancestry
-only when complete evidence shows one native button and one pressable React host
-at its exact frame, that host carries the same label, and nothing takes the tap
-in front of it. A container named by its text counts through its own element, not
-through another that shares its test ID. The React ancestry guard stops at a
-modal host, so the presenting screen does not protect the modal's controls.
+only when complete evidence shows one native button, link or switch and one
+pressable React host at its exact frame, that host has the same accessibility
+label (or the same child text where no label is set), and nothing takes the tap
+in front of it. A container named by its text counts through its own element.
+Containers that share a test ID are told apart by their frames; where they cannot
+be, a decline control with its own test ID stays protected and one without is
+judged as if the text matched neither. The React ancestry guard stops at a modal
+host, so the presenting screen does not protect the modal's controls.
 
 A screen the plan's own press opened is never dismissed. Every planned press
 accepted as passed, including when readback establishes success despite a handler

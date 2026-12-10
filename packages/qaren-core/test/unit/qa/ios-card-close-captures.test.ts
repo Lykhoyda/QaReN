@@ -21,9 +21,22 @@ const waitFor = (id: string, line: number): RecoveryTarget => ({
 });
 
 const nativeCard = a.nodes.findIndex((n: NativeNode) => n.identifier === 'qa-banner-card');
+const nativeClose = a.nodes.findIndex((n: NativeNode) => n.label === 'Maybe later');
 const closeHost = a.digest.find(
   (d: DigestEntry) => d.label === 'Maybe later' && d.hostIndex !== undefined,
 ).hostIndex;
+const cardHost = a.reactHostEvidence.hosts.findIndex(
+  (h: { testID?: string }) => h.testID === 'qa-banner-card',
+);
+const closeEntry = (c: typeof a): DigestEntry =>
+  c.digest.find((d: DigestEntry) => d.hostIndex === closeHost);
+
+// A button with no accessibility label of its own, named by the text inside it.
+const namedByChildText = (c: typeof a) => {
+  c.reactHostEvidence.typography.nodes[closeHost].accessibility.authoredLabel = 'absent';
+  delete closeEntry(c).label;
+  closeEntry(c).text = 'Maybe later';
+};
 
 const decide = (targets: RecoveryTarget[], change: (capture: typeof a) => void = () => {}) => {
   const records: InterruptionDiagnostic[] = [];
@@ -62,15 +75,24 @@ test('device card: the same close button is still tapped when no step names the 
   assert.deepEqual(decide([waitFor('home-login-btn', 8)]).result, { label: 'Maybe later' });
 });
 
+for (const [shape, change] of [
+  ['is named by its child text', namedByChildText],
+  ['is a link', (c: typeof a) => (c.nodes[nativeClose].type = 'Link')],
+  ['is a switch', (c: typeof a) => (c.nodes[nativeClose].type = 'Switch')],
+] as const) {
+  test(`device card: a close control that ${shape} is not tapped`, () => {
+    assert.equal(decide([waitFor('qa-banner-card', 8)], change).result, undefined);
+  });
+}
+
 for (const [other, change] of [
   [
     'has its own test ID',
     (c: typeof a) => (c.reactHostEvidence.hosts[closeHost].testID = 'other-control'),
   ],
   [
-    'has another label',
-    (c: typeof a) =>
-      (c.digest.find((d: DigestEntry) => d.hostIndex === closeHost).label = 'Remove card'),
+    'is labelled otherwise, whatever its child text says',
+    (c: typeof a) => Object.assign(closeEntry(c), { label: 'Remove card', text: 'Maybe later' }),
   ],
 ] as const) {
   test(`device card: a React button at the same frame that ${other} does not keep the native one`, () => {
@@ -80,18 +102,50 @@ for (const [other, change] of [
   });
 }
 
-test('device card: text on another element that shares the card test ID does not keep the button', () => {
-  const offer: RecoveryTarget = {
-    phrase: 'Offer',
-    quoted: 'Offer',
-    exact: 'text',
-    kind: 'wait',
-    line: 9,
-  };
-  const { result } = decide([waitFor('home-login-btn', 8), offer], (c) => {
-    const index = c.nodes.length;
-    c.nodes.push({ ...c.nodes[nativeCard], index, ref: `@e${index}`, label: 'Offer' });
-    c.nativePresence.nodes.push(c.nativePresence.nodes[nativeCard]);
+// A second card below the first with the same test ID, each carrying its own text.
+const twoCards = (c: typeof a) => {
+  c.nodes[nativeCard].label = 'Offer';
+  const { rect } = c.nodes[nativeCard];
+  const below = { ...rect, y: rect.y + rect.height };
+  const index = c.nodes.length;
+  c.nodes.push({
+    ...c.nodes[nativeCard],
+    index,
+    ref: `@e${index}`,
+    label: 'Other offer',
+    rect: below,
   });
-  assert.deepEqual(result, { label: 'Maybe later' });
-});
+  c.nativePresence.nodes.push(c.nativePresence.nodes[nativeCard]);
+  const { hosts, typography } = c.reactHostEvidence;
+  typography.nodes.push({ ...typography.nodes[cardHost], hostIndex: hosts.length, rect: below });
+  // Siblings are painted in order, and two sharing a place leave the tap unresolved.
+  hosts.push({ ...hosts[cardHost], order: hosts[cardHost].order + 100 });
+};
+const withOwnTestID = (c: typeof a) => {
+  c.nodes[nativeClose].identifier = 'qa-close';
+  c.reactHostEvidence.hosts[closeHost].testID = 'qa-close';
+  closeEntry(c).testID = 'qa-close';
+};
+const laterText = (text: string): RecoveryTarget[] => [
+  waitFor('home-login-btn', 8),
+  { phrase: text, quoted: text, exact: 'text', kind: 'wait', line: 9 },
+];
+
+for (const [button, change] of [
+  ['without a test ID', twoCards],
+  [
+    'with its own test ID',
+    (c: typeof a) => {
+      twoCards(c);
+      withOwnTestID(c);
+    },
+  ],
+] as const) {
+  test(`device card: of two cards sharing a test ID, the named one keeps its button ${button}`, () => {
+    assert.equal(decide(laterText('Offer'), change).result, undefined);
+  });
+
+  test(`device card: of two cards sharing a test ID, the other's text does not keep a button ${button}`, () => {
+    assert.deepEqual(decide(laterText('Other offer'), change).result, { label: 'Maybe later' });
+  });
+}
