@@ -221,6 +221,9 @@ export interface Ledger {
   videoPublication?: 'eligible' | 'withheld-fill' | 'withheld-privacy' | 'unknown';
   videoPolicy?: 'strict' | 'non-strict' | 'undeclared';
   nonStrictPublication?: 'eligible' | 'withheld-secret';
+  // The run ended holding a secret input, declared or promoted by a private fill target; a later continued check
+  // inherits that tier.
+  strictInputs?: true;
   mediaWithheld?: {
     screenshots?: MediaLatch & { line: number; count: number };
     video?: MediaLatch & { line: number };

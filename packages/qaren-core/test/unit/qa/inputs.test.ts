@@ -751,3 +751,24 @@ test('an inherited secret tier on a name this plan fills keeps that input secret
   assert.equal(kept.hasStrictInputs, true);
   assert.throws(() => kept.assertHashSafe('first.user@example.test'), InputPrivacyRefusal);
 });
+
+test('a kept secret counts once toward the byte limit it shares with the plan', () => {
+  const names = Array.from({ length: 9 }, (_, index) => `SLOT_${String.fromCharCode(65 + index)}`);
+  const values = Object.fromEntries(
+    names.map((name, index) => [name, String.fromCharCode(97 + index).repeat(4096)]),
+  ) as Record<string, string>;
+  const plan = names
+    .map((name, index) => `${index + 1}. Fill "f${index}" with input ${name} (test-pii)\n`)
+    .join('');
+  const kept = names.map((name) => ({ name, value: values[name], sensitivity: 'secret' }));
+  const request = (inheritedInputs: unknown[]) =>
+    parsePrivateRequest(runtimeLine(plan, values, { continued: { pid: 41 }, inheritedInputs }))
+      .inputs;
+  assert.equal(request(kept).hasStrictInputs, true);
+  const others = Array.from({ length: 8 }, (_, index) => ({
+    name: `OTHER_${String.fromCharCode(65 + index)}`,
+    value: String.fromCharCode(106 + index).repeat(4096),
+    sensitivity: 'test-pii',
+  }));
+  assert.throws(() => request([...kept, ...others]), /runtime inputs are invalid/);
+});

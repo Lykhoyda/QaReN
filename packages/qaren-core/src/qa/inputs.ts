@@ -98,11 +98,14 @@ export class RunInputs {
         (sensitivity !== 'secret' && sensitivity !== 'test-pii')
       )
         throw invalid();
-      checkValue(text);
       if (names.includes(name)) {
+        // The plan's own value, already checked and counted once toward the byte limit.
         if (sensitivity !== 'secret' || own.get(name) !== text) throw invalid();
         keptSecret.add(name);
-      } else inheritedNames.add(name);
+      } else {
+        checkValue(text);
+        inheritedNames.add(name);
+      }
     }
     this.#values = own;
     const fromEarlier = (inherited as InheritedInput[]).filter(({ name }) =>

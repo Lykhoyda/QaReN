@@ -1837,6 +1837,8 @@ fn run_inner(
             let source = crate::continuation::SourceFingerprint::of(&ctx.record.candidate);
             let identity = ios::observe_app_process(ctx.runner, &device.id, &config.app_id);
             let mut inputs = input_record.clone();
+            // The declarations miss a test-pii input the core promoted to secret at a private fill target.
+            inputs.strict |= outcome.ledger.strict_inputs;
             if !inputs.names.is_empty() {
                 inputs.verify_values(
                     crate::continuation::verifier_key(&req.runs_root).as_ref(),

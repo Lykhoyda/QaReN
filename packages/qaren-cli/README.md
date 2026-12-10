@@ -1147,8 +1147,9 @@ does not match its digest, a source run with no digest, or a missing or damaged
 key refuses with `CONTINUATION_INPUTS_CHANGED` (exit 4) before any device
 work, also with `--relaunch-if-unproven`. The second check masks those values
 as declared inputs and withholds media as the source run's input tier
-requires. An input the source run declared `secret` stays `secret` in the
-second check, even when the second plan declares the same name `test-pii`.
+requires. An input the source run held as `secret`, declared so or promoted
+when it filled a secure or private field, stays `secret` in the second check,
+even when the second plan declares the same name `test-pii`.
 
 The receipt and `run.json` carry `continuation`, which `qaren status` shows:
 `from_run`, `state` (`continued`, `lost` or `relaunched`), and, when one

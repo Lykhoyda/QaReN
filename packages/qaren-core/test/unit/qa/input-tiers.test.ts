@@ -482,6 +482,7 @@ test('a TEST-PII run reports failure screen text redacted by the declared value'
     runPlan(parsePlan('1. Wait for "Billing address"').blocks!, f.deps),
   );
   assert.equal(result.verdict, 'FAIL');
+  assert.equal(result.strictInputs, undefined, 'a TEST-PII run reports no secret tier');
   const seen = result.failure?.seen ?? '';
   assert.ok(!seen.includes(INPUT_SCREEN_TEXT_WITHHELD), seen);
   assert.ok(seen.includes('Signed in as'), seen);
@@ -526,6 +527,11 @@ test('a secure TEST-PII Fill promotes the run before typing and withholds later 
     ),
   );
   assert.equal(typed, true);
+  assert.equal(
+    result.strictInputs,
+    true,
+    'the CLI records the promoted tier for a continued check',
+  );
   assert.deepEqual(events, [
     { kind: 'fill-privacy', line: 1, cause: 'secure-field', privateValue: true },
   ]);

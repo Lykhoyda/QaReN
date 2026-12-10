@@ -9048,6 +9048,7 @@ export async function runPlan(
         videoPublication: videoPublication(),
         videoPolicy,
         nonStrictPublication: nonStrictPublication(),
+        ...(currentInputs()?.hasStrictInputs ? { strictInputs: true as const } : {}),
         ...(sequence.screenshots || videoCause()
           ? {
               mediaWithheld: {

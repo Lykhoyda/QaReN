@@ -268,6 +268,9 @@ pub struct Ledger {
         deserialize_with = "passive"
     )]
     pub non_strict_publication: Option<crate::record::NonStrictPublication>,
+    // The core ended the walk holding a secret input, including one a private fill target promoted at runtime.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub strict_inputs: bool,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -3344,6 +3347,7 @@ fn refusal_ledger(result: &Value, rows: &[Row], seen: &str) -> Result<Ledger, St
     for key in [
         "videoPolicy",
         "nonStrictPublication",
+        "strictInputs",
         "continuityEvents",
         "continuityEventsDropped",
     ] {
@@ -3417,6 +3421,7 @@ pub fn synthesized_ledger(rows: &[Row], verdict: &str, seen: &str) -> Ledger {
         video_policy: Default::default(),
         video_policy_source: None,
         non_strict_publication: None,
+        strict_inputs: false,
         media_withheld: None,
         admitted_at_ms: None,
         publish_from_ms: None,
