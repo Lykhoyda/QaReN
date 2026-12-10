@@ -579,7 +579,8 @@ function observedExecutable(value: unknown, line: string, scanStartedAt: number)
 }
 
 // A kernel-proven shell whose argv[0] names that same shell, outside any runner path. It drives nothing
-// itself: what it starts is its own row.
+// itself: a child it had started by the table read is its own row, and a later one falls outside the
+// snapshot like any later process.
 function provenShell(value: unknown, line: string, scanStartedAt: number): boolean {
   const executable = observedExecutable(value, line, scanStartedAt);
   if (!executable) return false;
@@ -882,8 +883,9 @@ export async function probeIosExternalRunnerAdmission(
       ? (reason as IosAdmissionProbeReason)
       : undefined;
   };
-  // A candidate whose process the kernel shows ended after the table read drives nothing: whatever it
-  // started is its own row. Any other failed read stays unknown.
+  // A candidate whose process the kernel shows ended after the table read drives nothing: a child it had
+  // started by the table read is its own row, and a later one falls outside the snapshot like any later
+  // process. Any other failed read stays unknown.
   const exited = (value: unknown, pid: number): boolean => {
     if (!value || typeof value !== 'object') return false;
     const answer = value as Record<string, unknown>;
