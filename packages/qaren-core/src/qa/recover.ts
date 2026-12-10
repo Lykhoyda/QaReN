@@ -2,6 +2,7 @@ import type { Item, Target } from './plan.js';
 import {
   ancestorsOf,
   appAlertInFront,
+  associatedHostOf,
   behindPresentedModal,
   elementFrame,
   hostAssociationIdentity,
@@ -9,15 +10,11 @@ import {
   isWindow,
   modalCoverDiagnostic,
   type ModalCoverDiagnostic,
+  labelledFrameHostOf,
   type Element,
   type Screen,
 } from './screen.js';
-import {
-  hostPath,
-  MODAL_HOST_TYPES,
-  pressableHostsAt,
-  type HostAssociationDiagnostic,
-} from './host-association.js';
+import { hostPath, MODAL_HOST_TYPES, type HostAssociationDiagnostic } from './host-association.js';
 import { concealsScreen } from './privacy.js';
 import { reactOnlyTarget, targetOnScreen } from './resolve.js';
 import type { Reason } from './untrusted.js';
@@ -813,15 +810,24 @@ function hasPlannedReactAncestor(
   const evidence = screen.reactHostEvidence;
   const typography = evidence?.typography;
   if (!evidence?.complete || !typography) return false;
+  // A repeated test ID must not lend one container's text to another.
+  const elementOf = (host: number, id: string): Element | undefined => {
+    const sharing = screen.elements.filter((e) => e.testID === id);
+    return (
+      sharing.find((e) => associatedHostOf(e) === host) ??
+      (sharing.length === 1 && evidence.hosts.filter((h) => h.testID === id).length === 1
+        ? sharing[0]
+        : undefined)
+    );
+  };
   const underPlanned = (index: number): boolean => {
     for (const parent of hostPath(typography, index)?.slice(1) ?? []) {
       const id = evidence.hosts[parent]?.testID;
+      const own = id ? elementOf(parent, id) : undefined;
       if (
         id &&
         targets.some(
-          (target) =>
-            matchesTarget({ testID: id }, target) ||
-            screen.elements.some((e) => e.testID === id && matchesTarget(e, target)),
+          (target) => matchesTarget({ testID: id }, target) || (own && matchesTarget(own, target)),
         )
       )
         return true;
@@ -836,15 +842,9 @@ function hasPlannedReactAncestor(
       (host, index) => host.testID === element.testID && underPlanned(index),
     );
   // Without a test ID the control joins no host, and the iOS tree can list a containing view beside
-  // it rather than above it, so its frame is its tie to React. Android frames are pixels against a
-  // calibrated origin, which this does not derive.
-  const frame = elementFrame(element);
-  const window = windowOf(element);
-  const origin = window && elementFrame(window);
-  if (screen.pointScale !== undefined || !frame || !origin) return false;
-  const hosts = pressableHostsAt(evidence, frame, origin);
-  // Another pressable at the same frame outside the planned element may be the control in front.
-  return hosts.length > 0 && hosts.every(underPlanned);
+  // it rather than above it, so only its frame and label tie it to React.
+  const host = labelledFrameHostOf(element);
+  return host !== undefined && underPlanned(host);
 }
 
 function matchesTarget(

@@ -317,17 +317,6 @@ function frameMismatchDiagnostic(
   };
 }
 
-// iOS: the pressable React hosts measured exactly at a native frame, host rects being window points.
-export function pressableHostsAt(evidence: ReactHostEvidence, frame: Rect, window: Rect): number[] {
-  const transform = { scale: 1, x: window.x, y: window.y, tolerance: 0 };
-  return (evidence.typography?.nodes ?? []).flatMap((node) => {
-    const host = evidence.hosts[node.hostIndex];
-    return host?.capabilities.press && !host.hidden && sameFrame(node.rect, frame, transform)
-      ? [node.hostIndex]
-      : [];
-  });
-}
-
 function contains(outer: Rect, inner: Rect): boolean {
   return (
     inner.x >= outer.x &&
@@ -781,11 +770,13 @@ export interface FrameMatch {
   cover?: Rect;
 }
 
-// Frame-only ties require one native button across all windows and one pressable host.
-export function unnamedFrameMatches(
+// Frame-only ties require one native button across all windows and one pressable host. A labelled
+// button also needs React to give that host the same label.
+export function frameTiedButtons(
   nodes: NativeNode[],
   evidence: ReactHostEvidence | undefined,
   presence: NativePresence | undefined,
+  sameLabel: (host: number, label: string) => boolean,
 ): Map<number, FrameMatch> {
   const matches = new Map<number, FrameMatch>();
   const snapshot = evidence?.typography;
@@ -869,7 +860,8 @@ export function unnamedFrameMatches(
     )
       continue;
     const node = nodes[i];
-    if (node.identifier || node.label || !node.ref?.trim() || refs.get(node.ref) !== 1) continue;
+    if (node.identifier || !node.ref?.trim() || refs.get(node.ref) !== 1) continue;
+    if (node.label && !sameLabel(host.hostIndex, node.label)) continue;
     if (
       pressable.some((other) => other !== host && sameFrame(other.rect, nodes[i].rect, transform))
     )
