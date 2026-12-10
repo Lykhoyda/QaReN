@@ -194,8 +194,10 @@ test('field presence preserves incomplete snapshot and unavailable capture refus
   }
 });
 
-test('field read failures and cuts ask the native runner once without spending restart time', async () => {
-  for (const fault of ['unavailable', 'deadline'] as const) {
+test('field read failures and cuts ask the native runner once without spending the read or restart time', async () => {
+  // late-unavailable: the runner fails only after holding the read for the whole allowance, so the
+  // restarted runner still needs reads of its own before any verdict.
+  for (const fault of ['unavailable', 'late-unavailable', 'deadline'] as const) {
     for (const recovery of ['none', 'alive', 'down', 'present', 'absent'] as const) {
       const f = exercise([fieldScreen(recovery === 'present' ? [input()] : [])]);
       const capture = f.deps.captureScreen;
@@ -204,6 +206,7 @@ test('field read failures and cuts ask the native runner once without spending r
         if (asks === 0 || recovery === 'alive') {
           if (fault === 'unavailable') throw new NativeCaptureError();
           await f.deps.sleep(15000);
+          if (fault === 'late-unavailable') throw new NativeCaptureError();
         }
         return capture(options);
       };
