@@ -317,6 +317,17 @@ function frameMismatchDiagnostic(
   };
 }
 
+// iOS: the pressable React hosts measured exactly at a native frame, host rects being window points.
+export function pressableHostsAt(evidence: ReactHostEvidence, frame: Rect, window: Rect): number[] {
+  const transform = { scale: 1, x: window.x, y: window.y, tolerance: 0 };
+  return (evidence.typography?.nodes ?? []).flatMap((node) => {
+    const host = evidence.hosts[node.hostIndex];
+    return host?.capabilities.press && !host.hidden && sameFrame(node.rect, frame, transform)
+      ? [node.hostIndex]
+      : [];
+  });
+}
+
 function contains(outer: Rect, inner: Rect): boolean {
   return (
     inner.x >= outer.x &&

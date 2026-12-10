@@ -12,7 +12,12 @@ import {
   type Element,
   type Screen,
 } from './screen.js';
-import { hostPath, MODAL_HOST_TYPES, type HostAssociationDiagnostic } from './host-association.js';
+import {
+  hostPath,
+  MODAL_HOST_TYPES,
+  pressableHostsAt,
+  type HostAssociationDiagnostic,
+} from './host-association.js';
 import { concealsScreen } from './privacy.js';
 import { reactOnlyTarget, targetOnScreen } from './resolve.js';
 import type { Reason } from './untrusted.js';
@@ -807,9 +812,8 @@ function hasPlannedReactAncestor(
 ): boolean {
   const evidence = screen.reactHostEvidence;
   const typography = evidence?.typography;
-  if (!element.testID || !evidence?.complete || !typography) return false;
-  return evidence.hosts.some((host, index) => {
-    if (host.testID !== element.testID) return false;
+  if (!evidence?.complete || !typography) return false;
+  const underPlanned = (index: number): boolean => {
     for (const parent of hostPath(typography, index)?.slice(1) ?? []) {
       const id = evidence.hosts[parent]?.testID;
       if (
@@ -826,7 +830,21 @@ function hasPlannedReactAncestor(
       if (MODAL_HOST_TYPES.has(type ?? '')) break;
     }
     return false;
-  });
+  };
+  if (element.testID)
+    return evidence.hosts.some(
+      (host, index) => host.testID === element.testID && underPlanned(index),
+    );
+  // Without a test ID the control joins no host, and the iOS tree can list a containing view beside
+  // it rather than above it, so its frame is its tie to React. Android frames are pixels against a
+  // calibrated origin, which this does not derive.
+  const frame = elementFrame(element);
+  const window = windowOf(element);
+  const origin = window && elementFrame(window);
+  if (screen.pointScale !== undefined || !frame || !origin) return false;
+  const hosts = pressableHostsAt(evidence, frame, origin);
+  // Another pressable at the same frame outside the planned element may be the control in front.
+  return hosts.length > 0 && hosts.every(underPlanned);
 }
 
 function matchesTarget(
