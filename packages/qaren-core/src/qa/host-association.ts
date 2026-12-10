@@ -197,7 +197,7 @@ function near(a: number, b: number, tolerance: number): boolean {
   return Math.abs(a - b) <= tolerance;
 }
 
-function sameFrame(
+export function sameFrame(
   host: Rect | undefined,
   native: Rect | undefined,
   { scale, x, y, tolerance }: FrameTransform,
@@ -770,11 +770,19 @@ export interface FrameMatch {
   cover?: Rect;
 }
 
-// Frame-only ties require one native button across all windows and one pressable host.
-export function unnamedFrameMatches(
+// A native link or switch takes a tap as a button does, but only its label can corroborate the tie.
+const LABELLED_CONTROL_TYPES = new Set(['Link', 'Switch', 'Toggle']);
+const isRivalControl = ({ type, label }: NativeNode) =>
+  type === 'Button' || (!!label && LABELLED_CONTROL_TYPES.has(type ?? ''));
+
+// Frame-only ties require one native control across all windows and one pressable host. A labelled
+// control also needs React to give that host the same name, and every labelled button, link or
+// switch there competes for it. An unnamed button competes with buttons only.
+export function frameTiedButtons(
   nodes: NativeNode[],
   evidence: ReactHostEvidence | undefined,
   presence: NativePresence | undefined,
+  sameLabel: (host: number, label: string) => boolean,
 ): Map<number, FrameMatch> {
   const matches = new Map<number, FrameMatch>();
   const snapshot = evidence?.typography;
@@ -839,14 +847,17 @@ export function unnamedFrameMatches(
     const atFrame = candidates.filter(({ i, transform }) =>
       sameFrame(host.rect, nodes[i].rect, transform),
     );
-    const found = atFrame.filter(({ i }) => nodes[i].type === 'Button');
+    const buttons = atFrame.filter(({ i }) => nodes[i].type === 'Button');
+    const unnamed = buttons.length === 1 && !nodes[buttons[0].i].label;
+    const found = unnamed ? buttons : atFrame.filter(({ i }) => isRivalControl(nodes[i]));
     if (found.length !== 1) continue;
     const [{ i, transform }] = found;
     const path = nativePath(nodes, i);
     if (
       unplaced.some(
         (other) =>
-          (nodes[other].type === 'Button' || compatible(host.hostType, nodes[other].type)) &&
+          ((unnamed ? nodes[other].type === 'Button' : isRivalControl(nodes[other])) ||
+            compatible(host.hostType, nodes[other].type)) &&
           sameFrame(host.rect, nodes[other].rect, transform),
       ) ||
       atFrame.some(
@@ -858,7 +869,8 @@ export function unnamedFrameMatches(
     )
       continue;
     const node = nodes[i];
-    if (node.identifier || node.label || !node.ref?.trim() || refs.get(node.ref) !== 1) continue;
+    if (node.identifier || !node.ref?.trim() || refs.get(node.ref) !== 1) continue;
+    if (node.label && !sameLabel(host.hostIndex, node.label)) continue;
     if (
       pressable.some((other) => other !== host && sameFrame(other.rect, nodes[i].rect, transform))
     )

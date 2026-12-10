@@ -5749,8 +5749,17 @@ later blocks use their declared targets until prepared for replay.
 The failure names the blocking app screen, its controls and the matching later
 item's line, with the same privacy masks as other interruption failures.
 Planned-container protection follows native ancestry and proven React host
-ancestry. The React ancestry guard stops at a modal host, so the presenting
-screen does not protect the modal's controls.
+ancestry, so a close button stays up when it belongs to the element the current
+or a later step names, even where the native tree lists that element beside it.
+On iOS, a labelled decline control without a test ID has proven React ancestry
+only when complete evidence shows one native button, link or switch and one
+pressable React host at its exact frame, that host has the same accessibility
+label (or the same child text where no label is set), and nothing takes the tap
+in front of it. A container named by its text counts through its own element.
+Containers that share a test ID are told apart by their frames; where they cannot
+be, a decline control with its own test ID stays protected and one without is
+judged as if the text matched neither. The React ancestry guard stops at a modal
+host, so the presenting screen does not protect the modal's controls.
 
 A screen the plan's own press opened is never dismissed. Every planned press
 accepted as passed, including when readback establishes success despite a handler

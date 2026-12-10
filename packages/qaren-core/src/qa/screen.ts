@@ -39,7 +39,7 @@ import {
   type TouchPointGap,
   type HostAssociationDiagnostic,
   type FrameMatch,
-  unnamedFrameMatches,
+  frameTiedButtons,
 } from './host-association.js';
 
 export type Kind = 'button' | 'input' | 'switch' | 'link' | 'cell' | 'text' | 'image' | 'other';
@@ -303,6 +303,13 @@ export function frameMatchedHostOf(element: Element): number | undefined {
 // The same tie when it only locates the element: it may be cut off or under another element.
 export function frameLocatedOf(element: Element): FrameMatch | undefined {
   return frameMatches.get(element);
+}
+
+const labelledFrameHosts = new WeakMap<Element, number>();
+
+// The React control a labelled native control without a test ID is proven to be.
+export function labelledFrameHostOf(element: Element): number | undefined {
+  return labelledFrameHosts.get(element);
 }
 
 export function keyboardCoversElement(element: Element): boolean {
@@ -914,7 +921,15 @@ export function join(
   const associatedIndices = new Map(
     [...associations].map(([hostIndex, { nativeIndex }]) => [nativeIndex, hostIndex]),
   );
-  const frameIndices = unnamedFrameMatches(nodes, reactHostEvidence, presence);
+  const frameIndices = frameTiedButtons(nodes, reactHostEvidence, presence, (host, label) => {
+    // iOS names a control from its child text only when nothing authored a label.
+    const unlabelled =
+      reactHostEvidence?.typography?.nodes[host]?.accessibility?.authoredLabel === 'absent';
+    return digest.some((d) => {
+      const name = d.label ?? (unlabelled ? d.text : undefined);
+      return !d.hidden && d.hostIndex === host && !!name && norm(name) === norm(label);
+    });
+  });
   // React heading evidence wins over a navigation title on the same node.
   const headings = new Map<number, HeadingEvidence>([
     ...navigationTitles(nodes, presence),
@@ -1182,7 +1197,9 @@ export function join(
     const associatedIndex = associatedIndices.get(nodeIndex);
     if (associatedIndex !== undefined) associatedHostIndices.set(element, associatedIndex);
     const frameMatch = frameIndices.get(nodeIndex);
-    if (frameMatch) frameMatches.set(element, frameMatch);
+    // Consumers of frameMatches treat the button as unnamed, so a labelled tie is kept apart.
+    if (frameMatch && !label) frameMatches.set(element, frameMatch);
+    if (frameMatch?.proven && label) labelledFrameHosts.set(element, frameMatch.host);
     const privateNativeLabel = presenceMode && observed?.labelSource !== 'direct';
     // Privacy may over-associate input observations without granting semantic capabilities.
     const possibleDigestInput = reactCandidates.some(
