@@ -20,6 +20,7 @@ pub mod handoff;
 pub mod host_capacity;
 pub mod ios_toolchain;
 pub mod lease;
+pub mod metro_listen_pin;
 pub(crate) mod native_build_slot;
 pub mod native_suite;
 pub mod pool;

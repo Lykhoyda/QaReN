@@ -5004,7 +5004,7 @@ fn ios_reuse_dry_run_lists_each_launch_step_once_in_execution_order() {
             &ios_spec.runtime,
         ),
         ios::bootstatus_spec("<udid>", scenario.deadlines.device_boot_seconds),
-        metro::start_spec(&project, 8791, metro::Listen::Loopback, false, None, None),
+        metro::start_spec(&project, 8791, metro::Listen::Loopback, false, &[], None),
         ios::install_app_spec("<udid>", &artifact),
         metro::request_probe_spec(8791),
         metro::manifest_spec(8791, "ios"),
@@ -9787,11 +9787,14 @@ fn ios_metro_preserves_effective_pnpm_options_or_inherited_fallback() {
             .unwrap();
         assert_eq!(query.cwd.as_deref(), Some(repo.join("test-app").as_path()));
         let metro = mock.calls.iter().find(|s| s.label == "expo-start").unwrap();
-        let preload = RunRecord::run_dir(scenario.parent().unwrap(), &receipt.run_id)
-            .join("runtime-version-pin.cjs");
+        let run_dir = RunRecord::run_dir(scenario.parent().unwrap(), &receipt.run_id);
+        let preload = run_dir.join("runtime-version-pin.cjs");
+        let pin = run_dir.join("metro-listen-pin.cjs");
+        // Issue 1484: the listen pin follows the runtime-version pin.
         let expected = format!(
-            "{base} --dns-result-order=ipv4first --require \"{}\"",
-            preload.display()
+            "{base} --dns-result-order=ipv4first --require \"{}\" --require \"{}\"",
+            preload.display(),
+            pin.display()
         );
         for key in ["NODE_OPTIONS", "npm_config_node_options"] {
             assert!(metro.env.contains(&(key.into(), expected.clone())));
@@ -9804,7 +9807,7 @@ fn ios_metro_preserves_effective_pnpm_options_or_inherited_fallback() {
                 8791,
                 qaren::adapters::metro::Listen::Loopback,
                 false,
-                Some(&preload),
+                &[&preload, &pin],
                 Some(base),
             )
         );

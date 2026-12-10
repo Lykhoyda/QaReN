@@ -1930,22 +1930,28 @@ fn metro_never_passes_ci_into_app_config_evaluation() {
         8791,
         metro::Listen::Loopback,
         false,
-        None,
+        &[],
         None,
     );
     assert_eq!(spec.unset, ["CI"]);
     assert!(!spec.env.iter().any(|(k, _)| k == "CI"));
 }
 
+// Issue 1484: both starts carry IPv4-first options and the listen pin and keep the dev server off the
+// local network's announcements; only iOS passes --localhost, Android keeps its adb-reverse path.
 #[test]
 fn ios_metro_binds_to_loopback_and_android_metro_keeps_its_reverse_path() {
     let root = Path::new("/repo/app");
-    let ios = metro::start_spec(root, 8791, metro::Listen::Loopback, false, None, None);
-    let android = metro::start_spec(root, 8791, metro::Listen::Default, false, None, None);
+    let runtime = Path::new("/runs/r/runtime-version-pin.cjs");
+    let pin = Path::new("/runs/r/metro-listen-pin.cjs");
+    let ios = metro::start_spec(root, 8791, metro::Listen::Loopback, false, &[runtime, pin], None);
+    let android = metro::start_spec(root, 8791, metro::Listen::Default, false, &[pin], None);
+    let ios_options = "--dns-result-order=ipv4first --require \"/runs/r/runtime-version-pin.cjs\" --require \"/runs/r/metro-listen-pin.cjs\"";
+    let android_options = "--dns-result-order=ipv4first --require \"/runs/r/metro-listen-pin.cjs\"";
     assert_eq!(
         ios.args,
         [
-            "--config.node-options=--dns-result-order=ipv4first",
+            format!("--config.node-options={ios_options}").as_str(),
             "exec",
             "expo",
             "start",
@@ -1954,40 +1960,62 @@ fn ios_metro_binds_to_loopback_and_android_metro_keeps_its_reverse_path() {
             "--localhost"
         ]
     );
-    assert_eq!(android.args, ["exec", "expo", "start", "--port", "8791"]);
-    // The probes and the app's initialUrl use 127.0.0.1, so iOS Metro must resolve localhost to IPv4 first.
-    let node_options = ios
+    assert_eq!(
+        android.args,
+        [
+            format!("--config.node-options={android_options}").as_str(),
+            "exec",
+            "expo",
+            "start",
+            "--port",
+            "8791"
+        ]
+    );
+    for (spec, options) in [(&ios, ios_options), (&android, android_options)] {
+        for key in ["NODE_OPTIONS", "npm_config_node_options"] {
+            assert!(spec.env.contains(&(key.into(), options.into())), "{key}");
+        }
+        assert!(spec
+            .env
+            .contains(&("EXPO_UNSTABLE_BONJOUR".into(), "0".into())));
+    }
+    assert!(!android
         .env
         .iter()
-        .find(|(k, _)| k == "NODE_OPTIONS")
-        .map(|(_, v)| v.as_str());
-    assert!(
-        node_options.is_some_and(|v| v.ends_with("--dns-result-order=ipv4first")),
-        "{node_options:?}"
-    );
-    assert!(!android.env.iter().any(|(k, _)| k == "NODE_OPTIONS"));
+        .any(|(k, _)| k == "REACT_NATIVE_PACKAGER_HOSTNAME"));
 }
 
 #[test]
 fn ipv4_first_and_the_preload_are_appended_to_the_callers_node_options() {
     assert_eq!(
-        metro::dev_server_node_options(None, None),
+        metro::node_options(None, &[]),
         "--dns-result-order=ipv4first"
     );
     assert_eq!(
-        metro::dev_server_node_options(Some("  "), None),
+        metro::node_options(Some("  "), &[]),
         "--dns-result-order=ipv4first"
     );
     assert_eq!(
-        metro::dev_server_node_options(Some("--max-old-space-size=4096"), None),
+        metro::node_options(Some("--max-old-space-size=4096"), &[]),
         "--max-old-space-size=4096 --dns-result-order=ipv4first"
     );
     assert_eq!(
-        metro::dev_server_node_options(
+        metro::node_options(
             Some("--max-old-space-size=4096"),
-            Some(Path::new("/runs/a b/\"q\\/runtime-version-pin.cjs"))
+            &[Path::new("/runs/a b/\"q\\/runtime-version-pin.cjs")]
         ),
         r#"--max-old-space-size=4096 --dns-result-order=ipv4first --require "/runs/a b/\"q\\/runtime-version-pin.cjs""#
+    );
+}
+
+#[test]
+fn two_preloads_are_appended_in_order_after_the_base_options() {
+    // Issue 1484: the iOS start passes the runtime-version pin and then the listen pin.
+    let first = Path::new("/runs/a/runtime-version-pin.cjs");
+    let second = Path::new("/runs/a/metro-listen-pin.cjs");
+    assert_eq!(
+        metro::node_options(Some("--max-old-space-size=4096"), &[first, second]),
+        "--max-old-space-size=4096 --dns-result-order=ipv4first --require \"/runs/a/runtime-version-pin.cjs\" --require \"/runs/a/metro-listen-pin.cjs\""
     );
 }
 
@@ -2000,30 +2028,24 @@ fn a_configured_pnpm_node_options_is_composed_and_passed_both_ways() {
         Some("--max-old-space-size=4096"),
         Some(r#"--require "./setup.cjs""#),
     ] {
-        let spec = metro::start_spec(
-            root,
-            8791,
-            metro::Listen::Loopback,
-            false,
-            Some(preload),
-            base,
-        );
         let expected = match base {
             None => "--dns-result-order=ipv4first --require \"/runs/a b/runtime-version-pin.cjs\"".to_string(),
             Some(base) => format!("{base} --dns-result-order=ipv4first --require \"/runs/a b/runtime-version-pin.cjs\""),
         };
-        for key in ["NODE_OPTIONS", "npm_config_node_options"] {
-            assert!(spec.env.contains(&(key.into(), expected.clone())));
+        for listen in [metro::Listen::Loopback, metro::Listen::Default] {
+            let spec = metro::start_spec(root, 8791, listen, false, &[preload], base);
+            for key in ["NODE_OPTIONS", "npm_config_node_options"] {
+                assert!(
+                    spec.env.contains(&(key.into(), expected.clone())),
+                    "{listen:?} {key}"
+                );
+            }
         }
     }
-    let android = metro::start_spec(root, 8791, metro::Listen::Default, false, None, None);
-    assert!(!android
-        .env
-        .iter()
-        .any(|(key, _)| key == "npm_config_node_options" || key == "NODE_OPTIONS"));
 }
 
 // R9: the restart's start drops --localhost but keeps every option of the loopback start and pins the advertised host.
+// Issue 1484: it gains only the switch that keeps it off the local network's announcements; prepare passes it no listen pin.
 #[test]
 fn the_all_interfaces_start_keeps_the_loopback_options_and_pins_the_advertised_host() {
     let root = Path::new("/repo/app");
@@ -2034,7 +2056,7 @@ fn the_all_interfaces_start_keeps_the_loopback_options_and_pins_the_advertised_h
         8791,
         metro::Listen::Loopback,
         true,
-        Some(preload),
+        &[preload],
         base,
     );
     let pinned = metro::start_spec(
@@ -2042,7 +2064,7 @@ fn the_all_interfaces_start_keeps_the_loopback_options_and_pins_the_advertised_h
         8791,
         metro::Listen::AllPinned,
         true,
-        Some(preload),
+        &[preload],
         base,
     );
     let options = "--max-old-space-size=4096 --dns-result-order=ipv4first --require \"/runs/r/runtime-version-pin.cjs\"";
@@ -2070,6 +2092,9 @@ fn the_all_interfaces_start_keeps_the_loopback_options_and_pins_the_advertised_h
         "127.0.0.1".to_string(),
     );
     assert!(pinned.env.contains(&hostname));
+    assert!(pinned
+        .env
+        .contains(&("EXPO_UNSTABLE_BONJOUR".into(), "0".into())));
     // Apart from the pinned host, the environment is the loopback start's.
     let mut without_host = pinned.env.clone();
     without_host.retain(|entry| entry != &hostname);
@@ -2080,19 +2105,6 @@ fn the_all_interfaces_start_keeps_the_loopback_options_and_pins_the_advertised_h
         .env
         .iter()
         .any(|(k, _)| k == "REACT_NATIVE_PACKAGER_HOSTNAME"));
-    let default = metro::start_spec(
-        root,
-        8791,
-        metro::Listen::Default,
-        true,
-        Some(preload),
-        base,
-    );
-    assert_eq!(default.args, ["exec", "expo", "start", "--port", "8791"]);
-    assert!(!default
-        .env
-        .iter()
-        .any(|(k, _)| k == "REACT_NATIVE_PACKAGER_HOSTNAME" || k == "NODE_OPTIONS"));
 }
 
 #[test]
@@ -2102,7 +2114,7 @@ fn metro_logs_each_request_on_receipt_to_the_drained_stderr() {
         8791,
         metro::Listen::Loopback,
         false,
-        None,
+        &[],
         None,
     );
     assert!(spec.env.contains(&(
@@ -2855,7 +2867,7 @@ fn expo_is_offline_by_default_and_online_requires_an_explicit_override() {
             metro::Listen::Loopback,
             metro::Listen::AllPinned,
         ] {
-            let spec = metro::start_spec(Path::new("/repo/app"), 8791, listen, online, None, None);
+            let spec = metro::start_spec(Path::new("/repo/app"), 8791, listen, online, &[], None);
             assert!(spec
                 .env
                 .contains(&("EXPO_OFFLINE".into(), if online { "0" } else { "1" }.into())));
@@ -2982,6 +2994,7 @@ fn phone_model_is_record_safe_and_lock_commands_never_sleep_or_lock() {
     ] {
         assert_eq!(spec.args.join(" "), args);
     }
+
     // adb hands ADB_SERVER_SOCKET to the server it launches as `-L`, which rejects an explicit host.
     assert_eq!(
         android::start_server_spec(adb, 5199).env,
@@ -2998,4 +3011,3 @@ fn server_absent_is_only_a_refused_connect() {
     drop(listener);
     assert!(android::server_absent(port));
 }
-

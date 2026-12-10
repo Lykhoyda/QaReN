@@ -5,8 +5,8 @@ pub fn expo_online(runner: &dyn Runner) -> bool {
     runner.env_var("EXPO_OFFLINE").as_deref() == Some("0")
 }
 
-// Where a Metro start listens. The iOS simulator reaches Metro on 127.0.0.1, so iOS binds to loopback;
-// Android keeps expo's default and its adb-reverse path.
+// Where a Metro start listens. Both platforms pass the listen pin and IPv4-first options;
+// only the host flag differs. Android keeps expo's default host and its adb-reverse path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Listen {
     Loopback,
@@ -21,39 +21,41 @@ pub fn start_spec(
     port: u16,
     listen: Listen,
     online: bool,
-    preload: Option<&Path>,
+    preloads: &[&Path],
     node_options: Option<&str>,
 ) -> CmdSpec {
     let port = port.to_string();
-    let mut args = vec!["exec", "expo", "start", "--port", &port];
+    let options = self::node_options(node_options, preloads);
+    let config = format!("--config.node-options={options}");
+    let mut args = vec![
+        config.as_str(),
+        "exec",
+        "expo",
+        "start",
+        "--port",
+        port.as_str(),
+    ];
     if listen == Listen::Loopback {
         args.push("--localhost");
     }
-    let spec = CmdSpec::new("expo-start", "pnpm", &args, 0)
+    let mut spec = CmdSpec::new("expo-start", "pnpm", &args, 0)
         .cwd(project_root)
         .env_remove("CI")
         .env("EXPO_NO_TELEMETRY", "1")
         .env("EXPO_OFFLINE", if online { "0" } else { "1" })
         // Metro logs each request on receipt here, before any dependency-graph wait; the drain counts bundle requests.
-        .env("DEBUG", crate::exec::log::METRO_REQUEST_LOG);
-    if listen == Listen::Default {
-        return spec;
-    }
-    // Node resolves `localhost` to ::1 first, so --localhost alone listens on IPv6 while every probe and the app use 127.0.0.1.
-    let options = dev_server_node_options(node_options, preload);
-    let mut spec = spec
+        .env("DEBUG", crate::exec::log::METRO_REQUEST_LOG)
         .env("NODE_OPTIONS", &options)
-        .env("npm_config_node_options", &options);
-    // pnpm workspace nodeOptions overrides the environment unless supplied on its command line.
-    spec.args.insert(0, format!("--config.node-options={options}"));
+        .env("npm_config_node_options", &options)
+        .env("EXPO_UNSTABLE_BONJOUR", "0");
     if listen == Listen::AllPinned {
         spec = spec.env("REACT_NATIVE_PACKAGER_HOSTNAME", "127.0.0.1");
     }
     spec
 }
 
-// Appends to the base options instead of replacing them; the preload path is quoted for Node's parser.
-pub fn dev_server_node_options(base: Option<&str>, preload: Option<&Path>) -> String {
+// Appends to the base options instead of replacing them; each preload path is quoted for Node's parser.
+pub fn node_options(base: Option<&str>, preloads: &[&Path]) -> String {
     let mut options: Vec<String> = base
         .map(str::trim)
         .filter(|options| !options.is_empty())
@@ -61,7 +63,7 @@ pub fn dev_server_node_options(base: Option<&str>, preload: Option<&Path>) -> St
         .into_iter()
         .collect();
     options.push("--dns-result-order=ipv4first".into());
-    if let Some(preload) = preload {
+    for preload in preloads {
         let escaped = preload
             .to_string_lossy()
             .replace('\\', "\\\\")
@@ -310,6 +312,43 @@ pub enum Listeners {
     Malformed,
 }
 
+// Whether the Metro port is open beyond loopback. Callers read this only after Metro answered on 127.0.0.1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exposure {
+    Loopback,
+    Wider,
+    Unread,
+}
+
+pub fn exposure(listeners: &Listeners) -> Exposure {
+    let Listeners::Seen(seen) = listeners else {
+        return Exposure::Unread;
+    };
+    if seen
+        .iter()
+        .any(|(_, addr)| matches!(addr, BoundAddr::Wildcard | BoundAddr::Other))
+    {
+        return Exposure::Wider;
+    }
+    if seen.iter().any(|(_, addr)| *addr == BoundAddr::V4Loopback)
+        && seen
+            .iter()
+            .all(|(_, addr)| matches!(addr, BoundAddr::V4Loopback | BoundAddr::V6Loopback))
+    {
+        return Exposure::Loopback;
+    }
+    Exposure::Unread
+}
+
+pub fn listen_exposure(runner: &mut dyn Runner, port: u16) -> Exposure {
+    let first = exposure(&parse_listeners(&runner.run(&listen_spec(port)), port));
+    if first != Exposure::Unread {
+        return first;
+    }
+    runner.sleep(std::time::Duration::from_secs(1));
+    exposure(&parse_listeners(&runner.run(&listen_spec(port)), port))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusProbe {
     Running,
@@ -549,6 +588,40 @@ mod bind_tests {
             stdout: stdout.into(),
             ..CmdOutput::failed(exit, "")
         }
+    }
+
+    // Issue 1484: the receipt names loopback only when the read proved it.
+    #[test]
+    fn exposure_names_loopback_only_when_every_row_is_loopback_and_one_is_ipv4() {
+        let read = |rows: &str| parse_listeners(&lsof(rows), 8081);
+        assert_eq!(
+            exposure(&read(&row(1, "127.0.0.1:8081"))),
+            Exposure::Loopback
+        );
+        assert_eq!(
+            exposure(&read(&format!(
+                "{}{}",
+                row(1, "127.0.0.1:8081"),
+                row(1, "[::1]:8081")
+            ))),
+            Exposure::Loopback
+        );
+        assert_eq!(exposure(&read(&row(1, "[::1]:8081"))), Exposure::Unread);
+        assert_eq!(exposure(&read(&row(1, "*:8081"))), Exposure::Wider);
+        assert_eq!(
+            exposure(&read(&row(1, "192.168.0.2:8081"))),
+            Exposure::Wider
+        );
+        assert_eq!(
+            exposure(&read(&format!(
+                "{}{}",
+                row(1, "127.0.0.1:8081"),
+                row(2, "*:8081")
+            ))),
+            Exposure::Wider
+        );
+        assert_eq!(exposure(&Listeners::Seen(vec![])), Exposure::Unread);
+        assert_eq!(exposure(&Listeners::CommandFailed), Exposure::Unread);
     }
 
     // R1: the lines measured on 15 Nov, plus every way the read can fail.

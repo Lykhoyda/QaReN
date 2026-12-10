@@ -3631,50 +3631,84 @@ fn withdraw_generated_dir(ctx: &mut Ctx, platform: &str) -> Result<(), Failure> 
     Ok(())
 }
 
+fn record_listen_exposure(ctx: &mut Ctx, port: u16) {
+    let run_dir = RunRecord::run_dir(&ctx.runs_root, &ctx.record.run_id);
+    let seen = metro::listen_exposure(ctx.runner, port);
+    ctx.record.metro_bind = Some(match seen {
+        metro::Exposure::Loopback => MetroBind::V4,
+        metro::Exposure::Wider => MetroBind::V4Wide,
+        metro::Exposure::Unread => MetroBind::V4Unread,
+    });
+    if seen == metro::Exposure::Wider {
+        let cause = if crate::metro_listen_pin::applied(&run_dir) {
+            "pin-loaded"
+        } else {
+            "pin-not-loaded"
+        };
+        ctx.notes.push(("metro_bind_exposure".into(), cause.into()));
+    }
+}
+
 fn spawn_metro_only(ctx: &mut Ctx, listen: metro::Listen) -> Result<(), Failure> {
     let port = qaren_metro_port(&ctx.record.scenario);
     let project_root = ctx.record.candidate.project_root.clone();
     let run_dir = RunRecord::run_dir(&ctx.runs_root, &ctx.record.run_id);
     let ios = ctx.record.scenario.platform == Platform::Ios;
-    let preload = if ios {
+    let runtime_pin = if ios {
         crate::expo_updates::write_preload(&run_dir, &project_root)
     } else {
         None
     };
-    let inherited = ctx.runner.env_var("NODE_OPTIONS");
-    let configured = if ios {
-        let output = ctx.runner.run_private(
-            &crate::exec::CmdSpec::new(
-                "pnpm-node-options",
-                "pnpm",
-                &["config", "get", "node-options", "--json"],
-                15,
-            )
-            .cwd(&project_root),
-            &[],
-        );
-        let read = (output.exit_code() == Some(0)
-            && !output.timed_out()
-            && ctx.runner.cancellation().is_none())
-        .then(|| metro::parse_pnpm_node_options(output.stdout()))
-        .flatten();
-        if read.is_none() {
-            ctx.notes.push((
-                "pnpm_node_options".into(),
-                "effective configuration unavailable or unreadable; inherited NODE_OPTIONS used"
-                    .into(),
-            ));
-        }
-        read.flatten()
-    } else {
+    let listen_pin = if listen == metro::Listen::AllPinned {
         None
+    } else {
+        match crate::metro_listen_pin::write(&run_dir, port) {
+            Some(path) => Some(path),
+            None => {
+                ctx.notes.push((
+                    "metro_listen_pin".into(),
+                    "not written; Metro starts without it".into(),
+                ));
+                None
+            }
+        }
     };
+    let mut preloads = Vec::new();
+    if let Some(path) = runtime_pin.as_deref() {
+        preloads.push(path);
+    }
+    if let Some(path) = listen_pin.as_deref() {
+        preloads.push(path);
+    }
+    let inherited = ctx.runner.env_var("NODE_OPTIONS");
+    let output = ctx.runner.run_private(
+        &crate::exec::CmdSpec::new(
+            "pnpm-node-options",
+            "pnpm",
+            &["config", "get", "node-options", "--json"],
+            15,
+        )
+        .cwd(&project_root),
+        &[],
+    );
+    let read = (output.exit_code() == Some(0)
+        && !output.timed_out()
+        && ctx.runner.cancellation().is_none())
+    .then(|| metro::parse_pnpm_node_options(output.stdout()))
+    .flatten();
+    if read.is_none() {
+        ctx.notes.push((
+            "pnpm_node_options".into(),
+            "effective configuration unavailable or unreadable; inherited NODE_OPTIONS used".into(),
+        ));
+    }
+    let configured = read.flatten();
     let spec = metro::start_spec(
         &project_root,
         port,
         listen,
         metro::expo_online(ctx.runner),
-        preload.as_deref(),
+        &preloads,
         configured.as_deref().or(inherited.as_deref()),
     );
     // The restart writes its own log, so the first Metro's log is kept.
@@ -3757,6 +3791,8 @@ fn wait_metro_responding(ctx: &mut Ctx) -> Result<(), Failure> {
         if let Some(owner) = owner {
             if ctx.record.scenario.platform != Platform::Ios {
                 if metro::metro_responding(ctx.runner, metro_resource.port) {
+                    record_listen_exposure(ctx, metro_resource.port);
+                    ctx.save()?;
                     ensure_running(ctx.runner, "build")?;
                     return Ok(());
                 }
@@ -3765,11 +3801,11 @@ fn wait_metro_responding(ctx: &mut Ctx) -> Result<(), Failure> {
                     metro::observe_bind(ctx.runner, metro_resource.port, Some(owner));
                 match class {
                     metro::BindClass::V4 => {
-                        ctx.record.metro_bind = Some(if restarted {
-                            MetroBind::V4AfterRestart
+                        if restarted {
+                            ctx.record.metro_bind = Some(MetroBind::V4AfterRestart);
                         } else {
-                            MetroBind::V4
-                        });
+                            record_listen_exposure(ctx, metro_resource.port);
+                        }
                         ctx.save()?;
                         ensure_running(ctx.runner, "build")?;
                         return Ok(());
@@ -7392,7 +7428,7 @@ fn dry_run_receipt(
                 port,
                 metro::Listen::Loopback,
                 metro::expo_online(runner),
-                None,
+                &[],
                 None,
             ));
             planned.push(ios::build_spec(
@@ -7555,7 +7591,7 @@ fn dry_run_receipt(
                     port,
                     metro::Listen::Loopback,
                     metro::expo_online(runner),
-                    None,
+                    &[],
                     None,
                 ));
                 planned.push(ios::install_app_spec(udid, &artifact_path));
@@ -7592,7 +7628,7 @@ fn dry_run_receipt(
                     port,
                     metro::Listen::Default,
                     metro::expo_online(runner),
-                    None,
+                    &[],
                     None,
                 ));
                 planned.push(android_request_probe_spec(port));
