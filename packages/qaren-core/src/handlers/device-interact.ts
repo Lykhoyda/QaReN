@@ -1031,7 +1031,7 @@ export function createDevicePressHandler(
         'INVALID_ARGUMENT',
       );
     }
-    // Only the iOS runner sends both taps as one gesture; elsewhere the flag would become one tap.
+    // Only the iOS runner sends both taps in one command; elsewhere the flag would become one tap.
     if (args.doubleTap && getActiveSession()?.platform !== 'ios')
       return failResult(
         `${DOUBLE_TAP_UNSUPPORTED}: ${DOUBLE_TAP_ANDROID_REFUSAL}`,

@@ -119,7 +119,7 @@ const unconfirmed: Array<[string, ActResult, string]> = [
       proven: false,
       mutation: 'none',
       error:
-        'RN_FAST_RUNNER_STALE: the active iOS runner cannot send a double tap as one gesture; nothing was tapped.',
+        'RN_FAST_RUNNER_STALE: the active iOS runner cannot send a double tap; nothing was tapped.',
     },
     'RN_FAST_RUNNER_STALE',
   ],

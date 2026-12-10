@@ -1967,7 +1967,7 @@ export interface RunIOSArgs {
   platformPresence?: boolean;
   /** Tap only when the live hit read proves the target hittable; refuse otherwise. */
   requireLiveHit?: boolean;
-  /** Send two taps as one gesture; the runner answers with taps: 2. */
+  /** Send two taps back to back; the runner answers with taps: 2. */
   doubleTap?: boolean;
   labelProvenance?: number[];
   presenceBudgetMs?: number;
@@ -2991,7 +2991,7 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
     !lastKnownCapabilities.includes(DOUBLE_TAP_CAPABILITY)
   ) {
     return failResult(
-      'RN_FAST_RUNNER_STALE: the active iOS runner cannot send a double tap as one gesture; nothing was tapped. Re-run, and if it repeats, update or reinstall the plugin.',
+      'RN_FAST_RUNNER_STALE: the active iOS runner cannot send a double tap; nothing was tapped. Re-run, and if it repeats, update or reinstall the plugin.',
       'RN_FAST_RUNNER_STALE',
       { missingFeatures: [DOUBLE_TAP_CAPABILITY], dispatched: false, mutation: 'none' },
     );

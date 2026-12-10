@@ -448,7 +448,7 @@ extension QarenIosRunnerTests {
         return Response(ok: false, error: ErrorPayload(message: "element not found"))
       }
       if let x = command.x, let y = command.y {
-        // Both taps go out as one XCTest gesture, so no read or settle falls between them.
+        // Both taps go out in this one command, so no read or settle falls between them.
         let doubleTap = command.doubleTap == true
         let touchFrame = resolvedTouchVisualizationFrame(app: activeApp, x: x, y: y)
         let keyboardGuardStartMs = currentUptimeMs()
@@ -554,14 +554,21 @@ extension QarenIosRunnerTests {
 #if os(tvOS)
                 return false
 #else
-                self.gesture { doubleTap ? target.doubleTap() : target.tap() }
+                // XCTest's own doubleTap() reaches a React Native control as one press, so a
+                // double tap is two taps back to back: the second goes out as soon as the app
+                // accepts input again, with no screen read between them.
+                self.gesture {
+                  target.tap()
+                  if doubleTap { target.tap() }
+                }
                 return true
 #endif
               },
               coordinate: {
-                outcome = doubleTap
-                  ? self.doubleTapAt(app: activeApp, x: x, y: y, anchor: anchor)
-                  : self.tapAt(app: activeApp, x: x, y: y, anchor: anchor)
+                outcome = self.tapAt(app: activeApp, x: x, y: y, anchor: anchor)
+                if doubleTap, case .performed = outcome {
+                  outcome = self.tapAt(app: activeApp, x: x, y: y, anchor: anchor)
+                }
               }
             )
           }

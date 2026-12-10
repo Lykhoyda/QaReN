@@ -80,7 +80,7 @@ pub struct LedgerSummary {
     // Plain scrolls that passed with no visible change; not proof the content ended.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub no_visible_change_scrolls: Vec<u64>,
-    // Lines whose Double tap the runner confirmed as two taps in one gesture.
+    // Lines whose Double tap the runner confirmed as two taps sent back to back.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub double_taps: Vec<u64>,
     // One entry per permission opt-in recovery declined.
@@ -500,7 +500,7 @@ fn row_line_with(row: &Row, prose: &dyn Fn(&str) -> String) -> String {
         .unwrap_or_default();
     let taps = row
         .taps
-        .map(|count| format!("; {count} taps sent in one gesture"))
+        .map(|count| format!("; {count} taps sent back to back"))
         .unwrap_or_default();
     format!(
         "- {mark} line {}{text}{retry}{reason}{kept}{method}{coverage}{reconnect}{target}{inconclusive}{unknown}{taps}\n",
@@ -2978,7 +2978,7 @@ mod tests {
         );
         let report = render(&press_guard_input(&ledger));
         assert!(
-            report.contains("- ✓ line 1: 1. Double tap \"save\"; 2 taps sent in one gesture\n"),
+            report.contains("- ✓ line 1: 1. Double tap \"save\"; 2 taps sent back to back\n"),
             "{report}"
         );
         assert!(report.contains("- ✓ line 2: 2. Tap \"go\"\n"), "{report}");

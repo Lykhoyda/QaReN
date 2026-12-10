@@ -18,7 +18,7 @@ export type Fill = { kind: 'fill'; target: Target; anyMethod?: true; alwaysRetyp
   | { input: string; text?: never; sensitivity?: 'non-secret' }
 );
 
-// double: two taps sent as one runner gesture, with no capture between them.
+// double: two taps sent back to back in one runner command, with no capture between them.
 export type Step =
   | { kind: 'press'; target: Target; double?: true }
   | Fill

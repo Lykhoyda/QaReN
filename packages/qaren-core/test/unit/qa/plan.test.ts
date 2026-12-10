@@ -130,7 +130,7 @@ test('every grammar shape parses to its step kind', () => {
   }
 });
 
-test('a Double tap is a press that asks for two taps in one gesture', () => {
+test('a Double tap is a press that asks for two taps back to back', () => {
   for (const line of [
     'Double tap "Save once"',
     'Double-tap "Save once"',

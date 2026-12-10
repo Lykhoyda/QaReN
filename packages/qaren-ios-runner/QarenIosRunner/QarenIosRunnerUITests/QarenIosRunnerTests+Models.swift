@@ -250,7 +250,7 @@ struct DataPayload: Codable {
   let textEntryRoute: String?
   let occlusionCheck: String?
   var liveCheckReason: String? = nil
-  // A double tap's read-back: the taps sent in its one gesture.
+  // A double tap's read-back: the taps it sent back to back.
   var taps: Int? = nil
   var appProcessIdentifier: Int? = nil
   var tappedLabel: String? = nil

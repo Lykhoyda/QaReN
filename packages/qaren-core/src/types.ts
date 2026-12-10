@@ -412,7 +412,7 @@ export type ToolErrorCode =
   | 'RUNNER_DISABLED'
   // GH #656: runner lacks the feature required for exact keyboard targeting.
   | 'RN_FAST_RUNNER_STALE'
-  // A double tap this platform or target cannot send as one gesture; nothing was tapped.
+  // A double tap this platform or target cannot send; nothing was tapped.
   | 'DOUBLE_TAP_UNSUPPORTED'
   // A SpringBoard alert tap the runner refused before tapping, or one it could not prove.
   | 'SYSTEM_ALERT_NOT_FOUND'

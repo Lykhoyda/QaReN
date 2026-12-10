@@ -1,4 +1,4 @@
-// DOUBLE_TAP_V1: a double tap reaches only a runner that sends both taps as one gesture.
+// DOUBLE_TAP_V1: a double tap reaches only a runner that sends both taps in one command.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {

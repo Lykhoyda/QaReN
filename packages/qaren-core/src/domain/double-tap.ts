@@ -1,4 +1,4 @@
-// Authored "Double tap": both taps go out as one runner gesture, which only the iOS runner can send.
+// Authored "Double tap": both taps go out back to back in one runner command, which only the iOS runner can send.
 
 export const DOUBLE_TAP_UNSUPPORTED = 'DOUBLE_TAP_UNSUPPORTED';
 export const DOUBLE_TAP_UNCONFIRMED = 'DOUBLE_TAP_UNCONFIRMED';

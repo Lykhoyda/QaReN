@@ -573,7 +573,7 @@ pub struct Row {
         deserialize_with = "press_outcome_unknown"
     )]
     pub press_outcome_unknown: Option<u32>,
-    // A Double tap row: the runner's read-back of the taps it sent in one gesture; only 2 is kept.
+    // A Double tap row: the runner's read-back of the taps it sent back to back; only 2 is kept.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
