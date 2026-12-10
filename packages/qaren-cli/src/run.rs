@@ -1935,13 +1935,11 @@ fn run_inner(
             if decided.state == crate::continuation::State::Continued
                 && (never_on_it || code == "APP_PROCESS_CHANGED")
             {
-                decided.state = crate::continuation::State::Lost;
-                decided.reason = Some(crate::continuation::Reason::AppProcessChanged);
-                decided.lost_at_line = if never_on_it {
+                decided.lose(if never_on_it {
                     None
                 } else {
                     outcome.ledger.failure.as_ref().map(|seen| seen.step)
-                };
+                });
                 if let Some(failure) = failure.as_mut().filter(|_| never_on_it) {
                     let seen = failure.detail.clone();
                     *failure = pending.changed_after_continue("attach");

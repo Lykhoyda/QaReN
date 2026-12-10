@@ -776,6 +776,62 @@ fn a_continued_check_refuses_before_any_install_when_the_kept_app_is_gone() {
         .any(|call| call.rendered().contains("simctl launch")));
 }
 
+// A foreground that lands on another process ends the continuation before any walk: the record says lost with no
+// line, never continued beside a refusal.
+#[test]
+fn a_continued_check_whose_foregrounded_app_is_another_process_records_it_lost() {
+    let (repo, _app, req, artifact) = seeded_continue_check(true);
+    let mut mock = MockRunner::new();
+    script_continue_until_decision(&mut mock, &repo);
+    script_kept_app(&mut mock, 512);
+    mock.expect_run(
+        "simctl get_app_container",
+        CmdOutput::success(&format!("{}\n", artifact.display())),
+    );
+    script_check_inventory(&mut mock);
+    mock.expect_run("ps", CmdOutput::success(LSTART));
+    mock.expect_run("ps", CmdOutput::success("S"));
+    mock.expect_run("lsof", CmdOutput::success("6001"));
+    mock.expect_run("ps", CmdOutput::success("6000"));
+    common::script_metro_bind_ready(&mut mock);
+    mock.expect_run("qaren-request-probe", CmdOutput::success(""));
+    mock.expect_run("expo-platform", CmdOutput::success(""));
+    mock.expect_run("expo-platform", CmdOutput::success(""));
+    script_check_inventory(&mut mock);
+    mock.expect_run(
+        "simctl launch",
+        CmdOutput::success("com.rndevagent.testapp: 513\n"),
+    );
+    common::script_ios_metro_cleanup(&mut mock);
+
+    let receipt = run(&mut mock, &req);
+
+    assert_eq!(
+        receipt.result,
+        ReceiptResult::Refused,
+        "{:?}",
+        receipt.failure
+    );
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(failure.code, FailureCode::ContinuationUnproven);
+    assert!(failure.detail.as_str().contains("(app_process_changed)"));
+    assert!(
+        !failure.next_action.contains("--relaunch-if-unproven"),
+        "{failure:?}"
+    );
+    let continuation = receipt.continuation.as_ref().unwrap();
+    assert_eq!(continuation.state, qaren::continuation::State::Lost);
+    assert_eq!(
+        continuation.reason,
+        Some(qaren::continuation::Reason::AppProcessChanged)
+    );
+    assert_eq!(continuation.lost_at_line, None);
+    assert!(continuation.summary().starts_with("not continued from check-source"));
+    let record = RunRecord::load(&req.runs_root, &run_id()).unwrap();
+    assert_eq!(record.continuation.as_ref(), Some(continuation));
+    assert!(!mock.calls.iter().any(|call| call.label.contains("walk")));
+}
+
 // The opt-in relaunch still masks what the source run typed, though this plan types none of it: the relaunched
 // app can show values that run persisted. The core accepts them without a kept process to continue on.
 #[test]

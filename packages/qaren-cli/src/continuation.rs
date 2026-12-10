@@ -402,9 +402,9 @@ impl Pending {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
-    // The walk started on the kept app and stayed on it.
+    // QaReN chose the kept app over a fresh launch, and no later read showed it gone or replaced.
     Continued,
-    // The walk started on the kept app, which a later screen read showed was gone or replaced.
+    // QaReN chose the kept app, which a later read showed was gone or replaced.
     Lost,
     // QaReN launched the app afresh under --relaunch-if-unproven.
     Relaunched,
@@ -422,18 +422,25 @@ pub struct Continuation {
 }
 
 impl Continuation {
+    // A process change after QaReN chose the kept app; lost_at_line is None when no walk step ran on it.
+    pub fn lose(&mut self, lost_at_line: Option<u64>) {
+        self.state = State::Lost;
+        self.reason = Some(Reason::AppProcessChanged);
+        self.lost_at_line = lost_at_line;
+    }
+
     // The one line a person reads after the verdict.
     pub fn summary(&self) -> String {
         let from = &self.from_run;
         match (self.state, self.reason, self.lost_at_line) {
             (State::Continued, _, _) => format!(
-                "continued from {from}: the walk started on the kept app's current screen, not a fresh launch; the app runs the JavaScript it loaded in that run"
+                "continued from {from}: QaReN kept that run's app process and its current screen, with no fresh launch; the app runs the JavaScript it loaded in that run"
             ),
             (State::Lost, _, Some(line)) => format!(
                 "continued from {from}, but the kept app process was gone or replaced at line {line}: the rest of the walk did not run on the kept app"
             ),
             (State::Lost, _, None) => format!(
-                "not continued from {from}: the app process the walk found was not the kept one"
+                "not continued from {from}: the kept app process was gone or replaced before the walk ran on it"
             ),
             (State::Relaunched, reason, _) => format!(
                 "relaunched instead of continuing from {from} ({}): the walk started on a fresh app session",
