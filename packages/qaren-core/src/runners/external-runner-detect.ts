@@ -882,6 +882,18 @@ export async function probeIosExternalRunnerAdmission(
       ? (reason as IosAdmissionProbeReason)
       : undefined;
   };
+  // A candidate whose process the kernel shows ended after the table read drives nothing: whatever it
+  // started is its own row. Any other failed read stays unknown.
+  const exited = (value: unknown, pid: number): boolean => {
+    if (!value || typeof value !== 'object') return false;
+    const answer = value as Record<string, unknown>;
+    return (
+      Object.keys(answer).length === 3 &&
+      answer.v === 1 &&
+      answer.pid === pid &&
+      answer.status === 'exited'
+    );
+  };
   const observe = async (
     pid: number,
     timeout: number,
@@ -961,6 +973,7 @@ export async function probeIosExternalRunnerAdmission(
         const pid = Number(/^\s*(\d+)/.exec(line)![1]);
         const observation = await observe(pid, Math.min(1_000, remaining), true);
         if (performance.now() >= deadline) return unknown('deadline_exceeded', pid);
+        if (exited(observation, pid)) return undefined;
         const failed = observationFailure(observation);
         if (failed) return unknown(failed, pid);
         if (identityProvesMcpControl(observation, line, scanStartedAt)) return undefined;
@@ -1007,6 +1020,7 @@ export async function probeIosExternalRunnerAdmission(
         const controller = isUnscopedMcpControl(line);
         let observation = await observe(pid, Math.min(1_000, remaining), controller || undefined);
         if (performance.now() >= deadline) return unknown('deadline_exceeded', pid);
+        if (exited(observation, pid)) return undefined;
         let failed = observationFailure(observation);
         if (failed) return unknown(failed, pid);
         const executable = observedExecutable(observation, line, scanStartedAt);
@@ -1020,6 +1034,7 @@ export async function probeIosExternalRunnerAdmission(
           if (argvRemaining <= 0) return unknown('observer_timeout', pid);
           observation = await observe(pid, argvRemaining, true);
           if (performance.now() >= deadline) return unknown('deadline_exceeded', pid);
+          if (exited(observation, pid)) return undefined;
           failed = observationFailure(observation);
           if (failed) return unknown(failed, pid);
           if (performance.now() >= candidateDeadline) return unknown('observer_timeout', pid);
@@ -1033,6 +1048,7 @@ export async function probeIosExternalRunnerAdmission(
           if (argvRemaining <= 0) return unknown('observer_timeout', pid);
           const exact = await observe(pid, argvRemaining, true);
           if (performance.now() >= deadline) return unknown('deadline_exceeded', pid);
+          if (exited(exact, pid)) return undefined;
           const exactFailure = observationFailure(exact);
           if (exactFailure) return unknown(exactFailure, pid);
           if (performance.now() >= candidateDeadline) return unknown('observer_timeout', pid);
@@ -1089,6 +1105,7 @@ export async function probeIosExternalRunnerAdmission(
           if (argvRemaining <= 0) return unknown('observer_timeout', pid);
           const exact = await observe(pid, argvRemaining, true);
           if (performance.now() >= deadline) return unknown('deadline_exceeded', pid);
+          if (exited(exact, pid)) return undefined;
           const exactFailure = observationFailure(exact);
           if (exactFailure) return unknown(exactFailure, pid);
           if (performance.now() >= candidateDeadline) return unknown('observer_timeout', pid);

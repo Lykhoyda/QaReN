@@ -4747,6 +4747,10 @@ runner coexists; one whose own path is a runner, such as a Maestro wrapper,
 refuses. A kernel identity of `env`, Java or `osascript`
 alone does not rule out automation.
 Unknown identity or scope for an automation candidate, or an incomplete process table, refuses.
+A candidate whose process the kernel shows has ended by the time its identity is
+read, with no process left under its PID or only an unreaped zombie, drives nothing and
+coexists, so a build's short-lived compiler processes do not refuse admission;
+any other failed identity read still refuses.
 The scan cannot exclude uncooperative automation inside an otherwise admitted
 process and is not an external coordination lease.
 
