@@ -1591,7 +1591,7 @@ export function horizontalStartBand(owner: Element, screen: Screen): NativeNode[
 // The part of a sideways list a drag may cross: its visible part, kept 24 points from each side
 // edge of the screen where system Back gestures start, less front covers and nested sideways lists,
 // whose drag would move them instead. A cover blocks only the rows it spans, so a drag may pass
-// beside a narrow one; the widest free run wins.
+// beside a narrow one; the widest free run that can take a drag wins.
 export function horizontalScrollBand(
   owner: Element,
   screen: Screen,

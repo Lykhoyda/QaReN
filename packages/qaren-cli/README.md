@@ -2003,10 +2003,10 @@ QaReN drags only the list that holds the target: the nearest scroll container
 whose own content runs past its left or right edge and not past its top or
 bottom, or on Android a `HorizontalScrollView` or `ViewPager`. While the target
 is not in the tree, it drags the only such list on screen. Each drag runs along
-the widest part of that list's visible area that is clear of front overlays,
-lists nested inside it that scroll sideways, the keyboard, and 24 points from
-each side edge of the screen, so it does not start the system Back gesture or
-move the page behind the list. On iOS, an empty view that holds the whole list,
+the widest part of that list's visible area that is large enough to take a drag
+and clear of front overlays, lists nested inside it that scroll sideways, the
+keyboard, and 24 points from each side edge of the screen, so it does not start
+the system Back gesture or move the page behind the list. On iOS, an empty view that holds the whole list,
 such as a screen container the capture lists beside the list rather than around
 it, is not a front overlay once a live hit read finds an element of the list
 touchable, and a placed target such a view seems to cover passes when its own
