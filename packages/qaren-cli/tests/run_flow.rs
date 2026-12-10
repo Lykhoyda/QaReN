@@ -838,10 +838,19 @@ fn a_continued_check_whose_foregrounded_app_is_another_process_records_it_lost()
 fn a_relaunched_check_carries_the_source_runs_inputs_without_a_kept_process() {
     let (repo, _app, req, _artifact) = seeded_continue_check(true);
     let mut source = RunRecord::load(&req.runs_root, "check-source").unwrap();
-    source.app_process.as_mut().unwrap().inputs = qaren::continuation::InputRecord {
+    let email = "first.user@example.test";
+    let mut recorded = qaren::continuation::InputRecord {
         names: vec!["USER_A_EMAIL".into()],
         strict: false,
+        verifiers: Default::default(),
     };
+    recorded.verify_values(
+        qaren::continuation::verifier_key(&req.runs_root).as_ref(),
+        |_| Some(email.to_string()),
+    );
+    assert_eq!(recorded.verifiers.len(), 1);
+    let recorded_verifiers = recorded.verifiers.clone();
+    source.app_process.as_mut().unwrap().inputs = recorded;
     source.save(&req.runs_root).unwrap();
     let mut mock = MockRunner::new();
     script_continue_until_decision(&mut mock, &repo);
@@ -869,7 +878,6 @@ fn a_relaunched_check_carries_the_source_runs_inputs_without_a_kept_process() {
     script_core_identity(&mut mock);
     script_teardown(&mut mock);
 
-    let email = "first.user@example.test";
     let inputs = std::sync::Arc::new(qaren::redact::InputValues::from_entries([(
         std::ffi::OsString::from("QAREN_INPUT_USER_A_EMAIL"),
         std::ffi::OsString::from(email),
@@ -892,6 +900,14 @@ fn a_relaunched_check_carries_the_source_runs_inputs_without_a_kept_process() {
         serde_json::json!([{"name": "USER_A_EMAIL", "value": email, "sensitivity": "test-pii"}])
     );
     assert!(!serde_json::to_string(&receipt).unwrap().contains(email));
+    let record = RunRecord::load(&req.runs_root, &run_id()).unwrap();
+    let kept = &record.app_process.as_ref().unwrap().inputs;
+    assert_eq!(kept.names, ["USER_A_EMAIL"]);
+    assert_eq!(kept.verifiers, recorded_verifiers);
+    let saved =
+        std::fs::read_to_string(RunRecord::run_dir(&req.runs_root, &run_id()).join("run.json"))
+            .unwrap();
+    assert!(!saved.contains(email));
 }
 
 #[test]

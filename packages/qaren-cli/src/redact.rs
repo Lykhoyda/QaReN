@@ -1195,6 +1195,15 @@ impl InputValues {
         Some(())
     }
 
+    // The exported value, read only to key a continuation verifier; never logged or recorded.
+    pub fn value_of(&self, name: &str) -> Option<String> {
+        self.entries
+            .get(&std::ffi::OsString::from(format!("QAREN_INPUT_{name}")))
+            .and_then(|value| value.to_str())
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    }
+
     // QAREN_INPUT_<NAME> is set and not empty; its value stays unread.
     pub fn exported(&self, name: &str) -> bool {
         self.entries

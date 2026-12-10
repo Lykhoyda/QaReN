@@ -5,6 +5,7 @@
 use crate::failure::{Failure, FailureCode};
 use crate::runrecord::RunRecord;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -95,11 +96,123 @@ impl SourceFingerprint {
     }
 }
 
-// Runtime input names and whether any was SECRET; never their values.
+// Runtime input names and whether any was SECRET; never their values. verifiers holds a keyed digest of each
+// value, so a later check can prove it masks the same values without the record holding them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InputRecord {
     pub names: Vec<String>,
     pub strict: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub verifiers: BTreeMap<String, String>,
+}
+
+// The verifier key lives beside the run folders, never inside one: a shared run.json then cannot be checked
+// against guessed values, which matters for an email or a short code.
+const VERIFIER_KEY_FILE: &str = ".continuation-input-key";
+const VERIFIER_KEY_LEN: usize = 32;
+
+pub type VerifierKey = [u8; VERIFIER_KEY_LEN];
+
+// This home's verifier key, created once. None when it cannot be read or made; every value then counts as
+// unverified, so a continuation refuses rather than trusting a name alone.
+pub fn verifier_key(runs_root: &Path) -> Option<VerifierKey> {
+    let path = runs_root.join(VERIFIER_KEY_FILE);
+    if let Some(key) = read_verifier_key(&path) {
+        return Some(key);
+    }
+    std::fs::create_dir_all(runs_root).ok()?;
+    let mut key = [0u8; VERIFIER_KEY_LEN];
+    {
+        use std::io::Read;
+        std::fs::File::open("/dev/urandom")
+            .and_then(|mut random| random.read_exact(&mut key))
+            .ok()?;
+    }
+    // Written whole under a private name, then linked into place: a concurrent reader never sees a partial key,
+    // and the first writer's key wins.
+    let staged = runs_root.join(format!(
+        "{VERIFIER_KEY_FILE}.{}.{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos())
+    ));
+    let written = {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&staged)
+            .and_then(|mut file| file.write_all(&key).and_then(|()| file.sync_all()))
+    };
+    let linked = written.and_then(|()| std::fs::hard_link(&staged, &path));
+    let _ = std::fs::remove_file(&staged);
+    match linked {
+        Ok(()) => Some(key),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => read_verifier_key(&path),
+        Err(_) => None,
+    }
+}
+
+fn read_verifier_key(path: &Path) -> Option<VerifierKey> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.file_type().is_file() || meta.len() != VERIFIER_KEY_LEN as u64 {
+        return None;
+    }
+    std::fs::read(path).ok()?.try_into().ok()
+}
+
+fn hmac_sha256(key: &VerifierKey, message: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut inner_pad = [0x36u8; 64];
+    let mut outer_pad = [0x5cu8; 64];
+    for (index, byte) in key.iter().enumerate() {
+        inner_pad[index] ^= byte;
+        outer_pad[index] ^= byte;
+    }
+    let inner = Sha256::new()
+        .chain_update(inner_pad)
+        .chain_update(message)
+        .finalize();
+    Sha256::new()
+        .chain_update(outer_pad)
+        .chain_update(inner)
+        .finalize()
+        .into()
+}
+
+pub fn input_verifier(key: &VerifierKey, name: &str, value: &str) -> String {
+    let mut message = b"qaren/continuation-input/1\0".to_vec();
+    message.extend_from_slice(name.as_bytes());
+    message.push(0);
+    message.extend_from_slice(value.as_bytes());
+    hmac_sha256(key, &message)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+impl InputRecord {
+    // The verifiers for every recorded name whose value is known; with no key, none, so no later check can
+    // continue from this run with inputs.
+    pub fn verify_values(
+        &mut self,
+        key: Option<&VerifierKey>,
+        value_of: impl Fn(&str) -> Option<String>,
+    ) {
+        self.verifiers = match key {
+            None => BTreeMap::new(),
+            Some(key) => self
+                .names
+                .iter()
+                .filter_map(|name| {
+                    value_of(name).map(|value| (name.clone(), input_verifier(key, name, &value)))
+                })
+                .collect(),
+        };
+    }
 }
 
 // What an iOS check leaves in run.json about the app process its walk ended on.
@@ -304,6 +417,48 @@ pub fn missing_inputs(recorded: &InputRecord, exported: impl Fn(&str) -> bool) -
         .filter(|name| !exported(name))
         .cloned()
         .collect()
+}
+
+// Exported names whose value is not the one the source run typed, or that the source run left no verifier for.
+// The source run's values may still be on screen, and only the exported values are masked, so a name alone
+// never proves them.
+pub fn changed_inputs(
+    recorded: &InputRecord,
+    key: Option<&VerifierKey>,
+    value_of: impl Fn(&str) -> Option<String>,
+) -> Vec<String> {
+    recorded
+        .names
+        .iter()
+        .filter(|name| {
+            let Some(value) = value_of(name) else {
+                return false;
+            };
+            key.is_none_or(|key| {
+                recorded.verifiers.get(name.as_str()) != Some(&input_verifier(key, name, &value))
+            })
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn inputs_changed_failure(from_run: &str, changed: &[String]) -> Failure {
+    let vars: Vec<String> = changed
+        .iter()
+        .map(|name| format!("QAREN_INPUT_{name}"))
+        .collect();
+    Failure::new(
+        "preflight",
+        FailureCode::ContinuationInputsChanged,
+        format!(
+            "the values exported for {} could not be proven the same as the ones run {from_run} typed, so its values left on screen would not be masked",
+            changed.join(", ")
+        ),
+        format!(
+            "export {} with the same values as for run {from_run}, or re-run the journey without --continue-from",
+            vars.join(", ")
+        ),
+    )
 }
 
 pub fn inputs_missing_failure(from_run: &str, missing: &[String]) -> Failure {
@@ -688,6 +843,7 @@ mod tests {
         let recorded = InputRecord {
             names: vec!["EMAIL".into(), "PASSWORD".into()],
             strict: true,
+            verifiers: BTreeMap::new(),
         };
         assert_eq!(
             missing_inputs(&recorded, |name| ["PASSWORD", "OTHER"].contains(&name)),
@@ -698,6 +854,104 @@ mod tests {
         assert_eq!(failure.code, FailureCode::ContinuationInputsMissing);
         assert!(failure.code.is_refusal());
         assert!(failure.next_action.contains("QAREN_INPUT_EMAIL"));
+    }
+
+    // The verifier proves the same value without the record holding it: the key stays in this home, so a copied
+    // run.json cannot be checked against guessed values, and a damaged key proves nothing.
+    #[test]
+    fn input_verifiers_prove_the_same_values_under_this_homes_key_only() {
+        let root = std::env::temp_dir().join(format!(
+            "qaren-verifier-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let key = verifier_key(&root).unwrap();
+        assert_eq!(verifier_key(&root), Some(key));
+        let key_path = root.join(VERIFIER_KEY_FILE);
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&key_path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let values = |name: &str| match name {
+            "EMAIL" => Some("first.user@example.test".to_string()),
+            "PASSWORD" => Some("synthetic-password".to_string()),
+            _ => None,
+        };
+        let mut recorded = InputRecord {
+            names: vec!["EMAIL".into(), "PASSWORD".into()],
+            strict: true,
+            verifiers: BTreeMap::new(),
+        };
+        recorded.verify_values(Some(&key), values);
+        assert_eq!(recorded.verifiers.len(), 2);
+        let json = serde_json::to_string(&recorded).unwrap();
+        assert!(!json.contains("first.user") && !json.contains("synthetic-password"));
+        assert!(changed_inputs(&recorded, Some(&key), values).is_empty());
+        let changed_password = |name: &str| match name {
+            "PASSWORD" => Some("another-password".to_string()),
+            other => values(other),
+        };
+        assert_eq!(
+            changed_inputs(&recorded, Some(&key), changed_password),
+            ["PASSWORD"]
+        );
+        // The name keys the digest too, so two inputs with swapped values do not pass.
+        let swapped = |name: &str| match name {
+            "EMAIL" => values("PASSWORD"),
+            "PASSWORD" => values("EMAIL"),
+            _ => None,
+        };
+        assert_eq!(
+            changed_inputs(&recorded, Some(&key), swapped),
+            ["EMAIL", "PASSWORD"]
+        );
+        assert_eq!(
+            changed_inputs(&recorded, None, values),
+            ["EMAIL", "PASSWORD"]
+        );
+        let unverified = InputRecord {
+            verifiers: BTreeMap::new(),
+            ..recorded.clone()
+        };
+        assert_eq!(
+            changed_inputs(&unverified, Some(&key), values),
+            ["EMAIL", "PASSWORD"]
+        );
+        let mut without_key = recorded.clone();
+        without_key.verify_values(None, values);
+        assert!(without_key.verifiers.is_empty());
+
+        std::fs::write(&key_path, b"short").unwrap();
+        assert_eq!(verifier_key(&root), None);
+        std::fs::remove_file(&key_path).unwrap();
+        let fresh = verifier_key(&root).unwrap();
+        assert_ne!(fresh, key);
+        assert_eq!(
+            changed_inputs(&recorded, Some(&fresh), values),
+            ["EMAIL", "PASSWORD"]
+        );
+        let failure = inputs_changed_failure("check-1", &["PASSWORD".into()]);
+        assert_eq!(failure.code, FailureCode::ContinuationInputsChanged);
+        assert!(failure.code.is_refusal());
+        assert!(failure.next_action.contains("QAREN_INPUT_PASSWORD"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    // Reference value from OpenSSL: printf 'Hi There' | openssl dgst -sha256 -mac HMAC -macopt hexkey:<32 0x0b bytes>.
+    #[test]
+    fn hmac_matches_openssl_for_a_32_byte_key() {
+        let mac: String = hmac_sha256(&[0x0bu8; 32], b"Hi There")
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(
+            mac,
+            "198a607eb44bfbc69903a0f1cf2bbdc5ba0aa3f3d9ae3c1c7a3b1696a0b68cf7"
+        );
     }
 
     #[test]
@@ -765,6 +1019,7 @@ mod tests {
         record.inputs = InputRecord {
             names: vec!["EMAIL".into()],
             strict: false,
+            verifiers: BTreeMap::from([("EMAIL".into(), "ab".repeat(32))]),
         };
         let json = serde_json::to_value(&record).unwrap();
         assert_eq!(json["identity"]["state"], "known");
