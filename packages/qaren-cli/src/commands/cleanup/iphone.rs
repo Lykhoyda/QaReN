@@ -26,6 +26,14 @@ pub(crate) fn retire(
         .clone()
         .filter(|phone| !phone.retired)?;
     let run_id = record.run_id.clone();
+    // The pre-deploy reading is saved before the core that deploys the runner starts, so without it
+    // this run put nothing on the phone and the phone is not read again.
+    if phone.pre_deploy.is_empty() {
+        if let Some(phone) = record.resources.ios_physical.as_mut() {
+            phone.retired = true;
+        }
+        return Some(Outcome::Absent);
+    }
     if !producers_gone {
         return Some(unresolved(
             "QaReN's runner driver is not proven gone, so its runner stays on the iPhone",

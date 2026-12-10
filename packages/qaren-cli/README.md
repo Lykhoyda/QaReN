@@ -1270,7 +1270,8 @@ place. Add those screens to the plan, including any sign-in steps.
 | The iPhone needs its passcode | `IOS_DEVICE_LOCKED` | Unlock the iPhone and keep it unlocked during the run. |
 | Another UI test runner, WebDriverAgent or an `xcodebuild` test on this Mac is driving the iPhone, or another QaReN run holds its lease | `DEVICE_BUSY` | Stop the other driver or wait for the other run. QaReN never stops it or reclaims the lease. |
 | The app's process cannot be found running from the installed app | `IOS_APP_PROCESS_UNPROVEN` | Open the app on the iPhone by hand, check that it stays open, then rerun. |
-| Xcode cannot sign QaReN's runner for the team | `IOS_RUNNER_SIGNING_FAILED` | Sign Xcode in to an account in that team, then rerun. |
+| Xcode cannot sign QaReN's runner for the team | `IOS_RUNNER_SIGNING_FAILED`, before the app is launched | Follow `next_action`: it names the missing account, the unregistered iPhone or the profile problem. |
+| QaReN's runner build for the iPhone does not finish within `deadlines.build_seconds`, or fails for a reason other than signing | `BUILD_FAILED`, before the app is launched | Raise `deadlines.build_seconds`, or check that Xcode can build for iOS devices, then rerun. |
 | The plan taps, types, scrolls or goes back on a physical iPhone | `INSTALLED_APP_UNSUPPORTED` before any device work | Keep only quoted checks and waits in the plan. |
 | A system prompt is in front of the app on the iPhone | `IOS_OWNER_PROMPT_PRESENT` | Answer the prompt on the iPhone yourself, then rerun. |
 | The app on the iPhone is replaced, updated or removed during the run | `CANDIDATE_DRIFTED` | Rerun against an unchanged install. |
@@ -1313,9 +1314,15 @@ development certificate in that team. QaReN never registers devices, and it
 never installs, replaces or terminates the app under test: it uses the app's
 running process, or launches it once.
 
-Before it changes anything, QaReN reads the iPhone's state, the installed
-app's version, build and install location, and whether its own runner is
-already on the phone. At the end it removes only the runner apps it installed
+Before it changes anything, QaReN reads the iPhone's state and the installed
+app's version, build and install location. It then builds and signs its runner
+for the team, before it launches the app, within `deadlines.build_seconds`
+rather than the session's start deadline. The signed build is kept per team and
+reused while the Xcode version, the team, the runner's version and IDs are
+unchanged and its provisioning profiles have not expired; otherwise it is
+rebuilt. Immediately before the runner goes onto the phone, QaReN checks again
+that no other driver is using it and reads whether its own runner is already
+installed. At the end it removes only the runner apps it installed
 and reads back that they are gone; a runner that was on the phone before the
 run stays. If removal cannot be proven, the device lease stays and
 `qaren cleanup <run-id>` retries once the iPhone is connected and unlocked.

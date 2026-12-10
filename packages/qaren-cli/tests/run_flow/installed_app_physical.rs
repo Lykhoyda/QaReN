@@ -101,27 +101,22 @@ fn script_driver_check(mock: &mut MockRunner, app_running: bool) {
     mock.expect_run("ps -ww -axo", host_clean());
 }
 
-// Everything the phone answers before the lease: inventory, lock state, the app, both runner
-// products and the foreign-driver check.
-fn script_admission(
-    mock: &mut MockRunner,
-    list: CmdOutput,
-    pre_deploy_host: bool,
-    app_running: bool,
-) {
+// Everything the phone answers before the lease: inventory, lock state, the app and the
+// foreign-driver check.
+fn script_admission(mock: &mut MockRunner, list: CmdOutput, app_running: bool) {
     mock.expect_run("devicectl list devices", list);
     mock.expect_run("lockState", CmdOutput::success(LOCK));
     mock.expect_run(&format!("--bundle-id {APP_ID}"), the_app());
-    mock.expect_run(
-        &format!("--bundle-id {HOST_PRODUCT}"),
-        if pre_deploy_host {
-            product(HOST_PRODUCT)
-        } else {
-            absent()
-        },
-    );
-    mock.expect_run(&format!("--bundle-id {XCTRUNNER}"), absent());
     script_driver_check(mock, app_running);
+}
+
+fn build_line(status: &str) -> CmdOutput {
+    CmdOutput::success(&format!("{{\"v\":1,\"status\":\"{status}\"}}\n"))
+}
+
+// The runner build stage, after the lease and before the app's launch.
+fn script_build(mock: &mut MockRunner) {
+    mock.expect_run("ios-physical-build.js", build_line("built"));
 }
 
 fn script_host(mock: &mut MockRunner, repo: &Path) {
@@ -143,8 +138,9 @@ fn script_host(mock: &mut MockRunner, repo: &Path) {
 fn script_preflight(mock: &mut MockRunner, repo: &Path, list: CmdOutput, app_running: bool) {
     mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
     script_plan(mock, repo);
-    script_admission(mock, list, false, app_running);
+    script_admission(mock, list, app_running);
     script_host(mock, repo);
+    script_build(mock);
 }
 
 fn script_reuse(mock: &mut MockRunner) {
@@ -157,13 +153,26 @@ fn script_launch(mock: &mut MockRunner) {
     mock.expect_run("device info processes", processes(true, &[]));
 }
 
-// The Attach check, the drift baseline and the check right before the core starts, then the walk.
-fn script_walk(mock: &mut MockRunner, stdout: &str, exit: i32) {
-    script_driver_check(mock, true);
+// The drift baseline, the pre-deploy look right before the core starts (drivers, then both runner
+// products), then the walk.
+fn script_walk_holding(mock: &mut MockRunner, host_present: bool, stdout: &str, exit: i32) {
     mock.expect_run("(exclude).qaren/actions", CmdOutput::success(""));
     script_driver_check(mock, true);
+    mock.expect_run(
+        &format!("--bundle-id {HOST_PRODUCT}"),
+        if host_present {
+            product(HOST_PRODUCT)
+        } else {
+            absent()
+        },
+    );
+    mock.expect_run(&format!("--bundle-id {XCTRUNNER}"), absent());
     mock.expect_spawn_piped("walk.js", 9000, stdout, Some(exit));
     script_core_identity(mock);
+}
+
+fn script_walk(mock: &mut MockRunner, stdout: &str, exit: i32) {
+    script_walk_holding(mock, false, stdout, exit);
 }
 
 fn script_reread(mock: &mut MockRunner, output: CmdOutput) {
@@ -382,7 +391,6 @@ fn a_launch_that_cannot_be_proven_refuses_without_a_second_launch_or_a_walk() {
         mock.expect_run("device info processes", processes(false, &[]));
         mock.expect_run("device process launch", CmdOutput::success(LAUNCH));
         mock.expect_run("device info processes", after_launch);
-        script_retire_nothing(&mut mock);
 
         let receipt = run(&mut mock, &physical_request(&repo, &app, HARDWARE));
 
@@ -396,6 +404,15 @@ fn a_launch_that_cannot_be_proven_refuses_without_a_second_launch_or_a_walk() {
         assert_eq!(phone_changing(&mock).len(), 1, "{case}");
         assert!(!labels(&mock).iter().any(|l| l == "core-walk"), "{case}");
         assert_eq!(receipt.cleanup["device_lease"], "removed", "{case}");
+        // Nothing was deployed, so cleanup does not read the phone's runner products.
+        assert_eq!(receipt.cleanup["iphone_runner"], "absent", "{case}");
+        assert!(
+            !mock
+                .calls
+                .iter()
+                .any(|c| c.label == "devicectl-apps" && c.rendered().contains(HOST_PRODUCT)),
+            "{case}"
+        );
     }
 }
 
@@ -405,7 +422,6 @@ fn unreadable_processes_before_the_launch_decision_refuse_without_launching() {
     let mut mock = MockRunner::new();
     script_preflight(&mut mock, &repo, ready(), false);
     mock.expect_run("device info processes", CmdOutput::failed(1, "lost"));
-    script_retire_nothing(&mut mock);
 
     let receipt = run(&mut mock, &physical_request(&repo, &app, HARDWARE));
 
@@ -638,26 +654,11 @@ fn admission_refuses_a_phone_it_cannot_use_with_typed_codes_and_no_change() {
             FailureCode::IosDeviceStateUnknown,
         ),
         (
-            "runner product unreadable",
-            Box::new(|mock: &mut MockRunner| {
-                mock.expect_run("devicectl list devices", ready());
-                mock.expect_run("lockState", CmdOutput::success(LOCK));
-                mock.expect_run(&format!("--bundle-id {APP_ID}"), the_app());
-                mock.expect_run(
-                    &format!("--bundle-id {HOST_PRODUCT}"),
-                    CmdOutput::failed(1, "x"),
-                );
-            }),
-            FailureCode::IosDeviceStateUnknown,
-        ),
-        (
             "a UI test runner on the phone",
             Box::new(|mock: &mut MockRunner| {
                 mock.expect_run("devicectl list devices", ready());
                 mock.expect_run("lockState", CmdOutput::success(LOCK));
                 mock.expect_run(&format!("--bundle-id {APP_ID}"), the_app());
-                mock.expect_run(&format!("--bundle-id {HOST_PRODUCT}"), absent());
-                mock.expect_run(&format!("--bundle-id {XCTRUNNER}"), absent());
                 mock.expect_run(
                     "device info processes",
                     processes(
@@ -674,8 +675,6 @@ fn admission_refuses_a_phone_it_cannot_use_with_typed_codes_and_no_change() {
                 mock.expect_run("devicectl list devices", ready());
                 mock.expect_run("lockState", CmdOutput::success(LOCK));
                 mock.expect_run(&format!("--bundle-id {APP_ID}"), the_app());
-                mock.expect_run(&format!("--bundle-id {HOST_PRODUCT}"), absent());
-                mock.expect_run(&format!("--bundle-id {XCTRUNNER}"), absent());
                 mock.expect_run("device info processes", processes(true, &[]));
                 mock.expect_run(
                     "ps -ww -axo",
@@ -721,7 +720,10 @@ fn a_dead_holder_of_the_phone_lease_is_never_reclaimed() {
     record.resources.device_borrowed = true;
     record.save(&repo.join("runs")).unwrap();
     let mut mock = MockRunner::new();
-    script_preflight(&mut mock, &repo, ready(), true);
+    mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
+    script_plan(&mut mock, &repo);
+    script_admission(&mut mock, ready(), true);
+    script_host(&mut mock, &repo);
     mock.expect_run("ps", CmdOutput::success(""));
 
     let receipt = run(&mut mock, &physical_request(&repo, &app, HARDWARE));
@@ -741,6 +743,7 @@ fn a_dead_holder_of_the_phone_lease_is_never_reclaimed() {
             .phase,
         Phase::Walking
     );
+    assert!(!labels(&mock).iter().any(|l| l == "iphone-runner-build"));
     assert_private(&serde_json::to_string(&receipt).unwrap(), HARDWARE);
 }
 
@@ -785,12 +788,9 @@ fn the_runner_this_run_installed_is_uninstalled_and_proven_gone() {
 fn a_runner_the_phone_held_before_the_run_is_kept() {
     let (repo, app) = app_repo();
     let mut mock = MockRunner::new();
-    mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
-    script_plan(&mut mock, &repo);
-    script_admission(&mut mock, ready(), true, true);
-    script_host(&mut mock, &repo);
+    script_preflight(&mut mock, &repo, ready(), true);
     script_reuse(&mut mock);
-    script_walk(&mut mock, &pass_stdout(), 0);
+    script_walk_holding(&mut mock, true, &pass_stdout(), 0);
     script_reread(&mut mock, the_app());
     script_teardown_core(&mut mock);
     mock.expect_run(
@@ -943,11 +943,12 @@ fn a_record_written_before_physical_iphones_still_loads() {
 }
 
 #[test]
-fn a_driver_that_appears_after_admission_stops_the_run_before_the_core_starts() {
+fn a_driver_that_appears_before_deploy_refuses_with_nothing_deployed() {
     let (repo, app) = app_repo();
     let mut mock = MockRunner::new();
     script_preflight(&mut mock, &repo, ready(), true);
     script_reuse(&mut mock);
+    mock.expect_run("(exclude).qaren/actions", CmdOutput::success(""));
     mock.expect_run(
         "device info processes",
         processes(
@@ -955,7 +956,6 @@ fn a_driver_that_appears_after_admission_stops_the_run_before_the_core_starts() 
             &[(4242, "file:///private/var/containers/Bundle/Application/DDDD/WebDriverAgentRunner-Runner.app/WebDriverAgentRunner-Runner")],
         ),
     );
-    script_retire_nothing(&mut mock);
 
     let receipt = run(&mut mock, &physical_request(&repo, &app, HARDWARE));
 
@@ -966,5 +966,168 @@ fn a_driver_that_appears_after_admission_stops_the_run_before_the_core_starts() 
     );
     assert!(!labels(&mock).iter().any(|l| l == "core-walk"));
     assert!(phone_changing(&mock).is_empty());
+    // The runner products were never read, deployed or retired.
+    assert!(!mock
+        .calls
+        .iter()
+        .any(|c| c.rendered().contains(HOST_PRODUCT) && c.label != "iphone-runner-build"));
+    assert_eq!(receipt.cleanup["iphone_runner"], "absent");
     assert_eq!(receipt.cleanup["device_lease"], "removed");
+    let record = RunRecord::load(&repo.join("runs"), &run_id()).unwrap();
+    assert!(record.resources.ios_physical.unwrap().pre_deploy.is_empty());
+}
+
+#[test]
+fn the_runner_is_built_under_the_lease_before_the_launch_and_read_right_before_the_core() {
+    let (repo, app) = app_repo();
+    let mut mock = MockRunner::new();
+    mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
+    script_plan(&mut mock, &repo);
+    script_admission(&mut mock, ready(), false);
+    script_host(&mut mock, &repo);
+    mock.expect_run("ios-physical-build.js", build_line("reused"));
+    script_launch(&mut mock);
+    script_walk(&mut mock, &pass_stdout(), 0);
+    script_reread(&mut mock, the_app());
+    script_teardown_core(&mut mock);
+    script_retire_nothing(&mut mock);
+    let req = physical_request(&repo, &app, HARDWARE);
+    std::fs::write(
+        app.join(".qaren/config.yaml"),
+        format!("appId: {APP_ID}\nmetroPort: 8791\ndevClientScheme: rndatest\ndeadlines:\n  build_seconds: 1234\n  attach_seconds: 60\n"),
+    )
+    .unwrap();
+
+    let receipt = run(&mut mock, &req);
+
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    assert_eq!(mock.remaining(), 0, "{:?}", labels(&mock));
+    assert_eq!(receipt.outcomes["iphone_runner_build"], "reused");
+    let at = |pred: &dyn Fn(&CmdSpec) -> bool| mock.calls.iter().position(|c| pred(c)).unwrap();
+    let build = at(&|c| c.label == "iphone-runner-build");
+    let launch = at(&|c| c.label == "devicectl-launch");
+    let first_product_read = at(&|c| {
+        c.rendered()
+            .contains(&format!("--bundle-id {HOST_PRODUCT}"))
+    });
+    let core = at(&|c| c.label == "core-walk");
+    // The lease is taken from the run's own process identity, read just before it.
+    let lease = mock
+        .calls
+        .iter()
+        .position(|c| c.label == "ps-lstart")
+        .unwrap();
+    assert!(lease < build, "{:?}", labels(&mock));
+    assert!(
+        build < launch && launch < first_product_read && first_product_read < core,
+        "{:?}",
+        labels(&mock)
+    );
+    // Nothing between the product reads and the core spawn touches the phone.
+    assert!(
+        mock.calls[first_product_read..core]
+            .iter()
+            .all(|c| c.label == "devicectl-apps"),
+        "{:?}",
+        labels(&mock)
+    );
+    let spec = &mock.calls[build];
+    assert_eq!(
+        spec.timeout_seconds, 1234,
+        "the build deadline, not the session's attach deadline"
+    );
+    assert!(
+        spec.args
+            .iter()
+            .any(|a| a.ends_with("runners/ios-physical-build.js")),
+        "{:?}",
+        spec.args
+    );
+    assert!(spec.args.windows(2).any(|w| w == ["--team", TEAM]));
+    assert!(spec
+        .args
+        .windows(2)
+        .any(|w| w == ["--runner-bundle-id", HOST_PRODUCT]));
+}
+
+#[test]
+fn a_runner_build_signing_failure_refuses_before_the_launch_with_its_next_step() {
+    let (repo, app) = app_repo();
+    let mut mock = MockRunner::new();
+    mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
+    script_plan(&mut mock, &repo);
+    script_admission(&mut mock, ready(), false);
+    script_host(&mut mock, &repo);
+    let next = "this iPhone is not registered with team ABCDE12345. Register the iPhone in team ABCDE12345's Apple Developer account (QaReN never registers devices), then rerun";
+    mock.expect_run(
+        "ios-physical-build.js",
+        CmdOutput {
+            exit_code: Some(4),
+            stdout: serde_json::json!({
+                "v": 1, "status": "refused", "code": "IOS_RUNNER_SIGNING_FAILED",
+                "detail": "Xcode could not sign QaReN's iPhone runner for team ABCDE12345",
+                "next": next,
+            })
+            .to_string()
+                + "\n",
+            ..Default::default()
+        },
+    );
+
+    let receipt = run(&mut mock, &physical_request(&repo, &app, HARDWARE));
+
+    assert_eq!(
+        receipt.result,
+        ReceiptResult::Refused,
+        "{:?}",
+        receipt.failure
+    );
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(failure.code, FailureCode::IosRunnerSigningFailed);
+    assert_eq!(failure.next_action.as_str(), next);
+    assert_eq!(mock.remaining(), 0, "{:?}", labels(&mock));
+    assert!(phone_changing(&mock).is_empty());
+    assert!(!labels(&mock).iter().any(|l| l == "core-walk"));
+    assert_eq!(receipt.cleanup["iphone_runner"], "absent");
+    assert_eq!(receipt.cleanup["device_lease"], "removed");
+    assert_private(&serde_json::to_string(&receipt).unwrap(), HARDWARE);
+}
+
+#[test]
+fn a_runner_build_past_its_deadline_or_without_a_result_is_a_build_failure() {
+    for (case, output) in [
+        (
+            "deadline",
+            CmdOutput {
+                timed_out: true,
+                ..Default::default()
+            },
+        ),
+        ("no result line", CmdOutput::failed(1, "")),
+    ] {
+        let (repo, app) = app_repo();
+        let mut mock = MockRunner::new();
+        mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
+        script_plan(&mut mock, &repo);
+        script_admission(&mut mock, ready(), false);
+        script_host(&mut mock, &repo);
+        mock.expect_run("ios-physical-build.js", output);
+
+        let receipt = run(&mut mock, &physical_request(&repo, &app, HARDWARE));
+
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(failure.code, FailureCode::BuildFailed, "{case}");
+        if case == "deadline" {
+            assert!(
+                failure
+                    .next_action
+                    .as_str()
+                    .contains("deadlines.build_seconds"),
+                "{case}"
+            );
+        }
+        assert_eq!(mock.remaining(), 0, "{case}: {:?}", labels(&mock));
+        assert!(phone_changing(&mock).is_empty(), "{case}");
+        assert_eq!(receipt.cleanup["device_lease"], "removed", "{case}");
+    }
 }

@@ -94,7 +94,6 @@ pub(crate) struct Admitted {
     team: TeamId,
     products: RunnerProducts,
     identity: InstallIdentity,
-    pre_deploy: Vec<RunnerProductObservation>,
 }
 
 impl Admitted {
@@ -106,7 +105,8 @@ impl Admitted {
             runner_bundle_ids: self.products.ids(),
             model: self.iphone.product_type.clone(),
             os_version: self.iphone.os_version.clone(),
-            pre_deploy: self.pre_deploy.clone(),
+            // Read right before the core that deploys the runner starts; empty means nothing deployed.
+            pre_deploy: Vec::new(),
             app_pid: None,
             app_identity_sha256: self.identity.digest(),
             app_version: self.identity.version.clone(),
@@ -166,34 +166,115 @@ pub(super) fn admit(
             ))
         }
     };
-    let mut pre_deploy = Vec::new();
-    for bundle_id in products.ids() {
-        let observed = match ios_device::read_app(runner, &iphone.coredevice_id, &bundle_id) {
-            AppRead::Present(product) => RunnerProductObservation {
-                bundle_id,
-                present: true,
-                url_sha256: Some(crate::candidate::sha256_hex(product.url.as_bytes())),
-            },
-            AppRead::Absent => RunnerProductObservation {
-                bundle_id,
-                present: false,
-                url_sha256: None,
-            },
-            // Without this reading no later uninstall could be proven to touch only what this run installed.
-            AppRead::Unreadable => return Err(state_unknown(
-                "QaReN could not read whether its own runner is already installed on the iPhone",
-            )),
-        };
-        pre_deploy.push(observed);
-    }
     foreign_driver(runner, &iphone)?;
     Ok(Admitted {
         iphone,
         team,
         products,
         identity,
-        pre_deploy,
     })
+}
+
+// The last look before the core deploys QaReN's runner: no other driver on the phone, and each
+// runner product as the phone holds it now. A product present here is not this run's install, so
+// cleanup never removes it.
+pub(super) fn pre_deploy(
+    runner: &mut dyn Runner,
+    admitted: &Admitted,
+) -> Result<Vec<RunnerProductObservation>, Failure> {
+    foreign_driver(runner, &admitted.iphone)?;
+    admitted
+        .products
+        .ids()
+        .into_iter()
+        .map(|bundle_id| {
+            match ios_device::read_app(runner, &admitted.iphone.coredevice_id, &bundle_id) {
+                AppRead::Present(product) => Ok(RunnerProductObservation {
+                    bundle_id,
+                    present: true,
+                    url_sha256: Some(crate::candidate::sha256_hex(product.url.as_bytes())),
+                }),
+                AppRead::Absent => Ok(RunnerProductObservation {
+                    bundle_id,
+                    present: false,
+                    url_sha256: None,
+                }),
+                // Without this reading no later uninstall could be proven to touch only what this run installed.
+                AppRead::Unreadable => Err(state_unknown(
+                    "QaReN could not read whether its own runner is already installed on the iPhone",
+                )),
+            }
+        })
+        .collect()
+}
+
+#[derive(serde::Deserialize)]
+struct RunnerBuildLine {
+    status: String,
+    #[serde(default)]
+    code: Option<String>,
+    #[serde(default)]
+    detail: Option<String>,
+    #[serde(default)]
+    next: Option<String>,
+}
+
+fn runner_build_failed(detail: String, next: &str) -> Failure {
+    Failure::new("runner_build", FailureCode::BuildFailed, detail, next)
+}
+
+// Builds or reuses the team's signed runner before the app is launched and before the session core
+// starts. Nothing here touches the phone: the build targets a generic iOS device.
+pub(super) fn build_runner(
+    ctx: &mut crate::commands::prepare::Ctx,
+    node: &std::path::Path,
+    runtime_dir: &std::path::Path,
+    admitted: &Admitted,
+) -> Result<(), Failure> {
+    crate::cancel::ensure_running(ctx.runner, "runner_build")?;
+    let limit = ctx.record.scenario.deadlines.build_seconds;
+    let spec = crate::core::iphone_runner_build_spec(
+        node,
+        runtime_dir,
+        admitted.team.as_str(),
+        &admitted.products.host,
+        limit,
+    );
+    let out = ctx.runner.run(&spec);
+    crate::cancel::ensure_running(ctx.runner, "runner_build")?;
+    if out.timed_out {
+        return Err(runner_build_failed(
+            format!("QaReN's iPhone runner build did not finish within deadlines.build_seconds ({limit} s)"),
+            &format!("set deadlines.build_seconds above {limit} in the QaReN config, then re-run"),
+        ));
+    }
+    let line = out
+        .stdout
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .and_then(|line| serde_json::from_str::<RunnerBuildLine>(line).ok());
+    match (out.exit_code, line) {
+        (Some(0), Some(line)) if matches!(line.status.as_str(), "built" | "reused") => {
+            ctx.notes
+                .push(("iphone_runner_build".to_string(), line.status));
+            Ok(())
+        }
+        (Some(4), Some(RunnerBuildLine { status, code: Some(code), detail: Some(detail), next: Some(next) }))
+            if status == "refused" && code == "IOS_RUNNER_SIGNING_FAILED" =>
+        {
+            Err(Failure::new("runner_build", FailureCode::IosRunnerSigningFailed, detail, next))
+        }
+        (exit, line) => Err(runner_build_failed(
+            line.and_then(|line| line.detail).unwrap_or_else(|| {
+                format!(
+                    "QaReN's iPhone runner build ended without a result (exit={})",
+                    exit.map_or("signal".to_string(), |code| code.to_string())
+                )
+            }),
+            "check that this Mac's Xcode can build for iOS devices (the iOS platform is installed under Xcode > Settings > Components), then re-run",
+        )),
+    }
 }
 
 fn busy(detail: &str) -> Failure {

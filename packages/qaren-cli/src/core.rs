@@ -1944,6 +1944,33 @@ fn with_android_env(spec: CmdSpec, android: &AndroidEnv) -> CmdSpec {
         .env("PATH", &path.to_string_lossy())
 }
 
+// The phone runner's signed build, through the core's own entry so the xcodebuild command and its
+// signing classification keep one owner. It runs as its own stage under the build deadline: inside
+// the session it ran under the start deadline, which a cold signed build can outlast.
+pub fn iphone_runner_build_spec(
+    node: &Path,
+    runtime_dir: &Path,
+    team: &str,
+    runner_bundle_id: &str,
+    timeout_seconds: u64,
+) -> CmdSpec {
+    CmdSpec::new(
+        "iphone-runner-build",
+        &node.to_string_lossy(),
+        &[
+            &runtime_dir
+                .join("runners")
+                .join("ios-physical-build.js")
+                .to_string_lossy(),
+            "--team",
+            team,
+            "--runner-bundle-id",
+            runner_bundle_id,
+        ],
+        timeout_seconds,
+    )
+}
+
 pub fn preflight_spec(node: &Path, runtime_dir: &Path, plan_file: &Path) -> CmdSpec {
     CmdSpec::new(
         "plan-preflight",

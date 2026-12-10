@@ -1278,7 +1278,17 @@ fn run_inner(
                 None,
             );
             events::stage("prebuild", StageState::Skipped, None, None);
-            events::stage("native_build", StageState::Skipped, None, None);
+            // The phone's runner is built before the app is launched, so a signing refusal leaves the
+            // phone as admission found it.
+            if let Some(admitted) = &physical {
+                events::stage("native_build", StageState::Running, None, None);
+                if let Err(f) = iphone::build_runner(&mut ctx, &node, &req.runtime_dir, admitted) {
+                    return finish_failed(ctx, f);
+                }
+                events::stage("native_build", StageState::Passed, None, None);
+            } else {
+                events::stage("native_build", StageState::Skipped, None, None);
+            }
             events::stage("install_launch_ready", StageState::Running, None, None);
             let js = match &physical {
                 Some(admitted) => match iphone::launch(&mut ctx, admitted, &config.app_id) {
@@ -1425,12 +1435,9 @@ fn run_inner(
         }
         // AI-468: a driver can arrive during the minutes of dependencies, build and launch, as in the field run.
         // Checked once more on the leased simulator after the launch and before the walk begins, with the run's
-        // remaining reclaim budget.
-        if let Some(admitted) = &physical {
-            if let Err(f) = iphone::foreign_driver(ctx.runner, &admitted.iphone) {
-                return finish_failed(ctx, f);
-            }
-        } else if req.platform == Platform::Ios {
+        // remaining reclaim budget. A phone's check runs right before the core spawn instead: nothing touches
+        // the phone between here and there.
+        if req.platform == Platform::Ios && physical.is_none() {
             match reclaim::check_and_reclaim(
                 ctx.runner,
                 reclaim::Stage::Attach,
@@ -1638,10 +1645,27 @@ fn run_inner(
             core_request.attach_budget_ms,
         );
         events::stage("attach", StageState::Running, None, None);
-        // The last look before QaReN's runner goes onto the phone.
+        // The last look before the core deploys QaReN's runner onto the phone, persisted before it starts.
         if let Some(admitted) = &physical {
-            if let Err(f) = iphone::foreign_driver(ctx.runner, &admitted.iphone) {
+            if !lease_held() {
+                let f = Failure::new(
+                    "attach",
+                    FailureCode::DeviceBusy,
+                    "this run no longer holds the iPhone's device lease",
+                    "wait for the run that holds it to finish, then re-run",
+                );
                 return finish_failed(ctx, f);
+            }
+            match iphone::pre_deploy(ctx.runner, admitted) {
+                Ok(seen) => {
+                    if let Some(phone) = ctx.record.resources.ios_physical.as_mut() {
+                        phone.pre_deploy = seen;
+                    }
+                    if let Err(f) = ctx.save() {
+                        return finish_failed(ctx, f);
+                    }
+                }
+                Err(f) => return finish_failed(ctx, f),
             }
         }
         let runner_started_at = ctx.runner.now_epoch_ms();
