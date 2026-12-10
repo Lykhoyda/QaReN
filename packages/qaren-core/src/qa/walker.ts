@@ -973,7 +973,7 @@ function absenceUnsure(
   if (!evidence) return `${opening}: no read of the screen finished within ${allowance}`;
   if (evidence.verdict === 'absent')
     return `${opening}: the screen did not stay unchanged without it for ${ABSENCE_SETTLE_MS / 1000} s before ${allowance} ended`;
-  // Reached only when a read stalled after the target was seen; a sighting at the end of the allowance fails.
+  // Reached only when a read stalled after the target was seen with time left for a pass.
   if (evidence.verdict === 'present')
     return `${opening}: it was on the last read that finished, and the next read did not finish within ${allowance}`;
   switch (evidence.cause) {
@@ -3757,6 +3757,13 @@ async function walkBlockScoped(
         );
         if (evidence.verdict !== 'absent') {
           settling = undefined;
+          // A pass needs a read a poll later and another ending the settle window after its start; with less
+          // time left than that, the sighting is final and the check fails definitely without another read.
+          if (
+            evidence.verdict === 'present' &&
+            deadline - read.timing.completedAt < WAIT_POLL_MS + ABSENCE_SETTLE_MS
+          )
+            break;
           continue;
         }
         const signature = screenSignature(read.screen);
@@ -3772,14 +3779,8 @@ async function walkBlockScoped(
       }
     } catch (error) {
       if (!(error instanceof CaptureDeadline)) throw error;
-      // The allowance's own last read is usually cut, so a sighting before it stands when no pass could follow it:
-      // one read a poll later, then another ending the settle window after that read's start. When that much time
-      // was left after the last finished read, a stalled read hid what came next, and the check ends unsure.
-      const after = last?.timing;
-      const readMs = after ? after.completedAt - after.startedAt : 0;
-      const passFit = WAIT_POLL_MS + Math.max(ABSENCE_SETTLE_MS, WAIT_POLL_MS + 2 * readMs);
-      if (after && evidence?.verdict === 'present' && deadline - after.completedAt >= passFit)
-        stalled = true;
+      // The loop stops once a sighting leaves no room for a pass, so a read cut after one hid a pass that fit.
+      if (evidence?.verdict === 'present') stalled = true;
     } finally {
       implicitWaitMs = deps.now() - startedAt;
     }

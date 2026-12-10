@@ -2802,8 +2802,9 @@ to the end of the last at least 1 s apart, show the target absent with an
 unchanged screen. The target is present when its text is visible, a visible
 element's accessibility label contains it, or a visible element's testID equals
 it. An element taller or wider than its visible area counts as visible once it
-fills at least half of that area, the rule a `Wait` uses. Once present on the
-last read, the check fails with
+fills at least half of that area, the rule a `Wait` uses. When the target is
+present on a read with less than 1.5 s of the allowance left after it, too
+little for a later read to show it gone for 1 s, the check fails with
 `"<text>" is still on screen <how it was found> after the check's 15 s allowance`.
 That failure is definite and, like a failed literal check, can mark a saved
 plan broken.
@@ -2811,8 +2812,8 @@ plan broken.
 Missing evidence never proves absence. The check ends `CHECK_UNSURE` with
 "the absence of "<text>" was not proven" and a cause when no read finished,
 the screen kept changing, a system dialog or the development menu stayed in
-front, a read stalled after the target was last seen while time remained for
-it to pass, the last read was incomplete, a node carrying the target is still
+front, a read did not finish after the target was last seen with at least 1.5 s
+of the allowance left, the last read was incomplete, a node carrying the target is still
 mounted but not shown (off screen, hidden, under the keyboard or React-only),
 React's per-host text, which carries views iOS hides from accessibility, was
 not read completely or could not read a hidden view's text (such as animated

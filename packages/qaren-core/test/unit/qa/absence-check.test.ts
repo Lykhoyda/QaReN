@@ -371,35 +371,46 @@ test('uncertain reads never pass and end CHECK_UNSURE naming the cause', async (
   }
 });
 
-test('a read cut by the allowance keeps a late sighting definite; a stalled read leaves it unsure', async () => {
-  // Every read honours its budget: one the allowance cannot fit is cut, as at the end of a normal check.
-  const cutAtEnd = app(() => homeWithPromo, 300);
-  const inner = cutAtEnd.deps.captureScreen;
-  cutAtEnd.deps.captureScreen = async (options) => {
-    if (options?.budgetMs !== undefined && options.budgetMs < 300) {
-      await cutAtEnd.deps.sleep(options.budgetMs);
-      throw new CaptureDeadline();
-    }
-    return inner(options);
+test('a sighting with no time left for a pass fails definitely; a read stalled after one ends unsure', async () => {
+  // The card stays on screen. Each read takes readMs(n) and honours its budget: one the budget cannot fit is cut
+  // at the deadline, and from read stallAt on every read hangs until it is cut.
+  const run = (readMs: (n: number) => number, stallAt = Infinity) => {
+    let reads = 0;
+    const device = app(() => homeWithPromo);
+    device.deps.captureScreen = async (options) => {
+      const n = reads++;
+      const ms = readMs(n);
+      const budget = options?.budgetMs ?? Infinity;
+      if (n >= stallAt || budget < ms) {
+        await device.deps.sleep(Math.min(budget, WAIT_BUDGET_MS));
+        throw new CaptureDeadline();
+      }
+      await device.deps.sleep(ms);
+      return homeWithPromo;
+    };
+    return ledgerOf(PLAN, device.deps);
   };
-  const late = await ledgerOf(PLAN, cutAtEnd.deps);
-  assert.equal(late.failure?.kind, 'step', 'the card was seen until the allowance ran out');
-  assert.ok(seenOf(late).includes('is still on screen'), seenOf(late));
-
-  // Seen once, then the next read hangs until the allowance is spent: what followed was never read.
-  let reads = 0;
-  const stalled = app(() => homeWithPromo);
-  const first = stalled.deps.captureScreen;
-  stalled.deps.captureScreen = async (options) => {
-    if (reads++ < 2) return first(options);
-    await stalled.deps.sleep(options?.budgetMs ?? WAIT_BUDGET_MS);
-    throw new CaptureDeadline();
-  };
-  const ledger = await ledgerOf(PLAN, stalled.deps);
-  assert.equal(ledger.verdict, 'FAIL');
-  assert.equal(ledger.failure?.step, 2);
-  assert.notEqual(ledger.failure?.kind, 'step', 'a stalled read is not a verdict about the app');
-  assert.match(seenOf(ledger), /CHECK_UNSURE: the absence of .*did not finish/);
+  for (const ms of [300, 1_000]) {
+    const late = await run(() => ms);
+    assert.equal(
+      late.failure?.kind,
+      'step',
+      `${ms} ms reads: the card was seen too late for a pass`,
+    );
+    assert.ok(seenOf(late).includes('is still on screen'), seenOf(late));
+  }
+  // Read 0 is the anchor Wait; read 1 is the absence check's first read, which sees the card.
+  for (const first of [100, 5_000]) {
+    const ledger = await run((n) => (n === 1 ? first : 100), 2);
+    assert.equal(ledger.verdict, 'FAIL');
+    assert.equal(ledger.failure?.step, 2);
+    assert.notEqual(
+      ledger.failure?.kind,
+      'step',
+      `a ${first} ms sighting followed by a stalled read is not a verdict about the app`,
+    );
+    assert.match(seenOf(ledger), /CHECK_UNSURE: the absence of .*did not finish/);
+  }
 });
 
 test('absence on a screen that keeps changing never settles and ends CHECK_UNSURE', async () => {
