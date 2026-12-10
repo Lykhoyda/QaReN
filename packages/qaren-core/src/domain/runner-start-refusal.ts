@@ -1,6 +1,7 @@
 import type { ToolErrorCode } from '../types.js';
 import { PLAY_PROTECT_REFUSAL, playProtectRefusalText } from './play-protect-prompt.js';
 import { ANDROID_RUNNER_ARTIFACT_UNAVAILABLE } from './android-runner-build.js';
+import { ANDROID_DEVICE_LOW_MEMORY } from './android-runner-exit.js';
 
 /**
  * The typed refusals a device runner start raises as an error whose message begins with its code.
@@ -20,16 +21,16 @@ const COMPATIBILITY_REFUSALS = [
   'RUNNER_OWNERSHIP_MISMATCH',
 ] as const satisfies readonly ToolErrorCode[];
 
-/** The runner apps could not be put on the device, or their packaged bytes are unproven. Every start site names these. */
-export function runnerInstallRefusal(message: string): RunnerStartRefusal | undefined {
+/**
+ * The runner apps could not be put on the device, their packaged bytes are unproven, or the device
+ * itself stopped the runner while it started. Every start site names these.
+ */
+export function runnerDeviceRefusal(message: string): RunnerStartRefusal | undefined {
   if (message.startsWith('RUNNER_INSTALL_BLOCKED'))
     return { code: 'RUNNER_INSTALL_BLOCKED', text: message };
   // These texts go without their code, which the result line already carries.
-  if (message.startsWith(`${ANDROID_RUNNER_ARTIFACT_UNAVAILABLE}: `))
-    return {
-      code: ANDROID_RUNNER_ARTIFACT_UNAVAILABLE,
-      text: message.slice(ANDROID_RUNNER_ARTIFACT_UNAVAILABLE.length + 2),
-    };
+  for (const code of [ANDROID_RUNNER_ARTIFACT_UNAVAILABLE, ANDROID_DEVICE_LOW_MEMORY] as const)
+    if (message.startsWith(`${code}: `)) return { code, text: message.slice(code.length + 2) };
   const playProtect = playProtectRefusalText(message);
   return playProtect === undefined ? undefined : { code: PLAY_PROTECT_REFUSAL, text: playProtect };
 }
@@ -37,5 +38,5 @@ export function runnerInstallRefusal(message: string): RunnerStartRefusal | unde
 /** Any typed refusal of a runner start; undefined for a failure with no code of its own. */
 export function runnerStartRefusal(message: string): RunnerStartRefusal | undefined {
   const code = COMPATIBILITY_REFUSALS.find((prefix) => message.startsWith(prefix));
-  return code ? { code, text: message } : runnerInstallRefusal(message);
+  return code ? { code, text: message } : runnerDeviceRefusal(message);
 }

@@ -124,9 +124,12 @@ pub(crate) fn finish_host(
     let end = crate::host_capacity::sample(runner, os);
     attach_device_helpers(receipt, helpers);
     if end.constrained() {
-        // A memory refusal already names the host numbers it waited on.
+        // A memory refusal already names the host numbers it waited on, and a device that ran out of
+        // its own memory is not explained by the host's load.
         if let Some(failure) = receipt.failure.as_mut().filter(|f| {
-            f.code.is_refusal() && f.code != crate::failure::FailureCode::HostUnderPressure
+            f.code.is_refusal()
+                && f.code != crate::failure::FailureCode::HostUnderPressure
+                && f.subreason.as_deref() != Some(crate::failure::Failure::DEVICE_LOW_MEMORY)
         }) {
             failure.detail = crate::redact::OutputText::from_output(&format!(
                 "{}; the host was under load: {}",

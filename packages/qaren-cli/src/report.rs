@@ -18,6 +18,7 @@ const PUBLISHED: &[(&str, &str, &str)] = &[
     ("RN_ANDROID_RUNNER_DOWN", "Failed to start device runner: qaren-android-runner source build failed", "RN_ANDROID_RUNNER_DOWN: QaReN reported a build failure for its Android runner. Check that the Android SDK and a JDK are installed on the machine that ran QaReN, then run it again."),
     ("RN_ANDROID_RUNNER_DOWN", "Failed to start device runner: qaren-android-runner APK install failed", "RN_ANDROID_RUNNER_DOWN: QaReN reported an install failure for its Android runner. Check that the emulator or device is online, then run it again."),
     ("RN_ANDROID_RUNNER_DOWN", "", "RN_ANDROID_RUNNER_DOWN: QaReN reported its Android runner as down. Run it again; if it repeats, ask the run owner to review the failure locally."),
+    ("ANDROID_DEVICE_LOW_MEMORY", "", "ANDROID_DEVICE_LOW_MEMORY: The Android device ran out of memory and stopped QaReN's runner while it was starting. Give the emulator or device more memory, then run QaReN again."),
     ("RN_FAST_RUNNER_DOWN", "", "RN_FAST_RUNNER_DOWN: QaReN reported a runner failure. Run it again. If it repeats, ask the run owner to review the failure locally."),
     ("RN_FAST_RUNNER_START_TIMEOUT", "", "RN_FAST_RUNNER_START_TIMEOUT: QaReN's iOS runner did not finish starting, after one restart when there was time for it; the app and the plan are not the cause. Run it again; if it repeats, ask the run owner to review the failure locally."),
     ("APP_LAUNCH_FAILED", "", "APP_LAUNCH_FAILED: QaReN reported an app-launch failure. Check that the app starts on the selected device, then run QaReN again."),
@@ -1851,6 +1852,10 @@ mod tests {
             (
                 format!("RN_ANDROID_RUNNER_DOWN: {row} {runner} source build failed"),
                 android_down,
+            ),
+            (
+                format!("ANDROID_DEVICE_LOW_MEMORY: {row}"),
+                "ANDROID_DEVICE_LOW_MEMORY: The Android device ran out of memory and stopped QaReN's runner while it was starting. Give the emulator or device more memory, then run QaReN again.",
             ),
             (
                 format!("RN_FAST_RUNNER_DOWN: {row}"),
