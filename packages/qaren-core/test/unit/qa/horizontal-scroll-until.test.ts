@@ -2,7 +2,7 @@
 // places the target inside it, and stops with a typed refusal that says whether the list moved.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { join, type NativeNode, type Screen } from '../../../dist/qa/screen.js';
+import { join, type DigestEntry, type NativeNode, type Screen } from '../../../dist/qa/screen.js';
 import { parsePlan } from '../../../dist/qa/plan.js';
 import { runPlan, walkBlock } from '../../../dist/qa/walker.js';
 import {
@@ -35,6 +35,8 @@ function chipScreen(
     secondRow?: string[];
     // An app-owned alert open below the rows, its box clear of them.
     alert?: boolean;
+    // A button on the page below the rows, in no sideways list.
+    outside?: string;
   } = {},
 ): Screen {
   const nodes: NativeNode[] = [
@@ -110,6 +112,17 @@ function chipScreen(
           rect: { x: 120, y: y + 8, width: CHIP_WIDTH, height: 33 },
         });
   }
+  if (options.outside)
+    nodes.push({
+      ref: `@${options.outside}`,
+      index: nodes.length,
+      parentIndex: 2,
+      type: 'Button',
+      identifier: options.outside,
+      label: options.outside,
+      hittable: true,
+      rect: { x: 16, y: 420, width: 200, height: 44 },
+    });
   if (options.alert)
     nodes.push(
       {
@@ -298,6 +311,20 @@ test('a target that appears in another sideways list after a drag is not a pass'
   assert.equal(drags.length, 1);
 });
 
+test('a target that appears outside every sideways list after a drag is not a pass', async () => {
+  const { f, drags } = chipWalker(
+    () => 40,
+    1,
+    (offset, sent) => (sent ? chipScreen(offset, { outside: 'chip-z' }) : chipScreen(offset)),
+  );
+  const result = await runPlan(parsePlan('1. Scroll right until "chip-z"').blocks!, f.deps);
+  assertAbsent(
+    result,
+    /TARGET_NOT_FOUND: \\"chip-z\\" is in no list that scrolls sideways; the list moved on 0 of 1 scrolls \(1 not comparable\)/,
+  );
+  assert.equal(drags.length, 1);
+});
+
 test('a target already in view outside every sideways list passes without a drag', async () => {
   const { f, drags } = chipWalker(() => 0);
   const result = await runPlan(parsePlan('1. Scroll right until "Chip row"').blocks!, f.deps);
@@ -373,6 +400,7 @@ test('a stored ID missing before the first sideways drag keeps its replay miss, 
 function pageScreen(
   pageType: string,
   nodes: (Omit<NativeNode, 'index' | 'parentIndex' | 'ref'> & { id: string; parent?: number })[],
+  digest: DigestEntry[] = [],
 ): Screen {
   const all: NativeNode[] = [
     {
@@ -404,7 +432,7 @@ function pageScreen(
       parentIndex: 2 + (parent ?? 0),
       identifier: id,
     });
-  return join(all, [], 'app', { native: 'complete', react: 'complete' });
+  return join(all, digest, 'app', { native: 'complete', react: 'complete' });
 }
 
 const chips = (parent: number, y: number, from = 8) =>
@@ -445,6 +473,75 @@ test('an Android sideways list is one by its type, even when every captured chil
   const owner = horizontalScrollOwner(target('chip-z'), screen);
   assert.ok(typeof owner !== 'string', String(owner));
   assert.equal(owner.testID, 'carousel');
+});
+
+// An Android chip row: the runner captures only the chips in view, while React knows every chip's
+// testID, so the off-screen ones are React-only elements with no frame. `offset` moves the content left.
+function androidChipRows(offset: number, rows = 1): Screen {
+  const nodes: Parameters<typeof pageScreen>[1] = [];
+  for (let r = 0; r < rows; r += 1) {
+    const parent = nodes.length + 1;
+    const y = ROW.y + r * 100;
+    nodes.push({
+      id: `chip-row-${r}`,
+      type: 'android.widget.HorizontalScrollView',
+      rect: { ...ROW, y },
+    });
+    for (const [i, name] of CHIPS.entries()) {
+      const x = 8 + i * (CHIP_WIDTH + GAP) - (r === 0 ? offset : 0);
+      if (x < 0 || x + CHIP_WIDTH > WIDTH) continue;
+      nodes.push({
+        id: r === 0 ? `chip-${name}` : `toggle-${name}`,
+        parent,
+        type: 'android.widget.Button',
+        hittable: true,
+        rect: { x, y: y + 8, width: CHIP_WIDTH, height: 33 },
+      });
+    }
+  }
+  const digest = Array.from({ length: rows }, (_, r) =>
+    CHIPS.map((name) => ({
+      role: 'button',
+      testID: r === 0 ? `chip-${name}` : `toggle-${name}`,
+      capabilities: { press: true, fill: false },
+    })),
+  ).flat();
+  return pageScreen('android.widget.ScrollView', nodes, digest);
+}
+
+test('an Android chip known only to React leaves the owner to the one sideways row', () => {
+  const screen = androidChipRows(0);
+  assert.ok(screen.elements.some((element) => element.ref === 'react:chip-e'));
+  const owner = horizontalScrollOwner(target('chip-e'), screen);
+  assert.ok(typeof owner !== 'string', String(owner));
+  assert.equal(owner.testID, 'chip-row-0');
+  assert.equal(horizontalScrollOwner(target('chip-e'), androidChipRows(0, 3)), 'several-rows');
+});
+
+test('Scroll right until reaches an Android chip known only to React with one in-row drag', async () => {
+  const { f, drags } = chipWalker(
+    (direction, distance) => (direction === 'right' ? (distance ?? 150) : 0),
+    1,
+    (offset) => androidChipRows(offset),
+  );
+  const result = await runPlan(parsePlan('1. Scroll right until "chip-e"').blocks!, f.deps);
+  assert.equal(result.verdict, 'PASS', JSON.stringify(result));
+  assert.deepEqual(f.actions, ['scroll right']);
+  assert.equal(drags.length, 1);
+});
+
+test('two Android sideways rows and a chip known only to React fail before any drag', async () => {
+  const { f, drags } = chipWalker(
+    () => 150,
+    1,
+    (offset) => androidChipRows(offset, 3),
+  );
+  const result = await runPlan(parsePlan('1. Scroll right until "chip-e"').blocks!, f.deps);
+  assertAbsent(
+    result,
+    /TARGET_NOT_FOUND: \\"chip-e\\" could be in more than one list that scrolls sideways; nothing was scrolled/,
+  );
+  assert.equal(drags.length, 0);
 });
 
 test('two lists sharing a testID at different heights are not the same list', () => {

@@ -1493,12 +1493,16 @@ function horizontalTravel(container: Element, screen: Screen): boolean {
 }
 
 // The sideways list a horizontal scroll-until drags: the nearest one holding the target, or with no
-// target in the tree the only sideways list on screen. Anything else is named, never guessed.
+// target in the native tree the only sideways list on screen. Anything else is named, never guessed.
+// A match known only to React has no frame and no native parent: Android captures only the chips in
+// view, so an off-screen chip's testID is such a match, and it says nothing about its row.
 export function horizontalScrollOwner(
   target: Target,
   screen: Screen,
 ): Element | 'not-in-row' | 'no-row' | 'several-rows' {
-  const matches = exactIdentities(screen, target, 'scroll');
+  const matches = exactIdentities(screen, target, 'scroll').filter(
+    ({ element }) => elementFrame(element) !== undefined,
+  );
   if (matches.length) {
     const owners = new Set(
       matches.map(({ element }) =>
