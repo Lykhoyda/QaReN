@@ -116,23 +116,25 @@ export function inkBox(frame: Box, blockers: readonly Blocker[], scale = 1): Ink
 }
 
 // Glyphs in a unit box with x across and y down. "QA" sits in a 2:1 box: Q is a box with a tail
-// on the left half, A two legs and a crossbar on the right half.
+// on the left half, A two legs and a crossbar on the right half. Every stroke runs right to left or
+// straight up or down: on a pushed iOS screen a rightward drag anywhere in the content can start
+// the system back gesture, which cuts the stroke short or leaves the screen. The ink is the same.
 const QA: readonly Segment[] = [
-  { x1: 0.05, y1: 0.1, x2: 0.4, y2: 0.1 },
+  { x1: 0.4, y1: 0.1, x2: 0.05, y2: 0.1 },
   { x1: 0.4, y1: 0.1, x2: 0.4, y2: 0.8 },
   { x1: 0.4, y1: 0.8, x2: 0.05, y2: 0.8 },
   { x1: 0.05, y1: 0.8, x2: 0.05, y2: 0.1 },
-  { x1: 0.28, y1: 0.62, x2: 0.46, y2: 0.95 },
-  { x1: 0.58, y1: 0.9, x2: 0.76, y2: 0.08 },
-  { x1: 0.76, y1: 0.08, x2: 0.95, y2: 0.9 },
-  { x1: 0.65, y1: 0.58, x2: 0.88, y2: 0.58 },
+  { x1: 0.46, y1: 0.95, x2: 0.28, y2: 0.62 },
+  { x1: 0.76, y1: 0.08, x2: 0.58, y2: 0.9 },
+  { x1: 0.95, y1: 0.9, x2: 0.76, y2: 0.08 },
+  { x1: 0.88, y1: 0.58, x2: 0.65, y2: 0.58 },
 ];
 
 const ZIGZAG: readonly Segment[] = [
-  { x1: 0.05, y1: 0.8, x2: 0.28, y2: 0.2 },
-  { x1: 0.28, y1: 0.2, x2: 0.5, y2: 0.8 },
-  { x1: 0.5, y1: 0.8, x2: 0.72, y2: 0.2 },
-  { x1: 0.72, y1: 0.2, x2: 0.95, y2: 0.8 },
+  { x1: 0.28, y1: 0.2, x2: 0.05, y2: 0.8 },
+  { x1: 0.5, y1: 0.8, x2: 0.28, y2: 0.2 },
+  { x1: 0.72, y1: 0.2, x2: 0.5, y2: 0.8 },
+  { x1: 0.95, y1: 0.8, x2: 0.72, y2: 0.2 },
 ];
 
 const GLYPH_ASPECT = 2;

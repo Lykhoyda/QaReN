@@ -1014,7 +1014,9 @@ carrying the same quote, or a backdrop covering almost the whole screen refuse
 `TARGET_AMBIGUOUS`. The strokes stay inside the area with a margin of 8% (at
 least 6 points), clear of controls inside it, the keyboard and the system
 gesture edges. Each stroke is one touch sent by QaReN's own runner (a drag of
-300 ms on Android), and before each one a fresh read proves the area is still
+300 ms on Android), drawn right to left or straight up or down, so it never
+starts the iOS back gesture a rightward drag can start anywhere on a pushed
+screen. Before each one a fresh read proves the area is still
 the same one in the same place, with the app in front. A stroke is sent at
 most once; nothing is retried or resent, also on replay of a
 [saved block](#saved-blocks), which stores the line as

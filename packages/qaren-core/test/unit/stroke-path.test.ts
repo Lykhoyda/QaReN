@@ -13,16 +13,16 @@ import {
 const pad: Box = { x: 20, y: 300, width: 350, height: 180 };
 
 // "QA" in an ink box of 294x151.2 at (48, 314.4): the Q's four sides and its tail, then the A's two
-// legs and its bar.
+// legs and its bar, each drawn right to left.
 const EXPECTED_SIGN: Segment[] = [
-  { x1: 63, y1: 331, x2: 166, y2: 331 },
+  { x1: 166, y1: 331, x2: 63, y2: 331 },
   { x1: 166, y1: 331, x2: 166, y2: 434 },
   { x1: 166, y1: 434, x2: 63, y2: 434 },
   { x1: 63, y1: 434, x2: 63, y2: 331 },
-  { x1: 130, y1: 408, x2: 183, y2: 456 },
-  { x1: 219, y1: 449, x2: 271, y2: 328 },
-  { x1: 271, y1: 328, x2: 327, y2: 449 },
-  { x1: 239, y1: 402, x2: 307, y2: 402 },
+  { x1: 183, y1: 456, x2: 130, y2: 408 },
+  { x1: 271, y1: 328, x2: 219, y2: 449 },
+  { x1: 327, y1: 449, x2: 271, y2: 328 },
+  { x1: 307, y1: 402, x2: 239, y2: 402 },
 ];
 
 function inside(s: Segment, b: Box): boolean {
@@ -44,7 +44,7 @@ test('the ink box keeps an 8% margin, at least 6 points', () => {
   assert.equal(small.y, 6);
 });
 
-test('Sign plans 8 strokes and Draw 4, each strictly inside the ink box', () => {
+test('Sign plans 8 strokes and Draw 4, each strictly inside the ink box and drawn right to left', () => {
   const result = inkBox(pad, []);
   assert.ok(result.ok);
   const sign = strokePlan('sign', result.box);
@@ -53,6 +53,8 @@ test('Sign plans 8 strokes and Draw 4, each strictly inside the ink box', () => 
   assert.equal(line.length, 4);
   for (const s of [...sign, ...line]) assert.ok(inside(s, result.box), JSON.stringify(s));
   for (const s of sign) for (const v of Object.values(s)) assert.equal(v, Math.round(v));
+  for (const s of [...sign, ...line])
+    assert.ok(s.x2 <= s.x1, `runs rightward: ${JSON.stringify(s)}`);
 });
 
 test('the plan is fixed coordinates for a known ink box', () => {
