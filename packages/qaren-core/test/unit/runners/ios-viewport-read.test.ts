@@ -44,6 +44,7 @@ import Foundation
 #if canImport(CoreGraphics)
 import CoreGraphics
 #endif
+${readFileSync(new URL('AppAlertFront.swift', native), 'utf8')}
 ${section(models, 'enum SnapshotViewportSource:', 'struct DataPayload:')}
 ${section(models, 'struct SnapshotRect:', 'struct SystemModalDiagnostic:')}
 ${section(models, 'struct PlatformPresenceCapture:', 'struct RecordedExactTypeTarget')}

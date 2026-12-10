@@ -232,9 +232,11 @@ ${section(source, '  func retainSnapshotTargets(', '  // MARK: - Snapshot Filter
   var keyboardReads = 0
   func isKeyboardVisible(app: XCUIApplication) -> Bool { keyboardReads += 1; return false }
 ${section(source, '  func snapshotCandidateLabelProvenance(', '  private func observePresence(')}
-  private func observePresence(_ descriptor: PresenceDescriptor, count: Int, app: XCUIApplication, deadline: Double, timing: PresenceCaptureTiming, unknownReason: ((PlatformPresenceObservation.UnknownReason) -> Void)? = nil) -> Double? {
+  func retainedInsideAppAlert(_ index: Int) -> Bool { false }
+  func liveAppAlertTwins(app: XCUIApplication) -> Int? { nil }
+  private func observePresence(_ descriptor: PresenceDescriptor, count: Int, app: XCUIApplication, deadline: Double, timing: PresenceCaptureTiming, backTwins: Bool = false, unknownReason: ((PlatformPresenceObservation.UnknownReason) -> Void)? = nil) -> Double? {
     observations += 1; observedAt.append(now); now += observationMs
-    if useLiveReads { return liveObservePresence(descriptor, count: count, app: app, deadline: deadline, timing: timing, unknownReason: unknownReason) }
+    if useLiveReads { return liveObservePresence(descriptor, count: count, app: app, deadline: deadline, timing: timing, backTwins: backTwins, unknownReason: unknownReason) }
     return now
   }
 ${section(source, '  private func observePresence(', '  func retainSnapshotTargets(').replace('private func observePresence(', 'private func liveObservePresence(')}

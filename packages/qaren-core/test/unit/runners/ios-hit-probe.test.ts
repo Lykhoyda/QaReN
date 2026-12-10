@@ -28,6 +28,7 @@ test('the read-only Swift hit probe binds the retained generation and restores d
 import Foundation
 import CoreGraphics
 ${read('DispatchGuard.swift')}
+${read('AppAlertFront.swift')}
 ${section(models, 'enum CommandType:', 'struct Response:')}
 ${section(models, 'struct SnapshotRect:', 'struct SnapshotNode:')}
 ${section(models, 'struct RetainedSnapshotTarget', 'struct RecordedExactTypeTarget')}
@@ -44,6 +45,9 @@ struct DataPayload: Codable {
   var occlusionCheck: String? = nil
   var liveCheckReason: String? = nil
   var taps: Int? = nil
+  var appAlertTwins: Int? = nil
+  var appAlertsBeforeDispatch: Int? = nil
+  var appAlertsAfterDispatch: Int? = nil
 }
 struct Response { let ok: Bool; var data: DataPayload? = nil; var error: ErrorPayload? = nil }
 struct QuiescenceStatus { var capabilities: [String] = []; static func current() -> Self { Self() } }
@@ -64,6 +68,7 @@ final class XCUIElement {
 }
 struct FakeQuery {
   var allElementsBoundByIndex: [XCUIElement]
+  var count: Int { allElementsBoundByIndex.count }
   func matching(_ predicate: NSPredicate) -> FakeQuery {
     FakeQuery(allElementsBoundByIndex: allElementsBoundByIndex.filter {
       predicate.evaluate(with: ["identifier": $0.identifier, "label": $0.label])
@@ -76,6 +81,7 @@ final class XCUIApplication {
   var state: AppState = .runningForeground
   var exists = true
   var nodes: [XCUIElement] = []
+  var alerts = FakeQuery(allElementsBoundByIndex: [])
   func descendants(matching: FakeType) -> FakeQuery { FakeQuery(allElementsBoundByIndex: nodes) }
 }
 enum RunnerObjCExceptionCatcher {
@@ -158,6 +164,11 @@ ${section(execution, '  private func executeHitProbe(', '  private func executeO
   var retainedSnapshotTargets: [Int: RetainedSnapshotTarget] = [:]
   var lastLiveTarget: XCUIElement?
   var lastLiveCheckUnavailable: String?
+  var lastAppAlertTwins: Int?
+  var lastAppAlertsBeforeDispatch: Int?
+  func liveAppAlertTwins(app: XCUIApplication) -> Int? { nil }
+  func retainedInsideAppAlert(_ index: Int) -> Bool { false }
+  func appAlertsAfterDispatch(app: XCUIApplication, before: Int) -> Int? { nil }
   var lastMovedFrames: (retained: CGRect, live: CGRect, retainedIdentity: DispatchGuard.NodeIdentity?, liveIdentity: DispatchGuard.NodeIdentity?)?
   func elementTypeName(_ type: String) -> String { type }
 ${section(interaction, '  func boundedHittable(', '  func movedDispatchResponse()')}
@@ -181,11 +192,13 @@ func retain(_ identifier: String? = "row", _ label: String? = "Row", _ generatio
 h.lastLiveTarget = old
 h.lastLiveCheckUnavailable = "original"
 h.lastMovedFrames = (CGRect.zero, CGRect.zero, nil, nil)
+h.lastAppAlertTwins = 3
 func probe(_ expected: String, _ generation: Int = 7) {
   precondition(h.readHitProbe(app: app, command: command(generation)) == expected)
   precondition(h.lastLiveTarget === old)
   precondition(h.lastLiveCheckUnavailable == "original")
   precondition(h.lastMovedFrames?.retained == CGRect.zero)
+  precondition(h.lastAppAlertTwins == 3)
 }
 retain(); probe("hittable")
 precondition(h.execute(command()).data?.hitProbe == "hittable")
