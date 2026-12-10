@@ -1078,6 +1078,32 @@ fn emulator_target_row(runner: &dyn Runner, serial: &str) -> Check {
     }
 }
 
+// `doctor --device <physical iPhone UDID>`: the same read-only admission `check --installed-app` runs on
+// that iPhone (paired, connected, Developer Mode, unlocked, tunnel); anything but ready fails.
+pub fn ios_device_target_row(runner: &mut dyn Runner, hardware_udid: &str) -> Check {
+    const ID: &str = "ios-device-target";
+    match crate::adapters::ios_device::admit(runner, hardware_udid) {
+        Ok(iphone) => Check::pass(
+            ID,
+            format!(
+                "the iPhone ({}, iOS {}) is paired, connected, unlocked and in Developer Mode",
+                iphone.product_type, iphone.os_version
+            ),
+        ),
+        Err(failure) => {
+            let code = serde_json::to_value(&failure.code)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            Check::fail(
+                ID,
+                format!("{code}: {}", failure.detail),
+                failure.next_action.to_string(),
+            )
+        }
+    }
+}
+
 fn android_checks(
     runner: &mut dyn Runner,
     android: Option<&AndroidConfig>,
@@ -5264,6 +5290,63 @@ mod video_tests {
         assert_eq!(
             row.fix.as_deref(),
             Some("add video: strict when this app can show real private data, or video: non-strict to keep dev mode")
+        );
+    }
+}
+
+#[cfg(test)]
+mod ios_device_target_tests {
+    use super::*;
+    use crate::exec::{CmdOutput, MockRunner};
+
+    const LIST: &str = include_str!("../../tests/fixtures/devicectl/list-devices.json");
+    const LOCK: &str = include_str!("../../tests/fixtures/devicectl/lock-state.json");
+    const UDID: &str = "00008130-0000000000000001";
+
+    #[test]
+    fn a_ready_iphone_passes_with_only_read_commands() {
+        let mut runner = MockRunner::new();
+        runner.expect_run("devicectl list devices", CmdOutput::success(LIST));
+        runner.expect_run("lockState", CmdOutput::success(LOCK));
+        let row = ios_device_target_row(&mut runner, UDID);
+        assert_eq!(row.status, Status::Pass, "{}", row.detail);
+        assert!(row.detail.contains("iPhone16,2"), "{}", row.detail);
+        assert!(!row.detail.contains(UDID), "{}", row.detail);
+        assert_eq!(runner.calls.len(), 2);
+        assert!(runner.calls.iter().all(|c| {
+            let rendered = c.rendered();
+            !rendered.contains(" install")
+                && !rendered.contains(" launch")
+                && !rendered.contains(" uninstall")
+        }));
+    }
+
+    #[test]
+    fn a_locked_iphone_fails_with_the_typed_cause_and_its_next_step() {
+        let mut runner = MockRunner::new();
+        runner.expect_run("devicectl list devices", CmdOutput::success(LIST));
+        let locked = LOCK.replace("\"passcodeRequired\": false", "\"passcodeRequired\": true");
+        runner.expect_run("lockState", CmdOutput::success(&locked));
+        let row = ios_device_target_row(&mut runner, UDID);
+        assert_eq!(row.status, Status::Fail);
+        assert!(
+            row.detail.starts_with("IOS_DEVICE_LOCKED: "),
+            "{}",
+            row.detail
+        );
+        assert!(row.fix.as_deref().is_some_and(|f| f.contains("unlock")));
+    }
+
+    #[test]
+    fn an_unknown_iphone_fails_not_found() {
+        let mut runner = MockRunner::new();
+        runner.expect_run("devicectl list devices", CmdOutput::success(LIST));
+        let row = ios_device_target_row(&mut runner, "00008130-00000000000000FF");
+        assert_eq!(row.status, Status::Fail);
+        assert!(
+            row.detail.starts_with("IOS_DEVICE_NOT_FOUND: "),
+            "{}",
+            row.detail
         );
     }
 }

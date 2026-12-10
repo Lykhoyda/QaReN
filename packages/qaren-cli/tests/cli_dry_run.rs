@@ -528,6 +528,66 @@ fn doctor_device_sends_an_android_serial_to_the_android_target_row_only() {
 }
 
 #[test]
+fn doctor_device_sends_a_physical_iphone_udid_to_the_ios_device_target_row_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = common::temp_repo();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/devicectl");
+    let bin = root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let xcrun = bin.join("xcrun");
+    std::fs::write(
+        &xcrun,
+        format!(
+            "#!/bin/sh\ncase \"$*\" in\n  *'devicectl list devices'*) cat '{list}' ;;\n  *lockState*) cat '{lock}' ;;\n  *) exit 1 ;;\nesac\n",
+            list = fixtures.join("list-devices.json").display(),
+            lock = fixtures.join("lock-state.json").display(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&xcrun, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let config = root.join("config.yaml");
+    std::fs::write(&config, "appId: com.example.fixture\n").unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_qaren"))
+        .args([
+            "doctor",
+            "--json",
+            "--device",
+            "00008130-0000000000000001",
+            "--config",
+        ])
+        .arg(&config)
+        .current_dir(&root)
+        .env("HOME", root.join("home"))
+        .env("QAREN_HOME", root.join("home/.qaren"))
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let rows = report["checks"].as_array().unwrap();
+    for absent in ["ios-lane", "ios-lane-log", "android-target"] {
+        assert!(!rows.iter().any(|row| row["id"] == absent), "{absent}");
+    }
+    let target = rows
+        .iter()
+        .find(|row| row["id"] == "ios-device-target")
+        .unwrap();
+    assert_eq!(target["status"], "pass", "{target}");
+    assert!(
+        !target["detail"]
+            .as_str()
+            .unwrap()
+            .contains("0000000000000001"),
+        "{target}"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn doctor_device_sends_an_emulator_serial_to_the_android_target_row() {
     let (target, code, port) = doctor_android_target("emulator-5554");
     assert_eq!(target["status"], "fail");

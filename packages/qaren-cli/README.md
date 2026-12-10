@@ -87,6 +87,7 @@ applicable or its subject was not assessed, as explained in the row's detail.
 | `native-build-lock` | Read-only iOS lock and shared [build-slot observation](#native-fingerprint-build-selection); never claims or reclaims a lock |
 | `android-sdk`, `android-avd` | When `android` is configured: `ANDROID_HOME`, an executable `adb` file (never run; its version is not checked), the emulator binary and the configured AVD via `emulator -list-avds` |
 | `android-devices` | When `android-sdk` passes or warns: the physical devices the running adb server lists, described [below](#android-device-rows); an unusable device warns, no answering server skips unless the default-server inventory finds a ready phone |
+| `ios-device-target` | Only with `--device <physical iPhone UDID>`: the same read-only admission [`check --installed-app`](#on-a-physical-iphone) runs on that iPhone (paired, cabled, Developer Mode, unlocked, tunnel); anything but ready fails with the refusal code `check` would give |
 | `android-target` | Only with `--device <android-serial>`: that phone or emulator, read [the same way](#android-device-rows); anything but ready fails |
 | `qaren-path` | The first `qaren` on `PATH` is this binary and the installed build; later copies warn, and so does a separate install that `PATH` runs instead (another `QAREN_HOME` or the other release or source-build line) |
 | `installed-build` | The runtime under `$QAREN_HOME/runtime/<version>/` and the runtime `check` would use (`QAREN_RUNTIME` when set) are complete; a binary outside it that `PATH` runs instead of an install fails |
@@ -1303,7 +1304,8 @@ qaren check --installed-app --device <iPhone UDID> --team <TEAMID> --plan-file <
 ```
 
 The iPhone must be paired with this Mac, connected by cable, unlocked, and
-have Developer Mode on. `--team` (or `ios.device.team` in
+have Developer Mode on; `qaren doctor --device <iPhone UDID>` reads those
+without changing the phone. `--team` (or `ios.device.team` in
 `.qaren/config.yaml`) names the Apple development team that signs QaReN's
 runner, and Xcode must be signed in to an account in that team. Automatic
 provisioning may create or update App IDs, provisioning profiles and a
