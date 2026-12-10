@@ -125,16 +125,22 @@ import {
   readProcessBirth,
   type ProcessBirthProbe,
 } from '../lifecycle/process-birth.js';
-import { parseIosPhysicalTarget, type IosPhysicalTarget } from '../domain/ios-physical-target.js';
+import {
+  parseIosPhysicalTarget,
+  physicalRunnerTestBundleId,
+  type IosPhysicalTarget,
+} from '../domain/ios-physical-target.js';
 import {
   IosRunnerSigningError,
-  buildPhysicalRunner,
   buildRunnerPhysicalEnv,
+  ensurePhysicalRunnerBuilt,
   physicalDerivedDataPath,
-  resolvePhysicalRunnerStartPlan,
+  physicalRunnerLaunchArgs,
+  physicalRunnerNotBuiltMessage,
   runXcodebuildCapturing,
   runnerHttpHost,
   signingFailureCause,
+  type PhysicalRunnerBuildStatus,
 } from './ios-physical-runner.js';
 
 // Warm-launch ready gate. Overridable via RN_FAST_RUNNER_READY_TIMEOUT_MS
@@ -978,6 +984,50 @@ export async function ensureFastRunner(
   }
 }
 
+// The CLI's build deadline ends the build entry's process group, xcodebuild included, before this.
+const PHYSICAL_BUILD_CEILING_MS = 7_200_000;
+const XCODE_VERSION_TIMEOUT_MS = 30_000;
+
+async function readXcodeFingerprint(): Promise<string | undefined> {
+  try {
+    const read = await runXcodebuildCapturing(['-version'], XCODE_VERSION_TIMEOUT_MS);
+    const text = read.output.trim();
+    return read.code === 0 && text !== '' ? text : undefined;
+  } catch (error) {
+    if (isAbort(error)) throw error;
+    return undefined;
+  }
+}
+
+/**
+ * The phone runner's signed build for a team, run by the CLI before the session core starts
+ * (runners/ios-physical-build.ts); the session only launches what this leaves.
+ */
+export async function preparePhysicalRunner(
+  physical: Pick<IosPhysicalTarget, 'teamId' | 'runnerBundleId'>,
+  now: () => number = Date.now,
+): Promise<PhysicalRunnerBuildStatus> {
+  const projectPath = join(FAST_RUNNER_PROJECT, 'QarenIosRunner', 'QarenIosRunner.xcodeproj');
+  if (!existsSync(projectPath)) {
+    const hint = legacyNativeRunnerDirHint('qaren-ios-runner');
+    throw new Error(
+      `QarenIosRunner.xcodeproj not found at ${projectPath}.${hint ? ` ${hint}` : ''}`,
+    );
+  }
+  const derivedDataPath = derivedDataPathForRunner(physical);
+  const xcode = await readXcodeFingerprint();
+  return ensurePhysicalRunnerBuilt({
+    project: { projectPath, scheme: QAREN_IOS_RUNNER_SCHEME, derivedDataPath },
+    teamId: physical.teamId,
+    runnerBundleIds: [physical.runnerBundleId, physicalRunnerTestBundleId(physical.runnerBundleId)],
+    runnerVersion: getPluginVersion() ?? undefined,
+    xcode,
+    now: now(),
+    hasTestProduct: () => hasBuiltTestProduct(derivedDataPath),
+    run: (args) => runXcodebuildCapturing(args, PHYSICAL_BUILD_CEILING_MS),
+  });
+}
+
 export async function startFastRunner(
   deviceId: string,
   bundleId: string,
@@ -1020,15 +1070,21 @@ export async function startFastRunner(
   throwIfCancelled();
   const derivedDataPath = artifacts.derivedDataPath;
   if (artifacts.note) pendingFastRunnerArtifactNote = artifacts.note;
-  const plan = physical
-    ? resolvePhysicalRunnerStartPlan({
-        projectPath,
-        scheme: QAREN_IOS_RUNNER_SCHEME,
-        derivedDataPath,
-        onlyTesting: QAREN_IOS_RUNNER_ONLY_TESTING,
-        hasBuiltTestProduct: hasBuiltTestProduct(derivedDataPath),
-        physical,
-      })
+  if (physical && !hasBuiltTestProduct(derivedDataPath))
+    throw new Error(physicalRunnerNotBuiltMessage(physical.teamId));
+  const plan: RunnerStartStep[] = physical
+    ? [
+        {
+          action: 'test-without-building',
+          args: physicalRunnerLaunchArgs({
+            projectPath,
+            scheme: QAREN_IOS_RUNNER_SCHEME,
+            derivedDataPath,
+            onlyTesting: QAREN_IOS_RUNNER_ONLY_TESTING,
+            hardwareUdid: physical.hardwareUdid,
+          }),
+        },
+      ]
     : resolveRunnerStartPlan({
         projectPath,
         scheme: QAREN_IOS_RUNNER_SCHEME,
@@ -1039,14 +1095,7 @@ export async function startFastRunner(
       });
 
   for (const step of plan.slice(0, -1)) {
-    if (physical)
-      await buildPhysicalRunner({
-        args: step.args,
-        derivedDataPath,
-        teamId: physical.teamId,
-        run: (args) => runXcodebuildCapturing(args, BUILD_READY_TIMEOUT_MS),
-      });
-    else await runXcodebuildToExit(step.args, BUILD_READY_TIMEOUT_MS);
+    await runXcodebuildToExit(step.args, BUILD_READY_TIMEOUT_MS);
     if (!hasBuiltTestProduct(derivedDataPath)) {
       throw new Error(
         `xcodebuild ${step.action} completed but left no .xctestrun under ${derivedDataPath}/Build/Products — unexpected DerivedData layout`,

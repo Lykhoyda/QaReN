@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { rmSync } from 'node:fs';
+import { readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { isIP } from 'node:net';
 import type { IosPhysicalTarget } from '../domain/ios-physical-target.js';
 import { isAbort, spawn } from '../domain/cancellation.js';
@@ -21,11 +21,14 @@ const SIGNING_NEXT_STEP: Record<SigningFailureCause, (team: string) => string> =
 };
 
 export class IosRunnerSigningError extends Error {
+  readonly nextStep: string;
   constructor(
     readonly signingCause: SigningFailureCause,
     readonly teamId: string,
   ) {
-    super(`${IOS_RUNNER_SIGNING_FAILED}: ${SIGNING_NEXT_STEP[signingCause](teamId)}`);
+    const nextStep = SIGNING_NEXT_STEP[signingCause](teamId);
+    super(`${IOS_RUNNER_SIGNING_FAILED}: ${nextStep}`);
+    this.nextStep = nextStep;
     this.name = 'IosRunnerSigningError';
   }
 }
@@ -61,49 +64,47 @@ export function runnerHttpHost(physical: Pick<IosPhysicalTarget, 'tunnelAddress'
     : physical.tunnelAddress;
 }
 
-export interface PhysicalRunnerStartStep {
-  action: 'build-for-testing' | 'test-without-building';
-  args: string[];
-}
-
-export function resolvePhysicalRunnerStartPlan(opts: {
+export interface PhysicalRunnerProject {
   projectPath: string;
   scheme: string;
   derivedDataPath: string;
-  onlyTesting: string;
-  hasBuiltTestProduct: boolean;
-  physical: Pick<IosPhysicalTarget, 'hardwareUdid' | 'teamId' | 'runnerBundleId'>;
-}): PhysicalRunnerStartStep[] {
-  const project = ['-project', opts.projectPath, '-scheme', opts.scheme];
-  const launch: PhysicalRunnerStartStep = {
-    action: 'test-without-building',
-    args: [
-      'test-without-building',
-      ...project,
-      '-destination',
-      `id=${opts.physical.hardwareUdid}`,
-      '-derivedDataPath',
-      opts.derivedDataPath,
-      `-only-testing:${opts.onlyTesting}`,
-    ],
-  };
-  if (opts.hasBuiltTestProduct) return [launch];
-  // Automatic signing may create a profile, but never registers a device with the team.
-  const build: PhysicalRunnerStartStep = {
-    action: 'build-for-testing',
-    args: [
-      'build-for-testing',
-      ...project,
-      '-destination',
-      'generic/platform=iOS',
-      '-derivedDataPath',
-      opts.derivedDataPath,
-      `DEVELOPMENT_TEAM=${opts.physical.teamId}`,
-      `RN_FAST_RUNNER_APP_BUNDLE_ID=${opts.physical.runnerBundleId}`,
-      '-allowProvisioningUpdates',
-    ],
-  };
-  return [build, launch];
+}
+
+// Automatic signing may create a profile, but never registers a device with the team.
+export function physicalRunnerBuildArgs(
+  opts: PhysicalRunnerProject & { teamId: string; runnerBundleId: string },
+): string[] {
+  return [
+    'build-for-testing',
+    '-project',
+    opts.projectPath,
+    '-scheme',
+    opts.scheme,
+    '-destination',
+    'generic/platform=iOS',
+    '-derivedDataPath',
+    opts.derivedDataPath,
+    `DEVELOPMENT_TEAM=${opts.teamId}`,
+    `RN_FAST_RUNNER_APP_BUNDLE_ID=${opts.runnerBundleId}`,
+    '-allowProvisioningUpdates',
+  ];
+}
+
+export function physicalRunnerLaunchArgs(
+  opts: PhysicalRunnerProject & { onlyTesting: string; hardwareUdid: string },
+): string[] {
+  return [
+    'test-without-building',
+    '-project',
+    opts.projectPath,
+    '-scheme',
+    opts.scheme,
+    '-destination',
+    `id=${opts.hardwareUdid}`,
+    '-derivedDataPath',
+    opts.derivedDataPath,
+    `-only-testing:${opts.onlyTesting}`,
+  ];
 }
 
 /** The phone runner's launch values; each also goes with TEST_RUNNER_, which xcodebuild strips for XCTest. */
@@ -183,4 +184,155 @@ export async function buildPhysicalRunner(input: {
   const second = await input.run(input.args);
   if (second.code === 0) return;
   throw new IosRunnerSigningError(signingFailureCause(second.output) ?? 'profile', input.teamId);
+}
+
+// The session never builds: a cold signed build can outlast the session's start deadline, so the CLI
+// runs it as its own stage under the build deadline (runners/ios-physical-build.ts).
+export function physicalRunnerNotBuiltMessage(teamId: string): string {
+  return `QaReN's iPhone runner for team ${teamId} has no build products; qaren check builds it before the session starts, so re-run qaren check`;
+}
+
+export const PHYSICAL_RUNNER_STAMP = 'qaren-runner-stamp.json';
+
+/** What a cached phone build was made from; any difference, or an expired profile, means a rebuild. */
+export interface PhysicalRunnerStamp {
+  v: 1;
+  runnerVersion: string;
+  /** `xcodebuild -version` output. */
+  xcode: string;
+  teamId: string;
+  runnerBundleIds: [string, string];
+}
+
+function sameStamp(read: unknown, expected: PhysicalRunnerStamp): boolean {
+  return JSON.stringify(read) === JSON.stringify(expected);
+}
+
+function readStamp(derivedDataPath: string): unknown {
+  try {
+    return JSON.parse(readFileSync(join(derivedDataPath, PHYSICAL_RUNNER_STAMP), 'utf8'));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The ExpirationDate of a provisioning profile, read from the plist between its CMS envelope's
+ * `<?xml` and `</plist>`; undefined when the bytes hold no such date. Pure.
+ */
+export function provisioningProfileExpiry(bytes: Buffer): number | undefined {
+  const text = bytes.toString('latin1');
+  const start = text.indexOf('<?xml');
+  const end = start < 0 ? -1 : text.indexOf('</plist>', start);
+  if (end < 0) return undefined;
+  const plist = text.slice(start, end);
+  const date = /<key>ExpirationDate<\/key>\s*<date>([^<]+)<\/date>/.exec(plist)?.[1];
+  const ms = date === undefined ? NaN : Date.parse(date);
+  return Number.isFinite(ms) ? ms : undefined;
+}
+
+function isDirectory(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** The signed apps a device build leaves under Build/Products: the runner host and its UI-test runner. */
+export function signedRunnerProducts(productsDir: string): string[] {
+  try {
+    return readdirSync(productsDir)
+      .filter((dir) => dir.endsWith('-iphoneos') && isDirectory(join(productsDir, dir)))
+      .flatMap((dir) =>
+        readdirSync(join(productsDir, dir))
+          .filter((entry) => entry.endsWith('.app'))
+          .map((entry) => join(productsDir, dir, entry)),
+      );
+  } catch {
+    return [];
+  }
+}
+
+// Both products must carry a profile that is still valid; a half-built folder with one app is not a cache.
+export function runnerProfilesValid(productsDir: string, now: number): boolean {
+  const apps = signedRunnerProducts(productsDir);
+  return (
+    apps.length >= 2 &&
+    apps.every((app) => {
+      try {
+        const expiry = provisioningProfileExpiry(
+          readFileSync(join(app, 'embedded.mobileprovision')),
+        );
+        return expiry !== undefined && expiry > now;
+      } catch {
+        return false;
+      }
+    })
+  );
+}
+
+export type PhysicalRunnerBuildStatus = 'built' | 'reused';
+
+/**
+ * Builds the team's signed runner, or reuses its cached products when their stamp matches this
+ * runner version, Xcode, team and both ids and every product's profile is unexpired. A stamp is
+ * written only after a build whose products pass the same profile check, so an unreadable layout
+ * costs a rebuild, never a stale launch.
+ */
+export async function ensurePhysicalRunnerBuilt(input: {
+  project: PhysicalRunnerProject;
+  teamId: string;
+  runnerBundleIds: [string, string];
+  /** Either undefined when it could not be read: nothing is then reused or stamped. */
+  runnerVersion: string | undefined;
+  /** `xcodebuild -version` output. */
+  xcode: string | undefined;
+  now: number;
+  hasTestProduct: () => boolean;
+  run: (args: string[]) => Promise<XcodebuildExit>;
+  removeProducts?: (productsDir: string) => void;
+}): Promise<PhysicalRunnerBuildStatus> {
+  const { derivedDataPath } = input.project;
+  const products = join(derivedDataPath, 'Build', 'Products');
+  const remove = input.removeProducts ?? ((dir) => rmSync(dir, { recursive: true, force: true }));
+  const expected: PhysicalRunnerStamp | undefined =
+    input.xcode === undefined || input.runnerVersion === undefined
+      ? undefined
+      : {
+          v: 1,
+          runnerVersion: input.runnerVersion,
+          xcode: input.xcode,
+          teamId: input.teamId,
+          runnerBundleIds: input.runnerBundleIds,
+        };
+  if (
+    expected &&
+    sameStamp(readStamp(derivedDataPath), expected) &&
+    input.hasTestProduct() &&
+    runnerProfilesValid(products, input.now)
+  )
+    return 'reused';
+  // Products signed with an expired profile or by another Xcode are never relaunched or re-stamped.
+  rmSync(join(derivedDataPath, PHYSICAL_RUNNER_STAMP), { force: true });
+  remove(products);
+  const args = physicalRunnerBuildArgs({
+    ...input.project,
+    teamId: input.teamId,
+    runnerBundleId: input.runnerBundleIds[0],
+  });
+  await buildPhysicalRunner({
+    args,
+    derivedDataPath,
+    teamId: input.teamId,
+    run: input.run,
+    removeProducts: remove,
+  });
+  if (!input.hasTestProduct())
+    throw new Error(
+      `xcodebuild build-for-testing completed but left no .xctestrun under ${products}`,
+    );
+  if (expected && runnerProfilesValid(products, input.now))
+    writeFileSync(join(derivedDataPath, PHYSICAL_RUNNER_STAMP), `${JSON.stringify(expected)}\n`);
+  return 'built';
 }

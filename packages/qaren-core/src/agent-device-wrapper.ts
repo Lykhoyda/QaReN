@@ -32,7 +32,10 @@ import {
 } from './runners/qaren-ios-runner-client.js';
 import type { HealthDetail } from './qa/timing.js';
 import type { IosPhysicalTarget } from './domain/ios-physical-target.js';
-import { IosRunnerSigningError } from './runners/ios-physical-runner.js';
+import {
+  IosRunnerSigningError,
+  physicalRunnerNotBuiltMessage,
+} from './runners/ios-physical-runner.js';
 export { ensureFastRunner } from './runners/qaren-ios-runner-client.js';
 import { getPluginVersion } from './runners/protocol.js';
 import type {
@@ -1305,10 +1308,12 @@ async function startRunnerForCommand(
 
   adopt(deviceId ?? undefined);
   const first = await probe();
+  // A phone's runner is built only by the CLI's build stage: the session never deletes or builds it.
+  const mayRebuild = deps.allowArtifactRebuild === true && !!deviceId && !deps.physical;
   // GH #418: artifact staleness at open — a respawn launches the same stale
   // .xctestrun, so skip it and invalidate up front (multi-LLM review amendment).
-  if (isArtifactStaleReason(first.staleReason) && deps.allowArtifactRebuild && deviceId) {
-    return rebuildStaleRunnerArtifact(first, deviceId, bundleId, deps);
+  if (isArtifactStaleReason(first.staleReason) && mayRebuild) {
+    return rebuildStaleRunnerArtifact(first, deviceId!, bundleId, deps);
   }
   const decision = decideRunnerSpawn({ liveness: first.liveness, prebuilt: prebuilt(), deviceId });
   if (decision.action === 'proceed') return { ok: true };
@@ -1317,7 +1322,7 @@ async function startRunnerForCommand(
   // message directs users to open. With a device present, open must fall
   // through to ensure(), which cold-builds. Without this, any runner death
   // after a cold `xcodebuild test` (which leaves no .xctestrun) bricks opens.
-  if (decision.action === 'error' && !(deps.allowArtifactRebuild && deviceId)) {
+  if (decision.action === 'error' && !mayRebuild) {
     // GH #418 (multi-review): a stale runner missing commands surfaces the
     // typed refusal even when nothing is prebuilt — not the generic
     // not-prebuilt message, whose code would be RN_FAST_RUNNER_DOWN.
@@ -1345,6 +1350,8 @@ async function startRunnerForCommand(
           `Re-run to restart it.`,
       };
     }
+    if (deps.physical)
+      return { ok: false, message: physicalRunnerNotBuiltMessage(deps.physical.teamId) };
     return { ok: false, message: decision.message };
   }
 

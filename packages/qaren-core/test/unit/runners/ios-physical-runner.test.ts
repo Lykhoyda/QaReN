@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { clearActiveSession, ensureRunnerForCommand } from '../../../dist/agent-device-wrapper.js';
 import { createDeviceSnapshotHandler } from '../../../dist/handlers/device-session.js';
@@ -8,10 +10,14 @@ import {
   buildPhysicalRunner,
   buildRunnerPhysicalEnv,
   physicalDerivedDataPath,
-  resolvePhysicalRunnerStartPlan,
+  physicalRunnerBuildArgs,
+  physicalRunnerLaunchArgs,
+  physicalRunnerNotBuiltMessage,
+  provisioningProfileExpiry,
   runnerHttpHost,
   signingFailureCause,
 } from '../../../dist/runners/ios-physical-runner.js';
+import { physicalRunnerBuild } from '../../../dist/runners/ios-physical-build.js';
 import {
   _setFastRunnerStateForTest,
   _setFetchForTest,
@@ -33,60 +39,68 @@ const physical = {
 const dd = '/runner/build/DerivedData-device-abcde12345';
 const ONLY = 'QarenIosRunnerUITests/RunnerTests/testRunner';
 
-test('the phone start plan builds for its team, then launches on the hardware id', () => {
-  const plan = resolvePhysicalRunnerStartPlan({
+test('the phone build signs for its team on a generic device; the launch targets the hardware id', () => {
+  const project = {
     projectPath: '/runner/QarenIosRunner.xcodeproj',
     scheme: 'QarenIosRunner',
     derivedDataPath: dd,
-    onlyTesting: ONLY,
-    hasBuiltTestProduct: false,
-    physical,
-  });
-  assert.deepEqual(plan, [
-    {
-      action: 'build-for-testing',
-      args: [
-        'build-for-testing',
-        '-project',
-        '/runner/QarenIosRunner.xcodeproj',
-        '-scheme',
-        'QarenIosRunner',
-        '-destination',
-        'generic/platform=iOS',
-        '-derivedDataPath',
-        dd,
-        'DEVELOPMENT_TEAM=ABCDE12345',
-        'RN_FAST_RUNNER_APP_BUNDLE_ID=dev.qaren.runner.abcde12345',
-        '-allowProvisioningUpdates',
-      ],
-    },
-    {
-      action: 'test-without-building',
-      args: [
-        'test-without-building',
-        '-project',
-        '/runner/QarenIosRunner.xcodeproj',
-        '-scheme',
-        'QarenIosRunner',
-        '-destination',
-        'id=00008130-0000000000000001',
-        '-derivedDataPath',
-        dd,
-        `-only-testing:${ONLY}`,
-      ],
-    },
-  ]);
-  const built = resolvePhysicalRunnerStartPlan({
-    projectPath: '/runner/QarenIosRunner.xcodeproj',
-    scheme: 'QarenIosRunner',
-    derivedDataPath: dd,
-    onlyTesting: ONLY,
-    hasBuiltTestProduct: true,
-    physical,
-  });
+  };
   assert.deepEqual(
-    built.map((step) => step.action),
-    ['test-without-building'],
+    physicalRunnerBuildArgs({
+      ...project,
+      teamId: physical.teamId,
+      runnerBundleId: physical.runnerBundleId,
+    }),
+    [
+      'build-for-testing',
+      '-project',
+      '/runner/QarenIosRunner.xcodeproj',
+      '-scheme',
+      'QarenIosRunner',
+      '-destination',
+      'generic/platform=iOS',
+      '-derivedDataPath',
+      dd,
+      'DEVELOPMENT_TEAM=ABCDE12345',
+      'RN_FAST_RUNNER_APP_BUNDLE_ID=dev.qaren.runner.abcde12345',
+      '-allowProvisioningUpdates',
+    ],
+  );
+  assert.deepEqual(
+    physicalRunnerLaunchArgs({
+      ...project,
+      onlyTesting: ONLY,
+      hardwareUdid: physical.hardwareUdid,
+    }),
+    [
+      'test-without-building',
+      '-project',
+      '/runner/QarenIosRunner.xcodeproj',
+      '-scheme',
+      'QarenIosRunner',
+      '-destination',
+      'id=00008130-0000000000000001',
+      '-derivedDataPath',
+      dd,
+      `-only-testing:${ONLY}`,
+    ],
+  );
+});
+
+test('a profile expiry is read from the plist inside its signed envelope', () => {
+  const plist =
+    '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>' +
+    '<key>ExpirationDate</key>\n\t<date>2027-03-01T10:00:00Z</date></dict></plist>';
+  const signed = Buffer.concat([
+    Buffer.from([0x30, 0x82, 0xff, 0x00]),
+    Buffer.from(plist),
+    Buffer.from([0xa0, 0x00]),
+  ]);
+  assert.equal(provisioningProfileExpiry(signed), Date.parse('2027-03-01T10:00:00Z'));
+  assert.equal(provisioningProfileExpiry(Buffer.from('<?xml no plist end')), undefined);
+  assert.equal(
+    provisioningProfileExpiry(Buffer.from('<?xml?><plist><dict></dict></plist>')),
+    undefined,
   );
 });
 
@@ -351,3 +365,83 @@ for (const [name, extra] of [
     assert.deepEqual(seen.simulator, []);
     assert.deepEqual(seen.runner, []);
   });
+
+const ARGS = ['--team', 'ABCDE12345', '--runner-bundle-id', 'dev.qaren.runner.abcde12345'];
+
+test('the build entry answers built or reused with exit 0, for the team and runner id it was given', async () => {
+  const seen: unknown[] = [];
+  for (const status of ['built', 'reused'] as const) {
+    const result = await physicalRunnerBuild(ARGS, async (target) => {
+      seen.push(target);
+      return status;
+    });
+    assert.deepEqual(result, { line: { v: 1, status }, exitCode: 0 });
+  }
+  assert.deepEqual(seen[0], {
+    teamId: 'ABCDE12345',
+    runnerBundleId: 'dev.qaren.runner.abcde12345',
+  });
+});
+
+test('a signing failure in the build entry is the typed refusal with its own next step', async () => {
+  const result = await physicalRunnerBuild(ARGS, async () => {
+    throw new IosRunnerSigningError('account', physical.teamId);
+  });
+  assert.equal(result.exitCode, 4);
+  assert.equal(result.line.status, 'refused');
+  assert.equal(result.line.code, 'IOS_RUNNER_SIGNING_FAILED');
+  assert.match(result.line.next ?? '', /Settings > Accounts/);
+  assert.match(result.line.detail ?? '', /team ABCDE12345/);
+});
+
+test('another build failure is exit 1 and no refusal; bad arguments build nothing', async () => {
+  const failed = await physicalRunnerBuild(ARGS, async () => {
+    throw new Error("xcodebuild build-for-testing failed (code 65) building QaReN's iPhone runner");
+  });
+  assert.equal(failed.exitCode, 1);
+  assert.equal(failed.line.status, 'failed');
+  assert.equal(failed.line.code, undefined);
+  for (const args of [
+    [],
+    ['--team', 'ABCDE12345', '--runner-bundle-id', 'dev.qaren.runner.other'],
+    ['--team', 'abcde12345', '--runner-bundle-id', 'dev.qaren.runner.abcde12345'],
+    ['--team', 'ABCDE12345', '--team', 'ABCDE12345'],
+  ]) {
+    const result = await physicalRunnerBuild(args, async () => assert.fail('built'));
+    assert.equal(result.exitCode, 1, args.join(' '));
+  }
+});
+
+test('the built entry prints exactly one JSON result line', () => {
+  const entry = fileURLToPath(
+    new URL('../../../dist/runners/ios-physical-build.js', import.meta.url),
+  );
+  const run = spawnSync(process.execPath, [entry, '--team', 'nope'], { encoding: 'utf8' });
+  assert.equal(run.status, 1);
+  const lines = run.stdout.split('\n').filter(Boolean);
+  assert.equal(lines.length, 1);
+  assert.deepEqual(JSON.parse(lines[0]), {
+    v: 1,
+    status: 'failed',
+    detail: 'invalid runner build arguments',
+  });
+});
+
+test('a phone open without built products refuses and never starts or builds the runner', async () => {
+  let starts = 0;
+  const result = await ensureRunnerForCommand(physical.hardwareUdid, 'com.example.app', {
+    physical,
+    attachOnly: true,
+    allowArtifactRebuild: true,
+    probe: async () => ({ liveness: 'dead' }),
+    ensure: async () => {
+      starts += 1;
+    },
+    launchCount: () => 0,
+    prebuilt: () => false,
+    adopt: () => {},
+  });
+  assert.ok(!result.ok);
+  assert.equal(result.message, physicalRunnerNotBuiltMessage(physical.teamId));
+  assert.equal(starts, 0);
+});

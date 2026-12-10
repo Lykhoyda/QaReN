@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { test, type TestContext } from 'node:test';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 
-// The phone runner's start through startFastRunner: a fake xcodebuild records each launch's
-// arguments and environment, and writes the build products a real build would leave.
+// The phone runner's build stage (preparePhysicalRunner) and its start through startFastRunner: a
+// fake xcodebuild records each run's arguments and environment, and writes the signed products a
+// real device build would leave.
 
 const root = mkdtempSync(join(process.cwd(), '.ios-physical-start-'));
 const savedEnv = { ...process.env };
@@ -23,6 +24,9 @@ const projectPath = join(runnerRoot, 'QarenIosRunner', 'QarenIosRunner.xcodeproj
 mkdirSync(projectPath, { recursive: true });
 const derivedData = join(runnerRoot, 'build', 'DerivedData-device-abcde12345');
 const products = join(derivedData, 'Build', 'Products');
+const stamp = join(derivedData, 'qaren-runner-stamp.json');
+const XCODE = 'Xcode 27.2\nBuild version 27C100\n';
+const NEXT_YEAR = new Date(Date.now() + 365 * 86_400_000);
 
 const runner = await import('../../../dist/runners/qaren-ios-runner-client.js');
 const { IosRunnerSigningError } = await import('../../../dist/runners/ios-physical-runner.js');
@@ -62,8 +66,34 @@ function driver() {
   });
 }
 
+function profile(expires: Date): Buffer {
+  const plist =
+    '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>ExpirationDate</key>' +
+    `<date>${expires.toISOString().replace(/\.\d+Z$/, 'Z')}</date></dict></plist>`;
+  return Buffer.concat([Buffer.from([0x30, 0x80]), Buffer.from(plist), Buffer.from([0x00])]);
+}
+
+// What a successful device build leaves: the test run file and both signed apps with their profiles.
+function writeProducts(expires: Date): void {
+  const device = join(products, 'Debug-iphoneos');
+  for (const app of ['QarenIosRunner.app', 'QaReN-Runner.app']) {
+    mkdirSync(join(device, app), { recursive: true });
+    writeFileSync(join(device, app, 'embedded.mobileprovision'), profile(expires));
+  }
+  writeFileSync(join(products, 'QarenIosRunner_iphoneos.xctestrun'), '');
+}
+
+interface Harness {
+  builds?: { code: number; output: string }[];
+  xcode?: string;
+  expires?: Date;
+}
+
 // Each build-for-testing answers with the next scripted output and exit code; code 0 leaves products.
-function harness(t: TestContext, builds: { code: number; output: string }[]) {
+function harness(
+  t: TestContext,
+  { builds = [], xcode = XCODE, expires = NEXT_YEAR }: Harness = {},
+) {
   const launches: Launch[] = [];
   t.mock.method(
     childProcess,
@@ -72,17 +102,19 @@ function harness(t: TestContext, builds: { code: number; output: string }[]) {
       assert.equal(command, 'xcodebuild');
       const child = driver();
       launches.push({ args, env: options.env ?? {}, child });
+      const answer = (code: number, write: () => void) =>
+        setImmediate(() => {
+          write();
+          child.exitCode = code;
+          child.emit('exit', code, null);
+          child.emit('close', code, null);
+        });
+      if (args[0] === '-version') answer(0, () => child.stdout.write(xcode));
       if (args[0] === 'build-for-testing') {
         const build = builds.shift() ?? assert.fail('no further build expected');
-        setImmediate(() => {
-          if (build.code === 0) {
-            mkdirSync(products, { recursive: true });
-            writeFileSync(join(products, 'QarenIosRunner_iphoneos.xctestrun'), '');
-          }
+        answer(build.code, () => {
+          if (build.code === 0) writeProducts(expires);
           child.stderr.write(build.output);
-          child.exitCode = build.code;
-          child.emit('exit', build.code, null);
-          child.emit('close', build.code, null);
         });
       }
       return child;
@@ -100,7 +132,6 @@ function harness(t: TestContext, builds: { code: number; output: string }[]) {
     runner._setFastRunnerStateForTest(null);
     t.mock.restoreAll();
     syncBuiltinESMExports();
-    rmSync(derivedData, { recursive: true, force: true });
   });
   const launched = async () => {
     for (let turn = 0; turn < 200; turn++) {
@@ -109,7 +140,12 @@ function harness(t: TestContext, builds: { code: number; output: string }[]) {
     }
     return assert.fail('the start reached no launch');
   };
-  return { launches, launched };
+  return { launches, launched, actions: () => launches.map((entry) => entry.args[0]) };
+}
+
+function clean(t: TestContext): void {
+  rmSync(derivedData, { recursive: true, force: true });
+  t.after(() => rmSync(derivedData, { recursive: true, force: true }));
 }
 
 const buildArgs = [
@@ -127,8 +163,141 @@ const buildArgs = [
   '-allowProvisioningUpdates',
 ];
 
-test('a first phone start builds for its team, then launches attach-only on the hardware id', async (t) => {
-  const { launches, launched } = harness(t, [{ code: 0, output: '' }]);
+test('the build stage builds once for its team and stamps what the products were made from', async (t) => {
+  clean(t);
+  const { launches, actions } = harness(t, { builds: [{ code: 0, output: '' }] });
+
+  assert.equal(await runner.preparePhysicalRunner(physical), 'built');
+
+  assert.deepEqual(actions(), ['-version', 'build-for-testing']);
+  assert.deepEqual(launches[1]!.args, buildArgs);
+  assert.ok(!launches[1]!.args.includes('-allowProvisioningDeviceRegistration'));
+  const written = JSON.parse(readFileSync(stamp, 'utf8'));
+  assert.equal(written.xcode, XCODE.trim());
+  assert.equal(written.teamId, 'ABCDE12345');
+  assert.deepEqual(written.runnerBundleIds, [
+    'dev.qaren.runner.abcde12345',
+    'dev.qaren.runner.abcde12345.uitests.xctrunner',
+  ]);
+  assert.equal(typeof written.runnerVersion, 'string');
+});
+
+test('unchanged products with unexpired profiles are reused without a build', async (t) => {
+  clean(t);
+  harness(t, { builds: [{ code: 0, output: '' }] });
+  await runner.preparePhysicalRunner(physical);
+  t.mock.restoreAll();
+  const { actions } = harness(t);
+
+  assert.equal(await runner.preparePhysicalRunner(physical), 'reused');
+
+  assert.deepEqual(actions(), ['-version']);
+});
+
+test('another Xcode rebuilds the cached products', async (t) => {
+  clean(t);
+  harness(t, { builds: [{ code: 0, output: '' }] });
+  await runner.preparePhysicalRunner(physical);
+  t.mock.restoreAll();
+  const { actions } = harness(t, {
+    xcode: 'Xcode 27.3\nBuild version 27D50\n',
+    builds: [{ code: 0, output: '' }],
+  });
+
+  assert.equal(await runner.preparePhysicalRunner(physical), 'built');
+
+  assert.deepEqual(actions(), ['-version', 'build-for-testing']);
+  assert.match(readFileSync(stamp, 'utf8'), /Xcode 27\.3/);
+});
+
+test('an expired profile rebuilds the cached products from clean products', async (t) => {
+  clean(t);
+  harness(t, { builds: [{ code: 0, output: '' }], expires: new Date(Date.now() - 86_400_000) });
+  await runner.preparePhysicalRunner(physical);
+  assert.equal(existsSync(stamp), false, 'products with an expired profile are never stamped');
+  writeFileSync(join(products, 'from-the-expired-build.txt'), '');
+  t.mock.restoreAll();
+  const { actions } = harness(t, { builds: [{ code: 0, output: '' }] });
+
+  assert.equal(await runner.preparePhysicalRunner(physical), 'built');
+
+  assert.deepEqual(actions(), ['-version', 'build-for-testing']);
+  assert.equal(existsSync(join(products, 'from-the-expired-build.txt')), false);
+  assert.ok(existsSync(stamp));
+});
+
+test('an expired profile under a matching stamp is not reused', async (t) => {
+  clean(t);
+  harness(t, { builds: [{ code: 0, output: '' }] });
+  await runner.preparePhysicalRunner(physical);
+  writeFileSync(
+    join(products, 'Debug-iphoneos', 'QaReN-Runner.app', 'embedded.mobileprovision'),
+    profile(new Date(Date.now() - 1000)),
+  );
+  t.mock.restoreAll();
+  const { actions } = harness(t, { builds: [{ code: 0, output: '' }] });
+
+  assert.equal(await runner.preparePhysicalRunner(physical), 'built');
+  assert.deepEqual(actions(), ['-version', 'build-for-testing']);
+});
+
+test('a missing provisioning input rebuilds once from clean products', async (t) => {
+  clean(t);
+  mkdirSync(products, { recursive: true });
+  writeFileSync(join(products, 'stale-partial.txt'), '');
+  const { launches, actions } = harness(t, {
+    builds: [
+      {
+        code: 65,
+        output:
+          'error: Build input file cannot be found: /x/Provisioning Profiles/abc.mobileprovision\n',
+      },
+      { code: 0, output: '' },
+    ],
+  });
+  assert.equal(await runner.preparePhysicalRunner(physical), 'built');
+  assert.deepEqual(actions(), ['-version', 'build-for-testing', 'build-for-testing']);
+  assert.deepEqual(launches[2]!.args, buildArgs);
+  assert.equal(existsSync(join(products, 'stale-partial.txt')), false);
+});
+
+test('a second provisioning failure refuses signing, with no third build', async (t) => {
+  clean(t);
+  const missing =
+    'error: Build input file cannot be found: /x/Provisioning Profiles/abc.mobileprovision\n';
+  const { actions } = harness(t, {
+    builds: [
+      { code: 65, output: missing },
+      { code: 65, output: missing },
+    ],
+  });
+  await assert.rejects(
+    runner.preparePhysicalRunner(physical),
+    (error: unknown) => error instanceof IosRunnerSigningError,
+  );
+  assert.deepEqual(actions(), ['-version', 'build-for-testing', 'build-for-testing']);
+  assert.equal(existsSync(stamp), false);
+});
+
+test('an account the team lacks refuses signing at once, naming the team', async (t) => {
+  clean(t);
+  const { actions } = harness(t, {
+    builds: [{ code: 65, output: 'error: No Account for Team "ABCDE12345".\n' }],
+  });
+  await assert.rejects(
+    runner.preparePhysicalRunner(physical),
+    (error: unknown) =>
+      error instanceof IosRunnerSigningError &&
+      error.signingCause === 'account' &&
+      /^IOS_RUNNER_SIGNING_FAILED: .*ABCDE12345/.test(error.message),
+  );
+  assert.deepEqual(actions(), ['-version', 'build-for-testing']);
+});
+
+test('a phone start launches the built runner attach-only on the hardware id, building nothing', async (t) => {
+  clean(t);
+  writeProducts(NEXT_YEAR);
+  const { launches, launched } = harness(t);
   const start = runner.startFastRunner(physical.hardwareUdid, app, undefined, {
     physical,
   });
@@ -136,8 +305,6 @@ test('a first phone start builds for its team, then launches attach-only on the 
   launch.child.stdout.write(READY);
   const state = await start;
 
-  assert.deepEqual(launches[0]!.args, buildArgs);
-  assert.ok(!launches[0]!.args.includes('-allowProvisioningDeviceRegistration'));
   assert.deepEqual(launch.args, [
     'test-without-building',
     '-project',
@@ -163,63 +330,18 @@ test('a first phone start builds for its team, then launches attach-only on the 
     assert.equal(launch.env[`TEST_RUNNER_${key}`], value, `TEST_RUNNER_${key}`);
   }
   assert.deepEqual(state.physical, physical);
-  assert.equal(launches.length, 2);
-});
-
-test('a missing provisioning input rebuilds once from clean products, then launches', async (t) => {
-  mkdirSync(products, { recursive: true });
-  writeFileSync(join(products, 'stale-partial.txt'), '');
-  const { launches, launched } = harness(t, [
-    {
-      code: 65,
-      output:
-        'error: Build input file cannot be found: /x/Provisioning Profiles/abc.mobileprovision\n',
-    },
-    { code: 0, output: '' },
-  ]);
-  const start = runner.startFastRunner(physical.hardwareUdid, app, undefined, {
-    physical,
-  });
-  const launch = await launched();
-  launch.child.stdout.write(READY);
-  await start;
-  assert.deepEqual(
-    launches.map((entry) => entry.args[0]),
-    ['build-for-testing', 'build-for-testing', 'test-without-building'],
-  );
-  assert.deepEqual(launches[1]!.args, buildArgs);
-  assert.equal(existsSync(join(products, 'stale-partial.txt')), false);
-});
-
-test('a second provisioning failure refuses signing, with no third build and no launch', async (t) => {
-  const missing =
-    'error: Build input file cannot be found: /x/Provisioning Profiles/abc.mobileprovision\n';
-  const { launches } = harness(t, [
-    { code: 65, output: missing },
-    { code: 65, output: missing },
-  ]);
-  await assert.rejects(
-    runner.ensureFastRunner(physical.hardwareUdid, app, { physical }),
-    (error: unknown) => error instanceof IosRunnerSigningError,
-  );
-  assert.deepEqual(
-    launches.map((entry) => entry.args[0]),
-    ['build-for-testing', 'build-for-testing'],
-  );
-});
-
-test('an account the team lacks refuses signing at once, naming the team', async (t) => {
-  const { launches } = harness(t, [
-    { code: 65, output: 'error: No Account for Team "ABCDE12345".\n' },
-  ]);
-  await assert.rejects(
-    runner.ensureFastRunner(physical.hardwareUdid, app, { physical }),
-    (error: unknown) =>
-      error instanceof IosRunnerSigningError &&
-      error.signingCause === 'account' &&
-      /^IOS_RUNNER_SIGNING_FAILED: .*ABCDE12345/.test(error.message),
-  );
   assert.equal(launches.length, 1);
+});
+
+test('a phone start without built products refuses and runs no xcodebuild', async (t) => {
+  clean(t);
+  const { launches } = harness(t);
+  await assert.rejects(
+    runner.startFastRunner(physical.hardwareUdid, app, undefined, { physical }),
+    (error: unknown) =>
+      error instanceof Error && /has no build products; qaren check builds it/.test(error.message),
+  );
+  assert.deepEqual(launches, []);
 });
 
 test('a persisted phone runner is adopted only with a valid target for its own device', () => {
