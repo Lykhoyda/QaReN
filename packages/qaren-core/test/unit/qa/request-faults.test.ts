@@ -160,6 +160,7 @@ function appRuntime() {
   const context = vm.createContext({
     setTimeout,
     clearTimeout,
+    AbortController,
     Promise,
     TypeError,
     Error,
@@ -403,6 +404,64 @@ test('an XMLHttpRequest aborted during its delay is never sent', async () => {
   xhr.abort();
   await new Promise((resolve) => setTimeout(resolve, 60));
   assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+});
+
+test('an aborted fetch ends as the app’s own fetch ends it, never as the shaped failure', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', { scope: 'next', match: '/save', action: { kind: 'status', status: 503 } }),
+    rule('a:2', { scope: 'next', match: '/home', action: { kind: 'network-error' } }),
+  );
+  const before = app.run(
+    `(function () { var c = new AbortController(); c.abort(); return fetch('https://api.example/save', { method: 'POST', signal: c.signal }); })()`,
+  ) as Promise<unknown>;
+  await assert.rejects(before, (error: Error) => error.message === 'Aborted');
+  const during = app.run(
+    `(function () { var c = new AbortController(); var p = fetch('https://api.example/home', { signal: c.signal }); c.abort(); return p; })()`,
+  ) as Promise<unknown>;
+  await assert.rejects(during, (error: Error) => error.message === 'Aborted');
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+  assert.deepEqual(counts(app), [
+    { key: 'a:1', matched: 0, remaining: 1 },
+    { key: 'a:2', matched: 1, remaining: 0 },
+  ]);
+});
+
+test('an XMLHttpRequest reopened while its send is held or failing keeps the new request untouched', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', { scope: 'next', match: '/old', action: { kind: 'delay', ms: 30 } }),
+    rule('a:2', { scope: 'next', match: '/gone', action: { kind: 'status', status: 500 } }),
+  );
+  const held = app.run('new XMLHttpRequest()') as {
+    open(m: string, u: string): void;
+    send(): void;
+    abort(): void;
+  };
+  held.open('POST', 'https://api.example/old');
+  held.send();
+  held.abort();
+  held.open('POST', 'https://api.example/new');
+  const failing = app.run('new XMLHttpRequest()') as {
+    open(m: string, u: string): void;
+    send(): void;
+    abort(): void;
+    readyState: number;
+    status: number;
+  };
+  failing.open('GET', 'https://api.example/gone');
+  failing.send();
+  failing.abort();
+  failing.open('GET', 'https://api.example/next');
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+  assert.deepEqual([failing.readyState, failing.status], [1, 0]);
+  held.send();
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [
+    { method: 'POST', url: 'https://api.example/new' },
+  ]);
 });
 
 test('a method or URL text that does not match passes the request through untouched', async () => {
