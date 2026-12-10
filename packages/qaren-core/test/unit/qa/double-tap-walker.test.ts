@@ -160,14 +160,28 @@ for (const [platform, installed] of preflightCases)
         ...(installed ? { quotedOnly: true } : {}),
       },
       scriptedJudge(() => assert.fail('a quoted plan needs no Jev call')),
-    )) as { ok: boolean; code?: string; message?: string };
+    )) as {
+      ok: boolean;
+      code?: string;
+      message?: string;
+      prepared?: unknown;
+      jev?: { calls: number };
+    };
     if (platform === 'android')
       assert.deepEqual(
-        { ok: result.ok, code: result.code, message: result.message },
+        {
+          ok: result.ok,
+          code: result.code,
+          message: result.message,
+          prepared: result.prepared,
+          jevCalls: result.jev?.calls,
+        },
         {
           ok: false,
           code: 'DOUBLE_TAP_UNSUPPORTED',
           message: 'Double tap is available on iOS only; nothing was sent.',
+          prepared: undefined,
+          jevCalls: 0,
         },
       );
     else assert.equal(result.ok, true);
