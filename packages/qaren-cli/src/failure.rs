@@ -92,6 +92,7 @@ pub enum FailureCode {
     InstalledAppNotStandalone,
     ContinuationUnproven,
     ContinuationInputsMissing,
+    ContinuationInputsChanged,
 }
 
 // An Android plan's Double tap line: the core's fixed reply, matched exactly, and its advice.
@@ -156,6 +157,7 @@ impl FailureCode {
                 | FailureCode::InstalledAppNotStandalone
                 | FailureCode::ContinuationUnproven
                 | FailureCode::ContinuationInputsMissing
+                | FailureCode::ContinuationInputsChanged
         )
     }
 }

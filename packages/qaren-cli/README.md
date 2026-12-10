@@ -1140,8 +1140,15 @@ Values the first check typed can still be on screen. Export every runtime input
 the source run declared, as `QAREN_INPUT_<NAME>` with the same value, even when
 the second plan does not use it. A missing name refuses with
 `CONTINUATION_INPUTS_MISSING` (exit 4) before any device work, with or without
-`--relaunch-if-unproven`. The second check masks those values as declared
-inputs and withholds media as the source run's input tier requires.
+`--relaunch-if-unproven`. `run.json` keeps no value: it keeps a keyed
+HMAC-SHA256 digest of each one, under a random key that QaReN creates once as
+`runs/.continuation-input-key` in the QaReN home (mode `0600`). A value that
+does not match its digest, a source run with no digest, or a missing or damaged
+key refuses with `CONTINUATION_INPUTS_CHANGED` (exit 4) before any device
+work, also with `--relaunch-if-unproven`. The second check masks those values
+as declared inputs and withholds media as the source run's input tier
+requires. An input the source run declared `secret` stays `secret` in the
+second check, even when the second plan declares the same name `test-pii`.
 
 The receipt and `run.json` carry `continuation`, which `qaren status` shows:
 `from_run`, `state` (`continued`, `lost` or `relaunched`), and, when one

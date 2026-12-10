@@ -525,6 +525,20 @@ fn run_inner(
                             &missing,
                         ));
                     }
+                    if !source.inputs.names.is_empty() {
+                        let key = crate::continuation::verifier_key(&req.runs_root);
+                        let changed = crate::continuation::changed_inputs(
+                            &source.inputs,
+                            key.as_ref(),
+                            |name| input_owner.value_of(name),
+                        );
+                        if !changed.is_empty() {
+                            return Err(crate::continuation::inputs_changed_failure(
+                                &request.from_run,
+                                &changed,
+                            ));
+                        }
+                    }
                     resolved_inputs.inherit(&source.inputs.names, source.inputs.strict)?;
                     Ok(source)
                 }
@@ -546,6 +560,7 @@ fn run_inner(
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect(),
+        verifiers: Default::default(),
     };
     // Installed-app mode set the policy to strict above, so it prints no notice.
     if let Some(notice) = video_policy_notice(config.video, &req.config_path) {
@@ -1819,6 +1834,13 @@ fn run_inner(
         {
             let source = crate::continuation::SourceFingerprint::of(&ctx.record.candidate);
             let identity = ios::observe_app_process(ctx.runner, &device.id, &config.app_id);
+            let mut inputs = input_record.clone();
+            if !inputs.names.is_empty() {
+                inputs.verify_values(
+                    crate::continuation::verifier_key(&req.runs_root).as_ref(),
+                    |name| input_owner.value_of(name),
+                );
+            }
             ctx.record.app_process = Some(crate::continuation::AppProcessRecord {
                 device: device.id.clone(),
                 app_id: config.app_id.clone(),
@@ -1826,7 +1848,7 @@ fn run_inner(
                 metro_port: config.metro_port,
                 app_root: app_root.clone(),
                 source,
-                inputs: input_record.clone(),
+                inputs,
             });
         }
         let runner_simulator = ctx

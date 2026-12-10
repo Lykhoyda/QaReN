@@ -208,13 +208,13 @@ fn missing_check_and_pr_inputs_refuse_before_device_run_claim_or_worktree_alloca
     }
 }
 
-// A continued check inherits the screens its source run typed into, so it must know those inputs to mask them.
-// Both refusals come before any device, run record or lease work, and the relaunch opt-in waives neither the
-// inputs nor, without it, the source run's absence.
+// A continued check inherits the screens its source run typed into, so it must know those inputs, with the same
+// values, to mask them. Every refusal comes before any device, run record or lease work, and the relaunch opt-in
+// waives neither the inputs nor, without it, the source run's absence.
 #[test]
-fn continuation_refuses_missing_inherited_inputs_and_unknown_sources_before_any_device_work() {
+fn continuation_refuses_missing_or_changed_inputs_and_unknown_sources_before_device_work() {
     use qaren::continuation::Request;
-    let source_inputs = |names: &[&str]| {
+    let source_inputs = |names: &[&str], verifiers: serde_json::Value| {
         serde_json::json!({
             "schema": qaren::runrecord::RUN_SCHEMA, "run_id": "check-source",
             "created_at": "2026-12-09T08:15:00Z",
@@ -228,19 +228,37 @@ fn continuation_refuses_missing_inherited_inputs_and_unknown_sources_before_any_
                 "finalVerification": {"tested": "abc", "match": true}, "ownershipProven": true},
             "app_process": {"device": "UDID", "app_id": "com.test",
                 "identity": {"state": "not_running"}, "metro_port": 8791, "app_root": "/app",
-                "source": {"git_sha": "abc"}, "inputs": {"names": names, "strict": true}}
+                "source": {"git_sha": "abc"},
+                "inputs": {"names": names, "strict": true, "verifiers": verifiers}}
         })
     };
+    let no_verifier = serde_json::json!({});
+    let other_value = serde_json::json!({"PASSWORD": "0".repeat(64)});
     let cases = [
         (
-            Some(source_inputs(&["EMAIL", "PASSWORD"])),
+            Some(source_inputs(&["EMAIL", "PASSWORD"], no_verifier.clone())),
             false,
             FailureCode::ContinuationInputsMissing,
         ),
         (
-            Some(source_inputs(&["EMAIL", "PASSWORD"])),
+            Some(source_inputs(&["EMAIL", "PASSWORD"], no_verifier.clone())),
             true,
             FailureCode::ContinuationInputsMissing,
+        ),
+        (
+            Some(source_inputs(&["PASSWORD"], no_verifier)),
+            false,
+            FailureCode::ContinuationInputsChanged,
+        ),
+        (
+            Some(source_inputs(&["PASSWORD"], other_value.clone())),
+            false,
+            FailureCode::ContinuationInputsChanged,
+        ),
+        (
+            Some(source_inputs(&["PASSWORD"], other_value)),
+            true,
+            FailureCode::ContinuationInputsChanged,
         ),
         (None, false, FailureCode::ContinuationUnproven),
     ];
@@ -311,6 +329,9 @@ fn continuation_refuses_missing_inherited_inputs_and_unknown_sources_before_any_
             assert!(failure.detail.contains("EMAIL"));
             assert!(!failure.detail.contains("PASSWORD"));
             assert!(failure.next_action.contains("QAREN_INPUT_EMAIL"));
+        } else if expected == FailureCode::ContinuationInputsChanged {
+            assert!(failure.detail.contains("PASSWORD"));
+            assert!(failure.next_action.contains("QAREN_INPUT_PASSWORD"));
         } else {
             assert!(failure.detail.contains("(no_app_record)"));
         }
