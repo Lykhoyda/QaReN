@@ -2162,8 +2162,9 @@ const CONTROL_KINDS: ReadonlySet<Element['kind']> = new Set(['input', 'button', 
 
 // On iOS a lone React-only carrier is replaced by the one native wrapper standing for it (wrapperIdentity),
 // so this line and a presence Wait agree on the same screen; Android never has that wrapper rule. The
-// wrapper's own offscreen and cover facts below are the ones idSeen reads, so the passing screens match a
-// Wait's while a hidden wrapper reports its real gap instead of react-only.
+// wrapper's own facts below are judged as idInView judges them, a frame longer than its clip included, so the
+// passing screens match a Wait's while a hidden wrapper reports its real gap instead of react-only. Native
+// carriers keep the centre rule.
 export function fieldView(screen: Screen, testID: string, platform?: BlockPlatform): FieldView {
   const identities = idIdentities(testID, screen);
   const wrapper =
@@ -2177,16 +2178,18 @@ export function fieldView(screen: Screen, testID: string, platform?: BlockPlatfo
     carriers: (wrapper ? [{ element: wrapper }] : identities).map(({ element }) => {
       const native = !element.ref.startsWith('react:');
       const kind = element.nativeKind ?? element.kind;
+      const oversized = wrapper && element.offscreen ? oversizedView(element) : undefined;
+      const shown = oversized?.inView ? oversized.shown : undefined;
       let cover: FieldCover = 'none';
       if (native && behindAppAlert(element, screen)) cover = 'overlay';
-      else if (native) centreCovered(element, screen, (facts) => (cover = facts.branch));
+      else if (native) centreCovered(element, screen, (facts) => (cover = facts.branch), shown);
       if (wrapper)
         // fillHostInside proved the wrapper's own React view holds exactly this one fill-capable input.
         return {
           origin: 'wrapper',
           kind,
           control: 'yes',
-          offscreen: element.offscreen,
+          offscreen: element.offscreen && !shown,
           hiddenInPlace: false,
           cover,
         };

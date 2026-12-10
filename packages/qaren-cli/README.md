@@ -3039,7 +3039,8 @@ identity evidence, independently of literal text; a React-only twin of a native
 element carrying that testID does not break its uniqueness.
 A native element taller or wider than its visible clip, such as a card at the
 largest text size, can never fit that clip. A quoted Wait, a block's starts on:
-line and a saved block's replay count it visible when
+line, a saved block's replay and an iOS `Expect field` line that counts a field
+through its native wrapper count it visible when
 the part of it in view fills at least half the clip along that longer side, its
 centre still inside the clip along any side it fits, and the centre of that shown
 part passes the same keyboard, overlay and app-alert clearance check. When less of
