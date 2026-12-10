@@ -170,17 +170,25 @@ function once(options) {
   const hidden = {};
   Object.defineProperty(hidden, 'port', { value: port, enumerable: false });
   const nonEnumerable = await once(hidden);
-  console.log(JSON.stringify({ inherited, nonEnumerable }));
+  const own = {
+    get port() {
+      if (this !== own) throw new Error('the port getter was read with another receiver');
+      return port;
+    },
+  };
+  const getter = await once(own);
+  console.log(JSON.stringify({ inherited, nonEnumerable, getter }));
 })().catch((error) => {
   console.error(error && error.stack ? error.stack : String(error));
   process.exit(1);
 });
 "#;
 
-// Review of issue 1484: Node reads listen options by property lookup, so a port that is inherited or
-// not enumerable is still the Metro port, and the rewritten call must keep it.
+// Review of issue 1484: Node reads listen options by property lookup, so a port that is inherited, not
+// enumerable or read through a getter on the caller's object is still the Metro port, and the
+// rewritten call must keep it with the getter's own receiver.
 #[test]
-fn the_listen_pin_keeps_inherited_and_non_enumerable_listen_options() {
+fn the_listen_pin_keeps_inherited_non_enumerable_and_getter_listen_options() {
     if !node() {
         return;
     }
@@ -190,4 +198,5 @@ fn the_listen_pin_keeps_inherited_and_non_enumerable_listen_options() {
     let seen = run_node(OPTION_FORMS, &pin, &[&port.to_string()], &root);
     assert_eq!(seen["inherited"], "127.0.0.1");
     assert_eq!(seen["nonEnumerable"], "127.0.0.1");
+    assert_eq!(seen["getter"], "127.0.0.1");
 }

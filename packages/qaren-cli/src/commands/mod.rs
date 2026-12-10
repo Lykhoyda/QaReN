@@ -149,6 +149,18 @@ pub(crate) fn finish_host(
             format!("Metro was restarted once on all network interfaces during this run{ending}.");
     }
     if let Some(notice) = receipt.outcomes.get_mut("metro_bind_exposure") {
+        // A listener QaReN cannot place in its Metro's process group is named as the port's
+        // exposure, never as Metro's own bind.
+        let listener = match notice.as_str() {
+            "other-process" => Some("another process's listener"),
+            "unattributed" => Some("a listener QaReN could not attribute to its Metro"),
+            _ => None,
+        };
+        if let Some(listener) = listener {
+            *notice = format!(
+                "QaReN's Metro port was open beyond loopback during this run through {listener}."
+            );
+        }
         let cause = match notice.as_str() {
             "pin-loaded" => {
                 "the dev server opened a listener that QaReN's 127.0.0.1 bind did not cover."

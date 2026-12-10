@@ -310,8 +310,8 @@ pub enum Listeners {
     CommandFailed,
     TimedOut,
     Malformed,
-    // lsof exited 0 but warned on stderr, as it does when it cannot read part of the kernel's
-    // file table ("Output information may be incomplete"): the rows it printed are not all of them.
+    // Only from complete_listeners: lsof exited 0 but warned on stderr, as it does when it cannot
+    // read part of the kernel's file table ("Output information may be incomplete").
     Incomplete,
 }
 
@@ -343,20 +343,86 @@ pub fn exposure(listeners: &Listeners) -> Exposure {
     Exposure::Unread
 }
 
-pub fn listen_exposure(runner: &mut dyn Runner, port: u16) -> Exposure {
-    let first = exposure(&parse_listeners(&runner.run(&listen_spec(port)), port));
-    if first != Exposure::Unread {
-        return first;
+// For a read that must hold every listener: proof of a loopback-only bind, or of the port's owner
+// beside another process. The iOS bind observation and doctor keep parse_listeners, whose rows still
+// count beside a warning.
+pub fn complete_listeners(output: &CmdOutput, port: u16) -> Listeners {
+    if output.exit_code == Some(0) && !output.timed_out && !output.stderr.trim().is_empty() {
+        return Listeners::Incomplete;
+    }
+    parse_listeners(output, port)
+}
+
+pub fn listen_exposure(runner: &mut dyn Runner, port: u16) -> (Exposure, Listeners) {
+    let first = complete_listeners(&runner.run(&listen_spec(port)), port);
+    if exposure(&first) != Exposure::Unread {
+        return (exposure(&first), first);
     }
     runner.sleep(std::time::Duration::from_secs(1));
-    exposure(&parse_listeners(&runner.run(&listen_spec(port)), port))
+    let second = complete_listeners(&runner.run(&listen_spec(port)), port);
+    (exposure(&second), second)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WiderListener {
+    // A listener beyond loopback is the run's Metro pid or in its process group.
+    Metro,
+    // Every listener beyond loopback is proven to be in another process group.
+    OtherProcess,
+    Unattributed,
+}
+
+pub fn wider_listener(
+    runner: &mut dyn Runner,
+    listeners: &Listeners,
+    owner: i32,
+    pgid: i32,
+) -> WiderListener {
+    let Listeners::Seen(seen) = listeners else {
+        return WiderListener::Unattributed;
+    };
+    let mut pids = seen
+        .iter()
+        .filter(|(_, addr)| matches!(addr, BoundAddr::Wildcard | BoundAddr::Other))
+        .map(|(pid, _)| *pid)
+        .collect::<Vec<_>>();
+    pids.sort_unstable();
+    pids.dedup();
+    let mut proven_other = !pids.is_empty();
+    for pid in pids {
+        if pid == owner {
+            return WiderListener::Metro;
+        }
+        match pgid_of(runner, pid) {
+            Some(group) if group == pgid => return WiderListener::Metro,
+            Some(_) => {}
+            None => proven_other = false,
+        }
+    }
+    if proven_other {
+        WiderListener::OtherProcess
+    } else {
+        WiderListener::Unattributed
+    }
 }
 
 // Another process may hold an address-specific listener on the same port (lsof -t then lists two
 // pids). The answer on 127.0.0.1 is still this run's when every listener that can take a loopback
 // connection belongs to the run's process group; that pid is returned. Any other read is no owner.
-pub fn owner_among_listeners(runner: &mut dyn Runner, port: u16, pgid: i32) -> Option<i32> {
-    let Listeners::Seen(seen) = parse_listeners(&runner.run(&listen_spec(port)), port) else {
+// Every read is held to the caller's deadline, so the check as a whole never outlasts it.
+pub fn owner_among_listeners(
+    runner: &mut dyn Runner,
+    port: u16,
+    pgid: i32,
+    deadline_ms: u64,
+) -> Option<i32> {
+    let bounded = |runner: &mut dyn Runner, mut spec: CmdSpec| {
+        let left = deadline_ms.saturating_sub(runner.monotonic_ms()) / 1000;
+        spec.timeout_seconds = spec.timeout_seconds.min(left);
+        (left > 0).then(|| runner.run(&spec))
+    };
+    let Listeners::Seen(seen) = complete_listeners(&bounded(runner, listen_spec(port))?, port)
+    else {
         return None;
     };
     let mut loopback = seen
@@ -367,10 +433,13 @@ pub fn owner_among_listeners(runner: &mut dyn Runner, port: u16, pgid: i32) -> O
     let owner = *loopback.first()?;
     loopback.sort_unstable();
     loopback.dedup();
-    loopback
-        .into_iter()
-        .all(|pid| pgid_of(runner, pid) == Some(pgid))
-        .then_some(owner)
+    for pid in loopback {
+        let output = bounded(runner, pgid_of_spec(pid))?;
+        if !output.ok() || output.stdout.trim().parse::<i32>().ok() != Some(pgid) {
+            return None;
+        }
+    }
+    Some(owner)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -441,8 +510,7 @@ pub fn parse_listeners(output: &CmdOutput, port: u16) -> Listeners {
         Some(1) if output.stdout.trim().is_empty() && output.stderr.trim().is_empty() => {
             return Listeners::Seen(Vec::new())
         }
-        Some(0) if output.stderr.trim().is_empty() => {}
-        Some(0) => return Listeners::Incomplete,
+        Some(0) => {}
         _ => return Listeners::CommandFailed,
     }
     let suffix = format!(":{port}");
@@ -657,31 +725,43 @@ mod bind_tests {
         mock.expect_run("-sTCP:LISTEN", CmdOutput::failed(1, ""));
         mock.expect_run("-sTCP:LISTEN", lsof(&row(1, "*:8081")));
         let before = mock.now_epoch_ms();
-        assert_eq!(listen_exposure(&mut mock, 8081), Exposure::Wider);
+        assert_eq!(listen_exposure(&mut mock, 8081).0, Exposure::Wider);
         assert_eq!(mock.now_epoch_ms() - before, 1_000);
         assert_eq!(mock.remaining(), 0);
 
         let mut mock = MockRunner::new();
         mock.expect_run("-sTCP:LISTEN", lsof(&row(1, "127.0.0.1:8081")));
         let before = mock.now_epoch_ms();
-        assert_eq!(listen_exposure(&mut mock, 8081), Exposure::Loopback);
+        assert_eq!(listen_exposure(&mut mock, 8081).0, Exposure::Loopback);
         assert_eq!(mock.now_epoch_ms(), before);
         assert_eq!(mock.calls.len(), 1);
     }
 
     // Review of issue 1484: lsof exits 0 and warns on stderr when it could not read every open file,
-    // so a loopback row beside that warning proves nothing; the read counts as unread and is retried.
+    // so a loopback row beside that warning proves no loopback-only bind; the exposure read counts as
+    // unread and is retried. The iOS bind observation and doctor still read the rows it printed.
     #[test]
-    fn a_listener_read_that_warns_it_may_be_incomplete_is_unread_and_read_again() {
+    fn a_listener_read_that_warns_it_may_be_incomplete_proves_no_loopback_only_bind() {
         let warned = CmdOutput {
             stderr: "lsof: WARNING: can't stat() fuse.portal file system /run/user/1000/doc\n      Output information may be incomplete.\n".into(),
-            ..lsof(&row(1, "127.0.0.1:8081"))
+            ..lsof(&row(1, "[::1]:8081"))
         };
-        assert_eq!(parse_listeners(&warned, 8081), Listeners::Incomplete);
+        assert_eq!(
+            parse_listeners(&warned, 8081),
+            Listeners::Seen(vec![(1, BoundAddr::V6Loopback)])
+        );
+        assert_eq!(complete_listeners(&warned, 8081), Listeners::Incomplete);
+        let warned = CmdOutput {
+            stdout: lsof(&row(1, "127.0.0.1:8081")).stdout,
+            ..warned
+        };
         let mut mock = MockRunner::new();
         mock.expect_run("-sTCP:LISTEN", warned.clone());
         mock.expect_run("-sTCP:LISTEN", warned);
-        assert_eq!(listen_exposure(&mut mock, 8081), Exposure::Unread);
+        assert_eq!(
+            listen_exposure(&mut mock, 8081),
+            (Exposure::Unread, Listeners::Incomplete)
+        );
         assert_eq!(mock.remaining(), 0);
     }
 
@@ -693,7 +773,8 @@ mod bind_tests {
         let mut mock = MockRunner::new();
         mock.expect_run("-sTCP:LISTEN", lsof(&rows));
         mock.expect_run("pgid= -p 6001", CmdOutput::success("6000\n"));
-        assert_eq!(owner_among_listeners(&mut mock, 8081, 6000), Some(6001));
+        let deadline = mock.monotonic_ms() + 60_000;
+        assert_eq!(owner_among_listeners(&mut mock, 8081, 6000, deadline), Some(6001));
         assert_eq!(mock.remaining(), 0);
 
         let rows = format!("{}{}", row(6001, "127.0.0.1:8081"), row(7001, "*:8081"));
@@ -701,7 +782,43 @@ mod bind_tests {
         mock.expect_run("-sTCP:LISTEN", lsof(&rows));
         mock.expect_run("pgid= -p 6001", CmdOutput::success("6000\n"));
         mock.expect_run("pgid= -p 7001", CmdOutput::success("7000\n"));
-        assert_eq!(owner_among_listeners(&mut mock, 8081, 6000), None);
+        let deadline = mock.monotonic_ms() + 60_000;
+        assert_eq!(owner_among_listeners(&mut mock, 8081, 6000, deadline), None);
+        assert_eq!(mock.remaining(), 0);
+    }
+
+    // Review of issue 1484: the ownership check runs before Metro answers, so each of its reads is
+    // held to the wait's deadline and none starts once it has passed.
+    #[test]
+    fn the_owner_check_among_listeners_never_outlasts_the_wait_deadline() {
+        let rows = format!("{}{}", row(6001, "127.0.0.1:8081"), row(6002, "[::1]:8081"));
+        let mut mock = MockRunner::new();
+        mock.advance_on = Some(("-sTCP:LISTEN".into(), 12_000));
+        mock.expect_run("-sTCP:LISTEN", lsof(&rows));
+        let deadline = mock.monotonic_ms() + 12_500;
+        assert_eq!(owner_among_listeners(&mut mock, 8081, 6000, deadline), None);
+        assert_eq!(mock.remaining(), 0);
+        let limits: Vec<_> = mock.calls.iter().map(|c| c.timeout_seconds).collect();
+        assert_eq!(limits, [12]);
+    }
+
+    // Review of issue 1484: a listener beyond loopback is Metro's only when it is the run's pid or in
+    // its process group; another group's listener is named as such, and an unread group as neither.
+    #[test]
+    fn a_wider_listener_is_attributed_to_metro_only_by_its_pid_or_process_group() {
+        let read = |rows: &str| parse_listeners(&lsof(rows), 8081);
+        let mut mock = MockRunner::new();
+        let own = read(&row(6001, "*:8081"));
+        assert_eq!(wider_listener(&mut mock, &own, 6001, 6000), WiderListener::Metro);
+        assert!(mock.calls.is_empty());
+
+        let other = read(&format!("{}{}", row(6001, "127.0.0.1:8081"), row(7001, "192.168.0.2:8081")));
+        mock.expect_run("pgid= -p 7001", CmdOutput::success("7000\n"));
+        assert_eq!(wider_listener(&mut mock, &other, 6001, 6000), WiderListener::OtherProcess);
+        mock.expect_run("pgid= -p 7001", CmdOutput::success("6000\n"));
+        assert_eq!(wider_listener(&mut mock, &other, 6001, 6000), WiderListener::Metro);
+        mock.expect_run("pgid= -p 7001", CmdOutput::failed(1, ""));
+        assert_eq!(wider_listener(&mut mock, &other, 6001, 6000), WiderListener::Unattributed);
         assert_eq!(mock.remaining(), 0);
     }
 

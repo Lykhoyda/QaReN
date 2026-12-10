@@ -4196,7 +4196,7 @@ A native-side configuration override is not visible in the artifact.
 The iOS Metro wait does not trust how `localhost` resolves. Once the port's
 listener is proven to be in QaReN's Metro group (when another process also listens on the
 port at a specific network address, every listener that can take a loopback connection must
-be in that group), each turn reads the port's
+be in that group, and each read of that check ends by the wait's deadline), each turn reads the port's
 listeners (`lsof -nP -iTCP:<port> -sTCP:LISTEN`) and probes `/status` on
 `127.0.0.1` and `[::1]` without a proxy. A successful probe requires a 2xx
 response with body `packager-status:running`; Metro is ready when `127.0.0.1`
@@ -4227,7 +4227,10 @@ Node DNS result order. Anything less consistent keeps waiting. The run record
 and receipt carry `metro_bind`: `127.0.0.1` when every listener is loopback and one is
 IPv4 loopback; `127.0.0.1 on all interfaces` when a listener is wider, with
 `outcomes.metro_bind_exposure` and the report saying either that the bind did not take
-effect in the dev server or that the dev server opened a listener the bind did not cover;
+effect in the dev server or that the dev server opened a listener the bind did not cover
+when the wider listener is in Metro's process group, and otherwise that the Metro port was
+open beyond loopback through another process's listener or through one QaReN could not
+attribute;
 `127.0.0.1, listeners unread` when the read after the answer could not be taken;
 `127.0.0.1 after restart on all interfaces` after the one restart; `[::1]-only`; or
 `inconclusive` when the deadline passed. After Metro answers on `127.0.0.1`, QaReN reads

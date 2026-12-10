@@ -5972,6 +5972,8 @@ struct AndroidMetro {
     // The reads that prove the port's owner is in Metro's group, by command hint.
     owner: Vec<(&'static str, CmdOutput)>,
     listeners: Vec<CmdOutput>,
+    // Reads that place a listener beyond loopback in a process group, by command hint.
+    wider_owner: Vec<(&'static str, CmdOutput)>,
     dev_button: fn(&mut MockRunner),
 }
 
@@ -5984,6 +5986,7 @@ impl Default for AndroidMetro {
                 ("ps", CmdOutput::success("6000")),
             ],
             listeners: vec![common::listening(&[(6001, "127.0.0.1:8791")])],
+            wider_owner: Vec::new(),
             dev_button: script_android_dev_button_hidden,
         }
     }
@@ -6046,6 +6049,9 @@ fn script_android_after_install_metro(
     mock.expect_run("curl", CmdOutput::success("packager-status:running"));
     for read in metro.listeners {
         mock.expect_run(common::LISTEN_READ, read);
+    }
+    for (hint, read) in metro.wider_owner {
+        mock.expect_run(hint, read);
     }
     if let Some(probe) = probe {
         mock.expect_run("qaren-request-probe", probe);
@@ -14482,7 +14488,8 @@ fn android_metro_listener_reads_that_time_out_do_not_spend_the_launch_budget() {
 }
 
 // Review of issue 1484: another process's listener on a LAN address beside the run's own
-// 127.0.0.1 listener still lets the run prove its Metro and names the port as open more widely.
+// 127.0.0.1 listener still lets the run prove its Metro, keeps the receipt value, and names the
+// port's exposure without blaming Metro's bind.
 #[test]
 fn android_metro_beside_another_process_listening_on_a_lan_address_is_named_wider() {
     let rows = common::listening(&[(6001, "127.0.0.1:8791"), (7001, "192.168.0.2:8791")]);
@@ -14493,13 +14500,17 @@ fn android_metro_beside_another_process_listening_on_a_lan_address_is_named_wide
             ("pgid= -p 6001", CmdOutput::success("6000")),
         ],
         listeners: vec![rows],
+        wider_owner: vec![("pgid= -p 7001", CmdOutput::success("7000"))],
         ..AndroidMetro::default()
     };
     let (_repo, req, _mock, receipt) = android_check_with_metro(metro, true);
 
     let record = RunRecord::load(&req.runs_root, &receipt.run_id).unwrap();
     assert_eq!(record.metro_bind, Some(MetroBind::V4Wide));
-    assert!(exposure_sentence(&receipt).is_some());
+    assert_eq!(
+        exposure_sentence(&receipt).as_deref(),
+        Some("QaReN's Metro port was open beyond loopback during this run through another process's listener.")
+    );
 }
 
 // Issue 1484, R14: Android keeps the project's effective pnpm options, and falls back to the

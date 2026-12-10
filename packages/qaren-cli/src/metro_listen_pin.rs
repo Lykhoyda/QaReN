@@ -44,9 +44,13 @@ const SCRIPT: &str = r#"'use strict';
       if (first !== null && typeof first === 'object') {
         if (!(typeof first.fd === 'number' && first.fd >= 0) && isPort(first.port)) {
           note(first.host);
-          // A copy would drop an inherited or non-enumerable option; Node reads listen options by
-          // property lookup, so the caller's object stays the prototype and only the host is shadowed.
-          args[0] = Object.create(first, { host: { value: '127.0.0.1', enumerable: true, writable: true, configurable: true } });
+          // A copy drops inherited and non-enumerable options, and a derived object hands option
+          // getters the wrong receiver; Node reads listen options by property lookup, so a proxy
+          // answers host and reads every other option from the caller's own object.
+          args[0] = new Proxy(first, {
+            get: (target, key) => (key === 'host' ? '127.0.0.1' : Reflect.get(target, key, target)),
+            has: (target, key) => key === 'host' || Reflect.has(target, key),
+          });
         }
       } else if (isPort(first)) {
         if (typeof args[1] === 'string') { note(args[1]); args[1] = '127.0.0.1'; }

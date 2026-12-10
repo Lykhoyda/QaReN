@@ -496,7 +496,7 @@ fn qarens_own_metro_answers_on_ipv4_loopback() {
                     last = Some(observation);
                 } else {
                     observation.listeners =
-                        metro::parse_listeners(&runner.run(&metro::listen_spec(port)), port);
+                        metro::complete_listeners(&runner.run(&metro::listen_spec(port)), port);
                     let exposure = metro::exposure(&observation.listeners);
                     let listeners = observation.listeners.clone();
                     last = Some(observation);

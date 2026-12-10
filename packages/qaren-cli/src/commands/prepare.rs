@@ -3631,22 +3631,28 @@ fn withdraw_generated_dir(ctx: &mut Ctx, platform: &str) -> Result<(), Failure> 
     Ok(())
 }
 
-fn record_listen_exposure(ctx: &mut Ctx, port: u16) -> u64 {
+fn record_listen_exposure(ctx: &mut Ctx, port: u16, owner: i32, pgid: i32) -> u64 {
     let run_dir = RunRecord::run_dir(&ctx.runs_root, &ctx.record.run_id);
     let started = ctx.runner.monotonic_ms();
-    let seen = metro::listen_exposure(ctx.runner, port);
+    let (seen, listeners) = metro::listen_exposure(ctx.runner, port);
+    let wider = (seen == metro::Exposure::Wider)
+        .then(|| metro::wider_listener(ctx.runner, &listeners, owner, pgid));
     let read_ms = ctx.runner.monotonic_ms().saturating_sub(started);
     ctx.record.metro_bind = Some(match seen {
         metro::Exposure::Loopback => MetroBind::V4,
         metro::Exposure::Wider => MetroBind::V4Wide,
         metro::Exposure::Unread => MetroBind::V4Unread,
     });
-    if seen == metro::Exposure::Wider {
-        let cause = if crate::metro_listen_pin::applied(&run_dir) {
-            "pin-loaded"
-        } else {
-            "pin-not-loaded"
-        };
+    let cause = match wider {
+        None => None,
+        Some(metro::WiderListener::Metro) if crate::metro_listen_pin::applied(&run_dir) => {
+            Some("pin-loaded")
+        }
+        Some(metro::WiderListener::Metro) => Some("pin-not-loaded"),
+        Some(metro::WiderListener::OtherProcess) => Some("other-process"),
+        Some(metro::WiderListener::Unattributed) => Some("unattributed"),
+    };
+    if let Some(cause) = cause {
         ctx.notes.push(("metro_bind_exposure".into(), cause.into()));
     }
     read_ms
@@ -3795,13 +3801,19 @@ fn wait_metro_responding(ctx: &mut Ctx) -> Result<u64, Failure> {
                 ctx.runner,
                 metro_resource.port,
                 metro_resource.spawned.pgid,
+                deadline,
             ),
             _ => None,
         };
         if let Some(owner) = owner {
             if ctx.record.scenario.platform != Platform::Ios {
                 if metro::metro_responding(ctx.runner, metro_resource.port) {
-                    let read_ms = record_listen_exposure(ctx, metro_resource.port);
+                    let read_ms = record_listen_exposure(
+                        ctx,
+                        metro_resource.port,
+                        owner,
+                        metro_resource.spawned.pgid,
+                    );
                     ctx.save()?;
                     ensure_running(ctx.runner, "build")?;
                     return Ok(read_ms);
@@ -3815,7 +3827,12 @@ fn wait_metro_responding(ctx: &mut Ctx) -> Result<u64, Failure> {
                             ctx.record.metro_bind = Some(MetroBind::V4AfterRestart);
                             0
                         } else {
-                            record_listen_exposure(ctx, metro_resource.port)
+                            record_listen_exposure(
+                                ctx,
+                                metro_resource.port,
+                                owner,
+                                metro_resource.spawned.pgid,
+                            )
                         };
                         ctx.save()?;
                         ensure_running(ctx.runner, "build")?;
