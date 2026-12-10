@@ -1320,7 +1320,9 @@ for the team, before it launches the app, within `deadlines.build_seconds`
 rather than the session's start deadline. The signed build is kept per team and
 reused while the Xcode version, the team, the runner's version and IDs are
 unchanged and its provisioning profiles have not expired; otherwise it is
-rebuilt. Immediately before the runner goes onto the phone, QaReN checks again
+rebuilt. One runner build runs at a time on this Mac: a run that finds another
+build under way waits for it within the same deadline, then reuses its result
+when it matches. Immediately before the runner goes onto the phone, QaReN checks again
 that no other driver is using it and reads whether its own runner is already
 installed. At the end it removes only the runner apps it installed
 and reads back that they are gone; a runner that was on the phone before the

@@ -182,6 +182,27 @@ test('the build stage builds once for its team and stamps what the products were
   assert.equal(typeof written.runnerVersion, 'string');
 });
 
+test('the build stage waits for another rebuild of the shared runner, then builds under the lock', async (t) => {
+  clean(t);
+  const lock = join(runnerRoot, 'build', '.rebuild-lock');
+  mkdirSync(lock, { recursive: true });
+  t.after(() => rmSync(lock, { recursive: true, force: true }));
+  const { actions } = harness(t, { builds: [{ code: 0, output: '' }] });
+
+  const build = runner.preparePhysicalRunner(physical);
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  assert.deepEqual(
+    actions(),
+    [],
+    'nothing reads or deletes the products while another run holds the lock',
+  );
+  rmSync(lock, { recursive: true, force: true });
+
+  assert.equal(await build, 'built');
+  assert.deepEqual(actions(), ['-version', 'build-for-testing']);
+  assert.equal(existsSync(lock), false, 'the lock is released after the build');
+});
+
 test('unchanged products with unexpired profiles are reused without a build', async (t) => {
   clean(t);
   harness(t, { builds: [{ code: 0, output: '' }] });

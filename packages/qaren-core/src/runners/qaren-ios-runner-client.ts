@@ -1015,6 +1015,24 @@ export async function preparePhysicalRunner(
     );
   }
   const derivedDataPath = derivedDataPathForRunner(physical);
+  // Every run signed by this team shares its DerivedData, and the simulator rebuild takes the same
+  // lock. Waiting is bounded by the CLI's build deadline; the build that held it is then reused.
+  while (!acquireRunnerRebuildLock()) await cancellableSleep(PHYSICAL_BUILD_LOCK_POLL_MS);
+  try {
+    return await ensureTeamRunner(physical, projectPath, derivedDataPath, now);
+  } finally {
+    releaseRunnerRebuildLock();
+  }
+}
+
+const PHYSICAL_BUILD_LOCK_POLL_MS = 500;
+
+async function ensureTeamRunner(
+  physical: Pick<IosPhysicalTarget, 'teamId' | 'runnerBundleId'>,
+  projectPath: string,
+  derivedDataPath: string,
+  now: () => number,
+): Promise<PhysicalRunnerBuildStatus> {
   const xcode = await readXcodeFingerprint();
   return ensurePhysicalRunnerBuilt({
     project: { projectPath, scheme: QAREN_IOS_RUNNER_SCHEME, derivedDataPath },
