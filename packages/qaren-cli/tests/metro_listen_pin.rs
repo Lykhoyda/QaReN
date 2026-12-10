@@ -149,3 +149,45 @@ fn the_listen_pin_binds_the_metro_port_and_spares_other_listeners() {
     assert_eq!(kept, planted);
     let _ = std::fs::remove_file(root.join("p.sock"));
 }
+
+const OPTION_FORMS: &str = r#"
+'use strict';
+const net = require('net');
+const port = Number(process.argv[1]);
+function once(options) {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.once('error', reject);
+    server.once('listening', () => {
+      const { address } = server.address();
+      server.close((error) => (error ? reject(error) : resolve(address)));
+    });
+    server.listen(options);
+  });
+}
+(async () => {
+  const inherited = await once(Object.create({ port, host: 'localhost' }));
+  const hidden = {};
+  Object.defineProperty(hidden, 'port', { value: port, enumerable: false });
+  const nonEnumerable = await once(hidden);
+  console.log(JSON.stringify({ inherited, nonEnumerable }));
+})().catch((error) => {
+  console.error(error && error.stack ? error.stack : String(error));
+  process.exit(1);
+});
+"#;
+
+// Review of issue 1484: Node reads listen options by property lookup, so a port that is inherited or
+// not enumerable is still the Metro port, and the rewritten call must keep it.
+#[test]
+fn the_listen_pin_keeps_inherited_and_non_enumerable_listen_options() {
+    if !node() {
+        return;
+    }
+    let root = common::temp_dir("qaren-listen-pin-options");
+    let port = free_port();
+    let pin = metro_listen_pin::write(&root, port).expect("pin written");
+    let seen = run_node(OPTION_FORMS, &pin, &[&port.to_string()], &root);
+    assert_eq!(seen["inherited"], "127.0.0.1");
+    assert_eq!(seen["nonEnumerable"], "127.0.0.1");
+}

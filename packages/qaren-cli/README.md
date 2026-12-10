@@ -4194,7 +4194,9 @@ prevents startup.
 A native-side configuration override is not visible in the artifact.
 
 The iOS Metro wait does not trust how `localhost` resolves. Once the port's
-listener is proven to be in QaReN's Metro group, each turn reads the port's
+listener is proven to be in QaReN's Metro group (when another process also listens on the
+port at a specific network address, every listener that can take a loopback connection must
+be in that group), each turn reads the port's
 listeners (`lsof -nP -iTCP:<port> -sTCP:LISTEN`) and probes `/status` on
 `127.0.0.1` and `[::1]` without a proxy. A successful probe requires a 2xx
 response with body `packager-status:running`; Metro is ready when `127.0.0.1`
@@ -4204,9 +4206,9 @@ more looks one second apart, and the listener is unchanged, the Metro is
 `[::1]`-only. The first time an iOS run sees that, QaReN stops its Metro
 through the same process-group stop that cleanup uses, then starts it once more
 without `--localhost`, with IPv4-first Node options and the runtime-version preload only
-(not the listen pin) and with `REACT_NATIVE_PACKAGER_HOSTNAME=127.0.0.1`. That restart is
-reached only when the listen pin did not load, which is usually a script that drops
-`NODE_OPTIONS`. The restarted Metro listens on all network interfaces for that run. It logs to
+(not the listen pin) and with `REACT_NATIVE_PACKAGER_HOSTNAME=127.0.0.1`. With the listen
+pin in place a first Metro should not be `[::1]`-only; QaReN does not prove why one is, and
+one possible cause is a script that drops `NODE_OPTIONS`, so the pin never loads. The restarted Metro listens on all network interfaces for that run. It logs to
 `logs/metro-restart.log`; the first log is kept. Once the replacement process
 spawns, the receipt's `outcomes.metro_bind_recovery` and the report say
 "Metro was restarted once on all network interfaces during this run", even if
@@ -4229,8 +4231,9 @@ effect in the dev server or that the dev server opened a listener the bind did n
 `127.0.0.1, listeners unread` when the read after the answer could not be taken;
 `127.0.0.1 after restart on all interfaces` after the one restart; `[::1]-only`; or
 `inconclusive` when the deadline passed. After Metro answers on `127.0.0.1`, QaReN reads
-the port's listeners once more, and once again one second later if that read is empty or
-fails. The value survives Metro's cleanup and `status` prints it. An older `qaren` beside
+the port's listeners once more, and once again one second later if that read is empty,
+fails, or exits with a warning that its listing may be incomplete. Those reads do not count
+against the launch budget that follows. The value survives Metro's cleanup and `status` prints it. An older `qaren` beside
 this one cannot read a run record that uses `127.0.0.1 on all interfaces` or
 `127.0.0.1, listeners unread`. Android `expo start` uses the same listener read and never
 restarts.

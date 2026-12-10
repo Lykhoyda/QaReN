@@ -165,8 +165,11 @@ fn free_port(runner: &mut dyn Runner) -> Result<u16, String> {
     Err(last)
 }
 
-fn on_ipv4_loopback(listeners: &Listeners, owner: i32) -> bool {
-    matches!(listeners, Listeners::Seen(seen) if seen.contains(&(owner, BoundAddr::V4Loopback)))
+// The pin's one bind: this run's listener on 127.0.0.1 and no other row, not even [::1].
+fn only_on_ipv4_loopback(listeners: &Listeners, owner: i32) -> bool {
+    matches!(listeners, Listeners::Seen(seen)
+        if seen.contains(&(owner, BoundAddr::V4Loopback))
+            && seen.iter().all(|(_, addr)| *addr == BoundAddr::V4Loopback))
 }
 
 fn answered(seen: &BindObservation) -> bool {
@@ -497,15 +500,19 @@ fn qarens_own_metro_answers_on_ipv4_loopback() {
                     let exposure = metro::exposure(&observation.listeners);
                     let listeners = observation.listeners.clone();
                     last = Some(observation);
-                    if exposure == Exposure::Wider {
+                    // A [::1] row beside 127.0.0.1 is loopback, but not the pin's one bind.
+                    if exposure == Exposure::Wider
+                        || (exposure == Exposure::Loopback
+                            && !only_on_ipv4_loopback(&listeners, owner))
+                    {
                         break Seen::NotLoopback;
                     }
                     match class {
-                        // Green needs this run's listener itself on 127.0.0.1 and nothing wider
-                        // than loopback, not only an answer there.
+                        // Green needs this run's listener itself on 127.0.0.1 and every listener
+                        // there, not only an answer there.
                         BindClass::V4
                             if exposure == Exposure::Loopback
-                                && on_ipv4_loopback(&listeners, owner) =>
+                                && only_on_ipv4_loopback(&listeners, owner) =>
                         {
                             break Seen::V4
                         }
@@ -582,7 +589,7 @@ fn qarens_own_metro_answers_on_ipv4_loopback() {
             "METRO_SMOKE_IPV6_ONLY: QaReN's Metro, started as an {shape_name} run starts it, answered on [::1]:{port} and never on 127.0.0.1:{port}, which QaReN and the dev client use; {observed}; next: an iOS run with this Node, Expo CLI and Metro configuration, on a Mac whose localhost resolves to ::1 first, would restart its Metro once on all interfaces; check in this order: (1) the start: start_spec and node_options in packages/qaren-cli/src/adapters/metro.rs must pass --dns-result-order=ipv4first and the listen pin three ways, and the pin in packages/qaren-cli/src/metro_listen_pin.rs must rewrite the listen; (2) the Metro configuration of the fixture this job installed: a metro.config.js, or a file it loads, that calls dns.setDefaultResultOrder overrides that option; (3) if neither changed, compare this job's Versions step with the last green run on develop (Node, the runner image) and the fixture's lockfile history"
         ))),
         Seen::NotLoopback => ("not-loopback", Some(format!(
-            "METRO_SMOKE_NOT_LOOPBACK: QaReN's {shape_name} Metro start is not loopback-only (command: {command}); {observed}; next: start_spec in packages/qaren-cli/src/adapters/metro.rs must pass the listen pin written by packages/qaren-cli/src/metro_listen_pin.rs (and --localhost for iOS), and the pin must bind every listen on the port to 127.0.0.1; {upstream}"
+            "METRO_SMOKE_NOT_LOOPBACK: QaReN's {shape_name} Metro start does not listen on 127.0.0.1 alone (command: {command}); {observed}; next: start_spec in packages/qaren-cli/src/adapters/metro.rs must pass the listen pin written by packages/qaren-cli/src/metro_listen_pin.rs (and --localhost for iOS), and the pin must bind every listen on the port to 127.0.0.1; {upstream}"
         ))),
         Seen::PinNotApplied => ("unpinned", Some(format!(
             "METRO_SMOKE_PIN_NOT_APPLIED: QaReN's {shape_name} Metro listened on 127.0.0.1 only but the listen pin left no marker in runs/{RUN_ID}, so it did not rewrite the listen (command: {command}); {observed}; next: check that the dev server received NODE_OPTIONS with the pin (pnpm workspace nodeOptions, a script that drops NODE_OPTIONS) and that packages/qaren-cli/src/metro_listen_pin.rs writes its marker; {upstream}"

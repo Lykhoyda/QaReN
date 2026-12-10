@@ -3631,9 +3631,11 @@ fn withdraw_generated_dir(ctx: &mut Ctx, platform: &str) -> Result<(), Failure> 
     Ok(())
 }
 
-fn record_listen_exposure(ctx: &mut Ctx, port: u16) {
+fn record_listen_exposure(ctx: &mut Ctx, port: u16) -> u64 {
     let run_dir = RunRecord::run_dir(&ctx.runs_root, &ctx.record.run_id);
+    let started = ctx.runner.monotonic_ms();
     let seen = metro::listen_exposure(ctx.runner, port);
+    let read_ms = ctx.runner.monotonic_ms().saturating_sub(started);
     ctx.record.metro_bind = Some(match seen {
         metro::Exposure::Loopback => MetroBind::V4,
         metro::Exposure::Wider => MetroBind::V4Wide,
@@ -3647,6 +3649,7 @@ fn record_listen_exposure(ctx: &mut Ctx, port: u16) {
         };
         ctx.notes.push(("metro_bind_exposure".into(), cause.into()));
     }
+    read_ms
 }
 
 fn spawn_metro_only(ctx: &mut Ctx, listen: metro::Listen) -> Result<(), Failure> {
@@ -3759,7 +3762,9 @@ fn spawn_metro_only(ctx: &mut Ctx, listen: metro::Listen) -> Result<(), Failure>
     Ok(())
 }
 
-fn wait_metro_responding(ctx: &mut Ctx) -> Result<(), Failure> {
+// Ok holds the milliseconds the listener read after the answer took; the caller adds them to the
+// launch budget, because that read is a diagnosis and must not shorten the launch.
+fn wait_metro_responding(ctx: &mut Ctx) -> Result<u64, Failure> {
     let deadline = ctx.runner.monotonic_ms() + ctx.record.scenario.deadlines.build_seconds * 1000;
     let mut restarted = false;
     loop {
@@ -3786,29 +3791,35 @@ fn wait_metro_responding(ctx: &mut Ctx) -> Result<(), Failure> {
             {
                 Some(pid)
             }
+            metro::PortOwners::Multiple => metro::owner_among_listeners(
+                ctx.runner,
+                metro_resource.port,
+                metro_resource.spawned.pgid,
+            ),
             _ => None,
         };
         if let Some(owner) = owner {
             if ctx.record.scenario.platform != Platform::Ios {
                 if metro::metro_responding(ctx.runner, metro_resource.port) {
-                    record_listen_exposure(ctx, metro_resource.port);
+                    let read_ms = record_listen_exposure(ctx, metro_resource.port);
                     ctx.save()?;
                     ensure_running(ctx.runner, "build")?;
-                    return Ok(());
+                    return Ok(read_ms);
                 }
             } else {
                 let (seen, class) =
                     metro::observe_bind(ctx.runner, metro_resource.port, Some(owner));
                 match class {
                     metro::BindClass::V4 => {
-                        if restarted {
+                        let read_ms = if restarted {
                             ctx.record.metro_bind = Some(MetroBind::V4AfterRestart);
+                            0
                         } else {
-                            record_listen_exposure(ctx, metro_resource.port);
-                        }
+                            record_listen_exposure(ctx, metro_resource.port)
+                        };
                         ctx.save()?;
                         ensure_running(ctx.runner, "build")?;
-                        return Ok(());
+                        return Ok(read_ms);
                     }
                     metro::BindClass::V6Only if !restarted => {
                         restart_metro_on_all_interfaces(ctx, &metro_resource, &seen.listeners)?;
@@ -4100,7 +4111,7 @@ pub(crate) fn run_reuse_path(ctx: &mut Ctx, plan: &BuildPlan, t: u64) -> Result<
         };
         spawn_metro_only(ctx, listen)?;
     }
-    wait_metro_responding(ctx)?;
+    let deadline = deadline + wait_metro_responding(ctx)?;
     let t = ctx.mark("metro_ready", t);
 
     enter_substage(ctx, Some("dev_client_manifest"));

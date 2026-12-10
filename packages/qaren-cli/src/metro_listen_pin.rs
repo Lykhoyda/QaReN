@@ -44,7 +44,9 @@ const SCRIPT: &str = r#"'use strict';
       if (first !== null && typeof first === 'object') {
         if (!(typeof first.fd === 'number' && first.fd >= 0) && isPort(first.port)) {
           note(first.host);
-          args[0] = Object.assign({}, first, { host: '127.0.0.1' });
+          // A copy would drop an inherited or non-enumerable option; Node reads listen options by
+          // property lookup, so the caller's object stays the prototype and only the host is shadowed.
+          args[0] = Object.create(first, { host: { value: '127.0.0.1', enumerable: true, writable: true, configurable: true } });
         }
       } else if (isPort(first)) {
         if (typeof args[1] === 'string') { note(args[1]); args[1] = '127.0.0.1'; }
