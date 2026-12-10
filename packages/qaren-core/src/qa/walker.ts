@@ -1972,8 +1972,12 @@ async function walkBlockScoped(
       // A scroll step's momentum outlives the step and its block; the next targeted dispatch settles first.
       if (item.kind === 'scroll') sequence.momentum = true;
       const result = await scoped(() => send(context));
-      if (result.ok || !(result.executed === false || result.mutation === 'none'))
-        sequence.sends = (sequence.sends ?? 0) + context.authorizations;
+      // The runner's attestation comes first: the act adapter reports a refusal thrown at the runner's
+      // input edge as a possible mutation, though the context recorded that no input was sent.
+      const unsent =
+        context.refusedBeforeMutation ||
+        (!result.ok && (result.executed === false || result.mutation === 'none'));
+      if (!unsent) sequence.sends = (sequence.sends ?? 0) + context.authorizations;
       sendsCounted = true;
       // A front stop reported while this action was still bound goes to the item's recovery.
       if (frontOp?.frontStopped) context.invalidate(context.authorizations === 0);

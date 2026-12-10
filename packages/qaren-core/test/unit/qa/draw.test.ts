@@ -12,6 +12,7 @@ import { blankCrop, drawPixelChange, type PixelCrop } from '../../../dist/qa/tap
 import { DRAW_DRAG_MS, drawCliArgs } from '../../../dist/handlers/device-interact.js';
 import { replayBlock, runPlan, walkBlock } from '../../../dist/qa/walker.js';
 import type { WalkerDeps } from '../../../dist/qa/walker.js';
+import type { QaDispatchContext } from '../../../dist/domain/qa-dispatch.js';
 import { RunInputs, withInputs } from '../../../dist/qa/inputs.js';
 import { ObservedPrivacy } from '../../../dist/qa/privacy.js';
 
@@ -501,7 +502,9 @@ function walker(
     inks?: boolean;
     press?: { ok: boolean; proven: boolean };
     fill?: Awaited<ReturnType<WalkerDeps['fill']>>;
-    draw?: Awaited<ReturnType<NonNullable<WalkerDeps['draw']>>>;
+    draw?:
+      | Awaited<ReturnType<NonNullable<WalkerDeps['draw']>>>
+      | ((context: QaDispatchContext) => Awaited<ReturnType<NonNullable<WalkerDeps['draw']>>>);
   } = {},
 ) {
   const actions: string[] = [];
@@ -533,7 +536,9 @@ function walker(
       context.authorize();
       drawn++;
       actions.push(`draw ${segment.x1},${segment.y1} ${segment.x2},${segment.y2}`);
-      return options.draw ?? { ok: true, proven: false };
+      return typeof options.draw === 'function'
+        ? options.draw(context)
+        : (options.draw ?? { ok: true, proven: false });
     },
     async comparisonScreenshot() {
       return png(
@@ -587,14 +592,33 @@ test('walker: a pad that never inks refuses DRAW_NOT_REGISTERED and Continue is 
 });
 
 test('walker: a refused Sign says its line sent only when a stroke reached or may have reached the app', async () => {
-  const refusedLineSent = async (draw: Awaited<ReturnType<NonNullable<WalkerDeps['draw']>>>) => {
+  const refusedLineSent = async (draw: NonNullable<Parameters<typeof walker>[0]>['draw']) => {
     const w = walker({ draw });
     const report = await runPlan(parsePlan(SIGN_THEN_CONTINUE).blocks!, w.deps);
     assert.equal(report.verdict, 'REFUSED', JSON.stringify(report.failure));
     assert.equal(w.actions.filter((a) => a.startsWith('draw')).length, 1);
-    return (report as { refusedLineSent?: true }).refusedLineSent;
+    return {
+      sent: (report as { refusedLineSent?: true }).refusedLineSent,
+      seen: report.failure?.seen,
+    };
   };
-  // The runner's front guard blocked the first stroke and attests no input reached the app.
+  // The Android runner's front guard refuses at its input edge and attests no input reached the app;
+  // the act adapter wraps that thrown refusal as a possible mutation.
+  const guarded = await refusedLineSent((context) => {
+    try {
+      context.refuseFrontEdge('none');
+    } catch (error) {
+      return {
+        ok: false,
+        proven: false,
+        mutation: 'possible',
+        error: `${(error as { code: string }).code}: another view came in front`,
+      };
+    }
+  });
+  assert.equal(guarded.sent, undefined);
+  assert.match(String(guarded.seen), /nothing was sent/);
+  // A handler that reports the blocked stroke as executing nothing.
   const blocked = await refusedLineSent({
     ok: false,
     proven: false,
@@ -602,14 +626,14 @@ test('walker: a refused Sign says its line sent only when a stroke reached or ma
     mutation: 'none',
     error: 'FRONT_CHANGED: another view came in front',
   });
-  assert.equal(blocked, undefined);
+  assert.equal(blocked.sent, undefined);
   const possible = await refusedLineSent({
     ok: false,
     proven: false,
     mutation: 'possible',
     error: 'the stroke may have been sent',
   });
-  assert.equal(possible, true);
+  assert.equal(possible.sent, true);
 });
 
 async function withPrivateInput<T>(deps: WalkerDeps, run: () => Promise<T>): Promise<T> {
