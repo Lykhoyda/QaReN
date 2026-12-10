@@ -8,7 +8,7 @@ import {
   strokePlan,
 } from '../domain/stroke-path.js';
 import type { Target } from './plan.js';
-import { KEYBOARD_EDGE_INSET, bindSurface } from './resolve.js';
+import { KEYBOARD_EDGE_INSET, bindSurface, surfaceLabels } from './resolve.js';
 import {
   type Element,
   type Screen,
@@ -150,6 +150,17 @@ const unitsPerPoint = (screen: Screen): number =>
 
 const intersects = (a: Box, b: Box): boolean =>
   a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+
+const visiblePart = (frame: Rect, root: Box): Box => {
+  const x = Math.max(frame.x, root.x);
+  const y = Math.max(frame.y, root.y);
+  return {
+    x,
+    y,
+    width: Math.max(0, Math.min(frame.x + frame.width, root.x + root.width) - x),
+    height: Math.max(0, Math.min(frame.y + frame.height, root.y + root.height) - y),
+  };
+};
 
 const pad = (r: Rect, by: number): Box => ({
   x: r.x - by,
@@ -357,7 +368,9 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
   let { surface, frame } = bound;
   const scale = unitsPerPoint(observation.screen);
   const blockers = drawBlockers(observation.screen, surface, frame, others, port.platform);
-  const box = inkBox(frame, blockers, scale);
+  // A pad partly scrolled off the screen keeps its whole frame; strokes go only to the part shown.
+  const root = applicationFrame(observation.screen);
+  const box = inkBox(root ? visiblePart(frame, root) : frame, blockers, scale);
   const refuse = (
     code: DrawRefusalCode | string,
     message: string,
@@ -421,7 +434,13 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
         surfaceChanged = true;
         break;
       }
-      const now = drawBlockers(observation.screen, surface, frame, others, port.platform);
+      const now = drawBlockers(
+        observation.screen,
+        surface,
+        frame,
+        surfaceLabels(observation.screen, port.target, surface),
+        port.platform,
+      );
       if (remainingCrossesBlocker(segments.slice(i), now))
         return refuse('DRAW_SURFACE_CHANGED', DRAW_MESSAGES.blockerOnPath, sent, 'blocker-on-path');
     }

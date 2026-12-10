@@ -196,6 +196,29 @@ test('the keyboard rising over the remaining strokes stops with blocker-on-path'
   assert.equal(f.sent.length, 3);
 });
 
+test('a same-label prompt moving onto the remaining strokes stops with blocker-on-path', async () => {
+  // Each read is a fresh capture with new element objects, so the prompt is found again by its
+  // label; its frame is not part of the pad's state, so only the blocker check sees it move.
+  const moved = prompt({ rect: { ...PROMPT, y: 390 } });
+  const f = fake((read) =>
+    read < 3 ? signatureScreen() : capture([pad(), moved, continueButton]),
+  );
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind === 'refuse' && result.code, 'DRAW_SURFACE_CHANGED');
+  assert.equal(result.kind === 'refuse' && result.subreason, 'blocker-on-path');
+  assert.equal(f.sent.length, 2);
+});
+
+test('a pad partly above the screen draws only in its visible part', async () => {
+  const above = { x: 21, y: -300, width: 360, height: 600 };
+  const f = fake([capture([pad(above)])], { pixels: ink() });
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind, 'pass', JSON.stringify(result.kind === 'refuse' && result.code));
+  assert.equal(f.sent.length, 8);
+  for (const s of f.sent)
+    for (const y of [s.y1, s.y2]) assert.ok(y > 0 && y < 300, JSON.stringify(s));
+});
+
 test('a Clear button appearing in the pad after the first ink stops sending and passes', async () => {
   const clear = node(
     { x: 300, y: 345, width: 70, height: 40 },

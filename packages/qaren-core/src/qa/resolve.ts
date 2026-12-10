@@ -2941,16 +2941,29 @@ function labelOver(other: Element, surface: Element): boolean {
   );
 }
 
+function drawNamed(screen: Screen, target: Target): { quoted: string; named: Element[] } {
+  const quoted = target.quoted ?? target.phrase;
+  const named = exactIdentities(screen, { ...target, quoted }, 'draw')
+    .map(({ element }) => element)
+    .filter((e) => !e.offscreen);
+  return { quoted, named };
+}
+
+// The other native elements carrying the surface's quote on a later read of the same screen. Each
+// read builds new element objects, so the binding read's list never matches them.
+export function surfaceLabels(screen: Screen, target: Target, surface: Element): Element[] {
+  return drawNamed(screen, target).named.filter(
+    (e) => e !== surface && !e.ref.startsWith('react:'),
+  );
+}
+
 // One native candidate binds. Among several, the surface is the one that strictly contains every
 // other candidate's frame, where each other is either its native descendant or a label drawn over
 // it. A surface that only contains labels it does not own must not fill the app's frame, so a
 // same-label backdrop never wins over the pad it covers. React-only twins never bind: the runner
 // draws by native frame.
 export function bindSurface(screen: Screen, target: Target): SurfaceBinding {
-  const quoted = target.quoted ?? target.phrase;
-  const named = exactIdentities(screen, { ...target, quoted }, 'draw')
-    .map(({ element }) => element)
-    .filter((e) => !e.offscreen);
+  const { quoted, named } = drawNamed(screen, target);
   const native = named.filter((e) => !e.ref.startsWith('react:'));
   const finite = (e: Element): Rect | undefined => {
     const frame = elementFrame(e);
