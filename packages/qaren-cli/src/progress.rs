@@ -280,6 +280,7 @@ mod tests {
             covered_by: None,
             inconclusive_presses: None,
             press_outcome_unknown: None,
+            taps: None,
         }
     }
 

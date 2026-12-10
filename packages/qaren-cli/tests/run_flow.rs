@@ -5248,6 +5248,62 @@ fn a_preflight_keyboard_refusal_renders_only_the_cli_copy_for_its_code() {
     assert_eq!(mock.remaining(), 0);
 }
 
+const DOUBLE_TAP_ANDROID_MESSAGE: &str = "Double tap is available on iOS only; nothing was sent.";
+
+#[test]
+fn an_android_double_tap_refuses_at_preflight_before_any_device_preparation() {
+    let (repo, app) = app_repo();
+    let mut mock = android_mock();
+    script_keyboard_preflight(
+        &mut mock,
+        &[],
+        keyboard_preflight_refusal("DOUBLE_TAP_UNSUPPORTED", DOUBLE_TAP_ANDROID_MESSAGE),
+    );
+    let receipt = run(&mut mock, &android_request(&repo, &app));
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(failure.phase, "preflight");
+    assert_eq!(failure.code, FailureCode::CoreRefused);
+    assert_eq!(
+        failure.detail,
+        format!("DOUBLE_TAP_UNSUPPORTED: {DOUBLE_TAP_ANDROID_MESSAGE}")
+    );
+    assert_eq!(
+        failure.next_action,
+        "Double tap runs on iOS only. On Android, remove the Double tap line or run the plan on an iOS simulator."
+    );
+    assert_eq!(receipt.run_id, "none");
+    assert_eq!(mock.remaining(), 0);
+    assert_eq!(mock.calls.len(), 3);
+    assert!(!repo.join(".locks").exists());
+    assert!(!repo.join("runs").exists());
+}
+
+#[test]
+fn a_double_tap_preflight_reply_counts_only_on_android_with_its_fixed_copy() {
+    for (platform, message) in [
+        (Platform::Ios, DOUBLE_TAP_ANDROID_MESSAGE),
+        (Platform::Android, "synthetic-private-prose"),
+    ] {
+        let (repo, app) = app_repo();
+        let (req, mut mock) = if platform == Platform::Android {
+            (android_request(&repo, &app), android_mock())
+        } else {
+            (request(&repo, &app, 30), MockRunner::new())
+        };
+        script_keyboard_preflight(
+            &mut mock,
+            &[],
+            keyboard_preflight_refusal("DOUBLE_TAP_UNSUPPORTED", message),
+        );
+        let receipt = run(&mut mock, &req);
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(failure.code, FailureCode::JevUnreachable, "{:?}", failure);
+        assert!(!receipt.to_json().contains("synthetic-private-prose"));
+        assert_eq!(mock.remaining(), 0);
+    }
+}
+
 const KEYBOARD_HIDE_IOS_MESSAGE: &str =
     "Hide the keyboard is not available on iOS; nothing was sent.";
 const KEYBOARD_HIDE_IOS_NEXT: &str =

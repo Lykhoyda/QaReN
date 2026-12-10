@@ -474,7 +474,10 @@ export function buildRunIOSArgs(
     case 'press':
     case 'tap': {
       const ref = positionals[0] && pinnedElementRef(positionals[0]);
-      const strict = cliArgs.includes(REQUIRE_LIVE_HIT_FLAG) ? { requireLiveHit: true } : {};
+      const strict = {
+        ...(cliArgs.includes(REQUIRE_LIVE_HIT_FLAG) ? { requireLiveHit: true } : {}),
+        ...(cliArgs.includes('--double-tap') ? { doubleTap: true } : {}),
+      };
       if (ref && ref.startsWith('@')) {
         const center = isRefMapFresh() ? refCenter(ref) : null;
         if (!center) {

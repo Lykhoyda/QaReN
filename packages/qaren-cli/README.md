@@ -881,6 +881,40 @@ says that only a plan step answers that alert. A Scroll until line does not
 count such a target as found either. Recovery never taps a button of that
 alert, so a Wait never answers it; tap one of its buttons in the plan first.
 
+### Double tap
+
+`Double tap "<target>"` (also `Double-tap`, `Doubletap` and `Double tap on the`)
+is a press: the target is resolved, checked for a live hit and proven the same way
+as for `Tap`, and the line is one ledger row. The difference is the gesture. The
+iOS runner sends two ordinary taps back to back in one command: QaReN reads no
+screen and does not settle between them, and settles once after the pair.
+XCTest's own double-tap gesture is not used, because a React Native control
+receives it as one press. XCTest still takes about a third of a second on a
+simulator to send the second tap, so by then the app has usually drawn the
+first tap's result. The step therefore catches a control that acts on two
+separate taps, for example `Double tap "Save"` followed by `✓ "Saved: 1"` on a
+save button that should ignore a repeat. It does not reproduce two taps landing
+within one frame, so a guard that fails only when both taps arrive before the
+next render still passes. A control that recognizes a double tap only when the
+taps fall closer together may treat the pair as two single taps.
+
+A Double tap line passes only on the runner's read-back that it sent two taps;
+the row then reads `2 taps sent back to back` and the ledger row carries
+`taps: 2`, and the receipt's `ledger.double_taps` lists the line. A changed
+screen never stands in for that read-back, because one tap on a guarded control
+looks the same as two. Without it the line refuses (exit 4) and is never sent
+again, so a double tap is never repeated and never becomes a single tap:
+
+| Code | When | Taps sent |
+|---|---|---|
+| `DOUBLE_TAP_UNSUPPORTED` | an Android plan holds the line (refused at preflight, before any device work); the target is a keyboard key or has no coordinates | none |
+| `RN_FAST_RUNNER_STALE` | the iOS runner does not report capability `DOUBLE_TAP_V1` | none |
+| `DOUBLE_TAP_UNCONFIRMED` | the runner's reply did not confirm both taps | one or two may have landed |
+
+A passed block saves the line as `doubleTapOn` with the target's stored identity
+and replays it as a double tap. A stored `tapOn` under a Double tap line, or a
+`doubleTapOn` under any other line, is an invalid block and is walked again.
+
 ### Hide the keyboard on Android
 
 The plan line `Hide the keyboard` is matched exactly; no other wording and no

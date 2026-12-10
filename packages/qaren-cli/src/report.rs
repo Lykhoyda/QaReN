@@ -80,6 +80,9 @@ pub struct LedgerSummary {
     // Plain scrolls that passed with no visible change; not proof the content ended.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub no_visible_change_scrolls: Vec<u64>,
+    // Lines whose Double tap the runner confirmed as two taps sent back to back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub double_taps: Vec<u64>,
     // One entry per permission opt-in recovery declined.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub declined_opt_ins: Vec<DeclinedOptInLine>,
@@ -284,6 +287,14 @@ pub fn summarize(ledger: &Ledger) -> LedgerSummary {
             .filter(|row| row.outcome == "pass" && row.scroll_detail.is_some())
             .map(|row| row.line)
             .collect(),
+        double_taps: ledger
+            .steps
+            .iter()
+            .filter(|row| row.taps.is_some())
+            .map(|row| row.line)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect(),
         react_coverage_gaps: ledger
             .steps
             .iter()
@@ -487,8 +498,12 @@ fn row_line_with(row: &Row, prose: &dyn Fn(&str) -> String) -> String {
             )
         })
         .unwrap_or_default();
+    let taps = row
+        .taps
+        .map(|count| format!("; {count} taps sent back to back"))
+        .unwrap_or_default();
     format!(
-        "- {mark} line {}{text}{retry}{reason}{kept}{method}{coverage}{reconnect}{target}{inconclusive}{unknown}\n",
+        "- {mark} line {}{text}{retry}{reason}{kept}{method}{coverage}{reconnect}{target}{inconclusive}{unknown}{taps}\n",
         row.line
     )
 }
@@ -2934,6 +2949,39 @@ mod tests {
         assert!(render(&press_guard_input(&one)).starts_with(
             "# QaReN check: FAIL · 1 press sent after an inconclusive live check · outcome unknown for 1 press command\n"
         ));
+    }
+
+    #[test]
+    fn a_double_tap_row_keeps_only_the_two_tap_read_back() {
+        let ledger = press_guard_ledger(
+            "PASS",
+            serde_json::json!([
+                {"block": "qa", "operationId": 1, "line": 1, "attempt": 1, "kind": "step",
+                    "resolvedBy": "exact", "t": 0, "outcome": "pass",
+                    "text": "1. Double tap \"save\"", "taps": 2},
+                {"block": "qa", "operationId": 2, "line": 2, "attempt": 1, "kind": "step",
+                    "resolvedBy": "exact", "t": 0, "outcome": "pass",
+                    "text": "2. Tap \"go\"", "taps": 3},
+                {"block": "qa", "operationId": 3, "line": 3, "attempt": 1, "kind": "step",
+                    "resolvedBy": "exact", "t": 0, "outcome": "pass",
+                    "text": "3. Tap \"next\"", "taps": "two"}
+            ]),
+        );
+        assert_eq!(ledger.steps[0].taps, Some(2));
+        assert_eq!(ledger.steps[1].taps, None);
+        assert_eq!(ledger.steps[2].taps, None);
+        let summary = summarize(&ledger);
+        assert_eq!(summary.double_taps, vec![1]);
+        assert_eq!(
+            serde_json::to_value(&summary).unwrap()["double_taps"],
+            serde_json::json!([1])
+        );
+        let report = render(&press_guard_input(&ledger));
+        assert!(
+            report.contains("- ✓ line 1: 1. Double tap \"save\"; 2 taps sent back to back\n"),
+            "{report}"
+        );
+        assert!(report.contains("- ✓ line 2: 2. Tap \"go\"\n"), "{report}");
     }
 
     #[test]

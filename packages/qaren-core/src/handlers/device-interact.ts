@@ -63,6 +63,7 @@ import {
   reactCoverage,
 } from '../qa/acquisition-coverage.js';
 import type { NativeObservation } from '../qa/capture.js';
+import { DOUBLE_TAP_ANDROID_REFUSAL, DOUBLE_TAP_UNSUPPORTED } from '../domain/double-tap.js';
 import {
   getCachedSignature,
   getKeyboardTop,
@@ -1030,6 +1031,13 @@ export function createDevicePressHandler(
         'INVALID_ARGUMENT',
       );
     }
+    // Only the iOS runner sends both taps in one command; elsewhere the flag would become one tap.
+    if (args.doubleTap && getActiveSession()?.platform !== 'ios')
+      return failResult(
+        `${DOUBLE_TAP_UNSUPPORTED}: ${DOUBLE_TAP_ANDROID_REFUSAL}`,
+        DOUBLE_TAP_UNSUPPORTED,
+        { dispatched: false, mutation: 'none' },
+      );
     const target = hasRef ? (args.ref!.startsWith('@') ? args.ref! : `@${args.ref!}`) : undefined;
     const flags: string[] = [];
     if (args.doubleTap) flags.push('--double-tap');
