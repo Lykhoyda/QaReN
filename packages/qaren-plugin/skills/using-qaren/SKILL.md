@@ -19,6 +19,8 @@ For iOS, `check` and `pr` use the one booted simulator. If none or several are b
 
 To test the release build already installed on an iOS simulator or Android emulator, run `qaren check --installed-app --plan-file <plan-path> --json`, adding `--platform android` for an emulator with a universal release APK. Quote each action target by `testID` or exact visible label and write checks as quoted `✓` literals. Plan every app screen on the path, including sign-in if needed. Follow [Test an installed release build](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#test-an-installed-release-build) for the native evidence and privacy limits.
 
+When a journey must keep the app's in-memory state across two plans on iOS, such as two users signing in one after the other, run the second plan with `qaren check --continue-from <first-run-id> --plan-file <plan-path> --json`. Export every `QAREN_INPUT_<NAME>` the first run used, with the same values. A `CONTINUATION_UNPROVEN` refusal names why the kept app could not be proven; add `--relaunch-if-unproven` only when the user accepts a fresh launch. Follow [Continue a check on the kept app](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#continue-a-check-on-the-kept-app).
+
 Report the receipt's `result` and `run_id`. When `result` is not `pass`, quote `failure.code` and `failure.next_action` verbatim if present; never retry a refusal by editing the plan to dodge it.
 
 Follow `recovery_next_rung` and honor `recovery_unavailable_rungs`. Obtain the

@@ -1087,6 +1087,74 @@ text under `non_development_app_installed`, whether or not the run then
 succeeds. A missing file, a directory of that name, or a failed or timed-out
 lookup gives no notice. `--installed-app` and `qaren prepare` skip the lookup.
 
+### Continue a check on the kept app
+
+```sh
+qaren check --plan-file <first.md>
+qaren check --continue-from <run-id> --plan-file <second.md>
+```
+
+A plain `qaren check` relaunches the app, which ends any state held only in
+memory. Use `--continue-from <run-id>` when a journey spans two plans on one
+app session, for example two users signing in one after the other. The second
+check walks on the app process the first check left running. It starts on that
+app's current screen, and the app keeps running the JavaScript it loaded in the
+first check.
+
+Every iOS `qaren check` records the app process it walked on in its `run.json`
+before teardown. That record holds the simulator, app id, Metro port, app
+folder and source commit, the process id with its start time, and the names of
+any runtime inputs. It never holds input values. A cancelled check records
+nothing.
+
+Before it changes anything on the simulator, a continued check proves the
+recorded process is still the one running. If the proof fails, the check refuses
+with `CONTINUATION_UNPROVEN` (exit 4), and `failure.detail` names the reason:
+
+| Reason | What differs |
+| --- | --- |
+| `no_app_record` | The source run is missing, unreadable, or recorded no app process. |
+| `source_not_finished` | The source run is still running. |
+| `app_identity_unknown` | QaReN could not read the process start time, then or now. |
+| `other_device`, `other_app`, `other_metro_port`, `other_app_root` | This check targets something else than the source run. |
+| `source_changed` | The commit, lockfile or working tree differs from the source run. |
+| `app_not_running` | The app is not running. |
+| `app_process_changed` | Another process runs the app, for example after a crash or relaunch. |
+| `build_changed` | The installed app differs from this check's build, or a native build is needed. |
+
+When the proof holds, QaReN skips the install, keeps the dev-menu settings, and
+starts Metro on the recorded port. It brings the running app to the front
+without relaunching it. The session opens without bringing the test runner to
+the front, so the app is never sent to the background. QaReN rebuilds its own
+in-app helpers and clears the network data it captured in the first check. If
+the app's inspector does not reach the new Metro, admission refuses with its
+usual code and does not relaunch the app. A different process at the first
+screen refuses with `CONTINUATION_UNPROVEN` (`app_process_changed`). A process
+change later in the walk refuses at that line with `APP_PROCESS_CHANGED`.
+
+`--relaunch-if-unproven` covers only the proof before launch. With it, a failed
+proof launches the app as a plain check would, and the walk's verdict stands.
+It never covers a process change found after QaReN chose to continue.
+
+Values the first check typed can still be on screen. Export every runtime input
+the source run declared, as `QAREN_INPUT_<NAME>` with the same value, even when
+the second plan does not use it. A missing name refuses with
+`CONTINUATION_INPUTS_MISSING` (exit 4) before any device work, with or without
+`--relaunch-if-unproven`. The second check masks those values as declared
+inputs and withholds media as the source run's input tier requires.
+
+The receipt and `run.json` carry `continuation`, which `qaren status` shows:
+`from_run`, `state` (`continued`, `lost` or `relaunched`), and, when one
+applies, `reason` and `lost_at_line`. A continued check prints one line saying
+it started on the kept app.
+
+| Case | Result |
+| --- | --- |
+| `--continue-from` on a verb other than `check`, or with `--platform android`, `--fresh-install`, `--restart-device` or `--installed-app` | Usage error (exit 2) |
+| `--relaunch-if-unproven` without `--continue-from` | Usage error (exit 2) |
+| `--device` names another simulator than the source run's | `CONTINUATION_UNPROVEN` (`other_device`) |
+| No `--device` | The source run's simulator |
+
 ### Record a check
 
 `qaren check` records no video by default. Once a check reaches the walk, its
