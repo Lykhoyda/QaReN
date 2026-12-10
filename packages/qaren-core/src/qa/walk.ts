@@ -1109,7 +1109,7 @@ export async function openSession(
     log(`login block ${request.loginBlock} is missing or unreadable; a login wall fails the step`);
 
   const captureReact = createQaReactCapture(cdp);
-  // QaReN's own runner, asked when a step failed before it sent anything.
+  // QaReN's own runner, asked when a step failed before it sent anything, or lost a read after it sent.
   const runnerRecovery = createRunnerRecovery({
     appProcess: () =>
       platform === 'ios'

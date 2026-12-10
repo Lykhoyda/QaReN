@@ -2880,10 +2880,26 @@ fn an_unreadable_candidate_after_the_walk_is_a_verify_refusal_whatever_the_walk_
         } else {
             assert_eq!(failure.code, FailureCode::CandidateUnavailable, "{label}");
             assert_eq!(failure.phase, "verify", "{label}");
+            let unreadable = "the candidate could not be read (git reports not a repository, or the path is missing); nothing is known to have changed";
+            // Only the passed walk ran steps, so only its refusal says how far it got.
             assert_eq!(
                 failure.detail.as_str(),
-                "the candidate could not be read (git reports not a repository, or the path is missing); nothing is known to have changed"
+                if label == "pass" {
+                    format!("{unreadable}. Before this refusal the walk passed 2 steps, the last at line 2; the app may no longer be in the state the plan started from.")
+                } else {
+                    unreadable.to_string()
+                },
+                "{label}"
             );
+            // The walk itself refused no line, so the progress names none.
+            let progress = serde_json::to_value(failure).unwrap()["progress"].clone();
+            if label == "pass" {
+                assert_eq!(progress["steps_passed"], 2);
+                assert!(progress.get("refused_line").is_none(), "{progress}");
+                assert_eq!(progress["refused_line_sent"], false);
+            } else {
+                assert!(progress.is_null(), "{label}: {progress}");
+            }
             assert_eq!(
                 failure.next_action.as_str(),
                 "check that the candidate's volume or path is available again, then re-run; QaReN does not recreate or move the candidate"
@@ -16296,6 +16312,129 @@ fn unverified_selection_receipts_keep_evidence_guidance_and_ordered_recovery() {
         assert!(!receipt.to_json().contains("CANARY"));
         assert_eq!(mock.remaining(), 0);
     }
+}
+
+#[test]
+fn a_refusal_after_steps_ran_says_how_far_the_walk_got() {
+    let sentence = "Before this refusal the walk passed 2 steps, the last at line 2, and line 3 had already sent its action to the app; the app may no longer be in the state the plan started from.";
+    for (sent, passed) in [(true, true), (false, true), (true, false), (false, false)] {
+        let (repo, app) = app_repo();
+        let mut mock = MockRunner::new();
+        let steps = if passed {
+            serde_json::json!([
+                {"block":"plan","line":1,"attempt":1,"kind":"step","resolvedBy":"exact","t":10,"outcome":"pass","text":"Open settings"},
+                {"block":"plan","line":2,"attempt":1,"kind":"step","resolvedBy":"exact","t":20,"outcome":"retry","text":"Choose language"},
+                {"block":"plan","line":2,"attempt":2,"kind":"step","resolvedBy":"exact","t":30,"outcome":"pass","text":"Choose language"},
+                {"block":"@interruption","line":1,"attempt":1,"kind":"step","resolvedBy":"exact","t":34,"outcome":"pass","text":"Close"},
+                {"block":"plan","line":3,"attempt":1,"kind":"step","resolvedBy":"exact","t":40,"outcome":"fail","text":"Native capture is unavailable.","reason":"NATIVE_CAPTURE_UNAVAILABLE"}
+            ])
+        } else {
+            serde_json::json!([
+                {"block":"plan","line":3,"attempt":1,"kind":"step","resolvedBy":"exact","t":40,"outcome":"fail","text":"Native capture is unavailable.","reason":"NATIVE_CAPTURE_UNAVAILABLE"}
+            ])
+        };
+        let mut ledger = serde_json::json!({
+            "verdict":"REFUSED", "code":"NATIVE_CAPTURE_UNAVAILABLE",
+            "message":"Native capture is unavailable.",
+            "path":"walk", "blocks":[{"key":"native-capture","outcome":"fail","source":"discovered"}],
+            "steps":steps, "jev":{"calls":0,"medianMs":0}, "llmTurns":0,"escapes":0,"recoveries":0,
+            "failure":{"step":3,"seen":"Native capture is unavailable."}
+        });
+        if sent {
+            ledger["refusedLineSent"] = serde_json::json!(true);
+        }
+        script_recipe_walk(&mut mock, &repo, &ledger.to_string(), 4);
+        let receipt = run(&mut mock, &request(&repo, &app, 30));
+        assert_eq!(receipt.result, ReceiptResult::Refused);
+        let failure = receipt.failure.as_ref().unwrap();
+        let progress = serde_json::to_value(failure).unwrap()["progress"].clone();
+        let report = std::fs::read_to_string(&receipt.artifacts["report"]).unwrap();
+        let durable: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&receipt.artifacts["ledger"]).unwrap())
+                .unwrap();
+        assert_eq!(
+            durable.get("refusedLineSent").is_some(),
+            sent,
+            "{sent} {passed}"
+        );
+        if !sent && !passed {
+            // Nothing ran on the app: no progress, and the detail keeps its words.
+            assert!(progress.is_null(), "{progress}");
+            assert_eq!(
+                failure.detail.as_str(),
+                "NATIVE_CAPTURE_UNAVAILABLE: Native capture is unavailable."
+            );
+            assert!(!report.contains("Before this refusal"), "{report}");
+            assert_eq!(mock.remaining(), 0);
+            continue;
+        }
+        assert_eq!(progress["refused_line"], 3);
+        assert_eq!(progress["refused_line_sent"], sent);
+        assert_eq!(progress["steps_passed"], if passed { 2 } else { 0 });
+        let expected = match (sent, passed) {
+            (true, true) => sentence.to_string(),
+            (false, true) => "Before this refusal the walk passed 2 steps, the last at line 2; the app may no longer be in the state the plan started from.".to_string(),
+            _ => "Before this refusal line 3 had already sent its action to the app; the app may no longer be in the state the plan started from.".to_string(),
+        };
+        assert_eq!(
+            failure.detail.as_str(),
+            format!("NATIVE_CAPTURE_UNAVAILABLE: Native capture is unavailable. {expected}")
+        );
+        assert!(report.contains(&format!("\n{expected}\n")), "{report}");
+        assert_eq!(mock.remaining(), 0);
+    }
+}
+
+#[test]
+fn a_cancelled_run_without_block_results_still_says_how_far_the_walk_got() {
+    // A cancellation result carries the streamed rows but no block results.
+    let (repo, app) = app_repo();
+    let mut mock = MockRunner::new();
+    let ledger = serde_json::json!({
+        "verdict":"REFUSED", "code":"RUN_CANCELLED", "message":"cancelled",
+        "steps":[
+            {"block":"plan","line":1,"attempt":1,"kind":"step","resolvedBy":"exact","t":10,"outcome":"pass","text":"Open settings"},
+            {"block":"plan","line":2,"attempt":1,"kind":"step","resolvedBy":"exact","t":20,"outcome":"pass","text":"Choose language"},
+            {"block":"@interruption","line":3,"attempt":1,"kind":"step","resolvedBy":"exact","t":30,"outcome":"pass","text":"Close"}
+        ]
+    });
+    script_recipe_walk(&mut mock, &repo, &ledger.to_string(), 4);
+    let receipt = run(&mut mock, &request(&repo, &app, 30));
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    let failure = receipt.failure.as_ref().unwrap();
+    let progress = serde_json::to_value(failure).unwrap()["progress"].clone();
+    assert_eq!(progress["steps_passed"], 2, "{progress}");
+    assert_eq!(progress["last_passed_line"], 2, "{progress}");
+    assert!(
+        failure
+            .detail
+            .as_str()
+            .contains("Before this refusal the walk passed 2 steps, the last at line 2"),
+        "{}",
+        failure.detail.as_str()
+    );
+    assert_eq!(mock.remaining(), 0);
+
+    // The run's login block is left out by name, like an interruption; a refused block's result
+    // carries the refusal's own key, never the plan block's.
+    let mut nested: qaren::core::Ledger = serde_json::from_value(serde_json::json!({
+        "verdict":"REFUSED", "path":"walk",
+        "blocks":[{"key":"native-capture","outcome":"fail","source":"discovered"}],
+        "steps":[
+            {"block":"plan","line":4,"attempt":1,"kind":"step","resolvedBy":"exact","t":10,"outcome":"pass","text":"Open settings"},
+            {"block":"sign-in","line":1,"attempt":1,"kind":"step","resolvedBy":"exact","t":20,"outcome":"pass","text":"Sign in"},
+            {"block":"sign-in","line":2,"attempt":1,"kind":"step","resolvedBy":"exact","t":30,"outcome":"pass","text":"Continue"}
+        ],
+        "jev":{"calls":0,"medianMs":0}, "llmTurns":0, "escapes":0, "recoveries":0
+    }))
+    .unwrap();
+    assert_eq!(nested.walk_progress().unwrap().steps_passed, 3);
+    nested.login_block = Some("sign-in".into());
+    let progress = nested.walk_progress().unwrap();
+    assert_eq!(
+        (progress.steps_passed, progress.last_passed_line),
+        (1, Some(4))
+    );
 }
 
 #[test]

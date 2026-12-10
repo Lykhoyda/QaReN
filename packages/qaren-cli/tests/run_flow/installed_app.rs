@@ -513,7 +513,7 @@ fn installed_app_fails_when_the_installed_javascript_changes_during_the_walk() {
             assert_eq!(failure.code, FailureCode::CandidateUnavailable);
             assert_eq!(
                 failure.detail.as_str(),
-                "the installed app could not be read after the walk"
+                "the installed app could not be read after the walk. Before this refusal the walk passed 2 steps, the last at line 2; the app may no longer be in the state the plan started from."
             );
             assert_eq!(
                 failure.next_action.as_str(),

@@ -241,6 +241,8 @@ export interface RefusedLedger extends Omit<Ledger, 'verdict'> {
   verdict: 'REFUSED';
   code: string;
   message: string;
+  // The refused plan line had already sent an action to the app, so its state may have changed.
+  refusedLineSent?: true;
 }
 
 export type WalkResult = Ledger | RefusedLedger;

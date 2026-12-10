@@ -367,6 +367,7 @@ fn evidence_documents_and_reports_still_withhold_opaque_output() {
     let ledger = qaren::core::Ledger {
         admission: None,
         press_evidence: None,
+        refused_line_sent: false,
         play_protect: None,
         verdict: "FAIL".into(),
         video_publication: None,
@@ -381,6 +382,7 @@ fn evidence_documents_and_reports_still_withhold_opaque_output() {
         continuity_events_dropped: None,
         path: "walk".into(),
         blocks: Vec::new(),
+        login_block: None,
         blocks_written: None,
         steps: Vec::new(),
         jev: Default::default(),

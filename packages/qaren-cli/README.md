@@ -2616,6 +2616,15 @@ and exit code, and applies the same repeat matching described below.
 `screen`, the last-observed text in the ledger's `failure.seen`, and the suggestion use the
 newest admitted observation, including captures taken during step recovery;
 the failed judgment's reason retains its original screen evidence.
+A refused walk that passed a step, or whose refused line had already sent an
+action to the app (the ledger's `refusedLineSent`), says how far it got: the
+receipt's `failure.progress` carries `steps_passed` (distinct passed lines of the
+plan's own blocks; a login block's or an interruption dismissal's rows do not
+count), `last_passed_line`, `refused_line` (absent when the walk refused no line,
+as for a refusal after the walk) and `refused_line_sent`, and the same
+sentence ends `failure.detail` and follows the step in `report.md`'s Failure
+section, saying that the app may no longer be in the state the plan started
+from. A refusal before anything ran on the app carries neither.
 An original `TARGET_AMBIGUOUS` code is preserved, but the displayed subreason
 and suggestion describe ambiguity only when the newest observation still has
 multiple on-screen native matches for that target.
@@ -3496,8 +3505,19 @@ after a restart or after a failed start, or on iOS read before a restart and
 differing from the last capture, is `APP_PROCESS_CHANGED` rather than
 runner-down, and a failed start records no `runner-recovery` event; on Android,
 a restart whose app process could not be read is counted as an interruption. A
-step that has sent anything is never sent again: a runner that dies after a
-dispatch keeps the existing outcome. Paths that return
+step that has sent anything is never sent again. When a read after that send
+fails with `NATIVE_CAPTURE_UNAVAILABLE`, for example because the runner is down
+or reports itself wedged after a main-thread timeout during a settle read, the
+plan's own walk asks the same port once for that step, at the read: a restart
+beside the same app process reads the screen again and the step goes on from
+that read, with no `retry` row, because nothing starts again; the restart's time
+counts against the step's own allowance, and `core.log` notes the restart. A runner that
+answers, stays down or is already over the limit leaves the read's
+`NATIVE_CAPTURE_UNAVAILABLE` refusal standing, a second lost read in the same
+step is not asked again, and a different or missing app process is
+`APP_PROCESS_CHANGED`. A `Hide the keyboard` read after its send is asked the
+same way; when the runner does not come back, the line keeps its uncertain
+outcome. Press-guard reads keep their refusal. Paths that return
 without the step catch—pre-dispatch refusals from an iOS live-hit probe that
 reported `unavailable`, a Wait poll cut off by its deadline after the first read,
 and a nested interruption or dev-overlay recovery that fails before authorization—

@@ -708,6 +708,9 @@ pub fn render(input: &ReportInput<'_>) -> String {
             failure.step,
             prose(&failure.seen)
         ));
+        if let Some(progress) = input.ledger.walk_progress() {
+            out.push_str(&format!("\n{}\n", progress.sentence()));
+        }
         if let Some(receipt) = input
             .ledger
             .steps

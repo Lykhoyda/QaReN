@@ -233,6 +233,9 @@ pub struct Ledger {
     pub admission: Option<AdmissionFacts>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub press_evidence: Option<PressEvidence>,
+    // A refusal whose plan line had already sent an action to the app: its state may have changed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refused_line_sent: bool,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -285,6 +288,10 @@ pub struct Ledger {
     pub continuity_events_dropped: Option<u32>,
     pub path: String,
     pub blocks: Vec<BlockResult>,
+    // The run's configured login block, set by the run and never read from or written to a ledger
+    // file, so a refusal's progress can tell a login replay's rows from the plan's.
+    #[serde(skip)]
+    pub login_block: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocks_written: Option<Vec<String>>,
     pub steps: Vec<Row>,
@@ -1299,7 +1306,84 @@ fn passive_continuity<'de, D: serde::Deserializer<'de>>(
     Ok(passive(d)?.unwrap_or_default())
 }
 
+// How far a refused walk got: fixed words and numbers only, never the app's or the plan's text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WalkProgress {
+    pub steps_passed: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_passed_line: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused_line: Option<u64>,
+    pub refused_line_sent: bool,
+}
+
+impl WalkProgress {
+    pub fn sentence(&self) -> String {
+        let changed = "the app may no longer be in the state the plan started from.";
+        let sent = self
+            .refused_line
+            .filter(|_| self.refused_line_sent)
+            .map(|line| format!("line {line} had already sent its action to the app"));
+        let passed = self.last_passed_line.map(|last| {
+            format!(
+                "the walk passed {}, the last at line {last}",
+                steps(self.steps_passed)
+            )
+        });
+        let clauses: Vec<String> = [passed, sent].into_iter().flatten().collect();
+        format!("Before this refusal {}; {changed}", clauses.join(", and "))
+    }
+}
+
+fn steps(count: u64) -> String {
+    if count == 1 {
+        "1 step".to_string()
+    } else {
+        format!("{count} steps")
+    }
+}
+
 impl Ledger {
+    // Only a refusal says how far the walk got: a failed step's own row already names where it stopped.
+    // Only the plan's own rows count. A login replay's rows carry the run's login block key and an
+    // interruption dismissal's an '@' key, each with line numbers that are not the plan's. Block
+    // results cannot name the plan's blocks: a refused block's result and row carry the refusal's
+    // own key, and a cancelled or CLI-synthesized refusal has no block results at all.
+    pub fn walk_progress(&self) -> Option<WalkProgress> {
+        if self.verdict != "REFUSED" {
+            return None;
+        }
+        let plan_block =
+            |key: &str| !key.starts_with('@') && self.login_block.as_deref() != Some(key);
+        let mut passed: Vec<(&str, u64)> = Vec::new();
+        let mut last_passed_line = None;
+        for row in self
+            .steps
+            .iter()
+            .filter(|row| row.line != 0 && row.outcome == "pass" && plan_block(&row.block))
+        {
+            last_passed_line = Some(row.line);
+            if !passed.contains(&(row.block.as_str(), row.line)) {
+                passed.push((row.block.as_str(), row.line));
+            }
+        }
+        let refused_line = self
+            .failure
+            .as_ref()
+            .map(|failure| failure.step)
+            .filter(|line| *line != 0);
+        let refused_line_sent = self.refused_line_sent && refused_line.is_some();
+        if passed.is_empty() && !refused_line_sent {
+            return None;
+        }
+        Some(WalkProgress {
+            steps_passed: passed.len() as u64,
+            last_passed_line,
+            refused_line,
+            refused_line_sent,
+        })
+    }
+
     pub fn first_counted(&self) -> Option<&ContinuityEvent> {
         let first = self
             .continuity_events
@@ -3212,6 +3296,7 @@ fn refusal_ledger(result: &Value, rows: &[Row], seen: &str) -> Result<Ledger, St
         "failure",
         "blocksWritten",
         "pressEvidence",
+        "refusedLineSent",
         "playProtect",
         "admission",
     ] {
@@ -3297,6 +3382,7 @@ pub fn synthesized_ledger(rows: &[Row], verdict: &str, seen: &str) -> Ledger {
     Ledger {
         admission: None,
         press_evidence: None,
+        refused_line_sent: false,
         play_protect: None,
         verdict: verdict.to_string(),
         video_publication: None,
@@ -3311,6 +3397,7 @@ pub fn synthesized_ledger(rows: &[Row], verdict: &str, seen: &str) -> Ledger {
         continuity_events_dropped: None,
         path: "walk".to_string(),
         blocks: Vec::new(),
+        login_block: None,
         blocks_written: None,
         failure: Some(synthesized_failure(&steps, seen)),
         steps,

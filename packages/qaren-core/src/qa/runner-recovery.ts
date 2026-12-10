@@ -1,8 +1,8 @@
 import { isAbort } from '../domain/cancellation.js';
 
-// QaReN's own device runner, asked on a step that failed before it sent anything.
-// alive: it answers (or answers as another driver's, which is not QaReN's to restart), so the step's
-// own failure stands. relaunched: it was down and one bounded
+// QaReN's own device runner, asked on a step that failed before it sent anything, or that lost a
+// screen read after it sent. alive: it answers (or answers as another driver's, which is not QaReN's
+// to restart), so the step's own failure stands. relaunched: it was down and one bounded
 // attach-only start brought it back beside the same app process. down: it is still not answering.
 // app-changed: the app's process is gone or is a different one, so there is no state to return to.
 export type RunnerRecovery = 'alive' | 'relaunched' | 'down' | 'app-changed';

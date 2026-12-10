@@ -149,8 +149,9 @@ export function postAdmissionSnapshots<A>(
     },
     events: () => events.slice().sort((a, b) => a.atMs - b.atMs),
     dropped: () => dropped,
-    // QaReN restarted its own runner between steps. The same app process on both sides is proof and is not
-    // counted; a different one is the app's interruption; without both reads the next snapshot decides.
+    // QaReN restarted its own runner, before a step sent or at a read after it sent. The same app
+    // process on both sides is proof and is not counted; a different one is the app's interruption;
+    // without both reads the next snapshot decides.
     runnerRelaunched(fromPid: number | undefined, toPid: number | undefined, atMs = Date.now()) {
       const proven = fromPid !== undefined && toPid !== undefined;
       const event = record({
