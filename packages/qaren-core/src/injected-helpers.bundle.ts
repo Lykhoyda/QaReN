@@ -798,6 +798,9 @@ export const INJECTED_HELPERS = `
       var values = [];
       for (var ki = 0; ki < keys.length; ki++) values.push(qaData(props, keys[ki]));
       values.push(qaData(qaData(props, 'accessibilityState'), 'disabled', true));
+      if (isHostFiber(fiber) && HOST_KIND_LOOKUP[qaHostType(fiber)] === 'textinput') {
+        values.push(oneTimeCodeHint(fiber));
+      }
       var placeholder = qaData(props, 'placeholder');
       if (isHostFiber(fiber) && placeholder != null && typeof placeholder !== 'string') {
         values = values.concat(imageSourcePlaceholderFacts(fiber, props) || [null]);
@@ -1606,7 +1609,10 @@ export const INJECTED_HELPERS = `
         if ((privateCapture ? HOST_KIND_LOOKUP[qaHostType(fiber)] : hostKind(fiber)) === 'textinput'
           && (props.editable == null || props.editable === true)
           && (props.readOnly == null || props.readOnly === false)
-          && (props['aria-readonly'] == null || props['aria-readonly'] === false)) host.capabilities.fill = true;
+          && (props['aria-readonly'] == null || props['aria-readonly'] === false)) {
+          host.capabilities.fill = true;
+          if (oneTimeCodeHint(fiber)) host.oneTimeCode = true;
+        }
         // An unreadable zIndex (a registered style id, say) leaves this host without an order: the core
         // cannot rank it among its siblings, so a hit its subtree could take stays unresolved.
         var touchKnown = false;
@@ -3899,6 +3905,16 @@ export const INJECTED_HELPERS = `
       len: observed.length, exp: expected.length, prefix: prefix, suffix: suffix,
       caseEq: observed.toLowerCase() === expected.toLowerCase()
     };
+  }
+
+  function oneTimeCodeHint(fiber) {
+    var props = qaData(fiber, 'memoizedProps');
+    function readHint(key) {
+      try { return qaData(props, key); } catch (_) { return undefined; }
+    }
+    var autoComplete = readHint('autoComplete');
+    return readHint('textContentType') === 'oneTimeCode' ||
+      autoComplete === 'one-time-code' || autoComplete === 'sms-otp';
   }
 
   function readInputValue(testID, options) {

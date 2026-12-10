@@ -1511,3 +1511,36 @@ test('AI-796 A1 actual Android handler will not substitute coordinates for an ex
   assert.equal(sends.filter((send) => send !== 'snapshot').length, 1);
   assert.ok(sends.includes('tap'));
 });
+
+for (const proven of [false, true]) {
+  test(`the last focus proof precedes authorization of a focused QA type: proven ${proven}`, async () => {
+    const order: string[] = [];
+    const context = new QaDispatchContext(30_000, () => 10);
+    const sends = runner(() => {
+      order.push(`send ${context.authorizations}`);
+      return { ok: true, data: { typed: true } };
+    });
+    const result = await runIOS({
+      command: 'type',
+      bundleId: 'qa.app',
+      text: 'x',
+      focused: true,
+      qaContext: context,
+      _focusedProof: async () => {
+        order.push(`proof ${context.authorizations}`);
+        return proven;
+      },
+    });
+    if (proven) {
+      assert.deepEqual(order, ['proof 0', 'send 1']);
+      assert.deepEqual(sends, ['type']);
+    } else {
+      assert.deepEqual(order, ['proof 0']);
+      assert.deepEqual(sends, []);
+      assert.equal(context.authorizations, 0);
+      const envelope = JSON.parse(result.content[0].text);
+      assert.equal(envelope.code, 'NO_TEXT_INPUT_TARGET');
+      assert.equal(envelope.meta.mutation, 'none');
+    }
+  });
+}

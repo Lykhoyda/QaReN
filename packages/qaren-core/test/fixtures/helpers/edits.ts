@@ -28,7 +28,42 @@ export const DECLARED_EDITS: EditList = {
     { name: 'hostKind' },
   ],
   replacements: [
-    { from: '__HELPERS_VERSION__ = 107;', to: '__HELPERS_VERSION__ = 108;', count: 1 },
+    { from: '__HELPERS_VERSION__ = 107;', to: '__HELPERS_VERSION__ = 109;', count: 1 },
+    // The typography facts and host evidence carry a closed one-time-code hint.
+    {
+      from: "      values.push(qaData(qaData(props, 'accessibilityState'), 'disabled', true));\n",
+      to:
+        "      values.push(qaData(qaData(props, 'accessibilityState'), 'disabled', true));\n" +
+        "      if (isHostFiber(fiber) && HOST_KIND_LOOKUP[qaHostType(fiber)] === 'textinput') {\n" +
+        '        values.push(oneTimeCodeHint(fiber));\n' +
+        '      }\n',
+      count: 1,
+    },
+    {
+      from: "          && (props['aria-readonly'] == null || props['aria-readonly'] === false)) host.capabilities.fill = true;\n",
+      to:
+        "          && (props['aria-readonly'] == null || props['aria-readonly'] === false)) {\n" +
+        '          host.capabilities.fill = true;\n' +
+        '          if (oneTimeCodeHint(fiber)) host.oneTimeCode = true;\n' +
+        '        }\n',
+      count: 1,
+    },
+    {
+      from: '  function readInputValue(testID, options) {\n',
+      to:
+        '  function oneTimeCodeHint(fiber) {\n' +
+        "    var props = qaData(fiber, 'memoizedProps');\n" +
+        '    function readHint(key) {\n' +
+        '      try { return qaData(props, key); } catch (_) { return undefined; }\n' +
+        '    }\n' +
+        "    var autoComplete = readHint('autoComplete');\n" +
+        "    return readHint('textContentType') === 'oneTimeCode' ||\n" +
+        "      autoComplete === 'one-time-code' || autoComplete === 'sms-otp';\n" +
+        '  }\n' +
+        '\n' +
+        '  function readInputValue(testID, options) {\n',
+      count: 1,
+    },
   ],
   insertion: {
     after: '  if (globalThis.__QAREN) delete globalThis.__QAREN;\n',

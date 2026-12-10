@@ -5,6 +5,7 @@ import { HELPERS_VERSION } from '../../../dist/injected-helpers.js';
 import { buildFiber, createSandbox, INJECTED_HELPERS } from '../helpers/inject-harness.js';
 import { captureQaReact } from '../../../dist/qa/react-capture.js';
 import { captureScreen } from '../../../dist/qa/capture.js';
+import { validateReactHostEvidence } from '../../../dist/qa/screen.js';
 import { decideScreen } from '../../../dist/qa/resolve.js';
 import { inputValues, ObservedPrivacy } from '../../../dist/qa/privacy.js';
 import { parsePlan } from '../../../dist/qa/plan.js';
@@ -1655,4 +1656,60 @@ test('the producer never executes TextInput text, default, secure or value props
         );
     }
   }
+});
+
+for (const hint of [
+  { textContentType: 'oneTimeCode' },
+  { autoComplete: 'sms-otp' },
+  { autoComplete: 'one-time-code' },
+  { autoComplete: 'off', maxLength: 6 },
+]) {
+  test(`AI-765 private capture projects a closed host marker for ${JSON.stringify(hint)}`, async () => {
+    const { sandbox } = setup(
+      { testID: 'code', value: 'ai765-private-sentinel', onChangeText() {}, ...hint },
+      'AndroidTextInput',
+    );
+    const observation = await captureQaReact({
+      isConnected: true,
+      async withPrivateHelperWorld(run) {
+        return run(async (expression) => vm.runInContext(expression, sandbox));
+      },
+    });
+    const hosts = validateReactHostEvidence(observation.hostEvidence)?.hosts;
+    assert.ok(hosts);
+    const [host] = hosts.filter((entry) => entry.testID === 'code');
+    assert.ok(host);
+    assert.equal(host.oneTimeCode, hint.autoComplete === 'off' ? undefined : true);
+    assert.doesNotMatch(
+      JSON.stringify(observation),
+      /ai765-private-sentinel|autoComplete|textContentType/,
+    );
+  });
+}
+
+test('AI-765 host admission rejects malformed OTP markers', () => {
+  const host = { testID: 'code', role: null, roleSource: 'none', capabilities: { fill: true } };
+  for (const oneTimeCode of [false, 'true', 1, null]) {
+    assert.equal(
+      validateReactHostEvidence({ hosts: [{ ...host, oneTimeCode }], complete: true }),
+      undefined,
+    );
+  }
+});
+
+test('AI-765 an unreadable OTP hint is not evaluated and leaves capture admitted', async () => {
+  const props = { testID: 'code', value: 'ai765-private-sentinel', onChangeText() {} };
+  let reads = 0;
+  Object.defineProperty(props, 'autoComplete', {
+    get() {
+      reads++;
+      throw new Error('marker-getter-sentinel');
+    },
+  });
+  const { api } = setup(props, 'AndroidTextInput');
+  const result = api.beginQaCapture(false);
+  assert.equal(result.state, 'ready');
+  assertNoInputs(result, 'ai765-private-sentinel', 'marker-getter-sentinel');
+  assert.equal(reads, 0);
+  assert.equal(JSON.parse(result.tree).hostEvidence.hosts[0].oneTimeCode, undefined);
 });
