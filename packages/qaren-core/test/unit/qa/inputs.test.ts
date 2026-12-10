@@ -706,4 +706,48 @@ test('inherited inputs travel only in their exact shape', () => {
     /runtime inputs are invalid/,
     'a name this plan fills is its own input, never an inherited one',
   );
+  assert.throws(
+    () =>
+      parsePrivateRequest(
+        runtimeLine(
+          source,
+          { SLOT_A: 'own-slot-value' },
+          {
+            continued: { pid: 41 },
+            inheritedInputs: [{ name: 'SLOT_A', value: 'other-value', sensitivity: 'secret' }],
+          },
+        ),
+      ),
+    /runtime inputs are invalid/,
+    'a kept secret tier must carry the value this plan fills',
+  );
+});
+
+// The earlier run held a name as SECRET; this plan declares the same name TEST-PII. The secret tier stays.
+test('an inherited secret tier on a name this plan fills keeps that input secret', () => {
+  const plan = '1. Fill "email" with input USER_EMAIL (test-pii)\n';
+  const own = parsePrivateRequest(
+    runtimeLine(plan, { USER_EMAIL: 'first.user@example.test' }, {}),
+  ).inputs;
+  assert.deepEqual(own.nonSecretNames(), ['USER_EMAIL']);
+  assert.equal(own.hasStrictInputs, false);
+  const kept = parsePrivateRequest(
+    runtimeLine(
+      plan,
+      { USER_EMAIL: 'first.user@example.test' },
+      {
+        continued: { pid: 41 },
+        inheritedInputs: [
+          { name: 'USER_EMAIL', value: 'first.user@example.test', sensitivity: 'secret' },
+        ],
+      },
+    ),
+  ).inputs;
+  assert.deepEqual(
+    kept.nonSecretNames(),
+    ['USER_EMAIL'],
+    'saved-block hashes keep the plan declaration',
+  );
+  assert.equal(kept.hasStrictInputs, true);
+  assert.throws(() => kept.assertHashSafe('first.user@example.test'), InputPrivacyRefusal);
 });
