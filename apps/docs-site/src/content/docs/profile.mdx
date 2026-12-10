@@ -46,7 +46,11 @@ Two separate answers follow:
 2. **Yes to the tours.** A tour is an ordinary [plan](../plans/) that walks one journey so
    QaReN learns the route. It presses only controls that navigate. Where a screen blocks
    the route, such as an opt-in, the tour leaves it with the option that changes the
-   least, and discover names that press beside the tour. QaReN presses only what a tour
+   least, and discover names that press beside the tour. A tour starts on the screen your
+   app opens on once one-time screens such as onboarding are done, so a saved tour keeps
+   passing on a device that has run the app before. Those one-time screens get one tour
+   of their own, which runs only while the device still shows them; your agent asks which
+   screen the app opens on now before the first run. QaReN presses only what a tour
    plan names, and you see every tour before the first run. `qaren` saves a tour that
    passes; your agent never writes the plan book itself.
 
