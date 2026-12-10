@@ -360,6 +360,33 @@ test('a child the pad does not show is no proof; a shown one appearing late stil
   assert.equal(shown.sent.length, 8);
 });
 
+test('a pad scroll view shrinking over a hint that stays mounted is no proof', async () => {
+  // The pad's own scroll view shrinks from y 335-395 to y 335-360, hiding the hint at x 25-43,
+  // y 370-385, which the runner then reports not hittable. The pad, the ink box and the pixels stay.
+  const inner = (height: number): ProjectedNode => ({
+    type: 'ScrollView',
+    rect: { ...PAD, height },
+    depth: 3,
+    parentIndex: 2,
+  });
+  const hint = (hittable: boolean): ProjectedNode => ({
+    type: 'StaticText',
+    label: 'Draw here',
+    rect: { x: 25, y: 370, width: 18, height: 15 },
+    hittable,
+    depth: 4,
+    parentIndex: 3,
+  });
+  const screen = (shrunk: boolean) =>
+    capture([pad(), inner(shrunk ? 25 : 60), hint(!shrunk), prompt(), continueButton]);
+  for (const from of [3, 9]) {
+    const f = fake((read) => screen(read >= from));
+    const result = await runDrawLine(f.port);
+    assert.equal(result.kind === 'refuse' && result.code, 'DRAW_NOT_REGISTERED', `read ${from}`);
+    assert.equal(f.sent.length, 8);
+  }
+});
+
 test('a same-label sibling entering or leaving the pad is not the pad answering', async () => {
   // Leaving: the fixture's prompt slides down across the pad's bottom edge (y=533) and out.
   const out = prompt({ rect: { ...PROMPT, y: 540 } });

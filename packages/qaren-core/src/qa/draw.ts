@@ -342,42 +342,67 @@ const shownIn = (e: Element, rect: Rect, region: Rect): boolean => {
   return part.width > 0 && part.height > 0;
 };
 
-// The surface's own state: its label and value, and those of its native descendants and of anything
-// drawn strictly inside its frame that the read shows inside `region`. A change here after strokes
-// is the pad answering them. Same-label elements drawn independently of the pad are never its
-// state, even inside its frame: they move on their own, and the blocker and picture checks judge
-// them. Frames are not part of the state, and `region` replaces each read's own offscreen flag, so a
-// scroll that hides or shows part of the pad changes nothing when both reads are judged in the same
-// region.
-function surfaceState(
+// What the pad holds on one read: its own label and value, and per entry (kind, label, test ID,
+// value, disabled) how many of its native descendants and of the elements drawn strictly inside its
+// frame carry that entry, and how many of those the read shows inside `region`. Same-label elements
+// drawn independently of the pad are never its contents, even inside its frame: they move on their
+// own, and the blocker and picture checks judge them. Frames and hittability are left out: a scroll
+// or a clip changes them without the pad doing anything.
+interface PadContents {
+  own: string;
+  entries: Map<string, { count: number; shown: number }>;
+}
+
+function padContents(
   screen: Screen,
   surface: Element,
   frame: Rect,
   target: Target,
   region: Rect,
-): string {
+): PadContents {
   const prompts = surfaceLabels(screen, target, surface).filter(
     (e) => !ancestorsOf(e).includes(surface),
   );
-  const inside = screen.elements.filter((e) => {
-    if (e === surface || e.ref.startsWith('react:') || prompts.includes(e)) return false;
+  const entries = new Map<string, { count: number; shown: number }>();
+  for (const e of screen.elements) {
+    if (e === surface || e.ref.startsWith('react:') || prompts.includes(e)) continue;
     const rect = elementFrame(e);
-    if (!rect || !shownIn(e, rect, region)) return false;
-    if (ancestorsOf(e).includes(surface)) return true;
-    return (
-      !ancestorsOf(surface).includes(e) &&
-      rect.x >= frame.x &&
-      rect.y >= frame.y &&
-      rect.x + rect.width <= frame.x + frame.width &&
-      rect.y + rect.height <= frame.y + frame.height
-    );
-  });
-  return JSON.stringify([
-    surface.label,
-    surface.value,
-    surface.disabled,
-    inside.map((e) => [e.kind, e.label, e.testID, e.value, e.disabled, e.hittable]),
-  ]);
+    if (!rect) continue;
+    const inside =
+      ancestorsOf(e).includes(surface) ||
+      (!ancestorsOf(surface).includes(e) &&
+        rect.x >= frame.x &&
+        rect.y >= frame.y &&
+        rect.x + rect.width <= frame.x + frame.width &&
+        rect.y + rect.height <= frame.y + frame.height);
+    if (!inside) continue;
+    const key = JSON.stringify([e.kind, e.label, e.testID, e.value, e.disabled]);
+    const entry = entries.get(key) ?? { count: 0, shown: 0 };
+    entry.count += 1;
+    if (shownIn(e, rect, region)) entry.shown += 1;
+    entries.set(key, entry);
+  }
+  return {
+    own: JSON.stringify([surface.label, surface.value, surface.disabled]),
+    entries,
+  };
+}
+
+// The pad answered between two reads when its own label or value changed, or when an entry was
+// added or removed and the read holding more of it shows more of it. An element mounted on both
+// reads never counts, whatever each read's clips hide; one that appears or goes away counts only
+// when a read shows it, so a mount hidden by its own scroll view is no answer.
+function padAnswered(before: PadContents, after: PadContents): boolean {
+  if (before.own !== after.own) return true;
+  const none = { count: 0, shown: 0 };
+  for (const key of new Set([...before.entries.keys(), ...after.entries.keys()])) {
+    const a = before.entries.get(key) ?? none;
+    const b = after.entries.get(key) ?? none;
+    if (a.count === b.count) continue;
+    const [more, fewer] = a.count > b.count ? [a, b] : [b, a];
+    if (more.shown > fewer.shown) return true;
+  }
+  return false;
 }
 
 function remainingCrossesBlocker(
@@ -428,9 +453,9 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
       shownPart(start.screen, start.surface, start.frame),
       shownPart(screen, surface, frame),
     );
-    return (
-      surfaceState(start.screen, start.surface, start.frame, port.target, region) !==
-      surfaceState(screen, surface, frame, port.target, region)
+    return padAnswered(
+      padContents(start.screen, start.surface, start.frame, port.target, region),
+      padContents(screen, surface, frame, port.target, region),
     );
   };
   // Scrolling around a pad leaves its frame alone, yet can clip the strokes, the pad's children and
@@ -473,7 +498,7 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
         return refuse('DRAW_SURFACE_CHANGED', DRAW_MESSAGES.surfaceMoved, sent, 'surface-moved');
       const changed = changedSinceStart(observation.screen);
       // Before the first stroke a change is the pad still settling (a counter, a late WebView
-      // render), never proof: the start state and the baseline picture are taken again, and the
+      // render), never proof: the start read and the baseline picture are taken again, and the
       // stroke waits for a fresh read.
       if (sent === 0 && changed) {
         if (settles++ === SETTLE_TRIES)
