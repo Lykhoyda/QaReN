@@ -311,8 +311,9 @@ pub enum Listeners {
     TimedOut,
     Malformed,
     // Only from complete_listeners: lsof exited 0 but warned on stderr, as it does when it cannot
-    // read part of the kernel's file table ("Output information may be incomplete").
-    Incomplete,
+    // read part of the kernel's file table ("Output information may be incomplete"). The rows it
+    // printed are real but may not be all of them.
+    Incomplete(Vec<(i32, BoundAddr)>),
 }
 
 // Whether the Metro port is open beyond loopback. Callers read this only after Metro answered on 127.0.0.1.
@@ -323,9 +324,18 @@ pub enum Exposure {
     Unread,
 }
 
+// An incomplete read still shows a wider listener it printed, but never proves loopback only.
 pub fn exposure(listeners: &Listeners) -> Exposure {
-    let Listeners::Seen(seen) = listeners else {
-        return Exposure::Unread;
+    let seen = match listeners {
+        Listeners::Seen(seen) => seen,
+        Listeners::Incomplete(seen)
+            if seen
+                .iter()
+                .any(|(_, addr)| matches!(addr, BoundAddr::Wildcard | BoundAddr::Other)) =>
+        {
+            return Exposure::Wider
+        }
+        _ => return Exposure::Unread,
     };
     if seen
         .iter()
@@ -347,10 +357,30 @@ pub fn exposure(listeners: &Listeners) -> Exposure {
 // beside another process. The iOS bind observation and doctor keep parse_listeners, whose rows still
 // count beside a warning.
 pub fn complete_listeners(output: &CmdOutput, port: u16) -> Listeners {
-    if output.exit_code == Some(0) && !output.timed_out && !output.stderr.trim().is_empty() {
-        return Listeners::Incomplete;
+    match parse_listeners(output, port) {
+        Listeners::Seen(seen)
+            if output.exit_code == Some(0) && !output.stderr.trim().is_empty() =>
+        {
+            Listeners::Incomplete(seen)
+        }
+        Listeners::Malformed
+            if output.exit_code == Some(0) && !output.stderr.trim().is_empty() =>
+        {
+            Listeners::Incomplete(Vec::new())
+        }
+        read => read,
     }
-    parse_listeners(output, port)
+}
+
+// The post-answer diagnosis's whole allowance: two listener reads at their 15 second limit and the
+// one second between them. Attribution after the reads gets only what is left of it.
+pub const LISTEN_DIAGNOSIS_MS: u64 = 2 * 15_000 + 1_000;
+
+// None once the deadline has passed; otherwise the command, its limit cut to the whole seconds left.
+fn run_by(runner: &mut dyn Runner, mut spec: CmdSpec, deadline_ms: u64) -> Option<CmdOutput> {
+    let left = deadline_ms.saturating_sub(runner.monotonic_ms()) / 1000;
+    spec.timeout_seconds = spec.timeout_seconds.min(left);
+    (left > 0).then(|| runner.run(&spec))
 }
 
 pub fn listen_exposure(runner: &mut dyn Runner, port: u16) -> (Exposure, Listeners) {
@@ -377,8 +407,9 @@ pub fn wider_listener(
     listeners: &Listeners,
     owner: i32,
     pgid: i32,
+    deadline_ms: u64,
 ) -> WiderListener {
-    let Listeners::Seen(seen) = listeners else {
+    let (Listeners::Seen(seen) | Listeners::Incomplete(seen)) = listeners else {
         return WiderListener::Unattributed;
     };
     let mut pids = seen
@@ -393,7 +424,10 @@ pub fn wider_listener(
         if pid == owner {
             return WiderListener::Metro;
         }
-        match pgid_of(runner, pid) {
+        let group = run_by(runner, pgid_of_spec(pid), deadline_ms)
+            .filter(CmdOutput::ok)
+            .and_then(|output| output.stdout.trim().parse::<i32>().ok());
+        match group {
             Some(group) if group == pgid => return WiderListener::Metro,
             Some(_) => {}
             None => proven_other = false,
@@ -416,12 +450,8 @@ pub fn owner_among_listeners(
     pgid: i32,
     deadline_ms: u64,
 ) -> Option<i32> {
-    let bounded = |runner: &mut dyn Runner, mut spec: CmdSpec| {
-        let left = deadline_ms.saturating_sub(runner.monotonic_ms()) / 1000;
-        spec.timeout_seconds = spec.timeout_seconds.min(left);
-        (left > 0).then(|| runner.run(&spec))
-    };
-    let Listeners::Seen(seen) = complete_listeners(&bounded(runner, listen_spec(port))?, port)
+    let Listeners::Seen(seen) =
+        complete_listeners(&run_by(runner, listen_spec(port), deadline_ms)?, port)
     else {
         return None;
     };
@@ -434,7 +464,7 @@ pub fn owner_among_listeners(
     loopback.sort_unstable();
     loopback.dedup();
     for pid in loopback {
-        let output = bounded(runner, pgid_of_spec(pid))?;
+        let output = run_by(runner, pgid_of_spec(pid), deadline_ms)?;
         if !output.ok() || output.stdout.trim().parse::<i32>().ok() != Some(pgid) {
             return None;
         }
@@ -647,7 +677,7 @@ pub fn listener_forms(listeners: &Listeners, port: u16) -> String {
         Listeners::CommandFailed => return "the listener read failed".into(),
         Listeners::TimedOut => return "the listener read timed out".into(),
         Listeners::Malformed => return "the listener read was unreadable".into(),
-        Listeners::Incomplete => return "the listener read was incomplete".into(),
+        Listeners::Incomplete(_) => return "the listener read was incomplete".into(),
     };
     seen.iter()
         .map(|(pid, addr)| match addr {
@@ -750,7 +780,10 @@ mod bind_tests {
             parse_listeners(&warned, 8081),
             Listeners::Seen(vec![(1, BoundAddr::V6Loopback)])
         );
-        assert_eq!(complete_listeners(&warned, 8081), Listeners::Incomplete);
+        assert_eq!(
+            complete_listeners(&warned, 8081),
+            Listeners::Incomplete(vec![(1, BoundAddr::V6Loopback)])
+        );
         let warned = CmdOutput {
             stdout: lsof(&row(1, "127.0.0.1:8081")).stdout,
             ..warned
@@ -760,8 +793,25 @@ mod bind_tests {
         mock.expect_run("-sTCP:LISTEN", warned);
         assert_eq!(
             listen_exposure(&mut mock, 8081),
-            (Exposure::Unread, Listeners::Incomplete)
+            (
+                Exposure::Unread,
+                Listeners::Incomplete(vec![(1, BoundAddr::V4Loopback)])
+            )
         );
+        assert_eq!(mock.remaining(), 0);
+    }
+
+    // Review of issue 1484: a warning makes the listing incomplete but leaves a printed wider
+    // listener real, so the read names the port open beyond loopback at once.
+    #[test]
+    fn a_wider_listener_printed_beside_an_lsof_warning_is_still_wider() {
+        let warned = CmdOutput {
+            stderr: "lsof: WARNING: can't stat() fuse.portal file system /run/user/1000/doc\n".into(),
+            ..lsof(&format!("{}{}", row(1, "127.0.0.1:8081"), row(2, "*:8081")))
+        };
+        let mut mock = MockRunner::new();
+        mock.expect_run("-sTCP:LISTEN", warned);
+        assert_eq!(listen_exposure(&mut mock, 8081).0, Exposure::Wider);
         assert_eq!(mock.remaining(), 0);
     }
 
@@ -808,18 +858,38 @@ mod bind_tests {
     fn a_wider_listener_is_attributed_to_metro_only_by_its_pid_or_process_group() {
         let read = |rows: &str| parse_listeners(&lsof(rows), 8081);
         let mut mock = MockRunner::new();
+        let far = mock.monotonic_ms() + 60_000;
         let own = read(&row(6001, "*:8081"));
-        assert_eq!(wider_listener(&mut mock, &own, 6001, 6000), WiderListener::Metro);
+        assert_eq!(wider_listener(&mut mock, &own, 6001, 6000, far), WiderListener::Metro);
         assert!(mock.calls.is_empty());
 
         let other = read(&format!("{}{}", row(6001, "127.0.0.1:8081"), row(7001, "192.168.0.2:8081")));
         mock.expect_run("pgid= -p 7001", CmdOutput::success("7000\n"));
-        assert_eq!(wider_listener(&mut mock, &other, 6001, 6000), WiderListener::OtherProcess);
+        assert_eq!(wider_listener(&mut mock, &other, 6001, 6000, far), WiderListener::OtherProcess);
         mock.expect_run("pgid= -p 7001", CmdOutput::success("6000\n"));
-        assert_eq!(wider_listener(&mut mock, &other, 6001, 6000), WiderListener::Metro);
+        assert_eq!(wider_listener(&mut mock, &other, 6001, 6000, far), WiderListener::Metro);
         mock.expect_run("pgid= -p 7001", CmdOutput::failed(1, ""));
-        assert_eq!(wider_listener(&mut mock, &other, 6001, 6000), WiderListener::Unattributed);
+        assert_eq!(wider_listener(&mut mock, &other, 6001, 6000, far), WiderListener::Unattributed);
         assert_eq!(mock.remaining(), 0);
+    }
+
+    // Review of issue 1484: attribution shares the post-answer allowance with the listener reads, so
+    // each group read is cut to what is left and none starts once it is spent.
+    #[test]
+    fn wider_attribution_stays_inside_the_post_answer_allowance() {
+        let rows = format!("{}{}{}", row(6001, "127.0.0.1:8081"), row(7001, "*:8081"), row(7002, "192.168.0.2:8081"));
+        let other = parse_listeners(&lsof(&rows), 8081);
+        let mut mock = MockRunner::new();
+        mock.advance_on = Some(("pgid= -p 7001".into(), 3_000));
+        mock.expect_run("pgid= -p 7001", CmdOutput::success("7000\n"));
+        let deadline = mock.monotonic_ms() + 3_500;
+        assert_eq!(
+            wider_listener(&mut mock, &other, 6001, 6000, deadline),
+            WiderListener::Unattributed
+        );
+        assert_eq!(mock.remaining(), 0);
+        let limits: Vec<_> = mock.calls.iter().map(|c| c.timeout_seconds).collect();
+        assert_eq!(limits, [3]);
     }
 
     // R1: the lines measured on 15 Nov, plus every way the read can fail.

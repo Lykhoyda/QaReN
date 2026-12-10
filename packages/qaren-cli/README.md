@@ -4230,13 +4230,14 @@ IPv4 loopback; `127.0.0.1 on all interfaces` when a listener is wider, with
 effect in the dev server or that the dev server opened a listener the bind did not cover
 when the wider listener is in Metro's process group, and otherwise that the Metro port was
 open beyond loopback through another process's listener or through one QaReN could not
-attribute;
+attribute, also when the allowance ran out first;
 `127.0.0.1, listeners unread` when the read after the answer could not be taken;
 `127.0.0.1 after restart on all interfaces` after the one restart; `[::1]-only`; or
 `inconclusive` when the deadline passed. After Metro answers on `127.0.0.1`, QaReN reads
 the port's listeners once more, and once again one second later if that read is empty,
-fails, or exits with a warning that its listing may be incomplete. Those reads do not count
-against the launch budget that follows. The value survives Metro's cleanup and `status` prints it. An older `qaren` beside
+fails, or exits with a warning that its listing may be incomplete; a wider listener printed
+beside such a warning still counts. Those reads, and the process-group reads that attribute a
+wider listener, share a 31 second allowance and do not count against the launch budget that follows. The value survives Metro's cleanup and `status` prints it. An older `qaren` beside
 this one cannot read a run record that uses `127.0.0.1 on all interfaces` or
 `127.0.0.1, listeners unread`. Android `expo start` uses the same listener read and never
 restarts.

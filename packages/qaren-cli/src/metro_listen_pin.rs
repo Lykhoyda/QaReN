@@ -46,10 +46,11 @@ const SCRIPT: &str = r#"'use strict';
           note(first.host);
           // A copy drops inherited and non-enumerable options, and a derived object hands option
           // getters the wrong receiver; Node reads listen options by property lookup, so a proxy
-          // answers host and reads every other option from the caller's own object.
-          args[0] = new Proxy(first, {
-            get: (target, key) => (key === 'host' ? '127.0.0.1' : Reflect.get(target, key, target)),
-            has: (target, key) => key === 'host' || Reflect.has(target, key),
+          // answers host and reads every other option from the caller's own object. Its target is
+          // a fresh object: a proxy may not report a value for a frozen host of its own target.
+          args[0] = new Proxy({}, {
+            get: (_, key) => (key === 'host' ? '127.0.0.1' : Reflect.get(first, key, first)),
+            has: (_, key) => key === 'host' || Reflect.has(first, key),
           });
         }
       } else if (isPort(first)) {

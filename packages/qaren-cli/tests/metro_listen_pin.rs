@@ -177,7 +177,8 @@ function once(options) {
     },
   };
   const getter = await once(own);
-  console.log(JSON.stringify({ inherited, nonEnumerable, getter }));
+  const frozen = await once(Object.freeze({ port, host: 'localhost' }));
+  console.log(JSON.stringify({ inherited, nonEnumerable, getter, frozen }));
 })().catch((error) => {
   console.error(error && error.stack ? error.stack : String(error));
   process.exit(1);
@@ -186,9 +187,10 @@ function once(options) {
 
 // Review of issue 1484: Node reads listen options by property lookup, so a port that is inherited, not
 // enumerable or read through a getter on the caller's object is still the Metro port, and the
-// rewritten call must keep it with the getter's own receiver.
+// rewritten call must keep it with the getter's own receiver; a frozen options object still gets
+// 127.0.0.1 as its host.
 #[test]
-fn the_listen_pin_keeps_inherited_non_enumerable_and_getter_listen_options() {
+fn the_listen_pin_keeps_inherited_non_enumerable_getter_and_frozen_listen_options() {
     if !node() {
         return;
     }
@@ -199,4 +201,5 @@ fn the_listen_pin_keeps_inherited_non_enumerable_and_getter_listen_options() {
     assert_eq!(seen["inherited"], "127.0.0.1");
     assert_eq!(seen["nonEnumerable"], "127.0.0.1");
     assert_eq!(seen["getter"], "127.0.0.1");
+    assert_eq!(seen["frozen"], "127.0.0.1");
 }

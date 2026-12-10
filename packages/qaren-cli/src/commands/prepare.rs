@@ -3635,8 +3635,10 @@ fn record_listen_exposure(ctx: &mut Ctx, port: u16, owner: i32, pgid: i32) -> u6
     let run_dir = RunRecord::run_dir(&ctx.runs_root, &ctx.record.run_id);
     let started = ctx.runner.monotonic_ms();
     let (seen, listeners) = metro::listen_exposure(ctx.runner, port);
-    let wider = (seen == metro::Exposure::Wider)
-        .then(|| metro::wider_listener(ctx.runner, &listeners, owner, pgid));
+    let wider = (seen == metro::Exposure::Wider).then(|| {
+        let deadline = started + metro::LISTEN_DIAGNOSIS_MS;
+        metro::wider_listener(ctx.runner, &listeners, owner, pgid, deadline)
+    });
     let read_ms = ctx.runner.monotonic_ms().saturating_sub(started);
     ctx.record.metro_bind = Some(match seen {
         metro::Exposure::Loopback => MetroBind::V4,
