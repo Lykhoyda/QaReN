@@ -255,6 +255,60 @@ test('a pad in a scroll view draws only in the part the scroll view shows, and s
   assert.equal(g.sent.length, 2);
 });
 
+test('a scroll view clipping a still-bound pad is no proof, during the strokes or after the last one', async () => {
+  // The pad's centre (y=110) stays inside the shrunk scroll view (y 20 to 130), so the pad still
+  // binds; its hint at y 140 to 160 leaves the shown part, and so does part of the ink picture.
+  const inScroll = (height: number) =>
+    capture([
+      { type: 'ScrollView', rect: { x: 0, y: 20, width: 402, height }, depth: 2, parentIndex: 1 },
+      node(
+        { x: 101, y: -140, width: 200, height: 500 },
+        { label: 'Sign here', depth: 3, parentIndex: 2 },
+      ),
+      node(
+        { x: 150, y: 140, width: 100, height: 20 },
+        { type: 'StaticText', label: 'Draw here', hittable: false, depth: 4, parentIndex: 3 },
+      ),
+    ]);
+  const during = fake((read) => inScroll(read < 3 ? 150 : 110), { pixels: ink() });
+  const stopped = await runDrawLine(during.port);
+  assert.equal(stopped.kind === 'refuse' && stopped.code, 'DRAW_SURFACE_CHANGED');
+  assert.equal(stopped.kind === 'refuse' && stopped.subreason, 'surface-moved');
+  assert.equal(during.sent.length, 2);
+
+  // Read 9 follows the eighth stroke.
+  const after = fake((read) => inScroll(read < 9 ? 150 : 110), { pixels: ink() });
+  const late = await runDrawLine(after.port);
+  assert.equal(late.kind === 'refuse' && late.code, 'DRAW_SURFACE_CHANGED');
+  assert.equal(late.kind === 'refuse' && late.subreason, 'surface-moved');
+  assert.equal(late.kind === 'refuse' && late.sent, 8);
+});
+
+test('same-label text appearing outside the pad is not the pad answering', async () => {
+  const heading = node(
+    { x: 21, y: 100, width: 360, height: 30 },
+    { type: 'StaticText', label: 'Sign here', hittable: false },
+  );
+  const f = fake((read) => (read < 3 ? signatureScreen() : signatureScreen([heading])));
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind === 'refuse' && result.code, 'DRAW_NOT_REGISTERED');
+  assert.equal(f.sent.length, 8);
+});
+
+test('a prompt moving into the ink picture after the last stroke makes the pictures no proof', async () => {
+  const moved = prompt({ rect: { ...PROMPT, y: 420 } });
+  const f = fake(
+    (read) => (read < 9 ? signatureScreen() : capture([pad(), moved, continueButton])),
+    {
+      pixels: ink(),
+    },
+  );
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind === 'refuse' && result.code, 'DRAW_PROOF_UNAVAILABLE');
+  assert.equal(result.kind === 'refuse' && result.subreason, 'prompt-moved');
+  assert.equal(result.kind === 'refuse' && result.sent, 8);
+});
+
 test('a Clear button appearing in the pad after the first ink stops sending and passes', async () => {
   const clear = node(
     { x: 300, y: 345, width: 70, height: 40 },

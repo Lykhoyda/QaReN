@@ -1018,16 +1018,19 @@ edges. Each stroke is one touch sent by QaReN's own runner (a drag of
 300 ms on Android), drawn right to left or straight up or down, so it never
 starts the iOS back gesture a rightward drag can start anywhere on a pushed
 screen. Before each one a fresh read proves the area is still
-the same one in the same place, shown where the strokes go, with the app in
-front, and finds its prompts again, so a prompt that moved onto the remaining
-strokes stops them. A stroke is sent at
+the same one in the same place, still shown wherever the strokes go, with the
+app in front, and finds its prompts again, so a prompt that moved onto the
+remaining strokes stops them. A stroke is sent at
 most once; nothing is retried or resent, also on replay of a
 [saved block](#saved-blocks), which stores the line as
 `# qaren: draw sign|line id|text "<value>"`.
 
 The line passes when ink appears in the area, judged on two stable pictures
-after the strokes, or when the area's native contents changed; a prompt that
-only moved is not such a change. Its row says
+after the strokes, or when the area's native contents changed. Neither counts
+once a scroll view hides part of where the strokes went. A prompt that moved
+but still lies over the area is not such a change, and same-label text
+elsewhere on the screen is not part of the area; a prompt that moved inside
+the pictured part after the strokes leaves the pictures no proof. Its row says
 how many strokes were sent. When screenshots are withheld for privacy, such as
 in a plan with runtime inputs, the line passes with reason `UNVERIFIED_DRAW`
 and the row flag `unverifiedDraw`; the receipt's `ledger.unverified_draws`
@@ -1038,9 +1041,9 @@ the drawing's line.
 | Code | When | Next step |
 | --- | --- | --- |
 | `DRAW_NOT_REGISTERED` | Every stroke reached the area, the pictures were available, and neither ink nor the area's contents changed | Check that the area accepts drawing by touch, then re-run |
-| `DRAW_SURFACE_CHANGED` | Before a stroke or after the last one, another view came in front (`front-changed`), the area moved (`surface-moved`), or a control, a prompt or the keyboard came onto the remaining strokes (`blocker-on-path`); no more strokes are sent | Per subreason: open and wait for the area before the line, wait for the screen to settle, or name an area without controls |
+| `DRAW_SURFACE_CHANGED` | Before a stroke or after the last one, another view came in front (`front-changed`), the area moved (`surface-moved`), or a control, a prompt or the keyboard came onto the remaining strokes (`blocker-on-path`); no more strokes are sent | Per subreason: open and wait for the area before the line, wait for the screen to settle, or wait for the prompt to settle, clear what covers the area or name an area without controls |
 | `DRAW_AREA_TOO_SMALL` | No free part of the area of at least 40x20 points is left; subreason `keyboard` when the keyboard alone causes it; nothing is sent | Hide the keyboard first, or name a larger area |
-| `DRAW_PROOF_UNAVAILABLE` | QaReN could not take a stable picture for a reason privacy did not cause (a failed or unstable screenshot, or a blank secure window), or the area kept changing before the first stroke and nothing was sent | Re-run once; if it repeats, report the code with the run id |
+| `DRAW_PROOF_UNAVAILABLE` | QaReN could not take a stable picture for a reason privacy did not cause (a failed or unstable screenshot, or a blank secure window), the area kept changing before the first stroke and nothing was sent, or a prompt moved inside the pictured part after the strokes (`prompt-moved`) | Wait for the prompt to settle before the line (`prompt-moved`); otherwise re-run once, and if it repeats, report the code with the run id |
 | `DRAW_NOT_PROVEN` | Screenshots are withheld and the next step is not a Tap, Fill, Wait or check (refused before any stroke, or after the strokes when screenshots became withheld during the line), or that step passed only unverified | Follow the line with a step that only works once the area is signed, such as `Tap "Continue"` |
 
 Each is a typed refusal with exit 4. A stroke whose outcome is unknown ends
