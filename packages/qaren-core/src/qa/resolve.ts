@@ -1418,15 +1418,33 @@ export function scrollUntilContainer(target: Target, screen: Screen): Element | 
     if (!element.offscreen || aboveKeyboard(elementViewport(element), screen))
       return ancestorsOf(element).find(isScrollContainer);
   }
-  let best: Element | undefined;
-  for (const element of screen.elements) {
+  const eligible = screen.elements.filter((element) => {
     if (!isScrollContainer(element) || horizontalOnlyContainer(scrollContainerType(element)))
-      continue;
+      return false;
     const frame = elementFrame(element);
-    if (!frame) continue;
-    if (aboveKeyboard(clip(frame, elementViewport(element)), screen)) best = element;
-  }
-  return best;
+    return !!frame && !!aboveKeyboard(clip(frame, elementViewport(element)), screen);
+  });
+  const last = eligible.at(-1);
+  if (!last || hostsUntilDrag(last, screen)) return last;
+  // The last list's visible part cannot take a drag, such as a nested row peeking out under a tab
+  // bar: the nearest list holding it scrolls the same content. An unrelated list is never guessed;
+  // without a holding list that fits, the last list and its refusal stand.
+  return (
+    ancestorsOf(last).find(
+      (element) => eligible.includes(element) && hostsUntilDrag(element, screen),
+    ) ?? last
+  );
+}
+
+// Whether a list's visible part, cut by the views in front of it, can take a scroll-until drag.
+function hostsUntilDrag(container: Element, screen: Screen): boolean {
+  const band = containerBand(container, screen).band;
+  const root =
+    applicationFrame(screen) ?? screen.elements.filter(isWindow).map(elementFrame).find(Boolean);
+  if (!band || !root) return false;
+  const keyboardTop = screen.keyboardVisible !== false ? (screen.keyboardFrame?.y ?? null) : null;
+  const gesture = trimScrollBand(band, root, keyboardTop);
+  return !scrollBandTooSmall(gesture) && !!computeScrollFromDirection('down', 0.5, gesture);
 }
 
 // The visible part of a list's frame above the keyboard.
