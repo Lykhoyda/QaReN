@@ -1006,8 +1006,9 @@ not name one quoted area refuses as `PLAN_UNPARSEABLE`, so it never becomes a
 tap.
 
 The area binds when one native element carrying the quote contains every other
-one: its own children, or labels drawn over it that cannot be pressed, such as
-a "Sign here" prompt. Two areas side by side, a control carrying the same
+one: its own children, or plain text, views or images carrying the same quote
+that QaReN has not proven pressable, such as a "Sign here" prompt; strokes stay
+clear of them. Two areas side by side, a control carrying the same
 quote, or a backdrop covering almost the whole screen refuse
 `TARGET_AMBIGUOUS`. The strokes stay inside the area with a margin of 8% (at
 least 6 points), clear of controls inside it, the keyboard and the system
