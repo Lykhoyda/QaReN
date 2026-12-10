@@ -2927,13 +2927,15 @@ export type SurfaceBinding =
   | { surface: Element; frame: Rect; others: Element[] }
   | { code: 'TARGET_NOT_FOUND' | 'TARGET_AMBIGUOUS'; reason: string };
 
-// A same-label element a pad draws over itself: no action, no input, in the pad's window.
+// A same-label element a pad draws over itself: no action, no input, in the pad's window. iOS
+// reports a plain view that only holds the prompt's text as hittable whatever its pointer events,
+// so a hittable one counts only when it is proven to carry no press of its own.
 function labelOver(other: Element, surface: Element): boolean {
   return (
     !ancestorsOf(surface).includes(other) &&
     other.kind !== 'input' &&
     other.semantic?.press !== 'supported' &&
-    (other.kind === 'text' || !other.hittable) &&
+    (other.kind === 'text' || !other.hittable || other.semantic?.press === 'unsupported') &&
     ancestorsOf(other).find(isWindow) === ancestorsOf(surface).find(isWindow)
   );
 }

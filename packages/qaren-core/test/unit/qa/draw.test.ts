@@ -5,7 +5,7 @@ import { runDrawLine, type DrawLinePort, type DrawPixels } from '../../../dist/q
 import { DRAW_REPAIR, parseDrawStep, parsePlan } from '../../../dist/qa/plan.js';
 import { readBlock, serializeBlock, storedFits } from '../../../dist/qa/blocks.js';
 import { bindSurface } from '../../../dist/qa/resolve.js';
-import { join } from '../../../dist/qa/screen.js';
+import { elementFrame, join } from '../../../dist/qa/screen.js';
 import type { NativeNode, Screen } from '../../../dist/qa/screen.js';
 import { segmentCrosses, type Segment } from '../../../dist/domain/stroke-path.js';
 import { blankCrop, drawPixelChange, type PixelCrop } from '../../../dist/qa/tap-pixels.js';
@@ -380,6 +380,23 @@ test('binding: one pad binds, look-alike siblings and a full-screen backdrop sta
     'surface' in
       bindSurface(capture([pad(), prompt({ type: 'StaticText', hittable: true })]), sign),
   );
+
+  // iOS reports the prompt's plain view as hittable: it binds once it is proven to carry no press,
+  // and stays ambiguous while its press is unknown.
+  const hittablePrompt = (press: 'unsupported' | 'unknown') => {
+    const screen = capture([pad(), prompt({ hittable: true })]);
+    const view = screen.elements.find(
+      (e) => e.label === 'Sign here' && elementFrame(e)?.y === PROMPT.y,
+    );
+    assert.ok(view?.semantic);
+    view.semantic.press = press;
+    return bindSurface(screen, sign);
+  };
+  const plain = hittablePrompt('unsupported');
+  assert.ok('surface' in plain);
+  assert.deepEqual(plain.frame, PAD);
+  const unknown = hittablePrompt('unknown');
+  assert.equal('code' in unknown && unknown.code, 'TARGET_AMBIGUOUS');
 
   const twins = bindSurface(
     capture([pad(), pad({ x: 21, y: 560, width: 360, height: 198 })]),
