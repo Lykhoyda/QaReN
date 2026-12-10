@@ -614,6 +614,7 @@ fn run_inner(
         &resolved_inputs,
         preflight_jev,
         req.installed_app,
+        physical_udid.is_some(),
     )?;
     // The parser read the file by path; the walk must use the bytes that passed.
     if read_plan(&req.plan_file)? != plan {
@@ -5348,6 +5349,25 @@ fn double_tap_refusal(value: &Value, platform: Platform) -> Option<Failure> {
     ))
 }
 
+// The core's message names the plan line by number only, never its text, so it is shown as written.
+fn physical_plan_refusal(value: &Value) -> Option<Failure> {
+    let fields = value.as_object()?;
+    let message = fields.get("message").and_then(Value::as_str)?;
+    if fields.get("ok") != Some(&Value::Bool(false))
+        || !message.starts_with("plan line ")
+        || message.len() > 400
+        || !fields
+            .keys()
+            .all(|key| ["ok", "code", "message", "jev"].contains(&key.as_str()))
+    {
+        return None;
+    }
+    Some(installed_app_unsupported(
+        message,
+        "on a physical iPhone keep only quoted checks and waits in the plan, then re-run",
+    ))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn preflight_inputs(
     runner: &mut dyn Runner,
@@ -5361,6 +5381,7 @@ fn preflight_inputs(
     inputs: &crate::redact::ResolvedInputs<'_>,
     accounting: &mut Option<core::JevRollup>,
     quoted_only: bool,
+    physical_iphone: bool,
 ) -> Result<Value, Failure> {
     let unavailable = || {
         Failure::new(
@@ -5376,6 +5397,10 @@ fn preflight_inputs(
     }
     if quoted_only {
         request["quotedOnly"] = Value::Bool(true);
+    }
+    // The core refuses a phone plan that acts here, before admission reads the phone.
+    if physical_iphone {
+        request["physicalIphone"] = Value::Bool(true);
     }
     let mut bytes = Vec::new();
     inputs
@@ -5460,6 +5485,9 @@ fn preflight_inputs(
                 )
             },
         ),
+        (Some(4), Some("INSTALLED_APP_UNSUPPORTED")) if physical_iphone && !output.timed_out() => {
+            Err(physical_plan_refusal(&value).unwrap_or_else(unavailable))
+        }
         (Some(4), _) if !output.timed_out() => Err(keyboard_refusal(&value, platform)
             .or_else(|| double_tap_refusal(&value, platform))
             .or_else(|| request_fault_refusal(&value))

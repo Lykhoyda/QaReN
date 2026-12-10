@@ -1131,3 +1131,52 @@ fn a_runner_build_past_its_deadline_or_without_a_result_is_a_build_failure() {
         assert_eq!(receipt.cleanup["device_lease"], "removed", "{case}");
     }
 }
+
+#[test]
+fn a_phone_plan_that_acts_is_refused_by_the_plan_preflight_before_any_phone_read() {
+    let message = "plan line 2 would act on the app, and QaReN only reads a physical iPhone's screen; on a physical iPhone keep only quoted checks and waits in the plan";
+    let (repo, app) = app_repo();
+    let req = physical_request(&repo, &app, HARDWARE);
+    let mut mock = MockRunner::new();
+    script_keyboard_preflight(
+        &mut mock,
+        &[],
+        keyboard_preflight_refusal("INSTALLED_APP_UNSUPPORTED", message),
+    );
+
+    let receipt = run(&mut mock, &req);
+
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(failure.phase, "preflight");
+    assert_eq!(failure.code, FailureCode::InstalledAppUnsupported);
+    assert_eq!(failure.detail, message);
+    assert_eq!(
+        failure.next_action,
+        "on a physical iPhone keep only quoted checks and waits in the plan, then re-run"
+    );
+    assert_eq!(mock.remaining(), 0);
+    assert!(
+        !mock.calls.iter().any(|c| c.program == "xcrun"),
+        "{:?}",
+        labels(&mock)
+    );
+    let sent: serde_json::Value = serde_json::from_slice(&mock.private_inputs[1]).unwrap();
+    assert_eq!(sent["phase"], "plan-preflight");
+    assert_eq!(sent["physicalIphone"], true);
+    assert_eq!(sent["quotedOnly"], true);
+
+    // A reply that could carry plan text is not shown.
+    let (repo, app) = app_repo();
+    let req = physical_request(&repo, &app, HARDWARE);
+    let mut mock = MockRunner::new();
+    script_keyboard_preflight(
+        &mut mock,
+        &[],
+        keyboard_preflight_refusal("INSTALLED_APP_UNSUPPORTED", "Fill \"Email\" with a value"),
+    );
+    let receipt = run(&mut mock, &req);
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(failure.code, FailureCode::JevUnreachable);
+    assert!(!receipt.to_json().contains("Email"));
+}

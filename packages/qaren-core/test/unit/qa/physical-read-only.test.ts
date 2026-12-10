@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { parsePlan, preparePlan, type Block } from '../../../dist/qa/plan.js';
+import { parseInputPreflight } from '../../../dist/qa/input-preflight.js';
 import { physicalPlanRefusal } from '../../../dist/qa/physical-read-only.js';
 import { recover } from '../../../dist/qa/recover.js';
 import { runPlan } from '../../../dist/qa/walker.js';
@@ -225,4 +226,38 @@ test('an owner prompt answered mid-walk ends the run with IOS_OWNER_PROMPT_PRESE
     'call snapshot',
     'call close',
   ]);
+});
+
+function phonePreflight(plan: string, physicalIphone: boolean) {
+  return {
+    v: 1,
+    phase: 'plan-preflight',
+    plan,
+    platform: 'ios',
+    appId: 'com.example.app',
+    inputProtocol: 1,
+    inputs: {},
+    quotedOnly: true,
+    physicalIphone,
+  };
+}
+
+test('the plan preflight refuses a phone plan that acts, naming the line only', async () => {
+  const refused = await parseInputPreflight(
+    phonePreflight('✓ "Welcome"\n1. Fill "Email" with "private@example.com"', true),
+    noJev(),
+  );
+  assert.equal((refused as { ok: boolean }).ok, false);
+  assert.equal((refused as { code: string }).code, 'INSTALLED_APP_UNSUPPORTED');
+  assert.match((refused as { message: string }).message, /plan line 2 /);
+  assert.doesNotMatch(JSON.stringify(refused), /private@example\.com/);
+
+  const allowed = await parseInputPreflight(
+    phonePreflight('1. Wait for "Welcome"\n✓ "Welcome"', true),
+    noJev(),
+  );
+  assert.equal((allowed as { ok: boolean }).ok, true);
+
+  const simulator = await parseInputPreflight(phonePreflight('1. Tap "Start"', false), noJev());
+  assert.equal((simulator as { ok: boolean }).ok, true);
 });

@@ -5959,6 +5959,7 @@ fn keyboard_steps_refuse_at_preflight_before_any_device_preparation() {
                 serde_json::json!({})
             };
             assert_eq!(sent["inputs"], expected, "{code} {path}");
+            assert!(sent.get("physicalIphone").is_none(), "{code} {path}");
         }
     }
 }
