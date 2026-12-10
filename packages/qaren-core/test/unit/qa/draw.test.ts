@@ -219,6 +219,36 @@ test('a Clear button inside the pad is never crossed', async () => {
   for (const s of f.sent) assert.equal(segmentCrosses(s, padded), false, JSON.stringify(s));
 });
 
+test('a pad whose own child repeats its label draws over that child, still clear of its prompt and Clear', async () => {
+  // The live iOS capture of the in-frame Clear pad: the bordered container and its inner view, one
+  // point inside the border, both carry the pad's label; Clear sits beside the inner view.
+  const outer = node({ x: 20, y: 334, width: 362, height: 200 }, { label: 'Pad' });
+  const inner = node(PAD, { label: 'Pad', depth: 3, parentIndex: 2 });
+  const clear = node(
+    { x: 300, y: 345, width: 70, height: 40 },
+    { type: 'Button', label: 'Clear', depth: 3, parentIndex: 2 },
+  );
+  const f = fake([capture([outer, inner, clear])], {
+    pixels: ink(),
+    text: 'Draw on "Pad"',
+  });
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind, 'pass', JSON.stringify(result.kind === 'refuse' && result.code));
+  assert.equal(result.kind === 'pass' && result.sent, 4);
+  const padded = { x: 292, y: 337, width: 86, height: 56 };
+  for (const s of f.sent) assert.equal(segmentCrosses(s, padded), false, JSON.stringify(s));
+
+  const across = node({ x: 37, y: 420, width: 328, height: 21 }, { label: 'Pad', hittable: false });
+  const g = fake([capture([outer, inner, across])], {
+    pixels: ink(),
+    text: 'Draw on "Pad"',
+  });
+  const prompted = await runDrawLine(g.port);
+  assert.equal(prompted.kind, 'pass');
+  const around = { x: 29, y: 412, width: 344, height: 37 };
+  for (const s of g.sent) assert.equal(segmentCrosses(s, around), false, JSON.stringify(s));
+});
+
 test('a pad that changes while drawn passes as a surface change', async () => {
   const added = node(
     { x: 60, y: 360, width: 120, height: 20 },

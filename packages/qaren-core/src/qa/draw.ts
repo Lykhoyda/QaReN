@@ -180,7 +180,11 @@ export function drawBlockers(
       ['button', 'input', 'switch', 'link', 'cell'].includes(e.kind) ||
       e.semantic?.press === 'supported';
     const covering = i > at && e.kind !== 'text' && e.hittable;
-    if (others.includes(e) || (e.hittable && control) || (!inside && covering))
+    // A same-label element inside the surface is the pad's own layer: iOS can report an accessible
+    // pad's label on its bordered container too, which then binds as the surface. It blocks only as
+    // any descendant would. A same-label element drawn over the pad, such as a prompt, stays one.
+    const labelOver = others.includes(e) && !inside;
+    if (labelOver || (e.hittable && control) || (!inside && covering))
       blockers.push({
         kind: 'control',
         frame: pad(rect, BLOCKER_PADDING * scale),
