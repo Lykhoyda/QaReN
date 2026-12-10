@@ -1149,7 +1149,9 @@ work, also with `--relaunch-if-unproven`. The second check masks those values
 as declared inputs and withholds media as the source run's input tier
 requires. An input the source run held as `secret`, declared so or promoted
 when it filled a secure or private field, stays `secret` in the second check,
-even when the second plan declares the same name `test-pii`.
+even when the second plan declares the same name `test-pii`. A source run that
+ended without the walk's own PASS or FAIL result, such as a refusal or a walk
+deadline, counts its inputs as `secret`, since it cannot show none was promoted.
 
 The receipt and `run.json` carry `continuation`, which `qaren status` shows:
 `from_run`, `state` (`continued`, `lost` or `relaunched`), and, when one

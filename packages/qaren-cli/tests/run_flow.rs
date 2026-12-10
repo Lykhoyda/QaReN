@@ -837,8 +837,9 @@ fn a_continued_check_whose_foregrounded_app_is_another_process_records_it_lost()
 #[test]
 fn a_relaunched_check_carries_the_source_runs_inputs_without_a_kept_process() {
     // The core's own tier wins over the declarations: a test-pii input it promoted to secret at a private fill
-    // target is recorded strict, so a later continued check withholds as this run did.
-    for promoted in [false, true] {
+    // target is recorded strict, so a later continued check withholds as this run did. A walk that ends without
+    // its result line, or with a refusal, cannot rule a promotion out and is recorded strict too.
+    for case in ["declared", "promoted", "no-result", "refused"] {
         let (repo, _app, req, _artifact) = seeded_continue_check(true);
         let mut source = RunRecord::load(&req.runs_root, "check-source").unwrap();
         let email = "first.user@example.test";
@@ -877,15 +878,32 @@ fn a_relaunched_check_carries_the_source_runs_inputs_without_a_kept_process() {
         script_ready_recheck(&mut mock, common::IOS_NATIVE_FILES);
         script_drift_status(&mut mock);
         script_host_probe(&mut mock, UDID, hosts_absent());
-        let walk = if promoted {
-            pass_stdout().replace(
-                r#""recoveries":0}"#,
-                r#""recoveries":0,"strictInputs":true}"#,
-            )
-        } else {
-            pass_stdout()
+        let (walk, exit) = match case {
+            "promoted" => (
+                pass_stdout().replace(
+                    r#""recoveries":0}"#,
+                    r#""recoveries":0,"strictInputs":true}"#,
+                ),
+                0,
+            ),
+            "no-result" => (
+                pass_stdout()
+                    .lines()
+                    .filter(|line| !line.contains(r#""verdict":"PASS""#))
+                    .map(|line| format!("{line}\n"))
+                    .collect(),
+                1,
+            ),
+            "refused" => (
+                pass_stdout().replace(
+                    r#""verdict":"PASS""#,
+                    r#""verdict":"REFUSED","code":"CORE_REFUSED","message":"private run teardown refused","lease":"lease""#,
+                ),
+                4,
+            ),
+            _ => (pass_stdout(), 0),
         };
-        mock.expect_spawn_piped("walk.js", 9000, &walk, Some(0));
+        mock.expect_spawn_piped("walk.js", 9000, &walk, Some(exit));
         script_core_identity(&mut mock);
         script_teardown(&mut mock);
 
@@ -895,8 +913,28 @@ fn a_relaunched_check_carries_the_source_runs_inputs_without_a_kept_process() {
         )]));
         let receipt = qaren::redact::with_input_scope(inputs, || run(&mut mock, &req));
 
-        assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
-        assert_eq!(mock.remaining(), 0);
+        if case == "no-result" {
+            assert_eq!(receipt.result, ReceiptResult::Fail, "{case}");
+            assert_eq!(
+                receipt.failure.as_ref().map(|failure| failure.code),
+                Some(FailureCode::CoreResultMissing)
+            );
+        } else if case == "refused" {
+            assert_eq!(
+                receipt.result,
+                ReceiptResult::Refused,
+                "{case}: {:?}",
+                receipt.failure
+            );
+        } else {
+            assert_eq!(
+                receipt.result,
+                ReceiptResult::Pass,
+                "{case}: {:?}",
+                receipt.failure
+            );
+        }
+        assert_eq!(mock.remaining(), 0, "{case}");
         let continuation = receipt.continuation.as_ref().unwrap();
         assert_eq!(continuation.state, qaren::continuation::State::Relaunched);
         assert_eq!(
@@ -915,7 +953,7 @@ fn a_relaunched_check_carries_the_source_runs_inputs_without_a_kept_process() {
         let kept = &record.app_process.as_ref().unwrap().inputs;
         assert_eq!(kept.names, ["USER_A_EMAIL"]);
         assert_eq!(kept.verifiers, recorded_verifiers);
-        assert_eq!(kept.strict, promoted);
+        assert_eq!(kept.strict, case != "declared", "{case}");
         let saved =
             std::fs::read_to_string(RunRecord::run_dir(&req.runs_root, &run_id()).join("run.json"))
                 .unwrap();

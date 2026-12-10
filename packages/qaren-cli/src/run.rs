@@ -1601,6 +1601,11 @@ fn run_inner(
                 }
             })
         };
+        // Only a PASS or FAIL ledger the core wrote reports whether it promoted an input to secret: core::wait sets
+        // failure on a ledger it synthesized, and a refusal can end the walk before its ledger. Read before later
+        // checks replace the failure or verdict.
+        let tier_unreported =
+            outcome.failure.is_some() || matches!(outcome.verdict, Verdict::Refused { .. });
         ctx.record.play_protect = play_protect_auto_decline.map(|auto_decline| {
             outcome.ledger.play_protect.clone().unwrap_or_else(|| {
                 if outcome.failure.as_ref().is_some_and(|failure| matches!(
@@ -1837,8 +1842,10 @@ fn run_inner(
             let source = crate::continuation::SourceFingerprint::of(&ctx.record.candidate);
             let identity = ios::observe_app_process(ctx.runner, &device.id, &config.app_id);
             let mut inputs = input_record.clone();
-            // The declarations miss a test-pii input the core promoted to secret at a private fill target.
-            inputs.strict |= outcome.ledger.strict_inputs;
+            // The declarations miss a test-pii input the core promoted to secret at a private fill target; where the
+            // result cannot rule one out, the secret tier is recorded.
+            inputs.strict |=
+                outcome.ledger.strict_inputs || (tier_unreported && !inputs.names.is_empty());
             if !inputs.names.is_empty() {
                 inputs.verify_values(
                     crate::continuation::verifier_key(&req.runs_root).as_ref(),
