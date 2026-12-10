@@ -977,6 +977,8 @@ fn run_inner(
         host_wait_ms: 0,
         continuation,
     };
+    // resolved_inputs borrows the scope, so the move closure takes a reference, never the scope itself.
+    let input_values: &crate::redact::InputValues = &input_owner;
     // Returning a receipt prevents ? from escaping this resource-owning scope.
     let held = move |mut ctx: Ctx<'_>| -> Receipt {
         let finish_failed = |ctx: Ctx, failure: Failure| {
@@ -1838,7 +1840,7 @@ fn run_inner(
             if !inputs.names.is_empty() {
                 inputs.verify_values(
                     crate::continuation::verifier_key(&req.runs_root).as_ref(),
-                    |name| input_owner.value_of(name),
+                    |name| input_values.value_of(name),
                 );
             }
             ctx.record.app_process = Some(crate::continuation::AppProcessRecord {
