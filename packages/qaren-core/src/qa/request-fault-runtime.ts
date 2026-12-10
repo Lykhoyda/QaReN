@@ -45,6 +45,13 @@ const INSTALL = `function (owner) {
     S.depth++;
     try { return fn.apply(self, args); } finally { S.depth--; }
   }
+  // The error React Native's fetch rejects an aborted request with.
+  function abortError() {
+    try { return new G.DOMException('Aborted', 'AbortError'); } catch (e) {}
+    var error = new Error('Aborted');
+    error.name = 'AbortError';
+    return error;
+  }
   function counts() {
     var out = [];
     for (var i = 0; i < S.rules.length; i++) {
@@ -74,7 +81,7 @@ const INSTALL = `function (owner) {
         method = (init && init.method) || (input && typeof input === 'object' && input.method) || 'GET';
         signal = (init && init.signal) || (input && typeof input === 'object' && input.signal) || null;
       } catch (e) {}
-      if (signal && typeof signal.addEventListener !== 'function') signal = null;
+      if (signal && (typeof signal.addEventListener !== 'function' || typeof signal.removeEventListener !== 'function')) signal = null;
       // An aborted request ends as the app's own fetch ends it, not as a shaped failure.
       if (signal && signal.aborted) return through(self, inner, args);
       var action = pick(String(method).toUpperCase(), String(url));
@@ -87,9 +94,13 @@ const INSTALL = `function (owner) {
           gone = true;
           clearTimeout(timer);
           drop(entry);
+          if (signal) signal.removeEventListener('abort', aborted);
           try { result(); } catch (e) { reject(e); }
         }
         function pass() { settle(function () { resolve(through(self, inner, args)); }); }
+        // The caller may since have replaced the signal on a reused init object, so an abort ends here and
+        // never reaches the app's fetch, which could send the request under the new signal.
+        function aborted() { settle(function () { reject(abortError()); }); }
         var entry = { release: pass };
         if (action.kind === 'status') {
           timer = setTimeout(function () {
@@ -105,7 +116,7 @@ const INSTALL = `function (owner) {
           S.pending.push(entry);
           timer = setTimeout(pass, action.ms);
         }
-        if (signal) signal.addEventListener('abort', pass);
+        if (signal) signal.addEventListener('abort', aborted);
       });
     };
     S.orig.fetch = inner;
@@ -120,11 +131,20 @@ const INSTALL = `function (owner) {
     var send = P.send;
     var openWrapper = function (method, url) {
       // abort() returns a React Native request to unsent and open() clears its aborted flag, so only an
-      // open count tells a held send that its request was reopened.
-      this.__qarenFaultOpened = (this.__qarenFaultOpened || 0) + 1;
+      // open count tells a held send that its request was reopened. An open that throws reopened
+      // nothing, so it keeps the earlier request's count and target.
+      var before = [this.__qarenFaultOpened, this.__qarenFaultMethod, this.__qarenFaultUrl];
+      this.__qarenFaultOpened = (before[0] || 0) + 1;
       this.__qarenFaultMethod = method;
       this.__qarenFaultUrl = url;
-      return open.apply(this, arguments);
+      try {
+        return open.apply(this, arguments);
+      } catch (e) {
+        this.__qarenFaultOpened = before[0];
+        this.__qarenFaultMethod = before[1];
+        this.__qarenFaultUrl = before[2];
+        throw e;
+      }
     };
     var sendWrapper = function () {
       var xhr = this;
