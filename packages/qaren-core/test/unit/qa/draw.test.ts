@@ -284,6 +284,62 @@ test('a scroll view clipping a still-bound pad is no proof, during the strokes o
   assert.equal(late.kind === 'refuse' && late.sent, 8);
 });
 
+test('a scroll view hiding only a hint of the pad is no proof while the strokes stay shown', async () => {
+  // The scroll view's top edge moves from y=20 to y=30: the hint at y 24 to 28 leaves the shown
+  // part, the ink box (about y 32 to 158) stays inside it, and no ink appears.
+  const inScroll = (top: number) =>
+    capture([
+      {
+        type: 'ScrollView',
+        rect: { x: 0, y: top, width: 402, height: 170 - top },
+        depth: 2,
+        parentIndex: 1,
+      },
+      node(
+        { x: 101, y: -140, width: 200, height: 500 },
+        { label: 'Sign here', depth: 3, parentIndex: 2 },
+      ),
+      node(
+        { x: 150, y: 24, width: 100, height: 4 },
+        { type: 'StaticText', label: 'Draw here', hittable: false, depth: 4, parentIndex: 3 },
+      ),
+    ]);
+  for (const from of [3, 9]) {
+    const f = fake((read) => inScroll(read < from ? 20 : 30));
+    const result = await runDrawLine(f.port);
+    assert.equal(
+      result.kind === 'refuse' && result.code,
+      'DRAW_NOT_REGISTERED',
+      `from read ${from}`,
+    );
+    assert.equal(f.sent.length, 8);
+  }
+});
+
+test('a same-label sibling entering or leaving the pad is not the pad answering', async () => {
+  // Leaving: the fixture's prompt slides down across the pad's bottom edge (y=533) and out.
+  const out = prompt({ rect: { ...PROMPT, y: 540 } });
+  const left = fake((read) =>
+    read < 3 ? signatureScreen() : capture([pad(), out, continueButton]),
+  );
+  const a = await runDrawLine(left.port);
+  assert.equal(a.kind === 'refuse' && a.code, 'DRAW_NOT_REGISTERED');
+  assert.equal(left.sent.length, 8);
+
+  // Entering: a second same-label label appears below the pad, then slides partly over its edge.
+  const below = (y: number) =>
+    node(
+      { x: 37, y, width: 328, height: 21 },
+      { type: 'StaticText', label: 'Sign here', hittable: false },
+    );
+  const entered = fake((read) =>
+    read < 2 ? signatureScreen() : signatureScreen([below(read < 4 ? 545 : 525)]),
+  );
+  const b = await runDrawLine(entered.port);
+  assert.equal(b.kind === 'refuse' && b.code, 'DRAW_NOT_REGISTERED');
+  assert.equal(entered.sent.length, 8);
+});
+
 test('same-label text appearing outside the pad is not the pad answering', async () => {
   const heading = node(
     { x: 21, y: 100, width: 360, height: 30 },

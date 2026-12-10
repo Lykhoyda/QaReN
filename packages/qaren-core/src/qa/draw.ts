@@ -332,21 +332,29 @@ export function reproveSurface(screen: Screen, key: SurfaceKey): Reproof {
   return { kind: 'same', surface, frame: elementFrame(surface)! };
 }
 
-// The surface's own state: its label and value, its native descendants, its same-label prompts
-// over its frame, and anything drawn strictly inside its frame. A change here after strokes is the
-// pad answering them. Frames are not part of the state, so a prompt that moves but still overlaps
-// the frame is no answer and the blocker check judges it; same-label text elsewhere is not the pad.
-function surfaceState(screen: Screen, surface: Element, frame: Rect, target: Target): string {
-  const prompts = surfaceLabels(screen, target, surface).filter((e) => {
-    const rect = elementFrame(e);
-    return !!rect && intersects(rect, frame);
-  });
+// The surface's own state: its label and value, and its native descendants and anything drawn
+// strictly inside its frame, read only where they meet `region`. A change here after strokes is the
+// pad answering them. Same-label elements drawn independently of the pad are never its state, even
+// inside its frame: they move on their own, and the blocker and picture checks judge them. Frames
+// are not part of the state, and `region` replaces each read's own offscreen flag, so a scroll that
+// hides or shows part of the pad changes nothing when both reads are judged in the same region.
+function surfaceState(
+  screen: Screen,
+  surface: Element,
+  frame: Rect,
+  target: Target,
+  region: Rect,
+): string {
+  const prompts = surfaceLabels(screen, target, surface).filter(
+    (e) => !ancestorsOf(e).includes(surface),
+  );
   const inside = screen.elements.filter((e) => {
-    if (e === surface || e.ref.startsWith('react:') || e.offscreen) return false;
-    if (ancestorsOf(e).includes(surface) || prompts.includes(e)) return true;
+    if (e === surface || e.ref.startsWith('react:') || prompts.includes(e)) return false;
     const rect = elementFrame(e);
+    if (ancestorsOf(e).includes(surface)) return !rect || intersects(rect, region);
     return (
       !!rect &&
+      intersects(rect, region) &&
       !ancestorsOf(surface).includes(e) &&
       rect.x >= frame.x &&
       rect.y >= frame.y &&
@@ -403,7 +411,18 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
       : refuse('DRAW_AREA_TOO_SMALL', DRAW_MESSAGES.tooSmall, 0);
   const segments = strokePlan(port.style, box.box, scale);
   const key = keyOf(observation.screen, surface, frame);
-  let startState = surfaceState(observation.screen, surface, frame, port.target);
+  let start = { screen: observation.screen, surface, frame };
+  // The pad at the start and now, each read in the part of its frame shown at both reads.
+  const changedSinceStart = (screen: Screen): boolean => {
+    const region = clip(
+      shownPart(start.screen, start.surface, start.frame),
+      shownPart(screen, surface, frame),
+    );
+    return (
+      surfaceState(start.screen, start.surface, start.frame, port.target, region) !==
+      surfaceState(screen, surface, frame, port.target, region)
+    );
+  };
   // Scrolling around a pad leaves its frame alone, yet can clip the strokes, the pad's children and
   // the ink picture: no stroke is sent and no change counts as proof once the part shown loses it.
   const shownHoldsInk = (screen: Screen): boolean =>
@@ -442,14 +461,14 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
       ({ surface, frame } = proof);
       if (!shownHoldsInk(observation.screen))
         return refuse('DRAW_SURFACE_CHANGED', DRAW_MESSAGES.surfaceMoved, sent, 'surface-moved');
-      const state = surfaceState(observation.screen, surface, frame, port.target);
+      const changed = changedSinceStart(observation.screen);
       // Before the first stroke a change is the pad still settling (a counter, a late WebView
       // render), never proof: the start state and the baseline picture are taken again, and the
       // stroke waits for a fresh read.
-      if (sent === 0 && state !== startState) {
+      if (sent === 0 && changed) {
         if (settles++ === SETTLE_TRIES)
           return refuse('DRAW_PROOF_UNAVAILABLE', DRAW_MESSAGES.unsettled, 0);
-        startState = state;
+        start = { screen: observation.screen, surface, frame };
         baseline = await picture(observation.screen);
         baselinePrompts = promptPlaces(observation.screen);
         if (baseline.kind === 'withheld' && !port.nextProves)
@@ -458,7 +477,7 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
       }
       // A pad that reacts to the first strokes (a cleared prompt, a new Clear button) has proven
       // them; no more strokes go to a pad that is no longer the one that was read.
-      if (state !== startState) {
+      if (changed) {
         surfaceChanged = true;
         break;
       }
@@ -506,10 +525,7 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
   // A change already read between strokes was read with the strokes shown; a later scroll keeps it.
   if (!surfaceChanged && !shownHoldsInk(observation.screen))
     return refuse('DRAW_SURFACE_CHANGED', DRAW_MESSAGES.surfaceMoved, sent, 'surface-moved');
-  if (
-    surfaceChanged ||
-    surfaceState(observation.screen, surface, frame, port.target) !== startState
-  )
+  if (surfaceChanged || changedSinceStart(observation.screen))
     return {
       kind: 'pass',
       proof: 'surface',

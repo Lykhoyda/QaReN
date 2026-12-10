@@ -1027,10 +1027,12 @@ most once; nothing is retried or resent, also on replay of a
 
 The line passes when ink appears in the area, judged on two stable pictures
 after the strokes, or when the area's native contents changed. Neither counts
-once a scroll view hides part of where the strokes went. A prompt that moved
-but still lies over the area is not such a change, and same-label text
-elsewhere on the screen is not part of the area; a prompt that moved inside
-the pictured part after the strokes leaves the pictures no proof. Its row says
+once a scroll view hides part of where the strokes went, and the contents are
+compared only in the part shown at both reads, so a scroll that hides a hint
+is not such a change. Elements carrying the area's quote that are not the
+area's own children, such as a prompt drawn over it or a heading elsewhere,
+are never its contents, wherever they move; a prompt that moved inside the pictured part
+after the strokes leaves the pictures no proof. Its row says
 how many strokes were sent. When screenshots are withheld for privacy, such as
 in a plan with runtime inputs, the line passes with reason `UNVERIFIED_DRAW`
 and the row flag `unverifiedDraw`; the receipt's `ledger.unverified_draws`
