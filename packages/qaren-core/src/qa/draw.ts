@@ -628,7 +628,9 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
               observation,
             };
       if (first.kind !== 'crop' || second.kind !== 'crop') continue;
-      if (blankCrop(before) && blankCrop(second.crop)) break;
+      // An all-black picture is one the screen withheld, as Android does for a secure window; a
+      // change into or out of it is no ink, so no picture of the line counts once one is blank.
+      if (blankCrop(before) || blankCrop(first.crop) || blankCrop(second.crop)) break;
       const verdict = drawPixelChange(before, first.crop, second.crop);
       if (verdict === 'changed')
         return {

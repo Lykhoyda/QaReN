@@ -748,6 +748,19 @@ test('unstable or blank proof crops refuse DRAW_PROOF_UNAVAILABLE, never blaming
   const missing = fake([signatureScreen()], { pixels: [{ kind: 'unavailable' }] });
   const c = await runDrawLine(missing.port);
   assert.equal(c.kind === 'refuse' && c.code, 'DRAW_PROOF_UNAVAILABLE');
+
+  // An all-black picture is a capture the screen withheld, as Android does for a secure window:
+  // a change into or out of one is no ink, whichever picture it is.
+  const black: DrawPixels = { kind: 'crop', crop: crop(0, 0) };
+  for (const [name, pixels] of [
+    ['blank proof crops', [{ kind: 'crop', crop: crop() }, black] as DrawPixels[]],
+    ['blank baseline', [black, { kind: 'crop', crop: crop(400) }] as DrawPixels[]],
+  ] as const) {
+    const f = fake([signatureScreen()], { pixels });
+    const result = await runDrawLine(f.port);
+    assert.equal(result.kind === 'refuse' && result.code, 'DRAW_PROOF_UNAVAILABLE', name);
+    assert.equal(f.sent.length, 8, name);
+  }
 });
 
 test('binding: one pad binds, look-alike siblings and a full-screen backdrop stay ambiguous', () => {
