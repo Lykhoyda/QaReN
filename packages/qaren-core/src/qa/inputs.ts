@@ -79,7 +79,10 @@ export class RunInputs {
       checkValue(text);
     }
     if (!Array.isArray(inherited) || inherited.length > 64) throw invalid();
+    const own = new Map(entries as [string, string][]);
     const inheritedNames = new Set<string>();
+    // A name this plan fills may arrive only to keep the earlier run's secret tier: same value, secret.
+    const keptSecret = new Set<string>();
     for (const entry of inherited as unknown[]) {
       if (
         !entry ||
@@ -90,22 +93,31 @@ export class RunInputs {
       const { name, sensitivity, value: text } = entry as Record<string, unknown>;
       if (
         !validInputName(name) ||
-        names.includes(name) ||
         inheritedNames.has(name) ||
+        keptSecret.has(name) ||
         (sensitivity !== 'secret' && sensitivity !== 'test-pii')
       )
         throw invalid();
       checkValue(text);
-      inheritedNames.add(name);
+      if (names.includes(name)) {
+        if (sensitivity !== 'secret' || own.get(name) !== text) throw invalid();
+        keptSecret.add(name);
+      } else inheritedNames.add(name);
     }
-    this.#values = new Map(entries as [string, string][]);
-    this.#inherited = new Map(inherited.map(({ name, value }) => [name, value]));
+    this.#values = own;
+    const fromEarlier = (inherited as InheritedInput[]).filter(({ name }) =>
+      inheritedNames.has(name),
+    );
+    this.#inherited = new Map(fromEarlier.map(({ name, value }) => [name, value]));
     if (nonSecretInputs.some((name) => !validInputName(name) || !names.includes(name)))
       throw invalid();
+    // nonSecret stays the plan's own declaration, which saved-block hashes depend on; the kept tier joins strict.
     this.#nonSecret = Object.freeze([...new Set(nonSecretInputs)].sort());
     this.#strict = new Map([
-      ...[...this.#values].filter(([name]) => !this.#nonSecret.includes(name)),
-      ...inherited
+      ...[...this.#values].filter(
+        ([name]) => !this.#nonSecret.includes(name) || keptSecret.has(name),
+      ),
+      ...fromEarlier
         .filter(({ sensitivity }) => sensitivity === 'secret')
         .map(({ name, value }): [string, string] => [name, value]),
     ]);

@@ -1004,8 +1004,48 @@ mod tests {
         );
         assert_eq!(
             request["inheritedInputs"],
-            serde_json::json!([{"name": "PASSWORD", "value": "hunter-two", "sensitivity": "secret"}])
+            serde_json::json!([
+                {"name": "PASSWORD", "value": "hunter-two", "sensitivity": "secret"},
+                {"name": "EMAIL", "value": "first@example.com", "sensitivity": "secret"}
+            ]),
+            "a name this plan fills keeps the source run's secret tier"
         );
+    }
+
+    // Every source name is one this plan fills as TEST-PII: nothing is inherited, but the tier is.
+    #[test]
+    fn a_secret_tier_survives_when_this_plan_fills_every_inherited_name() {
+        let inputs = super::InputValues::from_entries([(
+            "QAREN_INPUT_EMAIL".into(),
+            "first@example.com".into(),
+        )]);
+        let mut resolved = inputs.admit(&["EMAIL".into()]).unwrap();
+        resolved.inherit(&["EMAIL".into()], true).unwrap();
+        assert!(resolved.inherited().is_empty());
+        assert!(resolved.inherited_strict());
+        resolved.declare_test_pii(&["EMAIL".into()]);
+        assert!(!inputs
+            .test_pii_only
+            .load(std::sync::atomic::Ordering::SeqCst));
+        let mut line = Vec::new();
+        resolved
+            .write_private(&mut line, &serde_json::json!({"plan": "p"}), None)
+            .unwrap();
+        let request: serde_json::Value = serde_json::from_slice(&line).unwrap();
+        assert_eq!(
+            request["inheritedInputs"],
+            serde_json::json!([{"name": "EMAIL", "value": "first@example.com", "sensitivity": "secret"}])
+        );
+
+        let mut relaxed = inputs.admit(&["EMAIL".into()]).unwrap();
+        relaxed.inherit(&["EMAIL".into()], false).unwrap();
+        assert!(!relaxed.inherited_strict());
+        let mut line = Vec::new();
+        relaxed
+            .write_private(&mut line, &serde_json::json!({"plan": "p"}), None)
+            .unwrap();
+        let request: serde_json::Value = serde_json::from_slice(&line).unwrap();
+        assert!(request.get("inheritedInputs").is_none());
     }
 
     #[test]
@@ -1032,6 +1072,8 @@ pub struct ResolvedInputs<'a> {
     // Names an earlier run of the same app session typed, outside this run's plan: masked, never filled.
     inherited: Vec<String>,
     inherited_strict: bool,
+    // Names this plan fills that the earlier run held at the secret tier: they stay secret here.
+    kept_secret: Vec<String>,
 }
 
 impl InputValues {
@@ -1119,6 +1161,7 @@ impl InputValues {
             names,
             inherited: Vec::new(),
             inherited_strict: false,
+            kept_secret: Vec::new(),
         })
     }
 
@@ -1257,7 +1300,17 @@ impl ResolvedInputs<'_> {
                 "supply bounded owner-resolved runtime inputs",
             ));
         }
-        self.inherited_strict = strict && !inherited.is_empty();
+        // A name this plan fills is deduplicated, never downgraded: the earlier run's secret tier wins.
+        self.kept_secret = if strict {
+            self.names
+                .iter()
+                .filter(|name| names.contains(name))
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.inherited_strict = strict && (!inherited.is_empty() || !self.kept_secret.is_empty());
         self.inherited = inherited;
         Ok(())
     }
@@ -1341,6 +1394,11 @@ impl ResolvedInputs<'_> {
                 value: value_of(name),
                 sensitivity,
             })
+            .chain(self.kept_secret.iter().map(|name| Inherited {
+                name,
+                value: value_of(name),
+                sensitivity: "secret",
+            }))
             .collect();
         let payload = Payload {
             public,
