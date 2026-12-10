@@ -138,6 +138,7 @@ import {
   targetNeedsPresence,
   presenceMiss,
   hiddenInPlaceElement,
+  oversizedMiss,
   hiddenInputGap,
   hiddenInputPresence,
   wrapperPresence,
@@ -226,6 +227,7 @@ import {
   launchMissSuggestion,
   missSuggestion,
   hiddenInPlaceSuggestion,
+  oversizedSuggestion,
   type HiddenInPlaceNeed,
   isHiddenInPlaceSuggestion,
   screenNow,
@@ -2553,6 +2555,10 @@ async function walkBlockScoped(
               '; on the read failure.screen shows, Android reports that element as not visible to the user, its frame overlapping the visible area with its centre inside it (hidden in place)';
             reason = typeof reason === 'string' ? reason + detail : [...segments(reason), detail];
           }
+          const oversized =
+            item.kind === 'wait' && subreason === 'absent'
+              ? oversizedMiss(target, last)
+              : undefined;
           lastScreen = {
             screen: now,
             suggestion: duplicate
@@ -2560,27 +2566,32 @@ async function walkBlockScoped(
               : // The hidden-in-place advice describes the same read as failure.screen.
                 hiddenInPlace
                 ? hiddenInPlaceSuggestion(hiddenInPlaceNeed(item, hiddenInPlace, last), item.line)
-                : // A more specific diagnosis, such as a placeholder coverage gap, keeps its own advice.
-                  targetCode === LAUNCH_MISS &&
-                    subreason === 'absent' &&
-                    target.quoted !== undefined
-                  ? launchMissSuggestion(
-                      privacy.redact(target.quoted),
+                : oversized
+                  ? oversizedSuggestion(
                       item.line,
-                      block.items
-                        .slice(0, block.items.indexOf(item))
-                        .reverse()
-                        .find((earlier) => earlier.kind === 'wait')?.line,
+                      oversized.short === 'horizontal' ? 'wider' : 'taller',
                     )
-                  : missSuggestion(
-                      subreason,
-                      target,
-                      last,
-                      now,
-                      item.line,
-                      item.kind,
-                      deps.platform === 'ios',
-                    ),
+                  : // A more specific diagnosis, such as a placeholder coverage gap, keeps its own advice.
+                    targetCode === LAUNCH_MISS &&
+                      subreason === 'absent' &&
+                      target.quoted !== undefined
+                    ? launchMissSuggestion(
+                        privacy.redact(target.quoted),
+                        item.line,
+                        block.items
+                          .slice(0, block.items.indexOf(item))
+                          .reverse()
+                          .find((earlier) => earlier.kind === 'wait')?.line,
+                      )
+                    : missSuggestion(
+                        subreason,
+                        target,
+                        last,
+                        now,
+                        item.line,
+                        item.kind,
+                        deps.platform === 'ios',
+                      ),
             subreason: duplicate ? 'duplicate-id' : subreason,
           };
         }

@@ -1,7 +1,7 @@
 import type { Step, Target } from './plan.js';
 import { semanticDisabled, type Element, type Kind, type Screen } from './screen.js';
 import { ObservedPrivacy, MASK } from './privacy.js';
-import { scrollUntilBand, type HiddenInputGap } from './resolve.js';
+import { oversizedView, scrollUntilBand, type HiddenInputGap } from './resolve.js';
 import { FIXED_CONTROL_WORDS } from './recover.js';
 import { isRecord } from './questions.js';
 import { named } from './identity.js';
@@ -98,7 +98,13 @@ export function targetMissDiagnostic(
       .slice(0, MISS_TEXT)
       .replace(/[\uD800-\uDFFF]/gu, '\uFFFD');
   for (const element of screen.elements.slice(0, SCAN_LIMIT)) {
-    if (element.offscreen && element.visibilityEvidence !== 'unresolved') continue;
+    // An element larger than its clip is offscreen by its centre yet shown when it fills half the clip.
+    if (
+      element.offscreen &&
+      element.visibilityEvidence !== 'unresolved' &&
+      !oversizedView(element)?.inView
+    )
+      continue;
     const label = element.label ?? '';
     const identifier = element.testID ?? '';
     if (label.length > MATCH_TEXT || identifier.length > MATCH_TEXT) {
@@ -370,6 +376,11 @@ export function hiddenInPlaceSuggestion(need: HiddenInPlaceNeed, line: number): 
       // ancestor outside the screen) leave every condition above apparently met.
       return `${input}; this Wait did not establish the input's presence during polling. Wait for the testID of a visible part of the field, such as its wrapper or a digit box.`;
   }
+}
+
+// A Wait's quoted testID names an element longer than its clip that shows over less than half of it.
+export function oversizedSuggestion(line: number, side: 'taller' | 'wider'): string {
+  return `the target of line ${line} is ${side} than its visible area and shows over less than half of that area; scroll it further into view before line ${line}, or wait for the testID of a part of it that fits on screen, such as its title`;
 }
 
 // Whether a failure's advice is that fixed hidden-in-place edit (carried through a nested login replay).
