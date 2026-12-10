@@ -68,7 +68,7 @@ function crop(ink = 0, value = 255): PixelCrop {
     height = 50;
   const rgb = new Uint8Array(width * height * 3).fill(value);
   rgb.fill(0, 0, ink * 3);
-  return { x: 0, y: 0, width, height, imageWidth: 402, imageHeight: 874, rgb };
+  return { x: 0, y: 0, width, height, imageWidth: 402, imageHeight: 874, scale: 1, rgb };
 }
 
 interface Fake {
@@ -388,17 +388,18 @@ test('a pad scroll view shrinking over a hint that stays mounted is no proof', a
 });
 
 test('a visible hint gaining one point inside the ink picture is no ink, before stroke 1 or after the last', async () => {
-  // The pad's own scroll view ends at y=405, showing the top strip of a hint at y 400-415 inside
-  // the ink picture; it then grows by one point. The pictures are three pixels per point, as on an
-  // iOS simulator, and the strip the hint gains is three dark rows across the picture: no ink.
-  const screen = (bottom: number) =>
+  // The pad's own scroll view shows the top strip of a hint inside the ink picture, then grows by
+  // one point. The fake screenshot crop rounds each edge as the real one does, at three pixels per
+  // point as on an iOS simulator and at one as on Android, where the 302.4-unit ink box crops to
+  // 302 pixels. The strip the hint gains is new dark rows across the picture: no ink.
+  const screen = (top: number, bottom: number) =>
     capture([
       pad(),
       { type: 'ScrollView', rect: { ...PAD, height: bottom - PAD.y }, depth: 3, parentIndex: 2 },
       {
         type: 'StaticText',
         label: 'Draw here',
-        rect: { x: 100, y: 400, width: 100, height: 15 },
+        rect: { x: 100, y: top, width: 100, height: 15 },
         hittable: false,
         depth: 4,
         parentIndex: 3,
@@ -406,27 +407,29 @@ test('a visible hint gaining one point inside the ink picture is no ink, before 
       prompt(),
       continueButton,
     ]);
-  const picture = (box: Rect, strip: boolean): DrawPixels => {
-    const width = Math.round(box.width * 3),
-      height = Math.round(box.height * 3);
+  const picture = (box: Rect, scale: number, strip: boolean): DrawPixels => {
+    const x = Math.round(box.x * scale),
+      y = Math.round(box.y * scale);
+    const width = Math.round((box.x + box.width) * scale) - x,
+      height = Math.round((box.y + box.height) * scale) - y;
     const rgb = new Uint8Array(width * height * 3).fill(255);
-    if (strip) rgb.fill(0, 0, width * 3 * 3);
-    return {
-      kind: 'crop',
-      crop: { x: 0, y: 0, width, height, imageWidth: 1206, imageHeight: 2622, rgb },
-    };
+    if (strip) rgb.fill(0, 0, width * scale * 3);
+    const crop = { x, y, width, height, imageWidth: 402 * scale, imageHeight: 874 * scale, scale };
+    return { kind: 'crop', crop: { ...crop, rgb } };
   };
-  for (const from of [1, 9]) {
-    const f = fake((read) => screen(read < from ? 405 : 406));
-    let shots = 0;
-    f.port.pixels = async (box) => picture(box, shots++ > 0);
-    const result = await runDrawLine(f.port);
-    assert.equal(
-      result.kind,
-      'refuse',
-      `read ${from}: ${JSON.stringify(result.kind === 'pass' && result.proof)}`,
-    );
-    assert.equal(f.sent.length, 8);
+  for (const { scale, top, bottom } of [
+    { scale: 3, top: 400, bottom: 405 },
+    { scale: 1, top: 373, bottom: 378 },
+  ]) {
+    for (const from of [1, 9]) {
+      const f = fake((read) => screen(top, read < from ? bottom : bottom + 1));
+      let shots = 0;
+      f.port.pixels = async (box) => picture(box, scale, shots++ > 0);
+      const result = await runDrawLine(f.port);
+      const at = `scale ${scale}, read ${from}`;
+      assert.equal(result.kind, 'refuse', `${at}: ${result.kind === 'pass' && result.proof}`);
+      assert.equal(f.sent.length, 8, at);
+    }
   }
 });
 

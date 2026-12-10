@@ -489,12 +489,13 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
       .filter((r) => r.width > 0 && r.height > 0)
       .sort((a, b) => a.y - b.y || a.x - b.x || a.width - b.width || a.height - b.height);
   };
-  // Compared edge by edge in the baseline picture's own pixels: one dark row gained across the
+  // Compared edge by edge where the screenshot crop puts them: one dark row gained across the
   // picture already passes for ink, so a point of tolerance here would let a hint's reveal count.
+  // The crop's own scale, never its width over the box's, which rounding has already moved.
   const samePlaces = (a: Rect[], b: Rect[]): boolean => {
-    const perUnit = baseline.kind === 'crop' ? baseline.crop.width / box.box.width : 1;
+    const scale = baseline.kind === 'crop' ? baseline.crop.scale : 1;
     const edges = (r: Rect): number[] =>
-      [r.x, r.y, r.x + r.width, r.y + r.height].map((v) => Math.round(v * perUnit));
+      [r.x, r.y, r.x + r.width, r.y + r.height].map((v) => Math.round(v * scale));
     return (
       a.length === b.length && a.every((r, n) => edges(r).every((v, k) => v === edges(b[n]!)[k]))
     );

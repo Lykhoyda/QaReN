@@ -107,6 +107,8 @@ export interface PixelCrop {
   height: number;
   imageWidth: number;
   imageHeight: number;
+  // Image pixels per frame unit: each frame edge v lies at Math.round(v * scale) in the image.
+  scale: number;
   rgb: Uint8Array;
 }
 
@@ -149,7 +151,16 @@ export function cropPng(
       rgb.set(image.data.subarray(source, source + 3), (row * width + col) * 3);
     }
   }
-  return { x, y, width, height, imageWidth: image.width, imageHeight: image.height, rgb };
+  return {
+    x,
+    y,
+    width,
+    height,
+    imageWidth: image.width,
+    imageHeight: image.height,
+    scale,
+    rgb,
+  };
 }
 
 export function changedPixels(a: PixelCrop, b: PixelCrop): number | undefined {
