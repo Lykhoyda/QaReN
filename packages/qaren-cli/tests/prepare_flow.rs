@@ -1681,6 +1681,16 @@ fn ios_metro_answering_only_on_ipv6_is_restarted_once_on_all_interfaces_and_the_
     let pin = (HOSTNAME_PIN.0.to_string(), HOSTNAME_PIN.1.to_string());
     assert!(!starts[0].env.contains(&pin));
     assert!(starts[1].env.contains(&pin));
+    // Issue 1484, R15: only the first start carries the listen pin, and the restart takes no new read.
+    let carries_listen_pin = |start: &qaren::exec::CmdSpec| {
+        start
+            .env
+            .iter()
+            .any(|(k, v)| k == "NODE_OPTIONS" && v.contains("metro-listen-pin.cjs"))
+    };
+    assert!(carries_listen_pin(&starts[0]));
+    assert!(!carries_listen_pin(&starts[1]));
+    assert!(!receipt.outcomes.contains_key("metro_bind_exposure"));
     assert_eq!(metro_logs(&mock), ["metro.log", "metro-restart.log"]);
     // The first group was signalled before the second start, and nothing after it names the first.
     let second = index_of_second_start(&mock);
@@ -2058,6 +2068,10 @@ fn ios_metro_whose_ipv4_side_answers_on_the_second_look_is_ready() {
     mock.expect_run(common::V4_PROBE, common::probe_timed_out());
     mock.expect_run(common::V6_PROBE, common::packager_running());
     mock.expect_run(common::V4_PROBE, common::packager_running());
+    mock.expect_run(
+        common::LISTEN_READ,
+        common::listening(&[(6001, "127.0.0.1:8791"), (6001, "[::1]:8791")]),
+    );
     script_ios_prepare_after_metro_ready(&mut mock);
 
     let receipt = prepare(&mut mock, &prepare_args(&scenario, false, None));
@@ -2101,6 +2115,10 @@ fn ios_metro_whose_listener_changes_between_reads_is_not_refused() {
     );
     mock.expect_run(common::V4_PROBE, common::packager_running());
     mock.expect_run(common::V6_PROBE, common::packager_running());
+    mock.expect_run(
+        common::LISTEN_READ,
+        common::listening(&[(6001, "[::1]:8791"), (6001, "127.0.0.1:8791")]),
+    );
     script_ios_prepare_after_metro_ready(&mut mock);
 
     let receipt = prepare(&mut mock, &prepare_args(&scenario, false, None));
@@ -2194,6 +2212,10 @@ fn ios_metro_that_is_still_starting_or_answers_on_both_addresses_is_ready() {
     );
     mock.expect_run(common::V4_PROBE, common::packager_running());
     mock.expect_run(common::V6_PROBE, common::packager_running());
+    mock.expect_run(
+        common::LISTEN_READ,
+        common::listening(&[(6001, "127.0.0.1:8791"), (6001, "[::1]:8791")]),
+    );
     script_ios_prepare_after_metro_ready(&mut mock);
 
     let receipt = prepare(&mut mock, &prepare_args(&scenario, false, None));
@@ -2210,6 +2232,85 @@ fn ios_metro_that_is_still_starting_or_answers_on_both_addresses_is_ready() {
     let record = RunRecord::load(scenario.parent().unwrap(), &receipt.run_id).unwrap();
     assert_eq!(record.metro_bind, Some(MetroBind::V4));
     assert_eq!(mock.remaining(), 0);
+}
+
+// Issue 1484: a first iOS start whose Metro is ready in one turn; `first` is the turn's listener read
+// and `after_answer` the read taken once 127.0.0.1 answered.
+fn ios_prepare_with_listeners(
+    first: &str,
+    after_answer: &str,
+    listen_pin_applied: bool,
+) -> (common::TempRepo, qaren::receipt::Receipt) {
+    let repo = common::temp_repo();
+    let scenario = write_scenario(&repo, &ios_scenario_yaml(8791));
+    let mut mock = MockRunner::new();
+    mock.listen_pin_applied = listen_pin_applied;
+    script_ios_prepare_until_metro_owned(&mut mock, &repo, |_| {});
+    mock.expect_run(common::LISTEN_READ, common::listening(&[(6001, first)]));
+    mock.expect_run(common::V4_PROBE, common::packager_running());
+    mock.expect_run(common::V6_PROBE, common::connection_refused());
+    mock.expect_run(
+        common::LISTEN_READ,
+        common::listening(&[(6001, after_answer)]),
+    );
+    script_ios_prepare_after_metro_ready(&mut mock);
+
+    let receipt = prepare(&mut mock, &prepare_args(&scenario, false, None));
+
+    assert_eq!(
+        receipt.result,
+        ReceiptResult::Ready,
+        "{}",
+        receipt.to_json()
+    );
+    assert_eq!(mock.remaining(), 0);
+    let record = RunRecord::load(scenario.parent().unwrap(), &receipt.run_id).unwrap();
+    assert_eq!(record.metro_bind, receipt.metro_bind);
+    (repo, receipt)
+}
+
+fn exposure_notice(receipt: &qaren::receipt::Receipt) -> Option<String> {
+    let notice = receipt.outcomes.get("metro_bind_exposure").cloned();
+    let report = std::fs::read_to_string(&receipt.artifacts["report"]).unwrap();
+    match &notice {
+        Some(notice) => assert!(report.lines().any(|line| line == notice), "{report}"),
+        None => assert!(!report.contains("Metro listened on all network interfaces"), "{report}"),
+    }
+    notice
+}
+
+// Issue 1484, R9: a first iOS Metro listening on all interfaces is named, with whether the bind took effect.
+#[test]
+fn ios_metro_listening_on_all_interfaces_is_named_with_whether_the_bind_took_effect() {
+    for (applied, cause) in [
+        (false, "QaReN's 127.0.0.1 bind did not take effect in the dev server."),
+        (true, "the dev server opened a listener that QaReN's 127.0.0.1 bind did not cover."),
+    ] {
+        let (_repo, receipt) = ios_prepare_with_listeners("127.0.0.1:8791", "*:8791", applied);
+
+        assert_eq!(receipt.metro_bind, Some(MetroBind::V4Wide));
+        assert!(receipt
+            .to_json()
+            .contains("\"metro_bind\": \"127.0.0.1 on all interfaces\""));
+        assert_eq!(
+            exposure_notice(&receipt).as_deref(),
+            Some(format!("Metro listened on all network interfaces during this run; {cause}").as_str())
+        );
+        assert!(!receipt.outcomes.contains_key("metro_bind_recovery"));
+    }
+}
+
+// Issue 1484, R10: the verdict comes from the listener read after Metro answered, not the turn's read before it.
+#[test]
+fn ios_metro_bind_is_judged_by_the_listener_read_after_the_answer() {
+    let (_repo, receipt) = ios_prepare_with_listeners("*:8791", "127.0.0.1:8791", false);
+    assert_eq!(receipt.metro_bind, Some(MetroBind::V4));
+    assert!(receipt.to_json().contains("\"metro_bind\": \"127.0.0.1\""));
+    assert_eq!(exposure_notice(&receipt), None);
+
+    let (_repo, receipt) = ios_prepare_with_listeners("127.0.0.1:8791", "*:8791", false);
+    assert_eq!(receipt.metro_bind, Some(MetroBind::V4Wide));
+    assert!(exposure_notice(&receipt).is_some());
 }
 
 fn script_volume_sample(mock: &mut MockRunner, slow: bool) {

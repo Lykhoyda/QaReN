@@ -4180,8 +4180,9 @@ It composes that value (or inherited `NODE_OPTIONS` when unset) with IPv4-first 
 quoted `--require` of the listen pin (and, on iOS, the runtime-version preload first), then
 passes the result through both `NODE_OPTIONS` and `npm_config_node_options` and pnpm's
 `--config.node-options` override so workspace settings cannot remove it. The listen pin
-rewrites the host of every listen on that run's Metro port to `127.0.0.1`. If the pin cannot
-be written, the start continues without it and the receipt notes that. Every start also sets
+rewrites the host of every listen on that run's Metro port to `127.0.0.1`; its first rewrite
+leaves `metro-listen-pin.applied` beside it, which tells the exposure notice below whether the
+bind took effect. If the pin cannot be written, the start continues without it and the receipt notes that. Every start also sets
 `EXPO_UNSTABLE_BONJOUR=0`, so the dev server is not announced on the local network.
 The query uses `--json`: pnpm 9 and later print a JSON string after any warning,
 while pnpm 8 prints the raw value, so pnpm's warning and notice lines are dropped

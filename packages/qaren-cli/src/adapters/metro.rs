@@ -624,6 +624,25 @@ mod bind_tests {
         assert_eq!(exposure(&Listeners::CommandFailed), Exposure::Unread);
     }
 
+    // Issue 1484, R11: an unread listener gets one more read a second later; a decided read gets none.
+    #[test]
+    fn listen_exposure_reads_once_more_a_second_later_only_when_the_first_read_is_unread() {
+        let mut mock = MockRunner::new();
+        mock.expect_run("-sTCP:LISTEN", CmdOutput::failed(1, ""));
+        mock.expect_run("-sTCP:LISTEN", lsof(&row(1, "*:8081")));
+        let before = mock.now_epoch_ms();
+        assert_eq!(listen_exposure(&mut mock, 8081), Exposure::Wider);
+        assert_eq!(mock.now_epoch_ms() - before, 1_000);
+        assert_eq!(mock.remaining(), 0);
+
+        let mut mock = MockRunner::new();
+        mock.expect_run("-sTCP:LISTEN", lsof(&row(1, "127.0.0.1:8081")));
+        let before = mock.now_epoch_ms();
+        assert_eq!(listen_exposure(&mut mock, 8081), Exposure::Loopback);
+        assert_eq!(mock.now_epoch_ms(), before);
+        assert_eq!(mock.calls.len(), 1);
+    }
+
     // R1: the lines measured on 15 Nov, plus every way the read can fail.
     #[test]
     fn the_listener_read_keeps_pid_and_address_form_and_its_failures_apart() {

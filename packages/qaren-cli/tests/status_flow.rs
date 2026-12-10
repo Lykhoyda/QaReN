@@ -177,6 +177,26 @@ fn status_prints_the_recorded_metro_bind_after_metro_is_cleared() {
     assert_eq!(receipt.metro_bind, Some(qaren::runrecord::MetroBind::V4));
     assert!(receipt.to_json().contains("\"metro_bind\": \"127.0.0.1\""));
     assert!(mock.calls.is_empty());
+
+    // Issue 1484, R13: the values a listener read after the answer records load and print as written.
+    for (value, bind) in [
+        (
+            "127.0.0.1 on all interfaces",
+            qaren::runrecord::MetroBind::V4Wide,
+        ),
+        (
+            "127.0.0.1, listeners unread",
+            qaren::runrecord::MetroBind::V4Unread,
+        ),
+    ] {
+        json["metro_bind"] = value.into();
+        std::fs::write(&path, json.to_string()).unwrap();
+        let receipt = status(&mut mock, &repo, "run-bind");
+        assert_eq!(receipt.metro_bind, Some(bind));
+        assert!(receipt
+            .to_json()
+            .contains(&format!("\"metro_bind\": \"{value}\"")));
+    }
 }
 
 #[test]
