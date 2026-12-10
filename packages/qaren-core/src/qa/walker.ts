@@ -156,6 +156,7 @@ import {
   horizontalScrollBand,
   horizontalStartBand,
   sameScrollOwner,
+  sameScrollOwnerIn,
   targetEvidence,
   aggregateTargetVisible,
   duplicateWaitSuggestion,
@@ -5862,6 +5863,8 @@ async function walkBlockScoped(
             if (observation.screen.front === 'dialog') throw dialogInFront(item.until.phrase);
             let send: (context: QaDispatchContext) => Promise<ActResult>;
             let row: Element | undefined;
+            // A drag that expires before dispatch was never sent: the retry starts from this state.
+            const unsent = { owner, beforeScroll };
             if (sideways) {
               let current: ReturnType<typeof ownerNow> = ownerNow(observation.screen);
               if (typeof current === 'string')
@@ -5934,6 +5937,7 @@ async function walkBlockScoped(
                   ? replayMiss
                   : error;
               metric('refresh', observation);
+              if (sideways) ({ owner, beforeScroll } = unsent);
               await pause(Math.min(WAIT_POLL_MS, Math.max(0, deadline - deps.now())));
               if (deps.now() >= deadline) throw replayMiss ?? new EvidenceExpired(true);
               observation = await captureOnce(item, false, false, 'resolve', deadline);
@@ -5945,11 +5949,9 @@ async function walkBlockScoped(
             if (deps.now() >= deadline) throw replayMiss ?? new EvidenceExpired(true);
             observation = await captureOnce(item, false, false, 'resolve', deadline);
             if (row) {
-              const rebound = ownerNow(observation.screen);
+              const rebound = sameScrollOwnerIn(row, observation.screen);
               motion[
-                typeof rebound === 'string'
-                  ? 'unknown'
-                  : horizontalMotion(row, rebound, before, observation.screen)
+                rebound ? horizontalMotion(row, rebound, before, observation.screen) : 'unknown'
               ] += 1;
             }
             found = await visible(observation);

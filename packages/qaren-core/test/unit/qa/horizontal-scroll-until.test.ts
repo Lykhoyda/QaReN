@@ -306,7 +306,7 @@ test('a target that appears in another sideways list after a drag is not a pass'
   const result = await runPlan(parsePlan('1. Scroll right until "chip-z"').blocks!, f.deps);
   assertAbsent(
     result,
-    /TARGET_NOT_FOUND: \\"chip-z\\" is no longer in the list the earlier scrolls moved; the list moved on 0 of 1 scrolls \(1 not comparable\)/,
+    /TARGET_NOT_FOUND: \\"chip-z\\" is no longer in the list the earlier scrolls moved; the list moved on 1 of 1 scrolls/,
   );
   assert.equal(drags.length, 1);
 });
@@ -320,9 +320,30 @@ test('a target that appears outside every sideways list after a drag is not a pa
   const result = await runPlan(parsePlan('1. Scroll right until "chip-z"').blocks!, f.deps);
   assertAbsent(
     result,
-    /TARGET_NOT_FOUND: \\"chip-z\\" is in no list that scrolls sideways; the list moved on 0 of 1 scrolls \(1 not comparable\)/,
+    /TARGET_NOT_FOUND: \\"chip-z\\" is in no list that scrolls sideways; the list moved on 1 of 1 scrolls/,
   );
   assert.equal(drags.length, 1);
+});
+
+test('a first drag that expires before dispatch is not sent, so an outside target then in view passes', async () => {
+  let expired = false;
+  const { f, drags } = chipWalker(
+    () => 40,
+    1,
+    (offset) => (expired ? chipScreen(offset, { outside: 'chip-z' }) : chipScreen(offset)),
+  );
+  const send = f.deps.scroll;
+  f.deps.scroll = async (direction, context, ...rest) => {
+    if (!expired) {
+      expired = true;
+      await f.deps.sleep(60_000);
+      context.authorize();
+    }
+    return send(direction, context, ...rest);
+  };
+  const result = await runPlan(parsePlan('1. Scroll right until "chip-z"').blocks!, f.deps);
+  assert.equal(result.verdict, 'PASS', JSON.stringify(result));
+  assert.equal(drags.length, 0);
 });
 
 test('a target already in view outside every sideways list passes without a drag', async () => {

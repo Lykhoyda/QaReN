@@ -2002,7 +2002,8 @@ target: a bare `Scroll right` or `Swipe left` is refused when the plan is read.
 QaReN drags only the list that holds the target: the nearest scroll container
 whose own content runs past its left or right edge and not past its top or
 bottom, or on Android a `HorizontalScrollView` or `ViewPager`. While the target
-is not in the tree, it drags the only such list on screen. Each drag runs along
+is not in the native tree, it drags the only such list on screen; an ID known
+only to React has no position and names no list. Each drag runs along
 the widest part of that list's visible area that is large enough to take a drag
 and clear of front overlays, lists nested inside it that scroll sideways, the
 keyboard, and 24 points from each side edge of the screen, so it does not start
@@ -2010,24 +2011,24 @@ the system Back gesture or move the page behind the list. On iOS, an empty view 
 such as a screen container the capture lists beside the list rather than around
 it, is not a front overlay once a live hit read finds an element of the list
 touchable, and a placed target such a view seems to cover passes when its own
-live hit read finds it touchable. When the target is in the tree but outside the
+live hit read finds it touchable. When the target is in the native tree but outside the
 list's visible part, the drag is sized to bring its centre to the list's middle.
 A target with one exact match passes only once its centre lies inside the
 visible part of the list the step drags, so a following `Tap "<target>"` acts
 on a current observation; one already in view outside every sideways list passes
-without a drag. A target with no exact match, such as a phrase the model
+without a drag, but one that appears there after a drag does not. A target with no exact match, such as a phrase the model
 resolves, or a label with several matches in that list, passes once the
 visibility check finds it in view, unless its exact matches lie in another list
 or in more than one. After six drags the step fails (exit 1) with a reason that
 starts `TARGET_NOT_FOUND:`, cause `scroll_target_absent`, and says on how many
 drags the list's own content moved, or that the list did not move. It fails the
 same way, after the drags already sent, when no sideways list is on screen, when
-the target could be in more than one, when the target is in the tree but in no
-sideways list, when a later capture finds it in a different list, or when the
-list is covered or too narrow for a drag. On Android the screen capture holds
-only what is on screen, so an off-screen target is not in the tree: with two or
-more sideways lists on screen the step cannot tell which one to drag and fails
-before any drag. A screen with one sideways list works on both platforms, and
+the target could be in more than one, when the target is in the native tree but
+in no sideways list, when a later capture finds it in a different list, or when
+the list is covered or too narrow for a drag. On Android the native capture
+holds only what is on screen, so an off-screen target is not in the native tree,
+even when React knows its ID: with two or more sideways lists on screen the step
+cannot tell which one to drag and fails before any drag. A screen with one sideways list works on both platforms, and
 iOS also reaches an off-screen target in any of several lists. A saved block
 stores the step as `scrollUntilVisible` with direction `LEFT` or `RIGHT`, the
 side the content comes from.

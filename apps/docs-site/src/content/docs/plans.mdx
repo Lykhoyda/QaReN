@@ -70,7 +70,8 @@ A sideways step reaches content in a list that scrolls sideways, such as a row o
 carousel. `Scroll` names the side the content comes from and `Swipe` names the finger, so
 `Swipe left until "chip-e"` is the same step as `Scroll right until "chip-e"`. A sideways step
 without an until target is refused. On Android, an off-screen target with two or more sideways
-lists on screen fails before any drag, because the capture holds only what is on screen. For how
+lists on screen fails before any drag, because the native capture holds only what is on screen,
+even when React knows the target's ID. For how
 QaReN picks the list, places the target and reports a target it cannot reach, see the same
 contract.
 

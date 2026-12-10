@@ -1543,6 +1543,15 @@ export function sameScrollOwner(a: Element, b: Element, screen: Screen): boolean
   );
 }
 
+// The sideways list `owner` in the later `screen`, found by the list's own identity rather than by
+// the target, so a drag can be measured even when the target turned up elsewhere; one match only.
+export function sameScrollOwnerIn(owner: Element, screen: Screen): Element | undefined {
+  const same = screen.elements.filter(
+    (element) => isScrollContainer(element) && sameScrollOwner(owner, element, screen),
+  );
+  return same.length === 1 ? same[0] : undefined;
+}
+
 export interface HorizontalPlacement {
   // The uniquely matched target's centre lies inside the list's visible part.
   placed: boolean;
