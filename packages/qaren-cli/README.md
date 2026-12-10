@@ -1037,7 +1037,10 @@ Elements carrying the area's quote that are not the area's own children, such
 as a prompt drawn over it or a heading elsewhere, are never its contents,
 wherever they move. A prompt or hint that moves or comes into view inside the
 pictured part before the first stroke is pictured again; after the strokes it
-leaves the pictures no proof. Its row says
+leaves the pictures no proof. An all-black picture counts as one the screen
+withheld, as Android does for a secure window, so pictures never prove ink on
+an area that is fully black before the strokes: unless its native contents
+changed, its line refuses `DRAW_PROOF_UNAVAILABLE`. Its row says
 how many strokes were sent. When screenshots are withheld for privacy, such as
 in a plan with runtime inputs, the line passes with reason `UNVERIFIED_DRAW`
 and the row flag `unverifiedDraw`; the receipt's `ledger.unverified_draws`
@@ -1050,7 +1053,7 @@ the drawing's line.
 | `DRAW_NOT_REGISTERED` | Every stroke reached the area, the pictures were available, and neither ink nor the area's contents changed | Check that the area accepts drawing by touch, then re-run |
 | `DRAW_SURFACE_CHANGED` | Before a stroke or after the last one, another view came in front (`front-changed`), the area moved (`surface-moved`), or a control, a prompt or the keyboard came onto the remaining strokes (`blocker-on-path`); no more strokes are sent | Per subreason: open and wait for the area before the line, wait for the screen to settle, or wait for the prompt to settle, clear what covers the area or name an area without controls |
 | `DRAW_AREA_TOO_SMALL` | No free part of the area of at least 40x20 points is left; subreason `keyboard` when the keyboard alone causes it; nothing is sent | Hide the keyboard first, or name a larger area |
-| `DRAW_PROOF_UNAVAILABLE` | QaReN could not take a stable picture for a reason privacy did not cause (a failed or unstable screenshot, or a blank secure window), the area kept changing before the first stroke and nothing was sent, or a prompt or other contents of the area moved or came into view inside the pictured part after the strokes (`contents-moved`) | Wait for the area to settle before the line (`contents-moved`); otherwise re-run once, and if it repeats, report the code with the run id |
+| `DRAW_PROOF_UNAVAILABLE` | QaReN could not take a stable picture for a reason privacy did not cause (a failed or unstable screenshot, or an all-black picture, from a secure window or an area that is fully black), the area kept changing before the first stroke and nothing was sent, or a prompt or other contents of the area moved or came into view inside the pictured part after the strokes (`contents-moved`) | Wait for the area to settle before the line (`contents-moved`); otherwise re-run once, and if it repeats, report the code with the run id |
 | `DRAW_NOT_PROVEN` | Screenshots are withheld and the next step is not a Tap, Fill, Wait or check (refused before any stroke, or after the strokes when screenshots became withheld during the line), or that step passed only unverified | Follow the line with a step that only works once the area is signed, such as `Tap "Continue"` |
 
 Each is a typed refusal with exit 4. A stroke whose outcome is unknown ends

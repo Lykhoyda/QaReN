@@ -629,7 +629,9 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
             };
       // An all-black picture is one the screen withheld, as Android does for a secure window; a
       // change into or out of it is no ink, so no picture of the line counts once one is blank,
-      // even beside a picture that failed and would otherwise only be retried.
+      // even beside a picture that failed and would otherwise only be retried. A pad that is
+      // itself all black reads the same, so pictures never prove ink on one: a known limit,
+      // kept so a withheld screen can never pass as a signature.
       const blank = [first, second].some((p) => p.kind === 'crop' && blankCrop(p.crop));
       if (blankCrop(before) || blank) break;
       if (first.kind !== 'crop' || second.kind !== 'crop') continue;
