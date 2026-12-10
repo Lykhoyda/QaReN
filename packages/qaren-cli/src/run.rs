@@ -2932,6 +2932,7 @@ fn refusal_code(code: &str) -> FailureCode {
         "REQUEST_FAULT_FETCH_UNKNOWN" => FailureCode::RequestFaultFetchUnknown,
         "CONTINUATION_UNPROVEN" => FailureCode::ContinuationUnproven,
         "IOS_RUNNER_SIGNING_FAILED" => FailureCode::IosRunnerSigningFailed,
+        "IOS_OWNER_PROMPT_PRESENT" => FailureCode::IosOwnerPromptPresent,
         "RUNNER_INSTALL_BLOCKED"
         | "ANDROID_RUNNER_ARTIFACT_UNAVAILABLE"
         | "ANDROID_PLAY_PROTECT_PROMPT"

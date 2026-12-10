@@ -2,21 +2,6 @@
 use crate::candidate::sha256_hex;
 use serde::{Deserialize, Serialize, Serializer};
 
-// What `--device` names on iOS, told apart by the UDID's shape alone, before any device command.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum IosUdid {
-    Simulator(String),
-    Physical(String),
-}
-
-impl IosUdid {
-    pub fn classify(raw: &str) -> Option<IosUdid> {
-        crate::adapters::ios::canonical_udid(raw)
-            .map(IosUdid::Simulator)
-            .or_else(|| canonical_physical_udid(raw).map(IosUdid::Physical))
-    }
-}
-
 // Current iPhones use 8-16 hex digits with one hyphen; older ones use 40 hex digits.
 pub fn canonical_physical_udid(raw: &str) -> Option<String> {
     let hex = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit());
@@ -30,8 +15,7 @@ pub fn is_physical_udid(raw: &str) -> bool {
 }
 
 // The Apple development team that signs QaReN's runner for the phone; never the runner project's own team.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(transparent)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TeamId(String);
 
 impl TeamId {
@@ -90,15 +74,6 @@ pub enum IosTarget {
         runtime: String,
     },
     Physical(PhysicalIphone),
-}
-
-impl IosTarget {
-    pub fn iphone(&self) -> Option<&PhysicalIphone> {
-        match self {
-            IosTarget::Physical(iphone) => Some(iphone),
-            IosTarget::Simulator { .. } => None,
-        }
-    }
 }
 
 // What CoreDevice says about the installed app. The URL changes with every install, so it tells
@@ -201,7 +176,7 @@ impl DeveloperInstall {
 }
 
 // The public face of a physical device: model and OS only; never its UDID, CoreDevice id, name or address.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceProjection {
     pub kind: String,
     pub model: String,
@@ -242,22 +217,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn both_physical_udid_formats_classify_as_physical_and_canonicalize_upper() {
+    fn both_physical_udid_formats_canonicalize_upper_and_a_simulator_udid_is_not_physical() {
         assert_eq!(
-            IosUdid::classify("00008130-001a2b3c4d5e6f70"),
-            Some(IosUdid::Physical("00008130-001A2B3C4D5E6F70".into()))
+            canonical_physical_udid("00008130-001a2b3c4d5e6f70").as_deref(),
+            Some("00008130-001A2B3C4D5E6F70")
         );
-        let older = "a".repeat(40);
-        assert_eq!(
-            IosUdid::classify(&older),
-            Some(IosUdid::Physical("A".repeat(40)))
-        );
-        assert_eq!(
-            IosUdid::classify("1dc408c4-51da-4c4f-aca1-39881c916fdd"),
-            Some(IosUdid::Simulator(
-                "1DC408C4-51DA-4C4F-ACA1-39881C916FDD".into()
-            ))
-        );
+        assert_eq!(canonical_physical_udid(&"a".repeat(40)), Some("A".repeat(40)));
+        assert!(!is_physical_udid("1dc408c4-51da-4c4f-aca1-39881c916fdd"));
         for not_a_udid in [
             "booted",
             "00008130_0000000000000001",
@@ -266,7 +232,7 @@ mod tests {
             &"a".repeat(39),
             "",
         ] {
-            assert_eq!(IosUdid::classify(not_a_udid), None, "{not_a_udid}");
+            assert_eq!(canonical_physical_udid(not_a_udid), None, "{not_a_udid}");
         }
     }
 

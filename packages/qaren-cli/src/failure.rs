@@ -105,6 +105,7 @@ pub enum FailureCode {
     IosDeviceLocked,
     IosRunnerSigningFailed,
     IosAppProcessUnproven,
+    IosOwnerPromptPresent,
 }
 
 // An Android plan's Double tap line: the core's fixed reply, matched exactly, and its advice.
@@ -192,6 +193,7 @@ impl FailureCode {
                 | FailureCode::IosDeviceLocked
                 | FailureCode::IosRunnerSigningFailed
                 | FailureCode::IosAppProcessUnproven
+                | FailureCode::IosOwnerPromptPresent
         )
     }
 }

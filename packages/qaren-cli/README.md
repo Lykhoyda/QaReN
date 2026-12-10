@@ -1202,7 +1202,8 @@ qaren check --installed-app --plan-file <plan.md>
 ```
 
 `qaren check --installed-app` requires a release build of the app that you
-installed yourself, on an iOS simulator or an Android emulator
+installed yourself, on an iOS simulator, a physical iPhone (see
+[On a physical iPhone](#on-a-physical-iphone)) or an Android emulator
 (`--platform android`). The checkout still needs `package.json`, an existing
 `pnpm-lock.yaml`, and `devClientScheme` in `.qaren/config.yaml`. QaReN checks
 for `git`, `node` and `ps`, plus `xcrun` on iOS or `adb` under `ANDROID_HOME`
@@ -1268,7 +1269,9 @@ place. Add those screens to the plan, including any sign-in steps.
 | The iPhone needs its passcode | `IOS_DEVICE_LOCKED` | Unlock the iPhone and keep it unlocked during the run. |
 | Another UI test runner, WebDriverAgent or an `xcodebuild` test on this Mac is driving the iPhone, or another QaReN run holds its lease | `DEVICE_BUSY` | Stop the other driver or wait for the other run. QaReN never stops it or reclaims the lease. |
 | The app's process cannot be found running from the installed app | `IOS_APP_PROCESS_UNPROVEN` | Open the app on the iPhone by hand, check that it stays open, then rerun. |
-| Xcode cannot sign QaReN's runner for the team | `CORE_REFUSED` with `IOS_RUNNER_SIGNING_FAILED` | Sign Xcode in to an account in that team, then rerun. |
+| Xcode cannot sign QaReN's runner for the team | `IOS_RUNNER_SIGNING_FAILED` | Sign Xcode in to an account in that team, then rerun. |
+| The plan taps, types, scrolls or goes back on a physical iPhone | `INSTALLED_APP_UNSUPPORTED` before any device work | Keep only quoted checks and waits in the plan. |
+| A system prompt is in front of the app on the iPhone | `IOS_OWNER_PROMPT_PRESENT` | Answer the prompt on the iPhone yourself, then rerun. |
 | The app on the iPhone is replaced, updated or removed during the run | `CANDIDATE_DRIFTED` | Rerun against an unchanged install. |
 | The app on the iPhone cannot be read after the walk | `CANDIDATE_UNAVAILABLE` | Keep the iPhone connected and unlocked, then rerun. |
 
@@ -1320,6 +1323,11 @@ unchanged after the walk.
 The receipt and report name the phone by model and iOS version only. They
 leave out its UDID, name and network address, and the app's install location.
 No screenshots or recordings are taken on a physical iPhone.
+
+On a physical iPhone QaReN only reads the screen: a plan may hold quoted `✓`
+checks and waits, and a line that taps, types, scrolls or goes back is refused
+before any device work. QaReN never answers a system prompt on the phone; a
+prompt in front of the app ends the run with `IOS_OWNER_PROMPT_PRESENT`.
 
 A default iOS `check` or `pr` still replaces the installed app with QaReN's
 development build. After simulator admission and boot, before any
