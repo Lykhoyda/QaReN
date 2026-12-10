@@ -195,13 +195,13 @@ fn installed_app_step_failure_leads_the_receipt_with_the_mode_next_step() {
 
 #[test]
 fn installed_app_receipt_keeps_start_refusal_guidance_with_private_output_withheld() {
-    let timeout_next = "re-run once: a first start on a simulator builds or downloads QaReN's runner, and a later start is faster; if it repeats, report the code with the run id";
+    let timeout_next = "re-run once: a first start on a device builds or downloads QaReN's runner, and a later start is faster; if it repeats, report the code with the run id";
     let read_next = "re-run once; if it repeats, report the code with the run id: QaReN's runner could not read the installed app";
     for (code, expected_next, driver) in [
         ("INSTALLED_APP_OPEN_TIMEOUT", timeout_next, false),
         (
             "INSTALLED_APP_PROCESS_UNPROVEN",
-            "start the app by hand on the simulator and check that it stays open, then re-run: installed-app mode needs the launched app to keep running",
+            "start the app by hand on the device and check that it stays open, then re-run: installed-app mode needs the launched app to keep running",
             false,
         ),
         ("INSTALLED_APP_BIND_FAILED", read_next, false),
@@ -451,11 +451,6 @@ fn installed_app_refuses_flag_pairs_it_cannot_serve_before_any_device_command() 
             Box::new(|req: &mut RunRequest| req.record = true),
             "drop --record",
         ),
-        (
-            "android",
-            Box::new(|req: &mut RunRequest| req.platform = Platform::Android),
-            "run without --installed-app, or use --platform ios with a simulator",
-        ),
     ] {
         let mut req = installed_request(&repo, &app);
         edit(&mut req);
@@ -517,7 +512,7 @@ fn installed_app_fails_when_the_installed_javascript_changes_during_the_walk() {
             );
             assert_eq!(
                 failure.next_action.as_str(),
-                "check that the app is still installed on the simulator, then re-run"
+                "check that the app is still installed on the device, then re-run"
             );
         } else {
             assert_eq!(receipt.result, ReceiptResult::Fail);
@@ -704,4 +699,359 @@ fn without_the_flag_a_login_block_needs_its_snapshot_in_the_inventory() {
     assert_eq!(failure.detail.as_str(), "runtime input admission refused");
     let inventory: serde_json::Value = serde_json::from_slice(&mock.private_inputs[0]).unwrap();
     assert!(inventory.get("login").is_some(), "{inventory}");
+}
+
+const ANDROID_APK: &str = "/data/app/~~r1==/com.rndevagent.testapp-a1==/base.apk";
+const ANDROID_APK_SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+fn android_installed_request(repo: &Path, app: &Path) -> RunRequest {
+    let mut req = android_request(repo, app);
+    req.installed_app = true;
+    req
+}
+
+fn apk_listing(bundle: bool) -> CmdOutput {
+    let js = if bundle {
+        "  2048000  1981-01-01 01:01   assets/index.android.bundle\n"
+    } else {
+        ""
+    };
+    CmdOutput::success(&format!(
+        "Archive:  {ANDROID_APK}\n  Length      Date    Time    Name\n---------  ---------- -----   ----\n     4096  1981-01-01 01:01   AndroidManifest.xml\n{js}  9000000  1981-01-01 01:01   classes.dex\n---------                     -------\n 11052096                     3 files\n"
+    ))
+}
+
+const DUMPSYS_PACKAGE: &str = "Packages:\n  Package [com.rndevagent.testapp] (1a2b3c):\n    userId=10190\n    versionCode=1990 minSdk=24 targetSdk=35\n    versionName=19.9.0\n    flags=[ HAS_CODE ALLOW_CLEAR_USER_DATA ]\n";
+
+fn pm_path_single() -> CmdOutput {
+    CmdOutput::success(&format!("package:{ANDROID_APK}\n"))
+}
+
+fn apk_sha(sha: &str) -> CmdOutput {
+    CmdOutput::success(&format!("{sha}  {ANDROID_APK}\n"))
+}
+
+// Node, plan preflight, the emulator borrow, candidate, the installed-mode tools, disk and self identity: no
+// pnpm probe and no Metro port.
+fn script_android_installed_preflight(mock: &mut MockRunner, repo: &Path) {
+    mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
+    script_plan(mock, repo);
+    script_borrow(mock, ONE_EMULATOR, EMULATOR);
+    script_android_installed_after_borrow(mock, repo);
+}
+
+fn script_android_installed_after_borrow(mock: &mut MockRunner, repo: &Path) {
+    mock.expect_run("git", CmdOutput::success(&format!("{}\n", repo.display())));
+    mock.expect_run("git", CmdOutput::success(&format!("{}\n", repo.display())));
+    mock.expect_run("git", CmdOutput::success(&format!("{}\n", "b".repeat(40))));
+    mock.expect_run("git", CmdOutput::success(UNTRACKED_PLAN));
+    for tool in ["git", "node", "ps"] {
+        mock.expect_run(
+            &format!("which {tool}"),
+            CmdOutput::success(&format!("/usr/bin/{tool}\n")),
+        );
+    }
+    mock.expect_run("df", df_ok());
+    mock.expect_run("ps", CmdOutput::success("Wed Aug 12 15:59:00 2026\n"));
+    mock.expect_run("ps", CmdOutput::success("qaren check\n"));
+}
+
+// The admission reads of the installed APK, then its plain launcher start and the process that proves it.
+fn script_android_installed_launch(mock: &mut MockRunner) {
+    mock.expect_run("pm path com.rndevagent.testapp", pm_path_single());
+    mock.expect_run("unzip -l", apk_listing(true));
+    mock.expect_run(
+        "dumpsys package com.rndevagent.testapp",
+        CmdOutput::success(DUMPSYS_PACKAGE),
+    );
+    mock.expect_run("sha256sum", apk_sha(ANDROID_APK_SHA));
+    mock.expect_run(
+        "am force-stop com.rndevagent.testapp",
+        CmdOutput::success(""),
+    );
+    mock.expect_run("monkey", CmdOutput::success("Events injected: 1\n"));
+    mock.expect_run("pidof com.rndevagent.testapp", CmdOutput::success("4242\n"));
+}
+
+// The walk, the post-walk read of the APK, then teardown up to the borrowed-emulator release.
+fn script_android_installed_walk(mock: &mut MockRunner, after_sha: &str) {
+    script_drift_status(mock);
+    mock.expect_spawn_piped("walk.js", 9000, &pass_stdout(), Some(0));
+    script_core_identity(mock);
+    script_drift_status(mock);
+    mock.expect_run("pm path com.rndevagent.testapp", pm_path_single());
+    mock.expect_run("sha256sum", apk_sha(after_sha));
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+    mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
+    mock.expect_run("forward --list", CmdOutput::success("\n"));
+    mock.expect_run("activity processes", CmdOutput::success(NO_RUNNER_PROCESS));
+}
+
+// Every adb call that could change what is installed on the emulator, or point it at Metro.
+fn android_app_changing(mock: &MockRunner) -> Vec<String> {
+    adb_calls(mock)
+        .into_iter()
+        .filter(|c| {
+            ["install", "uninstall", "reverse", "am start", "pm clear"]
+                .iter()
+                .any(|verb| c.contains(verb))
+        })
+        .collect()
+}
+
+#[test]
+fn android_installed_app_walks_the_installed_release_apk_and_leaves_it_in_place() {
+    let (repo, app) = app_repo();
+    let mut mock = android_mock();
+    script_android_installed_preflight(&mut mock, &repo);
+    script_android_installed_launch(&mut mock);
+    script_android_installed_walk(&mut mock, ANDROID_APK_SHA);
+    let req = android_installed_request(&repo, &app);
+
+    let receipt = run(&mut mock, &req);
+
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    assert_eq!(mock.remaining(), 0);
+    assert!(
+        android_app_changing(&mock).is_empty(),
+        "{:?}",
+        adb_calls(&mock)
+    );
+    no_ios_or_expo_android_build(&mock);
+    assert!(!mock.calls.iter().any(|c| {
+        let rendered = c.rendered();
+        rendered.contains("pnpm") || rendered.contains("lsof") || rendered.contains("expo")
+    }));
+    let launch = mock
+        .calls
+        .iter()
+        .find(|c| c.label == "adb-launch-installed")
+        .unwrap();
+    assert_eq!(
+        launch.args,
+        [
+            "-s",
+            EMULATOR,
+            "shell",
+            "monkey",
+            "--pct-syskeys",
+            "0",
+            "-p",
+            APP_ID,
+            "-c",
+            "android.intent.category.LAUNCHER",
+            "1"
+        ]
+    );
+    for (key, value) in [
+        ("app_source", "installed"),
+        ("installed_app_version", "19.9.0"),
+        ("installed_app_build", "1990"),
+        ("installed_app_apk_sha256", ANDROID_APK_SHA),
+        ("candidate_drift", "none"),
+    ] {
+        assert_eq!(receipt.outcomes[key], value, "{key}");
+    }
+    let request: serde_json::Value = serde_json::from_str(mock.piped_stdin_text(0).trim()).unwrap();
+    assert_eq!(request["payload"]["appSource"], "installed");
+    assert_eq!(request["payload"]["platform"], "android");
+    let report = std::fs::read_to_string(&receipt.artifacts["report"]).unwrap();
+    assert!(
+        report.contains("Tested the installed app (version 19.9.0, build 1990)"),
+        "{report}"
+    );
+}
+
+#[test]
+fn android_installed_app_refuses_a_missing_split_or_development_apk_before_any_launch() {
+    for (case, script, code, next) in [
+        (
+            "missing",
+            Box::new(|mock: &mut MockRunner| {
+                mock.expect_run("pm path com.rndevagent.testapp", CmdOutput::failed(1, ""));
+            }) as Box<dyn Fn(&mut MockRunner)>,
+            FailureCode::InstalledAppMissing,
+            "install the release APK you want to test on this emulator (adb install <app>.apk), then re-run; or drop --installed-app to let QaReN build and install its development build",
+        ),
+        (
+            "split",
+            Box::new(|mock: &mut MockRunner| {
+                mock.expect_run(
+                    "pm path com.rndevagent.testapp",
+                    CmdOutput::success(&format!(
+                        "package:{ANDROID_APK}\npackage:/data/app/~~r1==/com.rndevagent.testapp-a1==/split_config.arm64_v8a.apk\n"
+                    )),
+                );
+            }),
+            FailureCode::InstalledAppUnsupported,
+            "install a universal APK (bundletool build-apks --mode=universal, then adb install the APK inside), then re-run",
+        ),
+        (
+            "development",
+            Box::new(|mock: &mut MockRunner| {
+                mock.expect_run("pm path com.rndevagent.testapp", pm_path_single());
+                mock.expect_run("unzip -l", apk_listing(false));
+            }),
+            FailureCode::InstalledAppNotStandalone,
+            "drop --installed-app to test this development build with Metro; or install a release APK and re-run",
+        ),
+    ] {
+        let (repo, app) = app_repo();
+        let mut mock = android_mock();
+        script_android_installed_preflight(&mut mock, &repo);
+        script(&mut mock);
+
+        let receipt = run(&mut mock, &android_installed_request(&repo, &app));
+
+        assert_eq!(receipt.result, ReceiptResult::Refused, "{case}");
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(failure.code, code, "{case}: {failure:?}");
+        assert_eq!(failure.next_action.as_str(), next, "{case}");
+        assert_eq!(mock.remaining(), 0, "{case}");
+        assert!(
+            !adb_calls(&mock)
+                .iter()
+                .any(|c| c.contains("monkey") || c.contains("force-stop")),
+            "{case}: {:?}",
+            adb_calls(&mock)
+        );
+        assert!(android_app_changing(&mock).is_empty(), "{case}");
+    }
+}
+
+#[test]
+fn android_installed_app_refuses_an_unreadable_apk_a_failed_stop_or_no_process_before_the_walk() {
+    let admitted = |mock: &mut MockRunner| {
+        mock.expect_run("pm path com.rndevagent.testapp", pm_path_single());
+        mock.expect_run("unzip -l", apk_listing(true));
+        mock.expect_run(
+            "dumpsys package com.rndevagent.testapp",
+            CmdOutput::success(DUMPSYS_PACKAGE),
+        );
+        mock.expect_run("sha256sum", apk_sha(ANDROID_APK_SHA));
+    };
+    for (case, script, code, next) in [
+        (
+            "unreadable listing",
+            Box::new(|mock: &mut MockRunner| {
+                mock.expect_run("pm path com.rndevagent.testapp", pm_path_single());
+                mock.expect_run("unzip -l", CmdOutput::failed(1, "unzip: not found\n"));
+            }) as Box<dyn Fn(&mut MockRunner)>,
+            FailureCode::AppPresenceUnknown,
+            "check that the emulator answers adb and the app is still installed, then re-run",
+        ),
+        (
+            "failed stop",
+            Box::new(move |mock: &mut MockRunner| {
+                admitted(mock);
+                mock.expect_run(
+                    "am force-stop com.rndevagent.testapp",
+                    CmdOutput::failed(255, "error: closed\n"),
+                );
+            }),
+            FailureCode::CoreRefused,
+            "check that the emulator answers adb, then re-run",
+        ),
+        (
+            "no process",
+            Box::new(move |mock: &mut MockRunner| {
+                admitted(mock);
+                mock.expect_run(
+                    "am force-stop com.rndevagent.testapp",
+                    CmdOutput::success(""),
+                );
+                mock.expect_run("monkey", CmdOutput::success("Events injected: 1\n"));
+                // One read at the start, then one every 500 ms until the 10 s window closes.
+                for _ in 0..21 {
+                    mock.expect_run("pidof com.rndevagent.testapp", CmdOutput::failed(1, ""));
+                }
+            }),
+            FailureCode::CoreRefused,
+            "start the app by hand on the emulator and check that it stays open, then re-run",
+        ),
+    ] {
+        let (repo, app) = app_repo();
+        let mut mock = android_mock();
+        script_android_installed_preflight(&mut mock, &repo);
+        script(&mut mock);
+
+        let receipt = run(&mut mock, &android_installed_request(&repo, &app));
+
+        assert_eq!(receipt.result, ReceiptResult::Refused, "{case}");
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(failure.code, code, "{case}: {failure:?}");
+        assert_eq!(failure.next_action.as_str(), next, "{case}");
+        assert_eq!(mock.remaining(), 0, "{case}");
+        assert!(
+            !adb_calls(&mock).iter().any(|c| c.contains("spawn") || c.contains("reverse")),
+            "{case}"
+        );
+        assert!(android_app_changing(&mock).is_empty(), "{case}");
+    }
+}
+
+#[test]
+fn android_installed_app_refuses_an_emulator_below_android_9_before_any_app_read() {
+    let (repo, app) = app_repo();
+    let mut mock = android_mock();
+    android_until_borrow(&repo, &mut mock);
+    script_borrow_api(&mut mock, ONE_EMULATOR, EMULATOR, 27);
+
+    let receipt = run(&mut mock, &android_installed_request(&repo, &app));
+
+    assert_eq!(mock.remaining(), 0);
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(failure.code, FailureCode::InstalledAppUnsupported, "{failure:?}");
+    assert_eq!(
+        failure.next_action.as_str(),
+        "install the release APK on an emulator running Android 9 or later and pass its serial with --device; or drop --installed-app"
+    );
+    assert!(adb_calls(&mock).iter().all(|c| !c.contains("pm path")));
+}
+
+#[test]
+fn android_installed_app_fails_when_the_installed_apk_changes_during_the_walk() {
+    let (repo, app) = app_repo();
+    let mut mock = android_mock();
+    script_android_installed_preflight(&mut mock, &repo);
+    script_android_installed_launch(&mut mock);
+    script_android_installed_walk(&mut mock, &"b".repeat(64));
+
+    let receipt = run(&mut mock, &android_installed_request(&repo, &app));
+
+    assert_eq!(mock.remaining(), 0);
+    assert_eq!(receipt.result, ReceiptResult::Fail);
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(failure.code, FailureCode::CandidateDrifted);
+    assert!(
+        failure.detail.as_str().contains("the installed app's APK changed during the run"),
+        "{failure:?}"
+    );
+}
+
+#[test]
+fn android_installed_app_refuses_a_phone_before_the_lease() {
+    let (repo, app) = app_repo();
+    let mut req = android_installed_request(&repo, &app);
+    req.device = Some(PHONE.into());
+    let mut mock = android_mock();
+    android_until_borrow(&repo, &mut mock);
+    script_phone_borrow(&mut mock, PHONE_BESIDE_OFFLINE_EMULATOR);
+
+    let receipt = run(&mut mock, &req);
+
+    assert_eq!(mock.remaining(), 0);
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(
+        failure.code,
+        FailureCode::InstalledAppUnsupported,
+        "{failure:?}"
+    );
+    assert_eq!(
+        failure.next_action.as_str(),
+        "install the release APK on an Android emulator and pass its serial with --device; or drop --installed-app"
+    );
+    assert!(android_app_changing(&mock).is_empty());
 }

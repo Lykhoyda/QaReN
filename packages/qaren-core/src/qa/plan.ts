@@ -67,6 +67,8 @@ const NEEDS_MODEL = 'this line needs the model, and installed-app mode runs quot
 const WAIT_LIMIT_FORM = 'a Wait time limit must be written as Wait for <target> within N s';
 const WAIT_LIMIT_RANGE = 'a Wait time limit must lie between 1 s and the default allowance';
 const WAIT_LIMIT_MIN_MS = 1_000;
+const INSTALLED_HIDE =
+  'Hide the keyboard needs the debugger connection, which installed-app mode on Android never opens';
 const KEYBOARD_REPAIR = 'keyboard action needs one explicit Enter or Done';
 
 const PLAN_REPAIRS: Record<string, string> = {
@@ -110,6 +112,8 @@ const PLAN_REPAIRS: Record<string, string> = {
     'state a time from 1 s to 15 s for a quoted target or to 65 s for a described target, or remove within to use the default',
   [NEEDS_MODEL]:
     'quote the target (its testID or exact label) or make the ✓ line a quoted literal; or run without --installed-app',
+  [INSTALLED_HIDE]:
+    'tap a control in the app that closes the keyboard instead; or run without --installed-app',
 };
 
 const knownProblem = (reason: string): string | undefined =>
@@ -435,6 +439,14 @@ export function planJevLines(markdown: string): RefusedLine[] {
     ...pending.map(({ line, text }) => ({ line, text, reason: NEEDS_MODEL })),
     ...items.filter(needsModel).map(({ line, raw }) => ({ line, text: raw, reason: NEEDS_MODEL })),
   ].sort((a, b) => a.line - b.line);
+}
+
+export function planInstalledHideLines(markdown: string): RefusedLine[] {
+  const items: Item[] = [];
+  scanPlan(markdown, new Map(), [], undefined, items);
+  return items
+    .filter((item) => item.kind === 'keyboard-hide')
+    .map(({ line, raw }) => ({ line, text: raw, reason: INSTALLED_HIDE }));
 }
 
 export function planNeedsJev(markdown: string): boolean {

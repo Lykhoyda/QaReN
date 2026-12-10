@@ -378,7 +378,7 @@ test('plan preflight: an iOS tap on a control labelled Hide the keyboard still p
 });
 
 test('plan preflight: an Android Hide the keyboard plan still passes', async () => {
-  for (const [plan, extra] of hidePlans) {
+  for (const [plan, extra] of hidePlans.filter(([, extra]) => !('quotedOnly' in extra))) {
     const result = (await parseInputPreflight(planPreflight(plan, 'android', extra), noJev())) as {
       ok: boolean;
       code?: string;
@@ -391,6 +391,31 @@ test('plan preflight: an Android Hide the keyboard plan still passes', async () 
         block.items.some((item) => item.kind === 'keyboard-hide'),
       ),
     );
+  }
+});
+
+test('plan preflight: an Android installed-app Hide the keyboard plan refuses its Hide lines', async () => {
+  for (const [plan, extra] of hidePlans) {
+    const result = await parseInputPreflight(
+      planPreflight(plan, 'android', { ...extra, quotedOnly: true }),
+      noJev(),
+    );
+    const line = plan.split('\n').findIndex((text) => text.endsWith('Hide the keyboard')) + 1;
+    assert.deepEqual(result, {
+      ok: false,
+      code: 'PLAN_UNPARSEABLE',
+      message: 'the plan has lines installed-app mode cannot run',
+      refused: [
+        {
+          line,
+          reason:
+            'Hide the keyboard needs the debugger connection, which installed-app mode on Android never opens',
+          nextAction:
+            'tap a control in the app that closes the keyboard instead; or run without --installed-app',
+        },
+      ],
+      jev: { calls: 0, medianMs: 0, inputTokens: 0, callDetails: [] },
+    });
   }
 });
 

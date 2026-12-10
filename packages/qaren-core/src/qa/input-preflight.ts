@@ -1,6 +1,12 @@
 import { isAbsolute } from 'node:path';
 import { loadBlock, loginStepsAllowed, readBlock } from './blocks.js';
-import { collectInputInventory, planDiagnostics, planHash, type RefusedLine } from './plan.js';
+import {
+  collectInputInventory,
+  planDiagnostics,
+  planHash,
+  planInstalledHideLines,
+  type RefusedLine,
+} from './plan.js';
 import { RunInputs, withInputs } from './inputs.js';
 import { ObservedPrivacy } from './privacy.js';
 import { isRecord, type Judge } from './questions.js';
@@ -191,6 +197,17 @@ async function inputPreflight(value: unknown, judge: Judge): Promise<object> {
         message: HIDE_MESSAGES[KEYBOARD_PLATFORM_UNSUPPORTED],
         jev: result.jev,
       };
+    if (result.ok && platform === 'android' && value.quotedOnly === true) {
+      const hide = planInstalledHideLines(value.plan as string);
+      if (hide.length > 0)
+        return {
+          ok: false,
+          code: 'PLAN_UNPARSEABLE',
+          message: 'the plan has lines installed-app mode cannot run',
+          refused: planDiagnostics(hide),
+          jev: result.jev,
+        };
+    }
     return { ...result, inputProtocol: 1, ...inventory };
   });
 }
