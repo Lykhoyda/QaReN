@@ -183,6 +183,7 @@ fn missing_check_and_pr_inputs_refuse_before_device_run_claim_or_worktree_alloca
             }),
             hold: None,
             record: false,
+            continuation: None,
         };
         let receipt = with_input_scope(owner(&[]), || qaren::run::run(&mut runner, &req));
         assert_eq!(receipt.result, ReceiptResult::Refused);
@@ -204,6 +205,122 @@ fn missing_check_and_pr_inputs_refuse_before_device_run_claim_or_worktree_alloca
             .calls
             .iter()
             .any(|spec| spec.label.contains("device") || spec.label == "git-worktree-add"));
+    }
+}
+
+// A continued check inherits the screens its source run typed into, so it must know those inputs to mask them.
+// Both refusals come before any device, run record or lease work, and the relaunch opt-in waives neither the
+// inputs nor, without it, the source run's absence.
+#[test]
+fn continuation_refuses_missing_inherited_inputs_and_unknown_sources_before_any_device_work() {
+    use qaren::continuation::Request;
+    let source_inputs = |names: &[&str]| {
+        serde_json::json!({
+            "schema": qaren::runrecord::RUN_SCHEMA, "run_id": "check-source",
+            "created_at": "2026-12-09T08:15:00Z",
+            "scenario": {"schema": "qaren/1", "name": "test", "platform": "ios",
+                "candidate": {"project_root": ".", "app_id": "com.test", "revision": "HEAD"}},
+            "scenario_path": "scenario.yaml", "scenario_sha256": "0", "plan_sha256": "plan",
+            "candidate": {"repo_root": ".", "project_root": ".", "app_id": "com.test",
+                "git_sha": "abc", "git_dirty": false, "lockfile_sha256": null},
+            "phase": "cleaned", "prepare": null,
+            "terminal": {"verdict": "PASS", "cancelled": false,
+                "finalVerification": {"tested": "abc", "match": true}, "ownershipProven": true},
+            "app_process": {"device": "UDID", "app_id": "com.test",
+                "identity": {"state": "not_running"}, "metro_port": 8791, "app_root": "/app",
+                "source": {"git_sha": "abc"}, "inputs": {"names": names, "strict": true}}
+        })
+    };
+    let cases = [
+        (
+            Some(source_inputs(&["EMAIL", "PASSWORD"])),
+            false,
+            FailureCode::ContinuationInputsMissing,
+        ),
+        (
+            Some(source_inputs(&["EMAIL", "PASSWORD"])),
+            true,
+            FailureCode::ContinuationInputsMissing,
+        ),
+        (None, false, FailureCode::ContinuationUnproven),
+    ];
+    for (source, relaunch_if_unproven, expected) in cases {
+        let repo = common::temp_repo();
+        let app = repo.join("test-app");
+        std::fs::create_dir_all(app.join(".qaren")).unwrap();
+        std::fs::write(
+            app.join(".qaren/config.yaml"),
+            "appId: com.test\nmetroPort: 8791\ndevClientScheme: test\n",
+        )
+        .unwrap();
+        std::fs::write(
+            app.join("plan.md"),
+            "1. Fill \"password\" with input PASSWORD\n",
+        )
+        .unwrap();
+        let runs_root = repo.join("runs");
+        if let Some(source) = source {
+            let dir = runs_root.join("check-source");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("run.json"), source.to_string()).unwrap();
+        }
+        let mut runner = MockRunner::new();
+        runner.expect_run("node --version", CmdOutput::success("v24.14.0\n"));
+        runner.expect_run(
+            "--preflight-stdin",
+            CmdOutput::success(r#"{"ok":true,"inputProtocol":1,"requiredInputs":["PASSWORD"]}"#),
+        );
+        let req = RunRequest {
+            project_root: app.clone(),
+            config_path: app.join(".qaren/config.yaml"),
+            plan_file: app.join("plan.md"),
+            platform: Platform::Ios,
+            device: None,
+            boot_device: false,
+            restart_device: false,
+            shutdown_device_on_exit: false,
+            fresh_install: false,
+            installed_app: false,
+            runtime_dir: "/runtime".into(),
+            node: Some("node".into()),
+            lock_root: repo.join("locks"),
+            runs_root: runs_root.clone(),
+            native_cache_root: repo.join("native"),
+            android_home: None,
+            budgets: Budgets {
+                walk_seconds: 30,
+                step_seconds: 30,
+            },
+            pr: None,
+            hold: None,
+            record: false,
+            continuation: Some(Request {
+                from_run: "check-source".into(),
+                relaunch_if_unproven,
+            }),
+        };
+        let secret = "synthetic-password-value";
+        let receipt = with_input_scope(owner(&[("QAREN_INPUT_PASSWORD", secret)]), || {
+            qaren::run::run(&mut runner, &req)
+        });
+        assert_eq!(receipt.result, ReceiptResult::Refused);
+        assert_eq!(receipt.run_id, "none");
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(failure.code, expected);
+        if expected == FailureCode::ContinuationInputsMissing {
+            assert!(failure.detail.contains("EMAIL"));
+            assert!(!failure.detail.contains("PASSWORD"));
+            assert!(failure.next_action.contains("QAREN_INPUT_EMAIL"));
+        } else {
+            assert!(failure.detail.contains("(no_app_record)"));
+        }
+        assert!(!serde_json::to_string(&receipt).unwrap().contains(secret));
+        assert!(!req.lock_root.exists());
+        assert_eq!(runner.remaining(), 0);
+        assert!(!runner
+            .calls
+            .iter()
+            .any(|spec| spec.label.contains("device") || spec.label.contains("simctl")));
     }
 }
 
@@ -418,6 +535,7 @@ fn a_pr_head_login_block_cannot_request_inputs_the_owner_never_declared() {
             }),
             hold: None,
             record: false,
+            continuation: None,
         };
         let inputs = owner(&[
             ("QAREN_INPUT_PASSWORD", "declared-synthetic"),
@@ -516,6 +634,7 @@ fn privacy_preflight_refusal_is_distinct_from_invalid_inputs() {
             pr: None,
             hold: None,
             record: false,
+            continuation: None,
         };
         let inputs = owner(&[("QAREN_INPUT_PASSWORD", "admitted-synthetic")]);
         let receipt = with_input_scope(inputs, || qaren::run::run(&mut runner, &req));
@@ -621,6 +740,7 @@ fn fixture_inventory_metadata_and_preflight_must_agree_before_device_selection()
             pr: None,
             hold: None,
             record: false,
+            continuation: None,
         };
         let receipt = with_input_scope(
             owner(&[("QAREN_INPUT_PASSWORD", "synthetic-fixture")]),

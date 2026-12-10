@@ -1005,6 +1005,25 @@ pub fn launch_spec(udid: &str, app_id: &str, metro_port: u16) -> CmdSpec {
     )
 }
 
+// check --continue-from: without --terminate-running-process simctl brings the running process to the
+// front and prints its pid; launch arguments would be ignored by a running process, so none are passed.
+pub fn foreground_spec(udid: &str, app_id: &str) -> CmdSpec {
+    CmdSpec::new(
+        "simctl-launch",
+        "xcrun",
+        &["simctl", "launch", udid, app_id],
+        60,
+    )
+}
+
+// simctl launch prints "<bundle id>: <pid>".
+pub fn launched_pid(stdout: &str) -> Option<i32> {
+    stdout
+        .lines()
+        .rev()
+        .find_map(|line| line.rsplit_once(": ")?.1.trim().parse().ok())
+}
+
 // Installed-app mode: the installed build starts from its own first screen, with no Metro URL.
 pub fn launch_installed_spec(udid: &str, app_id: &str) -> CmdSpec {
     CmdSpec::new(
@@ -1773,6 +1792,76 @@ pub fn recent_crash_facts(
     newest.map(|(_, facts)| facts)
 }
 
+#[derive(serde::Deserialize)]
+struct AppKernelIdentity {
+    v: u8,
+    pid: i32,
+    birth: AppKernelBirth,
+    executable: String,
+}
+
+#[derive(serde::Deserialize)]
+struct AppKernelBirth {
+    seconds: u64,
+    micros: u64,
+}
+
+// The app's process on this simulator: its launchd job's pid, then that pid's kernel start time and executable,
+// read by this binary's own observation helper. The executable must lie inside this simulator, so a pid the host
+// reused for another process reads as unknown, never as the app.
+pub fn observe_app_process(
+    runner: &mut dyn Runner,
+    udid: &str,
+    app_id: &str,
+) -> crate::continuation::AppIdentity {
+    use crate::continuation::{AppIdentity, ProcessIdentity};
+    let listing = runner.run_private(&launchctl_list_spec(udid), b"");
+    if !listing.clean() {
+        return AppIdentity::Unknown;
+    }
+    let Some(pid) = app_pid_in_launchctl(listing.stdout(), app_id) else {
+        return AppIdentity::NotRunning;
+    };
+    let Some(observer) = std::env::current_exe()
+        .ok()
+        .filter(|path| path.is_absolute())
+    else {
+        return AppIdentity::Unknown;
+    };
+    let pid_arg = pid.to_string();
+    let observed = runner.run_private(
+        &CmdSpec::new(
+            "app-identity",
+            &observer.to_string_lossy(),
+            &[crate::process_observation::HELPER_ARG, &pid_arg],
+            5,
+        ),
+        b"",
+    );
+    if !observed.clean() || observed.stdout().len() > 32_768 {
+        return AppIdentity::Unknown;
+    }
+    match serde_json::from_str::<AppKernelIdentity>(observed.stdout()) {
+        Ok(seen)
+            if seen.v == 1
+                && i64::from(seen.pid) == i64::from(pid)
+                && seen.birth.seconds > 0
+                && seen.birth.micros < 1_000_000
+                && seen
+                    .executable
+                    .contains(&format!("/CoreSimulator/Devices/{udid}/")) =>
+        {
+            AppIdentity::Known(ProcessIdentity {
+                pid: seen.pid,
+                birth_seconds: seen.birth.seconds,
+                birth_micros: seen.birth.micros,
+                executable: seen.executable,
+            })
+        }
+        _ => AppIdentity::Unknown,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::filtered_probe;
@@ -2109,6 +2198,76 @@ mod lane_tests {
                 "Print :DevicePreferences:UDID-1:ConnectHardwareKeyboard",
                 "/h/Library/Preferences/com.apple.iphonesimulator.plist"
             ]
+        );
+    }
+}
+
+#[cfg(test)]
+mod app_process_tests {
+    use super::observe_app_process;
+    use crate::continuation::{AppIdentity, ProcessIdentity};
+    use crate::exec::{CmdOutput, MockRunner};
+
+    const UDID: &str = "AAAA-1111";
+    const LISTING: &str =
+        "PID\tStatus\tLabel\n4242\t0\tUIKitApplication:com.example.app[a1b2][rb-legacy]\n";
+
+    fn observed(pid: i32, executable: &str) -> CmdOutput {
+        CmdOutput::success(&format!(
+            r#"{{"v":1,"pid":{pid},"birth":{{"seconds":1700000000,"micros":12}},"executable":"{executable}"}}"#
+        ))
+    }
+
+    fn read(listing: CmdOutput, observation: Option<CmdOutput>) -> AppIdentity {
+        let mut runner = MockRunner::new();
+        runner.expect_run("launchctl", listing);
+        if let Some(observation) = observation {
+            runner.expect_run(crate::process_observation::HELPER_ARG, observation);
+        }
+        let identity = observe_app_process(&mut runner, UDID, "com.example.app");
+        assert_eq!(runner.remaining(), 0);
+        identity
+    }
+
+    #[test]
+    fn the_app_job_pid_is_bound_to_its_kernel_start_time_inside_this_simulator() {
+        let inside = format!("/Users/x/Library/Developer/CoreSimulator/Devices/{UDID}/data/Containers/Bundle/Application/B/App.app/App");
+        assert_eq!(
+            read(CmdOutput::success(LISTING), Some(observed(4242, &inside))),
+            AppIdentity::Known(ProcessIdentity {
+                pid: 4242,
+                birth_seconds: 1_700_000_000,
+                birth_micros: 12,
+                executable: inside,
+            })
+        );
+    }
+
+    #[test]
+    fn a_missing_job_reads_as_not_running_and_anything_unproven_as_unknown() {
+        assert_eq!(
+            read(
+                CmdOutput::success(
+                    "PID\tStatus\tLabel\n-\t0\tUIKitApplication:com.example.app[a1]\n"
+                ),
+                None
+            ),
+            AppIdentity::NotRunning
+        );
+        assert_eq!(read(CmdOutput::failed(1, ""), None), AppIdentity::Unknown);
+        let elsewhere = "/usr/libexec/other/App";
+        assert_eq!(
+            read(CmdOutput::success(LISTING), Some(observed(4242, elsewhere))),
+            AppIdentity::Unknown
+        );
+        let inside = format!("/x/CoreSimulator/Devices/{UDID}/data/App.app/App");
+        assert_eq!(
+            read(CmdOutput::success(LISTING), Some(observed(4243, &inside))),
+            AppIdentity::Unknown
+        );
+        assert_eq!(
+            read(CmdOutput::success(LISTING), Some(CmdOutput::failed(4, ""))),
+            AppIdentity::Unknown
         );
     }
 }

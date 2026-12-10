@@ -305,6 +305,8 @@ pub fn base_record(
         runtime_version: None,
         metro_bind: None,
         play_protect: None,
+        app_process: None,
+        continuation: None,
     }
 }
 
