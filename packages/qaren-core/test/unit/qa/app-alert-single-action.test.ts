@@ -97,16 +97,24 @@ function iosWalk(before: Screen, after: Screen, counts?: ActResult['appAlert']) 
   let current = before;
   const f = walker([before], noJudge);
   const strict: boolean[] = [];
+  const doubleTaps: boolean[] = [];
   f.deps.platform = 'ios';
   f.deps.captureScreen = async () => current;
   f.deps.hideDevMenu = async () => assert.fail('no dev menu is in front');
   f.deps.press = async (ref, _context, options) => {
     f.actions.push(`press ${ref}`);
     strict.push(options?.requireLiveHit === true);
+    doubleTaps.push(options?.doubleTap === true);
     current = after;
-    return { ok: true, proven: false, executed: true, ...(counts ? { appAlert: counts } : {}) };
+    return {
+      ok: true,
+      proven: false,
+      executed: true,
+      ...(options?.doubleTap ? { taps: 2 as const } : {}),
+      ...(counts ? { appAlert: counts } : {}),
+    };
   };
-  return { f, strict };
+  return { f, strict, doubleTaps };
 }
 
 test('Tap "OK" on a lone app alert over a sheet passes proven once that alert closed', async () => {
@@ -330,7 +338,8 @@ test('Double tap on a button of stacked two-button alerts refuses before any tap
 });
 
 test('Double tap on the app behind no alert still sends its one double-tap press', async () => {
-  const { f } = iosWalk(sheet(), sheet());
+  const { f, doubleTaps } = iosWalk(sheet(), sheet());
   await walkBlock(plan('1. Double tap "Show error alert"'), f.deps);
   assert.deepEqual(f.actions, ['press @show']);
+  assert.deepEqual(doubleTaps, [true]);
 });
