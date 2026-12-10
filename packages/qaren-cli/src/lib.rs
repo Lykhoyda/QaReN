@@ -7,6 +7,7 @@ pub mod candidate;
 pub mod client;
 pub mod commands;
 pub mod config;
+pub mod continuation;
 pub mod core;
 pub mod deps_cache;
 pub mod device_helpers;

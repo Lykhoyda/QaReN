@@ -88,6 +88,8 @@ pub(crate) struct Ctx<'a> {
     pub(crate) build_limit: Option<crate::build_timings::Limit>,
     // Memory-wait time this build admission has spent of its one 10-minute allowance.
     pub(crate) host_wait_ms: u64,
+    // A check --continue-from source still to be decided against this run; the outcome goes to record.continuation.
+    pub(crate) continuation: Option<crate::continuation::Pending>,
 }
 
 impl<'a> Ctx<'a> {
@@ -168,6 +170,7 @@ impl<'a> Ctx<'a> {
                     | FailureCode::DeviceNotBooted
                     | FailureCode::InstalledAppMissing
                     | FailureCode::InstalledAppNotStandalone
+                    | FailureCode::ContinuationUnproven
             ) {
                 format!("{cleanup}; then {}", failure.next_action)
             } else {
@@ -290,6 +293,7 @@ pub(crate) fn finish_receipt(ctx: Ctx, result: ReceiptResult, failure: Option<Fa
         receipt.outcomes.insert(name.clone(), value.clone());
     }
     receipt.held = ctx.record.held.clone();
+    receipt.continuation = ctx.record.continuation.clone();
     let failure = failure.map(|mut failure| {
         if let Some(held) = &receipt.held {
             let run_id = &ctx.record.run_id;
@@ -672,6 +676,8 @@ fn prepare_validated(
         runtime_version: None,
         metro_bind: None,
         play_protect: None,
+        app_process: None,
+        continuation: None,
     };
     if let Err(f) = record.save(&args.runs_root) {
         return Err(match &record.resources.lease {
@@ -701,6 +707,7 @@ fn prepare_validated(
         build_deadline_ms: None,
         build_limit: None,
         host_wait_ms: 0,
+        continuation: None,
     };
     let t = ctx.mark("validate", started_ms);
     if let Some(earlier) = recovered {
@@ -4042,7 +4049,24 @@ pub(crate) fn run_reuse_path(ctx: &mut Ctx, plan: &BuildPlan, t: u64) -> Result<
                         )
                     })?;
             }
-            install_cached_ios_app(ctx, &sim.udid, &artifact, deadline)?;
+            if decide_continuation(ctx, plan, Some((&sim.udid, &artifact)))? {
+                // simctl install would end the kept process, so it runs only when the bundle differs; the
+                // custody proofs stand either way.
+                if let InstallTarget::BudgetSpent = prove_sim_booted_before_install(ctx, deadline)?
+                {
+                    return Err(artifact_install_failure(
+                        &ctx.record.run_id,
+                        &artifact,
+                        "preparation budget spent before the kept app was proven".into(),
+                        ArtifactInstallFailure::InstallTimeout,
+                    ));
+                }
+                require_sim_custody(ctx)?;
+                ctx.notes
+                    .push(("install".into(), "skipped: kept app continued".into()));
+            } else {
+                install_cached_ios_app(ctx, &sim.udid, &artifact, deadline)?;
+            }
         }
         Platform::Android => {
             let (adb, serial, server_port) =
@@ -4135,6 +4159,11 @@ pub(crate) fn run_reuse_path(ctx: &mut Ctx, plan: &BuildPlan, t: u64) -> Result<
 
     enter_substage(ctx, Some("dev_client_manifest"));
     warm_dev_client_manifest(ctx, metro_port, deadline)?;
+    let continuing = ctx
+        .record
+        .continuation
+        .as_ref()
+        .is_some_and(|c| c.state == crate::continuation::State::Continued);
     let launch = match ctx.record.scenario.platform {
         Platform::Ios => {
             reprove_borrowed_prepare(ctx, Some(deadline))?;
@@ -4148,29 +4177,34 @@ pub(crate) fn run_reuse_path(ctx: &mut Ctx, plan: &BuildPlan, t: u64) -> Result<
                 enter_substage(ctx, Some("lane_normalize"));
                 normalize_lane(ctx, &sim.udid, deadline)?;
             }
-            enter_substage(ctx, Some("dev_menu_defaults"));
-            let defaults = ios::devmenu_defaults_specs(&sim.udid, &ctx.record.candidate.app_id);
-            let mut failed = 0;
-            let mut attempts = 0;
-            for spec in &defaults {
-                let output =
-                    run_launch_command(ctx, spec, deadline, &mut attempts, &mut |_| false)?;
-                if output.timed_out {
-                    return Err(launch_failure(
-                        "dev-menu defaults",
-                        &output,
-                        crate::core::host_load_1m(),
-                        attempts,
-                        &ctx.record.run_id,
-                    ));
+            if continuing {
+                // Dev-menu defaults are read at the next launch, and the kept app is not launched again.
+                ios::foreground_spec(&sim.udid, &ctx.record.candidate.app_id)
+            } else {
+                enter_substage(ctx, Some("dev_menu_defaults"));
+                let defaults = ios::devmenu_defaults_specs(&sim.udid, &ctx.record.candidate.app_id);
+                let mut failed = 0;
+                let mut attempts = 0;
+                for spec in &defaults {
+                    let output =
+                        run_launch_command(ctx, spec, deadline, &mut attempts, &mut |_| false)?;
+                    if output.timed_out {
+                        return Err(launch_failure(
+                            "dev-menu defaults",
+                            &output,
+                            crate::core::host_load_1m(),
+                            attempts,
+                            &ctx.record.run_id,
+                        ));
+                    }
+                    failed += usize::from(!output.ok());
                 }
-                failed += usize::from(!output.ok());
+                if failed > 0 {
+                    ctx.notes
+                        .push(("dev_menu_defaults".to_string(), "unconfirmed".to_string()));
+                }
+                ios::launch_spec(&sim.udid, &ctx.record.candidate.app_id, metro_port)
             }
-            if failed > 0 {
-                ctx.notes
-                    .push(("dev_menu_defaults".to_string(), "unconfirmed".to_string()));
-            }
-            ios::launch_spec(&sim.udid, &ctx.record.candidate.app_id, metro_port)
         }
         Platform::Android => {
             let scheme = ctx
@@ -4217,7 +4251,10 @@ pub(crate) fn run_reuse_path(ctx: &mut Ctx, plan: &BuildPlan, t: u64) -> Result<
         downs: 0,
     };
     enter_substage(ctx, Some("app_launch"));
-    if matches!(ctx.record.scenario.platform, Platform::Ios) {
+    if continuing {
+        // The kept app loaded its bundle in the earlier run, so no request is expected since this launch.
+        ctx.bundle_requests_at_launch = None;
+    } else if matches!(ctx.record.scenario.platform, Platform::Ios) {
         ctx.bundle_requests_at_launch = ctx.record.resources.metro.as_ref().map(|metro| {
             (
                 crate::exec::log::read_bundle_requests(&metro.log).unwrap_or(0),
@@ -4252,13 +4289,83 @@ pub(crate) fn run_reuse_path(ctx: &mut Ctx, plan: &BuildPlan, t: u64) -> Result<
             &ctx.record.run_id,
         ));
     }
+    if continuing {
+        let foregrounded = ios::launched_pid(&launched.stdout);
+        require_kept_process(
+            ctx,
+            ios_udid.as_deref().expect("ios continued"),
+            foregrounded,
+        )?;
+    }
     let t = ctx.mark("app_launch", t);
 
     enter_substage(ctx, Some("ready_probes"));
     wait_ready_until(ctx, deadline, Some(watch), None)?;
+    if continuing {
+        require_kept_process(ctx, ios_udid.as_deref().expect("ios continued"), None)?;
+    }
     ctx.mark("ready_probes", t);
     enter_substage(ctx, None);
     Ok(())
+}
+
+// Decides a check --continue-from before anything on the device changes. true: walk on the kept process;
+// false: install and launch as usual (no continuation, or relaunched under --relaunch-if-unproven).
+// target is None before a native build, which would replace the installed bundle.
+pub(crate) fn decide_continuation(
+    ctx: &mut Ctx,
+    plan: &BuildPlan,
+    target: Option<(&str, &CachedArtifact)>,
+) -> Result<bool, Failure> {
+    use crate::continuation::{AppIdentity, Decision, Reason, State};
+    let Some(pending) = ctx.continuation.clone() else {
+        return Ok(false);
+    };
+    if let Some(decided) = &ctx.record.continuation {
+        return Ok(decided.state == State::Continued);
+    }
+    let decision = match (&pending.source, target) {
+        (Err(reason), _) => Decision::Unproven(*reason),
+        (Ok(_), _) if plan.decision != BuildDecision::Reuse => {
+            Decision::Unproven(Reason::BuildChanged)
+        }
+        (Ok(_), None) => Decision::Unproven(Reason::BuildChanged),
+        (Ok(recorded), Some((udid, artifact))) => {
+            let running = ios::observe_app_process(ctx.runner, udid, &ctx.record.candidate.app_id);
+            // The bundle is read only for a process that can still be the kept one.
+            let bundle_matches = matches!(&running, AppIdentity::Known(_))
+                && installed_bundle_matches(ctx, udid, artifact);
+            crate::continuation::decide(recorded, &pending.here.observed(&running, bundle_matches))
+        }
+    };
+    let decided = match decision {
+        Decision::Continue => pending.continued(),
+        Decision::Unproven(reason) => pending.unproven("build", reason)?,
+    };
+    let continuing = decided.state == State::Continued;
+    ctx.record.continuation = Some(decided);
+    ctx.save()?;
+    Ok(continuing)
+}
+
+// After QaReN chose to continue, the app it foregrounds and waits on must still be the recorded process.
+fn require_kept_process(
+    ctx: &mut Ctx,
+    udid: &str,
+    foregrounded: Option<i32>,
+) -> Result<(), Failure> {
+    let pending = ctx.continuation.clone().expect("continued check");
+    let kept = pending.kept().expect("continued from a known process");
+    let same = foregrounded.is_none_or(|pid| pid == kept.pid)
+        && matches!(
+            ios::observe_app_process(ctx.runner, udid, &ctx.record.candidate.app_id),
+            crate::continuation::AppIdentity::Known(now) if &now == kept
+        );
+    if same {
+        Ok(())
+    } else {
+        Err(pending.changed_after_continue("build"))
+    }
 }
 
 // Installed-app mode: admit the build already on the device and launch it as installed.
@@ -6395,6 +6502,7 @@ fn with_build_window<T>(
         build_deadline_ms: ctx.build_deadline_ms,
         build_limit: ctx.build_limit.take(),
         host_wait_ms: ctx.host_wait_ms,
+        continuation: ctx.continuation.clone(),
     };
     let result = operation(&mut scoped);
     let budget = ensure_build_budget(&mut scoped);
@@ -8327,6 +8435,8 @@ mod launch_tests {
                 runtime_version: None,
                 metro_bind: None,
                 play_protect: None,
+                app_process: None,
+                continuation: None,
             };
             let run_dir = RunRecord::run_dir(&root, &record.run_id);
             let output = run_dir.join("ios-build");
@@ -8390,6 +8500,7 @@ mod launch_tests {
                 build_deadline_ms: None,
                 build_limit: None,
                 host_wait_ms: 0,
+                continuation: None,
             };
             ctx.save().unwrap();
             let fp = NativeFingerprint {

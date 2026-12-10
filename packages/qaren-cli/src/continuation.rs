@@ -1,0 +1,850 @@
+// Kept-app continuation: a `check --continue-from <run-id>` whose walk starts on the app process an
+// earlier iOS check left running. This module owns what a check records about that process, whether a
+// later check may continue on it, and the reasons it may not. Adapters only gather the observations.
+
+use crate::failure::{Failure, FailureCode};
+use crate::runrecord::RunRecord;
+use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+pub const CONTINUE_FROM_FLAG: &str = "--continue-from";
+pub const RELAUNCH_FLAG: &str = "--relaunch-if-unproven";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Request {
+    pub from_run: String,
+    // Launch as today, instead of refusing, when the decision before the walk is not Continue.
+    pub relaunch_if_unproven: bool,
+}
+
+// The flags a check was given that bear on continuation, for the usage rules.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Flags {
+    pub continue_from: bool,
+    pub relaunch_if_unproven: bool,
+    pub android: bool,
+    pub fresh_install: bool,
+    pub restart_device: bool,
+    pub installed_app: bool,
+}
+
+// A usage error for a flag set continuation cannot honour, before anything runs.
+pub fn usage_conflict(verb: &str, flags: Flags) -> Option<String> {
+    if flags.relaunch_if_unproven && !flags.continue_from {
+        return Some(format!(
+            "{RELAUNCH_FLAG} is only valid with {CONTINUE_FROM_FLAG} <run-id>"
+        ));
+    }
+    if !flags.continue_from {
+        return None;
+    }
+    if verb != "check" {
+        return Some(format!("{CONTINUE_FROM_FLAG} is only valid for check"));
+    }
+    if flags.android {
+        return Some(format!(
+            "{CONTINUE_FROM_FLAG} continues an iOS app only; Android checks always launch the app"
+        ));
+    }
+    // Each of these replaces, restarts or bypasses the kept app before the walk.
+    let ending = [
+        (flags.fresh_install, "--fresh-install"),
+        (flags.restart_device, "--restart-device"),
+        (flags.installed_app, "--installed-app"),
+    ];
+    ending.iter().find(|(set, _)| *set).map(|(_, flag)| {
+        format!("{CONTINUE_FROM_FLAG} keeps the running app; it cannot be combined with {flag}")
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProcessIdentity {
+    pub pid: i32,
+    pub birth_seconds: u64,
+    pub birth_micros: u64,
+    // Holds the simulator's data path and the app's install container.
+    pub executable: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum AppIdentity {
+    Known(ProcessIdentity),
+    // The app was running but its pid, birth or executable could not be read consistently.
+    Unknown,
+    NotRunning,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceFingerprint {
+    pub git_sha: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lockfile_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_fingerprint: Option<String>,
+}
+
+impl SourceFingerprint {
+    pub fn of(candidate: &crate::candidate::Candidate) -> Self {
+        Self {
+            git_sha: candidate.git_sha.clone(),
+            lockfile_sha256: candidate.lockfile_sha256.clone(),
+            worktree_fingerprint: candidate.worktree_fingerprint.clone(),
+        }
+    }
+}
+
+// Runtime input names and whether any was SECRET; never their values.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputRecord {
+    pub names: Vec<String>,
+    pub strict: bool,
+}
+
+// What an iOS check leaves in run.json about the app process its walk ended on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppProcessRecord {
+    pub device: String,
+    pub app_id: String,
+    pub identity: AppIdentity,
+    pub metro_port: u16,
+    pub app_root: PathBuf,
+    pub source: SourceFingerprint,
+    #[serde(default)]
+    pub inputs: InputRecord,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reason {
+    NoAppRecord,
+    SourceNotFinished,
+    AppIdentityUnknown,
+    OtherDevice,
+    OtherApp,
+    OtherMetroPort,
+    OtherAppRoot,
+    SourceChanged,
+    AppNotRunning,
+    AppProcessChanged,
+    BuildChanged,
+}
+
+impl Reason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Reason::NoAppRecord => "no_app_record",
+            Reason::SourceNotFinished => "source_not_finished",
+            Reason::AppIdentityUnknown => "app_identity_unknown",
+            Reason::OtherDevice => "other_device",
+            Reason::OtherApp => "other_app",
+            Reason::OtherMetroPort => "other_metro_port",
+            Reason::OtherAppRoot => "other_app_root",
+            Reason::SourceChanged => "source_changed",
+            Reason::AppNotRunning => "app_not_running",
+            Reason::AppProcessChanged => "app_process_changed",
+            Reason::BuildChanged => "build_changed",
+        }
+    }
+
+    fn explanation(self) -> &'static str {
+        match self {
+            Reason::NoAppRecord => "the source run recorded no iOS app process to continue",
+            Reason::SourceNotFinished => "the source run is still running",
+            Reason::AppIdentityUnknown => "the app process could not be identified by pid, start time and executable",
+            Reason::OtherDevice => "this check runs on another simulator than the source run",
+            Reason::OtherApp => "this check's app id differs from the source run's",
+            Reason::OtherMetroPort => "this check's Metro port differs from the one the kept app loaded from",
+            Reason::OtherAppRoot => "this check runs from another app folder than the source run",
+            Reason::SourceChanged => "the app's source (commit, lockfile or working-tree changes) differs from the source run's",
+            Reason::AppNotRunning => "the app the source run left is no longer running",
+            Reason::AppProcessChanged => "the running app is a different process than the one the source run left",
+            Reason::BuildChanged => "the installed app differs from the build this check selected",
+        }
+    }
+}
+
+impl fmt::Display for Reason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decision {
+    Continue,
+    Unproven(Reason),
+}
+
+// What this check observed just before it would launch the app.
+#[derive(Debug, Clone)]
+pub struct Observed<'a> {
+    pub device: &'a str,
+    pub app_id: &'a str,
+    pub metro_port: u16,
+    pub app_root: &'a Path,
+    pub source: &'a SourceFingerprint,
+    pub running: &'a AppIdentity,
+    // The installed bundle hashes to the artifact this check selected.
+    pub bundle_matches: bool,
+}
+
+// Ordered from what the check was asked to run, to the process, to the build: the first difference names
+// the reason. The process is compared before the build because a reinstall also replaces the process.
+pub fn decide(recorded: &AppProcessRecord, now: &Observed) -> Decision {
+    let unproven = Decision::Unproven;
+    if recorded.device != now.device {
+        return unproven(Reason::OtherDevice);
+    }
+    if recorded.app_id != now.app_id {
+        return unproven(Reason::OtherApp);
+    }
+    if recorded.metro_port != now.metro_port {
+        return unproven(Reason::OtherMetroPort);
+    }
+    if recorded.app_root != now.app_root {
+        return unproven(Reason::OtherAppRoot);
+    }
+    if &recorded.source != now.source {
+        return unproven(Reason::SourceChanged);
+    }
+    let kept = match &recorded.identity {
+        AppIdentity::Known(identity) => identity,
+        AppIdentity::Unknown => return unproven(Reason::AppIdentityUnknown),
+        AppIdentity::NotRunning => return unproven(Reason::AppNotRunning),
+    };
+    match now.running {
+        AppIdentity::NotRunning => return unproven(Reason::AppNotRunning),
+        AppIdentity::Unknown => return unproven(Reason::AppIdentityUnknown),
+        AppIdentity::Known(running) if running != kept => {
+            return unproven(Reason::AppProcessChanged)
+        }
+        AppIdentity::Known(_) => {}
+    }
+    if !now.bundle_matches {
+        return unproven(Reason::BuildChanged);
+    }
+    Decision::Continue
+}
+
+pub fn unproven_failure(
+    phase: &str,
+    from_run: &str,
+    reason: Reason,
+    relaunch_offered: bool,
+) -> Failure {
+    let fix = match reason {
+        Reason::NoAppRecord | Reason::AppNotRunning | Reason::AppProcessChanged => {
+            "re-run the plan that reaches this screen without --continue-from, then continue from that run"
+        }
+        Reason::SourceNotFinished => "wait for the source run to finish, then re-run",
+        Reason::AppIdentityUnknown => {
+            "re-run from an unsandboxed shell that can read process start times, or re-run the journey without --continue-from"
+        }
+        Reason::OtherDevice => "drop --device, or pass the source run's simulator",
+        Reason::OtherApp | Reason::OtherAppRoot | Reason::OtherMetroPort => {
+            "run from the same app folder and config as the source run"
+        }
+        Reason::SourceChanged => {
+            "restore the source run's commit and working tree, or re-run the journey without --continue-from"
+        }
+        Reason::BuildChanged => {
+            "re-run the journey without --continue-from so the new build is installed and launched"
+        }
+    };
+    let next = if relaunch_offered {
+        format!("{fix}; or add {RELAUNCH_FLAG} to launch the app afresh (the walk then starts on a new app session)")
+    } else {
+        fix.to_string()
+    };
+    Failure::new(
+        phase,
+        FailureCode::ContinuationUnproven,
+        format!(
+            "cannot continue from run {from_run}: {} ({reason})",
+            reason.explanation()
+        ),
+        next,
+    )
+}
+
+// A source run this check cannot continue from, with the refusal it gives unless --relaunch-if-unproven.
+#[derive(Debug)]
+pub struct Unproven {
+    pub reason: Reason,
+    pub failure: Failure,
+}
+
+// The source run, readable and finished, with the app process it recorded.
+pub fn source_process(runs_root: &Path, from_run: &str) -> Result<AppProcessRecord, Unproven> {
+    let unproven = |reason| Unproven {
+        reason,
+        failure: unproven_failure("preflight", from_run, reason, true),
+    };
+    let record = RunRecord::load(runs_root, from_run).map_err(|load| {
+        let mut refused = unproven(Reason::NoAppRecord);
+        refused.failure.evidence.push(load.detail);
+        refused
+    })?;
+    if record.terminal.is_none() && record.held.is_none() {
+        return Err(unproven(Reason::SourceNotFinished));
+    }
+    record
+        .app_process
+        .ok_or_else(|| unproven(Reason::NoAppRecord))
+}
+
+// Every input name the source run declared must be exported for this run, so the values the source run
+// put on screen are masked here too. A relaunch never bypasses this.
+pub fn missing_inputs(recorded: &InputRecord, exported: impl Fn(&str) -> bool) -> Vec<String> {
+    recorded
+        .names
+        .iter()
+        .filter(|name| !exported(name))
+        .cloned()
+        .collect()
+}
+
+pub fn inputs_missing_failure(from_run: &str, missing: &[String]) -> Failure {
+    let vars: Vec<String> = missing
+        .iter()
+        .map(|name| format!("QAREN_INPUT_{name}"))
+        .collect();
+    Failure::new(
+        "preflight",
+        FailureCode::ContinuationInputsMissing,
+        format!(
+            "run {from_run} typed runtime inputs this check must also know to mask them: {}",
+            missing.join(", ")
+        ),
+        format!(
+            "export {} with the same values as for run {from_run}, then re-run",
+            vars.join(", ")
+        ),
+    )
+}
+
+// What this check would run against, fixed before the build is chosen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Here {
+    pub device: String,
+    pub app_id: String,
+    pub metro_port: u16,
+    pub app_root: PathBuf,
+    pub source: SourceFingerprint,
+}
+
+impl Here {
+    pub fn observed<'a>(&'a self, running: &'a AppIdentity, bundle_matches: bool) -> Observed<'a> {
+        Observed {
+            device: &self.device,
+            app_id: &self.app_id,
+            metro_port: self.metro_port,
+            app_root: &self.app_root,
+            source: &self.source,
+            running,
+            bundle_matches,
+        }
+    }
+}
+
+// A --continue-from check between reading its source run and deciding before launch. source holds the
+// reason already known when the source run gave no app record and --relaunch-if-unproven was set.
+#[derive(Debug, Clone)]
+pub struct Pending {
+    pub from_run: String,
+    pub relaunch_if_unproven: bool,
+    pub source: Result<AppProcessRecord, Reason>,
+    pub here: Here,
+}
+
+impl Pending {
+    pub fn continued(&self) -> Continuation {
+        Continuation {
+            from_run: self.from_run.clone(),
+            state: State::Continued,
+            reason: None,
+            lost_at_line: None,
+        }
+    }
+
+    // The opt-in covers only this decision before launch: a process change seen after QaReN chose to
+    // continue always refuses, because QaReN did not launch that process.
+    pub fn unproven(&self, phase: &str, reason: Reason) -> Result<Continuation, Failure> {
+        if self.relaunch_if_unproven {
+            Ok(Continuation {
+                from_run: self.from_run.clone(),
+                state: State::Relaunched,
+                reason: Some(reason),
+                lost_at_line: None,
+            })
+        } else {
+            Err(unproven_failure(phase, &self.from_run, reason, true))
+        }
+    }
+
+    pub fn changed_after_continue(&self, phase: &str) -> Failure {
+        unproven_failure(phase, &self.from_run, Reason::AppProcessChanged, false)
+    }
+
+    pub fn kept(&self) -> Option<&ProcessIdentity> {
+        match &self.source {
+            Ok(AppProcessRecord {
+                identity: AppIdentity::Known(identity),
+                ..
+            }) => Some(identity),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    // The walk started on the kept app and stayed on it.
+    Continued,
+    // The walk started on the kept app, which a later screen read showed was gone or replaced.
+    Lost,
+    // QaReN launched the app afresh under --relaunch-if-unproven.
+    Relaunched,
+}
+
+// The receipt's and run.json's account of a --continue-from run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Continuation {
+    pub from_run: String,
+    pub state: State,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<Reason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lost_at_line: Option<u64>,
+}
+
+impl Continuation {
+    // The one line a person reads after the verdict.
+    pub fn summary(&self) -> String {
+        let from = &self.from_run;
+        match (self.state, self.reason, self.lost_at_line) {
+            (State::Continued, _, _) => format!(
+                "continued from {from}: the walk started on the kept app's current screen, not a fresh launch; the app runs the JavaScript it loaded in that run"
+            ),
+            (State::Lost, _, Some(line)) => format!(
+                "continued from {from}, but the kept app process was gone or replaced at line {line}: the rest of the walk did not run on the kept app"
+            ),
+            (State::Lost, _, None) => format!(
+                "not continued from {from}: the app process the walk found was not the kept one"
+            ),
+            (State::Relaunched, reason, _) => format!(
+                "relaunched instead of continuing from {from} ({}): the walk started on a fresh app session",
+                reason.map_or("unproven", Reason::as_str)
+            ),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn identity(pid: i32, birth: u64) -> ProcessIdentity {
+        ProcessIdentity {
+            pid,
+            birth_seconds: birth,
+            birth_micros: 7,
+            executable: "/sim/data/Containers/Bundle/Application/X/TestApp.app/TestApp".into(),
+        }
+    }
+
+    fn source() -> SourceFingerprint {
+        SourceFingerprint {
+            git_sha: "abc".into(),
+            lockfile_sha256: Some("lock".into()),
+            worktree_fingerprint: Some("tree".into()),
+        }
+    }
+
+    fn recorded() -> AppProcessRecord {
+        AppProcessRecord {
+            device: "UDID-1".into(),
+            app_id: "com.example.app".into(),
+            identity: AppIdentity::Known(identity(41, 1000)),
+            metro_port: 8081,
+            app_root: PathBuf::from("/repo/app"),
+            source: source(),
+            inputs: InputRecord::default(),
+        }
+    }
+
+    struct Now {
+        device: &'static str,
+        app_id: &'static str,
+        metro_port: u16,
+        app_root: PathBuf,
+        source: SourceFingerprint,
+        running: AppIdentity,
+        bundle_matches: bool,
+    }
+
+    impl Now {
+        fn same() -> Self {
+            Now {
+                device: "UDID-1",
+                app_id: "com.example.app",
+                metro_port: 8081,
+                app_root: PathBuf::from("/repo/app"),
+                source: source(),
+                running: AppIdentity::Known(identity(41, 1000)),
+                bundle_matches: true,
+            }
+        }
+
+        fn decide(&self, recorded: &AppProcessRecord) -> Decision {
+            decide(
+                recorded,
+                &Observed {
+                    device: self.device,
+                    app_id: self.app_id,
+                    metro_port: self.metro_port,
+                    app_root: &self.app_root,
+                    source: &self.source,
+                    running: &self.running,
+                    bundle_matches: self.bundle_matches,
+                },
+            )
+        }
+    }
+
+    #[test]
+    fn every_difference_names_its_reason() {
+        let cases: Vec<(&str, Box<dyn Fn(&mut Now, &mut AppProcessRecord)>, Decision)> = vec![
+            ("same", Box::new(|_, _| {}), Decision::Continue),
+            (
+                "device",
+                Box::new(|n, _| n.device = "UDID-2"),
+                Decision::Unproven(Reason::OtherDevice),
+            ),
+            (
+                "app",
+                Box::new(|n, _| n.app_id = "com.other"),
+                Decision::Unproven(Reason::OtherApp),
+            ),
+            (
+                "port",
+                Box::new(|n, _| n.metro_port = 8082),
+                Decision::Unproven(Reason::OtherMetroPort),
+            ),
+            (
+                "root",
+                Box::new(|n, _| n.app_root = PathBuf::from("/other/app")),
+                Decision::Unproven(Reason::OtherAppRoot),
+            ),
+            (
+                "commit",
+                Box::new(|n, _| n.source.git_sha = "def".into()),
+                Decision::Unproven(Reason::SourceChanged),
+            ),
+            (
+                "lockfile",
+                Box::new(|n, _| n.source.lockfile_sha256 = None),
+                Decision::Unproven(Reason::SourceChanged),
+            ),
+            (
+                "working tree",
+                Box::new(|n, _| n.source.worktree_fingerprint = Some("edited".into())),
+                Decision::Unproven(Reason::SourceChanged),
+            ),
+            (
+                "recorded unknown",
+                Box::new(|_, r| r.identity = AppIdentity::Unknown),
+                Decision::Unproven(Reason::AppIdentityUnknown),
+            ),
+            (
+                "recorded not running",
+                Box::new(|_, r| r.identity = AppIdentity::NotRunning),
+                Decision::Unproven(Reason::AppNotRunning),
+            ),
+            (
+                "now not running",
+                Box::new(|n, _| n.running = AppIdentity::NotRunning),
+                Decision::Unproven(Reason::AppNotRunning),
+            ),
+            (
+                "now unknown",
+                Box::new(|n, _| n.running = AppIdentity::Unknown),
+                Decision::Unproven(Reason::AppIdentityUnknown),
+            ),
+            (
+                "reused pid, new birth",
+                Box::new(|n, _| n.running = AppIdentity::Known(identity(41, 2000))),
+                Decision::Unproven(Reason::AppProcessChanged),
+            ),
+            (
+                "new pid",
+                Box::new(|n, _| n.running = AppIdentity::Known(identity(42, 1000))),
+                Decision::Unproven(Reason::AppProcessChanged),
+            ),
+            (
+                "build",
+                Box::new(|n, _| n.bundle_matches = false),
+                Decision::Unproven(Reason::BuildChanged),
+            ),
+        ];
+        for (name, change, expected) in cases {
+            let mut now = Now::same();
+            let mut record = recorded();
+            change(&mut now, &mut record);
+            assert_eq!(now.decide(&record), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_reinstall_reads_as_a_new_process_not_a_build_change() {
+        let mut now = Now::same();
+        now.running = AppIdentity::Known(identity(90, 3000));
+        now.bundle_matches = false;
+        assert_eq!(
+            now.decide(&recorded()),
+            Decision::Unproven(Reason::AppProcessChanged)
+        );
+    }
+
+    #[test]
+    fn usage_rules_keep_continuation_to_an_ios_check_that_keeps_the_app() {
+        let on = Flags {
+            continue_from: true,
+            ..Flags::default()
+        };
+        assert_eq!(usage_conflict("check", on), None);
+        assert_eq!(usage_conflict("check", Flags::default()), None);
+        assert!(usage_conflict("pr", on)
+            .unwrap()
+            .contains("only valid for check"));
+        assert!(usage_conflict(
+            "check",
+            Flags {
+                android: true,
+                ..on
+            }
+        )
+        .unwrap()
+        .contains("iOS app only"));
+        for (flags, named) in [
+            (
+                Flags {
+                    fresh_install: true,
+                    ..on
+                },
+                "--fresh-install",
+            ),
+            (
+                Flags {
+                    restart_device: true,
+                    ..on
+                },
+                "--restart-device",
+            ),
+            (
+                Flags {
+                    installed_app: true,
+                    ..on
+                },
+                "--installed-app",
+            ),
+        ] {
+            assert!(
+                usage_conflict("check", flags).unwrap().ends_with(named),
+                "{named}"
+            );
+        }
+        let relaunch_alone = Flags {
+            relaunch_if_unproven: true,
+            ..Flags::default()
+        };
+        assert!(usage_conflict("check", relaunch_alone)
+            .unwrap()
+            .contains("only valid with --continue-from"));
+        assert_eq!(
+            usage_conflict(
+                "check",
+                Flags {
+                    relaunch_if_unproven: true,
+                    ..on
+                }
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn missing_inputs_names_only_what_is_not_exported() {
+        let recorded = InputRecord {
+            names: vec!["EMAIL".into(), "PASSWORD".into()],
+            strict: true,
+        };
+        assert_eq!(
+            missing_inputs(&recorded, |name| ["PASSWORD", "OTHER"].contains(&name)),
+            vec!["EMAIL".to_string()]
+        );
+        assert!(missing_inputs(&recorded, |name| ["EMAIL", "PASSWORD"].contains(&name)).is_empty());
+        let failure = inputs_missing_failure("check-1", &["EMAIL".into()]);
+        assert_eq!(failure.code, FailureCode::ContinuationInputsMissing);
+        assert!(failure.code.is_refusal());
+        assert!(failure.next_action.contains("QAREN_INPUT_EMAIL"));
+    }
+
+    #[test]
+    fn an_unproven_refusal_is_typed_and_offers_the_relaunch_only_where_allowed() {
+        let failure = unproven_failure("build", "check-1", Reason::BuildChanged, true);
+        assert_eq!(failure.code, FailureCode::ContinuationUnproven);
+        assert!(failure.code.is_refusal());
+        assert!(failure.detail.as_str().contains("(build_changed)"));
+        assert!(failure.next_action.contains(RELAUNCH_FLAG));
+        let without = unproven_failure("build", "check-1", Reason::AppProcessChanged, false);
+        assert!(!without.next_action.contains(RELAUNCH_FLAG));
+    }
+
+    fn save_source(root: &Path, terminal: bool, app_process: Option<AppProcessRecord>) {
+        let mut json = serde_json::json!({
+            "schema": crate::runrecord::RUN_SCHEMA, "run_id": "check-1",
+            "created_at": "2026-12-09T08:15:00Z",
+            "scenario": {"schema": "qaren/1", "name": "test", "platform": "ios",
+                "candidate": {"project_root": ".", "app_id": "test", "revision": "HEAD"}},
+            "scenario_path": "scenario.yaml", "scenario_sha256": "0", "plan_sha256": "plan",
+            "candidate": {"repo_root": ".", "project_root": ".", "app_id": "test",
+                "git_sha": "abc", "git_dirty": false, "lockfile_sha256": null},
+            "phase": "walking", "prepare": null
+        });
+        if terminal {
+            json["terminal"] = serde_json::json!({"verdict": "PASS", "cancelled": false,
+                "finalVerification": {"tested": "abc", "match": true}, "ownershipProven": true});
+        }
+        let mut record: RunRecord = serde_json::from_value(json).unwrap();
+        record.app_process = app_process;
+        record.save(root).unwrap();
+    }
+
+    fn refused_reason(root: &Path) -> String {
+        let refused = source_process(root, "check-1").unwrap_err();
+        assert_eq!(refused.failure.code, FailureCode::ContinuationUnproven);
+        refused.failure.detail.as_str().to_string()
+    }
+
+    #[test]
+    fn the_source_run_must_exist_be_finished_and_carry_an_app_record() {
+        let root = crate::test_tmp::TestDir::new("qaren-continuation-source");
+        let missing = source_process(&root, "check-1").unwrap_err();
+        assert_eq!(missing.reason, Reason::NoAppRecord);
+        assert!(missing.failure.detail.as_str().contains("(no_app_record)"));
+        assert_eq!(
+            missing.failure.evidence.len(),
+            1,
+            "the load failure stays as evidence"
+        );
+
+        save_source(&root, false, Some(recorded()));
+        assert!(refused_reason(&root).contains("(source_not_finished)"));
+
+        save_source(&root, true, None);
+        assert!(refused_reason(&root).contains("(no_app_record)"));
+
+        save_source(&root, true, Some(recorded()));
+        assert_eq!(source_process(&root, "check-1").unwrap(), recorded());
+    }
+
+    #[test]
+    fn records_round_trip_without_values() {
+        let mut record = recorded();
+        record.inputs = InputRecord {
+            names: vec!["EMAIL".into()],
+            strict: false,
+        };
+        let json = serde_json::to_value(&record).unwrap();
+        assert_eq!(json["identity"]["state"], "known");
+        assert_eq!(json["identity"]["pid"], 41);
+        assert_eq!(json["inputs"]["names"][0], "EMAIL");
+        let back: AppProcessRecord = serde_json::from_value(json).unwrap();
+        assert_eq!(back, record);
+        let continuation = Continuation {
+            from_run: "check-1".into(),
+            state: State::Relaunched,
+            reason: Some(Reason::AppNotRunning),
+            lost_at_line: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&continuation).unwrap(),
+            serde_json::json!({"from_run": "check-1", "state": "relaunched", "reason": "app_not_running"})
+        );
+    }
+
+    fn pending(relaunch_if_unproven: bool) -> Pending {
+        Pending {
+            from_run: "check-1".into(),
+            relaunch_if_unproven,
+            source: Ok(recorded()),
+            here: Here {
+                device: "UDID-1".into(),
+                app_id: "com.example.app".into(),
+                metro_port: 8081,
+                app_root: PathBuf::from("/repo/app"),
+                source: source(),
+            },
+        }
+    }
+
+    #[test]
+    fn the_opt_in_covers_only_the_decision_before_launch() {
+        let refusing = pending(false);
+        let refused = refusing
+            .unproven("build", Reason::BuildChanged)
+            .unwrap_err();
+        assert_eq!(refused.code, FailureCode::ContinuationUnproven);
+        assert!(refused.next_action.contains(RELAUNCH_FLAG));
+
+        let relaunching = pending(true);
+        let relaunched = relaunching
+            .unproven("build", Reason::AppNotRunning)
+            .unwrap();
+        assert_eq!(relaunched.state, State::Relaunched);
+        assert_eq!(relaunched.reason, Some(Reason::AppNotRunning));
+
+        let changed = relaunching.changed_after_continue("attach");
+        assert_eq!(changed.code, FailureCode::ContinuationUnproven);
+        assert!(changed.detail.as_str().contains("(app_process_changed)"));
+        assert!(
+            !changed.next_action.contains(RELAUNCH_FLAG),
+            "a process QaReN did not launch is never relaunched over"
+        );
+    }
+
+    #[test]
+    fn only_a_known_recorded_process_is_kept() {
+        assert_eq!(pending(false).kept(), Some(&identity(41, 1000)));
+        let mut unknown = pending(false);
+        unknown.source.as_mut().unwrap().identity = AppIdentity::Unknown;
+        assert_eq!(unknown.kept(), None);
+        let mut absent = pending(true);
+        absent.source = Err(Reason::NoAppRecord);
+        assert_eq!(absent.kept(), None);
+    }
+
+    #[test]
+    fn the_summary_says_whether_the_walk_ran_on_the_kept_app() {
+        let with = |state, reason, lost_at_line| {
+            Continuation {
+                from_run: "check-1".into(),
+                state,
+                reason,
+                lost_at_line,
+            }
+            .summary()
+        };
+        assert!(with(State::Continued, None, None).starts_with("continued from check-1: "));
+        assert!(with(State::Lost, Some(Reason::AppProcessChanged), Some(4)).contains("at line 4"));
+        assert!(with(State::Lost, Some(Reason::AppProcessChanged), None)
+            .starts_with("not continued from check-1"));
+        assert!(
+            with(State::Relaunched, Some(Reason::BuildChanged), None).contains("(build_changed)")
+        );
+    }
+}

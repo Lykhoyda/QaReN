@@ -945,6 +945,12 @@ pub struct RunRecord {
     pub metro_bind: Option<MetroBind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub play_protect: Option<PlayProtectSummary>,
+    // The iOS app process the walk ended on, for a later check --continue-from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_process: Option<crate::continuation::AppProcessRecord>,
+    // Set when this run was given --continue-from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuation: Option<crate::continuation::Continuation>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

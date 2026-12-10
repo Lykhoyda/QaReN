@@ -49,7 +49,15 @@ pub struct CoreRequest {
     pub app_source: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub play_protect_auto_decline: Option<bool>,
+    // check --continue-from: the kept iOS process the walk must start and stay on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub continued: Option<ContinuedApp>,
     pub target: CoreTarget,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ContinuedApp {
+    pub pid: i32,
 }
 
 #[derive(Debug, Clone, Serialize)]

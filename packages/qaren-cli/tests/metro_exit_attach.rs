@@ -32,6 +32,7 @@ fn request() -> CoreRequest {
         login_marker: None,
         app_source: None,
         play_protect_auto_decline: None,
+        continued: None,
         target: CoreTarget {
             device_id: "AAAA-1111".to_string(),
             device_name: "qaren-check".to_string(),
