@@ -4292,6 +4292,7 @@ fn script_teardown_after_metro_exit(mock: &mut MockRunner) {
     script_drift_status(mock);
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", "b".repeat(40))));
     mock.expect_run("git", CmdOutput::success(UNTRACKED_PLAN));
+    script_app_process_record(mock, UDID);
     mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
     // The launcher exited but is not collected yet: its row is a zombie with the recorded birth.
     mock.expect_run("ps -p 6000 -o lstart=", CmdOutput::success(LSTART));
@@ -4351,7 +4352,6 @@ fn a_refused_target_list_with_metro_gone_is_a_bundle_load_refusal_with_a_log_poi
         // The proof, read once after the refusal: the launcher has exited and the port refuses a connection.
         mock.exited_children.push((6000, 0));
         mock.refusing_ports.push(8791);
-        script_app_process_record(&mut mock, UDID);
         script_teardown_after_metro_exit(&mut mock);
 
         let req = request(&repo, &app, 30);
