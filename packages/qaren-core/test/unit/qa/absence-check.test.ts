@@ -8,6 +8,7 @@ import type { Element, NativeNode, ReactHostEvidence, Screen } from '../../../di
 import type { HostTypography } from '../../../dist/qa/host-typography.js';
 import type { Ledger, LedgerRow } from '../../../dist/qa/ledger.js';
 import { NativeSnapshotIncomplete } from '../../../dist/qa/private-input.js';
+import { CaptureDeadline } from '../../../dist/qa/capture.js';
 import { absenceEvidence } from '../../../dist/qa/evidence.js';
 import { recoveredPressProven } from '../../../dist/qa/press-retry.js';
 import { readBlock, serializeBlock, storedMatches } from '../../../dist/qa/blocks.js';
@@ -368,6 +369,37 @@ test('uncertain reads never pass and end CHECK_UNSURE naming the cause', async (
     assert.match(seenOf(ledger), cause);
     assert.deepEqual(device.actions, [], 'no recovery runs for an absence check');
   }
+});
+
+test('a read cut by the allowance keeps a late sighting definite; a stalled read leaves it unsure', async () => {
+  // Every read honours its budget: one the allowance cannot fit is cut, as at the end of a normal check.
+  const cutAtEnd = app(() => homeWithPromo, 300);
+  const inner = cutAtEnd.deps.captureScreen;
+  cutAtEnd.deps.captureScreen = async (options) => {
+    if (options?.budgetMs !== undefined && options.budgetMs < 300) {
+      await cutAtEnd.deps.sleep(options.budgetMs);
+      throw new CaptureDeadline();
+    }
+    return inner(options);
+  };
+  const late = await ledgerOf(PLAN, cutAtEnd.deps);
+  assert.equal(late.failure?.kind, 'step', 'the card was seen until the allowance ran out');
+  assert.ok(seenOf(late).includes('is still on screen'), seenOf(late));
+
+  // Seen once, then the next read hangs until the allowance is spent: what followed was never read.
+  let reads = 0;
+  const stalled = app(() => homeWithPromo);
+  const first = stalled.deps.captureScreen;
+  stalled.deps.captureScreen = async (options) => {
+    if (reads++ < 2) return first(options);
+    await stalled.deps.sleep(options?.budgetMs ?? WAIT_BUDGET_MS);
+    throw new CaptureDeadline();
+  };
+  const ledger = await ledgerOf(PLAN, stalled.deps);
+  assert.equal(ledger.verdict, 'FAIL');
+  assert.equal(ledger.failure?.step, 2);
+  assert.notEqual(ledger.failure?.kind, 'step', 'a stalled read is not a verdict about the app');
+  assert.match(seenOf(ledger), /CHECK_UNSURE: the absence of .*did not finish/);
 });
 
 test('absence on a screen that keeps changing never settles and ends CHECK_UNSURE', async () => {

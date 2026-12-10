@@ -973,7 +973,9 @@ function absenceUnsure(
   if (!evidence) return `${opening}: no read of the screen finished within ${allowance}`;
   if (evidence.verdict === 'absent')
     return `${opening}: the screen did not stay unchanged without it for ${ABSENCE_SETTLE_MS / 1000} s before ${allowance} ended`;
-  if (evidence.verdict === 'present') return opening;
+  // Reached only when a read stalled after the target was seen; a sighting at the end of the allowance fails.
+  if (evidence.verdict === 'present')
+    return `${opening}: it was on the last read that finished, and the next read did not finish within ${allowance}`;
   switch (evidence.cause) {
     case 'front':
       return `${opening}: ${front === 'app' ? 'something other than the app' : SETTLE_ENDED_BY[front]} was in front of the app on the last read`;
@@ -3720,6 +3722,7 @@ async function walkBlockScoped(
     // The first read of the current run of absent reads of one unchanged screen.
     let settling: { since: number; signature: string } | undefined;
     let incomplete: NativeSnapshotIncomplete | undefined;
+    let stalled = false;
     let reads = 0;
     resolvedBy = 'exact';
     try {
@@ -3769,13 +3772,21 @@ async function walkBlockScoped(
       }
     } catch (error) {
       if (!(error instanceof CaptureDeadline)) throw error;
+      // The allowance's own last read is usually cut, so a sighting before it stands when no pass could follow it:
+      // one read a poll later, then another ending the settle window after that read's start. When that much time
+      // was left after the last finished read, a stalled read hid what came next, and the check ends unsure.
+      const after = last?.timing;
+      const readMs = after ? after.completedAt - after.startedAt : 0;
+      const passFit = WAIT_POLL_MS + Math.max(ABSENCE_SETTLE_MS, WAIT_POLL_MS + 2 * readMs);
+      if (after && evidence?.verdict === 'present' && deadline - after.completedAt >= passFit)
+        stalled = true;
     } finally {
       implicitWaitMs = deps.now() - startedAt;
     }
     if (incomplete) throw incomplete.withReads(reads, Math.round(implicitWaitMs));
     const screen = last?.screen ?? latest;
     const shot = last ? await shoot(item, screen.front !== 'app') : undefined;
-    if (evidence?.verdict === 'present')
+    if (evidence?.verdict === 'present' && !stalled)
       return judged(
         failed(
           item,

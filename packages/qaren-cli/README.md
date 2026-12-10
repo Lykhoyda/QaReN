@@ -2811,7 +2811,8 @@ plan broken.
 Missing evidence never proves absence. The check ends `CHECK_UNSURE` with
 "the absence of "<text>" was not proven" and a cause when no read finished,
 the screen kept changing, a system dialog or the development menu stayed in
-front, the last read was incomplete, a node carrying the target is still
+front, a read stalled after the target was last seen while time remained for
+it to pass, the last read was incomplete, a node carrying the target is still
 mounted but not shown (off screen, hidden, under the keyboard or React-only),
 React's per-host text, which carries views iOS hides from accessibility, was
 not read completely or could not read a hidden view's text (such as animated
