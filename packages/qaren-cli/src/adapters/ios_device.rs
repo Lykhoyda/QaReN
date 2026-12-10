@@ -331,6 +331,8 @@ const CABLE: &str =
 enum Verdict {
     Admitted(ListedDevice),
     Connecting,
+    // Paired and reachable over a transport, but CoreDevice has no tunnel open yet.
+    Idle(String),
     Refused(Failure),
 }
 
@@ -368,14 +370,13 @@ fn judge(stdout: Option<&str>, hardware_udid: &str) -> Verdict {
     match device.connection {
         Connection::Connected => {}
         Connection::Connecting => return Verdict::Connecting,
+        Connection::Other if device.transport.is_some() => {
+            return Verdict::Idle(device.coredevice_id)
+        }
         Connection::Other => {
             return Verdict::Refused(refusal(
                 FailureCode::IosDeviceUnavailable,
-                if device.transport.is_none() {
-                    "the iPhone has no connection to this Mac"
-                } else {
-                    "the iPhone is not connected to this Mac"
-                },
+                "the iPhone has no connection to this Mac",
                 CABLE,
             ))
         }
@@ -402,12 +403,31 @@ fn judge(stdout: Option<&str>, hardware_udid: &str) -> Verdict {
 // changes the phone.
 pub fn admit(runner: &mut dyn Runner, hardware_udid: &str) -> Result<PhysicalIphone, Failure> {
     let started = runner.monotonic_ms();
+    let mut woken = false;
     let device = loop {
         let out = runner.run(&list_devices_spec());
         let stdout = out.ok().then_some(out.stdout.as_str());
         match judge(stdout, hardware_udid) {
             Verdict::Admitted(device) => break device,
             Verdict::Refused(failure) => return Err(failure),
+            // CoreDevice closes an unused tunnel and opens it only for a device request; the
+            // lock-state read is such a request, read-only, and works on a locked phone.
+            Verdict::Idle(coredevice_id) if !woken => {
+                woken = true;
+                runner.run(&lock_state_spec(&coredevice_id));
+            }
+            Verdict::Idle(_)
+                if runner.monotonic_ms().saturating_sub(started) < CONNECTING_WAIT_MS =>
+            {
+                runner.sleep(Duration::from_secs(1));
+            }
+            Verdict::Idle(_) => {
+                return Err(refusal(
+                    FailureCode::IosDeviceUnavailable,
+                    "the iPhone is not connected to this Mac",
+                    CABLE,
+                ))
+            }
             Verdict::Connecting
                 if runner.monotonic_ms().saturating_sub(started) < CONNECTING_WAIT_MS =>
             {
@@ -660,6 +680,7 @@ mod tests {
                 .as_object_mut()
                 .unwrap()
                 .remove("transportType");
+            d["connectionProperties"]["transportType"] = "none".into();
         });
         let failure = admit_with(&away, None).0.unwrap_err();
         assert_eq!(failure.code, FailureCode::IosDeviceUnavailable);
@@ -712,5 +733,60 @@ mod tests {
         runner.expect_run("devicectl list devices", CmdOutput::success(LIST));
         runner.expect_run("lockState", CmdOutput::success(LOCK));
         assert!(admit(&mut runner, UDID).is_ok());
+    }
+
+    fn idle(list: &str) -> String {
+        with(list, |d| {
+            d["properties"]["connection"]["state"] = "disconnected".into();
+        })
+    }
+
+    #[test]
+    fn a_wired_iphone_with_an_idle_tunnel_is_woken_by_one_lock_read_then_admitted() {
+        let mut runner = MockRunner::new();
+        runner.expect_run("devicectl list devices", CmdOutput::success(&idle(LIST)));
+        runner.expect_run("lockState", CmdOutput::success(LOCK));
+        runner.expect_run("devicectl list devices", CmdOutput::success(LIST));
+        runner.expect_run("lockState", CmdOutput::success(LOCK));
+        let iphone = admit(&mut runner, UDID).unwrap();
+        assert_eq!(iphone.tunnel_address, "fd00::1");
+        assert!(runner.calls[1]
+            .rendered()
+            .contains(&format!("lockState --device {COREDEVICE}")));
+        assert_eq!(runner.calls.len(), 4);
+    }
+
+    #[test]
+    fn a_locked_iphone_with_an_idle_tunnel_is_refused_as_locked() {
+        let locked = LOCK.replace("\"passcodeRequired\": false", "\"passcodeRequired\": true");
+        let mut runner = MockRunner::new();
+        runner.expect_run("devicectl list devices", CmdOutput::success(&idle(LIST)));
+        runner.expect_run("lockState", CmdOutput::success(&locked));
+        runner.expect_run("devicectl list devices", CmdOutput::success(LIST));
+        runner.expect_run("lockState", CmdOutput::success(&locked));
+        assert_eq!(
+            admit(&mut runner, UDID).unwrap_err().code,
+            FailureCode::IosDeviceLocked
+        );
+    }
+
+    #[test]
+    fn an_idle_tunnel_that_never_opens_is_woken_once_then_refused_after_ten_seconds() {
+        let mut runner = MockRunner::new();
+        runner.expect_run("devicectl list devices", CmdOutput::success(&idle(LIST)));
+        runner.expect_run("lockState", CmdOutput::failed(1, "no tunnel"));
+        for _ in 0..11 {
+            runner.expect_run("devicectl list devices", CmdOutput::success(&idle(LIST)));
+        }
+        let failure = admit(&mut runner, UDID).unwrap_err();
+        assert_eq!(failure.code, FailureCode::IosDeviceUnavailable);
+        assert_eq!(failure.detail.to_string(), "the iPhone is not connected to this Mac");
+        assert_eq!(failure.next_action.to_string(), CABLE);
+        let wakes = runner
+            .calls
+            .iter()
+            .filter(|c| c.rendered().contains("lockState"))
+            .count();
+        assert_eq!(wakes, 1);
     }
 }
