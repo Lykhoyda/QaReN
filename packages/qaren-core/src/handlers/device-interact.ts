@@ -1351,7 +1351,8 @@ function fillFailure(
     | 'TEXT_ENTRY_UNVERIFIED'
     | 'TARGET_AMBIGUOUS'
     | 'LIVE_HIT_UNPROVEN'
-    | 'RN_FAST_RUNNER_STALE',
+    | 'RN_FAST_RUNNER_STALE'
+    | 'TARGET_MOVED_BEFORE_DISPATCH',
   message: string,
   opts: FillFailureOpts,
 ): ToolResult {
@@ -1642,6 +1643,14 @@ async function exactFill(
     }
     if (mutation === 'none') {
       const code = extractErrorCode(primary);
+      // The walker's settled retry keys on this code; under NO_TEXT_INPUT_TARGET a moved field was re-sent once without waiting for it to hold still.
+      if (code === 'TARGET_MOVED_BEFORE_DISPATCH') {
+        return fillFailure(
+          code,
+          `The fill's native attempt was refused before mutation: ${extractErrorText(primary).replace(/^TARGET_MOVED_BEFORE_DISPATCH:\s*/, '')}`,
+          { mutation: 'none', pathsTried },
+        );
+      }
       return fillFailure(
         code === 'FOCUS_TARGET_OCCLUDED' ||
           code === 'TARGET_AMBIGUOUS' ||

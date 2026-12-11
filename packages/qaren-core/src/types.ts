@@ -336,6 +336,8 @@ export type ToolErrorCode =
   // inside the visible keyboard (typed by the runner; mutation:'none').
   | 'TEXT_TARGET_FOCUS_FAILED'
   | 'FOCUS_TARGET_OCCLUDED'
+  // The iOS runner found the bound input's live frame away from its snapshot frame; nothing was typed.
+  | 'TARGET_MOVED_BEFORE_DISPATCH'
   | 'LIVE_HIT_UNPROVEN'
   | 'TYPE_OPERATION_FAILED' // runner type raised; field value unknown (mutation:'possible')
   | 'VERIFY_OPERATION_FAILED' // runner verifyInput failed to execute

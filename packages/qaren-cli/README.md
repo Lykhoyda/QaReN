@@ -1866,12 +1866,20 @@ across two captures, within the
 existing settle readbacks, and the retry dispatches only that target at its
 settled frame; a target that never settles, stops resolving, or is replaced by
 another resolution is not dispatched again and fails with its observed frames.
+This covers a field a keyboard-aware scroll view moves while the keyboard opens
+or focus changes, whether the iOS runner reports the move with its geometry or
+refuses the bound field at its input edge with nothing typed. The retry row keeps
+the runner's value-free geometry or refusal code and says nothing was typed,
+with the keyboard state the captures observed (`keyboard shown` or
+`keyboard hidden`); a Fill that passes on the retry says the same target held
+still at its settled frame and was filled once.
 A Tap refused that way is not sent again; it enters the bounded observation
 window under [occluded taps and focus](#occluded-taps-and-focus).
-When the runner instead refuses a sent tap or type because its retained target
-is gone or stale (`NO_TEXT_INPUT_TARGET`, `KEYBOARD_TARGET_STALE`, or an Android
-`exact-target-*` reason) and attests mutation `none`, the step fails as
-`TARGET_MOVED_BEFORE_DISPATCH` without retry or fallback. Apart from the
+When the runner instead refuses a sent Tap, or an Android type, because its
+retained target is gone or stale (`NO_TEXT_INPUT_TARGET`, `KEYBOARD_TARGET_STALE`,
+or an Android `exact-target-*` reason) and attests mutation `none`, the step
+fails as `TARGET_MOVED_BEFORE_DISPATCH` without retry or fallback; an iOS Fill
+refused that way takes the settled retry above. Apart from the
 [quoted iOS Tap keyboard-refusal handoff](#occluded-taps-and-focus), any other
 refusal after a send stays `ACTION_OUTCOME_UNCERTAIN`.
 Resolution, frame comparison and hit testing share one 300 ms deadline.
