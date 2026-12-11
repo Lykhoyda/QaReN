@@ -1050,8 +1050,9 @@ export function join(
   const inputHost = (d: DigestEntry): number | undefined =>
     d.inputHostIndices?.length === 1 ? d.inputHostIndices[0] : undefined;
   // The emptiness fact describes a native field only when the node's own unique testID joins it, every React entry
-  // with that testID is a layer of one input host, and that host itself is the fill-capable host holding the same
-  // unique testID (and the host this node is associated with, when association ran); a label join proves nothing.
+  // with that testID is a layer of one input host, and that host itself is the visible fill-capable host holding the
+  // same unique testID (and the host this node is associated with, when association ran); a label join proves nothing.
+  // A host hidden from accessibility cannot be the displayed field, even when its composite stays visible.
   // React Native's host view and a custom wrapper add their own entries for the same input: each layer that can be
   // filled must carry the fact, and so must any other entry the node's label reaches.
   const provenEmpty = (
@@ -1068,6 +1069,7 @@ export function join(
     const associated = associatedIndices.get(nodeIndex);
     return (
       bound?.capabilities.fill === true &&
+      bound.hidden !== true &&
       bound.testID === testID &&
       reactHostEvidence.hosts.filter((h) => h.testID === testID).length === 1 &&
       (associated === undefined || associated === host) &&

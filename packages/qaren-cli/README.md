@@ -1161,7 +1161,7 @@ while the field is shown to be empty do not count; the first check still masks
 them. iOS reads an empty field's placeholder as its value, or as a secure
 field's label, exactly as it reads typed text equal to the placeholder, so the
 field counts as empty only when the field's own React `TextInput` holds its
-controlled value as empty and the native input host it renders, bound to the
+controlled value as empty and the visible native input host it renders, bound to the
 native field by the same unique `testID`, holds no text (the capture sends that
 fact, never either value), or a secure field's own value shows nothing or the
 placeholder. Any other value on the field's React components,
