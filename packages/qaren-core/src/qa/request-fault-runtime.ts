@@ -89,18 +89,28 @@ const INSTALL = `function (owner) {
     if (Array.isArray(value)) return value.slice();
     var part = {};
     // React Native names the file part from name and type read by name, even when they are not own fields.
-    // Its getParts reads them before it spreads the part, so a getter there can change what the spread reads;
-    // the part's file name and type are the ones those first reads returned.
-    var first = native ? { name: value.name, type: value.type } : null;
+    // Its getParts reads the name, and again to encode it when it is text, then the type the same way, then
+    // spreads the part. The copy makes those reads here, so their errors end the call now, and answers the same
+    // reads at the send, in the same order, with what they returned here.
+    var reads = native ? { name: [], type: [] } : null;
+    for (var field in reads) {
+      var read = value[field];
+      reads[field].push(read);
+      if (typeof read !== 'string') continue;
+      read = value[field];
+      reads[field].push(read);
+      if (field === 'name') encodeURIComponent(read.replace(new RegExp('/', 'g'), '_'));
+    }
     var keys = Object.keys(value);
     for (var i = 0; i < keys.length; i++) part[keys[i]] = value[keys[i]];
     // The part may have a field of its own named hasOwnProperty, as any file entry may.
     var own = Object.prototype.hasOwnProperty;
-    if (first) {
-      // A name or type the spread did not copy stays out of the spread React Native makes of the copy.
-      for (var field in first) {
-        if (own.call(part, field)) part[field] = first[field];
-        else if (first[field] !== undefined) Object.defineProperty(part, field, { value: first[field], writable: true, configurable: true });
+    if (reads) {
+      for (var key in reads) {
+        var spread = own.call(part, key);
+        if (spread) reads[key].push(part[key]);
+        else if (reads[key][0] === undefined) continue;
+        Object.defineProperty(part, key, { enumerable: spread, configurable: true, get: replay(reads[key]) });
       }
     } else {
       if (!own.call(part, 'name')) { var name = value.name; if (name !== undefined) part.name = name; }
@@ -110,6 +120,27 @@ const INSTALL = `function (owner) {
     // cannot be copied are kept as they are rather than failing a call React Native would send.
     if (part.headers && typeof part.headers === 'object') { try { part.headers = copyHeaders(part.headers); } catch (e) {} }
     return part;
+  }
+  // Each read gets the next recorded value, and the last one from then on.
+  function replay(values) {
+    return function () { return values.length > 1 ? values.shift() : values[0]; };
+  }
+  // The headers React Native's fetch sets from a header object of the app's own as it sends: it reads the object
+  // again by own name, over the Request's own headers. A copy of what that read returns, or undefined when the
+  // call has no such object. A null object throws here as it does in fetch.
+  function dispatchHeaders(headers) {
+    if (typeof headers !== 'object' || (typeof G.Headers === 'function' && headers instanceof G.Headers)) return undefined;
+    var names = Object.getOwnPropertyNames(headers);
+    var list = Array.isArray(headers);
+    var copy = list ? [] : {};
+    for (var i = 0; i < names.length; i++) {
+      if (list && names[i] === 'length') continue;
+      // A name-value pair stays a pair, which the Request reads again; any other value is the text fetch sets.
+      var value = headers[names[i]];
+      value = Array.isArray(value) ? value.slice() : typeof value === 'string' ? value : String(value);
+      Object.defineProperty(copy, names[i], { value: value, enumerable: true, writable: true, configurable: true });
+    }
+    return copy;
   }
   function copyHeaders(headers) {
     if (!headers || typeof headers !== 'object') return headers;
@@ -297,8 +328,8 @@ const INSTALL = `function (owner) {
   // 1. The Request, made from the call as fetch makes it: a used Request, a header value it cannot read or a body
   //    on a GET is refused here as fetch refuses it. A Request given as input is used up as fetch uses it up;
   //    React Native's Request is known by what it is, never by its clone, which its fetch never reads.
-  // 2. A header object of the app's own, read again by name as fetch reads it to set each header on the request,
-  //    so the hold sends those values under those names, never as combined by a Headers object.
+  // 2. The headers: a Headers object is copied as the Request read it; any other header object of the app's own is
+  //    read again by name as fetch reads it to set each header, so the hold sends those values under those names.
   // 3. The body's parts, read as the request's send reads them. Only a copy that cannot be made into a Request
   //    leaves the Request made from the original.
   // Any other object, such as a URL, is sent as the URL text the match read.
@@ -312,15 +343,8 @@ const INSTALL = `function (owner) {
     // fetch checks the abort after making the Request; the caller ends an aborted call before anything else.
     if (made && made.signal && made.signal.aborted) return [held, opts];
     var headers = opts && opts.headers;
-    if (opts && typeof headers === 'object' && !(typeof G.Headers === 'function' && headers instanceof G.Headers)) {
-      var names = Object.getOwnPropertyNames(headers);
-      var raw = {};
-      for (var i = 0; i < names.length; i++) {
-        var value = headers[names[i]];
-        Object.defineProperty(raw, names[i], { value: typeof value === 'string' ? value : String(value), enumerable: true, writable: true, configurable: true });
-      }
-      opts.headers = raw;
-    }
+    if (opts && typeof G.Headers === 'function' && headers instanceof G.Headers) opts.headers = new G.Headers(headers);
+    else if (opts) { var sent = dispatchHeaders(headers); if (sent !== undefined) opts.headers = sent; }
     if (request) {
       var body = made._bodyInit;
       if (body && typeof body === 'object') {
@@ -470,6 +494,8 @@ const INSTALL = `function (owner) {
       // code, so the rule is picked again after it; a rule of the other kind picked then makes what it needs
       // from what was made, never from the app's objects again, as a delay holds a copy of the made Request.
       var made = null;
+      // The options a made Request goes on with: the headers fetch sets as it sends, when the call has them.
+      var sends;
       var held = null;
       var cannotHold = false;
       for (;;) {
@@ -480,7 +506,7 @@ const INSTALL = `function (owner) {
             if (own) held = expoHeld(resolved, url);
             else if (!expo) {
               try {
-                if (made) held = [heldCall(made, undefined, url)[0]];
+                if (made) held = heldCall(made, sends, url);
                 else held = heldCall(input, heldOptions(init, read), url);
               } catch (e) { return new Promise(function (resolve, reject) { reject(e); }); }
             } else {
@@ -494,15 +520,22 @@ const INSTALL = `function (owner) {
           // so the app's objects are neither read nor used up again. An object without a URL field of its own,
           // such as a URL, is made into a Request at the URL text the match read, not converted again.
           try {
-            made = held ? new G.Request(held[0], held[1])
-              : new G.Request(input && typeof input === 'object' && taken.url ? input : url, requestOptions(init, read.method, read.signal));
+            if (held) made = new G.Request(held[0], held[1]);
+            else {
+              made = new G.Request(input && typeof input === 'object' && taken.url ? input : url, requestOptions(init, read.method, read.signal));
+              // The headers fetch sets from the app's own header object as it sends go with the made Request.
+              if (!(made.signal && made.signal.aborted) && init && typeof init === 'object') {
+                var dispatched = dispatchHeaders(init.headers);
+                if (dispatched !== undefined) sends = { headers: dispatched };
+              }
+            }
           } catch (e) { return new Promise(function (resolve, reject) { reject(e); }); }
         }
         if (signal && signal.aborted) return endAborted();
         var now = pick(key, url);
         // A call no rule is left for, or whose rule cannot shape it, as a call that cannot be held as it was,
         // goes on as made.
-        if (!now || (now === rule && !ready)) return through(self, inner, held || (made ? [made] : unshaped));
+        if (!now || (now === rule && !ready)) return through(self, inner, held || (made ? (sends ? [made, sends] : [made]) : unshaped));
         if (now === rule) break;
         rule = now;
       }
