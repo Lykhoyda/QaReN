@@ -76,19 +76,22 @@ const INSTALL = `function (owner) {
       return new body.constructor(bytes);
     }
     if (G.URLSearchParams && body instanceof G.URLSearchParams) return new G.URLSearchParams(body.toString());
-    // React Native's FormData keeps its entries in _parts; a file entry is a plain { uri, name, type } object.
-    if (G.FormData && body instanceof G.FormData && Array.isArray(body._parts)) {
-      // React Native's send takes the parts from getParts, which reads each file's name and type, converts the
-      // name and spreads the file. The copy calls it once here, as the send would, so an error ends the call now
-      // and the send takes the parts it made, without the app's code running again.
-      var parts = native && typeof body.getParts === 'function' ? body.getParts() : null;
-      var form = new G.FormData();
-      for (var i = 0; i < body._parts.length; i++) {
-        var entry = body._parts[i];
-        form.append(entry[0], parts ? entry[1] : copyPart(entry[1]));
+    if (G.FormData && body instanceof G.FormData) {
+      // React Native's send takes the parts from the form's getParts, called once, which reads each file's name
+      // and type, converts the name and spreads the file. The copy calls it here, as the send would, so an error
+      // ends the call now and the send takes only the parts it made, without the app's code running again.
+      if (native) {
+        var parts = Function.prototype.call.call(body.getParts, body);
+        var copy = new G.FormData();
+        copy.getParts = function () { return parts; };
+        return copy;
       }
-      if (parts) form.getParts = function () { return parts; };
-      return form;
+      // Other fetches read the entries in _parts; a file entry is a plain { uri, name, type } object.
+      if (Array.isArray(body._parts)) {
+        var form = new G.FormData();
+        for (var i = 0; i < body._parts.length; i++) form.append(body._parts[i][0], copyPart(body._parts[i][1]));
+        return form;
+      }
     }
     return body;
   }
@@ -113,12 +116,15 @@ const INSTALL = `function (owner) {
   // set. Sent again as one record of text, a Request made from it sets these same headers, whatever the app's
   // object answers later. undefined when fetch sends the Request's headers alone; a null object throws here as it
   // does in fetch.
+  var HEADER_NAME = new RegExp("[^a-z0-9#$%&'*+.^_\`|~!-]", 'i');
   function sentHeaders(made, headers) {
     if (typeof headers !== 'object' || (typeof G.Headers === 'function' && headers instanceof G.Headers)) return undefined;
     var names = Object.getOwnPropertyNames(headers);
     var sent = {};
     var set = [];
     for (var i = 0; i < names.length; i++) {
+      // fetch refuses a name a header cannot have before it reads that header's value.
+      if (names[i] === '' || HEADER_NAME.test(names[i])) throw new TypeError('Invalid character in header field name: "' + names[i] + '"');
       var value = headers[names[i]];
       define(sent, names[i], typeof value === 'string' ? value : String(value));
       set.push(names[i].toLowerCase());
