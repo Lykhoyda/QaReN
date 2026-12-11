@@ -559,14 +559,28 @@ test('a scroll view clipping a still-bound pad while its ink pictures are taken 
 });
 
 test('a Clear button the pad shows while its ink pictures are taken passes', async () => {
+  // A child of the pad (index 2 in signatureScreen), so the pad itself answered.
   const clear = node(
     { x: 300, y: 345, width: 70, height: 40 },
-    { type: 'Button', label: 'Clear', depth: 3 },
+    { type: 'Button', label: 'Clear', depth: 3, parentIndex: 2 },
   );
   const f = changesDuringPictures(signatureScreen(), signatureScreen([clear]));
   const result = await runDrawLine(f.port);
   assert.equal(result.kind, 'pass', JSON.stringify(result.kind === 'refuse' && result.code));
   assert.equal(result.kind === 'pass' && result.sent, 8);
+});
+
+test('a banner drawn over the pad while its ink pictures are taken is no proof', async () => {
+  // Inside the pad's frame but a child of the window: it may be all the pictures show.
+  const banner = node(
+    { x: 41, y: 400, width: 320, height: 40 },
+    { type: 'StaticText', label: 'Saved', hittable: false },
+  );
+  const f = changesDuringPictures(signatureScreen(), signatureScreen([banner]));
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind === 'refuse' && result.code, 'DRAW_PROOF_UNAVAILABLE');
+  assert.equal(result.kind === 'refuse' && result.subreason, 'contents-moved');
+  assert.equal(result.kind === 'refuse' && result.sent, 8);
 });
 
 test('a Clear button appearing in the pad after the first ink stops sending and passes', async () => {

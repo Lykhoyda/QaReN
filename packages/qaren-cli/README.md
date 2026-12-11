@@ -1039,7 +1039,8 @@ wherever they move. A prompt or hint that moves or comes into view inside the
 pictured part before the first stroke is pictured again; after the strokes it
 leaves the pictures no proof when the read after the strokes or the read after
 the pictures shows it there. One that comes and goes between those reads is
-not seen. An all-black picture counts as one the screen
+not seen. At the read after the pictures, only the area's own children count as
+its contents changing; anything else drawn inside it is judged as such a move. An all-black picture counts as one the screen
 withheld, as Android does for a secure window, so pictures never prove ink on
 an area that is fully black before the strokes: unless its native contents
 changed, its line refuses `DRAW_PROOF_UNAVAILABLE`. Its row says

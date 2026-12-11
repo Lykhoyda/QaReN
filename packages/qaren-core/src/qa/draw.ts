@@ -386,9 +386,11 @@ function padContents(
   frame: Rect,
   target: Target,
   region: Rect,
+  descendantsOnly: boolean,
 ): PadContents {
   const entries = new Map<string, { count: number; shown: number }>();
   for (const e of padMembers(screen, surface, frame, target).contents) {
+    if (descendantsOnly && !ancestorsOf(e).includes(surface)) continue;
     const rect = elementFrame(e)!;
     const key = JSON.stringify([e.kind, e.label, e.testID, e.value, e.disabled]);
     const entry = entries.get(key) ?? { count: 0, shown: 0 };
@@ -463,14 +465,14 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
   const key = keyOf(observation.screen, surface, frame);
   let start = { screen: observation.screen, surface, frame };
   // The pad at the start and now, each read in the part of its frame shown at both reads.
-  const changedSinceStart = (screen: Screen): boolean => {
+  const changedSinceStart = (screen: Screen, descendantsOnly = false): boolean => {
     const region = clip(
       shownPart(start.screen, start.surface, start.frame),
       shownPart(screen, surface, frame),
     );
     return padAnswered(
-      padContents(start.screen, start.surface, start.frame, port.target, region),
-      padContents(screen, surface, frame, port.target, region),
+      padContents(start.screen, start.surface, start.frame, port.target, region, descendantsOnly),
+      padContents(screen, surface, frame, port.target, region, descendantsOnly),
     );
   };
   // Scrolling around a pad leaves its frame alone, yet can clip the strokes, the pad's children and
@@ -581,8 +583,10 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
   }
 
   // A read after the strokes: the same surface, still showing the whole ink picture, and a pass
-  // when the pad's contents answered. Undefined leaves the verdict to the pictures.
-  const readAfter = async (): Promise<DrawLineResult | undefined> => {
+  // when the pad's contents answered. Undefined leaves the verdict to the pictures. After the
+  // pictures only the pad's own descendants can answer: anything else drawn inside its frame, such
+  // as a banner, may be what changed both pictures, and the crop check must judge it.
+  const readAfter = async (afterPictures: boolean): Promise<DrawLineResult | undefined> => {
     observation = await port.capture();
     const after = reproveSurface(observation.screen, key);
     if (after.kind === 'front')
@@ -593,7 +597,7 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
     // A change already read between strokes was read with the strokes shown; a later scroll keeps it.
     if (!surfaceChanged && !shownHoldsInk(observation.screen))
       return refuse('DRAW_SURFACE_CHANGED', DRAW_MESSAGES.surfaceMoved, sent, 'surface-moved');
-    if (surfaceChanged || changedSinceStart(observation.screen))
+    if (surfaceChanged || changedSinceStart(observation.screen, afterPictures))
       return {
         kind: 'pass',
         proof: 'surface',
@@ -606,7 +610,7 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
   };
 
   await port.pause(SETTLE_MS);
-  const settled = await readAfter();
+  const settled = await readAfter(false);
   if (settled) return settled;
 
   if (baseline.kind === 'withheld')
@@ -648,7 +652,7 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
         // The pictures came after the read that placed the pad's contents; a prompt that moved
         // in or a scroll that clipped the pad while they were taken would show in both and pass as
         // ink, so a read after them must pass the same checks and still place the same contents.
-        const reread = await readAfter();
+        const reread = await readAfter(true);
         if (reread) return reread;
         if (!samePlaces(cropPlaces(observation.screen), baselinePlaces))
           return refuse(
