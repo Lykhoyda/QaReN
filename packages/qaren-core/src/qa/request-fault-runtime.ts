@@ -282,20 +282,37 @@ const INSTALL = `function (owner) {
           if (current()) xhr._sent = false;
           throw e;
         }
+        // The hold counts against the request's own timeout, which React Native reads at send and starts only
+        // inside its own send: a request whose timeout ends first times out unsent, and one sent after the hold
+        // gets only the time left.
+        var limit = Number(xhr.timeout) > 0 ? Number(xhr.timeout) : 0;
+        var since = Date.now();
         var timer;
         var gone = false;
-        var entry = { release: function () { clearTimeout(timer); go(); } };
-        var go = function () {
-          if (gone) return;
+        var end = function () {
+          if (gone) return false;
           gone = true;
+          clearTimeout(timer);
           drop(entry);
           // An abort or a new open during the delay leaves nothing to send.
-          if (!current()) return;
-          xhr._sent = false;
-          try { through(xhr, send, held); } catch (e) {}
+          return current();
         };
+        var go = function () {
+          if (!end()) return;
+          xhr._sent = false;
+          var timeout = xhr.timeout;
+          if (limit) xhr.timeout = Math.max(1, limit - (Date.now() - since));
+          try { through(xhr, send, held); } catch (e) {} finally { if (limit) xhr.timeout = timeout; }
+        };
+        var expire = function () {
+          if (!end()) return;
+          var id = 'qaren-request-fault-' + (++S.seq);
+          xhr.__didCreateRequest(id);
+          xhr.__didCompleteResponse(id, 'The request timed out.', true);
+        };
+        var entry = { release: go };
         S.pending.push(entry);
-        timer = setTimeout(go, action.ms);
+        timer = limit && limit <= action.ms && xhrCanFail() ? setTimeout(expire, limit) : setTimeout(go, action.ms);
         return;
       }
       if (!xhrCanFail()) return through(xhr, send, args);

@@ -980,7 +980,10 @@ A failed request never leaves the app: `fetch` resolves with the status and a
 `{}` JSON body, or rejects the way an offline request does, and
 `XMLHttpRequest` completes through its own callbacks with that status or an
 error event. A delayed request is sent unchanged once the delay ends, or at
-once when the walk ends first. A `fetch` built over `XMLHttpRequest` is
+once when the walk ends first. The delay counts against an `XMLHttpRequest`'s
+own `timeout`, as a slow network would: when the timeout ends first, the
+request times out through its own timeout event and is never sent; otherwise it
+goes out with only the time left. A `fetch` built over `XMLHttpRequest` is
 shaped once. Rules only shape while the run renews them (every 2 seconds,
 holding for 8), so a run that ends without reaching the app stops shaping on
 its own within 8 seconds. When a renewal, a later fault step or the walk's last

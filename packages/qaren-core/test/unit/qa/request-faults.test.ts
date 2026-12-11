@@ -171,6 +171,7 @@ function appRuntime() {
   const sent: Sent[] = [];
   const bodies: unknown[] = [];
   const headers: unknown[] = [];
+  const timeouts: unknown[] = [];
   const clock = { now: 1_000 };
   const context = vm.createContext({
     setTimeout,
@@ -185,6 +186,7 @@ function appRuntime() {
     __sent: sent,
     __bodies: bodies,
     __headers: headers,
+    __timeouts: timeouts,
   });
   vm.runInContext(
     `
@@ -211,6 +213,7 @@ function appRuntime() {
       var xhr = this;
       __sent.push({ method: this._method, url: this._url });
       __bodies.push(arguments[0]);
+      __timeouts.push(this.timeout);
       setTimeout(function () {
         if (xhr._aborted) return;
         xhr.__didCreateRequest('net-' + __sent.length);
@@ -238,11 +241,11 @@ function appRuntime() {
     XMLHttpRequest.prototype.__didReceiveData = function (id, data) {
       if (id === this._requestId) { this._response = data; this.readyState = 3; }
     };
-    XMLHttpRequest.prototype.__didCompleteResponse = function (id, error) {
+    XMLHttpRequest.prototype.__didCompleteResponse = function (id, error, timedOut) {
       if (id !== this._requestId) return;
       if (error) { this._response = error; this._hasError = true; }
       this._requestId = null; this.readyState = 4;
-      if (this._hasError) { if (this.onerror) this.onerror(); }
+      if (this._hasError) { if (timedOut) { if (this.ontimeout) this.ontimeout(); } else if (this.onerror) this.onerror(); }
       else if (this.onload) this.onload();
     };
     function Response(body, init) { this.body = body; this.status = (init && init.status) || 200; this.ok = this.status < 300; }
@@ -301,6 +304,7 @@ function appRuntime() {
     sent,
     bodies,
     headers,
+    timeouts,
     clock,
     run,
     read,
@@ -514,6 +518,72 @@ test('an XMLHttpRequest aborted during its delay ends with abort and loadend, an
   await new Promise((resolve) => setTimeout(resolve, 60));
   assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
   assert.deepEqual(events, ['abort', 'loadend']);
+});
+
+test('a delayed XMLHttpRequest whose own timeout ends first times out through its timeout event and is never sent', async () => {
+  const app = appRuntime();
+  arm(app, rule('a:1', { scope: 'next', match: '/save', action: { kind: 'delay', ms: 200 } }));
+  const xhr = app.run('new XMLHttpRequest()') as Record<string, unknown> & AppXhr;
+  const events: string[] = [];
+  const started = Date.now();
+  let timedOutAfter = 0;
+  xhr.ontimeout = () => {
+    timedOutAfter = Date.now() - started;
+    events.push('timeout');
+  };
+  xhr.onload = () => events.push('load');
+  xhr.onerror = () => events.push('error');
+  xhr.timeout = 30;
+  xhr.open('POST', 'https://api.example/save');
+  xhr.send();
+  await new Promise((resolve) => setTimeout(resolve, 260));
+  assert.deepEqual(events, ['timeout']);
+  assert.ok(timedOutAfter >= 25 && timedOutAfter < 150, `timed out after ${timedOutAfter} ms`);
+  assert.equal(xhr.readyState, 4);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+  assert.deepEqual(counts(app), [{ key: 'a:1', matched: 1, remaining: 0 }]);
+});
+
+test('a delayed XMLHttpRequest whose own timeout outlasts the delay goes out with only the time left', async () => {
+  const app = appRuntime();
+  arm(app, rule('a:1', { scope: 'next', match: '/save', action: { kind: 'delay', ms: 40 } }));
+  const xhr = app.run('new XMLHttpRequest()') as Record<string, unknown> & AppXhr;
+  const done = new Promise<string>((resolve) => {
+    xhr.onload = () => resolve('load');
+    xhr.ontimeout = () => resolve('timeout');
+  });
+  xhr.timeout = 500;
+  xhr.open('POST', 'https://api.example/save');
+  xhr.send();
+  // The app's clock, which the hold reads, moves only when the test moves it.
+  app.clock.now += 40;
+  assert.equal(await done, 'load');
+  assert.deepEqual(app.timeouts, [460]);
+  assert.equal(xhr.timeout, 500);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [
+    { method: 'POST', url: 'https://api.example/save' },
+  ]);
+});
+
+test('a delayed XMLHttpRequest with a timeout, released when the walk ends, goes out with the time left and never times out', async () => {
+  const app = appRuntime();
+  arm(app, rule('a:1', { scope: 'next', match: '/save', action: { kind: 'delay', ms: 5_000 } }));
+  const xhr = app.run('new XMLHttpRequest()') as Record<string, unknown> & AppXhr;
+  const events: string[] = [];
+  xhr.onload = () => events.push('load');
+  xhr.ontimeout = () => events.push('timeout');
+  xhr.timeout = 1_000;
+  xhr.open('POST', 'https://api.example/save');
+  xhr.send();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  app.clock.now += 20;
+  assert.equal((app.read(finishExpression('run-1')) as { state: string }).state, 'ok');
+  assert.deepEqual(app.timeouts, [980]);
+  await new Promise((resolve) => setTimeout(resolve, 1_100));
+  assert.deepEqual(events, ['load']);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [
+    { method: 'POST', url: 'https://api.example/save' },
+  ]);
 });
 
 test('an XMLHttpRequest opened before the first fault step and sent after it is shaped by its own method and URL', async () => {
