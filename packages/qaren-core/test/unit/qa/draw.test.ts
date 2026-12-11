@@ -1169,13 +1169,18 @@ test('walker: with screenshots withheld, text already absent before the strokes 
   assert.equal(outcome.refusal?.code, 'DRAW_NOT_PROVEN', JSON.stringify(outcome.rows));
   assert.match(
     outcome.refusal?.message ?? '',
-    /^"Signature error" was not on screen before .* line 2/,
+    /^this check's text was not proven on screen before .* line 2/,
   );
   assert.equal(outcome.failure?.step, 3);
   assert.equal(outcome.rows.find((row) => row.line === 2)?.unverifiedDraw, true);
   const check = outcome.rows.filter((row) => row.line === 3).at(-1);
   assert.equal(check?.outcome, 'fail');
   assert.match(String(check?.reason), /^DRAW_NOT_PROVEN: /);
+  // The check's target may be a private value: the refusal names the line, never the text.
+  const report = await withPrivateInput(w.deps, () => runPlan(plan.blocks!, w.deps));
+  assert.equal(report.verdict, 'REFUSED', JSON.stringify(report.failure));
+  for (const words of [outcome.refusal?.message, check?.reason, report.failure?.seen])
+    assert.doesNotMatch(JSON.stringify(words), /Signature error/);
 });
 
 test('walker: with screenshots withheld, text that was there before the strokes and is gone after proves the draw', async () => {

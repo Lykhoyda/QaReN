@@ -4169,7 +4169,8 @@ async function walkBlockScoped(
               deps.releaseApp ? 'unavailable' : 'required',
             ).verdict !== 'present')
         ) {
-          const message = `"${item.text}" was not on screen before the unverified draw on line ${pending.line}, so its absence cannot prove the draw`;
+          // Value-free: the target may be a private value the CLI cannot mask in the receipt.
+          const message = `this check's text was not proven on screen before the unverified draw on line ${pending.line}, so its absence cannot prove the draw`;
           pending.notProven = message;
           emit({
             ...base(item, 1),
