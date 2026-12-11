@@ -950,6 +950,86 @@ A passed block saves the line as `doubleTapOn` with the target's stored identity
 and replays it as a double tap. A stored `tapOn` under a Double tap line, or a
 `doubleTapOn` under any other line, is an invalid block and is walked again.
 
+### Fail or delay an app request
+
+A plan step can shape the app's own network requests, so a retry message or a
+save that lands late can be checked like any other screen. The step names the
+request by a quoted, case-sensitive part of its URL and applies to requests
+the app starts after the step:
+
+```markdown
+1. Fail the next POST request to "/policies" with status 503
+2. Tap "Save"
+3. ✓ "Something went wrong. Try again"
+4. Delay the next PUT request to "/save" by 4 seconds
+5. Fail every request matching "/cards" with a network error
+```
+
+The form is `Fail` or `Delay`, then `the next` (one request), `the next N`
+(N from 1 to 20) or `every`, an optional method (`GET`, `POST`, `PUT`,
+`PATCH`, `DELETE`, `HEAD` or `OPTIONS`), `request` or `requests`, then `to`,
+`for` or `matching` and the quoted URL text (1 to 200 characters). `Fail`
+ends `with status N` (400 to 599) or `with a network error`; `Delay` ends
+`by N ms` or `by N seconds` (up to 60 seconds). The line is matched exactly;
+no [Jev](#check-a-plan) reading becomes this step, and a line outside these
+bounds refuses the plan with `PLAN_UNPARSEABLE` and the bound it broke.
+
+QaReN shapes the request inside the app's JavaScript, through the same
+debugger connection the walk uses, so only the app under test is affected.
+A failed request never leaves the app: `fetch` resolves with the status and a
+`{}` JSON body, or rejects the way an offline request does, and
+`XMLHttpRequest` completes through its own callbacks with that status or an
+error event. A delayed request is sent unchanged once the delay ends, or at
+once when the walk ends first. A `fetch` built over `XMLHttpRequest` is
+shaped once. Rules only shape while the run renews them (every 2 seconds,
+holding for 8), so a run that ends without reaching the app stops shaping on
+its own within 8 seconds. When a renewal, a later fault step or the walk's last
+read finds those 8 seconds ran out while a rule could still shape a request,
+the walk stops with `REQUEST_FAULT_LAPSED` (exit 4), and the same refusal
+replaces a pass or fail verdict, or a fault step's `REQUEST_FAULT_UNAVAILABLE`,
+since any request the app made in that gap went out without its fault. The app
+shapes nothing more after the lapse, so each total the app confirmed then stays
+exact, even when a later read gets no answer; a total already unknown after an
+earlier restart stays unknown. Because a save made in the gap may have reached
+the server, check the app's data before running the plan again. If the app's JavaScript
+restarts during the walk, QaReN sets unspent `every` rules again. A restart
+while a `next` rule is unspent stops the walk with `REQUEST_FAULT_COUNT_UNKNOWN` (exit 4), since a
+request may have used the rule just before the restart; QaReN does not guess
+how many requests the rule still shapes. The same refusal replaces a pass or
+fail verdict, or a fault step's `REQUEST_FAULT_UNAVAILABLE`, when the walk's last read of the counts finds the restart, leaves
+out an unspent `next` rule, or gets no answer it can trust after two tries. Only requests made from the app's
+JavaScript through `fetch` or `XMLHttpRequest` are shaped; native requests,
+such as image loads, native SDK calls and WebSocket traffic, are not. When
+several unspent rules match one request, the earliest armed rule takes it,
+so an earlier `every` rule on the same URL text leaves a later rule nothing
+to shape.
+
+The step runs on an iOS simulator against a development build with Metro. An
+Android plan or an [installed release build](#test-an-installed-release-build) (`--installed-app`) refuses at preflight,
+before Check selects, boots, builds or installs anything, with `CORE_REFUSED`
+carrying `REQUEST_FAULT_PLATFORM_UNSUPPORTED` or `REQUEST_FAULT_UNAVAILABLE`.
+An app QaReN cannot reach, or one that cannot be failed this way, refuses
+`REQUEST_FAULT_UNAVAILABLE` at the step, before the next step runs. A block
+holding the step is never saved; the plan itself is.
+
+The receipt's `ledger.request_faults`, the report's Request faults section
+and a `request faults:` line on stderr name each rule by its plan line, never
+its URL text, with how many requests it shaped and how shaping ended:
+`cleared` in the app, `lapsed` when the end got no answer it could trust (any
+rules still in the app stop within 8 seconds), or `reloaded` when the app's
+JavaScript had restarted and held no rules. A rule whose count is unknown has
+no total: the receipt says it shaped an unknown number of requests. That
+includes an `every` rule set again after a restart or missing from the last
+read; such a rule never stops the walk. When a `next` rule's count is unknown,
+the run's `core.log` says whether a read during the walk or the final read found
+it, and the same for a lapse. Both refusals are the receipt's `failure.code`.
+After a lapse, the `request faults:` line says the app stopped applying the
+rules, and a confirmed total counts only the requests shaped before the gap.
+No rule then adds the unmatched hint, whatever refusal the run ends with, since
+a matching request may have gone out in the gap. Otherwise a rule that shaped
+nothing adds the `REQUEST_FAULT_UNMATCHED` hint, which names the URL text, the
+request's timing and an earlier matching rule as the possible causes.
+
 ### Hide the keyboard on Android
 
 The plan line `Hide the keyboard` is matched exactly; no other wording and no

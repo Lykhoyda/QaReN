@@ -160,6 +160,13 @@ import {
   resultForWalk,
   startupRow,
 } from './wire.js';
+import {
+  RequestFaultSession,
+  type RequestFaultSummary,
+  RequestFaultLapsed,
+  refuseOnRequestFaultStop,
+  requestFaultRefusal,
+} from './request-faults.js';
 
 const log = (message: string): void => {
   process.stderr.write(
@@ -310,6 +317,7 @@ function compileOnly(args: string[]): Promise<never> {
 interface Session {
   deps: WalkerDeps;
   close(): Promise<void>;
+  requestFaults?: RequestFaultSession;
   // Epoch ms once the bundle is proven and dev overlays are cleared; earlier frames are never published.
   admittedAtMs: number;
 }
@@ -1162,7 +1170,14 @@ export async function openSession(
     note: log,
   });
   const androidImeWorld = new WeakMap<Screen, number>();
+  // Rules reach the app through the debugger, which an installed release build does not offer.
+  const requestFaults = installed
+    ? undefined
+    : new RequestFaultSession((expression, timeoutMs) =>
+        cdp.evaluate(expression, false, timeoutMs),
+      );
   const deps: WalkerDeps = {
+    ...(requestFaults ? { requestFaults } : {}),
     platform,
     note: log,
     mediaWithheld: diagnostic,
@@ -1468,6 +1483,7 @@ export async function openSession(
     deps,
     close,
     admittedAtMs,
+    ...(requestFaults ? { requestFaults } : {}),
   };
 }
 
@@ -1564,7 +1580,22 @@ export async function mainRequest(
   // The one exit owner; once stopping, no verdict other than the cancellation is reported.
   let written: 0 | 1 | 4 | undefined;
   let pressReadback: PressEvidence | undefined;
+  let requestFaults: RequestFaultSession | undefined;
+  // Ends shaping while the debugger connection still stands: before close() and before the result line.
+  const settleRequestFaults = (): Promise<RequestFaultSummary | undefined> =>
+    withCancellation(undefined, () => requestFaults?.settle() ?? Promise.resolve(undefined)).catch(
+      () => undefined,
+    );
   const finish = async (payload: ResultPayload, close?: () => Promise<void>): Promise<never> => {
+    const faults = await settleRequestFaults();
+    if (faults) payload = { ...payload, requestFaults: faults };
+    // A stop found after the walker's last check, at the final read included, still leaves the verdict
+    // unknown. The log names which read found it first.
+    if (requestFaults?.stoppedBy)
+      log(
+        `request faults: ${requestFaults.stoppedBy === 'end' ? 'the final read' : 'a read during the walk'} found ${requestFaults.stopped instanceof RequestFaultLapsed ? 'that the rules had lapsed in the app' : "a next rule's count unknown"}`,
+      );
+    payload = refuseOnRequestFaultStop(payload, requestFaults?.stopped, request.lease);
     if (currentInputs()?.hasInputs && close) {
       try {
         await close();
@@ -1576,6 +1607,7 @@ export async function mainRequest(
           videoPublication: 'unknown',
           lease: request.lease,
           jev: payload.jev,
+          ...(faults ? { requestFaults: faults } : {}),
         };
       }
       close = undefined;
@@ -1602,6 +1634,7 @@ export async function mainRequest(
               : {}),
             jev: payload.jev,
             ...(playProtect ? { playProtect } : {}),
+            ...(faults ? { requestFaults: faults } : {}),
           }
         : { ...payload, ...(playProtect ? { playProtect } : {}) },
     ));
@@ -1636,6 +1669,7 @@ export async function mainRequest(
     setTimeout(() => {
       void stop
         .drained(1000)
+        .then(() => settleRequestFaults())
         .then(() => release?.())
         .finally(() => process.exit(written ?? 1));
     }, 8000);
@@ -1665,6 +1699,8 @@ export async function mainRequest(
     const { code, message } = keyboardEnterRefusal(request.platform);
     return refuse(code, message);
   }
+  const faultRefusal = requestFaultRefusal(blocks, request.platform, request.appSource);
+  if (faultRefusal) return refuse(faultRefusal.code, faultRefusal.message);
   let opened: Session;
   let inFlight: number | undefined;
   const failureFront = async (itemRemainingMs = Infinity) => {
@@ -1762,6 +1798,7 @@ export async function mainRequest(
         : refuse('LANE_NOT_WARM', refusal, () => opened.close());
     }
   }
+  requestFaults = opened.requestFaults;
   if (request.platform === 'android') {
     opened.deps.failureFront = failureFront;
     opened.deps.recoverFront = recoverFront;

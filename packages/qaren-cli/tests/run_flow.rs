@@ -19917,3 +19917,184 @@ fn play_protect_opt_out_keeps_guidance_and_closed_evidence_on_a_secret_run() {
     assert_eq!(ledger["playProtect"], wire["playProtect"]);
     assert_eq!(receipt.cleanup["device_lease"], "removed");
 }
+
+#[test]
+fn request_fault_steps_refuse_at_preflight_with_fixed_copy_before_any_device_preparation() {
+    for (platform, installed, code, copy, next) in [
+        (
+            Platform::Android,
+            false,
+            "REQUEST_FAULT_PLATFORM_UNSUPPORTED",
+            "request fault steps run on the iOS simulator only; nothing was started.",
+            "run the plan on an iOS simulator, or remove its request fault steps",
+        ),
+        (
+            Platform::Ios,
+            true,
+            "REQUEST_FAULT_UNAVAILABLE",
+            "request fault steps need the debugger connection of a development build; nothing was started.",
+            "run the plan against a development build with Metro (not --installed-app), or remove its request fault steps; if a development build refused, re-run once and report the code with the run id if it repeats",
+        ),
+    ] {
+        let (repo, app) = app_repo();
+        let (mut req, mut mock) = if platform == Platform::Android {
+            (android_request(&repo, &app), android_mock())
+        } else {
+            (request(&repo, &app, 30), MockRunner::new())
+        };
+        req.installed_app = installed;
+        script_keyboard_preflight(
+            &mut mock,
+            &[],
+            keyboard_preflight_refusal(code, "core prose private-synthetic"),
+        );
+        let receipt = run(&mut mock, &req);
+        assert_eq!(receipt.result, ReceiptResult::Refused, "{code}");
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(failure.phase, "preflight");
+        assert_eq!(failure.code, FailureCode::CoreRefused);
+        assert_eq!(failure.detail, format!("{code}: {copy}"));
+        assert_eq!(failure.next_action, next);
+        assert!(!receipt.to_json().contains("private-synthetic"));
+        assert_eq!(receipt.run_id, "none");
+        assert_eq!(mock.remaining(), 0);
+        assert!(!repo.join(".locks").exists());
+        assert!(!repo.join("runs").exists());
+    }
+    let (repo, app) = app_repo();
+    let req = request(&repo, &app, 30);
+    let mut mock = MockRunner::new();
+    script_keyboard_preflight(
+        &mut mock,
+        &[],
+        keyboard_preflight_refusal("REQUEST_FAULT_SOMETHING_ELSE", "x"),
+    );
+    let failure = run(&mut mock, &req).failure.unwrap();
+    assert_eq!(failure.code, FailureCode::JevUnreachable, "{failure:?}");
+}
+
+#[test]
+fn lapsed_request_fault_rules_refuse_the_run_with_their_code_and_no_unmatched_hint() {
+    // The rule's exact total is 0 although a matching request may have gone out unshaped in the gap. A
+    // cancellation or an independent refusal keeps its own code, and still gets no unmatched advice.
+    for (code, expected) in [
+        ("REQUEST_FAULT_LAPSED", FailureCode::RequestFaultLapsed),
+        ("CORE_REFUSED", FailureCode::CoreRefused),
+        ("RUN_CANCELLED", FailureCode::RunCancelled),
+    ] {
+        let result = serde_json::json!({
+            "verdict": "REFUSED",
+            "code": code,
+            "message": "the walk stopped",
+            "requestFaults": {
+                "rules": [{"line": 2, "action": "status", "status": 503, "method": "POST", "scope": "every", "matched": 0}],
+                "cleanup": "cleared",
+                "leaseExpired": true
+            }
+        });
+        let (repo, app) = app_repo();
+        let mut mock = MockRunner::new();
+        script_admitted_result(&mut mock, &repo, &result.to_string(), 4);
+        script_teardown(&mut mock);
+        let receipt = run(&mut mock, &request(&repo, &app, 30));
+        assert_eq!(mock.remaining(), 0, "{code}: {:?}", labels(&mock));
+        assert_eq!(receipt.result, ReceiptResult::Refused, "{code}");
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(failure.code, expected);
+        assert!(failure.code.is_refusal());
+        let json: serde_json::Value = serde_json::from_str(&receipt.to_json()).unwrap();
+        assert_eq!(json["failure"]["code"], code);
+        if code == "REQUEST_FAULT_LAPSED" {
+            assert!(
+                failure.detail.starts_with("REQUEST_FAULT_LAPSED: "),
+                "{failure:?}"
+            );
+            assert!(
+                failure.next_action.contains("check the app's data"),
+                "{failure:?}"
+            );
+        }
+        assert!(
+            receipt
+                .hints
+                .iter()
+                .all(|hint| hint.code != "REQUEST_FAULT_UNMATCHED"),
+            "{code}: {:?}",
+            receipt.hints
+        );
+        let ledger: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(repo.join("runs").join(run_id()).join("ledger.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ledger["requestFaults"]["rules"][0]["matched"], 0, "{code}");
+        assert_eq!(ledger["requestFaults"]["leaseExpired"], true, "{code}");
+        let faults: qaren::core::RequestFaultSummary =
+            serde_json::from_value(ledger["requestFaults"].clone()).unwrap();
+        assert!(
+            faults
+                .summary_line()
+                .ends_with("; the app stopped applying the rules after 8 s without renewal"),
+            "{}",
+            faults.summary_line()
+        );
+    }
+}
+
+#[test]
+fn an_unknown_request_fault_count_refuses_the_run_with_its_advice_and_no_unmatched_hint() {
+    // reloaded: a restart seen during the walk; lapsed: the app was unreachable at the final readback.
+    for cleanup in ["reloaded", "lapsed"] {
+        let result = serde_json::json!({
+            "verdict": "REFUSED",
+            "code": "REQUEST_FAULT_COUNT_UNKNOWN",
+            "message": "how many requests the rule at line 2 shaped is unknown",
+            "requestFaults": {
+                "rules": [{"line": 2, "action": "status", "status": 503, "method": "POST", "scope": "next", "count": 1}],
+                "cleanup": cleanup
+            }
+        });
+        let (repo, app) = app_repo();
+        let mut mock = MockRunner::new();
+        script_admitted_result(&mut mock, &repo, &result.to_string(), 4);
+        script_teardown(&mut mock);
+        let receipt = run(&mut mock, &request(&repo, &app, 30));
+        assert_eq!(mock.remaining(), 0, "{:?}", labels(&mock));
+        assert_eq!(receipt.result, ReceiptResult::Refused, "{cleanup}");
+        assert!(receipt.held.is_none());
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(failure.code, FailureCode::RequestFaultCountUnknown);
+        assert!(failure.code.is_refusal());
+        let json: serde_json::Value = serde_json::from_str(&receipt.to_json()).unwrap();
+        assert_eq!(json["failure"]["code"], "REQUEST_FAULT_COUNT_UNKNOWN");
+        assert!(
+            failure.detail.starts_with("REQUEST_FAULT_COUNT_UNKNOWN: "),
+            "{failure:?}"
+        );
+        assert!(
+            failure
+                .next_action
+                .starts_with("re-run the plan and keep the app from reloading during the walk"),
+            "{failure:?}"
+        );
+        assert!(
+            receipt
+                .hints
+                .iter()
+                .all(|hint| hint.code != "REQUEST_FAULT_UNMATCHED"),
+            "{:?}",
+            receipt.hints
+        );
+        let ledger: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(repo.join("runs").join(run_id()).join("ledger.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ledger["verdict"], "REFUSED");
+        assert!(ledger["requestFaults"]["rules"][0].get("matched").is_none());
+        assert_eq!(ledger["requestFaults"]["cleanup"], cleanup);
+        let faults: qaren::core::RequestFaultSummary =
+            serde_json::from_value(ledger["requestFaults"].clone()).unwrap();
+        assert!(faults
+            .summary_line()
+            .starts_with("line 2: an unknown number of POST requests failed with 503; "));
+    }
+}

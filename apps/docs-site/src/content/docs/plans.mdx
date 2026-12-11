@@ -62,6 +62,7 @@ copy; see the [saved-block contract](https://github.com/Lykhoyda/QaReN/blob/deve
 | Dialog   | accept, allow, dismiss, deny, decline, cancel with dialog, prompt, alert or permission | `Accept the permission dialog` |
 | Echo     | expect input NAME on screen, expect input NAME on this screen          | `Expect input USERNAME on screen`   |
 | Keyboard | the exact line `Hide the keyboard`, Android only                       | `Hide the keyboard`                  |
+| Request  | fail or delay the app's next request (or every one) to a quoted URL part, iOS only | `Fail the next POST request to "/save" with status 503` |
 
 For plain-scroll no-op results and when to use `Scroll down until "Settings"`, see the
 [plain scroll contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#occluded-taps-and-focus).
@@ -95,6 +96,12 @@ requirements, see the
 A double tap sends two taps back to back, about a third of a second apart, and passes only when the iOS runner confirms
 it sent two; it never becomes a single tap or repeats. For its refusals and saved form, see the
 [Double tap contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#double-tap).
+
+A request step shapes requests the app starts after it: `Fail` ends `with status 503` (400 to 599)
+or `with a network error`, `Delay` ends `by 4 seconds` (up to 60). It runs on an iOS simulator
+against a development build, and a block holding it is not saved. For the full grammar, its
+refusals and the receipt, see the
+[request fault contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#fail-or-delay-an-app-request).
 
 For real-tap verification, including already-selected controls and selection toggles, see the
 [press evidence contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#occluded-taps-and-focus).

@@ -1776,6 +1776,14 @@ fn run_inner(
             ctx.notes
                 .push(("media_withheld".to_string(), entry.receipt_note()));
         }
+        if let Some(hint) = outcome
+            .ledger
+            .request_faults
+            .as_ref()
+            .and_then(request_fault_hint)
+        {
+            hints.push(hint);
+        }
         // The ledger already carries the run's policy and its source (set above, before the ledger was written).
         if let Some(hint) = report::generic_value_hint(&outcome.ledger, req.installed_app) {
             hints.push(hint);
@@ -2504,6 +2512,8 @@ fn refusal_code(code: &str) -> FailureCode {
         "JEV_REQUEST_INVALID" => FailureCode::JevRequestInvalid,
         "JEV_UNREACHABLE" => FailureCode::JevUnreachable,
         "RUN_CANCELLED" => FailureCode::RunCancelled,
+        "REQUEST_FAULT_COUNT_UNKNOWN" => FailureCode::RequestFaultCountUnknown,
+        "REQUEST_FAULT_LAPSED" => FailureCode::RequestFaultLapsed,
         "RUNNER_INSTALL_BLOCKED"
         | "ANDROID_RUNNER_ARTIFACT_UNAVAILABLE"
         | "ANDROID_PLAY_PROTECT_PROMPT"
@@ -2643,6 +2653,19 @@ mod block_start_tests {
             assert_eq!(Failure::core_refusal_next_action(inner), next, "{inner}");
         }
         assert_eq!(refusal_code("DEV_REDBOX"), FailureCode::CoreRefused);
+    }
+
+    #[test]
+    fn request_fault_walk_stops_keep_their_own_codes() {
+        for code in ["REQUEST_FAULT_COUNT_UNKNOWN", "REQUEST_FAULT_LAPSED"] {
+            let mapped = refusal_code(code);
+            assert_eq!(serde_json::to_value(mapped).unwrap(), code);
+            assert!(mapped.is_refusal(), "{code}");
+        }
+        assert_eq!(
+            refusal_code("REQUEST_FAULT_UNAVAILABLE"),
+            FailureCode::CoreRefused
+        );
     }
 
     #[test]
@@ -4745,6 +4768,57 @@ const KEYBOARD_REFUSAL: &str =
 const KEYBOARD_HIDE_IOS_REFUSAL: &str =
     "Hide the keyboard is not available on iOS; nothing was sent.";
 
+// A rule that shaped nothing usually names text the app's request URL does not contain. After the app's lease
+// ran out, whatever verdict the run keeps, a total of 0 says nothing about the URL text: a matching request may
+// have gone out unshaped in the gap, so this advice would point at the wrong cause.
+fn request_fault_hint(summary: &core::RequestFaultSummary) -> Option<crate::receipt::Hint> {
+    let lines = summary.unmatched_lines();
+    if lines.is_empty() || summary.lease_expired {
+        return None;
+    }
+    let lines: Vec<String> = lines.iter().map(u64::to_string).collect();
+    Some(crate::receipt::Hint {
+        code: "REQUEST_FAULT_UNMATCHED".into(),
+        text: format!(
+            "▸ request faults: no request matched the rule at line {}; the quoted text must appear in the request URL exactly (case-sensitive), the request must start after that step, and an earlier rule matching the same request takes it first",
+            lines.join(", ")
+        ),
+    })
+}
+
+// The core's prose is never echoed: the code alone selects the fixed copy.
+fn request_fault_refusal(value: &Value) -> Option<Failure> {
+    let fields = value.as_object()?;
+    let code = fields.get("code").and_then(Value::as_str)?;
+    let copy = request_fault_refusal_copy(code)?;
+    if fields.get("ok") != Some(&Value::Bool(false))
+        || !fields.get("message").is_some_and(Value::is_string)
+        || !fields
+            .keys()
+            .all(|key| ["ok", "code", "message", "jev"].contains(&key.as_str()))
+    {
+        return None;
+    }
+    Some(Failure::new(
+        "preflight",
+        FailureCode::CoreRefused,
+        format!("{code}: {copy}"),
+        Failure::core_refusal_next_action(code),
+    ))
+}
+
+fn request_fault_refusal_copy(code: &str) -> Option<&'static str> {
+    match code {
+        "REQUEST_FAULT_PLATFORM_UNSUPPORTED" => {
+            Some("request fault steps run on the iOS simulator only; nothing was started.")
+        }
+        "REQUEST_FAULT_UNAVAILABLE" => Some(
+            "request fault steps need the debugger connection of a development build; nothing was started.",
+        ),
+        _ => None,
+    }
+}
+
 // The core's prose is never echoed: only its fixed iOS Hide reply selects the Hide copy and advice.
 fn keyboard_refusal(value: &Value, platform: Platform) -> Option<Failure> {
     let code = match platform {
@@ -4913,6 +4987,7 @@ fn preflight_inputs(
         ),
         (Some(4), _) if !output.timed_out() => Err(keyboard_refusal(&value, platform)
             .or_else(|| double_tap_refusal(&value, platform))
+            .or_else(|| request_fault_refusal(&value))
             .unwrap_or_else(unavailable)),
         _ => Err(unavailable()),
     }
@@ -6833,5 +6908,38 @@ mod uncertain_ladder_tests {
         let mut empty = Receipt::new("check", "check-1", ReceiptResult::Pass, "cleaned", "2026-11-24T08:15:00Z".into());
         settle_uncertain(&mut empty, &owed);
         assert!(empty.failure.is_none() && empty.recovery.is_none());
+    }
+}
+
+#[cfg(test)]
+mod request_fault_tests {
+    use super::*;
+
+    fn summary(matched: &[Option<u32>]) -> core::RequestFaultSummary {
+        let rules: Vec<Value> = matched
+            .iter()
+            .enumerate()
+            .map(|(i, matched)| {
+                let mut rule = serde_json::json!({
+                    "line": i as u64 + 2, "action": "network-error", "scope": "next", "count": 1
+                });
+                if let Some(matched) = matched {
+                    rule["matched"] = (*matched).into();
+                }
+                rule
+            })
+            .collect();
+        serde_json::from_value(serde_json::json!({"rules": rules, "cleanup": "cleared"})).unwrap()
+    }
+
+    #[test]
+    fn a_rule_that_shaped_nothing_names_its_line_and_the_matching_rule() {
+        let hint = request_fault_hint(&summary(&[Some(1), Some(0), None, Some(0)])).unwrap();
+        assert_eq!(hint.code, "REQUEST_FAULT_UNMATCHED");
+        assert_eq!(
+            hint.text,
+            "▸ request faults: no request matched the rule at line 3, 5; the quoted text must appear in the request URL exactly (case-sensitive), the request must start after that step, and an earlier rule matching the same request takes it first"
+        );
+        assert!(request_fault_hint(&summary(&[Some(1), None])).is_none());
     }
 }

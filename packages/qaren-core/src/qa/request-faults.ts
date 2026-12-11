@@ -1,0 +1,599 @@
+// Request faults: a plan step that fails or delays the app's own requests whose URL contains a text.
+// The rules live in the app's JavaScript runtime, so nothing outside the app under test is shaped.
+// RequestFaultSession owns a run's rules from armed to settled; the in-app script and the walker are adapters.
+import { randomUUID } from 'node:crypto';
+import type { ResultPayload } from './wire.js';
+import {
+  addExpression,
+  finishExpression,
+  installExpression,
+  renewExpression,
+  restoreExpression,
+} from './request-fault-runtime.js';
+
+export const REQUEST_FAULT_METHODS = [
+  'GET',
+  'POST',
+  'PUT',
+  'PATCH',
+  'DELETE',
+  'HEAD',
+  'OPTIONS',
+] as const;
+export type RequestFaultMethod = (typeof REQUEST_FAULT_METHODS)[number];
+
+export const REQUEST_FAULT_MAX_DELAY_MS = 60_000;
+export const REQUEST_FAULT_MAX_MATCH = 200;
+export const REQUEST_FAULT_MAX_COUNT = 20;
+// The app stops applying rules once the lease runs out; the core renews it well inside that window.
+export const REQUEST_FAULT_LEASE_MS = 8_000;
+export const REQUEST_FAULT_RENEW_MS = 2_000;
+const EVALUATE_TIMEOUT_MS = 2_000;
+
+export type RequestFaultAction =
+  | { kind: 'delay'; ms: number }
+  | { kind: 'status'; status: number }
+  | { kind: 'network-error' };
+
+export interface RequestFault {
+  // next: the first `count` matching requests after the step; every: each one until the walk ends.
+  scope: 'next' | 'every';
+  count?: number;
+  method?: RequestFaultMethod;
+  // A case-sensitive substring of the request URL.
+  match: string;
+  action: RequestFaultAction;
+}
+
+export const REQUEST_FAULT_FORM =
+  'request fault needs Fail the next request to "text" with status 500, Fail the next request to "text" with a network error, or Delay the next request to "text" by 3 seconds';
+export const REQUEST_FAULT_COUNT = `request fault count must be from 1 to ${REQUEST_FAULT_MAX_COUNT}`;
+export const REQUEST_FAULT_METHOD = `request fault method must be one of ${REQUEST_FAULT_METHODS.join(', ')}`;
+export const REQUEST_FAULT_TEXT = `request fault URL text must be 1 to ${REQUEST_FAULT_MAX_MATCH} characters in quotes`;
+export const REQUEST_FAULT_STATUS = 'request fault status must be from 400 to 599';
+export const REQUEST_FAULT_DELAY = `request fault delay must be from 1 ms to ${REQUEST_FAULT_MAX_DELAY_MS / 1000} seconds`;
+export const REQUEST_FAULT_REPAIR =
+  'use Fail the next request to "/path" with status 500, Fail the next request to "/path" with a network error, or Delay the next request to "/path" by 3 seconds; write the next 3 requests for a count, or every request for all of them';
+
+// A line that starts like a fault step is decided here, never by the model.
+const CLAIM = /^(?:fail|delay)\b.*\brequests?\b/i;
+const FORM =
+  /^(fail|delay)\s+(?:(every|all)|(?:the\s+)?next(?:\s+(\d+))?)\s+(?:([a-z]+)\s+)?requests?\s+(?:to|for|matching)\s+(?:"([^"]*)"|“([^”]*)”)\s*(.*)$/i;
+const STATUS = /^with\s+(?:an?\s+)?(?:http\s+)?status(?:\s+code)?\s+(\d{3})$/i;
+const NETWORK = /^with\s+a\s+network\s+error$/i;
+const DELAY = /^by\s+(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|secs?|seconds?)$/i;
+
+export function parseRequestFault(rest: string): RequestFault | { refuse: string } | null {
+  const text = rest.trim();
+  if (!CLAIM.test(text)) return null;
+  const form = FORM.exec(text);
+  if (!form) return { refuse: REQUEST_FAULT_FORM };
+  const [, verb, every, countText, methodText, straight, curly, tail] = form;
+  const count = countText === undefined ? 1 : Number(countText);
+  if (!Number.isInteger(count) || count < 1 || count > REQUEST_FAULT_MAX_COUNT)
+    return { refuse: REQUEST_FAULT_COUNT };
+  let method: RequestFaultMethod | undefined;
+  if (methodText !== undefined) {
+    const upper = methodText.toUpperCase();
+    if (!(REQUEST_FAULT_METHODS as readonly string[]).includes(upper))
+      return { refuse: REQUEST_FAULT_METHOD };
+    method = upper as RequestFaultMethod;
+  }
+  const match = straight ?? curly ?? '';
+  if (match.length === 0 || match.length > REQUEST_FAULT_MAX_MATCH)
+    return { refuse: REQUEST_FAULT_TEXT };
+  const ending = tail.trim();
+  let action: RequestFaultAction | undefined;
+  if (verb.toLowerCase() === 'fail') {
+    const status = STATUS.exec(ending);
+    if (status) {
+      const code = Number(status[1]);
+      if (code < 400 || code > 599) return { refuse: REQUEST_FAULT_STATUS };
+      action = { kind: 'status', status: code };
+    } else if (NETWORK.test(ending)) action = { kind: 'network-error' };
+  } else {
+    const delay = DELAY.exec(ending);
+    if (delay) {
+      const ms = Math.round(Number(delay[1]) * (delay[2].toLowerCase().startsWith('m') ? 1 : 1000));
+      if (ms < 1 || ms > REQUEST_FAULT_MAX_DELAY_MS) return { refuse: REQUEST_FAULT_DELAY };
+      action = { kind: 'delay', ms };
+    }
+  }
+  if (!action) return { refuse: REQUEST_FAULT_FORM };
+  return every
+    ? { scope: 'every', ...(method ? { method } : {}), match, action }
+    : { scope: 'next', count, ...(method ? { method } : {}), match, action };
+}
+
+// The receipt entry names each rule by its plan line instead of its URL text.
+export interface RequestFaultRuleSummary {
+  line: number;
+  action: RequestFaultAction['kind'];
+  status?: number;
+  delayMs?: number;
+  method?: RequestFaultMethod;
+  scope: RequestFault['scope'];
+  count?: number;
+  // Absent when the run cannot know it: the app restarted, or gave no last count for the rule.
+  matched?: number;
+}
+
+// cleared: the app acknowledged the end of shaping. lapsed: the end got no answer it could trust, so any
+// rules still in the app stop on their own when the in-app lease runs out. reloaded: the app's JavaScript
+// had restarted and held no rules at the end.
+export type RequestFaultCleanup = 'cleared' | 'lapsed' | 'reloaded';
+
+export interface RequestFaultSummary {
+  rules: RequestFaultRuleSummary[];
+  cleanup: RequestFaultCleanup;
+  // Times the rules were set again after the app's JavaScript restarted during the walk.
+  rearmed?: number;
+  // The app found its lease had run out while a rule could still shape a request, so a total of 0 does not
+  // show that the rule's URL text matched nothing: a matching request may have gone out unshaped.
+  leaseExpired?: true;
+}
+
+export function ruleSummary(
+  line: number,
+  fault: RequestFault,
+  matched: number | undefined,
+): RequestFaultRuleSummary {
+  return {
+    line,
+    action: fault.action.kind,
+    ...(fault.action.kind === 'status' ? { status: fault.action.status } : {}),
+    ...(fault.action.kind === 'delay' ? { delayMs: fault.action.ms } : {}),
+    ...(fault.method ? { method: fault.method } : {}),
+    scope: fault.scope,
+    ...(fault.scope === 'next' ? { count: fault.count ?? 1 } : {}),
+    ...(matched === undefined ? {} : { matched }),
+  };
+}
+
+export type FaultEvaluate = (
+  expression: string,
+  timeoutMs: number,
+) => Promise<{ value?: unknown; error?: string }>;
+
+export interface FaultTimers {
+  every(ms: number, tick: () => void): () => void;
+}
+
+const realTimers: FaultTimers = {
+  every(ms, tick) {
+    const handle = setInterval(tick, ms);
+    handle.unref();
+    return () => clearInterval(handle);
+  },
+};
+
+interface Armed {
+  key: string;
+  line: number;
+  fault: RequestFault;
+  matched: number;
+  remaining: number | null;
+}
+
+interface AppCount {
+  key: string;
+  matched: number;
+  remaining: number | null;
+}
+
+type AppReply =
+  | { state: 'ok'; counts?: AppCount[]; added?: number; lapsed?: boolean }
+  | { state: 'missing' | 'foreign' }
+  | { state: 'lost'; key: string }
+  | { state: 'unreachable'; reason: string };
+
+// iOS simulator only for now; installed release builds have no debugger to reach the app's JavaScript.
+export function requestFaultRefusal(
+  blocks: readonly { items: readonly { kind: string }[] }[],
+  platform: string | undefined,
+  appSource: 'installed' | undefined,
+): { code: string; message: string } | undefined {
+  if (!blocks.some((block) => block.items.some((item) => item.kind === 'request-fault')))
+    return undefined;
+  if (platform !== 'ios')
+    return {
+      code: 'REQUEST_FAULT_PLATFORM_UNSUPPORTED',
+      message: 'request fault steps run on the iOS simulator only',
+    };
+  if (appSource === 'installed')
+    return {
+      code: 'REQUEST_FAULT_UNAVAILABLE',
+      message:
+        'request fault steps need the debugger connection of a development build; an installed app has none',
+    };
+  return undefined;
+}
+
+export class RequestFaultUnavailable extends Error {
+  readonly code: string = 'REQUEST_FAULT_UNAVAILABLE';
+}
+
+// The app lost a "next" rule while it was unspent (its JavaScript restarted, it stopped holding the rule, or it
+// gave no trustworthy final answer), so how many requests the rule still shapes is unknown: a request may have
+// used it after the last count read. The walk stops instead of setting the rule again from a stale count.
+export class RequestFaultCountUnknown extends RequestFaultUnavailable {
+  override readonly code: string = 'REQUEST_FAULT_COUNT_UNKNOWN';
+}
+
+// The app found its lease had run out while a rule could still shape a request: the run did not renew the
+// rules within REQUEST_FAULT_LEASE_MS, so a request made in that gap may have gone out without its fault and
+// no step after it tested what the plan says. The walk stops; the app's counts stay exact.
+export class RequestFaultLapsed extends RequestFaultUnavailable {
+  override readonly code: string = 'REQUEST_FAULT_LAPSED';
+}
+
+export type RequestFaultStop = RequestFaultCountUnknown | RequestFaultLapsed;
+
+// A PASS or FAIL reached after the walk's request faults stopped (a "next" rule's count became unknown, or
+// the rules lapsed in the app) is not recorded; the walk ends refused, keeping its steps and request fault
+// summary. A failed step keeps only where the walk stopped: its judgment, cause and suggested plan edit go,
+// because the stop, not the plan, ended the walk, so the plan is not marked broken and the advice is the
+// refusal's own. A generic fault step refusal (the app could not be reached to set a rule) gives way to the
+// stop, which names the cause; any other refusal, cancellation included, stays as it is.
+export function refuseOnRequestFaultStop(
+  payload: ResultPayload,
+  lost: RequestFaultStop | undefined,
+  lease: string,
+): ResultPayload {
+  if (!lost) return payload;
+  if (payload.verdict === 'REFUSED' && payload.code !== 'REQUEST_FAULT_UNAVAILABLE') return payload;
+  const { failure, ...rest } = payload;
+  const stopped = failure && {
+    step: failure.step,
+    seen: failure.seen,
+    ...(failure.screenshot !== undefined ? { screenshot: failure.screenshot } : {}),
+    ...(failure.screen !== undefined ? { screen: failure.screen } : {}),
+  };
+  return {
+    ...rest,
+    ...(stopped ? { failure: stopped } : {}),
+    verdict: 'REFUSED',
+    code: lost.code,
+    message: lost.message,
+    lease,
+  };
+}
+
+const LOSS = {
+  restarted: "the app's JavaScript restarted during the walk",
+  dropped: 'the app answered a count read without the rule',
+  unanswered: "the app gave no answer to the walk's final read of its counts",
+} as const;
+
+export class RequestFaultSession {
+  private readonly rules = new Map<string, Armed>();
+  private queue: Promise<unknown> = Promise.resolve();
+  private stopRenew?: () => void;
+  private rearmed = 0;
+  private settled?: Promise<RequestFaultSummary | undefined>;
+  // Set before the first install is sent: an install may wrap the app's requests even when its arm then refuses.
+  private installSent = false;
+  // Set while the app may lack an unspent rule because it did not acknowledge setting it again.
+  private restorePending = false;
+  private stopReason?: RequestFaultStop;
+  // Which read first found the stop: one during the walk (a renewal, arm or restore) or the final one.
+  private lostBy?: 'walk' | 'end';
+  // The rules whose count the app lost; the summary leaves their totals out.
+  private readonly uncertain = new Set<string>();
+  // The rules whose count a lapsed app confirmed. A lapsed app shapes and counts nothing more until the end,
+  // so a later read that loses the count leaves these totals exact.
+  private readonly frozen = new Set<string>();
+
+  constructor(
+    private readonly evaluate: FaultEvaluate,
+    private readonly owner: string = randomUUID(),
+    private readonly timers: FaultTimers = realTimers,
+  ) {}
+
+  get armed(): boolean {
+    return this.rules.size > 0;
+  }
+
+  // Set once the app lost an unspent "next" rule or its rules lapsed; the walk stops with it.
+  get stopped(): RequestFaultStop | undefined {
+    return this.stopReason;
+  }
+
+  get stoppedBy(): 'walk' | 'end' | undefined {
+    return this.lostBy;
+  }
+
+  check(): void {
+    if (this.stopReason) throw this.stopReason;
+  }
+
+  // Arms one plan line's rule. Arming the same line again (a recovery walking it again) replaces it.
+  arm(key: string, line: number, fault: RequestFault): Promise<void> {
+    return this.serial(async () => {
+      if (this.settled) throw new RequestFaultUnavailable('the walk has already ended');
+      this.check();
+      const others = this.unspent(key);
+      // A runtime that restarted since the last renewal lost the earlier rules. They go back first, in
+      // arming order, so the first-match order stays the same, and the new rule passes only once they did.
+      const fresh = await this.install([fault, ...others.map((rule) => rule.fault)]);
+      if (fresh || this.restorePending) await this.restore(key);
+      this.check();
+      if (this.restorePending)
+        throw new RequestFaultUnavailable(
+          'the app did not accept the earlier rules again after its JavaScript restarted',
+        );
+      const previous = this.rules.get(key);
+      const armed: Armed = {
+        key,
+        line,
+        fault,
+        matched: previous?.matched ?? 0,
+        remaining: fault.scope === 'next' ? (fault.count ?? 1) : null,
+      };
+      const reply = await this.call(
+        addExpression(this.owner, this.appRule(armed), REQUEST_FAULT_LEASE_MS),
+      );
+      if (reply.state !== 'ok')
+        throw new RequestFaultUnavailable(
+          reply.state === 'unreachable'
+            ? `the app did not accept the rule: ${reply.reason}`
+            : 'the app did not accept the rule',
+        );
+      // A lapsed app added nothing; lapse keeps the other rules' counts its answer carries.
+      if (this.lapse(reply)) this.check();
+      // The app moves a replaced rule to the end of its list; the session keeps the same order.
+      this.rules.delete(key);
+      this.rules.set(key, armed);
+      this.merge(reply.counts);
+      this.stopRenew ??= this.timers.every(REQUEST_FAULT_RENEW_MS, () => {
+        void this.serial(() => this.renew()).catch(() => undefined);
+      });
+    });
+  }
+
+  // Reads the counts and ends shaping in the app. Bounded and idempotent; undefined when nothing was armed.
+  settle(): Promise<RequestFaultSummary | undefined> {
+    this.settled ??= this.serial(async () => {
+      this.stopRenew?.();
+      this.stopRenew = undefined;
+      if (this.stopReason) this.lostBy ??= 'walk';
+      if (this.rules.size === 0) {
+        // An add that ran but lost its answer left a rule in the app that this session never recorded; the
+        // final read still reports whether it lapsed there.
+        if (this.installSent && this.lapse(await this.finalRead())) this.lostBy ??= 'end';
+        return undefined;
+      }
+      const first = await this.call(finishExpression(this.owner));
+      // One more bounded read. The app keeps its first finish answer for this run, so a retry after a lost
+      // answer returns it again; a second answer other than ok shows the hook is gone.
+      const retried = first.state === 'unreachable';
+      const reply = retried ? await this.call(finishExpression(this.owner)) : first;
+      const live = this.unspent();
+      if (reply.state === 'ok') {
+        const held = new Set((reply.counts ?? []).map((count) => count.key));
+        this.merge(reply.counts);
+        if (this.lapse(reply)) this.lostBy ??= 'end';
+        if (
+          this.lose(
+            live.filter((rule) => !held.has(rule.key)),
+            'dropped',
+          )
+        )
+          this.lostBy ??= 'end';
+        return this.summary('cleared');
+      }
+      const answered = !retried && reply.state !== 'unreachable';
+      if (this.lose(live, answered ? 'restarted' : 'unanswered')) this.lostBy ??= 'end';
+      return this.summary(answered ? 'reloaded' : 'lapsed');
+    });
+    return this.settled;
+  }
+
+  private summary(cleanup: RequestFaultCleanup): RequestFaultSummary {
+    return {
+      rules: [...this.rules.values()]
+        .sort((a, b) => a.line - b.line)
+        .map((rule) =>
+          ruleSummary(
+            rule.line,
+            rule.fault,
+            this.uncertain.has(rule.key) ? undefined : rule.matched,
+          ),
+        ),
+      cleanup,
+      ...(this.rearmed > 0 ? { rearmed: this.rearmed } : {}),
+      ...(this.stopReason instanceof RequestFaultLapsed ? { leaseExpired: true as const } : {}),
+    };
+  }
+
+  private async finalRead(): Promise<AppReply> {
+    const first = await this.call(finishExpression(this.owner));
+    return first.state === 'unreachable' ? this.call(finishExpression(this.owner)) : first;
+  }
+
+  // Checks the app can apply every given rule. Resolves true when its runtime held none of this session's rules.
+  private async install(faults: readonly RequestFault[]): Promise<boolean> {
+    this.installSent = true;
+    const reply = await this.evaluate(installExpression(this.owner), EVALUATE_TIMEOUT_MS).catch(
+      (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }),
+    );
+    if ('error' in reply && reply.error !== undefined)
+      throw new RequestFaultUnavailable(
+        `the app's JavaScript could not be reached: ${reply.error}`,
+      );
+    const caps = (reply as { value?: unknown }).value as
+      | {
+          state?: string;
+          fresh?: boolean;
+          fetch?: boolean;
+          fetchCanFail?: boolean;
+          xhr?: boolean;
+          xhrCanFail?: boolean;
+        }
+      | undefined;
+    if (!caps || caps.state !== 'ok')
+      throw new RequestFaultUnavailable("the app's JavaScript did not accept the request hook");
+    // A fresh runtime holds none of the session's rules, whatever this install goes on to refuse, so the
+    // loss is recorded first. The line being walked again counts too: its earlier total went with the app.
+    if (caps.fresh === true) this.lose(this.unspent(), 'restarted');
+    this.check();
+    if (!caps.fetch && !caps.xhr)
+      throw new RequestFaultUnavailable('the app has neither fetch nor XMLHttpRequest to shape');
+    if (
+      faults.some((fault) => fault.action.kind !== 'delay') &&
+      ((caps.fetch && !caps.fetchCanFail) || (caps.xhr && !caps.xhrCanFail))
+    )
+      throw new RequestFaultUnavailable(
+        caps.xhr && !caps.xhrCanFail
+          ? "this React Native version's XMLHttpRequest cannot be failed from JavaScript"
+          : 'the app has no Response to build a failed fetch with',
+      );
+    return caps.fresh === true;
+  }
+
+  private async renew(): Promise<void> {
+    if (this.settled || this.rules.size === 0) return;
+    const reply = await this.call(renewExpression(this.owner, REQUEST_FAULT_LEASE_MS));
+    if (reply.state === 'unreachable') return;
+    const live = this.unspent();
+    if (reply.state === 'ok') {
+      this.merge(reply.counts);
+      if (this.lapse(reply)) return;
+      const held = new Set((reply.counts ?? []).map((count) => count.key));
+      const gone = live.filter((rule) => !held.has(rule.key));
+      if (this.lose(gone, 'dropped')) return;
+      if (this.restorePending || gone.length > 0) await this.restore();
+      return;
+    }
+    // The app's JavaScript restarted (or another run took it over): set the unspent rules again, unless a
+    // "next" rule was among them.
+    if (this.lose(live, 'restarted')) return;
+    if (live.length > 0) await this.restore();
+  }
+
+  // Records the given unspent rules' totals as unknown. A lost "next" rule also stops the walk; an "every"
+  // rule goes on shaping and only its total is left out. True once the walk stopped, by this loss or an
+  // earlier stop. restarted: the app reported a new runtime or no hook of this run. dropped: this run's hook
+  // answered without the rule, which shows the count is gone but not why. unanswered: the final read got no
+  // answer it could trust.
+  private lose(gone: readonly Armed[], cause: 'restarted' | 'dropped' | 'unanswered'): boolean {
+    const lost = gone.filter((rule) => !this.frozen.has(rule.key));
+    for (const rule of lost) this.uncertain.add(rule.key);
+    const finite = lost.filter((one) => one.remaining !== null);
+    if (finite.length > 0)
+      this.stopReason ??= new RequestFaultCountUnknown(
+        `${LOSS[cause]}, so how many requests the rule at line ${finite[0].line} shaped is unknown`,
+      );
+    return this.stopReason !== undefined;
+  }
+
+  // Records a lapse the app reported, keeps the counts it confirmed and stops renewing, since the app keeps
+  // lapsed rules out until the end; true once the walk stopped for any reason. A total already unknown stays
+  // out of the summary: nothing removes a rule from uncertain.
+  private lapse(reply: AppReply): boolean {
+    if (reply.state === 'ok' && reply.lapsed === true) {
+      this.merge(reply.counts);
+      for (const count of reply.counts ?? []) this.frozen.add(count.key);
+      this.stopReason ??= new RequestFaultLapsed(
+        `the run did not renew the request fault rules within ${REQUEST_FAULT_LEASE_MS / 1000} seconds, so the app stopped applying them and a request may have gone out without its fault`,
+      );
+      this.stopRenew?.();
+      this.stopRenew = undefined;
+    }
+    return this.stopReason !== undefined;
+  }
+
+  private unspent(except?: string): Armed[] {
+    return [...this.rules.values()].filter((rule) => rule.key !== except && rule.remaining !== 0);
+  }
+
+  // Sets the unspent rules, other than the one being armed, again in arming order, in one app-side step that
+  // keeps the live counts of rules the app still holds; a lost "next" rule stops the walk before this. Every
+  // path checks the app can apply them first. Until the app acknowledges, the restore stays pending and the
+  // next renewal or arm tries again.
+  private async restore(except?: string): Promise<void> {
+    if (this.stopReason) return;
+    const live = this.unspent(except);
+    this.restorePending = live.length > 0;
+    if (!this.restorePending) return;
+    let fresh: boolean;
+    try {
+      fresh = await this.install(live.map((rule) => rule.fault));
+    } catch {
+      return;
+    }
+    // A restart during the restore itself left no rule in the app; install recorded any lost count.
+    if (fresh && this.stopReason) return;
+    const reply = await this.call(
+      restoreExpression(
+        this.owner,
+        live.map((rule) => this.appRule(rule)),
+        REQUEST_FAULT_LEASE_MS,
+      ),
+    );
+    if (reply.state === 'lost') {
+      this.lose(
+        live.filter((rule) => rule.key === reply.key),
+        'dropped',
+      );
+      return;
+    }
+    if (reply.state !== 'ok') return;
+    this.merge(reply.counts);
+    if (this.lapse(reply)) return;
+    this.restorePending = false;
+    if ((reply.added ?? 0) > 0) this.rearmed += 1;
+  }
+
+  private appRule(rule: Armed) {
+    return {
+      key: rule.key,
+      scope: rule.fault.scope,
+      method: rule.fault.method ?? null,
+      match: rule.fault.match,
+      action: rule.fault.action,
+      matched: rule.matched,
+      remaining: rule.remaining,
+    };
+  }
+
+  private merge(counts: AppCount[] | undefined): void {
+    for (const count of counts ?? []) {
+      const rule = this.rules.get(count.key);
+      if (!rule) continue;
+      rule.matched = count.matched;
+      rule.remaining = count.remaining;
+    }
+  }
+
+  private async call(expression: string): Promise<AppReply> {
+    let result: { value?: unknown; error?: string };
+    try {
+      result = await this.evaluate(expression, EVALUATE_TIMEOUT_MS);
+    } catch (error) {
+      return {
+        state: 'unreachable',
+        reason: error instanceof Error ? error.message : String(error),
+      };
+    }
+    if (result.error !== undefined) return { state: 'unreachable', reason: result.error };
+    const value = result.value as { state?: unknown; counts?: unknown; key?: unknown } | undefined;
+    if (value?.state === 'missing' || value?.state === 'foreign') return { state: value.state };
+    if (value?.state === 'lost' && typeof value.key === 'string')
+      return { state: 'lost', key: value.key };
+    if (value?.state !== 'ok') return { state: 'unreachable', reason: 'the app gave no answer' };
+    const { added, lapsed } = value as { added?: unknown; lapsed?: unknown };
+    return {
+      state: 'ok',
+      counts: Array.isArray(value.counts) ? (value.counts as AppCount[]) : [],
+      ...(typeof added === 'number' ? { added } : {}),
+      ...(lapsed === true ? { lapsed } : {}),
+    };
+  }
+
+  private serial<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.queue.then(work, work);
+    this.queue = next.catch(() => undefined);
+    return next;
+  }
+}

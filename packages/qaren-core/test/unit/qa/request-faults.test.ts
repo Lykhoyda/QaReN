@@ -1,0 +1,2349 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { test } from 'node:test';
+import vm from 'node:vm';
+import { parsePlan } from '../../../dist/qa/plan.js';
+import { serializeBlock } from '../../../dist/qa/blocks.js';
+import { runPlan } from '../../../dist/qa/walker.js';
+import {
+  parseRequestFault,
+  REQUEST_FAULT_COUNT,
+  REQUEST_FAULT_DELAY,
+  REQUEST_FAULT_FORM,
+  REQUEST_FAULT_LEASE_MS,
+  REQUEST_FAULT_METHOD,
+  REQUEST_FAULT_STATUS,
+  REQUEST_FAULT_TEXT,
+  RequestFaultCountUnknown,
+  RequestFaultLapsed,
+  RequestFaultSession,
+  RequestFaultUnavailable,
+  refuseOnRequestFaultStop,
+  requestFaultRefusal,
+  type RequestFault,
+} from '../../../dist/qa/request-faults.js';
+import {
+  addExpression,
+  finishExpression,
+  installExpression,
+  renewExpression,
+  restoreExpression,
+} from '../../../dist/qa/request-fault-runtime.js';
+import { element, screen, scriptedJudge, walker } from './judgment-fixtures.ts';
+
+// ---------------------------------------------------------------- grammar
+
+test('a fault line parses into one rule: scope, count, method, URL text and action', () => {
+  assert.deepEqual(parseRequestFault('Fail the next POST request to "/policies" with status 503'), {
+    scope: 'next',
+    count: 1,
+    method: 'POST',
+    match: '/policies',
+    action: { kind: 'status', status: 503 },
+  });
+  assert.deepEqual(parseRequestFault('fail next 2 requests to "/home" with a network error'), {
+    scope: 'next',
+    count: 2,
+    match: '/home',
+    action: { kind: 'network-error' },
+  });
+  assert.deepEqual(parseRequestFault('Delay the next PUT request to "/save" by 4 seconds'), {
+    scope: 'next',
+    count: 1,
+    method: 'PUT',
+    match: '/save',
+    action: { kind: 'delay', ms: 4000 },
+  });
+  assert.deepEqual(parseRequestFault('Delay every request matching "/cards" by 250 ms'), {
+    scope: 'every',
+    match: '/cards',
+    action: { kind: 'delay', ms: 250 },
+  });
+  assert.equal(parseRequestFault('Tap "Fail the next request"'), null);
+  assert.equal(parseRequestFault('Delay the move'), null);
+});
+
+test('a fault line out of bounds refuses with the exact repair', () => {
+  const cases: [string, string][] = [
+    ['Fail the next 0 requests to "/a" with status 500', REQUEST_FAULT_COUNT],
+    ['Fail the next 21 requests to "/a" with status 500', REQUEST_FAULT_COUNT],
+    ['Fail the next FETCH request to "/a" with status 500', REQUEST_FAULT_METHOD],
+    ['Fail the next request to "" with status 500', REQUEST_FAULT_TEXT],
+    [`Fail the next request to "${'x'.repeat(201)}" with status 500`, REQUEST_FAULT_TEXT],
+    ['Fail the next request to "/a" with status 399', REQUEST_FAULT_STATUS],
+    ['Fail the next request to "/a" with status 600', REQUEST_FAULT_STATUS],
+    ['Delay the next request to "/a" by 0 ms', REQUEST_FAULT_DELAY],
+    ['Delay the next request to "/a" by 61 seconds', REQUEST_FAULT_DELAY],
+    ['Fail the next request to "/a"', REQUEST_FAULT_FORM],
+    ['Delay the next request to "/a" with status 500', REQUEST_FAULT_FORM],
+    ['Fail requests somewhere', REQUEST_FAULT_FORM],
+  ];
+  for (const [line, refuse] of cases) assert.deepEqual(parseRequestFault(line), { refuse }, line);
+});
+
+test('a plan carries a fault step, and a refused fault line refuses the plan at its line', () => {
+  const parsed = parsePlan(
+    '1. Fail the next POST request to "/save" with status 503\n2. Tap "Save"',
+  );
+  assert.ok(parsed.blocks, JSON.stringify(parsed.refused));
+  assert.equal(parsed.blocks[0].items[0].kind, 'request-fault');
+  assert.equal(parsed.blocks[0].items[1].kind, 'press');
+  const refused = parsePlan('1. Tap "Save"\n2. Fail the next request to "/a" with status 200');
+  assert.equal(refused.blocks, undefined);
+  assert.equal(refused.refused?.[0].line, 2);
+  assert.match(refused.refused?.[0].reason ?? '', /status must be from 400 to 599/);
+});
+
+test('a block with a fault step is never saved', () => {
+  const block = parsePlan(
+    '### Save\n1. Fail the next request to "/save" with status 500\n2. Tap "Save"',
+  ).blocks![0];
+  const rows = block.items.map((item) => ({
+    block: block.slug,
+    line: item.line,
+    outcome: 'pass' as const,
+  }));
+  assert.deepEqual(serializeBlock(block, rows, { appId: 'com.example', platform: 'ios' }), {
+    unsavable: `line ${block.items[0].line}: a request fault step is not saved in a block`,
+  });
+});
+
+test('fault steps run on an iOS development build only', () => {
+  const blocks = parsePlan('1. Fail the next request to "/a" with status 500').blocks!;
+  assert.equal(
+    requestFaultRefusal(blocks, 'android', undefined)?.code,
+    'REQUEST_FAULT_PLATFORM_UNSUPPORTED',
+  );
+  assert.equal(requestFaultRefusal(blocks, 'ios', 'installed')?.code, 'REQUEST_FAULT_UNAVAILABLE');
+  assert.equal(requestFaultRefusal(blocks, 'ios', undefined), undefined);
+  assert.equal(
+    requestFaultRefusal(parsePlan('1. Tap "A"').blocks!, 'android', 'installed'),
+    undefined,
+  );
+});
+
+test('the stock plan preflight refuses a fault plan on Android or an installed app, and passes it otherwise', () => {
+  const walk = fileURLToPath(new URL('../../../dist/qa/walk.js', import.meta.url));
+  const plan = '1. Fail the next POST request to "/save" with status 503\n2. Tap "Save"';
+  for (const [platform, extra, code] of [
+    ['android', {}, 'REQUEST_FAULT_PLATFORM_UNSUPPORTED'],
+    ['ios', { quotedOnly: true }, 'REQUEST_FAULT_UNAVAILABLE'],
+    ['ios', {}, undefined],
+  ] as const) {
+    const child = spawnSync(process.execPath, [walk, '--preflight-stdin'], {
+      input: `${JSON.stringify({ v: 1, phase: 'plan-preflight', plan, platform, appId: 'com.example', inputProtocol: 1, inputs: {}, ...extra })}\n`,
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH },
+    });
+    const value = JSON.parse(child.stdout);
+    if (code) {
+      assert.equal(child.status, 4, child.stderr);
+      assert.deepEqual(Object.keys(value).sort(), ['code', 'jev', 'message', 'ok']);
+      assert.equal(value.code, code);
+      assert.equal(JSON.stringify(value).includes('/save'), false);
+    } else {
+      assert.equal(child.status, 0, child.stderr);
+      assert.equal(value.ok, true);
+    }
+  }
+});
+
+// ---------------------------------------------------------------- in-app runtime
+
+interface Sent {
+  method: string;
+  url: string;
+}
+
+// A JavaScript runtime shaped like React Native's: XMLHttpRequest completes through its __did* callbacks,
+// and fetch is built over XMLHttpRequest, so a fetch reaches XMLHttpRequest.send synchronously.
+interface AppXhr {
+  open(m: string, u: string): void;
+  send(): void;
+  abort(): void;
+  onabort: () => void;
+  onloadend: () => void;
+  readyState: number;
+}
+
+function appRuntime() {
+  const sent: Sent[] = [];
+  const bodies: unknown[] = [];
+  const headers: unknown[] = [];
+  const clock = { now: 1_000 };
+  const context = vm.createContext({
+    setTimeout,
+    clearTimeout,
+    AbortController,
+    Promise,
+    TypeError,
+    Error,
+    String,
+    JSON,
+    Date: { now: () => clock.now },
+    __sent: sent,
+    __bodies: bodies,
+    __headers: headers,
+  });
+  vm.runInContext(
+    `
+    function XMLHttpRequest() {
+      this.readyState = 0; this.status = 0; this._sent = false; this._aborted = false;
+      this._requestId = null; this._response = ''; this._hasError = false; this._responseType = '';
+    }
+    Object.defineProperty(XMLHttpRequest.prototype, 'responseType', {
+      get: function () { return this._responseType; },
+      set: function (v) { this._responseType = v; },
+    });
+    Object.defineProperty(XMLHttpRequest.prototype, 'responseText', {
+      get: function () { return this._response; },
+    });
+    XMLHttpRequest.prototype.open = function (method, url) {
+      if (this.readyState !== 0) throw new Error('Cannot open, already sending');
+      this._method = method.toUpperCase(); this._url = url; this._aborted = false;
+      this.readyState = 1;
+    };
+    XMLHttpRequest.prototype.send = function () {
+      if (this.readyState !== 1) throw new Error('Request has not been opened');
+      if (this._sent) throw new Error('Request has already been sent');
+      this._sent = true;
+      var xhr = this;
+      __sent.push({ method: this._method, url: this._url });
+      __bodies.push(arguments[0]);
+      setTimeout(function () {
+        if (xhr._aborted) return;
+        xhr.__didCreateRequest('net-' + __sent.length);
+        xhr.__didReceiveResponse(xhr._requestId, 200, {}, xhr._url);
+        xhr.__didReceiveData(xhr._requestId, '{"ok":true}');
+        xhr.__didCompleteResponse(xhr._requestId, '', false);
+      }, 0);
+    };
+    // As React Native's abort(): only a sent, unfinished request completes, with abort then loadend.
+    XMLHttpRequest.prototype.abort = function () {
+      this._aborted = true;
+      var unsent = this.readyState === 0 || (this.readyState === 1 && !this._sent) || this.readyState === 4;
+      this.readyState = 0; this._sent = false; this._requestId = null;
+      if (!unsent) {
+        this.readyState = 4;
+        if (this.onabort) this.onabort();
+        if (this.onloadend) this.onloadend();
+      }
+      this.readyState = 0; this._sent = false; this._requestId = null;
+    };
+    XMLHttpRequest.prototype.__didCreateRequest = function (id) { this._requestId = id; };
+    XMLHttpRequest.prototype.__didReceiveResponse = function (id, status, headers, url) {
+      if (id === this._requestId) { this.status = status; this.responseURL = url; this.readyState = 2; }
+    };
+    XMLHttpRequest.prototype.__didReceiveData = function (id, data) {
+      if (id === this._requestId) { this._response = data; this.readyState = 3; }
+    };
+    XMLHttpRequest.prototype.__didCompleteResponse = function (id, error) {
+      if (id !== this._requestId) return;
+      if (error) { this._response = error; this._hasError = true; }
+      this._requestId = null; this.readyState = 4;
+      if (this._hasError) { if (this.onerror) this.onerror(); }
+      else if (this.onload) this.onload();
+    };
+    function Response(body, init) { this.body = body; this.status = (init && init.status) || 200; this.ok = this.status < 300; }
+    var AppResponse = Response;
+    function FormData() { this._parts = []; }
+    FormData.prototype.append = function (key, value) { this._parts.push([key, value]); };
+    // React Native's Request: a Request given as input hands over its body and is used up.
+    function copyHeaders(headers) { var out = {}; for (var k in headers) out[k] = headers[k]; return out; }
+    function Request(input, options) {
+      options = options || {};
+      var body = options.body;
+      if (input instanceof Request) {
+        if (input.bodyUsed) throw new TypeError('Already read');
+        this.url = input.url; this.method = input.method; this.signal = input.signal;
+        if (!options.headers) this.headers = copyHeaders(input.headers);
+        if (!body && input._bodyInit != null) { body = input._bodyInit; input.bodyUsed = true; }
+      } else {
+        this.url = String(input);
+      }
+      if (options.headers || !this.headers) this.headers = copyHeaders(options.headers);
+      this.method = options.method || this.method || 'GET';
+      this.signal = options.signal || this.signal || null;
+      if ((this.method === 'GET' || this.method === 'HEAD') && body) throw new TypeError('Body not allowed for GET or HEAD requests');
+      this._bodyInit = body;
+      this.bodyUsed = false;
+    }
+    Request.prototype.clone = function () { return new Request(this, { body: this._bodyInit }); };
+    function fetch(input, init) {
+      return new Promise(function (resolve, reject) {
+        var request = new Request(input, init);
+        if (request.signal && request.signal.aborted) return reject(new Error('Aborted'));
+        var xhr = new XMLHttpRequest();
+        xhr.onload = function () { resolve(new AppResponse(xhr.responseText, { status: xhr.status })); };
+        xhr.onerror = function () { reject(new TypeError('Network request failed')); };
+        xhr.open(request.method, request.url);
+        __headers.push(request.headers);
+        xhr.send(request._bodyInit);
+      });
+    }
+    globalThis.XMLHttpRequest = XMLHttpRequest;
+    globalThis.Response = Response;
+    globalThis.FormData = FormData;
+    globalThis.Request = Request;
+    globalThis.fetch = fetch;
+    globalThis.__originalFetch = fetch;
+    globalThis.__originalSend = XMLHttpRequest.prototype.send;
+    `,
+    context,
+  );
+  const run = (expression: string): unknown => vm.runInContext(expression, context);
+  // Values made in the app's realm compared as plain data.
+  const read = (expression: string): unknown =>
+    JSON.parse(JSON.stringify(run(expression)) ?? 'null');
+  return {
+    context,
+    sent,
+    bodies,
+    headers,
+    clock,
+    run,
+    read,
+    evaluate: async (expression: string) => ({ value: read(expression) }),
+    fetch: (url: string, init?: Record<string, unknown>) =>
+      run(
+        `fetch(${JSON.stringify(url)}, ${init ? JSON.stringify(init) : 'undefined'})`,
+      ) as Promise<{
+        status: number;
+        body: string;
+      }>,
+    xhr(method: string, url: string, responseType = '') {
+      return new Promise<{ event: string; status: number; text: string; xhr: unknown }>(
+        (resolve) => {
+          const xhr = run('new XMLHttpRequest()') as Record<string, unknown> & {
+            open(m: string, u: string): void;
+            send(): void;
+          };
+          xhr.responseType = responseType;
+          xhr.onload = () =>
+            resolve({
+              event: 'load',
+              status: xhr.status as number,
+              text: xhr.responseText as string,
+              xhr,
+            });
+          xhr.onerror = () =>
+            resolve({
+              event: 'error',
+              status: xhr.status as number,
+              text: xhr.responseText as string,
+              xhr,
+            });
+          xhr.open(method, url);
+          xhr.send();
+        },
+      );
+    },
+  };
+}
+
+function rule(
+  key: string,
+  fault: Pick<RequestFault, 'scope' | 'count' | 'method' | 'match' | 'action'>,
+) {
+  return {
+    key,
+    scope: fault.scope,
+    method: fault.method ?? null,
+    match: fault.match,
+    action: fault.action,
+    matched: 0,
+    remaining: fault.scope === 'next' ? (fault.count ?? 1) : null,
+  };
+}
+
+function arm(app: ReturnType<typeof appRuntime>, ...rules: ReturnType<typeof rule>[]) {
+  const caps = app.read(installExpression('run-1')) as Record<string, unknown>;
+  delete caps.fresh;
+  assert.deepEqual(caps, {
+    state: 'ok',
+    fetch: true,
+    fetchCanFail: true,
+    xhr: true,
+    xhrCanFail: true,
+  });
+  for (const one of rules)
+    assert.equal(
+      (app.read(addExpression('run-1', one, REQUEST_FAULT_LEASE_MS)) as { state: string }).state,
+      'ok',
+    );
+}
+
+const counts = (app: ReturnType<typeof appRuntime>) =>
+  (app.read(renewExpression('run-1', REQUEST_FAULT_LEASE_MS)) as { counts: unknown }).counts;
+
+test('a fetch over XMLHttpRequest fails once with the status, and the next one reaches the network', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', {
+      scope: 'next',
+      method: 'POST',
+      match: '/save',
+      action: { kind: 'status', status: 503 },
+    }),
+  );
+  const failed = await app.fetch('https://api.example/v1/save', { method: 'POST' });
+  assert.equal(failed.status, 503);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+  const passed = await app.fetch('https://api.example/v1/save', { method: 'POST' });
+  assert.equal(passed.status, 200);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [
+    { method: 'POST', url: 'https://api.example/v1/save' },
+  ]);
+  assert.deepEqual(counts(app), [{ key: 'a:1', matched: 1, remaining: 0 }]);
+});
+
+test('a fetch fails with a network error the way the app sees an offline request', async () => {
+  const app = appRuntime();
+  arm(app, rule('a:1', { scope: 'next', match: '/home', action: { kind: 'network-error' } }));
+  await assert.rejects(app.fetch('https://api.example/home'), (error: Error) => {
+    assert.equal(error.name, 'TypeError');
+    assert.equal(error.message, 'Network request failed');
+    return true;
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+});
+
+test('a delayed fetch reaches the network once, after the delay, not delayed again at XMLHttpRequest', async () => {
+  const app = appRuntime();
+  arm(app, rule('a:1', { scope: 'every', match: '/save', action: { kind: 'delay', ms: 60 } }));
+  const started = Date.now();
+  const response = await app.fetch('https://api.example/save', { method: 'POST' });
+  assert.equal(response.status, 200);
+  assert.ok(Date.now() - started >= 55, `delayed ${Date.now() - started} ms`);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [
+    { method: 'POST', url: 'https://api.example/save' },
+  ]);
+  assert.deepEqual(counts(app), [{ key: 'a:1', matched: 1, remaining: null }]);
+});
+
+test('XMLHttpRequest fails through its own completion callbacks: status with a body, or an error event', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', {
+      scope: 'next',
+      method: 'PUT',
+      match: '/policy',
+      action: { kind: 'status', status: 500 },
+    }),
+    rule('a:2', { scope: 'next', match: '/cards', action: { kind: 'network-error' } }),
+  );
+  const status = await app.xhr('PUT', 'https://api.example/policy/7');
+  assert.deepEqual([status.event, status.status, status.text], ['load', 500, '{}']);
+  const offline = await app.xhr('GET', 'https://api.example/cards');
+  assert.deepEqual([offline.event, offline.status], ['error', 0]);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+  const blob = await (async () => {
+    arm(
+      app,
+      rule('a:3', { scope: 'next', match: '/file', action: { kind: 'status', status: 404 } }),
+    );
+    return app.xhr('GET', 'https://api.example/file', 'blob');
+  })();
+  assert.deepEqual([blob.event, blob.status, blob.text], ['load', 404, '']);
+});
+
+test('an XMLHttpRequest aborted during its delay ends with abort and loadend, and is never sent', async () => {
+  const app = appRuntime();
+  arm(app, rule('a:1', { scope: 'next', match: '/save', action: { kind: 'delay', ms: 30 } }));
+  const xhr = app.run('new XMLHttpRequest()') as AppXhr;
+  const events: string[] = [];
+  xhr.onabort = () => events.push('abort');
+  xhr.onloadend = () => events.push('loadend');
+  xhr.open('POST', 'https://api.example/save');
+  xhr.send();
+  xhr.abort();
+  assert.deepEqual(events, ['abort', 'loadend']);
+  assert.equal(xhr.readyState, 0);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+  assert.deepEqual(events, ['abort', 'loadend']);
+});
+
+test('an XMLHttpRequest opened before the first fault step and sent after it is shaped by its own method and URL', async () => {
+  const app = appRuntime();
+  const opened = () => {
+    const xhr = app.run('new XMLHttpRequest()') as Record<string, unknown> & AppXhr;
+    const done = new Promise<{ event: string; status: number }>((resolve) => {
+      xhr.onload = () => resolve({ event: 'load', status: xhr.status as number });
+      xhr.onerror = () => resolve({ event: 'error', status: xhr.status as number });
+    });
+    return { xhr, done };
+  };
+  const failed = opened();
+  failed.xhr.open('POST', 'https://api.example/save');
+  const offline = opened();
+  offline.xhr.open('GET', 'https://api.example/cards');
+  const held = opened();
+  held.xhr.open('PUT', 'https://api.example/policy');
+  const other = opened();
+  other.xhr.open('GET', 'https://api.example/save');
+  arm(
+    app,
+    rule('a:1', {
+      scope: 'next',
+      method: 'POST',
+      match: '/save',
+      action: { kind: 'status', status: 503 },
+    }),
+    rule('a:2', { scope: 'next', match: '/cards', action: { kind: 'network-error' } }),
+    rule('a:3', { scope: 'next', match: '/policy', action: { kind: 'delay', ms: 30 } }),
+  );
+  other.xhr.send();
+  failed.xhr.send();
+  offline.xhr.send();
+  held.xhr.send();
+  assert.deepEqual(await failed.done, { event: 'load', status: 503 });
+  assert.deepEqual(await offline.done, { event: 'error', status: 0 });
+  assert.deepEqual(await other.done, { event: 'load', status: 200 });
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [
+    { method: 'GET', url: 'https://api.example/save' },
+  ]);
+  assert.deepEqual(await held.done, { event: 'load', status: 200 });
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [
+    { method: 'GET', url: 'https://api.example/save' },
+    { method: 'PUT', url: 'https://api.example/policy' },
+  ]);
+  assert.deepEqual(
+    (counts(app) as { key: string; matched: number }[]).map(({ key, matched }) => [key, matched]),
+    [
+      ['a:1', 1],
+      ['a:2', 1],
+      ['a:3', 1],
+    ],
+  );
+});
+
+test('an XMLHttpRequest opened before the first fault step and held, then reopened, leaves the new request untouched', async () => {
+  const app = appRuntime();
+  const xhr = app.run('new XMLHttpRequest()') as Record<string, unknown> & AppXhr;
+  const done = new Promise<string>((resolve) => {
+    xhr.onload = () => resolve('load');
+    xhr.onerror = () => resolve('error');
+  });
+  xhr.open('POST', 'https://api.example/save');
+  arm(app, rule('a:1', { scope: 'next', match: '/save', action: { kind: 'delay', ms: 30 } }));
+  xhr.send();
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+  xhr.abort();
+  xhr.open('POST', 'https://api.example/other');
+  // The hold ends while the reopened request is opened and unsent, the one state where only the open
+  // count tells the two requests apart.
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(xhr.readyState, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+  xhr.send();
+  assert.equal(await done, 'load');
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [
+    { method: 'POST', url: 'https://api.example/other' },
+  ]);
+});
+
+test('an XMLHttpRequest reused across walks and reopened between them is matched by its current method and URL', async () => {
+  const app = appRuntime();
+  const reused = () => {
+    const xhr = app.run('new XMLHttpRequest()') as Record<string, unknown> & AppXhr;
+    const done = new Promise<{ event: string; status: number; url: unknown }>((resolve) => {
+      xhr.onload = () =>
+        resolve({ event: 'load', status: xhr.status as number, url: xhr.responseURL });
+      xhr.onerror = () => resolve({ event: 'error', status: 0, url: xhr.responseURL });
+    });
+    return { xhr, done };
+  };
+  arm(app);
+  const save = reused();
+  save.xhr.open('GET', 'https://api.example/cards');
+  save.xhr.abort();
+  const other = reused();
+  other.xhr.open('POST', 'https://api.example/old');
+  other.xhr.abort();
+  assert.equal((app.read(finishExpression('run-1')) as { state: string }).state, 'ok');
+  save.xhr.open('POST', 'https://api.example/save');
+  other.xhr.open('PUT', 'https://api.example/other');
+  arm(
+    app,
+    rule('a:1', {
+      scope: 'next',
+      method: 'POST',
+      match: '/save',
+      action: { kind: 'status', status: 503 },
+    }),
+    rule('a:2', { scope: 'next', match: '/old', action: { kind: 'network-error' } }),
+  );
+  save.xhr.send();
+  other.xhr.send();
+  assert.deepEqual(await save.done, {
+    event: 'load',
+    status: 503,
+    url: 'https://api.example/save',
+  });
+  assert.deepEqual(await other.done, {
+    event: 'load',
+    status: 200,
+    url: 'https://api.example/other',
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [
+    { method: 'PUT', url: 'https://api.example/other' },
+  ]);
+  assert.deepEqual(counts(app), [
+    { key: 'a:1', matched: 1, remaining: 0 },
+    { key: 'a:2', matched: 0, remaining: 1 },
+  ]);
+});
+
+test('a send the app’s XMLHttpRequest refuses spends no rule and leaves the next open and send working', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', { scope: 'next', count: 2, match: '/save', action: { kind: 'delay', ms: 30 } }),
+  );
+  const xhr = app.run('new XMLHttpRequest()') as AppXhr;
+  xhr.open('POST', 'https://api.example/save');
+  xhr.send();
+  assert.throws(() => xhr.send(), /already been sent/);
+  xhr.abort();
+  assert.throws(() => xhr.send(), /has not been opened/);
+  assert.deepEqual(counts(app), [{ key: 'a:1', matched: 1, remaining: 1 }]);
+  xhr.open('POST', 'https://api.example/save');
+  xhr.send();
+  assert.deepEqual(counts(app), [{ key: 'a:1', matched: 2, remaining: 0 }]);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [
+    { method: 'POST', url: 'https://api.example/save' },
+  ]);
+});
+
+test('an aborted fetch ends as the app’s own fetch ends it, never as the shaped failure', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', { scope: 'next', match: '/save', action: { kind: 'status', status: 503 } }),
+    rule('a:2', { scope: 'next', match: '/home', action: { kind: 'network-error' } }),
+  );
+  const before = app.run(
+    `(function () { var c = new AbortController(); c.abort(); return fetch('https://api.example/save', { method: 'POST', signal: c.signal }); })()`,
+  ) as Promise<unknown>;
+  await assert.rejects(before, (error: Error) => error.message === 'Aborted');
+  const during = app.run(
+    `(function () { var c = new AbortController(); var p = fetch('https://api.example/home', { signal: c.signal }); c.abort(); return p; })()`,
+  ) as Promise<unknown>;
+  await assert.rejects(during, (error: Error) => error.message === 'Aborted');
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+  assert.deepEqual(counts(app), [
+    { key: 'a:1', matched: 0, remaining: 1 },
+    { key: 'a:2', matched: 1, remaining: 0 },
+  ]);
+});
+
+test('an XMLHttpRequest reopened while its send is held or failing keeps the new request untouched', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', { scope: 'next', match: '/old', action: { kind: 'delay', ms: 30 } }),
+    rule('a:2', { scope: 'next', match: '/gone', action: { kind: 'status', status: 500 } }),
+  );
+  const held = app.run('new XMLHttpRequest()') as {
+    open(m: string, u: string): void;
+    send(): void;
+    abort(): void;
+  };
+  held.open('POST', 'https://api.example/old');
+  held.send();
+  held.abort();
+  held.open('POST', 'https://api.example/new');
+  const failing = app.run('new XMLHttpRequest()') as {
+    open(m: string, u: string): void;
+    send(): void;
+    abort(): void;
+    readyState: number;
+    status: number;
+  };
+  failing.open('GET', 'https://api.example/gone');
+  failing.send();
+  failing.abort();
+  failing.open('GET', 'https://api.example/next');
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+  assert.deepEqual([failing.readyState, failing.status], [1, 0]);
+  held.send();
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [
+    { method: 'POST', url: 'https://api.example/new' },
+  ]);
+});
+
+test('an abort during a shaped fetch sends nothing, even after the app reuses its options with a new signal', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', {
+      scope: 'next',
+      count: 2,
+      match: '/fail',
+      action: { kind: 'status', status: 503 },
+    }),
+    rule('a:2', {
+      scope: 'next',
+      match: '/offline',
+      action: { kind: 'network-error' },
+    }),
+    rule('a:3', {
+      scope: 'next',
+      match: '/slow',
+      action: { kind: 'delay', ms: 30 },
+    }),
+  );
+  for (const path of ['/fail', '/offline', '/slow']) {
+    const reused = app.run(
+      `(function () {
+        var first = new AbortController();
+        var init = { method: 'POST', signal: first.signal };
+        var p = fetch('https://api.example${path}', init);
+        init.signal = new AbortController().signal;
+        first.abort();
+        return p;
+      })()`,
+    ) as Promise<unknown>;
+    await assert.rejects(reused, (error: Error) => error.name === 'AbortError');
+  }
+  const request = app.run(
+    `(function () {
+      var c = new AbortController();
+      var p = fetch({ url: 'https://api.example/fail', method: 'POST', signal: c.signal });
+      c.abort();
+      return p;
+    })()`,
+  ) as Promise<unknown>;
+  await assert.rejects(request, (error: Error) => error.name === 'AbortError');
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+});
+
+test('a held fetch is sent with the options the app gave when it called fetch', async () => {
+  const app = appRuntime();
+  arm(app, rule('a:1', { scope: 'next', match: '/save', action: { kind: 'delay', ms: 20 } }));
+  const response = app.run(
+    `(function () {
+      var init = { method: 'POST', body: 'original' };
+      var p = fetch('https://api.example/save', init);
+      init.method = 'DELETE';
+      init.body = 'changed';
+      return p;
+    })()`,
+  ) as Promise<{ status: number }>;
+  assert.equal((await response).status, 200);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [
+    { method: 'POST', url: 'https://api.example/save' },
+  ]);
+  assert.deepEqual(app.bodies, ['original']);
+});
+
+test('a held request keeps the options fetch read and the bytes it was given, on the timer and at walk end', async () => {
+  for (const release of ['timer', 'walk end'] as const) {
+    const app = appRuntime();
+    arm(
+      app,
+      rule('a:1', {
+        scope: 'next',
+        method: 'DELETE',
+        match: '/item',
+        action: { kind: 'delay', ms: release === 'timer' ? 20 : 60_000 },
+      }),
+    );
+    const response = app.run(
+      `(function () {
+        var init = { body: new Uint8Array([1, 2, 3]) };
+        Object.defineProperty(init, 'method', { value: 'DELETE', enumerable: false });
+        var p = fetch('https://api.example/item', init);
+        init.body[0] = 9;
+        return p;
+      })()`,
+    ) as Promise<{ status: number }>;
+    if (release === 'walk end') {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      app.run(finishExpression('run-1'));
+    }
+    assert.equal((await response).status, 200, release);
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(app.sent)),
+      [{ method: 'DELETE', url: 'https://api.example/item' }],
+      release,
+    );
+    assert.deepEqual(Array.from(app.bodies[0] as Uint8Array), [1, 2, 3], release);
+  }
+});
+
+test('a held XMLHttpRequest sends the bytes it was given, even when the app changes them while it waits', async () => {
+  const app = appRuntime();
+  arm(app, rule('a:1', { scope: 'next', match: '/upload', action: { kind: 'delay', ms: 20 } }));
+  app.run(
+    `(function () {
+      var bytes = new Uint8Array([1, 2, 3]);
+      var xhr = new XMLHttpRequest();
+      xhr.open('POST', 'https://api.example/upload');
+      xhr.send(bytes);
+      bytes[0] = 9;
+    })()`,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(app.sent.length, 1);
+  assert.deepEqual(Array.from(app.bodies[0] as Uint8Array), [1, 2, 3]);
+});
+
+test('a held upload keeps each file part as given, through fetch and XMLHttpRequest', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', { scope: 'next', count: 2, match: '/upload', action: { kind: 'delay', ms: 20 } }),
+  );
+  app.run(
+    `(function () {
+      function upload() {
+        var file = { uri: 'file:///photo-a.jpg', name: 'photo-a.jpg', type: 'image/jpeg' };
+        var form = new FormData();
+        form.append('photo', file);
+        return { file: file, form: form };
+      }
+      var first = upload();
+      fetch('https://api.example/upload', { method: 'POST', body: first.form });
+      var second = upload();
+      var xhr = new XMLHttpRequest();
+      xhr.open('POST', 'https://api.example/upload');
+      xhr.send(second.form);
+      [first.file, second.file].forEach(function (file) {
+        file.uri = 'file:///photo-b.jpg';
+        file.name = 'photo-b.jpg';
+        file.type = 'image/png';
+      });
+    })()`,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(app.bodies.length, 2);
+  for (const body of app.bodies)
+    assert.deepEqual(JSON.parse(JSON.stringify((body as { _parts: unknown[] })._parts)), [
+      ['photo', { uri: 'file:///photo-a.jpg', name: 'photo-a.jpg', type: 'image/jpeg' }],
+    ]);
+});
+
+test('a held fetch reads each option once, so the request it matched is the request it sends', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', {
+      scope: 'next',
+      method: 'DELETE',
+      match: '/item',
+      action: { kind: 'delay', ms: 20 },
+    }),
+  );
+  const reads = app.run(
+    `(function () {
+      var reads = { count: 0 };
+      var init = {};
+      Object.defineProperty(init, 'method', {
+        enumerable: true,
+        get: function () { reads.count++; return reads.count === 1 ? 'DELETE' : 'GET'; },
+      });
+      globalThis.__held = fetch('https://api.example/item', init);
+      return reads;
+    })()`,
+  ) as { count: number };
+  assert.equal((await (app.run('globalThis.__held') as Promise<{ status: number }>)).status, 200);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [
+    { method: 'DELETE', url: 'https://api.example/item' },
+  ]);
+  assert.equal(reads.count, 1);
+});
+
+test('a fetch no rule shapes reaches the app’s fetch as the app made it, and uses up its Request', async () => {
+  const app = appRuntime();
+  arm(app, rule('a:1', { scope: 'next', match: '/save', action: { kind: 'status', status: 503 } }));
+  const outcome = (await app.run(
+    `(function () {
+      var other = new Request('https://api.example/other', { method: 'POST', body: 'write' });
+      var controller = new AbortController();
+      controller.abort();
+      var aborted = new Request('https://api.example/save', { method: 'POST', body: 'write', signal: controller.signal });
+      return Promise.all([
+        fetch(other).then(function (r) { return r.status; }),
+        fetch(aborted).then(function () { return 'sent'; }, function (e) { return e.message; }),
+      ]).then(function (results) {
+        return fetch(other).then(function () { return 'sent again'; }, function (e) { return e.message; })
+          .then(function (again) { return { results: results, used: [other.bodyUsed, aborted.bodyUsed], again: again }; });
+      });
+    })()`,
+  )) as { results: unknown[]; used: boolean[]; again: string };
+  assert.deepEqual(JSON.parse(JSON.stringify(outcome)), {
+    results: [200, 'Aborted'],
+    used: [true, true],
+    again: 'Already read',
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [
+    { method: 'POST', url: 'https://api.example/other' },
+  ]);
+  assert.deepEqual(app.bodies, ['write']);
+});
+
+test('an option fetch never reads cannot carry a request a rule fails to the network', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', { scope: 'next', match: '/save', action: { kind: 'status', status: 503 } }),
+    rule('a:2', { scope: 'next', match: '/later', action: { kind: 'delay', ms: 20 } }),
+  );
+  const make = (url: string) =>
+    app.run(
+      `(function () {
+        var init = { method: 'POST', body: 'write' };
+        Object.defineProperty(init, 'trace', { enumerable: true, get: function () { throw new Error('trace'); } });
+        return fetch(${JSON.stringify(url)}, init);
+      })()`,
+    ) as Promise<{ status: number }>;
+  assert.equal((await make('https://api.example/save')).status, 503);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+  const later = make('https://api.example/later');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+  assert.equal((await later).status, 200);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [
+    { method: 'POST', url: 'https://api.example/later' },
+  ]);
+});
+
+test('a held Request and a held upload keep their own body and each file name and type', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', { scope: 'next', count: 2, match: '/upload', action: { kind: 'delay', ms: 20 } }),
+  );
+  const used = app.run(
+    `(function () {
+      function upload() {
+        var file = { uri: 'file:///photo-a.jpg' };
+        Object.defineProperty(file, 'name', { value: 'photo-a.jpg', writable: true, enumerable: false });
+        Object.defineProperty(file, 'type', { value: 'image/jpeg', writable: true, enumerable: false });
+        var form = new FormData();
+        form.append('photo', file);
+        return { file: file, form: form };
+      }
+      var first = upload();
+      var request = new Request('https://api.example/upload', { method: 'POST', body: first.form });
+      fetch(request);
+      var second = upload();
+      var xhr = new XMLHttpRequest();
+      xhr.open('POST', 'https://api.example/upload');
+      xhr.send(second.form);
+      [first, second].forEach(function (one) {
+        one.file.uri = 'file:///photo-b.jpg';
+        one.file.name = 'photo-b.jpg';
+        one.file.type = 'image/png';
+        one.form.append('extra', 'added later');
+      });
+      return request.bodyUsed;
+    })()`,
+  );
+  assert.equal(used, true);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(app.bodies.length, 2);
+  for (const body of app.bodies)
+    assert.deepEqual(JSON.parse(JSON.stringify((body as { _parts: unknown[] })._parts)), [
+      ['photo', { uri: 'file:///photo-a.jpg', name: 'photo-a.jpg', type: 'image/jpeg' }],
+    ]);
+});
+
+test('a held fetch with its own body leaves the Request it was given unused, as fetch does', async () => {
+  const app = appRuntime();
+  arm(app, rule('a:1', { scope: 'next', match: '/save', action: { kind: 'delay', ms: 20 } }));
+  const outcome = (await app.run(
+    `(function () {
+      var request = new Request('https://api.example/save', { method: 'POST', body: 'from request' });
+      return fetch(request, { body: 'from options' }).then(function () {
+        var used = request.bodyUsed;
+        return fetch(request).then(function (r) { return { used: used, again: r.status }; },
+          function (e) { return { used: used, again: e.message }; });
+      });
+    })()`,
+  )) as { used: boolean; again: unknown };
+  assert.deepEqual(JSON.parse(JSON.stringify(outcome)), { used: false, again: 200 });
+  assert.deepEqual(app.bodies, ['from options', 'from request']);
+});
+
+test('a held fetch that turns a GET Request into a save sends the headers and method of the call', async () => {
+  for (const release of ['timer', 'walk end'] as const) {
+    const app = appRuntime();
+    arm(
+      app,
+      rule('a:1', {
+        scope: 'next',
+        method: 'POST',
+        match: '/save',
+        action: { kind: 'delay', ms: release === 'timer' ? 20 : 60_000 },
+      }),
+    );
+    const response = app.run(
+      `(function () {
+        var request = new Request('https://api.example/save', { headers: { 'X-Token': 'a' } });
+        var p = fetch(request, { method: 'POST', body: 'save' });
+        request.headers['X-Token'] = 'b';
+        globalThis.__request = request;
+        return p;
+      })()`,
+    ) as Promise<{ status: number }>;
+    if (release === 'walk end') {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      app.run(finishExpression('run-1'));
+    }
+    assert.equal((await response).status, 200, release);
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(app.sent)),
+      [{ method: 'POST', url: 'https://api.example/save' }],
+      release,
+    );
+    assert.deepEqual(JSON.parse(JSON.stringify(app.headers)), [{ 'X-Token': 'a' }], release);
+    assert.deepEqual(app.bodies, ['save'], release);
+    assert.equal(app.run('globalThis.__request.bodyUsed'), false, release);
+  }
+});
+
+test('a shaped fetch leaves no listener on a signal the app keeps reusing', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', {
+      scope: 'next',
+      match: '/fail',
+      action: { kind: 'status', status: 503 },
+    }),
+    rule('a:2', {
+      scope: 'next',
+      match: '/slow',
+      action: { kind: 'delay', ms: 10 },
+    }),
+  );
+  app.run(`globalThis.__signal = {
+    aborted: false,
+    listeners: [],
+    addEventListener: function (type, listener) { this.listeners.push(listener); },
+    removeEventListener: function (type, listener) {
+      var at = this.listeners.indexOf(listener);
+      if (at >= 0) this.listeners.splice(at, 1);
+    },
+  }`);
+  const failed = (await app.run(`fetch('https://api.example/fail', { signal: __signal })`)) as {
+    status: number;
+  };
+  assert.equal(failed.status, 503);
+  const slow = (await app.run(`fetch('https://api.example/slow', { signal: __signal })`)) as {
+    status: number;
+  };
+  assert.equal(slow.status, 200);
+  assert.equal(app.run('__signal.listeners.length'), 0);
+});
+
+test('an open the app makes on a request still in flight throws and leaves that request shaped', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', {
+      scope: 'next',
+      match: '/slow',
+      action: { kind: 'delay', ms: 30 },
+    }),
+    rule('a:2', {
+      scope: 'next',
+      match: '/fail',
+      action: { kind: 'status', status: 500 },
+    }),
+  );
+  const held = app.run('new XMLHttpRequest()') as {
+    open(m: string, u: string): void;
+    send(): void;
+  };
+  held.open('POST', 'https://api.example/slow');
+  held.send();
+  assert.throws(() => held.open('POST', 'https://api.example/other'), /already sending/);
+  const failing = app.run('new XMLHttpRequest()') as Record<string, unknown> & {
+    open(m: string, u: string): void;
+    send(): void;
+  };
+  const failed = new Promise<number>((resolve) => {
+    failing.onload = () => resolve(failing.status as number);
+  });
+  failing.open('GET', 'https://api.example/fail');
+  failing.send();
+  assert.throws(() => failing.open('GET', 'https://api.example/other'), /already sending/);
+  const settled = await Promise.race([
+    failed,
+    new Promise<string>((resolve) => setTimeout(() => resolve('never completed'), 60)),
+  ]);
+  assert.equal(settled, 500);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [
+    { method: 'POST', url: 'https://api.example/slow' },
+  ]);
+});
+
+test('a method or URL text that does not match passes the request through untouched', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', {
+      scope: 'next',
+      method: 'POST',
+      match: '/Save',
+      action: { kind: 'status', status: 503 },
+    }),
+  );
+  assert.equal((await app.fetch('https://api.example/Save')).status, 200);
+  assert.equal((await app.fetch('https://api.example/save', { method: 'POST' })).status, 200);
+  assert.deepEqual(counts(app), [{ key: 'a:1', matched: 0, remaining: 1 }]);
+});
+
+test('the next N scope stops after N, and every scope shapes each request', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', {
+      scope: 'next',
+      count: 2,
+      match: '/two',
+      action: { kind: 'status', status: 502 },
+    }),
+    rule('a:2', { scope: 'every', match: '/all', action: { kind: 'status', status: 429 } }),
+  );
+  const two = [];
+  for (let i = 0; i < 3; i++) two.push((await app.fetch('https://api.example/two')).status);
+  const all = [];
+  for (let i = 0; i < 3; i++) all.push((await app.fetch('https://api.example/all')).status);
+  assert.deepEqual(two, [502, 502, 200]);
+  assert.deepEqual(all, [429, 429, 429]);
+  assert.deepEqual(counts(app), [
+    { key: 'a:1', matched: 2, remaining: 0 },
+    { key: 'a:2', matched: 3, remaining: null },
+  ]);
+});
+
+test('a renewal in time keeps rules shaping; once the lease runs out, a renewal does not resume them', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', { scope: 'every', match: '/save', action: { kind: 'status', status: 503 } }),
+  );
+  app.clock.now += REQUEST_FAULT_LEASE_MS - 1;
+  counts(app);
+  app.clock.now += REQUEST_FAULT_LEASE_MS - 1;
+  assert.equal((await app.fetch('https://api.example/save')).status, 503);
+  app.clock.now += 1;
+  assert.equal((await app.fetch('https://api.example/save')).status, 200);
+  counts(app);
+  assert.equal((await app.fetch('https://api.example/save')).status, 200);
+});
+
+const lapsedIn = (reply: unknown) => (reply as { lapsed?: unknown }).lapsed === true;
+
+test('a lease that ran out with a rule still able to shape is reported by each later answer until finish', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', { scope: 'every', match: '/save', action: { kind: 'status', status: 503 } }),
+  );
+  assert.equal(lapsedIn(app.read(renewExpression('run-1', REQUEST_FAULT_LEASE_MS))), false);
+  app.clock.now += REQUEST_FAULT_LEASE_MS - 1;
+  assert.equal(lapsedIn(app.read(renewExpression('run-1', REQUEST_FAULT_LEASE_MS))), false);
+  assert.equal((await app.fetch('https://api.example/save')).status, 503);
+  app.clock.now += REQUEST_FAULT_LEASE_MS;
+  assert.equal((await app.fetch('https://api.example/save')).status, 200);
+  // The renewal that finds the lapse, every later renewal, a rule change and the end all say so, so a lost
+  // answer cannot hide it; none of them sets the lease again, adds a rule or changes a count.
+  const lapse = {
+    state: 'ok',
+    counts: [{ key: 'a:1', matched: 1, remaining: null }],
+    lapsed: true,
+  };
+  assert.deepEqual(app.read(renewExpression('run-1', REQUEST_FAULT_LEASE_MS)), lapse);
+  assert.equal((await app.fetch('https://api.example/save')).status, 200);
+  assert.deepEqual(app.read(renewExpression('run-1', REQUEST_FAULT_LEASE_MS)), lapse);
+  const b = rule('b:2', { scope: 'every', match: '/b', action: { kind: 'status', status: 500 } });
+  assert.deepEqual(app.read(addExpression('run-1', b, REQUEST_FAULT_LEASE_MS)), lapse);
+  const again = {
+    ...rule('a:1', { scope: 'every', match: '/save', action: { kind: 'status', status: 503 } }),
+  };
+  assert.deepEqual(app.read(addExpression('run-1', again, REQUEST_FAULT_LEASE_MS)), lapse);
+  assert.deepEqual(app.read(restoreExpression('run-1', [b], REQUEST_FAULT_LEASE_MS)), lapse);
+  assert.equal((await app.fetch('https://api.example/b')).status, 200);
+  assert.deepEqual(app.read(finishExpression('run-1')), lapse);
+  arm(app, rule('c:3', { scope: 'every', match: '/c', action: { kind: 'status', status: 500 } }));
+  assert.equal(lapsedIn(app.read(renewExpression('run-1', REQUEST_FAULT_LEASE_MS))), false);
+});
+
+test('a lease that runs out with only spent rules, or before any rule, is no lapse', () => {
+  const app = appRuntime();
+  app.run(installExpression('run-1'));
+  app.clock.now += REQUEST_FAULT_LEASE_MS;
+  assert.equal(lapsedIn(app.read(renewExpression('run-1', REQUEST_FAULT_LEASE_MS))), false);
+  arm(app, {
+    ...rule('a:1', { scope: 'next', match: '/a', action: { kind: 'delay', ms: 1 } }),
+    remaining: 0,
+  });
+  app.clock.now += REQUEST_FAULT_LEASE_MS;
+  assert.equal(lapsedIn(app.read(renewExpression('run-1', REQUEST_FAULT_LEASE_MS))), false);
+  assert.equal(lapsedIn(app.read(finishExpression('run-1'))), false);
+});
+
+test('another run taking the app over starts without the earlier run’s lapse', () => {
+  const app = appRuntime();
+  arm(app, rule('a:1', { scope: 'every', match: '/a', action: { kind: 'status', status: 500 } }));
+  app.clock.now += REQUEST_FAULT_LEASE_MS;
+  assert.equal(lapsedIn(app.read(renewExpression('run-1', REQUEST_FAULT_LEASE_MS))), true);
+  app.run(installExpression('run-2'));
+  const b = rule('b:2', { scope: 'every', match: '/b', action: { kind: 'status', status: 500 } });
+  assert.equal(lapsedIn(app.read(addExpression('run-2', b, REQUEST_FAULT_LEASE_MS))), false);
+});
+
+// After finish, only its kept answer stays under the global: no wrapper, rule or function.
+function assertFinished(app: ReturnType<typeof appRuntime>, owner = 'run-1') {
+  assert.equal(app.run('globalThis.fetch === globalThis.__originalFetch'), true);
+  assert.equal(app.run('XMLHttpRequest.prototype.send === globalThis.__originalSend'), true);
+  const kept = app.read('globalThis.__QAREN_REQUEST_FAULTS__') as {
+    v: number;
+    done: { owner: string };
+  };
+  assert.deepEqual(Object.keys(kept), ['v', 'done']);
+  assert.equal(kept.v, 0);
+  assert.equal(kept.done.owner, owner);
+}
+
+test('a finish read again returns its kept answer without cleaning up again, lapse included', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', { scope: 'every', match: '/save', action: { kind: 'status', status: 503 } }),
+  );
+  app.clock.now += REQUEST_FAULT_LEASE_MS;
+  const first = app.read(finishExpression('run-1'));
+  assert.deepEqual(first, {
+    state: 'ok',
+    counts: [{ key: 'a:1', matched: 0, remaining: null }],
+    lapsed: true,
+  });
+  assertFinished(app);
+  assert.deepEqual(app.read(finishExpression('run-1')), first);
+  assert.deepEqual(app.read(finishExpression('run-2')), { state: 'missing' });
+  assert.deepEqual(app.read(renewExpression('run-1', REQUEST_FAULT_LEASE_MS)), {
+    state: 'missing',
+  });
+  // A later run installs over the kept answer.
+  arm(
+    app,
+    rule('b:2', { scope: 'every', match: '/save', action: { kind: 'status', status: 500 } }),
+  );
+  assert.equal((await app.fetch('https://api.example/save')).status, 500);
+  assert.equal(lapsedIn(app.read(finishExpression('run-1'))), false);
+});
+
+test('finishing returns the counts, releases held requests and restores the app', async () => {
+  const app = appRuntime();
+  arm(app, rule('a:1', { scope: 'every', match: '/save', action: { kind: 'delay', ms: 60_000 } }));
+  const held = app.fetch('https://api.example/save');
+  const reply = app.read(finishExpression('run-1')) as { state: string; counts: unknown };
+  assert.deepEqual(reply, { state: 'ok', counts: [{ key: 'a:1', matched: 1, remaining: null }] });
+  assert.equal((await held).status, 200);
+  assertFinished(app);
+});
+
+test('another run taking the app over drops the earlier run’s rules and refuses its writes', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', { scope: 'every', match: '/save', action: { kind: 'status', status: 503 } }),
+  );
+  app.run(installExpression('run-2'));
+  assert.equal((await app.fetch('https://api.example/save')).status, 200);
+  assert.deepEqual(app.read(renewExpression('run-1', REQUEST_FAULT_LEASE_MS)), {
+    state: 'foreign',
+  });
+  assert.deepEqual(app.read(finishExpression('run-1')), { state: 'foreign' });
+});
+
+test('installing twice wraps once', () => {
+  const app = appRuntime();
+  app.run(installExpression('run-1'));
+  const wrapped = app.run('globalThis.fetch');
+  app.run(installExpression('run-1'));
+  assert.equal(app.run('globalThis.fetch'), wrapped);
+  app.run(finishExpression('run-1'));
+  assert.equal(app.run('globalThis.fetch === globalThis.__originalFetch'), true);
+});
+
+// ---------------------------------------------------------------- session
+
+function manualTimers() {
+  const ticks: (() => void)[] = [];
+  return {
+    ticks,
+    timers: {
+      every(_ms: number, tick: () => void) {
+        ticks.push(tick);
+        return () => {
+          ticks.splice(ticks.indexOf(tick), 1);
+        };
+      },
+    },
+  };
+}
+
+const failNext: RequestFault = {
+  scope: 'next',
+  count: 1,
+  method: 'POST',
+  match: '/save',
+  action: { kind: 'status', status: 503 },
+};
+
+// Matches the stop for a lost "next" rule by its code and line, not by its class.
+function countUnknown(line: number) {
+  return (error: unknown) =>
+    error instanceof RequestFaultUnavailable &&
+    error.code === 'REQUEST_FAULT_COUNT_UNKNOWN' &&
+    error.message.includes(`rule at line ${line} shaped is unknown`);
+}
+
+test('a session arms a rule, renews it, and settles with counts and cleared cleanup', async () => {
+  const app = appRuntime();
+  const { ticks, timers } = manualTimers();
+  const session = new RequestFaultSession(app.evaluate, 'run-1', timers);
+  await session.arm('qa:3', 3, failNext);
+  assert.equal(ticks.length, 1);
+  assert.equal((await app.fetch('https://api.example/save', { method: 'POST' })).status, 503);
+  assert.deepEqual(await session.settle(), {
+    rules: [
+      {
+        line: 3,
+        action: 'status',
+        status: 503,
+        method: 'POST',
+        scope: 'next',
+        count: 1,
+        matched: 1,
+      },
+    ],
+    cleanup: 'cleared',
+  });
+  assert.equal(ticks.length, 0);
+  assert.equal(app.run('globalThis.fetch === globalThis.__originalFetch'), true);
+  assert.deepEqual(await session.settle(), {
+    rules: [
+      {
+        line: 3,
+        action: 'status',
+        status: 503,
+        method: 'POST',
+        scope: 'next',
+        count: 1,
+        matched: 1,
+      },
+    ],
+    cleanup: 'cleared',
+  });
+});
+
+test('a session with nothing armed settles to nothing', async () => {
+  const app = appRuntime();
+  assert.equal(
+    await new RequestFaultSession(app.evaluate, 'run-1', manualTimers().timers).settle(),
+    undefined,
+  );
+});
+
+test('after the app’s JavaScript restarts, a renewal sets an every rule again, and its total becomes unknown', async () => {
+  let app = appRuntime();
+  const { ticks, timers } = manualTimers();
+  const session = new RequestFaultSession((e) => app.evaluate(e), 'run-1', timers);
+  await session.arm('qa:3', 3, { ...failNext, scope: 'every', count: undefined });
+  assert.equal((await app.fetch('https://api.example/save', { method: 'POST' })).status, 503);
+  ticks[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  app = appRuntime();
+  ticks[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal((await app.fetch('https://api.example/save', { method: 'POST' })).status, 503);
+  assert.deepEqual(await session.settle(), {
+    // A request may have used the rule between the last renewal and the restart.
+    rules: [{ line: 3, action: 'status', status: 503, method: 'POST', scope: 'every' }],
+    cleanup: 'cleared',
+    rearmed: 1,
+  });
+});
+
+test('after the app’s JavaScript restarts, arming another rule sets the earlier unspent rules again', async () => {
+  let app = appRuntime();
+  const { ticks, timers } = manualTimers();
+  const session = new RequestFaultSession((e) => app.evaluate(e), 'run-1', timers);
+  await session.arm('qa:3', 3, { ...failNext, method: undefined, match: '/first', scope: 'every' });
+  assert.equal((await app.fetch('https://api.example/first')).status, 503);
+  ticks[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  app = appRuntime();
+  await session.arm('qa:4', 4, { ...failNext, method: undefined, match: '/second' });
+  assert.equal((await app.fetch('https://api.example/first')).status, 503);
+  assert.equal((await app.fetch('https://api.example/second')).status, 503);
+  assert.deepEqual(await session.settle(), {
+    rules: [
+      { line: 3, action: 'status', status: 503, scope: 'every' },
+      { line: 4, action: 'status', status: 503, scope: 'next', count: 1, matched: 1 },
+    ],
+    cleanup: 'cleared',
+    rearmed: 1,
+  });
+});
+
+test('an arm after a restart passes only once the app took the earlier rules back, and a renewal retries them', async () => {
+  let app = appRuntime();
+  let refuseAdds = false;
+  const { ticks, timers } = manualTimers();
+  const session = new RequestFaultSession(
+    (e) =>
+      refuseAdds && (e.includes('S.add(') || e.includes('S.restore('))
+        ? Promise.resolve({ error: 'timed out' })
+        : app.evaluate(e),
+    'run-1',
+    timers,
+  );
+  await session.arm('qa:3', 3, { ...failNext, method: undefined, match: '/first', scope: 'every' });
+  app = appRuntime();
+  refuseAdds = true;
+  await assert.rejects(
+    session.arm('qa:4', 4, { ...failNext, method: undefined, match: '/second' }),
+    RequestFaultUnavailable,
+  );
+  refuseAdds = false;
+  ticks[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal((await app.fetch('https://api.example/first')).status, 503);
+  assert.equal((await app.fetch('https://api.example/second')).status, 200);
+});
+
+test('a restart sets overlapping rules back in the order the app applied them, a walked-again line last', async () => {
+  for (const restoredBy of ['arm', 'renewal'] as const) {
+    let app = appRuntime();
+    const { ticks, timers } = manualTimers();
+    const session = new RequestFaultSession((e) => app.evaluate(e), 'run-1', timers);
+    const every = { ...failNext, method: undefined, match: '/x', scope: 'every' as const };
+    await session.arm('qa:3', 3, { ...every, action: { kind: 'status', status: 503 } });
+    await session.arm('qa:4', 4, { ...every, action: { kind: 'status', status: 500 } });
+    await session.arm('qa:3', 3, { ...every, action: { kind: 'status', status: 503 } });
+    assert.equal((await app.fetch('https://api.example/x')).status, 500, restoredBy);
+    ticks[0]();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    app = appRuntime();
+    if (restoredBy === 'arm')
+      await session.arm('qa:5', 5, { ...failNext, method: undefined, match: '/other' });
+    else {
+      ticks[0]();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    assert.equal((await app.fetch('https://api.example/x')).status, 500, restoredBy);
+  }
+});
+
+test('a renewal that retries a restore first checks the app can still fail requests', async () => {
+  let app = appRuntime();
+  const { ticks, timers } = manualTimers();
+  const session = new RequestFaultSession((e) => app.evaluate(e), 'run-1', timers);
+  await session.arm('qa:3', 3, { ...failNext, method: undefined, scope: 'every' });
+  app = appRuntime();
+  app.run('globalThis.Response = undefined');
+  for (let i = 0; i < 2; i++) {
+    ticks[0]();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  assert.equal((await app.fetch('https://api.example/save', { method: 'POST' })).status, 200);
+  assert.deepEqual(app.read('globalThis.__QAREN_REQUEST_FAULTS__.rules'), []);
+});
+
+test('a retried restore keeps the counts the app still holds, so a request it already shaped is not shaped again', async () => {
+  const app = appRuntime();
+  let mode: 'pass' | 'unacknowledged' | 'interleave' = 'pass';
+  const statuses: number[] = [];
+  const { ticks, timers } = manualTimers();
+  const session = new RequestFaultSession(
+    async (e) => {
+      const restoring = e.includes('S.restore(');
+      if (restoring && mode === 'unacknowledged') {
+        mode = 'pass';
+        await app.evaluate(e);
+        return { error: 'timed out' };
+      }
+      if (restoring && mode === 'interleave') {
+        mode = 'pass';
+        statuses.push((await app.fetch('https://api.example/a')).status);
+      }
+      return app.evaluate(e);
+    },
+    'run-1',
+    timers,
+  );
+  await session.arm('qa:3', 3, { ...failNext, method: undefined, match: '/a', count: 2 });
+  await session.arm('qa:4', 4, { ...failNext, method: undefined, match: '/b', scope: 'every' });
+  statuses.push((await app.fetch('https://api.example/a')).status);
+  // The app lost only the every rule; the next rule it still holds goes back with its live count.
+  app.run(
+    'var S = globalThis.__QAREN_REQUEST_FAULTS__; S.rules = S.rules.filter(function (r) { return r.key !== "qa:4"; })',
+  );
+  mode = 'unacknowledged';
+  ticks[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  mode = 'interleave';
+  ticks[0]();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(mode, 'pass');
+  statuses.push((await app.fetch('https://api.example/a')).status);
+  assert.deepEqual(statuses, [503, 503, 200]);
+  assert.equal((await app.fetch('https://api.example/b')).status, 503);
+  assert.equal(session.stopped, undefined);
+});
+
+for (const noticedBy of ['renewal', 'arm', 'end'] as const) {
+  test(`a restart while a next rule is unspent stops the walk instead of setting the rule again (${noticedBy})`, async () => {
+    let app = appRuntime();
+    const { ticks, timers } = manualTimers();
+    const session = new RequestFaultSession((e) => app.evaluate(e), 'run-1', timers);
+    await session.arm('qa:3', 3, { ...failNext, method: undefined, match: '/save' });
+    await session.arm('qa:4', 4, { ...failNext, method: undefined, match: '/x', scope: 'every' });
+    ticks[0]();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    app = appRuntime();
+    if (noticedBy === 'renewal') {
+      ticks[0]();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    } else if (noticedBy === 'arm')
+      await assert.rejects(
+        session.arm('qa:5', 5, { ...failNext, method: undefined, match: '/other' }),
+        countUnknown(3),
+        noticedBy,
+      );
+    else await session.settle();
+    assert.ok(countUnknown(3)(session.stopped), noticedBy);
+    assert.throws(() => session.check(), countUnknown(3), noticedBy);
+    assert.equal((await app.fetch('https://api.example/save')).status, 200, noticedBy);
+    assert.equal((await app.fetch('https://api.example/x')).status, 200, noticedBy);
+    // The refused arm had already reached the restarted runtime, so the end clears it there. Neither rule
+    // carries a total: the restart lost both counts.
+    assert.deepEqual(
+      await session.settle(),
+      {
+        rules: [
+          { line: 3, action: 'status', status: 503, scope: 'next', count: 1 },
+          { line: 4, action: 'status', status: 503, scope: 'every' },
+        ],
+        cleanup: noticedBy === 'arm' ? 'cleared' : 'reloaded',
+      },
+      noticedBy,
+    );
+    // The final read names itself only when no read during the walk found the loss first.
+    assert.equal(session.stoppedBy, noticedBy === 'end' ? 'end' : 'walk', noticedBy);
+  });
+}
+
+test('the app refuses to set a lost next rule again and keeps its own rules unchanged', async () => {
+  const app = appRuntime();
+  app.run(installExpression('run-1'));
+  const next = {
+    key: 'qa:3',
+    scope: 'next',
+    method: null,
+    match: '/a',
+    action: { kind: 'status', status: 503 },
+    matched: 0,
+    remaining: 1,
+  };
+  const every = { ...next, key: 'qa:4', scope: 'every', match: '/b', remaining: null };
+  app.run(addExpression('run-1', every, REQUEST_FAULT_LEASE_MS));
+  const before = app.read('JSON.stringify(globalThis.__QAREN_REQUEST_FAULTS__.rules)');
+  assert.deepEqual(app.read(restoreExpression('run-1', [every, next], REQUEST_FAULT_LEASE_MS)), {
+    state: 'lost',
+    key: 'qa:3',
+  });
+  assert.equal(app.read('JSON.stringify(globalThis.__QAREN_REQUEST_FAULTS__.rules)'), before);
+  assert.equal((await app.fetch('https://api.example/a')).status, 200);
+  // A held "next" rule and a missing "every" rule still go back together.
+  app.run(addExpression('run-1', next, REQUEST_FAULT_LEASE_MS));
+  app.run(
+    'var S = globalThis.__QAREN_REQUEST_FAULTS__; S.rules = S.rules.filter(function (r) { return r.key !== "qa:4"; })',
+  );
+  assert.equal(
+    app.read(restoreExpression('run-1', [every, next], REQUEST_FAULT_LEASE_MS)).state,
+    'ok',
+  );
+  assert.equal((await app.fetch('https://api.example/b')).status, 503);
+  assert.equal((await app.fetch('https://api.example/a')).status, 503);
+});
+
+test('a restart while the session sets rules again stops the walk when a next rule is unspent', async () => {
+  let app = appRuntime();
+  let restartOnInstall = false;
+  const { ticks, timers } = manualTimers();
+  const session = new RequestFaultSession(
+    async (e) => {
+      if (restartOnInstall && e.startsWith('(function (owner)')) {
+        restartOnInstall = false;
+        app = appRuntime();
+      }
+      return app.evaluate(e);
+    },
+    'run-1',
+    timers,
+  );
+  await session.arm('qa:3', 3, { ...failNext, method: undefined, match: '/a', count: 2 });
+  await session.arm('qa:4', 4, { ...failNext, method: undefined, match: '/b', scope: 'every' });
+  // The app still holds the next rule but lost the every rule, so the renewal sets it again, and the
+  // app's JavaScript restarts just before that restore checks it can.
+  app.run(
+    'var S = globalThis.__QAREN_REQUEST_FAULTS__; S.rules = S.rules.filter(function (r) { return r.key !== "qa:4"; })',
+  );
+  restartOnInstall = true;
+  ticks[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(restartOnInstall, false);
+  assert.ok(countUnknown(3)(session.stopped));
+  assert.equal((await app.fetch('https://api.example/a')).status, 200);
+  assert.equal((await app.fetch('https://api.example/b')).status, 200);
+});
+
+test('a line walked again after a restart stops the walk when its next rule was unspent', async () => {
+  let app = appRuntime();
+  const { timers } = manualTimers();
+  const session = new RequestFaultSession((e) => app.evaluate(e), 'run-1', timers);
+  await session.arm('qa:3', 3, { ...failNext, method: undefined, match: '/a' });
+  app = appRuntime();
+  await assert.rejects(
+    session.arm('qa:3', 3, { ...failNext, method: undefined, match: '/a' }),
+    countUnknown(3),
+  );
+  assert.ok(countUnknown(3)(session.stopped));
+  assert.equal((await app.fetch('https://api.example/a')).status, 200);
+  assert.deepEqual((await session.settle())?.rules, [
+    { line: 3, action: 'status', status: 503, scope: 'next', count: 1 },
+  ]);
+});
+
+test('a spent rule is not set again after a restart, and the end reports the restart', async () => {
+  let app = appRuntime();
+  const { ticks, timers } = manualTimers();
+  const session = new RequestFaultSession((e) => app.evaluate(e), 'run-1', timers);
+  await session.arm('qa:3', 3, failNext);
+  assert.equal((await app.fetch('https://api.example/save', { method: 'POST' })).status, 503);
+  ticks[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  app = appRuntime();
+  ticks[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal((await app.fetch('https://api.example/save', { method: 'POST' })).status, 200);
+  assert.deepEqual(await session.settle(), {
+    rules: [
+      {
+        line: 3,
+        action: 'status',
+        status: 503,
+        method: 'POST',
+        scope: 'next',
+        count: 1,
+        matched: 1,
+      },
+    ],
+    cleanup: 'reloaded',
+  });
+});
+
+test('an app the session cannot reach refuses to arm, and an unreachable end lapses', async () => {
+  const unreachable = new RequestFaultSession(
+    async () => ({ error: 'Runtime.evaluate timed out' }),
+    'run-1',
+    manualTimers().timers,
+  );
+  await assert.rejects(unreachable.arm('qa:3', 3, failNext), (error: unknown) => {
+    assert.ok(error instanceof RequestFaultUnavailable);
+    assert.equal(error.code, 'REQUEST_FAULT_UNAVAILABLE');
+    assert.match(error.message, /could not be reached: Runtime.evaluate timed out/);
+    return true;
+  });
+
+  const app = appRuntime();
+  let reachable = true;
+  const session = new RequestFaultSession(
+    async (e) => (reachable ? app.evaluate(e) : { error: 'socket closed' }),
+    'run-1',
+    manualTimers().timers,
+  );
+  await session.arm('qa:3', 3, failNext);
+  reachable = false;
+  // The end reads twice; a "next" rule the app may have used meanwhile has no known total.
+  assert.deepEqual(await session.settle(), {
+    rules: [{ line: 3, action: 'status', status: 503, method: 'POST', scope: 'next', count: 1 }],
+    cleanup: 'lapsed',
+  });
+  assert.ok(countUnknown(3)(session.stopped));
+  assert.match(session.stopped?.message ?? '', /gave no answer to the walk's final read/);
+  assert.doesNotMatch(session.stopped?.message ?? '', /restarted/);
+  await assert.rejects(session.arm('qa:4', 4, failNext), RequestFaultUnavailable);
+});
+
+test('an end read that fails once is read again; when the end lapses, only a spent rule keeps its total', async () => {
+  const app = appRuntime();
+  let finishFailures = 1;
+  const session = new RequestFaultSession(
+    async (e) =>
+      e.includes('S.finish(') && finishFailures-- > 0
+        ? { error: 'socket closed' }
+        : app.evaluate(e),
+    'run-1',
+    manualTimers().timers,
+  );
+  await session.arm('qa:3', 3, failNext);
+  assert.equal((await app.fetch('https://api.example/save', { method: 'POST' })).status, 503);
+  assert.deepEqual(await session.settle(), {
+    rules: [
+      {
+        line: 3,
+        action: 'status',
+        status: 503,
+        method: 'POST',
+        scope: 'next',
+        count: 1,
+        matched: 1,
+      },
+    ],
+    cleanup: 'cleared',
+  });
+  assert.equal(session.stopped, undefined);
+
+  const lapsing = appRuntime();
+  const { ticks, timers } = manualTimers();
+  let reachable = true;
+  const spent = new RequestFaultSession(
+    async (e) => (reachable ? lapsing.evaluate(e) : { error: 'socket closed' }),
+    'run-1',
+    timers,
+  );
+  await spent.arm('qa:3', 3, failNext);
+  await spent.arm('qa:4', 4, { ...failNext, method: undefined, match: '/x', scope: 'every' });
+  assert.equal((await lapsing.fetch('https://api.example/save', { method: 'POST' })).status, 503);
+  ticks[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  reachable = false;
+  assert.deepEqual(await spent.settle(), {
+    rules: [
+      {
+        line: 3,
+        action: 'status',
+        status: 503,
+        method: 'POST',
+        scope: 'next',
+        count: 1,
+        matched: 1,
+      },
+      // A request may have used the every rule after the last renewal, so it says no total and no
+      // unmatched hint can follow.
+      { line: 4, action: 'status', status: 503, scope: 'every' },
+    ],
+    cleanup: 'lapsed',
+  });
+  assert.equal(spent.stopped, undefined);
+});
+
+test('a final read that ran but lost its answer is read again and gets the same answer', async () => {
+  const app = appRuntime();
+  let dropFinish = true;
+  const session = new RequestFaultSession(
+    async (e) => {
+      if (e.includes('S.finish(') && dropFinish) {
+        dropFinish = false;
+        await app.evaluate(e);
+        return { error: 'socket closed' };
+      }
+      return app.evaluate(e);
+    },
+    'run-1',
+    manualTimers().timers,
+  );
+  await session.arm('qa:3', 3, failNext);
+  assert.deepEqual(await session.settle(), {
+    rules: [
+      {
+        line: 3,
+        action: 'status',
+        status: 503,
+        method: 'POST',
+        scope: 'next',
+        count: 1,
+        matched: 0,
+      },
+    ],
+    cleanup: 'cleared',
+  });
+  assert.equal(session.stopped, undefined);
+  assertFinished(app);
+});
+
+test('a final answer without an unspent next rule stops the walk instead of keeping its last total', async () => {
+  const app = appRuntime();
+  const session = new RequestFaultSession(app.evaluate, 'run-1', manualTimers().timers);
+  await session.arm('qa:3', 3, { ...failNext, method: undefined, match: '/a' });
+  await session.arm('qa:4', 4, { ...failNext, method: undefined, match: '/b', scope: 'every' });
+  app.run(
+    'var S = globalThis.__QAREN_REQUEST_FAULTS__; S.rules = S.rules.filter(function (r) { return r.key !== "qa:3"; })',
+  );
+  assert.deepEqual(await session.settle(), {
+    rules: [
+      { line: 3, action: 'status', status: 503, scope: 'next', count: 1 },
+      { line: 4, action: 'status', status: 503, scope: 'every', matched: 0 },
+    ],
+    cleanup: 'cleared',
+  });
+  assert.ok(countUnknown(3)(session.stopped));
+  assertDropped(session.stopped);
+});
+
+// This run's hook answered without the rule: the count is gone, but nothing showed the app restarted.
+function assertDropped(lost: Error | undefined) {
+  assert.match(lost?.message ?? '', /^the app answered a count read without the rule, so /);
+  assert.doesNotMatch(lost?.message ?? '', /restarted/);
+}
+
+test('a renewal answered without an unspent next rule stops the walk without claiming a restart', async () => {
+  const app = appRuntime();
+  const { ticks, timers } = manualTimers();
+  const session = new RequestFaultSession((e) => app.evaluate(e), 'run-1', timers);
+  await session.arm('qa:3', 3, { ...failNext, method: undefined, match: '/a' });
+  app.run(
+    'var S = globalThis.__QAREN_REQUEST_FAULTS__; S.rules = S.rules.filter(function (r) { return r.key !== "qa:3"; })',
+  );
+  ticks[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.ok(countUnknown(3)(session.stopped));
+  assertDropped(session.stopped);
+  assert.equal(session.stoppedBy, undefined);
+  await session.settle();
+  assert.equal(session.stoppedBy, 'walk');
+});
+
+test('a restore answered without an unspent next rule stops the walk without claiming a restart', async () => {
+  const app = appRuntime();
+  let refuseRestore = false;
+  const { ticks, timers } = manualTimers();
+  const session = new RequestFaultSession(
+    async (e) =>
+      refuseRestore && e.includes('S.restore(') ? { error: 'timed out' } : app.evaluate(e),
+    'run-1',
+    timers,
+  );
+  await session.arm('qa:3', 3, { ...failNext, method: undefined, match: '/a', count: 2 });
+  await session.arm('qa:4', 4, { ...failNext, method: undefined, match: '/b', scope: 'every' });
+  // The every rule goes missing and its restore is not acknowledged, so the next arm restores again; by
+  // then this run's hook has also stopped holding the next rule.
+  app.run(
+    'var S = globalThis.__QAREN_REQUEST_FAULTS__; S.rules = S.rules.filter(function (r) { return r.key !== "qa:4"; })',
+  );
+  refuseRestore = true;
+  ticks[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(session.stopped, undefined);
+  refuseRestore = false;
+  app.run(
+    'var S = globalThis.__QAREN_REQUEST_FAULTS__; S.rules = S.rules.filter(function (r) { return r.key !== "qa:3"; })',
+  );
+  await assert.rejects(
+    session.arm('qa:5', 5, { ...failNext, method: undefined, match: '/c' }),
+    countUnknown(3),
+  );
+  assertDropped(session.stopped);
+});
+
+function assertLapsed(stop: Error | undefined) {
+  assert.ok(stop instanceof RequestFaultLapsed);
+  assert.equal(stop.code, 'REQUEST_FAULT_LAPSED');
+  assert.match(stop.message, /did not renew the request fault rules within 8 seconds/);
+}
+
+test('a renewal that finds the rules lapsed in the app stops the walk, and the totals stay exact', async () => {
+  const app = appRuntime();
+  const { ticks, timers } = manualTimers();
+  const session = new RequestFaultSession((e) => app.evaluate(e), 'run-1', timers);
+  await session.arm('qa:3', 3, {
+    ...failNext,
+    scope: 'every',
+    count: undefined,
+    method: undefined,
+  });
+  assert.equal((await app.fetch('https://api.example/save')).status, 503);
+  app.clock.now += REQUEST_FAULT_LEASE_MS;
+  assert.equal((await app.fetch('https://api.example/save')).status, 200);
+  ticks[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assertLapsed(session.stopped);
+  assert.throws(
+    () => session.check(),
+    (error) => error === session.stopped,
+  );
+  await assert.rejects(
+    session.arm('qa:4', 4, { ...failNext, match: '/b' }),
+    (error) => error === session.stopped,
+  );
+  assert.deepEqual(await session.settle(), {
+    rules: [{ line: 3, action: 'status', status: 503, scope: 'every', matched: 1 }],
+    cleanup: 'cleared',
+    leaseExpired: true,
+  });
+  assert.equal(session.stoppedBy, 'walk');
+});
+
+test('a final read that finds the rules lapsed still stops the verdict when its first answer is lost', async () => {
+  const app = appRuntime();
+  let dropFinish = true;
+  const session = new RequestFaultSession(
+    async (e) => {
+      const reply = await app.evaluate(e);
+      if (e.includes('S.finish(') && dropFinish) {
+        dropFinish = false;
+        return { error: 'socket closed' };
+      }
+      return reply;
+    },
+    'run-1',
+    manualTimers().timers,
+  );
+  await session.arm('qa:3', 3, {
+    ...failNext,
+    scope: 'every',
+    count: undefined,
+    method: undefined,
+  });
+  app.clock.now += REQUEST_FAULT_LEASE_MS;
+  assert.deepEqual(await session.settle(), {
+    rules: [{ line: 3, action: 'status', status: 503, scope: 'every', matched: 0 }],
+    cleanup: 'cleared',
+    leaseExpired: true,
+  });
+  assertLapsed(session.stopped);
+  assert.equal(session.stoppedBy, 'end');
+  assertFinished(app);
+});
+
+test('once a renewal finds the lapse, the session stops renewing and the app shapes nothing more', async () => {
+  const app = appRuntime();
+  const { ticks, timers } = manualTimers();
+  const seen: string[] = [];
+  const session = new RequestFaultSession(
+    (e) => {
+      seen.push(e);
+      return app.evaluate(e);
+    },
+    'run-1',
+    timers,
+  );
+  await session.arm('qa:3', 3, {
+    ...failNext,
+    scope: 'every',
+    count: undefined,
+    method: undefined,
+  });
+  app.clock.now += REQUEST_FAULT_LEASE_MS;
+  ticks[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assertLapsed(session.stopped);
+  assert.equal(ticks.length, 0);
+  assert.equal((await app.fetch('https://api.example/save')).status, 200);
+  const renewals = seen.filter((e) => e.includes('S.renew(')).length;
+  assert.equal(renewals, 1);
+  assert.deepEqual(await session.settle(), {
+    rules: [{ line: 3, action: 'status', status: 503, scope: 'every', matched: 0 }],
+    cleanup: 'cleared',
+    leaseExpired: true,
+  });
+});
+
+test('a lapse whose renewal answer was lost is still found by the next renewal', async () => {
+  const app = appRuntime();
+  let drop = false;
+  const { ticks, timers } = manualTimers();
+  const session = new RequestFaultSession(
+    async (e) => {
+      const reply = await app.evaluate(e);
+      return drop && e.includes('S.renew(') ? { error: 'timed out' } : reply;
+    },
+    'run-1',
+    timers,
+  );
+  await session.arm('qa:3', 3, { ...failNext, method: undefined });
+  app.clock.now += REQUEST_FAULT_LEASE_MS;
+  drop = true;
+  ticks[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(session.stopped, undefined);
+  drop = false;
+  ticks[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assertLapsed(session.stopped);
+});
+
+test('arming a rule after the rules lapsed refuses the step with the lapse', async () => {
+  const app = appRuntime();
+  const session = new RequestFaultSession((e) => app.evaluate(e), 'run-1', manualTimers().timers);
+  await session.arm('qa:3', 3, { ...failNext, method: undefined });
+  app.clock.now += REQUEST_FAULT_LEASE_MS;
+  await assert.rejects(session.arm('qa:4', 4, { ...failNext, match: '/b' }), (error) => {
+    assertLapsed(error as Error);
+    return true;
+  });
+  await session.settle();
+  assert.equal(session.stoppedBy, 'walk');
+});
+
+test('a final read that finds the rules lapsed stops the verdict, found at the end', async () => {
+  const app = appRuntime();
+  const session = new RequestFaultSession((e) => app.evaluate(e), 'run-1', manualTimers().timers);
+  await session.arm('qa:3', 3, { ...failNext, method: undefined, count: 2 });
+  assert.equal((await app.fetch('https://api.example/save')).status, 503);
+  app.clock.now += REQUEST_FAULT_LEASE_MS;
+  assert.deepEqual(await session.settle(), {
+    rules: [{ line: 3, action: 'status', status: 503, scope: 'next', count: 2, matched: 1 }],
+    cleanup: 'cleared',
+    leaseExpired: true,
+  });
+  assertLapsed(session.stopped);
+  assert.equal(session.stoppedBy, 'end');
+});
+
+test('a first add that ran but lost its answer still lets the final read find the lapse', async () => {
+  for (const expired of [true, false]) {
+    const app = appRuntime();
+    let dropAdd = true;
+    const session = new RequestFaultSession(
+      async (e) => {
+        const reply = await app.evaluate(e);
+        if (e.includes('S.add(') && dropAdd) {
+          dropAdd = false;
+          return { error: 'socket closed' };
+        }
+        return reply;
+      },
+      'run-1',
+      manualTimers().timers,
+    );
+    await assert.rejects(session.arm('qa:3', 3, { ...failNext, method: undefined }), (error) => {
+      assert.ok(error instanceof RequestFaultUnavailable);
+      assert.equal(error.code, 'REQUEST_FAULT_UNAVAILABLE');
+      return true;
+    });
+    assert.equal(session.armed, false);
+    if (expired) app.clock.now += REQUEST_FAULT_LEASE_MS;
+    assert.equal(await session.settle(), undefined);
+    assertFinished(app);
+    const refused = refuseOnRequestFaultStop(
+      {
+        verdict: 'REFUSED',
+        code: 'REQUEST_FAULT_UNAVAILABLE',
+        message: 'the app did not accept the rule',
+        lease: 'L',
+      } as never,
+      session.stopped,
+      'L',
+    ) as unknown as Record<string, unknown>;
+    if (expired) {
+      assertLapsed(session.stopped);
+      assert.equal(session.stoppedBy, 'end');
+      assert.equal(refused.code, 'REQUEST_FAULT_LAPSED');
+    } else {
+      assert.equal(session.stopped, undefined);
+      assert.equal(refused.code, 'REQUEST_FAULT_UNAVAILABLE');
+    }
+  }
+});
+
+test('counts a lapsed app confirmed stay exact when the final reads get no answer or drop the rule', async () => {
+  for (const end of ['unanswered', 'dropped'] as const) {
+    const app = appRuntime();
+    let ending = false;
+    const { ticks, timers } = manualTimers();
+    const session = new RequestFaultSession(
+      async (e) => {
+        if (!ending || !e.includes('S.finish(')) return app.evaluate(e);
+        if (end === 'unanswered') return { error: 'socket closed' };
+        const reply = (await app.evaluate(e)) as { value?: { counts?: unknown[] } };
+        return { value: { ...reply.value, counts: [] } };
+      },
+      'run-1',
+      timers,
+    );
+    await session.arm('qa:3', 3, { ...failNext, method: undefined, count: 2 });
+    await session.arm('qa:4', 4, { ...failNext, method: undefined, scope: 'every', match: '/b' });
+    assert.equal((await app.fetch('https://api.example/save')).status, 503);
+    assert.equal((await app.fetch('https://api.example/b')).status, 503);
+    app.clock.now += REQUEST_FAULT_LEASE_MS;
+    ticks[0]();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assertLapsed(session.stopped);
+    ending = true;
+    assert.deepEqual(
+      await session.settle(),
+      {
+        rules: [
+          { line: 3, action: 'status', status: 503, scope: 'next', count: 2, matched: 1 },
+          { line: 4, action: 'status', status: 503, scope: 'every', matched: 1 },
+        ],
+        cleanup: end === 'unanswered' ? 'lapsed' : 'cleared',
+        leaseExpired: true,
+      },
+      end,
+    );
+    assertLapsed(session.stopped);
+    assert.equal(session.stoppedBy, 'walk');
+  }
+});
+
+test('a total already unknown before a lapse stays unknown, though the lapsed app reports a count', async () => {
+  let app = appRuntime();
+  const { ticks, timers } = manualTimers();
+  const session = new RequestFaultSession((e) => app.evaluate(e), 'run-1', timers);
+  await session.arm('qa:3', 3, {
+    ...failNext,
+    method: undefined,
+    scope: 'every',
+    count: undefined,
+  });
+  app = appRuntime();
+  ticks[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(session.stopped, undefined);
+  app.clock.now += REQUEST_FAULT_LEASE_MS;
+  ticks[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assertLapsed(session.stopped);
+  assert.deepEqual(await session.settle(), {
+    rules: [{ line: 3, action: 'status', status: 503, scope: 'every' }],
+    cleanup: 'cleared',
+    rearmed: 1,
+    leaseExpired: true,
+  });
+});
+
+test('rules held past their lease after a rule was spent, but with every rule spent, end without a lapse', async () => {
+  const app = appRuntime();
+  const session = new RequestFaultSession((e) => app.evaluate(e), 'run-1', manualTimers().timers);
+  await session.arm('qa:3', 3, { ...failNext, method: undefined });
+  assert.equal((await app.fetch('https://api.example/save')).status, 503);
+  app.clock.now += REQUEST_FAULT_LEASE_MS;
+  await session.settle();
+  assert.equal(session.stopped, undefined);
+  assert.equal(session.stoppedBy, undefined);
+});
+
+test('a confirmed stop replaces a fault step’s generic refusal, but never a cancellation or another refusal', () => {
+  const lapsed = new RequestFaultLapsed('the rules lapsed');
+  const refusal = (code: string) =>
+    refuseOnRequestFaultStop(
+      { verdict: 'REFUSED', code, message: 'm', lease: 'lease-1' } as never,
+      lapsed,
+      'lease-1',
+    ) as unknown as Record<string, unknown>;
+  assert.deepEqual(
+    [refusal('REQUEST_FAULT_UNAVAILABLE').code, refusal('REQUEST_FAULT_UNAVAILABLE').message],
+    ['REQUEST_FAULT_LAPSED', 'the rules lapsed'],
+  );
+  for (const code of ['RUN_CANCELLED', 'CORE_REFUSED', 'DEV_REDBOX_REPEATED'])
+    assert.equal(refusal(code).code, code);
+});
+
+test('a pass reached after the rules lapsed is refused with the lapse', () => {
+  const lapsed = new RequestFaultLapsed('the rules lapsed');
+  const refused = refuseOnRequestFaultStop(
+    { verdict: 'PASS', steps: [] } as never,
+    lapsed,
+    'lease-1',
+  ) as unknown as Record<string, unknown>;
+  assert.deepEqual(
+    [refused.verdict, refused.code, refused.message],
+    ['REFUSED', 'REQUEST_FAULT_LAPSED', 'the rules lapsed'],
+  );
+});
+
+test('a step that failed after the count was lost keeps where the walk stopped but not its plan advice', () => {
+  const lost = new RequestFaultCountUnknown(
+    "the app's JavaScript restarted during the walk, so how many requests the rule at line 15 shaped is unknown",
+  );
+  const shown = screen([element('@save', 'Save')]);
+  const refused = refuseOnRequestFaultStop(
+    {
+      verdict: 'FAIL',
+      steps: [],
+      failure: {
+        step: 16,
+        seen: 'never-on-screen was not visible',
+        screenshot: 'screenshots/16.png',
+        kind: 'step',
+        screen: shown,
+        suggestion: 'insert the missing step before line 16',
+        subreason: 'absent',
+        cause: 'keyboard_hide',
+      },
+    } as never,
+    lost,
+    'lease-1',
+  ) as unknown as Record<string, unknown>;
+  assert.equal(refused.verdict, 'REFUSED');
+  assert.equal(refused.code, 'REQUEST_FAULT_COUNT_UNKNOWN');
+  assert.equal(refused.message, lost.message);
+  assert.equal(refused.lease, 'lease-1');
+  assert.deepEqual(refused.failure, {
+    step: 16,
+    seen: 'never-on-screen was not visible',
+    screenshot: 'screenshots/16.png',
+    screen: shown,
+  });
+});
+
+test('a restarted runtime that then refuses the new rule still stops the walk for the lost next rule', async () => {
+  let app = appRuntime();
+  const session = new RequestFaultSession((e) => app.evaluate(e), 'run-1', manualTimers().timers);
+  await session.arm('qa:3', 3, { ...failNext, method: undefined, match: '/a' });
+  app = appRuntime();
+  app.run('globalThis.Response = undefined');
+  await assert.rejects(
+    session.arm('qa:4', 4, { ...failNext, method: undefined, match: '/b' }),
+    countUnknown(3),
+  );
+  assert.ok(countUnknown(3)(session.stopped));
+  assert.deepEqual((await session.settle())?.rules, [
+    { line: 3, action: 'status', status: 503, scope: 'next', count: 1 },
+  ]);
+});
+
+test('a refused arm leaves nothing behind: the end restores the app', async () => {
+  const app = appRuntime();
+  app.run('globalThis.Response = undefined');
+  const session = new RequestFaultSession(app.evaluate, 'run-1', manualTimers().timers);
+  await assert.rejects(session.arm('qa:3', 3, failNext), RequestFaultUnavailable);
+  assert.equal(app.run('globalThis.fetch === globalThis.__originalFetch'), false);
+  assert.equal(await session.settle(), undefined);
+  assertFinished(app);
+});
+
+test('an app without Response cannot fail a fetch, but can still delay one', async () => {
+  const app = appRuntime();
+  app.run('globalThis.Response = undefined');
+  const session = new RequestFaultSession(app.evaluate, 'run-1', manualTimers().timers);
+  await assert.rejects(session.arm('qa:3', 3, failNext), /no Response to build a failed fetch/);
+  await session.arm('qa:4', 4, {
+    scope: 'next',
+    count: 1,
+    match: '/save',
+    action: { kind: 'delay', ms: 1 },
+  });
+  assert.equal((await session.settle())?.cleanup, 'cleared');
+});
+
+// ---------------------------------------------------------------- walker
+
+test('the walker arms a fault step, records it value-free, and walks on', async () => {
+  const blocks = parsePlan('1. Fail the next POST request to "/save" with status 503').blocks!;
+  const f = walker(
+    [],
+    scriptedJudge(() => ({})),
+  );
+  const armed: [string, number, RequestFault][] = [];
+  f.deps.requestFaults = {
+    async arm(key, line, fault) {
+      armed.push([key, line, fault]);
+    },
+  };
+  const result = await runPlan(blocks, f.deps);
+  assert.equal(result.verdict, 'PASS');
+  assert.deepEqual(armed, [
+    [
+      `${blocks[0].slug}:1`,
+      1,
+      blocks[0].items[0].kind === 'request-fault' && blocks[0].items[0].fault,
+    ],
+  ]);
+  assert.equal(result.steps.length, 1);
+  assert.equal(result.steps[0].outcome, 'pass');
+  assert.deepEqual(result.steps[0].requestFault, {
+    line: 1,
+    action: 'status',
+    status: 503,
+    method: 'POST',
+    scope: 'next',
+    count: 1,
+  });
+  assert.equal(JSON.stringify(result.steps[0].requestFault).includes('/save'), false);
+});
+
+test('a request fault count the app lost stops the walk before its next step', async () => {
+  const blocks = parsePlan(
+    '1. Fail the next request to "/save" with status 503\n2. Tap "Save"',
+  ).blocks!;
+  const saveScreen = screen([element('@save', 'Save')]);
+  // Control: with the count known, the same fixture reaches the tap.
+  const control = walker(
+    [saveScreen],
+    scriptedJudge(() => ({})),
+  );
+  control.deps.requestFaults = { async arm() {}, check() {} };
+  await runPlan(blocks, control.deps);
+  assert.deepEqual(control.actions, ['press @save']);
+  const f = walker(
+    [saveScreen],
+    scriptedJudge(() => ({})),
+  );
+  class CountUnknown extends RequestFaultUnavailable {
+    override readonly code: string = 'REQUEST_FAULT_COUNT_UNKNOWN';
+  }
+  let lost: CountUnknown | undefined;
+  f.deps.requestFaults = {
+    async arm() {
+      lost = new CountUnknown(
+        "the app's JavaScript restarted during the walk, so how many requests the rule at line 1 shaped is unknown",
+      );
+    },
+    check() {
+      if (lost) throw lost;
+    },
+  };
+  const result = await runPlan(blocks, f.deps);
+  assert.deepEqual(
+    [result.verdict, result.code, result.message],
+    ['REFUSED', 'REQUEST_FAULT_COUNT_UNKNOWN', lost?.message],
+  );
+  assert.deepEqual(f.actions, []);
+});
+
+test('a fault step without a reachable app refuses the walk with REQUEST_FAULT_UNAVAILABLE', async () => {
+  const blocks = parsePlan(
+    '1. Fail the next request to "/save" with status 503\n2. Tap "Save"',
+  ).blocks!;
+  const f = walker(
+    [],
+    scriptedJudge(() => ({})),
+  );
+  const unarmed = await runPlan(blocks, f.deps);
+  assert.equal(unarmed.verdict, 'REFUSED');
+  assert.equal(unarmed.code, 'REQUEST_FAULT_UNAVAILABLE');
+  assert.deepEqual(f.actions, []);
+  f.deps.requestFaults = {
+    async arm() {
+      throw new RequestFaultUnavailable('the app did not accept the rule');
+    },
+  };
+  const refused = await runPlan(blocks, f.deps);
+  assert.deepEqual(
+    [refused.verdict, refused.code, refused.message],
+    ['REFUSED', 'REQUEST_FAULT_UNAVAILABLE', 'the app did not accept the rule'],
+  );
+  assert.deepEqual(f.actions, []);
+});

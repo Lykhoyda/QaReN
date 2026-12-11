@@ -11,6 +11,7 @@ import type { LiveCheckReason, OverlayHitReceipt } from './live-hit.js';
 import type { PressEvidence } from './selection-press.js';
 import type { MediaLatch, WithholdCause } from './privacy.js';
 import type { Item } from './plan.js';
+import type { RequestFaultRuleSummary, RequestFaultSummary } from './request-faults.js';
 import type { InterruptionDiagnostic, InterruptionScreenClass } from './recover.js';
 export type RowOutcome = 'pass' | 'fail' | 'retry';
 
@@ -59,6 +60,8 @@ export interface LedgerRow {
   reactCoverage?: (typeof REACT_GAPS)[number];
   reactConnections?: ReactConnectionEvent[];
   timing?: RowTiming;
+  // A fault step's rule as armed; the result line's requestFaults carries its match count.
+  requestFault?: Omit<RequestFaultRuleSummary, 'matched'>;
   selector?: Selector;
   // Typed and held character counts of an unverified fill, kept out of the masked reason.
   kept?: { typed: number; observed: number[] };
@@ -216,6 +219,7 @@ export function appendContinuityEvent(events: ContinuityEvent[], event: Continui
 
 export interface Ledger {
   playProtect?: WirePlayProtect;
+  requestFaults?: RequestFaultSummary;
   pressEvidence?: PressEvidence;
   verdict: 'PASS' | 'FAIL';
   videoPublication?: 'eligible' | 'withheld-fill' | 'withheld-privacy' | 'unknown';

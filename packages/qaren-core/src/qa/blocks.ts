@@ -30,7 +30,8 @@ export type BlockPlatform = 'ios' | 'android';
 
 export interface StoredStep {
   raw: string;
-  kind: Item['kind'];
+  // A request fault step is never stored (serializeBlock refuses it).
+  kind: Exclude<Item['kind'], 'request-fault'>;
   selector?: Selector;
   double?: true;
   text?: string;
@@ -110,6 +111,8 @@ function commandsFor(item: Item, selector: Selector | undefined, platform: Block
       return [`# qaren: dialog ${item.action}`];
     case 'echo':
       return [`# qaren: echo ${item.input}`];
+    case 'request-fault':
+      throw new Error('a request fault step is refused before serialization');
     case 'check':
       if (!item.literal) return [];
       return [
@@ -208,6 +211,9 @@ export function serializeBlock(
       meta.platform !== 'android'
     )
       return { unsavable: 'a keyboard action requires an Android block' };
+    // A fault rule shapes the app's requests for the rest of a walk, which a stored block cannot replay.
+    if (item.kind === 'request-fault')
+      return { unsavable: `line ${item.line}: a request fault step is not saved in a block` };
     let selector: Selector | undefined;
     if (needsSelector(item)) {
       const passed = rows.filter(
@@ -308,6 +314,7 @@ function storedStep(
       first === keyboardHideComment
       ? { raw, kind: 'keyboard-hide' }
       : undefined;
+  if (declared && !('refuse' in declared) && declared.kind === 'request-fault') return undefined;
   const echo =
     declared && !('refuse' in declared) && declared.kind === 'echo' ? declared : undefined;
   if (commands.length === 0) return echo ? undefined : { raw, kind: 'check' };

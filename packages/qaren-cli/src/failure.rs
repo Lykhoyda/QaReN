@@ -80,6 +80,8 @@ pub enum FailureCode {
     PressNotRegistered,
     BlockStartMissing,
     DevRedbox,
+    RequestFaultCountUnknown,
+    RequestFaultLapsed,
     JevUnreachable,
     JevAuthFailed,
     JevRequestInvalid,
@@ -145,6 +147,8 @@ impl FailureCode {
                 | FailureCode::CoreRefused
                 | FailureCode::BlockStartMissing
                 | FailureCode::DevRedbox
+                | FailureCode::RequestFaultCountUnknown
+                | FailureCode::RequestFaultLapsed
                 | FailureCode::JevUnreachable
                 | FailureCode::JevAuthFailed
                 | FailureCode::JevRequestInvalid
@@ -916,6 +920,14 @@ impl Failure {
             "KEYBOARD_ENTER_UNAVAILABLE" | "KEYBOARD_PLATFORM_UNSUPPORTED" => {
                 "Tap the app's own submit control."
             }
+            "REQUEST_FAULT_PLATFORM_UNSUPPORTED" =>
+                "run the plan on an iOS simulator, or remove its request fault steps",
+            "REQUEST_FAULT_UNAVAILABLE" =>
+                "run the plan against a development build with Metro (not --installed-app), or remove its request fault steps; if a development build refused, re-run once and report the code with the run id if it repeats",
+            "REQUEST_FAULT_COUNT_UNKNOWN" =>
+                "re-run the plan and keep the app from reloading during the walk (saving its source or reloading Metro restarts its JavaScript) and its debugger connection open until the walk ends; QaReN stops rather than guess how many requests a next request fault rule shaped",
+            "REQUEST_FAULT_LAPSED" =>
+                "QaReN could not renew its request fault rules for over 8 seconds, so any request the app made then went out without its fault and may have taken effect (a save may have been stored); check the app's data for such a change before you re-run, then re-run with the app in the foreground, Metro running and its debugger connection steady until the walk ends",
             "DEV_MENU_HIDE_UNVERIFIED_READ_FAILED" | "DEV_MENU_HIDE_UNVERIFIED_EVALUATE_TIMEOUT" =>
                 "re-run once without --fresh-install or --restart-device; if build work is active, wait for it to finish first",
             "DEV_MENU_HIDE_UNVERIFIED_NOT_HIDDEN" | "DEV_MENU_HIDE_UNVERIFIED_EVALUATE_FAILED" =>
@@ -1448,5 +1460,30 @@ mod runner_rung_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod request_fault_next_action_tests {
+    use super::*;
+
+    #[test]
+    fn a_lost_request_fault_count_names_its_own_next_action() {
+        let code = "REQUEST_FAULT_COUNT_UNKNOWN";
+        let next = Failure::core_refusal_next_action(code);
+        assert_ne!(next, Failure::core_refusal_next_action("UNLISTED_CODE"));
+        assert_ne!(next, Failure::core_refusal_next_action("REQUEST_FAULT_UNAVAILABLE"));
+        assert_eq!(Failure::core_refusal_next_action_for(code, "any detail"), next);
+        assert!(next.contains("reloading"));
+    }
+
+    #[test]
+    fn lapsed_request_fault_rules_name_their_own_next_action() {
+        let code = "REQUEST_FAULT_LAPSED";
+        let next = Failure::core_refusal_next_action(code);
+        assert_ne!(next, Failure::core_refusal_next_action("UNLISTED_CODE"));
+        assert_ne!(next, Failure::core_refusal_next_action("REQUEST_FAULT_COUNT_UNKNOWN"));
+        assert_eq!(Failure::core_refusal_next_action_for(code, "any detail"), next);
+        assert!(next.contains("8 seconds"));
     }
 }
