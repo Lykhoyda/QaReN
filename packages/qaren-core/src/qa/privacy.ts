@@ -821,10 +821,13 @@ export class ObservedPrivacy {
   }
 
   // Value-free: whether a check continuing from this one could meet private text it cannot mask. Runtime input
-  // values are excluded because the CLI carries those to the next check itself.
+  // values are excluded because the CLI carries those to the next check itself. iOS reports a secure field's value
+  // as bullets, which hold no private text, so a sign-in that typed only runtime inputs records no history.
   get learnedPrivate(): boolean {
     const own = (values: Iterable<string>): boolean =>
-      [...values].some((value) => value && !this.inputValues.has(value));
+      [...values].some(
+        (value) => value && !this.inputValues.has(value) && !/^[\s•●]+$/u.test(value),
+      );
     return (
       this.inherited ||
       own(this.secret) ||

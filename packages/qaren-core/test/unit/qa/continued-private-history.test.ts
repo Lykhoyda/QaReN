@@ -72,6 +72,7 @@ test('the walk reports private history for text it saw or typed, never for runti
 
   const emailField = screen([
     element('@email', 'Email', { kind: 'input', value: EMAIL }),
+    element('@password', 'Password', { kind: 'input', secure: true, value: '••••••••' }),
     element('@done', 'Done', { kind: 'text' }),
   ]);
   const privacy = new ObservedPrivacy();
@@ -88,7 +89,22 @@ test('the walk reports private history for text it saw or typed, never for runti
     ),
   );
   assert.equal(inputOnly.verdict, 'PASS');
-  assert.equal(inputOnly.privateHistory, undefined, 'the CLI carries runtime input values itself');
+  assert.equal(
+    inputOnly.privateHistory,
+    undefined,
+    'the CLI carries runtime input values itself, and a secure field reports only bullets',
+  );
+
+  const shownSecret = screen([
+    element('@password', 'Password', { kind: 'input', secure: true, value: LEARNED }),
+    element('@done', 'Done', { kind: 'text' }),
+  ]);
+  const secure = walker(
+    [shownSecret],
+    scriptedJudge(() => assert.fail('model-free')),
+  );
+  const exposed = await runPlan(parsePlan('1. Wait for "Done"').blocks!, secure.deps);
+  assert.equal(exposed.privateHistory, true, 'a secure field that reports its real value');
 });
 
 test('an inherited history withholds media and screen text on every screen and keeps the flag', () => {
