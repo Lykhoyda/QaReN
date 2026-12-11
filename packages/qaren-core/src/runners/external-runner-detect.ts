@@ -365,9 +365,9 @@ const SIMULATOR_CONTAINER = /\/CoreSimulator\/Devices\/([^/]+)\//;
 function observedDriverDevices(
   value: unknown,
   line: string,
-  scanStartedAt: number,
+  listedBy: number,
 ): string[] | undefined {
-  const executable = observedExecutable(value, line, scanStartedAt);
+  const executable = observedExecutable(value, line, listedBy);
   if (!executable) return undefined;
   const inside = SIMULATOR_CONTAINER.exec(executable);
   if (inside) return isIosSimulatorUdid(inside[1]) ? [inside[1]] : undefined;
@@ -476,34 +476,63 @@ function leadingShellWord(command: string): { word: string; rest: string } | nul
     : null;
 }
 
+// Where a shell's words put the script it runs: a command string or stdin (`-c`, `-s`), the operand at
+// word `at`, no operand, or a word this grammar cannot place. `word(0)` is argv[0]; `word` answers
+// undefined past the last word and null for text it cannot read as a word.
+type ShellScriptPlace = { kind: 'command' | 'none' | 'unknown' } | { kind: 'operand'; at: number };
+
+function shellScriptPlace(
+  shellName: string,
+  word: (index: number) => string | null | undefined,
+): ShellScriptPlace {
+  let at = 1;
+  for (let options = 0; options < 16; options++) {
+    const current = word(at);
+    if (current === undefined) return { kind: 'none' };
+    if (current === null) return { kind: 'unknown' };
+    if (current === '--') return { kind: 'operand', at: at + 1 };
+    if (shellName === 'env' && /^(?:-|\w+=)/.test(current)) return { kind: 'unknown' };
+    if (!/^[+-]/.test(current)) return { kind: 'operand', at };
+    // Command strings and stdin are not script operands; never scan their contents.
+    if (/^-[a-zA-Z]*[cs][a-zA-Z]*$/.test(current) || /^--command(?:=|$)/.test(current))
+      return { kind: 'command' };
+    at++;
+    if (/^[+-][oO]$/.test(current)) {
+      const option = word(at);
+      if (!option || !/^[a-zA-Z][\w-]*$/.test(option)) return { kind: 'unknown' };
+      at++;
+    } else if (
+      !/^(?:[+-][aefhiklmnpruvxBCEHPT]+|--(?:noprofile|norc|posix|restricted|verbose|login))$/.test(
+        current,
+      )
+    ) {
+      return { kind: 'unknown' };
+    }
+  }
+  return { kind: 'unknown' };
+}
+
+// Process-table text cannot bound an operand whose path holds a space, so the text form scans the operand
+// together with everything after it.
 function hasUnresolvedIosShellScript(command: string): boolean {
   const shell = leadingShellWord(command);
   if (!shell || !SHELL_WRAPPERS.test(executableBasename(shell.word))) return false;
-  let rest = shell.rest;
-  for (let options = 0; options < 16; options++) {
-    if (!rest) return false;
-    const next = leadingShellWord(rest);
-    if (!next) return true;
-    const { word } = next;
-    if (word === '--') return hasUnresolvedIosPathPattern(next.rest);
-    if (executableBasename(shell.word) === 'env' && /^(?:-|\w+=)/.test(word)) return true;
-    if (!/^[+-]/.test(word)) return hasUnresolvedIosPathPattern(rest);
-    // Command strings and stdin are not script operands; never scan their contents.
-    if (/^-[a-zA-Z]*[cs][a-zA-Z]*$/.test(word) || /^--command(?:=|$)/.test(word)) return false;
-    rest = next.rest;
-    if (/^[+-][oO]$/.test(word)) {
-      const option = leadingShellWord(rest);
-      if (!option || !/^[a-zA-Z][\w-]*$/.test(option.word)) return true;
-      rest = option.rest;
-    } else if (
-      !/^(?:[+-][aefhiklmnpruvxBCEHPT]+|--(?:noprofile|norc|posix|restricted|verbose|login))$/.test(
-        word,
-      )
-    ) {
-      return true;
+  // from[i] is the text that starts at word i.
+  const words: Array<string | null> = [shell.word];
+  const from = [command, shell.rest];
+  const place = shellScriptPlace(executableBasename(shell.word), (index) => {
+    while (words.length <= index) {
+      const text = from[words.length];
+      if (text === undefined) return null;
+      if (!text) return undefined;
+      const next = leadingShellWord(text);
+      words.push(next?.word ?? null);
+      if (next) from.push(next.rest);
     }
-  }
-  return true;
+    return words[index];
+  });
+  if (place.kind !== 'operand') return place.kind === 'unknown';
+  return hasUnresolvedIosPathPattern(from[place.at] ?? '');
 }
 
 function hasUnresolvedIosExecutablePath(line: string): boolean {
@@ -518,7 +547,7 @@ export type ProcessIdentityObserver = (
   inspection?: 'ios-paths',
 ) => Promise<unknown>;
 
-function observedExecutable(value: unknown, line: string, scanStartedAt: number): string | null {
+function observedExecutable(value: unknown, line: string, listedBy: number): string | null {
   if (!value || typeof value !== 'object') return null;
   const observation = value as Record<string, unknown>;
   const match = /^\s*(\d+)\s+(.+)$/.exec(line);
@@ -533,7 +562,7 @@ function observedExecutable(value: unknown, line: string, scanStartedAt: number)
     !Number.isInteger(micros) ||
     micros < 0 ||
     micros >= 1_000_000 ||
-    seconds * 1_000 + Math.ceil(micros / 1_000) > scanStartedAt
+    seconds * 1_000 + Math.ceil(micros / 1_000) > listedBy
   )
     return null;
   const executable = observation.executable;
@@ -549,23 +578,71 @@ function observedExecutable(value: unknown, line: string, scanStartedAt: number)
   return executable;
 }
 
-function identityRulesOutDriver(value: unknown, line: string, scanStartedAt: number): boolean {
-  const executable = observedExecutable(value, line, scanStartedAt);
+// A kernel-proven shell whose argv[0] names that same shell, outside any runner path. It drives nothing
+// itself: a child it had started by the table read is its own row, and a later one falls outside the
+// snapshot like any later process.
+function provenShell(value: unknown, line: string, listedBy: number): boolean {
+  const executable = observedExecutable(value, line, listedBy);
   if (!executable) return false;
   const name = executable.slice(executable.lastIndexOf('/') + 1);
-  const command = line.replace(/^\s*\d+\s+/, '');
-  // A kernel-proven shell running a -c string is not a driver; what it starts is its own row.
-  if (/^(?:sh|bash|zsh|dash|ksh)$/i.test(name)) {
-    const argv0 = leadingShellWord(command)?.word;
+  if (!/^(?:sh|bash|zsh|dash|ksh)$/i.test(name)) return false;
+  const argv0 = leadingShellWord(line.replace(/^\s*\d+\s+/, ''))?.word;
+  return (
+    argv0 !== undefined &&
+    (executableBasename(argv0) === name ||
+      // macOS reports the system sh process as /bin/bash.
+      (executable === '/bin/bash' && (argv0 === '/bin/sh' || argv0 === 'sh'))) &&
+    !hasUnresolvedIosPathPattern(executable)
+  );
+}
+
+// A proven shell running a script operand that the process-table text alone cannot classify.
+function shellScriptNeedsArgv(value: unknown, line: string, listedBy: number): boolean {
+  return (
+    provenShell(value, line, listedBy) &&
+    hasUnresolvedIosShellScript(line.replace(/^\s*\d+\s+/, ''))
+  );
+}
+
+// A shell running a script operand is classified by that operand alone, read from exact argv: the words
+// after it are the script's own arguments. `first` is the observation that proved the shell.
+function exactShellScriptRulesOutDriver(
+  first: unknown,
+  exact: unknown,
+  line: string,
+  listedBy: number,
+): boolean {
+  if (
+    !provenShell(exact, line, listedBy) ||
+    observedExecutable(exact, line, listedBy) !== observedExecutable(first, line, listedBy)
+  )
+    return false;
+  const birth = (first as { birth: Record<string, unknown> }).birth;
+  const exactBirth = (exact as { birth: Record<string, unknown> }).birth;
+  if (birth.seconds !== exactBirth.seconds || birth.micros !== exactBirth.micros) return false;
+  const argv = attestedArgv(exact, line);
+  if (!argv) return false;
+  const place = shellScriptPlace(
+    argv[0].slice(argv[0].lastIndexOf('/') + 1),
+    (index) => argv[index],
+  );
+  if (place.kind !== 'operand') return place.kind !== 'unknown';
+  const operand = argv[place.at];
+  if (operand === undefined) return true;
+  // A bare or relative operand is still judged by its file name.
+  return !hasUnresolvedIosPathPattern(operand.startsWith('/') ? operand : `/${operand}`);
+}
+
+function identityRulesOutDriver(value: unknown, line: string, listedBy: number): boolean {
+  const executable = observedExecutable(value, line, listedBy);
+  if (!executable) return false;
+  const name = executable.slice(executable.lastIndexOf('/') + 1);
+  // A shell running a -c string is not a driver; one running a script operand needs exact argv first.
+  if (/^(?:sh|bash|zsh|dash|ksh)$/i.test(name))
     return (
-      argv0 !== undefined &&
-      (executableBasename(argv0) === name ||
-        // macOS reports the system sh process as /bin/bash.
-        (executable === '/bin/bash' && (argv0 === '/bin/sh' || argv0 === 'sh'))) &&
-      !hasUnresolvedIosPathPattern(executable) &&
-      !hasUnresolvedIosShellScript(command)
+      provenShell(value, line, listedBy) &&
+      !hasUnresolvedIosShellScript(line.replace(/^\s*\d+\s+/, ''))
     );
-  }
   // Kernel identity rules out interpreter prompts; argv[0] may be a versioned CLI symlink.
   return !(
     SHELL_WRAPPERS.test(name) ||
@@ -577,7 +654,7 @@ function identityRulesOutDriver(value: unknown, line: string, scanStartedAt: num
 
 const XCODE_TEST_ACTIONS = new Set(['test', 'test-without-building']);
 
-function attestedXcodeArgv(value: unknown, line: string): string[] | undefined {
+function attestedArgv(value: unknown, line: string): string[] | undefined {
   const argv = (value as { argv?: unknown }).argv;
   if (
     !Array.isArray(argv) ||
@@ -610,8 +687,8 @@ function isDirectXcodeTest(argv: string[], executable: string): boolean {
   return true;
 }
 
-function identityProvesMcpControl(value: unknown, line: string, scanStartedAt: number): boolean {
-  const executable = observedExecutable(value, line, scanStartedAt);
+function identityProvesMcpControl(value: unknown, line: string, listedBy: number): boolean {
+  const executable = observedExecutable(value, line, listedBy);
   if (!executable || executable.slice(executable.lastIndexOf('/') + 1) !== 'java') return false;
   const argv = (value as { argv?: unknown }).argv;
   return (
@@ -695,9 +772,9 @@ export const QAREN_IOS_RUNNER_ONLY_TESTING =
 function provenIosDriverClass(
   value: unknown,
   line: string,
-  scanStartedAt: number,
+  listedBy: number,
 ): ForeignDriverClass | 'own' | undefined {
-  const executable = observedExecutable(value, line, scanStartedAt);
+  const executable = observedExecutable(value, line, listedBy);
   if (!executable) return undefined;
   const name = executable.slice(executable.lastIndexOf('/') + 1);
   if (SIMULATOR_CONTAINER.test(executable)) {
@@ -805,6 +882,19 @@ export async function probeIosExternalRunnerAdmission(
       ? (reason as IosAdmissionProbeReason)
       : undefined;
   };
+  // A candidate whose process the kernel shows ended after the table read drives nothing: a child it had
+  // started by the table read is its own row, and a later one falls outside the snapshot like any later
+  // process. Any other failed read stays unknown.
+  const exited = (value: unknown, pid: number): boolean => {
+    if (!value || typeof value !== 'object') return false;
+    const answer = value as Record<string, unknown>;
+    return (
+      Object.keys(answer).length === 3 &&
+      answer.v === 1 &&
+      answer.pid === pid &&
+      answer.status === 'exited'
+    );
+  };
   const observe = async (
     pid: number,
     timeout: number,
@@ -818,7 +908,6 @@ export async function probeIosExternalRunnerAdmission(
     }
   };
   if (!udid || !isIosSimulatorUdid(udid)) return unknown('invalid_device');
-  const scanStartedAt = Date.now();
   const deadline = performance.now() + 20_000;
   hostReadUntil = performance.now() + HOST_SESSION_READ_MS;
   try {
@@ -847,6 +936,10 @@ export async function probeIosExternalRunnerAdmission(
       }
     };
     const { complete, stderr } = await readIosProcesses(execFileImpl, readLine, scanTimeoutMs);
+    // Taken after the read, not before it: a build starts processes while the table is being read, and a
+    // row may be one born after the read began. A process born after the read ended cannot be the row
+    // it lists, so a later birth still leaves the identity unproven.
+    const listedBy = Date.now();
     if (!complete) return unknown('scan_incomplete');
     if (stderr !== undefined && stderr !== '') return unknown('scan_stderr');
     if (corrupt) return unknown('scan_corrupt');
@@ -884,15 +977,16 @@ export async function probeIosExternalRunnerAdmission(
         const pid = Number(/^\s*(\d+)/.exec(line)![1]);
         const observation = await observe(pid, Math.min(1_000, remaining), true);
         if (performance.now() >= deadline) return unknown('deadline_exceeded', pid);
+        if (exited(observation, pid)) return undefined;
         const failed = observationFailure(observation);
         if (failed) return unknown(failed, pid);
-        if (identityProvesMcpControl(observation, line, scanStartedAt)) return undefined;
-        const devices = observedDriverDevices(observation, line, scanStartedAt);
+        if (identityProvesMcpControl(observation, line, listedBy)) return undefined;
+        const devices = observedDriverDevices(observation, line, listedBy);
         if (performance.now() >= deadline) return unknown('deadline_exceeded', pid);
         if (!devices) return unknown('driver_identity_unproven', pid);
         if (devices.some((device) => device.toLowerCase() === udid.toLowerCase())) {
           if (!driverCheck) return busy(pid);
-          const driver = provenIosDriverClass(observation, line, scanStartedAt);
+          const driver = provenIosDriverClass(observation, line, listedBy);
           if (driver === 'own') return undefined;
           if (!driver) return unknown('driver_identity_unproven', pid);
           if (driver === 'xcodebuild_test' || driver === 'maestro_cli')
@@ -930,9 +1024,10 @@ export async function probeIosExternalRunnerAdmission(
         const controller = isUnscopedMcpControl(line);
         let observation = await observe(pid, Math.min(1_000, remaining), controller || undefined);
         if (performance.now() >= deadline) return unknown('deadline_exceeded', pid);
+        if (exited(observation, pid)) return undefined;
         let failed = observationFailure(observation);
         if (failed) return unknown(failed, pid);
-        const executable = observedExecutable(observation, line, scanStartedAt);
+        const executable = observedExecutable(observation, line, listedBy);
         // Only a kernel-proven JVM needs exact argv; a long prompt naming the entrypoint would exceed its cap.
         if (
           !controller &&
@@ -943,10 +1038,11 @@ export async function probeIosExternalRunnerAdmission(
           if (argvRemaining <= 0) return unknown('observer_timeout', pid);
           observation = await observe(pid, argvRemaining, true);
           if (performance.now() >= deadline) return unknown('deadline_exceeded', pid);
+          if (exited(observation, pid)) return undefined;
           failed = observationFailure(observation);
           if (failed) return unknown(failed, pid);
           if (performance.now() >= candidateDeadline) return unknown('observer_timeout', pid);
-          if (observedExecutable(observation, line, scanStartedAt) !== executable)
+          if (observedExecutable(observation, line, listedBy) !== executable)
             return unknown('executable_identity_unproven', pid);
         }
         if (executable?.slice(executable.lastIndexOf('/') + 1) === 'xcodebuild') {
@@ -956,14 +1052,15 @@ export async function probeIosExternalRunnerAdmission(
           if (argvRemaining <= 0) return unknown('observer_timeout', pid);
           const exact = await observe(pid, argvRemaining, true);
           if (performance.now() >= deadline) return unknown('deadline_exceeded', pid);
+          if (exited(exact, pid)) return undefined;
           const exactFailure = observationFailure(exact);
           if (exactFailure) return unknown(exactFailure, pid);
           if (performance.now() >= candidateDeadline) return unknown('observer_timeout', pid);
-          if (observedExecutable(exact, line, scanStartedAt) !== executable)
+          if (observedExecutable(exact, line, listedBy) !== executable)
             return unknown('executable_identity_unproven', pid);
           const birth = (observation as { birth: Record<string, unknown> }).birth;
           const exactBirth = (exact as { birth: Record<string, unknown> }).birth;
-          const argv = attestedXcodeArgv(exact, line);
+          const argv = attestedArgv(exact, line);
           // Without a test action xcodebuild cannot drive a simulator; argv[0] may be an alias.
           const buildOnly = argv?.every((arg) => !XCODE_TEST_ACTIONS.has(arg));
           if (
@@ -980,7 +1077,7 @@ export async function probeIosExternalRunnerAdmission(
             }
             return undefined;
           }
-          const devices = observedDriverDevices(exact, line, scanStartedAt);
+          const devices = observedDriverDevices(exact, line, listedBy);
           if (performance.now() >= deadline) return unknown('deadline_exceeded', pid);
           if (!devices) return unknown('executable_identity_unproven', pid);
           if (devices.some((device) => device.toLowerCase() === udid.toLowerCase())) {
@@ -992,12 +1089,12 @@ export async function probeIosExternalRunnerAdmission(
         // A runner inside a simulator whose path has a space reaches this list: the process table cuts the
         // path at the space. Its kernel executable proves its device and class as in the driver loop.
         if (driverCheck && !controller && executable && SIMULATOR_CONTAINER.test(executable)) {
-          const devices = observedDriverDevices(observation, line, scanStartedAt);
+          const devices = observedDriverDevices(observation, line, listedBy);
           if (performance.now() >= deadline) return unknown('deadline_exceeded', pid);
           if (!devices) return unknown('driver_identity_unproven', pid);
           if (!devices.some((device) => device.toLowerCase() === udid.toLowerCase()))
             return undefined;
-          const driver = provenIosDriverClass(observation, line, scanStartedAt);
+          const driver = provenIosDriverClass(observation, line, listedBy);
           if (driver === 'own') return undefined;
           if (!driver) return unknown('driver_identity_unproven', pid);
           const { seconds, micros } = (
@@ -1007,10 +1104,23 @@ export async function probeIosExternalRunnerAdmission(
           keep();
           return undefined;
         }
+        if (!controller && shellScriptNeedsArgv(observation, line, listedBy)) {
+          const argvRemaining = Math.floor(candidateDeadline - performance.now());
+          if (argvRemaining <= 0) return unknown('observer_timeout', pid);
+          const exact = await observe(pid, argvRemaining, true);
+          if (performance.now() >= deadline) return unknown('deadline_exceeded', pid);
+          if (exited(exact, pid)) return undefined;
+          const exactFailure = observationFailure(exact);
+          if (exactFailure) return unknown(exactFailure, pid);
+          if (performance.now() >= candidateDeadline) return unknown('observer_timeout', pid);
+          return exactShellScriptRulesOutDriver(observation, exact, line, listedBy)
+            ? undefined
+            : unknown('executable_identity_unproven', pid);
+        }
         if (
           !(
-            identityProvesMcpControl(observation, line, scanStartedAt) ||
-            (!controller && identityRulesOutDriver(observation, line, scanStartedAt))
+            identityProvesMcpControl(observation, line, listedBy) ||
+            (!controller && identityRulesOutDriver(observation, line, listedBy))
           )
         )
           return unknown('executable_identity_unproven', pid);

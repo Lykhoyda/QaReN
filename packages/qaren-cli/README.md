@@ -4823,9 +4823,19 @@ that takes its whole prompt as one argument) coexists even when those arguments
 name drivers, their paths or the selected simulator, because a real driver it
 starts appears as its own process. A kernel-proven shell running a `-c` command
 string coexists for the same reason; a shell running a script operand is
-classified by that operand. A kernel identity of `env`, Java or `osascript`
+classified by that operand, read from its exact arguments, and the words after
+the operand are the script's own arguments. A wrapper script that builds a
+runner coexists; one whose own path is a runner, such as a Maestro wrapper,
+refuses. A kernel identity of `env`, Java or `osascript`
 alone does not rule out automation.
 Unknown identity or scope for an automation candidate, or an incomplete process table, refuses.
+A candidate whose process the kernel shows has ended by the time its identity is
+read, with no process left under its PID or only an unreaped zombie, drives nothing and
+coexists, so a build's short-lived compiler processes do not refuse admission;
+any other failed identity read still refuses. A candidate started while the
+process table was being read, such as a build's next compiler, is judged by its
+kernel identity like any other; one whose kernel start time falls after the read
+ended is not the process the table listed, and its identity stays unproven.
 The scan cannot exclude uncooperative automation inside an otherwise admitted
 process and is not an external coordination lease.
 
