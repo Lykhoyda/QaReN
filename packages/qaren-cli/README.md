@@ -1051,7 +1051,9 @@ lists it beside `unverified_presses`. The next step must then be a Tap, Fill,
 Wait or check that passes with its own proof; if it fails, its reason names
 the drawing's line. A `✓ "…" is not on screen` check proves the drawing only
 when its text was on the screen the first stroke was sent against; text
-already gone then refuses `DRAW_NOT_PROVEN`.
+already gone then refuses `DRAW_NOT_PROVEN`. A drawing inside a saved login
+block must be proven by a later step of that block, never by the plan step
+the login replay ran for.
 
 | Code | When | Next step |
 | --- | --- | --- |

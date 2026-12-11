@@ -2218,7 +2218,10 @@ async function walkBlockScoped(
   // Authored Sign or Draw on: its own line outcome. Strokes go out once; no recovery, retry or
   // replay ladder sends them again.
   const drawLine = async (item: Item & { kind: 'draw' }): Promise<WalkOutcome | undefined> => {
-    const next = block.items[block.items.indexOf(item) + 1] ?? opts.nextBlockItem?.();
+    // A saved login block proves its own draws: the plan item after it is not its proving step.
+    const next =
+      block.items[block.items.indexOf(item) + 1] ??
+      (opts.login ? undefined : opts.nextBlockItem?.());
     const reads = new Map<number, Observation>();
     let last: Observation | undefined;
     let before: Observation | undefined;
@@ -2367,7 +2370,7 @@ async function walkBlockScoped(
     const pending = sequence.unverifiedDraw;
     // Once a row of the proving line failed to prove the draw, later rows of that line keep it
     // pending, so the line still ends in DRAW_NOT_PROVEN.
-    if (!pending || pending.proving !== row.line || opts.login || pending.notProven) return row;
+    if (!pending || pending.proving !== row.line || pending.notProven) return row;
     if (row.outcome === 'pass') {
       const reason = typeof row.reason === 'string' ? row.reason : undefined;
       if (!row.unverifiedPress && !reason?.startsWith('UNVERIFIED_')) {
@@ -4155,7 +4158,7 @@ async function walkBlockScoped(
         if (read.timing.completedAt - settling.since < ABSENCE_SETTLE_MS) continue;
         implicitWaitMs = deps.now() - startedAt;
         const shot = await shoot(item);
-        const pending = opts.login ? undefined : sequence.unverifiedDraw;
+        const pending = sequence.unverifiedDraw;
         // Text already gone before the strokes says nothing about them: only text seen on the
         // anchored screen the first stroke was sent against, and gone now, proves the draw.
         if (
@@ -4315,17 +4318,35 @@ async function walkBlockScoped(
         return deps.screenshot(name);
       },
     };
-    // Walk mode: a stale stored selector fails the login instead of asking for a re-walk.
-    const nested = await walkBlock(login, counted, shots, typed, privacy, sequence, {
-      recover: false,
-      login: true,
-      nextBlockItem: () => next,
-      ...(frontOp ? { frontOperation: frontOp } : {}),
-    });
+    // The plan's own unverified draw waits for this item outside the login, and a draw inside the
+    // login is proven inside it, so neither can settle or clear the other.
+    const planDraw = sequence.unverifiedDraw;
+    // Read through a function: the assignment below would otherwise narrow the field to undefined
+    // past the nested walk that sets it.
+    const drawPending = (): WalkSequence['unverifiedDraw'] => sequence.unverifiedDraw;
+    sequence.unverifiedDraw = undefined;
+    let nested: WalkOutcome;
+    let loginDraw: WalkSequence['unverifiedDraw'];
+    try {
+      // Walk mode: a stale stored selector fails the login instead of asking for a re-walk.
+      nested = await walkBlock(login, counted, shots, typed, privacy, sequence, {
+        recover: false,
+        login: true,
+        nextBlockItem: () => next,
+        ...(frontOp ? { frontOperation: frontOp } : {}),
+      });
+    } finally {
+      loginDraw = drawPending();
+      sequence.unverifiedDraw = planDraw;
+    }
     shots += taken;
     separateRowOperations(nested.rows);
     rows.push(...nested.rows);
     if (nested.refusal) return { refuse: nested.refusal };
+    if (!nested.failure && loginDraw) {
+      const message = `the saved login block ended before a step of its own proved the unverified draw on its line ${loginDraw.line}`;
+      return { refuse: { code: 'DRAW_NOT_PROVEN', message } };
+    }
     if (nested.failure)
       return {
         fail:
@@ -5325,7 +5346,7 @@ async function walkBlockScoped(
     }
     const unproven = drawNotProven();
     if (unproven) return unproven;
-    const pendingDraw = opts.login ? undefined : sequence.unverifiedDraw;
+    const pendingDraw = sequence.unverifiedDraw;
     if (pendingDraw && pendingDraw.proving === undefined) pendingDraw.proving = item.line;
     else if (pendingDraw && pendingDraw.proving !== item.line) {
       // The proving item ended without a row of its own, so nothing proved the draw.

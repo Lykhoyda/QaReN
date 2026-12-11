@@ -954,11 +954,18 @@ const signatureError = node(
   { type: 'StaticText', label: 'Signature error' },
 );
 
+const sessionExpired = node(
+  { x: 21, y: 150, width: 360, height: 44 },
+  { type: 'Button', label: 'Session expired' },
+);
+
 function walker(
   options: {
     inks?: boolean;
     // Whether the app shows "Signature error" after this many strokes.
     error?: (drawn: number) => boolean;
+    // A saved login block, and when the app shows its login wall, which hides Continue.
+    login?: { block: string; wall: (state: { drawn: number; filled: number }) => boolean };
     press?: { ok: boolean; proven: boolean };
     fill?: Awaited<ReturnType<WalkerDeps['fill']>>;
     draw?:
@@ -969,8 +976,11 @@ function walker(
   const actions: string[] = [];
   let clock = 0;
   let drawn = 0;
+  let filled = 0;
   const deps: WalkerDeps = {
     async captureScreen() {
+      if (options.login?.wall({ drawn, filled }))
+        return capture([pad(), prompt(), email, sessionExpired]);
       if (!options.error) return signatureScreen([email]);
       // A complete React read with no hidden text, so an absence check can conclude.
       return signatureScreen(options.error(drawn) ? [email, signatureError] : [email], {
@@ -992,6 +1002,7 @@ function walker(
       return options.press ?? { ok: true, proven: true };
     },
     async fill(ref, text) {
+      filled++;
       actions.push(`fill ${ref} ${text}`);
       return options.fill ?? { ok: true, proven: true };
     },
@@ -1029,6 +1040,18 @@ function walker(
     },
     row: () => undefined,
     platform: 'ios',
+    ...(options.login
+      ? {
+          // Recovery, which replays the login block, runs only where the dev menu can be hidden.
+          async hideDevMenu() {
+            return { ok: true, proven: true };
+          },
+          login: {
+            marker: { text: 'Session expired' },
+            block: { ...parsePlan(options.login.block).blocks![0]!, slug: 'login' },
+          },
+        }
+      : {}),
   };
   return { deps, actions };
 }
@@ -1198,6 +1221,69 @@ test('walker: an absence check after a draw proven on ink passes when its text w
   const report = await runPlan(parsePlan(SIGN_THEN_ERROR_GONE).blocks!, w.deps);
   assert.equal(report.verdict, 'PASS', JSON.stringify(report.failure));
   assert.equal(report.steps.find((row) => row.line === 2)?.unverifiedDraw, undefined);
+});
+
+const LOGIN_SIGN_THEN_TYPE = '1. Sign "Sign here"\n2. Type "a@b.test" into "Email"\n';
+
+test('walker: a saved login block whose draw nothing in it proves refuses DRAW_NOT_PROVEN', async () => {
+  const w = walker({
+    fill: { ok: true, proven: false, evidence: 'masked' },
+    login: { block: LOGIN_SIGN_THEN_TYPE, wall: ({ filled }) => filled === 0 },
+  });
+  const plan = parsePlan('1. Tap "Continue"\n');
+  const outcome = await withPrivateInput(w.deps, () => walkBlock(plan.blocks![0]!, w.deps));
+  assert.equal(outcome.refusal?.code, 'DRAW_NOT_PROVEN', JSON.stringify(outcome.rows));
+  assert.match(outcome.refusal?.message ?? '', /^this step passed without its own proof.*line 1$/);
+  assert.equal(
+    outcome.rows.some((row) => row.block === 'login' && row.unverifiedDraw),
+    true,
+  );
+  assert.equal(
+    w.actions.some((a) => a.startsWith('press')),
+    false,
+  );
+});
+
+test('walker: a saved login block that ends on a draw does not count the plan step after it as proof', async () => {
+  const w = walker({
+    login: {
+      block: '1. Type "a@b.test" into "Email"\n2. Sign "Sign here"\n',
+      wall: ({ drawn }) => drawn === 0,
+    },
+  });
+  const plan = parsePlan('1. Tap "Continue"\n');
+  const outcome = await withPrivateInput(w.deps, () => walkBlock(plan.blocks![0]!, w.deps));
+  assert.equal(outcome.refusal?.code, 'DRAW_NOT_PROVEN', JSON.stringify(outcome.rows));
+  assert.match(outcome.refusal?.message ?? '', /the next step is not a Tap, Fill, Wait or check/);
+  assert.equal(w.actions.filter((a) => a.startsWith('draw')).length, 0);
+});
+
+test('walker: a draw a saved login block proves itself passes, and the plan step retries after it', async () => {
+  const w = walker({
+    login: { block: LOGIN_SIGN_THEN_TYPE, wall: ({ filled }) => filled === 0 },
+  });
+  const plan = parsePlan('1. Tap "Continue"\n');
+  const report = await withPrivateInput(w.deps, () => runPlan(plan.blocks!, w.deps));
+  assert.equal(report.verdict, 'PASS', JSON.stringify(report.failure));
+  assert.equal(report.recoveries, 1);
+  assert.equal(w.actions.filter((a) => a.startsWith('draw')).length, 8);
+  assert.equal(w.actions.at(-1)?.startsWith('press'), true);
+});
+
+test('walker: a login replay inside the step that proves the plan draw leaves that draw to the step', async () => {
+  const w = walker({
+    login: {
+      block: '1. Type "a@b.test" into "Email"\n',
+      wall: (s) => s.drawn > 0 && s.filled === 0,
+    },
+  });
+  const report = await withPrivateInput(w.deps, () =>
+    runPlan(parsePlan(SIGN_THEN_CONTINUE).blocks!, w.deps),
+  );
+  assert.equal(report.verdict, 'PASS', JSON.stringify(report.failure));
+  assert.equal(report.recoveries, 1);
+  assert.equal(report.steps.find((row) => row.line === 1)?.unverifiedDraw, true);
+  assert.equal(report.steps.filter((row) => row.line === 2).at(-1)?.outcome, 'pass');
 });
 
 // --- Grammar and saved blocks ---
