@@ -1366,6 +1366,191 @@ test('a held fetch of a URL object is sent to the address the URL had at the cal
   }
 });
 
+// Every fetch a rule shapes: React Native's own, Expo's installed fetch, and an app's wrapper in front of it.
+const EVERY_FETCH = {
+  'React Native': () => appRuntime(),
+  Expo: () => {
+    const app = appRuntime();
+    app.run('globalThis.fetch = __expoFetch');
+    return app;
+  },
+  'a wrapper in front of Expo': () => wrappedFetch('__expoFetch', '__expoFetch'),
+};
+
+test('a held fetch is sent to the URL text its match read, though the URL converts to another later', async () => {
+  for (const [name, make] of Object.entries(EVERY_FETCH)) {
+    const app = make();
+    app.run(`globalThis.URL = function (text) { this.href = String(text); this.reads = 0; };
+      URL.prototype.toString = function () { return this.reads++ === 0 ? this.href : 'https://api.example/elsewhere'; };`);
+    arm(
+      app,
+      rule('a:1', {
+        scope: 'next',
+        method: 'POST',
+        match: '/save',
+        action: { kind: 'delay', ms: 20 },
+      }),
+    );
+    const response = app.run(
+      `fetch(new URL('https://api.example/save'), { method: 'POST', body: 'write' })`,
+    ) as Promise<unknown>;
+    assert.equal(await settled(response), 'status 200', name);
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(app.sent)),
+      [{ method: 'POST', url: 'https://api.example/save' }],
+      name,
+    );
+  }
+});
+
+test('a lease that runs out while a matched request is made leaves it unshaped and its rule unspent, and the next read reports the lapse', async () => {
+  const lapsedOnce = {
+    state: 'ok',
+    counts: [{ key: 'a:1', matched: 0, remaining: 1 }],
+    lapsed: true,
+  };
+  const apps = {
+    'React Native': EVERY_FETCH['React Native'],
+    'a wrapper in front of Expo': EVERY_FETCH['a wrapper in front of Expo'],
+  };
+  for (const [name, make] of Object.entries(apps)) {
+    for (const action of [
+      { kind: 'status', status: 503 },
+      { kind: 'delay', ms: 20 },
+    ] as const) {
+      const when = `${name}, ${action.kind}`;
+      const app = make();
+      (app.context as Record<string, unknown>).__lapse = () => {
+        app.clock.now += REQUEST_FAULT_LEASE_MS;
+      };
+      arm(app, rule('a:1', { scope: 'next', method: 'POST', match: '/save', action }));
+      const response = app.run(`(function () {
+        var init = { method: 'POST' };
+        Object.defineProperty(init, 'body', { enumerable: true, get: function () { __lapse(); return 'write'; } });
+        return fetch('https://api.example/save', init);
+      })()`) as Promise<unknown>;
+      assert.equal(await settled(response), 'status 200', when);
+      assert.deepEqual(app.bodies, ['write'], when);
+      assert.deepEqual(
+        app.read(renewExpression('run-1', REQUEST_FAULT_LEASE_MS)),
+        lapsedOnce,
+        when,
+      );
+    }
+  }
+  const app = appRuntime();
+  (app.context as Record<string, unknown>).__lapse = () => {
+    app.clock.now += REQUEST_FAULT_LEASE_MS;
+  };
+  arm(app, rule('a:1', { scope: 'next', match: '/upload', action: { kind: 'delay', ms: 50 } }));
+  app.run(`(function () {
+    var file = { uri: 'file:///photo.jpg', type: 'image/jpeg' };
+    Object.defineProperty(file, 'name', { enumerable: true, get: function () { __lapse(); return 'photo.jpg'; } });
+    var form = new FormData();
+    form.append('photo', file);
+    var xhr = new XMLHttpRequest();
+    xhr.open('POST', 'https://api.example/upload');
+    xhr.send(form);
+  })()`);
+  assert.equal(app.sent.length, 1, 'XMLHttpRequest');
+  assert.deepEqual(
+    app.read(renewExpression('run-1', REQUEST_FAULT_LEASE_MS)),
+    lapsedOnce,
+    'XMLHttpRequest',
+  );
+});
+
+test('a save a getter starts while a matched save is made takes the first rule, and the save itself the next, of either kind', async () => {
+  const second = {
+    status: [{ kind: 'status', status: 500 }, 'status 500', []],
+    delay: [{ kind: 'delay', ms: 20 }, 'status 200', ['outer']],
+  } as const;
+  for (const [name, make] of Object.entries(EVERY_FETCH)) {
+    for (const [kind, [action, outcome, bodies]] of Object.entries(second)) {
+      const when = `${name}, then ${kind}`;
+      const app = make();
+      arm(
+        app,
+        rule('a:1', {
+          scope: 'next',
+          method: 'POST',
+          match: '/save',
+          action: { kind: 'status', status: 503 },
+        }),
+        rule('a:2', { scope: 'next', method: 'POST', match: '/save', action }),
+      );
+      app.run(`(function () {
+        var init = { method: 'POST' };
+        Object.defineProperty(init, 'body', { enumerable: true, get: function () {
+          if (!globalThis.__inner) globalThis.__inner = fetch('https://api.example/save', { method: 'POST', body: 'inner' });
+          return 'outer';
+        } });
+        globalThis.__outer = fetch('https://api.example/save', init);
+      })()`);
+      assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [], when);
+      assert.equal(await settled(app.run('__inner') as Promise<unknown>), 'status 503', when);
+      assert.equal(await settled(app.run('__outer') as Promise<unknown>), outcome, when);
+      assert.deepEqual(app.bodies, bodies, when);
+      assert.deepEqual(
+        counts(app),
+        [
+          { key: 'a:1', matched: 1, remaining: 0 },
+          { key: 'a:2', matched: 1, remaining: 0 },
+        ],
+        when,
+      );
+    }
+  }
+});
+
+test('an upload a held XMLHttpRequest’s body copy starts takes the first rule, and the request itself the next, of either kind', async () => {
+  const second = {
+    delay: [{ kind: 'delay', ms: 50 }, 200, ['nested', 'outer']],
+    status: [{ kind: 'status', status: 503 }, 503, ['nested']],
+  } as const;
+  for (const [kind, [action, status, bodies]] of Object.entries(second)) {
+    const app = appRuntime();
+    arm(
+      app,
+      rule('a:1', { scope: 'next', match: '/upload', action: { kind: 'delay', ms: 50 } }),
+      rule('a:2', { scope: 'next', match: '/upload', action }),
+    );
+    app.run(`(function () {
+      var file = { uri: 'file:///photo.jpg', type: 'image/jpeg' };
+      Object.defineProperty(file, 'name', { enumerable: true, get: function () {
+        if (!globalThis.__nested) {
+          globalThis.__nested = new XMLHttpRequest();
+          __nested.open('POST', 'https://api.example/upload');
+          __nested.send('nested');
+        }
+        return 'photo.jpg';
+      } });
+      var form = new FormData();
+      form.append('photo', file);
+      var xhr = new XMLHttpRequest();
+      xhr.onload = function () { globalThis.__status = xhr.status; };
+      xhr.open('POST', 'https://api.example/upload');
+      xhr.send(form);
+    })()`);
+    assert.equal(app.sent.length, 0, kind);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.equal(app.run('__status'), status, kind);
+    assert.deepEqual(
+      app.bodies.map((body) => (typeof body === 'string' ? body : 'outer')),
+      bodies,
+      kind,
+    );
+    assert.deepEqual(
+      counts(app),
+      [
+        { key: 'a:1', matched: 1, remaining: 0 },
+        { key: 'a:2', matched: 1, remaining: 0 },
+      ],
+      kind,
+    );
+  }
+});
+
 test('React Native’s own fetch put back after Expo installed its fetch uses up a shaped Request as it would', async () => {
   const shaped: Record<string, string> = {
     status: 'status 503',
