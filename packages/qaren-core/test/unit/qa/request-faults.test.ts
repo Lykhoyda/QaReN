@@ -726,6 +726,60 @@ test('an XMLHttpRequest with a timeout but without completion hooks of its own i
   await new Promise((resolve) => setTimeout(resolve, 10));
 });
 
+// A held request whose upload copy runs app code: reading its file part takes the given time on the app's
+// clock and runs the given change.
+function heldWithSlowCopy(
+  app: ReturnType<typeof appRuntime>,
+  timeout: number,
+  copyMs: number,
+  change: (xhr: Record<string, unknown>) => void,
+) {
+  const xhr = app.run('new XMLHttpRequest()') as Record<string, unknown> &
+    AppXhr & {
+      send(body: unknown): void;
+    };
+  const events: string[] = [];
+  xhr.onload = () => events.push('load');
+  xhr.ontimeout = () => events.push('timeout');
+  const part: Record<string, unknown> = {};
+  Object.defineProperty(part, 'uri', {
+    enumerable: true,
+    get() {
+      app.clock.now += copyMs;
+      change(xhr);
+      return 'file:///photo.jpg';
+    },
+  });
+  const form = app.run('new FormData()') as { append(key: string, value: unknown): void };
+  form.append('photo', part);
+  xhr.timeout = timeout;
+  xhr.open('POST', 'https://api.example/save');
+  xhr.send(form);
+  return { xhr, events };
+}
+
+test('a held XMLHttpRequest times out at the deadline set when the app sent it, after a slow body copy', async () => {
+  const app = appRuntime();
+  arm(app, rule('a:1', { scope: 'next', match: '/save', action: { kind: 'delay', ms: 5_000 } }));
+  const { events } = heldWithSlowCopy(app, 400, 300, () => {});
+  // 100 ms were left after the copy; a timer started after it would wait the full 400.
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  assert.deepEqual(events, ['timeout']);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+});
+
+test('a held XMLHttpRequest sent without a timeout goes out without one, though the app set one while it was held', async () => {
+  const app = appRuntime();
+  arm(app, rule('a:1', { scope: 'next', match: '/save', action: { kind: 'delay', ms: 30 } }));
+  const { xhr, events } = heldWithSlowCopy(app, 0, 0, (request) => {
+    request.timeout = 50;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.deepEqual(events, ['load']);
+  assert.deepEqual(app.timeouts, [0]);
+  assert.equal(xhr.timeout, 50);
+});
+
 test('a held XMLHttpRequest counts its body copy against the timeout it had when sent', async () => {
   const app = appRuntime();
   arm(app, rule('a:1', { scope: 'next', match: '/save', action: { kind: 'delay', ms: 30 } }));
@@ -1007,6 +1061,40 @@ test('a shaped fetch reads its method and signal once, as the app’s fetch does
     { key: 'a:2', matched: 1, remaining: 0 },
   ]);
   assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+});
+
+test('a shaped fetch leaves an option the app’s Request never reads unread', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', { scope: 'next', match: '/save', action: { kind: 'status', status: 503 } }),
+    rule('a:2', { scope: 'next', match: '/home', action: { kind: 'network-error' } }),
+  );
+  // Reading this option would abort the request; the app's Request never reads it.
+  const outcome = (url: string) =>
+    app.run(
+      `(function () {
+        var c = new AbortController();
+        globalThis.priorityReads = 0;
+        var init = { method: 'POST', signal: c.signal };
+        Object.defineProperty(init, 'priority', { enumerable: true, get: function () {
+          globalThis.priorityReads++;
+          c.abort();
+          return 'high';
+        } });
+        return fetch(${JSON.stringify(url)}, init).then(
+          function (response) { return 'status ' + response.status; },
+          function (error) { return error.name + ': ' + error.message; });
+      })()`,
+    ) as Promise<string>;
+  assert.equal(await outcome('https://api.example/save'), 'status 503');
+  assert.equal(app.run('priorityReads'), 0);
+  assert.equal(await outcome('https://api.example/home'), 'TypeError: Network request failed');
+  assert.equal(app.run('priorityReads'), 0);
+  assert.deepEqual(counts(app), [
+    { key: 'a:1', matched: 1, remaining: 0 },
+    { key: 'a:2', matched: 1, remaining: 0 },
+  ]);
 });
 
 test('an XMLHttpRequest reopened while its send is held or failing keeps the new request untouched', async () => {

@@ -125,6 +125,15 @@ const INSTALL = `function (owner) {
     try { if (options.body !== undefined) options.body = copyBody(options.body); } catch (e) {}
     return options;
   }
+  // The options a shaped failure makes its Request from. The app's fetch reads each option once: the method and
+  // signal are the ones the match read, and the Request reads every other option itself, only those it uses.
+  function requestOptions(init, method, signal) {
+    if (!init || typeof init !== 'object') return init;
+    var options = Object.create(init);
+    Object.defineProperty(options, 'method', { value: method, enumerable: true });
+    Object.defineProperty(options, 'signal', { value: signal, enumerable: true });
+    return options;
+  }
   // A held Request is made at the call from the Request and the options, as fetch makes it, so it carries
   // the headers and method of that moment, and takes the Request's body only when the options give none,
   // leaving the app's Request used up exactly when fetch would. The body is copied, since React Native's
@@ -189,9 +198,8 @@ const INSTALL = `function (owner) {
       // A shaped failure still makes the Request as the app's fetch makes it at the call: that validates the
       // call and uses up a Request's body, so a retry with the same Request fails as after a real failure.
       // A call the app's fetch refuses there is the app's own error and spends no rule.
-      // It reuses the method and signal the match read, as the app's fetch reads each option once.
       if (action.kind !== 'delay' && typeof G.Request === 'function') {
-        try { new G.Request(input, heldOptions(init, initMethod, initSignal)); }
+        try { new G.Request(input, requestOptions(init, initMethod, initSignal)); }
         catch (e) { unspend(rule); return new Promise(function (resolve, reject) { reject(e); }); }
       }
       var held = args;
@@ -325,16 +333,20 @@ const INSTALL = `function (owner) {
           var left = limit - (Date.now() - since);
           if (limit && left <= 0) return timeOut();
           xhr._sent = false;
+          // React Native reads the timeout again at its own send, so it gets the one read at the app's send,
+          // none included, whatever the app set while the request was held.
           var timeout = xhr.timeout;
-          if (limit) xhr.timeout = Math.max(1, left);
-          try { through(xhr, send, held); } catch (e) {} finally { if (limit) xhr.timeout = timeout; }
+          xhr.timeout = limit ? Math.max(1, left) : 0;
+          try { through(xhr, send, held); } catch (e) {} finally { xhr.timeout = timeout; }
         };
         var expire = function () {
           if (end()) timeOut();
         };
         var entry = { release: go };
         S.pending.push(entry);
-        timer = limit && limit <= action.ms ? setTimeout(expire, limit) : setTimeout(go, action.ms);
+        // Both run from the app's send, so time the body copy took counts against each.
+        var spent = Date.now() - since;
+        timer = limit && limit <= action.ms ? setTimeout(expire, Math.max(0, limit - spent)) : setTimeout(go, Math.max(0, action.ms - spent));
         return;
       }
       if (!canEnd(xhr, action.kind === 'status')) { unspend(rule); return through(xhr, send, args); }
