@@ -246,7 +246,21 @@ if (group === 'release' && sub === 'view') {
     process.env.GH_REPO ?? 'owner/repo',
   );
   const [path, query] = endpoint.split('?');
-  if (/^repos\/[^/]+\/[^/]+\/releases\/tags\/.+$/.test(path)) {
+  if (/^repos\/[^/]+\/[^/]+\/releases$/.test(path)) {
+    const condensed = Object.entries(state.releases).map(([tag, release]) => ({
+      tag_name: tag,
+      draft: release.draft === true,
+      target_commitish: release.target ?? 'main',
+      assets: releaseAssetRecords(release),
+    }));
+    const pageSize = Number(new URLSearchParams(query ?? '').get('per_page') ?? 30);
+    emit(condensed.slice(0, pageSize));
+    if (has('--paginate')) {
+      for (let offset = pageSize; offset < condensed.length; offset += pageSize) {
+        emit(condensed.slice(offset, offset + pageSize));
+      }
+    }
+  } else if (/^repos\/[^/]+\/[^/]+\/releases\/tags\/.+$/.test(path)) {
     // A by-tag lookup answers 404 the way the REST API does — also for a
     // draft, which has no tag yet — with the error body on stdout so a caller
     // reads `.status` instead of parsing a CLI message.
@@ -258,9 +272,8 @@ if (group === 'release' && sub === 'view') {
       writeState(state);
       die('gh: Server Error (HTTP 502)');
     }
-    // A draft seeded with publishesAfterLookups stands for a release another
-    // job is about to publish: it stays a draft for that many lookups, then
-    // is public.
+    // A draft seeded with publishesAfterLookups stays a draft for that many
+    // reads before the fixture models manual publication.
     if (release?.draft && release.publishesAfterLookups !== undefined) {
       if (release.publishesAfterLookups > 0) release.publishesAfterLookups--;
       else {

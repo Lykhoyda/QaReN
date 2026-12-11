@@ -68,13 +68,12 @@ jobs:
       # advertises a plugin version must already have that version's exact
       # runner bytes public. The verified draft is published manually before
       # the Version Packages PR may merge.
-      # Offline unless the version or root manifest differs from the base.
+      # Other runs stay offline if the version and trust root match the base.
       # The Version Packages pull request's own run starts when release.yml
       # pushes the release head, before that head's release is public. Only
-      # that run (this repository's changeset-release/main into main, compared
-      # in the shell because the comparison must be exact) gets a polling
-      # budget of 30 minutes to ask again instead of failing early. Every other
-      # run fails at once on an unpublished release.
+      # that run (this repository's changeset-release/main into main) checks
+      # the tag against the PR head, not the synthetic checkout, and waits up
+      # to 30 minutes for publication. Other runs fail on unpublished bytes.
       - name: Published runner assets match the trust root
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -84,10 +83,15 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           HEAD_REF: ${{ github.head_ref }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           if [ "$EVENT_NAME" = pull_request ] && [ "$BASE_REF" = main ] \
             && [ "$HEAD_REF" = changeset-release/main ] && [ "$HEAD_REPO" = "$GH_REPO" ]; then
-            export PUBLICATION_WAIT_SECONDS=1800
+            if ! [[ "$PR_HEAD" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::Version Packages PR event has no full head SHA" >&2
+              exit 1
+            fi
+            export PUBLICATION_WAIT_SECONDS=1800 VERSION_PR_HEAD="$PR_HEAD"
           fi
           echo "publication polling budget: ${PUBLICATION_WAIT_SECONDS:-0}s"
           bash scripts/check-public-runner-assets.sh

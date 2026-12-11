@@ -31,10 +31,17 @@ name: Release
 #   stage     -> draft release vV targeting H, attach the retained bytes and
 #                manifest, then read every byte back
 #
-# Publication and both merges are manual. Publish the verified draft before
-# merging the Version Packages PR: its required CI checks the public bytes.
-# Merge that exact head with a merge commit, then open a main -> develop sync
-# PR and merge it separately with a merge commit after its checks pass.
+# The release owner verifies the open Version Packages PR and complete draft
+# before requesting manual publication. If an upload stops partway through,
+# hold publication. The release owner checks the draft target and existing
+# assets against the exact Version PR head's trust root, then attaches only
+# missing assets from the original run's retained handoff. Verify all bytes
+# again before requesting publication; leave a wrong target or divergent
+# asset untouched and stop the release.
+# Once published, the release owner gets Version Packages CI green on that
+# head before requesting its merge. After that merge, the release owner opens
+# or reuses the main -> develop sync PR and checks its CI before requesting
+# separate merge approval. Both manual merges use merge commits.
 # Do not rerun historical Release runs: they use the original workflow and may
 # publish or merge. If checks need another run, rerun CI, not Release.
 #
@@ -97,14 +104,14 @@ jobs:
       - run: corepack yarn install --immutable
 
       - id: pending
-        name: Retire armed auto-merge and detect a published candidate awaiting its merge
+        name: Retire armed auto-merge and find an outstanding release candidate
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
           echo "advertised-version=$(jq -r '.version' packages/qaren-plugin/.claude-plugin/plugin.json)" >> "$GITHUB_OUTPUT"
           PR=$(gh pr list --head changeset-release/main --base main --state open \
-            --json number,headRefOid,autoMergeRequest --jq '.[0] // empty')
+            --json number,headRefOid,autoMergeRequest,isCrossRepository --jq '[.[] | select(.isCrossRepository == false)] | first // empty')
           if [ -z "$PR" ]; then
             echo "resume=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -124,6 +131,19 @@ jobs:
           fi
           V=$(git show "$HEAD:packages/qaren-plugin/.claude-plugin/plugin.json" | jq -r '.version')
           MV=$(git show "$HEAD:runner-manifest.json" 2>/dev/null | jq -r '.version // empty' || true)
+          # A by-tag lookup can hide drafts. List all pages before allowing
+          # Changesets to regenerate the branch of an outstanding release.
+          if ! LIST=$(gh api "repos/{owner}/{repo}/releases?per_page=100" --paginate); then
+            echo "::error::could not determine whether release v$V exists — refusing to guess" >&2
+            exit 1
+          fi
+          RELEASE=$(jq -ces --arg tag "v$V" '
+            if length == 0 or any(.[]; type != "array") then error("invalid release listing")
+            else [.[][] | select(.tag_name == $tag)]
+              | if length > 1 then error("duplicate releases for the same tag") else .[0] // {} end
+            end
+          ' <<< "$LIST")
+          DRAFT=$(jq -r '.draft' <<< "$RELEASE")
           # Kept out of the workspace: changesets/action commits everything it
           # finds there, and a stray file would read as a foreign candidate path.
           PROBE=$(mktemp)
@@ -141,29 +161,23 @@ jobs:
             echo "::error::could not determine whether tag v$V exists — refusing to guess" >&2
             exit 1
           fi
-          # A by-tag lookup may not resolve drafts. Only a public candidate
-          # can skip the retained-byte preparation below.
-          if out=$(gh api "repos/{owner}/{repo}/releases/tags/v$V" 2>"$PROBE"); then
-            DRAFT=$(jq -r '.draft' <<< "$out")
-          elif [ "$(jq -r '.status // empty' <<< "$out" 2>/dev/null)" = "404" ]; then
-            DRAFT=""
-          else
-            cat "$PROBE" >&2
-            echo "$out" >&2
-            echo "::error::could not determine whether release v$V is published — refusing to guess" >&2
-            exit 1
-          fi
-          if [ "$MV" = "$V" ] && [ -n "$TAG" ] && [ "$TAG" = "$HEAD" ] && [ "$DRAFT" = false ]; then
-            echo "release v$V is already published from PR #$NUMBER head $HEAD — verifying the existing release without writes"
-            {
-              echo "resume=true"
-              echo "pr-number=$NUMBER"
-              echo "head-sha=$HEAD"
-              echo "version=$V"
-            } >> "$GITHUB_OUTPUT"
-          else
+          if [ "$DRAFT" = true ]; then
+            TARGET=$(jq -r '.target_commitish' <<< "$RELEASE")
+            if [ "$MV" != "$V" ] || [ "$TARGET" != "$HEAD" ] || { [ -n "$TAG" ] && [ "$TAG" != "$HEAD" ]; }; then
+              echo "::error::draft v$V targets $TARGET and PR #$NUMBER is at $HEAD — refusing to move Version Packages PR #$NUMBER" >&2
+              exit 1
+            fi
+          elif [ "$DRAFT" != false ] || [ "$MV" != "$V" ] || [ "$TAG" != "$HEAD" ]; then
             echo "resume=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          echo "retaining PR #$NUMBER head $HEAD for release v$V — verifying the existing release without writes"
+          {
+            echo "resume=true"
+            echo "pr-number=$NUMBER"
+            echo "head-sha=$HEAD"
+            echo "version=$V"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Create or update the Version Packages PR
         id: changesets
@@ -471,6 +485,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      pull-requests: read
     env:
       HEAD: ${{ needs.version.outputs.resume == 'true' && needs.version.outputs.head-sha || needs.finalize.outputs.head-sha }}
       VERSION: ${{ needs.version.outputs.version }}
@@ -621,6 +636,11 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           RELEASE=$(gh release view "v$VERSION" --json isDraft,targetCommitish)
+          PR=$(gh pr view "$PR_NUMBER" --json state,headRefOid,headRefName,baseRefName,isCrossRepository)
+          if ! jq -e --arg head "$HEAD" '.state == "OPEN" and .headRefOid == $head and .headRefName == "changeset-release/main" and .baseRefName == "main" and .isCrossRepository == false' <<< "$PR" >/dev/null; then
+            echo "::error::Version Packages PR #$PR_NUMBER no longer points at the candidate $HEAD; hold publication" >&2
+            exit 1
+          fi
           case "$(jq -r '.isDraft' <<< "$RELEASE")" in
             true)
               TARGET=$(jq -r '.targetCommitish' <<< "$RELEASE")

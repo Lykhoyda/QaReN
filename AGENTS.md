@@ -206,12 +206,12 @@ Suite records and redacted logs live in `native-suites/<run-id>` under the [QaRe
   nothing releases or deploys from `develop`.
 - On a `main` push, `release.yml` stages and verifies a draft with the exact
   candidate's runner zips, Apple silicon `qaren` tarball and trust root. Follow
-  the order in the [Release workflow](.github/workflows/release.yml): publish
-  the draft manually, then merge Version Packages and the `main` → `develop`
-  sync separately. Do not rerun historical Release runs; they use the old
-  automation. `scripts/check-public-runner-assets.sh` checks the advertised
-  version's public bytes. A published release is never rebuilt, clobbered or
-  retagged.
+  the [Release workflow](.github/workflows/release.yml) handoff and partial-draft
+  recovery. Publication, the Version Packages merge and the `main` → `develop`
+  sync merge each need separate manual approval. Do not rerun historical
+  Release runs; they use the old automation. On the Version Packages PR,
+  `scripts/check-public-runner-assets.sh` checks both the exact tag commit and
+  the public bytes. A published release is never rebuilt, clobbered or retagged.
 
 ## Maintaining this file
 

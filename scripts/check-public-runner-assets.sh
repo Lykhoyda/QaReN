@@ -5,9 +5,9 @@
 # fails on a missing release or asset, a draft, or any SHA-256 / length
 # difference. Nothing here ever rebuilds, replaces or re-hashes a public byte.
 #
-# A checkout whose version AND root manifest equal its base (BASE_REF for pull
-# requests, EVENT_BEFORE for pushes) stays offline: those bytes were asserted
-# when they landed.
+# The Version Packages PR always checks its release tag against VERSION_PR_HEAD.
+# Other checkouts whose version and root manifest equal their base stay offline:
+# those bytes were asserted when they landed.
 #
 # Usage: check-public-runner-assets.sh [--repair]
 #   --repair  re-upload a MISSING runner-manifest.json asset from the trust
@@ -54,7 +54,7 @@ elif [ -n "${EVENT_BEFORE:-}" ] && [ "$EVENT_BEFORE" != "00000000000000000000000
 fi
 # Offline only when the base already carried this exact version AND root:
 # a manifest edit without a version bump must still face the public bytes.
-if [ -n "$BASE" ] \
+if [ -z "${VERSION_PR_HEAD:-}" ] && [ -n "$BASE" ] \
    && [ "$(git -C "$ROOT" show "$BASE:packages/qaren-plugin/.claude-plugin/plugin.json" 2>/dev/null | jq -r '.version')" = "$V" ] \
    && [ "$(git -C "$ROOT" show "$BASE:runner-manifest.json")" = "$(cat "$MANIFEST")" ]; then
   echo "the base already carried this exact v$V trust root; its public assets were asserted when it landed — staying offline"
@@ -125,6 +125,13 @@ while :; do
     sleep "$POLL_SECONDS"
   fi
 done
+
+if [ -n "${VERSION_PR_HEAD:-}" ]; then
+  TAG=$(gh api "repos/{owner}/{repo}/git/ref/tags/v$V" --jq '.object.sha') \
+    || fail "could not read public tag v$V for Version Packages PR head $VERSION_PR_HEAD"
+  [ "$TAG" = "$VERSION_PR_HEAD" ] \
+    || fail "tag v$V points at $TAG, not Version Packages PR head $VERSION_PR_HEAD"
+fi
 
 # Every asset the trust root names: both runner zips, plus the qaren tarballs
 # once the root lists them (runner-manifest-publication.mts requires them for a release).

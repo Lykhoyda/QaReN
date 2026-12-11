@@ -600,7 +600,7 @@ function createFixture(options: FixtureOptions = {}): Fixture {
   const gh = installGhStub(root, {
     releases: options.releases,
     tags: options.tags,
-    prs: options.prs,
+    prs: options.prs ?? [versionPr()],
     nextPr: 11,
     gitDir: origin,
   });
@@ -750,7 +750,7 @@ function stepNames(workflow: Workflow, jobId: string): string[] {
   return steps(workflow, jobId).flatMap((s) => (s.run !== undefined && s.name ? [s.name] : []));
 }
 
-const PENDING_STEP = 'Retire armed auto-merge and detect a published candidate awaiting its merge';
+const PENDING_STEP = 'Retire armed auto-merge and find an outstanding release candidate';
 const CANDIDATE_STEP = 'Pin the generated candidate and check its delta against main';
 
 function versionPr(overrides: Partial<GhPullRequest> = {}): GhPullRequest {
@@ -778,7 +778,7 @@ function runVersionStep(fixture: Fixture, step: string) {
 // --- version: retire auto-merge, resume a published candidate, pin P ---
 
 test('no open Version PR: nothing to resume and nothing to retire', () => {
-  const fixture = createFixture();
+  const fixture = createFixture({ prs: [] });
   try {
     const run = runVersionStep(fixture, PENDING_STEP);
     assert.ok(run.ok, run.failed?.stderr);
@@ -803,16 +803,36 @@ test('an inherited armed auto-merge is retired before the branch is touched', ()
   }
 });
 
-test('an unpublished candidate is not resumed: main advancing regenerates it', () => {
+test('a draft from another candidate holds the Version PR before Changesets can move it', () => {
   const fixture = createFixture({
     prepared: true,
-    prs: [versionPr()],
-    releases: { [TAG]: { assets: { [IOS_ZIP]: IOS_BYTES }, draft: true } },
+    releases: { [TAG]: { assets: { [IOS_ZIP]: IOS_BYTES }, draft: true, target: SHA_B } },
   });
   try {
     const run = runVersionStep(fixture, PENDING_STEP);
+    assert.equal(run.ok, false);
+    assert.match(run.failed!.stderr, /draft .* refusing to move Version Packages PR/);
+    assert.equal(run.outputs.pending?.resume, undefined);
+    assert.equal(originRef(fixture, 'refs/heads/changeset-release/main'), fixture.head);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('an outstanding draft at the exact Version PR head skips regeneration', () => {
+  const fixture = createFixture({
+    prepared: true,
+    releases: { [TAG]: { assets: { [IOS_ZIP]: IOS_BYTES }, draft: true } },
+  });
+  try {
+    seed(fixture, (state) => {
+      state.releases[TAG].target = fixture.head!;
+    });
+    const run = runVersionStep(fixture, PENDING_STEP);
     assert.ok(run.ok, run.failed?.stderr);
-    assert.equal(run.outputs.pending.resume, 'false');
+    assert.equal(run.outputs.pending.resume, 'true');
+    assert.equal(run.outputs.pending['head-sha'], fixture.head);
+    assert.equal(originRef(fixture, 'refs/heads/changeset-release/main'), fixture.head);
   } finally {
     fixture.cleanup();
   }
@@ -1340,14 +1360,22 @@ function runStage(
   { ctx = {}, env = {} }: { ctx?: Record<string, string>; env?: Record<string, string> } = {},
 ) {
   const dir = checkout(fixture, 'main');
-  handoff(dir);
+  if (ctx['needs.version.outputs.resume'] !== 'true') handoff(dir);
   return runJobSteps({
     workflow: release,
     jobId: 'stage-draft',
     cwd: dir,
-    ctx: releaseCtx(fixture, ctx),
+    ctx: releaseCtx(fixture, { 'steps.decide.outputs.action': '', ...ctx }),
     env: { ...baseEnv(fixture), ...env },
     only,
+    evaluateIf: (expression, context) =>
+      expression.split(' || ').some((comparison) => {
+        const match = /^(\S+) (==|!=) '([^']*)'$/.exec(comparison);
+        assert.ok(match, `unsupported step condition: ${comparison}`);
+        const [, variable, operator, value] = match;
+        assert.ok(variable in context, `unknown condition variable: ${variable}`);
+        return (context[variable] === value) === (operator === '==');
+      }),
   });
 }
 
@@ -1399,17 +1427,57 @@ test('restaging an existing draft reads it back without changing its assets or t
     assert.ok(runStage(fixture, STAGE_PATH).ok);
     const before = fixture.gh.state();
     const offset = ghCalls(fixture).length;
-    const run = runStage(fixture, [
-      READ_STEP,
-      HANDOFF_STEP,
-      DECIDE_STEP,
-      READBACK_STEP,
-      CONFIRM_STEP,
-    ]);
+    const run = runStage(fixture, STAGE_PATH);
     assert.ok(run.ok, run.failed?.stderr);
     assert.equal(run.outputs.decide.action, 'verify-draft');
     assert.deepEqual(fixture.gh.state().releases, before.releases);
     assert.deepEqual(fixture.gh.state().tags, before.tags);
+    const calls = ghCalls(fixture).slice(offset);
+    assert.ok(!calls.some((c) => /^release (create|upload|edit|delete)/.test(c)), calls.join('\n'));
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('draft readiness refuses a Version PR whose head moved', () => {
+  const fixture = createFixture({ prepared: true, prs: [versionPr({ headRefOid: SHA_B })] });
+  try {
+    const run = runStage(fixture, STAGE_PATH);
+    assert.equal(run.ok, false);
+    assert.equal(run.failed?.name, CONFIRM_STEP);
+    assert.match(run.failed!.stderr, /Version Packages PR .* no longer points at the candidate/);
+    assert.equal(fixture.gh.state().releases[TAG].draft, true);
+    assert.equal(fixture.gh.state().tags[TAG], undefined);
+    assert.ok(!existsSync(join(fixture.root, 'summary.md')));
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('a resumed partial draft holds publication without replacing bytes or moving the branch', () => {
+  const fixture = createFixture({ prepared: true });
+  try {
+    assert.ok(runStage(fixture, STAGE_PATH).ok);
+    rmSync(join(fixture.root, 'summary.md'));
+    seed(fixture, (state) => {
+      delete state.releases[TAG].assets[IOS_ZIP];
+    });
+    rmSync(fixture.gh.assetPath(TAG, IOS_ZIP));
+    const pending = runVersionStep(fixture, PENDING_STEP);
+    assert.ok(pending.ok, pending.failed?.stderr);
+    const offset = ghCalls(fixture).length;
+    const saved = fixture.gh.state();
+    const run = runStage(fixture, STAGE_PATH, {
+      ctx: {
+        'needs.version.outputs.resume': pending.outputs.pending.resume,
+        [HEAD_EXPR]: pending.outputs.pending['head-sha'],
+      },
+    });
+    assert.equal(run.ok, false);
+    assert.equal(run.failed?.name, READBACK_STEP);
+    assert.deepEqual(fixture.gh.state().releases, saved.releases);
+    assert.equal(originRef(fixture, 'refs/heads/changeset-release/main'), fixture.head);
+    assert.ok(!existsSync(join(fixture.root, 'summary.md')));
     const calls = ghCalls(fixture).slice(offset);
     assert.ok(!calls.some((c) => /^release (create|upload|edit|delete)/.test(c)), calls.join('\n'));
   } finally {
@@ -1749,6 +1817,7 @@ function runCi(
       'github.event_name': 'push',
       'github.head_ref': '',
       'github.event.pull_request.head.repo.full_name': '',
+      'github.event.pull_request.head.sha': fixture.head ?? '',
       ...ctx,
     },
     env: { ...baseEnv(fixture), ...env },
@@ -1780,6 +1849,27 @@ const VERSION_PR_RUN = {
   'github.head_ref': 'changeset-release/main',
   'github.event.pull_request.head.repo.full_name': REPO,
 };
+
+test('Version PR CI refuses the wrong tag commit even with byte-identical assets', () => {
+  const fixture = publishedFixture();
+  try {
+    const dir = checkout(fixture, fixture.head!);
+    git(dir, 'commit', '--quiet', '--allow-empty', '-m', 'synthetic pull request checkout');
+    seed(fixture, (state) => {
+      state.tags[TAG] = fixture.base;
+    });
+    const wrong = runCi(fixture, dir, VERSION_PR_RUN);
+    assert.equal(wrong.ok, false);
+    assert.match(wrong.failed!.stderr, /tag .* not Version Packages PR head/);
+    seed(fixture, (state) => {
+      state.tags[TAG] = fixture.head!;
+    });
+    const correct = runCi(fixture, dir, VERSION_PR_RUN);
+    assert.ok(correct.ok, correct.failed?.stderr);
+  } finally {
+    fixture.cleanup();
+  }
+});
 
 test('the Version PR run asks again until its release is published instead of failing early, then asserts the public bytes', () => {
   for (const listsDraft of [false, true]) {
@@ -1884,6 +1974,10 @@ test('an unreadable release lookup is asked again inside the budget; when it is 
     fakeClock(recovered);
     const run = runCi(recovered, checkout(recovered, recovered.head!), VERSION_PR_RUN);
     assert.ok(run.ok, run.failed?.stderr);
+    assert.match(
+      stepStdout(run, CI_STEP),
+      /public runner assets for v0\.76\.7 match the trust root/,
+    );
     assert.equal(
       releaseLookups(recovered),
       3,
@@ -3007,7 +3101,11 @@ test('end to end: the workflow leaves a draft, and Version PR CI requires its ex
     assert.equal(fixture.gh.state().tags[TAG], undefined);
     trace(`verified draft   ${TAG} -> ${head.slice(0, 12)}; no tag or publication`);
 
-    const onDraft = runCi(fixture, checkout(fixture, head), { 'github.base_ref': 'main' });
+    const versionEvent = { ...VERSION_PR_RUN, 'github.event.pull_request.head.sha': head };
+    fakeClock(fixture);
+    const onDraft = runCi(fixture, checkout(fixture, head), versionEvent, {
+      PUBLICATION_POLL_SECONDS: '1800',
+    });
     assert.equal(onDraft.ok, false);
     assert.match(onDraft.failed!.stderr, /is not published/);
     trace('CI on draft      refused unpublished assets');
@@ -3016,7 +3114,7 @@ test('end to end: the workflow leaves a draft, and Version PR CI requires its ex
       state.releases[TAG].draft = false;
       state.tags[TAG] = head;
     });
-    const ciRun = runCi(fixture, checkout(fixture, head), { 'github.base_ref': 'main' });
+    const ciRun = runCi(fixture, checkout(fixture, head), versionEvent);
     assert.ok(ciRun.ok, ciRun.failed?.stderr);
     trace(
       `CI after manual publish fixture  ${stepStdout(ciRun, CI_STEP).trim().split('\n').pop()}`,
