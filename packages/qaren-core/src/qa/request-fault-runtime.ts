@@ -66,7 +66,8 @@ const INSTALL = `function (owner) {
   // request waits: fetch and XMLHttpRequest.send read them at the call, so the hold copies them then.
   var INIT_FIELDS = ['method', 'headers', 'body', 'signal', 'mode', 'credentials', 'cache', 'redirect',
     'referrer', 'referrerPolicy', 'integrity', 'keepalive', 'priority', 'duplex', 'window'];
-  function copyBody(body) {
+  // native: the body goes to React Native's own send, which reads each file part as FormData.getParts does.
+  function copyBody(body, native) {
     if (!body || typeof body !== 'object') return body;
     var AB = G.ArrayBuffer;
     if (AB && body instanceof AB) return body.slice(0);
@@ -78,22 +79,33 @@ const INSTALL = `function (owner) {
     // React Native's FormData keeps its entries in _parts; a file entry is a plain { uri, name, type } object.
     if (G.FormData && body instanceof G.FormData && Array.isArray(body._parts)) {
       var form = new G.FormData();
-      for (var i = 0; i < body._parts.length; i++) form.append(body._parts[i][0], copyPart(body._parts[i][1]));
+      for (var i = 0; i < body._parts.length; i++) form.append(body._parts[i][0], copyPart(body._parts[i][1], native));
       return form;
     }
     return body;
   }
-  function copyPart(value) {
+  function copyPart(value, native) {
     if (!value || typeof value !== 'object' || (G.Blob && value instanceof G.Blob)) return value;
     if (Array.isArray(value)) return value.slice();
     var part = {};
+    // React Native names the file part from name and type read by name, even when they are not own fields.
+    // Its getParts reads them before it spreads the part, so a getter there can change what the spread reads;
+    // the part's file name and type are the ones those first reads returned.
+    var first = native ? { name: value.name, type: value.type } : null;
     var keys = Object.keys(value);
     for (var i = 0; i < keys.length; i++) part[keys[i]] = value[keys[i]];
-    // React Native names the file part from name and type read by name, even when they are not own fields.
     // The part may have a field of its own named hasOwnProperty, as any file entry may.
     var own = Object.prototype.hasOwnProperty;
-    if (!own.call(part, 'name')) { var name = value.name; if (name !== undefined) part.name = name; }
-    if (!own.call(part, 'type')) { var type = value.type; if (type !== undefined) part.type = type; }
+    if (first) {
+      // A name or type the spread did not copy stays out of the spread React Native makes of the copy.
+      for (var field in first) {
+        if (own.call(part, field)) part[field] = first[field];
+        else if (first[field] !== undefined) Object.defineProperty(part, field, { value: first[field], writable: true, configurable: true });
+      }
+    } else {
+      if (!own.call(part, 'name')) { var name = value.name; if (name !== undefined) part.name = name; }
+      if (!own.call(part, 'type')) { var type = value.type; if (type !== undefined) part.type = type; }
+    }
     // React Native sends a part with headers of its own in place of the part's, so a part's headers that
     // cannot be copied are kept as they are rather than failing a call React Native would send.
     if (part.headers && typeof part.headers === 'object') { try { part.headers = copyHeaders(part.headers); } catch (e) {} }
@@ -117,8 +129,7 @@ const INSTALL = `function (owner) {
     catch (e) { Object.defineProperty(out, key, { enumerable: true, configurable: true, get: function () { throw e; } }); }
   }
   // The options a held fetch sends: the fields the match read as it read them, the rest read now, once.
-  // React Native's fetch reads the headers and the body's parts as it sends, so an error reading them now is
-  // the error the call would end with, never one to retry when the hold ends.
+  // heldCall then reads the header and body objects among them as React Native's fetch reads them.
   function heldOptions(init, read) {
     if (!init || typeof init !== 'object') return init;
     var options = {};
@@ -128,8 +139,6 @@ const INSTALL = `function (owner) {
       if (Object.prototype.hasOwnProperty.call(read, field)) { if (read[field] !== undefined) options[field] = read[field]; }
       else keep(options, init, field);
     }
-    if (options.headers !== undefined) options.headers = typeof G.Headers === 'function' ? new G.Headers(options.headers) : copyHeaders(options.headers);
-    if (options.body !== undefined) options.body = copyBody(options.body);
     return options;
   }
   // The options a shaped failure makes its Request from. The app's fetch reads each option once: the method and
@@ -283,26 +292,44 @@ const INSTALL = `function (owner) {
     var P = G.performance;
     return P && typeof P.now === 'function' ? P.now() : Date.now();
   }
-  // A held Request is made at the call from the Request and the options, as React Native's fetch makes it, so
-  // it carries the headers and method of that moment, and takes the Request's body only when the options give
-  // none, leaving the app's Request used up exactly when React Native's fetch would.
-  // The body is copied, since React Native's Request shares the body object it was given. Any other object, such
-  // as a URL, is sent as the URL text the match read.
-  // A Request React Native's fetch refuses to make, such as one already used up, throws here: that is the app's
-  // own error, and the call is not held. React Native's Request is known by what it is, never by its clone,
-  // which its fetch never reads. An error reading the body's parts is the error its send would end with; only a
-  // copy that read them but cannot be made into a Request leaves the Request made from the original.
-  function heldRequest(input, options, url) {
-    if (!input || typeof input !== 'object') return input;
-    if (typeof G.Request === 'function' && input instanceof G.Request) {
-      var taken = new G.Request(input, options && typeof options === 'object' ? options : undefined);
-      var body = taken._bodyInit;
-      if (!body || typeof body !== 'object') return taken;
-      var copy = copyBody(body);
-      try { return new G.Request(taken, { body: copy }); } catch (e) { return taken; }
+  // A held React Native fetch: what React Native's fetch reads at the call, read once each and in its order, so a
+  // read that fails ends the call with the error the call would end with, and the hold sends what was read.
+  // 1. The Request, made from the call as fetch makes it: a used Request, a header value it cannot read or a body
+  //    on a GET is refused here as fetch refuses it. A Request given as input is used up as fetch uses it up;
+  //    React Native's Request is known by what it is, never by its clone, which its fetch never reads.
+  // 2. A header object of the app's own, read again by name as fetch reads it to set each header on the request,
+  //    so the hold sends those values under those names, never as combined by a Headers object.
+  // 3. The body's parts, read as the request's send reads them. Only a copy that cannot be made into a Request
+  //    leaves the Request made from the original.
+  // Any other object, such as a URL, is sent as the URL text the match read.
+  function heldCall(input, options, url) {
+    var opts = options && typeof options === 'object' ? options : undefined;
+    var native = typeof G.Request === 'function';
+    var request = native && !!input && typeof input === 'object' && input instanceof G.Request;
+    var made = native ? new G.Request(request ? input : typeof input === 'string' ? input : url, opts) : null;
+    var held = request ? made : !input || typeof input !== 'object' ? input : typeof input.clone !== 'function' ? url : null;
+    if (held === null) { try { held = input.clone(); } catch (e) { held = input; } }
+    // fetch checks the abort after making the Request; the caller ends an aborted call before anything else.
+    if (made && made.signal && made.signal.aborted) return [held, opts];
+    var headers = opts && opts.headers;
+    if (opts && typeof headers === 'object' && !(typeof G.Headers === 'function' && headers instanceof G.Headers)) {
+      var names = Object.getOwnPropertyNames(headers);
+      var raw = {};
+      for (var i = 0; i < names.length; i++) {
+        var value = headers[names[i]];
+        Object.defineProperty(raw, names[i], { value: typeof value === 'string' ? value : String(value), enumerable: true, writable: true, configurable: true });
+      }
+      opts.headers = raw;
     }
-    if (typeof input.clone !== 'function') return url;
-    try { return input.clone(); } catch (e) { return input; }
+    if (request) {
+      var body = made._bodyInit;
+      if (body && typeof body === 'object') {
+        var copy = copyBody(body, true);
+        if (opts && opts.body === body) opts.body = copy;
+        try { held = new G.Request(made, { body: copy }); } catch (e) {}
+      }
+    } else if (opts && opts.body !== undefined) opts.body = copyBody(opts.body, true);
+    return [held, opts];
   }
   function counts() {
     var out = [];
@@ -453,11 +480,8 @@ const INSTALL = `function (owner) {
             if (own) held = expoHeld(resolved, url);
             else if (!expo) {
               try {
-                if (made) held = [heldRequest(made, undefined, url)];
-                else {
-                  var options = heldOptions(init, read);
-                  held = [heldRequest(input, options, url), options];
-                }
+                if (made) held = [heldCall(made, undefined, url)[0]];
+                else held = heldCall(input, heldOptions(init, read), url);
               } catch (e) { return new Promise(function (resolve, reject) { reject(e); }); }
             } else {
               held = wrapperHeld(input, init, args, resolved, url);
@@ -604,7 +628,7 @@ const INSTALL = `function (owner) {
         if (rule.action.kind === 'delay' && ready && !held && current()) {
           held = [];
           try {
-            for (var i = 0; i < args.length; i++) held.push(i === 0 ? copyBody(args[0]) : args[i]);
+            for (var i = 0; i < args.length; i++) held.push(i === 0 ? copyBody(args[0], true) : args[i]);
           } catch (e) {
             if (current()) xhr._sent = false;
             throw e;
