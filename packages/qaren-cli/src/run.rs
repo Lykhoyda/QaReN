@@ -1776,17 +1776,10 @@ fn run_inner(
             ctx.notes
                 .push(("media_withheld".to_string(), entry.receipt_note()));
         }
-        // After a lapse a rule's total is exact but says nothing about its URL text: a matching request
-        // went out unshaped in the gap, so the unmatched advice would point at the wrong cause.
-        let lapsed = matches!(
-            &outcome.verdict,
-            Verdict::Refused { code, .. } if code == "REQUEST_FAULT_LAPSED"
-        );
         if let Some(hint) = outcome
             .ledger
             .request_faults
             .as_ref()
-            .filter(|_| !lapsed)
             .and_then(request_fault_hint)
         {
             hints.push(hint);
@@ -4775,10 +4768,12 @@ const KEYBOARD_REFUSAL: &str =
 const KEYBOARD_HIDE_IOS_REFUSAL: &str =
     "Hide the keyboard is not available on iOS; nothing was sent.";
 
-// A rule that shaped nothing usually names text the app's request URL does not contain.
+// A rule that shaped nothing usually names text the app's request URL does not contain. After the app's lease
+// ran out, whatever verdict the run keeps, a total of 0 says nothing about the URL text: a matching request may
+// have gone out unshaped in the gap, so this advice would point at the wrong cause.
 fn request_fault_hint(summary: &core::RequestFaultSummary) -> Option<crate::receipt::Hint> {
     let lines = summary.unmatched_lines();
-    if lines.is_empty() {
+    if lines.is_empty() || summary.lease_expired {
         return None;
     }
     let lines: Vec<String> = lines.iter().map(u64::to_string).collect();

@@ -987,10 +987,11 @@ its own within 8 seconds. When a renewal, a later fault step or the walk's last
 read finds those 8 seconds ran out while a rule could still shape a request,
 the walk stops with `REQUEST_FAULT_LAPSED` (exit 4), and the same refusal
 replaces a pass or fail verdict, or a fault step's `REQUEST_FAULT_UNAVAILABLE`,
-since any request made in that gap went out without its fault. The app shapes
-nothing more after the lapse, and the rules' totals stay exact. Because a save
-made in the gap may have reached the server, check the app's data before
-running the plan again. If the app's JavaScript
+since any request the app made in that gap went out without its fault. The app
+shapes nothing more after the lapse, so each total the app confirmed then stays
+exact, even when a later read gets no answer; a total already unknown after an
+earlier restart stays unknown. Because a save made in the gap may have reached
+the server, check the app's data before running the plan again. If the app's JavaScript
 restarts during the walk, QaReN sets unspent `every` rules again. A restart
 while a `next` rule is unspent stops the walk with `REQUEST_FAULT_COUNT_UNKNOWN` (exit 4), since a
 request may have used the rule just before the restart; QaReN does not guess
@@ -1022,9 +1023,10 @@ includes an `every` rule set again after a restart or missing from the last
 read; such a rule never stops the walk. When a `next` rule's count is unknown,
 the run's `core.log` says whether a read during the walk or the final read found
 it, and the same for a lapse. Both refusals are the receipt's `failure.code`.
-After a lapse a rule keeps its exact total, which counts only the requests
-shaped before the gap; one that shaped nothing then adds no hint, since a
-matching request may have gone out in the gap. Otherwise a rule that shaped
+After a lapse, the `request faults:` line says the app stopped applying the
+rules, and a confirmed total counts only the requests shaped before the gap.
+No rule then adds the unmatched hint, whatever refusal the run ends with, since
+a matching request may have gone out in the gap. Otherwise a rule that shaped
 nothing adds the `REQUEST_FAULT_UNMATCHED` hint, which names the URL text, the
 request's timing and an earlier matching rule as the possible causes.
 

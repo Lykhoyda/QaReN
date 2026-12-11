@@ -345,6 +345,10 @@ pub struct RequestFaultSummary {
     // Times the rules were set again after the app's JavaScript restarted during the walk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rearmed: Option<u32>,
+    // The app's lease ran out while a rule could still shape a request, so a total of 0 does not show that the
+    // rule's URL text matched nothing: a matching request may have gone out unshaped.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lease_expired: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -467,6 +471,7 @@ impl RequestFaultSummary {
             rules,
             cleanup: RequestFaultCleanup::Lapsed,
             rearmed: None,
+            lease_expired: false,
         })
     }
 }
@@ -489,7 +494,12 @@ impl RequestFaultSummary {
             ),
             _ => String::new(),
         };
-        format!("{}; {cleanup}{rearmed}", rules.join("; "))
+        let expired = if self.lease_expired {
+            "; the app stopped applying the rules after 8 s without renewal"
+        } else {
+            ""
+        };
+        format!("{}; {cleanup}{rearmed}{expired}", rules.join("; "))
     }
 
     pub fn unmatched_lines(&self) -> Vec<u64> {

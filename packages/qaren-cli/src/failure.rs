@@ -927,7 +927,7 @@ impl Failure {
             "REQUEST_FAULT_COUNT_UNKNOWN" =>
                 "re-run the plan and keep the app from reloading during the walk (saving its source or reloading Metro restarts its JavaScript) and its debugger connection open until the walk ends; QaReN stops rather than guess how many requests a next request fault rule shaped",
             "REQUEST_FAULT_LAPSED" =>
-                "QaReN could not renew its request fault rules for over 8 seconds, so a request the app made then went out without its fault and may have taken effect (a save may have been stored); check the app's data for such a change before you re-run, then re-run with the app in the foreground, Metro running and its debugger connection steady until the walk ends",
+                "QaReN could not renew its request fault rules for over 8 seconds, so any request the app made then went out without its fault and may have taken effect (a save may have been stored); check the app's data for such a change before you re-run, then re-run with the app in the foreground, Metro running and its debugger connection steady until the walk ends",
             "DEV_MENU_HIDE_UNVERIFIED_READ_FAILED" | "DEV_MENU_HIDE_UNVERIFIED_EVALUATE_TIMEOUT" =>
                 "re-run once without --fresh-install or --restart-device; if build work is active, wait for it to finish first",
             "DEV_MENU_HIDE_UNVERIFIED_NOT_HIDDEN" | "DEV_MENU_HIDE_UNVERIFIED_EVALUATE_FAILED" =>
