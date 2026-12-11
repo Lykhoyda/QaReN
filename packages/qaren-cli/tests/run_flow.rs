@@ -1039,6 +1039,57 @@ fn a_relaunch_from_a_source_without_an_app_record_counts_as_private_history() {
     assert!(record.app_process.as_ref().unwrap().private_history);
 }
 
+// A recording cannot mask private text the source run learned, so a check inheriting it records nothing.
+#[test]
+fn a_check_inheriting_private_history_records_no_video() {
+    let (repo, _app, mut req, _artifact) = seeded_continue_check(true);
+    req.record = true;
+    let mut source = RunRecord::load(&req.runs_root, "check-source").unwrap();
+    source.app_process = None;
+    source.save(&req.runs_root).unwrap();
+    let mut mock = MockRunner::new();
+    script_continue_until_decision(&mut mock, &repo);
+    script_check_inventory(&mut mock);
+    mock.expect_run("simctl install", CmdOutput::success(""));
+    mock.expect_run("ps", CmdOutput::success(LSTART));
+    mock.expect_run("ps", CmdOutput::success("S"));
+    mock.expect_run("lsof", CmdOutput::success("6001"));
+    mock.expect_run("ps", CmdOutput::success("6000"));
+    common::script_metro_bind_ready(&mut mock);
+    mock.expect_run("qaren-request-probe", CmdOutput::success(""));
+    mock.expect_run("expo-platform", CmdOutput::success(""));
+    mock.expect_run("expo-platform", CmdOutput::success(""));
+    script_check_inventory(&mut mock);
+    common::script_devmenu_defaults(&mut mock, CmdOutput::success(""));
+    common::script_ios_launch(&mut mock);
+    script_ready_recheck(&mut mock, common::IOS_NATIVE_FILES);
+    script_drift_status(&mut mock);
+    script_host_probe(&mut mock, UDID, hosts_absent());
+    mock.expect_spawn_piped("walk.js", 9000, &pass_stdout(), Some(0));
+    script_core_identity(&mut mock);
+    script_teardown(&mut mock);
+
+    let (receipt, events) = run_with_events(&mut mock, &req);
+
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    assert_eq!(mock.remaining(), 0, "{:?}", labels(&mock));
+    assert!(!labels(&mock).iter().any(|l| l.contains("record")), "{:?}", labels(&mock));
+    assert_eq!(recording_stages(&events), ["skipped"]);
+    assert_eq!(
+        receipt.outcomes["video"],
+        "unavailable(inherited private history withholds recording)"
+    );
+    assert_eq!(
+        receipt.outcomes["video_next_step"],
+        "A check continuing from a run that typed or saw private text records no video. Record the journey in one check, without --continue-from."
+    );
+    assert!(RunRecord::load(&req.runs_root, &run_id())
+        .unwrap()
+        .app_process
+        .unwrap()
+        .private_history);
+}
+
 #[test]
 fn a_fresh_clone_reuses_another_clones_build_and_never_overwrites_the_store() {
     use qaren::buildplan::{self, BuildDecision, STORE_RECORD};
