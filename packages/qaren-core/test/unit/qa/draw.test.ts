@@ -517,22 +517,56 @@ test('a prompt moving into the ink picture after the last stroke makes the pictu
   assert.equal(result.kind === 'refuse' && result.sent, 8);
 });
 
-test('a prompt moving into the ink picture while it is taken makes the pictures no proof', async () => {
-  const moved = prompt({ rect: { ...PROMPT, y: 420 } });
-  let shot = false;
-  const f = fake(() => (shot ? capture([pad(), moved, continueButton]) : signatureScreen()));
+// The screen reads `before` until the first proof picture, the one after the baseline, is taken,
+// and `after` from then on; both proof pictures show ink.
+function changesDuringPictures(before: Screen, after: Screen): Fake {
+  let taken = false;
+  const f = fake(() => (taken ? after : before));
   const pictures = ink();
   let shots = 0;
   f.port.pixels = async () => {
-    // The baseline is the first picture; the prompt moves in during the first proof picture,
-    // after the read that followed the last stroke.
-    if (shots === 1) shot = true;
+    if (shots === 1) taken = true;
     return pictures[Math.min(shots++, pictures.length - 1)]!;
   };
+  return f;
+}
+
+test('a prompt moving into the ink picture while it is taken makes the pictures no proof', async () => {
+  const moved = prompt({ rect: { ...PROMPT, y: 420 } });
+  const f = changesDuringPictures(signatureScreen(), capture([pad(), moved, continueButton]));
   const result = await runDrawLine(f.port);
   assert.equal(result.kind === 'refuse' && result.code, 'DRAW_PROOF_UNAVAILABLE');
   assert.equal(result.kind === 'refuse' && result.subreason, 'contents-moved');
   assert.equal(result.kind === 'refuse' && result.sent, 8);
+});
+
+test('a scroll view clipping a still-bound pad while its ink pictures are taken is no proof', async () => {
+  // The child-free pad's centre (y=110) stays inside the shrunk scroll view (y 20 to 130), so it
+  // still binds, but the background below y=130 now fills part of the ink picture.
+  const inScroll = (height: number) =>
+    capture([
+      { type: 'ScrollView', rect: { x: 0, y: 20, width: 402, height }, depth: 2, parentIndex: 1 },
+      node(
+        { x: 101, y: -140, width: 200, height: 500 },
+        { label: 'Sign here', depth: 3, parentIndex: 2 },
+      ),
+    ]);
+  const f = changesDuringPictures(inScroll(150), inScroll(110));
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind === 'refuse' && result.code, 'DRAW_SURFACE_CHANGED');
+  assert.equal(result.kind === 'refuse' && result.subreason, 'surface-moved');
+  assert.equal(f.sent.length, 8);
+});
+
+test('a Clear button the pad shows while its ink pictures are taken passes', async () => {
+  const clear = node(
+    { x: 300, y: 345, width: 70, height: 40 },
+    { type: 'Button', label: 'Clear', depth: 3 },
+  );
+  const f = changesDuringPictures(signatureScreen(), signatureScreen([clear]));
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind, 'pass', JSON.stringify(result.kind === 'refuse' && result.code));
+  assert.equal(result.kind === 'pass' && result.sent, 8);
 });
 
 test('a Clear button appearing in the pad after the first ink stops sending and passes', async () => {

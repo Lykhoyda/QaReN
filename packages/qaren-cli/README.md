@@ -1036,8 +1036,10 @@ its own scroll view, reported hidden by Android, or of no size does not.
 Elements carrying the area's quote that are not the area's own children, such
 as a prompt drawn over it or a heading elsewhere, are never its contents,
 wherever they move. A prompt or hint that moves or comes into view inside the
-pictured part before the first stroke is pictured again; after the strokes,
-including while the pictures are taken, it leaves the pictures no proof. An all-black picture counts as one the screen
+pictured part before the first stroke is pictured again; after the strokes it
+leaves the pictures no proof when the read after the strokes or the read after
+the pictures shows it there. One that comes and goes between those reads is
+not seen. An all-black picture counts as one the screen
 withheld, as Android does for a secure window, so pictures never prove ink on
 an area that is fully black before the strokes: unless its native contents
 changed, its line refuses `DRAW_PROOF_UNAVAILABLE`. Its row says
