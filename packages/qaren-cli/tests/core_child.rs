@@ -5080,8 +5080,8 @@ fn armed_rules_without_a_settled_count_are_reported_as_lapsed_with_unknown_count
     );
     assert_eq!(
         faults.summary_line(),
-        "line 2: an unknown number of POST requests failed with 503; the app was not reached at the end; \
-         its rules stop on their own within 8 s"
+        "line 2: an unknown number of POST requests failed with 503; the end got no answer it could trust; \
+         any rules still in the app stop on their own within 8 s"
     );
 
     let mut result: serde_json::Value = serde_json::from_str(&pass_ledger(&[fault])).unwrap();

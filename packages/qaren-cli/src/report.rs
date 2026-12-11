@@ -1560,7 +1560,7 @@ mod tests {
         }))
         .unwrap();
         let line = "line 3: 2 of 2 requests failed with a network error; line 5: 1 PUT request delayed by 1500 ms; \
-                    the app was not reached at the end; its rules stop on their own within 8 s";
+                    the end got no answer it could trust; any rules still in the app stop on their own within 8 s";
         assert_eq!(
             summarize(&ledger).request_faults.unwrap().summary_line(),
             line
