@@ -299,6 +299,23 @@ function appRuntime() {
         xhr.send(request._bodyInit);
       });
     }
+    fetch.polyfill = true;
+    // Expo's fetch: it reads a Request's fields and body without making a Request, so it never uses one up.
+    function expoFetch(input, init) {
+      return new Promise(function (resolve, reject) {
+        var request = input instanceof Request ? input : null;
+        var options = init || {};
+        var body = options.body != null ? options.body : request ? request._bodyInit : null;
+        var signal = options.signal || (request && request.signal);
+        if (signal && signal.aborted) return reject(new Error('Aborted'));
+        var xhr = new XMLHttpRequest();
+        xhr.onload = function () { resolve(new AppResponse(xhr.responseText, { status: xhr.status })); };
+        xhr.onerror = function () { reject(new TypeError('Network request failed')); };
+        xhr.open(options.method || (request && request.method) || 'GET', request ? request.url : String(input));
+        xhr.send(body);
+      });
+    }
+    globalThis.__expoFetch = expoFetch;
     globalThis.XMLHttpRequest = XMLHttpRequest;
     globalThis.Response = Response;
     globalThis.FormData = FormData;
@@ -459,6 +476,59 @@ test('a shaped fetch failure uses up its Request, so a retry with the same Reque
     { key: 'a:1', matched: 1, remaining: 0 },
     { key: 'a:2', matched: 1, remaining: 0 },
   ]);
+});
+
+test('on a fetch that never uses up a Request, such as Expo’s, a shaped failure leaves the Request unused', async () => {
+  const app = appRuntime();
+  app.run('globalThis.fetch = __expoFetch');
+  arm(
+    app,
+    rule('a:1', {
+      scope: 'next',
+      count: 2,
+      method: 'POST',
+      match: '/save',
+      action: { kind: 'status', status: 503 },
+    }),
+    rule('a:2', { scope: 'next', match: '/sync', action: { kind: 'network-error' } }),
+  );
+  const outcome = (expression: string) =>
+    (app.run(expression) as Promise<{ status: number }>).then(
+      (response) => `status ${response.status}`,
+      (error: Error) => `${error.name}: ${error.message}`,
+    );
+  app.run(`globalThis.save = new Request('https://api.example/save', { method: 'POST', body: 'write' });
+    globalThis.sync = new Request('https://api.example/sync', { method: 'POST', body: 'write' });`);
+  assert.equal(await outcome('fetch(save)'), 'status 503');
+  assert.equal(await outcome('fetch(save)'), 'status 503');
+  assert.equal(app.run('save.bodyUsed'), false);
+  assert.equal(await outcome('fetch(sync)'), 'TypeError: Network request failed');
+  assert.equal(app.run('sync.bodyUsed'), false);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+  assert.equal(await outcome('fetch(save)'), 'status 200');
+  assert.equal(await outcome('fetch(sync)'), 'status 200');
+  assert.deepEqual(app.bodies, ['write', 'write']);
+});
+
+test('on a fetch that never uses up a Request, a delayed Request stays unused and is sent with its body', async () => {
+  const app = appRuntime();
+  app.run('globalThis.fetch = __expoFetch');
+  arm(
+    app,
+    rule('a:1', {
+      scope: 'next',
+      method: 'POST',
+      match: '/save',
+      action: { kind: 'delay', ms: 1 },
+    }),
+  );
+  app.run(`globalThis.save = new Request('https://api.example/save', { method: 'POST', body: 'write' });
+    globalThis.__held = fetch(save);`);
+  assert.equal(app.run('save.bodyUsed'), false);
+  assert.equal((await (app.run('globalThis.__held') as Promise<{ status: number }>)).status, 200);
+  assert.equal((await (app.run('fetch(save)') as Promise<{ status: number }>)).status, 200);
+  assert.equal(app.run('save.bodyUsed'), false);
+  assert.deepEqual(app.bodies, ['write', 'write']);
 });
 
 test('a fetch the app’s own fetch refuses at the call is refused the same way and spends no rule', async () => {

@@ -147,13 +147,14 @@ const INSTALL = `function (owner) {
   }
   // A held Request is made at the call from the Request and the options, as fetch makes it, so it carries
   // the headers and method of that moment, and takes the Request's body only when the options give none,
-  // leaving the app's Request used up exactly when fetch would. The body is copied, since React Native's
-  // Request shares the body object it was given.
-  function heldRequest(input, options) {
+  // leaving the app's Request used up exactly when React Native's fetch would. A fetch that leaves a
+  // Request unused, such as Expo's, gets the held request made from a clone. The body is copied, since
+  // React Native's Request shares the body object it was given.
+  function heldRequest(input, options, usesUp) {
     if (!input || typeof input !== 'object' || typeof input.clone !== 'function') return input;
     try {
       if (typeof G.Request !== 'function' || !(input instanceof G.Request)) return input.clone();
-      var taken = new G.Request(input, options && typeof options === 'object' ? options : undefined);
+      var taken = new G.Request(usesUp ? input : input.clone(), options && typeof options === 'object' ? options : undefined);
       var body = taken._bodyInit;
       return body && typeof body === 'object' ? new G.Request(taken, { body: copyBody(body) }) : taken;
     } catch (e) { return input; }
@@ -181,6 +182,11 @@ const INSTALL = `function (owner) {
   function wrapFetch() {
     var inner = G.fetch;
     if (typeof inner !== 'function' || inner === S.wrap.fetch) return;
+    // React Native's own fetch, marked as the polyfill it is, makes a Request at every call, which uses up a
+    // Request given to it. Expo's fetch, and any fetch that is not known to be React Native's, may send the
+    // same Request again however often it is given, so a shaped request leaves the app's Request as it was.
+    var usesUp = false;
+    try { usesUp = inner.polyfill === true; } catch (e) {}
     var wrapper = function (input, init) {
       var self = this;
       var args = arguments;
@@ -206,17 +212,17 @@ const INSTALL = `function (owner) {
       var rule = pick(String(method).toUpperCase(), String(url));
       if (!rule) return through(self, inner, args);
       var action = rule.action;
-      // A shaped failure still makes the Request as the app's fetch makes it at the call: that validates the
-      // call and uses up a Request's body, so a retry with the same Request fails as after a real failure.
+      // A shaped failure still makes the Request as React Native's fetch makes it at the call: that validates
+      // the call and uses up a Request's body, so a retry with the same Request fails as after a real failure.
       // A call the app's fetch refuses there is the app's own error and spends no rule.
-      if (action.kind !== 'delay' && typeof G.Request === 'function') {
+      if (action.kind !== 'delay' && usesUp && typeof G.Request === 'function') {
         try { new G.Request(input, requestOptions(init, initMethod, initSignal)); }
         catch (e) { unspend(rule); return new Promise(function (resolve, reject) { reject(e); }); }
       }
       var held = args;
       if (action.kind === 'delay') {
         var options = heldOptions(init, initMethod, initSignal);
-        held = [heldRequest(input, options), options];
+        held = [heldRequest(input, options, usesUp), options];
       }
       // Making or copying the request runs app code, such as a getter on the options, that can abort it.
       // The app's fetch rejects a request aborted by then, so it is not shaped and spends no rule.
