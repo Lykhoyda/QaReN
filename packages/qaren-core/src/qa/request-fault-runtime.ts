@@ -305,7 +305,8 @@ const INSTALL = `function (owner) {
         // The hold counts against the request's own timeout, which React Native reads at send and starts only
         // inside its own send: a request whose timeout ends first times out unsent, and one sent after the hold
         // gets only the time left. Read here, before the body copy below can run app code.
-        var limit = Number(xhr.timeout) > 0 ? Number(xhr.timeout) : 0;
+        var asked = Number(xhr.timeout);
+        var limit = asked > 0 ? asked : 0;
         var since = elapsedNow();
         // Only this request's own completion hooks can end it at its deadline without sending it; a request
         // with a timeout and without them is not held.

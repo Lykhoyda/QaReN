@@ -770,6 +770,43 @@ test('a held XMLHttpRequest times out at the deadline set when the app sent it, 
   assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
 });
 
+// A held request whose timeout getter gives the budget at send and nothing on any later read.
+function heldWithFadingTimeout(app: ReturnType<typeof appRuntime>, delay: number, timeout: number) {
+  arm(app, rule('a:1', { scope: 'next', match: '/save', action: { kind: 'delay', ms: delay } }));
+  const xhr = app.run('new XMLHttpRequest()') as Record<string, unknown> & AppXhr;
+  const events: string[] = [];
+  xhr.onload = () => events.push('load');
+  xhr.ontimeout = () => events.push('timeout');
+  let reads = 0;
+  Object.defineProperty(xhr, 'timeout', {
+    configurable: true,
+    get: () => (++reads === 1 ? timeout : 0),
+    set: () => {},
+  });
+  xhr.open('POST', 'https://api.example/save');
+  xhr.send();
+  return events;
+}
+
+test('a held XMLHttpRequest times out at the budget its timeout gave at send, though a later read gives none', async () => {
+  const app = appRuntime();
+  const events = heldWithFadingTimeout(app, 5_000, 100);
+  app.clock.now += 100;
+  await new Promise((resolve) => setTimeout(resolve, 160));
+  assert.deepEqual(events, ['timeout']);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+});
+
+test('a held XMLHttpRequest released after the budget its timeout gave at send is never sent, though a later read gives none', async () => {
+  const app = appRuntime();
+  const events = heldWithFadingTimeout(app, 5_000, 300);
+  app.clock.now += 350;
+  assert.equal((app.read(finishExpression('run-1')) as { state: string }).state, 'ok');
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.deepEqual(events, ['timeout']);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+});
+
 test('a held XMLHttpRequest without a timeout is held the full delay, after a slow body copy', async () => {
   const app = appRuntime();
   arm(app, rule('a:1', { scope: 'next', match: '/save', action: { kind: 'delay', ms: 60 } }));
