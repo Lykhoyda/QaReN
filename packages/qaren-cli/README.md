@@ -1053,8 +1053,9 @@ the drawing's line. A `✓ "…" is not on screen` check proves the drawing only
 when its text was on the screen the first stroke was sent against; text
 already gone then refuses `DRAW_NOT_PROVEN`. A drawing inside a saved login
 block must be proven by a later step of that block, never by the plan step
-the login replay ran for; its refusal names the block's own line, as
-`in the saved login block, line N`.
+the login replay ran for. Its refusal opens with the block's own number for
+the line that refused, as `in the saved login block, line N`; when that line
+is a later step, the reason then names the drawing's line.
 
 | Code | When | Next step |
 | --- | --- | --- |

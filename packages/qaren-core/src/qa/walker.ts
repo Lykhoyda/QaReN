@@ -897,11 +897,9 @@ export interface WalkSequence {
   // Armed by each passed top-level Tap, with its line; the next top-level Tap spends it. startedAt is set only
   // when a replay miss hands the allowance on to the re-walk of the same line, which keeps its deadline.
   tapWait?: { line: number; startedAt?: number };
-  // Authorized dispatches that reached or may have reached the app. One the runner attests sent no
-  // input, such as a stroke its front guard blocked, is not counted.
-  sends?: number;
-  // Of those, the ones a top-level plan item dispatched for its own action. A recovery's, a login
-  // replay's included, are not that line's action.
+  // Authorized dispatches a top-level plan item made for its own action that reached or may have
+  // reached the app. A recovery's, a login replay's included, are not that line's action, and one the
+  // runner attests sent no input, such as a stroke its front guard blocked, is not counted.
   stepSends?: number;
   // The top-level item being walked and its own send count when it started: a refusal on its line
   // says whether that line had already sent its own action to the app.
@@ -1932,10 +1930,9 @@ async function walkBlockScoped(
     dispatchStarted = deps.timing ? preparedAt : undefined;
     metric('mutation', observation, { edge: 'start' });
     let completed = false;
-    // Whether this dispatch's sends are already in sequence.sends, so a later throw does not count them again.
+    // Whether this dispatch's sends are already counted, so a later throw does not count them again.
     let sendsCounted = false;
     const countSends = (count: number): void => {
-      sequence.sends = (sequence.sends ?? 0) + count;
       if (owner === 'step' && opts.recover !== false)
         sequence.stepSends = (sequence.stepSends ?? 0) + count;
     };
@@ -4359,7 +4356,7 @@ async function walkBlockScoped(
       };
     if (nested.refusal) return { refuse: nested.refusal };
     if (!nested.failure && loginDraw) {
-      const message = `${LOGIN_DRAW_NOT_PROVEN}${loginDraw.line}: the block ended before a step of its own proved this unverified draw`;
+      const message = `${LOGIN_DRAW_NOT_PROVEN}${loginDraw.line}: the block ended before a step of its own proved the unverified draw on this line`;
       return { refuse: { code: 'DRAW_NOT_PROVEN', message } };
     }
     if (nested.failure)

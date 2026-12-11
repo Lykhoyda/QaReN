@@ -66,8 +66,9 @@ export const DRAW_MESSAGES = {
     'screenshots became withheld for privacy after the strokes were sent, so only the next step could prove them, and the next step is not a Tap, Fill, Wait or check',
 } as const;
 
-// Opens a DRAW_NOT_PROVEN refusal for a drawing in a saved login block, before that block's own
-// line number; the CLI matches this prefix to advise editing the login block, not the plan.
+// Opens a DRAW_NOT_PROVEN refusal for a drawing in a saved login block, before the block's own number
+// for the line that refused: the drawing's line, or the later step whose reason then names the
+// drawing's line. The CLI matches this prefix to advise editing the login block, not the plan.
 export const LOGIN_DRAW_NOT_PROVEN = 'in the saved login block, line ';
 
 export const DRAW_PASS = {
