@@ -988,8 +988,8 @@ QaReN sets unspent `every` rules again. A restart while a `next` rule is
 unspent stops the walk with `REQUEST_FAULT_COUNT_UNKNOWN` (exit 4), since a
 request may have used the rule just before the restart; QaReN does not guess
 how many requests the rule still shapes. The same refusal replaces a pass or
-fail verdict when the walk's last read of the counts finds the restart, or
-cannot reach the app twice in a row while a `next` rule is unspent. Only requests made from the app's
+fail verdict when the walk's last read of the counts finds the restart, leaves
+out an unspent `next` rule, or gets no answer it can trust after two tries. Only requests made from the app's
 JavaScript through `fetch` or `XMLHttpRequest` are shaped; native requests,
 such as image loads, native SDK calls and WebSocket traffic, are not. When
 several unspent rules match one request, the earliest armed rule takes it,
@@ -1007,12 +1007,16 @@ holding the step is never saved; the plan itself is.
 The receipt's `ledger.request_faults`, the report's Request faults section
 and a `request faults:` line on stderr name each rule by its plan line, never
 its URL text, with how many requests it shaped and how shaping ended:
-`cleared` in the app, `lapsed` when the app was not reached at the end, or
-`reloaded` when the app's JavaScript had restarted and held no rules. A rule
-whose count is unknown has no total: the receipt says it shaped an unknown
-number of requests. A rule that shaped nothing adds the `REQUEST_FAULT_UNMATCHED` hint, which names the
-URL text, the request's timing and an earlier matching rule as the possible
-causes.
+`cleared` in the app, `lapsed` when the end got no answer it could trust (any
+rules still in the app stop within 8 seconds), or `reloaded` when the app's
+JavaScript had restarted and held no rules. A rule whose count is unknown has
+no total: the receipt says it shaped an unknown number of requests. That
+includes an `every` rule set again after a restart or missing from the last
+read; such a rule never stops the walk. When a `next` rule's count is unknown,
+the run's `core.log` says whether a read during the walk or the final read found
+it. A rule that shaped nothing adds the `REQUEST_FAULT_UNMATCHED` hint, which
+names the URL text, the request's timing and an earlier matching rule as the
+possible causes.
 
 ### Hide the keyboard on Android
 
