@@ -1767,6 +1767,7 @@ test('a renewal that finds the rules lapsed in the app stops the walk, and the t
   assert.deepEqual(await session.settle(), {
     rules: [{ line: 3, action: 'status', status: 503, scope: 'every', matched: 1 }],
     cleanup: 'cleared',
+    leaseExpired: true,
   });
   assert.equal(session.stoppedBy, 'walk');
 });
@@ -1796,6 +1797,7 @@ test('a final read that finds the rules lapsed still stops the verdict when its 
   assert.deepEqual(await session.settle(), {
     rules: [{ line: 3, action: 'status', status: 503, scope: 'every', matched: 0 }],
     cleanup: 'cleared',
+    leaseExpired: true,
   });
   assertLapsed(session.stopped);
   assert.equal(session.stoppedBy, 'end');
@@ -1831,6 +1833,7 @@ test('once a renewal finds the lapse, the session stops renewing and the app sha
   assert.deepEqual(await session.settle(), {
     rules: [{ line: 3, action: 'status', status: 503, scope: 'every', matched: 0 }],
     cleanup: 'cleared',
+    leaseExpired: true,
   });
 });
 
@@ -1880,9 +1883,123 @@ test('a final read that finds the rules lapsed stops the verdict, found at the e
   assert.deepEqual(await session.settle(), {
     rules: [{ line: 3, action: 'status', status: 503, scope: 'next', count: 2, matched: 1 }],
     cleanup: 'cleared',
+    leaseExpired: true,
   });
   assertLapsed(session.stopped);
   assert.equal(session.stoppedBy, 'end');
+});
+
+test('a first add that ran but lost its answer still lets the final read find the lapse', async () => {
+  for (const expired of [true, false]) {
+    const app = appRuntime();
+    let dropAdd = true;
+    const session = new RequestFaultSession(
+      async (e) => {
+        const reply = await app.evaluate(e);
+        if (e.includes('S.add(') && dropAdd) {
+          dropAdd = false;
+          return { error: 'socket closed' };
+        }
+        return reply;
+      },
+      'run-1',
+      manualTimers().timers,
+    );
+    await assert.rejects(session.arm('qa:3', 3, { ...failNext, method: undefined }), (error) => {
+      assert.ok(error instanceof RequestFaultUnavailable);
+      assert.equal(error.code, 'REQUEST_FAULT_UNAVAILABLE');
+      return true;
+    });
+    assert.equal(session.armed, false);
+    if (expired) app.clock.now += REQUEST_FAULT_LEASE_MS;
+    assert.equal(await session.settle(), undefined);
+    assertFinished(app);
+    const refused = refuseOnRequestFaultStop(
+      {
+        verdict: 'REFUSED',
+        code: 'REQUEST_FAULT_UNAVAILABLE',
+        message: 'the app did not accept the rule',
+        lease: 'L',
+      } as never,
+      session.stopped,
+      'L',
+    ) as unknown as Record<string, unknown>;
+    if (expired) {
+      assertLapsed(session.stopped);
+      assert.equal(session.stoppedBy, 'end');
+      assert.equal(refused.code, 'REQUEST_FAULT_LAPSED');
+    } else {
+      assert.equal(session.stopped, undefined);
+      assert.equal(refused.code, 'REQUEST_FAULT_UNAVAILABLE');
+    }
+  }
+});
+
+test('counts a lapsed app confirmed stay exact when the final reads get no answer or drop the rule', async () => {
+  for (const end of ['unanswered', 'dropped'] as const) {
+    const app = appRuntime();
+    let ending = false;
+    const { ticks, timers } = manualTimers();
+    const session = new RequestFaultSession(
+      async (e) => {
+        if (!ending || !e.includes('S.finish(')) return app.evaluate(e);
+        if (end === 'unanswered') return { error: 'socket closed' };
+        const reply = (await app.evaluate(e)) as { value?: { counts?: unknown[] } };
+        return { value: { ...reply.value, counts: [] } };
+      },
+      'run-1',
+      timers,
+    );
+    await session.arm('qa:3', 3, { ...failNext, method: undefined, count: 2 });
+    await session.arm('qa:4', 4, { ...failNext, method: undefined, scope: 'every', match: '/b' });
+    assert.equal((await app.fetch('https://api.example/save')).status, 503);
+    assert.equal((await app.fetch('https://api.example/b')).status, 503);
+    app.clock.now += REQUEST_FAULT_LEASE_MS;
+    ticks[0]();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assertLapsed(session.stopped);
+    ending = true;
+    assert.deepEqual(
+      await session.settle(),
+      {
+        rules: [
+          { line: 3, action: 'status', status: 503, scope: 'next', count: 2, matched: 1 },
+          { line: 4, action: 'status', status: 503, scope: 'every', matched: 1 },
+        ],
+        cleanup: end === 'unanswered' ? 'lapsed' : 'cleared',
+        leaseExpired: true,
+      },
+      end,
+    );
+    assertLapsed(session.stopped);
+    assert.equal(session.stoppedBy, 'walk');
+  }
+});
+
+test('a total already unknown before a lapse stays unknown, though the lapsed app reports a count', async () => {
+  let app = appRuntime();
+  const { ticks, timers } = manualTimers();
+  const session = new RequestFaultSession((e) => app.evaluate(e), 'run-1', timers);
+  await session.arm('qa:3', 3, {
+    ...failNext,
+    method: undefined,
+    scope: 'every',
+    count: undefined,
+  });
+  app = appRuntime();
+  ticks[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(session.stopped, undefined);
+  app.clock.now += REQUEST_FAULT_LEASE_MS;
+  ticks[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assertLapsed(session.stopped);
+  assert.deepEqual(await session.settle(), {
+    rules: [{ line: 3, action: 'status', status: 503, scope: 'every' }],
+    cleanup: 'cleared',
+    rearmed: 1,
+    leaseExpired: true,
+  });
 });
 
 test('rules held past their lease after a rule was spent, but with every rule spent, end without a lapse', async () => {

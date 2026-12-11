@@ -19975,49 +19975,69 @@ fn request_fault_steps_refuse_at_preflight_with_fixed_copy_before_any_device_pre
 
 #[test]
 fn lapsed_request_fault_rules_refuse_the_run_with_their_code_and_no_unmatched_hint() {
-    // The rule's exact total is 0: the matching request went out unshaped in the gap.
-    let result = serde_json::json!({
-        "verdict": "REFUSED",
-        "code": "REQUEST_FAULT_LAPSED",
-        "message": "the run did not renew the request fault rules within 8 seconds",
-        "requestFaults": {
-            "rules": [{"line": 2, "action": "status", "status": 503, "method": "POST", "scope": "every", "matched": 0}],
-            "cleanup": "cleared"
+    // The rule's exact total is 0 although a matching request may have gone out unshaped in the gap. A
+    // cancellation or an independent refusal keeps its own code, and still gets no unmatched advice.
+    for (code, expected) in [
+        ("REQUEST_FAULT_LAPSED", FailureCode::RequestFaultLapsed),
+        ("CORE_REFUSED", FailureCode::CoreRefused),
+        ("RUN_CANCELLED", FailureCode::RunCancelled),
+    ] {
+        let result = serde_json::json!({
+            "verdict": "REFUSED",
+            "code": code,
+            "message": "the walk stopped",
+            "requestFaults": {
+                "rules": [{"line": 2, "action": "status", "status": 503, "method": "POST", "scope": "every", "matched": 0}],
+                "cleanup": "cleared",
+                "leaseExpired": true
+            }
+        });
+        let (repo, app) = app_repo();
+        let mut mock = MockRunner::new();
+        script_admitted_result(&mut mock, &repo, &result.to_string(), 4);
+        script_teardown(&mut mock);
+        let receipt = run(&mut mock, &request(&repo, &app, 30));
+        assert_eq!(mock.remaining(), 0, "{code}: {:?}", labels(&mock));
+        assert_eq!(receipt.result, ReceiptResult::Refused, "{code}");
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(failure.code, expected);
+        assert!(failure.code.is_refusal());
+        let json: serde_json::Value = serde_json::from_str(&receipt.to_json()).unwrap();
+        assert_eq!(json["failure"]["code"], code);
+        if code == "REQUEST_FAULT_LAPSED" {
+            assert!(
+                failure.detail.starts_with("REQUEST_FAULT_LAPSED: "),
+                "{failure:?}"
+            );
+            assert!(
+                failure.next_action.contains("check the app's data"),
+                "{failure:?}"
+            );
         }
-    });
-    let (repo, app) = app_repo();
-    let mut mock = MockRunner::new();
-    script_admitted_result(&mut mock, &repo, &result.to_string(), 4);
-    script_teardown(&mut mock);
-    let receipt = run(&mut mock, &request(&repo, &app, 30));
-    assert_eq!(mock.remaining(), 0, "{:?}", labels(&mock));
-    assert_eq!(receipt.result, ReceiptResult::Refused);
-    let failure = receipt.failure.as_ref().unwrap();
-    assert_eq!(failure.code, FailureCode::RequestFaultLapsed);
-    assert!(failure.code.is_refusal());
-    let json: serde_json::Value = serde_json::from_str(&receipt.to_json()).unwrap();
-    assert_eq!(json["failure"]["code"], "REQUEST_FAULT_LAPSED");
-    assert!(
-        failure.detail.starts_with("REQUEST_FAULT_LAPSED: "),
-        "{failure:?}"
-    );
-    assert!(
-        failure.next_action.contains("check the app's data"),
-        "{failure:?}"
-    );
-    assert!(
-        receipt
-            .hints
-            .iter()
-            .all(|hint| hint.code != "REQUEST_FAULT_UNMATCHED"),
-        "{:?}",
-        receipt.hints
-    );
-    let ledger: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(repo.join("runs").join(run_id()).join("ledger.json")).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(ledger["requestFaults"]["rules"][0]["matched"], 0);
+        assert!(
+            receipt
+                .hints
+                .iter()
+                .all(|hint| hint.code != "REQUEST_FAULT_UNMATCHED"),
+            "{code}: {:?}",
+            receipt.hints
+        );
+        let ledger: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(repo.join("runs").join(run_id()).join("ledger.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ledger["requestFaults"]["rules"][0]["matched"], 0, "{code}");
+        assert_eq!(ledger["requestFaults"]["leaseExpired"], true, "{code}");
+        let faults: qaren::core::RequestFaultSummary =
+            serde_json::from_value(ledger["requestFaults"].clone()).unwrap();
+        assert!(
+            faults
+                .summary_line()
+                .ends_with("; the app stopped applying the rules after 8 s without renewal"),
+            "{}",
+            faults.summary_line()
+        );
+    }
 }
 
 #[test]

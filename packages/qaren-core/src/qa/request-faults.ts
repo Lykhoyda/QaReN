@@ -128,6 +128,9 @@ export interface RequestFaultSummary {
   cleanup: RequestFaultCleanup;
   // Times the rules were set again after the app's JavaScript restarted during the walk.
   rearmed?: number;
+  // The app found its lease had run out while a rule could still shape a request, so a total of 0 does not
+  // show that the rule's URL text matched nothing: a matching request may have gone out unshaped.
+  leaseExpired?: true;
 }
 
 export function ruleSummary(
@@ -277,6 +280,9 @@ export class RequestFaultSession {
   private lostBy?: 'walk' | 'end';
   // The rules whose count the app lost; the summary leaves their totals out.
   private readonly uncertain = new Set<string>();
+  // The rules whose count a lapsed app confirmed. A lapsed app shapes and counts nothing more until the end,
+  // so a later read that loses the count leaves these totals exact.
+  private readonly frozen = new Set<string>();
 
   constructor(
     private readonly evaluate: FaultEvaluate,
@@ -333,11 +339,8 @@ export class RequestFaultSession {
             ? `the app did not accept the rule: ${reply.reason}`
             : 'the app did not accept the rule',
         );
-      // A lapsed app added nothing; its answer carries the other rules' live counts.
-      if (this.lapse(reply)) {
-        this.merge(reply.counts);
-        this.check();
-      }
+      // A lapsed app added nothing; lapse keeps the other rules' counts its answer carries.
+      if (this.lapse(reply)) this.check();
       // The app moves a replaced rule to the end of its list; the session keeps the same order.
       this.rules.delete(key);
       this.rules.set(key, armed);
@@ -353,14 +356,16 @@ export class RequestFaultSession {
     this.settled ??= this.serial(async () => {
       this.stopRenew?.();
       this.stopRenew = undefined;
+      if (this.stopReason) this.lostBy ??= 'walk';
       if (this.rules.size === 0) {
-        if (this.installSent) await this.call(finishExpression(this.owner));
+        // An add that ran but lost its answer left a rule in the app that this session never recorded; the
+        // final read still reports whether it lapsed there.
+        if (this.installSent && this.lapse(await this.finalRead())) this.lostBy ??= 'end';
         return undefined;
       }
-      if (this.stopReason) this.lostBy ??= 'walk';
       const first = await this.call(finishExpression(this.owner));
-      // One more bounded read. A first read that ran but lost its answer has already ended shaping in the
-      // app, so a second answer other than ok cannot tell a restart from that lost answer.
+      // One more bounded read. The app keeps its first finish answer for this run, so a retry after a lost
+      // answer returns it again; a second answer other than ok shows the hook is gone.
       const retried = first.state === 'unreachable';
       const reply = retried ? await this.call(finishExpression(this.owner)) : first;
       const live = this.unspent();
@@ -397,7 +402,13 @@ export class RequestFaultSession {
         ),
       cleanup,
       ...(this.rearmed > 0 ? { rearmed: this.rearmed } : {}),
+      ...(this.stopReason instanceof RequestFaultLapsed ? { leaseExpired: true as const } : {}),
     };
+  }
+
+  private async finalRead(): Promise<AppReply> {
+    const first = await this.call(finishExpression(this.owner));
+    return first.state === 'unreachable' ? this.call(finishExpression(this.owner)) : first;
   }
 
   // Checks the app can apply every given rule. Resolves true when its runtime held none of this session's rules.
@@ -466,8 +477,9 @@ export class RequestFaultSession {
   // answered without the rule, which shows the count is gone but not why. unanswered: the final read got no
   // answer it could trust.
   private lose(gone: readonly Armed[], cause: 'restarted' | 'dropped' | 'unanswered'): boolean {
-    for (const rule of gone) this.uncertain.add(rule.key);
-    const finite = gone.filter((one) => one.remaining !== null);
+    const lost = gone.filter((rule) => !this.frozen.has(rule.key));
+    for (const rule of lost) this.uncertain.add(rule.key);
+    const finite = lost.filter((one) => one.remaining !== null);
     if (finite.length > 0)
       this.stopReason ??= new RequestFaultCountUnknown(
         `${LOSS[cause]}, so how many requests the rule at line ${finite[0].line} shaped is unknown`,
@@ -475,10 +487,13 @@ export class RequestFaultSession {
     return this.stopReason !== undefined;
   }
 
-  // Records a lapse the app reported and stops renewing, since the app keeps lapsed rules out until the end;
-  // true once the walk stopped for any reason.
+  // Records a lapse the app reported, keeps the counts it confirmed and stops renewing, since the app keeps
+  // lapsed rules out until the end; true once the walk stopped for any reason. A total already unknown stays
+  // out of the summary: nothing removes a rule from uncertain.
   private lapse(reply: AppReply): boolean {
     if (reply.state === 'ok' && reply.lapsed === true) {
+      this.merge(reply.counts);
+      for (const count of reply.counts ?? []) this.frozen.add(count.key);
       this.stopReason ??= new RequestFaultLapsed(
         `the run did not renew the request fault rules within ${REQUEST_FAULT_LEASE_MS / 1000} seconds, so the app stopped applying them and a request may have gone out without its fault`,
       );

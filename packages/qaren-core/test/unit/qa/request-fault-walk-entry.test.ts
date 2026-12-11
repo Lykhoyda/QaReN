@@ -114,7 +114,11 @@ for (const [end, exit, cleanup] of [
       assert.match(result.message, /did not renew the request fault rules within 8 seconds/);
       assert.match(child.stderr, /request faults: the final read found that the rules had lapsed/);
       // A lapse keeps the exact total: no request was shaped before the gap.
-      assert.deepEqual(result.requestFaults, { rules: [{ ...rule, matched: 0 }], cleanup });
+      assert.deepEqual(result.requestFaults, {
+        rules: [{ ...rule, matched: 0 }],
+        cleanup,
+        leaseExpired: true,
+      });
       return;
     }
     assert.equal(result.code, 'REQUEST_FAULT_COUNT_UNKNOWN');
