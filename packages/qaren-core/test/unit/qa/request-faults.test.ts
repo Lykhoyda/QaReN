@@ -313,7 +313,7 @@ function appRuntime() {
     function expoHeaders(headers) {
       if (headers == null) return [];
       if (Array.isArray(headers)) return headers;
-      return Object.keys(headers).map(function (key) { return [key, headers[key]]; });
+      return Object.entries(headers);
     }
     // Expo's fetch is an async function: an error while it reads the call is its rejection.
     function expoFetch(input, init) {
@@ -700,7 +700,7 @@ test('on Expo’s fetch, a delayed Request with a public body and a redirect is 
 async function onExpo(
   rules: readonly Parameters<typeof rule>[1][],
   call: string,
-): Promise<{ outcome: string; sent: Sent[]; reads: unknown; counts: unknown }[]> {
+): Promise<{ outcome: string; sent: Sent[]; headers: unknown; reads: unknown; counts: unknown }[]> {
   const results = [];
   for (const fault of [null, ...rules]) {
     const app = appRuntime();
@@ -711,6 +711,7 @@ async function onExpo(
     results.push({
       outcome,
       sent: JSON.parse(JSON.stringify(app.sent)) as Sent[],
+      headers: app.read('__headers'),
       reads: app.run('__reads'),
       counts: fault ? counts(app) : null,
     });
@@ -821,6 +822,31 @@ test('on Expo’s fetch, an abort event that leaves the signal unaborted ends a 
   );
   await new Promise((resolve) => setTimeout(resolve, 80));
   assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+});
+
+test('on Expo’s fetch, a header an earlier header getter hides is not sent, matched or held', async () => {
+  const results = await onExpo(
+    [
+      { scope: 'next', match: '/other', action: { kind: 'status', status: 503 } },
+      { scope: 'next', match: '/save', action: { kind: 'delay', ms: 1 } },
+    ],
+    `(function () {
+      var headers = {};
+      Object.defineProperty(headers, 'x-first', { enumerable: true, configurable: true, get: function () {
+        __reads++;
+        Object.defineProperty(headers, 'x-hidden', { enumerable: false });
+        return 'one';
+      } });
+      Object.defineProperty(headers, 'x-hidden', { enumerable: true, configurable: true, writable: true, value: 'two' });
+      return fetch('https://api.example/save', { method: 'POST', body: 'write', headers: headers });
+    })()`,
+  );
+  for (const [i, result] of results.entries()) {
+    assert.equal(result.outcome, 'status 200', `case ${i}`);
+    assert.equal(result.reads, 1, `case ${i}`);
+    assert.equal(result.sent.length, 1, `case ${i}`);
+    assert.deepEqual(result.headers, [[['x-first', 'one']]], `case ${i}`);
+  }
 });
 
 test('on Expo’s fetch, a held request ended by an abort reaches Expo only with the signal checked as aborted', async () => {

@@ -159,9 +159,7 @@ const INSTALL = `function (owner) {
       headers.forEach(function (value, key) { pairs.push([key, value]); });
       return pairs;
     }
-    var keys = Object.keys(headers);
-    for (var i = 0; i < keys.length; i++) pairs.push([keys[i], headers[keys[i]]]);
-    return pairs;
+    return Object.entries(headers);
   }
   // The request Expo's fetch would send for this call, resolved once: matching, a shaped failure, a hold and
   // a call passed on unshaped all use these values, so no getter of the app's runs twice or answers differently.
