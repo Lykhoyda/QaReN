@@ -411,7 +411,7 @@ const RUNNER_EDGE_STALE =
 
 export interface WalkerDeps {
   // Absent where the run has no debugger connection to the app's JavaScript.
-  requestFaults?: Pick<RequestFaultSession, 'arm'>;
+  requestFaults?: Pick<RequestFaultSession, 'arm'> & Partial<Pick<RequestFaultSession, 'check'>>;
   hitProbe?(
     ref: string,
     context: QaDispatchContext,
@@ -5389,6 +5389,14 @@ async function walkBlockScoped(
       pendingDraw.notProven = `line ${pendingDraw.proving} did not report a result, so nothing proved the unverified draw on line ${pendingDraw.line}`;
       const outcome = drawNotProven();
       if (outcome) return outcome;
+    }
+    // A request fault rule whose count the app lost stops the walk before its next step.
+    try {
+      deps.requestFaults?.check?.();
+    } catch (error) {
+      if (!(error instanceof RequestFaultUnavailable)) throw error;
+      const refusal = { code: error.code, message: error.message };
+      return { ...failed(item, 1, refusal.message, latest, undefined), refusal };
     }
     itemObservationStart = sequence.observation;
     activeItem = item;

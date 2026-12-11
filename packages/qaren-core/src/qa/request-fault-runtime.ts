@@ -13,7 +13,7 @@ const INSTALL = `function (owner) {
   var G = globalThis;
   var S = G.${REQUEST_FAULT_GLOBAL};
   // True when this runtime held none of this owner's rules: a first install, a restarted runtime or a
-  // takeover. The session then sets its unspent rules again.
+  // takeover. The session then sets its unspent rules again, or stops the walk when one was a "next" rule.
   var fresh = false;
   if (!S || S.v !== 1) {
     S = { v: 1, owner: null, rules: [], leaseUntil: 0, pending: [], depth: 0, seq: 0, orig: {}, wrap: {} };
