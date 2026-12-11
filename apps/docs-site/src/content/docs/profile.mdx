@@ -115,8 +115,9 @@ playbook has a `Use when:` line and four sections:
 
 A later session reads a playbook only when the profile links it and your request matches
 its `Use when:` line. A playbook adds cases and steps to general QA. A plan you select by
-name, a smoke-only request and an exact rerun keep the scope you asked for, and the
-playbook's Never do still holds for them. Like the profile, a playbook cannot remove a
+name, a smoke-only request and an exact rerun keep the scope you asked for. For every
+kind of request the playbook's Never do holds, and your agent asks for what Needs from
+the user lists before it runs anything. Like the profile, a playbook cannot remove a
 rule, approve an action or outrank the app: a line that tries is not followed, the rest of
 the playbook is, and your agent tells you which line it left out.
 
