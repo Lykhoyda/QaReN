@@ -1876,6 +1876,12 @@ test('an emptiness fact needs the native input host bound to the same field and 
   assert.equal(control.learned, false, 'TextInput and its own host both hold nothing');
   const foreign = await placeholderHistory([chain({ testID: 'other', text: '' })], [email]);
   assert.equal(foreign.learned, true, 'the input host belongs to another field');
+  const hiddenHost = await placeholderHistory(
+    [chain({ testID: 'field', text: '', accessibilityElementsHidden: true })],
+    [email],
+  );
+  assert.match(hiddenHost.digest, /"empty":true/u, 'the visible TextInput still carries the fact');
+  assert.equal(hiddenHost.learned, true, 'a hidden input host cannot be the displayed field');
   for (const [host, why] of [
     [{ testID: 'field', text: 'Email' }, 'the input host holds text'],
     [{ testID: 'field' }, 'the input host shows no controlled text'],
