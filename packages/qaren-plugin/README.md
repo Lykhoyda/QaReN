@@ -10,7 +10,8 @@ Start with the [installation guide](../../README.md#install-the-plugin-yourself)
 then use the [setup skill](skills/setup/SKILL.md) and
 [using-qaren skill](skills/using-qaren/SKILL.md). The optional
 [discover skill](skills/discover/SKILL.md) drafts a project QA profile from your app's
-source and shows it before it writes or runs anything. Guided setup prepares an iOS simulator
+source and shows it before it writes or runs anything; in an app that is not set up yet, it
+asks before it starts setup. Guided setup prepares an iOS simulator
 on an Apple silicon Mac. The [CLI command reference](../qaren-cli/README.md#check-a-plan)
 covers Android device support and selection.
 

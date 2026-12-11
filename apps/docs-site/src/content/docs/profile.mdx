@@ -28,6 +28,13 @@ to say holds `None.`
 Ask your agent to "map this app for QA", or run `/qaren:discover`. [Setup](../getting-started/)
 also offers it once, after the smoke check has passed.
 
+Discover needs an app QaReN is set up in. When the app has no `.qaren/config.yaml`, your
+agent tells you so, says what setup does and asks whether to start it: setup installs the
+`qaren` CLI when it is missing, writes the config and a smoke plan in your app, and runs a
+first check on a simulator. Setup starts only on your yes, and it offers discover when it
+ends. On any other answer your agent stops, and nothing is installed, written or run.
+When only the `qaren` command is missing, it asks before it installs it.
+
 Discover reads source only. It reads the navigators, the condition that picks the first
 screen, the `testID`s and labels on those routes, the handlers that save something, and
 your saved plans. It never opens environment, credential or signing files, the files

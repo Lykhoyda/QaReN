@@ -1,13 +1,13 @@
 ---
 name: discover
-description: "Draft a project QA profile for this app: read its navigators, auth gate, testIDs, save handlers and saved plans, draft .qaren/QA.md and tour plans, and show the draft before writing or running anything. Use for /qaren:discover, when setup offers a profile, or when the user asks to map the app for QA, to create or update the QA profile, or to add a QA playbook."
+description: "Draft a project QA profile for this app: read its navigators, auth gate, testIDs, save handlers and saved plans, draft .qaren/QA.md and tour plans, and show the draft before writing or running anything. In an app QaReN is not set up in, ask before starting setup. Use for /qaren:discover, when setup offers a profile, or when the user asks to map the app for QA, to create or update the QA profile, or to add a QA playbook."
 ---
 
 # Draft a project QA profile
 
 The profile, `.qaren/QA.md`, holds what a QA session should know about this app: journeys, input names, writes to leave alone, screens on the way, edge cases and lessons. Later sessions read it through the `using-qaren` skill. It is optional; QaReN works without it.
 
-Run these steps in order from the app's root directory. Until the user approves the draft in step 4, read source only: start no app, no check and no network call, and write nothing inside the app.
+Run these steps in order from the app's root directory. Until the user approves the draft in step 4, read source only: start no app, no check and no network call, install nothing and write nothing inside the app. The `setup` skill does all of these, so step 1 starts it, or its install, only on a yes of its own.
 
 ## 1. Before you read
 
@@ -17,8 +17,8 @@ Run these steps in order from the app's root directory. Until the user approves 
   for p in .qaren .qaren/config.yaml .qaren/QA.md .qaren/playbooks; do if [ -L "$p" ]; then echo "$p: symbolic link"; break; elif [ -d "$p" ]; then echo "$p: directory"; elif [ -f "$p" ]; then echo "$p: regular file"; elif [ -e "$p" ]; then echo "$p: other"; else echo "$p: missing"; fi; done
   ```
 
-- **The qaren command.** Use the qaren path the `setup` skill resolved earlier in this conversation. Otherwise use the path `command -v qaren` prints. If neither exists, follow `setup` step 1 only, which resolves or installs the CLI, and return here. Use that one path for every `qaren` command below.
-- If `.qaren/config.yaml` is missing, run the `setup` skill instead of this one; it offers this skill when it ends. When setup sent you here, never go back to it.
+- **Setup only after a yes.** When the check printed `.qaren/config.yaml` as `missing`, QaReN is not set up in this app, and this skill needs it set up. A request for a profile is not a yes to setting it up: do not start `setup` on your own. Tell the user that QaReN is not set up here and what setup does: it installs the qaren CLI when that is missing, writes `.qaren/config.yaml` and a smoke plan in the app, and builds and starts the app on a simulator for a first check. Ask whether to start setup now, as the only question in that reply, and wait. Until the answer, install nothing, write nothing and run no step of `setup`. On a yes to that question, run the `setup` skill instead of this one; it offers this skill when it ends. On any other answer, stop: install, write and run nothing, and say the profile can be drafted once QaReN is set up here. A reply that declines setup and asks for the draft anyway is such an answer: this skill drafts only in an app QaReN is set up in, because step 2 reads the config and the saved plans through it and a tour cannot run without it. Say that and stop. When setup sent you here, never go back to it.
+- **The qaren command.** Use the qaren path the `setup` skill resolved earlier in this conversation. Otherwise use the path `command -v qaren` prints. If neither exists, resolve it as `setup` step 1 does, that step only, and return here. That step's `--print-bin` command and its `--version` readback only verify, so they need no question. Its `--install` command and its source install script install the CLI: before you run either, ask the user whether to install it, and on any answer but yes stop without installing. Use that one path for every `qaren` command below.
 - If `.qaren/QA.md` exists, read it and the playbooks it links, and open no other file it links. In step 4 identify each link you left unopened by its section and line only: a link's label and address can each hold a value, so repeat neither. This run then proposes changes to the profile and those playbooks: keep every line the user has, Lessons included, unless the user approves changing it.
 
 ## 2. Read the app
