@@ -121,16 +121,15 @@ const INSTALL = `function (owner) {
     try { if (options.body !== undefined) options.body = copyBody(options.body); } catch (e) {}
     return options;
   }
-  // A held Request takes its body at the call, as fetch would, so the app cannot send it a second time; and
-  // takes a copy of it, since React Native's Request shares the body object it was given. Fetch takes the
-  // Request's own body only when the options give none, so a body in the options leaves the Request unused.
+  // A held Request is made at the call from the Request and the options, as fetch makes it, so it carries
+  // the headers and method of that moment, and takes the Request's body only when the options give none,
+  // leaving the app's Request used up exactly when fetch would. The body is copied, since React Native's
+  // Request shares the body object it was given.
   function heldRequest(input, options) {
     if (!input || typeof input !== 'object' || typeof input.clone !== 'function') return input;
     try {
       if (typeof G.Request !== 'function' || !(input instanceof G.Request)) return input.clone();
-      var override = options && typeof options === 'object' ? options.body : undefined;
-      if (override) return new G.Request(input, { body: override });
-      var taken = new G.Request(input);
+      var taken = new G.Request(input, options && typeof options === 'object' ? options : undefined);
       var body = taken._bodyInit;
       return body && typeof body === 'object' ? new G.Request(taken, { body: copyBody(body) }) : taken;
     } catch (e) { return input; }
