@@ -656,6 +656,107 @@ test('a held XMLHttpRequest whose own timeout passed when the walk ends times ou
   assert.deepEqual(app.timeouts, []);
 });
 
+// A request made before the app replaced its XMLHttpRequest constructor with one that has no React Native
+// hooks; the request keeps its own.
+function heldAfterConstructorSwap(
+  app: ReturnType<typeof appRuntime>,
+  delay: number,
+  timeout: number,
+) {
+  arm(app, rule('a:1', { scope: 'next', match: '/save', action: { kind: 'delay', ms: delay } }));
+  const xhr = app.run('new XMLHttpRequest()') as Record<string, unknown> & AppXhr;
+  app.run('globalThis.XMLHttpRequest = function XMLHttpRequest() {}');
+  const events: string[] = [];
+  xhr.onload = () => events.push('load');
+  xhr.ontimeout = () => events.push('timeout');
+  xhr.timeout = timeout;
+  xhr.open('POST', 'https://api.example/save');
+  xhr.send();
+  return events;
+}
+
+test('a held XMLHttpRequest whose delay timer runs late times out by its own hooks after the app replaced its constructor', async () => {
+  const app = appRuntime();
+  const events = heldAfterConstructorSwap(app, 20, 500);
+  app.clock.now += 600;
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.deepEqual(events, ['timeout']);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+});
+
+test('a held XMLHttpRequest released after its timeout times out by its own hooks after the app replaced its constructor', async () => {
+  const app = appRuntime();
+  const events = heldAfterConstructorSwap(app, 5_000, 100);
+  app.clock.now += 150;
+  assert.equal((app.read(finishExpression('run-1')) as { state: string }).state, 'ok');
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.deepEqual(events, ['timeout']);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+});
+
+test('an XMLHttpRequest made before the app replaced its constructor still fails by its own hooks', async () => {
+  const app = appRuntime();
+  arm(app, rule('a:1', { scope: 'next', match: '/save', action: { kind: 'status', status: 503 } }));
+  const xhr = app.run('new XMLHttpRequest()') as Record<string, unknown> & AppXhr;
+  app.run('globalThis.XMLHttpRequest = function XMLHttpRequest() {}');
+  const done = new Promise<string>((resolve) => {
+    xhr.onload = () => resolve(`load ${String(xhr.status)}`);
+  });
+  xhr.open('POST', 'https://api.example/save');
+  xhr.send();
+  assert.equal(await done, 'load 503');
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+});
+
+test('an XMLHttpRequest with a timeout but without completion hooks of its own is sent at once, unheld, and spends no rule', async () => {
+  const app = appRuntime();
+  arm(app, rule('a:1', { scope: 'next', match: '/save', action: { kind: 'delay', ms: 5_000 } }));
+  const xhr = app.run('new XMLHttpRequest()') as Record<string, unknown> & AppXhr;
+  xhr.__didCompleteResponse = undefined;
+  xhr.timeout = 100;
+  xhr.open('POST', 'https://api.example/save');
+  xhr.send();
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [
+    { method: 'POST', url: 'https://api.example/save' },
+  ]);
+  assert.deepEqual(app.timeouts, [100]);
+  assert.deepEqual(counts(app), [{ key: 'a:1', matched: 0, remaining: 1 }]);
+  // The network's answer completes through the hook, so it comes back before that answer.
+  delete xhr.__didCompleteResponse;
+  await new Promise((resolve) => setTimeout(resolve, 10));
+});
+
+test('a held XMLHttpRequest counts its body copy against the timeout it had when sent', async () => {
+  const app = appRuntime();
+  arm(app, rule('a:1', { scope: 'next', match: '/save', action: { kind: 'delay', ms: 30 } }));
+  const xhr = app.run('new XMLHttpRequest()') as Record<string, unknown> &
+    AppXhr & {
+      send(body: unknown): void;
+    };
+  const done = new Promise<string>((resolve) => {
+    xhr.onload = () => resolve('load');
+    xhr.ontimeout = () => resolve('timeout');
+  });
+  // Copying the upload reads its file part, which takes 100 ms and changes the timeout.
+  const part: Record<string, unknown> = {};
+  Object.defineProperty(part, 'uri', {
+    enumerable: true,
+    get() {
+      app.clock.now += 100;
+      xhr.timeout = 10_000;
+      return 'file:///photo.jpg';
+    },
+  });
+  const form = app.run('new FormData()') as { append(key: string, value: unknown): void };
+  form.append('photo', part);
+  xhr.timeout = 300;
+  xhr.open('POST', 'https://api.example/save');
+  xhr.send(form);
+  app.clock.now += 30;
+  assert.equal(await done, 'load');
+  assert.deepEqual(app.timeouts, [170]);
+});
+
 test('an XMLHttpRequest opened before the first fault step and sent after it is shaped by its own method and URL', async () => {
   const app = appRuntime();
   const opened = () => {
@@ -855,23 +956,6 @@ test('a fetch the app aborts while its own fetch makes the request ends aborted,
     'https://api.example/later',
   ])
     await assert.rejects(aborting(url), (error: Error) => error.message === 'Aborted');
-  // The Request the app's fetch makes reads the signal again and gets one already aborted.
-  const swapped = app.run(
-    `(function () {
-      var first = new AbortController();
-      var reads = 0;
-      var init = { method: 'POST' };
-      Object.defineProperty(init, 'signal', { enumerable: true, get: function () {
-        reads++;
-        if (reads === 1) return first.signal;
-        var then = new AbortController();
-        then.abort();
-        return then.signal;
-      } });
-      return fetch('https://api.example/save', init);
-    })()`,
-  ) as Promise<unknown>;
-  await assert.rejects(swapped, (error: Error) => error.message === 'Aborted');
   assert.deepEqual(counts(app), [
     { key: 'a:1', matched: 0, remaining: 1 },
     { key: 'a:2', matched: 0, remaining: 1 },
@@ -880,6 +964,49 @@ test('a fetch the app aborts while its own fetch makes the request ends aborted,
   assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
   const failed = await app.fetch('https://api.example/save', { method: 'POST' });
   assert.equal(failed.status, 503);
+});
+
+test('a shaped fetch reads its method and signal once, as the app’s fetch does', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', { scope: 'next', match: '/save', action: { kind: 'status', status: 503 } }),
+    rule('a:2', { scope: 'next', match: '/home', action: { kind: 'network-error' } }),
+  );
+  // A second read of either option would get a GET with a body, which the app's fetch refuses, or an
+  // aborted signal; the app's own fetch reads each once and sees neither.
+  const once = (url: string) =>
+    app.run(
+      `(function () {
+        var reads = { method: 0, signal: 0 };
+        var first = new AbortController();
+        var init = { body: 'write' };
+        Object.defineProperty(init, 'method', { enumerable: true, get: function () {
+          reads.method++;
+          return reads.method === 1 ? 'POST' : 'GET';
+        } });
+        Object.defineProperty(init, 'signal', { enumerable: true, get: function () {
+          reads.signal++;
+          if (reads.signal === 1) return first.signal;
+          var then = new AbortController();
+          then.abort();
+          return then.signal;
+        } });
+        globalThis.reads = reads;
+        return fetch(${JSON.stringify(url)}, init).then(
+          function (response) { return 'status ' + response.status; },
+          function (error) { return error.name + ': ' + error.message; });
+      })()`,
+    ) as Promise<string>;
+  assert.equal(await once('https://api.example/save'), 'status 503');
+  assert.deepEqual(app.read('reads'), { method: 1, signal: 1 });
+  assert.equal(await once('https://api.example/home'), 'TypeError: Network request failed');
+  assert.deepEqual(app.read('reads'), { method: 1, signal: 1 });
+  assert.deepEqual(counts(app), [
+    { key: 'a:1', matched: 1, remaining: 0 },
+    { key: 'a:2', matched: 1, remaining: 0 },
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
 });
 
 test('an XMLHttpRequest reopened while its send is held or failing keeps the new request untouched', async () => {

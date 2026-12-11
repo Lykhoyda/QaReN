@@ -152,6 +152,12 @@ const INSTALL = `function (owner) {
       typeof P.__didReceiveResponse === 'function' && typeof P.__didReceiveData === 'function' &&
       typeof P.__didCompleteResponse === 'function';
   }
+  // React Native's completion hooks on this request, which end it without sending it: a timeout or
+  // network error needs the two, a status also the response and data hooks.
+  function canEnd(xhr, withResponse) {
+    return typeof xhr.__didCreateRequest === 'function' && typeof xhr.__didCompleteResponse === 'function' &&
+      (!withResponse || (typeof xhr.__didReceiveResponse === 'function' && typeof xhr.__didReceiveData === 'function'));
+  }
   function wrapFetch() {
     var inner = G.fetch;
     if (typeof inner !== 'function' || inner === S.wrap.fetch) return;
@@ -183,9 +189,9 @@ const INSTALL = `function (owner) {
       // A shaped failure still makes the Request as the app's fetch makes it at the call: that validates the
       // call and uses up a Request's body, so a retry with the same Request fails as after a real failure.
       // A call the app's fetch refuses there is the app's own error and spends no rule.
-      var made = null;
+      // It reuses the method and signal the match read, as the app's fetch reads each option once.
       if (action.kind !== 'delay' && typeof G.Request === 'function') {
-        try { made = new G.Request(input, init); }
+        try { new G.Request(input, heldOptions(init, initMethod, initSignal)); }
         catch (e) { unspend(rule); return new Promise(function (resolve, reject) { reject(e); }); }
       }
       var held = args;
@@ -193,9 +199,6 @@ const INSTALL = `function (owner) {
         var options = heldOptions(init, initMethod, initSignal);
         held = [heldRequest(input, options), options];
       }
-      // The app's fetch follows the signal of the Request it made, so a shaped failure does too.
-      var madeSignal = made && made.signal;
-      if (madeSignal && typeof madeSignal.addEventListener === 'function' && typeof madeSignal.removeEventListener === 'function') signal = madeSignal;
       // Making or copying the request runs app code, such as a getter on the options, that can abort it.
       // The app's fetch rejects a request aborted by then, so it is not shaped and spends no rule.
       if (signal && signal.aborted) {
@@ -280,6 +283,14 @@ const INSTALL = `function (owner) {
       var opened = xhr.__qarenFaultOpened;
       var current = function () { return xhr.__qarenFaultOpened === opened && xhr.readyState === 1 && !xhr._aborted; };
       if (action.kind === 'delay') {
+        // The hold counts against the request's own timeout, which React Native reads at send and starts only
+        // inside its own send: a request whose timeout ends first times out unsent, and one sent after the hold
+        // gets only the time left. Read here, before the body copy below can run app code.
+        var limit = Number(xhr.timeout) > 0 ? Number(xhr.timeout) : 0;
+        var since = Date.now();
+        // Only this request's own completion hooks can end it at its deadline without sending it; a request
+        // with a timeout and without them is not held.
+        if (limit && !canEnd(xhr, false)) { unspend(rule); return through(xhr, send, args); }
         // React Native's abort() completes only a sent request, firing abort and loadend; an opened, unsent
         // one ends silently. Marked sent while held, an abort ends as it would for a request on the wire.
         // Marked before the body copy, so an abort and reopen by app code the copy runs starts a request
@@ -292,11 +303,6 @@ const INSTALL = `function (owner) {
           if (current()) xhr._sent = false;
           throw e;
         }
-        // The hold counts against the request's own timeout, which React Native reads at send and starts only
-        // inside its own send: a request whose timeout ends first times out unsent, and one sent after the hold
-        // gets only the time left.
-        var limit = Number(xhr.timeout) > 0 ? Number(xhr.timeout) : 0;
-        var since = Date.now();
         var timer;
         var gone = false;
         var end = function () {
@@ -313,12 +319,11 @@ const INSTALL = `function (owner) {
           xhr.__didCompleteResponse(id, 'The request timed out.', true);
         };
         // A late delay timer, or a release at walk end before the deadline timer runs, can come after the
-        // deadline: the request then times out here and is never sent. Without React Native's completion
-        // hooks nothing here can end it, so it goes out with the shortest timeout its own send accepts.
+        // deadline: the request then times out here and is never sent.
         var go = function () {
           if (!end()) return;
           var left = limit - (Date.now() - since);
-          if (limit && left <= 0 && xhrCanFail()) return timeOut();
+          if (limit && left <= 0) return timeOut();
           xhr._sent = false;
           var timeout = xhr.timeout;
           if (limit) xhr.timeout = Math.max(1, left);
@@ -329,10 +334,10 @@ const INSTALL = `function (owner) {
         };
         var entry = { release: go };
         S.pending.push(entry);
-        timer = limit && limit <= action.ms && xhrCanFail() ? setTimeout(expire, limit) : setTimeout(go, action.ms);
+        timer = limit && limit <= action.ms ? setTimeout(expire, limit) : setTimeout(go, action.ms);
         return;
       }
-      if (!xhrCanFail()) return through(xhr, send, args);
+      if (!canEnd(xhr, action.kind === 'status')) { unspend(rule); return through(xhr, send, args); }
       xhr._sent = true;
       var id = 'qaren-request-fault-' + (++S.seq);
       setTimeout(function () {
