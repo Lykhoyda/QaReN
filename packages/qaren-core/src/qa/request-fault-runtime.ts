@@ -90,8 +90,10 @@ const INSTALL = `function (owner) {
     var keys = Object.keys(value);
     for (var i = 0; i < keys.length; i++) part[keys[i]] = value[keys[i]];
     // React Native names the file part from name and type read by name, even when they are not own fields.
-    if (!part.hasOwnProperty('name')) { var name = value.name; if (name !== undefined) part.name = name; }
-    if (!part.hasOwnProperty('type')) { var type = value.type; if (type !== undefined) part.type = type; }
+    // The part may have a field of its own named hasOwnProperty, as any file entry may.
+    var own = Object.prototype.hasOwnProperty;
+    if (!own.call(part, 'name')) { var name = value.name; if (name !== undefined) part.name = name; }
+    if (!own.call(part, 'type')) { var type = value.type; if (type !== undefined) part.type = type; }
     if (part.headers && typeof part.headers === 'object') part.headers = copyHeaders(part.headers);
     return part;
   }
@@ -283,16 +285,18 @@ const INSTALL = `function (owner) {
   // The body is copied, since React Native's Request shares the body object it was given. Any other object, such
   // as a URL, is sent as the URL text the match read.
   // A Request React Native's fetch refuses to make, such as one already used up, throws here: that is the app's
-  // own error, and the call is not held.
+  // own error, and the call is not held. React Native's Request is known by what it is, never by its clone,
+  // which its fetch never reads. A body that cannot be copied leaves the Request made from it, as fetch made it.
   function heldRequest(input, options, url) {
     if (!input || typeof input !== 'object') return input;
-    if (typeof input.clone !== 'function') return url;
-    if (typeof G.Request !== 'function' || !(input instanceof G.Request)) {
-      try { return input.clone(); } catch (e) { return input; }
+    if (typeof G.Request === 'function' && input instanceof G.Request) {
+      var taken = new G.Request(input, options && typeof options === 'object' ? options : undefined);
+      var body = taken._bodyInit;
+      if (!body || typeof body !== 'object') return taken;
+      try { return new G.Request(taken, { body: copyBody(body) }); } catch (e) { return taken; }
     }
-    var taken = new G.Request(input, options && typeof options === 'object' ? options : undefined);
-    var body = taken._bodyInit;
-    return body && typeof body === 'object' ? new G.Request(taken, { body: copyBody(body) }) : taken;
+    if (typeof input.clone !== 'function') return url;
+    try { return input.clone(); } catch (e) { return input; }
   }
   function counts() {
     var out = [];
@@ -560,7 +564,13 @@ const INSTALL = `function (owner) {
       // The hold counts against the request's own timeout, which React Native reads at send and starts only
       // inside its own send: a request whose timeout ends first times out unsent, and one sent after the hold
       // gets only the time left. Read here, once, before anything below can run app code.
-      var asked = Number(xhr.timeout);
+      var asked;
+      try { asked = Number(xhr.timeout); }
+      // The app's send fails with this error, so it may send again; a reopen in the read already reset it.
+      catch (e) {
+        if (current()) xhr._sent = false;
+        throw e;
+      }
       var limit = asked > 0 ? asked : 0;
       var since = elapsedNow();
       var held = null;
