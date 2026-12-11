@@ -921,7 +921,7 @@ impl Failure {
             "REQUEST_FAULT_UNAVAILABLE" =>
                 "run the plan against a development build with Metro (not --installed-app), or remove its request fault steps; if a development build refused, re-run once and report the code with the run id if it repeats",
             "REQUEST_FAULT_COUNT_UNKNOWN" =>
-                "re-run the plan and keep the app from reloading during the walk (saving its source or reloading Metro restarts its JavaScript); QaReN stops rather than guess how many requests a next request fault rule still shapes",
+                "re-run the plan and keep the app from reloading during the walk (saving its source or reloading Metro restarts its JavaScript) and its debugger connection open until the walk ends; QaReN stops rather than guess how many requests a next request fault rule shaped",
             "DEV_MENU_HIDE_UNVERIFIED_READ_FAILED" | "DEV_MENU_HIDE_UNVERIFIED_EVALUATE_TIMEOUT" =>
                 "re-run once without --fresh-install or --restart-device; if build work is active, wait for it to finish first",
             "DEV_MENU_HIDE_UNVERIFIED_NOT_HIDDEN" | "DEV_MENU_HIDE_UNVERIFIED_EVALUATE_FAILED" =>

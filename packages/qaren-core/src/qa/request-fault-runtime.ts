@@ -313,12 +313,16 @@ const INSTALL = `function (owner) {
     return { state: 'ok', counts: counts() };
   };
   // Sets the given rules in the given order in one step, so no request sees them half restored. A rule the
-  // app still holds keeps its live counts; only a missing one takes the session's. The app's other rules are
-  // spent and follow.
+  // app still holds keeps its live counts; only a missing "every" rule takes the session's. A missing "next"
+  // rule refuses the whole step: its remaining count is unknown, and the run stops rather than guess it. The
+  // app's other rules are spent and follow.
   S.restore = function (who, rules, leaseMs) {
     if (who !== S.owner) return { state: 'foreign' };
     var held = {};
     for (var i = 0; i < S.rules.length; i++) held[S.rules[i].key] = S.rules[i];
+    for (var m = 0; m < rules.length; m++) {
+      if (!held.hasOwnProperty(rules[m].key) && rules[m].remaining !== null) return { state: 'lost', key: rules[m].key };
+    }
     var listed = {};
     var next = [];
     var added = 0;

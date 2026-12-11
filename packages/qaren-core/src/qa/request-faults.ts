@@ -2,6 +2,7 @@
 // The rules live in the app's JavaScript runtime, so nothing outside the app under test is shaped.
 // RequestFaultSession owns a run's rules from armed to settled; the in-app script and the walker are adapters.
 import { randomUUID } from 'node:crypto';
+import type { ResultPayload } from './wire.js';
 import {
   addExpression,
   finishExpression,
@@ -113,7 +114,8 @@ export interface RequestFaultRuleSummary {
   method?: RequestFaultMethod;
   scope: RequestFault['scope'];
   count?: number;
-  matched: number;
+  // Absent when the run cannot know it: the app lost a "next" rule's count, or never gave its last one.
+  matched?: number;
 }
 
 // cleared: the app acknowledged the end of shaping. lapsed: the app could not be reached at the end, so its
@@ -131,7 +133,7 @@ export interface RequestFaultSummary {
 export function ruleSummary(
   line: number,
   fault: RequestFault,
-  matched: number,
+  matched: number | undefined,
 ): RequestFaultRuleSummary {
   return {
     line,
@@ -141,7 +143,7 @@ export function ruleSummary(
     ...(fault.method ? { method: fault.method } : {}),
     scope: fault.scope,
     ...(fault.scope === 'next' ? { count: fault.count ?? 1 } : {}),
-    matched,
+    ...(matched === undefined ? {} : { matched }),
   };
 }
 
@@ -179,6 +181,7 @@ interface AppCount {
 type AppReply =
   | { state: 'ok'; counts?: AppCount[]; added?: number }
   | { state: 'missing' | 'foreign' }
+  | { state: 'lost'; key: string }
   | { state: 'unreachable'; reason: string };
 
 // iOS simulator only for now; installed release builds have no debugger to reach the app's JavaScript.
@@ -214,6 +217,17 @@ export class RequestFaultCountUnknown extends RequestFaultUnavailable {
   override readonly code: string = 'REQUEST_FAULT_COUNT_UNKNOWN';
 }
 
+// A PASS or FAIL reached while a "next" rule's count became unknown is not recorded; the walk ends refused,
+// keeping its steps and request fault summary.
+export function refuseOnUnknownCount(
+  payload: ResultPayload,
+  lost: RequestFaultCountUnknown | undefined,
+  lease: string,
+): ResultPayload {
+  if (!lost || payload.verdict === 'REFUSED') return payload;
+  return { ...payload, verdict: 'REFUSED', code: lost.code, message: lost.message, lease };
+}
+
 export class RequestFaultSession {
   private readonly rules = new Map<string, Armed>();
   private queue: Promise<unknown> = Promise.resolve();
@@ -225,6 +239,8 @@ export class RequestFaultSession {
   // Set while the app may lack an unspent rule because it did not acknowledge setting it again.
   private restorePending = false;
   private countLost?: RequestFaultCountUnknown;
+  // The rules whose count the app lost; the summary leaves their totals out.
+  private readonly uncertain = new Set<string>();
 
   constructor(
     private readonly evaluate: FaultEvaluate,
@@ -254,9 +270,11 @@ export class RequestFaultSession {
       // A runtime that restarted since the last renewal lost the earlier rules. They go back first, in
       // arming order, so the first-match order stays the same, and the new rule passes only once they did.
       const fresh = await this.install([fault, ...others.map((rule) => rule.fault)]);
-      if (fresh) this.lose(others);
+      // The line being walked again counts too: its earlier rule's total is lost with the app's state.
+      if (fresh) this.lose(this.unspent(), 'restarted');
       this.check();
       if (fresh || this.restorePending) await this.restore(key);
+      this.check();
       if (this.restorePending)
         throw new RequestFaultUnavailable(
           'the app did not accept the earlier rules again after its JavaScript restarted',
@@ -297,9 +315,11 @@ export class RequestFaultSession {
         if (this.installSent) await this.call(finishExpression(this.owner));
         return undefined;
       }
-      const reply = await this.call(finishExpression(this.owner));
+      let reply = await this.call(finishExpression(this.owner));
+      // One more bounded read: a restart can interrupt the first one, and the second then finds it.
+      if (reply.state === 'unreachable') reply = await this.call(finishExpression(this.owner));
       if (reply.state === 'ok') this.merge(reply.counts);
-      else if (reply.state !== 'unreachable') this.lose(this.unspent());
+      else this.lose(this.unspent(), reply.state === 'unreachable' ? 'unreachable' : 'restarted');
       return this.summary(
         reply.state === 'ok' ? 'cleared' : reply.state === 'unreachable' ? 'lapsed' : 'reloaded',
       );
@@ -311,7 +331,13 @@ export class RequestFaultSession {
     return {
       rules: [...this.rules.values()]
         .sort((a, b) => a.line - b.line)
-        .map((rule) => ruleSummary(rule.line, rule.fault, rule.matched)),
+        .map((rule) =>
+          ruleSummary(
+            rule.line,
+            rule.fault,
+            this.uncertain.has(rule.key) ? undefined : rule.matched,
+          ),
+        ),
       cleanup,
       ...(this.rearmed > 0 ? { rearmed: this.rearmed } : {}),
     };
@@ -362,22 +388,25 @@ export class RequestFaultSession {
       this.merge(reply.counts);
       const held = new Set((reply.counts ?? []).map((count) => count.key));
       const gone = live.filter((rule) => !held.has(rule.key));
-      if (this.lose(gone)) return;
+      if (this.lose(gone, 'restarted')) return;
       if (this.restorePending || gone.length > 0) await this.restore();
       return;
     }
     // The app's JavaScript restarted (or another run took it over): set the unspent rules again, unless a
     // "next" rule was among them.
-    if (this.lose(live)) return;
+    if (this.lose(live, 'restarted')) return;
     if (live.length > 0) await this.restore();
   }
 
-  // Records that the app lost an unspent "next" rule among the given ones. True once any was lost.
-  private lose(gone: readonly Armed[]): boolean {
-    const rule = gone.find((one) => one.remaining !== null);
-    if (rule)
+  // Records the unspent "next" rules among the given ones as lost. True once any rule was lost.
+  private lose(gone: readonly Armed[], cause: 'restarted' | 'unreachable'): boolean {
+    const finite = gone.filter((one) => one.remaining !== null);
+    for (const rule of finite) this.uncertain.add(rule.key);
+    if (finite.length > 0)
       this.countLost ??= new RequestFaultCountUnknown(
-        `the app's JavaScript restarted during the walk, so how many requests the rule at line ${rule.line} still shapes is unknown`,
+        cause === 'restarted'
+          ? `the app's JavaScript restarted during the walk, so how many requests the rule at line ${finite[0].line} shaped is unknown`
+          : `the app could not be reached at the end of the walk, so how many requests the rule at line ${finite[0].line} shaped is unknown`,
       );
     return this.countLost !== undefined;
   }
@@ -395,11 +424,14 @@ export class RequestFaultSession {
     const live = this.unspent(except);
     this.restorePending = live.length > 0;
     if (!this.restorePending) return;
+    let fresh: boolean;
     try {
-      await this.install(live.map((rule) => rule.fault));
+      fresh = await this.install(live.map((rule) => rule.fault));
     } catch {
       return;
     }
+    // A restart during the restore itself leaves no rule in the app.
+    if (fresh && this.lose(this.unspent(), 'restarted')) return;
     const reply = await this.call(
       restoreExpression(
         this.owner,
@@ -407,6 +439,13 @@ export class RequestFaultSession {
         REQUEST_FAULT_LEASE_MS,
       ),
     );
+    if (reply.state === 'lost') {
+      this.lose(
+        live.filter((rule) => rule.key === reply.key),
+        'restarted',
+      );
+      return;
+    }
     if (reply.state !== 'ok') return;
     this.merge(reply.counts);
     this.restorePending = false;
@@ -445,8 +484,10 @@ export class RequestFaultSession {
       };
     }
     if (result.error !== undefined) return { state: 'unreachable', reason: result.error };
-    const value = result.value as { state?: unknown; counts?: unknown } | undefined;
+    const value = result.value as { state?: unknown; counts?: unknown; key?: unknown } | undefined;
     if (value?.state === 'missing' || value?.state === 'foreign') return { state: value.state };
+    if (value?.state === 'lost' && typeof value.key === 'string')
+      return { state: 'lost', key: value.key };
     if (value?.state !== 'ok') return { state: 'unreachable', reason: 'the app gave no answer' };
     const added = (value as { added?: unknown }).added;
     return {

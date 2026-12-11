@@ -15,7 +15,6 @@ import {
   REQUEST_FAULT_METHOD,
   REQUEST_FAULT_STATUS,
   REQUEST_FAULT_TEXT,
-  RequestFaultCountUnknown,
   RequestFaultSession,
   RequestFaultUnavailable,
   requestFaultRefusal,
@@ -26,6 +25,7 @@ import {
   finishExpression,
   installExpression,
   renewExpression,
+  restoreExpression,
 } from '../../../dist/qa/request-fault-runtime.js';
 import { scriptedJudge, walker } from './judgment-fixtures.ts';
 
@@ -1024,6 +1024,14 @@ const failNext: RequestFault = {
   action: { kind: 'status', status: 503 },
 };
 
+// Matches the stop for a lost "next" rule by its code and line, not by its class.
+function countUnknown(line: number) {
+  return (error: unknown) =>
+    error instanceof RequestFaultUnavailable &&
+    error.code === 'REQUEST_FAULT_COUNT_UNKNOWN' &&
+    error.message.includes(`rule at line ${line} shaped is unknown`);
+}
+
 test('a session arms a rule, renews it, and settles with counts and cleared cleanup', async () => {
   const app = appRuntime();
   const { ticks, timers } = manualTimers();
@@ -1218,8 +1226,8 @@ test('a retried restore keeps the counts the app still holds, so a request it al
   assert.equal(session.stopped, undefined);
 });
 
-test('a restart while a next rule is unspent stops the walk instead of setting the rule again', async () => {
-  for (const noticedBy of ['renewal', 'arm', 'end'] as const) {
+for (const noticedBy of ['renewal', 'arm', 'end'] as const) {
+  test(`a restart while a next rule is unspent stops the walk instead of setting the rule again (${noticedBy})`, async () => {
     let app = appRuntime();
     const { ticks, timers } = manualTimers();
     const session = new RequestFaultSession((e) => app.evaluate(e), 'run-1', timers);
@@ -1234,24 +1242,110 @@ test('a restart while a next rule is unspent stops the walk instead of setting t
     } else if (noticedBy === 'arm')
       await assert.rejects(
         session.arm('qa:5', 5, { ...failNext, method: undefined, match: '/other' }),
-        RequestFaultCountUnknown,
+        countUnknown(3),
         noticedBy,
       );
     else await session.settle();
-    const stopped = session.stopped;
-    assert.ok(stopped instanceof RequestFaultCountUnknown, noticedBy);
-    assert.equal(stopped.code, 'REQUEST_FAULT_COUNT_UNKNOWN', noticedBy);
-    assert.match(stopped.message, /restarted during the walk.*rule at line 3/, noticedBy);
-    assert.throws(() => session.check(), RequestFaultCountUnknown, noticedBy);
+    assert.ok(countUnknown(3)(session.stopped), noticedBy);
+    assert.throws(() => session.check(), countUnknown(3), noticedBy);
     assert.equal((await app.fetch('https://api.example/save')).status, 200, noticedBy);
     assert.equal((await app.fetch('https://api.example/x')).status, 200, noticedBy);
-    // The refused arm had already reached the restarted runtime, so the end clears it there.
-    assert.equal(
-      (await session.settle())?.cleanup,
-      noticedBy === 'arm' ? 'cleared' : 'reloaded',
+    // The refused arm had already reached the restarted runtime, so the end clears it there. The lost
+    // rule carries no total; the every rule keeps the one it counted.
+    assert.deepEqual(
+      await session.settle(),
+      {
+        rules: [
+          { line: 3, action: 'status', status: 503, scope: 'next', count: 1 },
+          { line: 4, action: 'status', status: 503, scope: 'every', matched: 0 },
+        ],
+        cleanup: noticedBy === 'arm' ? 'cleared' : 'reloaded',
+      },
       noticedBy,
     );
-  }
+  });
+}
+
+test('the app refuses to set a lost next rule again and keeps its own rules unchanged', async () => {
+  const app = appRuntime();
+  app.run(installExpression('run-1'));
+  const next = {
+    key: 'qa:3',
+    scope: 'next',
+    method: null,
+    match: '/a',
+    action: { kind: 'status', status: 503 },
+    matched: 0,
+    remaining: 1,
+  };
+  const every = { ...next, key: 'qa:4', scope: 'every', match: '/b', remaining: null };
+  app.run(addExpression('run-1', every, REQUEST_FAULT_LEASE_MS));
+  const before = app.read('JSON.stringify(globalThis.__QAREN_REQUEST_FAULTS__.rules)');
+  assert.deepEqual(app.read(restoreExpression('run-1', [every, next], REQUEST_FAULT_LEASE_MS)), {
+    state: 'lost',
+    key: 'qa:3',
+  });
+  assert.equal(app.read('JSON.stringify(globalThis.__QAREN_REQUEST_FAULTS__.rules)'), before);
+  assert.equal((await app.fetch('https://api.example/a')).status, 200);
+  // A held "next" rule and a missing "every" rule still go back together.
+  app.run(addExpression('run-1', next, REQUEST_FAULT_LEASE_MS));
+  app.run(
+    'var S = globalThis.__QAREN_REQUEST_FAULTS__; S.rules = S.rules.filter(function (r) { return r.key !== "qa:4"; })',
+  );
+  assert.equal(
+    app.read(restoreExpression('run-1', [every, next], REQUEST_FAULT_LEASE_MS)).state,
+    'ok',
+  );
+  assert.equal((await app.fetch('https://api.example/b')).status, 503);
+  assert.equal((await app.fetch('https://api.example/a')).status, 503);
+});
+
+test('a restart while the session sets rules again stops the walk when a next rule is unspent', async () => {
+  let app = appRuntime();
+  let restartOnInstall = false;
+  const { ticks, timers } = manualTimers();
+  const session = new RequestFaultSession(
+    async (e) => {
+      if (restartOnInstall && e.startsWith('(function (owner)')) {
+        restartOnInstall = false;
+        app = appRuntime();
+      }
+      return app.evaluate(e);
+    },
+    'run-1',
+    timers,
+  );
+  await session.arm('qa:3', 3, { ...failNext, method: undefined, match: '/a', count: 2 });
+  await session.arm('qa:4', 4, { ...failNext, method: undefined, match: '/b', scope: 'every' });
+  // The app still holds the next rule but lost the every rule, so the renewal sets it again, and the
+  // app's JavaScript restarts just before that restore checks it can.
+  app.run(
+    'var S = globalThis.__QAREN_REQUEST_FAULTS__; S.rules = S.rules.filter(function (r) { return r.key !== "qa:4"; })',
+  );
+  restartOnInstall = true;
+  ticks[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(restartOnInstall, false);
+  assert.ok(countUnknown(3)(session.stopped));
+  assert.equal((await app.fetch('https://api.example/a')).status, 200);
+  assert.equal((await app.fetch('https://api.example/b')).status, 200);
+});
+
+test('a line walked again after a restart stops the walk when its next rule was unspent', async () => {
+  let app = appRuntime();
+  const { timers } = manualTimers();
+  const session = new RequestFaultSession((e) => app.evaluate(e), 'run-1', timers);
+  await session.arm('qa:3', 3, { ...failNext, method: undefined, match: '/a' });
+  app = appRuntime();
+  await assert.rejects(
+    session.arm('qa:3', 3, { ...failNext, method: undefined, match: '/a' }),
+    countUnknown(3),
+  );
+  assert.ok(countUnknown(3)(session.stopped));
+  assert.equal((await app.fetch('https://api.example/a')).status, 200);
+  assert.deepEqual((await session.settle())?.rules, [
+    { line: 3, action: 'status', status: 503, scope: 'next', count: 1 },
+  ]);
 });
 
 test('a spent rule is not set again after a restart, and the end reports the restart', async () => {
@@ -1304,6 +1398,30 @@ test('an app the session cannot reach refuses to arm, and an unreachable end lap
   );
   await session.arm('qa:3', 3, failNext);
   reachable = false;
+  // The end reads twice; a "next" rule the app may have used meanwhile has no known total.
+  assert.deepEqual(await session.settle(), {
+    rules: [{ line: 3, action: 'status', status: 503, method: 'POST', scope: 'next', count: 1 }],
+    cleanup: 'lapsed',
+  });
+  assert.ok(countUnknown(3)(session.stopped));
+  assert.match(session.stopped?.message ?? '', /could not be reached at the end of the walk/);
+  assert.doesNotMatch(session.stopped?.message ?? '', /restarted/);
+  await assert.rejects(session.arm('qa:4', 4, failNext), RequestFaultUnavailable);
+});
+
+test('an end read that fails once is read again, and spent or every rules keep their totals when it lapses', async () => {
+  const app = appRuntime();
+  let finishFailures = 1;
+  const session = new RequestFaultSession(
+    async (e) =>
+      e.includes('S.finish(') && finishFailures-- > 0
+        ? { error: 'socket closed' }
+        : app.evaluate(e),
+    'run-1',
+    manualTimers().timers,
+  );
+  await session.arm('qa:3', 3, failNext);
+  assert.equal((await app.fetch('https://api.example/save', { method: 'POST' })).status, 503);
   assert.deepEqual(await session.settle(), {
     rules: [
       {
@@ -1313,12 +1431,43 @@ test('an app the session cannot reach refuses to arm, and an unreachable end lap
         method: 'POST',
         scope: 'next',
         count: 1,
-        matched: 0,
+        matched: 1,
       },
+    ],
+    cleanup: 'cleared',
+  });
+  assert.equal(session.stopped, undefined);
+
+  const lapsing = appRuntime();
+  const { ticks, timers } = manualTimers();
+  let reachable = true;
+  const spent = new RequestFaultSession(
+    async (e) => (reachable ? lapsing.evaluate(e) : { error: 'socket closed' }),
+    'run-1',
+    timers,
+  );
+  await spent.arm('qa:3', 3, failNext);
+  await spent.arm('qa:4', 4, { ...failNext, method: undefined, match: '/x', scope: 'every' });
+  assert.equal((await lapsing.fetch('https://api.example/save', { method: 'POST' })).status, 503);
+  ticks[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  reachable = false;
+  assert.deepEqual(await spent.settle(), {
+    rules: [
+      {
+        line: 3,
+        action: 'status',
+        status: 503,
+        method: 'POST',
+        scope: 'next',
+        count: 1,
+        matched: 1,
+      },
+      { line: 4, action: 'status', status: 503, scope: 'every', matched: 0 },
     ],
     cleanup: 'lapsed',
   });
-  await assert.rejects(session.arm('qa:4', 4, failNext), RequestFaultUnavailable);
+  assert.equal(spent.stopped, undefined);
 });
 
 test('a refused arm leaves nothing behind: the end restores the app', async () => {
@@ -1391,11 +1540,14 @@ test('a request fault count the app lost stops the walk before its next step', a
     [],
     scriptedJudge(() => ({})),
   );
-  let lost: RequestFaultCountUnknown | undefined;
+  class CountUnknown extends RequestFaultUnavailable {
+    override readonly code: string = 'REQUEST_FAULT_COUNT_UNKNOWN';
+  }
+  let lost: CountUnknown | undefined;
   f.deps.requestFaults = {
     async arm() {
-      lost = new RequestFaultCountUnknown(
-        "the app's JavaScript restarted during the walk, so how many requests the rule at line 1 still shapes is unknown",
+      lost = new CountUnknown(
+        "the app's JavaScript restarted during the walk, so how many requests the rule at line 1 shaped is unknown",
       );
     },
     check() {

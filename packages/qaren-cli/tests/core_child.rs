@@ -5005,7 +5005,6 @@ fn request_fault_accounting_is_kept_on_each_result_and_rejects_inconsistent_inpu
         ("status", serde_json::json!(200)),
         ("status", serde_json::json!(null)),
         ("count", serde_json::json!(21)),
-        ("matched", serde_json::json!(null)),
         ("untrusted", serde_json::json!("private-wire-field")),
         ("method", serde_json::json!("private-wire-field")),
     ] {
@@ -5025,6 +5024,30 @@ fn request_fault_accounting_is_kept_on_each_result_and_rejects_inconsistent_inpu
     assert_eq!(
         run_result(&empty, 0).failure.unwrap().code,
         FailureCode::CoreResultMissing
+    );
+}
+
+#[test]
+fn a_rule_whose_count_the_app_lost_is_kept_without_a_count_and_never_reads_as_unmatched() {
+    let mut wire = request_fault_wire();
+    wire["rules"][0].as_object_mut().unwrap().remove("matched");
+    wire["cleanup"] = "reloaded".into();
+    let mut result = block_ledger("walk", "discovered");
+    result["verdict"] = "REFUSED".into();
+    result["code"] = "REQUEST_FAULT_COUNT_UNKNOWN".into();
+    result["requestFaults"] = wire.clone();
+    let outcome = run_result(&result, 4);
+    assert_ne!(
+        outcome.failure.as_ref().map(|failure| failure.code),
+        Some(FailureCode::CoreResultMissing)
+    );
+    assert_eq!(serde_json::to_value(&outcome.ledger).unwrap()["requestFaults"], wire);
+    let faults = outcome.ledger.request_faults.unwrap();
+    assert_eq!(faults.unmatched_lines(), vec![4]);
+    assert_eq!(
+        faults.summary_line(),
+        "line 2: an unknown number of POST requests failed with 503; line 4: 0 requests delayed by 4000 ms; \
+         the app's JavaScript had restarted and held no rules; set again 1 time after the app's JavaScript restarted"
     );
 }
 
