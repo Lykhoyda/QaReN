@@ -1981,6 +1981,26 @@ async function walkBlockScoped(
           const row = guardRow(item.line);
           row.pressOutcomeUnknown = (row.pressOutcomeUnknown ?? 0) + 1;
         }
+        // AI-871: an iOS runner that refuses the bound field at its input edge with nothing typed
+        // is the moved-field case the step's settled retry owns; thrown, it would fail the step at once.
+        if (
+          code === 'TARGET_MOVED_BEFORE_DISPATCH' &&
+          deps.platform === 'ios' &&
+          item.kind === 'fill' &&
+          kind === 'fill' &&
+          owner === 'step'
+        )
+          return {
+            ok: false,
+            proven: false,
+            executed: false,
+            mutation: 'none',
+            error: `TARGET_MOVED_BEFORE_DISPATCH: the runner refused the bound field at its input edge${
+              context.refusalDiagnostic?.nativeCode
+                ? ` (${context.refusalDiagnostic.nativeCode})`
+                : ''
+            }`,
+          };
         throw new QaDispatchError(
           code,
           code === 'ACTION_OUTCOME_UNCERTAIN' ? uncertainReasonOf(refusal) : undefined,

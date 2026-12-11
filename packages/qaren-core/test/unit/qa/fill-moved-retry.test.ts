@@ -39,12 +39,19 @@ function form(
   };
 }
 
-function fake(screens: Screen[], fills: ActResult[]) {
+// The runner refusing the bound field at its input edge throws through the dispatch context.
+type EdgeRefusal = { edge: 'none' | 'possible' };
+
+function fake(
+  screens: Screen[],
+  fills: (ActResult | EdgeRefusal)[],
+  platform: WalkerDeps['platform'] = 'ios',
+) {
   const calls: string[] = [];
   const queue = [...screens];
   let clock = 0;
   const deps: WalkerDeps = {
-    platform: 'ios',
+    platform,
     async captureScreen() {
       calls.push('capture');
       return queue.length > 1 ? queue.shift()! : queue[0];
@@ -53,9 +60,15 @@ function fake(screens: Screen[], fills: ActResult[]) {
       calls.push('press');
       return { ok: true, proven: false };
     },
-    async fill(ref) {
+    async fill(ref, _text, context) {
       calls.push(`fill ${ref}`);
-      return fills.shift() ?? { ok: true, proven: true };
+      const next = fills.shift() ?? { ok: true, proven: true };
+      if (!('edge' in next)) return next;
+      context.authorize();
+      return context.diagnoseRefusal(
+        () => ({ stage: 'dispatch', mutating: true, nativeCode: 'STALE_REF' }),
+        () => context.refuseFrontEdge(next.edge),
+      );
     },
     async scroll() {
       calls.push('scroll');
@@ -193,5 +206,54 @@ test('a moved Fill with the keyboard hidden names that state', async () => {
   assert.match(
     String(outcome.rows.find((row) => row.outcome === 'retry')?.reason),
     /\(keyboard hidden\)/,
+  );
+});
+
+test('a Fill the iOS runner refused at its input edge with nothing typed settles and retries once', async () => {
+  const f = fake([form(400), form(350), form(300), form(300), form(300)], [{ edge: 'none' }]);
+  const outcome = await walkBlock(fill, f.deps);
+  assert.equal(outcome.block.outcome, 'pass', JSON.stringify(outcome.failure?.seen));
+  assert.equal(fills(f), 2);
+  assert.match(
+    String(outcome.rows.find((row) => row.outcome === 'retry')?.reason),
+    /^TARGET_MOVED_BEFORE_DISPATCH: the runner refused the bound field at its input edge \(STALE_REF\); nothing was typed \(keyboard shown\); retrying once on the same target after its frame holds still$/,
+  );
+  assert.match(
+    String(outcome.rows.find((row) => row.outcome === 'pass')?.reason),
+    /on the retry the same target held still at 20,300,300,44 and was filled once/,
+  );
+  assert.doesNotMatch(JSON.stringify(outcome), /synthetic-street/);
+});
+
+test('an input-edge refusal whose field keeps moving is not typed again', async () => {
+  const f = fake(
+    [form(400), form(380), form(360), form(340), form(320), form(300)],
+    [{ edge: 'none' }],
+  );
+  const outcome = await walkBlock(fill, f.deps);
+  assert.equal(outcome.block.outcome, 'fail');
+  assert.equal(fills(f), 1);
+  assert.match(
+    JSON.stringify(outcome.failure?.seen),
+    /TARGET_MOVED_BEFORE_DISPATCH: the runner refused .*did not settle across \d+ captures .*it was not dispatched again/,
+  );
+});
+
+test('an input-edge refusal that may have typed stays uncertain and is not retried', async () => {
+  const f = fake([form(400), form(300)], [{ edge: 'possible' }]);
+  const outcome = await walkBlock(fill, f.deps);
+  assert.equal(outcome.block.outcome, 'fail');
+  assert.equal(fills(f), 1);
+  assert.match(JSON.stringify(outcome.failure?.seen), /ACTION_OUTCOME_UNCERTAIN/);
+});
+
+test('an Android input-edge refusal keeps failing at once', async () => {
+  const f = fake([form(400), form(300), form(300)], [{ edge: 'none' }], 'android');
+  const outcome = await walkBlock(fill, f.deps);
+  assert.equal(outcome.block.outcome, 'fail');
+  assert.equal(fills(f), 1);
+  assert.equal(
+    outcome.rows.find((row) => row.outcome === 'retry'),
+    undefined,
   );
 });
