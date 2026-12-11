@@ -1177,7 +1177,9 @@ candidates and the candidate lists of failure reasons, lets only the quoted word
 step rows, the ledger and saved blocks (a replayed step keeps the selector its
 saved block already holds, lines walked again after a replay miss store only
 plan words, and failure reasons mask the identities a replay or saved login
-block acts on, in quotes at any length), records no video with or without `--record`
+block acts on, in quotes at any length), names an app alert's or a decline
+control's button by its role in `failure.suggestion` instead of quoting its
+label, records no video with or without `--record`
 (`videoReason` `private-history-withheld`, also when the walk is interrupted),
 and passes the flag on to a check continuing from it. Literal steps (Tap, Type, Wait for and quoted-text checks) still run; a step
 that needs a judgment refuses with `CORE_REFUSED` naming `JEV_WITHHELD`.

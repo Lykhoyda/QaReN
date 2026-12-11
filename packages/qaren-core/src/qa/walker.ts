@@ -2618,7 +2618,8 @@ async function walkBlockScoped(
       outcome.failure.suggestion =
         label !== undefined &&
         facts.missing.includes('acknowledgement') &&
-        !currentInputs()?.hasInputs
+        !currentInputs()?.hasInputs &&
+        !privacy.inheritedHistory
           ? `Tap the alert's button by its label: Tap "${redact(label)}".`
           : 'Tap the alert button you intend by its quoted label.';
     }
@@ -2871,7 +2872,7 @@ async function walkBlockScoped(
         ];
         const label = privacy.redactElementLabel(decline);
         lastScreen.suggestion =
-          label === decline.label
+          label === decline.label && !privacy.inheritedHistory
             ? redact(`Add a step after line ${sequence.plannedPress.line}: Tap "${label}".`)
             : `Add a step after line ${sequence.plannedPress.line} that taps the decline control.`;
       }
@@ -4141,11 +4142,11 @@ async function walkBlockScoped(
     const askedAgain = (outcome: WalkOutcome, decline: string): WalkOutcome => {
       if (outcome.failure) {
         const after = sequence.plannedPress?.line;
-        outcome.failure.suggestion = redact(
-          after !== undefined
-            ? `Add a step after line ${after}: Tap "${decline}".`
-            : `Add a step before line ${item.line}: Tap "${decline}".`,
-        );
+        const where = after !== undefined ? `after line ${after}` : `before line ${item.line}`;
+        // A continued check cannot mask a label the earlier check learned, so it names the control by role.
+        outcome.failure.suggestion = privacy.inheritedHistory
+          ? `Add a step ${where} that taps the decline control.`
+          : redact(`Add a step ${where}: Tap "${decline}".`);
       }
       return outcome;
     };
