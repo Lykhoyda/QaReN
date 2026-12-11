@@ -361,7 +361,8 @@ pub struct RequestFaultRule {
     pub scope: RequestFaultScope,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count: Option<u8>,
-    // Requests the rule shaped; absent when the walk ended without reading the app's count.
+    // Requests the rule shaped; absent when the walk ended without reading the app's count, or when the
+    // app lost its count of a next rule, so a missing value never reads as zero.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub matched: Option<u32>,
 }
@@ -529,10 +530,7 @@ pub(crate) fn parse_request_faults(value: &Value) -> Option<RequestFaultSummary>
     let summary = RequestFaultSummary::deserialize(value).ok()?;
     (!summary.rules.is_empty()
         && summary.rules.len() <= MAX_ROWS
-        && summary
-            .rules
-            .iter()
-            .all(|rule| rule.valid() && rule.matched.is_some()))
+        && summary.rules.iter().all(RequestFaultRule::valid))
     .then_some(summary)
 }
 

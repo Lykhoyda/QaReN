@@ -19972,3 +19972,58 @@ fn request_fault_steps_refuse_at_preflight_with_fixed_copy_before_any_device_pre
     let failure = run(&mut mock, &req).failure.unwrap();
     assert_eq!(failure.code, FailureCode::JevUnreachable, "{failure:?}");
 }
+
+#[test]
+fn an_unknown_request_fault_count_refuses_the_run_with_its_advice_and_no_unmatched_hint() {
+    // reloaded: a restart seen during the walk; lapsed: the app was unreachable at the final readback.
+    for cleanup in ["reloaded", "lapsed"] {
+        let result = serde_json::json!({
+            "verdict": "REFUSED",
+            "code": "REQUEST_FAULT_COUNT_UNKNOWN",
+            "message": "how many requests the rule at line 2 shaped is unknown",
+            "requestFaults": {
+                "rules": [{"line": 2, "action": "status", "status": 503, "method": "POST", "scope": "next", "count": 1}],
+                "cleanup": cleanup
+            }
+        });
+        let (repo, app) = app_repo();
+        let mut mock = MockRunner::new();
+        script_admitted_result(&mut mock, &repo, &result.to_string(), 4);
+        script_teardown(&mut mock);
+        let receipt = run(&mut mock, &request(&repo, &app, 30));
+        assert_eq!(mock.remaining(), 0, "{:?}", labels(&mock));
+        assert_eq!(receipt.result, ReceiptResult::Refused, "{cleanup}");
+        assert!(receipt.held.is_none());
+        let failure = receipt.failure.as_ref().unwrap();
+        assert!(
+            failure.detail.starts_with("REQUEST_FAULT_COUNT_UNKNOWN: "),
+            "{failure:?}"
+        );
+        assert!(
+            failure
+                .next_action
+                .starts_with("re-run the plan and keep the app from reloading during the walk"),
+            "{failure:?}"
+        );
+        assert!(
+            receipt
+                .hints
+                .iter()
+                .all(|hint| hint.code != "REQUEST_FAULT_UNMATCHED"),
+            "{:?}",
+            receipt.hints
+        );
+        let ledger: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(repo.join("runs").join(run_id()).join("ledger.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ledger["verdict"], "REFUSED");
+        assert!(ledger["requestFaults"]["rules"][0].get("matched").is_none());
+        assert_eq!(ledger["requestFaults"]["cleanup"], cleanup);
+        let faults: qaren::core::RequestFaultSummary =
+            serde_json::from_value(ledger["requestFaults"].clone()).unwrap();
+        assert!(faults
+            .summary_line()
+            .starts_with("line 2: an unknown number of POST requests failed with 503; "));
+    }
+}
