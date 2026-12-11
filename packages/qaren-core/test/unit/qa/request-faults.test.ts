@@ -16,9 +16,10 @@ import {
   REQUEST_FAULT_STATUS,
   REQUEST_FAULT_TEXT,
   RequestFaultCountUnknown,
+  RequestFaultLapsed,
   RequestFaultSession,
   RequestFaultUnavailable,
-  refuseOnUnknownCount,
+  refuseOnRequestFaultStop,
   requestFaultRefusal,
   type RequestFault,
 } from '../../../dist/qa/request-faults.js';
@@ -1009,6 +1010,61 @@ test('rules stop shaping once the lease runs out, and a renewal resumes them', a
   assert.equal((await app.fetch('https://api.example/save')).status, 503);
 });
 
+const lapsedIn = (reply: unknown) => (reply as { lapsed?: unknown }).lapsed === true;
+
+test('a lease that ran out with a rule still able to shape is reported by each later answer until finish', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', { scope: 'every', match: '/save', action: { kind: 'status', status: 503 } }),
+  );
+  assert.equal(lapsedIn(app.read(renewExpression('run-1', REQUEST_FAULT_LEASE_MS))), false);
+  app.clock.now += REQUEST_FAULT_LEASE_MS - 1;
+  assert.equal(lapsedIn(app.read(renewExpression('run-1', REQUEST_FAULT_LEASE_MS))), false);
+  app.clock.now += REQUEST_FAULT_LEASE_MS;
+  assert.equal((await app.fetch('https://api.example/save')).status, 200);
+  // The renewal that finds the lapse, a later one whose lease is current again, a rule change and the end
+  // all say so, so a lost answer cannot hide it.
+  assert.equal(lapsedIn(app.read(renewExpression('run-1', REQUEST_FAULT_LEASE_MS))), true);
+  assert.equal(lapsedIn(app.read(renewExpression('run-1', REQUEST_FAULT_LEASE_MS))), true);
+  const b = rule('b:2', { scope: 'every', match: '/b', action: { kind: 'status', status: 500 } });
+  assert.equal(lapsedIn(app.read(addExpression('run-1', b, REQUEST_FAULT_LEASE_MS))), true);
+  assert.equal(lapsedIn(app.read(restoreExpression('run-1', [b], REQUEST_FAULT_LEASE_MS))), true);
+  assert.deepEqual(app.read(finishExpression('run-1')), {
+    state: 'ok',
+    counts: [
+      { key: 'b:2', matched: 0, remaining: null },
+      { key: 'a:1', matched: 0, remaining: null },
+    ],
+    lapsed: true,
+  });
+  arm(app, rule('c:3', { scope: 'every', match: '/c', action: { kind: 'status', status: 500 } }));
+  assert.equal(lapsedIn(app.read(renewExpression('run-1', REQUEST_FAULT_LEASE_MS))), false);
+});
+
+test('a lease that runs out with only spent rules, or before any rule, is no lapse', () => {
+  const app = appRuntime();
+  app.run(installExpression('run-1'));
+  app.clock.now += REQUEST_FAULT_LEASE_MS;
+  assert.equal(lapsedIn(app.read(renewExpression('run-1', REQUEST_FAULT_LEASE_MS))), false);
+  arm(app, {
+    ...rule('a:1', { scope: 'next', match: '/a', action: { kind: 'delay', ms: 1 } }),
+    remaining: 0,
+  });
+  app.clock.now += REQUEST_FAULT_LEASE_MS;
+  assert.equal(lapsedIn(app.read(renewExpression('run-1', REQUEST_FAULT_LEASE_MS))), false);
+  assert.equal(lapsedIn(app.read(finishExpression('run-1'))), false);
+});
+
+test('another run taking the app over starts without the earlier run’s lapse', () => {
+  const app = appRuntime();
+  arm(app, rule('a:1', { scope: 'every', match: '/a', action: { kind: 'status', status: 500 } }));
+  app.clock.now += REQUEST_FAULT_LEASE_MS;
+  app.run(installExpression('run-2'));
+  const b = rule('b:2', { scope: 'every', match: '/b', action: { kind: 'status', status: 500 } });
+  assert.equal(lapsedIn(app.read(addExpression('run-2', b, REQUEST_FAULT_LEASE_MS))), false);
+});
+
 test('finishing returns the counts, releases held requests and restores the app', async () => {
   const app = appRuntime();
   arm(app, rule('a:1', { scope: 'every', match: '/save', action: { kind: 'delay', ms: 60_000 } }));
@@ -1621,12 +1677,124 @@ test('a restore answered without an unspent next rule stops the walk without cla
   assertDropped(session.stopped);
 });
 
+function assertLapsed(stop: Error | undefined) {
+  assert.ok(stop instanceof RequestFaultLapsed);
+  assert.equal(stop.code, 'REQUEST_FAULT_LAPSED');
+  assert.match(stop.message, /did not renew the request fault rules within 8 seconds/);
+}
+
+test('a renewal that finds the rules lapsed in the app stops the walk, and the totals stay exact', async () => {
+  const app = appRuntime();
+  const { ticks, timers } = manualTimers();
+  const session = new RequestFaultSession((e) => app.evaluate(e), 'run-1', timers);
+  await session.arm('qa:3', 3, {
+    ...failNext,
+    scope: 'every',
+    count: undefined,
+    method: undefined,
+  });
+  assert.equal((await app.fetch('https://api.example/save')).status, 503);
+  app.clock.now += REQUEST_FAULT_LEASE_MS;
+  assert.equal((await app.fetch('https://api.example/save')).status, 200);
+  ticks[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assertLapsed(session.stopped);
+  assert.throws(
+    () => session.check(),
+    (error) => error === session.stopped,
+  );
+  await assert.rejects(
+    session.arm('qa:4', 4, { ...failNext, match: '/b' }),
+    (error) => error === session.stopped,
+  );
+  assert.deepEqual(await session.settle(), {
+    rules: [{ line: 3, action: 'status', status: 503, scope: 'every', matched: 1 }],
+    cleanup: 'cleared',
+  });
+  assert.equal(session.stoppedBy, 'walk');
+});
+
+test('a lapse whose renewal answer was lost is still found by the next renewal', async () => {
+  const app = appRuntime();
+  let drop = false;
+  const { ticks, timers } = manualTimers();
+  const session = new RequestFaultSession(
+    async (e) => {
+      const reply = await app.evaluate(e);
+      return drop && e.includes('S.renew(') ? { error: 'timed out' } : reply;
+    },
+    'run-1',
+    timers,
+  );
+  await session.arm('qa:3', 3, { ...failNext, method: undefined });
+  app.clock.now += REQUEST_FAULT_LEASE_MS;
+  drop = true;
+  ticks[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(session.stopped, undefined);
+  drop = false;
+  ticks[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assertLapsed(session.stopped);
+});
+
+test('arming a rule after the rules lapsed refuses the step with the lapse', async () => {
+  const app = appRuntime();
+  const session = new RequestFaultSession((e) => app.evaluate(e), 'run-1', manualTimers().timers);
+  await session.arm('qa:3', 3, { ...failNext, method: undefined });
+  app.clock.now += REQUEST_FAULT_LEASE_MS;
+  await assert.rejects(session.arm('qa:4', 4, { ...failNext, match: '/b' }), (error) => {
+    assertLapsed(error as Error);
+    return true;
+  });
+  await session.settle();
+  assert.equal(session.stoppedBy, 'walk');
+});
+
+test('a final read that finds the rules lapsed stops the verdict, found at the end', async () => {
+  const app = appRuntime();
+  const session = new RequestFaultSession((e) => app.evaluate(e), 'run-1', manualTimers().timers);
+  await session.arm('qa:3', 3, { ...failNext, method: undefined, count: 2 });
+  assert.equal((await app.fetch('https://api.example/save')).status, 503);
+  app.clock.now += REQUEST_FAULT_LEASE_MS;
+  assert.deepEqual(await session.settle(), {
+    rules: [{ line: 3, action: 'status', status: 503, scope: 'next', count: 2, matched: 1 }],
+    cleanup: 'cleared',
+  });
+  assertLapsed(session.stopped);
+  assert.equal(session.stoppedBy, 'end');
+});
+
+test('rules held past their lease after a rule was spent, but with every rule spent, end without a lapse', async () => {
+  const app = appRuntime();
+  const session = new RequestFaultSession((e) => app.evaluate(e), 'run-1', manualTimers().timers);
+  await session.arm('qa:3', 3, { ...failNext, method: undefined });
+  assert.equal((await app.fetch('https://api.example/save')).status, 503);
+  app.clock.now += REQUEST_FAULT_LEASE_MS;
+  await session.settle();
+  assert.equal(session.stopped, undefined);
+  assert.equal(session.stoppedBy, undefined);
+});
+
+test('a pass reached after the rules lapsed is refused with the lapse', () => {
+  const lapsed = new RequestFaultLapsed('the rules lapsed');
+  const refused = refuseOnRequestFaultStop(
+    { verdict: 'PASS', steps: [] } as never,
+    lapsed,
+    'lease-1',
+  ) as unknown as Record<string, unknown>;
+  assert.deepEqual(
+    [refused.verdict, refused.code, refused.message],
+    ['REFUSED', 'REQUEST_FAULT_LAPSED', 'the rules lapsed'],
+  );
+});
+
 test('a step that failed after the count was lost keeps where the walk stopped but not its plan advice', () => {
   const lost = new RequestFaultCountUnknown(
     "the app's JavaScript restarted during the walk, so how many requests the rule at line 15 shaped is unknown",
   );
   const shown = screen([element('@save', 'Save')]);
-  const refused = refuseOnUnknownCount(
+  const refused = refuseOnRequestFaultStop(
     {
       verdict: 'FAIL',
       steps: [],

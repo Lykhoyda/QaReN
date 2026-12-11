@@ -922,6 +922,8 @@ impl Failure {
                 "run the plan against a development build with Metro (not --installed-app), or remove its request fault steps; if a development build refused, re-run once and report the code with the run id if it repeats",
             "REQUEST_FAULT_COUNT_UNKNOWN" =>
                 "re-run the plan and keep the app from reloading during the walk (saving its source or reloading Metro restarts its JavaScript) and its debugger connection open until the walk ends; QaReN stops rather than guess how many requests a next request fault rule shaped",
+            "REQUEST_FAULT_LAPSED" =>
+                "re-run the plan with the app in the foreground, Metro running and its debugger connection steady until the walk ends; QaReN could not renew its request fault rules for over 8 seconds, so it stops rather than give a verdict on requests that may have gone out without their fault",
             "DEV_MENU_HIDE_UNVERIFIED_READ_FAILED" | "DEV_MENU_HIDE_UNVERIFIED_EVALUATE_TIMEOUT" =>
                 "re-run once without --fresh-install or --restart-device; if build work is active, wait for it to finish first",
             "DEV_MENU_HIDE_UNVERIFIED_NOT_HIDDEN" | "DEV_MENU_HIDE_UNVERIFIED_EVALUATE_FAILED" =>
@@ -1469,5 +1471,15 @@ mod request_fault_next_action_tests {
         assert_ne!(next, Failure::core_refusal_next_action("REQUEST_FAULT_UNAVAILABLE"));
         assert_eq!(Failure::core_refusal_next_action_for(code, "any detail"), next);
         assert!(next.contains("reloading"));
+    }
+
+    #[test]
+    fn lapsed_request_fault_rules_name_their_own_next_action() {
+        let code = "REQUEST_FAULT_LAPSED";
+        let next = Failure::core_refusal_next_action(code);
+        assert_ne!(next, Failure::core_refusal_next_action("UNLISTED_CODE"));
+        assert_ne!(next, Failure::core_refusal_next_action("REQUEST_FAULT_COUNT_UNKNOWN"));
+        assert_eq!(Failure::core_refusal_next_action_for(code, "any detail"), next);
+        assert!(next.contains("8 seconds"));
     }
 }

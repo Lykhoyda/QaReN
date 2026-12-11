@@ -163,7 +163,8 @@ import {
 import {
   RequestFaultSession,
   type RequestFaultSummary,
-  refuseOnUnknownCount,
+  RequestFaultLapsed,
+  refuseOnRequestFaultStop,
   requestFaultRefusal,
 } from './request-faults.js';
 
@@ -1588,13 +1589,13 @@ export async function mainRequest(
   const finish = async (payload: ResultPayload, close?: () => Promise<void>): Promise<never> => {
     const faults = await settleRequestFaults();
     if (faults) payload = { ...payload, requestFaults: faults };
-    // A "next" rule whose count became unknown after the walker's last check, at the final read included,
-    // still leaves the verdict unknown. The log names which read found it first.
+    // A stop found after the walker's last check, at the final read included, still leaves the verdict
+    // unknown. The log names which read found it first.
     if (requestFaults?.stoppedBy)
       log(
-        `request faults: ${requestFaults.stoppedBy === 'end' ? 'the final read' : 'a read during the walk'} found a next rule's count unknown`,
+        `request faults: ${requestFaults.stoppedBy === 'end' ? 'the final read' : 'a read during the walk'} found ${requestFaults.stopped instanceof RequestFaultLapsed ? 'that the rules had lapsed in the app' : "a next rule's count unknown"}`,
       );
-    payload = refuseOnUnknownCount(payload, requestFaults?.stopped, request.lease);
+    payload = refuseOnRequestFaultStop(payload, requestFaults?.stopped, request.lease);
     if (currentInputs()?.hasInputs && close) {
       try {
         await close();

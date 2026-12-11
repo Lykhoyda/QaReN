@@ -179,7 +179,7 @@ interface AppCount {
 }
 
 type AppReply =
-  | { state: 'ok'; counts?: AppCount[]; added?: number }
+  | { state: 'ok'; counts?: AppCount[]; added?: number; lapsed?: boolean }
   | { state: 'missing' | 'foreign' }
   | { state: 'lost'; key: string }
   | { state: 'unreachable'; reason: string };
@@ -217,13 +217,23 @@ export class RequestFaultCountUnknown extends RequestFaultUnavailable {
   override readonly code: string = 'REQUEST_FAULT_COUNT_UNKNOWN';
 }
 
-// A PASS or FAIL reached while a "next" rule's count became unknown is not recorded; the walk ends refused,
-// keeping its steps and request fault summary. A failed step keeps only where the walk stopped: its judgment,
-// cause and suggested plan edit go, because the lost count, not the plan, ended the walk, so the plan is not
-// marked broken and the advice is the refusal's own.
-export function refuseOnUnknownCount(
+// The app found its lease had run out while a rule could still shape a request: the run did not renew the
+// rules within REQUEST_FAULT_LEASE_MS, so a request made in that gap may have gone out without its fault and
+// no step after it tested what the plan says. The walk stops; the app's counts stay exact.
+export class RequestFaultLapsed extends RequestFaultUnavailable {
+  override readonly code: string = 'REQUEST_FAULT_LAPSED';
+}
+
+export type RequestFaultStop = RequestFaultCountUnknown | RequestFaultLapsed;
+
+// A PASS or FAIL reached after the walk's request faults stopped (a "next" rule's count became unknown, or
+// the rules lapsed in the app) is not recorded; the walk ends refused, keeping its steps and request fault
+// summary. A failed step keeps only where the walk stopped: its judgment, cause and suggested plan edit go,
+// because the stop, not the plan, ended the walk, so the plan is not marked broken and the advice is the
+// refusal's own.
+export function refuseOnRequestFaultStop(
   payload: ResultPayload,
-  lost: RequestFaultCountUnknown | undefined,
+  lost: RequestFaultStop | undefined,
   lease: string,
 ): ResultPayload {
   if (!lost || payload.verdict === 'REFUSED') return payload;
@@ -260,8 +270,8 @@ export class RequestFaultSession {
   private installSent = false;
   // Set while the app may lack an unspent rule because it did not acknowledge setting it again.
   private restorePending = false;
-  private countLost?: RequestFaultCountUnknown;
-  // Which read first found the loss: one during the walk (a renewal, arm or restore) or the final one.
+  private stopReason?: RequestFaultStop;
+  // Which read first found the stop: one during the walk (a renewal, arm or restore) or the final one.
   private lostBy?: 'walk' | 'end';
   // The rules whose count the app lost; the summary leaves their totals out.
   private readonly uncertain = new Set<string>();
@@ -276,9 +286,9 @@ export class RequestFaultSession {
     return this.rules.size > 0;
   }
 
-  // Set once the app lost an unspent "next" rule; the walk stops with it.
-  get stopped(): RequestFaultCountUnknown | undefined {
-    return this.countLost;
+  // Set once the app lost an unspent "next" rule or its rules lapsed; the walk stops with it.
+  get stopped(): RequestFaultStop | undefined {
+    return this.stopReason;
   }
 
   get stoppedBy(): 'walk' | 'end' | undefined {
@@ -286,7 +296,7 @@ export class RequestFaultSession {
   }
 
   check(): void {
-    if (this.countLost) throw this.countLost;
+    if (this.stopReason) throw this.stopReason;
   }
 
   // Arms one plan line's rule. Arming the same line again (a recovery walking it again) replaces it.
@@ -328,6 +338,8 @@ export class RequestFaultSession {
       this.stopRenew ??= this.timers.every(REQUEST_FAULT_RENEW_MS, () => {
         void this.serial(() => this.renew()).catch(() => undefined);
       });
+      this.lapse(reply);
+      this.check();
     });
   }
 
@@ -340,7 +352,7 @@ export class RequestFaultSession {
         if (this.installSent) await this.call(finishExpression(this.owner));
         return undefined;
       }
-      if (this.countLost) this.lostBy ??= 'walk';
+      if (this.stopReason) this.lostBy ??= 'walk';
       const first = await this.call(finishExpression(this.owner));
       // One more bounded read. A first read that ran but lost its answer has already ended shaping in the
       // app, so a second answer other than ok cannot tell a restart from that lost answer.
@@ -350,6 +362,7 @@ export class RequestFaultSession {
       if (reply.state === 'ok') {
         const held = new Set((reply.counts ?? []).map((count) => count.key));
         this.merge(reply.counts);
+        if (this.lapse(reply)) this.lostBy ??= 'end';
         if (
           this.lose(
             live.filter((rule) => !held.has(rule.key)),
@@ -429,6 +442,7 @@ export class RequestFaultSession {
     const live = this.unspent();
     if (reply.state === 'ok') {
       this.merge(reply.counts);
+      if (this.lapse(reply)) return;
       const held = new Set((reply.counts ?? []).map((count) => count.key));
       const gone = live.filter((rule) => !held.has(rule.key));
       if (this.lose(gone, 'dropped')) return;
@@ -442,17 +456,27 @@ export class RequestFaultSession {
   }
 
   // Records the given unspent rules' totals as unknown. A lost "next" rule also stops the walk; an "every"
-  // rule goes on shaping and only its total is left out. True once a "next" rule was lost. restarted: the app
-  // reported a new runtime or no hook of this run. dropped: this run's hook answered without the rule, which
-  // shows the count is gone but not why. unanswered: the final read got no answer it could trust.
+  // rule goes on shaping and only its total is left out. True once the walk stopped, by this loss or an
+  // earlier stop. restarted: the app reported a new runtime or no hook of this run. dropped: this run's hook
+  // answered without the rule, which shows the count is gone but not why. unanswered: the final read got no
+  // answer it could trust.
   private lose(gone: readonly Armed[], cause: 'restarted' | 'dropped' | 'unanswered'): boolean {
     for (const rule of gone) this.uncertain.add(rule.key);
     const finite = gone.filter((one) => one.remaining !== null);
     if (finite.length > 0)
-      this.countLost ??= new RequestFaultCountUnknown(
+      this.stopReason ??= new RequestFaultCountUnknown(
         `${LOSS[cause]}, so how many requests the rule at line ${finite[0].line} shaped is unknown`,
       );
-    return this.countLost !== undefined;
+    return this.stopReason !== undefined;
+  }
+
+  // Records a lapse the app reported; true once the walk stopped for any reason.
+  private lapse(reply: AppReply): boolean {
+    if (reply.state === 'ok' && reply.lapsed === true)
+      this.stopReason ??= new RequestFaultLapsed(
+        `the run did not renew the request fault rules within ${REQUEST_FAULT_LEASE_MS / 1000} seconds, so the app stopped applying them and a request may have gone out without its fault`,
+      );
+    return this.stopReason !== undefined;
   }
 
   private unspent(except?: string): Armed[] {
@@ -464,7 +488,7 @@ export class RequestFaultSession {
   // path checks the app can apply them first. Until the app acknowledges, the restore stays pending and the
   // next renewal or arm tries again.
   private async restore(except?: string): Promise<void> {
-    if (this.countLost) return;
+    if (this.stopReason) return;
     const live = this.unspent(except);
     this.restorePending = live.length > 0;
     if (!this.restorePending) return;
@@ -475,7 +499,7 @@ export class RequestFaultSession {
       return;
     }
     // A restart during the restore itself left no rule in the app; install recorded any lost count.
-    if (fresh && this.countLost) return;
+    if (fresh && this.stopReason) return;
     const reply = await this.call(
       restoreExpression(
         this.owner,
@@ -494,6 +518,7 @@ export class RequestFaultSession {
     this.merge(reply.counts);
     this.restorePending = false;
     if ((reply.added ?? 0) > 0) this.rearmed += 1;
+    this.lapse(reply);
   }
 
   private appRule(rule: Armed) {
@@ -533,11 +558,12 @@ export class RequestFaultSession {
     if (value?.state === 'lost' && typeof value.key === 'string')
       return { state: 'lost', key: value.key };
     if (value?.state !== 'ok') return { state: 'unreachable', reason: 'the app gave no answer' };
-    const added = (value as { added?: unknown }).added;
+    const { added, lapsed } = value as { added?: unknown; lapsed?: unknown };
     return {
       state: 'ok',
       counts: Array.isArray(value.counts) ? (value.counts as AppCount[]) : [],
       ...(typeof added === 'number' ? { added } : {}),
+      ...(lapsed === true ? { lapsed } : {}),
     };
   }
 
