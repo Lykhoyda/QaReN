@@ -23,6 +23,8 @@ export type Step =
   | { kind: 'press'; target: Target; double?: true }
   | Fill
   | { kind: 'scroll'; direction: 'down' | 'up'; until?: Target }
+  // A horizontal scroll moves the target's own row, so it always names the target.
+  | { kind: 'scroll'; direction: 'left' | 'right'; until: Target }
   // timeoutMs: the line's own `within` limit, never above the default allowance.
   | { kind: 'wait'; target: Target; precondition?: true; timeoutMs?: number }
   | { kind: 'back' }
@@ -73,6 +75,7 @@ const WAIT_LIMIT_MIN_MS = 1_000;
 const INSTALLED_HIDE =
   'Hide the keyboard needs the debugger connection, which installed-app mode on Android never opens';
 const ABSENCE_ANCHOR = 'an absence check needs the intended screen named before it in its block';
+const HORIZONTAL_NEEDS_UNTIL = 'horizontal scroll needs an until target';
 const KEYBOARD_REPAIR = 'keyboard action needs one explicit Enter or Done';
 
 const PLAN_REPAIRS: Record<string, string> = {
@@ -116,6 +119,7 @@ const PLAN_REPAIRS: Record<string, string> = {
     'state a time from 1 s to 15 s for a quoted target or to 65 s for a described target, or remove within to use the default',
   [ABSENCE_ANCHOR]:
     'add Wait for "<testID or text of the intended screen>", starts on: or a ✓ "<text>" check before the absence check in the same block',
+  [HORIZONTAL_NEEDS_UNTIL]: 'use Scroll right until "target" or Swipe left until "target"',
   [NEEDS_MODEL]:
     'quote the target (its testID or exact label) or make the ✓ line a quoted literal; or run without --installed-app',
   [INSTALLED_HIDE]:
@@ -158,8 +162,10 @@ const BACK = /^(?:go|navigate|press|tap)?\s*back(?:\s+(?:button|arrow))?$/i;
 const KEYBOARD_HIDE = /^hide\s+the\s+keyboard$/i;
 const DIALOG =
   /^(accept|allow|dismiss|deny|decline|cancel)\b.*\b(?:dialog|prompt|alert|permissions?)\b/i;
-const SCROLL =
-  /^scroll(?:\s+(down|up))?(?:\s+(?:until|till|to)\b\s*(?:you\s+(?:see|reach|find)\s+|(?:see|reach|find)\s+)?(.+))?$/i;
+const UNTIL = String.raw`(?:\s+(?:until|till|to)\b\s*(?:you\s+(?:see|reach|find)\s+|(?:see|reach|find)\s+)?(.+))?`;
+const SCROLL = new RegExp(String.raw`^scroll(?:\s+(down|up|left|right))?${UNTIL}$`, 'i');
+// Swipe names the finger's direction: swiping left brings in what lies to the right.
+const SWIPE = new RegExp(String.raw`^swipe\s+(left|right)${UNTIL}$`, 'i');
 const WAIT =
   /^wait\s+(?:for|until)\s+(.+?)(?:\s+(?:to\s+)?(?:appears?|is\s+visible|shows?(?:\s+up)?))?$/i;
 const WAIT_WITHIN = /\s+within\s+(\d+(?:\.\d{1,3})?)\s*(ms|milliseconds?|s|secs?|seconds?)\.?$/i;
@@ -281,6 +287,17 @@ function parseWait(rest: string): Grammar {
   return { kind: 'wait', target, timeoutMs };
 }
 
+function scrollStep(direction: string, until: string | undefined): Grammar {
+  if (direction === 'left' || direction === 'right')
+    return until
+      ? { kind: 'scroll', direction, until: targetFrom(until) }
+      : { refuse: HORIZONTAL_NEEDS_UNTIL };
+  const vertical = direction as 'down' | 'up';
+  return until
+    ? { kind: 'scroll', direction: vertical, until: targetFrom(until) }
+    : { kind: 'scroll', direction: vertical };
+}
+
 export function parseStep(rest: string): Grammar {
   const keyboard = parseKeyboardStep(rest);
   if (keyboard) return keyboard;
@@ -301,12 +318,9 @@ export function parseStep(rest: string): Grammar {
   const dialog = DIALOG.exec(rest);
   if (dialog) return explicitDialog(rest);
   const scroll = SCROLL.exec(rest);
-  if (scroll) {
-    const direction = (scroll[1] ?? 'down').toLowerCase() as 'down' | 'up';
-    return scroll[2]
-      ? { kind: 'scroll', direction, until: targetFrom(scroll[2]) }
-      : { kind: 'scroll', direction };
-  }
+  if (scroll) return scrollStep((scroll[1] ?? 'down').toLowerCase(), scroll[2]);
+  const swipe = SWIPE.exec(rest);
+  if (swipe) return scrollStep(swipe[1].toLowerCase() === 'left' ? 'right' : 'left', swipe[2]);
   const wait = parseWait(rest);
   if (wait) return wait;
   const fill = FILL.exec(rest);
@@ -770,19 +784,21 @@ function fallbackItem(text: string, kind: string): Step | Check | { refuse: stri
       return fallbackFill(text);
     case 'scroll': {
       const match =
-        /^(?:please\s+)?(swipe|scroll)\s+(up|down)(?:\s+(?:until|till|to)\s+(.+?)|\s+please)?[.!]?$/i.exec(
+        /^(?:please\s+)?(swipe|scroll)\s+(up|down|left|right)(?:\s+(?:until|till|to)\s+(.+?)|\s+please)?[.!]?$/i.exec(
           text,
         );
       if (!match)
         return { refuse: 'scroll fallback needs an explicit until target or a bare direction' };
       const gesture = match[2].toLowerCase();
+      const opposite = { up: 'down', down: 'up', left: 'right', right: 'left' } as const;
       const direction =
         match[1].toLowerCase() === 'swipe'
-          ? gesture === 'up'
-            ? 'down'
-            : 'up'
-          : (gesture as 'up' | 'down');
-      return match[3] ? { kind, direction, until: targetFrom(match[3]) } : { kind, direction };
+          ? opposite[gesture as keyof typeof opposite]
+          : (gesture as keyof typeof opposite);
+      const step = scrollStep(direction, match[3]);
+      return step && 'kind' in step && step.kind === 'scroll'
+        ? step
+        : { refuse: HORIZONTAL_NEEDS_UNTIL };
     }
     case 'dialog':
       return explicitDialog(text);

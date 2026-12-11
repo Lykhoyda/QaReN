@@ -97,6 +97,7 @@ import {
   screenSignature,
   alertPressEffect,
   appAlertInFront,
+  behindAppAlert,
   insideAlert,
   elementFrame,
   elementViewport,
@@ -148,7 +149,14 @@ import {
   scrollUntilStartBand,
   type CoveredBy,
   type GroundProof,
+  type ScrollBandReceipt,
   scrollUntilDirection,
+  horizontalScrollOwner,
+  horizontalPlacement,
+  horizontalScrollBand,
+  horizontalStartBand,
+  sameScrollOwner,
+  sameScrollOwnerIn,
   targetEvidence,
   aggregateTargetVisible,
   duplicateWaitSuggestion,
@@ -182,8 +190,8 @@ import {
   type AbsenceMatch,
   type LiteralNearMiss,
 } from './evidence.js';
-import { scrollMotion } from './scroll-motion.js';
-import { scrollBandTooSmall } from '../domain/scroll-gesture.js';
+import { horizontalMotion, scrollMotion } from './scroll-motion.js';
+import { scrollBandTooSmall, type ScrollDirection } from '../domain/scroll-gesture.js';
 import { scrollNavigationChange } from './scroll-navigation.js';
 import {
   applyContainmentFallback,
@@ -490,8 +498,9 @@ export interface WalkerDeps {
   // clearance: pixels a keyboard-covered target's centre must travel; an adapter may size the swipe from it.
   // within: the visible part of the target's clip; an adapter starts the drag inside it.
   // endAtRest: the scroll places a target, so a drag that covers the clearance lifts without momentum.
+  // direction names the side the content comes from; `right` reveals what lies to the right.
   scroll(
-    direction: 'down' | 'up',
+    direction: ScrollDirection,
     context: QaDispatchContext,
     clearance?: number,
     within?: NativeNode['rect'],
@@ -746,6 +755,34 @@ export const WAIT_POLL_MS = 500;
 // a later one this long after: a single read can land before a card renders or while it is still leaving.
 export const ABSENCE_SETTLE_MS = 1_000;
 export const SCROLL_ATTEMPTS = 6;
+
+// The plan grammar refuses a sideways scroll without an until target, so only the until loop sees one.
+function verticalScroll(direction: ScrollDirection): 'down' | 'up' {
+  if (direction === 'left' || direction === 'right') {
+    throw new Error(`a ${direction} scroll needs an until target`);
+  }
+  return direction;
+}
+
+// Why a sideways scroll-until sent no further drag, after the target's phrase.
+const SIDEWAYS_MISS = {
+  'not-in-row': 'is in no list that scrolls sideways',
+  'no-row': 'is not on screen, and no list on screen scrolls sideways',
+  'several-rows': 'could be in more than one list that scrolls sideways',
+  'other-row': 'is no longer in the list the earlier scrolls moved',
+} as const;
+
+// How many sideways drags went out and on how many the list's own content moved.
+function sentSoFar(
+  sent: number,
+  motion: { moved: number; still: number; unknown: number },
+): string {
+  if (sent === 0) return 'nothing was scrolled';
+  const unknown = motion.unknown ? ` (${motion.unknown} not comparable)` : '';
+  return motion.moved === 0 && !motion.unknown
+    ? `the list did not move on ${sent === 1 ? 'the one scroll' : `any of ${sent} scrolls`}`
+    : `the list moved on ${motion.moved} of ${sent} scrolls${unknown}`;
+}
 export const SCROLL_NO_VISIBLE_CHANGE =
   'SCROLL_NO_VISIBLE_CHANGE: two scrolls were dispatched and the screen did not change; this is not proof that the end of the content was reached';
 export const KEYBOARD_READY_MS = 1_500;
@@ -2221,6 +2258,26 @@ async function walkBlockScoped(
     );
     return proven;
   };
+  // The proof a list's band is free of plain layers: the first witness whose native hit read is
+  // hittable, or why none was.
+  const readWitnesses = async (
+    item: Item,
+    observation: Observation,
+    witnesses: Element[],
+  ): Promise<GroundProof> => {
+    if (!witnesses.length) return { status: 'no-witness' };
+    let notHittable = 0;
+    for (const witness of witnesses) {
+      // A read that would outlive the observation never starts.
+      if (observationDeadline(observation.timing) - deps.now() < WITNESS_READ_RESERVE_MS) break;
+      const read = (await readHitWithReason(item, observation, witness)).result;
+      if (read === 'hittable') return { status: 'proven', ref: witness.ref, kind: witness.kind };
+      if (read === 'not-hittable') notHittable += 1;
+    }
+    return notHittable
+      ? { status: 'witness-not-hittable', count: notHittable }
+      : { status: 'witness-unavailable' };
+  };
   // A list's band that release 2.2.1 finds taken may be taken only by plain layers: empty views holding
   // the whole band. It is free when one named element of the list, wholly inside the band without them,
   // reads natively hittable now. Only on a presence read with no keyboard shown; anything solid, and
@@ -2264,24 +2321,47 @@ async function walkBlockScoped(
     if (onCover && onCover.width > 0 && onCover.height > 0) return solid(undefined);
     const foreign = foreignViewOnBand(container, band, screen, leaveOut);
     if (foreign) return solid(foreign);
-    const witnesses = groundWitnesses(container, band, screen, target);
-    if (!witnesses.length) return settle({ status: 'no-witness' });
-    let notHittable = 0;
-    for (const witness of witnesses) {
-      // A read that would outlive the observation never starts.
-      if (observationDeadline(observation.timing) - deps.now() < WITNESS_READ_RESERVE_MS) break;
-      const read = (await readHitWithReason(item, observation, witness)).result;
-      if (read === 'hittable') {
-        groundProofs.set(item.line, { status: 'proven', ref: witness.ref, kind: witness.kind });
-        return band;
-      }
-      if (read === 'not-hittable') notHittable += 1;
-    }
-    return settle(
-      notHittable
-        ? { status: 'witness-not-hittable', count: notHittable }
-        : { status: 'witness-unavailable' },
+    const proof = await readWitnesses(
+      item,
+      observation,
+      groundWitnesses(container, band, screen, target),
     );
+    groundProofs.set(item.line, proof);
+    return proof.status === 'proven' ? band : undefined;
+  };
+  // A sideways list read as covered may be covered only by plain layers, as proveGround reads them for
+  // a press: an iOS screen container can be captured beside its list, empty and over it. The list is
+  // free of them when one named element of it, inside the band without them, reads natively hittable
+  // now. Its own presence read proves those layers empty; every read that proves nothing keeps the
+  // covered miss. The next observation is returned either way.
+  const sidewaysGround = async (
+    item: Extract<Item, { kind: 'scroll' }>,
+    deadline: number,
+    ownerOf: (screen: Screen) => Element | string,
+  ): Promise<{ observation: Observation; owner?: Element; band?: ScrollBandReceipt }> => {
+    const observation = await captureOnce(item, true, false, 'resolve', deadline);
+    const screen = observation.screen;
+    const settle = (proof: GroundProof) => {
+      groundProofs.set(item.line, proof);
+      return { observation };
+    };
+    const owner = ownerOf(screen);
+    if (typeof owner === 'string' || screen.keyboardVisible !== false) return { observation };
+    const start = horizontalStartBand(owner, screen);
+    if (!start) return settle({ status: 'band-too-small' });
+    const plain = plainLayersOn(owner, start, screen);
+    if (!plain.length) return { observation };
+    const leaveOut = new Set(plain);
+    const band = horizontalScrollBand(owner, screen, leaveOut);
+    if (!band.band || band.status === 'too-small' || scrollBandTooSmall(band.band, 'horizontal'))
+      return settle({ status: 'band-too-small' });
+    const foreign = foreignViewOnBand(owner, band.band, screen, leaveOut);
+    const frame = foreign && elementFrame(foreign);
+    if (foreign && frame)
+      return settle({ status: 'solid-view', ref: foreign.ref, kind: foreign.kind, frame });
+    const proof = await readWitnesses(item, observation, groundWitnesses(owner, band.band, screen));
+    groundProofs.set(item.line, proof);
+    return proof.status === 'proven' ? { observation, owner, band } : { observation };
   };
   // After a proven cover check of a covered iOS refusal: the band of its one clearance drag, or why no
   // drag may be sent. Only a read proving nothing else takes the touch keeps today's band.
@@ -5677,19 +5757,55 @@ async function walkBlockScoped(
           let observation =
             held?.observation ?? (await captureOnce(item, false, false, 'resolve', deadline));
           cached = undefined;
-          let beforeScroll = {
+          const sideways =
+            item.direction === 'left' || item.direction === 'right' ? item.direction : undefined;
+          // The sideways list this step drags, bound on the first drag; each later drag proves it again.
+          let owner: Element | undefined;
+          const ownerNow = (screen: Screen) => {
+            const current = horizontalScrollOwner(item.until!, screen);
+            if (typeof current === 'string') return current;
+            return !owner || sameScrollOwner(owner, current, screen) ? current : 'other-row';
+          };
+          let beforeScroll: { screen: Screen; container: Element | undefined } = {
             screen: observation.screen,
-            container: scrollUntilContainer(item.until, observation.screen),
+            container: sideways ? undefined : scrollUntilContainer(item.until, observation.screen),
           };
           const probe = visibilityProbe(item, deadline, (screen) => {
+            const dragged = beforeScroll.container;
             const navigation = scrollNavigationChange(
               beforeScroll.screen,
               screen,
-              beforeScroll.container,
+              dragged,
+              sideways && dragged ? (later) => sameScrollOwner(dragged, later, screen) : undefined,
             );
             if (navigation)
               throw new ResolutionError({ refuse: 'SCROLL_NAVIGATED', reason: navigation });
           });
+          // A target placed in this step's list that capture order alone reads as covered, as by an
+          // empty iOS screen container listed after the list, is reached when its own live hit read
+          // says so; every other read keeps it unreached.
+          const reachedLive = async (
+            observation: Observation,
+            direction: 'left' | 'right',
+          ): Promise<boolean> => {
+            if (deps.platform !== 'ios' || !deps.hitProbe) return false;
+            const screen = observation.screen;
+            const row = ownerNow(screen);
+            const matches = exactIdentities(screen, item.until!, 'scroll');
+            if (typeof row === 'string' || matches.length !== 1) return false;
+            const { element } = matches[0];
+            if (
+              element.offscreen ||
+              behindAppAlert(element, screen) ||
+              !ancestorsOf(element).includes(row) ||
+              horizontalPlacement(item.until!, screen, row, direction)?.placed !== true ||
+              !scrollTargetCovered(element, screen, observation.overlayHits)
+            )
+              return false;
+            return (
+              (await readHitWithReason(item, observation, element, deadline)).result === 'hittable'
+            );
+          };
           let replayMiss: ResolutionError | undefined;
           let unsure = false;
           const visible = async (s: Observation, initial?: ScreenDecision): Promise<boolean> => {
@@ -5713,30 +5829,138 @@ async function walkBlockScoped(
             observation = observed.observation;
             unsure = observed.unsure === true;
             targetPending = !observed.found;
+            if (
+              !observed.found &&
+              sideways &&
+              !unsure &&
+              (await reachedLive(observation, sideways))
+            ) {
+              targetPending = false;
+              return true;
+            }
+            // Sideways, a found target must also have its centre in the visible part of the list this
+            // step drags, so the next line acts on it. One in view outside every sideways list before
+            // any drag has nothing to place; once a list was dragged, a match outside it was not
+            // reached by this step. In another list, or more than one, it has not been reached.
+            // A target with no exact identity (a model-resolved phrase) or several carriers in the
+            // list has no one centre to place, so the probe's answer stands.
+            if (observed.found && sideways) {
+              const row = ownerNow(observation.screen);
+              const placed =
+                typeof row === 'string'
+                  ? (row === 'not-in-row' && !owner) ||
+                    (row !== 'other-row' &&
+                      exactIdentities(observation.screen, item.until!, 'scroll').length === 0)
+                  : horizontalPlacement(item.until!, observation.screen, row, sideways)?.placed !==
+                    false;
+              if (!placed) {
+                targetPending = true;
+                return false;
+              }
+            }
             return observed.found;
           };
           let found = await visible(observation, held?.decision);
           let attempts = 0;
-          const container = scrollUntilContainer(item.until, observation.screen);
+          // Sideways drags whose list content moved, stayed still, or could not be compared.
+          const motion = { moved: 0, still: 0, unknown: 0 };
+          const container = sideways
+            ? undefined
+            : scrollUntilContainer(item.until, observation.screen);
+          // Before blaming the app: a stored selector's miss re-walks, and unresolved text or an
+          // expired capture refuses with its own cause, as the loop's end does.
+          const unreached = async (reason: string): Promise<WalkOutcome> => {
+            if (replayMiss) throw replayMiss;
+            if (unsure) throw unresolvedText(item.until!.quoted!);
+            usable(observation, item, deadline);
+            return withCause(
+              judged(
+                failed(
+                  item,
+                  Math.max(attempts, 1),
+                  reason,
+                  observation.screen,
+                  await shoot(item),
+                  undefined,
+                  false,
+                  'TARGET_NOT_FOUND',
+                ),
+                observation.screen,
+              ),
+              'scroll_target_absent',
+            );
+          };
           while (!found && attempts < SCROLL_ATTEMPTS && deps.now() < deadline) {
-            beforeScroll = { screen: observation.screen, container };
-            const beforeSignature = screenSignature(observation.screen);
-            let act: ActResult;
             if (observation.screen.front === 'dialog') throw dialogInFront(item.until.phrase);
-            try {
-              act = await mutate(
-                item,
-                observation,
-                'scroll',
-                (context) =>
-                  deps.scroll(
-                    scrollUntilDirection(item.until!, observation.screen, item.direction),
-                    context,
-                    undefined,
-                    bandFor(item, item.until!, observation.screen),
-                  ),
-                deadline,
+            let send: (context: QaDispatchContext) => Promise<ActResult>;
+            let row: Element | undefined;
+            // A drag that expires before dispatch was never sent: the retry starts from this state.
+            const unsent = { owner, beforeScroll };
+            if (sideways) {
+              let current: ReturnType<typeof ownerNow> = ownerNow(observation.screen);
+              if (typeof current === 'string')
+                return unreached(
+                  `TARGET_NOT_FOUND: "${item.until.phrase}" ${SIDEWAYS_MISS[current]}; ${sentSoFar(attempts, motion)}`,
+                );
+              owner ??= current;
+              const behindAlert = behindAppAlert(current, observation.screen);
+              let band = horizontalScrollBand(current, observation.screen);
+              if (
+                !behindAlert &&
+                deps.platform === 'ios' &&
+                deps.hitProbe &&
+                band.status === 'overlay-cut' &&
+                (!band.band || scrollBandTooSmall(band.band, 'horizontal'))
+              ) {
+                const ground = await sidewaysGround(item, deadline, ownerNow);
+                observation = ground.observation;
+                if (ground.owner && ground.band) {
+                  current = ground.owner;
+                  band = ground.band;
+                }
+              }
+              row = current;
+              scrollBands.set(item.line, band);
+              if (
+                !band.band ||
+                band.status === 'too-small' ||
+                scrollBandTooSmall(band.band, 'horizontal')
+              )
+                return unreached(
+                  `TARGET_NOT_FOUND: the list holding "${item.until.phrase}" ${behindAlert ? "is behind the app's alert" : band.status === 'overlay-cut' ? 'is covered' : 'has no room for a sideways drag'}; ${sentSoFar(attempts, motion)}`,
+                );
+              const placement = horizontalPlacement(
+                item.until,
+                observation.screen,
+                current,
+                sideways,
               );
+              const within = band.band;
+              send = (context) =>
+                deps.scroll(
+                  placement?.direction ?? sideways,
+                  context,
+                  placement?.distance,
+                  within,
+                  placement !== undefined,
+                );
+              beforeScroll = { screen: observation.screen, container: current };
+            } else {
+              const screen = observation.screen;
+              send = (context) =>
+                deps.scroll(
+                  scrollUntilDirection(item.until!, screen, verticalScroll(item.direction)),
+                  context,
+                  undefined,
+                  bandFor(item, item.until!, screen),
+                );
+              beforeScroll = { screen, container };
+            }
+            const beforeSignature = screenSignature(observation.screen);
+            const before = observation.screen;
+            let act: ActResult;
+            try {
+              act = await mutate(item, observation, 'scroll', send, deadline);
             } catch (error) {
               if (isAbort(error)) throw error;
               if (!(error instanceof EvidenceExpired) || error.itemExpired)
@@ -5744,6 +5968,7 @@ async function walkBlockScoped(
                   ? replayMiss
                   : error;
               metric('refresh', observation);
+              if (sideways) ({ owner, beforeScroll } = unsent);
               await pause(Math.min(WAIT_POLL_MS, Math.max(0, deadline - deps.now())));
               if (deps.now() >= deadline) throw replayMiss ?? new EvidenceExpired(true);
               observation = await captureOnce(item, false, false, 'resolve', deadline);
@@ -5754,6 +5979,12 @@ async function walkBlockScoped(
             await pause(Math.min(WAIT_POLL_MS, Math.max(0, deadline - deps.now())));
             if (deps.now() >= deadline) throw replayMiss ?? new EvidenceExpired(true);
             observation = await captureOnce(item, false, false, 'resolve', deadline);
+            if (row) {
+              const rebound = sameScrollOwnerIn(row, observation.screen);
+              motion[
+                rebound ? horizontalMotion(row, rebound, before, observation.screen) : 'unknown'
+              ] += 1;
+            }
             found = await visible(observation);
             const moved = screenSignature(observation.screen) !== beforeSignature;
             if (!act.ok && !moved)
@@ -5771,8 +6002,8 @@ async function walkBlockScoped(
           if (!found && replayMiss) throw replayMiss;
           if (!found && unsure) throw unresolvedText(item.until.quoted!);
           if (!found) usable(observation, item, deadline);
-          const shot = await shoot(item);
           if (found) {
+            const shot = await shoot(item);
             emit({
               ...base(item, Math.max(attempts, 1)),
               ...(shot ? { screenshot: shot } : {}),
@@ -5781,22 +6012,10 @@ async function walkBlockScoped(
             });
             continue items;
           }
-          const reason = `"${item.until.phrase}" did not come into view after ${SCROLL_ATTEMPTS} scrolls`;
-          return withCause(
-            judged(
-              failed(
-                item,
-                Math.max(attempts, 1),
-                reason,
-                observation.screen,
-                shot,
-                undefined,
-                false,
-                'TARGET_NOT_FOUND',
-              ),
-              observation.screen,
-            ),
-            'scroll_target_absent',
+          return unreached(
+            sideways
+              ? `TARGET_NOT_FOUND: "${item.until.phrase}" did not come into view after ${attempts} sideways scrolls; ${sentSoFar(attempts, motion)}`
+              : `"${item.until.phrase}" did not come into view after ${SCROLL_ATTEMPTS} scrolls`,
           );
         }
 
@@ -7037,11 +7256,19 @@ async function walkBlockScoped(
                 selectionStartedAt = deps.now();
               }
               if (item.kind === 'scroll') {
-                plainBand = plainScrollBand(before.screen, item.direction, deps.platform);
+                plainBand = plainScrollBand(
+                  before.screen,
+                  verticalScroll(item.direction),
+                  deps.platform,
+                );
                 if (plainBand.unproven) {
                   const proven = await presenceRecapture(item);
                   if (proven) {
-                    plainBand = plainScrollBand(proven.screen, item.direction, deps.platform);
+                    plainBand = plainScrollBand(
+                      proven.screen,
+                      verticalScroll(item.direction),
+                      deps.platform,
+                    );
                     before = proven;
                     if (before.screen.front === 'dialog') throw dialogInFront();
                   }
@@ -7808,7 +8035,12 @@ async function walkBlockScoped(
             if (!scrollDispatched) scrollRefused = true;
             else if (complete(before.screen) && complete(after.screen)) {
               const motion = plainBand?.container
-                ? scrollMotion(plainBand.container, before.screen, after.screen, item.direction)
+                ? scrollMotion(
+                    plainBand.container,
+                    before.screen,
+                    after.screen,
+                    verticalScroll(item.direction),
+                  )
                 : 'unknown';
               if (motion === 'moved') changed = true;
               if (!changed) {
@@ -8898,13 +9130,19 @@ export function loginBlock(slug: string, stored: StoredBlock): Block {
           ...(step.alwaysRetype ? { alwaysRetype: true as const } : {}),
           ...at,
         };
-      case 'scroll':
+      case 'scroll': {
+        const direction = step.direction!;
+        if (direction === 'left' || direction === 'right') {
+          if (!step.until) throw new Error(`a ${direction} scroll needs an until target`);
+          return { kind: 'scroll', direction, until: exact(step.until), ...at };
+        }
         return {
           kind: 'scroll',
-          direction: step.direction!,
+          direction,
           ...(step.until ? { until: exact(step.until) } : {}),
           ...at,
         };
+      }
       case 'back':
         return { kind: 'back', ...at };
       case 'dialog':

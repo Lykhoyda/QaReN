@@ -5,6 +5,8 @@ import {
   scrollBandTooSmall,
   computeScrollFromDirection,
   placingDragEndHold,
+  scrollAxis,
+  HORIZONTAL_EDGE_INSET,
   type ScrollBand as Band,
 } from '../domain/scroll-gesture.js';
 import { randomUUID } from 'node:crypto';
@@ -2630,12 +2632,15 @@ export function buildDirectionalSwipeCliArgs(
   ];
 }
 
-function dragBand(within?: Band): Band {
+function dragBand(within: Band | undefined, direction: 'up' | 'down' | 'left' | 'right'): Band {
   return trimScrollBand(
     within,
     getCachedScreenRect() ?? DEFAULT_SCREEN,
     getKeyboardTop(),
     getActiveSession()?.platform === 'android' ? 48 * getScreenPointScale() : undefined,
+    within && scrollAxis(direction) === 'horizontal'
+      ? HORIZONTAL_EDGE_INSET * getScreenPointScale()
+      : undefined,
   );
 }
 
@@ -2648,8 +2653,8 @@ export function buildDirectionalScrollCliArgs(
   within?: Band,
 ): string[] {
   const clamped = Math.min(Math.max(amount ?? 0.5, 0), 1);
-  const band = dragBand(within);
-  const refusal = scrollBandTooSmall(band);
+  const band = dragBand(within, direction);
+  const refusal = scrollBandTooSmall(band, scrollAxis(direction));
   if (refusal) throw new Error(`SCROLL_BAND_TOO_SMALL: ${refusal}`);
   const coords = computeScrollFromDirection(direction, clamped, band, distance);
   if (!coords)
@@ -2833,8 +2838,8 @@ export function createDeviceScrollHandler(): (args: ScrollArgs) => Promise<ToolR
   return withQaSession(async (args) => {
     // The fast path bypasses XCTest quiescence on animated scroll views.
     const amount = Math.min(Math.max(args.amount ?? 0.5, 0), 1);
-    const band = dragBand(args.within);
-    const refusal = scrollBandTooSmall(band);
+    const band = dragBand(args.within, args.direction);
+    const refusal = scrollBandTooSmall(band, scrollAxis(args.direction));
     if (refusal) return failResult(refusal, 'SCROLL_BAND_TOO_SMALL', { mutation: 'none' });
     const coords = computeScrollFromDirection(args.direction, amount, band, args.distance);
     if (!coords)

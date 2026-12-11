@@ -6,11 +6,23 @@ const SWIPE_FRACTION = 0.4;
 
 export type ScrollBand = { x?: number; y?: number; width: number; height: number };
 
+// Plan and walker directions name the side the content comes from: `right` reveals what lies to the right.
+export type ScrollDirection = 'down' | 'up' | 'left' | 'right';
+export type ScrollAxis = 'vertical' | 'horizontal';
+
+export const scrollAxis = (direction: ScrollDirection): ScrollAxis =>
+  direction === 'left' || direction === 'right' ? 'horizontal' : 'vertical';
+
+// Points kept clear of each side screen edge by a horizontal drag: iOS and Android gesture
+// navigation start Back from there. Multiplied by the dispatch unit scale (pixels per point).
+export const HORIZONTAL_EDGE_INSET = 24;
+
 export function trimScrollBand(
   within: ScrollBand | undefined,
   screen: { width: number; height: number },
   keyboardTop: number | null,
   androidInset?: number,
+  edgeInset?: number,
 ): ScrollBand {
   const height =
     keyboardTop !== null && keyboardTop > 0 && keyboardTop < screen.height
@@ -22,28 +34,38 @@ export function trimScrollBand(
   if (bandBottom <= bandTop) return { ...within, height: 0 };
   const top = Math.max(bandTop, androidInset ?? 20);
   const bottom = Math.min(bandBottom, screen.height - (androidInset ?? 34));
-  return { x: within.x, y: top, width: within.width, height: Math.max(0, bottom - top) };
+  if (edgeInset === undefined)
+    return { x: within.x, y: top, width: within.width, height: Math.max(0, bottom - top) };
+  const left = Math.max(within.x ?? 0, edgeInset);
+  const right = Math.min((within.x ?? 0) + within.width, screen.width - edgeInset);
+  return { x: left, y: top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
 }
 
 export const PLACING_DRAG_END_HOLD_MS = 250;
 
-// A placing scroll holds still before lifting only when its vertical drag covers the distance asked.
+// A placing scroll holds still before lifting only when its drag covers the distance asked.
 // A drag the band cuts short, even by a rounded point, keeps today's momentum, which may carry a far
 // target in.
 export function placingDragEndHold(
   direction: 'up' | 'down' | 'left' | 'right',
-  coords: { y1: number; y2: number },
+  coords: { x1: number; y1: number; x2: number; y2: number },
   distance: number | undefined,
   endAtRest: boolean | undefined,
 ): number | undefined {
-  if (!endAtRest || distance === undefined || (direction !== 'up' && direction !== 'down'))
-    return undefined;
-  return Math.abs(coords.y2 - coords.y1) >= Math.round(distance)
-    ? PLACING_DRAG_END_HOLD_MS
-    : undefined;
+  if (!endAtRest || distance === undefined) return undefined;
+  const travel =
+    direction === 'up' || direction === 'down' ? coords.y2 - coords.y1 : coords.x2 - coords.x1;
+  return Math.abs(travel) >= Math.round(distance) ? PLACING_DRAG_END_HOLD_MS : undefined;
 }
 
-export function scrollBandTooSmall(band: ScrollBand): string | undefined {
+export function scrollBandTooSmall(
+  band: ScrollBand,
+  axis: ScrollAxis = 'vertical',
+): string | undefined {
+  if (axis === 'horizontal')
+    return band.height < 2 || band.width < MIN_SCROLL_BAND_HEIGHT
+      ? `the ${Math.round(band.width)}px wide band cannot host a ${MIN_DRAG_TRAVEL}px drag`
+      : undefined;
   return band.width < 2 || band.height < MIN_SCROLL_BAND_HEIGHT
     ? `the ${Math.round(band.height)}px band cannot host a ${MIN_DRAG_TRAVEL}px drag`
     : undefined;
@@ -72,6 +94,25 @@ export function computeScrollFromDirection(
         : screen.height * SWIPE_FRACTION * amount,
   );
   const dx = Math.round(screen.width * SWIPE_FRACTION * amount);
+  // Inside a caller's band `left` and `right` are finger directions, as below: `left` reveals the right.
+  if (caller && (direction === 'left' || direction === 'right')) {
+    const x0 = screen.x ?? 0;
+    const deadZoneX = Math.max(1, Math.min(screen.width * 0.1, screen.width - MIN_DRAG_TRAVEL - 1));
+    const spanX = Math.floor(screen.width - deadZoneX - 1);
+    const travel = Math.round(
+      distance !== undefined && Number.isFinite(distance) && distance > 0
+        ? Math.max(Math.min(distance, spanX), Math.min(MIN_DRAG_TRAVEL, spanX))
+        : spanX,
+    );
+    const start =
+      direction === 'left' ? Math.floor(x0 + screen.width - deadZoneX) : Math.ceil(x0 + deadZoneX);
+    const end =
+      direction === 'left'
+        ? Math.max(start - travel, Math.ceil(x0 + 1))
+        : Math.min(start + travel, Math.floor(x0 + screen.width - 1));
+    if (Math.abs(end - start) < MIN_DRAG_TRAVEL) return undefined;
+    return { x1: start, y1: cy, x2: end, y2: cy };
+  }
   if (caller && (direction === 'down' || direction === 'up')) {
     const start =
       direction === 'down'

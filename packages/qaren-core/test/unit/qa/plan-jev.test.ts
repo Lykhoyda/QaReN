@@ -105,6 +105,7 @@ test('unsupported, unsure, missing fill text and unsafe parameters refuse at the
     ['Populate the "Email" field', 'fill', false],
     ['Populate "Name" with "Anton"', 'fill', false],
     ['Move the list', 'scroll', false],
+    ['Please swipe left', 'scroll', false],
     ['Respond to the prompt', 'dialog', false],
   ] as const) {
     const judge = scriptedJudge((questions) =>
@@ -144,6 +145,8 @@ test('safe fallback arguments are copied deterministically and values never go t
     ['Populate the name field with value "Anton-secret"', 'fill', { text: 'Anton-secret' }],
     ['Swipe up', 'scroll', { direction: 'down' }],
     ['Swipe down until the footer', 'scroll', { direction: 'up' }],
+    ['Please swipe left until the last card', 'scroll', { direction: 'right' }],
+    ['Please scroll left until the first card', 'scroll', { direction: 'left' }],
     ['Please allow the permission', 'dialog', { action: 'accept' }],
     ['Return to the prior screen', 'back', {}],
     ['Await the profile header', 'wait', {}],
@@ -178,6 +181,8 @@ test('planNeedsJev is true only for unrecognised verbs, phrase targets and phras
     ['1. Scroll down', false],
     ['1. Scroll down until "Footer"', false],
     ['1. Scroll down until the footer', true],
+    ['1. Scroll right until "chip-e"', false],
+    ['1. Swipe left until "chip-e"', false],
     ['1. Accept the dialog', false],
     ['1. Go back', false],
     ['1. Tap "A"\n2. Type "x" into "Name"\n3. Wait for "Done"\n✓ "Done"', false],

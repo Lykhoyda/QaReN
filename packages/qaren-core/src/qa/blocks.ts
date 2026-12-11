@@ -37,12 +37,15 @@ export interface StoredStep {
   input?: string;
   sensitivity?: 'non-secret';
   alwaysRetype?: true;
-  direction?: 'down' | 'up';
+  direction?: 'down' | 'up' | 'left' | 'right';
   until?: Selector;
   action?: 'accept' | 'dismiss';
   timeoutMs?: number;
   absent?: true;
 }
+
+// scrollUntilVisible names the side the content comes from, as the plan does.
+const UNTIL_DIRECTIONS = { UP: 'up', DOWN: 'down', LEFT: 'left', RIGHT: 'right' } as const;
 
 export interface StoredBlock {
   header: { appId: string; plan: string; planHash: string; platform: BlockPlatform };
@@ -90,7 +93,7 @@ function commandsFor(item: Item, selector: Selector | undefined, platform: Block
     case 'scroll':
       if (item.until)
         return [
-          `- scrollUntilVisible: { element: ${selectorYaml(selector!)}, direction: ${item.direction === 'up' ? 'UP' : 'DOWN'} }`,
+          `- scrollUntilVisible: { element: ${selectorYaml(selector!)}, direction: ${item.direction.toUpperCase()} }`,
         ];
       return [item.direction === 'up' ? '- swipe: { direction: DOWN }' : '- scroll'];
     case 'wait':
@@ -368,11 +371,15 @@ function storedStep(
   if (swipe?.direction === 'DOWN') return { raw, kind: 'scroll', direction: 'up' };
   const until = only(map(first, 'scrollUntilVisible'), ['element', 'direction']);
   const untilSelector = selectorFrom(until?.element);
-  if (untilSelector && (until!.direction === 'DOWN' || until!.direction === 'UP'))
+  const untilDirection =
+    typeof until?.direction === 'string' && Object.hasOwn(UNTIL_DIRECTIONS, until.direction)
+      ? UNTIL_DIRECTIONS[until.direction as keyof typeof UNTIL_DIRECTIONS]
+      : undefined;
+  if (untilSelector && untilDirection)
     return {
       raw,
       kind: 'scroll',
-      direction: until!.direction === 'UP' ? 'up' : 'down',
+      direction: untilDirection,
       until: untilSelector,
     };
   const wait = only(map(first, 'extendedWaitUntil'), ['visible', 'timeout']);
