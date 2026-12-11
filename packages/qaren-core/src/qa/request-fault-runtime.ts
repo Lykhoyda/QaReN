@@ -244,6 +244,8 @@ const INSTALL = `function (owner) {
       var xhr = this;
       var args = arguments;
       if (S.depth > 0) return send.apply(xhr, args);
+      // A request already sent, or held below, is the app's own error to raise, and must not spend a rule.
+      if (xhr._sent === true) return through(xhr, send, args);
       var action = pick(String(xhr.__qarenFaultMethod || 'GET').toUpperCase(), String(xhr.__qarenFaultUrl || ''));
       if (!action) return through(xhr, send, args);
       var opened = xhr.__qarenFaultOpened;
@@ -260,8 +262,12 @@ const INSTALL = `function (owner) {
           drop(entry);
           // An abort or a new open during the delay leaves nothing to send.
           if (!current()) return;
+          xhr._sent = false;
           try { through(xhr, send, held); } catch (e) {}
         };
+        // React Native's abort() completes only a sent request, firing abort and loadend; an opened, unsent
+        // one ends silently. Marked sent while held, an abort ends as it would for a request on the wire.
+        xhr._sent = true;
         S.pending.push(entry);
         timer = setTimeout(go, action.ms);
         return;
