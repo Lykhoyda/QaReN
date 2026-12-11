@@ -1153,6 +1153,16 @@ even when the second plan declares the same name `test-pii`. A source run that
 ended without the walk's own PASS or FAIL result, such as a refusal or a walk
 deadline, counts its inputs as `secret`, since it cannot show none was promoted.
 
+The second check cannot mask other private text the source run learned, such as
+a typed literal, a secure field's value or a value an editable field showed,
+because it never saw those values. When the source run learned any, or ended
+without the walk's own PASS or FAIL result, `run.json` records
+`app_process.private_history` with no values, and the second check (continued or
+relaunched) sends no screen to Jev, withholds screenshots, video and screen text
+with the cause `continued-private`, and passes the flag on to a check continuing
+from it. Literal steps (Tap, Type, Wait for and quoted-text checks) still run; a
+step that needs a judgment refuses with `CORE_REFUSED` naming `JEV_WITHHELD`.
+
 The receipt and `run.json` carry `continuation`, which `qaren status` shows:
 `from_run`, `state` (`continued`, `lost` or `relaunched`), and, when one
 applies, `reason` and `lost_at_line`. `lost` means the kept process was gone or
@@ -3566,6 +3576,7 @@ the first screenshot cause and line. Line 0 means privacy latched before the wal
 | `runtime-input` | The run holds runtime inputs. | Expected for input runs; see [reusable sign-in](#reusable-sign-in-example) for login inputs. |
 | `concealed-fill` | A filled field could not be read back. | For a clean media window, the field must be seen and then leave the screen before login completes; strict screenshots require a new run. |
 | `code-row` | One-character boxes showed a typed value. | Expected for code-entry screens. |
+| `continued-private` | The check this run continues saw private text this run cannot mask. | Expected for `--continue-from` after a run that typed or saw private text; see [Continue a check on the kept app](#continue-a-check-on-the-kept-app). |
 
 In strict mode, the first screenshot cause remains sticky for the run,
 even after the field leaves the screen. Start a new run on a screen without private

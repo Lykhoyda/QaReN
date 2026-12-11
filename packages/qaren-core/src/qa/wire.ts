@@ -83,6 +83,8 @@ export interface WireRequest {
   // check --continue-from: the CLI proved this iOS process is the one an earlier run left on screen and did
   // not launch it again; the walk must start and stay on it.
   continued?: { pid: number };
+  // The run this one continues from may have shown private text this process never learned: no screen leaves.
+  privateHistory?: true;
 }
 
 // Exactly one of id or text, never empty.
@@ -289,7 +291,8 @@ export function parsePublicRequest(line: string): WireRequest {
         !isRecord(p.continued) ||
         Object.keys(p.continued).join(',') !== 'pid' ||
         !Number.isSafeInteger(p.continued.pid) ||
-        p.continued.pid < 1));
+        p.continued.pid < 1)) ||
+    (p.privateHistory !== undefined && (p.privateHistory !== true || p.platform !== 'ios'));
   if (bad) throw new WireError('the request payload is missing required fields');
   if (p.runId !== envelope.runId) throw new WireError('the request payload names another run');
   const {
@@ -319,6 +322,7 @@ export function parsePublicRequest(line: string): WireRequest {
     'loginSnapshot',
     'appSource',
     'continued',
+    'privateHistory',
   ];
   return Object.fromEntries(
     Object.entries(publicRequest).filter(([key]) => keys.includes(key)),

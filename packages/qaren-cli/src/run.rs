@@ -548,6 +548,8 @@ fn run_inner(
         ),
     };
     resolved_inputs.declare_test_pii(&test_pii);
+    // Like its inputs, the source run's private text reaches this run however it opens the app.
+    let inherited_history = matches!(&continued_from, Some(Ok(source)) if source.private_history);
     // A run continued from this one inherits every name this run masked, its own and the ones it inherited.
     let input_record = crate::continuation::InputRecord {
         strict: names.iter().any(|name| !test_pii.contains(name))
@@ -1486,6 +1488,7 @@ fn run_inner(
                 .filter(|decided| decided.state == crate::continuation::State::Continued)
                 .and_then(|_| ctx.continuation.as_ref()?.kept())
                 .map(|kept| core::ContinuedApp { pid: kept.pid }),
+            private_history: inherited_history,
             target: CoreTarget {
                 device_id: device.id.clone(),
                 device_name: device.name.clone(),
@@ -1860,6 +1863,10 @@ fn run_inner(
                 app_root: app_root.clone(),
                 source,
                 inputs,
+                // A result that cannot report what the walk saw keeps the next check from trusting it.
+                private_history: inherited_history
+                    || outcome.ledger.private_history
+                    || tier_unreported,
             });
         }
         let runner_simulator = ctx

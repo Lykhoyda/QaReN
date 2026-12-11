@@ -52,6 +52,9 @@ pub struct CoreRequest {
     // check --continue-from: the kept iOS process the walk must start and stay on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub continued: Option<ContinuedApp>,
+    // The source run saw private text the core cannot mask: no screen leaves for Jev, media or reports.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub private_history: bool,
     pub target: CoreTarget,
 }
 
@@ -113,6 +116,7 @@ pub enum WithholdCause {
     GenericValue,
     CodeRow,
     Echo,
+    ContinuedPrivate,
 }
 
 impl WithholdCause {
@@ -125,6 +129,7 @@ impl WithholdCause {
             Self::GenericValue => "generic-value",
             Self::CodeRow => "code-row",
             Self::Echo => "echo",
+            Self::ContinuedPrivate => "continued-private",
         }
     }
 
@@ -137,6 +142,7 @@ impl WithholdCause {
             Self::GenericValue => "a non-input element exposes an accessibility value",
             Self::CodeRow => "one-character boxes showed a typed value",
             Self::Echo => "a value already treated as private reappeared as text",
+            Self::ContinuedPrivate => "the check this run continues saw private text",
         }
     }
 }
@@ -271,6 +277,9 @@ pub struct Ledger {
     // The core ended the walk holding a secret input, including one a private fill target promoted at runtime.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub strict_inputs: bool,
+    // The walk saw or typed private text other than runtime inputs, or continued a run that did.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private_history: bool,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -3348,6 +3357,7 @@ fn refusal_ledger(result: &Value, rows: &[Row], seen: &str) -> Result<Ledger, St
         "videoPolicy",
         "nonStrictPublication",
         "strictInputs",
+        "privateHistory",
         "continuityEvents",
         "continuityEventsDropped",
     ] {
@@ -3422,6 +3432,7 @@ pub fn synthesized_ledger(rows: &[Row], verdict: &str, seen: &str) -> Ledger {
         video_policy_source: None,
         non_strict_publication: None,
         strict_inputs: false,
+        private_history: false,
         media_withheld: None,
         admitted_at_ms: None,
         publish_from_ms: None,

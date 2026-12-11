@@ -226,6 +226,10 @@ pub struct AppProcessRecord {
     pub source: SourceFingerprint,
     #[serde(default)]
     pub inputs: InputRecord,
+    // Value-free: the run saw or typed private text a continued check cannot mask, so that check sends no screen
+    // to Jev and withholds media and screen text.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private_history: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -635,6 +639,7 @@ mod tests {
             app_root: PathBuf::from("/repo/app"),
             source: source(),
             inputs: InputRecord::default(),
+            private_history: false,
         }
     }
 

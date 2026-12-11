@@ -224,6 +224,9 @@ export interface Ledger {
   // The run ended holding a secret input, declared or promoted by a private fill target; a later continued check
   // inherits that tier.
   strictInputs?: true;
+  // The walk saw or typed private text other than runtime inputs, or continued a run that did; a check continuing
+  // from this one cannot mask that text, so it sends no screen to Jev and withholds media and screen text.
+  privateHistory?: true;
   mediaWithheld?: {
     screenshots?: MediaLatch & { line: number; count: number };
     video?: MediaLatch & { line: number };

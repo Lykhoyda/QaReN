@@ -118,7 +118,7 @@ import { createRunnerRecovery } from './runner-recovery.js';
 import type { LedgerRow, StepStart } from './ledger.js';
 import { parsePlanWithJev, planTitle, readPreparedPlan } from './plan.js';
 import { createJev } from './jev.js';
-import { isRecord } from './questions.js';
+import { isRecord, withheldJudge } from './questions.js';
 import {
   createTimingObserver,
   INPUT_FREE_DIAGNOSTIC_STAGES,
@@ -770,6 +770,7 @@ export async function openSession(
 ): Promise<Session> {
   const { target, platform, appId, continued } = request;
   const installed = request.appSource === 'installed';
+  if (request.privateHistory) privacy.inheritHistory();
   // Run-relative ms on a monotonic clock, anchored once to the CLI's t0.
   const runOffset = Date.now() - request.t0;
   const perfStart = performance.now();
@@ -1198,8 +1199,10 @@ export async function openSession(
     videoPolicy: request.videoPolicy ?? 'undeclared',
     privacy,
     // An empty key refuses every question before any request; undefined would read the environment.
-    judge: createJev({ apiKey: installed ? '' : apiKey, now, timing }),
-    interruptionVeto: !installed && !!apiKey,
+    judge: request.privateHistory
+      ? withheldJudge
+      : createJev({ apiKey: installed ? '' : apiKey, now, timing }),
+    interruptionVeto: !installed && !request.privateHistory && !!apiKey,
     ...(installed ? { releaseApp: true } : {}),
     presenceUnavailable: platform === 'android',
     timing,

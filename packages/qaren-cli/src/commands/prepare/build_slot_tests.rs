@@ -1337,6 +1337,7 @@ fn review_s2_core_wait_releases_a_late_gradle_completion_before_teardown() {
         app_source: None,
         play_protect_auto_decline: None,
         continued: None,
+        private_history: false,
         video_policy: Default::default(),
         target: crate::core::CoreTarget {
             device_id: "fixture-device".into(),

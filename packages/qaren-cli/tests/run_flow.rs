@@ -839,7 +839,16 @@ fn a_relaunched_check_carries_the_source_runs_inputs_without_a_kept_process() {
     // The core's own tier wins over the declarations: a test-pii input it promoted to secret at a private fill
     // target is recorded strict, so a later continued check withholds as this run did. A walk that ends without
     // its result line, or with a refusal, cannot rule a promotion out and is recorded strict too.
-    for case in ["declared", "promoted", "no-result", "refused"] {
+    // Private text other than inputs is carried as a value-free flag the same way: learned by this walk, inherited
+    // from the source run (and sent to the core), or unreported.
+    for case in [
+        "declared",
+        "promoted",
+        "no-result",
+        "refused",
+        "learned",
+        "inherited",
+    ] {
         let (repo, _app, req, _artifact) = seeded_continue_check(true);
         let mut source = RunRecord::load(&req.runs_root, "check-source").unwrap();
         let email = "first.user@example.test";
@@ -855,6 +864,7 @@ fn a_relaunched_check_carries_the_source_runs_inputs_without_a_kept_process() {
         assert_eq!(recorded.verifiers.len(), 1);
         let recorded_verifiers = recorded.verifiers.clone();
         source.app_process.as_mut().unwrap().inputs = recorded;
+        source.app_process.as_mut().unwrap().private_history = case == "inherited";
         source.save(&req.runs_root).unwrap();
         let mut mock = MockRunner::new();
         script_continue_until_decision(&mut mock, &repo);
@@ -901,6 +911,13 @@ fn a_relaunched_check_carries_the_source_runs_inputs_without_a_kept_process() {
                 ),
                 4,
             ),
+            "learned" => (
+                pass_stdout().replace(
+                    r#""recoveries":0}"#,
+                    r#""recoveries":0,"privateHistory":true}"#,
+                ),
+                0,
+            ),
             _ => (pass_stdout(), 0),
         };
         mock.expect_spawn_piped("walk.js", 9000, &walk, Some(exit));
@@ -945,6 +962,11 @@ fn a_relaunched_check_carries_the_source_runs_inputs_without_a_kept_process() {
             serde_json::from_str(mock.piped_stdin_text(mock.piped_stdin.len() - 1).trim()).unwrap();
         assert!(sent["payload"].get("continued").is_none(), "{sent}");
         assert_eq!(
+            sent["payload"].get("privateHistory"),
+            (case == "inherited").then_some(&serde_json::Value::Bool(true)),
+            "{case}"
+        );
+        assert_eq!(
             sent["payload"]["inheritedInputs"],
             serde_json::json!([{"name": "USER_A_EMAIL", "value": email, "sensitivity": "test-pii"}])
         );
@@ -953,7 +975,16 @@ fn a_relaunched_check_carries_the_source_runs_inputs_without_a_kept_process() {
         let kept = &record.app_process.as_ref().unwrap().inputs;
         assert_eq!(kept.names, ["USER_A_EMAIL"]);
         assert_eq!(kept.verifiers, recorded_verifiers);
-        assert_eq!(kept.strict, case != "declared", "{case}");
+        assert_eq!(
+            kept.strict,
+            ["promoted", "no-result", "refused"].contains(&case),
+            "{case}"
+        );
+        assert_eq!(
+            record.app_process.as_ref().unwrap().private_history,
+            ["no-result", "refused", "learned", "inherited"].contains(&case),
+            "{case}"
+        );
         let saved =
             std::fs::read_to_string(RunRecord::run_dir(&req.runs_root, &run_id()).join("run.json"))
                 .unwrap();

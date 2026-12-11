@@ -684,6 +684,7 @@ fn clean(value: &Value) -> Option<Value> {
                 "generic-value",
                 "code-row",
                 "echo",
+                "continued-private",
             ]),
             "source" => Some(&["typed", "observed", "concealed", "secret", "code", "input"]),
             "readinessReason" => Some(NATIVE_READINESS_REASONS),
