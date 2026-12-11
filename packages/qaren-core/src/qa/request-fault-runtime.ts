@@ -183,14 +183,24 @@ const INSTALL = `function (owner) {
       // A shaped failure still makes the Request as the app's fetch makes it at the call: that validates the
       // call and uses up a Request's body, so a retry with the same Request fails as after a real failure.
       // A call the app's fetch refuses there is the app's own error and spends no rule.
+      var made = null;
       if (action.kind !== 'delay' && typeof G.Request === 'function') {
-        try { new G.Request(input, init); }
+        try { made = new G.Request(input, init); }
         catch (e) { unspend(rule); return new Promise(function (resolve, reject) { reject(e); }); }
       }
       var held = args;
       if (action.kind === 'delay') {
         var options = heldOptions(init, initMethod, initSignal);
         held = [heldRequest(input, options), options];
+      }
+      // The app's fetch follows the signal of the Request it made, so a shaped failure does too.
+      var madeSignal = made && made.signal;
+      if (madeSignal && typeof madeSignal.addEventListener === 'function' && typeof madeSignal.removeEventListener === 'function') signal = madeSignal;
+      // Making or copying the request runs app code, such as a getter on the options, that can abort it.
+      // The app's fetch rejects a request aborted by then, so it is not shaped and spends no rule.
+      if (signal && signal.aborted) {
+        unspend(rule);
+        return new Promise(function (resolve, reject) { reject(abortError()); });
       }
       return new Promise(function (resolve, reject) {
         var timer;
@@ -297,18 +307,25 @@ const INSTALL = `function (owner) {
           // An abort or a new open during the delay leaves nothing to send.
           return current();
         };
-        var go = function () {
-          if (!end()) return;
-          xhr._sent = false;
-          var timeout = xhr.timeout;
-          if (limit) xhr.timeout = Math.max(1, limit - (Date.now() - since));
-          try { through(xhr, send, held); } catch (e) {} finally { if (limit) xhr.timeout = timeout; }
-        };
-        var expire = function () {
-          if (!end()) return;
+        var timeOut = function () {
           var id = 'qaren-request-fault-' + (++S.seq);
           xhr.__didCreateRequest(id);
           xhr.__didCompleteResponse(id, 'The request timed out.', true);
+        };
+        // A late delay timer, or a release at walk end before the deadline timer runs, can come after the
+        // deadline: the request then times out here and is never sent. Without React Native's completion
+        // hooks nothing here can end it, so it goes out with the shortest timeout its own send accepts.
+        var go = function () {
+          if (!end()) return;
+          var left = limit - (Date.now() - since);
+          if (limit && left <= 0 && xhrCanFail()) return timeOut();
+          xhr._sent = false;
+          var timeout = xhr.timeout;
+          if (limit) xhr.timeout = Math.max(1, left);
+          try { through(xhr, send, held); } catch (e) {} finally { if (limit) xhr.timeout = timeout; }
+        };
+        var expire = function () {
+          if (end()) timeOut();
         };
         var entry = { release: go };
         S.pending.push(entry);

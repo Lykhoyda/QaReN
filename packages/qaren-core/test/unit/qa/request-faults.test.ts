@@ -173,6 +173,8 @@ function appRuntime() {
   const headers: unknown[] = [];
   const timeouts: unknown[] = [];
   const clock = { now: 1_000 };
+  // How long the network takes to answer; a send whose own timeout is shorter times out instead.
+  const network = { latency: 0 };
   const context = vm.createContext({
     setTimeout,
     clearTimeout,
@@ -187,6 +189,7 @@ function appRuntime() {
     __bodies: bodies,
     __headers: headers,
     __timeouts: timeouts,
+    __network: network,
   });
   vm.runInContext(
     `
@@ -214,13 +217,22 @@ function appRuntime() {
       __sent.push({ method: this._method, url: this._url });
       __bodies.push(arguments[0]);
       __timeouts.push(this.timeout);
+      var id = 'net-' + __sent.length;
+      if (this.timeout > 0 && this.timeout < __network.latency) {
+        setTimeout(function () {
+          if (xhr._aborted) return;
+          xhr.__didCreateRequest(id);
+          xhr.__didCompleteResponse(id, 'The request timed out.', true);
+        }, this.timeout);
+        return;
+      }
       setTimeout(function () {
         if (xhr._aborted) return;
-        xhr.__didCreateRequest('net-' + __sent.length);
+        xhr.__didCreateRequest(id);
         xhr.__didReceiveResponse(xhr._requestId, 200, {}, xhr._url);
         xhr.__didReceiveData(xhr._requestId, '{"ok":true}');
         xhr.__didCompleteResponse(xhr._requestId, '', false);
-      }, 0);
+      }, __network.latency);
     };
     // As React Native's abort(): only a sent, unfinished request completes, with abort then loadend.
     XMLHttpRequest.prototype.abort = function () {
@@ -306,6 +318,7 @@ function appRuntime() {
     headers,
     timeouts,
     clock,
+    network,
     run,
     read,
     evaluate: async (expression: string) => ({ value: read(expression) }),
@@ -586,6 +599,63 @@ test('a delayed XMLHttpRequest with a timeout, released when the walk ends, goes
   ]);
 });
 
+test('a delayed XMLHttpRequest goes out with only the time left, so an answer slower than that times out at the original deadline', async () => {
+  const app = appRuntime();
+  arm(app, rule('a:1', { scope: 'next', match: '/save', action: { kind: 'delay', ms: 40 } }));
+  // Slower than the 160 ms left after the hold, faster than a fresh 200 ms timeout.
+  app.network.latency = 180;
+  const xhr = app.run('new XMLHttpRequest()') as Record<string, unknown> & AppXhr;
+  const events: string[] = [];
+  xhr.onload = () => events.push('load');
+  xhr.ontimeout = () => events.push('timeout');
+  xhr.timeout = 200;
+  xhr.open('POST', 'https://api.example/save');
+  xhr.send();
+  app.clock.now += 40;
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.deepEqual(events, ['timeout']);
+  assert.deepEqual(app.timeouts, [160]);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [
+    { method: 'POST', url: 'https://api.example/save' },
+  ]);
+});
+
+// A held request with its own timeout, opened and sent; the events it ends with.
+function heldWithTimeout(app: ReturnType<typeof appRuntime>, timeout: number) {
+  const xhr = app.run('new XMLHttpRequest()') as Record<string, unknown> & AppXhr;
+  const events: string[] = [];
+  xhr.onload = () => events.push('load');
+  xhr.ontimeout = () => events.push('timeout');
+  xhr.timeout = timeout;
+  xhr.open('POST', 'https://api.example/save');
+  xhr.send();
+  return events;
+}
+
+test('a held XMLHttpRequest whose delay timer runs only after its own timeout passed times out and is never sent', async () => {
+  const app = appRuntime();
+  arm(app, rule('a:1', { scope: 'next', match: '/save', action: { kind: 'delay', ms: 20 } }));
+  const events = heldWithTimeout(app, 500);
+  app.clock.now += 600;
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.deepEqual(events, ['timeout']);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+});
+
+test('a held XMLHttpRequest whose own timeout passed when the walk ends times out once and is never sent', async () => {
+  const app = appRuntime();
+  arm(app, rule('a:1', { scope: 'next', match: '/save', action: { kind: 'delay', ms: 5_000 } }));
+  const events = heldWithTimeout(app, 200);
+  // The walk ends before the timer set for the timeout has run.
+  app.clock.now += 250;
+  assert.equal((app.read(finishExpression('run-1')) as { state: string }).state, 'ok');
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+  assert.deepEqual(events, ['timeout']);
+  await new Promise((resolve) => setTimeout(resolve, 260));
+  assert.deepEqual(events, ['timeout']);
+  assert.deepEqual(app.timeouts, []);
+});
+
 test('an XMLHttpRequest opened before the first fault step and sent after it is shaped by its own method and URL', async () => {
   const app = appRuntime();
   const opened = () => {
@@ -759,6 +829,57 @@ test('an aborted fetch ends as the app’s own fetch ends it, never as the shape
     { key: 'a:1', matched: 0, remaining: 1 },
     { key: 'a:2', matched: 1, remaining: 0 },
   ]);
+});
+
+test('a fetch the app aborts while its own fetch makes the request ends aborted, unshaped, and spends no rule', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', { scope: 'next', match: '/save', action: { kind: 'status', status: 503 } }),
+    rule('a:2', { scope: 'next', match: '/home', action: { kind: 'network-error' } }),
+    rule('a:3', { scope: 'next', match: '/later', action: { kind: 'delay', ms: 20 } }),
+  );
+  // Reading the body, as making the request does, aborts the request.
+  const aborting = (url: string) =>
+    app.run(
+      `(function () {
+        var c = new AbortController();
+        var init = { method: 'POST', signal: c.signal };
+        Object.defineProperty(init, 'body', { enumerable: true, get: function () { c.abort(); return 'write'; } });
+        return fetch(${JSON.stringify(url)}, init);
+      })()`,
+    ) as Promise<unknown>;
+  for (const url of [
+    'https://api.example/save',
+    'https://api.example/home',
+    'https://api.example/later',
+  ])
+    await assert.rejects(aborting(url), (error: Error) => error.message === 'Aborted');
+  // The Request the app's fetch makes reads the signal again and gets one already aborted.
+  const swapped = app.run(
+    `(function () {
+      var first = new AbortController();
+      var reads = 0;
+      var init = { method: 'POST' };
+      Object.defineProperty(init, 'signal', { enumerable: true, get: function () {
+        reads++;
+        if (reads === 1) return first.signal;
+        var then = new AbortController();
+        then.abort();
+        return then.signal;
+      } });
+      return fetch('https://api.example/save', init);
+    })()`,
+  ) as Promise<unknown>;
+  await assert.rejects(swapped, (error: Error) => error.message === 'Aborted');
+  assert.deepEqual(counts(app), [
+    { key: 'a:1', matched: 0, remaining: 1 },
+    { key: 'a:2', matched: 0, remaining: 1 },
+    { key: 'a:3', matched: 0, remaining: 1 },
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+  const failed = await app.fetch('https://api.example/save', { method: 'POST' });
+  assert.equal(failed.status, 503);
 });
 
 test('an XMLHttpRequest reopened while its send is held or failing keeps the new request untouched', async () => {
