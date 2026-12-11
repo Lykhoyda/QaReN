@@ -135,41 +135,54 @@ const INSTALL = `function (owner) {
     }
     return options;
   }
-  // What Expo's fetch reads from a call's options, in its order, before it checks the signal and sends.
+  // Expo's fetch reads each option once, at the call and in this order: from the options, else from a Request
+  // or any object with a body. It takes React Native's hidden body from React Native's own Request.
   var EXPO_FIELDS = ['body', 'signal', 'redirect', 'method', 'credentials', 'headers'];
-  function readSent(init, read) {
-    for (var i = 0; i < EXPO_FIELDS.length; i++) {
-      if (!Object.prototype.hasOwnProperty.call(read, EXPO_FIELDS[i])) read[EXPO_FIELDS[i]] = init[EXPO_FIELDS[i]];
-    }
-  }
-  // Expo's fetch takes any object with a body, or a Request, as a Request, and takes React Native's hidden body
-  // from React Native's own Request.
   function isRequestLike(input) {
     if (!input || typeof input !== 'object') return false;
     if ('body' in input || (typeof G.Request === 'function' && input instanceof G.Request)) return true;
-    try { return typeof Symbol === 'function' && input[Symbol.toStringTag] === 'Request'; } catch (e) { return false; }
+    return typeof Symbol === 'function' && input[Symbol.toStringTag] === 'Request';
   }
-  function requestBody(input) {
-    if (typeof G.Request === 'function' && input instanceof G.Request && '_bodyInit' in input) {
-      return input._noBody !== true ? input._bodyInit : null;
+  function expoBody(from) {
+    if (from == null) return null;
+    if (typeof G.Request === 'function' && from instanceof G.Request && '_bodyInit' in from) {
+      return from._noBody !== true ? from._bodyInit : null;
     }
-    return input.body;
+    return from.body;
   }
-  // A held call to Expo's fetch carries the URL and every option Expo's fetch reads, each from the app's
-  // options or else from the Request, so it sends the request of the call and never reads or uses up the
-  // Request again. Making a Request instead would take an empty-string body from it and use it up, and React
-  // Native's Request keeps no redirect.
-  function expoHeld(input, init, read) {
-    var options = heldOptions(init, read) || {};
-    if (!isRequestLike(input)) return [input, options];
+  // The request Expo's fetch would send for this call, resolved once: matching, a shaped failure, a hold and
+  // a call passed on unshaped all use these values, so no getter of the app's runs twice or answers differently.
+  function expoResolve(input, init) {
+    var isRequest = isRequestLike(input);
+    var resolved = { url: isRequest ? input.url : input, options: {} };
     for (var i = 0; i < EXPO_FIELDS.length; i++) {
       var field = EXPO_FIELDS[i];
-      if (options[field] != null) continue;
-      var value = field === 'body' ? requestBody(input) : input[field];
-      if (value == null) continue;
-      options[field] = field === 'body' ? copyBody(value) : field === 'headers' ? copyHeaders(value) : value;
+      var value = field === 'body' ? expoBody(init) : init != null ? init[field] : undefined;
+      if (value == null && isRequest) value = field === 'body' ? expoBody(input) : input[field];
+      if (value != null) resolved.options[field] = value;
     }
-    return [input.url, options];
+    return resolved;
+  }
+  // A held call to Expo's fetch sends the resolved request with its body and headers copied, so it never reads
+  // or uses up the app's Request again. Making a Request instead would take an empty-string body from it and
+  // use it up, and React Native's Request keeps no redirect.
+  function expoHeld(resolved) {
+    var options = {};
+    for (var k in resolved.options) options[k] = resolved.options[k];
+    try { if (options.headers !== undefined) options.headers = copyHeaders(options.headers); } catch (e) {}
+    try { if (options.body !== undefined) options.body = copyBody(options.body); } catch (e) {}
+    return [resolved.url, options];
+  }
+  // A signal that has aborted, for Expo's fetch to end a call with its own error: Expo's fetch checks it
+  // before it sends, so the call never reaches the network. An abort event alone does not mark the app's
+  // signal aborted, so it is never the one passed.
+  function abortedSignal() {
+    try {
+      var controller = new G.AbortController();
+      controller.abort();
+      if (controller.signal.aborted === true) return controller.signal;
+    } catch (e) {}
+    return null;
   }
   function forward(options, init, field) {
     Object.defineProperty(options, field, { enumerable: true, get: function () { return init[field]; } });
@@ -227,53 +240,60 @@ const INSTALL = `function (owner) {
       var args = arguments;
       if (S.depth > 0) return inner.apply(self, args);
       if (!(Date.now() < S.leaseUntil)) return through(self, inner, args);
-      // The match reads the options the app's fetch reads first, each once and in that fetch's order: React
-      // Native's reads the method and signal, Expo's the body, signal, redirect and method, so a getter there
-      // that aborts the call ends it as the app's fetch would. A request no rule shapes goes on to the app's
-      // fetch exactly as the app made it; only a held one is copied.
+      // React Native's fetch: the match reads the method and signal, each once, and a request no rule shapes
+      // goes on to the app's fetch exactly as the app made it. Expo's fetch: the match resolves the whole
+      // request once, as Expo's fetch would, and every path sends those values, so a getter that answers
+      // differently on a second read cannot change what is matched or sent. A getter that throws there is
+      // Expo's own rejection.
       var url = '';
       var method = 'GET';
       var signal = null;
       var read = {};
+      var resolved = null;
       try {
-        var target = input && typeof input === 'object' ? input : null;
-        url = typeof input === 'string' ? input : (target && target.url) || String(input);
-        if (init && typeof init === 'object') {
-          if (expo) { read.body = init.body; read.signal = init.signal; read.redirect = init.redirect; read.method = init.method; }
-          else { read.method = init.method; read.signal = init.signal; }
+        if (expo) {
+          resolved = expoResolve(input, init);
+          url = String(resolved.url);
+          method = resolved.options.method || 'GET';
+          signal = resolved.options.signal || null;
+        } else {
+          var target = input && typeof input === 'object' ? input : null;
+          url = typeof input === 'string' ? input : (target && target.url) || String(input);
+          if (init && typeof init === 'object') { read.method = init.method; read.signal = init.signal; }
+          method = read.method || (target && target.method) || 'GET';
+          signal = read.signal || (target && target.signal) || null;
         }
-        method = read.method || (target && target.method) || 'GET';
-        signal = read.signal || (target && target.signal) || null;
-      } catch (e) { return through(self, inner, args); }
+      } catch (e) {
+        if (expo) return new Promise(function (resolve, reject) { reject(e); });
+        return through(self, inner, args);
+      }
+      var unshaped = expo ? [resolved.url, resolved.options] : args;
       if (signal && (typeof signal.addEventListener !== 'function' || typeof signal.removeEventListener !== 'function')) signal = null;
       // An aborted request ends as the app's own fetch ends it, not as a shaped failure.
-      if (signal && signal.aborted) return through(self, inner, args);
+      if (signal && signal.aborted) return through(self, inner, unshaped);
       var rule = pick(String(method).toUpperCase(), String(url));
-      if (!rule) return through(self, inner, args);
+      if (!rule) return through(self, inner, unshaped);
       var action = rule.action;
       // A shaped failure still makes the Request as React Native's fetch makes it at the call: that validates
       // the call and uses up a Request's body, so a retry with the same Request fails as after a real failure.
-      // Expo's fetch still reads the rest of the options it would send before it checks the signal, so a
-      // getter there that aborts or throws ends the call as Expo's fetch would end it.
       // A call the app's fetch refuses there is the app's own error and spends no rule.
-      if (action.kind !== 'delay') {
-        try {
-          if (!expo && typeof G.Request === 'function') new G.Request(input, requestOptions(init, read.method, read.signal));
-          else if (init && typeof init === 'object') readSent(init, read);
-        } catch (e) { unspend(rule); return new Promise(function (resolve, reject) { reject(e); }); }
+      if (action.kind !== 'delay' && !expo && typeof G.Request === 'function') {
+        try { new G.Request(input, requestOptions(init, read.method, read.signal)); }
+        catch (e) { unspend(rule); return new Promise(function (resolve, reject) { reject(e); }); }
       }
       var held = args;
       if (action.kind === 'delay') {
-        if (expo) held = expoHeld(input, init, read);
+        if (expo) held = expoHeld(resolved);
         else {
           var options = heldOptions(init, read);
           held = [heldRequest(input, options), options];
         }
       }
       // An aborted call ends with the app's fetch's own error, and sends nothing: React Native's rejects it
-      // with an AbortError, and Expo's, given the aborted signal and nothing else to read, with its own error.
+      // with an AbortError, and Expo's, given only a signal that has aborted, with its own error.
       function endAborted() {
-        if (expo) return through(self, inner, [url, { signal: signal }]);
+        var ended = expo ? abortedSignal() : null;
+        if (ended) return through(self, inner, [resolved.url, { signal: ended }]);
         return new Promise(function (resolve, reject) { reject(abortError()); });
       }
       // Making or copying the request runs app code, such as a getter on the options, that can abort it.

@@ -309,7 +309,11 @@ function appRuntime() {
       if (from != null && from instanceof Request && '_bodyInit' in from) return from._bodyInit;
       return from != null && from.body != null ? from.body : null;
     }
+    // Expo's fetch is an async function: an error while it reads the call is its rejection.
     function expoFetch(input, init) {
+      try { return expoCall(input, init); } catch (e) { return Promise.reject(e); }
+    }
+    function expoCall(input, init) {
       var isRequest = input != null && typeof input === 'object' && ('body' in input || input instanceof Request);
       function option(name) { var value = init != null ? init[name] : undefined; return value != null ? value : isRequest ? input[name] : undefined; }
       var url = isRequest ? input.url : input;
@@ -674,6 +678,128 @@ test('on Expo’s fetch, a delayed Request with a public body and a redirect is 
   assert.deepEqual(app.read('__headers'), [{ 'x-at': 'call' }, {}]);
   assert.equal(app.run('made.bodyUsed'), false);
   assert.deepEqual(counts(app), [{ key: 'a:1', matched: 2, remaining: 0 }]);
+});
+
+// Each Expo case runs on stock Expo fetch and under each rule, so the shaped outcome can be held against it.
+async function onExpo(
+  rules: readonly Parameters<typeof rule>[1][],
+  call: string,
+): Promise<{ outcome: string; sent: Sent[]; reads: unknown; counts: unknown }[]> {
+  const results = [];
+  for (const fault of [null, ...rules]) {
+    const app = appRuntime();
+    app.run('globalThis.fetch = __expoFetch; globalThis.__reads = 0;');
+    if (fault) arm(app, rule('a:1', fault));
+    const outcome = await settled(app.run(call) as Promise<unknown>);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    results.push({
+      outcome,
+      sent: JSON.parse(JSON.stringify(app.sent)) as Sent[],
+      reads: app.run('__reads'),
+      counts: fault ? counts(app) : null,
+    });
+  }
+  return results;
+}
+
+const EXPO_SAVE_RULES = [
+  { scope: 'next', match: '/save', action: { kind: 'status', status: 503 } },
+  { scope: 'next', match: '/save', action: { kind: 'network-error' } },
+  { scope: 'next', match: '/save', action: { kind: 'delay', ms: 1 } },
+  { scope: 'next', match: '/other', action: { kind: 'status', status: 503 } },
+] as const;
+
+test('on Expo’s fetch, a signal read once as aborted ends the call even when a second read would not', async () => {
+  const results = await onExpo(
+    EXPO_SAVE_RULES,
+    `(function () {
+      var done = new AbortController(); done.abort();
+      var live = new AbortController();
+      var init = { method: 'POST', body: 'write' };
+      Object.defineProperty(init, 'signal', { enumerable: true, get: function () { __reads++; return __reads === 1 ? done.signal : live.signal; } });
+      return fetch('https://api.example/save', init);
+    })()`,
+  );
+  for (const [i, result] of results.entries()) {
+    assert.equal(result.outcome, 'Error: fetch failed: The operation was aborted.', `case ${i}`);
+    assert.deepEqual(result.sent, [], `case ${i}`);
+    assert.equal(result.reads, 1, `case ${i}`);
+    if (result.counts)
+      assert.deepEqual(result.counts, [{ key: 'a:1', matched: 0, remaining: 1 }], `case ${i}`);
+  }
+});
+
+test('on Expo’s fetch, a Request method read once decides both the match and the method sent', async () => {
+  const results = await onExpo(
+    [
+      ...EXPO_SAVE_RULES.slice(0, 3).map((fault) => ({ ...fault, method: 'POST' })),
+      { scope: 'next', method: 'DELETE', match: '/save', action: { kind: 'delay', ms: 1 } },
+    ],
+    `(function () {
+      var save = { url: 'https://api.example/save', body: 'write' };
+      Object.defineProperty(save, 'method', { enumerable: true, get: function () { __reads++; return __reads === 1 ? 'POST' : 'DELETE'; } });
+      return fetch(save);
+    })()`,
+  );
+  const outcomes = [
+    'status 200',
+    'status 503',
+    'TypeError: Network request failed',
+    'status 200',
+    'status 200',
+  ];
+  const sent = [
+    [{ method: 'POST', url: 'https://api.example/save' }],
+    [],
+    [],
+    [{ method: 'POST', url: 'https://api.example/save' }],
+  ];
+  for (const [i, result] of results.entries()) {
+    assert.equal(result.outcome, outcomes[i], `case ${i}`);
+    assert.deepEqual(result.sent, sent[i] ?? sent[0], `case ${i}`);
+    assert.equal(result.reads, 1, `case ${i}`);
+  }
+  assert.deepEqual(results[4]?.counts, [{ key: 'a:1', matched: 0, remaining: 1 }]);
+});
+
+test('on Expo’s fetch, a getter that throws rejects the call with its error and spends no rule', async () => {
+  for (const call of [
+    `(function () {
+      var init = { method: 'POST' };
+      Object.defineProperty(init, 'body', { enumerable: true, get: function () { __reads++; throw new Error('boom'); } });
+      return fetch('https://api.example/save', init);
+    })()`,
+    `(function () {
+      var save = { url: 'https://api.example/save', method: 'POST', body: 'write' };
+      Object.defineProperty(save, 'headers', { enumerable: true, get: function () { __reads++; throw new Error('boom'); } });
+      return fetch(save);
+    })()`,
+  ]) {
+    for (const [i, result] of (await onExpo(EXPO_SAVE_RULES.slice(0, 3), call)).entries()) {
+      assert.equal(result.outcome, 'Error: boom', `case ${i}`);
+      assert.deepEqual(result.sent, [], `case ${i}`);
+      assert.equal(result.reads, 1, `case ${i}`);
+      if (result.counts)
+        assert.deepEqual(result.counts, [{ key: 'a:1', matched: 0, remaining: 1 }], `case ${i}`);
+    }
+  }
+});
+
+test('on Expo’s fetch, an abort event that leaves the signal unaborted ends a held request without sending', async () => {
+  const app = appRuntime();
+  app.run('globalThis.fetch = __expoFetch');
+  arm(app, rule('a:1', { scope: 'next', match: '/save', action: { kind: 'delay', ms: 50 } }));
+  app.run(`globalThis.__controller = new AbortController();
+    globalThis.__held = fetch('https://api.example/save', { method: 'POST', body: 'write', signal: __controller.signal });`);
+  const signal = app.run('__controller.signal') as AbortSignal;
+  signal.dispatchEvent(new Event('abort'));
+  assert.equal(signal.aborted, false);
+  assert.equal(
+    await settled(app.run('__held') as Promise<unknown>),
+    'Error: fetch failed: The operation was aborted.',
+  );
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
 });
 
 test('a fetch that forwards to React Native’s fetch without its marks uses up a shaped Request as it would', async () => {
