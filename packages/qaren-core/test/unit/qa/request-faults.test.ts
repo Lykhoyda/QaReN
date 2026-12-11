@@ -290,15 +290,18 @@ function appRuntime() {
       });
     };
     // React Native's Request: a Request given as input hands over its body and is used up.
-    // A Request's headers, as a record: through the app's Headers when it has one, as React Native's Request makes
-    // its Headers; name-value pairs are each set.
+    // A Request's headers: a Headers made from them when the app has one, as React Native's Request makes them,
+    // else a record in which name-value pairs are each set.
     function copyHeaders(headers) {
+      if (typeof Headers === 'function') return new Headers(headers != null ? headers : undefined);
       var out = {};
-      if (typeof Headers === 'function') {
-        if (headers != null) (headers instanceof Headers ? headers : new Headers(headers)).forEach(function (value, name) { out[name] = value; });
-      } else if (Array.isArray(headers)) headers.forEach(function (pair) { out[pair[0]] = String(pair[1]); });
+      if (Array.isArray(headers)) headers.forEach(function (pair) { out[pair[0]] = String(pair[1]); });
       else for (var k in headers) out[k] = headers[k];
       return out;
+    }
+    function eachHeader(headers, each) {
+      if (typeof headers.forEach === 'function') headers.forEach(each);
+      else for (var name in headers) each(headers[name], name);
     }
     function Request(input, options) {
       options = options || {};
@@ -327,14 +330,16 @@ function appRuntime() {
         xhr.onload = function () { resolve(new AppResponse(xhr.responseText, { status: xhr.status })); };
         xhr.onerror = function () { reject(new TypeError('Network request failed')); };
         xhr.open(request.method, request.url);
-        __headers.push(request.headers);
+        var record = {};
+        eachHeader(request.headers, function (value, name) { record[name] = value; });
+        __headers.push(record);
         // As React Native's fetch: a header object of the app's own is read again by name and each header set as
         // given, before the Request's headers under other names.
         var raw = init && typeof init.headers === 'object' && !(typeof Headers === 'function' && init.headers instanceof Headers);
         var names = raw ? Object.getOwnPropertyNames(init.headers) : [];
         for (var i = 0; i < names.length; i++) xhr.setRequestHeader(names[i], String(init.headers[names[i]]));
         var given = names.map(function (name) { return name.toLowerCase(); });
-        for (var name in request.headers) if (given.indexOf(name.toLowerCase()) < 0) xhr.setRequestHeader(name, request.headers[name]);
+        eachHeader(request.headers, function (value, name) { if (given.indexOf(name.toLowerCase()) < 0) xhr.setRequestHeader(name, value); });
         xhr.send(request._bodyInit);
       });
     }
@@ -2044,16 +2049,14 @@ test('a held React Native Request keeps a file part with its own hasOwnProperty 
     { method: 'POST', url: 'https://api.example/upload' },
   ]);
   assert.equal(app.bodies.length, 1);
-  assert.deepEqual(JSON.parse(JSON.stringify((app.bodies[0] as { _parts: unknown[] })._parts)), [
-    [
-      'photo',
-      {
-        uri: 'file:///photo-a.jpg',
-        name: 'photo-a.jpg',
-        type: 'image/jpeg',
-        hasOwnProperty: 'yes',
-      },
-    ],
+  assert.deepEqual(sentParts(app.bodies[0]), [
+    {
+      uri: 'file:///photo-a.jpg',
+      name: 'photo-a.jpg',
+      type: 'image/jpeg',
+      hasOwnProperty: 'yes',
+      headers: { filename: 'photo-a.jpg', 'content-type': 'image/jpeg' },
+    },
   ]);
   assert.equal(app.read('__upload.bodyUsed'), true);
   assert.deepEqual(counts(app), [{ key: 'a:1', matched: 1, remaining: 0 }]);
@@ -2157,7 +2160,7 @@ test('a held React Native upload goes out though its file part’s own headers c
 // The same call run unshaped and under a delay rule, for what the app sees and what reaches the network.
 async function unshapedAndDelayed(
   call: string,
-  options: { method?: string; match?: string; setup?: string } = {},
+  options: { method?: string; match?: string; setup?: string; read?: string } = {},
 ) {
   const outcomes = [];
   for (const armed of [false, true]) {
@@ -2181,6 +2184,7 @@ async function unshapedAndDelayed(
       headers: JSON.parse(JSON.stringify(app.read('globalThis.__requestHeaders || []'))),
       parts: JSON.parse(JSON.stringify(app.read('globalThis.__parts || null'))),
       counts: armed ? counts(app) : undefined,
+      read: options.read ? app.read(options.read) : undefined,
     });
   }
   return outcomes;
@@ -2408,6 +2412,58 @@ test('a React Native fetch whose failure rule was taken while it was made keeps 
     }
 });
 
+test('a React Native fetch sends the headers its Request read and those its send read again, held, switched or not held', async () => {
+  // A header pair whose name answers X-First to the Request and X-Second when fetch reads the pair again as text.
+  // A body getter can start a second save that takes a failure rule while the first save is made.
+  const call = (input: 'a URL' | 'a Request', nested: boolean) => `(function () {
+    var reads = 0;
+    var pair = [undefined, '1'];
+    Object.defineProperty(pair, 0, { enumerable: true, get: function () { return ++reads === 1 ? 'X-First' : 'X-Second'; } });
+    var started = ${!nested};
+    var init = { headers: [pair] };
+    Object.defineProperty(init, 'body', { enumerable: true, get: function () {
+      if (!started) { started = true; globalThis.__second = fetch('https://api.example/save', { method: 'POST', body: 'second' }); }
+      return 'first';
+    } });
+    ${input === 'a URL' ? "init.method = 'POST'; return fetch('https://api.example/save', init);" : "return fetch(new Request('https://api.example/save', { method: 'POST' }), init);"}
+  })()`;
+  const status = rule('a:1', {
+    scope: 'next',
+    method: 'POST',
+    match: '/save',
+    action: { kind: 'status', status: 503 },
+  });
+  const delay = (key: string) =>
+    rule(key, { scope: 'next', method: 'POST', match: '/save', action: { kind: 'delay', ms: 20 } });
+  const modes = {
+    unshaped: { nested: false, rules: [] },
+    delayed: { nested: false, rules: [delay('a:1')] },
+    'switched to a delay': { nested: true, rules: [status, delay('a:2')] },
+    'not held after its rule was taken': { nested: true, rules: [status] },
+  };
+  for (const input of ['a URL', 'a Request'] as const)
+    for (const [mode, { nested, rules }] of Object.entries(modes)) {
+      const label = `${input}, ${mode}`;
+      const app = appRuntime();
+      app.run(NATIVE_HEADERS);
+      if (rules.length) arm(app, ...rules);
+      assert.equal(
+        await settled(app.run(call(input, nested)) as Promise<unknown>),
+        'status 200',
+        label,
+      );
+      if (nested)
+        assert.equal(await settled(app.run('__second') as Promise<unknown>), 'status 503', label);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      assert.deepEqual(app.bodies, ['first'], label);
+      assert.deepEqual(
+        JSON.parse(JSON.stringify(app.read('__requestHeaders'))),
+        [{ '0': 'X-Second,1', length: '1', 'x-first': '1' }],
+        label,
+      );
+    }
+});
+
 test('a held React Native upload reads a file name and type again as React Native’s send does, by fetch and XMLHttpRequest', async () => {
   // A file name read twice: the first read is text, and the second either changes it or fails.
   const file = (second: string) => `(function () {
@@ -2460,6 +2516,48 @@ test('a held React Native upload reads a file name and type again as React Nativ
         label,
       );
     }
+});
+
+test('a held React Native upload converts its file name once, as its send does, by fetch and XMLHttpRequest', async () => {
+  // A conversion of the file name that answers once and fails when it runs again.
+  const setup = `(function () {
+    var text = Object.getPrototypeOf('');
+    var replace = text.replace;
+    globalThis.__conversions = 0;
+    text.replace = function () {
+      if (String(this) === 'photo/a.jpg' && ++globalThis.__conversions > 1) throw new Error('converted again');
+      return replace.apply(this, arguments);
+    };
+  })()`;
+  const calls = {
+    fetch: `(function () {
+      var form = new FormData();
+      form.append('photo', { uri: 'file:///photo.jpg', name: 'photo/a.jpg', type: 'image/jpeg' });
+      return fetch('https://api.example/save', { method: 'POST', body: form });
+    })()`,
+    XMLHttpRequest: `new Promise(function (resolve, reject) {
+      var form = new FormData();
+      form.append('photo', { uri: 'file:///photo.jpg', name: 'photo/a.jpg', type: 'image/jpeg' });
+      var xhr = new XMLHttpRequest();
+      xhr.onload = function () { resolve({ status: xhr.status }); };
+      xhr.open('POST', 'https://api.example/save');
+      try { xhr.send(form); } catch (e) { reject(e); }
+    })`,
+  };
+  for (const [by, call] of Object.entries(calls)) {
+    const [unshaped, delayed] = await unshapedAndDelayed(call, { setup, read: '__conversions' });
+    for (const one of [unshaped, delayed]) {
+      assert.equal(one.outcome, 'status 200', by);
+      assert.equal(one.read, 1, by);
+      assert.equal(one.sent.length, 1, by);
+      assert.deepEqual(
+        (one.parts as { headers: Record<string, string> }[])[0].headers,
+        { filename: 'photo_a.jpg', 'content-type': 'image/jpeg' },
+        by,
+      );
+    }
+    assert.deepEqual(delayed.counts, [{ key: 'a:1', matched: 1, remaining: 0 }], by);
+  }
 });
 
 test('React Native’s own fetch put back after Expo installed its fetch uses up a shaped Request as it would', async () => {
@@ -3348,6 +3446,11 @@ test('an abort during a shaped fetch sends nothing, even after the app reuses it
 });
 
 // The held-fetch contracts hold on React Native's fetch and on an app's own wrapper in front of Expo's.
+// The parts React Native's send takes from a sent upload, as its getParts gives them.
+function sentParts(body: unknown): unknown {
+  return JSON.parse(JSON.stringify((body as { getParts(): unknown }).getParts()));
+}
+
 const HELD_APPS = [() => appRuntime(), () => wrappedFetch('__expoFetch', '__expoFetch')];
 
 test('a held fetch is sent with the options the app gave when it called fetch', async () => {
@@ -3455,8 +3558,13 @@ test('a held upload keeps each file part as given, through fetch and XMLHttpRequ
   await new Promise((resolve) => setTimeout(resolve, 60));
   assert.equal(app.bodies.length, 2);
   for (const body of app.bodies)
-    assert.deepEqual(JSON.parse(JSON.stringify((body as { _parts: unknown[] })._parts)), [
-      ['photo', { uri: 'file:///photo-a.jpg', name: 'photo-a.jpg', type: 'image/jpeg' }],
+    assert.deepEqual(sentParts(body), [
+      {
+        uri: 'file:///photo-a.jpg',
+        name: 'photo-a.jpg',
+        type: 'image/jpeg',
+        headers: { filename: 'photo-a.jpg', 'content-type': 'image/jpeg' },
+      },
     ]);
 });
 
@@ -3583,15 +3691,13 @@ test('a held Request and a held upload keep their own body and each file name an
   await new Promise((resolve) => setTimeout(resolve, 60));
   assert.equal(app.bodies.length, 2);
   // React Native reads a file part's name and type by name, whether or not they are its own fields.
-  type Part = [string, { uri: string; name: string; type: string }];
   for (const body of app.bodies)
-    assert.deepEqual(
-      Array.from((body as { _parts: Part[] })._parts, ([key, file]) => [
-        key,
-        { uri: file.uri, name: file.name, type: file.type },
-      ]),
-      [['photo', { uri: 'file:///photo-a.jpg', name: 'photo-a.jpg', type: 'image/jpeg' }]],
-    );
+    assert.deepEqual(sentParts(body), [
+      {
+        uri: 'file:///photo-a.jpg',
+        headers: { filename: 'photo-a.jpg', 'content-type': 'image/jpeg' },
+      },
+    ]);
 });
 
 test('a held fetch with its own body leaves the Request it was given unused, as fetch does', async () => {

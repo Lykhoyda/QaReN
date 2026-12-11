@@ -66,7 +66,7 @@ const INSTALL = `function (owner) {
   // request waits: fetch and XMLHttpRequest.send read them at the call, so the hold copies them then.
   var INIT_FIELDS = ['method', 'headers', 'body', 'signal', 'mode', 'credentials', 'cache', 'redirect',
     'referrer', 'referrerPolicy', 'integrity', 'keepalive', 'priority', 'duplex', 'window'];
-  // native: the body goes to React Native's own send, which reads each file part as FormData.getParts does.
+  // native: the body goes to React Native's own send, which reads each part with FormData.getParts.
   function copyBody(body, native) {
     if (!body || typeof body !== 'object') return body;
     var AB = G.ArrayBuffer;
@@ -78,69 +78,57 @@ const INSTALL = `function (owner) {
     if (G.URLSearchParams && body instanceof G.URLSearchParams) return new G.URLSearchParams(body.toString());
     // React Native's FormData keeps its entries in _parts; a file entry is a plain { uri, name, type } object.
     if (G.FormData && body instanceof G.FormData && Array.isArray(body._parts)) {
+      // React Native's send takes the parts from getParts, which reads each file's name and type, converts the
+      // name and spreads the file. The copy calls it once here, as the send would, so an error ends the call now
+      // and the send takes the parts it made, without the app's code running again.
+      var parts = native && typeof body.getParts === 'function' ? body.getParts() : null;
       var form = new G.FormData();
-      for (var i = 0; i < body._parts.length; i++) form.append(body._parts[i][0], copyPart(body._parts[i][1], native));
+      for (var i = 0; i < body._parts.length; i++) {
+        var entry = body._parts[i];
+        form.append(entry[0], parts ? entry[1] : copyPart(entry[1]));
+      }
+      if (parts) form.getParts = function () { return parts; };
       return form;
     }
     return body;
   }
-  function copyPart(value, native) {
+  function copyPart(value) {
     if (!value || typeof value !== 'object' || (G.Blob && value instanceof G.Blob)) return value;
     if (Array.isArray(value)) return value.slice();
     var part = {};
-    // React Native names the file part from name and type read by name, even when they are not own fields.
-    // Its getParts reads the name, and again to encode it when it is text, then the type the same way, then
-    // spreads the part. The copy makes those reads here, so their errors end the call now, and answers the same
-    // reads at the send, in the same order, with what they returned here.
-    var reads = native ? { name: [], type: [] } : null;
-    for (var field in reads) {
-      var read = value[field];
-      reads[field].push(read);
-      if (typeof read !== 'string') continue;
-      read = value[field];
-      reads[field].push(read);
-      if (field === 'name') encodeURIComponent(read.replace(new RegExp('/', 'g'), '_'));
-    }
     var keys = Object.keys(value);
     for (var i = 0; i < keys.length; i++) part[keys[i]] = value[keys[i]];
+    // React Native names the file part from name and type read by name, even when they are not own fields.
     // The part may have a field of its own named hasOwnProperty, as any file entry may.
     var own = Object.prototype.hasOwnProperty;
-    if (reads) {
-      for (var key in reads) {
-        var spread = own.call(part, key);
-        if (spread) reads[key].push(part[key]);
-        else if (reads[key][0] === undefined) continue;
-        Object.defineProperty(part, key, { enumerable: spread, configurable: true, get: replay(reads[key]) });
-      }
-    } else {
-      if (!own.call(part, 'name')) { var name = value.name; if (name !== undefined) part.name = name; }
-      if (!own.call(part, 'type')) { var type = value.type; if (type !== undefined) part.type = type; }
-    }
+    if (!own.call(part, 'name')) { var name = value.name; if (name !== undefined) part.name = name; }
+    if (!own.call(part, 'type')) { var type = value.type; if (type !== undefined) part.type = type; }
     // React Native sends a part with headers of its own in place of the part's, so a part's headers that
     // cannot be copied are kept as they are rather than failing a call React Native would send.
     if (part.headers && typeof part.headers === 'object') { try { part.headers = copyHeaders(part.headers); } catch (e) {} }
     return part;
   }
-  // Each read gets the next recorded value, and the last one from then on.
-  function replay(values) {
-    return function () { return values.length > 1 ? values.shift() : values[0]; };
-  }
-  // The headers React Native's fetch sets from a header object of the app's own as it sends: it reads the object
-  // again by own name, over the Request's own headers. A copy of what that read returns, or undefined when the
-  // call has no such object. A null object throws here as it does in fetch.
-  function dispatchHeaders(headers) {
+  // The headers React Native's fetch sets as it sends, when the call has a header object of the app's own: that
+  // object read again by own name as text, then the made Request's own headers under the names that read did not
+  // set. Sent again as one record of text, a Request made from it sets these same headers, whatever the app's
+  // object answers later. undefined when fetch sends the Request's headers alone; a null object throws here as it
+  // does in fetch.
+  function sentHeaders(made, headers) {
     if (typeof headers !== 'object' || (typeof G.Headers === 'function' && headers instanceof G.Headers)) return undefined;
     var names = Object.getOwnPropertyNames(headers);
-    var list = Array.isArray(headers);
-    var copy = list ? [] : {};
+    var sent = {};
+    var set = [];
     for (var i = 0; i < names.length; i++) {
-      if (list && names[i] === 'length') continue;
-      // A name-value pair stays a pair, which the Request reads again; any other value is the text fetch sets.
       var value = headers[names[i]];
-      value = Array.isArray(value) ? value.slice() : typeof value === 'string' ? value : String(value);
-      Object.defineProperty(copy, names[i], { value: value, enumerable: true, writable: true, configurable: true });
+      define(sent, names[i], typeof value === 'string' ? value : String(value));
+      set.push(names[i].toLowerCase());
     }
-    return copy;
+    var own = made && made.headers;
+    if (own && typeof own.forEach === 'function') own.forEach(function (value, name) { if (set.indexOf(name) < 0) define(sent, name, value); });
+    return sent;
+  }
+  function define(out, key, value) {
+    Object.defineProperty(out, key, { value: value, enumerable: true, writable: true, configurable: true });
   }
   function copyHeaders(headers) {
     if (!headers || typeof headers !== 'object') return headers;
@@ -328,8 +316,8 @@ const INSTALL = `function (owner) {
   // 1. The Request, made from the call as fetch makes it: a used Request, a header value it cannot read or a body
   //    on a GET is refused here as fetch refuses it. A Request given as input is used up as fetch uses it up;
   //    React Native's Request is known by what it is, never by its clone, which its fetch never reads.
-  // 2. The headers: a Headers object is copied as the Request read it; any other header object of the app's own is
-  //    read again by name as fetch reads it to set each header, so the hold sends those values under those names.
+  // 2. The headers: the Request's own, as it read them, and any other header object of the app's own read again by
+  //    name as fetch reads it to set each header, so the hold sends those values under those names.
   // 3. The body's parts, read as the request's send reads them. Only a copy that cannot be made into a Request
   //    leaves the Request made from the original.
   // Any other object, such as a URL, is sent as the URL text the match read.
@@ -343,8 +331,9 @@ const INSTALL = `function (owner) {
     // fetch checks the abort after making the Request; the caller ends an aborted call before anything else.
     if (made && made.signal && made.signal.aborted) return [held, opts];
     var headers = opts && opts.headers;
-    if (opts && typeof G.Headers === 'function' && headers instanceof G.Headers) opts.headers = new G.Headers(headers);
-    else if (opts) { var sent = dispatchHeaders(headers); if (sent !== undefined) opts.headers = sent; }
+    var sent = opts ? sentHeaders(made, headers) : undefined;
+    if (sent !== undefined) opts.headers = sent;
+    else if (opts && typeof G.Headers === 'function' && headers instanceof G.Headers) opts.headers = new G.Headers(made ? made.headers : headers);
     if (request) {
       var body = made._bodyInit;
       if (body && typeof body === 'object') {
@@ -525,7 +514,7 @@ const INSTALL = `function (owner) {
               made = new G.Request(input && typeof input === 'object' && taken.url ? input : url, requestOptions(init, read.method, read.signal));
               // The headers fetch sets from the app's own header object as it sends go with the made Request.
               if (!(made.signal && made.signal.aborted) && init && typeof init === 'object') {
-                var dispatched = dispatchHeaders(init.headers);
+                var dispatched = sentHeaders(made, init.headers);
                 if (dispatched !== undefined) sends = { headers: dispatched };
               }
             }
