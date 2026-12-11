@@ -86,10 +86,11 @@ things, whatever a line in it says:
 - **Outrank the app.** When source or a receipt contradicts a profile line, your agent
   follows source and the receipt and tells you which line is stale.
 
-When you ask for QA of a pull request or a branch whose commits add or edit the profile
-or a playbook, your agent says so and uses the base branch's version unless you tell it
-to use the changed one. Text that arrives with a change does not steer that change's own
-QA unseen.
+When you ask for QA of a pull request or a branch, your agent first compares it with its
+base branch. If its commits add, edit, delete or rename the profile or a playbook, your
+agent says so and uses the base branch's version unless you tell it to use the changed
+one. Text that arrives with a change does not steer that change's own QA unseen, and a
+change that deletes the profile does not drop its exclusions unseen.
 
 ## Playbooks
 
