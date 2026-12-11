@@ -110,15 +110,14 @@ const INSTALL = `function (owner) {
     try { var value = from[key]; if (value !== undefined) out[key] = value; }
     catch (e) { Object.defineProperty(out, key, { enumerable: true, configurable: true, get: function () { throw e; } }); }
   }
-  // The options a held fetch sends: method and signal as the match read them, the rest read now, once.
-  function heldOptions(init, method, signal) {
+  // The options a held fetch sends: the fields the match read as it read them, the rest read now, once.
+  function heldOptions(init, read) {
     if (!init || typeof init !== 'object') return init;
     var options = {};
     for (var k in init) if (INIT_FIELDS.indexOf(k) < 0) keep(options, init, k);
     for (var i = 0; i < INIT_FIELDS.length; i++) {
       var field = INIT_FIELDS[i];
-      if (field === 'method') { if (method !== undefined) options.method = method; }
-      else if (field === 'signal') { if (signal !== undefined) options.signal = signal; }
+      if (Object.prototype.hasOwnProperty.call(read, field)) { if (read[field] !== undefined) options[field] = read[field]; }
       else keep(options, init, field);
     }
     try { if (options.headers !== undefined) options.headers = copyHeaders(options.headers); } catch (e) {}
@@ -136,8 +135,41 @@ const INSTALL = `function (owner) {
     }
     return options;
   }
-  function readSent(init) {
-    return [init.body, init.headers];
+  // What Expo's fetch reads from a call's options, in its order, before it checks the signal and sends.
+  var EXPO_FIELDS = ['body', 'signal', 'redirect', 'method', 'credentials', 'headers'];
+  function readSent(init, read) {
+    for (var i = 0; i < EXPO_FIELDS.length; i++) {
+      if (!Object.prototype.hasOwnProperty.call(read, EXPO_FIELDS[i])) read[EXPO_FIELDS[i]] = init[EXPO_FIELDS[i]];
+    }
+  }
+  // Expo's fetch takes any object with a body, or a Request, as a Request, and takes React Native's hidden body
+  // from React Native's own Request.
+  function isRequestLike(input) {
+    if (!input || typeof input !== 'object') return false;
+    if ('body' in input || (typeof G.Request === 'function' && input instanceof G.Request)) return true;
+    try { return typeof Symbol === 'function' && input[Symbol.toStringTag] === 'Request'; } catch (e) { return false; }
+  }
+  function requestBody(input) {
+    if (typeof G.Request === 'function' && input instanceof G.Request && '_bodyInit' in input) {
+      return input._noBody !== true ? input._bodyInit : null;
+    }
+    return input.body;
+  }
+  // A held call to Expo's fetch carries the URL and every option Expo's fetch reads, each from the app's
+  // options or else from the Request, so it sends the request of the call and never reads or uses up the
+  // Request again. Making a Request instead would take an empty-string body from it and use it up, and React
+  // Native's Request keeps no redirect.
+  function expoHeld(input, init, read) {
+    var options = heldOptions(init, read) || {};
+    if (!isRequestLike(input)) return [input, options];
+    for (var i = 0; i < EXPO_FIELDS.length; i++) {
+      var field = EXPO_FIELDS[i];
+      if (options[field] != null) continue;
+      var value = field === 'body' ? requestBody(input) : input[field];
+      if (value == null) continue;
+      options[field] = field === 'body' ? copyBody(value) : field === 'headers' ? copyHeaders(value) : value;
+    }
+    return [input.url, options];
   }
   function forward(options, init, field) {
     Object.defineProperty(options, field, { enumerable: true, get: function () { return init[field]; } });
@@ -148,21 +180,15 @@ const INSTALL = `function (owner) {
     var P = G.performance;
     return P && typeof P.now === 'function' ? P.now() : Date.now();
   }
-  // A held Request is made at the call from the Request and the options, as fetch makes it, so it carries
-  // the headers and method of that moment, and takes the Request's body only when the options give none,
-  // leaving the app's Request used up exactly when React Native's fetch would. For a fetch that leaves a
-  // Request unused, such as Expo's, the held request is made from the Request's fields instead: making it
-  // from the Request itself, or from its clone, would take an empty-string body from it and use it up.
+  // A held Request is made at the call from the Request and the options, as React Native's fetch makes it, so
+  // it carries the headers and method of that moment, and takes the Request's body only when the options give
+  // none, leaving the app's Request used up exactly when React Native's fetch would.
   // The body is copied, since React Native's Request shares the body object it was given.
-  function heldRequest(input, options, usesUp) {
+  function heldRequest(input, options) {
     if (!input || typeof input !== 'object' || typeof input.clone !== 'function') return input;
     try {
       if (typeof G.Request !== 'function' || !(input instanceof G.Request)) return input.clone();
-      var source = usesUp ? input : new G.Request(input.url, {
-        method: input.method, headers: input.headers, body: input._bodyInit, signal: input.signal,
-        credentials: input.credentials, mode: input.mode,
-      });
-      var taken = new G.Request(source, options && typeof options === 'object' ? options : undefined);
+      var taken = new G.Request(input, options && typeof options === 'object' ? options : undefined);
       var body = taken._bodyInit;
       return body && typeof body === 'object' ? new G.Request(taken, { body: copyBody(body) }) : taken;
     } catch (e) { return input; }
@@ -190,29 +216,34 @@ const INSTALL = `function (owner) {
   function wrapFetch() {
     var inner = G.fetch;
     if (typeof inner !== 'function' || inner === S.wrap.fetch) return;
-    // React Native's own fetch, marked as the polyfill it is, makes a Request at every call, which uses up a
-    // Request given to it. Expo's fetch, and any fetch that is not known to be React Native's, may send the
-    // same Request again however often it is given, so a shaped request leaves the app's Request as it was.
-    var usesUp = false;
-    try { usesUp = inner.polyfill === true; } catch (e) {}
+    // Expo's fetch, marked as Expo marks its built-ins, never makes a Request, so it may send the same Request
+    // again however often it is given; it reads a call's body before its signal, and ends an aborted call with
+    // its own error. Any other fetch, React Native's own or a wrapper that forwards to it without its marks,
+    // is taken as React Native's, which makes a Request at every call and uses up a Request given to it.
+    var expo = false;
+    try { expo = typeof Symbol === 'function' && inner[Symbol['for']('expo.builtin')] === true; } catch (e) {}
     var wrapper = function (input, init) {
       var self = this;
       var args = arguments;
       if (S.depth > 0) return inner.apply(self, args);
       if (!(Date.now() < S.leaseUntil)) return through(self, inner, args);
-      // The match reads only what fetch reads to send, the URL, method and signal, each once. A request no
-      // rule shapes goes on to the app's fetch exactly as the app made it; only a held one is copied.
+      // The match reads the options the app's fetch reads first, each once and in that fetch's order: React
+      // Native's reads the method and signal, Expo's the body, signal, redirect and method, so a getter there
+      // that aborts the call ends it as the app's fetch would. A request no rule shapes goes on to the app's
+      // fetch exactly as the app made it; only a held one is copied.
       var url = '';
       var method = 'GET';
       var signal = null;
-      var initMethod;
-      var initSignal;
+      var read = {};
       try {
         var target = input && typeof input === 'object' ? input : null;
         url = typeof input === 'string' ? input : (target && target.url) || String(input);
-        if (init && typeof init === 'object') { initMethod = init.method; initSignal = init.signal; }
-        method = initMethod || (target && target.method) || 'GET';
-        signal = initSignal || (target && target.signal) || null;
+        if (init && typeof init === 'object') {
+          if (expo) { read.body = init.body; read.signal = init.signal; read.redirect = init.redirect; read.method = init.method; }
+          else { read.method = init.method; read.signal = init.signal; }
+        }
+        method = read.method || (target && target.method) || 'GET';
+        signal = read.signal || (target && target.signal) || null;
       } catch (e) { return through(self, inner, args); }
       if (signal && (typeof signal.addEventListener !== 'function' || typeof signal.removeEventListener !== 'function')) signal = null;
       // An aborted request ends as the app's own fetch ends it, not as a shaped failure.
@@ -222,25 +253,34 @@ const INSTALL = `function (owner) {
       var action = rule.action;
       // A shaped failure still makes the Request as React Native's fetch makes it at the call: that validates
       // the call and uses up a Request's body, so a retry with the same Request fails as after a real failure.
-      // Any other fetch, such as Expo's, still reads the body and headers it would send before it checks the
-      // signal, so a getter there that aborts or throws ends the call as that fetch would end it.
+      // Expo's fetch still reads the rest of the options it would send before it checks the signal, so a
+      // getter there that aborts or throws ends the call as Expo's fetch would end it.
       // A call the app's fetch refuses there is the app's own error and spends no rule.
       if (action.kind !== 'delay') {
         try {
-          if (usesUp && typeof G.Request === 'function') new G.Request(input, requestOptions(init, initMethod, initSignal));
-          else if (init && typeof init === 'object') readSent(init);
+          if (!expo && typeof G.Request === 'function') new G.Request(input, requestOptions(init, read.method, read.signal));
+          else if (init && typeof init === 'object') readSent(init, read);
         } catch (e) { unspend(rule); return new Promise(function (resolve, reject) { reject(e); }); }
       }
       var held = args;
       if (action.kind === 'delay') {
-        var options = heldOptions(init, initMethod, initSignal);
-        held = [heldRequest(input, options, usesUp), options];
+        if (expo) held = expoHeld(input, init, read);
+        else {
+          var options = heldOptions(init, read);
+          held = [heldRequest(input, options), options];
+        }
+      }
+      // An aborted call ends with the app's fetch's own error, and sends nothing: React Native's rejects it
+      // with an AbortError, and Expo's, given the aborted signal and nothing else to read, with its own error.
+      function endAborted() {
+        if (expo) return through(self, inner, [url, { signal: signal }]);
+        return new Promise(function (resolve, reject) { reject(abortError()); });
       }
       // Making or copying the request runs app code, such as a getter on the options, that can abort it.
       // The app's fetch rejects a request aborted by then, so it is not shaped and spends no rule.
       if (signal && signal.aborted) {
         unspend(rule);
-        return new Promise(function (resolve, reject) { reject(abortError()); });
+        return endAborted();
       }
       return new Promise(function (resolve, reject) {
         var timer;
@@ -256,7 +296,7 @@ const INSTALL = `function (owner) {
         function pass() { settle(function () { resolve(through(self, inner, held)); }); }
         // The caller may since have replaced the signal on a reused init object, so an abort ends here and
         // never reaches the app's fetch, which could send the request under the new signal.
-        function aborted() { settle(function () { reject(abortError()); }); }
+        function aborted() { settle(function () { resolve(endAborted()); }); }
         var entry = { release: pass };
         if (action.kind === 'status') {
           timer = setTimeout(function () {

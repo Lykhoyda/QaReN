@@ -171,6 +171,7 @@ function appRuntime() {
   const sent: Sent[] = [];
   const bodies: unknown[] = [];
   const headers: unknown[] = [];
+  const redirects: unknown[] = [];
   const timeouts: unknown[] = [];
   // now is the app's elapsed time; wall shifts the app's wall clock from it, as a device clock set back does.
   const clock = { now: 1_000, wall: 0 };
@@ -190,6 +191,7 @@ function appRuntime() {
     __sent: sent,
     __bodies: bodies,
     __headers: headers,
+    __redirects: redirects,
     __timeouts: timeouts,
     __network: network,
   });
@@ -300,22 +302,38 @@ function appRuntime() {
       });
     }
     fetch.polyfill = true;
-    // Expo's fetch: it reads a Request's fields and body without making a Request, so it never uses one up.
+    // Expo's fetch, marked as Expo marks its built-ins: it reads each option from the options, else from a
+    // Request or any object with a body, in its order, without making a Request, so it never uses one up.
+    // After that it checks the signal and ends an aborted call with its own error, before it sends.
+    function expoBody(from) {
+      if (from != null && from instanceof Request && '_bodyInit' in from) return from._bodyInit;
+      return from != null && from.body != null ? from.body : null;
+    }
     function expoFetch(input, init) {
-      return new Promise(function (resolve, reject) {
-        var request = input instanceof Request ? input : null;
-        var options = init || {};
-        var body = options.body != null ? options.body : request ? request._bodyInit : null;
-        var signal = options.signal || (request && request.signal);
-        if (signal && signal.aborted) return reject(new Error('Aborted'));
-        var xhr = new XMLHttpRequest();
-        xhr.onload = function () { resolve(new AppResponse(xhr.responseText, { status: xhr.status })); };
-        xhr.onerror = function () { reject(new TypeError('Network request failed')); };
-        xhr.open(options.method || (request && request.method) || 'GET', request ? request.url : String(input));
-        __headers.push(copyHeaders(options.headers || (request && request.headers) || {}));
-        xhr.send(body);
+      var isRequest = input != null && typeof input === 'object' && ('body' in input || input instanceof Request);
+      function option(name) { var value = init != null ? init[name] : undefined; return value != null ? value : isRequest ? input[name] : undefined; }
+      var url = isRequest ? input.url : input;
+      var body = expoBody(init);
+      if (body == null && isRequest) body = expoBody(input);
+      var signal = option('signal');
+      var redirect = option('redirect');
+      var method = option('method');
+      option('credentials');
+      var headers = copyHeaders(option('headers') || {});
+      return Promise.resolve().then(function () {
+        if (signal && signal.aborted) throw new Error('fetch failed: The operation was aborted.');
+        return new Promise(function (resolve, reject) {
+          var xhr = new XMLHttpRequest();
+          xhr.onload = function () { resolve(new AppResponse(xhr.responseText, { status: xhr.status })); };
+          xhr.onerror = function () { reject(new TypeError('Network request failed')); };
+          xhr.open(method || 'GET', String(url));
+          __headers.push(headers);
+          __redirects.push(redirect || 'follow');
+          xhr.send(body);
+        });
       });
     }
+    Object.defineProperty(expoFetch, Symbol.for('expo.builtin'), { value: true });
     globalThis.__expoFetch = expoFetch;
     globalThis.XMLHttpRequest = XMLHttpRequest;
     globalThis.Response = Response;
@@ -555,36 +573,142 @@ test('on a fetch that never uses up a Request, a delayed Request with an empty b
   assert.deepEqual(app.bodies, ['']);
 });
 
-test('on a fetch that never uses up a Request, a body getter that aborts ends a shaped call unshaped', async () => {
+const EXPO_ABORT_RULES = [
+  { kind: 'status', status: 503 },
+  { kind: 'network-error' },
+  { kind: 'delay', ms: 1 },
+] as const;
+
+// A call whose getter aborts it: its body getter aborts its signal or puts an aborted signal on the options,
+// or its headers getter, read after the signal, aborts that signal.
+function abortingCall(app: ReturnType<typeof appRuntime>, how: 'abort' | 'install' | 'headers') {
+  const getter = how === 'headers' ? 'headers' : 'body';
+  return app.run(`(function () {
+    var controller = new AbortController();
+    var init = { method: 'POST' };
+    ${how === 'install' ? '' : 'init.signal = controller.signal;'}
+    ${how === 'headers' ? "init.body = 'write';" : ''}
+    Object.defineProperty(init, '${getter}', { enumerable: true, get: function () {
+      controller.abort();
+      ${how === 'install' ? 'init.signal = controller.signal;' : ''}
+      return ${how === 'headers' ? '{}' : "'write'"};
+    } });
+    return fetch('https://api.example/save', init);
+  })()`) as Promise<unknown>;
+}
+
+const settled = (promise: Promise<unknown>) =>
+  promise.then(
+    (response) => `status ${(response as { status: number }).status}`,
+    (error: Error) => `${error.name}: ${error.message}`,
+  );
+
+test('on Expo’s fetch, a getter that aborts a call ends it as Expo’s fetch does, for every rule', async () => {
+  for (const how of ['abort', 'install', 'headers'] as const) {
+    const plain = appRuntime();
+    plain.run('globalThis.fetch = __expoFetch');
+    const unshaped = await settled(abortingCall(plain, how));
+    assert.equal(unshaped, 'Error: fetch failed: The operation was aborted.');
+    assert.deepEqual(JSON.parse(JSON.stringify(plain.sent)), []);
+    for (const action of EXPO_ABORT_RULES) {
+      const app = appRuntime();
+      app.run('globalThis.fetch = __expoFetch');
+      arm(app, rule('a:1', { scope: 'next', match: '/save', action }));
+      assert.equal(await settled(abortingCall(app, how)), unshaped, `${how} ${action.kind}`);
+      assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [], `${how} ${action.kind}`);
+      assert.deepEqual(
+        counts(app),
+        [{ key: 'a:1', matched: 0, remaining: 1 }],
+        `${how} ${action.kind}`,
+      );
+    }
+  }
+});
+
+test('on Expo’s fetch, a held request aborted while it waits ends with Expo’s own error and is never sent', async () => {
+  const app = appRuntime();
+  app.run('globalThis.fetch = __expoFetch');
+  arm(app, rule('a:1', { scope: 'next', match: '/save', action: { kind: 'delay', ms: 50 } }));
+  const held = app.run(`(function () {
+    var controller = new AbortController();
+    var call = fetch('https://api.example/save', { method: 'POST', body: 'write', signal: controller.signal });
+    controller.abort();
+    return call;
+  })()`) as Promise<unknown>;
+  assert.equal(await settled(held), 'Error: fetch failed: The operation was aborted.');
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+});
+
+test('on Expo’s fetch, a delayed Request with a public body and a redirect is sent as Expo’s fetch would send it', async () => {
+  const call = `(function () {
+    globalThis.save = { url: 'https://api.example/save', method: 'POST', body: 'write', redirect: 'manual', headers: { 'x-at': 'call' } };
+    globalThis.made = new Request('https://api.example/save', { method: 'POST', body: 'made' });
+    made.redirect = 'error';
+    var first = fetch(save);
+    var second = fetch(made);
+    save.body = 'after'; save.redirect = 'follow'; save.headers['x-at'] = 'after';
+    made.redirect = 'follow';
+    return Promise.all([first, second]);
+  })()`;
+  const plain = appRuntime();
+  plain.run('globalThis.fetch = __expoFetch');
+  await (plain.run(call) as Promise<unknown>);
   const app = appRuntime();
   app.run('globalThis.fetch = __expoFetch');
   arm(
     app,
-    rule('a:1', { scope: 'next', match: '/save', action: { kind: 'status', status: 503 } }),
-    rule('a:2', { scope: 'next', match: '/sync', action: { kind: 'network-error' } }),
+    rule('a:1', {
+      scope: 'next',
+      count: 2,
+      method: 'POST',
+      match: '/save',
+      action: { kind: 'delay', ms: 1 },
+    }),
   );
-  const aborting = (url: string) =>
-    app.run(`(function () {
-      var controller = new AbortController();
-      var init = { method: 'POST', signal: controller.signal };
-      Object.defineProperty(init, 'body', { enumerable: true, get: function () { controller.abort(); return 'write'; } });
-      return fetch(${JSON.stringify(url)}, init);
-    })()`) as Promise<unknown>;
-  for (const url of ['https://api.example/save', 'https://api.example/sync'])
-    await assert.rejects(aborting(url), (error: Error) => error.name === 'AbortError');
-  assert.deepEqual(counts(app), [
-    { key: 'a:1', matched: 0, remaining: 1 },
-    { key: 'a:2', matched: 0, remaining: 1 },
-  ]);
-  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
-  assert.equal(
-    (
-      await (app.run(
-        `fetch('https://api.example/save', { method: 'POST', body: 'write' })`,
-      ) as Promise<{ status: number }>)
-    ).status,
-    503,
-  );
+  await (app.run(call) as Promise<unknown>);
+  assert.deepEqual(app.bodies, ['write', 'made']);
+  assert.deepEqual(app.bodies, plain.bodies);
+  assert.deepEqual(app.read('__redirects'), ['manual', 'error']);
+  assert.deepEqual(app.read('__redirects'), plain.read('__redirects'));
+  assert.deepEqual(app.read('__headers'), [{ 'x-at': 'call' }, {}]);
+  assert.equal(app.run('made.bodyUsed'), false);
+  assert.deepEqual(counts(app), [{ key: 'a:1', matched: 2, remaining: 0 }]);
+});
+
+test('a fetch that forwards to React Native’s fetch without its marks uses up a shaped Request as it would', async () => {
+  const wrapped = () => {
+    const app = appRuntime();
+    app.run('globalThis.fetch = function (input, init) { return __originalFetch(input, init); }');
+    return app;
+  };
+  const retry = async (app: ReturnType<typeof appRuntime>) => {
+    app.run(
+      `globalThis.save = new Request('https://api.example/save', { method: 'POST', body: 'write' });`,
+    );
+    const first = await settled(app.run('fetch(save)') as Promise<unknown>);
+    return [
+      first,
+      app.run('save.bodyUsed'),
+      await settled(app.run('fetch(save)') as Promise<unknown>),
+    ];
+  };
+  assert.deepEqual(await retry(wrapped()), ['status 200', true, 'TypeError: Already read']);
+  const shaped: Record<string, string> = {
+    status: 'status 503',
+    'network-error': 'TypeError: Network request failed',
+    delay: 'status 200',
+  };
+  for (const action of EXPO_ABORT_RULES) {
+    const app = wrapped();
+    arm(app, rule('a:1', { scope: 'next', method: 'POST', match: '/save', action }));
+    assert.deepEqual(
+      await retry(app),
+      [shaped[action.kind], true, 'TypeError: Already read'],
+      action.kind,
+    );
+    assert.deepEqual(counts(app), [{ key: 'a:1', matched: 1, remaining: 0 }], action.kind);
+  }
 });
 
 test('a fetch the app’s own fetch refuses at the call is refused the same way and spends no rule', async () => {
