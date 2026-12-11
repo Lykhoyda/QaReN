@@ -218,14 +218,30 @@ export class RequestFaultCountUnknown extends RequestFaultUnavailable {
 }
 
 // A PASS or FAIL reached while a "next" rule's count became unknown is not recorded; the walk ends refused,
-// keeping its steps and request fault summary.
+// keeping its steps and request fault summary. A failed step keeps only where the walk stopped: its judgment,
+// cause and suggested plan edit go, because the lost count, not the plan, ended the walk, so the plan is not
+// marked broken and the advice is the refusal's own.
 export function refuseOnUnknownCount(
   payload: ResultPayload,
   lost: RequestFaultCountUnknown | undefined,
   lease: string,
 ): ResultPayload {
   if (!lost || payload.verdict === 'REFUSED') return payload;
-  return { ...payload, verdict: 'REFUSED', code: lost.code, message: lost.message, lease };
+  const { failure, ...rest } = payload;
+  const stopped = failure && {
+    step: failure.step,
+    seen: failure.seen,
+    ...(failure.screenshot !== undefined ? { screenshot: failure.screenshot } : {}),
+    ...(failure.screen !== undefined ? { screen: failure.screen } : {}),
+  };
+  return {
+    ...rest,
+    ...(stopped ? { failure: stopped } : {}),
+    verdict: 'REFUSED',
+    code: lost.code,
+    message: lost.message,
+    lease,
+  };
 }
 
 const LOSS = {
