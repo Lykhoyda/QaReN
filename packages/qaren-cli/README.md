@@ -1167,6 +1167,13 @@ fact, never either value), or a secure field's own value shows nothing or the
 placeholder. Any other value on the field's React components,
 and native text other than nothing or the placeholder, such as a secure
 field's bullets, means the field is not shown to be empty.
+A secure field's label likewise counts as a possible value, since iOS reads an
+unlabelled one's placeholder there, unless the label is the field's own name: the
+field's React `TextInput` and the visible native input host it renders, bound by
+the same unique `testID`, both carry that `accessibilityLabel` while holding a
+controlled value and text other than it, and no other layer of the field names
+it otherwise or holds a value equal to it (the capture sends that fact, never
+the value or the text). The first check still masks that label.
 When the source run learned any, ended without the walk's own PASS or FAIL
 result, or left no readable app record for `--relaunch-if-unproven` to read,
 `run.json` records `app_process.private_history` with no values, and the second

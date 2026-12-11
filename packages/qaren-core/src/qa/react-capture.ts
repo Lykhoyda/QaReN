@@ -157,6 +157,10 @@ function publicObservation(tree: unknown): ReactObservation {
       if (entry.empty !== true || entry.role !== 'textinput') throw entryShape();
       result.empty = true;
     }
+    if (entry.labelOwn !== undefined) {
+      if (entry.labelOwn !== true || entry.role !== 'textinput') throw entryShape();
+      result.labelOwn = true;
+    }
     if (entry.disabled !== undefined) {
       if (typeof entry.disabled !== 'boolean') throw entryShape();
       result.disabled = entry.disabled;
