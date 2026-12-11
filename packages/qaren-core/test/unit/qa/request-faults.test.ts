@@ -872,6 +872,82 @@ test('on Expo’s fetch, a held request ended by an abort reaches Expo only with
   assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
 });
 
+// An app's own wrapper in place of the global fetch, forwarding to the fetch given, with Metro's development
+// module registry holding Expo's fetch module and that module's exported fetch.
+function wrappedFetch(forwardTo: string, exported: string | null) {
+  const app = appRuntime();
+  app.run(`globalThis.__forward = ${forwardTo};
+    globalThis.fetch = function (input, init) { return __forward(input, init); };
+    ${
+      exported
+        ? `globalThis.__r = { getModules: function () { return new Map([
+            [1, { isInitialized: true, verboseName: 'app/src/fetch.ts', publicModule: { exports: { fetch: __originalFetch } } }],
+            [2, { isInitialized: true, verboseName: 'node_modules/.pnpm/expo@56/node_modules/expo/src/winter/fetch/fetch.ts',
+              publicModule: { exports: { fetch: ${exported} } } }],
+          ]); } };`
+        : ''
+    }`);
+  return app;
+}
+
+test('an app’s own wrapper around Expo’s installed fetch leaves a shaped or delayed Request unused, as Expo’s fetch does', async () => {
+  const retry = async (app: ReturnType<typeof appRuntime>) => {
+    app.run(
+      `globalThis.save = new Request('https://api.example/save', { method: 'POST', body: 'write' });`,
+    );
+    const first = await settled(app.run('fetch(save)') as Promise<unknown>);
+    const used = app.run('save.bodyUsed');
+    return [
+      first,
+      used,
+      await settled(app.run('fetch(save)') as Promise<unknown>),
+      app.bodies.slice(),
+    ];
+  };
+  assert.deepEqual(await retry(wrappedFetch('__expoFetch', '__expoFetch')), [
+    'status 200',
+    false,
+    'status 200',
+    ['write', 'write'],
+  ]);
+  const shaped: Record<string, [string, string[]]> = {
+    status: ['status 503', ['write']],
+    'network-error': ['TypeError: Network request failed', ['write']],
+    delay: ['status 200', ['write', 'write']],
+  };
+  for (const action of EXPO_ABORT_RULES) {
+    const app = wrappedFetch('__expoFetch', '__expoFetch');
+    arm(app, rule('a:1', { scope: 'next', method: 'POST', match: '/save', action }));
+    const [outcome, bodies] = shaped[action.kind]!;
+    assert.deepEqual(await retry(app), [outcome, false, 'status 200', bodies], action.kind);
+  }
+});
+
+test('an app’s own wrapper is taken as React Native’s when Expo’s fetch was only imported, not installed', async () => {
+  const app = wrappedFetch(
+    '__originalFetch',
+    'function (input, init) { return __expoFetch(input, init); }',
+  );
+  arm(
+    app,
+    rule('a:1', {
+      scope: 'next',
+      method: 'POST',
+      match: '/save',
+      action: { kind: 'status', status: 503 },
+    }),
+  );
+  app.run(
+    `globalThis.save = new Request('https://api.example/save', { method: 'POST', body: 'write' });`,
+  );
+  assert.equal(await settled(app.run('fetch(save)') as Promise<unknown>), 'status 503');
+  assert.equal(app.run('save.bodyUsed'), true);
+  assert.equal(
+    await settled(app.run('fetch(save)') as Promise<unknown>),
+    'TypeError: Already read',
+  );
+});
+
 test('a fetch that forwards to React Native’s fetch without its marks uses up a shaped Request as it would', async () => {
   const wrapped = () => {
     const app = appRuntime();

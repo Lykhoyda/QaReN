@@ -247,15 +247,42 @@ const INSTALL = `function (owner) {
     return typeof xhr.__didCreateRequest === 'function' && typeof xhr.__didCompleteResponse === 'function' &&
       (!withResponse || (typeof xhr.__didReceiveResponse === 'function' && typeof xhr.__didReceiveData === 'function'));
   }
+  // Expo marks the fetch it installs as global, when the global is first read, as it marks its other
+  // built-ins. A wrapper the app put in its place carries no mark, so Expo's installed fetch is found in
+  // Metro's development module registry instead: its exported fetch carries the mark only once Expo
+  // installed it as global, not when the app imports it for its own calls. Without that, a fetch is React
+  // Native's, as when the app opts out of Expo's fetch.
+  var EXPO_MARK = typeof Symbol === 'function' ? Symbol['for']('expo.builtin') : null;
+  var EXPO_FETCH_MODULE = 'expo/src/winter/fetch/fetch.';
+  function isExpoFetchModule(name) {
+    var at = name.lastIndexOf(EXPO_FETCH_MODULE);
+    var rest = at < 0 ? '' : name.slice(at + EXPO_FETCH_MODULE.length);
+    return (rest === 'ts' || rest === 'js') && (at === 0 || name.charAt(at - 1) === '/');
+  }
+  function isExpoFetch(fetch) {
+    if (!EXPO_MARK) return false;
+    try { if (fetch[EXPO_MARK] === true) return true; } catch (e) {}
+    try {
+      var modules = G.__r && typeof G.__r.getModules === 'function' ? G.__r.getModules() : null;
+      var found = false;
+      if (modules && typeof modules.forEach === 'function') {
+        modules.forEach(function (mod) {
+          if (found || !mod || !mod.isInitialized || !isExpoFetchModule(String(mod.verboseName || ''))) return;
+          var exported = mod.publicModule && mod.publicModule.exports;
+          found = !!exported && typeof exported.fetch === 'function' && exported.fetch[EXPO_MARK] === true;
+        });
+      }
+      return found;
+    } catch (e) { return false; }
+  }
   function wrapFetch() {
     var inner = G.fetch;
     if (typeof inner !== 'function' || inner === S.wrap.fetch) return;
-    // Expo's fetch, marked as Expo marks its built-ins, never makes a Request, so it may send the same Request
-    // again however often it is given; it reads a call's body before its signal, and ends an aborted call with
-    // its own error. Any other fetch, React Native's own or a wrapper that forwards to it without its marks,
-    // is taken as React Native's, which makes a Request at every call and uses up a Request given to it.
-    var expo = false;
-    try { expo = typeof Symbol === 'function' && inner[Symbol['for']('expo.builtin')] === true; } catch (e) {}
+    // Expo's fetch never makes a Request, so it may send the same Request again however often it is given; it
+    // reads a call's body before its signal, and ends an aborted call with its own error. React Native's own
+    // fetch makes a Request at every call and uses up a Request given to it. An app's own wrapper around fetch,
+    // such as a mock or a monitoring hook, forwards to whichever fetch was global when it was made.
+    var expo = isExpoFetch(inner);
     var wrapper = function (input, init) {
       var self = this;
       var args = arguments;
