@@ -1394,14 +1394,15 @@ fn run_inner(
         // Taken before the spawn, so the trim offset can only cut later than the true admission frame.
         let recording_from = ctx.runner.now_epoch_ms();
         let recording_requested = pr_state.is_some() || req.record;
-        if !recording_requested {
-            events::stage("recording", StageState::Skipped, None, None);
-        } else if inherited_history {
-            // A recording cannot mask private text the source run learned; no capture is made to keep locally.
+        if inherited_history {
+            // A recording cannot mask private text the source run learned; no capture is made to keep locally. The
+            // receipt names that reason even without --record, since --record cannot enable it.
             events::stage("recording", StageState::Skipped, None, None);
             video = Some(VideoStatus::unavailable(
                 "inherited private history withholds recording".to_string(),
             ));
+        } else if !recording_requested {
+            events::stage("recording", StageState::Skipped, None, None);
         } else if resolved_inputs.has_inputs()
             && (config.video.rules() != record::VideoPolicy::NonStrict
                 || crate::redact::private_output_mode())
@@ -1442,6 +1443,11 @@ fn run_inner(
                 _ if req.installed_app => {
                     "not recorded: installed-app mode makes no recording".to_string()
                 }
+                Some(status)
+                    if status.reason() == Some(record::VideoReason::PrivateHistoryWithheld) =>
+                {
+                    status.to_string()
+                }
                 _ if !req.record => {
                     "not recorded; pass --record to qaren check to record this walk".to_string()
                 }
@@ -1449,6 +1455,9 @@ fn run_inner(
                 None => "unavailable(recording started; the run ended before it was finalized; the raw capture is kept in media/)".to_string(),
             };
             ctx.notes.push(("video".to_string(), provisional));
+            if let Some(status) = video.as_ref().filter(|_| !req.installed_app) {
+                video_reason_notes(&mut ctx.notes, status);
+            }
         }
         let recording_ready = ctx.runner.now_epoch_ms();
         if req.platform == Platform::Ios && resolved_inputs.has_inputs() {
@@ -2380,7 +2389,16 @@ fn finish_video(
         }
     }
     // The copy skips setup while preserving admission and pre-plan login boundaries.
-    let video = if video == VideoStatus::Available || outcome.ledger.publication_interrupted {
+    // A privacy-withheld status made no capture, so an interrupted walk cannot replace its reason.
+    let withheld = matches!(
+        video.reason(),
+        Some(
+            record::VideoReason::RuntimeInputWithheld | record::VideoReason::PrivateHistoryWithheld
+        )
+    );
+    let video = if video == VideoStatus::Available
+        || (outcome.ledger.publication_interrupted && !withheld)
+    {
         let offset = outcome.ledger.admitted_at_ms.map(|admitted| {
             admitted
                 .max(outcome.ledger.publish_from_ms.unwrap_or(admitted))
@@ -2498,6 +2516,7 @@ fn check_video_notes(
 ) {
     notes.retain(|(key, _)| key != "video");
     notes.push(("video".to_string(), video.to_string()));
+    video_reason_notes(notes, video);
     let published = record::published_video_path(run_dir);
     if let (VideoStatus::Available, Ok(file)) = (video, published.strip_prefix(run_dir)) {
         if published.is_file() {
@@ -2516,6 +2535,14 @@ fn check_video_notes(
             };
             notes.push(("video_policy_verdict".to_string(), verdict));
         }
+    }
+}
+
+// The typed no-recording reason and its next step, replacing any earlier statement.
+fn video_reason_notes(notes: &mut Vec<(String, String)>, video: &VideoStatus) {
+    notes.retain(|(key, _)| key != "videoReason" && key != "video_next_step");
+    if let Some(code) = video.reason() {
+        notes.push(("videoReason".into(), code.as_str().into()));
     }
     if let Some(step) = record::video_next_step(video) {
         notes.push(("video_next_step".to_string(), step.to_string()));

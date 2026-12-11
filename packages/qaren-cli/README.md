@@ -1156,17 +1156,19 @@ deadline, counts its inputs as `secret`, since it cannot show none was promoted.
 The second check cannot mask other private text the source run learned, such as
 a typed literal, a secure field's value or a value an editable field showed,
 because it never saw those values. Runtime input values, the bullets iOS
-reports for a secure field, and a secure field's label equal to its own
-placeholder (iOS reads an empty field's placeholder as its value) do not count.
+reports for a secure field, and text a field reads equal to its own placeholder
+(iOS reads an empty field's placeholder as its value, or as a secure field's
+label) do not count; the first check still masks them.
 When the source run learned any, ended without the walk's own PASS or FAIL
 result, or left no readable app record for `--relaunch-if-unproven` to read,
 `run.json` records `app_process.private_history` with no values, and the second
 check (continued or relaunched) sends no screen to Jev, withholds screenshots and
 screen text with the cause `continued-private`, even when it also holds runtime
 inputs, masks every control identifier in `failure.screen` and target-miss
-candidates, records no video even with `--record` (`videoReason`
-`private-history-withheld`), and passes the flag on to a check continuing from
-it. Literal steps (Tap, Type, Wait for and quoted-text checks) still run; a step
+candidates, lets only the plan's own quoted words leave as a selector in step
+rows, the ledger and saved blocks, records no video with or without `--record`
+(`videoReason` `private-history-withheld`, also when the walk is interrupted),
+and passes the flag on to a check continuing from it. Literal steps (Tap, Type, Wait for and quoted-text checks) still run; a step
 that needs a judgment refuses with `CORE_REFUSED` naming `JEV_WITHHELD`.
 
 The receipt and `run.json` carry `continuation`, which `qaren status` shows:
