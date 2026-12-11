@@ -150,6 +150,19 @@ const INSTALL = `function (owner) {
     }
     return from.body;
   }
+  // Expo's fetch reads header values at the call, before it checks the signal, into these pairs, and passes
+  // pairs it is given on unread.
+  function expoHeaders(headers) {
+    if (Array.isArray(headers)) return headers;
+    var pairs = [];
+    if (typeof G.Headers === 'function' && headers instanceof G.Headers) {
+      headers.forEach(function (value, key) { pairs.push([key, value]); });
+      return pairs;
+    }
+    var keys = Object.keys(headers);
+    for (var i = 0; i < keys.length; i++) pairs.push([keys[i], headers[keys[i]]]);
+    return pairs;
+  }
   // The request Expo's fetch would send for this call, resolved once: matching, a shaped failure, a hold and
   // a call passed on unshaped all use these values, so no getter of the app's runs twice or answers differently.
   function expoResolve(input, init) {
@@ -159,7 +172,7 @@ const INSTALL = `function (owner) {
       var field = EXPO_FIELDS[i];
       var value = field === 'body' ? expoBody(init) : init != null ? init[field] : undefined;
       if (value == null && isRequest) value = field === 'body' ? expoBody(input) : input[field];
-      if (value != null) resolved.options[field] = value;
+      if (value != null) resolved.options[field] = field === 'headers' ? expoHeaders(value) : value;
     }
     return resolved;
   }
@@ -169,7 +182,16 @@ const INSTALL = `function (owner) {
   function expoHeld(resolved) {
     var options = {};
     for (var k in resolved.options) options[k] = resolved.options[k];
-    try { if (options.headers !== undefined) options.headers = copyHeaders(options.headers); } catch (e) {}
+    try {
+      if (options.headers !== undefined) {
+        var pairs = [];
+        for (var i = 0; i < options.headers.length; i++) {
+          var pair = options.headers[i];
+          pairs.push(Array.isArray(pair) ? pair.slice() : pair);
+        }
+        options.headers = pairs;
+      }
+    } catch (e) {}
     try { if (options.body !== undefined) options.body = copyBody(options.body); } catch (e) {}
     return [resolved.url, options];
   }
@@ -180,7 +202,8 @@ const INSTALL = `function (owner) {
     try {
       var controller = new G.AbortController();
       controller.abort();
-      if (controller.signal.aborted === true) return controller.signal;
+      var signal = controller.signal;
+      if (signal && signal.aborted === true) return signal;
     } catch (e) {}
     return null;
   }

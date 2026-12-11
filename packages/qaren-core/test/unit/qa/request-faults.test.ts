@@ -309,6 +309,12 @@ function appRuntime() {
       if (from != null && from instanceof Request && '_bodyInit' in from) return from._bodyInit;
       return from != null && from.body != null ? from.body : null;
     }
+    // Expo's fetch reads header values at the call, into pairs; pairs it is given pass on unread.
+    function expoHeaders(headers) {
+      if (headers == null) return [];
+      if (Array.isArray(headers)) return headers;
+      return Object.keys(headers).map(function (key) { return [key, headers[key]]; });
+    }
     // Expo's fetch is an async function: an error while it reads the call is its rejection.
     function expoFetch(input, init) {
       try { return expoCall(input, init); } catch (e) { return Promise.reject(e); }
@@ -323,7 +329,7 @@ function appRuntime() {
       var redirect = option('redirect');
       var method = option('method');
       option('credentials');
-      var headers = copyHeaders(option('headers') || {});
+      var headers = expoHeaders(option('headers'));
       return Promise.resolve().then(function () {
         if (signal && signal.aborted) throw new Error('fetch failed: The operation was aborted.');
         return new Promise(function (resolve, reject) {
@@ -551,7 +557,7 @@ test('on a fetch that never uses up a Request, a delayed Request stays unused an
   assert.equal(app.run('save.bodyUsed'), false);
   assert.deepEqual(app.bodies, []);
   assert.equal((await (app.run('globalThis.__held') as Promise<{ status: number }>)).status, 200);
-  assert.deepEqual(app.read('__headers'), [{ 'x-at': 'call' }]);
+  assert.deepEqual(app.read('__headers'), [[['x-at', 'call']]]);
   assert.equal((await (app.run('fetch(save)') as Promise<{ status: number }>)).status, 200);
   assert.equal(app.run('save.bodyUsed'), false);
   assert.deepEqual(app.bodies, ['write', 'write']);
@@ -584,8 +590,18 @@ const EXPO_ABORT_RULES = [
 ] as const;
 
 // A call whose getter aborts it: its body getter aborts its signal or puts an aborted signal on the options,
-// or its headers getter, read after the signal, aborts that signal.
-function abortingCall(app: ReturnType<typeof appRuntime>, how: 'abort' | 'install' | 'headers') {
+// or its headers getter, or one header's value, read after the signal, aborts that signal.
+function abortingCall(
+  app: ReturnType<typeof appRuntime>,
+  how: 'abort' | 'install' | 'headers' | 'header-value',
+) {
+  if (how === 'header-value')
+    return app.run(`(function () {
+      var controller = new AbortController();
+      var headers = {};
+      Object.defineProperty(headers, 'x-at', { enumerable: true, get: function () { controller.abort(); return 'call'; } });
+      return fetch('https://api.example/save', { method: 'POST', body: 'write', signal: controller.signal, headers: headers });
+    })()`) as Promise<unknown>;
   const getter = how === 'headers' ? 'headers' : 'body';
   return app.run(`(function () {
     var controller = new AbortController();
@@ -608,7 +624,7 @@ const settled = (promise: Promise<unknown>) =>
   );
 
 test('on Expo’s fetch, a getter that aborts a call ends it as Expo’s fetch does, for every rule', async () => {
-  for (const how of ['abort', 'install', 'headers'] as const) {
+  for (const how of ['abort', 'install', 'headers', 'header-value'] as const) {
     const plain = appRuntime();
     plain.run('globalThis.fetch = __expoFetch');
     const unshaped = await settled(abortingCall(plain, how));
@@ -675,7 +691,7 @@ test('on Expo’s fetch, a delayed Request with a public body and a redirect is 
   assert.deepEqual(app.bodies, plain.bodies);
   assert.deepEqual(app.read('__redirects'), ['manual', 'error']);
   assert.deepEqual(app.read('__redirects'), plain.read('__redirects'));
-  assert.deepEqual(app.read('__headers'), [{ 'x-at': 'call' }, {}]);
+  assert.deepEqual(app.read('__headers'), [[['x-at', 'call']], []]);
   assert.equal(app.run('made.bodyUsed'), false);
   assert.deepEqual(counts(app), [{ key: 'a:1', matched: 2, remaining: 0 }]);
 });
@@ -774,6 +790,11 @@ test('on Expo’s fetch, a getter that throws rejects the call with its error an
       Object.defineProperty(save, 'headers', { enumerable: true, get: function () { __reads++; throw new Error('boom'); } });
       return fetch(save);
     })()`,
+    `(function () {
+      var headers = {};
+      Object.defineProperty(headers, 'x-at', { enumerable: true, get: function () { __reads++; if (__reads === 1) throw new Error('boom'); return 'call'; } });
+      return fetch('https://api.example/save', { method: 'POST', body: 'write', headers: headers });
+    })()`,
   ]) {
     for (const [i, result] of (await onExpo(EXPO_SAVE_RULES.slice(0, 3), call)).entries()) {
       assert.equal(result.outcome, 'Error: boom', `case ${i}`);
@@ -794,6 +815,29 @@ test('on Expo’s fetch, an abort event that leaves the signal unaborted ends a 
   const signal = app.run('__controller.signal') as AbortSignal;
   signal.dispatchEvent(new Event('abort'));
   assert.equal(signal.aborted, false);
+  assert.equal(
+    await settled(app.run('__held') as Promise<unknown>),
+    'Error: fetch failed: The operation was aborted.',
+  );
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+});
+
+test('on Expo’s fetch, a held request ended by an abort reaches Expo only with the signal checked as aborted', async () => {
+  const app = appRuntime();
+  app.run('globalThis.fetch = __expoFetch');
+  arm(app, rule('a:1', { scope: 'next', match: '/save', action: { kind: 'delay', ms: 50 } }));
+  app.run(`globalThis.__controller = new AbortController();
+    globalThis.__held = fetch('https://api.example/save', { method: 'POST', body: 'write', signal: __controller.signal });
+    var Real = AbortController;
+    globalThis.AbortController = function () {
+      var done = new Real(); done.abort();
+      var live = new Real();
+      var reads = 0;
+      Object.defineProperty(this, 'signal', { get: function () { reads++; return reads === 1 ? done.signal : live.signal; } });
+      this.abort = function () {};
+    };
+    __controller.abort();`);
   assert.equal(
     await settled(app.run('__held') as Promise<unknown>),
     'Error: fetch failed: The operation was aborted.',
