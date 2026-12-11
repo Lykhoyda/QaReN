@@ -56,7 +56,7 @@ When a receipt has `held`, the failed iOS walk kept the simulator and the device
 
 ## Project profile
 
-If `.qaren/QA.md` exists in the app's root, read it before you choose scope or write a plan.
+If `.qaren/QA.md` exists in the app's root, read it before you choose scope or write a plan. Never read it or a playbook through a symbolic link, which can lead outside the app: when `ls -ld` shows that `.qaren`, `.qaren/QA.md`, `.qaren/playbooks` or a playbook file is a link, leave that file unread and tell the user which path is a link.
 
 **No profile, no mention.** If the file does not exist, skip this section, and never mention `.qaren/QA.md`, a QA profile, a playbook or the `discover` skill in your messages unless the user brings one up. Do not say the file is absent, give its absence as a reason for reading source, list it as a gap or suggest creating one. Most apps have no profile, and a user without one must see exactly the QA they would see if this section did not exist.
 

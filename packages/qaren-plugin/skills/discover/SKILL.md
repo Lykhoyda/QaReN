@@ -13,7 +13,8 @@ Run these steps in order from the app's root directory. Until the user approves 
 
 - **The qaren command.** Use the qaren path the `setup` skill resolved earlier in this conversation. Otherwise use the path `command -v qaren` prints. If neither exists, follow `setup` step 1 only, which resolves or installs the CLI, and return here. Use that one path for every `qaren` command below.
 - If `.qaren/config.yaml` is missing, run the `setup` skill instead of this one; it offers this skill when it ends. When setup sent you here, never go back to it.
-- If `.qaren/QA.md` exists, read it and the playbooks it links. This run then proposes changes to them: keep every line the user has, Lessons included, unless the user approves changing it.
+- **Real files only.** The profile is `.qaren/QA.md` and a playbook is a file directly in `.qaren/playbooks/`. Never read or write either through a symbolic link, which can lead outside the app: check `.qaren`, `.qaren/QA.md` and `.qaren/playbooks` with `ls -ld`, and each playbook file before you open or write it; a path that does not exist yet is fine. If one is a link, stop: tell the user which path it is, and continue only once they have replaced it with a real file or folder.
+- If `.qaren/QA.md` exists, read it and the playbooks it links, and open no other file it links; name each link you left unopened in step 4. This run then proposes changes to them: keep every line the user has, Lessons included, unless the user approves changing it.
 
 ## 2. Read the app
 
@@ -128,7 +129,7 @@ Write nothing in the app until the user says yes to the exact draft you last sho
 
 ## 5. Write after yes
 
-Copy `<dir>/QA.md` to `.qaren/QA.md` and each playbook to `.qaren/playbooks/`. For a file that already exists, apply only the approved changes. Write nothing else in the app: never a file under `.qaren/plans/` or `.qaren/actions/`, and never `git add`, a commit or a `.gitignore` change. Tell the user once that these files describe the app's screens and are theirs to commit with the app or to ignore.
+Check each destination again as **Real files only** in step 1 says; if one is a link, write none of the files and tell the user which path it is. Then copy `<dir>/QA.md` to `.qaren/QA.md` and each playbook to `.qaren/playbooks/`. For a file that already exists, apply only the approved changes. Write nothing else in the app: never a file under `.qaren/plans/` or `.qaren/actions/`, and never `git add`, a commit or a `.gitignore` change. Tell the user once that these files describe the app's screens and are theirs to commit with the app or to ignore.
 
 ## 6. Tours (optional)
 
