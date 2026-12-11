@@ -1656,3 +1656,70 @@ test('the producer never executes TextInput text, default, secure or value props
     }
   }
 });
+
+// iOS reports an empty plain field's placeholder as its value, the same read as typed text equal to the placeholder.
+// Only the app's own controlled value, sent as a value-free emptiness fact, tells the two apart.
+test('a plain field read equal to its placeholder is private history unless the React tree proves the field empty', async () => {
+  const history = async (props: Record<string, unknown>, nativeValue: string) => {
+    const fixture = setup({}, 'RCTView');
+    const input = buildFiber(
+      {
+        hostType: 'RCTTextInput',
+        props: { testID: 'field', placeholder: 'Email', onChangeText() {}, ...props },
+      },
+      fixture.fiber,
+    );
+    input.tag = 5;
+    fixture.fiber.child = input;
+    const provenance = nativeCapture();
+    const react = () =>
+      captureQaReact({
+        isConnected: true,
+        async withPrivateHelperWorld(run) {
+          return run(async (expression) => vm.runInContext(expression, fixture.sandbox));
+        },
+      });
+    const digest = JSON.stringify((await react()).interactive);
+    const shown = await captureScreen({
+      requirePrivateInputs: true,
+      appId: 'com.test',
+      native: async () => ({
+        ...provenance,
+        snapshotVerdict: { ...provenance.snapshotVerdict, nodeCount: 2 },
+        nodes: [
+          provenance.nodes[0],
+          {
+            ...provenance.nodes[1],
+            ref: '@field',
+            type: 'TextField',
+            identifier: 'field',
+            label: 'Email',
+            value: nativeValue,
+            secure: false,
+            hittable: true,
+            enabled: true,
+          },
+        ],
+      }),
+      react,
+    });
+    assert.equal(shown.elements.find((element) => element.ref === '@field')?.placeholder, 'Email');
+    const privacy = new ObservedPrivacy();
+    privacy.observe(shown);
+    return { learned: privacy.learnedPrivate, digest };
+  };
+  const empty = await history({ value: '' }, 'Email');
+  assert.equal(empty.learned, false, 'a controlled field holding nothing reads its placeholder');
+  assert.match(empty.digest, /"empty":true/u);
+  for (const [props, why] of [
+    [{ value: 'Email' }, 'typed text equal to the placeholder'],
+    [{}, 'an uncontrolled field proves nothing'],
+  ] as const) {
+    const typed = await history(props, 'Email');
+    assert.equal(typed.learned, true, why);
+    assert.doesNotMatch(typed.digest, /"empty"/u, why);
+  }
+  const canary = await history({ value: 'typed-canary-77' }, 'typed-canary-77');
+  assert.equal(canary.learned, true);
+  assert.ok(!canary.digest.includes('typed-canary-77'), 'the digest never carries the typed value');
+});

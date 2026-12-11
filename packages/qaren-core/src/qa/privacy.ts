@@ -54,6 +54,8 @@ interface InputPrivacy {
   values: string[];
   // The native node's own value, '' when it reported none. A secure field never shows its content here as text.
   nativeValue?: string;
+  // The app's React tree holds this field's controlled value as empty.
+  reactEmpty?: boolean;
   nativeLabelMayBeValue: boolean;
   checkSubject: EvidenceStatus;
 }
@@ -104,22 +106,20 @@ export function capturePrivateScreen(
   const secrets = new Set<string>();
   const reads = new Set<string>();
   const names = new Set<string>();
-  // iOS reads an empty field's placeholder as its value or, for a secure field, its label. Only a secure field proves
-  // it is empty: its native value is then nothing or the placeholder, never the bullets it shows for typed text. Such a
-  // read is masked like any read but names the field rather than holding private text. A plain field reports typed
-  // text equal to its placeholder exactly as it reports the placeholder, so its read stays private.
+  // iOS reads an empty field's placeholder as its value or, for a secure field, its label, exactly as it reads typed
+  // text equal to the placeholder. Only proof the field is empty makes such a read the placeholder: the app's React
+  // tree holding its controlled value as empty, or a secure field's native value showing nothing or the placeholder,
+  // never the bullets it shows for typed text. That read is masked like any read but names the field rather than
+  // holding private text; without proof it stays private.
   const note = (value: string, fields: readonly Element[]): void => {
     add(value);
     const placeholder = fields.some((field) => {
       const shown = field.placeholder?.trim();
-      const native = inputPrivacy.get(field)?.nativeValue?.trim();
-      return (
-        field.secure &&
-        !!shown &&
-        shown === value.trim() &&
-        native !== undefined &&
-        (native === '' || native === shown)
-      );
+      const facts = inputPrivacy.get(field);
+      const native = facts?.nativeValue?.trim();
+      const secureEmpty =
+        field.secure && native !== undefined && (native === '' || native === shown);
+      return !!shown && shown === value.trim() && (facts?.reactEmpty === true || secureEmpty);
     });
     const into = placeholder ? names : reads;
     if (value) into.add(value);
@@ -873,7 +873,7 @@ export class ObservedPrivacy {
   // Value-free: whether a check continuing from this one could meet private text it cannot mask. Runtime input
   // values are excluded because the CLI carries those to the next check itself. iOS reports a secure field's value
   // as bullets, which hold no private text, so a sign-in that typed only runtime inputs records no history. A read
-  // equal to its own field's placeholder, and read as nothing else, names the field.
+  // equal to its own field's placeholder names the field when it reads as nothing else and capture proved the field empty.
   get learnedPrivate(): boolean {
     const own = (values: Iterable<string>): boolean =>
       [...values].some(

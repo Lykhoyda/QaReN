@@ -453,6 +453,21 @@ function withoutVersion(program: string, steps: Array<[string, unknown]>) {
   );
 }
 
+// Version 110 adds one value-free digest fact, a controlled text input holding nothing; every other read is the base's.
+function withoutEmptyFact<T>(steps: T): T {
+  return JSON.parse(JSON.stringify(steps).replaceAll(',\\"empty\\":true', ''));
+}
+
+test('D: the current helpers add the emptiness fact only to a controlled input holding nothing', async () => {
+  const steps = JSON.stringify(await trace(INJECTED_HELPERS, 'privateInput', false));
+  assert.match(steps, /\\"testID\\":\\"name\\",\\"placeholder\\":\\"Name\\",\\"empty\\":true/u);
+  assert.doesNotMatch(steps, /\\"testID\\":\\"password\\"[^}]*\\"empty\\"/u);
+  assert.doesNotMatch(
+    JSON.stringify(await trace(baseline.program, 'privateInput', false)),
+    /empty/u,
+  );
+});
+
 for (const scenario of Object.keys(SCENARIOS)) {
   for (const frozen of scenario === 'mixed' ? [false, true] : [false]) {
     test(`D: ${scenario}${frozen ? ' (dev-frozen props)' : ''} reads the same through every API`, async () => {
@@ -460,9 +475,8 @@ for (const scenario of Object.keys(SCENARIOS)) {
         baseline.program,
         await trace(baseline.program, scenario, frozen),
       );
-      const current = withoutVersion(
-        INJECTED_HELPERS,
-        await trace(INJECTED_HELPERS, scenario, frozen),
+      const current = withoutEmptyFact(
+        withoutVersion(INJECTED_HELPERS, await trace(INJECTED_HELPERS, scenario, frozen)),
       );
       assert.deepEqual(current, base);
     });

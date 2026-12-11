@@ -433,6 +433,8 @@ export interface DigestEntry {
   label?: string;
   placeholder?: string;
   value?: string | boolean;
+  // A text input whose controlled value is empty; the value itself is never sent.
+  empty?: true;
   disabled?: boolean;
   capabilities?: { press: boolean; fill: boolean };
   // Interactive only by role or component name: no handler prop and nothing to fill.
@@ -1234,6 +1236,8 @@ export function join(
           ...(privateNativeLabel ? [label] : []),
         ].filter((value): value is string => !!value),
         nativeValue: nodeValue ?? '',
+        reactEmpty:
+          match?.empty === true && reactCandidates.every((candidate) => candidate.empty === true),
         nativeLabelMayBeValue:
           privateNativeLabel ||
           ANDROID_KINDS.some(([suffix, kind]) => kind === 'input' && n.type?.endsWith(suffix)),
