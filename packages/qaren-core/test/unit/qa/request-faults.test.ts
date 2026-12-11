@@ -223,20 +223,38 @@ function appRuntime() {
     var AppResponse = Response;
     function FormData() { this._parts = []; }
     FormData.prototype.append = function (key, value) { this._parts.push([key, value]); };
+    // React Native's Request: a Request given as input hands over its body and is used up.
+    function Request(input, options) {
+      options = options || {};
+      var body = options.body;
+      if (input instanceof Request) {
+        if (input.bodyUsed) throw new TypeError('Already read');
+        this.url = input.url; this.method = input.method; this.signal = input.signal;
+        if (!body && input._bodyInit != null) { body = input._bodyInit; input.bodyUsed = true; }
+      } else {
+        this.url = String(input);
+      }
+      this.method = options.method || this.method || 'GET';
+      this.signal = options.signal || this.signal || null;
+      this._bodyInit = body;
+      this.bodyUsed = false;
+    }
+    Request.prototype.clone = function () { return new Request(this, { body: this._bodyInit }); };
     function fetch(input, init) {
       return new Promise(function (resolve, reject) {
-        var signal = init && init.signal;
-        if (signal && signal.aborted) return reject(new Error('Aborted'));
+        var request = new Request(input, init);
+        if (request.signal && request.signal.aborted) return reject(new Error('Aborted'));
         var xhr = new XMLHttpRequest();
         xhr.onload = function () { resolve(new AppResponse(xhr.responseText, { status: xhr.status })); };
         xhr.onerror = function () { reject(new TypeError('Network request failed')); };
-        xhr.open((init && init.method) || 'GET', typeof input === 'string' ? input : input.url);
-        xhr.send(init && init.body);
+        xhr.open(request.method, request.url);
+        xhr.send(request._bodyInit);
       });
     }
     globalThis.XMLHttpRequest = XMLHttpRequest;
     globalThis.Response = Response;
     globalThis.FormData = FormData;
+    globalThis.Request = Request;
     globalThis.fetch = fetch;
     globalThis.__originalFetch = fetch;
     globalThis.__originalSend = XMLHttpRequest.prototype.send;
@@ -654,6 +672,102 @@ test('a held fetch reads each option once, so the request it matched is the requ
     { method: 'DELETE', url: 'https://api.example/item' },
   ]);
   assert.equal(reads.count, 1);
+});
+
+test('a fetch no rule shapes reaches the app’s fetch as the app made it, and uses up its Request', async () => {
+  const app = appRuntime();
+  arm(app, rule('a:1', { scope: 'next', match: '/save', action: { kind: 'status', status: 503 } }));
+  const outcome = (await app.run(
+    `(function () {
+      var other = new Request('https://api.example/other', { method: 'POST', body: 'write' });
+      var controller = new AbortController();
+      controller.abort();
+      var aborted = new Request('https://api.example/save', { method: 'POST', body: 'write', signal: controller.signal });
+      return Promise.all([
+        fetch(other).then(function (r) { return r.status; }),
+        fetch(aborted).then(function () { return 'sent'; }, function (e) { return e.message; }),
+      ]).then(function (results) {
+        return fetch(other).then(function () { return 'sent again'; }, function (e) { return e.message; })
+          .then(function (again) { return { results: results, used: [other.bodyUsed, aborted.bodyUsed], again: again }; });
+      });
+    })()`,
+  )) as { results: unknown[]; used: boolean[]; again: string };
+  assert.deepEqual(JSON.parse(JSON.stringify(outcome)), {
+    results: [200, 'Aborted'],
+    used: [true, true],
+    again: 'Already read',
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [
+    { method: 'POST', url: 'https://api.example/other' },
+  ]);
+  assert.deepEqual(app.bodies, ['write']);
+});
+
+test('an option fetch never reads cannot carry a request a rule fails to the network', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', { scope: 'next', match: '/save', action: { kind: 'status', status: 503 } }),
+    rule('a:2', { scope: 'next', match: '/later', action: { kind: 'delay', ms: 20 } }),
+  );
+  const make = (url: string) =>
+    app.run(
+      `(function () {
+        var init = { method: 'POST', body: 'write' };
+        Object.defineProperty(init, 'trace', { enumerable: true, get: function () { throw new Error('trace'); } });
+        return fetch(${JSON.stringify(url)}, init);
+      })()`,
+    ) as Promise<{ status: number }>;
+  assert.equal((await make('https://api.example/save')).status, 503);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+  const later = make('https://api.example/later');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+  assert.equal((await later).status, 200);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [
+    { method: 'POST', url: 'https://api.example/later' },
+  ]);
+});
+
+test('a held Request and a held upload keep their own body and each file name and type', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', { scope: 'next', count: 2, match: '/upload', action: { kind: 'delay', ms: 20 } }),
+  );
+  const used = app.run(
+    `(function () {
+      function upload() {
+        var file = { uri: 'file:///photo-a.jpg' };
+        Object.defineProperty(file, 'name', { value: 'photo-a.jpg', writable: true, enumerable: false });
+        Object.defineProperty(file, 'type', { value: 'image/jpeg', writable: true, enumerable: false });
+        var form = new FormData();
+        form.append('photo', file);
+        return { file: file, form: form };
+      }
+      var first = upload();
+      var request = new Request('https://api.example/upload', { method: 'POST', body: first.form });
+      fetch(request);
+      var second = upload();
+      var xhr = new XMLHttpRequest();
+      xhr.open('POST', 'https://api.example/upload');
+      xhr.send(second.form);
+      [first, second].forEach(function (one) {
+        one.file.uri = 'file:///photo-b.jpg';
+        one.file.name = 'photo-b.jpg';
+        one.file.type = 'image/png';
+        one.form.append('extra', 'added later');
+      });
+      return request.bodyUsed;
+    })()`,
+  );
+  assert.equal(used, true);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(app.bodies.length, 2);
+  for (const body of app.bodies)
+    assert.deepEqual(JSON.parse(JSON.stringify((body as { _parts: unknown[] })._parts)), [
+      ['photo', { uri: 'file:///photo-a.jpg', name: 'photo-a.jpg', type: 'image/jpeg' }],
+    ]);
 });
 
 test('a shaped fetch leaves no listener on a signal the app keeps reusing', async () => {

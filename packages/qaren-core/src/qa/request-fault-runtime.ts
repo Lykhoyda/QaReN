@@ -79,8 +79,13 @@ const INSTALL = `function (owner) {
   }
   function copyPart(value) {
     if (!value || typeof value !== 'object' || (G.Blob && value instanceof G.Blob)) return value;
+    if (Array.isArray(value)) return value.slice();
     var part = {};
-    for (var k in value) part[k] = value[k];
+    var keys = Object.keys(value);
+    for (var i = 0; i < keys.length; i++) part[keys[i]] = value[keys[i]];
+    // React Native names the file part from name and type read by name, even when they are not own fields.
+    if (!part.hasOwnProperty('name')) { var name = value.name; if (name !== undefined) part.name = name; }
+    if (!part.hasOwnProperty('type')) { var type = value.type; if (type !== undefined) part.type = type; }
     if (part.headers && typeof part.headers === 'object') part.headers = copyHeaders(part.headers);
     return part;
   }
@@ -96,27 +101,36 @@ const INSTALL = `function (owner) {
     for (var k in headers) out[k] = headers[k];
     return out;
   }
-  // Reads each option once: the copy is what the hold matches, listens to and sends.
-  function snapshot(input, init) {
-    var options = init;
-    if (init && typeof init === 'object') {
-      options = {};
-      for (var k in init) if (INIT_FIELDS.indexOf(k) < 0) options[k] = init[k];
-      // By name: an options object may carry them as getters or other non-enumerable fields.
-      for (var i = 0; i < INIT_FIELDS.length; i++) {
-        var value = init[INIT_FIELDS[i]];
-        if (value !== undefined) options[INIT_FIELDS[i]] = value;
-      }
-      options.headers = copyHeaders(options.headers);
-      options.body = copyBody(options.body);
-      if (options.headers === undefined) delete options.headers;
-      if (options.body === undefined) delete options.body;
+  // A getter that throws keeps throwing on the copy, for whatever reads it when the request goes out.
+  function keep(out, from, key) {
+    try { var value = from[key]; if (value !== undefined) out[key] = value; }
+    catch (e) { Object.defineProperty(out, key, { enumerable: true, configurable: true, get: function () { throw e; } }); }
+  }
+  // The options a held fetch sends: method and signal as the match read them, the rest read now, once.
+  function heldOptions(init, method, signal) {
+    if (!init || typeof init !== 'object') return init;
+    var options = {};
+    for (var k in init) if (INIT_FIELDS.indexOf(k) < 0) keep(options, init, k);
+    for (var i = 0; i < INIT_FIELDS.length; i++) {
+      var field = INIT_FIELDS[i];
+      if (field === 'method') { if (method !== undefined) options.method = method; }
+      else if (field === 'signal') { if (signal !== undefined) options.signal = signal; }
+      else keep(options, init, field);
     }
-    var request = input;
-    if (input && typeof input === 'object' && typeof input.clone === 'function') {
-      try { request = input.clone(); } catch (e) {}
-    }
-    return [request, options];
+    try { if (options.headers !== undefined) options.headers = copyHeaders(options.headers); } catch (e) {}
+    try { if (options.body !== undefined) options.body = copyBody(options.body); } catch (e) {}
+    return options;
+  }
+  // A held Request takes its body at the call, as fetch would, so the app cannot send it a second time; and
+  // takes a copy of it, since React Native's Request shares the body object it was given.
+  function heldRequest(input) {
+    if (!input || typeof input !== 'object' || typeof input.clone !== 'function') return input;
+    try {
+      if (typeof G.Request !== 'function' || !(input instanceof G.Request)) return input.clone();
+      var taken = new G.Request(input);
+      var body = taken._bodyInit;
+      return body && typeof body === 'object' ? new G.Request(taken, { body: copyBody(body) }) : taken;
+    } catch (e) { return input; }
   }
   function counts() {
     var out = [];
@@ -140,26 +154,26 @@ const INSTALL = `function (owner) {
       var args = arguments;
       if (S.depth > 0) return inner.apply(self, args);
       if (!(Date.now() < S.leaseUntil)) return through(self, inner, args);
-      // While rules hold, the request is read once into a copy, and that copy is matched and sent, so an
-      // options getter cannot answer one way to the match and another to the app's fetch.
-      var held;
-      try { held = snapshot(input, init); } catch (e) { return through(self, inner, args); }
-      var request = held[0];
-      var options = held[1];
+      // The match reads only what fetch reads to send, the URL, method and signal, each once. A request no
+      // rule shapes goes on to the app's fetch exactly as the app made it; only a held one is copied.
       var url = '';
       var method = 'GET';
       var signal = null;
+      var initMethod;
+      var initSignal;
       try {
-        var target = request && typeof request === 'object' ? request : null;
-        url = typeof request === 'string' ? request : (target && target.url) || String(request);
-        method = (options && options.method) || (target && target.method) || 'GET';
-        signal = (options && options.signal) || (target && target.signal) || null;
-      } catch (e) {}
+        var target = input && typeof input === 'object' ? input : null;
+        url = typeof input === 'string' ? input : (target && target.url) || String(input);
+        if (init && typeof init === 'object') { initMethod = init.method; initSignal = init.signal; }
+        method = initMethod || (target && target.method) || 'GET';
+        signal = initSignal || (target && target.signal) || null;
+      } catch (e) { return through(self, inner, args); }
       if (signal && (typeof signal.addEventListener !== 'function' || typeof signal.removeEventListener !== 'function')) signal = null;
       // An aborted request ends as the app's own fetch ends it, not as a shaped failure.
-      if (signal && signal.aborted) return through(self, inner, held);
+      if (signal && signal.aborted) return through(self, inner, args);
       var action = pick(String(method).toUpperCase(), String(url));
-      if (!action) return through(self, inner, held);
+      if (!action) return through(self, inner, args);
+      var held = action.kind === 'delay' ? [heldRequest(input), heldOptions(init, initMethod, initSignal)] : args;
       return new Promise(function (resolve, reject) {
         var timer;
         var gone = false;
