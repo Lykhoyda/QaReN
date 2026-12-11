@@ -7,6 +7,7 @@ import {
   finishExpression,
   installExpression,
   renewExpression,
+  restoreExpression,
 } from './request-fault-runtime.js';
 
 export const REQUEST_FAULT_METHODS = [
@@ -176,7 +177,7 @@ interface AppCount {
 }
 
 type AppReply =
-  | { state: 'ok'; counts?: AppCount[] }
+  | { state: 'ok'; counts?: AppCount[]; added?: number }
   | { state: 'missing' | 'foreign' }
   | { state: 'unreachable'; reason: string };
 
@@ -234,12 +235,8 @@ export class RequestFaultSession {
       const others = this.unspent(key);
       // A runtime that restarted since the last renewal lost the earlier rules. They go back first, in
       // arming order, so the first-match order stays the same, and the new rule passes only once they did.
-      if (await this.install([fault, ...others.map((rule) => rule.fault)])) await this.restore(key);
-      else if (this.restorePending) {
-        const read = await this.call(renewExpression(this.owner, REQUEST_FAULT_LEASE_MS));
-        if (read.state === 'ok') this.merge(read.counts);
+      if ((await this.install([fault, ...others.map((rule) => rule.fault)])) || this.restorePending)
         await this.restore(key);
-      }
       if (this.restorePending)
         throw new RequestFaultUnavailable(
           'the app did not accept the earlier rules again after its JavaScript restarted',
@@ -347,30 +344,36 @@ export class RequestFaultSession {
       return;
     }
     // The app's JavaScript restarted (or another run took it over): set the unspent rules again.
-    if (live.length === 0) return;
-    await this.install(live.map((rule) => rule.fault));
-    await this.restore();
+    if (live.length > 0) await this.restore();
   }
 
   private unspent(except?: string): Armed[] {
     return [...this.rules.values()].filter((rule) => rule.key !== except && rule.remaining !== 0);
   }
 
-  // Sets the unspent rules, other than the one being armed, again in arming order (re-adding a rule the app
-  // still holds moves it to the end, so every one is sent). Until the app acknowledges each, the restore
-  // stays pending and the next renewal or arm tries again.
+  // Sets the unspent rules, other than the one being armed, again in arming order, in one app-side step that
+  // keeps the live counts of rules the app still holds. Every path checks the app can apply them first.
+  // Until the app acknowledges, the restore stays pending and the next renewal or arm tries again.
   private async restore(except?: string): Promise<void> {
     const live = this.unspent(except);
-    let acknowledged = true;
-    for (const rule of live) {
-      const reply = await this.call(
-        addExpression(this.owner, this.appRule(rule), REQUEST_FAULT_LEASE_MS),
-      );
-      if (reply.state === 'ok') this.merge(reply.counts);
-      else acknowledged = false;
+    this.restorePending = live.length > 0;
+    if (!this.restorePending) return;
+    try {
+      await this.install(live.map((rule) => rule.fault));
+    } catch {
+      return;
     }
-    this.restorePending = !acknowledged;
-    if (acknowledged && live.length > 0) this.rearmed += 1;
+    const reply = await this.call(
+      restoreExpression(
+        this.owner,
+        live.map((rule) => this.appRule(rule)),
+        REQUEST_FAULT_LEASE_MS,
+      ),
+    );
+    if (reply.state !== 'ok') return;
+    this.merge(reply.counts);
+    this.restorePending = false;
+    if ((reply.added ?? 0) > 0) this.rearmed += 1;
   }
 
   private appRule(rule: Armed) {
@@ -408,7 +411,12 @@ export class RequestFaultSession {
     const value = result.value as { state?: unknown; counts?: unknown } | undefined;
     if (value?.state === 'missing' || value?.state === 'foreign') return { state: value.state };
     if (value?.state !== 'ok') return { state: 'unreachable', reason: 'the app gave no answer' };
-    return { state: 'ok', counts: Array.isArray(value.counts) ? (value.counts as AppCount[]) : [] };
+    const added = (value as { added?: unknown }).added;
+    return {
+      state: 'ok',
+      counts: Array.isArray(value.counts) ? (value.counts as AppCount[]) : [],
+      ...(typeof added === 'number' ? { added } : {}),
+    };
   }
 
   private serial<T>(work: () => Promise<T>): Promise<T> {
