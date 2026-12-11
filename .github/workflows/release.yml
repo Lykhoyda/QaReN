@@ -32,16 +32,20 @@ name: Release
 #                manifest, then read every byte back
 #
 # The release owner verifies the open Version Packages PR and complete draft
-# before requesting manual publication. If an upload stops partway through,
-# hold publication. The release owner checks the draft target and existing
-# assets against the exact Version PR head's trust root, then attaches only
-# missing assets from the original run's retained handoff. Verify all bytes
-# again before requesting publication; leave a wrong target or divergent
-# asset untouched and stop the release.
+# before requesting manual publication. Resumed readback is not validation.
+# For a resumed or partial draft, hold publication until the release owner
+# ties the draft notes to the original Release run's finalize summary for the
+# same open Version PR head and confirms that run's validate job succeeded.
+# Check the target and existing assets against that head's trust root, attach
+# only missing assets from that run's retained handoff, and verify all bytes
+# again. Leave an unproven head, wrong target or divergent asset untouched.
 # Once published, the release owner gets Version Packages CI green on that
-# head before requesting its merge. After that merge, the release owner opens
-# or reuses the main -> develop sync PR and checks its CI before requesting
-# separate merge approval. Both manual merges use merge commits.
+# head. Before requesting its merge, check any open same-repository
+# main -> develop sync PR for auto-merge; disarm it and confirm it is off.
+# Stop before merging Version Packages if auto-merge cannot be ruled out.
+# After the Version merge, open or reuse the sync PR, verify it is unarmed,
+# and check its CI before requesting separate approval. Both manual merges
+# use merge commits.
 # Do not rerun historical Release runs: they use the original workflow and may
 # publish or merge. If checks need another run, rerun CI, not Release.
 #
@@ -112,21 +116,27 @@ jobs:
           echo "advertised-version=$(jq -r '.version' packages/qaren-plugin/.claude-plugin/plugin.json)" >> "$GITHUB_OUTPUT"
           PR=$(gh pr list --head changeset-release/main --base main --state open \
             --json number,headRefOid,autoMergeRequest,isCrossRepository --jq '[.[] | select(.isCrossRepository == false)] | first // empty')
-          if [ -z "$PR" ]; then
-            echo "resume=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          NUMBER=$(jq -r '.number' <<< "$PR")
-          HEAD=$(jq -r '.headRefOid' <<< "$PR")
-          # An armed auto-merge would land whatever head its checks pass on,
-          # prepared or not. Retire it before the branch is touched.
-          if [ -n "$(jq -r '.autoMergeRequest // empty' <<< "$PR")" ]; then
-            gh pr merge --disable-auto "$NUMBER"
-            echo "::warning::retired auto-merge armed on Version Packages PR #$NUMBER"
+          NUMBER=""
+          if [ -n "$PR" ]; then
+            NUMBER=$(jq -r '.number' <<< "$PR")
+            # An armed auto-merge would land whatever head its checks pass on,
+            # prepared or not. Retire it before the branch is touched.
+            if [ -n "$(jq -r '.autoMergeRequest // empty' <<< "$PR")" ]; then
+              gh pr merge --disable-auto "$NUMBER"
+              echo "::warning::retired auto-merge armed on Version Packages PR #$NUMBER"
+            fi
+          else
+            # Closing the PR alone does not remove its branch or its draft.
+            BRANCH=$(git ls-remote origin refs/heads/changeset-release/main)
+            if [ -z "$BRANCH" ]; then
+              echo "resume=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
           fi
           git fetch --quiet origin changeset-release/main
-          if [ "$(git rev-parse FETCH_HEAD)" != "$HEAD" ]; then
-            echo "::error::PR #$NUMBER head $HEAD is not the branch head — refusing to guess" >&2
+          HEAD=$(git rev-parse FETCH_HEAD)
+          if [ -n "$NUMBER" ] && [ "$(jq -r '.headRefOid' <<< "$PR")" != "$HEAD" ]; then
+            echo "::error::PR #$NUMBER head no longer matches branch head $HEAD — refusing to guess" >&2
             exit 1
           fi
           V=$(git show "$HEAD:packages/qaren-plugin/.claude-plugin/plugin.json" | jq -r '.version')
@@ -144,6 +154,14 @@ jobs:
             end
           ' <<< "$LIST")
           DRAFT=$(jq -r '.draft' <<< "$RELEASE")
+          if [ -z "$NUMBER" ]; then
+            if [ "$DRAFT" = true ]; then
+              echo "::error::draft v$V has no open Version Packages PR — holding the branch at $HEAD for reconciliation" >&2
+              exit 1
+            fi
+            echo "resume=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           # Kept out of the workspace: changesets/action commits everything it
           # finds there, and a stray file would read as a foreign candidate path.
           PROBE=$(mktemp)
@@ -506,6 +524,11 @@ jobs:
           git show "$HEAD:packages/qaren-plugin/.claude-plugin/plugin.json" > candidate/plugin.json
           git show "$HEAD:packages/qaren-plugin/CHANGELOG.md" > candidate/CHANGELOG.md
           [ "$(jq -r '.version' candidate/plugin.json)" = "$VERSION" ] || { echo "::error::candidate $HEAD advertises $(jq -r '.version' candidate/plugin.json), not v$VERSION" >&2; exit 1; }
+          if ! jq -es --arg version "$VERSION" 'length == 2 and .[0].version == $version and .[0] == .[1]' \
+            candidate/runner-manifest.json candidate/plugin/runner-manifest.json >/dev/null; then
+            echo "::error::candidate $HEAD plugin manifest does not match the v$VERSION trust root" >&2
+            exit 1
+          fi
 
       - if: needs.version.outputs.resume != 'true'
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1 — SHA pin
@@ -634,6 +657,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
+          VALIDATION_RESULT: ${{ needs.validate.result }}
         run: |
           RELEASE=$(gh release view "v$VERSION" --json isDraft,targetCommitish)
           PR=$(gh pr view "$PR_NUMBER" --json state,headRefOid,headRefName,baseRefName,isCrossRepository)
@@ -645,8 +669,13 @@ jobs:
             true)
               TARGET=$(jq -r '.targetCommitish' <<< "$RELEASE")
               [ "$TARGET" = "$HEAD" ] || { echo "::error::draft v$VERSION targets $TARGET, not the candidate $HEAD" >&2; exit 1; }
-              echo "v$VERSION is a verified draft targeting $HEAD"
-              echo "- Draft v$VERSION targets $HEAD; publish it manually before merging Version Packages PR #$PR_NUMBER." >> "$GITHUB_STEP_SUMMARY"
+              if [ "$VALIDATION_RESULT" != success ]; then
+                echo "::warning::draft v$VERSION bytes match $HEAD; publication on hold pending the original exact-head validation"
+                echo "- Draft v$VERSION bytes match $HEAD; publication on hold until the release owner verifies the original run's successful validation of Version Packages PR #$PR_NUMBER at that head." >> "$GITHUB_STEP_SUMMARY"
+              else
+                echo "v$VERSION is a verified draft targeting $HEAD"
+                echo "- Draft v$VERSION targets $HEAD; publish it manually before merging Version Packages PR #$PR_NUMBER." >> "$GITHUB_STEP_SUMMARY"
+              fi
               ;;
             false)
               TAG=$(gh api "repos/{owner}/{repo}/git/ref/tags/v$VERSION" --jq '.object.sha')

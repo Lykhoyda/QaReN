@@ -506,6 +506,7 @@ const MANIFEST_PATHS = ['runner-manifest.json', 'packages/qaren-plugin/runner-ma
 type FixtureOptions = {
   // Also commit the generated trust root onto the candidate: the release head H.
   prepared?: boolean;
+  preparedPluginManifest?: string;
   candidateExtraFiles?: Record<string, string>;
   releases?: Record<string, GhSeedRelease>;
   tags?: Record<string, string>;
@@ -589,7 +590,8 @@ function createFixture(options: FixtureOptions = {}): Fixture {
   const candidateSha = git(seed, 'rev-parse', 'HEAD').trim();
   let head: string | null = null;
   if (options.prepared) {
-    for (const path of MANIFEST_PATHS) write(seed, path, manifestFor());
+    write(seed, MANIFEST_PATHS[0], manifestFor());
+    write(seed, MANIFEST_PATHS[1], options.preparedPluginManifest ?? manifestFor());
     git(seed, 'add', '-A');
     git(seed, 'commit', '--quiet', '-m', `chore(release): runner trust root for v${VERSION}`);
     head = git(seed, 'rev-parse', 'HEAD').trim();
@@ -723,6 +725,7 @@ function releaseCtx(
     'needs.version.outputs.resume': 'false',
     'needs.version.outputs.head-sha': '',
     'needs.finalize.outputs.head-sha': head,
+    'needs.validate.result': 'success',
     [HEAD_EXPR]: head,
     'needs.prepare.outputs.ios-sha256': p.ios.sha256,
     'needs.prepare.outputs.ios-bytes': String(p.ios.bytes),
@@ -814,6 +817,31 @@ test('a draft from another candidate holds the Version PR before Changesets can 
     assert.match(run.failed!.stderr, /draft .* refusing to move Version Packages PR/);
     assert.equal(run.outputs.pending?.resume, undefined);
     assert.equal(originRef(fixture, 'refs/heads/changeset-release/main'), fixture.head);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('a retained draft holds the surviving Version branch even though its PR is closed', () => {
+  const fixture = createFixture({ prepared: true });
+  try {
+    assert.ok(runStage(fixture, STAGE_PATH).ok);
+    seed(fixture, (state) => {
+      state.prs[0].state = 'CLOSED';
+    });
+    const before = fixture.gh.state();
+    const offset = ghCalls(fixture).length;
+    const run = runVersionStep(fixture, PENDING_STEP);
+    assert.equal(run.ok, false);
+    assert.match(run.failed!.stderr, /draft .* no open Version Packages PR/);
+    assert.equal(run.outputs.pending?.resume, undefined);
+    assert.equal(originRef(fixture, 'refs/heads/changeset-release/main'), fixture.head);
+    assert.deepEqual(fixture.gh.state().releases, before.releases);
+    assert.ok(
+      !ghCalls(fixture)
+        .slice(offset)
+        .some((call) => /^release (create|upload|edit|delete)/.test(call)),
+    );
   } finally {
     fixture.cleanup();
   }
@@ -1449,6 +1477,64 @@ test('draft readiness refuses a Version PR whose head moved', () => {
     assert.equal(fixture.gh.state().releases[TAG].draft, true);
     assert.equal(fixture.gh.state().tags[TAG], undefined);
     assert.ok(!existsSync(join(fixture.root, 'summary.md')));
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('matching resumed draft bytes do not replace the original exact-head validation', () => {
+  const fixture = createFixture({ prepared: true });
+  try {
+    assert.ok(runStage(fixture, STAGE_PATH).ok);
+    const summary = join(fixture.root, 'summary.md');
+    assert.match(readFileSync(summary, 'utf8'), /publish it manually/);
+    rmSync(summary);
+    const pending = runVersionStep(fixture, PENDING_STEP);
+    assert.ok(pending.ok, pending.failed?.stderr);
+    assert.equal(pending.outputs.pending.resume, 'true');
+    const resumed = runStage(fixture, STAGE_PATH, {
+      ctx: {
+        'needs.version.outputs.resume': 'true',
+        'needs.validate.result': 'skipped',
+        [HEAD_EXPR]: pending.outputs.pending['head-sha'],
+      },
+    });
+    assert.ok(resumed.ok, resumed.failed?.stderr);
+    const result = readFileSync(summary, 'utf8');
+    assert.match(result, /publication on hold.*original.*validation/);
+    assert.doesNotMatch(result, /publish it manually/);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('a resumed draft with a divergent plugin manifest refuses before release readback', () => {
+  const fixture = createFixture({
+    prepared: true,
+    preparedPluginManifest: manifestFor({ version: ADVERTISED }),
+    releases: {
+      [TAG]: {
+        draft: true,
+        assets: {
+          [IOS_ZIP]: IOS_BYTES,
+          [ANDROID_ZIP]: ANDROID_BYTES,
+          [QAREN_ARM64_TGZ]: QAREN_ARM64_BYTES,
+          'runner-manifest.json': manifestFor(),
+        },
+      },
+    },
+  });
+  try {
+    seed(fixture, (state) => {
+      state.releases[TAG].target = fixture.head!;
+    });
+    const run = runStage(fixture, STAGE_PATH, {
+      ctx: { 'needs.version.outputs.resume': 'true', 'needs.validate.result': 'skipped' },
+    });
+    assert.equal(run.ok, false);
+    assert.equal(run.failed?.name, READ_STEP);
+    assert.match(run.failed!.stderr, /plugin manifest.*trust root/);
+    assert.ok(!ghCalls(fixture).some((call) => call.startsWith('release ')));
   } finally {
     fixture.cleanup();
   }
