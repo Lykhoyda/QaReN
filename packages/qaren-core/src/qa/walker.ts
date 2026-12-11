@@ -1043,6 +1043,22 @@ export function walkBlock(
   });
 }
 
+// The plan's own quoted words. Under inherited history these alone may leave as a selector: any other identifier
+// came from the app and may hold private text the source run learned.
+function planLiterals(blocks: readonly Block[]): ReadonlySet<string> {
+  return new Set(
+    blocks.flatMap((block) =>
+      block.items.flatMap((item) =>
+        [
+          'target' in item ? item.target?.quoted : undefined,
+          'until' in item ? item.until?.quoted : undefined,
+          item.declared?.quoted,
+        ].filter((quoted): quoted is string => quoted !== undefined),
+      ),
+    ),
+  );
+}
+
 async function walkBlockScoped(
   block: Block,
   deps: WalkerDeps,
@@ -2533,11 +2549,13 @@ async function walkBlockScoped(
   };
   const redact = (text: string): string => privacy.redact(text);
   // A stored selector is written to the action file, so it must not carry a protected value.
+  const literals = privacy.inheritedHistory ? planLiterals([block]) : undefined;
   const stored = (selector: Selector | undefined): { selector?: Selector } => {
     const value = selector?.id ?? selector?.text;
     return selector &&
       value !== undefined &&
-      !matchPrivate(value, privacy.privateSet('persisted'), 'persisted').hit
+      !matchPrivate(value, privacy.privateSet('persisted'), 'persisted').hit &&
+      (!literals || literals.has(value))
       ? { selector }
       : {};
   };
@@ -8997,8 +9015,10 @@ export async function runPlan(
       );
       return privateTitle || matchPrivate(slug, values, 'identifier').hit ? MASK : slug;
     };
+    const literals = planLiterals(deps.login?.block ? [...blocks, deps.login.block] : blocks);
     const unprotected = (value: string): boolean =>
-      !matchPrivate(value, privacy.privateSet('persisted'), 'persisted').hit;
+      !matchPrivate(value, privacy.privateSet('persisted'), 'persisted').hit &&
+      (!privacy.inheritedHistory || literals.has(value));
     const render = (reason: Reason): string => {
       // Late observations cannot rewrite closed Press explanations. Apply the declared input mask
       // when the run has a runtime input namespace, as the wire and receipt do.
@@ -9007,10 +9027,10 @@ export async function runPlan(
       return renderReason(
         reason,
         (text) => privacy.redact(text),
-        currentInputs()?.hasStrictInputs
-          ? INPUT_SCREEN_TEXT_WITHHELD
-          : privacy.inheritedHistory
-            ? CONTINUED_SCREEN_TEXT_WITHHELD
+        privacy.inheritedHistory
+          ? CONTINUED_SCREEN_TEXT_WITHHELD
+          : currentInputs()?.hasStrictInputs
+            ? INPUT_SCREEN_TEXT_WITHHELD
             : undefined,
       );
     };

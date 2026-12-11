@@ -1,14 +1,19 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join as joinPath } from 'node:path';
 import { test } from 'node:test';
 import { parsePlan } from '../../../dist/qa/plan.js';
 import { RunInputs, withInputs } from '../../../dist/qa/inputs.js';
 import {
   CONTINUED_SCREEN_TEXT_WITHHELD,
+  INPUT_SCREEN_TEXT_WITHHELD,
   MASK,
   ObservedPrivacy,
-  capturePrivateScreen,
   mentionsPrivateValue,
 } from '../../../dist/qa/privacy.js';
+import { applyNativePrivateInputs } from '../../../dist/qa/private-input.js';
+import { join } from '../../../dist/qa/screen.js';
 import { screenNow, targetMissDiagnostic } from '../../../dist/qa/target-miss.js';
 import { withheldJudge } from '../../../dist/qa/questions.js';
 import { runPlan } from '../../../dist/qa/walker.js';
@@ -114,29 +119,48 @@ test('the walk reports private history for text it saw or typed, never for runti
   assert.equal(exposed.privateHistory, true, 'a secure field that reports its real value');
 });
 
-test('a secure label masked as a possible value marks history unless it equals its own placeholder', () => {
-  const learned = (label: string, placeholder: string, extra: { value?: string } = {}) => {
-    const password = element('@password', label, { kind: 'input', secure: true, placeholder });
-    const other = element('@nickname', 'Nickname', { kind: 'input', ...extra });
-    const shown = screen([password, other, element('@done', 'Done', { kind: 'text' })]);
-    capturePrivateScreen(shown, [
-      { values: [], secure: true, elements: [password], associationUnique: true },
-      ...(extra.value
-        ? [{ values: [extra.value], secure: false, elements: [other], associationUnique: true }]
-        : []),
-    ]);
+test('native capture counts a placeholder read as no history and still masks it', () => {
+  const learned = (label: string, value?: string) => {
+    const nodes = [
+      {
+        ref: '@password',
+        type: 'SecureTextField',
+        label,
+        value,
+        identifier: 'login_password',
+        hittable: true,
+        enabled: true,
+        rect: { x: 20, y: 100, width: 300, height: 44 },
+      },
+    ];
+    const digest = [
+      {
+        role: 'textinput',
+        testID: 'login_password',
+        placeholder: 'Password',
+        capabilities: { press: false, fill: true },
+      },
+    ];
+    const shown = applyNativePrivateInputs(
+      join(nodes, digest, 'app', { native: 'complete', react: 'complete' }),
+      nodes,
+    );
+    assert.equal(shown.elements[0].placeholder, 'Password');
+    assert.equal(shown.elements[0].secure, true);
     const privacy = new ObservedPrivacy();
     privacy.observe(shown);
-    assert.equal(mentionsPrivateValue(shown, label), true, 'the label is still masked');
+    for (const read of [label, value].filter((text): text is string => !!text))
+      assert.equal(mentionsPrivateValue(shown, read), true, 'every read stays masked');
     return privacy.learnedPrivate;
   };
-  assert.equal(learned('Password', 'Password'), false, 'an empty field reads as its placeholder');
-  assert.equal(learned('Password', 'Enter your password'), true, 'a label unlike the placeholder');
   assert.equal(
-    learned('Password', 'Password', { value: 'Password' }),
-    true,
-    'the same text read as another field value',
+    learned('Password'),
+    false,
+    'an empty secure field reads its placeholder as its label',
   );
+  assert.equal(learned('Password', 'Password'), false, 'or as its value');
+  assert.equal(learned(LEARNED), true, 'a secure label that is the typed value');
+  assert.equal(learned('Password', LEARNED), true, 'a secure field that reports its real value');
 });
 
 test('a continued check masks every control identifier in its failure screen', () => {
@@ -186,6 +210,68 @@ test('an inherited history withholds media and screen text on every screen and k
     assert.deepEqual(privacy.screenText(shown), [CONTINUED_SCREEN_TEXT_WITHHELD]);
   }
   assert.equal(privacy.learnedPrivate, true, 'a check continuing from this one inherits it');
+});
+
+function filesUnder(root: string): string[] {
+  return readdirSync(root, { withFileTypes: true }).flatMap((entry) =>
+    entry.isDirectory()
+      ? filesUnder(joinPath(root, entry.name))
+      : [readFileSync(joinPath(root, entry.name), 'utf8')],
+  );
+}
+
+test('under inherited history only plan literals leave as a selector, in rows, the ledger and saved blocks', async () => {
+  const accountScreen = () =>
+    screen([
+      element('@account', 'Account', { testID: LEARNED }),
+      element('@done', 'Done', { testID: 'done_button' }),
+    ]);
+  const walk = async (inherited: boolean) => {
+    const appRoot = mkdtempSync(joinPath(tmpdir(), 'continued-selectors-'));
+    try {
+      const f = walker([accountScreen()], withheldJudge);
+      const privacy = new ObservedPrivacy();
+      if (inherited) privacy.inheritHistory();
+      f.deps.privacy = privacy;
+      const blocks = parsePlan('### Account\n1. Tap "Account"\n2. Tap "done_button"').blocks!;
+      const ledger = await runPlan(blocks, f.deps, [], {
+        appRoot,
+        appId: 'com.example.app',
+        platform: 'ios',
+      });
+      assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger.failure));
+      return {
+        out: JSON.stringify([ledger, f.rows, filesUnder(appRoot)]),
+        selectors: ledger.steps.map((row) => row.selector),
+        saved: filesUnder(appRoot).length,
+      };
+    } finally {
+      rmSync(appRoot, { recursive: true, force: true });
+    }
+  };
+  const fresh = await walk(false);
+  assert.ok(fresh.out.includes(LEARNED), 'a fresh check stores the app identifier it resolved');
+  const continued = await walk(true);
+  assert.ok(!continued.out.includes(LEARNED), continued.out);
+  assert.deepEqual(continued.selectors, [undefined, { id: 'done_button' }]);
+});
+
+test('inherited history names the withheld screen text and failure reasons when strict inputs also apply', async () => {
+  const privacy = new ObservedPrivacy();
+  const inputs = new RunInputs({ EMAIL }, ['EMAIL'], privacy, ['EMAIL']);
+  privacy.inheritHistory();
+  privacy.observe(welcomeScreen());
+  assert.deepEqual(privacy.screenText(welcomeScreen()), [CONTINUED_SCREEN_TEXT_WITHHELD]);
+  const f = walker([welcomeScreen()], withheldJudge);
+  f.deps.privacy = privacy;
+  const failed = await withInputs(inputs, () =>
+    runPlan(parsePlan('1. Tap "Missing"').blocks!, f.deps),
+  );
+  assert.equal(failed.verdict, 'FAIL');
+  const out = JSON.stringify(failed);
+  assert.ok(out.includes(CONTINUED_SCREEN_TEXT_WITHHELD), out);
+  assert.ok(!out.includes(INPUT_SCREEN_TEXT_WITHHELD), out);
+  assert.ok(!out.includes(LEARNED), out);
 });
 
 test('inherited history names the withholding even after runtime inputs marked it first', () => {
