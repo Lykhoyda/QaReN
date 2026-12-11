@@ -1535,18 +1535,23 @@ export const INJECTED_HELPERS = `
       var HANDLER_PROPS = ['onPress', 'onPressIn', 'onLongPress', 'onChangeText', 'onValueChange', 'onChange', 'onSubmitEditing', 'onClick'];
 
       var digestPropsCache = new WeakMap();
-      // Value-free and read only through data-only QA props: a native read equal to the placeholder is that placeholder
-      // only when the field's own React TextInput holds its controlled value as ''. Any other value on the merged chain,
-      // or that TextInput holding none, withdraws the fact for good.
+      // Private QA capture only, value-free: a native read equal to the placeholder is that placeholder only when the
+      // field's own React TextInput holds its controlled value as '' and the one native input host it renders holds its
+      // text as ''. Any other value on the merged chain, that TextInput holding none, or host text other than '' (or
+      // unreadable) withdraws the fact; neither value is sent.
       var inputEmptiness = new WeakMap();
+      var hostTextEmpty = [];
       function noteInputEmptiness(target, fiber, props) {
         var own = getName(fiber) === 'TextInput';
         var fact = inputEmptiness.get(target) || { proven: false, contradicted: false };
         if (own && props.value === '') fact.proven = true;
         if ((props.value !== undefined && props.value !== '') || (own && props.value !== '')) fact.contradicted = true;
         inputEmptiness.set(target, fact);
-        if (fact.proven && !fact.contradicted) target.empty = true;
-        else delete target.empty;
+      }
+      function noteHostText(index, fiber) {
+        var text;
+        try { text = qaData(qaData(fiber, 'memoizedProps'), 'text'); } catch (_) { text = null; }
+        hostTextEmpty[index] = text === '';
       }
       function digestProps(fiber) {
         var props = fiber.memoizedProps;
@@ -1698,6 +1703,7 @@ export const INJECTED_HELPERS = `
         var wrapperCandidate = iframe.wrapperCandidate;
         var inputAncestors = iframe.inputAncestors || [];
         if (hostIndex !== null && hostEvidence.hosts[hostIndex].capabilities.fill === true) {
+          if (privateCapture) noteHostText(hostIndex, ifiber);
           for (var ai = 0; ai < inputAncestors.length; ai++) {
             var ancestor = inputAncestors[ai];
             if (!ancestor.inputHostIndices) ancestor.inputHostIndices = [];
@@ -1738,13 +1744,13 @@ export const INJECTED_HELPERS = `
             }
             forwarded.capabilities.press = forwarded.capabilities.press || entry.capabilities.press;
             forwarded.capabilities.fill = forwarded.capabilities.fill || entry.capabilities.fill;
-            if (typography && entry.role === 'textinput') noteInputEmptiness(forwarded, ifiber, iprops);
+            if (privateCapture && entry.role === 'textinput') noteInputEmptiness(forwarded, ifiber, iprops);
             if (!entry.handlerless) delete forwarded.handlerless;
             if (entry.disabled) forwarded.disabled = true;
             if (entry.hidden) forwarded.hidden = true;
             if (hostIndex !== null && forwarded.hostIndex === undefined && !beyondPortal.has(forwarded)) forwarded.hostIndex = hostIndex;
           } else {
-            if (typography && entry.role === 'textinput') noteInputEmptiness(entry, ifiber, iprops);
+            if (privateCapture && entry.role === 'textinput') noteInputEmptiness(entry, ifiber, iprops);
             salient.push(entry);
             forwarded = entry;
             if (wrapperCandidate) wrapperCandidate.compositeWrapper = true;
@@ -1779,6 +1785,13 @@ export const INJECTED_HELPERS = `
       // cap leaves the queue non-empty). Mirrors the filter branch's truncated
       // flag — a clean-looking partial list would mislead the agent into
       // "nothing more to tap here."
+      if (privateCapture) {
+        for (var ei = 0; ei < salient.length; ei++) {
+          var emptiness = inputEmptiness.get(salient[ei]);
+          var ownHosts = salient[ei].inputHostIndices;
+          if (emptiness && emptiness.proven && !emptiness.contradicted && ownHosts && ownHosts.length === 1 && hostTextEmpty[ownHosts[0]] === true) salient[ei].empty = true;
+        }
+      }
       var iOut = { interactive: salient, totalNodes: iScanned, rootsSeeded: iRoots.length };
       if (iQueue.length > 0 || iEnqueueTruncated) {
         iOut.truncated = true;

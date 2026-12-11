@@ -1835,13 +1835,56 @@ test('an emptiness fact joined only by a label does not prove the native field e
       {
         name: 'TextInput',
         props: { accessibilityLabel: 'Email', placeholder: 'Email', value: '', onChangeText() {} },
+        children: [{ hostType: 'RCTSinglelineTextInputView', props: { text: '', onChange() {} } }],
       },
-      { name: 'TextInput', props: { placeholder: 'Email', value: 'Email', onChangeText() {} } },
+      {
+        name: 'TextInput',
+        props: { placeholder: 'Email', value: 'Email', onChangeText() {} },
+        children: [
+          { hostType: 'RCTSinglelineTextInputView', props: { text: 'Email', onChange() {} } },
+        ],
+      },
     ],
     [{ label: 'Email', value: 'Email' }],
   );
   assert.match(result.digest, /"empty":true/u);
   assert.equal(result.learned, true);
+});
+
+test('an emptiness fact needs the native input host bound to the same field and holding no text', async () => {
+  const email = { identifier: 'field', label: 'Email', value: 'Email' };
+  const chain = (host: Record<string, unknown>): FieldSpec => {
+    const own = { testID: 'field', placeholder: 'Email', value: '', onChangeText() {} };
+    return {
+      name: 'TextInput',
+      props: own,
+      children: [
+        {
+          name: 'InternalTextInput',
+          props: own,
+          children: [
+            {
+              hostType: 'RCTSinglelineTextInputView',
+              props: { placeholder: 'Email', onChange() {}, ...host },
+            },
+          ],
+        },
+      ],
+    };
+  };
+  const control = await placeholderHistory([chain({ testID: 'field', text: '' })], [email]);
+  assert.equal(control.learned, false, 'TextInput and its own host both hold nothing');
+  const foreign = await placeholderHistory([chain({ testID: 'other', text: '' })], [email]);
+  assert.equal(foreign.learned, true, 'the input host belongs to another field');
+  for (const [host, why] of [
+    [{ testID: 'field', text: 'Email' }, 'the input host holds text'],
+    [{ testID: 'field' }, 'the input host shows no controlled text'],
+  ] as const) {
+    const result = await placeholderHistory([chain(host)], [email]);
+    assert.equal(result.learned, true, why);
+    assert.doesNotMatch(result.digest, /"empty"/u, why);
+    assert.ok(!result.digest.includes('"text"'), 'host text is never sent');
+  }
 });
 
 test('native text other than the placeholder contradicts a React emptiness fact', async () => {
@@ -1853,7 +1896,7 @@ test('native text other than the placeholder contradicts a React emptiness fact'
   assert.equal(result.learned, true);
 });
 
-test('the public interactive tree never reads a text input value accessor', () => {
+test('public interactive trees never read a text input value accessor or send the emptiness fact', async () => {
   const fixture = setup({}, 'RCTView');
   const input = buildFiber(rnInput({ testID: 'field' }), fixture.fiber) as {
     memoizedProps: Record<string, unknown>;
@@ -1867,7 +1910,14 @@ test('the public interactive tree never reads a text input value accessor', () =
       throw new Error('value-accessor-canary');
     },
   });
-  const tree = fixture.api.getTree({ interactiveOnly: true });
-  assert.equal(calls, 0);
-  assert.doesNotMatch(tree, /value-accessor-canary|"empty"/u);
+  for (const opts of [
+    { interactiveOnly: true },
+    { interactiveOnly: true, semanticEvidence: true, typographyEvidence: true },
+  ]) {
+    const reply: unknown = await fixture.api.getTree(opts);
+    const tree = typeof reply === 'string' ? reply : JSON.stringify(reply);
+    assert.match(tree, /"testID":"field"/u, 'the field is in the tree');
+    assert.equal(calls, 0);
+    assert.doesNotMatch(tree, /value-accessor-canary|empty/u);
+  }
 });

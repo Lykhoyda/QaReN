@@ -268,6 +268,7 @@ const SCENARIOS: Record<string, (calls: string[], frozen: boolean) => Spec> = {
             host: 'AndroidTextInput',
             props: {
               testID: 'name',
+              text: '',
               value: '',
               placeholder: 'Name',
               onChangeText: handler(calls, 'name'),
@@ -419,6 +420,7 @@ async function trace(program: string, scenario: string, frozen: boolean) {
     { filter: 'Continue' },
     { testID: 'email' },
     { semanticEvidence: true },
+    { interactiveOnly: true, semanticEvidence: true, typographyEvidence: true },
   ]) {
     await record(`tree ${JSON.stringify(opts)}`, 'getTree', opts);
   }
@@ -464,7 +466,7 @@ function withoutVersion(program: string, steps: Array<[string, unknown]>) {
   );
 }
 
-// Version 110 adds one value-free digest fact to QA captures only, a text input whose own TextInput holds nothing;
+// Version 110 adds one value-free digest fact to private QA captures only, a text input whose own TextInput and host hold nothing;
 // every public read and every other captured read is the base's.
 const QA_CAPTURE_STEP = /^(?:capture|read) (?:true|false)$/u;
 function withoutEmptyFact(steps: Array<[string, unknown]>): Array<[string, unknown]> {
@@ -478,7 +480,10 @@ function withoutEmptyFact(steps: Array<[string, unknown]>): Array<[string, unkno
 test('D: the current helpers add the emptiness fact only to QA captures of a controlled input holding nothing', async () => {
   const steps = await trace(INJECTED_HELPERS, 'privateInput', false);
   const captured = JSON.stringify(steps.filter(([label]) => QA_CAPTURE_STEP.test(label)));
-  assert.match(captured, /\\"testID\\":\\"name\\",\\"placeholder\\":\\"Name\\",\\"empty\\":true/u);
+  assert.match(
+    captured,
+    /\\"testID\\":\\"name\\",\\"placeholder\\":\\"Name\\"[^}]*\\"empty\\":true/u,
+  );
   assert.doesNotMatch(captured, /\\"testID\\":\\"password\\"[^}]*\\"empty\\"/u);
   assert.doesNotMatch(
     JSON.stringify(steps.filter(([label]) => !QA_CAPTURE_STEP.test(label))),

@@ -108,10 +108,10 @@ export function capturePrivateScreen(
   const names = new Set<string>();
   // iOS reads an empty field's placeholder as its value or, for a secure field, its label, exactly as it reads typed
   // text equal to the placeholder. Only proof the field is empty makes such a read the placeholder: the field's own
-  // React TextInput, joined by its unique testID, holding its controlled value as empty, or a secure field's native
-  // value showing nothing or the placeholder. Any other native text, such as the bullets a secure field shows for typed
-  // text, contradicts that proof. Such a read is masked like any read but names the field rather than holding private
-  // text; without proof it stays private.
+  // React TextInput holding its controlled value as empty while its native input host, bound by the same unique testID,
+  // holds no text, or a secure field's native value showing nothing or the placeholder. Any other native text, such as
+  // the bullets a secure field shows for typed text, contradicts that proof. Such a read is masked like any read but
+  // names the field rather than holding private text; without proof it stays private.
   const note = (value: string, fields: readonly Element[]): void => {
     add(value);
     const placeholder = fields.some((field) => {

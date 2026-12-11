@@ -144,8 +144,14 @@ test('native capture counts a placeholder read as no history only on proof the f
         inputHostIndices: [0],
       },
     ];
+    const hosts = {
+      hosts: [
+        { role: null, roleSource: 'none', capabilities: { fill: true }, testID: 'login_password' },
+      ],
+      complete: true,
+    };
     const shown = applyNativePrivateInputs(
-      join(nodes, digest, 'app', { native: 'complete', react: 'complete' }),
+      join(nodes, digest, 'app', { native: 'complete', react: 'complete' }, hosts),
       nodes,
     );
     assert.equal(shown.elements[0].placeholder, 'Password');

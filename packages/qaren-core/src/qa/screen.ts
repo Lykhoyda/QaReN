@@ -433,7 +433,7 @@ export interface DigestEntry {
   label?: string;
   placeholder?: string;
   value?: string | boolean;
-  // A text input whose own React TextInput holds its controlled value as empty; the value itself is never sent.
+  // A text input whose own React TextInput and native input host both hold nothing; neither value is sent.
   empty?: true;
   disabled?: boolean;
   capabilities?: { press: boolean; fill: boolean };
@@ -1049,11 +1049,13 @@ export function join(
   ).length;
   const inputHost = (d: DigestEntry): number | undefined =>
     d.inputHostIndices?.length === 1 ? d.inputHostIndices[0] : undefined;
-  // The emptiness fact describes a native field only when the node's own unique testID joins it and every React entry
-  // with that testID is a layer of one input host; a label join proves nothing. React Native's host view and a custom
-  // wrapper add their own entries for the same input: each layer that can be filled must carry the fact, and so must
-  // any other entry the node's label reaches.
+  // The emptiness fact describes a native field only when the node's own unique testID joins it, every React entry
+  // with that testID is a layer of one input host, and that host itself is the fill-capable host holding the same
+  // unique testID (and the host this node is associated with, when association ran); a label join proves nothing.
+  // React Native's host view and a custom wrapper add their own entries for the same input: each layer that can be
+  // filled must carry the fact, and so must any other entry the node's label reaches.
   const provenEmpty = (
+    nodeIndex: number,
     testID: string | undefined,
     identifier: string | undefined,
     candidates: readonly DigestEntry[],
@@ -1061,8 +1063,14 @@ export function join(
     if (testID === undefined || identifier !== testID || nativeIds.get(testID) !== 1) return false;
     const layers = digest.filter((d) => !d.hidden && d.testID === testID);
     const host = layers.length ? inputHost(layers[0]) : undefined;
+    if (host === undefined || !reactHostEvidence?.complete) return false;
+    const bound = reactHostEvidence.hosts[host];
+    const associated = associatedIndices.get(nodeIndex);
     return (
-      host !== undefined &&
+      bound?.capabilities.fill === true &&
+      bound.testID === testID &&
+      reactHostEvidence.hosts.filter((h) => h.testID === testID).length === 1 &&
+      (associated === undefined || associated === host) &&
       layers.every((d) => inputHost(d) === host) &&
       layers.some((d) => d.empty === true) &&
       layers.every(
@@ -1261,7 +1269,7 @@ export function join(
           ...(privateNativeLabel ? [label] : []),
         ].filter((value): value is string => !!value),
         nativeValue: nodeValue ?? '',
-        reactEmpty: provenEmpty(testID, n.identifier, reactCandidates),
+        reactEmpty: provenEmpty(nodeIndex, testID, n.identifier, reactCandidates),
         nativeLabelMayBeValue:
           privateNativeLabel ||
           ANDROID_KINDS.some(([suffix, kind]) => kind === 'input' && n.type?.endsWith(suffix)),
