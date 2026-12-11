@@ -56,18 +56,53 @@ const INSTALL = `function (owner) {
     error.name = 'AbortError';
     return error;
   }
-  // The app's fetch reads its options when it is called, so a held request is sent as it was then, even
-  // when the app changes or reuses the options object while it waits.
+  // A held request is sent as the app made it, even when the app changes the objects it passed while the
+  // request waits: fetch and XMLHttpRequest.send read them at the call, so the hold copies them then.
+  var INIT_FIELDS = ['method', 'headers', 'body', 'signal', 'mode', 'credentials', 'cache', 'redirect',
+    'referrer', 'referrerPolicy', 'integrity', 'keepalive', 'priority', 'duplex', 'window'];
+  function copyBody(body) {
+    if (!body || typeof body !== 'object') return body;
+    var AB = G.ArrayBuffer;
+    if (AB && body instanceof AB) return body.slice(0);
+    if (AB && AB.isView && AB.isView(body)) {
+      var bytes = body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength);
+      return new body.constructor(bytes);
+    }
+    if (G.URLSearchParams && body instanceof G.URLSearchParams) return new G.URLSearchParams(body.toString());
+    // React Native's FormData keeps its entries in _parts.
+    if (G.FormData && body instanceof G.FormData && Array.isArray(body._parts)) {
+      var form = new G.FormData();
+      for (var i = 0; i < body._parts.length; i++) form.append(body._parts[i][0], body._parts[i][1]);
+      return form;
+    }
+    return body;
+  }
+  function copyHeaders(headers) {
+    if (!headers || typeof headers !== 'object') return headers;
+    if (typeof G.Headers === 'function') { try { return new G.Headers(headers); } catch (e) {} }
+    if (Array.isArray(headers)) {
+      var pairs = [];
+      for (var i = 0; i < headers.length; i++) pairs.push(Array.isArray(headers[i]) ? headers[i].slice() : headers[i]);
+      return pairs;
+    }
+    var out = {};
+    for (var k in headers) out[k] = headers[k];
+    return out;
+  }
   function snapshot(input, init) {
     var options = init;
     if (init && typeof init === 'object') {
       options = {};
       for (var k in init) options[k] = init[k];
-      var headers = init.headers;
-      if (headers && typeof headers === 'object') {
-        if (typeof G.Headers === 'function') { try { options.headers = new G.Headers(headers); } catch (e) {} }
-        else if (Array.isArray(headers)) options.headers = headers.slice();
+      // Read by name as well: an options object may carry them as getters or other non-enumerable fields.
+      for (var i = 0; i < INIT_FIELDS.length; i++) {
+        var value = init[INIT_FIELDS[i]];
+        if (value !== undefined) options[INIT_FIELDS[i]] = value;
       }
+      options.headers = copyHeaders(options.headers);
+      options.body = copyBody(options.body);
+      if (options.headers === undefined) delete options.headers;
+      if (options.body === undefined) delete options.body;
     }
     var request = input;
     if (input && typeof input === 'object' && typeof input.clone === 'function') {
@@ -179,6 +214,8 @@ const INSTALL = `function (owner) {
       var opened = xhr.__qarenFaultOpened;
       var current = function () { return xhr.__qarenFaultOpened === opened && xhr.readyState === 1 && !xhr._aborted; };
       if (action.kind === 'delay') {
+        var held = [];
+        for (var i = 0; i < args.length; i++) held.push(i === 0 ? copyBody(args[0]) : args[i]);
         var timer;
         var gone = false;
         var entry = { release: function () { clearTimeout(timer); go(); } };
@@ -188,7 +225,7 @@ const INSTALL = `function (owner) {
           drop(entry);
           // An abort or a new open during the delay leaves nothing to send.
           if (!current()) return;
-          try { through(xhr, send, args); } catch (e) {}
+          try { through(xhr, send, held); } catch (e) {}
         };
         S.pending.push(entry);
         timer = setTimeout(go, action.ms);
