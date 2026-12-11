@@ -7,6 +7,14 @@ description: "Set up QaReN in this app: install the qaren CLI onto PATH, write .
 
 Run these steps in order from the app's root directory. Each step names when to stop; when you stop, tell the user the one reason and the fix.
 
+Before step 1, and before any other command touches `.qaren`, run this check. It prints what each path is, never where a link leads, and stops at the first symbolic link, so nothing is looked up through one:
+
+```sh
+for p in .qaren .qaren/plans; do if [ -L "$p" ]; then echo "$p: symbolic link"; break; elif [ -d "$p" ]; then echo "$p: directory"; elif [ -f "$p" ]; then echo "$p: regular file"; elif [ -e "$p" ]; then echo "$p: other"; else echo "$p: missing"; fi; done
+```
+
+`directory` and `missing` are fine. For anything else, stop and tell the user which of the two paths it is and what it is instead, such as a symbolic link or a file. Never look up or print where a link leads: run no `ls -l`, `readlink` or other command that shows it. Setup writes inside these folders, and a link there can send what it writes outside the app.
+
 QaReN 2.0 needs an Apple silicon Mac with Xcode, Node 24 or newer, pnpm, and an Expo app that uses `expo-dev-client`. This setup prepares an iOS simulator; for Android (a booted emulator or one USB-connected phone), see the CLI README's [Check a plan](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#check-a-plan).
 
 ## 1. CLI
@@ -116,7 +124,7 @@ Once `<dir>/exit` exists, read `<dir>/receipt.json`; if it is empty, report the 
 
 ## 7. Sign-in (optional)
 
-If the launch path read in step 5 has no auth gate, setup is complete; use `using-qaren` for a feature plan. Otherwise offer to save a reusable sign-in block. Start it on the sign-in screen; put any sign-out steps in their own block above it. Use visible labels when the app has no testIDs. Write a `### Sign in` block using names only:
+If the launch path read in step 5 has no auth gate, continue to step 8. Otherwise offer to save a reusable sign-in block; if the user declines, continue to step 8. Start it on the sign-in screen; put any sign-out steps in their own block above it. Use visible labels when the app has no testIDs. Write a `### Sign in` block using names only:
 
 ```markdown
 ### Sign in
@@ -131,4 +139,8 @@ For input echoes and optional echo declarations, follow the [runtime-input hash 
 
 Run this plan once using step 6's run-and-wait procedure. Read the receipt's `hints` and stderr: when `LOGIN_BLOCK_CANDIDATE` names a likely login block and prints `loginBlock` and `loginMarker`, ask the user to confirm that block signs in, then show those lines and paste them into `.qaren/config.yaml` only with the user's consent, as in step 3. When `LOGIN_MARKER_MISMATCH` appears, confirm with the user that the configured marker is visible only on the sign-in screen, or switch to the printed first selector. When `LOGIN_BLOCK_NO_INPUTS` appears, re-save the block as it says. When `LOGIN_BLOCK_RUN_ONLY` appears, the block exists only in that PR run's evidence: save it with `qaren check` in the main copy before configuring login. If `LOGIN_BLOCK_SIGNS_OUT` appears, split out the sign-out steps and re-save the sign-in block before configuring it. Follow `CORPUS_NOT_SHARED` when working in a linked worktree. If no block was saved, read `blocks_not_saved` and resolve its reason; do not invent a marker or login configuration.
 
-Confirm `<qaren path> doctor` reports the saved login for the selected platform. Every later run needs the configured login block's `QAREN_INPUT_<NAME>` variables. The [worked example](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#reusable-sign-in-example) covers setup, replay and worktrees. QaReN is now set up; use `using-qaren` for a feature plan.
+Confirm `<qaren path> doctor` reports the saved login for the selected platform. Every later run needs the configured login block's `QAREN_INPUT_<NAME>` variables. The [worked example](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#reusable-sign-in-example) covers setup, replay and worktrees. Continue to step 8.
+
+## 8. Project profile (optional)
+
+Reach this step only after step 6's smoke check passed and step 7 ended or did not apply. This is setup's last question and it is asked alone. While another question still waits for the user's answer, such as a sign-in block, a media policy or a cleanup, ask only that one and say nothing about the profile; return here once it is answered and its work is done. Then, if `.qaren/QA.md` is absent, offer once to draft a project QA profile with the `discover` skill: it reads the app's source and shows a draft before it writes or runs anything. On yes, run the `discover` skill with the qaren path from step 1. On no, or when the file exists, do not raise it again. QaReN is now set up either way; use `using-qaren` for a feature plan.

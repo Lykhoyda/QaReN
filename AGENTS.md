@@ -23,7 +23,7 @@ The package cut, literal `qaren check`, Jev seam, Phase 4 blocks, and PR run/pub
 - `packages/qaren-plugin/`: the one host package. Claude, Cursor and Codex
   manifests (`.claude-plugin/`, `.cursor-plugin/`, `.codex-plugin/`), a
   SessionStart-only `hooks/hooks.json`, and `skills/`. `setup` (`/qaren:setup`),
-  `using-qaren` and `feedback` are written for the 2.0 CLI. Its `package.json`
+  `using-qaren`, `feedback` and `discover` are written for the 2.0 CLI. Its `package.json`
   is the version source for changesets and `qaren` is the only released package.
 - `packages/qaren-ios-runner/` (package `qaren-ios-runner`) and
   `packages/qaren-android-runner/` (package `qaren-android-runner`): native
@@ -152,7 +152,7 @@ corepack yarn workspace qaren-core test:contract
 node scripts/test-tmp-guard.mts -- cargo test --manifest-path packages/qaren-cli/Cargo.toml --locked
 bash scripts/check-public-runner-assets.sh
 for t in scripts/test/*.test.sh; do bash "$t"; done
-node --test scripts/test/check-document-ownership.test.ts scripts/test/assert-qaren-check.test.ts scripts/test/gate-qaren-check.test.ts scripts/test/native-ios-command.test.ts scripts/test/test-tmp-guard.test.ts
+node --test scripts/test/check-document-ownership.test.ts scripts/test/assert-qaren-check.test.ts scripts/test/gate-qaren-check.test.ts scripts/test/native-ios-command.test.ts scripts/test/test-tmp-guard.test.ts scripts/test/plugin-skills.test.ts
 corepack yarn build:docs
 ```
 

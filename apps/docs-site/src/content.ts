@@ -6,6 +6,7 @@ type Loader = () => Promise<{ default: MDXContent }>;
 export const content: Record<string, Loader> = {
   'getting-started.mdx': () => import('./content/docs/getting-started.mdx'),
   'plugin.mdx': () => import('./content/docs/plugin.mdx'),
+  'profile.mdx': () => import('./content/docs/profile.mdx'),
   'pull-requests.mdx': () => import('./content/docs/pull-requests.mdx'),
   'plans.mdx': () => import('./content/docs/plans.mdx'),
   'jev.mdx': () => import('./content/docs/jev.mdx'),
