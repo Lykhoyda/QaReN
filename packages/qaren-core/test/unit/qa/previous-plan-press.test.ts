@@ -248,6 +248,40 @@ test('a protected decline label matching a private value stays masked in the pla
   assert.ok(!JSON.stringify(result.failure).includes('Skip'));
 });
 
+test('a continued check names the decline control by role in its plan suggestions', async () => {
+  const continued = <T extends { deps: WalkerDeps }>(f: T): T => {
+    f.deps.privacy = new ObservedPrivacy();
+    f.deps.privacy.inheritHistory();
+    return f;
+  };
+  const opened = continued(
+    app(opener(), { '@open': () => screen([close('Skip'), element('@accept', 'Allow')]) }),
+  );
+  const first = await run('1. Tap "Open"\n2. Wait for "Ready" to appear', opened);
+  assert.equal(first.verdict, 'FAIL');
+  assert.equal(first.failure?.suggestion, 'Add a step after line 1 that taps the decline control.');
+  const returned = continued(
+    app(opener(), {
+      '@open': () => permission(),
+      '@decline': () => screen([element('@again', 'Again')]),
+      '@again': () => permission(),
+    }),
+  );
+  const repeated = await run(
+    '1. Tap "Open"\n2. Tap "Again"\n3. Wait for "Ready" to appear',
+    returned,
+  );
+  assert.equal(repeated.verdict, 'FAIL');
+  assert.match(repeated.failure?.seen ?? '', /asked again after recovery declined/);
+  assert.equal(
+    repeated.failure?.suggestion,
+    'Add a step after line 2 that taps the decline control.',
+  );
+  for (const label of ['Skip', 'Not now'])
+    for (const result of [first, repeated])
+      assert.ok(!(result.failure?.suggestion ?? '').includes(label), label);
+});
+
 test('a consent or opt-in already present at planned press readback stays protected', async () => {
   for (const accept of ['Allow all', 'Accept all', 'Enable all notifications', 'Allow']) {
     const consent = () => screen([close('Skip'), element('@accept', accept)]);
