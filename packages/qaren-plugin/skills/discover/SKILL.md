@@ -11,7 +11,7 @@ Run these steps in order from the app's root directory. Until the user approves 
 
 ## 1. Before you read
 
-- **Real files only.** The profile is `.qaren/QA.md`, a playbook is a file directly in `.qaren/playbooks/`, and step 2 reads `.qaren/config.yaml`. Before anything else in this step, and before any other command touches `.qaren`, run the check below; before you open or write a playbook, run it again with that playbook's path added at the end, between single quotes and with every `'` in it written as `'\''`. A playbook's name comes from the profile's text or from the user, and outside single quotes a shell runs or expands characters in it such as `$(…)`, a backquote, `;` or `*`: write a playbook's path that way in every command that takes it. The check prints what each path is, never where a link leads, and stops at the first symbolic link, so nothing is looked up through one. `.qaren` and `.qaren/playbooks` must be directories, and `.qaren/config.yaml`, `.qaren/QA.md` and each playbook regular files; `missing` is fine. A symbolic link can lead outside the app, and a directory or another kind of file where a file belongs sends a read or a copy somewhere else. If a path is anything else, stop: read and write nothing through it, do not start `setup`, tell the user which path it is, and continue only once they have replaced it with a real file or folder. Never look up or print where a link leads: run no `ls -l`, `readlink` or other command that shows it.
+- **Real files only.** The profile is `.qaren/QA.md`, a playbook is a file directly in `.qaren/playbooks/`, and step 2 reads `.qaren/config.yaml`. Before anything else in this step, and before any other command touches `.qaren`, run the check below; before you open or write a playbook, run it again with that playbook's path added at the end, between single quotes and with every `'` in it written as `'\''`. A playbook's name comes from the profile's text or from the user, and outside single quotes a shell runs or expands characters in it such as `$(…)`, a backquote, `;` or `*`: write a playbook's path that way in every command that takes it, and step 3 says the same for the drafts. The check prints what each path is, never where a link leads, and stops at the first symbolic link, so nothing is looked up through one. `.qaren` and `.qaren/playbooks` must be directories, and `.qaren/config.yaml`, `.qaren/QA.md` and each playbook regular files; `missing` is fine. A symbolic link can lead outside the app, and a directory or another kind of file where a file belongs sends a read or a copy somewhere else. If a path is anything else, stop: read and write nothing through it, do not start `setup`, tell the user which path it is, and continue only once they have replaced it with a real file or folder. Never look up or print where a link leads: run no `ls -l`, `readlink` or other command that shows it.
 
   ```sh
   for p in .qaren .qaren/config.yaml .qaren/QA.md .qaren/playbooks; do if [ -L "$p" ]; then echo "$p: symbolic link"; break; elif [ -d "$p" ]; then echo "$p: directory"; elif [ -f "$p" ]; then echo "$p: regular file"; elif [ -e "$p" ]; then echo "$p: other"; else echo "$p: missing"; fi; done
@@ -46,6 +46,8 @@ Create a folder and note the path it prints as `<dir>`:
 ```sh
 mktemp -d "${TMPDIR:-/tmp}/qaren-discover.XXXXXX"
 ```
+
+`<dir>` sits under the temporary folder, and a draft's file name comes from a journey or from a procedure the user named: either can hold a space or another character a shell splits, runs or expands. In every command that takes `<dir>`, a path under it or a tour's output folder from step 6, write the whole path between single quotes, with every `'` in it written as `'\''`, as **Real files only** in step 1 says for a playbook's path. A bare path can split in two, and a copy, a run or a removal then goes to another path.
 
 Write the drafts there, never in the app:
 
@@ -130,11 +132,11 @@ Show every draft file in full in your reply, not only its path. Then say:
 
 Ask the user to reply with changes or with yes, and say they can name a recurring QA procedure, such as release QA, to record as a playbook.
 
-Write nothing in the app until the user says yes to the exact draft you last showed. A reply that asks for changes or names a procedure is not that yes, even when it also says yes: update the drafts, show each changed file in full again, and wait. If they decline, remove `<dir>` and stop.
+Write nothing in the app until the user says yes to the exact draft you last showed. A reply that asks for changes or names a procedure is not that yes, even when it also says yes: update the drafts, show each changed file in full again, and wait. If they decline, remove the folder with `rm -rf -- '<dir>'` and stop.
 
 ## 5. Write after yes
 
-Run the check under **Real files only** in step 1 again, with each playbook destination added at the end the way that step says; if a path fails it, write none of the files and tell the user which path it is. Then copy `<dir>/QA.md` to `.qaren/QA.md` and each playbook to `.qaren/playbooks/`. For a file that already exists, apply only the approved changes. Write nothing else in the app: never a file under `.qaren/plans/` or `.qaren/actions/`, and never `git add`, a commit or a `.gitignore` change. Tell the user once that these files describe the app's screens and are theirs to commit with the app or to ignore.
+Run the check under **Real files only** in step 1 again, with each playbook destination added at the end the way that step says; if a path fails it, write none of the files and tell the user which path it is. Then copy `<dir>/QA.md` to `.qaren/QA.md` and each playbook to `.qaren/playbooks/`, with each path written as steps 1 and 3 say. For a file that already exists, apply only the approved changes. Write nothing else in the app: never a file under `.qaren/plans/` or `.qaren/actions/`, and never `git add`, a commit or a `.gitignore` change. Tell the user once that these files describe the app's screens and are theirs to commit with the app or to ignore.
 
 ## 6. Tours (optional)
 
@@ -143,11 +145,17 @@ A yes to the draft is not a yes to a run. Ask whether to run the approved tours 
 1. Tell the user which `QAREN_INPUT_<NAME>` variables the tours need, and ask which screen the app opens on now on the device the tours will use, unless a check earlier in this conversation showed it; an app that has never run on that device opens on its first gate. Wait until they say the variables are exported. Never ask for a variable's value.
 2. Order the runs by that screen. When it is a one-time gate, run the tour that walks it first: its press saves the gate as done, so the app then opens where the other tours start. When the app is already past the one-time gates, do not run that tour: say so, and say that repeating it needs `--fresh-install`, which removes the app and its data. Pass that flag only for that tour, and only when the user then asks for it.
 3. Do the write check `using-qaren` requires before any run. A press that passes a blocking screen is a write to authorise there.
-4. Run the tours one at a time, each only after the one before it has ended: `qaren check --plan-file <dir>/tours/<file> --json` with the device flags from `setup` step 4. Start and poll each run as `setup` step 6 starts and polls its check, and give each tour a new output folder made with that step's `mktemp` command: never put a run's `receipt.json`, `progress.log` or `exit` in `<dir>`, where a file left by an earlier tour would end the next poll at once. That step's "continue to step 7" and "stop" do not apply here.
+4. Run the tours one at a time, each only after the one before it has ended. Give each tour a new output folder made with `setup` step 6's `mktemp` command: never put a run's `receipt.json`, `progress.log` or `exit` in `<dir>`, where a file left by an earlier tour would end the next poll at once. Start each run with the form below of that step's start command, and poll it as that step polls its check. The start command is itself a single-quoted string, and a path written inside it would end those quotes. So the qaren path, the tour's path and the output folder go in front of `nohup`, between single quotes as step 3 says, and the string reads them from the three variables:
+
+   ```sh
+   q='<qaren path>' t='<dir>/tours/<file>' o='<output folder>' nohup sh -c '"$q" check --plan-file "$t" [device flags from setup step 4] --json > "$o/receipt.json" 2> "$o/progress.log"; echo $? > "$o/exit"' < /dev/null > /dev/null 2>&1 &
+   ```
+
+   That step's "continue to step 7" and "stop" do not apply here.
 5. Report each receipt's `result`, `run_id` and `recipe` outcome. QaReN saves a passing tour in `.qaren/plans/` itself. When `result` is not `pass`, quote `failure.code` and `failure.next_action` verbatim and follow `using-qaren`; never edit a tour to dodge a refusal.
 
 Without a yes, or with no device, say the tours were not run. The journeys in the profile keep their routes.
 
 ## 7. Clean up and report
 
-When no tour run is still going, remove `<dir>` and each tour's output folder, and nothing else. Report the files written, each tour's receipt or that it was not run, and what you did not read.
+When no tour run is still going, remove `<dir>` and each tour's output folder, each with `rm -rf -- '<path>'`, and nothing else. Report the files written, each tour's receipt or that it was not run, and what you did not read.
