@@ -68,6 +68,8 @@ const privateScreens = new WeakMap<
   {
     values: string[];
     secrets: string[];
+    // Labels masked only because a secure label may be its value, each equal to its own field's placeholder.
+    fieldNames: string[];
     subjects: PrivateSubject[];
     sensitivePixels: boolean;
     cause?: MediaLatch;
@@ -92,10 +94,27 @@ export function capturePrivateScreen(
     if (value.trim()) values.add(value.trim());
   };
   const secrets = new Set<string>();
+  const reads = new Set<string>();
+  const names = new Set<string>();
+  const read = (value: string): void => {
+    add(value);
+    if (value) reads.add(value);
+    if (value.trim()) reads.add(value.trim());
+  };
+  // The label of a field with a placeholder equal to it names the field: iOS reads an empty field's placeholder.
+  const guess = (element: Element): void => {
+    if (!element.label) return;
+    add(element.label);
+    if (element.label !== element.placeholder) read(element.label);
+    else {
+      names.add(element.label);
+      if (element.label.trim()) names.add(element.label.trim());
+    }
+  };
   const subjects: PrivateSubject[] = [];
   let unassociatedSecure = false;
   for (const fact of facts) {
-    fact.values.forEach(add);
+    fact.values.forEach(read);
     if (fact.secure) fact.values.filter(Boolean).forEach((value) => secrets.add(value));
     const uncertain =
       fact.secure || !fact.associationUnique || inputCheckSubject(fact.elements[0]) !== 'supported';
@@ -126,22 +145,22 @@ export function capturePrivateScreen(
     if (fact.secure && !fact.associationUnique) unassociatedSecure = true;
     for (const element of fact.elements) {
       if (uncertain) uncertainPrivateInputs.add(element);
-      for (const value of inputPrivacy.get(element)?.values ?? []) add(value);
-      if (element.value) add(element.value);
-      if (
-        ((fact.labelMayBeValue ?? fact.secure) || nativeLabelMayBeValue(element)) &&
-        element.label
-      )
-        add(element.label);
+      for (const value of inputPrivacy.get(element)?.values ?? []) read(value);
+      if (element.value) read(element.value);
+      if (fact.labelMayBeValue || nativeLabelMayBeValue(element)) {
+        if (element.label) read(element.label);
+      } else if (fact.secure && fact.labelMayBeValue === undefined) guess(element);
     }
   }
   if (unassociatedSecure) {
     for (const element of screen.elements) {
       if (isPossibleInput(element) || element.kind === 'other' || element.value !== undefined) {
         uncertainPrivateInputs.add(element);
-        for (const value of inputPrivacy.get(element)?.values ?? []) add(value);
-        if (element.value) add(element.value);
-        if (element.label) add(element.label);
+        for (const value of inputPrivacy.get(element)?.values ?? []) read(value);
+        if (element.value) read(element.value);
+        if (nativeLabelMayBeValue(element)) {
+          if (element.label) read(element.label);
+        } else guess(element);
       }
     }
   }
@@ -175,6 +194,7 @@ export function capturePrivateScreen(
   privateScreens.set(screen, {
     values: [...values],
     secrets: [...secrets],
+    fieldNames: [...names].filter((name) => !reads.has(name)),
     subjects,
     sensitivePixels,
     cause,
@@ -784,6 +804,8 @@ export class ObservedPrivacy {
   private readonly concealed = new Set<string>();
   private readonly protectedConcealed = new Set<string>();
   private readonly secret = new Set<string>();
+  private readonly fieldNames = new Set<string>();
+  private readonly reads = new Set<string>();
   private readonly preclassified: string[] = [];
   private readonly filledValues = new Set<string>();
   private readonly provenCodes = new Set<string>();
@@ -813,7 +835,12 @@ export class ObservedPrivacy {
   // A continued check cannot mask what it never learned, so every screen counts as private for media and text.
   inheritHistory(): void {
     this.inherited = true;
-    this.mark({ reason: 'continued-private' }, true);
+    // Runtime inputs are classified before the session opens; the inherited history covers more, so it names the cause.
+    const latch: MediaLatch = { reason: 'continued-private' };
+    if (this.firstLatch?.reason === 'runtime-input') this.firstLatch = latch;
+    if (this.windowLatch?.reason === 'runtime-input') this.windowLatch = latch;
+    if (this.latestLatch?.reason === 'runtime-input') this.latestLatch = latch;
+    this.mark(latch, true);
   }
 
   get inheritedHistory(): boolean {
@@ -822,17 +849,21 @@ export class ObservedPrivacy {
 
   // Value-free: whether a check continuing from this one could meet private text it cannot mask. Runtime input
   // values are excluded because the CLI carries those to the next check itself. iOS reports a secure field's value
-  // as bullets, which hold no private text, so a sign-in that typed only runtime inputs records no history.
+  // as bullets, which hold no private text, so a sign-in that typed only runtime inputs records no history. A secure
+  // field's label is masked as a possible value, but one equal to its own placeholder, and read as nothing else,
+  // names the field.
   get learnedPrivate(): boolean {
     const own = (values: Iterable<string>): boolean =>
       [...values].some(
         (value) => value && !this.inputValues.has(value) && !/^[\s•●]+$/u.test(value),
       );
+    const read = (values: Iterable<string>): boolean =>
+      own([...values].filter((value) => !this.fieldNames.has(value) || this.reads.has(value)));
     return (
       this.inherited ||
-      own(this.secret) ||
-      own(this.observed) ||
-      own(this.concealed) ||
+      read(this.secret) ||
+      read(this.observed) ||
+      read(this.concealed) ||
       own(this.provenCodes) ||
       own(this.filledValues) ||
       own(this.typed) ||
@@ -885,6 +916,10 @@ export class ObservedPrivacy {
     for (const value of privateScreens.get(screen)?.secrets ?? []) this.secret.add(value);
     for (const value of inputValues(screen)) this.observed.add(value);
     for (const value of inputValues(screen, true)) this.concealed.add(value);
+    const names = privateScreens.get(screen)?.fieldNames ?? [];
+    names.forEach((name) => this.fieldNames.add(name));
+    for (const value of [...(privateScreens.get(screen)?.secrets ?? []), ...inputValues(screen)])
+      if (!names.includes(value)) this.reads.add(value);
     if (this.filled) {
       const rows = codeBoxRows(screen, [
         ...this.filledValues,
@@ -913,7 +948,10 @@ export class ObservedPrivacy {
       if (element.secure) {
         for (const value of inputPrivacy.get(element)?.values ?? []) this.secret.add(value);
         if (element.value) this.secret.add(element.value);
-        if (nativeLabelMayBeValue(element) && element.label) this.secret.add(element.label);
+        if (nativeLabelMayBeValue(element) && element.label) {
+          this.secret.add(element.label);
+          this.reads.add(element.label);
+        }
       }
     const text = [
       ...screen.visibleText,
@@ -1091,8 +1129,9 @@ export class ObservedPrivacy {
     return modelMask(values, source, this.privateSet(), this.codeElements);
   }
 
+  // A continued check inherits no values, so any identifier may hold private text the earlier check learned.
   redactIdentifier(text: string): string {
-    return matchPrivate(text, this.privateSet(), 'identifier').text;
+    return this.inherited ? MASK : matchPrivate(text, this.privateSet(), 'identifier').text;
   }
 
   redactElementLabel(element: Element): string {

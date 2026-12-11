@@ -2,7 +2,14 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parsePlan } from '../../../dist/qa/plan.js';
 import { RunInputs, withInputs } from '../../../dist/qa/inputs.js';
-import { CONTINUED_SCREEN_TEXT_WITHHELD, ObservedPrivacy } from '../../../dist/qa/privacy.js';
+import {
+  CONTINUED_SCREEN_TEXT_WITHHELD,
+  MASK,
+  ObservedPrivacy,
+  capturePrivateScreen,
+  mentionsPrivateValue,
+} from '../../../dist/qa/privacy.js';
+import { screenNow, targetMissDiagnostic } from '../../../dist/qa/target-miss.js';
 import { withheldJudge } from '../../../dist/qa/questions.js';
 import { runPlan } from '../../../dist/qa/walker.js';
 import { parsePrivateRequest } from '../../../dist/qa/wire.js';
@@ -107,6 +114,64 @@ test('the walk reports private history for text it saw or typed, never for runti
   assert.equal(exposed.privateHistory, true, 'a secure field that reports its real value');
 });
 
+test('a secure label masked as a possible value marks history unless it equals its own placeholder', () => {
+  const learned = (label: string, placeholder: string, extra: { value?: string } = {}) => {
+    const password = element('@password', label, { kind: 'input', secure: true, placeholder });
+    const other = element('@nickname', 'Nickname', { kind: 'input', ...extra });
+    const shown = screen([password, other, element('@done', 'Done', { kind: 'text' })]);
+    capturePrivateScreen(shown, [
+      { values: [], secure: true, elements: [password], associationUnique: true },
+      ...(extra.value
+        ? [{ values: [extra.value], secure: false, elements: [other], associationUnique: true }]
+        : []),
+    ]);
+    const privacy = new ObservedPrivacy();
+    privacy.observe(shown);
+    assert.equal(mentionsPrivateValue(shown, label), true, 'the label is still masked');
+    return privacy.learnedPrivate;
+  };
+  assert.equal(learned('Password', 'Password'), false, 'an empty field reads as its placeholder');
+  assert.equal(learned('Password', 'Enter your password'), true, 'a label unlike the placeholder');
+  assert.equal(
+    learned('Password', 'Password', { value: 'Password' }),
+    true,
+    'the same text read as another field value',
+  );
+});
+
+test('a continued check masks every control identifier in its failure screen', () => {
+  const shown = screen([
+    element('@account', 'Account', { testID: LEARNED }),
+    element('@done', 'Done', { testID: 'done_button' }),
+  ]);
+  const target = { phrase: 'Account', quoted: 'Account', exact: 'text' as const };
+  const fresh = new ObservedPrivacy();
+  fresh.observe(shown);
+  assert.deepEqual(
+    screenNow(shown, target, 0, false, fresh, 'press').controls.map((control) => control.id),
+    [LEARNED, 'done_button'],
+    'a fresh check knows no private identifier',
+  );
+  const privacy = new ObservedPrivacy();
+  privacy.inheritHistory();
+  privacy.observe(shown);
+  const now = screenNow(shown, target, 0, false, privacy, 'press');
+  assert.deepEqual(
+    now.controls.map((control) => control.id),
+    [MASK, MASK],
+  );
+  const miss = targetMissDiagnostic(
+    { phrase: 'account', quoted: 'account', exact: 'id' as const },
+    shown,
+    1,
+    false,
+    privacy,
+    'press',
+  );
+  assert.ok(miss.candidates.length > 0, JSON.stringify(miss));
+  assert.ok(!JSON.stringify([now, miss]).includes(LEARNED), JSON.stringify([now, miss]));
+});
+
 test('an inherited history withholds media and screen text on every screen and keeps the flag', () => {
   const privacy = new ObservedPrivacy();
   assert.equal(privacy.learnedPrivate, false);
@@ -121,6 +186,23 @@ test('an inherited history withholds media and screen text on every screen and k
     assert.deepEqual(privacy.screenText(shown), [CONTINUED_SCREEN_TEXT_WITHHELD]);
   }
   assert.equal(privacy.learnedPrivate, true, 'a check continuing from this one inherits it');
+});
+
+test('inherited history names the withholding even after runtime inputs marked it first', () => {
+  const privacy = new ObservedPrivacy();
+  privacy.classifyInputs([EMAIL]);
+  assert.equal(privacy.latched()?.reason, 'runtime-input');
+  privacy.inheritHistory();
+  privacy.observe(doneScreen());
+  privacy.startWindow();
+  for (const latch of [
+    privacy.latched(),
+    privacy.windowLatched(),
+    privacy.screenshotLatch('strict'),
+    privacy.screenshotLatch('non-strict'),
+    privacy.secretWindowLatched(),
+  ])
+    assert.equal(latch?.reason, 'continued-private');
 });
 
 test('a continued walk with private history asks Jev nothing and refuses a phrase step', async () => {
