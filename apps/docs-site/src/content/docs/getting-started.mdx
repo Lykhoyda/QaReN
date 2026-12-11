@@ -98,6 +98,9 @@ Follow [release and source builds side by side](https://github.com/Lykhoyda/QaRe
 
 Setup runs six steps from the app's root directory. When a step stops, it gives the one
 reason and the fix.
+Before the first step it checks that `.qaren` and `.qaren/plans`, when they exist, are real
+directories. When one is a symbolic link, setup stops and names the path, because it
+would otherwise write the config and the smoke plan outside your app.
 
 1. **CLI.** It verifies or installs the plugin's matching `qaren` runtime; follow the
    [installation contract](https://github.com/Lykhoyda/QaReN/blob/main/packages/qaren-cli/README.md#plugin-runtime-installation)

@@ -11,10 +11,10 @@ Run these steps in order from the app's root directory. Until the user approves 
 
 ## 1. Before you read
 
+- **Real files only.** The profile is `.qaren/QA.md` and a playbook is a file directly in `.qaren/playbooks/`. Before anything else in this step, check these paths with `ls -ld`, and check each playbook file before you open or write it: `.qaren` and `.qaren/playbooks` must be directories, and `.qaren/QA.md` and each playbook regular files; a path that does not exist yet is fine. A symbolic link can lead outside the app, and a directory or another kind of file where a file belongs sends a read or a copy somewhere else. If a path is anything else, stop: read and write nothing through it, do not start `setup`, tell the user which path it is, never where it leads, and continue only once they have replaced it with a real file or folder.
 - **The qaren command.** Use the qaren path the `setup` skill resolved earlier in this conversation. Otherwise use the path `command -v qaren` prints. If neither exists, follow `setup` step 1 only, which resolves or installs the CLI, and return here. Use that one path for every `qaren` command below.
 - If `.qaren/config.yaml` is missing, run the `setup` skill instead of this one; it offers this skill when it ends. When setup sent you here, never go back to it.
-- **Real files only.** The profile is `.qaren/QA.md` and a playbook is a file directly in `.qaren/playbooks/`. Never read or write either through a symbolic link, which can lead outside the app: check `.qaren`, `.qaren/QA.md` and `.qaren/playbooks` with `ls -ld`, and each playbook file before you open or write it; a path that does not exist yet is fine. If one is a link, stop: tell the user which path it is, and continue only once they have replaced it with a real file or folder.
-- If `.qaren/QA.md` exists, read it and the playbooks it links, and open no other file it links; name each link you left unopened in step 4. This run then proposes changes to them: keep every line the user has, Lessons included, unless the user approves changing it.
+- If `.qaren/QA.md` exists, read it and the playbooks it links, and open no other file it links; in step 4 say which section and line holds each link you left unopened, without repeating its text or its target. This run then proposes changes to them: keep every line the user has, Lessons included, unless the user approves changing it.
 
 ## 2. Read the app
 
@@ -129,7 +129,7 @@ Write nothing in the app until the user says yes to the exact draft you last sho
 
 ## 5. Write after yes
 
-Check each destination again as **Real files only** in step 1 says; if one is a link, write none of the files and tell the user which path it is. Then copy `<dir>/QA.md` to `.qaren/QA.md` and each playbook to `.qaren/playbooks/`. For a file that already exists, apply only the approved changes. Write nothing else in the app: never a file under `.qaren/plans/` or `.qaren/actions/`, and never `git add`, a commit or a `.gitignore` change. Tell the user once that these files describe the app's screens and are theirs to commit with the app or to ignore.
+Check each destination again as **Real files only** in step 1 says; if one fails that check, write none of the files and tell the user which path it is. Then copy `<dir>/QA.md` to `.qaren/QA.md` and each playbook to `.qaren/playbooks/`. For a file that already exists, apply only the approved changes. Write nothing else in the app: never a file under `.qaren/plans/` or `.qaren/actions/`, and never `git add`, a commit or a `.gitignore` change. Tell the user once that these files describe the app's screens and are theirs to commit with the app or to ignore.
 
 ## 6. Tours (optional)
 
