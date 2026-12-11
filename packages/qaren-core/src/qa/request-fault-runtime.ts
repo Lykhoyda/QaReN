@@ -248,10 +248,13 @@ const INSTALL = `function (owner) {
       (!withResponse || (typeof xhr.__didReceiveResponse === 'function' && typeof xhr.__didReceiveData === 'function'));
   }
   // Expo marks the fetch it installs as global, when the global is first read, as it marks its other
-  // built-ins. A wrapper the app put in its place carries no mark, so Expo's installed fetch is found in
-  // Metro's development module registry instead: its exported fetch carries the mark only once Expo
-  // installed it as global, not when the app imports it for its own calls. Without that, a fetch is React
-  // Native's, as when the app opts out of Expo's fetch.
+  // built-ins. The mark says what Expo installed, never what a later wrapper in its place forwards to or how
+  // that wrapper answers a call. React Native's own fetch carries whatwg-fetch's polyfill flag, so it stays
+  // React Native's even after Expo marked its own and the app put React Native's back. A fetch with neither
+  // is taken to forward to Expo's installed fetch when Metro's development module registry holds Expo's
+  // fetch module with its exported fetch marked: Expo marks it only once it installed it as global, not when
+  // the app imports it for its own calls. Otherwise it is React Native's, as when the app opts out of Expo's
+  // fetch. The answer is Expo's fetch itself, or null.
   var EXPO_MARK = typeof Symbol === 'function' ? Symbol['for']('expo.builtin') : null;
   var EXPO_FETCH_MODULE = 'expo/src/winter/fetch/fetch.';
   function isExpoFetchModule(name) {
@@ -259,21 +262,23 @@ const INSTALL = `function (owner) {
     var rest = at < 0 ? '' : name.slice(at + EXPO_FETCH_MODULE.length);
     return (rest === 'ts' || rest === 'js') && (at === 0 || name.charAt(at - 1) === '/');
   }
-  function isExpoFetch(fetch) {
-    if (!EXPO_MARK) return false;
-    try { if (fetch[EXPO_MARK] === true) return true; } catch (e) {}
+  function expoFetchOf(fetch) {
+    if (!EXPO_MARK) return null;
+    try { if (fetch[EXPO_MARK] === true) return fetch; } catch (e) {}
+    try { if (fetch.polyfill === true) return null; } catch (e) {}
     try {
       var modules = G.__r && typeof G.__r.getModules === 'function' ? G.__r.getModules() : null;
-      var found = false;
+      var found = null;
       if (modules && typeof modules.forEach === 'function') {
         modules.forEach(function (mod) {
           if (found || !mod || !mod.isInitialized || !isExpoFetchModule(String(mod.verboseName || ''))) return;
           var exported = mod.publicModule && mod.publicModule.exports;
-          found = !!exported && typeof exported.fetch === 'function' && exported.fetch[EXPO_MARK] === true;
+          var candidate = exported ? exported.fetch : null;
+          if (typeof candidate === 'function' && candidate[EXPO_MARK] === true) found = candidate;
         });
       }
       return found;
-    } catch (e) { return false; }
+    } catch (e) { return null; }
   }
   function wrapFetch() {
     var inner = G.fetch;
@@ -281,8 +286,11 @@ const INSTALL = `function (owner) {
     // Expo's fetch never makes a Request, so it may send the same Request again however often it is given; it
     // reads a call's body before its signal, and ends an aborted call with its own error. React Native's own
     // fetch makes a Request at every call and uses up a Request given to it. An app's own wrapper around fetch,
-    // such as a mock or a monitoring hook, forwards to whichever fetch was global when it was made.
-    var expo = isExpoFetch(inner);
+    // such as a mock or a monitoring hook, forwards to whichever fetch was global when it was made, and may
+    // answer a call itself: it gets every call it is passed exactly as the app made it, and never one of ours.
+    var expoFetch = expoFetchOf(inner);
+    var expo = !!expoFetch;
+    var own = expo && expoFetch === inner;
     var wrapper = function (input, init) {
       var self = this;
       var args = arguments;
@@ -292,7 +300,8 @@ const INSTALL = `function (owner) {
       // goes on to the app's fetch exactly as the app made it. Expo's fetch: the match resolves the whole
       // request once, as Expo's fetch would, and every path sends those values, so a getter that answers
       // differently on a second read cannot change what is matched or sent. A getter that throws there is
-      // Expo's own rejection.
+      // Expo's own rejection. An app's wrapper in front of Expo's fetch is matched the same way, but is passed
+      // the app's own call.
       var url = '';
       var method = 'GET';
       var signal = null;
@@ -312,10 +321,10 @@ const INSTALL = `function (owner) {
           signal = read.signal || (target && target.signal) || null;
         }
       } catch (e) {
-        if (expo) return new Promise(function (resolve, reject) { reject(e); });
+        if (own) return new Promise(function (resolve, reject) { reject(e); });
         return through(self, inner, args);
       }
-      var unshaped = expo ? [resolved.url, resolved.options] : args;
+      var unshaped = own ? [resolved.url, resolved.options] : args;
       if (signal && (typeof signal.addEventListener !== 'function' || typeof signal.removeEventListener !== 'function')) signal = null;
       // An aborted request ends as the app's own fetch ends it, not as a shaped failure.
       if (signal && signal.aborted) return through(self, inner, unshaped);
@@ -331,17 +340,18 @@ const INSTALL = `function (owner) {
       }
       var held = args;
       if (action.kind === 'delay') {
-        if (expo) held = expoHeld(resolved);
-        else {
+        if (own) held = expoHeld(resolved);
+        else if (!expo) {
           var options = heldOptions(init, read);
           held = [heldRequest(input, options), options];
         }
       }
-      // An aborted call ends with the app's fetch's own error, and sends nothing: React Native's rejects it
-      // with an AbortError, and Expo's, given only a signal that has aborted, with its own error.
+      // An aborted call ends with the fetch's own error, and sends nothing: React Native's rejects it with an
+      // AbortError, and Expo's, given only a signal that has aborted, with its own error. That call goes to
+      // Expo's fetch itself, never to an app's wrapper, which may answer it without checking the signal.
       function endAborted() {
         var ended = expo ? abortedSignal() : null;
-        if (ended) return through(self, inner, [resolved.url, { signal: ended }]);
+        if (ended) return through(self, expoFetch, [resolved.url, { signal: ended }]);
         return new Promise(function (resolve, reject) { reject(abortError()); });
       }
       // Making or copying the request runs app code, such as a getter on the options, that can abort it.

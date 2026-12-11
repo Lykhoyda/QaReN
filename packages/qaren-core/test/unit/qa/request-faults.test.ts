@@ -948,6 +948,108 @@ test('an app’s own wrapper is taken as React Native’s when Expo’s fetch wa
   );
 });
 
+// An app's own mock in front of Expo's installed fetch, as an app's test build has: it answers the like
+// route itself from the options it is given, a Request alone being a GET there, and ignores the signal.
+function mockedApp() {
+  const app = wrappedFetch('__expoFetch', '__expoFetch');
+  app.run(`globalThis.__likes = 0;
+    globalThis.__mockCalls = 0;
+    globalThis.fetch = function (input, init) {
+      __mockCalls++;
+      var url = typeof input === 'string' ? input : input.url;
+      if (url.slice(-5) !== '/like') return __expoFetch(input, init);
+      if (((init && init.method) || 'GET') !== 'POST') return Promise.resolve(new Response('{}', { status: 404 }));
+      __likes++;
+      return Promise.resolve(new Response('{}', { status: 200 }));
+    };`);
+  return app;
+}
+
+test('an app’s own mock in front of Expo’s fetch answers each call it is passed as the app made it', async () => {
+  const like = `fetch(new Request('https://api.example/feed/1/like', { method: 'POST', body: 'like' }))`;
+  const abortedLike = `(function () {
+    var controller = new AbortController();
+    controller.abort();
+    return fetch(new Request('https://api.example/feed/1/like', { method: 'POST', body: 'like', signal: controller.signal }));
+  })()`;
+  const cases = [
+    {
+      call: like,
+      fault: { scope: 'next', match: '/other', action: { kind: 'status', status: 503 } },
+    },
+    {
+      call: like,
+      fault: { scope: 'next', method: 'POST', match: '/like', action: { kind: 'delay', ms: 1 } },
+    },
+    {
+      call: abortedLike,
+      fault: {
+        scope: 'next',
+        method: 'POST',
+        match: '/like',
+        action: { kind: 'status', status: 503 },
+      },
+    },
+  ] as const;
+  for (const { call, fault } of cases) {
+    const plain = mockedApp();
+    const stock = [await settled(plain.run(call) as Promise<unknown>), plain.run('__likes')];
+    assert.deepEqual(stock, ['status 404', 0]);
+    const app = mockedApp();
+    arm(app, rule('a:1', fault));
+    const outcome = await settled(app.run(call) as Promise<unknown>);
+    assert.deepEqual([outcome, app.run('__likes')], stock, `${fault.match} ${fault.action.kind}`);
+  }
+});
+
+test('a call to an app’s own mock in front of Expo’s fetch, aborted while shaped, ends with Expo’s error and never reaches the mock', async () => {
+  for (const action of EXPO_ABORT_RULES) {
+    const app = mockedApp();
+    arm(app, rule('a:1', { scope: 'next', method: 'POST', match: '/like', action }));
+    const call = app.run(`(function () {
+      var controller = new AbortController();
+      var call = fetch('https://api.example/feed/1/like', { method: 'POST', body: 'like', signal: controller.signal });
+      controller.abort();
+      return call;
+    })()`) as Promise<unknown>;
+    assert.equal(
+      await settled(call),
+      'Error: fetch failed: The operation was aborted.',
+      action.kind,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.deepEqual([app.run('__mockCalls'), app.run('__likes')], [0, 0], action.kind);
+    assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [], action.kind);
+  }
+});
+
+test('React Native’s own fetch put back after Expo installed its fetch uses up a shaped Request as it would', async () => {
+  const shaped: Record<string, string> = {
+    status: 'status 503',
+    'network-error': 'TypeError: Network request failed',
+    delay: 'status 200',
+  };
+  for (const action of EXPO_ABORT_RULES) {
+    const app = wrappedFetch('__expoFetch', '__expoFetch');
+    app.run('globalThis.fetch = __originalFetch');
+    arm(app, rule('a:1', { scope: 'next', method: 'POST', match: '/save', action }));
+    app.run(
+      `globalThis.save = new Request('https://api.example/save', { method: 'POST', body: 'write' });`,
+    );
+    assert.equal(
+      await settled(app.run('fetch(save)') as Promise<unknown>),
+      shaped[action.kind],
+      action.kind,
+    );
+    assert.equal(app.run('save.bodyUsed'), true, action.kind);
+    assert.equal(
+      await settled(app.run('fetch(save)') as Promise<unknown>),
+      'TypeError: Already read',
+      action.kind,
+    );
+  }
+});
+
 test('a fetch that forwards to React Native’s fetch without its marks uses up a shaped Request as it would', async () => {
   const wrapped = () => {
     const app = appRuntime();
