@@ -114,13 +114,13 @@ export interface RequestFaultRuleSummary {
   method?: RequestFaultMethod;
   scope: RequestFault['scope'];
   count?: number;
-  // Absent when the run cannot know it: the app lost a "next" rule's count, or never gave its last one.
+  // Absent when the run cannot know it: the app restarted, or gave no last count for the rule.
   matched?: number;
 }
 
-// cleared: the app acknowledged the end of shaping. lapsed: the app could not be reached at the end, so its
-// rules stop on their own when the in-app lease runs out. reloaded: the app's JavaScript had restarted and
-// held no rules at the end.
+// cleared: the app acknowledged the end of shaping. lapsed: the end got no answer it could trust, so any
+// rules still in the app stop on their own when the in-app lease runs out. reloaded: the app's JavaScript
+// had restarted and held no rules at the end.
 export type RequestFaultCleanup = 'cleared' | 'lapsed' | 'reloaded';
 
 export interface RequestFaultSummary {
@@ -239,6 +239,8 @@ export class RequestFaultSession {
   // Set while the app may lack an unspent rule because it did not acknowledge setting it again.
   private restorePending = false;
   private countLost?: RequestFaultCountUnknown;
+  // Which read first found the loss: one during the walk (a renewal, arm or restore) or the final one.
+  private lostBy?: 'walk' | 'end';
   // The rules whose count the app lost; the summary leaves their totals out.
   private readonly uncertain = new Set<string>();
 
@@ -257,6 +259,10 @@ export class RequestFaultSession {
     return this.countLost;
   }
 
+  get stoppedBy(): 'walk' | 'end' | undefined {
+    return this.lostBy;
+  }
+
   check(): void {
     if (this.countLost) throw this.countLost;
   }
@@ -270,9 +276,6 @@ export class RequestFaultSession {
       // A runtime that restarted since the last renewal lost the earlier rules. They go back first, in
       // arming order, so the first-match order stays the same, and the new rule passes only once they did.
       const fresh = await this.install([fault, ...others.map((rule) => rule.fault)]);
-      // The line being walked again counts too: its earlier rule's total is lost with the app's state.
-      if (fresh) this.lose(this.unspent(), 'restarted');
-      this.check();
       if (fresh || this.restorePending) await this.restore(key);
       this.check();
       if (this.restorePending)
@@ -315,14 +318,28 @@ export class RequestFaultSession {
         if (this.installSent) await this.call(finishExpression(this.owner));
         return undefined;
       }
-      let reply = await this.call(finishExpression(this.owner));
-      // One more bounded read: a restart can interrupt the first one, and the second then finds it.
-      if (reply.state === 'unreachable') reply = await this.call(finishExpression(this.owner));
-      if (reply.state === 'ok') this.merge(reply.counts);
-      else this.lose(this.unspent(), reply.state === 'unreachable' ? 'unreachable' : 'restarted');
-      return this.summary(
-        reply.state === 'ok' ? 'cleared' : reply.state === 'unreachable' ? 'lapsed' : 'reloaded',
-      );
+      if (this.countLost) this.lostBy ??= 'walk';
+      const first = await this.call(finishExpression(this.owner));
+      // One more bounded read. A first read that ran but lost its answer has already ended shaping in the
+      // app, so a second answer other than ok cannot tell a restart from that lost answer.
+      const retried = first.state === 'unreachable';
+      const reply = retried ? await this.call(finishExpression(this.owner)) : first;
+      const live = this.unspent();
+      if (reply.state === 'ok') {
+        const held = new Set((reply.counts ?? []).map((count) => count.key));
+        this.merge(reply.counts);
+        if (
+          this.lose(
+            live.filter((rule) => !held.has(rule.key)),
+            'restarted',
+          )
+        )
+          this.lostBy ??= 'end';
+        return this.summary('cleared');
+      }
+      const answered = !retried && reply.state !== 'unreachable';
+      if (this.lose(live, answered ? 'restarted' : 'unanswered')) this.lostBy ??= 'end';
+      return this.summary(answered ? 'reloaded' : 'lapsed');
     });
     return this.settled;
   }
@@ -365,6 +382,10 @@ export class RequestFaultSession {
       | undefined;
     if (!caps || caps.state !== 'ok')
       throw new RequestFaultUnavailable("the app's JavaScript did not accept the request hook");
+    // A fresh runtime holds none of the session's rules, whatever this install goes on to refuse, so the
+    // loss is recorded first. The line being walked again counts too: its earlier total went with the app.
+    if (caps.fresh === true) this.lose(this.unspent(), 'restarted');
+    this.check();
     if (!caps.fetch && !caps.xhr)
       throw new RequestFaultUnavailable('the app has neither fetch nor XMLHttpRequest to shape');
     if (
@@ -398,15 +419,16 @@ export class RequestFaultSession {
     if (live.length > 0) await this.restore();
   }
 
-  // Records the unspent "next" rules among the given ones as lost. True once any rule was lost.
-  private lose(gone: readonly Armed[], cause: 'restarted' | 'unreachable'): boolean {
+  // Records the given unspent rules' totals as unknown. A lost "next" rule also stops the walk; an "every"
+  // rule goes on shaping and only its total is left out. True once a "next" rule was lost.
+  private lose(gone: readonly Armed[], cause: 'restarted' | 'unanswered'): boolean {
+    for (const rule of gone) this.uncertain.add(rule.key);
     const finite = gone.filter((one) => one.remaining !== null);
-    for (const rule of finite) this.uncertain.add(rule.key);
     if (finite.length > 0)
       this.countLost ??= new RequestFaultCountUnknown(
         cause === 'restarted'
           ? `the app's JavaScript restarted during the walk, so how many requests the rule at line ${finite[0].line} shaped is unknown`
-          : `the app could not be reached at the end of the walk, so how many requests the rule at line ${finite[0].line} shaped is unknown`,
+          : `the app gave no answer to the walk's final read of its counts, so how many requests the rule at line ${finite[0].line} shaped is unknown`,
       );
     return this.countLost !== undefined;
   }
@@ -430,8 +452,8 @@ export class RequestFaultSession {
     } catch {
       return;
     }
-    // A restart during the restore itself leaves no rule in the app.
-    if (fresh && this.lose(this.unspent(), 'restarted')) return;
+    // A restart during the restore itself left no rule in the app; install recorded any lost count.
+    if (fresh && this.countLost) return;
     const reply = await this.call(
       restoreExpression(
         this.owner,

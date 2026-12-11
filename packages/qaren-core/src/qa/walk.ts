@@ -1589,7 +1589,11 @@ export async function mainRequest(
     const faults = await settleRequestFaults();
     if (faults) payload = { ...payload, requestFaults: faults };
     // A "next" rule whose count became unknown after the walker's last check, at the final read included,
-    // still leaves the verdict unknown.
+    // still leaves the verdict unknown. The log names which read found it first.
+    if (requestFaults?.stoppedBy)
+      log(
+        `request faults: ${requestFaults.stoppedBy === 'end' ? 'the final read' : 'a read during the walk'} found a next rule's count unknown`,
+      );
     payload = refuseOnUnknownCount(payload, requestFaults?.stopped, request.lease);
     if (currentInputs()?.hasInputs && close) {
       try {

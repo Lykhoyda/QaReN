@@ -1,3 +1,4 @@
+import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -12,7 +13,9 @@ const privacyModule = new URL('../../../dist/qa/privacy.js', import.meta.url).hr
 const faultsModule = new URL('../../../dist/qa/request-faults.js', import.meta.url).href;
 const fixtures = new URL('./judgment-fixtures.ts', import.meta.url).href;
 
-type End = 'cleared' | 'unreachable' | 'restarted';
+// unanswered: two final reads get no answer. answer-lost: the first runs in the app but its answer is
+// lost. incomplete: the app answers without the unspent next rule.
+type End = 'cleared' | 'unanswered' | 'answer-lost' | 'restarted' | 'incomplete';
 
 function entry(end: End, root: string) {
   const script = `
@@ -24,6 +27,7 @@ function entry(end: End, root: string) {
     const end = ${JSON.stringify(end)};
     const root = ${JSON.stringify(root)};
     let key;
+    let finishes = 0;
     const counts = (matched, remaining) => [{ key, matched, remaining }];
     const session = new RequestFaultSession(async (expression) => {
       if (expression.includes('S.add(')) {
@@ -31,8 +35,11 @@ function entry(end: End, root: string) {
         return { value: { state: 'ok', counts: counts(0, 1) } };
       }
       if (expression.includes('S.finish(')) {
-        if (end === 'unreachable') return { error: 'socket closed' };
+        finishes += 1;
+        if (end === 'unanswered') return { error: 'socket closed' };
+        if (end === 'answer-lost') return finishes === 1 ? { error: 'socket closed' } : { value: { state: 'missing' } };
         if (end === 'restarted') return { value: { state: 'missing' } };
+        if (end === 'incomplete') return { value: { state: 'ok', counts: [] } };
         return { value: { state: 'ok', counts: counts(1, 0) } };
       }
       if (expression.includes('S.renew(') || expression.includes('S.restore(')) return { error: 'unexpected' };
@@ -64,8 +71,10 @@ const rule = { line: 1, action: 'status', status: 503, scope: 'next', count: 1 }
 
 for (const [end, exit, cleanup] of [
   ['cleared', 0, 'cleared'],
-  ['unreachable', 4, 'lapsed'],
+  ['unanswered', 4, 'lapsed'],
+  ['answer-lost', 4, 'lapsed'],
   ['restarted', 4, 'reloaded'],
+  ['incomplete', 4, 'cleared'],
 ] as const) {
   test(`a walk whose end finds the request fault count ${end} exits ${exit}`, (t) => {
     const root = mkdtempSync(join(tmpdir(), 'qaren-request-fault-entry-'));
@@ -80,6 +89,7 @@ for (const [end, exit, cleanup] of [
     assert.equal(result.steps.length, 1);
     assert.equal(result.steps[0].outcome, 'pass');
     if (end === 'cleared') {
+      assert.doesNotMatch(child.stderr, /request faults: .* found a next rule's count unknown/);
       assert.equal(result.verdict, 'PASS');
       assert.deepEqual(result.requestFaults, { rules: [{ ...rule, matched: 1 }], cleanup });
       return;
@@ -89,10 +99,12 @@ for (const [end, exit, cleanup] of [
     assert.equal(result.lease, 'synthetic-lease');
     assert.match(
       result.message,
-      end === 'unreachable'
-        ? /^the app could not be reached at the end of the walk, so how many requests the rule at line 1 shaped is unknown$/
+      end === 'unanswered' || end === 'answer-lost'
+        ? /^the app gave no answer to the walk's final read of its counts, so how many requests the rule at line 1 shaped is unknown$/
         : /^the app's JavaScript restarted during the walk, so how many requests the rule at line 1 shaped is unknown$/,
     );
+    // No read during the walk saw the loss; the core log names the final read.
+    assert.match(child.stderr, /request faults: the final read found a next rule's count unknown/);
     // No total is given for the rule, so nothing reads it as a rule no request matched.
     assert.deepEqual(result.requestFaults, { rules: [rule], cleanup });
   });
