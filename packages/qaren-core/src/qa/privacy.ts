@@ -56,6 +56,8 @@ interface InputPrivacy {
   nativeValue?: string;
   // The app's React tree holds this field's controlled value as empty.
   reactEmpty?: boolean;
+  // The app's React tree proves the native label is this field's authored accessibilityLabel, not its text.
+  reactOwnLabel?: boolean;
   nativeLabelMayBeValue: boolean;
   checkSubject: EvidenceStatus;
 }
@@ -131,6 +133,17 @@ export function capturePrivateScreen(
     if (value) into.add(value);
     if (value.trim()) into.add(value.trim());
   };
+  // A secure field's label counts as a possible value: iOS reads an unlabelled one's placeholder there. Proof that the
+  // label is the field's authored accessibilityLabel makes it the field's name, still masked like any read; a value
+  // read equal to it elsewhere stays a read, since fieldNames drops any name also read.
+  const noteLabel = (element: Element): void => {
+    const label = element.label;
+    if (!label) return;
+    if (inputPrivacy.get(element)?.reactOwnLabel !== true) return note(label, [element]);
+    add(label);
+    names.add(label);
+    if (label.trim()) names.add(label.trim());
+  };
   const subjects: PrivateSubject[] = [];
   let unassociatedSecure = false;
   for (const fact of facts) {
@@ -167,11 +180,8 @@ export function capturePrivateScreen(
       if (uncertain) uncertainPrivateInputs.add(element);
       for (const value of inputPrivacy.get(element)?.values ?? []) note(value, [element]);
       if (element.value) note(element.value, [element]);
-      if (
-        ((fact.labelMayBeValue ?? fact.secure) || nativeLabelMayBeValue(element)) &&
-        element.label
-      )
-        note(element.label, [element]);
+      if ((fact.labelMayBeValue ?? fact.secure) || nativeLabelMayBeValue(element))
+        noteLabel(element);
     }
   }
   if (unassociatedSecure) {
@@ -879,7 +889,8 @@ export class ObservedPrivacy {
   // Value-free: whether a check continuing from this one could meet private text it cannot mask. Runtime input
   // values are excluded because the CLI carries those to the next check itself. iOS reports a secure field's value
   // as bullets, which hold no private text, so a sign-in that typed only runtime inputs records no history. A read
-  // equal to its own field's placeholder names the field when it reads as nothing else and capture proved the field empty.
+  // equal to its own field's placeholder names the field when it reads as nothing else and capture proved the field empty;
+  // a secure field's label names it when capture proved the label is that field's authored accessibilityLabel.
   // When true, the continued check withholds under continued-private ahead of any runtime-input cause; when false,
   // its runtime inputs alone decide what it withholds.
   get learnedPrivate(): boolean {

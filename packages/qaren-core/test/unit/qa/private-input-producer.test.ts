@@ -1902,6 +1902,99 @@ test('native text other than the placeholder contradicts a React emptiness fact'
   assert.equal(result.learned, true);
 });
 
+// iOS reports a secure field's accessibilityLabel as its label, or an unlabelled one's placeholder, beside bullets for
+// typed text. Only the field's own TextInput and native input host, bound by one testID, show the label is authored.
+test('a secure label names the field only when its TextInput and input host author it and hold other text', async () => {
+  const pw = { identifier: 'pw', label: 'Password', value: '••••••••', secure: true };
+  const chain = (
+    own: Record<string, unknown>,
+    host: Record<string, unknown> = {},
+    wrapper?: Record<string, unknown>,
+    inner: Record<string, unknown> = {},
+  ): FieldSpec => {
+    const props = {
+      testID: 'pw',
+      accessibilityLabel: 'Password',
+      placeholder: 'Password',
+      secureTextEntry: true,
+      value: 'synthetic-secret-41',
+      onChangeText() {},
+      ...own,
+    };
+    const field: FieldSpec = {
+      name: 'TextInput',
+      props,
+      children: [
+        {
+          name: 'InternalTextInput',
+          props: { ...props, ...inner },
+          children: [
+            {
+              hostType: 'RCTSinglelineTextInputView',
+              props: {
+                testID: props.testID,
+                accessibilityLabel: props.accessibilityLabel,
+                placeholder: props.placeholder,
+                text: props.value,
+                onChange() {},
+                ...host,
+              },
+            },
+          ],
+        },
+      ],
+    };
+    return wrapper
+      ? { name: 'Field', props: { testID: 'pw', onChangeText() {}, ...wrapper }, children: [field] }
+      : field;
+  };
+  const named = await placeholderHistory([chain({})], [pw]);
+  assert.equal(named.learned, false, 'an authored label beside bullets names the field');
+  assert.match(named.digest, /"labelOwn":true/u);
+  assert.ok(!named.digest.includes('synthetic-secret-41'), 'the value is never sent');
+  assert.ok(!named.digest.includes('"text"'), 'host text is never sent');
+  assert.ok(
+    inputValues(named.shown).includes('Password') ||
+      named.shown.elements.some((element) => element.label === 'Password'),
+  );
+  const masked = new ObservedPrivacy();
+  masked.observe(named.shown);
+  assert.equal(masked.redact('Password'), '•••', 'the label is still masked like any read');
+  for (const [fields, native, why] of [
+    [[chain({ value: 'Password' })], pw, 'a value equal to the label'],
+    [[chain({ value: ' Password ' })], pw, 'a value equal to the label once trimmed'],
+    [[chain({ accessibilityLabel: undefined })], pw, 'the label is only the placeholder'],
+    [[chain({ value: undefined })], pw, 'an uncontrolled field'],
+    [[chain({}, { accessibilityLabel: undefined })], pw, 'the input host carries no label'],
+    [[chain({}, { accessibilityLabel: 'Passcode' })], pw, 'the input host carries another label'],
+    [[chain({}, { text: 'Password' })], pw, 'the input host holds text equal to the label'],
+    [[chain({}, { text: undefined })], pw, 'the input host shows no controlled text'],
+    [[chain({}, { testID: 'other' })], pw, 'the input host belongs to another field'],
+    [
+      [chain({}, { accessibilityElementsHidden: true })],
+      pw,
+      'a hidden input host cannot be the displayed field',
+    ],
+    [[chain({}, {}, { accessibilityLabel: 'Secret' })], pw, 'a wrapper names it otherwise'],
+    [[chain({}, {}, { value: 'Password' })], pw, 'a wrapper holds a value equal to the label'],
+    [
+      [chain({}, {}, undefined, { accessibilityLabel: 'Secret' })],
+      pw,
+      'an inner layer names it otherwise',
+    ],
+    [[chain({})], { ...pw, label: 'Passcode' }, 'the native label is not the authored one'],
+    [
+      [chain({ testID: undefined }, { testID: undefined })],
+      { ...pw, identifier: undefined },
+      'a label join',
+    ],
+  ] as const) {
+    const result = await placeholderHistory(fields as unknown as FieldSpec[], [native]);
+    assert.equal(result.learned, true, why);
+    assert.ok(!result.digest.includes('synthetic-secret-41'), why);
+  }
+});
+
 test('public interactive trees never read a text input value accessor or send the emptiness fact', async () => {
   const fixture = setup({}, 'RCTView');
   const input = buildFiber(rnInput({ testID: 'field' }), fixture.fiber) as {
@@ -1924,6 +2017,6 @@ test('public interactive trees never read a text input value accessor or send th
     const tree = typeof reply === 'string' ? reply : JSON.stringify(reply);
     assert.match(tree, /"testID":"field"/u, 'the field is in the tree');
     assert.equal(calls, 0);
-    assert.doesNotMatch(tree, /value-accessor-canary|empty/u);
+    assert.doesNotMatch(tree, /value-accessor-canary|empty|labelOwn/u);
   }
 });
