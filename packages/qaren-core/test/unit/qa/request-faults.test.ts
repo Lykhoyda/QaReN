@@ -307,7 +307,8 @@ function appRuntime() {
     // After that it checks the signal and ends an aborted call with its own error, before it sends.
     function expoBody(from) {
       if (from != null && from instanceof Request && '_bodyInit' in from) return from._bodyInit;
-      return from != null && from.body != null ? from.body : null;
+      var body = from != null ? from.body : null;
+      return body != null ? body : null;
     }
     // Expo's fetch reads header values at the call, into pairs; pairs it is given pass on unread.
     function expoHeaders(headers) {
@@ -1020,6 +1021,66 @@ test('a call to an app’s own mock in front of Expo’s fetch, aborted while sh
     await new Promise((resolve) => setTimeout(resolve, 80));
     assert.deepEqual([app.run('__mockCalls'), app.run('__likes')], [0, 0], action.kind);
     assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [], action.kind);
+  }
+});
+
+test('a held Request through an app’s wrapper in front of Expo’s fetch is sent as it was at the call and stays unused', async () => {
+  for (const release of ['timer', 'walk end'] as const) {
+    const app = wrappedFetch('__expoFetch', '__expoFetch');
+    arm(
+      app,
+      rule('a:1', {
+        scope: 'next',
+        method: 'POST',
+        match: '/save',
+        action: { kind: 'delay', ms: release === 'timer' ? 20 : 60_000 },
+      }),
+    );
+    const response = app.run(`(function () {
+      globalThis.made = new Request('https://api.example/save', { method: 'POST', body: 'write', headers: { 'x-at': 'call' } });
+      var p = fetch(made);
+      made.method = 'DELETE';
+      made._bodyInit = 'changed';
+      made.headers['x-at'] = 'after';
+      return p;
+    })()`) as Promise<unknown>;
+    if (release === 'walk end') {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      app.run(finishExpression('run-1'));
+    }
+    assert.equal(await settled(response), 'status 200', release);
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(app.sent)),
+      [{ method: 'POST', url: 'https://api.example/save' }],
+      release,
+    );
+    assert.deepEqual(app.bodies, ['write'], release);
+    assert.deepEqual(app.read('__headers'), [[['x-at', 'call']]], release);
+    assert.equal(app.run('made.bodyUsed'), false, release);
+  }
+});
+
+test('a call no rule shapes through an app’s wrapper in front of Expo’s fetch has its body and headers read only by the app', async () => {
+  const call = `(function () {
+    globalThis.__bodyReads = 0;
+    globalThis.__headerReads = 0;
+    var init = { method: 'POST' };
+    Object.defineProperty(init, 'body', { enumerable: true, get: function () { __bodyReads++; return __bodyReads === 1 ? 'first' : 'second'; } });
+    Object.defineProperty(init, 'headers', { enumerable: true, get: function () { __headerReads++; return {}; } });
+    return fetch('https://api.example/save', init);
+  })()`;
+  for (const fault of [
+    null,
+    { scope: 'next', match: '/other', action: { kind: 'status', status: 503 } },
+  ] as const) {
+    const app = wrappedFetch('__expoFetch', '__expoFetch');
+    if (fault) arm(app, rule('a:1', fault));
+    assert.equal(await settled(app.run(call) as Promise<unknown>), 'status 200');
+    assert.deepEqual(
+      [app.run('__bodyReads'), app.run('__headerReads'), app.bodies],
+      [1, 1, ['first']],
+      fault ? 'unmatched' : 'no rule',
+    );
   }
 });
 
@@ -1908,57 +1969,64 @@ test('an abort during a shaped fetch sends nothing, even after the app reuses it
   assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
 });
 
-test('a held fetch is sent with the options the app gave when it called fetch', async () => {
-  const app = appRuntime();
-  arm(app, rule('a:1', { scope: 'next', match: '/save', action: { kind: 'delay', ms: 20 } }));
-  const response = app.run(
-    `(function () {
-      var init = { method: 'POST', body: 'original' };
-      var p = fetch('https://api.example/save', init);
-      init.method = 'DELETE';
-      init.body = 'changed';
-      return p;
-    })()`,
-  ) as Promise<{ status: number }>;
-  assert.equal((await response).status, 200);
-  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [
-    { method: 'POST', url: 'https://api.example/save' },
-  ]);
-  assert.deepEqual(app.bodies, ['original']);
-});
+// The held-fetch contracts hold on React Native's fetch and on an app's own wrapper in front of Expo's.
+const HELD_APPS = [() => appRuntime(), () => wrappedFetch('__expoFetch', '__expoFetch')];
 
-test('a held request keeps the options fetch read and the bytes it was given, on the timer and at walk end', async () => {
-  for (const release of ['timer', 'walk end'] as const) {
-    const app = appRuntime();
-    arm(
-      app,
-      rule('a:1', {
-        scope: 'next',
-        method: 'DELETE',
-        match: '/item',
-        action: { kind: 'delay', ms: release === 'timer' ? 20 : 60_000 },
-      }),
-    );
+test('a held fetch is sent with the options the app gave when it called fetch', async () => {
+  for (const make of HELD_APPS) {
+    const app = make();
+    arm(app, rule('a:1', { scope: 'next', match: '/save', action: { kind: 'delay', ms: 20 } }));
     const response = app.run(
       `(function () {
-        var init = { body: new Uint8Array([1, 2, 3]) };
-        Object.defineProperty(init, 'method', { value: 'DELETE', enumerable: false });
-        var p = fetch('https://api.example/item', init);
-        init.body[0] = 9;
+        var init = { method: 'POST', body: 'original' };
+        var p = fetch('https://api.example/save', init);
+        init.method = 'DELETE';
+        init.body = 'changed';
         return p;
       })()`,
     ) as Promise<{ status: number }>;
-    if (release === 'walk end') {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      app.run(finishExpression('run-1'));
+    assert.equal((await response).status, 200);
+    assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [
+      { method: 'POST', url: 'https://api.example/save' },
+    ]);
+    assert.deepEqual(app.bodies, ['original']);
+  }
+});
+
+test('a held request keeps the options fetch read and the bytes it was given, on the timer and at walk end', async () => {
+  for (const make of HELD_APPS) {
+    for (const release of ['timer', 'walk end'] as const) {
+      const app = make();
+      arm(
+        app,
+        rule('a:1', {
+          scope: 'next',
+          method: 'DELETE',
+          match: '/item',
+          action: { kind: 'delay', ms: release === 'timer' ? 20 : 60_000 },
+        }),
+      );
+      const response = app.run(
+        `(function () {
+          var init = { body: new Uint8Array([1, 2, 3]) };
+          Object.defineProperty(init, 'method', { value: 'DELETE', enumerable: false });
+          var p = fetch('https://api.example/item', init);
+          init.body[0] = 9;
+          return p;
+        })()`,
+      ) as Promise<{ status: number }>;
+      if (release === 'walk end') {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        app.run(finishExpression('run-1'));
+      }
+      assert.equal((await response).status, 200, release);
+      assert.deepEqual(
+        JSON.parse(JSON.stringify(app.sent)),
+        [{ method: 'DELETE', url: 'https://api.example/item' }],
+        release,
+      );
+      assert.deepEqual(Array.from(app.bodies[0] as Uint8Array), [1, 2, 3], release);
     }
-    assert.equal((await response).status, 200, release);
-    assert.deepEqual(
-      JSON.parse(JSON.stringify(app.sent)),
-      [{ method: 'DELETE', url: 'https://api.example/item' }],
-      release,
-    );
-    assert.deepEqual(Array.from(app.bodies[0] as Uint8Array), [1, 2, 3], release);
   }
 });
 
@@ -2015,33 +2083,35 @@ test('a held upload keeps each file part as given, through fetch and XMLHttpRequ
 });
 
 test('a held fetch reads each option once, so the request it matched is the request it sends', async () => {
-  const app = appRuntime();
-  arm(
-    app,
-    rule('a:1', {
-      scope: 'next',
-      method: 'DELETE',
-      match: '/item',
-      action: { kind: 'delay', ms: 20 },
-    }),
-  );
-  const reads = app.run(
-    `(function () {
-      var reads = { count: 0 };
-      var init = {};
-      Object.defineProperty(init, 'method', {
-        enumerable: true,
-        get: function () { reads.count++; return reads.count === 1 ? 'DELETE' : 'GET'; },
-      });
-      globalThis.__held = fetch('https://api.example/item', init);
-      return reads;
-    })()`,
-  ) as { count: number };
-  assert.equal((await (app.run('globalThis.__held') as Promise<{ status: number }>)).status, 200);
-  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [
-    { method: 'DELETE', url: 'https://api.example/item' },
-  ]);
-  assert.equal(reads.count, 1);
+  for (const make of HELD_APPS) {
+    const app = make();
+    arm(
+      app,
+      rule('a:1', {
+        scope: 'next',
+        method: 'DELETE',
+        match: '/item',
+        action: { kind: 'delay', ms: 20 },
+      }),
+    );
+    const reads = app.run(
+      `(function () {
+        var reads = { count: 0 };
+        var init = {};
+        Object.defineProperty(init, 'method', {
+          enumerable: true,
+          get: function () { reads.count++; return reads.count === 1 ? 'DELETE' : 'GET'; },
+        });
+        globalThis.__held = fetch('https://api.example/item', init);
+        return reads;
+      })()`,
+    ) as { count: number };
+    assert.equal((await (app.run('globalThis.__held') as Promise<{ status: number }>)).status, 200);
+    assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [
+      { method: 'DELETE', url: 'https://api.example/item' },
+    ]);
+    assert.equal(reads.count, 1);
+  }
 });
 
 test('a fetch no rule shapes reaches the app’s fetch as the app made it, and uses up its Request', async () => {

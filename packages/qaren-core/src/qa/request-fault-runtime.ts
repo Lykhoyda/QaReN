@@ -205,6 +205,21 @@ const INSTALL = `function (owner) {
     } catch (e) {}
     return null;
   }
+  // A held call to an app's wrapper in front of Expo's fetch keeps the app's own form: a Request stays a
+  // Request, made afresh at the call from the one given, with its body copied, so the app's Request is never
+  // used up, as Expo's fetch never uses it up. Any other input is passed as given.
+  function heldRequestCopy(input) {
+    if (typeof G.Request !== 'function' || !(input instanceof G.Request)) return input;
+    try {
+      var body = expoBody(input);
+      var copy = new G.Request(String(input.url), {
+        method: input.method, headers: copyHeaders(input.headers), body: body == null ? undefined : copyBody(body),
+        signal: input.signal, credentials: input.credentials, mode: input.mode, referrer: input.referrer
+      });
+      if (input.redirect !== undefined) copy.redirect = input.redirect;
+      return copy;
+    } catch (e) { return input; }
+  }
   function forward(options, init, field) {
     Object.defineProperty(options, field, { enumerable: true, get: function () { return init[field]; } });
   }
@@ -287,7 +302,8 @@ const INSTALL = `function (owner) {
     // reads a call's body before its signal, and ends an aborted call with its own error. React Native's own
     // fetch makes a Request at every call and uses up a Request given to it. An app's own wrapper around fetch,
     // such as a mock or a monitoring hook, forwards to whichever fetch was global when it was made, and may
-    // answer a call itself: it gets every call it is passed exactly as the app made it, and never one of ours.
+    // answer a call itself: it gets each call no rule shapes exactly as the app made it, a held call in the
+    // same form with the values the call had, and never a call of ours.
     var expoFetch = expoFetchOf(inner);
     var expo = !!expoFetch;
     var own = expo && expoFetch === inner;
@@ -296,19 +312,18 @@ const INSTALL = `function (owner) {
       var args = arguments;
       if (S.depth > 0) return inner.apply(self, args);
       if (!(Date.now() < S.leaseUntil)) return through(self, inner, args);
-      // React Native's fetch: the match reads the method and signal, each once, and a request no rule shapes
-      // goes on to the app's fetch exactly as the app made it. Expo's fetch: the match resolves the whole
-      // request once, as Expo's fetch would, and every path sends those values, so a getter that answers
-      // differently on a second read cannot change what is matched or sent. A getter that throws there is
-      // Expo's own rejection. An app's wrapper in front of Expo's fetch is matched the same way, but is passed
-      // the app's own call.
+      // React Native's fetch, and an app's wrapper in front of Expo's: the match reads the method and signal,
+      // each once, and a request no rule shapes goes on to the app's fetch exactly as the app made it. Expo's
+      // fetch itself: the match resolves the whole request once, as Expo's fetch would, and every path sends
+      // those values, so a getter that answers differently on a second read cannot change what is matched or
+      // sent. A getter that throws there is Expo's own rejection.
       var url = '';
       var method = 'GET';
       var signal = null;
       var read = {};
       var resolved = null;
       try {
-        if (expo) {
+        if (own) {
           resolved = expoResolve(input, init);
           url = String(resolved.url);
           method = resolved.options.method || 'GET';
@@ -341,9 +356,10 @@ const INSTALL = `function (owner) {
       var held = args;
       if (action.kind === 'delay') {
         if (own) held = expoHeld(resolved);
-        else if (!expo) {
+        else {
           var options = heldOptions(init, read);
-          held = [heldRequest(input, options), options];
+          if (!expo) held = [heldRequest(input, options), options];
+          else held = args.length > 1 ? [heldRequestCopy(input), options] : [heldRequestCopy(input)];
         }
       }
       // An aborted call ends with the fetch's own error, and sends nothing: React Native's rejects it with an
@@ -351,7 +367,7 @@ const INSTALL = `function (owner) {
       // Expo's fetch itself, never to an app's wrapper, which may answer it without checking the signal.
       function endAborted() {
         var ended = expo ? abortedSignal() : null;
-        if (ended) return through(self, expoFetch, [resolved.url, { signal: ended }]);
+        if (ended) return through(self, expoFetch, [own ? resolved.url : url, { signal: ended }]);
         return new Promise(function (resolve, reject) { reject(abortError()); });
       }
       // Making or copying the request runs app code, such as a getter on the options, that can abort it.
