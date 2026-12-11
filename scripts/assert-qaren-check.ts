@@ -159,7 +159,9 @@ export function assertCheck(
       record.resources.runner_host.udid !== r.device.ios_udid) ||
     ((record.resources.runner_host != null ||
       record.resources.runner_host_absent != null ||
-      r.cleanup.runner_host != null) &&
+      r.cleanup.runner_host != null ||
+      record.resources.runner_driver_cleanup != null ||
+      r.cleanup.runner_driver != null) &&
       (record.resources.runner_host_absent !== true || !removedOrAbsent(r.cleanup.runner_host))) ||
     !runnerDriverCleanupMatches(record.resources.runner_driver_cleanup, r.cleanup.runner_driver)
   )

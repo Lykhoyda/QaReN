@@ -216,6 +216,22 @@ test('runner evidence does not let the device gate pass with unproven teardown',
   );
 });
 
+test('retired runner driver evidence cannot substitute for host absence', () => {
+  const driverOnlyReceipt = {
+    ...cleanIosReceipt,
+    cleanup: { ...receipt.cleanup, runner_driver: cleanIosReceipt.cleanup.runner_driver },
+  };
+  const driverOnlyRecord = {
+    ...record,
+    resources: {
+      ...record.resources,
+      lane: cleanIosResources.lane,
+      runner_driver_cleanup: cleanIosResources.runner_driver_cleanup,
+    },
+  };
+  assert.throws(() => assertCheck(driverOnlyReceipt, base, false, driverOnlyRecord), /clean/);
+});
+
 test('missing core cleanup cannot be replaced by the absence of a core resource', () => {
   assert.throws(
     () =>
