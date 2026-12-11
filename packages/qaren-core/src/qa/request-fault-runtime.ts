@@ -247,7 +247,11 @@ const INSTALL = `function (owner) {
       // A send React Native refuses (not opened, already sent, or held below) is the app's own error to
       // raise. Decided before a rule is picked, it spends no rule and marks nothing sent.
       if (xhr.readyState !== 1 || xhr._sent === true) return through(xhr, send, args);
-      var action = pick(String(xhr.__qarenFaultMethod || 'GET').toUpperCase(), String(xhr.__qarenFaultUrl || ''));
+      // A request opened before this hook was installed carries none of its marks; React Native's own open
+      // keeps the method and URL as _method and _url.
+      var marked = xhr.__qarenFaultOpened !== undefined;
+      var target = marked ? xhr.__qarenFaultUrl : xhr._url;
+      var action = pick(String((marked ? xhr.__qarenFaultMethod : xhr._method) || 'GET').toUpperCase(), String(target || ''));
       if (!action) return through(xhr, send, args);
       var opened = xhr.__qarenFaultOpened;
       var current = function () { return xhr.__qarenFaultOpened === opened && xhr.readyState === 1 && !xhr._aborted; };
@@ -287,7 +291,7 @@ const INSTALL = `function (owner) {
         if (!current()) return;
         xhr.__didCreateRequest(id);
         if (action.kind === 'status') {
-          xhr.__didReceiveResponse(id, action.status, { 'Content-Type': 'application/json' }, xhr.__qarenFaultUrl);
+          xhr.__didReceiveResponse(id, action.status, { 'Content-Type': 'application/json' }, target);
           var type = xhr.responseType;
           if (!type || type === 'text' || type === 'json') xhr.__didReceiveData(id, '{}');
           xhr.__didCompleteResponse(id, '', false);
