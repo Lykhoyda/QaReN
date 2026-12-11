@@ -210,15 +210,19 @@ export function hiddenTextClause(
       ? `; ${literal} exists only inside a view the app hides from accessibility, so no element carries it`
       : `; ${lead}, so no element carries it`;
   const id = button.testID === undefined ? undefined : buttonId(button.testID, privacy);
+  // A masked id is no target to quote: the advice names its source instead.
+  const withheld = id === MASK;
+  const target = withheld ? "its testID from the app's source" : id;
   const inside = `; ${lead}${single ? '' : ','} inside a button that hides its children from accessibility`;
+  const shownId = withheld ? 'a withheld testID' : `testID ${id}`;
   const at = button.rect
-    ? ` (the button at ${frameText(button.rect)}${id ? `, testID ${id}` : ''})`
+    ? ` (the button at ${frameText(button.rect)}${id ? `, ${shownId}` : ''})`
     : id
-      ? ` (testID ${id})`
+      ? ` (${shownId})`
       : '';
   if (button.labelled === true)
-    return `${inside}${at}; the button is reached by its own label${id ? ` or its testID ${id}` : ''}, not by this text`;
+    return `${inside}${at}; the button is reached by its own label${id ? ` or ${withheld ? target : `its testID ${id}`}` : ''}, not by this text`;
   if (button.labelled === false)
-    return `${inside} and has no accessibilityLabel${at}, so no element carries it. Give the button an accessibilityLabel${id ? `, or target ${id}` : ''}`;
-  return `${inside}${at}, so no element carries it${id ? `; target ${id}` : ''}`;
+    return `${inside} and has no accessibilityLabel${at}, so no element carries it. Give the button an accessibilityLabel${id ? `, or target ${target}` : ''}`;
+  return `${inside}${at}, so no element carries it${id ? `; target ${target}` : ''}`;
 }
