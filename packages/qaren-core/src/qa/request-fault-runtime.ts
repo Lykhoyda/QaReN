@@ -244,15 +244,26 @@ const INSTALL = `function (owner) {
       var xhr = this;
       var args = arguments;
       if (S.depth > 0) return send.apply(xhr, args);
-      // A request already sent, or held below, is the app's own error to raise, and must not spend a rule.
-      if (xhr._sent === true) return through(xhr, send, args);
+      // A send React Native refuses (not opened, already sent, or held below) is the app's own error to
+      // raise. Decided before a rule is picked, it spends no rule and marks nothing sent.
+      if (xhr.readyState !== 1 || xhr._sent === true) return through(xhr, send, args);
       var action = pick(String(xhr.__qarenFaultMethod || 'GET').toUpperCase(), String(xhr.__qarenFaultUrl || ''));
       if (!action) return through(xhr, send, args);
       var opened = xhr.__qarenFaultOpened;
       var current = function () { return xhr.__qarenFaultOpened === opened && xhr.readyState === 1 && !xhr._aborted; };
       if (action.kind === 'delay') {
+        // React Native's abort() completes only a sent request, firing abort and loadend; an opened, unsent
+        // one ends silently. Marked sent while held, an abort ends as it would for a request on the wire.
+        // Marked before the body copy, so an abort and reopen by app code the copy runs starts a request
+        // this hold never touches.
+        xhr._sent = true;
         var held = [];
-        for (var i = 0; i < args.length; i++) held.push(i === 0 ? copyBody(args[0]) : args[i]);
+        try {
+          for (var i = 0; i < args.length; i++) held.push(i === 0 ? copyBody(args[0]) : args[i]);
+        } catch (e) {
+          if (current()) xhr._sent = false;
+          throw e;
+        }
         var timer;
         var gone = false;
         var entry = { release: function () { clearTimeout(timer); go(); } };
@@ -265,14 +276,11 @@ const INSTALL = `function (owner) {
           xhr._sent = false;
           try { through(xhr, send, held); } catch (e) {}
         };
-        // React Native's abort() completes only a sent request, firing abort and loadend; an opened, unsent
-        // one ends silently. Marked sent while held, an abort ends as it would for a request on the wire.
-        xhr._sent = true;
         S.pending.push(entry);
         timer = setTimeout(go, action.ms);
         return;
       }
-      if (xhr.readyState !== 1 || xhr._sent || !xhrCanFail()) return through(xhr, send, args);
+      if (!xhrCanFail()) return through(xhr, send, args);
       xhr._sent = true;
       var id = 'qaren-request-fault-' + (++S.seq);
       setTimeout(function () {

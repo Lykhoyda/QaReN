@@ -157,6 +157,15 @@ interface Sent {
 
 // A JavaScript runtime shaped like React Native's: XMLHttpRequest completes through its __did* callbacks,
 // and fetch is built over XMLHttpRequest, so a fetch reaches XMLHttpRequest.send synchronously.
+interface AppXhr {
+  open(m: string, u: string): void;
+  send(): void;
+  abort(): void;
+  onabort: () => void;
+  onloadend: () => void;
+  readyState: number;
+}
+
 function appRuntime() {
   const sent: Sent[] = [];
   const bodies: unknown[] = [];
@@ -443,27 +452,40 @@ test('XMLHttpRequest fails through its own completion callbacks: status with a b
 test('an XMLHttpRequest aborted during its delay ends with abort and loadend, and is never sent', async () => {
   const app = appRuntime();
   arm(app, rule('a:1', { scope: 'next', match: '/save', action: { kind: 'delay', ms: 30 } }));
-  const xhr = app.run('new XMLHttpRequest()') as {
-    open(m: string, u: string): void;
-    send(): void;
-    abort(): void;
-    onabort: () => void;
-    onloadend: () => void;
-    readyState: number;
-  };
+  const xhr = app.run('new XMLHttpRequest()') as AppXhr;
   const events: string[] = [];
   xhr.onabort = () => events.push('abort');
   xhr.onloadend = () => events.push('loadend');
   xhr.open('POST', 'https://api.example/save');
   xhr.send();
-  assert.throws(() => xhr.send(), /already been sent/);
   xhr.abort();
   assert.deepEqual(events, ['abort', 'loadend']);
   assert.equal(xhr.readyState, 0);
   await new Promise((resolve) => setTimeout(resolve, 60));
   assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
   assert.deepEqual(events, ['abort', 'loadend']);
-  assert.deepEqual(counts(app), [{ key: 'a:1', matched: 1, remaining: 0 }]);
+});
+
+test('a send the app’s XMLHttpRequest refuses spends no rule and leaves the next open and send working', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', { scope: 'next', count: 2, match: '/save', action: { kind: 'delay', ms: 30 } }),
+  );
+  const xhr = app.run('new XMLHttpRequest()') as AppXhr;
+  xhr.open('POST', 'https://api.example/save');
+  xhr.send();
+  assert.throws(() => xhr.send(), /already been sent/);
+  xhr.abort();
+  assert.throws(() => xhr.send(), /has not been opened/);
+  assert.deepEqual(counts(app), [{ key: 'a:1', matched: 1, remaining: 1 }]);
+  xhr.open('POST', 'https://api.example/save');
+  xhr.send();
+  assert.deepEqual(counts(app), [{ key: 'a:1', matched: 2, remaining: 0 }]);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [
+    { method: 'POST', url: 'https://api.example/save' },
+  ]);
 });
 
 test('an aborted fetch ends as the app’s own fetch ends it, never as the shaped failure', async () => {
