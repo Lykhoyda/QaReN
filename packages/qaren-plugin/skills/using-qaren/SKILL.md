@@ -9,12 +9,12 @@ QaReN walks a Markdown QA plan on the iOS simulator, or with `--platform android
 
 | The user wants to | Do |
 |---|---|
-| use QaReN for the first time, or `qaren` is not found, or `.qaren/config.yaml` is missing | run the `setup` skill (`/qaren:setup`) |
+| use QaReN for the first time, or `qaren` is not found, or `.qaren/config.yaml` is missing, unless the request is the last row's | run the `setup` skill (`/qaren:setup`) |
 | test a feature or change in the working tree | choose scope and coverage under **Saved plans** below, then `qaren check --plan-file <plan-path> --json` |
 | QA a pull request | choose scope and coverage under **Saved plans** below, then `qaren pr <number> --plan-file <plan-path> --json`; `qaren publish <run-id>` only when the user asks, after they confirm the plan and recording may be posted to that pull request |
 | follow a run | `qaren watch --latest` |
 | see saved blocks | `qaren actions list` |
-| map the app for QA, or create or update the QA profile or a playbook | run the `discover` skill (`/qaren:discover`), also in an app that is not set up: it asks before it starts setup |
+| map the app for QA, or create or update the QA profile or a playbook | run the `discover` skill (`/qaren:discover`), never `setup` first: when the app is not set up or `qaren` is not found, `discover` asks before it starts setup or installs the CLI |
 
 For iOS, `check` and `pr` use the one booted simulator. If none or several are booted, pick the device as the `setup` skill does and append its `--device` or `--boot-device --device` flags. For Android device selection, follow [Check a plan](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#check-a-plan).
 
