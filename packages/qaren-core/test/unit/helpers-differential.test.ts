@@ -256,13 +256,24 @@ const SCENARIOS: Record<string, (calls: string[], frozen: boolean) => Spec> = {
         },
       },
       {
-        host: 'AndroidTextInput',
+        name: 'TextInput',
         props: {
           testID: 'name',
           value: '',
           placeholder: 'Name',
           onChangeText: handler(calls, 'name'),
         },
+        children: [
+          {
+            host: 'AndroidTextInput',
+            props: {
+              testID: 'name',
+              value: '',
+              placeholder: 'Name',
+              onChangeText: handler(calls, 'name'),
+            },
+          },
+        ],
       },
     ],
   }),
@@ -453,15 +464,26 @@ function withoutVersion(program: string, steps: Array<[string, unknown]>) {
   );
 }
 
-// Version 110 adds one value-free digest fact, a controlled text input holding nothing; every other read is the base's.
-function withoutEmptyFact<T>(steps: T): T {
-  return JSON.parse(JSON.stringify(steps).replaceAll(',\\"empty\\":true', ''));
+// Version 110 adds one value-free digest fact to QA captures only, a text input whose own TextInput holds nothing;
+// every public read and every other captured read is the base's.
+const QA_CAPTURE_STEP = /^(?:capture|read) (?:true|false)$/u;
+function withoutEmptyFact(steps: Array<[string, unknown]>): Array<[string, unknown]> {
+  return steps.map(([label, value]) =>
+    QA_CAPTURE_STEP.test(label)
+      ? [label, JSON.parse(JSON.stringify(value).replaceAll(',\\"empty\\":true', ''))]
+      : [label, value],
+  );
 }
 
-test('D: the current helpers add the emptiness fact only to a controlled input holding nothing', async () => {
-  const steps = JSON.stringify(await trace(INJECTED_HELPERS, 'privateInput', false));
-  assert.match(steps, /\\"testID\\":\\"name\\",\\"placeholder\\":\\"Name\\",\\"empty\\":true/u);
-  assert.doesNotMatch(steps, /\\"testID\\":\\"password\\"[^}]*\\"empty\\"/u);
+test('D: the current helpers add the emptiness fact only to QA captures of a controlled input holding nothing', async () => {
+  const steps = await trace(INJECTED_HELPERS, 'privateInput', false);
+  const captured = JSON.stringify(steps.filter(([label]) => QA_CAPTURE_STEP.test(label)));
+  assert.match(captured, /\\"testID\\":\\"name\\",\\"placeholder\\":\\"Name\\",\\"empty\\":true/u);
+  assert.doesNotMatch(captured, /\\"testID\\":\\"password\\"[^}]*\\"empty\\"/u);
+  assert.doesNotMatch(
+    JSON.stringify(steps.filter(([label]) => !QA_CAPTURE_STEP.test(label))),
+    /empty/u,
+  );
   assert.doesNotMatch(
     JSON.stringify(await trace(baseline.program, 'privateInput', false)),
     /empty/u,

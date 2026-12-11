@@ -433,7 +433,7 @@ export interface DigestEntry {
   label?: string;
   placeholder?: string;
   value?: string | boolean;
-  // A text input whose controlled value is empty; the value itself is never sent.
+  // A text input whose own React TextInput holds its controlled value as empty; the value itself is never sent.
   empty?: true;
   disabled?: boolean;
   capabilities?: { press: boolean; fill: boolean };
@@ -1047,6 +1047,31 @@ export function join(
   let semanticUnassociatedReact = digest.filter(
     (d) => !d.hidden && !((d.handlerless || d.compositeWrapper) && !d.testID),
   ).length;
+  const inputHost = (d: DigestEntry): number | undefined =>
+    d.inputHostIndices?.length === 1 ? d.inputHostIndices[0] : undefined;
+  // The emptiness fact describes a native field only when the node's own unique testID joins it and every React entry
+  // with that testID is a layer of one input host; a label join proves nothing. React Native's host view and a custom
+  // wrapper add their own entries for the same input: each layer that can be filled must carry the fact, and so must
+  // any other entry the node's label reaches.
+  const provenEmpty = (
+    testID: string | undefined,
+    identifier: string | undefined,
+    candidates: readonly DigestEntry[],
+  ): boolean => {
+    if (testID === undefined || identifier !== testID || nativeIds.get(testID) !== 1) return false;
+    const layers = digest.filter((d) => !d.hidden && d.testID === testID);
+    const host = layers.length ? inputHost(layers[0]) : undefined;
+    return (
+      host !== undefined &&
+      layers.every((d) => inputHost(d) === host) &&
+      layers.some((d) => d.empty === true) &&
+      layers.every(
+        (d) =>
+          d.empty === true || (d.capabilities?.fill !== true && kindOfRole(d.role) !== 'input'),
+      ) &&
+      candidates.every((d) => d.testID === testID || d.empty === true)
+    );
+  };
   const elements: Element[] = nodes.map((n, nodeIndex) => {
     const native = presence?.nodes[nodeIndex];
     // A React view takes this node's touch at this capture: identified, but neither seen nor operable.
@@ -1236,8 +1261,7 @@ export function join(
           ...(privateNativeLabel ? [label] : []),
         ].filter((value): value is string => !!value),
         nativeValue: nodeValue ?? '',
-        reactEmpty:
-          match?.empty === true && reactCandidates.every((candidate) => candidate.empty === true),
+        reactEmpty: provenEmpty(testID, n.identifier, reactCandidates),
         nativeLabelMayBeValue:
           privateNativeLabel ||
           ANDROID_KINDS.some(([suffix, kind]) => kind === 'input' && n.type?.endsWith(suffix)),

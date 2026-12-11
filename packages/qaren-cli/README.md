@@ -1160,9 +1160,12 @@ reports for a secure field, and text a field reads equal to its own placeholder
 while the field is shown to be empty do not count; the first check still masks
 them. iOS reads an empty field's placeholder as its value, or as a secure
 field's label, exactly as it reads typed text equal to the placeholder, so the
-field counts as empty only when the app's React tree holds its controlled value
-as empty (the capture sends that fact, never the value) or a secure field's own
-value shows nothing or the placeholder rather than bullets.
+field counts as empty only when the field's own React `TextInput`, joined to
+the native field by a unique `testID`, holds its controlled value as empty (the
+capture sends that fact, never the value), or a secure field's own value shows
+nothing or the placeholder. Any other value on the field's React components,
+and native text other than nothing or the placeholder, such as a secure
+field's bullets, means the field is not shown to be empty.
 When the source run learned any, ended without the walk's own PASS or FAIL
 result, or left no readable app record for `--relaunch-if-unproven` to read,
 `run.json` records `app_process.private_history` with no values, and the second
