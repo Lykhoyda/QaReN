@@ -770,6 +770,23 @@ test('a held Request and a held upload keep their own body and each file name an
     ]);
 });
 
+test('a held fetch with its own body leaves the Request it was given unused, as fetch does', async () => {
+  const app = appRuntime();
+  arm(app, rule('a:1', { scope: 'next', match: '/save', action: { kind: 'delay', ms: 20 } }));
+  const outcome = (await app.run(
+    `(function () {
+      var request = new Request('https://api.example/save', { method: 'POST', body: 'from request' });
+      return fetch(request, { body: 'from options' }).then(function () {
+        var used = request.bodyUsed;
+        return fetch(request).then(function (r) { return { used: used, again: r.status }; },
+          function (e) { return { used: used, again: e.message }; });
+      });
+    })()`,
+  )) as { used: boolean; again: unknown };
+  assert.deepEqual(JSON.parse(JSON.stringify(outcome)), { used: false, again: 200 });
+  assert.deepEqual(app.bodies, ['from options', 'from request']);
+});
+
 test('a shaped fetch leaves no listener on a signal the app keeps reusing', async () => {
   const app = appRuntime();
   arm(
