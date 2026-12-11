@@ -410,6 +410,55 @@ test('a fetch fails with a network error the way the app sees an offline request
   assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
 });
 
+test('a shaped fetch failure uses up its Request, so a retry with the same Request fails as after a real failure', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', {
+      scope: 'next',
+      method: 'POST',
+      match: '/save',
+      action: { kind: 'status', status: 503 },
+    }),
+    rule('a:2', { scope: 'next', match: '/sync', action: { kind: 'network-error' } }),
+  );
+  const outcome = (expression: string) =>
+    (app.run(expression) as Promise<{ status: number }>).then(
+      (response) => `status ${response.status}`,
+      (error: Error) => `${error.name}: ${error.message}`,
+    );
+  app.run(`globalThis.save = new Request('https://api.example/save', { method: 'POST', body: 'write' });
+    globalThis.sync = new Request('https://api.example/sync', { method: 'POST', body: 'write' });`);
+  assert.equal(await outcome('fetch(save)'), 'status 503');
+  assert.equal(app.run('save.bodyUsed'), true);
+  assert.equal(await outcome('fetch(save)'), 'TypeError: Already read');
+  assert.equal(await outcome('fetch(sync)'), 'TypeError: Network request failed');
+  assert.equal(app.run('sync.bodyUsed'), true);
+  assert.equal(await outcome('fetch(sync)'), 'TypeError: Already read');
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+  assert.deepEqual(counts(app), [
+    { key: 'a:1', matched: 1, remaining: 0 },
+    { key: 'a:2', matched: 1, remaining: 0 },
+  ]);
+});
+
+test('a fetch the app’s own fetch refuses at the call is refused the same way and spends no rule', async () => {
+  const app = appRuntime();
+  arm(app, rule('a:1', { scope: 'next', match: '/save', action: { kind: 'status', status: 503 } }));
+  const refused = app.run(
+    `fetch(new Request('https://api.example/save', { method: 'POST', body: 'write' }), { method: 'GET' })`,
+  ) as Promise<unknown>;
+  await assert.rejects(refused, (error: Error) => {
+    assert.equal(error.name, 'TypeError');
+    assert.equal(error.message, 'Body not allowed for GET or HEAD requests');
+    return true;
+  });
+  assert.deepEqual(counts(app), [{ key: 'a:1', matched: 0, remaining: 1 }]);
+  const failed = await app.fetch('https://api.example/save', { method: 'POST' });
+  assert.equal(failed.status, 503);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+});
+
 test('a delayed fetch reaches the network once, after the delay, not delayed again at XMLHttpRequest', async () => {
   const app = appRuntime();
   arm(app, rule('a:1', { scope: 'every', match: '/save', action: { kind: 'delay', ms: 60 } }));

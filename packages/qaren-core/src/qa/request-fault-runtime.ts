@@ -41,9 +41,13 @@ const INSTALL = `function (owner) {
       if (url.indexOf(rule.match) < 0) continue;
       rule.matched++;
       if (rule.remaining !== null) rule.remaining--;
-      return rule.action;
+      return rule;
     }
     return null;
+  }
+  function unspend(rule) {
+    rule.matched--;
+    if (rule.remaining !== null) rule.remaining++;
   }
   function through(self, fn, args) {
     S.depth++;
@@ -173,8 +177,16 @@ const INSTALL = `function (owner) {
       if (signal && (typeof signal.addEventListener !== 'function' || typeof signal.removeEventListener !== 'function')) signal = null;
       // An aborted request ends as the app's own fetch ends it, not as a shaped failure.
       if (signal && signal.aborted) return through(self, inner, args);
-      var action = pick(String(method).toUpperCase(), String(url));
-      if (!action) return through(self, inner, args);
+      var rule = pick(String(method).toUpperCase(), String(url));
+      if (!rule) return through(self, inner, args);
+      var action = rule.action;
+      // A shaped failure still makes the Request as the app's fetch makes it at the call: that validates the
+      // call and uses up a Request's body, so a retry with the same Request fails as after a real failure.
+      // A call the app's fetch refuses there is the app's own error and spends no rule.
+      if (action.kind !== 'delay' && typeof G.Request === 'function') {
+        try { new G.Request(input, init); }
+        catch (e) { unspend(rule); return new Promise(function (resolve, reject) { reject(e); }); }
+      }
       var held = args;
       if (action.kind === 'delay') {
         var options = heldOptions(init, initMethod, initSignal);
@@ -252,8 +264,9 @@ const INSTALL = `function (owner) {
       // between walks never updates them. They stand in only where React Native's fields are absent.
       var target = xhr._url != null ? xhr._url : xhr.__qarenFaultUrl;
       var method = xhr._method != null ? xhr._method : xhr.__qarenFaultMethod;
-      var action = pick(String(method || 'GET').toUpperCase(), String(target || ''));
-      if (!action) return through(xhr, send, args);
+      var rule = pick(String(method || 'GET').toUpperCase(), String(target || ''));
+      if (!rule) return through(xhr, send, args);
+      var action = rule.action;
       var opened = xhr.__qarenFaultOpened;
       var current = function () { return xhr.__qarenFaultOpened === opened && xhr.readyState === 1 && !xhr._aborted; };
       if (action.kind === 'delay') {
