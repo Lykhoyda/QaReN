@@ -282,15 +282,17 @@ const INSTALL = `function (owner) {
   // none, leaving the app's Request used up exactly when React Native's fetch would.
   // The body is copied, since React Native's Request shares the body object it was given. Any other object, such
   // as a URL, is sent as the URL text the match read.
+  // A Request React Native's fetch refuses to make, such as one already used up, throws here: that is the app's
+  // own error, and the call is not held.
   function heldRequest(input, options, url) {
     if (!input || typeof input !== 'object') return input;
     if (typeof input.clone !== 'function') return url;
-    try {
-      if (typeof G.Request !== 'function' || !(input instanceof G.Request)) return input.clone();
-      var taken = new G.Request(input, options && typeof options === 'object' ? options : undefined);
-      var body = taken._bodyInit;
-      return body && typeof body === 'object' ? new G.Request(taken, { body: copyBody(body) }) : taken;
-    } catch (e) { return input; }
+    if (typeof G.Request !== 'function' || !(input instanceof G.Request)) {
+      try { return input.clone(); } catch (e) { return input; }
+    }
+    var taken = new G.Request(input, options && typeof options === 'object' ? options : undefined);
+    var body = taken._bodyInit;
+    return body && typeof body === 'object' ? new G.Request(taken, { body: copyBody(body) }) : taken;
   }
   function counts() {
     var out = [];
@@ -306,12 +308,17 @@ const INSTALL = `function (owner) {
       typeof P.__didReceiveResponse === 'function' && typeof P.__didReceiveData === 'function' &&
       typeof P.__didCompleteResponse === 'function';
   }
-  // React Native's completion hooks on this request, which end it without sending it: a timeout or
-  // network error needs the two (end), a status also the response and data hooks (respond).
-  function hooksOf(xhr) {
-    var end = typeof xhr.__didCreateRequest === 'function' && typeof xhr.__didCompleteResponse === 'function';
-    return { end: end, respond: end && typeof xhr.__didReceiveResponse === 'function' && typeof xhr.__didReceiveData === 'function' };
+  // Whether this request has each named hook of React Native's as a function. The hooks end it without sending
+  // it: a timeout or network error needs the two completion hooks, a status also the response and data hooks.
+  // A hook the request cannot give, even by throwing, is missing.
+  function hasHooks(xhr, names) {
+    try {
+      for (var i = 0; i < names.length; i++) if (typeof xhr[names[i]] !== 'function') return false;
+      return true;
+    } catch (e) { return false; }
   }
+  var END_HOOKS = ['__didCreateRequest', '__didCompleteResponse'];
+  var RESPONSE_HOOKS = ['__didReceiveResponse', '__didReceiveData'];
   // Expo marks the fetch it installs as global, when the global is first read, as it marks its other
   // built-ins. The mark says what Expo installed, never what a later wrapper in its place forwards to or how
   // that wrapper answers a call. React Native's own fetch carries whatwg-fetch's polyfill flag, so it stays
@@ -435,11 +442,13 @@ const INSTALL = `function (owner) {
           if (!held && !cannotHold) {
             if (own) held = expoHeld(resolved, url);
             else if (!expo) {
-              if (made) held = [heldRequest(made, undefined, url)];
-              else {
-                var options = heldOptions(init, read);
-                held = [heldRequest(input, options, url), options];
-              }
+              try {
+                if (made) held = [heldRequest(made, undefined, url)];
+                else {
+                  var options = heldOptions(init, read);
+                  held = [heldRequest(input, options, url), options];
+                }
+              } catch (e) { return new Promise(function (resolve, reject) { reject(e); }); }
             } else {
               held = wrapperHeld(input, init, args, resolved, url);
               cannotHold = !held;
@@ -543,6 +552,11 @@ const INSTALL = `function (owner) {
       if (!rule) return through(xhr, send, args);
       var opened = xhr.__qarenFaultOpened;
       var current = function () { return xhr.__qarenFaultOpened === opened && xhr.readyState === 1 && !xhr._aborted; };
+      // React Native's abort() completes only a sent request, firing abort and loadend; an opened, unsent one
+      // ends silently. This send is marked sent before anything below can run app code: a second send on this
+      // request is then refused as React Native refuses it, an abort ends it as one on the wire, and an abort and
+      // reopen starts a request this send never touches. Only a send still current undoes its own mark.
+      xhr._sent = true;
       // The hold counts against the request's own timeout, which React Native reads at send and starts only
       // inside its own send: a request whose timeout ends first times out unsent, and one sent after the hold
       // gets only the time left. Read here, once, before anything below can run app code.
@@ -550,41 +564,40 @@ const INSTALL = `function (owner) {
       var limit = asked > 0 ? asked : 0;
       var since = elapsedNow();
       var held = null;
-      var hooks = null;
+      var ends = null;
+      var responds = null;
       // As for fetch: the hooks a shaped request needs and the body copy a hold makes can run app code, which
       // may abort or reopen this request, or send another that spends this rule. A request no longer current
       // is left alone, as the app's new request; otherwise the rule is picked again and only the rule picked
-      // then is spent, from the hooks and copy already read.
+      // then is spent, from the hooks and copy already read. Each hook is read only for a rule that needs it.
       for (;;) {
         if (!current()) return;
         var ready;
-        if (rule.action.kind === 'delay') {
-          // Only this request's own completion hooks can end it at its deadline without sending it; a request
-          // with a timeout and without them is not held.
-          if (limit && !hooks) hooks = hooksOf(xhr);
-          ready = !limit || hooks.end;
-          if (ready && !held && current()) {
-            // React Native's abort() completes only a sent request, firing abort and loadend; an opened, unsent
-            // one ends silently. Marked sent while held, an abort ends as it would for a request on the wire.
-            // Marked before the body copy, so an abort and reopen by app code the copy runs starts a request
-            // this hold never touches.
-            xhr._sent = true;
-            held = [];
-            try {
-              for (var i = 0; i < args.length; i++) held.push(i === 0 ? copyBody(args[0]) : args[i]);
-            } catch (e) {
-              if (current()) xhr._sent = false;
-              throw e;
-            }
+        if (rule.action.kind !== 'delay' || limit) {
+          if (ends === null) ends = hasHooks(xhr, END_HOOKS);
+          ready = ends;
+          if (ready && rule.action.kind === 'status') {
+            if (responds === null) responds = current() && hasHooks(xhr, RESPONSE_HOOKS);
+            ready = responds;
           }
         } else {
-          if (!hooks) hooks = hooksOf(xhr);
-          ready = rule.action.kind === 'status' ? hooks.respond : hooks.end;
+          ready = true;
+        }
+        // Only this request's own completion hooks can end it at its deadline without sending it; a request
+        // with a timeout and without them is not held.
+        if (rule.action.kind === 'delay' && ready && !held && current()) {
+          held = [];
+          try {
+            for (var i = 0; i < args.length; i++) held.push(i === 0 ? copyBody(args[0]) : args[i]);
+          } catch (e) {
+            if (current()) xhr._sent = false;
+            throw e;
+          }
         }
         if (!current()) return;
         var now = pick(key, address);
         if (!now || (now === rule && !ready)) {
-          if (held) xhr._sent = false;
+          xhr._sent = false;
           return through(xhr, send, held || args);
         }
         if (now === rule) break;
@@ -632,7 +645,6 @@ const INSTALL = `function (owner) {
         timer = limit && limit <= action.ms ? setTimeout(expire, Math.max(0, limit - spent)) : setTimeout(go, Math.max(0, action.ms - spent));
         return;
       }
-      xhr._sent = true;
       var id = 'qaren-request-fault-' + (++S.seq);
       setTimeout(function () {
         if (!current()) return;

@@ -1813,6 +1813,106 @@ test('a request a rule cannot shape, once another request spent that rule, takes
     ]);
 });
 
+test('a second send the app makes on a held XMLHttpRequest while its hooks are read is refused, and one body goes out', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', { scope: 'next', match: '/save', action: { kind: 'delay', ms: 20 } }),
+    rule('a:2', { scope: 'next', match: '/save', action: { kind: 'delay', ms: 20 } }),
+  );
+  app.run(`(function () {
+    globalThis.__events = [];
+    var xhr = new XMLHttpRequest();
+    var again = false;
+    Object.defineProperty(xhr, '__didCompleteResponse', { configurable: true, get: function () {
+      if (!again) {
+        again = true;
+        try { xhr.send('second'); } catch (e) { __events.push(e.message); }
+      }
+      return XMLHttpRequest.prototype.__didCompleteResponse;
+    } });
+    xhr.timeout = 300;
+    xhr.onload = function () { __events.push('load'); };
+    xhr.open('POST', 'https://api.example/save');
+    xhr.send('first');
+  })()`);
+  assert.deepEqual(app.read('__events'), ['Request has already been sent']);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(app.read('__events'), ['Request has already been sent', 'load']);
+  assert.deepEqual(app.bodies, ['first']);
+  assert.deepEqual(counts(app), [
+    { key: 'a:1', matched: 1, remaining: 0 },
+    { key: 'a:2', matched: 0, remaining: 1 },
+  ]);
+});
+
+test('a timed hold and a network error read only the completion hooks they use, so a throwing status hook does not stop them', async () => {
+  const cases = {
+    'timed delay': [{ kind: 'delay', ms: 20 }, ['load'], ['x']],
+    'network error': [{ kind: 'network-error' }, ['error'], []],
+  } as const;
+  for (const [name, [action, events, bodies]] of Object.entries(cases)) {
+    const app = appRuntime();
+    arm(app, rule('a:1', { scope: 'next', match: '/save', action }));
+    app.run(`(function () {
+      globalThis.__events = [];
+      var xhr = new XMLHttpRequest();
+      // The response hook throws only while the app's send runs; the network's answer later reads it as usual.
+      var sending = true;
+      Object.defineProperty(xhr, '__didReceiveResponse', { configurable: true, get: function () {
+        if (sending) throw new Error('status hook read');
+        return XMLHttpRequest.prototype.__didReceiveResponse;
+      } });
+      xhr.timeout = 300;
+      xhr.onload = function () { __events.push('load'); };
+      xhr.onerror = function () { __events.push('error'); };
+      xhr.open('POST', 'https://api.example/save');
+      xhr.send('x');
+      sending = false;
+    })()`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.deepEqual(app.read('__events'), events, name);
+    assert.deepEqual(app.bodies, bodies, name);
+    assert.deepEqual(counts(app), [{ key: 'a:1', matched: 1, remaining: 0 }], name);
+  }
+});
+
+test('a used React Native Request that changed rule while held is refused as React Native refuses it, and spends no rule', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', {
+      scope: 'next',
+      method: 'POST',
+      match: '/save',
+      action: { kind: 'delay', ms: 20 },
+    }),
+    rule('a:2', {
+      scope: 'next',
+      method: 'POST',
+      match: '/save',
+      action: { kind: 'status', status: 503 },
+    }),
+  );
+  const response = app.run(`(function () {
+    var save = new Request('https://api.example/save', { method: 'POST', body: 'outer' });
+    new Request(save);
+    var init = {};
+    Object.defineProperty(init, 'headers', { enumerable: true, get: function () {
+      if (!globalThis.__inner) globalThis.__inner = fetch('https://api.example/save', { method: 'POST', body: 'inner' });
+      return { 'X-Try': '1' };
+    } });
+    return fetch(save, init);
+  })()`) as Promise<unknown>;
+  assert.equal(await settled(response), 'TypeError: Already read');
+  assert.equal(await settled(app.run('__inner') as Promise<unknown>), 'status 200');
+  assert.deepEqual(app.bodies, ['inner']);
+  assert.deepEqual(counts(app), [
+    { key: 'a:1', matched: 1, remaining: 0 },
+    { key: 'a:2', matched: 0, remaining: 1 },
+  ]);
+});
+
 test('React Native’s own fetch put back after Expo installed its fetch uses up a shaped Request as it would', async () => {
   const shaped: Record<string, string> = {
     status: 'status 503',
