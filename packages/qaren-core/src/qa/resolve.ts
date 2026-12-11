@@ -7,6 +7,8 @@ import type { OverlayHits } from './live-hit.js';
 import { fillText } from './inputs.js';
 import type { Check, Step, Target } from './plan.js';
 import type { Selector } from './ledger.js';
+import type { FieldCover, FieldView } from './field-presence.js';
+import type { BlockPlatform } from './blocks.js';
 import { hostPath } from './host-association.js';
 import {
   type Element,
@@ -2129,23 +2131,90 @@ export function hiddenInputPresence(target: Target, screen: Screen, hits?: Overl
 }
 
 // iOS: an accessible pressable around a TextInput (a form library's Controller field) hides the input from the
-// native capture, so a presence Wait on the input's own id sees it only in React. This is the native wrapper
-// such a Wait counts instead: the quoted id names that lone React-only identity, the wrapper is the one standing
-// for it (wrapperEquivalence), its own React entry holds exactly that input and no other (fillHostInside), and
-// the wrapper is seen on a visible id's terms (idSeen). Undefined keeps today's evidence for every other shape.
-export function wrapperPresence(
-  target: Target,
-  screen: Screen,
-  hits?: OverlayHits,
-): Element | undefined {
+// native capture, so a presence check on the input's own id sees it only in React. This is the native wrapper
+// standing for it, before any visibility fact: the quoted id names that lone React-only identity, the wrapper is
+// the one standing for it (wrapperEquivalence), its own React entry holds exactly that input and no other
+// (fillHostInside), and exactly one identity carries the wrapper's id. Undefined for every other shape.
+export function wrapperIdentity(target: Target, screen: Screen): Element | undefined {
   const quoted = target.quoted;
   if (quoted === undefined || target.exact !== undefined || !reactOnlyTarget(target, screen))
     return undefined;
   const wrapper = wrapperEquivalence(screen, quoted);
   if (!wrapper?.testID || wrapper.ref.startsWith('react:')) return undefined;
-  return fillHostInside(screen, quoted, wrapper) && idSeen(wrapper.testID, screen, hits)
+  return fillHostInside(screen, quoted, wrapper) &&
+    idIdentities(wrapper.testID, screen).length === 1
     ? wrapper
     : undefined;
+}
+
+// The wrapper a presence Wait counts instead of the field: wrapperIdentity, seen on a visible id's terms (idSeen).
+// Undefined keeps today's evidence for every other shape.
+export function wrapperPresence(
+  target: Target,
+  screen: Screen,
+  hits?: OverlayHits,
+): Element | undefined {
+  const wrapper = wrapperIdentity(target, screen);
+  return wrapper && idSeen(wrapper.testID, screen, hits) ? wrapper : undefined;
+}
+
+const CONTROL_KINDS: ReadonlySet<Element['kind']> = new Set(['input', 'button', 'switch', 'link']);
+
+// On iOS a lone React-only carrier is replaced by the one native wrapper standing for it (wrapperIdentity),
+// so this line and a presence Wait agree on the same screen; Android never has that wrapper rule. The
+// wrapper's own facts below are judged as idInView judges them, a frame longer than its clip included, so the
+// passing screens match a Wait's while a hidden wrapper reports its real gap instead of react-only. Native
+// carriers keep the centre rule.
+export function fieldView(screen: Screen, testID: string, platform?: BlockPlatform): FieldView {
+  const identities = idIdentities(testID, screen);
+  const wrapper =
+    platform === 'ios' && identities.length === 1 && identities[0].tag === 'react-only'
+      ? wrapperIdentity({ quoted: testID, phrase: testID }, screen)
+      : undefined;
+  return {
+    front: screen.front,
+    native: screen.captureCoverage?.native ?? screen.coverage?.native ?? 'unknown',
+    react: screen.coverage?.react ?? 'unknown',
+    carriers: (wrapper ? [{ element: wrapper }] : identities).map(({ element }) => {
+      const native = !element.ref.startsWith('react:');
+      const kind = element.nativeKind ?? element.kind;
+      const oversized = wrapper && element.offscreen ? oversizedView(element) : undefined;
+      const shown = oversized?.inView ? oversized.shown : undefined;
+      let cover: FieldCover = 'none';
+      if (native && behindAppAlert(element, screen)) cover = 'overlay';
+      else if (native) centreCovered(element, screen, (facts) => (cover = facts.branch), shown);
+      if (wrapper)
+        // fillHostInside proved the wrapper's own React view holds exactly this one fill-capable input.
+        return {
+          origin: 'wrapper',
+          kind,
+          control: 'yes',
+          offscreen: element.offscreen && !shown,
+          hiddenInPlace: false,
+          cover,
+        };
+      return {
+        origin: native ? 'native' : 'react-only',
+        kind,
+        control: !native
+          ? 'no'
+          : CONTROL_KINDS.has(kind) ||
+              CONTROL_KINDS.has(element.kind) ||
+              element.semantic?.press === 'supported' ||
+              element.semantic?.fill === 'supported'
+            ? 'yes'
+            : !element.semantic ||
+                element.semantic.press === 'unknown' ||
+                element.semantic.fill === 'unknown'
+              ? 'unknown'
+              : 'no',
+        offscreen: element.offscreen,
+        hiddenInPlace:
+          native && !!element.hiddenInView && hiddenInputGap(element, screen) === undefined,
+        cover,
+      };
+    }),
+  };
 }
 
 // The one identity carrying a quoted id when it is React-only; a native carrier drops its twin first.

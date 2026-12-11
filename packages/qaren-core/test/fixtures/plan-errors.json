@@ -143,6 +143,13 @@
     "phase": "plan-preflight"
   },
   {
+    "name": "invalid field assertion",
+    "plan": "1. Expect field login_email on screen",
+    "line": 1,
+    "reason": "expect field needs a quoted testID and \"on screen\"",
+    "nextAction": "use Expect field \"testID\" on screen, quoting the control's testID"
+  },
+  {
     "name": "annotation on heading",
     "plan": "### Login (non-secret)\n1. Tap \"A\"",
     "line": 1,

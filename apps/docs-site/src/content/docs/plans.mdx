@@ -60,6 +60,7 @@ copy; see the [saved-block contract](https://github.com/Lykhoyda/QaReN/blob/deve
 | Back     | back, go back, navigate back, press back, tap back button               | `Go back`                            |
 | Dialog   | accept, allow, dismiss, deny, decline, cancel with dialog, prompt, alert or permission | `Accept the permission dialog` |
 | Echo     | expect input NAME on screen, expect input NAME on this screen          | `Expect input USERNAME on screen`   |
+| Field    | expect field "testID" on screen, expect field "testID" on this screen    | `Expect field "login-email" on screen` |
 | Keyboard | the exact line `Hide the keyboard`, Android only                       | `Hide the keyboard`                  |
 
 For plain-scroll no-op results and when to use `Scroll down until "Settings"`, see the
@@ -98,7 +99,8 @@ staging credentials can be saved and replayed:
 1. Fill "staging-user" with input USERNAME
 2. Fill "staging-password" with input PASSWORD
 3. Expect input USERNAME on screen
-4. Tap "sign-in"
+4. Expect field "staging-user" on screen
+5. Tap "sign-in"
 ```
 
 The name is 1–32 characters of `A-Z`, `0-9` and `_`, starting with a letter. qaren reads
@@ -142,11 +144,29 @@ Never mark real credentials TEST-PII: qaren cannot identify a production backend
 that a value is test data, and a misclassified secret is read and only redacted by value.
 
 `Expect input NAME on screen` (also `on this screen`, with case-insensitive keywords)
-declares an expected label echo; it does not assert that the value is visible. Its row
-passes without capturing the screen or dispatching an action. The name must follow the
-input-name rules above and be used by a fill in this plan. Malformed declarations and
+declares an expected label echo; it does not assert that the value is visible. QaReN
+records the row as `declared` without capturing the screen or dispatching an action.
+It is not a check and does not count as a pass. The name must follow the input-name rules
+above and be used by a fill in this plan. Malformed declarations and
 names unused by any fill refuse `PLAN_UNPARSEABLE`, without falling back to [Jev](../jev/).
 There is no `no longer` form or heading-level declaration.
+
+`Expect field "testID" on screen` is a check, not a declaration. It passes when QaReN
+finds one native control with that exact testID on screen and not covered. A native
+input, button, switch or link qualifies, as does a native element with its own React
+press or fill handler, or a plain view with a React control role. On iOS, a field
+seen only in React counts through its one native wrapper on the same terms as a Wait
+on its testID. With a complete
+React read, a testID on static text or a plain wrapper without control evidence
+reports `not-control`. No matching ID at the deadline with complete reads yields
+`FIELD_ABSENT`; a gap in proof yields `FIELD_PRESENCE_UNSURE` with the reason.
+A control still behind the app's own native iOS alert or action sheet at the
+deadline reports the `covered` gap, even if its centre is outside the alert.
+
+The assertion decides from, records and publishes no value, label, placeholder or screen
+text, takes no screenshot and sends nothing to the app. QaReN's privacy guard still inspects
+each screen read during the line, as it does on every line. See the
+[field-presence contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#field-presence-assertion).
 
 - Every input the plan or the configured login block names must be set and non-empty, even
   when login recovery never happens. Otherwise the run refuses `PLAN_INPUT_MISSING`, naming

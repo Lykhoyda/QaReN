@@ -420,6 +420,34 @@ test('a declared input echo parses as its own step and refuses every malformed f
   assert.notEqual(without.blocks![0].planHash, plan.blocks[0].planHash);
 });
 
+test('field presence names only a quoted testID and never falls back to Jev', () => {
+  for (const line of [
+    'Expect field "login_email" on screen',
+    'expect field “login_email” on this screen',
+  ]) {
+    assert.deepEqual(parseStep(line), {
+      kind: 'field',
+      target: { quoted: 'login_email', phrase: 'login_email', exact: 'id' },
+    });
+    const source = `# Sign in\n1. ${line}\n`;
+    const { blocks } = parsePlan(source);
+    assert.ok(blocks);
+    assert.deepEqual(readPreparedPlan(source, preparePlan(source, blocks)), blocks);
+    assert.equal(planNeedsJev(source), false);
+  }
+  const reason = 'expect field needs a quoted testID and "on screen"';
+  for (const line of [
+    'Expect field login_email on screen',
+    'Expect field "a"',
+    'Expect field "a" on the sheet',
+    'Expect field EMAIL on screen',
+    'Expect field "a" on screen (test-pii)',
+  ]) {
+    assert.deepEqual(parseStep(line), { refuse: reason });
+    assert.equal(planNeedsJev(`# Sign in\n1. ${line}\n`), false);
+  }
+});
+
 test('named fixture grammar is finite and literal fill shapes remain unchanged', () => {
   assert.deepEqual(parseStep('Fill "code" with input FIXTURE (non-secret)'), {
     kind: 'fill',

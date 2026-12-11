@@ -182,7 +182,7 @@ export function summarizeSpeed(
   for (const row of rows) {
     if (!row.timing) continue;
     walkMs += row.timing.total;
-    if (row.kind !== 'step' && row.kind !== 'check') continue;
+    if (row.outcome === 'declared' || (row.kind !== 'step' && row.kind !== 'check')) continue;
     const key = operationIdentities.get(row.timing) ?? JSON.stringify([row.line, row.kind]);
     steps.set(key, {
       total: (steps.get(key)?.total ?? 0) + row.timing.total,

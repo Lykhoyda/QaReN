@@ -13,6 +13,7 @@ const STEP_OMITTED: &str =
     "Details omitted from this comment. Ask the run owner to review the failure locally.";
 const ROW_OMITTED: &str = "details omitted from this comment";
 const LABEL_NOTE: &str = "matched an accessibility label";
+const DECLARATION_NOTE: &str = " — declared, not checked";
 // (code, what the rest starts with, constant); the first matching row of a code wins.
 const PUBLISHED: &[(&str, &str, &str)] = &[
     ("RN_ANDROID_RUNNER_DOWN", "Failed to start device runner: qaren-android-runner source build failed", "RN_ANDROID_RUNNER_DOWN: QaReN reported a build failure for its Android runner. Check that the Android SDK and a JDK are installed on the machine that ran QaReN, then run it again."),
@@ -26,6 +27,8 @@ const PUBLISHED: &[(&str, &str, &str)] = &[
     ("TARGET_NOT_FOUND", "", "TARGET_NOT_FOUND: QaReN reported a target-not-found condition."),
     ("TARGET_AMBIGUOUS", "", "TARGET_AMBIGUOUS: QaReN reported target ambiguity."),
     ("CHECK_UNSURE", "", "CHECK_UNSURE: QaReN reported an uncertain check."),
+    ("FIELD_ABSENT", "", "FIELD_ABSENT: QaReN reported that a named control was not on screen."),
+    ("FIELD_PRESENCE_UNSURE", "", "FIELD_PRESENCE_UNSURE: QaReN could not prove whether a named control was on screen."),
     ("UNVERIFIED_FILL", "", "UNVERIFIED_FILL: QaReN reported an unverified fill."),
     ("UNVERIFIED_PRESS", "", "UNVERIFIED_PRESS: QaReN reported an unverified press."),
 ];
@@ -420,7 +423,11 @@ fn row_line_with(row: &Row, prose: &dyn Fn(&str) -> String) -> String {
         .filter(|text| !text.trim().is_empty())
         .map(|text| format!(": {}", prose(text)))
         .unwrap_or_default();
-    let mark = if row.outcome == "pass" { "✓" } else { "✗" };
+    let (mark, declaration) = match row.outcome.as_str() {
+        "pass" => ("✓", ""),
+        "declared" => ("·", DECLARATION_NOTE),
+        _ => ("✗", ""),
+    };
     let retry = if row.attempt > 1 {
         format!(" (attempt {})", row.attempt)
     } else {
@@ -503,7 +510,7 @@ fn row_line_with(row: &Row, prose: &dyn Fn(&str) -> String) -> String {
         .map(|count| format!("; {count} taps sent back to back"))
         .unwrap_or_default();
     format!(
-        "- {mark} line {}{text}{retry}{reason}{kept}{method}{coverage}{reconnect}{target}{inconclusive}{unknown}{taps}\n",
+        "- {mark} line {}{text}{retry}{reason}{kept}{method}{coverage}{reconnect}{target}{inconclusive}{unknown}{taps}{declaration}\n",
         row.line
     )
 }
@@ -1935,6 +1942,34 @@ mod tests {
     }
 
     #[test]
+    fn field_assertion_comments_publish_fixed_reasons_without_the_local_tail() {
+        let local = "login-email; reads=30; elapsed_ms=15000; budget_ms=15000";
+        for (code, expected) in [
+            (
+                "FIELD_ABSENT",
+                r"- ✗ line 1 — FIELD\_ABSENT: QaReN reported that a named control was not on screen.",
+            ),
+            (
+                "FIELD_PRESENCE_UNSURE",
+                r"- ✗ line 1 — FIELD\_PRESENCE\_UNSURE: QaReN could not prove whether a named control was on screen.",
+            ),
+        ] {
+            let ledger = press_guard_ledger(
+                "FAIL",
+                serde_json::json!([{
+                    "block": "login", "line": 1, "attempt": 1, "kind": "step",
+                    "resolvedBy": "exact", "t": 15000, "outcome": "fail",
+                    "reason": format!("{code}: {local}")
+                }]),
+            );
+            let comment = press_guard_comment(&ledger);
+            assert!(comment.lines().any(|line| line == expected), "{comment}");
+            assert!(!comment.contains("login-email"), "{comment}");
+            assert!(!comment.contains("elapsed_ms"), "{comment}");
+        }
+    }
+
+    #[test]
     fn summary_counts_passing_unverified_fills() {
         let row = |line: u64, outcome: &str, reason: Option<&str>| {
             serde_json::json!({
@@ -2810,6 +2845,26 @@ mod tests {
             },
             &MachineIdentity::default(),
         )
+    }
+
+    #[test]
+    fn reports_mark_a_declaration_as_not_checked() {
+        let ledger = press_guard_ledger(
+            "PASS",
+            serde_json::json!([
+                {"block": "login", "line": 1, "attempt": 1, "kind": "step",
+                 "resolvedBy": "exact", "t": 0, "outcome": "pass", "text": "1. Tap \"Sign in\""},
+                {"block": "login", "line": 2, "attempt": 1, "kind": "step",
+                 "resolvedBy": "exact", "t": 0, "outcome": "declared", "text": "2. Expect input EMAIL on screen"}
+            ]),
+        );
+        let expected = "- · line 2: 2. Expect input EMAIL on screen — declared, not checked";
+        for output in [
+            render(&press_guard_input(&ledger)),
+            press_guard_comment(&ledger),
+        ] {
+            assert!(output.lines().any(|line| line == expected), "{output}");
+        }
     }
 
     #[test]

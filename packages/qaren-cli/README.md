@@ -356,6 +356,7 @@ Steps fold by value-free numeric operation identity, keeping login and plan
 operations distinct even when line numbers match. Replay-to-walk retries retain
 the same identity. The latest event in sequence order determines the outcome,
 including recovery that resets the attempt number. Startup line zero is ignored.
+A `declared` row shows `·` and counts in neither side of the passed total.
 Each plan line streams a value-free start (operation identity, line and kind)
 before it runs, so its TTY and JSON row shows as running until its outcome
 arrives; a started line that never reports before the run ends is shown as
@@ -365,7 +366,7 @@ On a TTY, the view redraws every 250 ms; Ctrl-C exits only the viewer.
 The owner's identity is checked at most every two seconds and never after the
 end event, so a finished run's snapshot does not wait on a process probe.
 `--plain`, non-TTY stdout, `CI` or `NO_COLOR` prints each observed final stage
-and passed or failed step attempt once, without escape codes or stdin reads;
+and each passed, failed or declared step attempt once, without escape codes or stdin reads;
 build queue updates follow the [waiting contract](#native-fingerprint-build-selection).
 `--json` prints a single folded snapshot and exits without following the run;
 a live snapshot still performs the initial owner check.
@@ -878,8 +879,10 @@ its centre clear. If the alert stays open for the whole Wait, the Wait fails and
 its reason says the element carrying the identifier is behind the app's alert.
 When recovery finds nothing it may dismiss after a planned tap, the reason also
 says that only a plan step answers that alert. A Scroll until line does not
-count such a target as found either. Recovery never taps a button of that
-alert, so a Wait never answers it; tap one of its buttons in the plan first.
+count such a target as found either. An `Expect field` line that still finds
+its control behind the alert at the deadline reports `FIELD_PRESENCE_UNSURE`
+with the `covered` gap. Recovery never taps a button of that alert, so a Wait
+never answers it; tap one of its buttons in the plan first.
 
 ### Double tap
 
@@ -3036,7 +3039,8 @@ identity evidence, independently of literal text; a React-only twin of a native
 element carrying that testID does not break its uniqueness.
 A native element taller or wider than its visible clip, such as a card at the
 largest text size, can never fit that clip. A quoted Wait, a block's starts on:
-line and a saved block's replay count it visible when
+line, a saved block's replay and an iOS `Expect field` line that counts a field
+through its native wrapper count it visible when
 the part of it in view fills at least half the clip along that longer side, its
 centre still inside the clip along any side it fits, and the centre of that shown
 part passes the same keyboard, overlay and app-alert clearance check. When less of
@@ -4710,7 +4714,8 @@ secret despite artifact redaction.
   whole-value strict echoes are all of declared inputs hashes as the same constant marker; a
   label that also holds an undeclared input's value uses verified redaction instead. Every
   identifier and type stays guarded. Replay uses the same block scope; resuming from a patched line restores earlier
-  declarations, and a nested login replay gets its own scope.
+  declarations, and a nested login replay gets its own scope. The row is `declared`;
+  runs recorded by earlier builds keep `pass` on those rows.
 - Snapshot hashes refuse `CORE_REFUSED` before any hashing when an identifier, type or
   unmasked label contains a strict input's whole value in its raw, trimmed, NFC, NFD or JSON-escaped form, or a numeric
   value's complete digit sequence with only separators between; partial echoes do not
@@ -4722,6 +4727,67 @@ secret despite artifact redaction.
   as the lockfile, dirty-file, config and session-path hashes, keep their exact bytes. The
   settle engine no longer uses the iOS screenshot-equality tier; it settles on the Android
   window gate or snapshot equality.
+
+#### Field-presence assertion
+
+`Expect field "testID" on screen` (also `on this screen`) checks for one native control
+carrying the exact testID. Quote the control's own testID: a label, placeholder, visible
+text or current value cannot identify it. A malformed line refuses `PLAN_UNPARSEABLE`
+before device selection, without asking Jev.
+
+An input, button, switch or link qualifies by native type. A native element also
+qualifies when its own React node provides a positively identified press or fill
+handler. A plain native view with a joined React control role qualifies even without
+a handler and even if the role pairing is not unique. That role-only exception does
+not apply to Text or images. A pressable parent does not establish that its child
+is a control. If several React nodes carry a pressable's testID, the handler does not
+establish control. Native cells, sliders and pickers need React role or handler
+evidence; a non-editable iOS text view qualifies by its input type.
+
+QaReN polls every 500 ms with a 15 s allowance. It passes on the first read that
+proves the control is on screen and clear. A supported Android text input hidden in
+place counts under the same geometry rule as a quoted presence Wait. On iOS, a
+field seen only in React inside its one native wrapper counts present through that
+wrapper on exactly the terms of a quoted presence Wait's wrapper rule (see
+[plan checks and screen evidence](#plan-checks-and-screen-evidence)). The passing
+row carries the same fixed wrapper reason and no selector. Absence and
+inconclusive evidence are reported only when the allowance ends. The report names
+the outcome and, where a plan edit applies, gives a suggestion:
+
+| Result or gap | What QaReN can establish | Next step |
+| --- | --- | --- |
+| Pass | One matching native control is on screen and not covered | None |
+| `FIELD_ABSENT` | The app is in front, native and React reads are complete, and no element carries the testID | Quote the control's exact testID or open the screen that shows it first |
+| `front` | The app is not in front | Answer or close a system dialog first; for other front surfaces add a Wait or Tap before the field line |
+| `capture` | No complete native read proves presence or absence | No plan edit applies |
+| `ambiguous` | More than one identity carries the testID | Give the control a unique testID |
+| `react-only` | The testID appears only in React, not on a native control, and no single iOS native wrapper stands for it | If the field sits inside a native wrapper with its own testID, quote that testID to assert the wrapper is present. Otherwise, no plan edit applies |
+| `not-control` | A carrier exists, but QaReN found no proof it is a control | Quote the control's own testID |
+| `offscreen`, `under-keyboard` or `covered` | The control is outside the viewport, behind the keyboard, behind the app's own iOS alert or covered by another view | Bring it into view with a prior step |
+| `react-coverage` without `kind=` | No carrier was found and the React read was not complete | No plan edit applies |
+| `react-coverage` with `kind=` | A carrier was found but QaReN could not look for a handler | Quote the control's own testID |
+
+Gap results use `FIELD_PRESENCE_UNSURE`. In `--installed-app` mode only natively typed
+controls can pass, and an absent testID cannot produce `FIELD_ABSENT`. On iOS, `covered`
+uses capture geometry; the assertion does not probe a live hit to override it.
+An incomplete native snapshot, unavailable capture or development error overlay keeps
+its existing typed refusal. An app restart or unknown app process keeps its existing
+result. The line performs no app recovery, replay or dismissal within the assertion.
+QaReN can ask its own runner once to recover from a failed capture or an allowance
+with no admitted read. On relaunch it restarts the read window and excludes the
+failed read and the runner's restart time from the allowance.
+
+The assertion decides from a projection of booleans and fixed tokens. It decides
+from, records and publishes no value, label, placeholder or screen text, takes no
+screenshot in dev or strict mode and sends nothing to the app. QaReN's privacy guard
+still inspects each screen read during the line, as it does on every line. This preserves
+the media-withholding cause, line and video decision of a quoted Wait on the same
+testID; the field line does not request the Wait's screenshot. A passing field line
+never lapses planned-press protection. A later failure may still be described as
+following the previous planned press.
+
+Saved blocks retain the plan line and `# qaren: field` for replay. The flow compiler
+refuses this marker: field assertions need `qaren check` or `qaren pr`.
 
 ### iOS admission and cleanup
 
@@ -5846,8 +5912,8 @@ is still on screen keeps it. After the
 lapse, a later step targeting the interruption still keeps it through the later-target
 veto, which is checked before planned-press protection. Static decline text does not
 keep protection; an on-screen, non-structural decline with supported or unknown press
-capability, or a button, link, cell or switch kind, does. Declaration-only passes such
-as Expect input never lapse protection using a previous item's capture.
+capability, or a button, link, cell or switch kind, does. Declarations such as
+`Expect input` are not passes and never lapse protection.
 A planned Accept re-arms protection for its own
 destination, even when it closes an identified modal. If that destination has no
 identifiable container, protection remains on, including against later sheets,
@@ -6387,8 +6453,9 @@ passing and failing attempt of one operation sums into one logical-step duration
 even when a capture refusal changes the block name. `stepMedianMs`
 and nearest-rank `stepP95Ms` cover all those logical steps; `steps`, `passed`
 and `failed` count them, with the last attempt determining whether a step
-passed. `walkMs` sums all timed row windows, not app preparation or teardown.
-`report.md` prints these summary values under Run details; inspect the ledger
+passed. Declarations are excluded from the step counts and percentiles. Their time
+still contributes to `walkMs`, which sums all timed row windows, not app preparation
+or teardown. `report.md` prints these summary values under Run details; inspect the ledger
 for individual timing breakdowns.
 
 Without timed rows, `speed` is omitted. With timed rows but no timed actions

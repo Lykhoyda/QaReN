@@ -29,7 +29,8 @@ export type Step =
   | { kind: 'keyboard-enter' }
   | { kind: 'keyboard-hide' }
   | { kind: 'dialog'; action: 'accept' | 'dismiss' }
-  | { kind: 'echo'; input: string };
+  | { kind: 'echo'; input: string }
+  | { kind: 'field'; target: Target };
 
 export interface Check {
   kind: 'check';
@@ -92,6 +93,8 @@ const PLAN_REPAIRS: Record<string, string> = {
     'add the target after the text: Type "text" into "field"',
   'expect input needs a declared input name and "on screen"':
     'use Expect input NAME on screen with a name declared by a fill step',
+  'expect field needs a quoted testID and "on screen"':
+    'use Expect field "testID" on screen, quoting the control\'s testID',
   'expect input names an input no fill step in this plan uses':
     'add a Fill "field" with input NAME step for this input, or use an already declared name',
   'conflicting runtime input declarations':
@@ -167,6 +170,7 @@ const DOUBLE_TAP = /^double[\s-]?tap\b\s*(?:on\s+)?(?:the\s+)?(.+)$/i;
 const PRESS =
   /^(?:tap|press|click|open|select|choose|toggle|hit|go\s+to)\b\s*(?:on\s+)?(?:the\s+)?(.+)$/i;
 const ECHO = /^expect\s+input\b(.*)$/i;
+const FIELD = /^expect\s+field\b(.*)$/i;
 
 type Grammar = Step | { refuse: string } | null;
 
@@ -279,6 +283,13 @@ function parseWait(rest: string): Grammar {
 export function parseStep(rest: string): Grammar {
   const keyboard = parseKeyboardStep(rest);
   if (keyboard) return keyboard;
+  const field = FIELD.exec(rest);
+  if (field) {
+    const named = /^\s+("[^"]+"|“[^”]+”)\s+on\s+(?:this\s+)?screen$/i.exec(field[1]);
+    return named
+      ? { kind: 'field', target: { ...targetFrom(named[1]), exact: 'id' } }
+      : { refuse: 'expect field needs a quoted testID and "on screen"' };
+  }
   if (
     !FILL.test(rest) &&
     (RELAXING_NOTE.test(rest) || /\bwith\s+input\b/i.test(rest.replace(/"[^"]*"|“[^”]*”/g, '""')))

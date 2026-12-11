@@ -100,6 +100,7 @@ impl Progress {
         let glyph = match row.outcome.as_str() {
             "pass" => '✓',
             "fail" => '✗',
+            "declared" => '·',
             _ => '↻',
         };
         let retry = if row.attempt > 1 {
@@ -329,6 +330,15 @@ mod tests {
         f(&mut p, Instant::now());
         let out = sink.0.lock().unwrap().clone();
         String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn plain_progress_marks_declarations_without_the_retry_mark() {
+        let out = plain(|p, t0| {
+            p.row(&row(2, "declared", "2. Expect input EMAIL on screen"), t0);
+            p.row(&row(3, "retry", "3. Wait for \"Sign in\""), t0);
+        });
+        assert_eq!(out, "  ·   2  (exact)\n  ↻   3  (exact)\n");
     }
 
     #[test]

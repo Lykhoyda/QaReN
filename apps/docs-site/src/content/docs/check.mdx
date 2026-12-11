@@ -118,7 +118,7 @@ The [run storage contract](https://github.com/Lykhoyda/QaReN/blob/develop/packag
 | Path               | Contents                                                         |
 | ------------------ | ---------------------------------------------------------------- |
 | `run.json`         | The durable run record                                           |
-| `ledger.json`      | Every walked step with its outcome, timing and evidence          |
+| `ledger.json`      | Every walked step with its outcome (`pass`, `fail`, `retry` or `declared`), timing and evidence |
 | `report.md`        | The human-readable report; app text follows the [failure text contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#app-derived-failure-text) |
 | `logs/events.jsonl`| The local event stream that `qaren watch` reads; see the [run identity and privacy contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#watch-a-run) |
 | `logs/core.log`    | The screen child's private log                                   |

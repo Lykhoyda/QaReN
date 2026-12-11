@@ -67,12 +67,14 @@ import { isAbort, cancellationSignal, withDeadline } from '../domain/cancellatio
 import { MIN_SCROLL_BAND_HEIGHT } from '../domain/scroll-gesture.js';
 import {
   fillLabels,
+  parseStep,
   waitAllowanceMs,
   withoutWaitLimit,
   type Block,
   type Item,
   type Target,
 } from './plan.js';
+import { fieldPresence, type FieldView } from './field-presence.js';
 import {
   type Element,
   nativeTypeOf,
@@ -143,6 +145,7 @@ import {
   hiddenInputGap,
   hiddenInputPresence,
   wrapperPresence,
+  fieldView,
   reactOnlyMiss,
   reactOnlyTarget,
   reactOnlyTimeout,
@@ -1345,6 +1348,13 @@ async function walkBlockScoped(
       }
     }
   };
+  // Keep the run's privacy observation intact; only fixed presence facts cross into the assertion.
+  const readField = async (testID: string, until: number): Promise<FieldView> =>
+    fieldView(
+      (await captureOnce(undefined, false, false, 'resolve', until)).screen,
+      testID,
+      deps.platform,
+    );
   // The one bounded platform-presence recapture for cover evidence an ordinary capture cannot carry;
   // a late or incomplete read returns nothing, so the cover stays unproven rather than refusing.
   const presenceRecapture = async (
@@ -2409,13 +2419,15 @@ async function walkBlockScoped(
       // Row timing is passive; the row is recorded without it.
     }
     const timed = timing ? { ...row, timing } : row;
-    if (row.outcome === 'pass' && !opts.login) {
+    if ((row.outcome === 'pass' || row.outcome === 'declared') && !opts.login)
       sequence.planPassed = true;
+    if (row.outcome === 'pass' && !opts.login) {
       const press = sequence.plannedPress;
       if (
         opts.recover !== false &&
         press &&
         press.line !== row.line &&
+        !block.items.some((item) => item.line === row.line && item.kind === 'field') &&
         (captured.get(latest)?.id ?? 0) > itemObservationStart
       ) {
         if (protectionLapses(latest)) sequence.plannedPress = undefined;
@@ -2474,6 +2486,47 @@ async function walkBlockScoped(
     resolvedBy,
     t: deps.now(),
   });
+  const captureRefusal = (
+    item: Item,
+    attempt: number,
+    error: NativeSnapshotIncomplete | PrivateInputCaptureError | NativeCaptureError,
+    frontClause?: string,
+  ): WalkOutcome => {
+    const nativeFailure = error instanceof NativeCaptureError;
+    const safe = nativeFailure
+      ? new NativeCaptureError()
+      : error instanceof NativeSnapshotIncomplete
+        ? new NativeSnapshotIncomplete(error.nodes, error.causes).withReads(
+            error.reads,
+            error.elapsedMs,
+          )
+        : new PrivateInputCaptureError();
+    const key = nativeFailure
+      ? 'native-capture'
+      : error instanceof NativeSnapshotIncomplete
+        ? 'native-snapshot'
+        : 'private-input-capture';
+    const message = `${safe.message}${frontClause ?? ''}`;
+    emit({
+      block: key,
+      line: item.line,
+      text: message,
+      attempt,
+      kind: item.kind === 'check' ? 'check' : 'step',
+      resolvedBy,
+      t: deps.now(),
+      outcome: 'fail',
+      reason: safe.code,
+    });
+    return {
+      block: { key, outcome: 'fail', source: 'discovered' },
+      rows,
+      ...(privateFills.length ? { privateFills } : {}),
+      ...(recoveries ? { recoveries } : {}),
+      failure: { step: item.line, seen: message },
+      refusal: { code: safe.code, message },
+    };
+  };
   const failed = (
     item: Item,
     attempt: number,
@@ -4812,6 +4865,7 @@ async function walkBlockScoped(
     itemStartedAt = budget.startedAt;
     itemDeadline = budget.deadline;
     let pixelBaselineTaken = false;
+    let fieldRunnerAsked = false;
     // This allowance survives recovery retries of the item.
     let itemKeyboardAttempted = false;
     // An Android quoted Fill's one fresh decision after its target was refused: unused, pending (holding the
@@ -4856,7 +4910,7 @@ async function walkBlockScoped(
       });
       if (item.kind === 'echo') {
         declareEcho(item.input);
-        emit({ ...base(item, 1), outcome: 'pass' });
+        emit({ ...base(item, 1), resolvedBy: 'exact', outcome: 'declared' });
         continue items;
       }
       let ordinaryTapRefusal:
@@ -4875,6 +4929,159 @@ async function walkBlockScoped(
         const outcome = await hideKeyboard(item);
         if (outcome) return outcome;
         continue items;
+      }
+      if (item.kind === 'field') {
+        const fieldFailed = (reason: string, suggestion?: string, kind?: 'step'): WalkOutcome => {
+          emit({ ...base(item, 1), outcome: 'fail', reason });
+          return {
+            block: { key: block.slug, outcome: 'fail', source: 'discovered' },
+            rows,
+            ...(privateFills.length ? { privateFills } : {}),
+            ...(recoveries ? { recoveries } : {}),
+            failure: {
+              step: item.line,
+              seen: reason,
+              ...(suggestion ? { suggestion } : {}),
+              ...(kind ? { kind } : {}),
+            },
+          };
+        };
+        const until = itemStartedAt + WAIT_BUDGET_MS;
+        let reads = 0;
+        let started = 0;
+        let last:
+          | FieldView
+          | NativeSnapshotIncomplete
+          | NativeCaptureError
+          | ResolutionError
+          | undefined;
+        while (started < WAIT_BUDGET_MS / WAIT_POLL_MS && deps.now() < until) {
+          const readFrom = deps.now();
+          started++;
+          try {
+            const view = await readField(item.target.quoted!, until);
+            reads++;
+            last = view;
+            const verdict = fieldPresence(view);
+            if (verdict.verdict === 'present') {
+              if (started > 1) implicitWaitMs = deps.now() - itemStartedAt;
+              emit({
+                ...base(item, 1),
+                outcome: 'pass',
+                ...(verdict.via === 'wrapper' ? { reason: WRAPPER_PRESENT_REASON } : {}),
+              });
+              continue items;
+            }
+          } catch (error) {
+            if (isAbort(error)) throw error;
+            if (error instanceof QaDispatchError && error.code === 'RUN_CANCELLED') throw error;
+            const deadline = error instanceof CaptureDeadline;
+            if (
+              (error instanceof NativeCaptureError || (deadline && last === undefined)) &&
+              !fieldRunnerAsked &&
+              deps.recoverRunner &&
+              opts.recover !== false &&
+              !deps.cancelled?.()
+            ) {
+              fieldRunnerAsked = true;
+              const runner = await deps.recoverRunner();
+              if (runner === 'relaunched') {
+                // The failed or cut read and the runner's restart belong to QaReN, not the plan
+                // allowance, so the restarted runner gets the whole allowance the read found left.
+                budget.startedAt += deps.now() - readFrom;
+                itemStartedAt = budget.startedAt;
+                emit({ ...base(item, 1), outcome: 'retry', reason: RUNNER_RELAUNCHED });
+                continue attempts;
+              }
+              if (runner === 'down') {
+                const code =
+                  deps.platform === 'android' ? 'RN_ANDROID_RUNNER_DOWN' : 'RN_FAST_RUNNER_DOWN';
+                emit({
+                  ...base(item, 1),
+                  block: 'runner-down',
+                  text: RUNNER_DOWN,
+                  outcome: 'fail',
+                  reason: code,
+                });
+                return {
+                  block: { key: 'runner-down', outcome: 'fail', source: 'discovered' },
+                  rows,
+                  ...(privateFills.length ? { privateFills } : {}),
+                  ...(recoveries ? { recoveries } : {}),
+                  failure: { step: item.line, seen: RUNNER_DOWN },
+                  refusal: { code, message: RUNNER_DOWN },
+                };
+              }
+              if (runner === 'app-changed') {
+                markContinuity(sequence, { signal: 'app-process-changed', line });
+                return fieldFailed(processChanged().message);
+              }
+            }
+            if (deadline) break;
+            if (error instanceof NativeSnapshotIncomplete || error instanceof NativeCaptureError) {
+              if (error instanceof NativeSnapshotIncomplete) sequence.captureUnknown = true;
+              last = error;
+            } else if (error instanceof PrivateInputCaptureError) {
+              sequence.captureUnknown = true;
+              return captureRefusal(item, 1, error);
+            } else if (error instanceof RenderError) {
+              return fieldFailed(error.message);
+            } else if (error instanceof ResolutionError) {
+              if (error.code.startsWith('DEV_REDBOX_')) {
+                const message = error.message.slice(error.code.length + 2);
+                return { ...fieldFailed(message), refusal: { code: error.code, message } };
+              }
+              if (error.code === 'APP_PROCESS_CHANGED')
+                return fieldFailed(processChanged().message);
+              if (error.code === 'APP_PROCESS_UNKNOWN') {
+                const ended = processUnknown();
+                return {
+                  ...fieldFailed(ended.message),
+                  refusal: { code: ended.code, message: ended.message },
+                };
+              }
+              if (error.code !== 'SCREEN_EVIDENCE_INCOMPLETE') throw error;
+              last = error;
+            } else {
+              throw error;
+            }
+          }
+          const remaining = until - deps.now();
+          if (remaining <= 0) break;
+          await pause(Math.min(WAIT_POLL_MS, remaining));
+        }
+        const elapsed = deps.now() - itemStartedAt;
+        if (last instanceof NativeSnapshotIncomplete)
+          return captureRefusal(item, 1, last.withReads(started, elapsed));
+        if (last instanceof NativeCaptureError) return captureRefusal(item, 1, last);
+        const timing = `reads=${reads}; elapsed_ms=${elapsed}; budget_ms=${WAIT_BUDGET_MS}`;
+        const view = last instanceof ResolutionError ? undefined : last;
+        const verdict = view && fieldPresence(view);
+        if (verdict?.verdict === 'absent')
+          return fieldFailed(
+            `FIELD_ABSENT: no control has this testID; ${timing}`,
+            "quote the control's testID exactly, or add a step before this line that opens the screen that shows it",
+            'step',
+          );
+        const gap = verdict?.verdict === 'unsure' ? verdict.gap : 'capture';
+        const kind = verdict?.verdict === 'unsure' ? verdict.kind : undefined;
+        const front = gap === 'front' ? view?.front : undefined;
+        const suggestion =
+          front === 'dialog'
+            ? 'add a step before this line that answers or closes what is in front of the app'
+            : front
+              ? 'put a Wait or Tap line before this line; those lines clear what is in front of the app'
+              : gap === 'offscreen' || gap === 'under-keyboard' || gap === 'covered'
+                ? 'add a step before this line that brings the control into view'
+                : kind
+                  ? 'quote the testID of the control itself; QaReN found no proof that this testID names a control'
+                  : gap === 'ambiguous'
+                    ? 'give the control a testID no other element on the screen has'
+                    : undefined;
+        return fieldFailed(
+          `FIELD_PRESENCE_UNSURE: ${gap}${front ? `; front=${front}` : ''}${kind ? `; kind=${kind}` : ''}; ${timing}`,
+          suggestion,
+        );
       }
       if (item.kind === 'fill' && !typed.includes(fillText(item))) typed.push(fillText(item));
       try {
@@ -8120,42 +8327,8 @@ async function walkBlockScoped(
           error instanceof NativeSnapshotIncomplete ||
           error instanceof PrivateInputCaptureError ||
           error instanceof NativeCaptureError
-        ) {
-          const nativeFailure = error instanceof NativeCaptureError;
-          const safe = nativeFailure
-            ? new NativeCaptureError()
-            : error instanceof NativeSnapshotIncomplete
-              ? new NativeSnapshotIncomplete(error.nodes, error.causes).withReads(
-                  error.reads,
-                  error.elapsedMs,
-                )
-              : new PrivateInputCaptureError();
-          const key = nativeFailure
-            ? 'native-capture'
-            : error instanceof NativeSnapshotIncomplete
-              ? 'native-snapshot'
-              : 'private-input-capture';
-          const message = front ? `${safe.message}${front.clause}` : safe.message;
-          emit({
-            block: key,
-            line: item.line,
-            text: message,
-            attempt: currentAttempt,
-            kind: item.kind === 'check' ? 'check' : 'step',
-            resolvedBy,
-            t: deps.now(),
-            outcome: 'fail',
-            reason: safe.code,
-          });
-          return {
-            block: { key, outcome: 'fail', source: 'discovered' },
-            rows,
-            ...(privateFills.length ? { privateFills } : {}),
-            ...(recoveries ? { recoveries } : {}),
-            failure: { step: item.line, seen: message },
-            refusal: { code: safe.code, message },
-          };
-        }
+        )
+          return captureRefusal(item, currentAttempt, error, front?.clause);
         if (
           !(error instanceof JevError) &&
           !(error instanceof ResolutionError) &&
@@ -8544,6 +8717,12 @@ export function loginBlock(slug: string, stored: StoredBlock): Block {
         return { kind: 'dialog', action: step.action!, ...at };
       case 'echo':
         return { kind: 'echo', input: step.input!, ...at };
+      case 'field': {
+        const field = parseStep(planLineBody(step.raw));
+        if (!field || 'refuse' in field || field.kind !== 'field')
+          throw new Error('the stored field assertion is not canonical');
+        return { ...field, ...at };
+      }
       case 'check':
         return {
           kind: 'check',
