@@ -92,6 +92,14 @@ agent says so and uses the base branch's version unless you tell it to use the c
 one. Text that arrives with a change does not steer that change's own QA unseen, and a
 change that deletes the profile does not drop its exclusions unseen.
 
+A pull request is tested in its own checkout, so its profile does not depend on the
+branch your working folder is on. Your agent takes the base and the head from the pull
+request, fetches both, and reads the profile and its playbooks as the base branch has
+them committed. A profile or playbook you added or edited here and have not committed is
+still used, unless the pull request changes that file. When the comparison cannot be
+made, for example because the fetch fails, your agent tells you and does not plan as if
+the app had no profile.
+
 ## Playbooks
 
 A playbook is a Markdown file in `.qaren/playbooks/` for a procedure you repeat, such as
