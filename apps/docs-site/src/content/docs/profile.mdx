@@ -119,10 +119,10 @@ of the playbook is, and your agent tells you which line it left out.
   you ask. You can add your own text to the issue after it is filed.
 - The files describe your app's screens. Commit them with the app or ignore them;
   discover does neither for you.
-- The profile and playbooks are regular files in a real `.qaren` folder inside your app.
-  Discover opens no other file the profile links. When one of those paths is a symbolic
-  link or another kind of file, your agent neither reads nor writes through it and tells
-  you which path it is.
+- The profile and playbooks are regular files in a real `.qaren` folder inside your app,
+  and discover reads `.qaren/config.yaml` only as one too. Discover opens no other file
+  the profile links. When one of those paths is a symbolic link or another kind of file,
+  your agent neither reads nor writes through it and tells you which path it is.
 
 ## Without a profile
 
