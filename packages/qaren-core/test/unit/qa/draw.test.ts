@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join as joinPath } from 'node:path';
 import { test } from 'node:test';
 import { crc32, deflateSync } from 'node:zlib';
 import { runDrawLine, type DrawLinePort, type DrawPixels } from '../../../dist/qa/draw.js';
 import { DRAW_REPAIR, parseDrawStep, parsePlan } from '../../../dist/qa/plan.js';
-import { readBlock, serializeBlock, storedFits } from '../../../dist/qa/blocks.js';
+import { readBlock, serializeBlock, storedFits, writeBlock } from '../../../dist/qa/blocks.js';
 import { bindSurface } from '../../../dist/qa/resolve.js';
 import { elementFrame, join } from '../../../dist/qa/screen.js';
 import type { NativeNode, Screen } from '../../../dist/qa/screen.js';
@@ -11,7 +14,7 @@ import { segmentCrosses, type Segment } from '../../../dist/domain/stroke-path.j
 import { blankCrop, drawPixelChange, type PixelCrop } from '../../../dist/qa/tap-pixels.js';
 import { DRAW_DRAG_MS, drawCliArgs } from '../../../dist/handlers/device-interact.js';
 import { replayBlock, runPlan, walkBlock } from '../../../dist/qa/walker.js';
-import type { WalkerDeps } from '../../../dist/qa/walker.js';
+import type { BlockStore, WalkerDeps } from '../../../dist/qa/walker.js';
 import type { QaDispatchContext } from '../../../dist/domain/qa-dispatch.js';
 import { RunInputs, withInputs } from '../../../dist/qa/inputs.js';
 import { ObservedPrivacy } from '../../../dist/qa/privacy.js';
@@ -1381,6 +1384,64 @@ test('saved blocks keep a draw marker, never a tap, and replay it by its exact s
       tampered,
     );
   }
+});
+
+test('a saved Sign whose stored testID names nothing re-walks from its words and draws once', async () => {
+  const block = parsePlan(SIGN_THEN_CONTINUE).blocks![0]!;
+  const rows = [
+    { line: 1, selector: { id: 'signature-pad' } },
+    { line: 2, selector: { text: 'Continue' } },
+  ].map(({ line, selector }) => ({
+    block: block.slug,
+    line,
+    text: block.items[line - 1]!.raw,
+    attempt: 1,
+    kind: 'step' as const,
+    resolvedBy: 'exact' as const,
+    t: 0,
+    outcome: 'pass' as const,
+    selector,
+  }));
+  const saved = serializeBlock(block, rows, { appId: 'com.test', platform: 'ios' });
+  assert.ok('yaml' in saved, JSON.stringify(saved));
+  const dir = mkdtempSync(joinPath(tmpdir(), 'qaren-draw-replay-'));
+  mkdirSync(joinPath(dir, '.qaren'));
+  const store: BlockStore = { appRoot: dir, platform: 'ios', appId: 'com.test' };
+  try {
+    writeBlock(dir, block.slug, saved.yaml);
+    // The pad now carries only its label, so the stored testID matches nothing.
+    const w = walker();
+    const report = await runPlan(parsePlan(SIGN_THEN_CONTINUE).blocks!, w.deps, [], store);
+    assert.equal(report.verdict, 'PASS', JSON.stringify(report.failure));
+    assert.match(report.path ?? '', /^replay→walk@/);
+    const missed = report.steps.find((row) => row.line === 1 && row.outcome === 'retry');
+    assert.match(String(missed?.reason), /^TARGET_NOT_FOUND: .*; re-walking from this line$/);
+    assert.equal(w.actions.filter((a) => a.startsWith('draw')).length, 8);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a replayed Sign whose stored selector matches more than one pad stays terminal', async () => {
+  const block = parsePlan(SIGN_THEN_CONTINUE).blocks![0]!;
+  const twoPads = capture([
+    node(PAD, { label: 'Sign here' }),
+    node({ ...PAD, y: 560 }, { label: 'Sign here' }),
+  ]);
+  const w = walker();
+  w.deps.captureScreen = async () => twoPads;
+  const replay = {
+    ...block,
+    items: block.items.map((item) =>
+      item.kind === 'draw'
+        ? { ...item, target: { quoted: 'Sign here', phrase: 'Sign here', exact: 'text' as const } }
+        : item,
+    ),
+  };
+  const outcome = await walkBlock(replay, w.deps, 0, [], undefined, undefined, { mode: 'replay' });
+  assert.equal(outcome.miss, undefined);
+  assert.match(String(outcome.failure?.seen), /^TARGET_AMBIGUOUS: /);
+  assert.equal(w.actions.filter((a) => a.startsWith('draw')).length, 0);
 });
 
 test('ink threshold: 0.2% of the crop and at least 48 pixels, on a stable crop', () => {

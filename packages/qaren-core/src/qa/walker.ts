@@ -2301,6 +2301,9 @@ async function walkBlockScoped(
     });
     const screen = last?.screen ?? latest;
     if (result.kind === 'target') {
+      // A replayed stored selector that names nothing re-walks this line from its authored words, as a
+      // press does; binding comes before any stroke, so nothing was sent. Ambiguity stays terminal.
+      const replayMiss = replay && !!item.target.exact && result.code === 'TARGET_NOT_FOUND';
       const outcome = failed(
         item,
         1,
@@ -2308,7 +2311,7 @@ async function walkBlockScoped(
         screen,
         await shoot(item),
         undefined,
-        false,
+        replayMiss,
         result.code,
       );
       return outcome;
