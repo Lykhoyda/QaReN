@@ -157,6 +157,7 @@ interface Sent {
 function appRuntime() {
   const sent: Sent[] = [];
   const bodies: unknown[] = [];
+  const headers: unknown[] = [];
   const clock = { now: 1_000 };
   const context = vm.createContext({
     setTimeout,
@@ -170,6 +171,7 @@ function appRuntime() {
     Date: { now: () => clock.now },
     __sent: sent,
     __bodies: bodies,
+    __headers: headers,
   });
   vm.runInContext(
     `
@@ -224,18 +226,22 @@ function appRuntime() {
     function FormData() { this._parts = []; }
     FormData.prototype.append = function (key, value) { this._parts.push([key, value]); };
     // React Native's Request: a Request given as input hands over its body and is used up.
+    function copyHeaders(headers) { var out = {}; for (var k in headers) out[k] = headers[k]; return out; }
     function Request(input, options) {
       options = options || {};
       var body = options.body;
       if (input instanceof Request) {
         if (input.bodyUsed) throw new TypeError('Already read');
         this.url = input.url; this.method = input.method; this.signal = input.signal;
+        if (!options.headers) this.headers = copyHeaders(input.headers);
         if (!body && input._bodyInit != null) { body = input._bodyInit; input.bodyUsed = true; }
       } else {
         this.url = String(input);
       }
+      if (options.headers || !this.headers) this.headers = copyHeaders(options.headers);
       this.method = options.method || this.method || 'GET';
       this.signal = options.signal || this.signal || null;
+      if ((this.method === 'GET' || this.method === 'HEAD') && body) throw new TypeError('Body not allowed for GET or HEAD requests');
       this._bodyInit = body;
       this.bodyUsed = false;
     }
@@ -248,6 +254,7 @@ function appRuntime() {
         xhr.onload = function () { resolve(new AppResponse(xhr.responseText, { status: xhr.status })); };
         xhr.onerror = function () { reject(new TypeError('Network request failed')); };
         xhr.open(request.method, request.url);
+        __headers.push(request.headers);
         xhr.send(request._bodyInit);
       });
     }
@@ -269,6 +276,7 @@ function appRuntime() {
     context,
     sent,
     bodies,
+    headers,
     clock,
     run,
     read,
@@ -785,6 +793,43 @@ test('a held fetch with its own body leaves the Request it was given unused, as 
   )) as { used: boolean; again: unknown };
   assert.deepEqual(JSON.parse(JSON.stringify(outcome)), { used: false, again: 200 });
   assert.deepEqual(app.bodies, ['from options', 'from request']);
+});
+
+test('a held fetch that turns a GET Request into a save sends the headers and method of the call', async () => {
+  for (const release of ['timer', 'walk end'] as const) {
+    const app = appRuntime();
+    arm(
+      app,
+      rule('a:1', {
+        scope: 'next',
+        method: 'POST',
+        match: '/save',
+        action: { kind: 'delay', ms: release === 'timer' ? 20 : 60_000 },
+      }),
+    );
+    const response = app.run(
+      `(function () {
+        var request = new Request('https://api.example/save', { headers: { 'X-Token': 'a' } });
+        var p = fetch(request, { method: 'POST', body: 'save' });
+        request.headers['X-Token'] = 'b';
+        globalThis.__request = request;
+        return p;
+      })()`,
+    ) as Promise<{ status: number }>;
+    if (release === 'walk end') {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      app.run(finishExpression('run-1'));
+    }
+    assert.equal((await response).status, 200, release);
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(app.sent)),
+      [{ method: 'POST', url: 'https://api.example/save' }],
+      release,
+    );
+    assert.deepEqual(JSON.parse(JSON.stringify(app.headers)), [{ 'X-Token': 'a' }], release);
+    assert.deepEqual(app.bodies, ['save'], release);
+    assert.equal(app.run('globalThis.__request.bodyUsed'), false, release);
+  }
 });
 
 test('a shaped fetch leaves no listener on a signal the app keeps reusing', async () => {
