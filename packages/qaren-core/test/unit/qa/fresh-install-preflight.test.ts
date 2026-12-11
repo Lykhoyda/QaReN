@@ -1581,6 +1581,55 @@ test('a candidate whose process ended before its identity read is gone, not unpr
   );
 });
 
+test('a candidate born while the process table is read is the row it lists', async () => {
+  const compiler = [
+    '/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift-frontend',
+    '-frontend',
+    '-c',
+    '-primary-file',
+    '/repo/packages/qaren-ios-runner/QarenIosRunner/QarenIosRunnerUITests/Command.swift',
+  ];
+  const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  const at = (ms: number) => ({ seconds: Math.floor(ms / 1_000), micros: (ms % 1_000) * 1_000 });
+  let bornDuringRead = 0;
+  // The scan's clock starts before this read; the compiler is born 20 ms into it and listed 20 ms later.
+  const ps = (async () => {
+    await pause(20);
+    bornDuringRead = Date.now();
+    await pause(20);
+    return { stdout: `20 ${compiler.join(' ')}\n`, stderr: '' };
+  }) as unknown as typeof execFile;
+  const kernel = (birth: () => number, delay = 0) =>
+    (async (pid: number, _timeout: number, withArgv?: boolean) => {
+      await pause(delay);
+      return {
+        v: 1,
+        pid,
+        birth: at(birth()),
+        executable: compiler[0],
+        ...(withArgv ? { argv: compiler } : {}),
+      };
+    }) as never;
+  for (const driverCheck of [false, true]) {
+    assert.deepEqual(
+      await probeIosExternalRunnerAdmission(
+        ps,
+        UDID,
+        kernel(() => bornDuringRead),
+        2_000,
+        driverCheck,
+      ),
+      { status: 'clear' },
+      'a compiler born during the read',
+    );
+    assert.deepEqual(
+      await probeIosExternalRunnerAdmission(ps, UDID, kernel(Date.now, 20), 2_000, driverCheck),
+      { status: 'unknown', evidence: { reason: 'executable_identity_unproven', pid: 20 } },
+      'a process born after the read cannot be the row it lists',
+    );
+  }
+});
+
 test('strict path ambiguity scans long commands without treating length alone as relevant', async () => {
   const command = `/usr/bin/agent ${'word '.repeat(4_000)}`;
   assert.equal(await probeIosExternalRunnerStrict(fakePs(`20 ${command}\n`), UDID), 'clear');
