@@ -232,6 +232,15 @@ export function reachOf(element: Element): Reach {
   return reaches.get(element) ?? (element.ref.startsWith('react:') ? 'unlocated' : 'unknown');
 }
 
+function sizedFrame(rect: NativeNode['rect']): rect is NonNullable<NativeNode['rect']> {
+  return (
+    !!rect &&
+    [rect.x, rect.y, rect.width, rect.height].every(Number.isFinite) &&
+    rect.width > 0 &&
+    rect.height > 0
+  );
+}
+
 // Whole-frame facts only: any part left on screen, inside its clip and off the keyboard stays reachable.
 function frameReach(
   rect: NativeNode['rect'],
@@ -239,13 +248,7 @@ function frameReach(
   clip: NativeNode['rect'],
   keyboard: NativeNode['rect'],
 ): Reach | undefined {
-  if (
-    !rect ||
-    ![rect.x, rect.y, rect.width, rect.height].every(Number.isFinite) ||
-    rect.width <= 0 ||
-    rect.height <= 0
-  )
-    return undefined;
+  if (!sizedFrame(rect)) return undefined;
   const overlaps = (r: NonNullable<NativeNode['rect']>) =>
     r.width > 0 &&
     r.height > 0 &&
@@ -1104,8 +1107,9 @@ export function join(
     );
   // The same binding proves a native label is the field's authored name: the label must be the one the proven layers
   // carry, so a native label from any other source, such as a placeholder or the text, stays a possible value. The
-  // native field must itself be shown in view with a frame nothing contradicts: a field known to be off screen, or
-  // placed by a frame its ancestry contradicts, may not be the displayed field the React host describes.
+  // native field must itself be shown in view with a finite, nonempty frame nothing contradicts: a field known to be off
+  // screen, placed by a frame its ancestry contradicts, or with no area, which the viewport rules place by its origin
+  // alone, may not be the displayed field the React host describes.
   const provenOwnLabel = (
     nodeIndex: number,
     testID: string | undefined,
@@ -1114,6 +1118,7 @@ export function join(
     candidates: readonly DigestEntry[],
   ): boolean =>
     label !== undefined &&
+    sizedFrame(nodes[nodeIndex].rect) &&
     nodes[nodeIndex].visibleToUser !== false &&
     !viewport.has(nodeIndex) &&
     !offscreen.has(nodeIndex) &&
