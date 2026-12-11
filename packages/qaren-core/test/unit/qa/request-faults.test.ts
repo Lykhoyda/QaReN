@@ -467,6 +467,75 @@ test('an XMLHttpRequest aborted during its delay ends with abort and loadend, an
   assert.deepEqual(events, ['abort', 'loadend']);
 });
 
+test('an XMLHttpRequest opened before the first fault step and sent after it is shaped by its own method and URL', async () => {
+  const app = appRuntime();
+  const opened = () => {
+    const xhr = app.run('new XMLHttpRequest()') as Record<string, unknown> & AppXhr;
+    const done = new Promise<{ event: string; status: number }>((resolve) => {
+      xhr.onload = () => resolve({ event: 'load', status: xhr.status as number });
+      xhr.onerror = () => resolve({ event: 'error', status: xhr.status as number });
+    });
+    return { xhr, done };
+  };
+  const failed = opened();
+  failed.xhr.open('POST', 'https://api.example/save');
+  const offline = opened();
+  offline.xhr.open('GET', 'https://api.example/cards');
+  const held = opened();
+  held.xhr.open('PUT', 'https://api.example/policy');
+  const other = opened();
+  other.xhr.open('GET', 'https://api.example/save');
+  arm(
+    app,
+    rule('a:1', {
+      scope: 'next',
+      method: 'POST',
+      match: '/save',
+      action: { kind: 'status', status: 503 },
+    }),
+    rule('a:2', { scope: 'next', match: '/cards', action: { kind: 'network-error' } }),
+    rule('a:3', { scope: 'next', match: '/policy', action: { kind: 'delay', ms: 30 } }),
+  );
+  other.xhr.send();
+  failed.xhr.send();
+  offline.xhr.send();
+  held.xhr.send();
+  assert.deepEqual(await failed.done, { event: 'load', status: 503 });
+  assert.deepEqual(await offline.done, { event: 'error', status: 0 });
+  assert.deepEqual(await other.done, { event: 'load', status: 200 });
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [
+    { method: 'GET', url: 'https://api.example/save' },
+  ]);
+  assert.deepEqual(await held.done, { event: 'load', status: 200 });
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [
+    { method: 'GET', url: 'https://api.example/save' },
+    { method: 'PUT', url: 'https://api.example/policy' },
+  ]);
+  assert.deepEqual(
+    (counts(app) as { key: string; matched: number }[]).map(({ key, matched }) => [key, matched]),
+    [
+      ['a:1', 1],
+      ['a:2', 1],
+      ['a:3', 1],
+    ],
+  );
+});
+
+test('an XMLHttpRequest opened before the first fault step and held, then reopened, leaves the new request untouched', async () => {
+  const app = appRuntime();
+  const xhr = app.run('new XMLHttpRequest()') as AppXhr;
+  xhr.open('POST', 'https://api.example/save');
+  arm(app, rule('a:1', { scope: 'next', match: '/save', action: { kind: 'delay', ms: 30 } }));
+  xhr.send();
+  xhr.abort();
+  xhr.open('POST', 'https://api.example/other');
+  xhr.send();
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [
+    { method: 'POST', url: 'https://api.example/other' },
+  ]);
+});
+
 test('a send the app’s XMLHttpRequest refuses spends no rule and leaves the next open and send working', async () => {
   const app = appRuntime();
   arm(
