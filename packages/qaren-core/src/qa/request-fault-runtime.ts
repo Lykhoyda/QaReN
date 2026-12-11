@@ -94,7 +94,9 @@ const INSTALL = `function (owner) {
     var own = Object.prototype.hasOwnProperty;
     if (!own.call(part, 'name')) { var name = value.name; if (name !== undefined) part.name = name; }
     if (!own.call(part, 'type')) { var type = value.type; if (type !== undefined) part.type = type; }
-    if (part.headers && typeof part.headers === 'object') part.headers = copyHeaders(part.headers);
+    // React Native sends a part with headers of its own in place of the part's, so a part's headers that
+    // cannot be copied are kept as they are rather than failing a call React Native would send.
+    if (part.headers && typeof part.headers === 'object') { try { part.headers = copyHeaders(part.headers); } catch (e) {} }
     return part;
   }
   function copyHeaders(headers) {
@@ -115,6 +117,8 @@ const INSTALL = `function (owner) {
     catch (e) { Object.defineProperty(out, key, { enumerable: true, configurable: true, get: function () { throw e; } }); }
   }
   // The options a held fetch sends: the fields the match read as it read them, the rest read now, once.
+  // React Native's fetch reads the headers and the body's parts as it sends, so an error reading them now is
+  // the error the call would end with, never one to retry when the hold ends.
   function heldOptions(init, read) {
     if (!init || typeof init !== 'object') return init;
     var options = {};
@@ -124,8 +128,8 @@ const INSTALL = `function (owner) {
       if (Object.prototype.hasOwnProperty.call(read, field)) { if (read[field] !== undefined) options[field] = read[field]; }
       else keep(options, init, field);
     }
-    try { if (options.headers !== undefined) options.headers = copyHeaders(options.headers); } catch (e) {}
-    try { if (options.body !== undefined) options.body = copyBody(options.body); } catch (e) {}
+    if (options.headers !== undefined) options.headers = typeof G.Headers === 'function' ? new G.Headers(options.headers) : copyHeaders(options.headers);
+    if (options.body !== undefined) options.body = copyBody(options.body);
     return options;
   }
   // The options a shaped failure makes its Request from. The app's fetch reads each option once: the method and
@@ -286,14 +290,16 @@ const INSTALL = `function (owner) {
   // as a URL, is sent as the URL text the match read.
   // A Request React Native's fetch refuses to make, such as one already used up, throws here: that is the app's
   // own error, and the call is not held. React Native's Request is known by what it is, never by its clone,
-  // which its fetch never reads. A body that cannot be copied leaves the Request made from it, as fetch made it.
+  // which its fetch never reads. An error reading the body's parts is the error its send would end with; only a
+  // copy that read them but cannot be made into a Request leaves the Request made from the original.
   function heldRequest(input, options, url) {
     if (!input || typeof input !== 'object') return input;
     if (typeof G.Request === 'function' && input instanceof G.Request) {
       var taken = new G.Request(input, options && typeof options === 'object' ? options : undefined);
       var body = taken._bodyInit;
       if (!body || typeof body !== 'object') return taken;
-      try { return new G.Request(taken, { body: copyBody(body) }); } catch (e) { return taken; }
+      var copy = copyBody(body);
+      try { return new G.Request(taken, { body: copy }); } catch (e) { return taken; }
     }
     if (typeof input.clone !== 'function') return url;
     try { return input.clone(); } catch (e) { return input; }
