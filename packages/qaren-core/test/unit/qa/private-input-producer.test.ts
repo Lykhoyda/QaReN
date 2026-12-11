@@ -1700,7 +1700,8 @@ type NativeField = {
   parentRect?: Rect;
 };
 
-async function placeholderHistory(fields: FieldSpec[], natives: NativeField[]) {
+// `ordinary` captures the plain snapshot, which carries no presence observations.
+async function placeholderHistory(fields: FieldSpec[], natives: NativeField[], ordinary = false) {
   const fixture = setup({}, 'RCTView');
   const tag = (fiber: { type: unknown; tag?: number; child: unknown; sibling: unknown }): void => {
     fiber.tag = typeof fiber.type === 'string' ? 5 : 0;
@@ -1766,11 +1767,17 @@ async function placeholderHistory(fields: FieldSpec[], natives: NativeField[]) {
   const shown = await captureScreen({
     requirePrivateInputs: true,
     appId: 'com.test',
-    native: async () => ({
-      ...provenance,
-      snapshotVerdict: { ...provenance.snapshotVerdict, nodeCount: nodes.length + 1 },
-      nodes: [provenance.nodes[0], ...nodes],
-    }),
+    native: async () => {
+      const all = [provenance.nodes[0], ...nodes];
+      const capture = {
+        ...provenance,
+        snapshotVerdict: { ...provenance.snapshotVerdict, nodeCount: all.length },
+        nodes: ordinary ? all.map(({ presence: _presence, ...node }) => node) : all,
+      };
+      if (!ordinary) return capture;
+      const { presenceCapture: _presenceCapture, ...plain } = capture;
+      return plain;
+    },
     react,
   });
   const privacy = new ObservedPrivacy();
@@ -1996,6 +2003,17 @@ test('a secure label names the field only when its TextInput and input host auth
     [{ ...pw, parentRect: { x: 10, y: 90, width: 320, height: 100 } }],
   );
   assert.equal(boxed.learned, false, 'a container within the screen contradicts nothing');
+  // The plain snapshot keeps an input with no visibility fact and its frame as reported, so the frame alone must show it.
+  const plain = await placeholderHistory([chain({})], [pw], true);
+  assert.equal(plain.learned, false, 'the plain snapshot names a field shown with its frame');
+  for (const [rect, why] of [
+    [{ x: 20, y: 120, width: 0, height: 0 }, 'a field with no area, in view by its origin alone'],
+    [{ x: 20, y: 120, width: 300, height: 0 }, 'a field with no height'],
+    [{ x: 20, y: 120, width: Number.NaN, height: 44 }, 'a field with no finite width'],
+  ] as const) {
+    const unshown = await placeholderHistory([chain({})], [{ ...pw, rect }], true);
+    assert.equal(unshown.learned, true, why);
+  }
   // The same eligible field, read through every public tree, never carries the private fact or its value.
   for (const opts of [
     {},

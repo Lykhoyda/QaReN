@@ -1174,8 +1174,9 @@ the same unique `testID`, both carry that `accessibilityLabel` while holding a
 controlled value and text other than it, and no other layer of the field names
 it otherwise or holds a value equal to it (the capture sends that fact, never
 the value or the text). The native field must itself be shown: one that is off
-screen, not visible to the user, or placed by a frame its container contradicts
-keeps its label a possible value. The first check still masks that label.
+screen, not visible to the user, without a finite frame of nonzero width and
+height, or placed by a frame its container contradicts keeps its label a
+possible value. The first check still masks that label.
 When the source run learned any, ended without the walk's own PASS or FAIL
 result, or left no readable app record for `--relaunch-if-unproven` to read,
 `run.json` records `app_process.private_history` with no values, and the second
