@@ -214,6 +214,8 @@ export class RequestFaultSession {
   private settled?: Promise<RequestFaultSummary | undefined>;
   // Set before the first install is sent: an install may wrap the app's requests even when its arm then refuses.
   private installSent = false;
+  // Set while the app may lack an unspent rule because it did not acknowledge setting it again.
+  private restorePending = false;
 
   constructor(
     private readonly evaluate: FaultEvaluate,
@@ -229,8 +231,19 @@ export class RequestFaultSession {
   arm(key: string, line: number, fault: RequestFault): Promise<void> {
     return this.serial(async () => {
       if (this.settled) throw new RequestFaultUnavailable('the walk has already ended');
-      // A runtime that restarted since the last renewal lost the earlier rules; set them again first.
-      if (await this.install(fault)) await this.restore(key);
+      const others = this.unspent(key);
+      // A runtime that restarted since the last renewal lost the earlier rules. They go back first, in
+      // arming order, so the first-match order stays the same, and the new rule passes only once they did.
+      if (await this.install([fault, ...others.map((rule) => rule.fault)])) await this.restore(key);
+      else if (this.restorePending) {
+        const read = await this.call(renewExpression(this.owner, REQUEST_FAULT_LEASE_MS));
+        if (read.state === 'ok') this.merge(read.counts);
+        await this.restore(key);
+      }
+      if (this.restorePending)
+        throw new RequestFaultUnavailable(
+          'the app did not accept the earlier rules again after its JavaScript restarted',
+        );
       const previous = this.rules.get(key);
       const armed: Armed = {
         key,
@@ -248,6 +261,8 @@ export class RequestFaultSession {
             ? `the app did not accept the rule: ${reply.reason}`
             : 'the app did not accept the rule',
         );
+      // The app moves a replaced rule to the end of its list; the session keeps the same order.
+      this.rules.delete(key);
       this.rules.set(key, armed);
       this.merge(reply.counts);
       this.stopRenew ??= this.timers.every(REQUEST_FAULT_RENEW_MS, () => {
@@ -284,8 +299,8 @@ export class RequestFaultSession {
     };
   }
 
-  // Resolves true when the app's runtime held none of this session's rules.
-  private async install(fault: RequestFault): Promise<boolean> {
+  // Checks the app can apply every given rule. Resolves true when its runtime held none of this session's rules.
+  private async install(faults: readonly RequestFault[]): Promise<boolean> {
     this.installSent = true;
     const reply = await this.evaluate(installExpression(this.owner), EVALUATE_TIMEOUT_MS).catch(
       (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }),
@@ -309,7 +324,7 @@ export class RequestFaultSession {
     if (!caps.fetch && !caps.xhr)
       throw new RequestFaultUnavailable('the app has neither fetch nor XMLHttpRequest to shape');
     if (
-      fault.action.kind !== 'delay' &&
+      faults.some((fault) => fault.action.kind !== 'delay') &&
       ((caps.fetch && !caps.fetchCanFail) || (caps.xhr && !caps.xhrCanFail))
     )
       throw new RequestFaultUnavailable(
@@ -323,27 +338,39 @@ export class RequestFaultSession {
   private async renew(): Promise<void> {
     if (this.settled || this.rules.size === 0) return;
     const reply = await this.call(renewExpression(this.owner, REQUEST_FAULT_LEASE_MS));
+    if (reply.state === 'unreachable') return;
+    const live = this.unspent();
     if (reply.state === 'ok') {
       this.merge(reply.counts);
+      const held = new Set((reply.counts ?? []).map((count) => count.key));
+      if (this.restorePending || live.some((rule) => !held.has(rule.key))) await this.restore();
       return;
     }
-    if (reply.state === 'unreachable') return;
     // The app's JavaScript restarted (or another run took it over): set the unspent rules again.
-    const live = [...this.rules.values()].filter((rule) => rule.remaining !== 0);
     if (live.length === 0) return;
-    await this.install(live[0].fault);
+    await this.install(live.map((rule) => rule.fault));
     await this.restore();
   }
 
-  // Sets the unspent rules, other than the one being armed, in a runtime that lost them.
+  private unspent(except?: string): Armed[] {
+    return [...this.rules.values()].filter((rule) => rule.key !== except && rule.remaining !== 0);
+  }
+
+  // Sets the unspent rules, other than the one being armed, again in arming order (re-adding a rule the app
+  // still holds moves it to the end, so every one is sent). Until the app acknowledges each, the restore
+  // stays pending and the next renewal or arm tries again.
   private async restore(except?: string): Promise<void> {
-    const live = [...this.rules.values()].filter(
-      (rule) => rule.key !== except && rule.remaining !== 0,
-    );
-    if (live.length === 0) return;
-    for (const rule of live)
-      await this.call(addExpression(this.owner, this.appRule(rule), REQUEST_FAULT_LEASE_MS));
-    this.rearmed += 1;
+    const live = this.unspent(except);
+    let acknowledged = true;
+    for (const rule of live) {
+      const reply = await this.call(
+        addExpression(this.owner, this.appRule(rule), REQUEST_FAULT_LEASE_MS),
+      );
+      if (reply.state === 'ok') this.merge(reply.counts);
+      else acknowledged = false;
+    }
+    this.restorePending = !acknowledged;
+    if (acknowledged && live.length > 0) this.rearmed += 1;
   }
 
   private appRule(rule: Armed) {

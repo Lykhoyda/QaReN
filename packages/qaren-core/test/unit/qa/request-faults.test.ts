@@ -535,6 +535,58 @@ test('a held fetch is sent with the options the app gave when it called fetch', 
   assert.deepEqual(app.bodies, ['original']);
 });
 
+test('a held request keeps the options fetch read and the bytes it was given, on the timer and at walk end', async () => {
+  for (const release of ['timer', 'walk end'] as const) {
+    const app = appRuntime();
+    arm(
+      app,
+      rule('a:1', {
+        scope: 'next',
+        method: 'DELETE',
+        match: '/item',
+        action: { kind: 'delay', ms: release === 'timer' ? 20 : 60_000 },
+      }),
+    );
+    const response = app.run(
+      `(function () {
+        var init = { body: new Uint8Array([1, 2, 3]) };
+        Object.defineProperty(init, 'method', { value: 'DELETE', enumerable: false });
+        var p = fetch('https://api.example/item', init);
+        init.body[0] = 9;
+        return p;
+      })()`,
+    ) as Promise<{ status: number }>;
+    if (release === 'walk end') {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      app.run(finishExpression('run-1'));
+    }
+    assert.equal((await response).status, 200, release);
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(app.sent)),
+      [{ method: 'DELETE', url: 'https://api.example/item' }],
+      release,
+    );
+    assert.deepEqual(Array.from(app.bodies[0] as Uint8Array), [1, 2, 3], release);
+  }
+});
+
+test('a held XMLHttpRequest sends the bytes it was given, even when the app changes them while it waits', async () => {
+  const app = appRuntime();
+  arm(app, rule('a:1', { scope: 'next', match: '/upload', action: { kind: 'delay', ms: 20 } }));
+  app.run(
+    `(function () {
+      var bytes = new Uint8Array([1, 2, 3]);
+      var xhr = new XMLHttpRequest();
+      xhr.open('POST', 'https://api.example/upload');
+      xhr.send(bytes);
+      bytes[0] = 9;
+    })()`,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(app.sent.length, 1);
+  assert.deepEqual(Array.from(app.bodies[0] as Uint8Array), [1, 2, 3]);
+});
+
 test('a shaped fetch leaves no listener on a signal the app keeps reusing', async () => {
   const app = appRuntime();
   arm(
@@ -812,6 +864,55 @@ test('after the app’s JavaScript restarts, arming another rule sets the earlie
     cleanup: 'cleared',
     rearmed: 1,
   });
+});
+
+test('an arm after a restart passes only once the app took the earlier rules back, and a renewal retries them', async () => {
+  let app = appRuntime();
+  let refuseAdds = false;
+  const { ticks, timers } = manualTimers();
+  const session = new RequestFaultSession(
+    (e) =>
+      refuseAdds && e.includes('S.add(')
+        ? Promise.resolve({ error: 'timed out' })
+        : app.evaluate(e),
+    'run-1',
+    timers,
+  );
+  await session.arm('qa:3', 3, { ...failNext, method: undefined, match: '/first', scope: 'every' });
+  app = appRuntime();
+  refuseAdds = true;
+  await assert.rejects(
+    session.arm('qa:4', 4, { ...failNext, method: undefined, match: '/second' }),
+    RequestFaultUnavailable,
+  );
+  refuseAdds = false;
+  ticks[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal((await app.fetch('https://api.example/first')).status, 503);
+  assert.equal((await app.fetch('https://api.example/second')).status, 200);
+});
+
+test('a restart sets overlapping rules back in the order the app applied them, a walked-again line last', async () => {
+  for (const restoredBy of ['arm', 'renewal'] as const) {
+    let app = appRuntime();
+    const { ticks, timers } = manualTimers();
+    const session = new RequestFaultSession((e) => app.evaluate(e), 'run-1', timers);
+    const every = { ...failNext, method: undefined, match: '/x', scope: 'every' as const };
+    await session.arm('qa:3', 3, { ...every, action: { kind: 'status', status: 503 } });
+    await session.arm('qa:4', 4, { ...every, action: { kind: 'status', status: 500 } });
+    await session.arm('qa:3', 3, { ...every, action: { kind: 'status', status: 503 } });
+    assert.equal((await app.fetch('https://api.example/x')).status, 500, restoredBy);
+    ticks[0]();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    app = appRuntime();
+    if (restoredBy === 'arm')
+      await session.arm('qa:5', 5, { ...failNext, method: undefined, match: '/other' });
+    else {
+      ticks[0]();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    assert.equal((await app.fetch('https://api.example/x')).status, 500, restoredBy);
+  }
 });
 
 test('a spent rule is not set again after a restart, and the end reports the restart', async () => {
