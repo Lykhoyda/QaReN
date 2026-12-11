@@ -120,7 +120,7 @@ test('the walk reports private history for text it saw or typed, never for runti
   assert.equal(exposed.privateHistory, true, 'a secure field that reports its real value');
 });
 
-test('native capture counts a placeholder read as no history and still masks it', () => {
+test('native capture counts a proven-empty secure placeholder read as no history and still masks it', () => {
   const learned = (label: string, value?: string, react?: string, type = 'SecureTextField') => {
     const nodes = [
       {
@@ -164,14 +164,19 @@ test('native capture counts a placeholder read as no history and still masks it'
   assert.equal(learned(LEARNED), true, 'a secure label that is the typed value');
   assert.equal(learned('Password', LEARNED), true, 'a secure field that reports its real value');
   assert.equal(
-    learned('Password', 'Password', 'Password', 'TextField'),
+    learned('Password', '••••••••'),
     true,
-    'a field the app confirms holds text equal to its placeholder',
+    'a filled secure field whose label equals its placeholder may be showing the typed value',
   );
   assert.equal(
-    learned('Password', undefined, 'Password'),
+    learned('Password', 'Password', undefined, 'TextField'),
     true,
-    'a secure field the app confirms holds text equal to its placeholder',
+    'a plain field whose native value equals its placeholder may hold that text',
+  );
+  assert.equal(
+    learned('Password', 'Password', 'Password', 'TextField'),
+    true,
+    'a React value equal to the placeholder never clears the read',
   );
 });
 
@@ -268,37 +273,75 @@ test('under inherited history only plan literals leave as a selector, in rows, t
   assert.deepEqual(continued.selectors, [undefined, { id: 'done_button' }]);
 });
 
-test('a continued replay keeps its saved selectors working without letting them leave as plan words', async () => {
-  const appRoot = mkdtempSync(joinPath(tmpdir(), 'continued-replay-'));
-  const plan = '### Account\n1. Tap "Account"\n2. Tap "Done"';
+// Saves the Account block with app identifiers, as a fresh check would, and returns a run that continues from it.
+async function savedAccount(appRoot: string) {
+  const plan = parsePlan(
+    '### Account\n1. Tap "Account"\n2. Tap "Done"\n3. Wait for "Saved"',
+  ).blocks!;
   const store = { appRoot, appId: 'com.example.app', platform: 'ios' as const };
-  const shown = (done: string) => () =>
+  const shown = (done?: string, saved?: string) =>
     screen([
       element('@account', 'Account', { testID: LEARNED }),
-      element('@done', 'Done', { testID: done }),
+      element('@done', 'Done', done ? { testID: done } : {}),
+      element('@saved', 'Saved', { kind: 'text', ...(saved ? { testID: saved } : {}) }),
     ]);
-  try {
-    const first = walker([shown('done_button')()], withheldJudge);
-    first.deps.privacy = new ObservedPrivacy();
-    const saved = await runPlan(parsePlan(plan).blocks!, first.deps, [], store);
-    assert.equal(saved.verdict, 'PASS', JSON.stringify(saved.failure));
-    const before = filesUnder(appRoot).join('\n');
-    assert.ok(before.includes(LEARNED) && before.includes('done_button'), before);
-
-    // The Done control's id changed, so replay misses at line 2 and walks it again before a patched save.
-    const continued = walker([shown('done_v2')()], withheldJudge);
+  const first = walker([shown('q7', 'z9')], withheldJudge);
+  first.deps.privacy = new ObservedPrivacy();
+  const saved = await runPlan(plan, first.deps, [], store);
+  assert.equal(saved.verdict, 'PASS', JSON.stringify(saved.failure));
+  assert.deepEqual(saved.blocksWritten, ['account']);
+  return async (done?: string, saved?: string) => {
+    const continued = walker([shown(done, saved)], withheldJudge);
     const privacy = new ObservedPrivacy();
     privacy.inheritHistory();
     continued.deps.privacy = privacy;
-    const ledger = await runPlan(parsePlan(plan).blocks!, continued.deps, [], store);
+    const ledger = await runPlan(plan, continued.deps, [], store);
     assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger.failure));
-    assert.equal(ledger.blocks?.[0]?.source, 'patched', JSON.stringify(ledger.blocks));
-    const out = JSON.stringify([ledger, continued.rows]);
-    for (const id of [LEARNED, 'done_button', 'done_v2'])
-      assert.ok(!out.includes(id), `${id}: ${out}`);
+    return { ledger, out: JSON.stringify([ledger, continued.rows]) };
+  };
+}
+
+test('a continued replay rewrites its block only with plan words', async () => {
+  const appRoot = mkdtempSync(joinPath(tmpdir(), 'continued-replay-'));
+  try {
+    const continued = await savedAccount(appRoot);
+    const before = filesUnder(appRoot).join('\n');
+    assert.match(before, /tapOn: \{ id: "q7" \}/u);
+
+    // Done lost its id and Saved gained another: line 2 and 3 can store only an app identifier, so nothing is written.
+    const kept = await continued('done_v2', 'saved_v2');
+    assert.equal(kept.ledger.blocks?.[0]?.source, 'patched', JSON.stringify(kept.ledger.blocks));
+    assert.deepEqual(kept.ledger.blocksWritten, []);
+    assert.equal(filesUnder(appRoot).join('\n'), before, 'the saved block is untouched');
+    for (const id of [LEARNED, 'done_v2', 'saved_v2'])
+      assert.ok(!kept.out.includes(id), `${id}: ${kept.out}`);
+
+    // Done and Saved carry no id: the walked lines store the plan's own words in place of the saved ids.
+    const rewritten = await continued();
+    assert.equal(rewritten.ledger.blocks?.[0]?.source, 'patched');
+    assert.deepEqual(rewritten.ledger.blocksWritten, ['account']);
     const after = filesUnder(appRoot).join('\n');
-    assert.ok(after.includes(LEARNED), 'the replayed step keeps the selector already saved');
-    assert.ok(!after.includes('done_v2'), 'the walked step saves no app identifier');
+    assert.match(after, /tapOn: \{ text: "Done" \}/u);
+    assert.match(after, /visible: \{ text: "Saved" \}/u);
+    assert.ok(!after.includes('q7') && !after.includes('z9'), after);
+    assert.ok(after.includes(LEARNED), 'the replayed line keeps the selector already saved');
+  } finally {
+    rmSync(appRoot, { recursive: true, force: true });
+  }
+});
+
+test('a continued replay withholds a short saved identity from its failure reasons', async () => {
+  const appRoot = mkdtempSync(joinPath(tmpdir(), 'continued-replay-'));
+  try {
+    const continued = await savedAccount(appRoot);
+    // Saved lost its two-letter id: the stored Wait misses at line 3.
+    const wait = (await continued('q7')).out;
+    assert.ok(wait.includes(`0 identities match the stored id \\"${MASK}\\"`), wait);
+    // Done lost its two-letter id: the stored Tap misses at line 2.
+    const tap = (await continued()).out;
+    assert.ok(tap.includes(`0 eligible elements match the stored testID \\"${MASK}\\"`), tap);
+    for (const out of [wait, tap])
+      for (const id of ['"q7', '"z9', LEARNED]) assert.ok(!out.includes(id), `${id}: ${out}`);
   } finally {
     rmSync(appRoot, { recursive: true, force: true });
   }
