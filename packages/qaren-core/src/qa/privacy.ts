@@ -52,8 +52,8 @@ export function concealsScreen(screen: Screen): boolean {
 
 interface InputPrivacy {
   values: string[];
-  // Values the app's own React tree holds for the field: never a read of its placeholder.
-  confirmed?: string[];
+  // The native node's own value, '' when it reported none. A secure field never shows its content here as text.
+  nativeValue?: string;
   nativeLabelMayBeValue: boolean;
   checkSubject: EvidenceStatus;
 }
@@ -98,17 +98,23 @@ export function capturePrivateScreen(
   const secrets = new Set<string>();
   const reads = new Set<string>();
   const names = new Set<string>();
-  // iOS reads an empty field's placeholder as its value or, for a secure field, its label. Text equal to the field's
-  // own placeholder, and not a value the app's React tree holds for it, is masked like any read but names the field
-  // rather than holding private text.
+  // iOS reads an empty field's placeholder as its value or, for a secure field, its label. Only a secure field proves
+  // it is empty: its native value is then nothing or the placeholder, never the bullets it shows for typed text. Such a
+  // read is masked like any read but names the field rather than holding private text. A plain field reports typed
+  // text equal to its placeholder exactly as it reports the placeholder, so its read stays private.
   const note = (value: string, fields: readonly Element[]): void => {
     add(value);
-    const placeholder = fields.some(
-      (field) =>
-        !!field.placeholder?.trim() &&
-        field.placeholder.trim() === value.trim() &&
-        !inputPrivacy.get(field)?.confirmed?.some((held) => held.trim() === value.trim()),
-    );
+    const placeholder = fields.some((field) => {
+      const shown = field.placeholder?.trim();
+      const native = inputPrivacy.get(field)?.nativeValue?.trim();
+      return (
+        field.secure &&
+        !!shown &&
+        shown === value.trim() &&
+        native !== undefined &&
+        (native === '' || native === shown)
+      );
+    });
     const into = placeholder ? names : reads;
     if (value) into.add(value);
     if (value.trim()) into.add(value.trim());
@@ -1157,7 +1163,11 @@ export class ObservedPrivacy {
       text,
       provenance: 'observed' as const,
     }));
-    return matchPrivate(masked, { fragments: [], values: stored }, 'durable').text;
+    // Too short to mask wherever it occurs, a stored identity is masked where a reason names it: in quotes.
+    return [...this.storedIdentities].reduce(
+      (text, id) => text.split(`"${id}"`).join(`"${MASK}"`).split(`“${id}”`).join(`“${MASK}”`),
+      matchPrivate(masked, { fragments: [], values: stored }, 'durable').text,
+    );
   }
 
   // Beside a SECRET input undeclared personal data cannot be masked by value; TEST-PII runs accept that.

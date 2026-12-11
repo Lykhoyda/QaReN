@@ -1156,10 +1156,11 @@ deadline, counts its inputs as `secret`, since it cannot show none was promoted.
 The second check cannot mask other private text the source run learned, such as
 a typed literal, a secure field's value or a value an editable field showed,
 because it never saw those values. Runtime input values, the bullets iOS
-reports for a secure field, and text a field reads equal to its own placeholder
-(iOS reads an empty field's placeholder as its value, or as a secure field's
-label) do not count, unless the app's React tree holds that text as the field's
-value; the first check still masks them.
+reports for a secure field, and text a secure field reads equal to its own
+placeholder while its native value shows it empty (iOS reads an empty field's
+placeholder as its value, or as a secure field's label) do not count; the first
+check still masks them. A plain field reports typed text equal to its
+placeholder the same way as the placeholder, so that read counts.
 When the source run learned any, ended without the walk's own PASS or FAIL
 result, or left no readable app record for `--relaunch-if-unproven` to read,
 `run.json` records `app_process.private_history` with no values, and the second
@@ -1168,8 +1169,9 @@ screen text with the cause `continued-private`, even when it also holds runtime
 inputs, masks every control identifier in `failure.screen` and target-miss
 candidates, lets only the quoted words of the plan's lines leave as a selector in
 step rows, the ledger and saved blocks (a replayed step keeps the selector its
-saved block already holds, and failure reasons mask the identities a replay or
-saved login block acts on), records no video with or without `--record`
+saved block already holds, lines walked again after a replay miss store only
+plan words, and failure reasons mask the identities a replay or saved login
+block acts on, in quotes at any length), records no video with or without `--record`
 (`videoReason` `private-history-withheld`, also when the walk is interrupted),
 and passes the flag on to a check continuing from it. Literal steps (Tap, Type, Wait for and quoted-text checks) still run; a step
 that needs a judgment refuses with `CORE_REFUSED` naming `JEV_WITHHELD`.
