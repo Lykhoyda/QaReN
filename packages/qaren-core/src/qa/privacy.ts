@@ -78,6 +78,12 @@ const privateScreens = new WeakMap<
   }
 >();
 const uncertainPrivateInputs = new WeakSet<Element>();
+// Elements of a screen observed under inherited history: a diagnostic names their identifiers only masked.
+const withheldIdentifiers = new WeakSet<Element>();
+
+export function shownIdentifier(element: Element): string | undefined {
+  return element.testID && withheldIdentifiers.has(element) ? MASK : element.testID;
+}
 
 export function capturePrivateScreen(
   screen: Screen,
@@ -918,7 +924,10 @@ export class ObservedPrivacy {
     this.latestLatch = undefined;
     this.secretLatestLatch = undefined;
     this.shown = screen.elements.filter((element) => !element.offscreen);
-    if (this.inherited) this.mark({ reason: 'continued-private' }, true);
+    if (this.inherited) {
+      this.mark({ reason: 'continued-private' }, true);
+      for (const element of screen.elements) withheldIdentifiers.add(element);
+    }
     for (const field of this.concealedFields)
       if (this.showing(field.ids)) field.seen = true;
       else if (field.seen) this.concealedFields.delete(field);
