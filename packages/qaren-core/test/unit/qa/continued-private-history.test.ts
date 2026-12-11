@@ -141,6 +141,7 @@ test('native capture counts a placeholder read as no history only on proof the f
         placeholder: 'Password',
         ...(empty ? { empty: true } : {}),
         capabilities: { press: false, fill: true },
+        inputHostIndices: [0],
       },
     ];
     const shown = applyNativePrivateInputs(

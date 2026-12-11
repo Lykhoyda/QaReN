@@ -107,19 +107,25 @@ export function capturePrivateScreen(
   const reads = new Set<string>();
   const names = new Set<string>();
   // iOS reads an empty field's placeholder as its value or, for a secure field, its label, exactly as it reads typed
-  // text equal to the placeholder. Only proof the field is empty makes such a read the placeholder: the app's React
-  // tree holding its controlled value as empty, or a secure field's native value showing nothing or the placeholder,
-  // never the bullets it shows for typed text. That read is masked like any read but names the field rather than
-  // holding private text; without proof it stays private.
+  // text equal to the placeholder. Only proof the field is empty makes such a read the placeholder: the field's own
+  // React TextInput, joined by its unique testID, holding its controlled value as empty, or a secure field's native
+  // value showing nothing or the placeholder. Any other native text, such as the bullets a secure field shows for typed
+  // text, contradicts that proof. Such a read is masked like any read but names the field rather than holding private
+  // text; without proof it stays private.
   const note = (value: string, fields: readonly Element[]): void => {
     add(value);
     const placeholder = fields.some((field) => {
       const shown = field.placeholder?.trim();
       const facts = inputPrivacy.get(field);
       const native = facts?.nativeValue?.trim();
-      const secureEmpty =
-        field.secure && native !== undefined && (native === '' || native === shown);
-      return !!shown && shown === value.trim() && (facts?.reactEmpty === true || secureEmpty);
+      const nativeEmpty = native === undefined || native === '' || native === shown;
+      const secureEmpty = field.secure && native !== undefined && nativeEmpty;
+      return (
+        !!shown &&
+        shown === value.trim() &&
+        nativeEmpty &&
+        (facts?.reactEmpty === true || secureEmpty)
+      );
     });
     const into = placeholder ? names : reads;
     if (value) into.add(value);
@@ -874,6 +880,8 @@ export class ObservedPrivacy {
   // values are excluded because the CLI carries those to the next check itself. iOS reports a secure field's value
   // as bullets, which hold no private text, so a sign-in that typed only runtime inputs records no history. A read
   // equal to its own field's placeholder names the field when it reads as nothing else and capture proved the field empty.
+  // When true, the continued check withholds under continued-private ahead of any runtime-input cause; when false,
+  // its runtime inputs alone decide what it withholds.
   get learnedPrivate(): boolean {
     const own = (values: Iterable<string>): boolean =>
       [...values].some(

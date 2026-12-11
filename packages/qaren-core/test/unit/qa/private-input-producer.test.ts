@@ -1658,68 +1658,216 @@ test('the producer never executes TextInput text, default, secure or value props
 });
 
 // iOS reports an empty plain field's placeholder as its value, the same read as typed text equal to the placeholder.
-// Only the app's own controlled value, sent as a value-free emptiness fact, tells the two apart.
-test('a plain field read equal to its placeholder is private history unless the React tree proves the field empty', async () => {
-  const history = async (props: Record<string, unknown>, nativeValue: string) => {
-    const fixture = setup({}, 'RCTView');
-    const input = buildFiber(
+// Only the field's own controlled value, sent as a value-free emptiness fact, tells the two apart.
+type FieldSpec = {
+  name?: string;
+  hostType?: string;
+  props?: Record<string, unknown>;
+  children?: FieldSpec[];
+};
+
+// React Native's TextInput forwards its props to InternalTextInput, whose host view takes the text as `text`.
+function rnInput(props: Record<string, unknown>): FieldSpec {
+  const { value, ...rest } = props;
+  const own = { placeholder: 'Email', onChangeText() {}, ...props };
+  return {
+    name: 'TextInput',
+    props: own,
+    children: [
       {
-        hostType: 'RCTTextInput',
-        props: { testID: 'field', placeholder: 'Email', onChangeText() {}, ...props },
-      },
-      fixture.fiber,
-    );
-    input.tag = 5;
-    fixture.fiber.child = input;
-    const provenance = nativeCapture();
-    const react = () =>
-      captureQaReact({
-        isConnected: true,
-        async withPrivateHelperWorld(run) {
-          return run(async (expression) => vm.runInContext(expression, fixture.sandbox));
-        },
-      });
-    const digest = JSON.stringify((await react()).interactive);
-    const shown = await captureScreen({
-      requirePrivateInputs: true,
-      appId: 'com.test',
-      native: async () => ({
-        ...provenance,
-        snapshotVerdict: { ...provenance.snapshotVerdict, nodeCount: 2 },
-        nodes: [
-          provenance.nodes[0],
+        name: 'InternalTextInput',
+        props: own,
+        children: [
           {
-            ...provenance.nodes[1],
-            ref: '@field',
-            type: 'TextField',
-            identifier: 'field',
-            label: 'Email',
-            value: nativeValue,
-            secure: false,
-            hittable: true,
-            enabled: true,
+            hostType: 'RCTSinglelineTextInputView',
+            props: { ...rest, placeholder: own.placeholder, text: value ?? '', onChange() {} },
           },
         ],
-      }),
-      react,
-    });
-    assert.equal(shown.elements.find((element) => element.ref === '@field')?.placeholder, 'Email');
-    const privacy = new ObservedPrivacy();
-    privacy.observe(shown);
-    return { learned: privacy.learnedPrivate, digest };
+      },
+    ],
   };
-  const empty = await history({ value: '' }, 'Email');
+}
+
+type NativeField = { identifier?: string; label: string; value: string; secure?: boolean };
+
+async function placeholderHistory(fields: FieldSpec[], natives: NativeField[]) {
+  const fixture = setup({}, 'RCTView');
+  const tag = (fiber: { type: unknown; tag?: number; child: unknown; sibling: unknown }): void => {
+    fiber.tag = typeof fiber.type === 'string' ? 5 : 0;
+    if (fiber.child) tag(fiber.child as typeof fiber);
+    if (fiber.sibling) tag(fiber.sibling as typeof fiber);
+  };
+  let previous: { sibling: unknown } | null = null;
+  for (const spec of fields) {
+    const child = buildFiber(spec, fixture.fiber) as {
+      type: unknown;
+      child: unknown;
+      sibling: unknown;
+    };
+    tag(child);
+    if (previous) previous.sibling = child;
+    else fixture.fiber.child = child;
+    previous = child;
+  }
+  const provenance = nativeCapture();
+  const react = () =>
+    captureQaReact({
+      isConnected: true,
+      async withPrivateHelperWorld(run) {
+        return run(async (expression) => vm.runInContext(expression, fixture.sandbox));
+      },
+    });
+  const digest = JSON.stringify((await react()).interactive);
+  const nodes = natives.map((field, i) => ({
+    ...provenance.nodes[1],
+    ref: `@field${i}`,
+    index: i + 1,
+    type: field.secure ? 'SecureTextField' : 'TextField',
+    ...(field.identifier ? { identifier: field.identifier } : { identifier: undefined }),
+    label: field.label,
+    value: field.value,
+    secure: field.secure === true,
+    hittable: true,
+    enabled: true,
+    rect: { x: 20, y: 100 + 60 * i, width: 300, height: 44 },
+    presence: { ...provenance.nodes[1].presence, nodeIndex: i + 1 },
+  }));
+  const shown = await captureScreen({
+    requirePrivateInputs: true,
+    appId: 'com.test',
+    native: async () => ({
+      ...provenance,
+      snapshotVerdict: { ...provenance.snapshotVerdict, nodeCount: nodes.length + 1 },
+      nodes: [provenance.nodes[0], ...nodes],
+    }),
+    react,
+  });
+  const privacy = new ObservedPrivacy();
+  privacy.observe(shown);
+  return { learned: privacy.learnedPrivate, digest, shown };
+}
+
+test('a plain field read equal to its placeholder is private history unless its own TextInput proves it empty', async () => {
+  const email = { identifier: 'field', label: 'Email', value: 'Email' };
+  const empty = await placeholderHistory([rnInput({ testID: 'field', value: '' })], [email]);
+  assert.equal(
+    empty.shown.elements.find((element) => element.ref === '@field0')?.placeholder,
+    'Email',
+  );
   assert.equal(empty.learned, false, 'a controlled field holding nothing reads its placeholder');
   assert.match(empty.digest, /"empty":true/u);
-  for (const [props, why] of [
-    [{ value: 'Email' }, 'typed text equal to the placeholder'],
-    [{}, 'an uncontrolled field proves nothing'],
+  for (const [fields, why] of [
+    [[rnInput({ testID: 'field', value: 'Email' })], 'typed text equal to the placeholder'],
+    [[rnInput({ testID: 'field' })], 'an uncontrolled field proves nothing'],
+    [
+      [
+        {
+          hostType: 'RCTSinglelineTextInputView',
+          props: { testID: 'field', placeholder: 'Email', value: '', onChangeText() {} },
+        },
+      ],
+      'only the React TextInput holds the controlled value',
+    ],
   ] as const) {
-    const typed = await history(props, 'Email');
+    const typed = await placeholderHistory(fields as unknown as FieldSpec[], [email]);
     assert.equal(typed.learned, true, why);
     assert.doesNotMatch(typed.digest, /"empty"/u, why);
   }
-  const canary = await history({ value: 'typed-canary-77' }, 'typed-canary-77');
+  const canary = await placeholderHistory(
+    [rnInput({ testID: 'field', value: 'typed-canary-77' })],
+    [{ ...email, value: 'typed-canary-77' }],
+  );
   assert.equal(canary.learned, true);
   assert.ok(!canary.digest.includes('typed-canary-77'), 'the digest never carries the typed value');
+});
+
+test("an emptiness fact needs the field's own TextInput holding nothing and no other value on the field", async () => {
+  const wrapper = (inner: Record<string, unknown>): FieldSpec => ({
+    name: 'Field',
+    props: { testID: 'field', placeholder: 'Email', value: '', onChangeText() {} },
+    children: [rnInput({ testID: 'field', ...inner })],
+  });
+  const email = { identifier: 'field', label: 'Email', value: 'Email' };
+  const same = await placeholderHistory([wrapper({ value: '' })], [email]);
+  assert.equal(same.learned, false, 'wrapper and TextInput both hold nothing');
+  for (const [inner, why] of [
+    [{ value: 'Email' }, 'the TextInput holds text equal to the placeholder'],
+    [{}, 'the TextInput is uncontrolled'],
+  ] as const) {
+    const result = await placeholderHistory([wrapper(inner)], [email]);
+    assert.equal(result.learned, true, why);
+    assert.doesNotMatch(result.digest, /"empty"/u, why);
+  }
+  const filledHost = await placeholderHistory(
+    [
+      {
+        name: 'Field',
+        props: { testID: 'field', placeholder: 'Email', value: '', onChangeText() {} },
+        children: [
+          {
+            hostType: 'RCTSinglelineTextInputView',
+            props: { testID: 'field', placeholder: 'Email', value: 'Email', onChangeText() {} },
+          },
+        ],
+      },
+    ],
+    [email],
+  );
+  assert.equal(filledHost.learned, true, 'a wrapper merged with a filled input proves nothing');
+  assert.doesNotMatch(filledHost.digest, /"empty"/u);
+  const filledWrapper = await placeholderHistory(
+    [
+      {
+        name: 'Field',
+        props: { testID: 'field', placeholder: 'Email', value: 'Email', onChangeText() {} },
+        children: [rnInput({ testID: 'field', value: '' })],
+      },
+    ],
+    [email],
+  );
+  assert.equal(filledWrapper.learned, true, 'a value on any layer of the field withdraws the fact');
+  assert.doesNotMatch(filledWrapper.digest, /"empty"/u);
+});
+
+test('an emptiness fact joined only by a label does not prove the native field empty', async () => {
+  const result = await placeholderHistory(
+    [
+      {
+        name: 'TextInput',
+        props: { accessibilityLabel: 'Email', placeholder: 'Email', value: '', onChangeText() {} },
+      },
+      { name: 'TextInput', props: { placeholder: 'Email', value: 'Email', onChangeText() {} } },
+    ],
+    [{ label: 'Email', value: 'Email' }],
+  );
+  assert.match(result.digest, /"empty":true/u);
+  assert.equal(result.learned, true);
+});
+
+test('native text other than the placeholder contradicts a React emptiness fact', async () => {
+  const result = await placeholderHistory(
+    [rnInput({ testID: 'pw', placeholder: 'Password', value: '', secureTextEntry: true })],
+    [{ identifier: 'pw', label: 'Password', value: '••••••', secure: true }],
+  );
+  assert.match(result.digest, /"empty":true/u);
+  assert.equal(result.learned, true);
+});
+
+test('the public interactive tree never reads a text input value accessor', () => {
+  const fixture = setup({}, 'RCTView');
+  const input = buildFiber(rnInput({ testID: 'field' }), fixture.fiber) as {
+    memoizedProps: Record<string, unknown>;
+  };
+  fixture.fiber.child = input;
+  let calls = 0;
+  Object.defineProperty(input.memoizedProps, 'value', {
+    enumerable: true,
+    get() {
+      calls++;
+      throw new Error('value-accessor-canary');
+    },
+  });
+  const tree = fixture.api.getTree({ interactiveOnly: true });
+  assert.equal(calls, 0);
+  assert.doesNotMatch(tree, /value-accessor-canary|"empty"/u);
 });

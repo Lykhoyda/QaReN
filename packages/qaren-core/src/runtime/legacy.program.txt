@@ -1398,6 +1398,19 @@
       var HANDLER_PROPS = ['onPress', 'onPressIn', 'onLongPress', 'onChangeText', 'onValueChange', 'onChange', 'onSubmitEditing', 'onClick'];
 
       var digestPropsCache = new WeakMap();
+      // Value-free and read only through data-only QA props: a native read equal to the placeholder is that placeholder
+      // only when the field's own React TextInput holds its controlled value as ''. Any other value on the merged chain,
+      // or that TextInput holding none, withdraws the fact for good.
+      var inputEmptiness = new WeakMap();
+      function noteInputEmptiness(target, fiber, props) {
+        var own = getName(fiber) === 'TextInput';
+        var fact = inputEmptiness.get(target) || { proven: false, contradicted: false };
+        if (own && props.value === '') fact.proven = true;
+        if ((props.value !== undefined && props.value !== '') || (own && props.value !== '')) fact.contradicted = true;
+        inputEmptiness.set(target, fact);
+        if (fact.proven && !fact.contradicted) target.empty = true;
+        else delete target.empty;
+      }
       function digestProps(fiber) {
         var props = fiber.memoizedProps;
         if (!typography) return props;
@@ -1579,22 +1592,22 @@
           if (iprops.placeholder) entry.placeholder = String(iprops.placeholder);
           // surface on/off state for toggles so the agent need not re-read before deciding
           if (entry.role === 'switch' && typeof iprops.value === 'boolean') entry.value = iprops.value;
-          // value-free: a controlled field holding nothing, so a native read equal to its placeholder is that placeholder
-          if (entry.role === 'textinput' && iprops.value === '') entry.empty = true;
           if (iprops.disabled === true || iprops.editable === false || (iprops.accessibilityState && iprops.accessibilityState.disabled === true)) entry.disabled = true;
           if (itid && forwarded && (forwarded.testID || forwarded.nativeID) === itid && forwarded.role === entry.role) {
-            var forwardedFields = ['text', 'label', 'placeholder', 'value', 'empty'];
+            var forwardedFields = ['text', 'label', 'placeholder', 'value'];
             for (var fi = 0; fi < forwardedFields.length; fi++) {
               var field = forwardedFields[fi];
               if (forwarded[field] === undefined && entry[field] !== undefined) forwarded[field] = entry[field];
             }
             forwarded.capabilities.press = forwarded.capabilities.press || entry.capabilities.press;
             forwarded.capabilities.fill = forwarded.capabilities.fill || entry.capabilities.fill;
+            if (typography && entry.role === 'textinput') noteInputEmptiness(forwarded, ifiber, iprops);
             if (!entry.handlerless) delete forwarded.handlerless;
             if (entry.disabled) forwarded.disabled = true;
             if (entry.hidden) forwarded.hidden = true;
             if (hostIndex !== null && forwarded.hostIndex === undefined && !beyondPortal.has(forwarded)) forwarded.hostIndex = hostIndex;
           } else {
+            if (typography && entry.role === 'textinput') noteInputEmptiness(entry, ifiber, iprops);
             salient.push(entry);
             forwarded = entry;
             if (wrapperCandidate) wrapperCandidate.compositeWrapper = true;
