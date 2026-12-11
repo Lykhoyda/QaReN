@@ -986,13 +986,16 @@ holding for 8), so a run that ends without reaching the app stops shaping on
 its own within 8 seconds. When a renewal, a later fault step or the walk's last
 read finds those 8 seconds ran out while a rule could still shape a request,
 the walk stops with `REQUEST_FAULT_LAPSED` (exit 4), and the same refusal
-replaces a pass or fail verdict, since any request made in that gap went out
-without its fault; the rules' totals stay exact. If the app's JavaScript
+replaces a pass or fail verdict, or a fault step's `REQUEST_FAULT_UNAVAILABLE`,
+since any request made in that gap went out without its fault. The app shapes
+nothing more after the lapse, and the rules' totals stay exact. Because a save
+made in the gap may have reached the server, check the app's data before
+running the plan again. If the app's JavaScript
 restarts during the walk, QaReN sets unspent `every` rules again. A restart
 while a `next` rule is unspent stops the walk with `REQUEST_FAULT_COUNT_UNKNOWN` (exit 4), since a
 request may have used the rule just before the restart; QaReN does not guess
 how many requests the rule still shapes. The same refusal replaces a pass or
-fail verdict when the walk's last read of the counts finds the restart, leaves
+fail verdict, or a fault step's `REQUEST_FAULT_UNAVAILABLE`, when the walk's last read of the counts finds the restart, leaves
 out an unspent `next` rule, or gets no answer it can trust after two tries. Only requests made from the app's
 JavaScript through `fetch` or `XMLHttpRequest` are shaped; native requests,
 such as image loads, native SDK calls and WebSocket traffic, are not. When
@@ -1018,9 +1021,12 @@ no total: the receipt says it shaped an unknown number of requests. That
 includes an `every` rule set again after a restart or missing from the last
 read; such a rule never stops the walk. When a `next` rule's count is unknown,
 the run's `core.log` says whether a read during the walk or the final read found
-it. A rule that shaped nothing adds the `REQUEST_FAULT_UNMATCHED` hint, which
-names the URL text, the request's timing and an earlier matching rule as the
-possible causes.
+it, and the same for a lapse. Both refusals are the receipt's `failure.code`.
+After a lapse a rule keeps its exact total, which counts only the requests
+shaped before the gap; one that shaped nothing then adds no hint, since a
+matching request may have gone out in the gap. Otherwise a rule that shaped
+nothing adds the `REQUEST_FAULT_UNMATCHED` hint, which names the URL text, the
+request's timing and an earlier matching rule as the possible causes.
 
 ### Hide the keyboard on Android
 

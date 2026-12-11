@@ -1776,10 +1776,17 @@ fn run_inner(
             ctx.notes
                 .push(("media_withheld".to_string(), entry.receipt_note()));
         }
+        // After a lapse a rule's total is exact but says nothing about its URL text: a matching request
+        // went out unshaped in the gap, so the unmatched advice would point at the wrong cause.
+        let lapsed = matches!(
+            &outcome.verdict,
+            Verdict::Refused { code, .. } if code == "REQUEST_FAULT_LAPSED"
+        );
         if let Some(hint) = outcome
             .ledger
             .request_faults
             .as_ref()
+            .filter(|_| !lapsed)
             .and_then(request_fault_hint)
         {
             hints.push(hint);
@@ -2512,6 +2519,8 @@ fn refusal_code(code: &str) -> FailureCode {
         "JEV_REQUEST_INVALID" => FailureCode::JevRequestInvalid,
         "JEV_UNREACHABLE" => FailureCode::JevUnreachable,
         "RUN_CANCELLED" => FailureCode::RunCancelled,
+        "REQUEST_FAULT_COUNT_UNKNOWN" => FailureCode::RequestFaultCountUnknown,
+        "REQUEST_FAULT_LAPSED" => FailureCode::RequestFaultLapsed,
         "RUNNER_INSTALL_BLOCKED"
         | "ANDROID_RUNNER_ARTIFACT_UNAVAILABLE"
         | "ANDROID_PLAY_PROTECT_PROMPT"
@@ -2651,6 +2660,19 @@ mod block_start_tests {
             assert_eq!(Failure::core_refusal_next_action(inner), next, "{inner}");
         }
         assert_eq!(refusal_code("DEV_REDBOX"), FailureCode::CoreRefused);
+    }
+
+    #[test]
+    fn request_fault_walk_stops_keep_their_own_codes() {
+        for code in ["REQUEST_FAULT_COUNT_UNKNOWN", "REQUEST_FAULT_LAPSED"] {
+            let mapped = refusal_code(code);
+            assert_eq!(serde_json::to_value(mapped).unwrap(), code);
+            assert!(mapped.is_refusal(), "{code}");
+        }
+        assert_eq!(
+            refusal_code("REQUEST_FAULT_UNAVAILABLE"),
+            FailureCode::CoreRefused
+        );
     }
 
     #[test]

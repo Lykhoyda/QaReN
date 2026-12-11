@@ -998,16 +998,20 @@ test('the next N scope stops after N, and every scope shapes each request', asyn
   ]);
 });
 
-test('rules stop shaping once the lease runs out, and a renewal resumes them', async () => {
+test('a renewal in time keeps rules shaping; once the lease runs out, a renewal does not resume them', async () => {
   const app = appRuntime();
   arm(
     app,
     rule('a:1', { scope: 'every', match: '/save', action: { kind: 'status', status: 503 } }),
   );
-  app.clock.now += REQUEST_FAULT_LEASE_MS;
+  app.clock.now += REQUEST_FAULT_LEASE_MS - 1;
+  counts(app);
+  app.clock.now += REQUEST_FAULT_LEASE_MS - 1;
+  assert.equal((await app.fetch('https://api.example/save')).status, 503);
+  app.clock.now += 1;
   assert.equal((await app.fetch('https://api.example/save')).status, 200);
   counts(app);
-  assert.equal((await app.fetch('https://api.example/save')).status, 503);
+  assert.equal((await app.fetch('https://api.example/save')).status, 200);
 });
 
 const lapsedIn = (reply: unknown) => (reply as { lapsed?: unknown }).lapsed === true;
@@ -1021,23 +1025,28 @@ test('a lease that ran out with a rule still able to shape is reported by each l
   assert.equal(lapsedIn(app.read(renewExpression('run-1', REQUEST_FAULT_LEASE_MS))), false);
   app.clock.now += REQUEST_FAULT_LEASE_MS - 1;
   assert.equal(lapsedIn(app.read(renewExpression('run-1', REQUEST_FAULT_LEASE_MS))), false);
+  assert.equal((await app.fetch('https://api.example/save')).status, 503);
   app.clock.now += REQUEST_FAULT_LEASE_MS;
   assert.equal((await app.fetch('https://api.example/save')).status, 200);
-  // The renewal that finds the lapse, a later one whose lease is current again, a rule change and the end
-  // all say so, so a lost answer cannot hide it.
-  assert.equal(lapsedIn(app.read(renewExpression('run-1', REQUEST_FAULT_LEASE_MS))), true);
-  assert.equal(lapsedIn(app.read(renewExpression('run-1', REQUEST_FAULT_LEASE_MS))), true);
-  const b = rule('b:2', { scope: 'every', match: '/b', action: { kind: 'status', status: 500 } });
-  assert.equal(lapsedIn(app.read(addExpression('run-1', b, REQUEST_FAULT_LEASE_MS))), true);
-  assert.equal(lapsedIn(app.read(restoreExpression('run-1', [b], REQUEST_FAULT_LEASE_MS))), true);
-  assert.deepEqual(app.read(finishExpression('run-1')), {
+  // The renewal that finds the lapse, every later renewal, a rule change and the end all say so, so a lost
+  // answer cannot hide it; none of them sets the lease again, adds a rule or changes a count.
+  const lapse = {
     state: 'ok',
-    counts: [
-      { key: 'b:2', matched: 0, remaining: null },
-      { key: 'a:1', matched: 0, remaining: null },
-    ],
+    counts: [{ key: 'a:1', matched: 1, remaining: null }],
     lapsed: true,
-  });
+  };
+  assert.deepEqual(app.read(renewExpression('run-1', REQUEST_FAULT_LEASE_MS)), lapse);
+  assert.equal((await app.fetch('https://api.example/save')).status, 200);
+  assert.deepEqual(app.read(renewExpression('run-1', REQUEST_FAULT_LEASE_MS)), lapse);
+  const b = rule('b:2', { scope: 'every', match: '/b', action: { kind: 'status', status: 500 } });
+  assert.deepEqual(app.read(addExpression('run-1', b, REQUEST_FAULT_LEASE_MS)), lapse);
+  const again = {
+    ...rule('a:1', { scope: 'every', match: '/save', action: { kind: 'status', status: 503 } }),
+  };
+  assert.deepEqual(app.read(addExpression('run-1', again, REQUEST_FAULT_LEASE_MS)), lapse);
+  assert.deepEqual(app.read(restoreExpression('run-1', [b], REQUEST_FAULT_LEASE_MS)), lapse);
+  assert.equal((await app.fetch('https://api.example/b')).status, 200);
+  assert.deepEqual(app.read(finishExpression('run-1')), lapse);
   arm(app, rule('c:3', { scope: 'every', match: '/c', action: { kind: 'status', status: 500 } }));
   assert.equal(lapsedIn(app.read(renewExpression('run-1', REQUEST_FAULT_LEASE_MS))), false);
 });
@@ -1060,9 +1069,51 @@ test('another run taking the app over starts without the earlier run’s lapse',
   const app = appRuntime();
   arm(app, rule('a:1', { scope: 'every', match: '/a', action: { kind: 'status', status: 500 } }));
   app.clock.now += REQUEST_FAULT_LEASE_MS;
+  assert.equal(lapsedIn(app.read(renewExpression('run-1', REQUEST_FAULT_LEASE_MS))), true);
   app.run(installExpression('run-2'));
   const b = rule('b:2', { scope: 'every', match: '/b', action: { kind: 'status', status: 500 } });
   assert.equal(lapsedIn(app.read(addExpression('run-2', b, REQUEST_FAULT_LEASE_MS))), false);
+});
+
+// After finish, only its kept answer stays under the global: no wrapper, rule or function.
+function assertFinished(app: ReturnType<typeof appRuntime>, owner = 'run-1') {
+  assert.equal(app.run('globalThis.fetch === globalThis.__originalFetch'), true);
+  assert.equal(app.run('XMLHttpRequest.prototype.send === globalThis.__originalSend'), true);
+  const kept = app.read('globalThis.__QAREN_REQUEST_FAULTS__') as {
+    v: number;
+    done: { owner: string };
+  };
+  assert.deepEqual(Object.keys(kept), ['v', 'done']);
+  assert.equal(kept.v, 0);
+  assert.equal(kept.done.owner, owner);
+}
+
+test('a finish read again returns its kept answer without cleaning up again, lapse included', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', { scope: 'every', match: '/save', action: { kind: 'status', status: 503 } }),
+  );
+  app.clock.now += REQUEST_FAULT_LEASE_MS;
+  const first = app.read(finishExpression('run-1'));
+  assert.deepEqual(first, {
+    state: 'ok',
+    counts: [{ key: 'a:1', matched: 0, remaining: null }],
+    lapsed: true,
+  });
+  assertFinished(app);
+  assert.deepEqual(app.read(finishExpression('run-1')), first);
+  assert.deepEqual(app.read(finishExpression('run-2')), { state: 'missing' });
+  assert.deepEqual(app.read(renewExpression('run-1', REQUEST_FAULT_LEASE_MS)), {
+    state: 'missing',
+  });
+  // A later run installs over the kept answer.
+  arm(
+    app,
+    rule('b:2', { scope: 'every', match: '/save', action: { kind: 'status', status: 500 } }),
+  );
+  assert.equal((await app.fetch('https://api.example/save')).status, 500);
+  assert.equal(lapsedIn(app.read(finishExpression('run-1'))), false);
 });
 
 test('finishing returns the counts, releases held requests and restores the app', async () => {
@@ -1072,9 +1123,7 @@ test('finishing returns the counts, releases held requests and restores the app'
   const reply = app.read(finishExpression('run-1')) as { state: string; counts: unknown };
   assert.deepEqual(reply, { state: 'ok', counts: [{ key: 'a:1', matched: 1, remaining: null }] });
   assert.equal((await held).status, 200);
-  assert.equal(app.run('globalThis.fetch === globalThis.__originalFetch'), true);
-  assert.equal(app.run('XMLHttpRequest.prototype.send === globalThis.__originalSend'), true);
-  assert.equal(app.run('globalThis.__QAREN_REQUEST_FAULTS__'), undefined);
+  assertFinished(app);
 });
 
 test('another run taking the app over drops the earlier run’s rules and refuses its writes', async () => {
@@ -1577,7 +1626,7 @@ test('an end read that fails once is read again; when the end lapses, only a spe
   assert.equal(spent.stopped, undefined);
 });
 
-test('a final read that ran but lost its answer is not taken for a restart', async () => {
+test('a final read that ran but lost its answer is read again and gets the same answer', async () => {
   const app = appRuntime();
   let dropFinish = true;
   const session = new RequestFaultSession(
@@ -1594,13 +1643,21 @@ test('a final read that ran but lost its answer is not taken for a restart', asy
   );
   await session.arm('qa:3', 3, failNext);
   assert.deepEqual(await session.settle(), {
-    rules: [{ line: 3, action: 'status', status: 503, method: 'POST', scope: 'next', count: 1 }],
-    cleanup: 'lapsed',
+    rules: [
+      {
+        line: 3,
+        action: 'status',
+        status: 503,
+        method: 'POST',
+        scope: 'next',
+        count: 1,
+        matched: 0,
+      },
+    ],
+    cleanup: 'cleared',
   });
-  assert.ok(countUnknown(3)(session.stopped));
-  assert.match(session.stopped?.message ?? '', /gave no answer to the walk's final read/);
-  assert.doesNotMatch(session.stopped?.message ?? '', /restarted/);
-  assert.equal(app.run('globalThis.fetch === globalThis.__originalFetch'), true);
+  assert.equal(session.stopped, undefined);
+  assertFinished(app);
 });
 
 test('a final answer without an unspent next rule stops the walk instead of keeping its last total', async () => {
@@ -1714,6 +1771,69 @@ test('a renewal that finds the rules lapsed in the app stops the walk, and the t
   assert.equal(session.stoppedBy, 'walk');
 });
 
+test('a final read that finds the rules lapsed still stops the verdict when its first answer is lost', async () => {
+  const app = appRuntime();
+  let dropFinish = true;
+  const session = new RequestFaultSession(
+    async (e) => {
+      const reply = await app.evaluate(e);
+      if (e.includes('S.finish(') && dropFinish) {
+        dropFinish = false;
+        return { error: 'socket closed' };
+      }
+      return reply;
+    },
+    'run-1',
+    manualTimers().timers,
+  );
+  await session.arm('qa:3', 3, {
+    ...failNext,
+    scope: 'every',
+    count: undefined,
+    method: undefined,
+  });
+  app.clock.now += REQUEST_FAULT_LEASE_MS;
+  assert.deepEqual(await session.settle(), {
+    rules: [{ line: 3, action: 'status', status: 503, scope: 'every', matched: 0 }],
+    cleanup: 'cleared',
+  });
+  assertLapsed(session.stopped);
+  assert.equal(session.stoppedBy, 'end');
+  assertFinished(app);
+});
+
+test('once a renewal finds the lapse, the session stops renewing and the app shapes nothing more', async () => {
+  const app = appRuntime();
+  const { ticks, timers } = manualTimers();
+  const seen: string[] = [];
+  const session = new RequestFaultSession(
+    (e) => {
+      seen.push(e);
+      return app.evaluate(e);
+    },
+    'run-1',
+    timers,
+  );
+  await session.arm('qa:3', 3, {
+    ...failNext,
+    scope: 'every',
+    count: undefined,
+    method: undefined,
+  });
+  app.clock.now += REQUEST_FAULT_LEASE_MS;
+  ticks[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assertLapsed(session.stopped);
+  assert.equal(ticks.length, 0);
+  assert.equal((await app.fetch('https://api.example/save')).status, 200);
+  const renewals = seen.filter((e) => e.includes('S.renew(')).length;
+  assert.equal(renewals, 1);
+  assert.deepEqual(await session.settle(), {
+    rules: [{ line: 3, action: 'status', status: 503, scope: 'every', matched: 0 }],
+    cleanup: 'cleared',
+  });
+});
+
 test('a lapse whose renewal answer was lost is still found by the next renewal', async () => {
   const app = appRuntime();
   let drop = false;
@@ -1774,6 +1894,22 @@ test('rules held past their lease after a rule was spent, but with every rule sp
   await session.settle();
   assert.equal(session.stopped, undefined);
   assert.equal(session.stoppedBy, undefined);
+});
+
+test('a confirmed stop replaces a fault step’s generic refusal, but never a cancellation or another refusal', () => {
+  const lapsed = new RequestFaultLapsed('the rules lapsed');
+  const refusal = (code: string) =>
+    refuseOnRequestFaultStop(
+      { verdict: 'REFUSED', code, message: 'm', lease: 'lease-1' } as never,
+      lapsed,
+      'lease-1',
+    ) as unknown as Record<string, unknown>;
+  assert.deepEqual(
+    [refusal('REQUEST_FAULT_UNAVAILABLE').code, refusal('REQUEST_FAULT_UNAVAILABLE').message],
+    ['REQUEST_FAULT_LAPSED', 'the rules lapsed'],
+  );
+  for (const code of ['RUN_CANCELLED', 'CORE_REFUSED', 'DEV_REDBOX_REPEATED'])
+    assert.equal(refusal(code).code, code);
 });
 
 test('a pass reached after the rules lapsed is refused with the lapse', () => {
@@ -1847,9 +1983,7 @@ test('a refused arm leaves nothing behind: the end restores the app', async () =
   await assert.rejects(session.arm('qa:3', 3, failNext), RequestFaultUnavailable);
   assert.equal(app.run('globalThis.fetch === globalThis.__originalFetch'), false);
   assert.equal(await session.settle(), undefined);
-  assert.equal(app.run('globalThis.fetch === globalThis.__originalFetch'), true);
-  assert.equal(app.run('XMLHttpRequest.prototype.send === globalThis.__originalSend'), true);
-  assert.equal(app.run('globalThis.__QAREN_REQUEST_FAULTS__'), undefined);
+  assertFinished(app);
 });
 
 test('an app without Response cannot fail a fetch, but can still delay one', async () => {
