@@ -983,9 +983,13 @@ error event. A delayed request is sent unchanged once the delay ends, or at
 once when the walk ends first. A `fetch` built over `XMLHttpRequest` is
 shaped once. Rules only shape while the run renews them (every 2 seconds,
 holding for 8), so a run that ends without reaching the app stops shaping on
-its own within 8 seconds. If the app's JavaScript restarts during the walk,
-QaReN sets unspent `every` rules again. A restart while a `next` rule is
-unspent stops the walk with `REQUEST_FAULT_COUNT_UNKNOWN` (exit 4), since a
+its own within 8 seconds. When a renewal, a later fault step or the walk's last
+read finds those 8 seconds ran out while a rule could still shape a request,
+the walk stops with `REQUEST_FAULT_LAPSED` (exit 4), and the same refusal
+replaces a pass or fail verdict, since any request made in that gap went out
+without its fault; the rules' totals stay exact. If the app's JavaScript
+restarts during the walk, QaReN sets unspent `every` rules again. A restart
+while a `next` rule is unspent stops the walk with `REQUEST_FAULT_COUNT_UNKNOWN` (exit 4), since a
 request may have used the rule just before the restart; QaReN does not guess
 how many requests the rule still shapes. The same refusal replaces a pass or
 fail verdict when the walk's last read of the counts finds the restart, leaves

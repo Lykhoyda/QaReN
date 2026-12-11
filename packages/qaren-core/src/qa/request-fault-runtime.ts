@@ -16,7 +16,7 @@ const INSTALL = `function (owner) {
   // takeover. The session then sets its unspent rules again, or stops the walk when one was a "next" rule.
   var fresh = false;
   if (!S || S.v !== 1) {
-    S = { v: 1, owner: null, rules: [], leaseUntil: 0, pending: [], depth: 0, seq: 0, orig: {}, wrap: {} };
+    S = { v: 1, owner: null, rules: [], leaseUntil: 0, lapsed: false, pending: [], depth: 0, seq: 0, orig: {}, wrap: {} };
     G.${REQUEST_FAULT_GLOBAL} = S;
     fresh = true;
   }
@@ -305,18 +305,35 @@ const INSTALL = `function (owner) {
   }
   if (S.owner !== owner) {
     S.rules = [];
+    S.lapsed = false;
     releaseAll();
     S.owner = owner;
     fresh = true;
   }
   wrapFetch();
   wrapXhr();
+  // True once the lease ran out while a rule could still shape a request: a request made then went out
+  // without its fault. Every owner call checks before it extends the lease, and the mark stays until finish,
+  // so an answer the session never got cannot hide it from the next one.
+  function lapsed() {
+    if (!(Date.now() < S.leaseUntil)) {
+      for (var i = 0; i < S.rules.length; i++) {
+        if (S.rules[i].remaining !== 0) S.lapsed = true;
+      }
+    }
+    return S.lapsed === true;
+  }
+  function answer(reply) {
+    if (lapsed()) reply.lapsed = true;
+    return reply;
+  }
   function appRule(rule) {
     return { key: rule.key, scope: rule.scope, method: rule.method || null, match: rule.match,
       action: rule.action, matched: rule.matched, remaining: rule.remaining };
   }
   S.add = function (who, rule, leaseMs) {
     if (who !== S.owner) return { state: 'foreign' };
+    lapsed();
     var kept = [];
     for (var i = 0; i < S.rules.length; i++) {
       if (S.rules[i].key !== rule.key) kept.push(S.rules[i]);
@@ -324,7 +341,7 @@ const INSTALL = `function (owner) {
     kept.push(appRule(rule));
     S.rules = kept;
     S.leaseUntil = Date.now() + leaseMs;
-    return { state: 'ok', counts: counts() };
+    return answer({ state: 'ok', counts: counts() });
   };
   // Sets the given rules in the given order in one step, so no request sees them half restored. A rule the
   // app still holds keeps its live counts; only a missing "every" rule takes the session's. A missing "next"
@@ -332,6 +349,7 @@ const INSTALL = `function (owner) {
   // app's other rules are spent and follow.
   S.restore = function (who, rules, leaseMs) {
     if (who !== S.owner) return { state: 'foreign' };
+    lapsed();
     var held = {};
     for (var i = 0; i < S.rules.length; i++) held[S.rules[i].key] = S.rules[i];
     for (var m = 0; m < rules.length; m++) {
@@ -350,24 +368,26 @@ const INSTALL = `function (owner) {
     }
     S.rules = next;
     S.leaseUntil = Date.now() + leaseMs;
-    return { state: 'ok', added: added, counts: counts() };
+    return answer({ state: 'ok', added: added, counts: counts() });
   };
   S.renew = function (who, leaseMs) {
     if (who !== S.owner) return { state: 'foreign' };
+    lapsed();
     S.leaseUntil = Date.now() + leaseMs;
-    return { state: 'ok', counts: counts() };
+    return answer({ state: 'ok', counts: counts() });
   };
   S.finish = function (who) {
     if (who !== S.owner) return { state: 'foreign' };
-    var out = counts();
+    var out = answer({ state: 'ok', counts: counts() });
     S.rules = [];
+    S.lapsed = false;
     S.leaseUntil = 0;
     releaseAll();
     if (S.wrap.fetch && G.fetch === S.wrap.fetch) G.fetch = S.orig.fetch;
     var P = G.XMLHttpRequest && G.XMLHttpRequest.prototype;
     if (P && S.wrap.send && P.send === S.wrap.send) { P.send = S.orig.send; P.open = S.orig.open; }
     if (G.fetch !== S.wrap.fetch && (!P || P.send !== S.wrap.send)) delete G.${REQUEST_FAULT_GLOBAL};
-    return { state: 'ok', counts: out };
+    return out;
   };
   return {
     state: 'ok',
