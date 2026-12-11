@@ -247,11 +247,12 @@ const INSTALL = `function (owner) {
       // A send React Native refuses (not opened, already sent, or held below) is the app's own error to
       // raise. Decided before a rule is picked, it spends no rule and marks nothing sent.
       if (xhr.readyState !== 1 || xhr._sent === true) return through(xhr, send, args);
-      // A request opened before this hook was installed carries none of its marks; React Native's own open
-      // keeps the method and URL as _method and _url.
-      var marked = xhr.__qarenFaultOpened !== undefined;
-      var target = marked ? xhr.__qarenFaultUrl : xhr._url;
-      var action = pick(String((marked ? xhr.__qarenFaultMethod : xhr._method) || 'GET').toUpperCase(), String(target || ''));
+      // React Native's own open keeps the current method and URL as _method and _url. This hook's marks
+      // can be stale: an earlier walk's hook leaves them on a request the app reuses, and an open made
+      // between walks never updates them. They stand in only where React Native's fields are absent.
+      var target = xhr._url != null ? xhr._url : xhr.__qarenFaultUrl;
+      var method = xhr._method != null ? xhr._method : xhr.__qarenFaultMethod;
+      var action = pick(String(method || 'GET').toUpperCase(), String(target || ''));
       if (!action) return through(xhr, send, args);
       var opened = xhr.__qarenFaultOpened;
       var current = function () { return xhr.__qarenFaultOpened === opened && xhr.readyState === 1 && !xhr._aborted; };
