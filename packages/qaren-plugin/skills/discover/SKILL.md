@@ -145,13 +145,19 @@ A yes to the draft is not a yes to a run. Ask whether to run the approved tours 
 1. Tell the user which `QAREN_INPUT_<NAME>` variables the tours need, and ask which screen the app opens on now on the device the tours will use, unless a check earlier in this conversation showed it; an app that has never run on that device opens on its first gate. Wait until they say the variables are exported. Never ask for a variable's value.
 2. Order the runs by that screen. When it is a one-time gate, run the tour that walks it first: its press saves the gate as done, so the app then opens where the other tours start. When the app is already past the one-time gates, do not run that tour: say so, and say that repeating it needs `--fresh-install`, which removes the app and its data. Pass that flag only for that tour, and only when the user then asks for it.
 3. Do the write check `using-qaren` requires before any run. A press that passes a blocking screen is a write to authorise there.
-4. Run the tours one at a time, each only after the one before it has ended. Give each tour a new output folder made with `setup` step 6's `mktemp` command: never put a run's `receipt.json`, `progress.log` or `exit` in `<dir>`, where a file left by an earlier tour would end the next poll at once. Start each run with the form below of that step's start command, and poll it as that step polls its check. The start command is itself a single-quoted string, and a path written inside it would end those quotes. So the qaren path, the tour's path and the output folder go in front of `nohup`, between single quotes as step 3 says, and the string reads them from the three variables:
+4. Run the tours one at a time, each only after the one before it has ended. Read `setup` step 6 before the first run: the output folder's `mktemp` command and the rest of how a run is followed are there. Give each tour a new output folder made with that command: never put a run's `receipt.json`, `progress.log` or `exit` in `<dir>`, where a file left by an earlier tour would end the next poll at once. Start and follow each run as that step does, with the two forms below in place of its start and poll commands. The start command is itself a single-quoted string, and a path written inside it would end those quotes. So the qaren path, the tour's path and the output folder go in front of `nohup`, between single quotes as step 3 says, and the string reads them from the three variables:
 
    ```sh
    q='<qaren path>' t='<dir>/tours/<file>' o='<output folder>' nohup sh -c '"$q" check --plan-file "$t" [device flags from setup step 4] --json > "$o/receipt.json" 2> "$o/progress.log"; echo $? > "$o/exit"' < /dev/null > /dev/null 2>&1 &
    ```
 
-   That step's "continue to step 7" and "stop" do not apply here.
+   The poll reads the output folder from a variable in the same way: written bare, a path with a space in it never finds the `exit` file and shows no progress, even after the run has ended.
+
+   ```sh
+   o='<output folder>'; for i in $(seq 20); do [ -s "$o/exit" ] && break; sleep 5; done; tail -n 3 "$o/progress.log"
+   ```
+
+   Once `exit` exists, read the receipt from `'<output folder>/receipt.json'`, and when it is empty the exit code and the log from `'<output folder>/exit'` and `'<output folder>/progress.log'`: in a command, each path keeps its single quotes. Write the qaren path the same way in that step's `status` command. That step's "continue to step 7" and "stop" do not apply here.
 5. Report each receipt's `result`, `run_id` and `recipe` outcome. QaReN saves a passing tour in `.qaren/plans/` itself. When `result` is not `pass`, quote `failure.code` and `failure.next_action` verbatim and follow `using-qaren`; never edit a tour to dodge a refusal.
 
 Without a yes, or with no device, say the tours were not run. The journeys in the profile keep their routes.
