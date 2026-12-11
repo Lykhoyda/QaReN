@@ -120,8 +120,8 @@ test('the walk reports private history for text it saw or typed, never for runti
   assert.equal(exposed.privateHistory, true, 'a secure field that reports its real value');
 });
 
-test('native capture counts a proven-empty secure placeholder read as no history and still masks it', () => {
-  const learned = (label: string, value?: string, react?: string, type = 'SecureTextField') => {
+test('native capture counts a placeholder read as no history only on proof the field is empty, and still masks it', () => {
+  const learned = (label: string, value?: string, empty = false, type = 'SecureTextField') => {
     const nodes = [
       {
         ref: '@password',
@@ -139,7 +139,7 @@ test('native capture counts a proven-empty secure placeholder read as no history
         role: 'textinput',
         testID: 'login_password',
         placeholder: 'Password',
-        ...(react === undefined ? {} : { value: react }),
+        ...(empty ? { empty: true } : {}),
         capabilities: { press: false, fill: true },
       },
     ];
@@ -169,14 +169,14 @@ test('native capture counts a proven-empty secure placeholder read as no history
     'a filled secure field whose label equals its placeholder may be showing the typed value',
   );
   assert.equal(
-    learned('Password', 'Password', undefined, 'TextField'),
+    learned('Password', 'Password', false, 'TextField'),
     true,
     'a plain field whose native value equals its placeholder may hold that text',
   );
   assert.equal(
-    learned('Password', 'Password', 'Password', 'TextField'),
-    true,
-    'a React value equal to the placeholder never clears the read',
+    learned('Password', 'Password', true, 'TextField'),
+    false,
+    'unless the React tree holds its controlled value as empty',
   );
 });
 

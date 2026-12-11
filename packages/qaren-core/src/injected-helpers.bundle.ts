@@ -1716,9 +1716,11 @@ export const INJECTED_HELPERS = `
           if (iprops.placeholder) entry.placeholder = String(iprops.placeholder);
           // surface on/off state for toggles so the agent need not re-read before deciding
           if (entry.role === 'switch' && typeof iprops.value === 'boolean') entry.value = iprops.value;
+          // value-free: a controlled field holding nothing, so a native read equal to its placeholder is that placeholder
+          if (entry.role === 'textinput' && iprops.value === '') entry.empty = true;
           if (iprops.disabled === true || iprops.editable === false || (iprops.accessibilityState && iprops.accessibilityState.disabled === true)) entry.disabled = true;
           if (itid && forwarded && (forwarded.testID || forwarded.nativeID) === itid && forwarded.role === entry.role) {
-            var forwardedFields = ['text', 'label', 'placeholder', 'value'];
+            var forwardedFields = ['text', 'label', 'placeholder', 'value', 'empty'];
             for (var fi = 0; fi < forwardedFields.length; fi++) {
               var field = forwardedFields[fi];
               if (forwarded[field] === undefined && entry[field] !== undefined) forwarded[field] = entry[field];

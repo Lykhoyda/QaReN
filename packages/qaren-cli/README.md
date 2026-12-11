@@ -1156,11 +1156,13 @@ deadline, counts its inputs as `secret`, since it cannot show none was promoted.
 The second check cannot mask other private text the source run learned, such as
 a typed literal, a secure field's value or a value an editable field showed,
 because it never saw those values. Runtime input values, the bullets iOS
-reports for a secure field, and text a secure field reads equal to its own
-placeholder while its native value shows it empty (iOS reads an empty field's
-placeholder as its value, or as a secure field's label) do not count; the first
-check still masks them. A plain field reports typed text equal to its
-placeholder the same way as the placeholder, so that read counts.
+reports for a secure field, and text a field reads equal to its own placeholder
+while the field is shown to be empty do not count; the first check still masks
+them. iOS reads an empty field's placeholder as its value, or as a secure
+field's label, exactly as it reads typed text equal to the placeholder, so the
+field counts as empty only when the app's React tree holds its controlled value
+as empty (the capture sends that fact, never the value) or a secure field's own
+value shows nothing or the placeholder rather than bullets.
 When the source run learned any, ended without the walk's own PASS or FAIL
 result, or left no readable app record for `--relaunch-if-unproven` to read,
 `run.json` records `app_process.private_history` with no values, and the second

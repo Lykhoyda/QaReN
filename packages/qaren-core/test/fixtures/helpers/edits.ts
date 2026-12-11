@@ -52,7 +52,7 @@ export const DECLARED_EDITS: EditList = {
     { name: 'hostKind' },
   ],
   replacements: [
-    { from: '__HELPERS_VERSION__ = 107;', to: '__HELPERS_VERSION__ = 109;', count: 1 },
+    { from: '__HELPERS_VERSION__ = 107;', to: '__HELPERS_VERSION__ = 110;', count: 1 },
     {
       from: '    function animatedTypographyOwner(fiber) {\n',
       to: REANIMATED_LAYOUT_VALUE + '    function animatedTypographyOwner(fiber) {\n',
@@ -72,6 +72,20 @@ export const DECLARED_EDITS: EditList = {
         '        }\n' +
         "        var layout = ownData(props, 'layout');\n" +
         '        if (layout != null && reanimatedLayoutValue(layout)) return true;\n',
+      count: 1,
+    },
+    // Version 110: a controlled text input holding nothing reports a value-free emptiness fact, kept by forwarding.
+    {
+      from: 'entry.value = iprops.value;\n',
+      to:
+        'entry.value = iprops.value;\n' +
+        '          // value-free: a controlled field holding nothing, so a native read equal to its placeholder is that placeholder\n' +
+        "          if (entry.role === 'textinput' && iprops.value === '') entry.empty = true;\n",
+      count: 1,
+    },
+    {
+      from: "var forwardedFields = ['text', 'label', 'placeholder', 'value'];",
+      to: "var forwardedFields = ['text', 'label', 'placeholder', 'value', 'empty'];",
       count: 1,
     },
   ],
