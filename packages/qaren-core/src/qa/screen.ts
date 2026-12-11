@@ -1233,6 +1233,10 @@ export function join(
           ...reactCandidates.map((d) => digestValue(d.value)),
           ...(privateNativeLabel ? [label] : []),
         ].filter((value): value is string => !!value),
+        confirmed: [
+          digestValue(match?.value),
+          ...reactCandidates.map((d) => digestValue(d.value)),
+        ].filter((value): value is string => !!value),
         nativeLabelMayBeValue:
           privateNativeLabel ||
           ANDROID_KINDS.some(([suffix, kind]) => kind === 'input' && n.type?.endsWith(suffix)),
@@ -1354,6 +1358,7 @@ export function join(
       captureInputPrivacy(element, {
         checkSubject: 'unknown',
         values: value ? [value] : [],
+        confirmed: value ? [value] : [],
         nativeLabelMayBeValue: false,
       });
     const inputHosts = d.inputHostIndices?.map((index) => reactHostEvidence?.hosts[index]);

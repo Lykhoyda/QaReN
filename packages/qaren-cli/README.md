@@ -1158,15 +1158,18 @@ a typed literal, a secure field's value or a value an editable field showed,
 because it never saw those values. Runtime input values, the bullets iOS
 reports for a secure field, and text a field reads equal to its own placeholder
 (iOS reads an empty field's placeholder as its value, or as a secure field's
-label) do not count; the first check still masks them.
+label) do not count, unless the app's React tree holds that text as the field's
+value; the first check still masks them.
 When the source run learned any, ended without the walk's own PASS or FAIL
 result, or left no readable app record for `--relaunch-if-unproven` to read,
 `run.json` records `app_process.private_history` with no values, and the second
 check (continued or relaunched) sends no screen to Jev, withholds screenshots and
 screen text with the cause `continued-private`, even when it also holds runtime
 inputs, masks every control identifier in `failure.screen` and target-miss
-candidates, lets only the plan's own quoted words leave as a selector in step
-rows, the ledger and saved blocks, records no video with or without `--record`
+candidates, lets only the quoted words of the plan's lines leave as a selector in
+step rows, the ledger and saved blocks (a replayed step keeps the selector its
+saved block already holds, and failure reasons mask the identities a replay or
+saved login block acts on), records no video with or without `--record`
 (`videoReason` `private-history-withheld`, also when the walk is interrupted),
 and passes the flag on to a check continuing from it. Literal steps (Tap, Type, Wait for and quoted-text checks) still run; a step
 that needs a judgment refuses with `CORE_REFUSED` naming `JEV_WITHHELD`.
@@ -1191,8 +1194,13 @@ one line saying whether it kept the app.
 receipt and stderr summary say
 `video: not recorded; pass --record to qaren check to record this walk`
 (`video: not recorded: installed-app mode makes no recording` with
-`--installed-app`, which refuses `--record`); a check refused earlier
-(preflight, build) carries no video line.
+`--installed-app`, which refuses `--record`). A check continuing from a run that
+typed or saw private text says
+`video: unavailable(inherited private history withholds recording)` instead,
+with or without `--record`, and its receipt adds `videoReason`
+`private-history-withheld` and `video_next_step` (record the journey in one
+check, without `--continue-from`). A check refused earlier (preflight, build)
+carries no video line.
 `qaren check --record` records the walk through the same recorder, start rules,
 encode and trimmed copy as `qaren pr`, including the runtime-input rule and the
 Android API 34 requirement. `--record` on `qaren pr` changes nothing, because `pr`
