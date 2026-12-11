@@ -517,6 +517,24 @@ test('a prompt moving into the ink picture after the last stroke makes the pictu
   assert.equal(result.kind === 'refuse' && result.sent, 8);
 });
 
+test('a prompt moving into the ink picture while it is taken makes the pictures no proof', async () => {
+  const moved = prompt({ rect: { ...PROMPT, y: 420 } });
+  let shot = false;
+  const f = fake(() => (shot ? capture([pad(), moved, continueButton]) : signatureScreen()));
+  const pictures = ink();
+  let shots = 0;
+  f.port.pixels = async () => {
+    // The baseline is the first picture; the prompt moves in during the first proof picture,
+    // after the read that followed the last stroke.
+    if (shots === 1) shot = true;
+    return pictures[Math.min(shots++, pictures.length - 1)]!;
+  };
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind === 'refuse' && result.code, 'DRAW_PROOF_UNAVAILABLE');
+  assert.equal(result.kind === 'refuse' && result.subreason, 'contents-moved');
+  assert.equal(result.kind === 'refuse' && result.sent, 8);
+});
+
 test('a Clear button appearing in the pad after the first ink stops sending and passes', async () => {
   const clear = node(
     { x: 300, y: 345, width: 70, height: 40 },

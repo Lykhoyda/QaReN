@@ -636,7 +636,24 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
       if (blankCrop(before) || blank) break;
       if (first.kind !== 'crop' || second.kind !== 'crop') continue;
       const verdict = drawPixelChange(before, first.crop, second.crop);
-      if (verdict === 'changed')
+      if (verdict === 'changed') {
+        // The pictures came after the read that placed the pad's contents; a prompt that moved
+        // in while they were taken would show in both and pass as ink, so a read after them must
+        // still place the same contents and the same surface.
+        observation = await port.capture();
+        const proof = reproveSurface(observation.screen, key);
+        if (proof.kind === 'front')
+          return refuse('DRAW_SURFACE_CHANGED', DRAW_MESSAGES.frontChanged, sent, 'front-changed');
+        if (proof.kind === 'moved')
+          return refuse('DRAW_SURFACE_CHANGED', DRAW_MESSAGES.surfaceMoved, sent, 'surface-moved');
+        ({ surface, frame } = proof);
+        if (!samePlaces(cropPlaces(observation.screen), baselinePlaces))
+          return refuse(
+            'DRAW_PROOF_UNAVAILABLE',
+            DRAW_MESSAGES.contentsMoved,
+            sent,
+            'contents-moved',
+          );
         return {
           kind: 'pass',
           proof: 'ink',
@@ -645,6 +662,7 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
           planned: segments.length,
           observation,
         };
+      }
       if (verdict === 'unchanged')
         return refuse('DRAW_NOT_REGISTERED', DRAW_MESSAGES.notRegistered, sent);
     }
