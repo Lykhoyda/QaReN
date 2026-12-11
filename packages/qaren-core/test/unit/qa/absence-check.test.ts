@@ -371,7 +371,7 @@ test('uncertain reads never pass and end CHECK_UNSURE naming the cause', async (
   }
 });
 
-test('a sighting with no time left for a pass fails definitely; a read stalled after one ends unsure', async () => {
+test('a sighting with no time left for a pass fails definitely; a late absent or stalled read does not', async () => {
   // The card stays on screen. Each read takes readMs(n) and honours its budget: one the budget cannot fit is cut
   // at the deadline, and from read stallAt on every read hangs until it is cut.
   const run = (readMs: (n: number) => number, stallAt = Infinity) => {
@@ -399,6 +399,11 @@ test('a sighting with no time left for a pass fails definitely; a read stalled a
     );
     assert.ok(seenOf(late).includes('is still on screen'), seenOf(late));
   }
+  // A card that leaves just before the allowance ends is seen gone on a late read: unsettled, not still visible.
+  const leavesLate = app((t) => (t < WAIT_BUDGET_MS - 600 ? homeWithPromo : home), 300);
+  const late = await ledgerOf(PLAN, leavesLate.deps);
+  assert.notEqual(late.failure?.kind, 'step', 'a late read saw the card gone');
+  assert.match(seenOf(late), /did not stay unchanged without it/);
   // Read 0 is the anchor Wait; read 1 is the absence check's first read, which sees the card.
   for (const first of [100, 5_000]) {
     const ledger = await run((n) => (n === 1 ? first : 100), 2);

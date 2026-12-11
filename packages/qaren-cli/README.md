@@ -2803,11 +2803,13 @@ unchanged screen. The target is present when its text is visible, a visible
 element's accessibility label contains it, or a visible element's testID equals
 it. An element taller or wider than its visible area counts as visible once it
 fills at least half of that area, the rule a `Wait` uses. When the target is
-present on a read with less than 1.5 s of the allowance left after it, too
-little for a later read to show it gone for 1 s, the check fails with
+present on the last read that finishes within the allowance, the check fails
+with
 `"<text>" is still on screen <how it was found> after the check's 15 s allowance`.
 That failure is definite and, like a failed literal check, can mark a saved
-plan broken.
+plan broken. A read the allowance cuts short does not count: when at least
+1.5 s of the allowance remained after that sighting, time enough for a pass,
+the check ends unsure instead.
 
 Missing evidence never proves absence. The check ends `CHECK_UNSURE` with
 "the absence of "<text>" was not proven" and a cause when no read finished,

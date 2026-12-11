@@ -3757,13 +3757,6 @@ async function walkBlockScoped(
         );
         if (evidence.verdict !== 'absent') {
           settling = undefined;
-          // A pass needs a read a poll later and another ending the settle window after its start; with less
-          // time left than that, the sighting is final and the check fails definitely without another read.
-          if (
-            evidence.verdict === 'present' &&
-            deadline - read.timing.completedAt < WAIT_POLL_MS + ABSENCE_SETTLE_MS
-          )
-            break;
           continue;
         }
         const signature = screenSignature(read.screen);
@@ -3779,8 +3772,15 @@ async function walkBlockScoped(
       }
     } catch (error) {
       if (!(error instanceof CaptureDeadline)) throw error;
-      // The loop stops once a sighting leaves no room for a pass, so a read cut after one hid a pass that fit.
-      if (evidence?.verdict === 'present') stalled = true;
+      // The allowance's own last read is usually cut. A pass needs a read a poll after the sighting and another
+      // ending the settle window after that read's start, so with less time left the sighting still fails the
+      // check; with more, the cut read hid a pass that could have fit, whatever the reads took.
+      if (
+        evidence?.verdict === 'present' &&
+        last &&
+        deadline - last.timing.completedAt >= WAIT_POLL_MS + ABSENCE_SETTLE_MS
+      )
+        stalled = true;
     } finally {
       implicitWaitMs = deps.now() - startedAt;
     }
