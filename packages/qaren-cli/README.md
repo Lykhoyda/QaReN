@@ -984,7 +984,10 @@ once when the walk ends first. A `fetch` built over `XMLHttpRequest` is
 shaped once. Rules only shape while the run renews them (every 2 seconds,
 holding for 8), so a run that ends without reaching the app stops shaping on
 its own within 8 seconds. If the app's JavaScript restarts during the walk,
-QaReN sets the unspent rules again. Only requests made from the app's
+QaReN sets unspent `every` rules again. A restart while a `next` rule is
+unspent stops the walk with `REQUEST_FAULT_COUNT_UNKNOWN`, since a request may
+have used the rule just before the restart; QaReN does not guess how many
+requests the rule still shapes. Only requests made from the app's
 JavaScript through `fetch` or `XMLHttpRequest` are shaped; native requests,
 such as image loads, native SDK calls and WebSocket traffic, are not. When
 several unspent rules match one request, the earliest armed rule takes it,

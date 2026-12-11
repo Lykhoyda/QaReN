@@ -204,7 +204,14 @@ export function requestFaultRefusal(
 }
 
 export class RequestFaultUnavailable extends Error {
-  readonly code = 'REQUEST_FAULT_UNAVAILABLE';
+  readonly code: string = 'REQUEST_FAULT_UNAVAILABLE';
+}
+
+// The app's JavaScript restarted while a "next" rule was unspent, so how many requests it still shapes is
+// unknown: a request may have used it between the last count read and the restart. The walk stops instead of
+// setting the rule again from a count that may be stale.
+export class RequestFaultCountUnknown extends RequestFaultUnavailable {
+  override readonly code: string = 'REQUEST_FAULT_COUNT_UNKNOWN';
 }
 
 export class RequestFaultSession {
@@ -217,6 +224,7 @@ export class RequestFaultSession {
   private installSent = false;
   // Set while the app may lack an unspent rule because it did not acknowledge setting it again.
   private restorePending = false;
+  private countLost?: RequestFaultCountUnknown;
 
   constructor(
     private readonly evaluate: FaultEvaluate,
@@ -228,15 +236,27 @@ export class RequestFaultSession {
     return this.rules.size > 0;
   }
 
+  // Set once the app lost an unspent "next" rule; the walk stops with it.
+  get stopped(): RequestFaultCountUnknown | undefined {
+    return this.countLost;
+  }
+
+  check(): void {
+    if (this.countLost) throw this.countLost;
+  }
+
   // Arms one plan line's rule. Arming the same line again (a recovery walking it again) replaces it.
   arm(key: string, line: number, fault: RequestFault): Promise<void> {
     return this.serial(async () => {
       if (this.settled) throw new RequestFaultUnavailable('the walk has already ended');
+      this.check();
       const others = this.unspent(key);
       // A runtime that restarted since the last renewal lost the earlier rules. They go back first, in
       // arming order, so the first-match order stays the same, and the new rule passes only once they did.
-      if ((await this.install([fault, ...others.map((rule) => rule.fault)])) || this.restorePending)
-        await this.restore(key);
+      const fresh = await this.install([fault, ...others.map((rule) => rule.fault)]);
+      if (fresh) this.lose(others);
+      this.check();
+      if (fresh || this.restorePending) await this.restore(key);
       if (this.restorePending)
         throw new RequestFaultUnavailable(
           'the app did not accept the earlier rules again after its JavaScript restarted',
@@ -279,6 +299,7 @@ export class RequestFaultSession {
       }
       const reply = await this.call(finishExpression(this.owner));
       if (reply.state === 'ok') this.merge(reply.counts);
+      else if (reply.state !== 'unreachable') this.lose(this.unspent());
       return this.summary(
         reply.state === 'ok' ? 'cleared' : reply.state === 'unreachable' ? 'lapsed' : 'reloaded',
       );
@@ -340,11 +361,25 @@ export class RequestFaultSession {
     if (reply.state === 'ok') {
       this.merge(reply.counts);
       const held = new Set((reply.counts ?? []).map((count) => count.key));
-      if (this.restorePending || live.some((rule) => !held.has(rule.key))) await this.restore();
+      const gone = live.filter((rule) => !held.has(rule.key));
+      if (this.lose(gone)) return;
+      if (this.restorePending || gone.length > 0) await this.restore();
       return;
     }
-    // The app's JavaScript restarted (or another run took it over): set the unspent rules again.
+    // The app's JavaScript restarted (or another run took it over): set the unspent rules again, unless a
+    // "next" rule was among them.
+    if (this.lose(live)) return;
     if (live.length > 0) await this.restore();
+  }
+
+  // Records that the app lost an unspent "next" rule among the given ones. True once any was lost.
+  private lose(gone: readonly Armed[]): boolean {
+    const rule = gone.find((one) => one.remaining !== null);
+    if (rule)
+      this.countLost ??= new RequestFaultCountUnknown(
+        `the app's JavaScript restarted during the walk, so how many requests the rule at line ${rule.line} still shapes is unknown`,
+      );
+    return this.countLost !== undefined;
   }
 
   private unspent(except?: string): Armed[] {
@@ -352,9 +387,11 @@ export class RequestFaultSession {
   }
 
   // Sets the unspent rules, other than the one being armed, again in arming order, in one app-side step that
-  // keeps the live counts of rules the app still holds. Every path checks the app can apply them first.
-  // Until the app acknowledges, the restore stays pending and the next renewal or arm tries again.
+  // keeps the live counts of rules the app still holds; a lost "next" rule stops the walk before this. Every
+  // path checks the app can apply them first. Until the app acknowledges, the restore stays pending and the
+  // next renewal or arm tries again.
   private async restore(except?: string): Promise<void> {
+    if (this.countLost) return;
     const live = this.unspent(except);
     this.restorePending = live.length > 0;
     if (!this.restorePending) return;

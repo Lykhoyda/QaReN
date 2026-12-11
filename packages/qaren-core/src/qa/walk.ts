@@ -1587,6 +1587,16 @@ export async function mainRequest(
   const finish = async (payload: ResultPayload, close?: () => Promise<void>): Promise<never> => {
     const faults = await settleRequestFaults();
     if (faults) payload = { ...payload, requestFaults: faults };
+    // A "next" rule the app lost after the walker's last check still leaves the verdict unknown.
+    const lost = requestFaults?.stopped;
+    if (lost && payload.verdict !== 'REFUSED')
+      payload = {
+        ...payload,
+        verdict: 'REFUSED',
+        code: lost.code,
+        message: lost.message,
+        lease: request.lease,
+      };
     if (currentInputs()?.hasInputs && close) {
       try {
         await close();

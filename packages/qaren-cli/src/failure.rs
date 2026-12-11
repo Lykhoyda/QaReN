@@ -920,6 +920,8 @@ impl Failure {
                 "run the plan on an iOS simulator, or remove its request fault steps",
             "REQUEST_FAULT_UNAVAILABLE" =>
                 "run the plan against a development build with Metro (not --installed-app), or remove its request fault steps; if a development build refused, re-run once and report the code with the run id if it repeats",
+            "REQUEST_FAULT_COUNT_UNKNOWN" =>
+                "re-run the plan and keep the app from reloading during the walk (saving its source or reloading Metro restarts its JavaScript); QaReN stops rather than guess how many requests a next request fault rule still shapes",
             "DEV_MENU_HIDE_UNVERIFIED_READ_FAILED" | "DEV_MENU_HIDE_UNVERIFIED_EVALUATE_TIMEOUT" =>
                 "re-run once without --fresh-install or --restart-device; if build work is active, wait for it to finish first",
             "DEV_MENU_HIDE_UNVERIFIED_NOT_HIDDEN" | "DEV_MENU_HIDE_UNVERIFIED_EVALUATE_FAILED" =>
@@ -1452,5 +1454,20 @@ mod runner_rung_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod request_fault_next_action_tests {
+    use super::*;
+
+    #[test]
+    fn a_lost_request_fault_count_names_its_own_next_action() {
+        let code = "REQUEST_FAULT_COUNT_UNKNOWN";
+        let next = Failure::core_refusal_next_action(code);
+        assert_ne!(next, Failure::core_refusal_next_action("UNLISTED_CODE"));
+        assert_ne!(next, Failure::core_refusal_next_action("REQUEST_FAULT_UNAVAILABLE"));
+        assert_eq!(Failure::core_refusal_next_action_for(code, "any detail"), next);
+        assert!(next.contains("reloading"));
     }
 }
