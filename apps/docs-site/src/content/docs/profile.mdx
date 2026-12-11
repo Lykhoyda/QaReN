@@ -96,9 +96,11 @@ A pull request is tested in its own checkout, so its profile does not depend on 
 branch your working folder is on. Your agent takes the base and the head from the pull
 request, fetches both, and reads the profile and its playbooks as the base branch has
 them committed. A profile or playbook you added or edited here and have not committed is
-still used, unless the pull request changes that file. When the comparison cannot be
-made, for example because the fetch fails, your agent tells you and does not plan as if
-the app had no profile.
+still used, also when Git ignores it, unless the pull request changes that file. When
+you have no such file and the base branch has no profile, the pull request is planned
+as for an app without one, even when the branch in your working folder has a profile
+committed. When the comparison cannot be made, for example because the fetch fails, your
+agent tells you and does not plan as if the app had no profile.
 
 ## Playbooks
 
