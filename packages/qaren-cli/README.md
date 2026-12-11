@@ -1021,7 +1021,8 @@ including data on its servers. QaReN cannot make the run read-only. Use an accou
 and environment where those changes are acceptable. Strict media rules always
 apply in this mode.
 
-Use quoted action targets and quoted `✓` literals. Targets must be readable in
+Use quoted action targets and quoted `✓` literals; an [absence check](#absence-checks)
+reads only the native tree in this mode. Targets must be readable in
 the native accessibility tree by `testID` or exact visible label. A secure-field
 fill passes with `UNVERIFIED_FILL` because the value reads back masked. Verify
 the result with a subsequent step or check. QaReN can handle system dialogs,
@@ -2814,6 +2815,52 @@ device selection or leasing. Plans with only quoted targets and literal checks
 need no key; recognised back, dialog and fixed-scroll steps also stay model-free.
 When a key is available, [app-interruption recovery](#step-recovery) may ask Jev
 for a safety veto even in a plan with only quoted targets.
+
+#### Absence checks
+
+`✓ "Promo card" is not on screen` (or `… is not visible`) passes only when the
+app proves the quoted text or testID is gone. Text is matched as a case-sensitive
+substring, so quote it exactly as the app shows it: a misspelled target is
+always absent. It needs no key and never asks Jev.
+Before this form existed the same line was a phrase check judged by Jev.
+
+The intended screen must be named earlier in the same block: the nearest quoted
+`Wait for`, `starts on:` or literal `✓` line whose text does not overlap the
+absent target. A block without one refuses `PLAN_UNPARSEABLE` with "an absence
+check needs the intended screen named before it in its block". That screen stays
+mounted in the native tree on every passing read; a scrolled-out anchor counts.
+
+The check reads the screen for up to 15 s, sending nothing and running no
+[step recovery](#step-recovery), so no dismissal can close the very card it
+checks. It passes when consecutive complete reads, from the start of the first
+to the end of the last at least 1 s apart, show the target absent with an
+unchanged screen. The target is present when its text is visible, a visible
+element's accessibility label contains it, or a visible element's testID equals
+it. An element taller or wider than its visible area counts as visible once it
+fills at least half of that area, the rule a `Wait` uses. When the target is
+present on the last read that finishes within the allowance, the check fails
+with
+`"<text>" is still on screen <how it was found> after the check's 15 s allowance`.
+That failure is definite and, like a failed literal check, can mark a saved
+plan broken. A read the allowance cuts short does not count: when at least
+1.5 s of the allowance remained after that sighting, time enough for a pass,
+the check ends unsure instead.
+
+Missing evidence never proves absence. The check ends `CHECK_UNSURE` with
+"the absence of "<text>" was not proven" and a cause when no read finished,
+the screen kept changing, a system dialog or the development menu stayed in
+front, a read did not finish after the target was last seen with at least 1.5 s
+of the allowance left, the last read was incomplete, a node carrying the target is still
+mounted but not shown (off screen, hidden, under the keyboard or React-only),
+React's per-host text, which carries views iOS hides from accessibility, was
+not read completely or could not read a hidden view's text (such as animated
+text), a hidden view has an accessibility label (React reports that one exists,
+not its words), or the anchor screen was not on the last read. A last read refused as an
+incomplete snapshot refuses `NATIVE_SNAPSHOT_INCOMPLETE`, as a literal check
+does. In installed-app mode, without React evidence, hidden React hosts cannot
+be read and are not checked. A screen that changes continuously, such as an
+animation or a countdown, never settles and stays unsure; a card a late network
+response adds after the check passed is outside what one check can prove.
 
 Child environments remove names case-insensitively when they end in `TOKEN`,
 `_API_KEY` or `APIKEY`, contain `SECRET`, `PASSWORD`, `PASSWD`, `_CREDENTIALS` or
@@ -5270,7 +5317,8 @@ the checked working tree). The file is a Maestro-shaped action: each plan line a
 comment, then the commands with the exact `testID` (or, without one, the label) the
 step used. On the next run a block whose plan lines, platform, app and
 [runtime input](#runtime-inputs) policy are unchanged is replayed by those stored identities through the same walk, without Jev for quoted
-targets or literal checks; phrase checks still ask Jev. An ambiguous stored
+targets or literal checks, including [absence checks](#absence-checks) stored as
+`assertNotVisible`; phrase checks still ask Jev. An ambiguous stored
 identity refuses `TARGET_AMBIGUOUS` without re-walking. A stored identity that no
 longer resolves before that step authorizes any mutation re-walks
 the block from that line; earlier completed steps are kept. A stored wait or
@@ -5486,6 +5534,10 @@ nested in its repository they do not make the next run's candidate dirty.
 
 Selection-proof refusals bypass step recovery; follow the
 [press evidence contract](#occluded-taps-and-focus) before retrying.
+
+An [absence check](#absence-checks) runs no step recovery. Its target still counts as a
+later target for the steps before it, so their recovery does not dismiss a surface that
+shows it.
 
 The first top-level Tap or Fill of a run gets one bounded wait for a quoted
 target that is absent while the screen is still loading; a passing login replay

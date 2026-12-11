@@ -35,6 +35,8 @@ export interface Check {
   kind: 'check';
   text: string;
   literal: boolean;
+  // `✓ "X" is not on screen`: passes only on proven absence of the literal text or testID X.
+  absent?: true;
 }
 
 // declared: runtime only, set by replay; the plan's own target for a step replayed by its stored selector.
@@ -70,6 +72,7 @@ const WAIT_LIMIT_RANGE = 'a Wait time limit must lie between 1 s and the default
 const WAIT_LIMIT_MIN_MS = 1_000;
 const INSTALLED_HIDE =
   'Hide the keyboard needs the debugger connection, which installed-app mode on Android never opens';
+const ABSENCE_ANCHOR = 'an absence check needs the intended screen named before it in its block';
 const KEYBOARD_REPAIR = 'keyboard action needs one explicit Enter or Done';
 
 const PLAN_REPAIRS: Record<string, string> = {
@@ -111,6 +114,8 @@ const PLAN_REPAIRS: Record<string, string> = {
     'end the Wait with within and a time in seconds or milliseconds, such as Wait for "Welcome" to appear within 8 s',
   [WAIT_LIMIT_RANGE]:
     'state a time from 1 s to 15 s for a quoted target or to 65 s for a described target, or remove within to use the default',
+  [ABSENCE_ANCHOR]:
+    'add Wait for "<testID or text of the intended screen>", starts on: or a ✓ "<text>" check before the absence check in the same block',
   [NEEDS_MODEL]:
     'quote the target (its testID or exact label) or make the ✓ line a quoted literal; or run without --installed-app',
   [INSTALLED_HIDE]:
@@ -346,6 +351,27 @@ export function planHash(
 }
 
 const CHECK = /^(?:[-*]\s*)?[✓✔]\s*(.+)$/;
+const ABSENCE_CHECK = /^(?:"([^"]+)"|“([^”]+)”)\s+is\s+not\s+(?:on\s+(?:the\s+)?screen|visible)$/i;
+
+// The line an absence check of `text` is scoped by: the nearest earlier quoted Wait (a block start included),
+// else the nearest earlier literal ✓ check. A line naming the target itself is passed over, since it cannot be on
+// screen while the target is gone. Without one, absence could be read on any screen and prove nothing.
+export function absenceAnchorOf<T extends Step | Check>(
+  items: readonly T[],
+  text: string,
+): T | undefined {
+  const overlaps = (other: string) => other.includes(text) || text.includes(other);
+  const earlier = [...items].reverse();
+  return (
+    earlier.find(
+      (item) =>
+        item.kind === 'wait' && item.target.quoted !== undefined && !overlaps(item.target.quoted),
+    ) ??
+    earlier.find(
+      (item) => item.kind === 'check' && item.literal && !item.absent && !overlaps(item.text),
+    )
+  );
+}
 const NUMBERED = /^(\d+)[.)]\s+(.+)$/;
 const HEADING = /^###\s+(.+)$/;
 const STARTS_ON = /^starts?\s+on:\s*(.+)$/i;
@@ -582,6 +608,22 @@ function scanPlan(
     }
     const block = current ?? open(title, line, text);
     if (check) {
+      const absence = ABSENCE_CHECK.exec(check[1].trim());
+      if (absence) {
+        const target = absence[1] ?? absence[2];
+        if (!absenceAnchorOf(block.items, target))
+          refused.push({ line, text, reason: ABSENCE_ANCHOR });
+        block.items.push({
+          kind: 'check',
+          text: target,
+          literal: true,
+          absent: true,
+          line,
+          raw: text,
+          source: 'grammar',
+        });
+        continue;
+      }
       const match = /^(?:"([^"]+)"|“([^”]+)”)$/.exec(check[1].trim());
       const quoted = match ? (match[1] ?? match[2]) : undefined;
       block.items.push({

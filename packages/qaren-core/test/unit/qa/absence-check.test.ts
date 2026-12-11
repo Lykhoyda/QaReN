@@ -1,0 +1,741 @@
+import '../../helpers/private-tmp.ts';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { parsePlan, planDiagnostics, planJevLines } from '../../../dist/qa/plan.js';
+import type { Block } from '../../../dist/qa/plan.js';
+import { join } from '../../../dist/qa/screen.js';
+import type { Element, NativeNode, ReactHostEvidence, Screen } from '../../../dist/qa/screen.js';
+import type { HostTypography } from '../../../dist/qa/host-typography.js';
+import type { Ledger, LedgerRow } from '../../../dist/qa/ledger.js';
+import { NativeSnapshotIncomplete } from '../../../dist/qa/private-input.js';
+import { CaptureDeadline } from '../../../dist/qa/capture.js';
+import { absenceEvidence } from '../../../dist/qa/evidence.js';
+import { recoveredPressProven } from '../../../dist/qa/press-retry.js';
+import { readBlock, serializeBlock, storedMatches } from '../../../dist/qa/blocks.js';
+import {
+  ABSENCE_SETTLE_MS,
+  WAIT_BUDGET_MS,
+  loginBlock,
+  runPlan,
+  walkBlock,
+  type WalkerDeps,
+} from '../../../dist/qa/walker.js';
+import { element, scriptedJudge } from './judgment-fixtures.ts';
+
+function blocks(markdown: string): Block[] {
+  const parsed = parsePlan(markdown);
+  assert.ok(parsed.blocks, JSON.stringify(parsed.refused));
+  return parsed.blocks;
+}
+
+// A complete React read with per-host text and no view hidden from accessibility.
+const typography = (nodes: HostTypography['nodes'] = [], complete = true): HostTypography => ({
+  version: 1,
+  complete,
+  durationMs: 1,
+  coordinateSpace: 'window-points',
+  nodes,
+});
+const reactRead = (
+  hosts: ReactHostEvidence['hosts'] = [],
+  text = typography(),
+): ReactHostEvidence => ({ hosts, complete: true, typography: text });
+
+const view = (elements: Element[], extra: Partial<Screen> = {}): Screen => ({
+  front: 'app',
+  elements,
+  visibleText: elements.filter((e) => !e.offscreen).map((e) => e.label ?? ''),
+  coverage: { native: 'complete', react: 'complete' },
+  reactHostEvidence: reactRead(),
+  ...extra,
+});
+
+const text = (ref: string, label: string, extra: Partial<Element> = {}): Element =>
+  element(ref, label, {
+    kind: 'text',
+    visibilityEvidence: 'visible',
+    ...extra,
+  });
+const welcome = text('@welcome', 'Welcome', { testID: 'home-welcome' });
+const promo = text('@promo', 'Try premium', { testID: 'home-promo' });
+const closePromo = element('@close', 'Close promo', {
+  testID: 'home-promo-close',
+});
+const home = view([welcome]);
+const homeWithPromo = view([welcome, promo, closePromo]);
+
+// The screen is a function of the clock and of what was pressed when; only reads and sleep advance time.
+function app(render: (t: number, pressed: Map<string, number>) => Screen, readMs = 100) {
+  const actions: string[] = [];
+  const pressed = new Map<string, number>();
+  let time = 0;
+  const deps: WalkerDeps = {
+    judge: scriptedJudge(() => assert.fail('an absence check never asks Jev')),
+    async captureScreen() {
+      time += readMs;
+      return render(time, pressed);
+    },
+    async press(ref) {
+      actions.push(`press ${ref}`);
+      if (!pressed.has(ref)) pressed.set(ref, time);
+      return { ok: true, proven: false };
+    },
+    async fill() {
+      return { ok: true, proven: true };
+    },
+    async scroll() {
+      return { ok: true, proven: false };
+    },
+    async back() {
+      return { ok: true, proven: false };
+    },
+    async dialog(action) {
+      actions.push(`dialog ${action}`);
+      return { ok: true, proven: true };
+    },
+    async hideDevMenu() {
+      actions.push('hide dev menu');
+      return { ok: true, proven: true };
+    },
+    async screenshot(name) {
+      return name;
+    },
+    now: () => time,
+    async sleep(ms) {
+      time += ms;
+    },
+    row: () => {},
+  };
+  return { deps, actions, clock: () => time };
+}
+
+const ledgerOf = async (markdown: string, deps: WalkerDeps): Promise<Ledger> =>
+  (await runPlan(blocks(markdown), deps)) as Ledger;
+const rowOf = (ledger: Ledger, line: number): LedgerRow | undefined =>
+  ledger.steps.filter((row) => row.line === line).at(-1);
+const seenOf = (ledger: Ledger): string => JSON.stringify(ledger.failure?.seen);
+
+const PLAN = '1. Wait for "home-welcome"\n✓ "Try premium" is not on screen\n';
+
+test('the parser reads an absence check as a literal check that needs no model', () => {
+  for (const line of [
+    '✓ "Try premium" is not on screen',
+    '✓ "Try premium" is NOT on the screen',
+    '✔ “Try premium” is not visible',
+    '- ✓ "Try premium" is not on screen',
+  ]) {
+    const [block] = blocks(`1. Wait for "Welcome"\n${line}\n`);
+    const check = block.items[1];
+    assert.equal(check.kind, 'check');
+    assert.equal(check.kind === 'check' && check.text, 'Try premium', line);
+    assert.equal(check.kind === 'check' && check.literal, true);
+    assert.equal(check.kind === 'check' && check.absent, true);
+    assert.deepEqual(planJevLines(`1. Wait for "Welcome"\n${line}\n`), []);
+  }
+  const [positive] = blocks('✓ "Try premium"\n');
+  assert.equal(positive.items[0].kind === 'check' && positive.items[0].absent, undefined);
+  const [phrase] = blocks('1. Wait for "Welcome"\n✓ the promo card is not on screen\n');
+  assert.equal(phrase.items[1].kind === 'check' && phrase.items[1].literal, false);
+});
+
+test('an absence check with no earlier positive line in its block refuses with the edit to make', () => {
+  for (const markdown of [
+    '✓ "Try premium" is not on screen\n',
+    '1. Tap "home-search-btn"\n✓ "Try premium" is not on screen\n',
+    '1. Wait for the home screen\n✓ "Try premium" is not on screen\n',
+    '### A\n1. Wait for "Welcome"\n### B\n1. Tap "x"\n✓ "Try premium" is not on screen\n',
+    '✓ "A" is not on screen\n✓ "Try premium" is not on screen\n',
+  ]) {
+    const parsed = parsePlan(markdown);
+    assert.ok(parsed.refused, markdown);
+    const [diagnostic] = planDiagnostics(parsed.refused);
+    assert.equal(
+      diagnostic.reason,
+      'an absence check needs the intended screen named before it in its block',
+    );
+    assert.match(diagnostic.nextAction, /Wait for/);
+  }
+  for (const anchored of [
+    'starts on: home-welcome\n✓ "Try premium" is not on screen\n1. Tap "x"\n',
+    '✓ "Welcome"\n1. Tap "home-promo-close"\n✓ "Try premium" is not on screen\n',
+  ])
+    assert.ok(parsePlan(anchored).blocks, anchored);
+  // A line naming the target itself cannot scope its absence: it is never on screen when the check passes.
+  const selfOnly = parsePlan(
+    '✓ "Try premium"\n1. Tap "home-promo-close"\n✓ "Try premium" is not on screen\n',
+  );
+  assert.ok(selfOnly.refused);
+  assert.ok(
+    parsePlan(
+      '1. Wait for "home-welcome"\n✓ "Try premium"\n2. Tap "home-promo-close"\n✓ "Try premium" is not on screen\n',
+    ).blocks,
+  );
+});
+
+test('one read proves absence only from a complete read of the app with no carrier anywhere', () => {
+  const anchor = { kind: 'wait', quoted: 'home-welcome' } as const;
+  assert.deepEqual(absenceEvidence(home, 'Try premium', anchor), {
+    verdict: 'absent',
+  });
+  assert.deepEqual(absenceEvidence(homeWithPromo, 'Try premium', anchor), {
+    verdict: 'present',
+    via: 'text',
+  });
+  assert.deepEqual(absenceEvidence(homeWithPromo, 'home-promo', anchor), {
+    verdict: 'present',
+    via: 'testID',
+  });
+  assert.deepEqual(absenceEvidence(homeWithPromo, 'premium', anchor), {
+    verdict: 'present',
+    via: 'text',
+  });
+  // A visible node of a kind that adds no literal text still shows the target.
+  const banner = element('@banner', 'Try premium today', { kind: 'other' });
+  assert.deepEqual(
+    absenceEvidence(view([welcome, banner], { visibleText: ['Welcome'] }), 'Try premium', anchor),
+    {
+      verdict: 'present',
+      via: 'label',
+    },
+  );
+  const unsure = (screen: Screen, target = 'Try premium') =>
+    absenceEvidence(screen, target, anchor);
+  assert.deepEqual(
+    unsure(view([welcome], { coverage: { native: 'incomplete', react: 'complete' } })),
+    {
+      verdict: 'unsure',
+      cause: 'incomplete',
+    },
+  );
+  assert.deepEqual(unsure(view([welcome], { unresolvedText: ['Try premium'] })), {
+    verdict: 'unsure',
+    cause: 'incomplete',
+  });
+  assert.deepEqual(unsure(view([welcome], { front: 'dialog' })), {
+    verdict: 'unsure',
+    cause: 'front',
+  });
+  const below = text('@promo', 'Try premium', {
+    offscreen: true,
+    visibilityEvidence: 'offscreen',
+  });
+  assert.deepEqual(unsure(view([welcome, below])), {
+    verdict: 'unsure',
+    cause: 'mounted',
+  });
+  const reactOnly: Element = {
+    ...element('react:home-promo', ''),
+    testID: 'home-promo',
+  };
+  delete reactOnly.label;
+  assert.deepEqual(unsure(view([welcome, reactOnly]), 'home-promo'), {
+    verdict: 'unsure',
+    cause: 'mounted',
+  });
+  // Under the keyboard: the literal projection drops it, but it is still on the screen.
+  const keyboardFrame = { x: 0, y: 500, width: 400, height: 300 };
+  const covered = text('@promo', 'Try premium', {
+    frame: { x: 0, y: 600, width: 400, height: 40 },
+  } as Partial<Element>);
+  const typing = view([welcome, covered], {
+    keyboardVisible: true,
+    keyboardFrame,
+    uncoveredText: ['Welcome'],
+    uncoveredLabelText: [],
+    visibleText: ['Welcome', 'Try premium'],
+  });
+  assert.notEqual(unsure(typing).verdict, 'absent');
+  // The anchor gone: the read is on another screen, whether or not the target shows there.
+  assert.deepEqual(unsure(view([text('@tasks', 'Tasks')])), {
+    verdict: 'unsure',
+    cause: 'anchor',
+  });
+  assert.deepEqual(unsure(view([text('@tasks', 'Tasks'), promo])), {
+    verdict: 'unsure',
+    cause: 'anchor',
+  });
+  // Scrolled out of view, the anchor still scopes the read.
+  const scrolledAnchor = text('@welcome', 'Welcome', {
+    testID: 'home-welcome',
+    offscreen: true,
+    visibilityEvidence: 'offscreen',
+  });
+  assert.deepEqual(unsure(view([scrolledAnchor, text('@feed', 'Go to Feed')])), {
+    verdict: 'absent',
+  });
+  assert.deepEqual(
+    absenceEvidence(view([text('@tasks', 'Tasks')]), 'Try premium', {
+      kind: 'check',
+      text: 'Task',
+    }),
+    { verdict: 'absent' },
+  );
+});
+
+test('an absent target passes after absence holds across the settle window, sending nothing', async () => {
+  const device = app(() => home);
+  const ledger = await ledgerOf(PLAN, device.deps);
+  assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger.failure));
+  assert.deepEqual(device.actions, []);
+  const row = rowOf(ledger, 2)!;
+  assert.equal(row.outcome, 'pass');
+  assert.equal(row.kind, 'check');
+  assert.ok((row.implicitWaitMs ?? 0) >= ABSENCE_SETTLE_MS - 200, `${row.implicitWaitMs}`);
+});
+
+test('a target that stays on screen fails at the end of the allowance with a definite reason', async () => {
+  const device = app(() => homeWithPromo);
+  const ledger = await ledgerOf(PLAN, device.deps);
+  assert.equal(ledger.verdict, 'FAIL');
+  assert.equal(ledger.failure?.step, 2);
+  assert.equal(ledger.failure?.kind, 'step', 'a definite judgment');
+  assert.ok(
+    seenOf(ledger).includes(
+      `\\"Try premium\\" is still on screen in visible text after the check's ${
+        WAIT_BUDGET_MS / 1000
+      } s allowance`,
+    ),
+    seenOf(ledger),
+  );
+  assert.deepEqual(device.actions, [], 'no recovery closes the card the check asserts gone');
+});
+
+test('a card that leaves after the tap passes once it has stayed gone; one that returns fails', async () => {
+  const leaving = app((t, pressed) => {
+    const at = pressed.get('@close');
+    return at !== undefined && t > at + 2_000 ? home : homeWithPromo;
+  });
+  const markdown =
+    '1. Wait for "home-welcome"\n2. Tap "home-promo-close"\n✓ "Try premium" is not on screen\n';
+  const passed = await ledgerOf(markdown, leaving.deps);
+  assert.equal(passed.verdict, 'PASS', JSON.stringify(passed.failure));
+  assert.deepEqual(leaving.actions, ['press @close']);
+
+  // Gone for one read, then back: a single absent read never passes.
+  const flicker = app((t, pressed) => {
+    const at = pressed.get('@close');
+    return at !== undefined && t > at + 300 && t < at + 700 ? home : homeWithPromo;
+  });
+  const failed = await ledgerOf(markdown, flicker.deps);
+  assert.equal(failed.verdict, 'FAIL');
+  assert.ok(!failed.steps.some((row) => row.line === 3 && row.outcome === 'pass'));
+  // Proven sends skip the press read-back window, leaving the returning card to the check itself.
+  const proven = app((t, pressed) => {
+    const at = pressed.get('@close');
+    return at !== undefined && t > at + 300 && t < at + 700 ? home : homeWithPromo;
+  });
+  const press = proven.deps.press;
+  proven.deps.press = async (ref, ...rest) => ({ ...(await press(ref, ...rest)), proven: true });
+  const returned = await ledgerOf(markdown, proven.deps);
+  assert.equal(returned.verdict, 'FAIL');
+  assert.equal(returned.failure?.step, 3);
+  assert.ok(seenOf(returned).includes('is still on screen'), seenOf(returned));
+});
+
+test('uncertain reads never pass and end CHECK_UNSURE naming the cause', async () => {
+  const cases: [Screen, RegExp][] = [
+    [
+      view([welcome], {
+        coverage: { native: 'incomplete', react: 'complete' },
+      }),
+      /last read of the screen was incomplete/,
+    ],
+    [view([welcome], { front: 'dialog' }), /a system dialog was in front of the app/],
+    [
+      view([
+        welcome,
+        text('@p', 'Try premium', {
+          offscreen: true,
+          visibilityEvidence: 'offscreen',
+        }),
+      ]),
+      /still mounted but not shown/,
+    ],
+    [
+      view([text('@tasks', 'Tasks')]),
+      /\\"home-welcome\\" from line 1, the screen it is checked on, was not on the last read/,
+    ],
+    [view([text('@tasks', 'Tasks'), promo]), /from line 1, the screen it is checked on/],
+  ];
+  for (const [screen, cause] of cases) {
+    let reads = 0;
+    // The anchor Wait passes on its own first read; every read of the absence check is the uncertain one.
+    const device = app(() => (reads++ === 0 ? home : screen));
+    const ledger = await ledgerOf(PLAN, device.deps);
+    assert.equal(ledger.verdict, 'FAIL', JSON.stringify(screen));
+    assert.equal(ledger.failure?.step, 2);
+    assert.notEqual(ledger.failure?.kind, 'step', 'uncertainty is never a definite failure');
+    assert.ok(seenOf(ledger).includes('CHECK_UNSURE: the absence of'), seenOf(ledger));
+    assert.match(seenOf(ledger), cause);
+    assert.deepEqual(device.actions, [], 'no recovery runs for an absence check');
+  }
+});
+
+test('a sighting with no time left for a pass fails definitely; a late absent or stalled read does not', async () => {
+  // The card stays on screen. Each read takes readMs(n) and honours its budget: one the budget cannot fit is cut
+  // at the deadline, and from read stallAt on every read hangs until it is cut.
+  const run = (readMs: (n: number) => number, stallAt = Infinity) => {
+    let reads = 0;
+    const device = app(() => homeWithPromo);
+    device.deps.captureScreen = async (options) => {
+      const n = reads++;
+      const ms = readMs(n);
+      const budget = options?.budgetMs ?? Infinity;
+      if (n >= stallAt || budget < ms) {
+        await device.deps.sleep(Math.min(budget, WAIT_BUDGET_MS));
+        throw new CaptureDeadline();
+      }
+      await device.deps.sleep(ms);
+      return homeWithPromo;
+    };
+    return ledgerOf(PLAN, device.deps);
+  };
+  for (const ms of [300, 1_000]) {
+    const late = await run(() => ms);
+    assert.equal(
+      late.failure?.kind,
+      'step',
+      `${ms} ms reads: the card was seen too late for a pass`,
+    );
+    assert.ok(seenOf(late).includes('is still on screen'), seenOf(late));
+  }
+  // A card that leaves just before the allowance ends is seen gone on a late read: unsettled, not still visible.
+  const leavesLate = app((t) => (t < WAIT_BUDGET_MS - 600 ? homeWithPromo : home), 300);
+  const late = await ledgerOf(PLAN, leavesLate.deps);
+  assert.notEqual(late.failure?.kind, 'step', 'a late read saw the card gone');
+  assert.match(seenOf(late), /did not stay unchanged without it/);
+  // Read 0 is the anchor Wait; read 1 is the absence check's first read, which sees the card.
+  for (const first of [100, 5_000]) {
+    const ledger = await run((n) => (n === 1 ? first : 100), 2);
+    assert.equal(ledger.verdict, 'FAIL');
+    assert.equal(ledger.failure?.step, 2);
+    assert.notEqual(
+      ledger.failure?.kind,
+      'step',
+      `a ${first} ms sighting followed by a stalled read is not a verdict about the app`,
+    );
+    assert.match(seenOf(ledger), /CHECK_UNSURE: the absence of .*did not finish/);
+  }
+});
+
+test('absence on a screen that keeps changing never settles and ends CHECK_UNSURE', async () => {
+  let reads = 0;
+  const device = app(() => view([welcome, text('@clock', `Tick ${reads++}`)]));
+  const ledger = await ledgerOf(PLAN, device.deps);
+  assert.equal(ledger.verdict, 'FAIL');
+  assert.match(seenOf(ledger), /did not stay unchanged without it/);
+  assert.notEqual(ledger.failure?.kind, 'step');
+});
+
+test('absence checks run the same with recovery off, as in a saved login block', async () => {
+  const [block] = blocks(PLAN);
+  const walk = (screen: Screen) =>
+    walkBlock(block, app(() => screen).deps, 0, [], undefined, undefined, { recover: false });
+  const failed = await walk(homeWithPromo);
+  assert.ok(failed.failure, 'the card on screen fails');
+  assert.match(JSON.stringify(failed.failure?.seen), /is still on screen/);
+  const passed = await walk(home);
+  assert.equal(passed.failure, undefined, JSON.stringify(passed.failure));
+  assert.ok(passed.rows.some((row) => row.line === 2 && row.outcome === 'pass'));
+});
+
+test('an incomplete native snapshot on the last read refuses as a Wait does', async () => {
+  let reads = 0;
+  const device = app(() => home);
+  const inner = device.deps.captureScreen;
+  device.deps.captureScreen = async (options) => {
+    const screen = await inner(options);
+    if (reads++ > 0) throw new NativeSnapshotIncomplete(3, ['timeout']);
+    return screen;
+  };
+  const result = (await runPlan(blocks(PLAN), device.deps)) as Ledger & { code?: string };
+  assert.equal(result.verdict, 'REFUSED', JSON.stringify(result.failure));
+  assert.equal(result.code, 'NATIVE_SNAPSHOT_INCOMPLETE');
+  assert.notEqual(rowOf(result, 2)?.outcome, 'pass', 'the absence line never passes');
+});
+
+test('a saved block stores the absence check as assertNotVisible and matches only that plan line', () => {
+  const [block] = blocks(PLAN);
+  const rows = block.items.map(
+    (item): LedgerRow => ({
+      block: block.slug,
+      line: item.line,
+      text: item.raw,
+      attempt: 1,
+      kind: item.kind === 'check' ? 'check' : 'step',
+      resolvedBy: 'exact',
+      t: 1,
+      outcome: 'pass',
+      ...(item.kind === 'wait' ? { selector: { id: 'home-welcome' } } : {}),
+    }),
+  );
+  const result = serializeBlock(block, rows, {
+    appId: 'com.example.app',
+    platform: 'ios',
+  });
+  assert.ok('yaml' in result, JSON.stringify(result));
+  assert.match(result.yaml, /- assertNotVisible: \{ text: "Try premium" \}/);
+  assert.doesNotMatch(result.yaml, /assertVisible/);
+  const stored = readBlock(result.yaml);
+  assert.ok(!('invalid' in stored), JSON.stringify(stored));
+  assert.equal(stored.steps[1].absent, true);
+  assert.ok(storedMatches(block, stored));
+  const [positive] = blocks('1. Wait for "home-welcome"\n✓ "Try premium"\n');
+  assert.ok(
+    !storedMatches(positive, {
+      ...stored,
+      steps: [stored.steps[0], { ...stored.steps[1], raw: positive.items[1].raw }],
+    }),
+  );
+});
+
+test('a saved login block rebuilds the absence check as an absence check', () => {
+  const [block] = blocks(PLAN);
+  const rows = block.items.map(
+    (item): LedgerRow => ({
+      block: block.slug,
+      line: item.line,
+      text: item.raw,
+      attempt: 1,
+      kind: item.kind === 'check' ? 'check' : 'step',
+      resolvedBy: 'exact',
+      t: 1,
+      outcome: 'pass',
+      ...(item.kind === 'wait' ? { selector: { id: 'home-welcome' } } : {}),
+    }),
+  );
+  const result = serializeBlock(block, rows, {
+    appId: 'com.example.app',
+    platform: 'ios',
+  });
+  assert.ok('yaml' in result);
+  const stored = readBlock(result.yaml);
+  assert.ok(!('invalid' in stored));
+  const rebuilt = loginBlock(block.slug, stored);
+  const check = rebuilt.items[1];
+  assert.equal(check.kind, 'check');
+  assert.equal(check.kind === 'check' && check.absent, true);
+  assert.equal(check.kind === 'check' && check.literal, true);
+});
+
+test("an earlier step's recovery does not close the card a later absence check names", async () => {
+  const interrupted = view([promo, element('@dismiss', 'Close')]);
+  const walk = async (absent: string) => {
+    const device = app((_t, pressed) => (pressed.has('@dismiss') ? home : interrupted));
+    const ledger = await ledgerOf(
+      `1. Wait for "home-welcome"\n✓ "${absent}" is not on screen\n`,
+      device.deps,
+    );
+    return { ledger, actions: device.actions };
+  };
+  const control = await walk('sold-out-banner');
+  assert.deepEqual(control.actions, ['press @dismiss'], 'an unrelated interruption is closed');
+  assert.equal(control.ledger.verdict, 'PASS', JSON.stringify(control.ledger.failure));
+
+  const guarded = await walk('home-promo');
+  assert.deepEqual(guarded.actions, [], 'the card the plan asserts gone stays for the check');
+  assert.equal(guarded.ledger.verdict, 'FAIL');
+  assert.equal(guarded.ledger.failure?.step, 1);
+});
+
+test('a view hidden from accessibility is read from React text, and missing React text never proves absence', () => {
+  const anchor = { kind: 'wait', quoted: 'home-welcome' } as const;
+  const hiddenHost = {
+    role: null,
+    roleSource: 'none',
+    capabilities: {},
+    hidden: true,
+  } as ReactHostEvidence['hosts'][number];
+  const promoText = (index: number): HostTypography['nodes'][number] => ({
+    hostIndex: index,
+    parentHostIndex: null,
+    rootIndex: 0,
+    hostType: 'RCTText',
+    text: {
+      kind: 'block',
+      content: 'Try premium',
+      runs: [{ start: 0, end: 11, fontSize: 14 }],
+      scaling: { allowFontScaling: true, maxFontSizeMultiplier: 0 },
+    },
+  });
+  // iOS leaves the hidden card out of the native tree; React's per-host text still carries it.
+  const hidden = view([welcome], {
+    reactHostEvidence: reactRead([hiddenHost], typography([promoText(0)])),
+  });
+  assert.deepEqual(absenceEvidence(hidden, 'Try premium', anchor), {
+    verdict: 'unsure',
+    cause: 'mounted',
+  });
+  const hiddenById = view([welcome], {
+    reactHostEvidence: reactRead([{ ...hiddenHost, testID: 'home-promo' }]),
+  });
+  assert.deepEqual(absenceEvidence(hiddenById, 'home-promo', anchor), {
+    verdict: 'unsure',
+    cause: 'mounted',
+  });
+  // A shown host with the same text is not a hidden carrier; the native tree decides it.
+  const shown = view([welcome], {
+    reactHostEvidence: reactRead(
+      [{ ...hiddenHost, hidden: undefined }],
+      typography([promoText(0)]),
+    ),
+  });
+  assert.deepEqual(absenceEvidence(shown, 'Try premium', anchor), { verdict: 'absent' });
+
+  // React marks text it cannot read, such as animated text, as unsupported inside an otherwise complete read.
+  const unreadable = view([welcome], {
+    reactHostEvidence: reactRead(
+      [hiddenHost],
+      typography([{ ...promoText(0), text: { kind: 'unsupported' } }]),
+    ),
+  });
+  assert.deepEqual(absenceEvidence(unreadable, 'Try premium', anchor), {
+    verdict: 'unsure',
+    cause: 'incomplete',
+  });
+  // React reports only whether a host has an authored accessibility label, never its words, so a hidden
+  // labelled view (an image labelled "Try premium") cannot be ruled out.
+  for (const authoredLabel of ['present', 'unknown'] as const) {
+    const labelled = view([welcome], {
+      reactHostEvidence: reactRead(
+        [hiddenHost],
+        typography([
+          {
+            ...promoText(0),
+            hostType: 'RCTImageView',
+            accessibility: { accessible: 'absent', authoredLabel },
+            text: { kind: 'none' },
+          },
+        ]),
+      ),
+    });
+    assert.deepEqual(absenceEvidence(labelled, 'Try premium', anchor), {
+      verdict: 'unsure',
+      cause: 'incomplete',
+    });
+  }
+  const unlabelled = view([welcome], {
+    reactHostEvidence: reactRead(
+      [hiddenHost],
+      typography([
+        {
+          ...promoText(0),
+          hostType: 'RCTView',
+          accessibility: { accessible: 'absent', authoredLabel: 'absent' },
+          text: { kind: 'none' },
+        },
+      ]),
+    ),
+  });
+  assert.deepEqual(absenceEvidence(unlabelled, 'Try premium', anchor), { verdict: 'absent' });
+  // A hidden nested text run carries its owner's words.
+  const nested = view([welcome], {
+    reactHostEvidence: reactRead(
+      [{ ...hiddenHost, hidden: undefined }, hiddenHost],
+      typography([
+        promoText(0),
+        { ...promoText(1), parentHostIndex: 0, text: { kind: 'inline', ownerHostIndex: 0 } },
+      ]),
+    ),
+  });
+  assert.deepEqual(absenceEvidence(nested, 'Try premium', anchor), {
+    verdict: 'unsure',
+    cause: 'mounted',
+  });
+
+  // Without complete React text a hidden card cannot be ruled out.
+  for (const reactHostEvidence of [
+    undefined,
+    { ...reactRead(), complete: false },
+    reactRead([], typography([], false)),
+    { hosts: [], complete: true },
+  ]) {
+    const partial = view([welcome], { reactHostEvidence });
+    assert.deepEqual(absenceEvidence(partial, 'Try premium', anchor), {
+      verdict: 'unsure',
+      cause: 'incomplete',
+    });
+    // An installed release build has no React evidence at all; its limit is the native tree.
+    assert.deepEqual(absenceEvidence(partial, 'Try premium', anchor, 'unavailable'), {
+      verdict: 'absent',
+    });
+  }
+});
+
+test('a walk without React text ends unsure, and an installed release build reads the native tree', async () => {
+  const bare = view([welcome], { reactHostEvidence: undefined });
+  const dev = app(() => bare);
+  const unsure = await ledgerOf(PLAN, dev.deps);
+  assert.notEqual(unsure.verdict, 'PASS');
+  assert.match(
+    seenOf(unsure),
+    /CHECK_UNSURE: the absence of \\"Try premium\\" was not proven: the last read of the screen was incomplete/,
+  );
+  const release = app(() => bare);
+  release.deps.releaseApp = true;
+  const passed = await ledgerOf(PLAN, release.deps);
+  assert.equal(passed.verdict, 'PASS', JSON.stringify(passed.failure));
+});
+
+test('press verification reads an absence check without React text, as its reads carry none', () => {
+  const [, check] = blocks(PLAN)[0].items;
+  const bare = (screen: Screen): Screen => ({ ...screen, reactHostEvidence: undefined });
+  assert.equal(recoveredPressProven(check, bare(homeWithPromo), bare(home), bare(home)), true);
+  assert.equal(
+    recoveredPressProven(check, bare(homeWithPromo), bare(homeWithPromo), bare(home)),
+    false,
+    'the card still there after the press proves nothing',
+  );
+});
+
+test('a card taller than its visible area is on screen once it fills half of that area, as a Wait counts it', () => {
+  // iPhone portrait frames: a 758 pt scroll area under a header, holding a card taller than the area.
+  const full = { x: 0, y: 0, width: 402, height: 874 };
+  const list = { x: 0, y: 116, width: 402, height: 758 };
+  const tall = (y: number): Screen => {
+    const nodes: Omit<NativeNode, 'ref' | 'index'>[] = [
+      { type: 'Application', rect: full, depth: 0 },
+      { type: 'Window', rect: full, depth: 1, parentIndex: 0 },
+      {
+        type: 'StaticText',
+        rect: { x: 16, y: 60, width: 200, height: 40 },
+        label: 'Welcome',
+        identifier: 'home-welcome',
+        depth: 2,
+        parentIndex: 1,
+      },
+      { type: 'ScrollView', rect: list, depth: 2, parentIndex: 1 },
+      {
+        type: 'Other',
+        rect: { x: 16, y, width: 370, height: 1406 },
+        identifier: 'promo-card',
+        label: 'Premium offer',
+        depth: 3,
+        parentIndex: 3,
+      },
+    ];
+    const screen = join(
+      nodes.map((node, index) => ({ hittable: true, ...node, index, ref: `@${index}` })),
+      [],
+    );
+    screen.coverage = { native: 'complete', react: 'complete' };
+    screen.keyboardVisible = false;
+    return screen;
+  };
+  const anchor = { kind: 'wait', quoted: 'home-welcome' } as const;
+  const shown = tall(200);
+  assert.equal(shown.elements.find((e) => e.testID === 'promo-card')?.offscreen, true);
+  assert.deepEqual(absenceEvidence(shown, 'promo-card', anchor), {
+    verdict: 'present',
+    via: 'testID',
+  });
+  assert.deepEqual(absenceEvidence(shown, 'Premium offer', anchor), {
+    verdict: 'present',
+    via: 'label',
+  });
+  // A sliver under half the area is not shown, and still carries the target, so it proves nothing either way.
+  assert.deepEqual(absenceEvidence(tall(874 - 74), 'promo-card', anchor), {
+    verdict: 'unsure',
+    cause: 'mounted',
+  });
+});
