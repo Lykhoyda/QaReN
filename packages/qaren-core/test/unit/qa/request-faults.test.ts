@@ -312,6 +312,7 @@ function appRuntime() {
         xhr.onload = function () { resolve(new AppResponse(xhr.responseText, { status: xhr.status })); };
         xhr.onerror = function () { reject(new TypeError('Network request failed')); };
         xhr.open(options.method || (request && request.method) || 'GET', request ? request.url : String(input));
+        __headers.push(copyHeaders(options.headers || (request && request.headers) || {}));
         xhr.send(body);
       });
     }
@@ -522,13 +523,68 @@ test('on a fetch that never uses up a Request, a delayed Request stays unused an
       action: { kind: 'delay', ms: 1 },
     }),
   );
-  app.run(`globalThis.save = new Request('https://api.example/save', { method: 'POST', body: 'write' });
-    globalThis.__held = fetch(save);`);
+  app.run(`globalThis.save = new Request('https://api.example/save', { method: 'POST', body: 'write', headers: { 'x-at': 'call' } });
+    globalThis.__held = fetch(save);
+    save.headers['x-at'] = 'after';`);
   assert.equal(app.run('save.bodyUsed'), false);
+  assert.deepEqual(app.bodies, []);
   assert.equal((await (app.run('globalThis.__held') as Promise<{ status: number }>)).status, 200);
+  assert.deepEqual(app.read('__headers'), [{ 'x-at': 'call' }]);
   assert.equal((await (app.run('fetch(save)') as Promise<{ status: number }>)).status, 200);
   assert.equal(app.run('save.bodyUsed'), false);
   assert.deepEqual(app.bodies, ['write', 'write']);
+});
+
+test('on a fetch that never uses up a Request, a delayed Request with an empty body stays unused', async () => {
+  const app = appRuntime();
+  app.run('globalThis.fetch = __expoFetch');
+  arm(
+    app,
+    rule('a:1', {
+      scope: 'next',
+      method: 'POST',
+      match: '/save',
+      action: { kind: 'delay', ms: 1 },
+    }),
+  );
+  app.run(`globalThis.save = new Request('https://api.example/save', { method: 'POST', body: '' });
+    globalThis.__held = fetch(save);`);
+  assert.equal(app.run('save.bodyUsed'), false);
+  assert.equal((await (app.run('globalThis.__held') as Promise<{ status: number }>)).status, 200);
+  assert.equal(app.run('save.bodyUsed'), false);
+  assert.deepEqual(app.bodies, ['']);
+});
+
+test('on a fetch that never uses up a Request, a body getter that aborts ends a shaped call unshaped', async () => {
+  const app = appRuntime();
+  app.run('globalThis.fetch = __expoFetch');
+  arm(
+    app,
+    rule('a:1', { scope: 'next', match: '/save', action: { kind: 'status', status: 503 } }),
+    rule('a:2', { scope: 'next', match: '/sync', action: { kind: 'network-error' } }),
+  );
+  const aborting = (url: string) =>
+    app.run(`(function () {
+      var controller = new AbortController();
+      var init = { method: 'POST', signal: controller.signal };
+      Object.defineProperty(init, 'body', { enumerable: true, get: function () { controller.abort(); return 'write'; } });
+      return fetch(${JSON.stringify(url)}, init);
+    })()`) as Promise<unknown>;
+  for (const url of ['https://api.example/save', 'https://api.example/sync'])
+    await assert.rejects(aborting(url), (error: Error) => error.name === 'AbortError');
+  assert.deepEqual(counts(app), [
+    { key: 'a:1', matched: 0, remaining: 1 },
+    { key: 'a:2', matched: 0, remaining: 1 },
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+  assert.equal(
+    (
+      await (app.run(
+        `fetch('https://api.example/save', { method: 'POST', body: 'write' })`,
+      ) as Promise<{ status: number }>)
+    ).status,
+    503,
+  );
 });
 
 test('a fetch the app’s own fetch refuses at the call is refused the same way and spends no rule', async () => {

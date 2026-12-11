@@ -136,6 +136,9 @@ const INSTALL = `function (owner) {
     }
     return options;
   }
+  function readSent(init) {
+    return [init.body, init.headers];
+  }
   function forward(options, init, field) {
     Object.defineProperty(options, field, { enumerable: true, get: function () { return init[field]; } });
   }
@@ -147,14 +150,19 @@ const INSTALL = `function (owner) {
   }
   // A held Request is made at the call from the Request and the options, as fetch makes it, so it carries
   // the headers and method of that moment, and takes the Request's body only when the options give none,
-  // leaving the app's Request used up exactly when React Native's fetch would. A fetch that leaves a
-  // Request unused, such as Expo's, gets the held request made from a clone. The body is copied, since
-  // React Native's Request shares the body object it was given.
+  // leaving the app's Request used up exactly when React Native's fetch would. For a fetch that leaves a
+  // Request unused, such as Expo's, the held request is made from the Request's fields instead: making it
+  // from the Request itself, or from its clone, would take an empty-string body from it and use it up.
+  // The body is copied, since React Native's Request shares the body object it was given.
   function heldRequest(input, options, usesUp) {
     if (!input || typeof input !== 'object' || typeof input.clone !== 'function') return input;
     try {
       if (typeof G.Request !== 'function' || !(input instanceof G.Request)) return input.clone();
-      var taken = new G.Request(usesUp ? input : input.clone(), options && typeof options === 'object' ? options : undefined);
+      var source = usesUp ? input : new G.Request(input.url, {
+        method: input.method, headers: input.headers, body: input._bodyInit, signal: input.signal,
+        credentials: input.credentials, mode: input.mode,
+      });
+      var taken = new G.Request(source, options && typeof options === 'object' ? options : undefined);
       var body = taken._bodyInit;
       return body && typeof body === 'object' ? new G.Request(taken, { body: copyBody(body) }) : taken;
     } catch (e) { return input; }
@@ -214,10 +222,14 @@ const INSTALL = `function (owner) {
       var action = rule.action;
       // A shaped failure still makes the Request as React Native's fetch makes it at the call: that validates
       // the call and uses up a Request's body, so a retry with the same Request fails as after a real failure.
+      // Any other fetch, such as Expo's, still reads the body and headers it would send before it checks the
+      // signal, so a getter there that aborts or throws ends the call as that fetch would end it.
       // A call the app's fetch refuses there is the app's own error and spends no rule.
-      if (action.kind !== 'delay' && usesUp && typeof G.Request === 'function') {
-        try { new G.Request(input, requestOptions(init, initMethod, initSignal)); }
-        catch (e) { unspend(rule); return new Promise(function (resolve, reject) { reject(e); }); }
+      if (action.kind !== 'delay') {
+        try {
+          if (usesUp && typeof G.Request === 'function') new G.Request(input, requestOptions(init, initMethod, initSignal));
+          else if (init && typeof init === 'object') readSent(init);
+        } catch (e) { unspend(rule); return new Promise(function (resolve, reject) { reject(e); }); }
       }
       var held = args;
       if (action.kind === 'delay') {
