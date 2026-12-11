@@ -949,9 +949,16 @@ const email = node(
   { type: 'TextField', label: 'Email' },
 );
 
+const signatureError = node(
+  { x: 21, y: 200, width: 360, height: 21 },
+  { type: 'StaticText', label: 'Signature error' },
+);
+
 function walker(
   options: {
     inks?: boolean;
+    // Whether the app shows "Signature error" after this many strokes.
+    error?: (drawn: number) => boolean;
     press?: { ok: boolean; proven: boolean };
     fill?: Awaited<ReturnType<WalkerDeps['fill']>>;
     draw?:
@@ -964,7 +971,21 @@ function walker(
   let drawn = 0;
   const deps: WalkerDeps = {
     async captureScreen() {
-      return signatureScreen([email]);
+      if (!options.error) return signatureScreen([email]);
+      // A complete React read with no hidden text, so an absence check can conclude.
+      return signatureScreen(options.error(drawn) ? [email, signatureError] : [email], {
+        reactHostEvidence: {
+          hosts: [],
+          complete: true,
+          typography: {
+            version: 1,
+            complete: true,
+            durationMs: 1,
+            coordinateSpace: 'window-points',
+            nodes: [],
+          },
+        },
+      });
     },
     async press(ref) {
       actions.push(`press ${ref}`);
@@ -1135,6 +1156,43 @@ test('walker: a step that passes only unverified cannot prove an unverified draw
   const fill = outcome.rows.filter((row) => row.line === 2).at(-1);
   assert.equal(fill?.outcome, 'fail');
   assert.match(String(fill?.reason), /^DRAW_NOT_PROVEN: /);
+});
+
+const SIGN_THEN_ERROR_GONE =
+  '1. Wait for "Email" to appear\n2. Sign "Sign here"\n\u2713 "Signature error" is not on screen\n';
+
+test('walker: with screenshots withheld, text already absent before the strokes cannot prove the draw', async () => {
+  const w = walker({ error: () => false });
+  const plan = parsePlan(SIGN_THEN_ERROR_GONE);
+  assert.ok(plan.blocks, JSON.stringify(plan.refused));
+  const outcome = await withPrivateInput(w.deps, () => walkBlock(plan.blocks![0]!, w.deps));
+  assert.equal(outcome.refusal?.code, 'DRAW_NOT_PROVEN', JSON.stringify(outcome.rows));
+  assert.match(
+    outcome.refusal?.message ?? '',
+    /^"Signature error" was not on screen before .* line 2/,
+  );
+  assert.equal(outcome.failure?.step, 3);
+  assert.equal(outcome.rows.find((row) => row.line === 2)?.unverifiedDraw, true);
+  const check = outcome.rows.filter((row) => row.line === 3).at(-1);
+  assert.equal(check?.outcome, 'fail');
+  assert.match(String(check?.reason), /^DRAW_NOT_PROVEN: /);
+});
+
+test('walker: with screenshots withheld, text that was there before the strokes and is gone after proves the draw', async () => {
+  const w = walker({ error: (drawn) => drawn === 0 });
+  const plan = parsePlan(SIGN_THEN_ERROR_GONE);
+  const report = await withPrivateInput(w.deps, () => runPlan(plan.blocks!, w.deps));
+  assert.equal(report.verdict, 'PASS', JSON.stringify(report.failure));
+  assert.equal(report.steps.find((row) => row.line === 2)?.unverifiedDraw, true);
+  assert.equal(report.steps.filter((row) => row.line === 3).at(-1)?.outcome, 'pass');
+  assert.equal(w.actions.filter((a) => a.startsWith('draw')).length, 8);
+});
+
+test('walker: an absence check after a draw proven on ink passes when its text was never there', async () => {
+  const w = walker({ error: () => false });
+  const report = await runPlan(parsePlan(SIGN_THEN_ERROR_GONE).blocks!, w.deps);
+  assert.equal(report.verdict, 'PASS', JSON.stringify(report.failure));
+  assert.equal(report.steps.find((row) => row.line === 2)?.unverifiedDraw, undefined);
 });
 
 // --- Grammar and saved blocks ---

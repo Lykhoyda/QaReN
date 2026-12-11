@@ -904,8 +904,10 @@ export interface WalkSequence {
   // says whether anything, its nested recoveries included, was sent to the app before it.
   planItem?: { line: number; sends: number };
   // A Sign or Draw on line that passed unverified: the next Tap, Fill, Wait or check proves it
-  // (proving is that item's line), or the run refuses DRAW_NOT_PROVEN on that item.
-  unverifiedDraw?: { line: number; proving?: number; notProven?: string };
+  // (proving is that item's line), or the run refuses DRAW_NOT_PROVEN on that item. before is the
+  // read the first stroke was sent against: an absence check proves the draw only when its text
+  // was there on that read.
+  unverifiedDraw?: { line: number; before?: Screen; proving?: number; notProven?: string };
 }
 
 function recordMediaLatch(
@@ -2219,6 +2221,7 @@ async function walkBlockScoped(
     const next = block.items[block.items.indexOf(item) + 1] ?? opts.nextBlockItem?.();
     const reads = new Map<number, Observation>();
     let last: Observation | undefined;
+    let before: Observation | undefined;
     const result = await runDrawLine({
       platform: deps.platform,
       style: item.style,
@@ -2239,6 +2242,7 @@ async function walkBlockScoped(
       send: async (read, segment) => {
         const observation = reads.get(read.id);
         if (!deps.draw || !observation) return { kind: 'not-sent', code: 'DRAW_UNSUPPORTED' };
+        before ??= observation;
         try {
           const act = await mutate(item, observation, 'draw', (context) =>
             deps.draw!(segment, context),
@@ -2334,7 +2338,10 @@ async function walkBlockScoped(
     const shot = await shoot(item);
     const strokes = `; ${result.sent} of ${result.planned} strokes sent`;
     if (result.kind === 'unverified') {
-      sequence.unverifiedDraw = { line: item.line };
+      sequence.unverifiedDraw = {
+        line: item.line,
+        ...(before ? { before: before.screen } : {}),
+      };
       emit({
         ...base(item, 1),
         ...stored(selector),
@@ -4148,6 +4155,30 @@ async function walkBlockScoped(
         if (read.timing.completedAt - settling.since < ABSENCE_SETTLE_MS) continue;
         implicitWaitMs = deps.now() - startedAt;
         const shot = await shoot(item);
+        const pending = opts.login ? undefined : sequence.unverifiedDraw;
+        // Text already gone before the strokes says nothing about them: only text seen on the
+        // anchored screen the first stroke was sent against, and gone now, proves the draw.
+        if (
+          pending?.proving === item.line &&
+          !pending.notProven &&
+          (!pending.before ||
+            absenceEvidence(
+              pending.before,
+              item.text,
+              anchor,
+              deps.releaseApp ? 'unavailable' : 'required',
+            ).verdict !== 'present')
+        ) {
+          const message = `"${item.text}" was not on screen before the unverified draw on line ${pending.line}, so its absence cannot prove the draw`;
+          pending.notProven = message;
+          emit({
+            ...base(item, 1),
+            ...(shot ? { screenshot: shot } : {}),
+            outcome: 'fail',
+            reason: `DRAW_NOT_PROVEN: ${message}`,
+          });
+          return undefined;
+        }
         emit({ ...base(item, 1), ...(shot ? { screenshot: shot } : {}), outcome: 'pass' });
         return undefined;
       }
