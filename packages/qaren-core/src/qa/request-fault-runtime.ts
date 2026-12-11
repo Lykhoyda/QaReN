@@ -122,11 +122,14 @@ const INSTALL = `function (owner) {
     return options;
   }
   // A held Request takes its body at the call, as fetch would, so the app cannot send it a second time; and
-  // takes a copy of it, since React Native's Request shares the body object it was given.
-  function heldRequest(input) {
+  // takes a copy of it, since React Native's Request shares the body object it was given. Fetch takes the
+  // Request's own body only when the options give none, so a body in the options leaves the Request unused.
+  function heldRequest(input, options) {
     if (!input || typeof input !== 'object' || typeof input.clone !== 'function') return input;
     try {
       if (typeof G.Request !== 'function' || !(input instanceof G.Request)) return input.clone();
+      var override = options && typeof options === 'object' ? options.body : undefined;
+      if (override) return new G.Request(input, { body: override });
       var taken = new G.Request(input);
       var body = taken._bodyInit;
       return body && typeof body === 'object' ? new G.Request(taken, { body: copyBody(body) }) : taken;
@@ -173,7 +176,11 @@ const INSTALL = `function (owner) {
       if (signal && signal.aborted) return through(self, inner, args);
       var action = pick(String(method).toUpperCase(), String(url));
       if (!action) return through(self, inner, args);
-      var held = action.kind === 'delay' ? [heldRequest(input), heldOptions(init, initMethod, initSignal)] : args;
+      var held = args;
+      if (action.kind === 'delay') {
+        var options = heldOptions(init, initMethod, initSignal);
+        held = [heldRequest(input, options), options];
+      }
       return new Promise(function (resolve, reject) {
         var timer;
         var gone = false;
