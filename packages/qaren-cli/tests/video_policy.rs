@@ -79,6 +79,7 @@ fn every_unavailable_video_reason_has_its_fixed_public_text() {
         (VideoReason::NoPlayableDuration, "ffprobe found no playable duration"),
         (VideoReason::Cancelled, "the run was cancelled"),
         (VideoReason::RuntimeInputWithheld, "runtime inputs withhold recording"),
+        (VideoReason::PrivateHistoryWithheld, "inherited private history withholds recording"),
         (VideoReason::Interrupted, "app continuity was interrupted after admission"),
         (VideoReason::NoAdmittedFrame, "no admitted app frame was recorded"),
         (VideoReason::NoWindow, "no positive publication window was recorded"),

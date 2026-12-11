@@ -1155,15 +1155,19 @@ deadline, counts its inputs as `secret`, since it cannot show none was promoted.
 
 The second check cannot mask other private text the source run learned, such as
 a typed literal, a secure field's value or a value an editable field showed,
-because it never saw those values. Runtime input values and the bullets iOS
-reports for a secure field do not count. When the source run learned any, ended
-without the walk's own PASS or FAIL result, or left no readable app record for
-`--relaunch-if-unproven` to read, `run.json` records
-`app_process.private_history` with no values, and the second check (continued or
-relaunched) sends no screen to Jev, withholds screenshots, video and screen text
-with the cause `continued-private`, and passes the flag on to a check continuing
-from it. Literal steps (Tap, Type, Wait for and quoted-text checks) still run; a
-step that needs a judgment refuses with `CORE_REFUSED` naming `JEV_WITHHELD`.
+because it never saw those values. Runtime input values, the bullets iOS
+reports for a secure field, and a secure field's label equal to its own
+placeholder (iOS reads an empty field's placeholder as its value) do not count.
+When the source run learned any, ended without the walk's own PASS or FAIL
+result, or left no readable app record for `--relaunch-if-unproven` to read,
+`run.json` records `app_process.private_history` with no values, and the second
+check (continued or relaunched) sends no screen to Jev, withholds screenshots and
+screen text with the cause `continued-private`, even when it also holds runtime
+inputs, masks every control identifier in `failure.screen` and target-miss
+candidates, records no video even with `--record` (`videoReason`
+`private-history-withheld`), and passes the flag on to a check continuing from
+it. Literal steps (Tap, Type, Wait for and quoted-text checks) still run; a step
+that needs a judgment refuses with `CORE_REFUSED` naming `JEV_WITHHELD`.
 
 The receipt and `run.json` carry `continuation`, which `qaren status` shows:
 `from_run`, `state` (`continued`, `lost` or `relaunched`), and, when one
@@ -7063,7 +7067,7 @@ complete and the receipt's `video` outcome says why, after the published copy is
 prepared, so a failed trim is reported rather than `available`. An unavailable
 video also carries a closed `videoReason` code (`not-recorded`,
 `recorder-failed`, `ffmpeg-missing`, `encode-failed`, `no-playable-duration`,
-`cancelled`, `runtime-input-withheld`, `interrupted`, `no-admitted-frame`,
+`cancelled`, `runtime-input-withheld`, `private-history-withheld`, `interrupted`, `no-admitted-frame`,
 `no-window`, `trim-failed`, `android-unsupported`, `published-copy-missing`,
 `other`) in the receipt and `pr.json`, keeping the detail text unchanged; a
 too-large recording is its own outcome, and unrecognized detail text in older

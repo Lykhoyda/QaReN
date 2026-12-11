@@ -1055,6 +1055,9 @@ pub fn video_unavailable_line(video: &VideoStatus, ledger: Option<&Ledger>) -> O
                 VideoReason::RuntimeInputWithheld => {
                     "review the runtime input privacy policy before re-running"
                 }
+                VideoReason::PrivateHistoryWithheld => {
+                    "record the journey in one check, without --continue-from"
+                }
                 VideoReason::AndroidUnsupported => "use an Android API 34 or newer target",
                 VideoReason::Other => "check the recording diagnostics and re-run qaren pr",
             },

@@ -1396,6 +1396,12 @@ fn run_inner(
         let recording_requested = pr_state.is_some() || req.record;
         if !recording_requested {
             events::stage("recording", StageState::Skipped, None, None);
+        } else if inherited_history {
+            // A recording cannot mask private text the source run learned; no capture is made to keep locally.
+            events::stage("recording", StageState::Skipped, None, None);
+            video = Some(VideoStatus::unavailable(
+                "inherited private history withholds recording".to_string(),
+            ));
         } else if resolved_inputs.has_inputs()
             && (config.video.rules() != record::VideoPolicy::NonStrict
                 || crate::redact::private_output_mode())
