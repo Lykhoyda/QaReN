@@ -1688,7 +1688,17 @@ function rnInput(props: Record<string, unknown>): FieldSpec {
   };
 }
 
-type NativeField = { identifier?: string; label: string; value: string; secure?: boolean };
+type Rect = { x: number; y: number; width: number; height: number };
+// `parentRect` places the field inside a container with that frame; one wholly off screen contradicts the field's frame.
+type NativeField = {
+  identifier?: string;
+  label: string;
+  value: string;
+  secure?: boolean;
+  rect?: Rect;
+  visibleToUser?: boolean;
+  parentRect?: Rect;
+};
 
 async function placeholderHistory(fields: FieldSpec[], natives: NativeField[]) {
   const fixture = setup({}, 'RCTView');
@@ -1718,20 +1728,41 @@ async function placeholderHistory(fields: FieldSpec[], natives: NativeField[]) {
       },
     });
   const digest = JSON.stringify((await react()).interactive);
-  const nodes = natives.map((field, i) => ({
-    ...provenance.nodes[1],
-    ref: `@field${i}`,
-    index: i + 1,
-    type: field.secure ? 'SecureTextField' : 'TextField',
-    ...(field.identifier ? { identifier: field.identifier } : { identifier: undefined }),
-    label: field.label,
-    value: field.value,
-    secure: field.secure === true,
-    hittable: true,
-    enabled: true,
-    rect: { x: 20, y: 100 + 60 * i, width: 300, height: 44 },
-    presence: { ...provenance.nodes[1].presence, nodeIndex: i + 1 },
-  }));
+  const nodes: Array<Record<string, unknown>> = [];
+  natives.forEach((field, i) => {
+    let parentIndex = 0;
+    if (field.parentRect) {
+      parentIndex = nodes.length + 1;
+      nodes.push({
+        ...provenance.nodes[1],
+        ref: `@box${i}`,
+        index: parentIndex,
+        type: 'Other',
+        identifier: undefined,
+        label: undefined,
+        rect: field.parentRect,
+        presence: { ...provenance.nodes[1].presence, nodeIndex: parentIndex },
+      });
+    }
+    const index = nodes.length + 1;
+    nodes.push({
+      ...provenance.nodes[1],
+      ref: `@field${i}`,
+      index,
+      parentIndex,
+      depth: parentIndex ? 2 : 1,
+      type: field.secure ? 'SecureTextField' : 'TextField',
+      ...(field.identifier ? { identifier: field.identifier } : { identifier: undefined }),
+      label: field.label,
+      value: field.value,
+      secure: field.secure === true,
+      hittable: true,
+      enabled: true,
+      ...(field.visibleToUser !== undefined ? { visibleToUser: field.visibleToUser } : {}),
+      rect: field.rect ?? { x: 20, y: 100 + 60 * i, width: 300, height: 44 },
+      presence: { ...provenance.nodes[1].presence, nodeIndex: index },
+    });
+  });
   const shown = await captureScreen({
     requirePrivateInputs: true,
     appId: 'com.test',
@@ -1744,7 +1775,7 @@ async function placeholderHistory(fields: FieldSpec[], natives: NativeField[]) {
   });
   const privacy = new ObservedPrivacy();
   privacy.observe(shown);
-  return { learned: privacy.learnedPrivate, digest, shown };
+  return { learned: privacy.learnedPrivate, digest, shown, api: fixture.api };
 }
 
 test('a plain field read equal to its placeholder is private history unless its own TextInput proves it empty', async () => {
@@ -1960,6 +1991,22 @@ test('a secure label names the field only when its TextInput and input host auth
   const masked = new ObservedPrivacy();
   masked.observe(named.shown);
   assert.equal(masked.redact('Password'), '•••', 'the label is still masked like any read');
+  const boxed = await placeholderHistory(
+    [chain({})],
+    [{ ...pw, parentRect: { x: 10, y: 90, width: 320, height: 100 } }],
+  );
+  assert.equal(boxed.learned, false, 'a container within the screen contradicts nothing');
+  // The same eligible field, read through every public tree, never carries the private fact or its value.
+  for (const opts of [
+    {},
+    { interactiveOnly: true },
+    { interactiveOnly: true, semanticEvidence: true, typographyEvidence: true },
+  ]) {
+    const reply: unknown = await named.api.getTree(opts);
+    const tree = typeof reply === 'string' ? reply : JSON.stringify(reply);
+    assert.match(tree, /"testID":"pw"/u, 'the field is in the public tree');
+    assert.doesNotMatch(tree, /labelOwn|"empty"|synthetic-secret-41/u);
+  }
   for (const [fields, native, why] of [
     [[chain({ value: 'Password' })], pw, 'a value equal to the label'],
     [[chain({ value: ' Password ' })], pw, 'a value equal to the label once trimmed'],
@@ -1983,6 +2030,17 @@ test('a secure label names the field only when its TextInput and input host auth
       'an inner layer names it otherwise',
     ],
     [[chain({})], { ...pw, label: 'Passcode' }, 'the native label is not the authored one'],
+    [
+      [chain({})],
+      { ...pw, rect: { x: 20, y: 1200, width: 300, height: 44 } },
+      'the native field lies outside the screen',
+    ],
+    [[chain({})], { ...pw, visibleToUser: false }, 'the native field is not visible to the user'],
+    [
+      [chain({})],
+      { ...pw, parentRect: { x: 0, y: -3000, width: 400, height: 500 } },
+      "the native field's frame is contradicted by its container",
+    ],
     [
       [chain({ testID: undefined }, { testID: undefined })],
       { ...pw, identifier: undefined },

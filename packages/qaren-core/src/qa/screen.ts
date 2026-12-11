@@ -1103,7 +1103,9 @@ export function join(
       (d) => d.empty === true,
     );
   // The same binding proves a native label is the field's authored name: the label must be the one the proven layers
-  // carry, so a native label from any other source, such as a placeholder or the text, stays a possible value.
+  // carry, so a native label from any other source, such as a placeholder or the text, stays a possible value. The
+  // native field must itself be shown in view with a frame nothing contradicts: a field known to be off screen, or
+  // placed by a frame its ancestry contradicts, may not be the displayed field the React host describes.
   const provenOwnLabel = (
     nodeIndex: number,
     testID: string | undefined,
@@ -1112,6 +1114,10 @@ export function join(
     candidates: readonly DigestEntry[],
   ): boolean =>
     label !== undefined &&
+    nodes[nodeIndex].visibleToUser !== false &&
+    !viewport.has(nodeIndex) &&
+    !offscreen.has(nodeIndex) &&
+    !contradicted.has(nodeIndex) &&
     layersProve(
       boundLayers(nodeIndex, testID, identifier),
       testID,
