@@ -75,6 +75,10 @@ test(
       assert.ok(Array.isArray(lines) && lines.length === 1, 'Expected one admitted line');
       assert.deepEqual(lines[0].box, { x: 0, y: top, width: expectedWidth, height });
     }
+    const inset = { x: 0.125, y: top, width: width / 2, height };
+    const insetLines = await readBox([inset.x, inset.y, inset.width, inset.height]);
+    assert.ok(Array.isArray(insetLines) && insetLines.length === 1, 'Expected one admitted line');
+    assert.deepEqual(insetLines[0].box, inset);
     assert.equal(await readBox([-1e-9 - Number.EPSILON, top, width, height]), 'failed');
     assert.equal(await readBox([-1e-9, top, 1e-9, height]), 'failed');
     assert.equal(await readBox([0, -1e-9, width, height]), 'failed');
