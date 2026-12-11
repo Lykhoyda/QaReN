@@ -1551,6 +1551,268 @@ test('an upload a held XMLHttpRequest’s body copy starts takes the first rule,
   }
 });
 
+test('a held XMLHttpRequest that changed rule keeps the timeout clock it started at send', async () => {
+  // The first rule's response hook takes 250 ms to read and starts another request that spends that rule,
+  // so this request is held by the second rule instead, with 50 ms of its 300 ms timeout left.
+  const cases = {
+    'delay past the timeout': [400, ['timeout'], []],
+    'delay within the timeout': [100, ['load'], [50]],
+  } as const;
+  for (const [name, [ms, events, timeouts]] of Object.entries(cases)) {
+    const app = appRuntime();
+    (app.context as Record<string, unknown>).__advance = (by: number) => {
+      app.clock.now += by;
+    };
+    arm(
+      app,
+      rule('a:1', { scope: 'next', match: '/save', action: { kind: 'status', status: 503 } }),
+      rule('a:2', { scope: 'next', match: '/save', action: { kind: 'delay', ms } }),
+    );
+    app.run(`(function () {
+      globalThis.__events = [];
+      var xhr = new XMLHttpRequest();
+      var read = false;
+      Object.defineProperty(xhr, '__didReceiveResponse', { configurable: true, get: function () {
+        if (!read) {
+          read = true;
+          __advance(250);
+          var nested = new XMLHttpRequest();
+          nested.open('POST', 'https://api.example/save');
+          nested.send('nested');
+        }
+        return XMLHttpRequest.prototype.__didReceiveResponse;
+      } });
+      xhr.timeout = 300;
+      xhr.onload = function () { __events.push('load'); };
+      xhr.ontimeout = function () { __events.push('timeout'); };
+      xhr.open('POST', 'https://api.example/save');
+      xhr.send('outer');
+    })()`);
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.deepEqual(app.read('__events'), events, name);
+    assert.deepEqual(app.timeouts, timeouts, name);
+    assert.deepEqual(
+      counts(app),
+      [
+        { key: 'a:1', matched: 1, remaining: 0 },
+        { key: 'a:2', matched: 1, remaining: 0 },
+      ],
+      name,
+    );
+  }
+});
+
+test('an XMLHttpRequest the app reopens while its changed rule is checked is left to the app, sent once by its retry', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', { scope: 'next', match: '/upload', action: { kind: 'delay', ms: 30 } }),
+    rule('a:2', { scope: 'next', match: '/upload', action: { kind: 'status', status: 503 } }),
+  );
+  app.run(`(function () {
+    var file = { uri: 'file:///photo.jpg', type: 'image/jpeg' };
+    Object.defineProperty(file, 'name', { enumerable: true, get: function () {
+      if (!globalThis.__nested) {
+        globalThis.__nested = new XMLHttpRequest();
+        __nested.open('POST', 'https://api.example/upload');
+        __nested.send('nested');
+      }
+      return 'photo.jpg';
+    } });
+    var form = new FormData();
+    form.append('photo', file);
+    var xhr = globalThis.__outer = new XMLHttpRequest();
+    var reopened = false;
+    Object.defineProperty(xhr, '__didReceiveResponse', { configurable: true, get: function () {
+      if (!reopened) {
+        reopened = true;
+        xhr.abort();
+        xhr.open('POST', 'https://api.example/other');
+      }
+      return XMLHttpRequest.prototype.__didReceiveResponse;
+    } });
+    xhr.open('POST', 'https://api.example/upload');
+    xhr.send(form);
+  })()`);
+  assert.deepEqual(app.read('[__outer.readyState, __outer._sent]'), [1, false]);
+  assert.deepEqual(app.sent.length, 0);
+  app.run(`__outer.send('retry')`);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [
+    { method: 'POST', url: 'https://api.example/other' },
+  ]);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.deepEqual(app.bodies, ['retry', 'nested']);
+  assert.deepEqual(counts(app), [
+    { key: 'a:1', matched: 1, remaining: 0 },
+    { key: 'a:2', matched: 0, remaining: 1 },
+  ]);
+});
+
+test('a React Native fetch of a URL that changed rule while made is held at the URL text its match read', async () => {
+  const app = appRuntime();
+  app.run(`globalThis.URL = function (text) { this.href = String(text); this.reads = 0; };
+    URL.prototype.toString = function () { return this.reads++ === 0 ? this.href : 'https://api.example/elsewhere'; };`);
+  arm(
+    app,
+    rule('a:1', {
+      scope: 'next',
+      method: 'POST',
+      match: '/save',
+      action: { kind: 'status', status: 503 },
+    }),
+    rule('a:2', {
+      scope: 'next',
+      method: 'POST',
+      match: '/save',
+      action: { kind: 'delay', ms: 20 },
+    }),
+  );
+  const response = app.run(`(function () {
+    var init = { method: 'POST' };
+    Object.defineProperty(init, 'body', { enumerable: true, get: function () {
+      if (!globalThis.__inner) globalThis.__inner = fetch('https://api.example/save', { method: 'POST', body: 'inner' });
+      return 'outer';
+    } });
+    return fetch(new URL('https://api.example/save'), init);
+  })()`) as Promise<unknown>;
+  assert.equal(await settled(app.run('__inner') as Promise<unknown>), 'status 503');
+  assert.equal(await settled(response), 'status 200');
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [
+    { method: 'POST', url: 'https://api.example/save' },
+  ]);
+});
+
+test('a held empty React Native Request that changed rule stays sendable when the lease runs out before it is shaped', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', {
+      scope: 'next',
+      method: 'POST',
+      match: '/save',
+      action: { kind: 'delay', ms: 20 },
+    }),
+    rule('a:2', {
+      scope: 'next',
+      method: 'POST',
+      match: '/save',
+      action: { kind: 'status', status: 503 },
+    }),
+  );
+  // The lease runs out between the two rule picks the request makes once its options are read.
+  let calls = 0;
+  let expireAt = Infinity;
+  const context = app.context as Record<string, unknown>;
+  context.Date = {
+    now: () => (++calls >= expireAt ? app.clock.now + 10 * REQUEST_FAULT_LEASE_MS : app.clock.now),
+  };
+  context.__expireAfter = (picks: number) => {
+    expireAt = calls + picks;
+  };
+  const response = app.run(`(function () {
+    globalThis.save = new Request('https://api.example/save', { method: 'POST', body: '' });
+    var init = {};
+    Object.defineProperty(init, 'headers', { enumerable: true, get: function () {
+      if (!globalThis.__inner) {
+        globalThis.__inner = fetch('https://api.example/save', { method: 'POST', body: 'inner' });
+        __expireAfter(2);
+      }
+      return { 'X-Try': '1' };
+    } });
+    return fetch(save, init);
+  })()`) as Promise<unknown>;
+  assert.equal(await settled(response), 'status 200');
+  assert.equal(app.bodies[0], '');
+  assert.deepEqual(app.read(renewExpression('run-1', REQUEST_FAULT_LEASE_MS)), {
+    state: 'ok',
+    counts: [
+      { key: 'a:1', matched: 1, remaining: 0 },
+      { key: 'a:2', matched: 0, remaining: 1 },
+    ],
+    lapsed: true,
+  });
+});
+
+test('a request a rule cannot shape, once another request spent that rule, takes the next rule it can take', async () => {
+  // XMLHttpRequest: the response hook a status needs starts the other save and turns out missing; a network
+  // error needs only the completion hooks already read.
+  const xhrApp = appRuntime();
+  arm(
+    xhrApp,
+    rule('a:1', { scope: 'next', match: '/save', action: { kind: 'status', status: 503 } }),
+    rule('a:2', { scope: 'next', match: '/save', action: { kind: 'network-error' } }),
+  );
+  xhrApp.run(`(function () {
+    globalThis.__events = [];
+    var nested = new XMLHttpRequest();
+    nested.onload = function () { __events.push('nested ' + nested.status); };
+    var xhr = new XMLHttpRequest();
+    Object.defineProperty(xhr, '__didReceiveResponse', { configurable: true, get: function () {
+      if (nested.readyState === 0) {
+        nested.open('POST', 'https://api.example/save');
+        nested.send('nested');
+      }
+      return undefined;
+    } });
+    xhr.onload = function () { __events.push('outer load'); };
+    xhr.onerror = function () { __events.push('outer error'); };
+    xhr.open('POST', 'https://api.example/save');
+    xhr.send('outer');
+  })()`);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(JSON.parse(JSON.stringify(xhrApp.sent)), [], 'XMLHttpRequest');
+  assert.deepEqual(
+    [...(xhrApp.read('__events') as string[])].sort(),
+    ['nested 503', 'outer error'],
+    'XMLHttpRequest',
+  );
+  // An app's wrapper in front of Expo's fetch: a Request-like object cannot be held, and its body getter
+  // starts the other save, which the delay takes; the save itself takes the status.
+  const app = wrappedFetch('__expoFetch', '__expoFetch');
+  arm(
+    app,
+    rule('a:1', {
+      scope: 'next',
+      method: 'POST',
+      match: '/save',
+      action: { kind: 'delay', ms: 20 },
+    }),
+    rule('a:2', {
+      scope: 'next',
+      method: 'POST',
+      match: '/save',
+      action: { kind: 'status', status: 503 },
+    }),
+  );
+  const response = app.run(`(function () {
+    var save = { url: 'https://api.example/save', method: 'POST' };
+    Object.defineProperty(save, 'body', { enumerable: true, get: function () {
+      if (!globalThis.__inner) globalThis.__inner = fetch('https://api.example/save', { method: 'POST', body: 'inner' });
+      return 'outer';
+    } });
+    return fetch(save);
+  })()`) as Promise<unknown>;
+  // Read before the call settles: the test's Expo fetch sends over XMLHttpRequest, where a rule left unspent
+  // would still shape the save later.
+  assert.deepEqual(
+    counts(app),
+    [
+      { key: 'a:1', matched: 1, remaining: 0 },
+      { key: 'a:2', matched: 1, remaining: 0 },
+    ],
+    'a wrapper in front of Expo',
+  );
+  assert.equal(await settled(response), 'status 503', 'a wrapper in front of Expo');
+  assert.deepEqual(app.sent.length, 0, 'a wrapper in front of Expo');
+  assert.equal(await settled(app.run('__inner') as Promise<unknown>), 'status 200');
+  assert.deepEqual(app.bodies, ['inner'], 'a wrapper in front of Expo');
+  for (const each of [xhrApp, app])
+    assert.deepEqual(counts(each), [
+      { key: 'a:1', matched: 1, remaining: 0 },
+      { key: 'a:2', matched: 1, remaining: 0 },
+    ]);
+});
+
 test('React Native’s own fetch put back after Expo installed its fetch uses up a shaped Request as it would', async () => {
   const shaped: Record<string, string> = {
     status: 'status 503',

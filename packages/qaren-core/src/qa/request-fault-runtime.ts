@@ -307,10 +307,10 @@ const INSTALL = `function (owner) {
       typeof P.__didCompleteResponse === 'function';
   }
   // React Native's completion hooks on this request, which end it without sending it: a timeout or
-  // network error needs the two, a status also the response and data hooks.
-  function canEnd(xhr, withResponse) {
-    return typeof xhr.__didCreateRequest === 'function' && typeof xhr.__didCompleteResponse === 'function' &&
-      (!withResponse || (typeof xhr.__didReceiveResponse === 'function' && typeof xhr.__didReceiveData === 'function'));
+  // network error needs the two (end), a status also the response and data hooks (respond).
+  function hooksOf(xhr) {
+    var end = typeof xhr.__didCreateRequest === 'function' && typeof xhr.__didCompleteResponse === 'function';
+    return { end: end, respond: end && typeof xhr.__didReceiveResponse === 'function' && typeof xhr.__didReceiveData === 'function' };
   }
   // Expo marks the fetch it installs as global, when the global is first read, as it marks its other
   // built-ins. The mark says what Expo installed, never what a later wrapper in its place forwards to or how
@@ -427,9 +427,12 @@ const INSTALL = `function (owner) {
       // from what was made, never from the app's objects again, as a delay holds a copy of the made Request.
       var made = null;
       var held = null;
+      var cannotHold = false;
       for (;;) {
+        // Whether this rule can shape the request from what is made so far.
+        var ready = true;
         if (rule.action.kind === 'delay') {
-          if (!held) {
+          if (!held && !cannotHold) {
             if (own) held = expoHeld(resolved, url);
             else if (!expo) {
               if (made) held = [heldRequest(made, undefined, url)];
@@ -439,19 +442,24 @@ const INSTALL = `function (owner) {
               }
             } else {
               held = wrapperHeld(input, init, args, resolved, url);
-              // A call that cannot be held as it was is not shaped: it goes on as made.
-              if (!held) return signal && signal.aborted ? endAborted() : through(self, inner, args);
+              cannotHold = !held;
             }
           }
-        } else if (!made && !expo && typeof G.Request === 'function') {
+          ready = !!held;
+        } else if (!made && !expo && typeof G.Request === 'function' && !(held && held[0] && typeof held[0] === 'object')) {
+          // A held Request was made at the call already; a held URL text is made into a Request from the copies,
+          // so the app's objects are neither read nor used up again. An object without a URL field of its own,
+          // such as a URL, is made into a Request at the URL text the match read, not converted again.
           try {
-            made = !held ? new G.Request(input, requestOptions(init, read.method, read.signal))
-              : new G.Request(held[0] && typeof held[0] === 'object' ? held[0].clone() : held[0], held[1]);
+            made = held ? new G.Request(held[0], held[1])
+              : new G.Request(input && typeof input === 'object' && taken.url ? input : url, requestOptions(init, read.method, read.signal));
           } catch (e) { return new Promise(function (resolve, reject) { reject(e); }); }
         }
         if (signal && signal.aborted) return endAborted();
         var now = pick(key, url);
-        if (!now) return through(self, inner, held || (made ? [made] : unshaped));
+        // A call no rule is left for, or whose rule cannot shape it, as a call that cannot be held as it was,
+        // goes on as made.
+        if (!now || (now === rule && !ready)) return through(self, inner, held || (made ? [made] : unshaped));
         if (now === rule) break;
         rule = now;
       }
@@ -535,23 +543,27 @@ const INSTALL = `function (owner) {
       if (!rule) return through(xhr, send, args);
       var opened = xhr.__qarenFaultOpened;
       var current = function () { return xhr.__qarenFaultOpened === opened && xhr.readyState === 1 && !xhr._aborted; };
+      // The hold counts against the request's own timeout, which React Native reads at send and starts only
+      // inside its own send: a request whose timeout ends first times out unsent, and one sent after the hold
+      // gets only the time left. Read here, once, before anything below can run app code.
+      var asked = Number(xhr.timeout);
+      var limit = asked > 0 ? asked : 0;
+      var since = elapsedNow();
       var held = null;
-      var limit = 0;
-      var since = 0;
-      // As for fetch: the body copy a hold makes, and the hooks a failure needs, can run app code, so the rule is
-      // picked again after them and only the rule picked then is spent.
+      var hooks = null;
+      // As for fetch: the hooks a shaped request needs and the body copy a hold makes can run app code, which
+      // may abort or reopen this request, or send another that spends this rule. A request no longer current
+      // is left alone, as the app's new request; otherwise the rule is picked again and only the rule picked
+      // then is spent, from the hooks and copy already read.
       for (;;) {
+        if (!current()) return;
+        var ready;
         if (rule.action.kind === 'delay') {
-          if (!held) {
-            // The hold counts against the request's own timeout, which React Native reads at send and starts only
-            // inside its own send: a request whose timeout ends first times out unsent, and one sent after the hold
-            // gets only the time left. Read here, before the body copy below can run app code.
-            var asked = Number(xhr.timeout);
-            limit = asked > 0 ? asked : 0;
-            since = elapsedNow();
-            // Only this request's own completion hooks can end it at its deadline without sending it; a request
-            // with a timeout and without them is not held.
-            if (limit && !canEnd(xhr, false)) return through(xhr, send, args);
+          // Only this request's own completion hooks can end it at its deadline without sending it; a request
+          // with a timeout and without them is not held.
+          if (limit && !hooks) hooks = hooksOf(xhr);
+          ready = !limit || hooks.end;
+          if (ready && !held && current()) {
             // React Native's abort() completes only a sent request, firing abort and loadend; an opened, unsent
             // one ends silently. Marked sent while held, an abort ends as it would for a request on the wire.
             // Marked before the body copy, so an abort and reopen by app code the copy runs starts a request
@@ -564,16 +576,14 @@ const INSTALL = `function (owner) {
               if (current()) xhr._sent = false;
               throw e;
             }
-            // The copy ran app code, which may have aborted or reopened this request: one no longer current is
-            // not held.
-            if (!current()) return;
           }
-        } else if (!canEnd(xhr, rule.action.kind === 'status')) {
-          if (held) xhr._sent = false;
-          return through(xhr, send, held || args);
+        } else {
+          if (!hooks) hooks = hooksOf(xhr);
+          ready = rule.action.kind === 'status' ? hooks.respond : hooks.end;
         }
+        if (!current()) return;
         var now = pick(key, address);
-        if (!now) {
+        if (!now || (now === rule && !ready)) {
           if (held) xhr._sent = false;
           return through(xhr, send, held || args);
         }
