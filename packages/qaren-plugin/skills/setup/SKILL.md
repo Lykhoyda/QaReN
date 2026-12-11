@@ -7,7 +7,7 @@ description: "Set up QaReN in this app: install the qaren CLI onto PATH, write .
 
 Run these steps in order from the app's root directory. Each step names when to stop; when you stop, tell the user the one reason and the fix.
 
-Before step 1, run `ls -ld .qaren .qaren/plans`; a path that does not exist yet is fine. If either exists and is not a real directory, such as a symbolic link, stop and tell the user which path it is: setup would write the config and the smoke plan through it, outside the app.
+Before step 1, run `ls -ld .qaren .qaren/plans`; a path that does not exist yet is fine. If either exists and is not a real directory, stop and tell the user which of the two paths it is and what it is instead, such as a symbolic link or a file; never print where a link leads. Setup writes inside these folders, and a link there can send what it writes outside the app.
 
 QaReN 2.0 needs an Apple silicon Mac with Xcode, Node 24 or newer, pnpm, and an Expo app that uses `expo-dev-client`. This setup prepares an iOS simulator; for Android (a booted emulator or one USB-connected phone), see the CLI README's [Check a plan](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#check-a-plan).
 
