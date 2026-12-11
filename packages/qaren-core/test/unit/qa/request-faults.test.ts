@@ -209,7 +209,18 @@ function appRuntime() {
         xhr.__didCompleteResponse(xhr._requestId, '', false);
       }, 0);
     };
-    XMLHttpRequest.prototype.abort = function () { this._aborted = true; this.readyState = 0; };
+    // As React Native's abort(): only a sent, unfinished request completes, with abort then loadend.
+    XMLHttpRequest.prototype.abort = function () {
+      this._aborted = true;
+      var unsent = this.readyState === 0 || (this.readyState === 1 && !this._sent) || this.readyState === 4;
+      this.readyState = 0; this._sent = false; this._requestId = null;
+      if (!unsent) {
+        this.readyState = 4;
+        if (this.onabort) this.onabort();
+        if (this.onloadend) this.onloadend();
+      }
+      this.readyState = 0; this._sent = false; this._requestId = null;
+    };
     XMLHttpRequest.prototype.__didCreateRequest = function (id) { this._requestId = id; };
     XMLHttpRequest.prototype.__didReceiveResponse = function (id, status) {
       if (id === this._requestId) { this.status = status; this.readyState = 2; }
@@ -429,19 +440,30 @@ test('XMLHttpRequest fails through its own completion callbacks: status with a b
   assert.deepEqual([blob.event, blob.status, blob.text], ['load', 404, '']);
 });
 
-test('an XMLHttpRequest aborted during its delay is never sent', async () => {
+test('an XMLHttpRequest aborted during its delay ends with abort and loadend, and is never sent', async () => {
   const app = appRuntime();
   arm(app, rule('a:1', { scope: 'next', match: '/save', action: { kind: 'delay', ms: 30 } }));
   const xhr = app.run('new XMLHttpRequest()') as {
     open(m: string, u: string): void;
     send(): void;
     abort(): void;
+    onabort: () => void;
+    onloadend: () => void;
+    readyState: number;
   };
+  const events: string[] = [];
+  xhr.onabort = () => events.push('abort');
+  xhr.onloadend = () => events.push('loadend');
   xhr.open('POST', 'https://api.example/save');
   xhr.send();
+  assert.throws(() => xhr.send(), /already been sent/);
   xhr.abort();
+  assert.deepEqual(events, ['abort', 'loadend']);
+  assert.equal(xhr.readyState, 0);
   await new Promise((resolve) => setTimeout(resolve, 60));
   assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+  assert.deepEqual(events, ['abort', 'loadend']);
+  assert.deepEqual(counts(app), [{ key: 'a:1', matched: 1, remaining: 0 }]);
 });
 
 test('an aborted fetch ends as the app’s own fetch ends it, never as the shaped failure', async () => {
