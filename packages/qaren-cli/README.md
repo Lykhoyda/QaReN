@@ -1166,8 +1166,8 @@ result, or left no readable app record for `--relaunch-if-unproven` to read,
 `run.json` records `app_process.private_history` with no values, and the second
 check (continued or relaunched) sends no screen to Jev, withholds screenshots and
 screen text with the cause `continued-private`, even when it also holds runtime
-inputs, masks every control identifier in `failure.screen` and target-miss
-candidates, lets only the quoted words of the plan's lines leave as a selector in
+inputs, masks every control identifier in `failure.screen`, target-miss
+candidates and the candidate lists of failure reasons, lets only the quoted words of the plan's lines leave as a selector in
 step rows, the ledger and saved blocks (a replayed step keeps the selector its
 saved block already holds, lines walked again after a replay miss store only
 plan words, and failure reasons mask the identities a replay or saved login

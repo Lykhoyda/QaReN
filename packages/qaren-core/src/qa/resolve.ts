@@ -72,6 +72,7 @@ import {
   mentionsPrivateValue,
   MASK,
   ObservedPrivacy,
+  shownIdentifier,
   nativeLabelMayBeValue,
   privateCheckSubjects,
 } from './privacy.js';
@@ -173,7 +174,8 @@ export interface TargetQuestion {
 // Value-free: kind, testID or its absence, and the rounded native frame; never a label or value.
 function describeCandidate(e: Element): string {
   const frame = elementFrame(e);
-  return `${e.kind} ${e.testID ? `id=${e.testID}` : 'no-id'} frame=${
+  const id = shownIdentifier(e);
+  return `${e.kind} ${id ? `id=${id}` : 'no-id'} frame=${
     frame ? [frame.x, frame.y, frame.width, frame.height].map(Math.round).join(',') : 'unknown'
   } ${e.ref.startsWith('react:') ? 'react-only' : 'native'}${forwardedInputOf(e) ? ' wraps-input' : ''}`;
 }

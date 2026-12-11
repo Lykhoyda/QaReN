@@ -347,6 +347,42 @@ test('a continued replay withholds a short saved identity from its failure reaso
   }
 });
 
+test('a continued check masks short identifiers in its candidate lists', async () => {
+  const appRoot = mkdtempSync(joinPath(tmpdir(), 'continued-replay-'));
+  try {
+    await savedAccount(appRoot);
+    const store = { appRoot, appId: 'com.example.app', platform: 'ios' as const };
+    const twins = () =>
+      screen([
+        element('@account', 'Account', { testID: LEARNED }),
+        element('@done', 'Done', { testID: 'q7' }),
+        element('@done-2', 'Done', { testID: 'q7' }),
+        element('@saved', 'Saved', { kind: 'text', testID: 'z9' }),
+      ]);
+    const reasons = async (inherited: boolean, plan: string) => {
+      const f = walker([twins()], withheldJudge);
+      const privacy = new ObservedPrivacy();
+      if (inherited) privacy.inheritHistory();
+      f.deps.privacy = privacy;
+      const ledger = await runPlan(parsePlan(plan).blocks!, f.deps, [], store);
+      assert.equal(ledger.verdict, 'FAIL', JSON.stringify(ledger));
+      return JSON.stringify([ledger, f.rows]);
+    };
+    const replay = '### Account\n1. Tap "Account"\n2. Tap "Done"\n3. Wait for "Saved"';
+    // The saved Tap's id now names two controls; so does the plan's own quote.
+    for (const plan of [replay, '1. Tap "Done"']) {
+      const fresh = await reasons(false, plan);
+      assert.match(fresh, /id=q7[^;]*; [^"]*id=q7/u, 'a fresh check lists both candidates by id');
+      const out = await reasons(true, plan);
+      assert.match(out, new RegExp(`id=${MASK}[^;]*; [^"]*id=${MASK}`, 'u'), out);
+      assert.match(out, /frame=/u, 'counts and frames stay');
+      for (const id of ['q7', 'z9', LEARNED]) assert.ok(!out.includes(id), `${id}: ${out}`);
+    }
+  } finally {
+    rmSync(appRoot, { recursive: true, force: true });
+  }
+});
+
 test('a continued check masks the identities a saved login block acts on', async () => {
   const stored = {
     header: { name: 'Sign in', appId: 'com.example.app', platform: 'ios' },
