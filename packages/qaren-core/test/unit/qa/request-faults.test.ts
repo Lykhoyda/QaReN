@@ -15,8 +15,10 @@ import {
   REQUEST_FAULT_METHOD,
   REQUEST_FAULT_STATUS,
   REQUEST_FAULT_TEXT,
+  RequestFaultCountUnknown,
   RequestFaultSession,
   RequestFaultUnavailable,
+  refuseOnUnknownCount,
   requestFaultRefusal,
   type RequestFault,
 } from '../../../dist/qa/request-faults.js';
@@ -1573,6 +1575,41 @@ test('a restore answered without an unspent next rule stops the walk without cla
     countUnknown(3),
   );
   assertDropped(session.stopped);
+});
+
+test('a step that failed after the count was lost keeps where the walk stopped but not its plan advice', () => {
+  const lost = new RequestFaultCountUnknown(
+    "the app's JavaScript restarted during the walk, so how many requests the rule at line 15 shaped is unknown",
+  );
+  const shown = screen([element('@save', 'Save')]);
+  const refused = refuseOnUnknownCount(
+    {
+      verdict: 'FAIL',
+      steps: [],
+      failure: {
+        step: 16,
+        seen: 'never-on-screen was not visible',
+        screenshot: 'screenshots/16.png',
+        kind: 'step',
+        screen: shown,
+        suggestion: 'insert the missing step before line 16',
+        subreason: 'absent',
+        cause: 'keyboard_hide',
+      },
+    } as never,
+    lost,
+    'lease-1',
+  ) as unknown as Record<string, unknown>;
+  assert.equal(refused.verdict, 'REFUSED');
+  assert.equal(refused.code, 'REQUEST_FAULT_COUNT_UNKNOWN');
+  assert.equal(refused.message, lost.message);
+  assert.equal(refused.lease, 'lease-1');
+  assert.deepEqual(refused.failure, {
+    step: 16,
+    seen: 'never-on-screen was not visible',
+    screenshot: 'screenshots/16.png',
+    screen: shown,
+  });
 });
 
 test('a restarted runtime that then refuses the new rule still stops the walk for the lost next rule', async () => {
