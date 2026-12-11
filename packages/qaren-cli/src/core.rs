@@ -1572,6 +1572,12 @@ pub struct LedgerFailure {
         deserialize_with = "passive"
     )]
     pub cause: Option<StepCause>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "passive"
+    )]
+    pub app_alert: Option<crate::failure::AppAlertFacts>,
 }
 
 // Why a scroll step failed, or that a Hide the keyboard line ended, as the walker typed it; an unknown cause is dropped.
@@ -3387,6 +3393,7 @@ fn synthesized_failure(rows: &[Row], seen: &str) -> LedgerFailure {
         suggestion: None,
         subreason: None,
         cause: None,
+        app_alert: None,
     }
 }
 

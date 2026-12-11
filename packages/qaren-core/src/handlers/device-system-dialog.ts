@@ -379,8 +379,8 @@ async function handleSystemDialog(
       { code: 'DIALOG_BUTTON_NOT_FOUND' },
     );
   }
-  // An Android QA step has only the runner path: with no system dialog in front, nothing is tapped.
-  if (platform === 'android' && args.qaContext) {
+  // A QA step has only the runner path: with no system dialog in front, nothing is tapped.
+  if (args.qaContext) {
     return failResult(
       'NO_SYSTEM_DIALOG: no system dialog is in front of the app; nothing was tapped',
       'NO_SYSTEM_DIALOG',

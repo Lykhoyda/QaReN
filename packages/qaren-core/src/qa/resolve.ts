@@ -1132,9 +1132,13 @@ export function clearanceBand(
   const container = ancestorsOf(element).find(isScrollContainer);
   const floor = container ?? ancestorsOf(element).find(isWindow);
   const behind = floor ? screen.elements.indexOf(floor) : 0;
+  // iOS lists an app alert's window before the app's own window, so capture order would put the app's
+  // content over the alert; the alert is modal, so content outside it is under it.
+  const inAlert = insideAlert(element);
   for (const [i, other] of screen.elements.entries()) {
     // An overlay is a touchable non-text element outside the target's own lineage whose frame straddles a band edge.
     if (lineage.has(other) || other.kind === 'text' || other.offscreen || !other.hittable) continue;
+    if (inAlert && behindAppAlert(other, screen)) continue;
     // Rows of the target's own list, and anything drawn before that list or its window, lie under it, never over it.
     if (i < behind || (container && ancestorsOf(other).includes(container))) continue;
     if (

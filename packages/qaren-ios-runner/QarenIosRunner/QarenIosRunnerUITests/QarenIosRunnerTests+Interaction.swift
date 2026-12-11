@@ -693,9 +693,27 @@ extension QarenIosRunnerTests {
     ).hittable
   }
 
+  // Several live matches of a target inside an app alert are one per identical stacked alert;
+  // the sole hittable one is the front alert's. nil leaves the matches ambiguous.
+  private func frontAppAlertTwin(predicate: NSPredicate, type: String, index: Int, app: XCUIApplication) -> XCUIElement? {
+    guard let twins = liveAppAlertTwins(app: app) else { return nil }
+    var matches: [XCUIElement] = []
+    var live: [AppAlertFront.LiveMatch] = []
+    let exception = RunnerObjCExceptionCatcher.catchException({
+      matches = app.descendants(matching: .any).matching(predicate).allElementsBoundByIndex.filter {
+        self.elementTypeName($0.elementType) == type
+      }
+      live = matches.map { AppAlertFront.LiveMatch(frame: $0.frame, hittable: $0.isHittable) }
+    })
+    guard exception == nil, let front = AppAlertFront.frontMatch(live, twins: twins) else { return nil }
+    lastAppAlertTwins = twins
+    return matches[front]
+  }
+
   func liveTargetCheck(app: XCUIApplication, command: Command, deadline: Double, checkHittability: Bool = true) -> DispatchGuard.TargetCheck {
     lastMovedFrames = nil
     lastLiveTarget = nil
+    lastAppAlertTwins = nil
     lastLiveCheckUnavailable = "expired"
     guard let index = command.snapshotNodeIndex,
           let retained = retainedSnapshotTargets[index],
@@ -719,6 +737,20 @@ extension QarenIosRunnerTests {
     )
     var live: CGRect?
     var liveIdentity: DispatchGuard.NodeIdentity?
+    // Reading a stack of alerts costs more than the hit test's budget, so it runs first and the
+    // budget starts again after it. The restarted deadline shadows the caller's so the hittability read
+    // uses it too: on a large React Native tree the caller's has passed by the time the lookup ends.
+    var front: XCUIElement?
+    var deadline = deadline
+    if retainedInsideAppAlert(index) {
+      var open = 0
+      let budget = deadline - ProcessInfo.processInfo.systemUptime
+      _ = RunnerObjCExceptionCatcher.catchException({ open = app.alerts.count })
+      if open >= 2, budget > 0 {
+        front = frontAppAlertTwin(predicate: predicate, type: retained.type, index: index, app: app)
+        if front != nil { deadline = ProcessInfo.processInfo.systemUptime + budget }
+      }
+    }
     let check = DispatchGuard.hitTest(
       deadline: deadline,
       now: { ProcessInfo.processInfo.systemUptime },
@@ -729,6 +761,7 @@ extension QarenIosRunnerTests {
             self.elementTypeName($0.elementType) == retained.type
           }
         })
+        if exception == nil, let front, matches.count == self.lastAppAlertTwins { return front }
         if exception != nil || matches.count != 1 {
           self.lastLiveCheckUnavailable = exception != nil ? "exception" : matches.isEmpty ? "absent" : "ambiguous"
         }
@@ -778,10 +811,12 @@ extension QarenIosRunnerTests {
     let savedTarget = lastLiveTarget
     let savedFrames = lastMovedFrames
     let savedUnavailable = lastLiveCheckUnavailable
+    let savedTwins = lastAppAlertTwins
     defer {
       lastLiveTarget = savedTarget
       lastMovedFrames = savedFrames
       lastLiveCheckUnavailable = savedUnavailable
+      lastAppAlertTwins = savedTwins
     }
     let check = liveTargetCheck(app: app, command: command, deadline: ProcessInfo.processInfo.systemUptime + 0.3)
     switch check {
@@ -1244,6 +1279,7 @@ extension QarenIosRunnerTests {
   }
 
   func coordinateAnchor(app: XCUIApplication, point: CGPoint, liveTarget: XCUIElement?) -> (decision: DispatchGuard.TapAnchor, element: XCUIElement) {
+    lastAppAlertsBeforeDispatch = nil
     var alerts: [XCUIElement] = []
     var alertFrames: [CGRect] = []
     var liveFrame: CGRect?
@@ -1253,11 +1289,28 @@ extension QarenIosRunnerTests {
       liveFrame = liveTarget?.frame
     })
     guard exception == nil else { return (.firstWindow, interactionRoot(app: app)) }
+    lastAppAlertsBeforeDispatch = alerts.count
     let decision = DispatchGuard.tapAnchor(point: point, liveTarget: liveFrame, alerts: alertFrames)
     switch decision {
     case .liveTarget: return (decision, liveTarget ?? interactionRoot(app: app))
     case .alert(let index): return (decision, alerts[index])
     case .firstWindow, .outsideAlerts: return (decision, interactionRoot(app: app))
+    }
+  }
+
+  // The open app alert count once it drops below the count read before the tap, or the last count read
+  // when it has not dropped within 1.5 s: a closing alert stays counted while it fades out. nil when no
+  // read succeeded.
+  func appAlertsAfterDispatch(app: XCUIApplication, before: Int) -> Int? {
+    let deadline = ProcessInfo.processInfo.systemUptime + 1.5
+    var last: Int?
+    while true {
+      var count: Int?
+      let exception = RunnerObjCExceptionCatcher.catchException({ count = app.alerts.count })
+      if exception == nil, let count { last = count }
+      if let last, last < before { return last }
+      if ProcessInfo.processInfo.systemUptime >= deadline { return last }
+      Thread.sleep(forTimeInterval: 0.1)
     }
   }
 #endif

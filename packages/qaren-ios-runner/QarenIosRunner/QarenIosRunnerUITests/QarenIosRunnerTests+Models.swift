@@ -256,6 +256,11 @@ struct DataPayload: Codable {
   var tappedLabel: String? = nil
   var tappedRect: SnapshotRect? = nil
   var alertClosed: Bool? = nil
+  // Value-free counts of a tap on an app alert: identical stacked alerts bound through, and open alerts
+  // read just before dispatch and once the count settled after it.
+  var appAlertTwins: Int? = nil
+  var appAlertsBeforeDispatch: Int? = nil
+  var appAlertsAfterDispatch: Int? = nil
   var systemModal: SystemModalDiagnostic? = nil
   var labelProvenance: [CandidateLabelProvenance]? = nil
   var labelProvenanceDiagnostics: CandidateLabelProvenanceDiagnostics? = nil
@@ -594,6 +599,8 @@ struct CandidateLabelProvenanceDiagnostics: Codable {
   var fieldMask = 0
   var deadlineExpired = false
   var outcome = "unavailable"
+  // How many identical stacked app alerts the label was read through.
+  var appAlertTwins: Int? = nil
 }
 
 struct RetainedSnapshotTarget {

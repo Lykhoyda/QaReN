@@ -97,6 +97,11 @@ pub const DOUBLE_TAP_ANDROID_REFUSAL: &str =
     "Double tap is available on iOS only; nothing was sent.";
 pub const DOUBLE_TAP_ANDROID_NEXT: &str =
     "Double tap runs on iOS only. On Android, remove the Double tap line or run the plan on an iOS simulator.";
+// An iOS Double tap aimed at an app alert's button: the core's fixed reply, matched exactly, and its advice.
+pub const DOUBLE_TAP_APP_ALERT_REFUSAL: &str =
+    "an app alert's buttons take a single press; nothing was sent.";
+pub const DOUBLE_TAP_APP_ALERT_NEXT: &str =
+    "Nothing was tapped. An app alert's button can close the alert on the first tap, so a second tap would land on whatever it uncovers. Write Tap with the button's label instead, then re-run.";
 
 impl FailureCode {
     // Refusals exit 4 rather than claiming an app failure.
@@ -234,6 +239,48 @@ pub struct Failure {
     // A refusal after the walk reached the app: how far it got, so the verdict never hides a changed app.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<crate::core::WalkProgress>,
+    // Value-free facts of the app alert a step could not answer or close.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_alert: Option<AppAlertFacts>,
+}
+
+// Kinds, counts and gap words only, never a label, message or frame.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppAlertFacts {
+    pub kind: AppAlertKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actions: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack: Option<u64>,
+    #[serde(default, deserialize_with = "known_alert_gaps")]
+    pub missing: Vec<AppAlertGap>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AppAlertKind {
+    Alert,
+    ActionSheet,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AppAlertGap {
+    Front,
+    SingleAction,
+    Acknowledgement,
+    Outcome,
+}
+
+// A newer core's gap word is dropped, never a reason to refuse the ledger.
+fn known_alert_gaps<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<AppAlertGap>, D::Error> {
+    let words: Vec<serde_json::Value> = serde::Deserialize::deserialize(d)?;
+    Ok(words
+        .into_iter()
+        .filter_map(|word| serde_json::from_value(word).ok())
+        .collect())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -813,6 +860,7 @@ impl Failure {
             limit: None,
             step_cause: None,
             progress: None,
+            app_alert: None,
         }
     }
 
@@ -951,6 +999,9 @@ impl Failure {
     pub fn core_refusal_next_action_for(code: &str, message: &str) -> &'static str {
         if code == "DOUBLE_TAP_UNSUPPORTED" && message == DOUBLE_TAP_ANDROID_REFUSAL {
             return DOUBLE_TAP_ANDROID_NEXT;
+        }
+        if code == "DOUBLE_TAP_UNSUPPORTED" && message == DOUBLE_TAP_APP_ALERT_REFUSAL {
+            return DOUBLE_TAP_APP_ALERT_NEXT;
         }
         if let Some(next) = message
             .contains("auto-decline: disabled")
@@ -1231,6 +1282,11 @@ mod double_tap_next_action_tests {
             Failure::core_refusal_next_action("DOUBLE_TAP_UNSUPPORTED")
         );
         assert!(!ios.contains("Android"), "{ios}");
+        let alert = Failure::core_refusal_next_action_for(
+            "DOUBLE_TAP_UNSUPPORTED",
+            DOUBLE_TAP_APP_ALERT_REFUSAL,
+        );
+        assert_eq!(alert, DOUBLE_TAP_APP_ALERT_NEXT);
         let unconfirmed = Failure::core_refusal_next_action_for(
             "DOUBLE_TAP_UNCONFIRMED",
             DOUBLE_TAP_ANDROID_REFUSAL,

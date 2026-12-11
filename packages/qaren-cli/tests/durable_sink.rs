@@ -401,6 +401,7 @@ fn evidence_documents_and_reports_still_withhold_opaque_output() {
             suggestion: None,
             subreason: None,
             cause: None,
+            app_alert: None,
         }),
     };
     let path = dir.join("ledger.json");

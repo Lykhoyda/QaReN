@@ -4224,6 +4224,7 @@ fn walk_failure(
     }) {
         failure.step = Some(seen.step);
         failure.subreason = seen.subreason.clone();
+        failure.app_alert = seen.app_alert.clone();
         failure.step_cause = seen.cause.filter(|cause| *cause == core::StepCause::KeyboardHide);
         failure.screen = seen.screen.clone();
         if let Some(suggestion) = &seen.suggestion {
@@ -5713,6 +5714,34 @@ mod last_screen_tests {
                 repeat.previous_run_id
             )
         );
+    }
+
+    #[test]
+    fn an_unanswered_app_alert_carries_its_value_free_facts_into_the_receipt() {
+        let seen: core::LedgerFailure = serde_json::from_value(json!({
+            "step": 4,
+            "seen": "APP_ALERT_UNANSWERED: the app's own alert is in front",
+            "subreason": "app-alert-unanswered",
+            "suggestion": "Tap the alert button you intend by its quoted label.",
+            "appAlert": {"kind": "alert", "actions": 2, "missing": ["single-action", "a-newer-gap"]},
+        }))
+        .unwrap();
+        let failure = step_failure(&seen);
+        assert_eq!(failure.subreason.as_deref(), Some("app-alert-unanswered"));
+        let wire = serde_json::to_value(&failure).unwrap();
+        assert_eq!(
+            wire["app_alert"],
+            json!({"kind": "alert", "actions": 2, "missing": ["single-action"]})
+        );
+        let malformed: core::LedgerFailure = serde_json::from_value(json!({
+            "step": 4,
+            "seen": "APP_ALERT_UNANSWERED",
+            "subreason": "app-alert-unanswered",
+            "appAlert": {"kind": "a-window"},
+        }))
+        .unwrap();
+        assert!(malformed.app_alert.is_none());
+        assert!(step_failure(&malformed).app_alert.is_none());
     }
 
     #[test]

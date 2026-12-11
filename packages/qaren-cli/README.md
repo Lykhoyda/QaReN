@@ -874,12 +874,47 @@ the earlier run after that sentence.
 An app's own alert or action sheet on iOS is modal. While one is open, a quoted
 Wait counts only the alert's own title, message and buttons as present: a
 control or text behind it is not present, even where the alert's box leaves
-its centre clear. If the alert stays open for the whole Wait, the Wait fails and
-its reason says the element carrying the identifier is behind the app's alert.
-When recovery finds nothing it may dismiss after a planned tap, the reason also
-says that only a plan step answers that alert. A Scroll until line does not
-count such a target as found either. Recovery never taps a button of that
+its centre clear. If a quoted Wait reaches a terminal miss while the latest
+usable read still shows an app alert in front, it fails as on Android: subreason
+`app-alert-in-front`, a `failure.seen` that names the alert instead of the last
+observed screen text, and the same suggestion. A forgotten tap on the second of
+two stacked alerts therefore fails on the next Wait, naming the alert. A Scroll
+until line does not count a target behind the alert as found either. Recovery never taps a button of that
 alert, so a Wait never answers it; tap one of its buttons in the plan first.
+The alert's own text counts as present over content of the app that the
+capture lists after it, such as a bottom sheet.
+
+A Tap on the only button of an app alert, such as the OK of a React Native
+`Alert.alert` error, is sent only when the runner's live read proves that
+button hittable, and passes only when exactly that alert closed. The runner
+counts the open app alerts before the tap and again at the first drop after
+it, so a drop of one passes even when the alert's button opens a system
+permission prompt or a different alert; without those counts the line passes
+only when no app alert is left on the app's screen. When an app shows the same
+alert more than once, the alerts stack and only the front one can be answered:
+the runner binds the Tap to the front alert's button, and the line passes with
+the reason `the alert closed; N identical alert(s) remain in front`, or `N app
+alert(s) remain open` when the alert now in front differs. Write one Tap per alert; a forgotten
+second Tap fails on the next Wait, naming the alert. A Tap after which as many
+alerts are open as before, or after which more than one closed, fails with
+subreason `app-alert-not-closed` and is never sent again. A Tap on a button of
+an alert with two or more buttons keeps the `UNVERIFIED_PRESS` rule.
+
+`Dismiss the alert` and `Accept the alert` answer an app alert only when it
+has one button and that button's label is `OK`, `Close`, `Dismiss`, `Got it`,
+`Done` or `Continue`. They press it once under the same rules as the Tap, and
+the passing row names the label. Any other app alert, an action sheet, or an
+alert whose one button cannot be pressed refuses before anything is tapped,
+with subreason `app-alert-unanswered` and the suggestion to tap the intended
+button by its label. On iOS a dialog step never falls back to Maestro: with
+neither a system dialog nor such an alert in front it refuses
+`NO_SYSTEM_DIALOG`, and a two-button app alert is answered only by a Tap.
+
+Both subreasons carry `failure.app_alert` in the receipt: the alert's `kind`
+(`alert` or `action-sheet`), its button count `actions`, the open alert count
+`stack` when the runner read it, and `missing`, the words naming what was not
+proven (`front`, `single-action`, `acknowledgement`, `outcome`). It holds no
+label, title, message or frame, so it is kept in runs with secret inputs too.
 
 ### Double tap
 
@@ -907,7 +942,7 @@ again, so a double tap is never repeated and never becomes a single tap:
 
 | Code | When | Taps sent |
 |---|---|---|
-| `DOUBLE_TAP_UNSUPPORTED` | an Android plan holds the line (refused at preflight, before any device work); the target is a keyboard key or has no coordinates | none |
+| `DOUBLE_TAP_UNSUPPORTED` | an Android plan holds the line (refused at preflight, before any device work); the target is a keyboard key or has no coordinates; on iOS, the target is a button of the app's own alert or action sheet, whose first tap can close it and leave the second to land on what it uncovered | none |
 | `RN_FAST_RUNNER_STALE` | the iOS runner does not report capability `DOUBLE_TAP_V1` | none |
 | `DOUBLE_TAP_UNCONFIRMED` | the runner's reply did not confirm both taps | one or two may have landed |
 

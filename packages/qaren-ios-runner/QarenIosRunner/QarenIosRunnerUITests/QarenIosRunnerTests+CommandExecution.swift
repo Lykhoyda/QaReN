@@ -552,7 +552,9 @@ extension QarenIosRunnerTests {
         let timing = measureGesture {
           withTemporaryScrollIdleTimeoutIfSupported(activeApp) {
             dispatched = DispatchGuard.dispatchTap(
-              requireLiveHit: command.requireLiveHit == true,
+              // A coordinate gesture in a stack of alerts reaches XCTest's interruption check for the alerts
+              // behind; activating the front twin itself does not.
+              requireLiveHit: command.requireLiveHit == true || lastAppAlertTwins != nil,
               liveTarget: lastLiveTarget,
               activate: { target in
 #if os(tvOS)
@@ -597,6 +599,11 @@ extension QarenIosRunnerTests {
         )
         payload.liveCheckReason = DispatchGuard.sentAfterUnavailable(liveCheck, reason: lastLiveCheckUnavailable)
         if doubleTap { payload.taps = 2 }
+        payload.appAlertTwins = lastAppAlertTwins
+        if let before = lastAppAlertsBeforeDispatch, before > 0 {
+          payload.appAlertsBeforeDispatch = before
+          payload.appAlertsAfterDispatch = appAlertsAfterDispatch(app: activeApp, before: before)
+        }
         return Response(ok: true, data: payload)
       }
       return Response(ok: false, error: ErrorPayload(message: "tap requires text or x/y"))

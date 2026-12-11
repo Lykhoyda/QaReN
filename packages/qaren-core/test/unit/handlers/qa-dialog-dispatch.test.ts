@@ -492,6 +492,37 @@ test('an Android QA dialog step with no system dialog in front taps nothing and 
   assert.equal(context.authorizations, 0);
 });
 
+test('an iOS QA dialog step with an app alert but no system dialog taps nothing and never runs Maestro', async () => {
+  const maestro: string[] = [];
+  _setDialogRunnerForTest('ios');
+  _setFetchSnapshotNodesForTest(async () => ({
+    ok: true,
+    nodes: [
+      { ref: '@e0', type: 'Application', label: 'Test app' },
+      { ref: '@e1', type: 'Element(7)', label: 'Error' },
+      { ref: '@e2', type: 'Button', label: 'Cancel' },
+      { ref: '@e3', type: 'Button', label: 'Delete' },
+    ],
+    provenance: { source: 'fresh', originAuthority: 'not-proven' },
+  }));
+  _setRunMaestroInlineForTest(async () => {
+    maestro.push('tapOn');
+    return { passed: true, output: '', flowFile: '' };
+  });
+  _setTapSystemAlertForTest(async () => assert.fail('no system dialog, no tap'));
+  const context = new QaDispatchContext(10, () => 1);
+  const result = await createDeviceDismissSystemDialogHandler()({
+    platform: 'ios',
+    qaContext: context,
+  });
+  const env = JSON.parse(result.content[0].text);
+  assert.equal(env.ok, false);
+  assert.equal(env.code, 'NO_SYSTEM_DIALOG');
+  assert.equal(env.meta?.mutation, 'none');
+  assert.deepEqual(maestro, []);
+  assert.equal(context.authorizations, 0);
+});
+
 test('an Android plugin call outside a session keeps the Maestro dialog path', async () => {
   const maestro: string[] = [];
   _setDialogRunnerForTest(null);

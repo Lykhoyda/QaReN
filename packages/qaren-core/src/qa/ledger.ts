@@ -1,3 +1,4 @@
+import type { AppAlertFacts } from './app-alert.js';
 import type {
   CandidateExclusion,
   CollapsedCandidate,
@@ -150,7 +151,11 @@ export interface LedgerFailure {
     | 'keyboard-covered'
     | 'back-left-app'
     | 'app-alert-in-front'
+    | 'app-alert-unanswered'
+    | 'app-alert-not-closed'
     | UncertainReason;
+  // Value-free facts of the app alert a step could not answer or close.
+  appAlert?: AppAlertFacts;
   // Why a scroll step failed; set only by the walker, never read from reason prose.
   cause?:
     | 'scroll_dispatch_failed'
