@@ -56,6 +56,7 @@ export interface LedgerRow {
   outcome: RowOutcome;
   reason?: string;
   unverifiedPress?: true;
+  unverifiedDraw?: true;
   reactCoverage?: (typeof REACT_GAPS)[number];
   reactConnections?: ReactConnectionEvent[];
   timing?: RowTiming;
@@ -140,7 +141,8 @@ export interface LedgerFailure {
   kind?: 'step';
   // The last observed screen, one suggested plan edit and the miss reason of a target-class failure;
   // subreason is also the reason of a step that ended ACTION_OUTCOME_UNCERTAIN, or `back-left-app`
-  // for an Android Back after which the device's home activity was in front.
+  // for an Android Back after which the device's home activity was in front, or why a Sign or Draw
+  // on line refused.
   screen?: ScreenNow;
   suggestion?: string;
   subreason?:
@@ -153,6 +155,7 @@ export interface LedgerFailure {
     | 'app-alert-in-front'
     | 'app-alert-unanswered'
     | 'app-alert-not-closed'
+    | DrawSubreason
     | UncertainReason;
   // Value-free facts of the app alert a step could not answer or close.
   appAlert?: AppAlertFacts;
@@ -349,4 +352,5 @@ export function screenshotName(index: number, line: number): string {
 import type { JevCall } from './questions.js';
 import type { ScreenNow, TargetMissDiagnostic } from './target-miss.js';
 import type { UncertainReason } from '../domain/qa-dispatch.js';
+import type { DrawSubreason } from './draw.js';
 import { summarizeSpeed, type LedgerSpeed, type RowTiming } from './row-timing.js';

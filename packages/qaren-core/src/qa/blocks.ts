@@ -21,6 +21,7 @@ import {
 import { parseM7Header, serializeM7Header } from '../domain/reusable-action.js';
 import { atomicWriter } from '../domain/atomic-writer.js';
 import type { Block, Item } from './plan.js';
+import type { DrawStyle } from '../domain/stroke-path.js';
 import { normalizedSlug, parseKeyboardStep, parseStep, slugify } from './plan.js';
 import type { LedgerRow, Selector } from './ledger.js';
 import { WAIT_BUDGET_MS } from './timing.js';
@@ -39,6 +40,7 @@ export interface StoredStep {
   alwaysRetype?: true;
   direction?: 'down' | 'up' | 'left' | 'right';
   until?: Selector;
+  style?: DrawStyle;
   action?: 'accept' | 'dismiss';
   timeoutMs?: number;
   absent?: true;
@@ -78,6 +80,7 @@ const selectorYaml = (selector: Selector): string =>
 const KEYBOARD_ENTER_MARKER = '# qaren: keyboard-enter';
 const KEYBOARD_HIDE_MARKER = '# qaren: keyboard-hide';
 const RESERVED_KEYBOARD_MARKER = /^\s*#\s*qaren:\s*keyboard/i;
+const DRAW_MARKER = /^# qaren: draw (sign|line) (id|text) ("(?:[^"\\]|\\.)*")$/;
 const keyboardEnterComment = Symbol();
 const keyboardHideComment = Symbol();
 
@@ -110,6 +113,16 @@ function commandsFor(item: Item, selector: Selector | undefined, platform: Block
       return [`# qaren: dialog ${item.action}`];
     case 'echo':
       return [`# qaren: echo ${item.input}`];
+    // Never a tapOn: a replay must rebuild the draw item so its strokes go out once, through the
+    // same proof as a walk.
+    case 'draw':
+      return [
+        `# qaren: draw ${item.style} ${
+          selector!.id !== undefined
+            ? `id ${quote(selector!.id)}`
+            : `text ${quote(selector!.text!)}`
+        }`,
+      ];
     case 'check':
       if (!item.literal) return [];
       return [
@@ -122,6 +135,7 @@ const needsSelector = (item: Item): boolean =>
   item.kind === 'press' ||
   item.kind === 'fill' ||
   item.kind === 'wait' ||
+  item.kind === 'draw' ||
   (item.kind === 'scroll' && item.until !== undefined);
 
 export function persistedItemHit(
@@ -317,6 +331,31 @@ function storedStep(
     return { raw, kind: 'scroll', direction: 'down' };
   if (commands.length === 1 && first === 'back') return { raw, kind: 'back' };
   if (commands.length === 1 && first === '#back') return { raw, kind: 'back' };
+  if (commands.length === 1 && typeof first === 'string' && first.startsWith('#draw ')) {
+    const draw = DRAW_MARKER.exec(`# qaren: ${first.slice(1)}`);
+    let value: unknown;
+    try {
+      value = draw ? yaml.parse(draw[3]!) : undefined;
+    } catch {
+      return undefined;
+    }
+    if (
+      !draw ||
+      typeof value !== 'string' ||
+      !value ||
+      !declared ||
+      'refuse' in declared ||
+      declared.kind !== 'draw' ||
+      declared.style !== draw[1]
+    )
+      return undefined;
+    return {
+      raw,
+      kind: 'draw',
+      style: declared.style,
+      selector: draw[2] === 'id' ? { id: value } : { text: value },
+    };
+  }
   if (commands.length === 1 && (first === '#dialog accept' || first === '#dialog dismiss'))
     return { raw, kind: 'dialog', action: first === '#dialog accept' ? 'accept' : 'dismiss' };
   const tap = selectorFrom(map(first, 'tapOn'));
@@ -449,9 +488,9 @@ export function readBlock(text: string): StoredBlock | { invalid: string } {
       open.commands.push(comment);
       continue;
     }
-    const marker = /^# qaren: (back|dialog (?:accept|dismiss)|echo [A-Z][A-Z0-9_]{0,31})$/.exec(
-      line,
-    );
+    const marker =
+      /^# qaren: (back|dialog (?:accept|dismiss)|echo [A-Z][A-Z0-9_]{0,31})$/.exec(line) ??
+      (DRAW_MARKER.test(line) ? [line, line.slice('# qaren: '.length)] : null);
     if (marker && open) {
       open.commands.push(`#${marker[1]}`);
       continue;
@@ -500,6 +539,7 @@ export function storedMatches(block: Block, stored: StoredBlock): boolean {
       if (item.kind === 'press') return step.double === item.double;
       if (item.kind === 'dialog') return step.action === item.action;
       if (item.kind === 'echo') return step.input === item.input;
+      if (item.kind === 'draw') return step.style === item.style;
       return true;
     })
   );

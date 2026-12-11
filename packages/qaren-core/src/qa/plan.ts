@@ -5,6 +5,7 @@ import { ACTION_ID_MAX_LEN } from '../domain/path-safety.js';
 import { type Judge, type Questions, confidentChoice, isRecord } from './questions.js';
 import { MASK, matchPrivate, modelMask, projectPlanLine } from './privacy.js';
 import { PHRASE_WAIT_BUDGET_MS, WAIT_BUDGET_MS } from './timing.js';
+import type { DrawStyle } from '../domain/stroke-path.js';
 
 export interface Target {
   quoted?: string;
@@ -31,7 +32,8 @@ export type Step =
   | { kind: 'keyboard-enter' }
   | { kind: 'keyboard-hide' }
   | { kind: 'dialog'; action: 'accept' | 'dismiss' }
-  | { kind: 'echo'; input: string };
+  | { kind: 'echo'; input: string }
+  | { kind: 'draw'; style: DrawStyle; target: Target };
 
 export interface Check {
   kind: 'check';
@@ -178,6 +180,12 @@ const DOUBLE_TAP = /^double[\s-]?tap\b\s*(?:on\s+)?(?:the\s+)?(.+)$/i;
 const PRESS =
   /^(?:tap|press|click|open|select|choose|toggle|hit|go\s+to)\b\s*(?:on\s+)?(?:the\s+)?(.+)$/i;
 const ECHO = /^expect\s+input\b(.*)$/i;
+const DRAW = /^(sign|draw)(?:\s+on)?\s+("[^"]+"|“[^”]+”)\s*$/i;
+const DRAW_WORD = /^(?:sign|draw)\b/i;
+// Sign in, Sign up, Sign out and Sign off name buttons, not a drawing area; they keep Jev's route.
+const SIGN_BUTTON = /^sign(?:\s+|-)(?:in|up|out|off)\b/i;
+export const DRAW_REPAIR =
+  'sign or draw needs only the drawing area in quotes, such as Sign "signature-pad" or Draw on "canvas"';
 
 type Grammar = Step | { refuse: string } | null;
 
@@ -298,6 +306,21 @@ function scrollStep(direction: string, until: string | undefined): Grammar {
     : { kind: 'scroll', direction: vertical };
 }
 
+// Any other line that starts with sign or draw is refused rather than left to Jev, which could
+// only classify it as a press: one tap on a signature pad leaves a dot, never a signature.
+export function parseDrawStep(
+  text: string,
+): Extract<Step, { kind: 'draw' }> | { refuse: string } | null {
+  if (!DRAW_WORD.test(text) || SIGN_BUTTON.test(text)) return null;
+  const draw = DRAW.exec(text);
+  if (!draw) return { refuse: DRAW_REPAIR };
+  return {
+    kind: 'draw',
+    style: draw[1]!.toLowerCase() === 'sign' ? 'sign' : 'line',
+    target: targetFrom(draw[2]!),
+  };
+}
+
 export function parseStep(rest: string): Grammar {
   const keyboard = parseKeyboardStep(rest);
   if (keyboard) return keyboard;
@@ -314,6 +337,8 @@ export function parseStep(rest: string): Grammar {
       : { refuse: 'expect input needs a declared input name and "on screen"' };
   }
   if (BACK.test(rest)) return { kind: 'back' };
+  const draw = parseDrawStep(rest.trim());
+  if (draw) return draw;
   if (KEYBOARD_HIDE.test(rest.trim())) return { kind: 'keyboard-hide' };
   const dialog = DIALOG.exec(rest);
   if (dialog) return explicitDialog(rest);

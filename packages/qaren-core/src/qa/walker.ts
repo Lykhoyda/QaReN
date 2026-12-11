@@ -61,6 +61,8 @@ import {
   type PressEvidence,
 } from './selection-press.js';
 import { cropPng, stablePixelChange, type PixelCrop, type PixelScale } from './tap-pixels.js';
+import { DRAW_PASS, type DrawObservation, LOGIN_DRAW_NOT_PROVEN, runDrawLine } from './draw.js';
+import type { Segment } from '../domain/stroke-path.js';
 import {
   applyLabelProvenance,
   type LabelProvenance,
@@ -507,6 +509,8 @@ export interface WalkerDeps {
     endAtRest?: boolean,
   ): Promise<ActResult>;
   back(context: QaDispatchContext): Promise<ActResult>;
+  // One straight stroke of a Sign or Draw on line, in capture-frame units.
+  draw?(segment: Segment, context: QaDispatchContext): Promise<ActResult>;
   // Android only: what is in front after a planned Back lost its dispatch context; read-only, never resends.
   frontAfterBack?(): Promise<BackFront>;
   failureFront?(budgetMs: number): Promise<AndroidFailureFront | undefined>;
@@ -893,9 +897,18 @@ export interface WalkSequence {
   // Armed by each passed top-level Tap, with its line; the next top-level Tap spends it. startedAt is set only
   // when a replay miss hands the allowance on to the re-walk of the same line, which keeps its deadline.
   tapWait?: { line: number; startedAt?: number };
-  // The top-level item being walked and the dispatch count when it started: a refusal on its line
-  // says whether anything, its nested recoveries included, was sent to the app before it.
-  planItem?: { line: number; authorizations: number };
+  // Authorized dispatches a top-level plan item made for its own action that reached or may have
+  // reached the app. A recovery's, a login replay's included, are not that line's action, and one the
+  // runner attests sent no input, such as a stroke its front guard blocked, is not counted.
+  stepSends?: number;
+  // The top-level item being walked and its own send count when it started: a refusal on its line
+  // says whether that line had already sent its own action to the app.
+  planItem?: { line: number; sends: number };
+  // A Sign or Draw on line that passed unverified: the next Tap, Fill, Wait or check proves it
+  // (proving is that item's line), or the run refuses DRAW_NOT_PROVEN on that item. before is the
+  // read the first stroke was sent against: an absence check proves the draw only when its text
+  // was there on that read.
+  unverifiedDraw?: { line: number; before?: Screen; proving?: number; notProven?: string };
 }
 
 function recordMediaLatch(
@@ -1055,6 +1068,20 @@ function absenceUnsure(
   }
 }
 
+// The step that was to prove an unverified draw failed: its failure names the draw, as its row does.
+function afterUnverifiedDraw(outcome: WalkOutcome, sequence: WalkSequence): WalkOutcome {
+  const pending = sequence.unverifiedDraw;
+  const failure = outcome.failure;
+  if (!pending || pending.notProven || !failure || pending.proving !== failure.step) return outcome;
+  return {
+    ...outcome,
+    failure: {
+      ...failure,
+      seen: [...segments(failure.seen), `; after the unverified draw on line ${pending.line}`],
+    },
+  };
+}
+
 // Retry a mutation once only when read-back failed and the screen provably did not move.
 // Each block, including a nested login replay, gets its own declared-echo scope.
 export function walkBlock(
@@ -1079,8 +1106,10 @@ export function walkBlock(
         }
       }
     };
+    // The walk's sequence is kept here too, so a failure after an unverified draw can name it.
+    const sequence = (args[5] ??= { observation: 0 });
     try {
-      const outcome = await walkBlockScoped(...args);
+      const outcome = afterUnverifiedDraw(await walkBlockScoped(...args), sequence);
       report(outcome.refusal ? 'refused' : outcome.block.outcome);
       return outcome;
     } catch (error) {
@@ -1901,6 +1930,12 @@ async function walkBlockScoped(
     dispatchStarted = deps.timing ? preparedAt : undefined;
     metric('mutation', observation, { edge: 'start' });
     let completed = false;
+    // Whether this dispatch's sends are already counted, so a later throw does not count them again.
+    let sendsCounted = false;
+    const countSends = (count: number): void => {
+      if (owner === 'step' && opts.recover !== false)
+        sequence.stepSends = (sequence.stepSends ?? 0) + count;
+    };
     const context = new (class extends QaDispatchContext {
       override authorize(): void {
         super.authorize();
@@ -1944,6 +1979,13 @@ async function walkBlockScoped(
       // A scroll step's momentum outlives the step and its block; the next targeted dispatch settles first.
       if (item.kind === 'scroll') sequence.momentum = true;
       const result = await scoped(() => send(context));
+      // The runner's attestation comes first: the act adapter reports a refusal thrown at the runner's
+      // input edge as a possible mutation, though the context recorded that no input was sent.
+      const unsent =
+        context.refusedBeforeMutation ||
+        (!result.ok && (result.executed === false || result.mutation === 'none'));
+      if (!unsent) countSends(context.authorizations);
+      sendsCounted = true;
       // A front stop reported while this action was still bound goes to the item's recovery.
       if (frontOp?.frontStopped) context.invalidate(context.authorizations === 0);
       observeRowSettle(result);
@@ -1979,6 +2021,7 @@ async function walkBlockScoped(
       completed = true;
       return result;
     } catch (error) {
+      if (!sendsCounted && !context.refusedBeforeMutation) countSends(context.authorizations);
       if (plannedPress && context.authorizations > 0 && !context.refusedBeforeMutation)
         pressMayHaveActed = true;
       if (isAbort(error)) throw error;
@@ -2175,6 +2218,194 @@ async function walkBlockScoped(
       : result.message;
     const outcome = ended(message, { refusal: { code, message } });
     return { ...outcome, failure: { ...outcome.failure, cause: 'keyboard_hide' } };
+  };
+  // Authored Sign or Draw on: its own line outcome. Strokes go out once; no recovery, retry or
+  // replay ladder sends them again.
+  const drawLine = async (item: Item & { kind: 'draw' }): Promise<WalkOutcome | undefined> => {
+    // A saved login block proves its own draws: the plan item after it is not its proving step.
+    const next =
+      block.items[block.items.indexOf(item) + 1] ??
+      (opts.login ? undefined : opts.nextBlockItem?.());
+    const reads = new Map<number, Observation>();
+    let last: Observation | undefined;
+    let before: Observation | undefined;
+    const result = await runDrawLine({
+      platform: deps.platform,
+      style: item.style,
+      target: item.target,
+      nextProves:
+        !!next &&
+        (next.kind === 'press' ||
+          next.kind === 'fill' ||
+          next.kind === 'wait' ||
+          next.kind === 'check'),
+      pause,
+      capture: async (): Promise<DrawObservation> => {
+        const observation = await captureOnce(item);
+        reads.set(observation.id, observation);
+        last = observation;
+        return { screen: observation.screen, id: observation.id };
+      },
+      send: async (read, segment) => {
+        const observation = reads.get(read.id);
+        if (!deps.draw || !observation) return { kind: 'not-sent', code: 'DRAW_UNSUPPORTED' };
+        before ??= observation;
+        try {
+          const act = await mutate(item, observation, 'draw', (context) =>
+            deps.draw!(segment, context),
+          );
+          if (act.ok) return { kind: 'sent' };
+          return act.executed === false || act.mutation === 'none'
+            ? { kind: 'not-sent', code: act.error?.split(':', 1)[0] || 'OTHER' }
+            : { kind: 'uncertain', code: 'ACTION_OUTCOME_UNCERTAIN' };
+        } catch (error) {
+          if (isAbort(error)) throw error;
+          if (error instanceof EvidenceExpired)
+            return { kind: 'not-sent', code: 'EVIDENCE_EXPIRED' };
+          if (error instanceof QaDispatchError)
+            return error.code === 'ACTION_OUTCOME_UNCERTAIN'
+              ? { kind: 'uncertain', code: error.code }
+              : { kind: 'not-sent', code: error.code };
+          throw error;
+        }
+      },
+      pixels: async (box, screen) => {
+        assertActive();
+        const strict =
+          deps.videoPolicy === 'non-strict'
+            ? currentInputs()?.hasStrictInputs
+            : currentInputs()?.hasInputs;
+        if (privacy.screenshotLatch(deps.videoPolicy) || strict) return { kind: 'withheld' };
+        if (sequence.captureUnknown || metadataOnly || !deps.comparisonScreenshot)
+          return { kind: 'unavailable' };
+        let bytes: Uint8Array | undefined;
+        try {
+          bytes = await deps.comparisonScreenshot();
+        } catch (error) {
+          if (isAbort(error)) throw error;
+        }
+        assertActive();
+        if (!bytes) return { kind: 'unavailable' };
+        // Android frames and screenshots are both in pixels; iOS frames are points, scaled by the
+        // screenshot's size against the app root.
+        const root = applicationFrame(screen);
+        const scale: PixelScale | undefined =
+          screen.pointScale !== undefined
+            ? 1
+            : root && root.width > 0 && root.height > 0
+              ? { width: root.width, height: root.height }
+              : undefined;
+        const crop = scale ? cropPng(bytes, box, scale) : undefined;
+        return crop ? { kind: 'crop', crop } : { kind: 'unavailable' };
+      },
+    });
+    const screen = last?.screen ?? latest;
+    if (result.kind === 'target') {
+      // A replayed stored selector that names nothing re-walks this line from its authored words, as a
+      // press does; binding comes before any stroke, so nothing was sent. Ambiguity stays terminal.
+      const replayMiss = replay && !!item.target.exact && result.code === 'TARGET_NOT_FOUND';
+      const outcome = failed(
+        item,
+        1,
+        `${result.code}: ${result.reason}`,
+        screen,
+        await shoot(item),
+        undefined,
+        replayMiss,
+        result.code,
+      );
+      return outcome;
+    }
+    if (result.kind === 'refuse') {
+      const outcome = failed(
+        item,
+        1,
+        `${result.code}: ${result.message}`,
+        screen,
+        await shoot(item),
+      );
+      return {
+        ...outcome,
+        refusal: { code: result.code, message: result.message },
+        ...(outcome.failure && result.subreason
+          ? {
+              failure: {
+                ...outcome.failure,
+                subreason: result.subreason,
+              },
+            }
+          : {}),
+      };
+    }
+    const quoted = item.target.quoted;
+    const selector =
+      exactSelector(item.target) ??
+      (quoted === undefined
+        ? undefined
+        : result.surface.testID === quoted
+          ? { id: quoted }
+          : { text: quoted });
+    const shot = await shoot(item);
+    const strokes = `; ${result.sent} of ${result.planned} strokes sent`;
+    if (result.kind === 'unverified') {
+      sequence.unverifiedDraw = {
+        line: item.line,
+        ...(before ? { before: before.screen } : {}),
+      };
+      emit({
+        ...base(item, 1),
+        ...stored(selector),
+        ...(shot ? { screenshot: shot } : {}),
+        reason: DRAW_PASS.unverified + strokes,
+        unverifiedDraw: true,
+        outcome: 'pass',
+      });
+      return undefined;
+    }
+    emit({
+      ...base(item, 1),
+      ...stored(selector),
+      ...(shot ? { screenshot: shot } : {}),
+      reason: DRAW_PASS[result.proof] + strokes,
+      outcome: 'pass',
+    });
+    return undefined;
+  };
+  // The item after an unverified draw: a pass with its own proof settles the draw; an unverified
+  // pass becomes DRAW_NOT_PROVEN, and a failure names the draw it could not prove.
+  const proveDraw = (row: WalkRow): WalkRow => {
+    const pending = sequence.unverifiedDraw;
+    // Once a row of the proving line failed to prove the draw, later rows of that line keep it
+    // pending, so the line still ends in DRAW_NOT_PROVEN.
+    if (!pending || pending.proving !== row.line || pending.notProven) return row;
+    if (row.outcome === 'pass') {
+      const reason = typeof row.reason === 'string' ? row.reason : undefined;
+      if (!row.unverifiedPress && !reason?.startsWith('UNVERIFIED_')) {
+        sequence.unverifiedDraw = undefined;
+        return row;
+      }
+      const message = `this step passed without its own proof, so it cannot prove the unverified draw on line ${pending.line}`;
+      pending.notProven = message;
+      return { ...row, outcome: 'fail', reason: `DRAW_NOT_PROVEN: ${message}` };
+    }
+    const after = `; after the unverified draw on line ${pending.line}`;
+    return {
+      ...row,
+      reason: row.reason ? [...segments(row.reason), after] : after.slice(2),
+    };
+  };
+  const drawNotProven = (): WalkOutcome | undefined => {
+    const pending = sequence.unverifiedDraw;
+    if (!pending?.notProven || pending.proving === undefined) return undefined;
+    sequence.unverifiedDraw = undefined;
+    return {
+      block: { key: block.slug, outcome: 'fail', source: 'discovered' },
+      rows,
+      ...(privateFills.length ? { privateFills } : {}),
+      ...(recoveries ? { recoveries } : {}),
+      failure: { step: pending.proving, seen: `DRAW_NOT_PROVEN: ${pending.notProven}` },
+      refusal: { code: 'DRAW_NOT_PROVEN', message: pending.notProven },
+    };
   };
   let shots = shotIndex;
   const operationFor = (line: number): number => {
@@ -2548,6 +2779,7 @@ async function walkBlockScoped(
   // Per line, what interruption recovery last decided; a dismissal stays on this line's later rows.
   const interruptions = new Map<number, InterruptionReceipt>();
   const emit = (row: WalkRow): void => {
+    row = proveDraw(row);
     if (row.line === activeItem?.line && postActionDevError)
       row = {
         ...row,
@@ -3933,6 +4165,31 @@ async function walkBlockScoped(
         if (read.timing.completedAt - settling.since < ABSENCE_SETTLE_MS) continue;
         implicitWaitMs = deps.now() - startedAt;
         const shot = await shoot(item);
+        const pending = sequence.unverifiedDraw;
+        // Text already gone before the strokes says nothing about them: only text seen on the
+        // anchored screen the first stroke was sent against, and gone now, proves the draw.
+        if (
+          pending?.proving === item.line &&
+          !pending.notProven &&
+          (!pending.before ||
+            absenceEvidence(
+              pending.before,
+              item.text,
+              anchor,
+              deps.releaseApp ? 'unavailable' : 'required',
+            ).verdict !== 'present')
+        ) {
+          // Value-free: the target may be a private value the CLI cannot mask in the receipt.
+          const message = `this check's text was not proven on screen before the unverified draw on line ${pending.line}, so its absence cannot prove the draw`;
+          pending.notProven = message;
+          emit({
+            ...base(item, 1),
+            ...(shot ? { screenshot: shot } : {}),
+            outcome: 'fail',
+            reason: `DRAW_NOT_PROVEN: ${message}`,
+          });
+          return undefined;
+        }
         emit({ ...base(item, 1), ...(shot ? { screenshot: shot } : {}), outcome: 'pass' });
         return undefined;
       }
@@ -4068,17 +4325,43 @@ async function walkBlockScoped(
         return deps.screenshot(name);
       },
     };
-    // Walk mode: a stale stored selector fails the login instead of asking for a re-walk.
-    const nested = await walkBlock(login, counted, shots, typed, privacy, sequence, {
-      recover: false,
-      login: true,
-      nextBlockItem: () => next,
-      ...(frontOp ? { frontOperation: frontOp } : {}),
-    });
+    // The plan's own unverified draw waits for this item outside the login, and a draw inside the
+    // login is proven inside it, so neither can settle or clear the other.
+    const planDraw = sequence.unverifiedDraw;
+    // Read through a function: the assignment below would otherwise narrow the field to undefined
+    // past the nested walk that sets it.
+    const drawPending = (): WalkSequence['unverifiedDraw'] => sequence.unverifiedDraw;
+    sequence.unverifiedDraw = undefined;
+    let nested: WalkOutcome;
+    let loginDraw: WalkSequence['unverifiedDraw'];
+    try {
+      // Walk mode: a stale stored selector fails the login instead of asking for a re-walk.
+      nested = await walkBlock(login, counted, shots, typed, privacy, sequence, {
+        recover: false,
+        login: true,
+        nextBlockItem: () => next,
+        ...(frontOp ? { frontOperation: frontOp } : {}),
+      });
+    } finally {
+      loginDraw = drawPending();
+      sequence.unverifiedDraw = planDraw;
+    }
     shots += taken;
     separateRowOperations(nested.rows);
     rows.push(...nested.rows);
+    // A login draw's refusal names the block and its own line, which is not the plan's.
+    if (nested.refusal?.code === 'DRAW_NOT_PROVEN' && nested.failure)
+      return {
+        refuse: {
+          code: nested.refusal.code,
+          message: `${LOGIN_DRAW_NOT_PROVEN}${nested.failure.step}: ${nested.refusal.message}`,
+        },
+      };
     if (nested.refusal) return { refuse: nested.refusal };
+    if (!nested.failure && loginDraw) {
+      const message = `${LOGIN_DRAW_NOT_PROVEN}${loginDraw.line}: the block ended before a step of its own proved the unverified draw on this line`;
+      return { refuse: { code: 'DRAW_NOT_PROVEN', message } };
+    }
     if (nested.failure)
       return {
         fail:
@@ -5076,6 +5359,16 @@ async function walkBlockScoped(
       if (item.kind === 'echo') declareEcho(item.input);
       continue;
     }
+    const unproven = drawNotProven();
+    if (unproven) return unproven;
+    const pendingDraw = sequence.unverifiedDraw;
+    if (pendingDraw && pendingDraw.proving === undefined) pendingDraw.proving = item.line;
+    else if (pendingDraw && pendingDraw.proving !== item.line) {
+      // The proving item ended without a row of its own, so nothing proved the draw.
+      pendingDraw.notProven = `line ${pendingDraw.proving} did not report a result, so nothing proved the unverified draw on line ${pendingDraw.line}`;
+      const outcome = drawNotProven();
+      if (outcome) return outcome;
+    }
     itemObservationStart = sequence.observation;
     activeItem = item;
     if (!opts.frontOperation) {
@@ -5103,7 +5396,7 @@ async function walkBlockScoped(
     itemAuthorizations = sequence.authorizations ?? 0;
     // Nested login and recovery walks never recover themselves; only the plan's own walk does.
     if (opts.recover !== false)
-      sequence.planItem = { line: item.line, authorizations: itemAuthorizations };
+      sequence.planItem = { line: item.line, sends: sequence.stepSends ?? 0 };
     stepDispatched = false;
     itemDispatched = false;
     sentReadAsked = false;
@@ -5197,6 +5490,29 @@ async function walkBlockScoped(
       }
       if (item.kind === 'keyboard-hide') {
         const outcome = await hideKeyboard(item);
+        if (outcome) return outcome;
+        continue items;
+      }
+      if (item.kind === 'draw') {
+        let outcome: WalkOutcome | undefined;
+        try {
+          outcome = await drawLine(item);
+        } catch (error) {
+          if (isAbort(error)) throw error;
+          if (error instanceof RenderError)
+            return failed(item, 1, error.message, latest, undefined, undefined, false, false);
+          const code = (error as { code?: unknown }).code;
+          if (typeof code !== 'string') throw error;
+          // A read that failed mid-line ends it: strokes already sent are never sent again.
+          const message =
+            error instanceof ResolutionError
+              ? error.message.slice(code.length + 2)
+              : 'the screen could not be read while drawing; no stroke was sent again';
+          return {
+            ...failed(item, 1, `${code}: ${message}`, latest, undefined),
+            refusal: { code, message },
+          };
+        }
         if (outcome) return outcome;
         continue items;
       }
@@ -8893,6 +9209,8 @@ async function walkBlockScoped(
       }
     }
   }
+  const unproven = drawNotProven();
+  if (unproven) return unproven;
   return {
     block: { key: block.slug, outcome: 'pass', source: 'discovered' },
     rows,
@@ -8951,6 +9269,7 @@ function valueFree(row: Omit<LedgerRow, 'reason'>): LedgerRow {
     t,
     outcome,
     ...(row.unverifiedPress ? { unverifiedPress: true } : {}),
+    ...(row.unverifiedDraw ? { unverifiedDraw: true } : {}),
     ...(row.method ? { method: row.method } : {}),
     ...(row.keyboardCleared ? { keyboardCleared: row.keyboardCleared } : {}),
     ...(row.implicitWaitMs !== undefined ? { implicitWaitMs: row.implicitWaitMs } : {}),
@@ -9038,8 +9357,17 @@ export function replayBlock(block: Block, stored: StoredBlock): Block {
     items: block.items.map((item, i): Item => {
       const step = stored.steps[i];
       if (item.kind === 'wait' && item.precondition) return item;
-      if (item.kind === 'press' || item.kind === 'fill' || item.kind === 'wait')
-        return { ...item, target: exact(step.selector!), declared: item.target };
+      if (
+        item.kind === 'press' ||
+        item.kind === 'fill' ||
+        item.kind === 'wait' ||
+        item.kind === 'draw'
+      )
+        return {
+          ...item,
+          target: exact(step.selector!),
+          declared: item.target,
+        };
       if (item.kind === 'scroll' && item.until)
         return { ...item, until: exact(step.until!), declared: item.until };
       return item;
@@ -9149,6 +9477,13 @@ export function loginBlock(slug: string, stored: StoredBlock): Block {
         return { kind: 'dialog', action: step.action!, ...at };
       case 'echo':
         return { kind: 'echo', input: step.input!, ...at };
+      case 'draw':
+        return {
+          kind: 'draw',
+          style: step.style!,
+          target: exact(step.selector!),
+          ...at,
+        };
       case 'check':
         return {
           kind: 'check',
@@ -9383,7 +9718,7 @@ export async function runPlan(
       const refusedLineSent =
         refusedLine !== undefined &&
         sequence.planItem?.line === refusedLine &&
-        (sequence.authorizations ?? 0) > sequence.planItem.authorizations;
+        (sequence.stepSends ?? 0) > sequence.planItem.sends;
       return refusal
         ? {
             ...publication,

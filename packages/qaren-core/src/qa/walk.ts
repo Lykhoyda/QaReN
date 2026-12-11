@@ -60,6 +60,7 @@ import {
   extractMutationDisposition,
   createDevicePressHandler,
   createDeviceScrollHandler,
+  createDeviceDrawHandler,
   dismissKeyboardForQa,
   dismissViaJs,
   readReactInputValue,
@@ -1138,6 +1139,7 @@ export async function openSession(
   const press = createDevicePressHandler(getClient);
   const fill = createDeviceFillHandler(getClient);
   const scroll = createDeviceScrollHandler();
+  const draw = createDeviceDrawHandler();
   const back = createDeviceBackHandler();
   const accept = createDeviceAcceptSystemDialogHandler();
   const dismiss = createDeviceDismissSystemDialogHandler();
@@ -1271,6 +1273,7 @@ export async function openSession(
         false,
       ),
     back: (qaContext) => act(() => back({ qaContext }), false),
+    draw: (segment, qaContext) => act(() => draw({ ...segment, qaContext }), false),
     ...(platform === 'android'
       ? {
           frontAfterBack: () => stop.track(() => readAndroidFrontAfterBack(target.deviceId, appId)),

@@ -1,0 +1,1468 @@
+import '../../helpers/private-tmp.ts';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join as joinPath } from 'node:path';
+import { test } from 'node:test';
+import { crc32, deflateSync } from 'node:zlib';
+import { runDrawLine, type DrawLinePort, type DrawPixels } from '../../../dist/qa/draw.js';
+import { DRAW_REPAIR, parseDrawStep, parsePlan } from '../../../dist/qa/plan.js';
+import { readBlock, serializeBlock, storedFits, writeBlock } from '../../../dist/qa/blocks.js';
+import { bindSurface } from '../../../dist/qa/resolve.js';
+import { elementFrame, join } from '../../../dist/qa/screen.js';
+import type { NativeNode, Screen } from '../../../dist/qa/screen.js';
+import { segmentCrosses, type Segment } from '../../../dist/domain/stroke-path.js';
+import { blankCrop, drawPixelChange, type PixelCrop } from '../../../dist/qa/tap-pixels.js';
+import { DRAW_DRAG_MS, drawCliArgs } from '../../../dist/handlers/device-interact.js';
+import { replayBlock, runPlan, walkBlock } from '../../../dist/qa/walker.js';
+import type { BlockStore, WalkerDeps } from '../../../dist/qa/walker.js';
+import type { QaDispatchContext } from '../../../dist/domain/qa-dispatch.js';
+import { RunInputs, withInputs } from '../../../dist/qa/inputs.js';
+import { ObservedPrivacy } from '../../../dist/qa/privacy.js';
+
+type Rect = { x: number; y: number; width: number; height: number };
+type ProjectedNode = Omit<NativeNode, 'ref' | 'index'>;
+
+const full: Rect = { x: 0, y: 0, width: 402, height: 874 };
+const PAD: Rect = { x: 21, y: 335, width: 360, height: 198 };
+const PROMPT: Rect = { x: 37, y: 500, width: 328, height: 21 };
+
+function capture(children: ProjectedNode[], extra: Partial<Screen> = {}): Screen {
+  const nodes: ProjectedNode[] = [
+    { type: 'Application', rect: full, depth: 0 },
+    { type: 'Window', rect: full, depth: 1, parentIndex: 0 },
+    ...children,
+  ];
+  const screen = join(
+    nodes.map((node, index) => ({ hittable: true, ...node, index, ref: `@${index}` })),
+    [],
+  );
+  screen.coverage = { native: 'complete', react: 'complete' };
+  screen.keyboardVisible = false;
+  return Object.assign(screen, extra);
+}
+
+const node = (rect: Rect, extra: Partial<ProjectedNode> = {}): ProjectedNode => ({
+  type: 'Other',
+  rect,
+  depth: 2,
+  parentIndex: 1,
+  ...extra,
+});
+// The Signature QA fixture: an accessible container around the WebView and a prompt drawn over it,
+// both labelled "Sign here", siblings in the native tree.
+const pad = (rect: Rect = PAD) => node(rect, { label: 'Sign here' });
+const prompt = (extra: Partial<ProjectedNode> = {}) =>
+  node(PROMPT, { label: 'Sign here', hittable: false, ...extra });
+const continueButton = node(
+  { x: 21, y: 600, width: 360, height: 44 },
+  { type: 'Button', label: 'Continue' },
+);
+const signatureScreen = (extra: ProjectedNode[] = [], screen: Partial<Screen> = {}) =>
+  capture([pad(), prompt(), continueButton, ...extra], screen);
+
+const target = (text = 'Sign "Sign here"') => {
+  const step = parseDrawStep(text);
+  assert.ok(step && 'kind' in step, text);
+  return step;
+};
+
+function crop(ink = 0, value = 255): PixelCrop {
+  const width = 100,
+    height = 50;
+  const rgb = new Uint8Array(width * height * 3).fill(value);
+  rgb.fill(0, 0, ink * 3);
+  return { x: 0, y: 0, width, height, imageWidth: 402, imageHeight: 874, scale: 1, rgb };
+}
+
+interface Fake {
+  port: DrawLinePort;
+  sent: Segment[];
+  reads: () => number;
+}
+
+// reads[n] is the screen of the n-th capture (the binding read is 0); the last repeats.
+function fake(
+  screens: Screen[] | ((read: number) => Screen),
+  options: {
+    pixels?: DrawPixels[];
+    send?: (n: number) => Awaited<ReturnType<DrawLinePort['send']>>;
+    nextProves?: boolean;
+    text?: string;
+  } = {},
+): Fake {
+  const sent: Segment[] = [];
+  let reads = 0;
+  let shots = 0;
+  const at = (read: number) =>
+    typeof screens === 'function' ? screens(read) : screens[Math.min(read, screens.length - 1)]!;
+  const step = target(options.text);
+  const pixels = options.pixels ?? [{ kind: 'crop', crop: crop() }];
+  return {
+    sent,
+    reads: () => reads,
+    port: {
+      platform: 'ios',
+      style: step.style,
+      target: step.target,
+      nextProves: options.nextProves ?? false,
+      pause: async () => undefined,
+      capture: async () => {
+        const read = reads++;
+        return { screen: at(read), id: read };
+      },
+      send: async (_observation, segment) => {
+        sent.push(segment);
+        return options.send?.(sent.length) ?? { kind: 'sent' };
+      },
+      pixels: async () => pixels[Math.min(shots++, pixels.length - 1)]!,
+    },
+  };
+}
+
+const ink = (): DrawPixels[] => [
+  { kind: 'crop', crop: crop() },
+  { kind: 'crop', crop: crop(400) },
+];
+
+test('Sign binds the pad over its sibling prompt and draws QA inside it, proven by ink', async () => {
+  const f = fake([signatureScreen()], { pixels: ink() });
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind, 'pass');
+  assert.equal(result.kind === 'pass' && result.proof, 'ink');
+  assert.equal(result.kind === 'pass' && result.surface.label, 'Sign here');
+  assert.equal(result.kind === 'pass' && result.sent, 8);
+  assert.equal(f.sent.length, 8);
+  for (const s of f.sent) {
+    for (const [x, y] of [
+      [s.x1, s.y1],
+      [s.x2, s.y2],
+    ])
+      assert.ok(
+        x > PAD.x && x < PAD.x + PAD.width && y > PAD.y && y < PAD.y + PAD.height,
+        JSON.stringify(s),
+      );
+    assert.equal(
+      segmentCrosses(s, PROMPT),
+      false,
+      `stroke crosses the prompt: ${JSON.stringify(s)}`,
+    );
+  }
+});
+
+test('Draw on draws a four-stroke line', async () => {
+  const f = fake([signatureScreen()], { pixels: ink(), text: 'Draw on "Sign here"' });
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind, 'pass');
+  assert.equal(f.sent.length, 4);
+});
+
+test('a pad that shows no ink refuses DRAW_NOT_REGISTERED after one pass of strokes', async () => {
+  const f = fake([signatureScreen()]);
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind, 'refuse');
+  assert.equal(result.kind === 'refuse' && result.code, 'DRAW_NOT_REGISTERED');
+  assert.equal(result.kind === 'refuse' && result.sent, 8);
+  assert.equal(f.sent.length, 8);
+});
+
+test('a pad that moves mid-signature stops with surface-moved and sends nothing more', async () => {
+  const moved = { ...PAD, y: PAD.y + 40 };
+  // Read 0 binds; reads 1 and 2 precede strokes 1 and 2; read 3 sees the pad moved.
+  const f = fake((read) =>
+    read < 3 ? signatureScreen() : capture([pad(moved), prompt(), continueButton]),
+  );
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind === 'refuse' && result.code, 'DRAW_SURFACE_CHANGED');
+  assert.equal(result.kind === 'refuse' && result.subreason, 'surface-moved');
+  assert.equal(result.kind === 'refuse' && result.sent, 2);
+  assert.equal(f.sent.length, 2);
+});
+
+test('a view coming in front stops with front-changed', async () => {
+  const f = fake((read) =>
+    read < 2 ? signatureScreen() : signatureScreen([], { front: 'dialog' }),
+  );
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind === 'refuse' && result.subreason, 'front-changed');
+  assert.equal(f.sent.length, 1);
+});
+
+test('the keyboard rising over the remaining strokes stops with blocker-on-path', async () => {
+  const keyboard = {
+    keyboardVisible: true,
+    keyboardFrame: { x: 0, y: 470, width: 402, height: 404 },
+  };
+  const f = fake((read) => (read < 4 ? signatureScreen() : signatureScreen([], keyboard)));
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind === 'refuse' && result.code, 'DRAW_SURFACE_CHANGED');
+  assert.equal(result.kind === 'refuse' && result.subreason, 'blocker-on-path');
+  assert.equal(f.sent.length, 3);
+});
+
+test('a same-label prompt moving onto the remaining strokes stops with blocker-on-path', async () => {
+  // Each read is a fresh capture with new element objects, so the prompt is found again by its
+  // label; its frame is not part of the pad's state, so only the blocker check sees it move.
+  const moved = prompt({ rect: { ...PROMPT, y: 390 } });
+  const f = fake((read) =>
+    read < 3 ? signatureScreen() : capture([pad(), moved, continueButton]),
+  );
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind === 'refuse' && result.code, 'DRAW_SURFACE_CHANGED');
+  assert.equal(result.kind === 'refuse' && result.subreason, 'blocker-on-path');
+  assert.equal(f.sent.length, 2);
+});
+
+test('a pad partly above the screen draws only in its visible part', async () => {
+  const above = { x: 21, y: -300, width: 360, height: 600 };
+  const f = fake([capture([pad(above)])], { pixels: ink() });
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind, 'pass', JSON.stringify(result.kind === 'refuse' && result.code));
+  assert.equal(f.sent.length, 8);
+  for (const s of f.sent)
+    for (const y of [s.y1, s.y2]) assert.ok(y > 0 && y < 300, JSON.stringify(s));
+});
+
+test('a same-label prompt sliding partly out of a pad that shows no ink is no proof and stops the strokes', async () => {
+  // Ink never appears. After stroke 2 the prompt slides right, out of the pad's frame and across the
+  // A; it is the same prompt, so its move neither proves the strokes nor goes unchecked.
+  const slid = prompt({ rect: { x: 200, y: 380, width: 328, height: 21 } });
+  const f = fake((read) => (read < 3 ? signatureScreen() : capture([pad(), slid, continueButton])));
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind === 'refuse' && result.code, 'DRAW_SURFACE_CHANGED');
+  assert.equal(result.kind === 'refuse' && result.subreason, 'blocker-on-path');
+  assert.equal(f.sent.length, 2);
+});
+
+test('a pad in a scroll view draws only in the part the scroll view shows, and stops if that part loses the strokes', async () => {
+  const inScroll = (viewport: Rect) =>
+    capture([
+      { type: 'ScrollView', rect: viewport, depth: 2, parentIndex: 1 },
+      node(
+        { x: 101, y: -140, width: 200, height: 500 },
+        { label: 'Sign here', depth: 3, parentIndex: 2 },
+      ),
+    ]);
+  const viewport = { x: 0, y: 20, width: 402, height: 150 };
+  const f = fake([inScroll(viewport)], { pixels: ink() });
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind, 'pass', JSON.stringify(result.kind === 'refuse' && result.code));
+  assert.equal(f.sent.length, 8);
+  for (const s of f.sent)
+    for (const y of [s.y1, s.y2]) assert.ok(y > 20 && y < 170, JSON.stringify(s));
+
+  // The scroll view shrinks after stroke 2 while the pad's frame stays put.
+  const g = fake((read) => inScroll(read < 3 ? viewport : { ...viewport, height: 60 }));
+  const stopped = await runDrawLine(g.port);
+  assert.equal(stopped.kind === 'refuse' && stopped.code, 'DRAW_SURFACE_CHANGED');
+  assert.equal(stopped.kind === 'refuse' && stopped.subreason, 'surface-moved');
+  assert.equal(g.sent.length, 2);
+});
+
+test('a scroll view clipping a still-bound pad is no proof, during the strokes or after the last one', async () => {
+  // The pad's centre (y=110) stays inside the shrunk scroll view (y 20 to 130), so the pad still
+  // binds; its hint at y 140 to 160 leaves the shown part, and so does part of the ink picture.
+  const inScroll = (height: number) =>
+    capture([
+      { type: 'ScrollView', rect: { x: 0, y: 20, width: 402, height }, depth: 2, parentIndex: 1 },
+      node(
+        { x: 101, y: -140, width: 200, height: 500 },
+        { label: 'Sign here', depth: 3, parentIndex: 2 },
+      ),
+      node(
+        { x: 150, y: 140, width: 100, height: 20 },
+        { type: 'StaticText', label: 'Draw here', hittable: false, depth: 4, parentIndex: 3 },
+      ),
+    ]);
+  const during = fake((read) => inScroll(read < 3 ? 150 : 110), { pixels: ink() });
+  const stopped = await runDrawLine(during.port);
+  assert.equal(stopped.kind === 'refuse' && stopped.code, 'DRAW_SURFACE_CHANGED');
+  assert.equal(stopped.kind === 'refuse' && stopped.subreason, 'surface-moved');
+  assert.equal(during.sent.length, 2);
+
+  // Read 9 follows the eighth stroke.
+  const after = fake((read) => inScroll(read < 9 ? 150 : 110), { pixels: ink() });
+  const late = await runDrawLine(after.port);
+  assert.equal(late.kind === 'refuse' && late.code, 'DRAW_SURFACE_CHANGED');
+  assert.equal(late.kind === 'refuse' && late.subreason, 'surface-moved');
+  assert.equal(late.kind === 'refuse' && late.sent, 8);
+});
+
+test('a scroll view hiding only a hint of the pad is no proof while the strokes stay shown', async () => {
+  // The scroll view's top edge moves from y=20 to y=30: the hint at y 24 to 28 leaves the shown
+  // part, the ink box (about y 32 to 158) stays inside it, and no ink appears.
+  const inScroll = (top: number) =>
+    capture([
+      {
+        type: 'ScrollView',
+        rect: { x: 0, y: top, width: 402, height: 170 - top },
+        depth: 2,
+        parentIndex: 1,
+      },
+      node(
+        { x: 101, y: -140, width: 200, height: 500 },
+        { label: 'Sign here', depth: 3, parentIndex: 2 },
+      ),
+      node(
+        { x: 150, y: 24, width: 100, height: 4 },
+        { type: 'StaticText', label: 'Draw here', hittable: false, depth: 4, parentIndex: 3 },
+      ),
+    ]);
+  for (const from of [3, 9]) {
+    const f = fake((read) => inScroll(read < from ? 20 : 30));
+    const result = await runDrawLine(f.port);
+    assert.equal(
+      result.kind === 'refuse' && result.code,
+      'DRAW_NOT_REGISTERED',
+      `from read ${from}`,
+    );
+    assert.equal(f.sent.length, 8);
+  }
+});
+
+test('a child the pad does not show is no proof; a shown one appearing late still is', async () => {
+  // The pad (index 2) holds its own scroll view (index 3) over its top 60 points. A child mounting
+  // inside that scroll view below its viewport, or one Android reports not visible to the user,
+  // shows nothing; neither does a frame of no size. No ink appears in any run.
+  const inner = { type: 'ScrollView', rect: { ...PAD, height: 60 }, depth: 3, parentIndex: 2 };
+  const child = (rect: Rect, extra: Partial<ProjectedNode> = {}): ProjectedNode => ({
+    type: 'StaticText',
+    label: 'Signed',
+    rect,
+    hittable: false,
+    depth: 4,
+    parentIndex: 3,
+    ...extra,
+  });
+  const screen = (late: ProjectedNode[]) =>
+    capture([pad(), inner, ...late, prompt(), continueButton]);
+  const unshown = {
+    'below its own scroll view': child({ x: 60, y: 420, width: 120, height: 20 }),
+    'reported not visible': child(
+      { x: 60, y: 350, width: 120, height: 20 },
+      { visibleToUser: false },
+    ),
+    'of no size': child({ x: 60, y: 350, width: 0, height: 0 }),
+  };
+  for (const [name, late] of Object.entries(unshown))
+    for (const from of [3, 9]) {
+      const f = fake((read) => screen(read < from ? [] : [late]));
+      const result = await runDrawLine(f.port);
+      assert.equal(
+        result.kind === 'refuse' && result.code,
+        'DRAW_NOT_REGISTERED',
+        `${name}, read ${from}`,
+      );
+      assert.equal(f.sent.length, 8);
+    }
+
+  const shown = fake((read) =>
+    screen(read < 9 ? [] : [child({ x: 60, y: 350, width: 120, height: 20 })]),
+  );
+  const result = await runDrawLine(shown.port);
+  assert.equal(result.kind === 'pass' && result.proof, 'surface');
+  assert.equal(shown.sent.length, 8);
+});
+
+test('a pad scroll view shrinking over a hint that stays mounted is no proof', async () => {
+  // The pad's own scroll view shrinks from y 335-395 to y 335-360, hiding the hint at x 25-43,
+  // y 370-385, which the runner then reports not hittable. The pad, the ink box and the pixels stay.
+  const inner = (height: number): ProjectedNode => ({
+    type: 'ScrollView',
+    rect: { ...PAD, height },
+    depth: 3,
+    parentIndex: 2,
+  });
+  const hint = (hittable: boolean): ProjectedNode => ({
+    type: 'StaticText',
+    label: 'Draw here',
+    rect: { x: 25, y: 370, width: 18, height: 15 },
+    hittable,
+    depth: 4,
+    parentIndex: 3,
+  });
+  const screen = (shrunk: boolean) =>
+    capture([pad(), inner(shrunk ? 25 : 60), hint(!shrunk), prompt(), continueButton]);
+  for (const from of [3, 9]) {
+    const f = fake((read) => screen(read >= from));
+    const result = await runDrawLine(f.port);
+    assert.equal(result.kind === 'refuse' && result.code, 'DRAW_NOT_REGISTERED', `read ${from}`);
+    assert.equal(f.sent.length, 8);
+  }
+});
+
+test('a visible hint gaining one point inside the ink picture is no ink, before stroke 1 or after the last', async () => {
+  // The pad's own scroll view shows the top strip of a hint inside the ink picture, then grows by
+  // one point. The fake screenshot crop rounds each edge as the real one does, at three pixels per
+  // point as on an iOS simulator and at one as on Android, where the 302.4-unit ink box crops to
+  // 302 pixels. The strip the hint gains is new dark rows across the picture: no ink.
+  const screen = (top: number, bottom: number) =>
+    capture([
+      pad(),
+      { type: 'ScrollView', rect: { ...PAD, height: bottom - PAD.y }, depth: 3, parentIndex: 2 },
+      {
+        type: 'StaticText',
+        label: 'Draw here',
+        rect: { x: 100, y: top, width: 100, height: 15 },
+        hittable: false,
+        depth: 4,
+        parentIndex: 3,
+      },
+      prompt(),
+      continueButton,
+    ]);
+  const picture = (box: Rect, scale: number, strip: boolean): DrawPixels => {
+    const x = Math.round(box.x * scale),
+      y = Math.round(box.y * scale);
+    const width = Math.round((box.x + box.width) * scale) - x,
+      height = Math.round((box.y + box.height) * scale) - y;
+    const rgb = new Uint8Array(width * height * 3).fill(255);
+    if (strip) rgb.fill(0, 0, width * scale * 3);
+    const crop = { x, y, width, height, imageWidth: 402 * scale, imageHeight: 874 * scale, scale };
+    return { kind: 'crop', crop: { ...crop, rgb } };
+  };
+  for (const { scale, top, bottom } of [
+    { scale: 3, top: 400, bottom: 405 },
+    { scale: 1, top: 373, bottom: 378 },
+  ]) {
+    for (const from of [1, 9]) {
+      const f = fake((read) => screen(top, read < from ? bottom : bottom + 1));
+      let shots = 0;
+      f.port.pixels = async (box) => picture(box, scale, shots++ > 0);
+      const result = await runDrawLine(f.port);
+      const at = `scale ${scale}, read ${from}`;
+      assert.equal(result.kind, 'refuse', `${at}: ${result.kind === 'pass' && result.proof}`);
+      assert.equal(f.sent.length, 8, at);
+    }
+  }
+});
+
+test('a hint coming into view while a hidden copy mounts is no proof', async () => {
+  // The pad's own scroll view grows from y 335-360 to y 335-395, showing the mounted hint at
+  // x 25-43, y 370-385, outside the ink picture; a hidden copy of the hint mounts below it. One hint
+  // more and one shown more cannot say which one is new, so the pictures decide, and they show none.
+  const inner = (height: number): ProjectedNode => ({
+    type: 'ScrollView',
+    rect: { ...PAD, height },
+    depth: 3,
+    parentIndex: 2,
+  });
+  const hint = (y: number): ProjectedNode => ({
+    type: 'StaticText',
+    label: 'Draw here',
+    rect: { x: 25, y, width: 18, height: 15 },
+    hittable: false,
+    depth: 4,
+    parentIndex: 3,
+  });
+  const screen = (later: boolean) =>
+    capture([
+      pad(),
+      inner(later ? 60 : 25),
+      hint(370),
+      ...(later ? [hint(420)] : []),
+      prompt(),
+      continueButton,
+    ]);
+  for (const from of [3, 9]) {
+    const f = fake((read) => screen(read >= from));
+    const result = await runDrawLine(f.port);
+    assert.equal(result.kind === 'refuse' && result.code, 'DRAW_NOT_REGISTERED', `read ${from}`);
+    assert.equal(f.sent.length, 8);
+  }
+});
+
+test('a same-label sibling entering or leaving the pad is not the pad answering', async () => {
+  // Leaving: the fixture's prompt slides down across the pad's bottom edge (y=533) and out.
+  const out = prompt({ rect: { ...PROMPT, y: 540 } });
+  const left = fake((read) =>
+    read < 3 ? signatureScreen() : capture([pad(), out, continueButton]),
+  );
+  const a = await runDrawLine(left.port);
+  assert.equal(a.kind === 'refuse' && a.code, 'DRAW_NOT_REGISTERED');
+  assert.equal(left.sent.length, 8);
+
+  // Entering: a second same-label label appears below the pad, then slides partly over its edge.
+  const below = (y: number) =>
+    node(
+      { x: 37, y, width: 328, height: 21 },
+      { type: 'StaticText', label: 'Sign here', hittable: false },
+    );
+  const entered = fake((read) =>
+    read < 2 ? signatureScreen() : signatureScreen([below(read < 4 ? 545 : 525)]),
+  );
+  const b = await runDrawLine(entered.port);
+  assert.equal(b.kind === 'refuse' && b.code, 'DRAW_NOT_REGISTERED');
+  assert.equal(entered.sent.length, 8);
+});
+
+test('same-label text appearing outside the pad is not the pad answering', async () => {
+  const heading = node(
+    { x: 21, y: 100, width: 360, height: 30 },
+    { type: 'StaticText', label: 'Sign here', hittable: false },
+  );
+  const f = fake((read) => (read < 3 ? signatureScreen() : signatureScreen([heading])));
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind === 'refuse' && result.code, 'DRAW_NOT_REGISTERED');
+  assert.equal(f.sent.length, 8);
+});
+
+test('a prompt moving into the ink picture after the last stroke makes the pictures no proof', async () => {
+  const moved = prompt({ rect: { ...PROMPT, y: 420 } });
+  const f = fake(
+    (read) => (read < 9 ? signatureScreen() : capture([pad(), moved, continueButton])),
+    {
+      pixels: ink(),
+    },
+  );
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind === 'refuse' && result.code, 'DRAW_PROOF_UNAVAILABLE');
+  assert.equal(result.kind === 'refuse' && result.subreason, 'contents-moved');
+  assert.equal(result.kind === 'refuse' && result.sent, 8);
+});
+
+// The screen reads `before` until the first proof picture, the one after the baseline, is taken,
+// and `after` from then on; both proof pictures show ink.
+function changesDuringPictures(before: Screen, after: Screen): Fake {
+  let taken = false;
+  const f = fake(() => (taken ? after : before));
+  const pictures = ink();
+  let shots = 0;
+  f.port.pixels = async () => {
+    if (shots === 1) taken = true;
+    return pictures[Math.min(shots++, pictures.length - 1)]!;
+  };
+  return f;
+}
+
+test('a prompt moving into the ink picture while it is taken makes the pictures no proof', async () => {
+  const moved = prompt({ rect: { ...PROMPT, y: 420 } });
+  const f = changesDuringPictures(signatureScreen(), capture([pad(), moved, continueButton]));
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind === 'refuse' && result.code, 'DRAW_PROOF_UNAVAILABLE');
+  assert.equal(result.kind === 'refuse' && result.subreason, 'contents-moved');
+  assert.equal(result.kind === 'refuse' && result.sent, 8);
+});
+
+test('a scroll view clipping a still-bound pad while its ink pictures are taken is no proof', async () => {
+  // The child-free pad's centre (y=110) stays inside the shrunk scroll view (y 20 to 130), so it
+  // still binds, but the background below y=130 now fills part of the ink picture.
+  const inScroll = (height: number) =>
+    capture([
+      { type: 'ScrollView', rect: { x: 0, y: 20, width: 402, height }, depth: 2, parentIndex: 1 },
+      node(
+        { x: 101, y: -140, width: 200, height: 500 },
+        { label: 'Sign here', depth: 3, parentIndex: 2 },
+      ),
+    ]);
+  const f = changesDuringPictures(inScroll(150), inScroll(110));
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind === 'refuse' && result.code, 'DRAW_SURFACE_CHANGED');
+  assert.equal(result.kind === 'refuse' && result.subreason, 'surface-moved');
+  assert.equal(f.sent.length, 8);
+});
+
+test('a Clear button the pad shows while its ink pictures are taken passes', async () => {
+  // A child of the pad (index 2 in signatureScreen), so the pad itself answered.
+  const clear = node(
+    { x: 300, y: 345, width: 70, height: 40 },
+    { type: 'Button', label: 'Clear', depth: 3, parentIndex: 2 },
+  );
+  const f = changesDuringPictures(signatureScreen(), signatureScreen([clear]));
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind, 'pass', JSON.stringify(result.kind === 'refuse' && result.code));
+  assert.equal(result.kind === 'pass' && result.sent, 8);
+});
+
+test('a banner drawn over the pad while its ink pictures are taken is no proof', async () => {
+  // Inside the pad's frame but a child of the window: it may be all the pictures show.
+  const banner = node(
+    { x: 41, y: 400, width: 320, height: 40 },
+    { type: 'StaticText', label: 'Saved', hittable: false },
+  );
+  const f = changesDuringPictures(signatureScreen(), signatureScreen([banner]));
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind === 'refuse' && result.code, 'DRAW_PROOF_UNAVAILABLE');
+  assert.equal(result.kind === 'refuse' && result.subreason, 'contents-moved');
+  assert.equal(result.kind === 'refuse' && result.sent, 8);
+});
+
+test('a Clear button appearing in the pad after the first ink stops sending and passes', async () => {
+  const clear = node(
+    { x: 300, y: 345, width: 70, height: 40 },
+    { type: 'Button', label: 'Clear', depth: 3 },
+  );
+  const f = fake((read) => (read < 2 ? signatureScreen() : signatureScreen([clear])));
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind === 'pass' && result.proof, 'surface');
+  assert.equal(result.kind === 'pass' && result.sent, 1);
+  assert.equal(f.sent.length, 1);
+});
+
+test('a Clear button inside the pad is never crossed', async () => {
+  const clear = node(
+    { x: 300, y: 345, width: 70, height: 40 },
+    { type: 'Button', label: 'Clear', depth: 3 },
+  );
+  const f = fake([signatureScreen([clear])], { pixels: ink() });
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind, 'pass');
+  const padded = { x: 292, y: 337, width: 86, height: 56 };
+  for (const s of f.sent) assert.equal(segmentCrosses(s, padded), false, JSON.stringify(s));
+});
+
+test('a pad whose own child repeats its label draws over that child, still clear of its prompt and Clear', async () => {
+  // The live iOS capture of the in-frame Clear pad: the bordered container and its inner view, one
+  // point inside the border, both carry the pad's label; Clear sits beside the inner view.
+  const outer = node({ x: 20, y: 334, width: 362, height: 200 }, { label: 'Pad' });
+  const inner = node(PAD, { label: 'Pad', depth: 3, parentIndex: 2 });
+  const clear = node(
+    { x: 300, y: 345, width: 70, height: 40 },
+    { type: 'Button', label: 'Clear', depth: 3, parentIndex: 2 },
+  );
+  const f = fake([capture([outer, inner, clear])], {
+    pixels: ink(),
+    text: 'Draw on "Pad"',
+  });
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind, 'pass', JSON.stringify(result.kind === 'refuse' && result.code));
+  assert.equal(result.kind === 'pass' && result.sent, 4);
+  const padded = { x: 292, y: 337, width: 86, height: 56 };
+  for (const s of f.sent) assert.equal(segmentCrosses(s, padded), false, JSON.stringify(s));
+
+  const across = node({ x: 37, y: 420, width: 328, height: 21 }, { label: 'Pad', hittable: false });
+  const g = fake([capture([outer, inner, across])], {
+    pixels: ink(),
+    text: 'Draw on "Pad"',
+  });
+  const prompted = await runDrawLine(g.port);
+  assert.equal(prompted.kind, 'pass');
+  const around = { x: 29, y: 412, width: 344, height: 37 };
+  for (const s of g.sent) assert.equal(segmentCrosses(s, around), false, JSON.stringify(s));
+});
+
+test('a pad that changes while drawn passes as a surface change', async () => {
+  const added = node(
+    { x: 60, y: 360, width: 120, height: 20 },
+    { type: 'StaticText', label: 'Signature added', depth: 3 },
+  );
+  const f = fake((read) => (read < 9 ? signatureScreen() : signatureScreen([added])));
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind === 'pass' && result.proof, 'surface');
+  assert.equal(f.sent.length, 8);
+});
+
+test('a pad still settling before the first stroke is never proof: its start is taken again and ink decides', async () => {
+  const counter = node(
+    { x: 60, y: 360, width: 120, height: 20 },
+    { type: 'StaticText', label: '0 / 1', depth: 3 },
+  );
+  // Read 0 binds; the pad's contents change on read 1, before stroke 1, and then hold. The
+  // counter also changes the picture: the first baseline is blank, the retaken one shows it.
+  const settling = (read: number) => (read < 1 ? signatureScreen() : signatureScreen([counter]));
+  const settled = fake(settling, {
+    pixels: [
+      { kind: 'crop', crop: crop() },
+      { kind: 'crop', crop: crop(300) },
+      { kind: 'crop', crop: crop(900) },
+    ],
+  });
+  const result = await runDrawLine(settled.port);
+  assert.equal(result.kind === 'pass' && result.proof, 'ink');
+  assert.equal(settled.sent.length, 8);
+
+  const noInk = fake(settling, {
+    pixels: [
+      { kind: 'crop', crop: crop() },
+      { kind: 'crop', crop: crop(300) },
+    ],
+  });
+  const unregistered = await runDrawLine(noInk.port);
+  assert.equal(unregistered.kind === 'refuse' && unregistered.code, 'DRAW_NOT_REGISTERED');
+  assert.equal(noInk.sent.length, 8);
+
+  // A hint already mounted inside the ink picture comes into view before stroke 1, when the pad's
+  // own scroll view grows: its contents keep their counts, yet the picture changes, so the baseline
+  // is taken again and the hint is not ink.
+  const revealing = (read: number) =>
+    capture([
+      pad(),
+      {
+        type: 'ScrollView',
+        rect: { ...PAD, height: read < 1 ? 25 : 198 },
+        depth: 3,
+        parentIndex: 2,
+      },
+      {
+        type: 'StaticText',
+        label: 'Draw here',
+        rect: { x: 100, y: 400, width: 100, height: 15 },
+        hittable: false,
+        depth: 4,
+        parentIndex: 3,
+      },
+      prompt(),
+      continueButton,
+    ]);
+  const revealed = fake(revealing, { pixels: ink() });
+  const hint = await runDrawLine(revealed.port);
+  assert.equal(hint.kind === 'refuse' && hint.code, 'DRAW_NOT_REGISTERED');
+  assert.equal(revealed.sent.length, 8);
+});
+
+test('a pad that keeps changing before the first stroke refuses DRAW_PROOF_UNAVAILABLE without sending', async () => {
+  const counter = (read: number) =>
+    node(
+      { x: 60, y: 360, width: 120, height: 20 },
+      { type: 'StaticText', label: `${read} s`, depth: 3 },
+    );
+  const f = fake((read) => signatureScreen([counter(read)]));
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind === 'refuse' && result.code, 'DRAW_PROOF_UNAVAILABLE');
+  assert.equal(result.kind === 'refuse' && result.sent, 0);
+  assert.equal(f.sent.length, 0);
+});
+
+test('the keyboard over the pad refuses DRAW_AREA_TOO_SMALL with the keyboard subreason', async () => {
+  const f = fake([
+    signatureScreen([], {
+      keyboardVisible: true,
+      keyboardFrame: { x: 0, y: 400, width: 402, height: 474 },
+    }),
+  ]);
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind === 'refuse' && result.code, 'DRAW_AREA_TOO_SMALL');
+  assert.equal(result.kind === 'refuse' && result.subreason, 'keyboard');
+  assert.equal(f.sent.length, 0);
+});
+
+test('a pad too small to hold the glyph refuses before sending', async () => {
+  const f = fake([capture([pad({ x: 21, y: 335, width: 50, height: 22 })])]);
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind === 'refuse' && result.code, 'DRAW_AREA_TOO_SMALL');
+  assert.equal(result.kind === 'refuse' && result.subreason, undefined);
+  assert.equal(f.sent.length, 0);
+});
+
+test('withheld screenshots: unverified when a later step can prove it, refused before sending otherwise', async () => {
+  const withheld: DrawPixels[] = [{ kind: 'withheld' }];
+  const refused = fake([signatureScreen()], { pixels: withheld });
+  const before = await runDrawLine(refused.port);
+  assert.equal(before.kind === 'refuse' && before.code, 'DRAW_NOT_PROVEN');
+  assert.equal(refused.sent.length, 0);
+
+  const proven = fake([signatureScreen()], { pixels: withheld, nextProves: true });
+  const result = await runDrawLine(proven.port);
+  assert.equal(result.kind, 'unverified');
+  assert.equal(proven.sent.length, 8);
+});
+
+test('screenshots withheld only after the strokes: unverified when a later step can prove it, DRAW_NOT_PROVEN otherwise', async () => {
+  const late: DrawPixels[] = [{ kind: 'crop', crop: crop() }, { kind: 'withheld' }];
+  const refused = fake([signatureScreen()], { pixels: late });
+  const result = await runDrawLine(refused.port);
+  assert.equal(result.kind === 'refuse' && result.code, 'DRAW_NOT_PROVEN');
+  assert.equal(result.kind === 'refuse' && result.sent, 8);
+
+  const proven = fake([signatureScreen()], { pixels: late, nextProves: true });
+  assert.equal((await runDrawLine(proven.port)).kind, 'unverified');
+});
+
+test('an uncertain stroke ends the line without sending another', async () => {
+  const f = fake([signatureScreen()], {
+    send: (n) =>
+      n === 3 ? { kind: 'uncertain', code: 'ACTION_OUTCOME_UNCERTAIN' } : { kind: 'sent' },
+  });
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind === 'refuse' && result.code, 'ACTION_OUTCOME_UNCERTAIN');
+  assert.equal(result.kind === 'refuse' && result.sent, 2);
+  assert.equal(f.sent.length, 3);
+});
+
+test('a stroke refused before sending keeps its own code, the first and a later one alike', async () => {
+  const first = fake([signatureScreen()], {
+    send: () => ({ kind: 'not-sent', code: 'ACTION_CONTEXT_CHANGED' }),
+  });
+  const a = await runDrawLine(first.port);
+  assert.equal(a.kind === 'refuse' && a.code, 'ACTION_CONTEXT_CHANGED');
+  assert.equal(a.kind === 'refuse' && a.sent, 0);
+  assert.equal(first.sent.length, 1);
+
+  const later = fake([signatureScreen()], {
+    send: (n) =>
+      n === 5 ? { kind: 'not-sent', code: 'ACTION_CONTEXT_CHANGED' } : { kind: 'sent' },
+  });
+  const b = await runDrawLine(later.port);
+  assert.equal(b.kind === 'refuse' && b.code, 'ACTION_CONTEXT_CHANGED');
+  assert.equal(b.kind === 'refuse' && b.subreason, undefined);
+  assert.equal(
+    b.kind === 'refuse' && b.message,
+    'stroke 5 of 8 was refused before it reached the app; 4 strokes were sent before it and nothing more was sent',
+  );
+  assert.equal(b.kind === 'refuse' && b.sent, 4);
+  assert.equal(later.sent.length, 5);
+});
+
+test('unstable or blank proof crops refuse DRAW_PROOF_UNAVAILABLE, never blaming the app', async () => {
+  const flicker = (n: number): DrawPixels => ({ kind: 'crop', crop: crop(n % 2 ? 900 : 0) });
+  const unstable = fake([signatureScreen()], {
+    pixels: [flicker(0), flicker(1), flicker(2), flicker(3), flicker(4)],
+  });
+  const a = await runDrawLine(unstable.port);
+  assert.equal(a.kind === 'refuse' && a.code, 'DRAW_PROOF_UNAVAILABLE');
+
+  const blank = fake([signatureScreen()], { pixels: [{ kind: 'crop', crop: crop(0, 0) }] });
+  const b = await runDrawLine(blank.port);
+  assert.equal(b.kind === 'refuse' && b.code, 'DRAW_PROOF_UNAVAILABLE');
+
+  const missing = fake([signatureScreen()], { pixels: [{ kind: 'unavailable' }] });
+  const c = await runDrawLine(missing.port);
+  assert.equal(c.kind === 'refuse' && c.code, 'DRAW_PROOF_UNAVAILABLE');
+
+  // An all-black picture is a capture the screen withheld, as Android does for a secure window:
+  // a change into or out of one is no ink, whichever picture it is.
+  const black: DrawPixels = { kind: 'crop', crop: crop(0, 0) };
+  for (const [name, pixels] of [
+    ['blank proof crops', [{ kind: 'crop', crop: crop() }, black] as DrawPixels[]],
+    ['blank baseline', [black, { kind: 'crop', crop: crop(400) }] as DrawPixels[]],
+  ] as const) {
+    const f = fake([signatureScreen()], { pixels });
+    const result = await runDrawLine(f.port);
+    assert.equal(result.kind === 'refuse' && result.code, 'DRAW_PROOF_UNAVAILABLE', name);
+    assert.equal(f.sent.length, 8, name);
+  }
+
+  // A blank picture beside one that failed is still a withheld screen, never a pair to retry;
+  // a failed pair with no blank picture is retried, and the next pair can prove ink.
+  const ink400: DrawPixels = { kind: 'crop', crop: crop(400) };
+  const failed: DrawPixels = { kind: 'unavailable' };
+  for (const [name, pixels, code] of [
+    [
+      'blank then failed',
+      [{ kind: 'crop', crop: crop() }, black, failed, ink400],
+      'DRAW_PROOF_UNAVAILABLE',
+    ],
+    [
+      'failed then blank',
+      [{ kind: 'crop', crop: crop() }, failed, black, ink400],
+      'DRAW_PROOF_UNAVAILABLE',
+    ],
+    ['failed, no blank', [{ kind: 'crop', crop: crop() }, failed, ink400, ink400], undefined],
+  ] as const) {
+    const f = fake([signatureScreen()], { pixels: [...pixels] as DrawPixels[] });
+    const result = await runDrawLine(f.port);
+    if (code) assert.equal(result.kind === 'refuse' && result.code, code, name);
+    else assert.equal(result.kind === 'pass' && result.proof, 'ink', name);
+    assert.equal(f.sent.length, 8, name);
+  }
+});
+
+test('binding: one pad binds, look-alike siblings and a full-screen backdrop stay ambiguous', () => {
+  const sign = target().target;
+  const bound = bindSurface(signatureScreen(), sign);
+  assert.ok('surface' in bound);
+  assert.deepEqual(bound.frame, PAD);
+  // A text prompt the runner reports as hittable still sits over the pad.
+  assert.ok(
+    'surface' in
+      bindSurface(capture([pad(), prompt({ type: 'StaticText', hittable: true })]), sign),
+  );
+
+  // iOS reports the prompt's plain view as hittable, and a screen with React handlers the capture
+  // cannot tie to native views leaves its press unknown: the pad still binds.
+  const live = capture([pad(), prompt({ hittable: true })]);
+  const livePrompt = live.elements.find(
+    (e) => e.label === 'Sign here' && elementFrame(e)?.y === PROMPT.y,
+  );
+  assert.equal(livePrompt?.semantic?.press, 'unknown');
+  const bound2 = bindSurface(live, sign);
+  assert.ok('surface' in bound2);
+  assert.deepEqual(bound2.frame, PAD);
+  // A same-label cell drawn over the pad is a row someone can choose, not its label.
+  const cell = bindSurface(
+    capture([pad(), node(PROMPT, { type: 'Cell', label: 'Sign here' })]),
+    sign,
+  );
+  assert.equal('code' in cell && cell.code, 'TARGET_AMBIGUOUS');
+
+  const twins = bindSurface(
+    capture([pad(), pad({ x: 21, y: 560, width: 360, height: 198 })]),
+    sign,
+  );
+  assert.equal('code' in twins && twins.code, 'TARGET_AMBIGUOUS');
+
+  // A same-label heading outside the pad is not drawn over it, so neither binds.
+  const heading = bindSurface(
+    capture([
+      pad(),
+      node({ x: 37, y: 280, width: 328, height: 21 }, { label: 'Sign here', hittable: false }),
+    ]),
+    sign,
+  );
+  assert.equal('code' in heading && heading.code, 'TARGET_AMBIGUOUS');
+
+  const backdrop = bindSurface(capture([node(full, { label: 'Sign here' }), prompt()]), sign);
+  assert.equal('code' in backdrop && backdrop.code, 'TARGET_AMBIGUOUS');
+
+  const pressable = bindSurface(
+    capture([pad(), node(PROMPT, { type: 'Button', label: 'Sign here' })]),
+    sign,
+  );
+  assert.equal('code' in pressable && pressable.code, 'TARGET_AMBIGUOUS');
+
+  const none = bindSurface(capture([continueButton]), sign);
+  assert.equal('code' in none && none.code, 'TARGET_NOT_FOUND');
+});
+
+// --- Through the walker ---
+
+function png(width: number, height: number, inked: Rect | undefined): Uint8Array {
+  const chunk = (type: string, bytes: Uint8Array) => {
+    const body = Buffer.concat([Buffer.from(type), bytes]);
+    const size = Buffer.alloc(4),
+      crc = Buffer.alloc(4);
+    size.writeUInt32BE(bytes.length);
+    crc.writeUInt32BE(crc32(body));
+    return Buffer.concat([size, body, crc]);
+  };
+  const raw = Buffer.alloc((width * 3 + 1) * height, 255);
+  for (let y = 0; y < height; y++) {
+    raw[y * (width * 3 + 1)] = 0;
+    if (!inked || y < inked.y || y >= inked.y + inked.height) continue;
+    raw.fill(
+      0,
+      y * (width * 3 + 1) + 1 + inked.x * 3,
+      y * (width * 3 + 1) + 1 + (inked.x + inked.width) * 3,
+    );
+  }
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8;
+  header[9] = 2;
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk('IHDR', header),
+    chunk('IDAT', deflateSync(raw)),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+const email = node(
+  { x: 21, y: 250, width: 360, height: 44 },
+  { type: 'TextField', label: 'Email' },
+);
+
+const signatureError = node(
+  { x: 21, y: 200, width: 360, height: 21 },
+  { type: 'StaticText', label: 'Signature error' },
+);
+
+const sessionExpired = node(
+  { x: 21, y: 150, width: 360, height: 44 },
+  { type: 'Button', label: 'Session expired' },
+);
+
+function walker(
+  options: {
+    inks?: boolean;
+    // Whether the app shows "Signature error" after this many strokes.
+    error?: (drawn: number) => boolean;
+    // A saved login block, and when the app shows its login wall, which hides Continue.
+    login?: { block: string; wall: (state: { drawn: number; filled: number }) => boolean };
+    press?: { ok: boolean; proven: boolean };
+    fill?: Awaited<ReturnType<WalkerDeps['fill']>>;
+    draw?:
+      | Awaited<ReturnType<NonNullable<WalkerDeps['draw']>>>
+      | ((context: QaDispatchContext) => Awaited<ReturnType<NonNullable<WalkerDeps['draw']>>>);
+  } = {},
+) {
+  const actions: string[] = [];
+  let clock = 0;
+  let drawn = 0;
+  let filled = 0;
+  const deps: WalkerDeps = {
+    async captureScreen() {
+      if (options.login?.wall({ drawn, filled }))
+        return capture([pad(), prompt(), email, sessionExpired]);
+      if (!options.error) return signatureScreen([email]);
+      // A complete React read with no hidden text, so an absence check can conclude.
+      return signatureScreen(options.error(drawn) ? [email, signatureError] : [email], {
+        reactHostEvidence: {
+          hosts: [],
+          complete: true,
+          typography: {
+            version: 1,
+            complete: true,
+            durationMs: 1,
+            coordinateSpace: 'window-points',
+            nodes: [],
+          },
+        },
+      });
+    },
+    async press(ref) {
+      actions.push(`press ${ref}`);
+      return options.press ?? { ok: true, proven: true };
+    },
+    async fill(ref, text) {
+      filled++;
+      actions.push(`fill ${ref} ${text}`);
+      return options.fill ?? { ok: true, proven: true };
+    },
+    async scroll() {
+      return { ok: true, proven: false };
+    },
+    async back() {
+      return { ok: true, proven: false };
+    },
+    async dialog() {
+      return { ok: true, proven: true };
+    },
+    async draw(segment, context) {
+      // As the runner clients do: the stroke is authorized before it goes to the device.
+      context.authorize();
+      drawn++;
+      actions.push(`draw ${segment.x1},${segment.y1} ${segment.x2},${segment.y2}`);
+      return typeof options.draw === 'function'
+        ? options.draw(context)
+        : (options.draw ?? { ok: true, proven: false });
+    },
+    async comparisonScreenshot() {
+      return png(
+        402,
+        874,
+        options.inks !== false && drawn > 0 ? { x: 60, y: 360, width: 200, height: 6 } : undefined,
+      );
+    },
+    async screenshot(name) {
+      return name;
+    },
+    now: () => (clock += 10),
+    async sleep(ms) {
+      clock += ms;
+    },
+    row: () => undefined,
+    platform: 'ios',
+    ...(options.login
+      ? {
+          // Recovery, which replays the login block, runs only where the dev menu can be hidden.
+          async hideDevMenu() {
+            return { ok: true, proven: true };
+          },
+          login: {
+            marker: { text: 'Session expired' },
+            block: { ...parsePlan(options.login.block).blocks![0]!, slug: 'login' },
+          },
+        }
+      : {}),
+  };
+  return { deps, actions };
+}
+
+const SIGN_THEN_CONTINUE = '1. Sign "Sign here"\n2. Tap "Continue"\n';
+
+test('walker: Sign sends each stroke once, passes on ink and keeps an exact selector', async () => {
+  const w = walker();
+  const plan = parsePlan(SIGN_THEN_CONTINUE);
+  assert.ok(plan.blocks, JSON.stringify(plan.refused));
+  const report = await runPlan(plan.blocks, w.deps);
+  assert.equal(report.verdict, 'PASS', JSON.stringify(report.failure));
+  const draws = w.actions.filter((a) => a.startsWith('draw'));
+  assert.equal(draws.length, 8);
+  assert.equal(new Set(draws).size, 8);
+  assert.equal(w.actions.at(-1)?.startsWith('press'), true);
+  const sign = report.steps.find((row) => row.line === 1 && row.outcome === 'pass');
+  assert.match(String(sign?.reason), /^ink appeared inside the drawing area; 8 of 8 strokes sent$/);
+  assert.equal(sign?.unverifiedDraw, undefined);
+});
+
+test('walker: a pad that never inks refuses DRAW_NOT_REGISTERED and Continue is not pressed', async () => {
+  const w = walker({ inks: false });
+  const plan = parsePlan(SIGN_THEN_CONTINUE);
+  const outcome = await walkBlock(plan.blocks![0]!, w.deps);
+  assert.equal(outcome.refusal?.code, 'DRAW_NOT_REGISTERED');
+  assert.doesNotMatch(outcome.refusal?.message ?? '', /^DRAW_/);
+  assert.match(String(outcome.failure?.seen), /^DRAW_NOT_REGISTERED: /);
+  assert.equal(w.actions.filter((a) => a.startsWith('draw')).length, 8);
+  assert.equal(
+    w.actions.some((a) => a.startsWith('press')),
+    false,
+  );
+});
+
+test('walker: a refused Sign says its line sent only when a stroke reached or may have reached the app', async () => {
+  const refusedLineSent = async (draw: NonNullable<Parameters<typeof walker>[0]>['draw']) => {
+    const w = walker({ draw });
+    const report = await runPlan(parsePlan(SIGN_THEN_CONTINUE).blocks!, w.deps);
+    assert.equal(report.verdict, 'REFUSED', JSON.stringify(report.failure));
+    assert.equal(w.actions.filter((a) => a.startsWith('draw')).length, 1);
+    return {
+      sent: (report as { refusedLineSent?: true }).refusedLineSent,
+      seen: report.failure?.seen,
+    };
+  };
+  // The Android runner's front guard refuses at its input edge and attests no input reached the app;
+  // the act adapter wraps that thrown refusal as a possible mutation.
+  const guarded = await refusedLineSent((context) => {
+    try {
+      context.refuseFrontEdge('none');
+    } catch (error) {
+      return {
+        ok: false,
+        proven: false,
+        mutation: 'possible',
+        error: `${(error as { code: string }).code}: another view came in front`,
+      };
+    }
+  });
+  assert.equal(guarded.sent, undefined);
+  assert.match(String(guarded.seen), /nothing was sent/);
+  // A handler that reports the blocked stroke as executing nothing.
+  const blocked = await refusedLineSent({
+    ok: false,
+    proven: false,
+    executed: false,
+    mutation: 'none',
+    error: 'FRONT_CHANGED: another view came in front',
+  });
+  assert.equal(blocked.sent, undefined);
+  const possible = await refusedLineSent({
+    ok: false,
+    proven: false,
+    mutation: 'possible',
+    error: 'the stroke may have been sent',
+  });
+  assert.equal(possible.sent, true);
+});
+
+async function withPrivateInput<T>(deps: WalkerDeps, run: () => Promise<T>): Promise<T> {
+  const privacy = new ObservedPrivacy();
+  deps.privacy = privacy;
+  return withInputs(new RunInputs({ ACCOUNT: 'private-account' }, ['ACCOUNT'], privacy), run);
+}
+
+test('walker: with screenshots withheld, Sign passes unverified and the next press proves it', async () => {
+  const w = walker();
+  const plan = parsePlan(SIGN_THEN_CONTINUE);
+  const report = await withPrivateInput(w.deps, () => runPlan(plan.blocks!, w.deps));
+  assert.equal(report.verdict, 'PASS', JSON.stringify(report.failure));
+  const sign = report.steps.find((row) => row.line === 1 && row.outcome === 'pass');
+  assert.match(String(sign?.reason), /^UNVERIFIED_DRAW: /);
+  assert.equal(sign?.unverifiedDraw, true);
+  assert.equal(w.actions.filter((a) => a.startsWith('draw')).length, 8);
+});
+
+test('walker: with screenshots withheld, Sign followed by nothing that proves it refuses before drawing', async () => {
+  const w = walker();
+  const plan = parsePlan('1. Sign "Sign here"\n');
+  const outcome = await withPrivateInput(w.deps, () => walkBlock(plan.blocks![0]!, w.deps));
+  assert.equal(outcome.refusal?.code, 'DRAW_NOT_PROVEN');
+  assert.equal(w.actions.length, 0);
+});
+
+test('walker: a step that fails after an unverified draw names the draw', async () => {
+  const w = walker({ press: { ok: true, proven: false } });
+  const plan = parsePlan(SIGN_THEN_CONTINUE);
+  const outcome = await withPrivateInput(w.deps, () => walkBlock(plan.blocks![0]!, w.deps));
+  assert.equal(outcome.block.outcome, 'fail');
+  const sign = outcome.rows.find((row) => row.line === 1);
+  assert.equal(sign?.unverifiedDraw, true);
+  const press = outcome.rows.filter((row) => row.line === 2 && row.outcome === 'fail').at(-1);
+  assert.match(JSON.stringify(press?.reason), /after the unverified draw on line 1/);
+  assert.match(JSON.stringify(outcome.failure?.seen), /after the unverified draw on line 1/);
+});
+
+test('walker: a step that passes only unverified cannot prove an unverified draw', async () => {
+  const w = walker({ fill: { ok: true, proven: false, evidence: 'masked' } });
+  const plan = parsePlan('1. Sign "Sign here"\n2. Type "a@b.test" into "Email"\n');
+  const outcome = await withPrivateInput(w.deps, () => walkBlock(plan.blocks![0]!, w.deps));
+  assert.equal(outcome.refusal?.code, 'DRAW_NOT_PROVEN', JSON.stringify(outcome.rows));
+  assert.match(outcome.refusal?.message ?? '', /^this step passed without its own proof.*line 1$/);
+  assert.equal(outcome.failure?.step, 2);
+  const fill = outcome.rows.filter((row) => row.line === 2).at(-1);
+  assert.equal(fill?.outcome, 'fail');
+  assert.match(String(fill?.reason), /^DRAW_NOT_PROVEN: /);
+});
+
+const SIGN_THEN_ERROR_GONE =
+  '1. Wait for "Email" to appear\n2. Sign "Sign here"\n\u2713 "Signature error" is not on screen\n';
+
+test('walker: with screenshots withheld, text already absent before the strokes cannot prove the draw', async () => {
+  const w = walker({ error: () => false });
+  const plan = parsePlan(SIGN_THEN_ERROR_GONE);
+  assert.ok(plan.blocks, JSON.stringify(plan.refused));
+  const outcome = await withPrivateInput(w.deps, () => walkBlock(plan.blocks![0]!, w.deps));
+  assert.equal(outcome.refusal?.code, 'DRAW_NOT_PROVEN', JSON.stringify(outcome.rows));
+  assert.match(
+    outcome.refusal?.message ?? '',
+    /^this check's text was not proven on screen before .* line 2/,
+  );
+  assert.equal(outcome.failure?.step, 3);
+  assert.equal(outcome.rows.find((row) => row.line === 2)?.unverifiedDraw, true);
+  const check = outcome.rows.filter((row) => row.line === 3).at(-1);
+  assert.equal(check?.outcome, 'fail');
+  assert.match(String(check?.reason), /^DRAW_NOT_PROVEN: /);
+  // The check's target may be a private value: the refusal names the line, never the text.
+  const report = await withPrivateInput(w.deps, () => runPlan(plan.blocks!, w.deps));
+  assert.equal(report.verdict, 'REFUSED', JSON.stringify(report.failure));
+  for (const words of [outcome.refusal?.message, check?.reason, report.failure?.seen])
+    assert.doesNotMatch(JSON.stringify(words), /Signature error/);
+});
+
+test('walker: with screenshots withheld, text that was there before the strokes and is gone after proves the draw', async () => {
+  const w = walker({ error: (drawn) => drawn === 0 });
+  const plan = parsePlan(SIGN_THEN_ERROR_GONE);
+  const report = await withPrivateInput(w.deps, () => runPlan(plan.blocks!, w.deps));
+  assert.equal(report.verdict, 'PASS', JSON.stringify(report.failure));
+  assert.equal(report.steps.find((row) => row.line === 2)?.unverifiedDraw, true);
+  assert.equal(report.steps.filter((row) => row.line === 3).at(-1)?.outcome, 'pass');
+  assert.equal(w.actions.filter((a) => a.startsWith('draw')).length, 8);
+});
+
+test('walker: an absence check after a draw proven on ink passes when its text was never there', async () => {
+  const w = walker({ error: () => false });
+  const report = await runPlan(parsePlan(SIGN_THEN_ERROR_GONE).blocks!, w.deps);
+  assert.equal(report.verdict, 'PASS', JSON.stringify(report.failure));
+  assert.equal(report.steps.find((row) => row.line === 2)?.unverifiedDraw, undefined);
+});
+
+const LOGIN_SIGN_THEN_TYPE = '1. Sign "Sign here"\n2. Type "a@b.test" into "Email"\n';
+
+test('walker: a saved login block whose draw nothing in it proves refuses DRAW_NOT_PROVEN', async () => {
+  const w = walker({
+    fill: { ok: true, proven: false, evidence: 'masked' },
+    login: { block: LOGIN_SIGN_THEN_TYPE, wall: ({ filled }) => filled === 0 },
+  });
+  const plan = parsePlan('1. Tap "Continue"\n');
+  const outcome = await withPrivateInput(w.deps, () => walkBlock(plan.blocks![0]!, w.deps));
+  assert.equal(outcome.refusal?.code, 'DRAW_NOT_PROVEN', JSON.stringify(outcome.rows));
+  // The block's own lines, not the plan's: line 2 of the login proved nothing about its line 1.
+  assert.match(
+    outcome.refusal?.message ?? '',
+    /^in the saved login block, line 2: this step passed without its own proof.*line 1$/,
+  );
+  assert.equal(
+    outcome.rows.some((row) => row.block === 'login' && row.unverifiedDraw),
+    true,
+  );
+  assert.equal(
+    w.actions.some((a) => a.startsWith('press')),
+    false,
+  );
+  // Only the login's strokes reached the app: the refused plan Tap sent nothing of its own.
+  const again = walker({
+    fill: { ok: true, proven: false, evidence: 'masked' },
+    login: { block: LOGIN_SIGN_THEN_TYPE, wall: ({ filled }) => filled === 0 },
+  });
+  const report = await withPrivateInput(again.deps, () => runPlan(plan.blocks!, again.deps));
+  assert.equal(report.verdict, 'REFUSED', JSON.stringify(report.failure));
+  assert.equal(report.failure?.step, 1);
+  assert.equal(again.actions.filter((a) => a.startsWith('draw')).length, 8);
+  assert.equal((report as { refusedLineSent?: true }).refusedLineSent, undefined);
+});
+
+test('walker: a saved login block that ends on a draw does not count the plan step after it as proof', async () => {
+  const w = walker({
+    login: {
+      block: '1. Type "a@b.test" into "Email"\n2. Sign "Sign here"\n',
+      wall: ({ drawn }) => drawn === 0,
+    },
+  });
+  const plan = parsePlan('1. Tap "Continue"\n');
+  const outcome = await withPrivateInput(w.deps, () => walkBlock(plan.blocks![0]!, w.deps));
+  assert.equal(outcome.refusal?.code, 'DRAW_NOT_PROVEN', JSON.stringify(outcome.rows));
+  assert.match(
+    outcome.refusal?.message ?? '',
+    /^in the saved login block, line 2: .*the next step is not a Tap, Fill, Wait or check/,
+  );
+  assert.equal(w.actions.filter((a) => a.startsWith('draw')).length, 0);
+});
+
+test('walker: a draw a saved login block proves itself passes, and the plan step retries after it', async () => {
+  const w = walker({
+    login: { block: LOGIN_SIGN_THEN_TYPE, wall: ({ filled }) => filled === 0 },
+  });
+  const plan = parsePlan('1. Tap "Continue"\n');
+  const report = await withPrivateInput(w.deps, () => runPlan(plan.blocks!, w.deps));
+  assert.equal(report.verdict, 'PASS', JSON.stringify(report.failure));
+  assert.equal(report.recoveries, 1);
+  assert.equal(w.actions.filter((a) => a.startsWith('draw')).length, 8);
+  assert.equal(w.actions.at(-1)?.startsWith('press'), true);
+});
+
+test('walker: a login replay inside the step that proves the plan draw leaves that draw to the step', async () => {
+  const w = walker({
+    login: {
+      block: '1. Type "a@b.test" into "Email"\n',
+      wall: (s) => s.drawn > 0 && s.filled === 0,
+    },
+  });
+  const report = await withPrivateInput(w.deps, () =>
+    runPlan(parsePlan(SIGN_THEN_CONTINUE).blocks!, w.deps),
+  );
+  assert.equal(report.verdict, 'PASS', JSON.stringify(report.failure));
+  assert.equal(report.recoveries, 1);
+  assert.equal(report.steps.find((row) => row.line === 1)?.unverifiedDraw, true);
+  assert.equal(report.steps.filter((row) => row.line === 2).at(-1)?.outcome, 'pass');
+});
+
+// --- Grammar and saved blocks ---
+
+test('grammar: Sign and Draw on claim a quoted area; sign-in lines keep their own route', () => {
+  for (const [text, style, quoted] of [
+    ['Sign "signature-pad"', 'sign', 'signature-pad'],
+    ['sign on "Sign here"', 'sign', 'Sign here'],
+    ['Draw "canvas"', 'line', 'canvas'],
+    ['Draw on \u201ccanvas\u201d', 'line', 'canvas'],
+  ] as const) {
+    const step = parseDrawStep(text);
+    assert.ok(step && 'kind' in step, text);
+    assert.equal(step.style, style, text);
+    assert.equal(step.target.quoted, quoted, text);
+  }
+  for (const text of [
+    'Sign in',
+    'Sign up',
+    'Sign out of the app',
+    'Sign off',
+    'Sign-in with Apple',
+    'Sign in with "Google"',
+  ])
+    assert.equal(parseDrawStep(text), null, text);
+  for (const text of ['Sign the form', 'Draw a circle', 'Sign "a" and "b"', 'Draw on canvas'])
+    assert.deepEqual(parseDrawStep(text), { refuse: DRAW_REPAIR }, text);
+  const plan = parsePlan('1. Sign the contract\n');
+  assert.equal(plan.blocks, undefined);
+  assert.equal(plan.refused?.[0]?.reason, DRAW_REPAIR);
+  const signIn = parsePlan('1. Tap "Sign in"\n2. Sign "pad"\n');
+  assert.deepEqual(
+    signIn.blocks?.[0]?.items.map((item) => item.kind),
+    ['press', 'draw'],
+  );
+});
+
+test('saved blocks keep a draw marker, never a tap, and replay it by its exact selector', () => {
+  const block = parsePlan(SIGN_THEN_CONTINUE).blocks![0]!;
+  const row = (line: number, selector: { id?: string; text?: string }) => ({
+    block: block.slug,
+    line,
+    text: block.items[line - 1]!.raw,
+    attempt: 1,
+    kind: 'step' as const,
+    resolvedBy: 'exact' as const,
+    t: 0,
+    outcome: 'pass' as const,
+    selector,
+  });
+  const rows = [row(1, { text: 'Sign here' }), row(2, { text: 'Continue' })];
+  const saved = serializeBlock(block, rows, { appId: 'com.test', platform: 'ios' });
+  assert.ok('yaml' in saved, JSON.stringify(saved));
+  assert.match(saved.yaml, /\n# 1\. Sign "Sign here"\n# qaren: draw sign text "Sign here"\n/);
+  assert.doesNotMatch(saved.yaml.split('# 2.')[0]!, /tapOn/);
+  const stored = readBlock(saved.yaml);
+  assert.ok(stored && !('invalid' in stored), JSON.stringify(stored));
+  assert.equal(stored.steps[0]?.kind, 'draw');
+  assert.equal(stored.steps[0]?.style, 'sign');
+  assert.deepEqual(stored.steps[0]?.selector, { text: 'Sign here' });
+  assert.equal(storedFits(block, stored, saved.yaml, { appId: 'com.test', platform: 'ios' }), true);
+  const replay = replayBlock(block, stored);
+  const draw = replay.items[0]!;
+  assert.equal(draw.kind, 'draw');
+  assert.equal(draw.kind === 'draw' && draw.target.exact, 'text');
+
+  const line = parsePlan('1. Draw on "canvas"\n').blocks![0]!;
+  assert.equal(storedFits(line, stored, saved.yaml, { appId: 'com.test', platform: 'ios' }), false);
+  for (const tampered of [
+    saved.yaml.replace('# qaren: draw sign text', '# qaren: draw line text'),
+    saved.yaml.replace('# qaren: draw sign text "Sign here"', '# qaren: draw sign text Sign here'),
+  ]) {
+    const read = readBlock(tampered);
+    assert.ok(
+      !read ||
+        'invalid' in read ||
+        !storedFits(block, read, tampered, { appId: 'com.test', platform: 'ios' }),
+      tampered,
+    );
+  }
+});
+
+test('a saved Sign whose stored testID names nothing re-walks from its words and draws once', async () => {
+  const block = parsePlan(SIGN_THEN_CONTINUE).blocks![0]!;
+  const rows = [
+    { line: 1, selector: { id: 'signature-pad' } },
+    { line: 2, selector: { text: 'Continue' } },
+  ].map(({ line, selector }) => ({
+    block: block.slug,
+    line,
+    text: block.items[line - 1]!.raw,
+    attempt: 1,
+    kind: 'step' as const,
+    resolvedBy: 'exact' as const,
+    t: 0,
+    outcome: 'pass' as const,
+    selector,
+  }));
+  const saved = serializeBlock(block, rows, { appId: 'com.test', platform: 'ios' });
+  assert.ok('yaml' in saved, JSON.stringify(saved));
+  const dir = mkdtempSync(joinPath(tmpdir(), 'qaren-draw-replay-'));
+  mkdirSync(joinPath(dir, '.qaren'));
+  const store: BlockStore = { appRoot: dir, platform: 'ios', appId: 'com.test' };
+  try {
+    writeBlock(dir, block.slug, saved.yaml);
+    // The pad now carries only its label, so the stored testID matches nothing.
+    const w = walker();
+    const report = await runPlan(parsePlan(SIGN_THEN_CONTINUE).blocks!, w.deps, [], store);
+    assert.equal(report.verdict, 'PASS', JSON.stringify(report.failure));
+    assert.match(report.path ?? '', /^replay→walk@/);
+    const missed = report.steps.find((row) => row.line === 1 && row.outcome === 'retry');
+    assert.match(String(missed?.reason), /^TARGET_NOT_FOUND: .*; re-walking from this line$/);
+    assert.equal(w.actions.filter((a) => a.startsWith('draw')).length, 8);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a replayed Sign whose stored selector matches more than one pad stays terminal', async () => {
+  const block = parsePlan(SIGN_THEN_CONTINUE).blocks![0]!;
+  const twoPads = capture([
+    node(PAD, { label: 'Sign here' }),
+    node({ ...PAD, y: 560 }, { label: 'Sign here' }),
+  ]);
+  const w = walker();
+  w.deps.captureScreen = async () => twoPads;
+  const replay = {
+    ...block,
+    items: block.items.map((item) =>
+      item.kind === 'draw'
+        ? { ...item, target: { quoted: 'Sign here', phrase: 'Sign here', exact: 'text' as const } }
+        : item,
+    ),
+  };
+  const outcome = await walkBlock(replay, w.deps, 0, [], undefined, undefined, { mode: 'replay' });
+  assert.equal(outcome.miss, undefined);
+  assert.match(String(outcome.failure?.seen), /^TARGET_AMBIGUOUS: /);
+  assert.equal(w.actions.filter((a) => a.startsWith('draw')).length, 0);
+});
+
+test('ink threshold: 0.2% of the crop and at least 48 pixels, on a stable crop', () => {
+  const before = crop();
+  assert.equal(drawPixelChange(before, crop(47), crop(47)), 'unchanged');
+  assert.equal(drawPixelChange(before, crop(48), crop(48)), 'changed');
+  // Ten pixels moving between the two later crops is 0.2% of this crop: no proof either way.
+  assert.equal(drawPixelChange(before, crop(0), crop(10)), 'unstable');
+  assert.equal(drawPixelChange(before, crop(), { ...crop(), x: 1 }), undefined);
+  assert.equal(blankCrop(crop(0, 0)), true);
+  assert.equal(blankCrop(crop(0, 9)), false);
+});
+
+test('Android draws each stroke as one runner drag between rounded pixel points', () => {
+  assert.deepEqual(drawCliArgs({ x1: 10.4, y1: 20.6, x2: 300, y2: 40.5 }), [
+    'scroll',
+    '10',
+    '21',
+    '300',
+    '41',
+    String(DRAW_DRAG_MS),
+  ]);
+});

@@ -28,6 +28,12 @@ const PUBLISHED: &[(&str, &str, &str)] = &[
     ("CHECK_UNSURE", "", "CHECK_UNSURE: QaReN reported an uncertain check."),
     ("UNVERIFIED_FILL", "", "UNVERIFIED_FILL: QaReN reported an unverified fill."),
     ("UNVERIFIED_PRESS", "", "UNVERIFIED_PRESS: QaReN reported an unverified press."),
+    ("UNVERIFIED_DRAW", "", "UNVERIFIED_DRAW: QaReN reported an unverified drawing."),
+    ("DRAW_NOT_REGISTERED", "", "DRAW_NOT_REGISTERED: QaReN reported that no ink appeared in the drawing area."),
+    ("DRAW_SURFACE_CHANGED", "", "DRAW_SURFACE_CHANGED: QaReN reported that the drawing area changed while it drew; nothing more was sent."),
+    ("DRAW_AREA_TOO_SMALL", "", "DRAW_AREA_TOO_SMALL: QaReN reported that the drawing area had no free part large enough to draw in; nothing was sent."),
+    ("DRAW_PROOF_UNAVAILABLE", "", "DRAW_PROOF_UNAVAILABLE: QaReN could not picture the drawing area to prove the ink. Run it again; if it repeats, ask the run owner to review the failure locally."),
+    ("DRAW_NOT_PROVEN", "", "DRAW_NOT_PROVEN: QaReN reported a drawing that no later step proved."),
 ];
 
 // What the findings comment prints for a failure reason: a constant, never a byte of `text`.
@@ -71,6 +77,9 @@ pub struct LedgerSummary {
     // Passing presses on an in-app alert or sheet button whose closure alone did not prove which button ran.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unverified_presses: Vec<UnverifiedPress>,
+    // Passing Sign or Draw on lines whose ink a privacy-withheld screenshot could not show; a later step proved them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unverified_draws: Vec<UnverifiedDraw>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dialogs: Vec<DialogEvidence>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -198,6 +207,12 @@ pub struct BlockCounts {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct UnverifiedPress {
+    pub line: u64,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct UnverifiedDraw {
     pub line: u64,
     pub reason: String,
 }
@@ -337,6 +352,18 @@ pub fn summarize(ledger: &Ledger) -> LedgerSummary {
                     .reason
                     .clone()
                     .unwrap_or_else(|| "press was not verified".into()),
+            })
+            .collect(),
+        unverified_draws: ledger
+            .steps
+            .iter()
+            .filter(|row| row.outcome == "pass" && row.unverified_draw)
+            .map(|row| UnverifiedDraw {
+                line: row.line,
+                reason: row
+                    .reason
+                    .clone()
+                    .unwrap_or_else(|| "drawing was not verified".into()),
             })
             .collect(),
         dialogs: ledger
@@ -1908,6 +1935,30 @@ mod tests {
                 "UNVERIFIED_PRESS: QaReN reported an unverified press.",
             ),
             (
+                format!("UNVERIFIED_DRAW: {row}"),
+                "UNVERIFIED_DRAW: QaReN reported an unverified drawing.",
+            ),
+            (
+                format!("DRAW_NOT_REGISTERED: {row}"),
+                "DRAW_NOT_REGISTERED: QaReN reported that no ink appeared in the drawing area.",
+            ),
+            (
+                format!("DRAW_SURFACE_CHANGED: {row}"),
+                "DRAW_SURFACE_CHANGED: QaReN reported that the drawing area changed while it drew; nothing more was sent.",
+            ),
+            (
+                format!("DRAW_AREA_TOO_SMALL: {row}"),
+                "DRAW_AREA_TOO_SMALL: QaReN reported that the drawing area had no free part large enough to draw in; nothing was sent.",
+            ),
+            (
+                format!("DRAW_PROOF_UNAVAILABLE: {row}"),
+                "DRAW_PROOF_UNAVAILABLE: QaReN could not picture the drawing area to prove the ink. Run it again; if it repeats, ask the run owner to review the failure locally.",
+            ),
+            (
+                format!("DRAW_NOT_PROVEN: {row}"),
+                "DRAW_NOT_PROVEN: QaReN reported a drawing that no later step proved.",
+            ),
+            (
                 "matched an accessibility label".to_string(),
                 "matched an accessibility label",
             ),
@@ -2053,6 +2104,55 @@ mod tests {
         let json = serde_json::to_value(&summary).unwrap();
         assert_eq!(json["unverified_presses"][0]["line"], 2);
         assert_eq!(json["unverified_presses"][0]["reason"], press);
+    }
+
+    #[test]
+    fn summary_lists_passing_unverified_draws_apart_from_presses() {
+        let draw = "UNVERIFIED_DRAW: screenshots are withheld for privacy in this run and the drawing area did not change, so the strokes were not verified; the next step must prove them; 8 of 8 strokes sent";
+        let row = |line: u64, outcome: &str, reason: &str, flag: &str| {
+            let mut row = serde_json::json!({
+                "block": "b", "line": line, "attempt": 1, "kind": "step",
+                "resolvedBy": "exact", "t": 0, "outcome": outcome, "reason": reason,
+            });
+            if !flag.is_empty() {
+                row[flag] = true.into();
+            }
+            row
+        };
+        let ledger: Ledger = serde_json::from_value(serde_json::json!({
+            "verdict": "PASS", "path": "walk", "blocks": [],
+            "steps": [
+                row(2, "pass", draw, "unverifiedDraw"),
+                row(3, "fail", draw, "unverifiedDraw"),
+                row(4, "pass", "UNVERIFIED_PRESS: the alert closed", "unverifiedPress"),
+                row(5, "pass", "ink appeared inside the drawing area; 8 of 8 strokes sent", ""),
+            ],
+            "jev": { "calls": 0, "medianMs": 0 },
+            "llmTurns": 0, "escapes": 0, "recoveries": 0,
+        }))
+        .unwrap();
+        let summary = summarize(&ledger);
+        assert_eq!(
+            summary.unverified_draws,
+            [UnverifiedDraw {
+                line: 2,
+                reason: draw.to_string()
+            }]
+        );
+        assert_eq!(
+            summary
+                .unverified_presses
+                .iter()
+                .map(|press| press.line)
+                .collect::<Vec<_>>(),
+            [4]
+        );
+        let json = serde_json::to_value(&summary).unwrap();
+        assert_eq!(json["unverified_draws"][0]["line"], 2);
+        assert_eq!(json["unverified_draws"][0]["reason"], draw);
+        let row: Row = serde_json::from_value(row(6, "pass", draw, "unverifiedDraw")).unwrap();
+        assert!(row.unverified_draw);
+        assert_eq!(serde_json::to_value(&row).unwrap()["unverifiedDraw"], true);
     }
 
     #[test]

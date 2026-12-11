@@ -107,6 +107,8 @@ export interface PixelCrop {
   height: number;
   imageWidth: number;
   imageHeight: number;
+  // Image pixels per frame unit: each frame edge v lies at Math.round(v * scale) in the image.
+  scale: number;
   rgb: Uint8Array;
 }
 
@@ -149,7 +151,16 @@ export function cropPng(
       rgb.set(image.data.subarray(source, source + 3), (row * width + col) * 3);
     }
   }
-  return { x, y, width, height, imageWidth: image.width, imageHeight: image.height, rgb };
+  return {
+    x,
+    y,
+    width,
+    height,
+    imageWidth: image.width,
+    imageHeight: image.height,
+    scale,
+    rgb,
+  };
 }
 
 export function changedPixels(a: PixelCrop, b: PixelCrop): number | undefined {
@@ -186,4 +197,28 @@ export function stablePixelChange(before: PixelCrop, first: PixelCrop, second: P
     stable < pixels * 0.002 &&
     changed >= Math.max(pixels * 0.01, 16)
   );
+}
+
+// Ink in a drawing area is thin, so the draw threshold is lower than a press's 1%: at least
+// 0.2% of the crop and 48 pixels, and four times what moved between two crops taken after the
+// strokes. A crop that moved by 0.2% or more between those two is unstable, not proof.
+export type DrawPixelVerdict = 'changed' | 'unchanged' | 'unstable';
+
+export function drawPixelChange(
+  before: PixelCrop,
+  first: PixelCrop,
+  second: PixelCrop,
+): DrawPixelVerdict | undefined {
+  const stable = changedPixels(first, second);
+  const changed = changedPixels(before, second);
+  if (stable === undefined || changed === undefined) return undefined;
+  const pixels = before.width * before.height;
+  if (stable >= pixels * 0.002) return 'unstable';
+  return changed >= Math.max(pixels * 0.002, 48) && changed >= 4 * stable ? 'changed' : 'unchanged';
+}
+
+// An all-black crop is a screen the system blanked (an Android secure window), not a picture.
+export function blankCrop(crop: PixelCrop): boolean {
+  for (let i = 0; i < crop.rgb.length; i++) if (crop.rgb[i]! > 8) return false;
+  return true;
 }

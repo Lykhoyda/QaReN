@@ -172,6 +172,7 @@ test('applies RGB delta, minimum changed area, and stability thresholds', () => 
     height: 10,
     imageWidth: 100,
     imageHeight: 10,
+    scale: 1,
     rgb: new Uint8Array(3000),
   };
   const changed = (count: number, delta = 25) => {

@@ -257,6 +257,7 @@ mod tests {
             text: Some(text.into()),
             reason: None,
             unverified_press: false,
+            unverified_draw: false,
             react_coverage: None,
             react_connections: Vec::new(),
             timing: None,

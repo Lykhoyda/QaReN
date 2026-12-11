@@ -994,6 +994,85 @@ cancelled still ends as `RUN_CANCELLED`. A saved block stores the line with
 the comment `# qaren: keyboard-hide` and replays it only on Android. A
 [login block](#saved-blocks) never holds it.
 
+### Draw and sign
+
+`Sign "area"` and `Sign on "area"` draw the letters QA; `Draw "area"` and
+`Draw on "area"` draw a short zig-zag line. Both run on iOS and Android, and the
+quoted area names the drawing view by its testID or label, such as a signature
+pad in a WebView. The line is matched by grammar, never by
+[Jev](#check-a-plan). `Sign in`, `Sign up`, `Sign out` and `Sign off` lines keep
+their usual reading; any other line that starts with `Sign` or `Draw` and does
+not name one quoted area refuses as `PLAN_UNPARSEABLE`, so it never becomes a
+tap.
+
+The area binds when one native element carrying the quote contains every other
+one: its own children, or plain text, views or images carrying the same quote
+that QaReN has not proven pressable, such as a "Sign here" prompt. Strokes may
+cross the area's own children, such as the inner view a bordered pad repeats its
+label on, but stay clear of those prompts. Two areas side by side, a control
+carrying the same quote, or a backdrop covering almost the whole screen refuse
+`TARGET_AMBIGUOUS`. The strokes stay inside the part of the area shown on
+screen and in any scroll view around it, with a margin of 8% (at least 6
+points), clear of controls inside it, the keyboard and the system gesture
+edges. Each stroke is one touch sent by QaReN's own runner (a drag of
+300 ms on Android), drawn right to left or straight up or down, so it never
+starts the iOS back gesture a rightward drag can start anywhere on a pushed
+screen. Before each one a fresh read proves the area is still
+the same one in the same place, still shown wherever the strokes go, with the
+app in front, and finds its prompts again, so a prompt that moved onto the
+remaining strokes stops them. A stroke is sent at
+most once; nothing is retried or resent, also on replay of a
+[saved block](#saved-blocks), which stores the line as
+`# qaren: draw sign|line id|text "<value>"`.
+
+The line passes when ink appears in the area, judged on two stable pictures
+after the strokes, or when the area's native contents changed. Neither counts
+once a scroll view hides part of where the strokes went, and the contents are
+compared only in the part shown at both reads, so a scroll that hides a hint
+is not such a change. A child present at both reads never counts, whatever
+hides or shows it; one that appears or goes away counts only when a read shows
+it and could not be one already there coming into view, so a child hidden by
+its own scroll view, reported hidden by Android, or of no size does not.
+Elements carrying the area's quote that are not the area's own children, such
+as a prompt drawn over it or a heading elsewhere, are never its contents,
+wherever they move. A prompt or hint that moves or comes into view inside the
+pictured part before the first stroke is pictured again; after the strokes it
+leaves the pictures no proof when the read after the strokes or the read after
+the pictures shows it there. One that comes and goes between those reads is
+not seen. At the read after the pictures, only the area's own children count as
+its contents changing; anything else drawn inside it is judged as such a move. An all-black picture counts as one the screen
+withheld, as Android does for a secure window, so pictures never prove ink on
+an area that is fully black before the strokes: unless its native contents
+changed, its line refuses `DRAW_PROOF_UNAVAILABLE`. Its row says
+how many strokes were sent. When screenshots are withheld for privacy, such as
+in a plan with runtime inputs, the line passes with reason `UNVERIFIED_DRAW`
+and the row flag `unverifiedDraw`; the receipt's `ledger.unverified_draws`
+lists it beside `unverified_presses`. The next step must then be a Tap, Fill,
+Wait or check that passes with its own proof; if it fails, its reason names
+the drawing's line. A `✓ "…" is not on screen` check proves the drawing only
+when its text was on the screen the first stroke was sent against; text
+already gone then refuses `DRAW_NOT_PROVEN`. A drawing inside a saved login
+block must be proven by a later step of that block, never by the plan step
+the login replay ran for. Its refusal opens with the block's own number for
+the line that refused, as `in the saved login block, line N`; when that line
+is a later step, the reason then names the drawing's line.
+
+| Code | When | Next step |
+| --- | --- | --- |
+| `DRAW_NOT_REGISTERED` | Every stroke reached the area, the pictures were available, and neither ink nor the area's contents changed | Check that the area accepts drawing by touch, then re-run |
+| `DRAW_SURFACE_CHANGED` | Before a stroke or after the last one, another view came in front (`front-changed`), the area moved (`surface-moved`), or a control, a prompt or the keyboard came onto the remaining strokes (`blocker-on-path`); no more strokes are sent | Per subreason: open and wait for the area before the line, wait for the screen to settle, or wait for the prompt to settle, clear what covers the area or name an area without controls |
+| `DRAW_AREA_TOO_SMALL` | No free part of the area of at least 40x20 points is left; subreason `keyboard` when the keyboard alone causes it; nothing is sent | Hide the keyboard first, or name a larger area |
+| `DRAW_PROOF_UNAVAILABLE` | QaReN could not take a stable picture for a reason privacy did not cause (a failed or unstable screenshot, or an all-black picture, from a secure window or an area that is fully black), the area kept changing before the first stroke and nothing was sent, or a prompt or other contents of the area moved or came into view inside the pictured part after the strokes (`contents-moved`) | Wait for the area to settle before the line (`contents-moved`); otherwise re-run once, and if it repeats, report the code with the run id |
+| `DRAW_NOT_PROVEN` | Screenshots are withheld and the next step is not a Tap, Fill, Wait or check (refused before any stroke, or after the strokes when screenshots became withheld during the line), or that step passed only unverified, or it is an absence check whose text was already gone before the strokes | Follow the line with a step that only works once the area is signed, such as `Tap "Continue"` |
+
+Each is a typed refusal with exit 4. A stroke whose outcome is unknown ends
+the line as `ACTION_OUTCOME_UNCERTAIN` without sending another. A stroke the
+runner refuses before sending ends the line with that refusal's own code and
+the count of strokes already sent. A change inside the area before the first
+stroke is the area still settling, never proof: QaReN takes the area's state
+and picture again, up to twice, and an area that keeps changing refuses
+`DRAW_PROOF_UNAVAILABLE` before any stroke.
+
 ### Test an installed release build
 
 ```sh
@@ -2768,9 +2847,11 @@ and exit code, and applies the same repeat matching described below.
 `screen`, the last-observed text in the ledger's `failure.seen`, and the suggestion use the
 newest admitted observation, including captures taken during step recovery;
 the failed judgment's reason retains its original screen evidence.
-A refused walk that passed a step, or whose refused line had already sent an
-action to the app (the ledger's `refusedLineSent`), says how far it got: the
-receipt's `failure.progress` carries `steps_passed` (distinct passed lines of the
+A refused walk that passed a step, or whose refused line had already sent its
+own action to the app (the ledger's `refusedLineSent`; an action the runner
+attests it blocked before any input reached the app does not count, nor does
+one a recovery such as a login replay sent for that line), says how
+far it got: the receipt's `failure.progress` carries `steps_passed` (distinct passed lines of the
 plan's own blocks; a login block's or an interruption dismissal's rows do not
 count), `last_passed_line`, `refused_line` (absent when the walk refused no line,
 as for a refusal after the walk) and `refused_line_sent`, and the same
