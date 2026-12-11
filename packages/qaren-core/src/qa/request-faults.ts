@@ -230,13 +230,15 @@ export type RequestFaultStop = RequestFaultCountUnknown | RequestFaultLapsed;
 // the rules lapsed in the app) is not recorded; the walk ends refused, keeping its steps and request fault
 // summary. A failed step keeps only where the walk stopped: its judgment, cause and suggested plan edit go,
 // because the stop, not the plan, ended the walk, so the plan is not marked broken and the advice is the
-// refusal's own.
+// refusal's own. A generic fault step refusal (the app could not be reached to set a rule) gives way to the
+// stop, which names the cause; any other refusal, cancellation included, stays as it is.
 export function refuseOnRequestFaultStop(
   payload: ResultPayload,
   lost: RequestFaultStop | undefined,
   lease: string,
 ): ResultPayload {
-  if (!lost || payload.verdict === 'REFUSED') return payload;
+  if (!lost) return payload;
+  if (payload.verdict === 'REFUSED' && payload.code !== 'REQUEST_FAULT_UNAVAILABLE') return payload;
   const { failure, ...rest } = payload;
   const stopped = failure && {
     step: failure.step,
@@ -331,6 +333,11 @@ export class RequestFaultSession {
             ? `the app did not accept the rule: ${reply.reason}`
             : 'the app did not accept the rule',
         );
+      // A lapsed app added nothing; its answer carries the other rules' live counts.
+      if (this.lapse(reply)) {
+        this.merge(reply.counts);
+        this.check();
+      }
       // The app moves a replaced rule to the end of its list; the session keeps the same order.
       this.rules.delete(key);
       this.rules.set(key, armed);
@@ -338,8 +345,6 @@ export class RequestFaultSession {
       this.stopRenew ??= this.timers.every(REQUEST_FAULT_RENEW_MS, () => {
         void this.serial(() => this.renew()).catch(() => undefined);
       });
-      this.lapse(reply);
-      this.check();
     });
   }
 
@@ -470,12 +475,16 @@ export class RequestFaultSession {
     return this.stopReason !== undefined;
   }
 
-  // Records a lapse the app reported; true once the walk stopped for any reason.
+  // Records a lapse the app reported and stops renewing, since the app keeps lapsed rules out until the end;
+  // true once the walk stopped for any reason.
   private lapse(reply: AppReply): boolean {
-    if (reply.state === 'ok' && reply.lapsed === true)
+    if (reply.state === 'ok' && reply.lapsed === true) {
       this.stopReason ??= new RequestFaultLapsed(
         `the run did not renew the request fault rules within ${REQUEST_FAULT_LEASE_MS / 1000} seconds, so the app stopped applying them and a request may have gone out without its fault`,
       );
+      this.stopRenew?.();
+      this.stopRenew = undefined;
+    }
     return this.stopReason !== undefined;
   }
 
@@ -516,9 +525,9 @@ export class RequestFaultSession {
     }
     if (reply.state !== 'ok') return;
     this.merge(reply.counts);
+    if (this.lapse(reply)) return;
     this.restorePending = false;
     if ((reply.added ?? 0) > 0) this.rearmed += 1;
-    this.lapse(reply);
   }
 
   private appRule(rule: Armed) {

@@ -306,6 +306,7 @@ const INSTALL = `function (owner) {
   if (S.owner !== owner) {
     S.rules = [];
     S.lapsed = false;
+    S.done = null;
     releaseAll();
     S.owner = owner;
     fresh = true;
@@ -313,8 +314,9 @@ const INSTALL = `function (owner) {
   wrapFetch();
   wrapXhr();
   // True once the lease ran out while a rule could still shape a request: a request made then went out
-  // without its fault. Every owner call checks before it extends the lease, and the mark stays until finish,
-  // so an answer the session never got cannot hide it from the next one.
+  // without its fault. Every owner call checks first; once lapsed, the rules stay as they were and the lease
+  // stays out, so nothing is shaped or recounted after the run must stop, and the mark stays until finish, so
+  // an answer the session never got cannot hide it from the next one.
   function lapsed() {
     if (!(Date.now() < S.leaseUntil)) {
       for (var i = 0; i < S.rules.length; i++) {
@@ -323,9 +325,8 @@ const INSTALL = `function (owner) {
     }
     return S.lapsed === true;
   }
-  function answer(reply) {
-    if (lapsed()) reply.lapsed = true;
-    return reply;
+  function lapse() {
+    return { state: 'ok', counts: counts(), lapsed: true };
   }
   function appRule(rule) {
     return { key: rule.key, scope: rule.scope, method: rule.method || null, match: rule.match,
@@ -333,7 +334,7 @@ const INSTALL = `function (owner) {
   }
   S.add = function (who, rule, leaseMs) {
     if (who !== S.owner) return { state: 'foreign' };
-    lapsed();
+    if (lapsed()) return lapse();
     var kept = [];
     for (var i = 0; i < S.rules.length; i++) {
       if (S.rules[i].key !== rule.key) kept.push(S.rules[i]);
@@ -341,7 +342,7 @@ const INSTALL = `function (owner) {
     kept.push(appRule(rule));
     S.rules = kept;
     S.leaseUntil = Date.now() + leaseMs;
-    return answer({ state: 'ok', counts: counts() });
+    return { state: 'ok', counts: counts() };
   };
   // Sets the given rules in the given order in one step, so no request sees them half restored. A rule the
   // app still holds keeps its live counts; only a missing "every" rule takes the session's. A missing "next"
@@ -349,7 +350,7 @@ const INSTALL = `function (owner) {
   // app's other rules are spent and follow.
   S.restore = function (who, rules, leaseMs) {
     if (who !== S.owner) return { state: 'foreign' };
-    lapsed();
+    if (lapsed()) return lapse();
     var held = {};
     for (var i = 0; i < S.rules.length; i++) held[S.rules[i].key] = S.rules[i];
     for (var m = 0; m < rules.length; m++) {
@@ -368,17 +369,20 @@ const INSTALL = `function (owner) {
     }
     S.rules = next;
     S.leaseUntil = Date.now() + leaseMs;
-    return answer({ state: 'ok', added: added, counts: counts() });
+    return { state: 'ok', added: added, counts: counts() };
   };
   S.renew = function (who, leaseMs) {
     if (who !== S.owner) return { state: 'foreign' };
-    lapsed();
+    if (lapsed()) return lapse();
     S.leaseUntil = Date.now() + leaseMs;
-    return answer({ state: 'ok', counts: counts() });
+    return { state: 'ok', counts: counts() };
   };
+  // Ends shaping once and keeps its answer, which finishExpression returns to a read again without cleaning
+  // up again, so an answer lost on the way still reaches the session, lapse included. Once the app is
+  // restored, only that answer stays behind under the global, as an inert record a later install replaces.
   S.finish = function (who) {
     if (who !== S.owner) return { state: 'foreign' };
-    var out = answer({ state: 'ok', counts: counts() });
+    var out = lapsed() ? lapse() : { state: 'ok', counts: counts() };
     S.rules = [];
     S.lapsed = false;
     S.leaseUntil = 0;
@@ -386,7 +390,8 @@ const INSTALL = `function (owner) {
     if (S.wrap.fetch && G.fetch === S.wrap.fetch) G.fetch = S.orig.fetch;
     var P = G.XMLHttpRequest && G.XMLHttpRequest.prototype;
     if (P && S.wrap.send && P.send === S.wrap.send) { P.send = S.orig.send; P.open = S.orig.open; }
-    if (G.fetch !== S.wrap.fetch && (!P || P.send !== S.wrap.send)) delete G.${REQUEST_FAULT_GLOBAL};
+    S.done = { owner: who, reply: out };
+    if (G.fetch !== S.wrap.fetch && (!P || P.send !== S.wrap.send)) G.${REQUEST_FAULT_GLOBAL} = { v: 0, done: S.done };
     return out;
   };
   return {
@@ -422,5 +427,5 @@ export function renewExpression(owner: string, leaseMs: number): string {
 }
 
 export function finishExpression(owner: string): string {
-  return `(function () { var S = globalThis.${REQUEST_FAULT_GLOBAL}; return S && S.finish ? S.finish(${literal(owner)}) : { state: 'missing' }; })()`;
+  return `(function () { var S = globalThis.${REQUEST_FAULT_GLOBAL}; var who = ${literal(owner)}; if (S && S.done && S.done.owner === who) return S.done.reply; return S && S.finish ? S.finish(who) : { state: 'missing' }; })()`;
 }

@@ -14,8 +14,16 @@ const faultsModule = new URL('../../../dist/qa/request-faults.js', import.meta.u
 const fixtures = new URL('./judgment-fixtures.ts', import.meta.url).href;
 
 // unanswered: two final reads get no answer. answer-lost: the first runs in the app but its answer is
-// lost. incomplete: the app answers without the unspent next rule.
-type End = 'cleared' | 'unanswered' | 'answer-lost' | 'restarted' | 'incomplete';
+// lost. incomplete: the app answers without the unspent next rule. lapsed: the app reports its rules lapsed,
+// which no renewal saw first. lapsed-answer-lost: that answer is lost once, and the read again returns it.
+type End =
+  | 'cleared'
+  | 'unanswered'
+  | 'answer-lost'
+  | 'restarted'
+  | 'incomplete'
+  | 'lapsed'
+  | 'lapsed-answer-lost';
 
 function entry(end: End, root: string) {
   const script = `
@@ -40,6 +48,9 @@ function entry(end: End, root: string) {
         if (end === 'answer-lost') return finishes === 1 ? { error: 'socket closed' } : { value: { state: 'missing' } };
         if (end === 'restarted') return { value: { state: 'missing' } };
         if (end === 'incomplete') return { value: { state: 'ok', counts: [] } };
+        if (end === 'lapsed' || (end === 'lapsed-answer-lost' && finishes > 1))
+          return { value: { state: 'ok', counts: counts(0, 1), lapsed: true } };
+        if (end === 'lapsed-answer-lost') return { error: 'socket closed' };
         return { value: { state: 'ok', counts: counts(1, 0) } };
       }
       if (expression.includes('S.renew(') || expression.includes('S.restore(')) return { error: 'unexpected' };
@@ -75,6 +86,8 @@ for (const [end, exit, cleanup] of [
   ['answer-lost', 4, 'lapsed'],
   ['restarted', 4, 'reloaded'],
   ['incomplete', 4, 'cleared'],
+  ['lapsed', 4, 'cleared'],
+  ['lapsed-answer-lost', 4, 'cleared'],
 ] as const) {
   test(`a walk whose end finds the request fault count ${end} exits ${exit}`, (t) => {
     const root = mkdtempSync(join(tmpdir(), 'qaren-request-fault-entry-'));
@@ -95,6 +108,15 @@ for (const [end, exit, cleanup] of [
       return;
     }
     assert.equal(result.verdict, 'REFUSED');
+    assert.equal(result.lease, 'synthetic-lease');
+    if (end === 'lapsed' || end === 'lapsed-answer-lost') {
+      assert.equal(result.code, 'REQUEST_FAULT_LAPSED');
+      assert.match(result.message, /did not renew the request fault rules within 8 seconds/);
+      assert.match(child.stderr, /request faults: the final read found that the rules had lapsed/);
+      // A lapse keeps the exact total: no request was shaped before the gap.
+      assert.deepEqual(result.requestFaults, { rules: [{ ...rule, matched: 0 }], cleanup });
+      return;
+    }
     assert.equal(result.code, 'REQUEST_FAULT_COUNT_UNKNOWN');
     assert.equal(result.lease, 'synthetic-lease');
     assert.match(
