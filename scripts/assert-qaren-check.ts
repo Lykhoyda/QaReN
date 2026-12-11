@@ -16,6 +16,38 @@ interface FreshInstallEvidence {
   status?: string;
 }
 
+interface LaneEvidence {
+  device_id?: string;
+  first_screen?: boolean;
+}
+
+interface RunnerDriverCleanupEvidence {
+  details?: { result?: string; drivers?: { result?: string }[] };
+  retired?: boolean[];
+}
+
+function runnerDriverCleanupMatches(
+  evidence: RunnerDriverCleanupEvidence | null | undefined,
+  receiptOutcome: unknown,
+): boolean {
+  if (evidence == null) return receiptOutcome == null;
+
+  const { details, retired } = evidence;
+  const cleanResults = ['absent', 'removed', 'reaped'];
+  return (
+    details?.result != null &&
+    cleanResults.includes(details.result) &&
+    // The receipt reports a reaped driver as removed, while the run record preserves the result.
+    receiptOutcome === (details.result === 'absent' ? 'absent' : 'removed') &&
+    Array.isArray(details.drivers) &&
+    Array.isArray(retired) &&
+    retired.length > 0 &&
+    retired.length === details.drivers.length &&
+    retired.every((value) => value === true) &&
+    details.drivers.every((driver) => cleanResults.includes(driver?.result ?? ''))
+  );
+}
+
 function timestamp(value: unknown): number {
   return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(value)
     ? Date.parse(value)
@@ -42,6 +74,7 @@ export function assertCheck(
         result?: string;
         ledger?: { verdict?: string };
         device?: { ios_udid?: string };
+        lane?: LaneEvidence;
         cleanup?: Record<string, unknown>;
         outcomes?: { fresh_install?: string };
       }
@@ -59,6 +92,10 @@ export function assertCheck(
           ios_simulator?: { udid?: string };
           core_cleanup?: CoreCleanupEvidence;
           fresh_install?: FreshInstallEvidence;
+          lane?: LaneEvidence;
+          runner_host?: { udid?: string };
+          runner_host_absent?: boolean;
+          runner_driver_cleanup?: RunnerDriverCleanupEvidence;
         };
       }
     | undefined;
@@ -102,9 +139,29 @@ export function assertCheck(
     record.resources.ios_simulator?.udid !== r.device.ios_udid ||
     Object.entries(record.resources).some(
       ([name, value]) =>
-        !['device_borrowed', 'ios_simulator', 'core_cleanup', 'fresh_install'].includes(name) &&
-        value != null,
-    )
+        ![
+          'device_borrowed',
+          'ios_simulator',
+          'core_cleanup',
+          'fresh_install',
+          'lane',
+          'runner_host',
+          'runner_host_absent',
+          'runner_driver_cleanup',
+        ].includes(name) && value != null,
+    ) ||
+    ((r.lane != null || record.resources.lane != null) &&
+      (r.lane?.device_id !== r.device.ios_udid ||
+        r.lane.first_screen !== true ||
+        record.resources.lane?.device_id !== r.device.ios_udid ||
+        record.resources.lane.first_screen !== true)) ||
+    (record.resources.runner_host != null &&
+      record.resources.runner_host.udid !== r.device.ios_udid) ||
+    ((record.resources.runner_host != null ||
+      record.resources.runner_host_absent != null ||
+      r.cleanup.runner_host != null) &&
+      (record.resources.runner_host_absent !== true || !removedOrAbsent(r.cleanup.runner_host))) ||
+    !runnerDriverCleanupMatches(record.resources.runner_driver_cleanup, r.cleanup.runner_driver)
   )
     throw new Error(
       'the phase gate requires proven clean teardown in the receipt and matching run record',

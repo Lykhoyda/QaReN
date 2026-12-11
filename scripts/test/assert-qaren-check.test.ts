@@ -134,6 +134,88 @@ test('PASS alone is not proof of a clean fresh-install gate', () => {
   );
 });
 
+const cleanIosResources = {
+  ...record.resources,
+  lane: { device_id: resetProof.device_id, first_screen: true },
+  runner_host: { udid: resetProof.device_id },
+  runner_host_absent: true,
+  runner_driver_cleanup: {
+    details: { result: 'absent', drivers: [{ result: 'absent' }] },
+    retired: [true],
+  },
+};
+const cleanIosReceipt = {
+  ...receipt,
+  lane: cleanIosResources.lane,
+  cleanup: { ...receipt.cleanup, runner_host: 'absent', runner_driver: 'absent' },
+};
+
+// The literal device gate saw this combination after a clean iOS teardown.
+test('the literal device gate admits durable warm-lane and runner cleanup evidence', () => {
+  assert.doesNotThrow(() =>
+    assertCheck(cleanIosReceipt, base, false, { ...record, resources: cleanIosResources }),
+  );
+  assert.doesNotThrow(() =>
+    assertCheck(
+      { ...cleanIosReceipt, cleanup: { ...cleanIosReceipt.cleanup, runner_driver: 'removed' } },
+      base,
+      false,
+      {
+        ...record,
+        resources: {
+          ...cleanIosResources,
+          runner_driver_cleanup: {
+            details: { result: 'reaped', drivers: [{ result: 'reaped' }] },
+            retired: [true],
+          },
+        },
+      },
+    ),
+  );
+});
+
+test('runner evidence does not let the device gate pass with unproven teardown', () => {
+  const driver = cleanIosResources.runner_driver_cleanup;
+  for (const resources of [
+    { ...cleanIosResources, lane: { ...cleanIosResources.lane, device_id: 'other-device' } },
+    { ...cleanIosResources, lane: { ...cleanIosResources.lane, first_screen: false } },
+    { ...cleanIosResources, runner_host: { udid: 'other-device' } },
+    { ...cleanIosResources, runner_host_absent: undefined },
+    { ...cleanIosResources, runner_host_absent: false },
+    { ...cleanIosResources, runner_driver_cleanup: undefined },
+    { ...cleanIosResources, runner_driver_cleanup: { ...driver, retired: [false] } },
+    { ...cleanIosResources, runner_driver_cleanup: { ...driver, retired: [] } },
+    { ...cleanIosResources, runner_driver_cleanup: { ...driver, retired: [true, true] } },
+    {
+      ...cleanIosResources,
+      runner_driver_cleanup: { ...driver, details: { ...driver.details, result: 'refused' } },
+    },
+    {
+      ...cleanIosResources,
+      runner_driver_cleanup: {
+        ...driver,
+        details: { ...driver.details, drivers: [{ result: 'unresolved' }] },
+      },
+    },
+    { ...cleanIosResources, runner_drivers: [{ pgid: 9001 }] },
+  ]) {
+    assert.throws(
+      () => assertCheck(cleanIosReceipt, base, false, { ...record, resources }),
+      /clean/,
+    );
+  }
+  assert.throws(
+    () =>
+      assertCheck(
+        { ...cleanIosReceipt, cleanup: { ...cleanIosReceipt.cleanup, runner_driver: 'removed' } },
+        base,
+        false,
+        { ...record, resources: cleanIosResources },
+      ),
+    /clean/,
+  );
+});
+
 test('missing core cleanup cannot be replaced by the absence of a core resource', () => {
   assert.throws(
     () =>
