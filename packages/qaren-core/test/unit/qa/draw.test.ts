@@ -1233,7 +1233,11 @@ test('walker: a saved login block whose draw nothing in it proves refuses DRAW_N
   const plan = parsePlan('1. Tap "Continue"\n');
   const outcome = await withPrivateInput(w.deps, () => walkBlock(plan.blocks![0]!, w.deps));
   assert.equal(outcome.refusal?.code, 'DRAW_NOT_PROVEN', JSON.stringify(outcome.rows));
-  assert.match(outcome.refusal?.message ?? '', /^this step passed without its own proof.*line 1$/);
+  // The block's own lines, not the plan's: line 2 of the login proved nothing about its line 1.
+  assert.match(
+    outcome.refusal?.message ?? '',
+    /^in the saved login block, line 2: this step passed without its own proof.*line 1$/,
+  );
   assert.equal(
     outcome.rows.some((row) => row.block === 'login' && row.unverifiedDraw),
     true,
@@ -1242,6 +1246,16 @@ test('walker: a saved login block whose draw nothing in it proves refuses DRAW_N
     w.actions.some((a) => a.startsWith('press')),
     false,
   );
+  // Only the login's strokes reached the app: the refused plan Tap sent nothing of its own.
+  const again = walker({
+    fill: { ok: true, proven: false, evidence: 'masked' },
+    login: { block: LOGIN_SIGN_THEN_TYPE, wall: ({ filled }) => filled === 0 },
+  });
+  const report = await withPrivateInput(again.deps, () => runPlan(plan.blocks!, again.deps));
+  assert.equal(report.verdict, 'REFUSED', JSON.stringify(report.failure));
+  assert.equal(report.failure?.step, 1);
+  assert.equal(again.actions.filter((a) => a.startsWith('draw')).length, 8);
+  assert.equal((report as { refusedLineSent?: true }).refusedLineSent, undefined);
 });
 
 test('walker: a saved login block that ends on a draw does not count the plan step after it as proof', async () => {
@@ -1254,7 +1268,10 @@ test('walker: a saved login block that ends on a draw does not count the plan st
   const plan = parsePlan('1. Tap "Continue"\n');
   const outcome = await withPrivateInput(w.deps, () => walkBlock(plan.blocks![0]!, w.deps));
   assert.equal(outcome.refusal?.code, 'DRAW_NOT_PROVEN', JSON.stringify(outcome.rows));
-  assert.match(outcome.refusal?.message ?? '', /the next step is not a Tap, Fill, Wait or check/);
+  assert.match(
+    outcome.refusal?.message ?? '',
+    /^in the saved login block, line 2: .*the next step is not a Tap, Fill, Wait or check/,
+  );
   assert.equal(w.actions.filter((a) => a.startsWith('draw')).length, 0);
 });
 

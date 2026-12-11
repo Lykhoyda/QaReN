@@ -61,7 +61,7 @@ import {
   type PressEvidence,
 } from './selection-press.js';
 import { cropPng, stablePixelChange, type PixelCrop, type PixelScale } from './tap-pixels.js';
-import { DRAW_PASS, type DrawObservation, runDrawLine } from './draw.js';
+import { DRAW_PASS, type DrawObservation, LOGIN_DRAW_NOT_PROVEN, runDrawLine } from './draw.js';
 import type { Segment } from '../domain/stroke-path.js';
 import {
   applyLabelProvenance,
@@ -900,8 +900,11 @@ export interface WalkSequence {
   // Authorized dispatches that reached or may have reached the app. One the runner attests sent no
   // input, such as a stroke its front guard blocked, is not counted.
   sends?: number;
-  // The top-level item being walked and the send count when it started: a refusal on its line
-  // says whether anything, its nested recoveries included, was sent to the app before it.
+  // Of those, the ones a top-level plan item dispatched for its own action. A recovery's, a login
+  // replay's included, are not that line's action.
+  stepSends?: number;
+  // The top-level item being walked and its own send count when it started: a refusal on its line
+  // says whether that line had already sent its own action to the app.
   planItem?: { line: number; sends: number };
   // A Sign or Draw on line that passed unverified: the next Tap, Fill, Wait or check proves it
   // (proving is that item's line), or the run refuses DRAW_NOT_PROVEN on that item. before is the
@@ -1931,6 +1934,11 @@ async function walkBlockScoped(
     let completed = false;
     // Whether this dispatch's sends are already in sequence.sends, so a later throw does not count them again.
     let sendsCounted = false;
+    const countSends = (count: number): void => {
+      sequence.sends = (sequence.sends ?? 0) + count;
+      if (owner === 'step' && opts.recover !== false)
+        sequence.stepSends = (sequence.stepSends ?? 0) + count;
+    };
     const context = new (class extends QaDispatchContext {
       override authorize(): void {
         super.authorize();
@@ -1979,7 +1987,7 @@ async function walkBlockScoped(
       const unsent =
         context.refusedBeforeMutation ||
         (!result.ok && (result.executed === false || result.mutation === 'none'));
-      if (!unsent) sequence.sends = (sequence.sends ?? 0) + context.authorizations;
+      if (!unsent) countSends(context.authorizations);
       sendsCounted = true;
       // A front stop reported while this action was still bound goes to the item's recovery.
       if (frontOp?.frontStopped) context.invalidate(context.authorizations === 0);
@@ -2016,8 +2024,7 @@ async function walkBlockScoped(
       completed = true;
       return result;
     } catch (error) {
-      if (!sendsCounted && !context.refusedBeforeMutation)
-        sequence.sends = (sequence.sends ?? 0) + context.authorizations;
+      if (!sendsCounted && !context.refusedBeforeMutation) countSends(context.authorizations);
       if (plannedPress && context.authorizations > 0 && !context.refusedBeforeMutation)
         pressMayHaveActed = true;
       if (isAbort(error)) throw error;
@@ -4342,9 +4349,17 @@ async function walkBlockScoped(
     shots += taken;
     separateRowOperations(nested.rows);
     rows.push(...nested.rows);
+    // A login draw's refusal names the block and its own line, which is not the plan's.
+    if (nested.refusal?.code === 'DRAW_NOT_PROVEN' && nested.failure)
+      return {
+        refuse: {
+          code: nested.refusal.code,
+          message: `${LOGIN_DRAW_NOT_PROVEN}${nested.failure.step}: ${nested.refusal.message}`,
+        },
+      };
     if (nested.refusal) return { refuse: nested.refusal };
     if (!nested.failure && loginDraw) {
-      const message = `the saved login block ended before a step of its own proved the unverified draw on its line ${loginDraw.line}`;
+      const message = `${LOGIN_DRAW_NOT_PROVEN}${loginDraw.line}: the block ended before a step of its own proved this unverified draw`;
       return { refuse: { code: 'DRAW_NOT_PROVEN', message } };
     }
     if (nested.failure)
@@ -5380,7 +5395,8 @@ async function walkBlockScoped(
     mutationStarted = false;
     itemAuthorizations = sequence.authorizations ?? 0;
     // Nested login and recovery walks never recover themselves; only the plan's own walk does.
-    if (opts.recover !== false) sequence.planItem = { line: item.line, sends: sequence.sends ?? 0 };
+    if (opts.recover !== false)
+      sequence.planItem = { line: item.line, sends: sequence.stepSends ?? 0 };
     stepDispatched = false;
     itemDispatched = false;
     sentReadAsked = false;
@@ -9702,7 +9718,7 @@ export async function runPlan(
       const refusedLineSent =
         refusedLine !== undefined &&
         sequence.planItem?.line === refusedLine &&
-        (sequence.sends ?? 0) > sequence.planItem.sends;
+        (sequence.stepSends ?? 0) > sequence.planItem.sends;
       return refusal
         ? {
             ...publication,

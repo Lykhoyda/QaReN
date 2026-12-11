@@ -97,6 +97,9 @@ pub const DOUBLE_TAP_ANDROID_REFUSAL: &str =
     "Double tap is available on iOS only; nothing was sent.";
 pub const DOUBLE_TAP_ANDROID_NEXT: &str =
     "Double tap runs on iOS only. On Android, remove the Double tap line or run the plan on an iOS simulator.";
+// A drawing in the saved login block that no later step of that block proved.
+pub const LOGIN_DRAW_NOT_PROVEN_NEXT: &str =
+    "Screenshots are withheld in this run, and the drawing is in the saved login block, at the line the reason names, so only a later step of that block can prove it. Follow the drawing in the login block with a step that only works once it is drawn, such as Tap \"Continue\", then re-run.";
 // An iOS Double tap aimed at an app alert's button: the core's fixed reply, matched exactly, and its advice.
 pub const DOUBLE_TAP_APP_ALERT_REFUSAL: &str =
     "an app alert's buttons take a single press; nothing was sent.";
@@ -1030,6 +1033,10 @@ impl Failure {
     // QaReN's own runner, never the app or the plan: the next rung after a run's own walk-time
     // restart, without overriding open-time runner-start refusals that share these codes.
     pub fn core_refusal_next_action_for(code: &str, message: &str) -> &'static str {
+        // The core's LOGIN_DRAW_NOT_PROVEN prefix: the drawing is in the saved login block.
+        if code == "DRAW_NOT_PROVEN" && message.starts_with("in the saved login block, line ") {
+            return LOGIN_DRAW_NOT_PROVEN_NEXT;
+        }
         if code == "DOUBLE_TAP_UNSUPPORTED" && message == DOUBLE_TAP_ANDROID_REFUSAL {
             return DOUBLE_TAP_ANDROID_NEXT;
         }
@@ -1261,6 +1268,25 @@ mod log_pointer_tests {
 #[cfg(test)]
 mod keyboard_hide_next_action_tests {
     use super::*;
+
+    #[test]
+    fn a_login_draw_refusal_points_at_the_login_block() {
+        let plain = Failure::core_refusal_next_action_for("DRAW_NOT_PROVEN", "any detail");
+        let login = Failure::core_refusal_next_action_for(
+            "DRAW_NOT_PROVEN",
+            "in the saved login block, line 2: the block ended before a step of its own proved this unverified draw",
+        );
+        assert_eq!(login, LOGIN_DRAW_NOT_PROVEN_NEXT);
+        assert_ne!(login, plain);
+        assert!(login.contains("login block"));
+        assert_eq!(
+            Failure::core_refusal_next_action_for(
+                "DRAW_NOT_REGISTERED",
+                "in the saved login block, line 2: anything"
+            ),
+            Failure::core_refusal_next_action("DRAW_NOT_REGISTERED")
+        );
+    }
 
     #[test]
     fn draw_refusals_name_their_own_next_action() {

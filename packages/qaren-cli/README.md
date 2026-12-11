@@ -1053,7 +1053,8 @@ the drawing's line. A `✓ "…" is not on screen` check proves the drawing only
 when its text was on the screen the first stroke was sent against; text
 already gone then refuses `DRAW_NOT_PROVEN`. A drawing inside a saved login
 block must be proven by a later step of that block, never by the plan step
-the login replay ran for.
+the login replay ran for; its refusal names the block's own line, as
+`in the saved login block, line N`.
 
 | Code | When | Next step |
 | --- | --- | --- |
@@ -2845,9 +2846,10 @@ and exit code, and applies the same repeat matching described below.
 `screen`, the last-observed text in the ledger's `failure.seen`, and the suggestion use the
 newest admitted observation, including captures taken during step recovery;
 the failed judgment's reason retains its original screen evidence.
-A refused walk that passed a step, or whose refused line had already sent an
-action to the app (the ledger's `refusedLineSent`; an action the runner
-attests it blocked before any input reached the app does not count), says how
+A refused walk that passed a step, or whose refused line had already sent its
+own action to the app (the ledger's `refusedLineSent`; an action the runner
+attests it blocked before any input reached the app does not count, nor does
+one a recovery such as a login replay sent for that line), says how
 far it got: the receipt's `failure.progress` carries `steps_passed` (distinct passed lines of the
 plan's own blocks; a login block's or an interruption dismissal's rows do not
 count), `last_passed_line`, `refused_line` (absent when the walk refused no line,
