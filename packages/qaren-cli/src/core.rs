@@ -408,8 +408,9 @@ pub enum RequestFaultScope {
     Every,
 }
 
-// cleared: the app acknowledged the end of shaping. lapsed: the app was not reached at the end, so its rules
-// stop on their own when the in-app lease (8 s) runs out. reloaded: the app's JavaScript had restarted and held none.
+// cleared: the app acknowledged the end of shaping. lapsed: the end got no answer it could trust (a read that ran
+// may have lost its answer), so any rules still in the app stop when the in-app lease (8 s) runs out. reloaded:
+// the app's JavaScript had restarted and held none.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum RequestFaultCleanup {
@@ -477,7 +478,7 @@ impl RequestFaultSummary {
         let cleanup = match self.cleanup {
             RequestFaultCleanup::Cleared => "rules cleared in the app",
             RequestFaultCleanup::Lapsed => {
-                "the app was not reached at the end; its rules stop on their own within 8 s"
+                "the end got no answer it could trust; any rules still in the app stop on their own within 8 s"
             }
             RequestFaultCleanup::Reloaded => "the app's JavaScript had restarted and held no rules",
         };
