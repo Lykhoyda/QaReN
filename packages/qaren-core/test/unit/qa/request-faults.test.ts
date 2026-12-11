@@ -156,6 +156,7 @@ interface Sent {
 // and fetch is built over XMLHttpRequest, so a fetch reaches XMLHttpRequest.send synchronously.
 function appRuntime() {
   const sent: Sent[] = [];
+  const bodies: unknown[] = [];
   const clock = { now: 1_000 };
   const context = vm.createContext({
     setTimeout,
@@ -168,6 +169,7 @@ function appRuntime() {
     JSON,
     Date: { now: () => clock.now },
     __sent: sent,
+    __bodies: bodies,
   });
   vm.runInContext(
     `
@@ -193,6 +195,7 @@ function appRuntime() {
       this._sent = true;
       var xhr = this;
       __sent.push({ method: this._method, url: this._url });
+      __bodies.push(arguments[0]);
       setTimeout(function () {
         if (xhr._aborted) return;
         xhr.__didCreateRequest('net-' + __sent.length);
@@ -243,6 +246,7 @@ function appRuntime() {
   return {
     context,
     sent,
+    bodies,
     clock,
     run,
     read,
@@ -301,6 +305,7 @@ function rule(
 
 function arm(app: ReturnType<typeof appRuntime>, ...rules: ReturnType<typeof rule>[]) {
   const caps = app.read(installExpression('run-1')) as Record<string, unknown>;
+  delete caps.fresh;
   assert.deepEqual(caps, {
     state: 'ok',
     fetch: true,
@@ -509,6 +514,25 @@ test('an abort during a shaped fetch sends nothing, even after the app reuses it
   await assert.rejects(request, (error: Error) => error.name === 'AbortError');
   await new Promise((resolve) => setTimeout(resolve, 60));
   assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+});
+
+test('a held fetch is sent with the options the app gave when it called fetch', async () => {
+  const app = appRuntime();
+  arm(app, rule('a:1', { scope: 'next', match: '/save', action: { kind: 'delay', ms: 20 } }));
+  const response = app.run(
+    `(function () {
+      var init = { method: 'POST', body: 'original' };
+      var p = fetch('https://api.example/save', init);
+      init.method = 'DELETE';
+      init.body = 'changed';
+      return p;
+    })()`,
+  ) as Promise<{ status: number }>;
+  assert.equal((await response).status, 200);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [
+    { method: 'POST', url: 'https://api.example/save' },
+  ]);
+  assert.deepEqual(app.bodies, ['original']);
 });
 
 test('a shaped fetch leaves no listener on a signal the app keeps reusing', async () => {
@@ -763,6 +787,28 @@ test('after the app’s JavaScript restarts, a renewal sets the unspent rules ag
   assert.equal((await app.fetch('https://api.example/save', { method: 'POST' })).status, 503);
   assert.deepEqual(await session.settle(), {
     rules: [{ line: 3, action: 'status', status: 503, method: 'POST', scope: 'every', matched: 2 }],
+    cleanup: 'cleared',
+    rearmed: 1,
+  });
+});
+
+test('after the app’s JavaScript restarts, arming another rule sets the earlier unspent rules again', async () => {
+  let app = appRuntime();
+  const { ticks, timers } = manualTimers();
+  const session = new RequestFaultSession((e) => app.evaluate(e), 'run-1', timers);
+  await session.arm('qa:3', 3, { ...failNext, method: undefined, match: '/first', scope: 'every' });
+  assert.equal((await app.fetch('https://api.example/first')).status, 503);
+  ticks[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  app = appRuntime();
+  await session.arm('qa:4', 4, { ...failNext, method: undefined, match: '/second' });
+  assert.equal((await app.fetch('https://api.example/first')).status, 503);
+  assert.equal((await app.fetch('https://api.example/second')).status, 503);
+  assert.deepEqual(await session.settle(), {
+    rules: [
+      { line: 3, action: 'status', status: 503, scope: 'every', matched: 2 },
+      { line: 4, action: 'status', status: 503, scope: 'next', count: 1, matched: 1 },
+    ],
     cleanup: 'cleared',
     rearmed: 1,
   });

@@ -12,9 +12,13 @@ export const REQUEST_FAULT_GLOBAL = '__QAREN_REQUEST_FAULTS__';
 const INSTALL = `function (owner) {
   var G = globalThis;
   var S = G.${REQUEST_FAULT_GLOBAL};
+  // True when this runtime held none of this owner's rules: a first install, a restarted runtime or a
+  // takeover. The session then sets its unspent rules again.
+  var fresh = false;
   if (!S || S.v !== 1) {
     S = { v: 1, owner: null, rules: [], leaseUntil: 0, pending: [], depth: 0, seq: 0, orig: {}, wrap: {} };
     G.${REQUEST_FAULT_GLOBAL} = S;
+    fresh = true;
   }
   function releaseAll() {
     var pending = S.pending;
@@ -52,6 +56,25 @@ const INSTALL = `function (owner) {
     error.name = 'AbortError';
     return error;
   }
+  // The app's fetch reads its options when it is called, so a held request is sent as it was then, even
+  // when the app changes or reuses the options object while it waits.
+  function snapshot(input, init) {
+    var options = init;
+    if (init && typeof init === 'object') {
+      options = {};
+      for (var k in init) options[k] = init[k];
+      var headers = init.headers;
+      if (headers && typeof headers === 'object') {
+        if (typeof G.Headers === 'function') { try { options.headers = new G.Headers(headers); } catch (e) {} }
+        else if (Array.isArray(headers)) options.headers = headers.slice();
+      }
+    }
+    var request = input;
+    if (input && typeof input === 'object' && typeof input.clone === 'function') {
+      try { request = input.clone(); } catch (e) {}
+    }
+    return [request, options];
+  }
   function counts() {
     var out = [];
     for (var i = 0; i < S.rules.length; i++) {
@@ -86,6 +109,7 @@ const INSTALL = `function (owner) {
       if (signal && signal.aborted) return through(self, inner, args);
       var action = pick(String(method).toUpperCase(), String(url));
       if (!action) return through(self, inner, args);
+      var held = action.kind === 'delay' ? snapshot(input, init) : args;
       return new Promise(function (resolve, reject) {
         var timer;
         var gone = false;
@@ -97,7 +121,7 @@ const INSTALL = `function (owner) {
           if (signal) signal.removeEventListener('abort', aborted);
           try { result(); } catch (e) { reject(e); }
         }
-        function pass() { settle(function () { resolve(through(self, inner, args)); }); }
+        function pass() { settle(function () { resolve(through(self, inner, held)); }); }
         // The caller may since have replaced the signal on a reused init object, so an abort ends here and
         // never reaches the app's fetch, which could send the request under the new signal.
         function aborted() { settle(function () { reject(abortError()); }); }
@@ -197,6 +221,7 @@ const INSTALL = `function (owner) {
     S.rules = [];
     releaseAll();
     S.owner = owner;
+    fresh = true;
   }
   wrapFetch();
   wrapXhr();
@@ -231,6 +256,7 @@ const INSTALL = `function (owner) {
   };
   return {
     state: 'ok',
+    fresh: fresh,
     fetch: typeof G.fetch === 'function' && G.fetch === S.wrap.fetch,
     fetchCanFail: typeof G.Response === 'function',
     xhr: !!(G.XMLHttpRequest && G.XMLHttpRequest.prototype.send === S.wrap.send),

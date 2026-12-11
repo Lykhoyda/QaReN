@@ -229,7 +229,8 @@ export class RequestFaultSession {
   arm(key: string, line: number, fault: RequestFault): Promise<void> {
     return this.serial(async () => {
       if (this.settled) throw new RequestFaultUnavailable('the walk has already ended');
-      await this.install(fault);
+      // A runtime that restarted since the last renewal lost the earlier rules; set them again first.
+      if (await this.install(fault)) await this.restore(key);
       const previous = this.rules.get(key);
       const armed: Armed = {
         key,
@@ -283,7 +284,8 @@ export class RequestFaultSession {
     };
   }
 
-  private async install(fault: RequestFault): Promise<void> {
+  // Resolves true when the app's runtime held none of this session's rules.
+  private async install(fault: RequestFault): Promise<boolean> {
     this.installSent = true;
     const reply = await this.evaluate(installExpression(this.owner), EVALUATE_TIMEOUT_MS).catch(
       (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }),
@@ -295,6 +297,7 @@ export class RequestFaultSession {
     const caps = (reply as { value?: unknown }).value as
       | {
           state?: string;
+          fresh?: boolean;
           fetch?: boolean;
           fetchCanFail?: boolean;
           xhr?: boolean;
@@ -314,6 +317,7 @@ export class RequestFaultSession {
           ? "this React Native version's XMLHttpRequest cannot be failed from JavaScript"
           : 'the app has no Response to build a failed fetch with',
       );
+    return caps.fresh === true;
   }
 
   private async renew(): Promise<void> {
@@ -328,6 +332,15 @@ export class RequestFaultSession {
     const live = [...this.rules.values()].filter((rule) => rule.remaining !== 0);
     if (live.length === 0) return;
     await this.install(live[0].fault);
+    await this.restore();
+  }
+
+  // Sets the unspent rules, other than the one being armed, in a runtime that lost them.
+  private async restore(except?: string): Promise<void> {
+    const live = [...this.rules.values()].filter(
+      (rule) => rule.key !== except && rule.remaining !== 0,
+    );
+    if (live.length === 0) return;
     for (const rule of live)
       await this.call(addExpression(this.owner, this.appRule(rule), REQUEST_FAULT_LEASE_MS));
     this.rearmed += 1;
