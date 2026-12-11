@@ -992,6 +992,53 @@ fn a_relaunched_check_carries_the_source_runs_inputs_without_a_kept_process() {
     }
 }
 
+// A source with no readable app record says nothing about what it typed or saw, and the relaunched app keeps its
+// data, so the opt-in relaunch withholds as after private text and passes that on.
+#[test]
+fn a_relaunch_from_a_source_without_an_app_record_counts_as_private_history() {
+    let (repo, _app, req, _artifact) = seeded_continue_check(true);
+    let mut source = RunRecord::load(&req.runs_root, "check-source").unwrap();
+    source.app_process = None;
+    source.save(&req.runs_root).unwrap();
+    let mut mock = MockRunner::new();
+    script_continue_until_decision(&mut mock, &repo);
+    script_check_inventory(&mut mock);
+    mock.expect_run("simctl install", CmdOutput::success(""));
+    mock.expect_run("ps", CmdOutput::success(LSTART));
+    mock.expect_run("ps", CmdOutput::success("S"));
+    mock.expect_run("lsof", CmdOutput::success("6001"));
+    mock.expect_run("ps", CmdOutput::success("6000"));
+    common::script_metro_bind_ready(&mut mock);
+    mock.expect_run("qaren-request-probe", CmdOutput::success(""));
+    mock.expect_run("expo-platform", CmdOutput::success(""));
+    mock.expect_run("expo-platform", CmdOutput::success(""));
+    script_check_inventory(&mut mock);
+    common::script_devmenu_defaults(&mut mock, CmdOutput::success(""));
+    common::script_ios_launch(&mut mock);
+    script_ready_recheck(&mut mock, common::IOS_NATIVE_FILES);
+    script_drift_status(&mut mock);
+    script_host_probe(&mut mock, UDID, hosts_absent());
+    mock.expect_spawn_piped("walk.js", 9000, &pass_stdout(), Some(0));
+    script_core_identity(&mut mock);
+    script_teardown(&mut mock);
+
+    let receipt = run(&mut mock, &req);
+
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    assert_eq!(mock.remaining(), 0);
+    let continuation = receipt.continuation.as_ref().unwrap();
+    assert_eq!(continuation.state, qaren::continuation::State::Relaunched);
+    assert_eq!(
+        continuation.reason,
+        Some(qaren::continuation::Reason::NoAppRecord)
+    );
+    let sent: serde_json::Value =
+        serde_json::from_str(mock.piped_stdin_text(mock.piped_stdin.len() - 1).trim()).unwrap();
+    assert_eq!(sent["payload"]["privateHistory"], serde_json::json!(true));
+    let record = RunRecord::load(&req.runs_root, &run_id()).unwrap();
+    assert!(record.app_process.as_ref().unwrap().private_history);
+}
+
 #[test]
 fn a_fresh_clone_reuses_another_clones_build_and_never_overwrites_the_store() {
     use qaren::buildplan::{self, BuildDecision, STORE_RECORD};
