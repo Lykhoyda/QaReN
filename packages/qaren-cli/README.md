@@ -1156,8 +1156,9 @@ deadline, counts its inputs as `secret`, since it cannot show none was promoted.
 The second check cannot mask other private text the source run learned, such as
 a typed literal, a secure field's value or a value an editable field showed,
 because it never saw those values. Runtime input values and the bullets iOS
-reports for a secure field do not count. When the source run learned any, or ended
-without the walk's own PASS or FAIL result, `run.json` records
+reports for a secure field do not count. When the source run learned any, ended
+without the walk's own PASS or FAIL result, or left no readable app record for
+`--relaunch-if-unproven` to read, `run.json` records
 `app_process.private_history` with no values, and the second check (continued or
 relaunched) sends no screen to Jev, withholds screenshots, video and screen text
 with the cause `continued-private`, and passes the flag on to a check continuing

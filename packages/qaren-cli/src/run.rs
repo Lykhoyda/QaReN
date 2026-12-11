@@ -548,8 +548,14 @@ fn run_inner(
         ),
     };
     resolved_inputs.declare_test_pii(&test_pii);
-    // Like its inputs, the source run's private text reaches this run however it opens the app.
-    let inherited_history = matches!(&continued_from, Some(Ok(source)) if source.private_history);
+    // Like its inputs, the source run's private text reaches this run however it opens the app. A relaunch from a
+    // source with no readable app record cannot know what that run typed or saw, and the relaunched app keeps its
+    // data, so it counts as private history.
+    let inherited_history = match &continued_from {
+        Some(Ok(source)) => source.private_history,
+        Some(Err(_)) => true,
+        None => false,
+    };
     // A run continued from this one inherits every name this run masked, its own and the ones it inherited.
     let input_record = crate::continuation::InputRecord {
         strict: names.iter().any(|name| !test_pii.contains(name))
