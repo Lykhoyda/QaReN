@@ -172,7 +172,8 @@ function appRuntime() {
   const bodies: unknown[] = [];
   const headers: unknown[] = [];
   const timeouts: unknown[] = [];
-  const clock = { now: 1_000 };
+  // now is the app's elapsed time; wall shifts the app's wall clock from it, as a device clock set back does.
+  const clock = { now: 1_000, wall: 0 };
   // How long the network takes to answer; a send whose own timeout is shorter times out instead.
   const network = { latency: 0 };
   const context = vm.createContext({
@@ -184,7 +185,8 @@ function appRuntime() {
     Error,
     String,
     JSON,
-    Date: { now: () => clock.now },
+    Date: { now: () => clock.now + clock.wall },
+    performance: { now: () => clock.now },
     __sent: sent,
     __bodies: bodies,
     __headers: headers,
@@ -768,6 +770,41 @@ test('a held XMLHttpRequest times out at the deadline set when the app sent it, 
   assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
 });
 
+test('a held XMLHttpRequest without a timeout is held the full delay, after a slow body copy', async () => {
+  const app = appRuntime();
+  arm(app, rule('a:1', { scope: 'next', match: '/save', action: { kind: 'delay', ms: 60 } }));
+  heldWithSlowCopy(app, 0, 100, () => {});
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [
+    { method: 'POST', url: 'https://api.example/save' },
+  ]);
+});
+
+test('a held XMLHttpRequest whose time ran out is never sent, though the device clock was set back', async () => {
+  const late = appRuntime();
+  arm(late, rule('a:1', { scope: 'next', match: '/save', action: { kind: 'delay', ms: 20 } }));
+  const lateEvents = heldWithTimeout(late, 500);
+  late.clock.now += 600;
+  late.clock.wall -= 10_000;
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.deepEqual(lateEvents, ['timeout']);
+  assert.deepEqual(JSON.parse(JSON.stringify(late.sent)), []);
+});
+
+test('a held XMLHttpRequest released after its time ran out is never sent, though the device clock was set back', async () => {
+  const app = appRuntime();
+  arm(app, rule('a:1', { scope: 'next', match: '/save', action: { kind: 'delay', ms: 5_000 } }));
+  const events = heldWithTimeout(app, 100);
+  app.clock.now += 150;
+  app.clock.wall -= 1_000;
+  assert.equal((app.read(finishExpression('run-1')) as { state: string }).state, 'ok');
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.deepEqual(events, ['timeout']);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+});
+
 test('a held XMLHttpRequest sent without a timeout goes out without one, though the app set one while it was held', async () => {
   const app = appRuntime();
   arm(app, rule('a:1', { scope: 'next', match: '/save', action: { kind: 'delay', ms: 30 } }));
@@ -1056,6 +1093,36 @@ test('a shaped fetch reads its method and signal once, as the app’s fetch does
   assert.deepEqual(app.read('reads'), { method: 1, signal: 1 });
   assert.equal(await once('https://api.example/home'), 'TypeError: Network request failed');
   assert.deepEqual(app.read('reads'), { method: 1, signal: 1 });
+  assert.deepEqual(counts(app), [
+    { key: 'a:1', matched: 1, remaining: 0 },
+    { key: 'a:2', matched: 1, remaining: 0 },
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
+});
+
+test('a shaped fetch reads the app’s options as their own getters expect', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', { scope: 'next', match: '/save', action: { kind: 'status', status: 503 } }),
+    rule('a:2', { scope: 'next', match: '/home', action: { kind: 'network-error' } }),
+  );
+  // A RequestInit class whose body getter reads a private field works only on its own instance.
+  const outcome = (url: string) =>
+    app.run(
+      `(function () {
+        class Init {
+          #body = 'write';
+          method = 'POST';
+          get body() { return this.#body; }
+        }
+        return fetch(${JSON.stringify(url)}, new Init()).then(
+          function (response) { return 'status ' + response.status; },
+          function (error) { return error.name + ': ' + error.message; });
+      })()`,
+    ) as Promise<string>;
+  assert.equal(await outcome('https://api.example/save'), 'status 503');
+  assert.equal(await outcome('https://api.example/home'), 'TypeError: Network request failed');
   assert.deepEqual(counts(app), [
     { key: 'a:1', matched: 1, remaining: 0 },
     { key: 'a:2', matched: 1, remaining: 0 },

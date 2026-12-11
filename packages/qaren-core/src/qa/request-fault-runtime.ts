@@ -126,13 +126,24 @@ const INSTALL = `function (owner) {
     return options;
   }
   // The options a shaped failure makes its Request from. The app's fetch reads each option once: the method and
-  // signal are the ones the match read, and the Request reads every other option itself, only those it uses.
+  // signal are the ones the match read, and every other option is read from the app's own options, as their
+  // own getters expect, only when the Request reads it.
   function requestOptions(init, method, signal) {
     if (!init || typeof init !== 'object') return init;
-    var options = Object.create(init);
-    Object.defineProperty(options, 'method', { value: method, enumerable: true });
-    Object.defineProperty(options, 'signal', { value: signal, enumerable: true });
+    var options = { method: method, signal: signal };
+    for (var i = 0; i < INIT_FIELDS.length; i++) {
+      if (INIT_FIELDS[i] !== 'method' && INIT_FIELDS[i] !== 'signal') forward(options, init, INIT_FIELDS[i]);
+    }
     return options;
+  }
+  function forward(options, init, field) {
+    Object.defineProperty(options, field, { enumerable: true, get: function () { return init[field]; } });
+  }
+  // Elapsed time for a held request's timeout: the wall clock can be set back while a request waits, and a
+  // deadline measured on it could then send a request whose time ran out.
+  function elapsedNow() {
+    var P = G.performance;
+    return P && typeof P.now === 'function' ? P.now() : Date.now();
   }
   // A held Request is made at the call from the Request and the options, as fetch makes it, so it carries
   // the headers and method of that moment, and takes the Request's body only when the options give none,
@@ -295,7 +306,7 @@ const INSTALL = `function (owner) {
         // inside its own send: a request whose timeout ends first times out unsent, and one sent after the hold
         // gets only the time left. Read here, before the body copy below can run app code.
         var limit = Number(xhr.timeout) > 0 ? Number(xhr.timeout) : 0;
-        var since = Date.now();
+        var since = elapsedNow();
         // Only this request's own completion hooks can end it at its deadline without sending it; a request
         // with a timeout and without them is not held.
         if (limit && !canEnd(xhr, false)) { unspend(rule); return through(xhr, send, args); }
@@ -330,7 +341,7 @@ const INSTALL = `function (owner) {
         // deadline: the request then times out here and is never sent.
         var go = function () {
           if (!end()) return;
-          var left = limit - (Date.now() - since);
+          var left = limit - (elapsedNow() - since);
           if (limit && left <= 0) return timeOut();
           xhr._sent = false;
           // React Native reads the timeout again at its own send, so it gets the one read at the app's send,
@@ -344,8 +355,9 @@ const INSTALL = `function (owner) {
         };
         var entry = { release: go };
         S.pending.push(entry);
-        // Both run from the app's send, so time the body copy took counts against each.
-        var spent = Date.now() - since;
+        // A timed request's hold runs from the app's send, so time the body copy took counts against it; a
+        // request without a timeout is held the full delay, as before.
+        var spent = limit ? elapsedNow() - since : 0;
         timer = limit && limit <= action.ms ? setTimeout(expire, Math.max(0, limit - spent)) : setTimeout(go, Math.max(0, action.ms - spent));
         return;
       }
