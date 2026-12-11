@@ -7,6 +7,7 @@ import {
   chmodSync,
   copyFileSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -15,12 +16,146 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { cropPng } from '../../../dist/qa/tap-pixels.js';
 import { createRunHelper, createTextReader, type RunHelper } from '../../../dist/qa/text-reader.js';
 
 const path = join(import.meta.dirname, '..', '..', '..', 'native', 'darwin-text-reader');
 const skipWithoutDarwin = process.platform !== 'darwin' && 'Darwin helper admission requires macOS';
 const crop = { width: 1, height: 1, rgb: new Uint8Array(3) };
 const ok = { status: 'ok', stdout: '' } as const;
+const r1 = new URL('../../fixtures/drawn-text/', import.meta.url);
+const r1Expected = /^Add your policy n(?:…|\.{3})$/u;
+
+interface R1Response {
+  version: 1;
+  revision: number;
+  lines: [{ text: string; confidence: number; box: [number, number, number, number] }];
+}
+
+// R1.1 uses the exact response of the packaged helper on the public Test App crop.
+test(
+  'admits the captured ellipsis line without moving its measured right edge',
+  { skip: skipWithoutDarwin },
+  async () => {
+    const stdout = readFileSync(new URL('r1-ellipsis.reader.json', r1), 'utf8');
+    const response: R1Response = JSON.parse(stdout);
+    const [captured] = response.lines;
+    const [left, top, width, height] = captured.box;
+    const lines = await readResponse(stdout);
+    assert.ok(Array.isArray(lines) && lines.length === 1, 'Expected one admitted line');
+    const [line] = lines;
+    assert.ok(
+      r1Expected.test(line.text) && line.text === captured.text,
+      'Expected the captured ellipsis line unchanged',
+    );
+    assert.equal(line.confidence, captured.confidence);
+    assert.deepEqual(line.box, { x: 0, y: top, width: left + width, height });
+  },
+);
+
+test(
+  'admits only the measured left-edge tolerance and keeps the remaining box guards',
+  { skip: skipWithoutDarwin },
+  async () => {
+    const response: R1Response = JSON.parse(
+      readFileSync(new URL('r1-ellipsis.reader.json', r1), 'utf8'),
+    );
+    const {
+      box: [, top, width, height],
+    } = response.lines[0];
+    const readBox = (box: R1Response['lines'][0]['box']) => {
+      response.lines[0].box = box;
+      return readResponse(JSON.stringify(response));
+    };
+    for (const [left, expectedWidth] of [
+      [-1e-9, width - 1e-9],
+      [0, width],
+    ] as const) {
+      const lines = await readBox([left, top, width, height]);
+      assert.ok(Array.isArray(lines) && lines.length === 1, 'Expected one admitted line');
+      assert.deepEqual(lines[0].box, { x: 0, y: top, width: expectedWidth, height });
+    }
+    assert.equal(await readBox([-1e-9 - Number.EPSILON, top, width, height]), 'failed');
+    assert.equal(await readBox([-1e-9, top, 1e-9, height]), 'failed');
+    assert.equal(await readBox([0, -1e-9, width, height]), 'failed');
+  },
+);
+
+// R1.6 covers both a cold executable and a warmed production adapter on the real crop.
+test(
+  'the packaged helper reads the public crop on a cold launch',
+  { skip: skipWithoutDarwin, timeout: 180_000 },
+  async (t) => {
+    const { width, height, rgb } = r1Crop();
+    const response = await new Promise<R1Response>((resolve, reject) => {
+      const child = childProcess.execFile(
+        path,
+        [String(width), String(height)],
+        {
+          signal: t.signal,
+          killSignal: 'SIGKILL',
+          timeout: 180_000,
+          maxBuffer: 64 * 1024,
+        },
+        (error, stdout) => {
+          if (error) return reject(new Error('The packaged reader did not exit successfully'));
+          try {
+            resolve(JSON.parse(stdout));
+          } catch {
+            reject(new Error('The packaged reader returned an invalid envelope'));
+          }
+        },
+      );
+      child.stdin?.on('error', () =>
+        reject(new Error('The packaged reader did not accept the crop')),
+      );
+      child.stdin?.end(rgb);
+    });
+    assert.equal(response.version, 1);
+    assertConfidentR1Line(response.lines);
+  },
+);
+
+test(
+  'the warmed production reader admits the same public crop within its read budget',
+  { skip: skipWithoutDarwin },
+  async () => {
+    const reader = createTextReader({ path });
+    await usingReader(reader, async () => {
+      assert.equal(await reader.ready(60_000), true);
+      const lines = await reader.read(r1Crop());
+      assert.ok(
+        Array.isArray(lines),
+        'Expected the default reader to finish inside its read budget',
+      );
+      assertConfidentR1Line(lines);
+    });
+  },
+);
+
+function r1Crop() {
+  const image = cropPng(
+    readFileSync(new URL('r1-ellipsis.png', r1)),
+    {
+      x: 0,
+      y: 0,
+      width: 480,
+      height: 72,
+    },
+    1,
+  );
+  assert.ok(
+    image && image.imageWidth === 480 && image.imageHeight === 72,
+    'Expected the unchanged Test App crop',
+  );
+  return image;
+}
+
+function assertConfidentR1Line(lines: readonly { text: string; confidence: number }[]) {
+  assert.equal(lines.length, 1);
+  assert.ok(r1Expected.test(lines[0].text), 'Expected the visible ellipsis line');
+  assert.ok(lines[0].confidence >= 0.5, 'Expected a confident line');
+}
 
 // R1.2: a valid crop reaches the helper, but repeated timeouts remove it from service.
 test(
@@ -265,12 +400,20 @@ async function assertNoBytes(started: ReturnType<typeof observeProcesses>) {
   assert.equal(stdin.bytesWritten, 0);
 }
 
-async function usingReader(
+async function readResponse(stdout: string) {
+  const reader = createTextReader({ path, run: async () => ({ status: 'ok', stdout }) });
+  return usingReader(reader, async () => {
+    assert.equal(await reader.ready(60_000), true);
+    return reader.read(crop);
+  });
+}
+
+async function usingReader<T>(
   reader: ReturnType<typeof createTextReader>,
-  check: () => Promise<void>,
+  check: () => Promise<T>,
 ) {
   try {
-    await check();
+    return await check();
   } finally {
     reader.stop();
   }

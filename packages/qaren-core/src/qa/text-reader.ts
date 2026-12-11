@@ -287,17 +287,28 @@ function parseLines(stdout: string): ReadLine[] | undefined {
       return undefined;
     const [x, y, width, height]: unknown[] = line.box;
     if (
-      !normalized(x) ||
+      (!normalized(x) && !(typeof x === 'number' && x >= -1e-9 && x < 0)) ||
       !normalized(y) ||
       !normalized(width) ||
       !normalized(height) ||
       width === 0 ||
-      height === 0 ||
-      x + width > 1 + Number.EPSILON ||
+      height === 0
+    )
+      return undefined;
+    // Vision can report subpixel round-off at the left boundary. Keep the measured right edge.
+    const left = x < 0 ? 0 : x;
+    const admittedWidth = x < 0 ? x + width : width;
+    if (
+      admittedWidth <= 0 ||
+      left + admittedWidth > 1 + Number.EPSILON ||
       y + height > 1 + Number.EPSILON
     )
       return undefined;
-    lines.push({ text: line.text, confidence: line.confidence, box: { x, y, width, height } });
+    lines.push({
+      text: line.text,
+      confidence: line.confidence,
+      box: { x: left, y, width: admittedWidth, height },
+    });
   }
   return lines;
 }
