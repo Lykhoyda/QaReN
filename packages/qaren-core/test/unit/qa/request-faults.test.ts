@@ -220,12 +220,15 @@ function appRuntime() {
       else if (this.onload) this.onload();
     };
     function Response(body, init) { this.body = body; this.status = (init && init.status) || 200; this.ok = this.status < 300; }
+    var AppResponse = Response;
+    function FormData() { this._parts = []; }
+    FormData.prototype.append = function (key, value) { this._parts.push([key, value]); };
     function fetch(input, init) {
       return new Promise(function (resolve, reject) {
         var signal = init && init.signal;
         if (signal && signal.aborted) return reject(new Error('Aborted'));
         var xhr = new XMLHttpRequest();
-        xhr.onload = function () { resolve(new Response(xhr.responseText, { status: xhr.status })); };
+        xhr.onload = function () { resolve(new AppResponse(xhr.responseText, { status: xhr.status })); };
         xhr.onerror = function () { reject(new TypeError('Network request failed')); };
         xhr.open((init && init.method) || 'GET', typeof input === 'string' ? input : input.url);
         xhr.send(init && init.body);
@@ -233,6 +236,7 @@ function appRuntime() {
     }
     globalThis.XMLHttpRequest = XMLHttpRequest;
     globalThis.Response = Response;
+    globalThis.FormData = FormData;
     globalThis.fetch = fetch;
     globalThis.__originalFetch = fetch;
     globalThis.__originalSend = XMLHttpRequest.prototype.send;
@@ -587,6 +591,71 @@ test('a held XMLHttpRequest sends the bytes it was given, even when the app chan
   assert.deepEqual(Array.from(app.bodies[0] as Uint8Array), [1, 2, 3]);
 });
 
+test('a held upload keeps each file part as given, through fetch and XMLHttpRequest', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', { scope: 'next', count: 2, match: '/upload', action: { kind: 'delay', ms: 20 } }),
+  );
+  app.run(
+    `(function () {
+      function upload() {
+        var file = { uri: 'file:///photo-a.jpg', name: 'photo-a.jpg', type: 'image/jpeg' };
+        var form = new FormData();
+        form.append('photo', file);
+        return { file: file, form: form };
+      }
+      var first = upload();
+      fetch('https://api.example/upload', { method: 'POST', body: first.form });
+      var second = upload();
+      var xhr = new XMLHttpRequest();
+      xhr.open('POST', 'https://api.example/upload');
+      xhr.send(second.form);
+      [first.file, second.file].forEach(function (file) {
+        file.uri = 'file:///photo-b.jpg';
+        file.name = 'photo-b.jpg';
+        file.type = 'image/png';
+      });
+    })()`,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(app.bodies.length, 2);
+  for (const body of app.bodies)
+    assert.deepEqual(JSON.parse(JSON.stringify((body as { _parts: unknown[] })._parts)), [
+      ['photo', { uri: 'file:///photo-a.jpg', name: 'photo-a.jpg', type: 'image/jpeg' }],
+    ]);
+});
+
+test('a held fetch reads each option once, so the request it matched is the request it sends', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', {
+      scope: 'next',
+      method: 'DELETE',
+      match: '/item',
+      action: { kind: 'delay', ms: 20 },
+    }),
+  );
+  const reads = app.run(
+    `(function () {
+      var reads = { count: 0 };
+      var init = {};
+      Object.defineProperty(init, 'method', {
+        enumerable: true,
+        get: function () { reads.count++; return reads.count === 1 ? 'DELETE' : 'GET'; },
+      });
+      globalThis.__held = fetch('https://api.example/item', init);
+      return reads;
+    })()`,
+  ) as { count: number };
+  assert.equal((await (app.run('globalThis.__held') as Promise<{ status: number }>)).status, 200);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [
+    { method: 'DELETE', url: 'https://api.example/item' },
+  ]);
+  assert.equal(reads.count, 1);
+});
+
 test('a shaped fetch leaves no listener on a signal the app keeps reusing', async () => {
   const app = appRuntime();
   arm(
@@ -872,7 +941,7 @@ test('an arm after a restart passes only once the app took the earlier rules bac
   const { ticks, timers } = manualTimers();
   const session = new RequestFaultSession(
     (e) =>
-      refuseAdds && e.includes('S.add(')
+      refuseAdds && (e.includes('S.add(') || e.includes('S.restore('))
         ? Promise.resolve({ error: 'timed out' })
         : app.evaluate(e),
     'run-1',
@@ -913,6 +982,63 @@ test('a restart sets overlapping rules back in the order the app applied them, a
     }
     assert.equal((await app.fetch('https://api.example/x')).status, 500, restoredBy);
   }
+});
+
+test('a renewal that retries a restore first checks the app can still fail requests', async () => {
+  let app = appRuntime();
+  const { ticks, timers } = manualTimers();
+  const session = new RequestFaultSession((e) => app.evaluate(e), 'run-1', timers);
+  await session.arm('qa:3', 3, { ...failNext, method: undefined, scope: 'every' });
+  app = appRuntime();
+  app.run('globalThis.Response = undefined');
+  for (let i = 0; i < 2; i++) {
+    ticks[0]();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  assert.equal((await app.fetch('https://api.example/save', { method: 'POST' })).status, 200);
+  assert.deepEqual(app.read('globalThis.__QAREN_REQUEST_FAULTS__.rules'), []);
+});
+
+test('a retried restore keeps the counts the app still holds, so a request it already shaped is not shaped again', async () => {
+  let app = appRuntime();
+  let mode: 'pass' | 'unacknowledged' | 'interleave' = 'pass';
+  const statuses: number[] = [];
+  const { ticks, timers } = manualTimers();
+  const session = new RequestFaultSession(
+    async (e) => {
+      const restoring = e.includes('S.add(') || e.includes('S.restore(');
+      if (restoring && mode === 'unacknowledged') {
+        mode = 'pass';
+        await app.evaluate(e);
+        return { error: 'timed out' };
+      }
+      if (restoring && mode === 'interleave') {
+        mode = 'pass';
+        statuses.push((await app.fetch('https://api.example/a')).status);
+      }
+      return app.evaluate(e);
+    },
+    'run-1',
+    timers,
+  );
+  await session.arm('qa:3', 3, { ...failNext, method: undefined, match: '/a', count: 2 });
+  await session.arm('qa:4', 4, { ...failNext, method: undefined, match: '/b', scope: 'every' });
+  ticks[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  app = appRuntime();
+  mode = 'unacknowledged';
+  await assert.rejects(
+    session.arm('qa:5', 5, { ...failNext, method: undefined, match: '/c' }),
+    RequestFaultUnavailable,
+  );
+  statuses.push((await app.fetch('https://api.example/a')).status);
+  mode = 'interleave';
+  ticks[0]();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(mode, 'pass');
+  statuses.push((await app.fetch('https://api.example/a')).status);
+  assert.deepEqual(statuses, [503, 503, 200]);
+  assert.equal((await app.fetch('https://api.example/b')).status, 503);
 });
 
 test('a spent rule is not set again after a restart, and the end reports the restart', async () => {

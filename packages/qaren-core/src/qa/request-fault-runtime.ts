@@ -69,13 +69,20 @@ const INSTALL = `function (owner) {
       return new body.constructor(bytes);
     }
     if (G.URLSearchParams && body instanceof G.URLSearchParams) return new G.URLSearchParams(body.toString());
-    // React Native's FormData keeps its entries in _parts.
+    // React Native's FormData keeps its entries in _parts; a file entry is a plain { uri, name, type } object.
     if (G.FormData && body instanceof G.FormData && Array.isArray(body._parts)) {
       var form = new G.FormData();
-      for (var i = 0; i < body._parts.length; i++) form.append(body._parts[i][0], body._parts[i][1]);
+      for (var i = 0; i < body._parts.length; i++) form.append(body._parts[i][0], copyPart(body._parts[i][1]));
       return form;
     }
     return body;
+  }
+  function copyPart(value) {
+    if (!value || typeof value !== 'object' || (G.Blob && value instanceof G.Blob)) return value;
+    var part = {};
+    for (var k in value) part[k] = value[k];
+    if (part.headers && typeof part.headers === 'object') part.headers = copyHeaders(part.headers);
+    return part;
   }
   function copyHeaders(headers) {
     if (!headers || typeof headers !== 'object') return headers;
@@ -89,12 +96,13 @@ const INSTALL = `function (owner) {
     for (var k in headers) out[k] = headers[k];
     return out;
   }
+  // Reads each option once: the copy is what the hold matches, listens to and sends.
   function snapshot(input, init) {
     var options = init;
     if (init && typeof init === 'object') {
       options = {};
-      for (var k in init) options[k] = init[k];
-      // Read by name as well: an options object may carry them as getters or other non-enumerable fields.
+      for (var k in init) if (INIT_FIELDS.indexOf(k) < 0) options[k] = init[k];
+      // By name: an options object may carry them as getters or other non-enumerable fields.
       for (var i = 0; i < INIT_FIELDS.length; i++) {
         var value = init[INIT_FIELDS[i]];
         if (value !== undefined) options[INIT_FIELDS[i]] = value;
@@ -131,20 +139,27 @@ const INSTALL = `function (owner) {
       var self = this;
       var args = arguments;
       if (S.depth > 0) return inner.apply(self, args);
+      if (!(Date.now() < S.leaseUntil)) return through(self, inner, args);
+      // While rules hold, the request is read once into a copy, and that copy is matched and sent, so an
+      // options getter cannot answer one way to the match and another to the app's fetch.
+      var held;
+      try { held = snapshot(input, init); } catch (e) { return through(self, inner, args); }
+      var request = held[0];
+      var options = held[1];
       var url = '';
       var method = 'GET';
       var signal = null;
       try {
-        url = typeof input === 'string' ? input : (input && input.url) || String(input);
-        method = (init && init.method) || (input && typeof input === 'object' && input.method) || 'GET';
-        signal = (init && init.signal) || (input && typeof input === 'object' && input.signal) || null;
+        var target = request && typeof request === 'object' ? request : null;
+        url = typeof request === 'string' ? request : (target && target.url) || String(request);
+        method = (options && options.method) || (target && target.method) || 'GET';
+        signal = (options && options.signal) || (target && target.signal) || null;
       } catch (e) {}
       if (signal && (typeof signal.addEventListener !== 'function' || typeof signal.removeEventListener !== 'function')) signal = null;
       // An aborted request ends as the app's own fetch ends it, not as a shaped failure.
-      if (signal && signal.aborted) return through(self, inner, args);
+      if (signal && signal.aborted) return through(self, inner, held);
       var action = pick(String(method).toUpperCase(), String(url));
-      if (!action) return through(self, inner, args);
-      var held = action.kind === 'delay' ? snapshot(input, init) : args;
+      if (!action) return through(self, inner, held);
       return new Promise(function (resolve, reject) {
         var timer;
         var gone = false;
@@ -262,17 +277,42 @@ const INSTALL = `function (owner) {
   }
   wrapFetch();
   wrapXhr();
+  function appRule(rule) {
+    return { key: rule.key, scope: rule.scope, method: rule.method || null, match: rule.match,
+      action: rule.action, matched: rule.matched, remaining: rule.remaining };
+  }
   S.add = function (who, rule, leaseMs) {
     if (who !== S.owner) return { state: 'foreign' };
     var kept = [];
     for (var i = 0; i < S.rules.length; i++) {
       if (S.rules[i].key !== rule.key) kept.push(S.rules[i]);
     }
-    kept.push({ key: rule.key, scope: rule.scope, method: rule.method || null, match: rule.match,
-      action: rule.action, matched: rule.matched, remaining: rule.remaining });
+    kept.push(appRule(rule));
     S.rules = kept;
     S.leaseUntil = Date.now() + leaseMs;
     return { state: 'ok', counts: counts() };
+  };
+  // Sets the given rules in the given order in one step, so no request sees them half restored. A rule the
+  // app still holds keeps its live counts; only a missing one takes the session's. The app's other rules are
+  // spent and follow.
+  S.restore = function (who, rules, leaseMs) {
+    if (who !== S.owner) return { state: 'foreign' };
+    var held = {};
+    for (var i = 0; i < S.rules.length; i++) held[S.rules[i].key] = S.rules[i];
+    var listed = {};
+    var next = [];
+    var added = 0;
+    for (var j = 0; j < rules.length; j++) {
+      listed[rules[j].key] = true;
+      if (held.hasOwnProperty(rules[j].key)) next.push(held[rules[j].key]);
+      else { next.push(appRule(rules[j])); added++; }
+    }
+    for (var k = 0; k < S.rules.length; k++) {
+      if (!listed[S.rules[k].key]) next.push(S.rules[k]);
+    }
+    S.rules = next;
+    S.leaseUntil = Date.now() + leaseMs;
+    return { state: 'ok', added: added, counts: counts() };
   };
   S.renew = function (who, leaseMs) {
     if (who !== S.owner) return { state: 'foreign' };
@@ -313,6 +353,10 @@ export function installExpression(owner: string): string {
 
 export function addExpression(owner: string, rule: unknown, leaseMs: number): string {
   return `(function () { var S = globalThis.${REQUEST_FAULT_GLOBAL}; return S && S.add ? S.add(${literal(owner)}, ${literal(rule)}, ${leaseMs}) : { state: 'missing' }; })()`;
+}
+
+export function restoreExpression(owner: string, rules: unknown[], leaseMs: number): string {
+  return `(function () { var S = globalThis.${REQUEST_FAULT_GLOBAL}; return S && S.restore ? S.restore(${literal(owner)}, ${literal(rules)}, ${leaseMs}) : { state: 'missing' }; })()`;
 }
 
 export function renewExpression(owner: string, leaseMs: number): string {
