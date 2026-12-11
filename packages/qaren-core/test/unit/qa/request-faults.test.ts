@@ -1517,6 +1517,62 @@ test('a final answer without an unspent next rule stops the walk instead of keep
     cleanup: 'cleared',
   });
   assert.ok(countUnknown(3)(session.stopped));
+  assertDropped(session.stopped);
+});
+
+// This run's hook answered without the rule: the count is gone, but nothing showed the app restarted.
+function assertDropped(lost: Error | undefined) {
+  assert.match(lost?.message ?? '', /^the app answered a count read without the rule, so /);
+  assert.doesNotMatch(lost?.message ?? '', /restarted/);
+}
+
+test('a renewal answered without an unspent next rule stops the walk without claiming a restart', async () => {
+  const app = appRuntime();
+  const { ticks, timers } = manualTimers();
+  const session = new RequestFaultSession((e) => app.evaluate(e), 'run-1', timers);
+  await session.arm('qa:3', 3, { ...failNext, method: undefined, match: '/a' });
+  app.run(
+    'var S = globalThis.__QAREN_REQUEST_FAULTS__; S.rules = S.rules.filter(function (r) { return r.key !== "qa:3"; })',
+  );
+  ticks[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.ok(countUnknown(3)(session.stopped));
+  assertDropped(session.stopped);
+  assert.equal(session.stoppedBy, undefined);
+  await session.settle();
+  assert.equal(session.stoppedBy, 'walk');
+});
+
+test('a restore answered without an unspent next rule stops the walk without claiming a restart', async () => {
+  const app = appRuntime();
+  let refuseRestore = false;
+  const { ticks, timers } = manualTimers();
+  const session = new RequestFaultSession(
+    async (e) =>
+      refuseRestore && e.includes('S.restore(') ? { error: 'timed out' } : app.evaluate(e),
+    'run-1',
+    timers,
+  );
+  await session.arm('qa:3', 3, { ...failNext, method: undefined, match: '/a', count: 2 });
+  await session.arm('qa:4', 4, { ...failNext, method: undefined, match: '/b', scope: 'every' });
+  // The every rule goes missing and its restore is not acknowledged, so the next arm restores again; by
+  // then this run's hook has also stopped holding the next rule.
+  app.run(
+    'var S = globalThis.__QAREN_REQUEST_FAULTS__; S.rules = S.rules.filter(function (r) { return r.key !== "qa:4"; })',
+  );
+  refuseRestore = true;
+  ticks[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(session.stopped, undefined);
+  refuseRestore = false;
+  app.run(
+    'var S = globalThis.__QAREN_REQUEST_FAULTS__; S.rules = S.rules.filter(function (r) { return r.key !== "qa:3"; })',
+  );
+  await assert.rejects(
+    session.arm('qa:5', 5, { ...failNext, method: undefined, match: '/c' }),
+    countUnknown(3),
+  );
+  assertDropped(session.stopped);
 });
 
 test('a restarted runtime that then refuses the new rule still stops the walk for the lost next rule', async () => {

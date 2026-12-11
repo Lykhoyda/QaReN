@@ -210,9 +210,9 @@ export class RequestFaultUnavailable extends Error {
   readonly code: string = 'REQUEST_FAULT_UNAVAILABLE';
 }
 
-// The app's JavaScript restarted while a "next" rule was unspent, so how many requests it still shapes is
-// unknown: a request may have used it between the last count read and the restart. The walk stops instead of
-// setting the rule again from a count that may be stale.
+// The app lost a "next" rule while it was unspent (its JavaScript restarted, it stopped holding the rule, or it
+// gave no trustworthy final answer), so how many requests the rule still shapes is unknown: a request may have
+// used it after the last count read. The walk stops instead of setting the rule again from a stale count.
 export class RequestFaultCountUnknown extends RequestFaultUnavailable {
   override readonly code: string = 'REQUEST_FAULT_COUNT_UNKNOWN';
 }
@@ -227,6 +227,12 @@ export function refuseOnUnknownCount(
   if (!lost || payload.verdict === 'REFUSED') return payload;
   return { ...payload, verdict: 'REFUSED', code: lost.code, message: lost.message, lease };
 }
+
+const LOSS = {
+  restarted: "the app's JavaScript restarted during the walk",
+  dropped: 'the app answered a count read without the rule',
+  unanswered: "the app gave no answer to the walk's final read of its counts",
+} as const;
 
 export class RequestFaultSession {
   private readonly rules = new Map<string, Armed>();
@@ -331,7 +337,7 @@ export class RequestFaultSession {
         if (
           this.lose(
             live.filter((rule) => !held.has(rule.key)),
-            'restarted',
+            'dropped',
           )
         )
           this.lostBy ??= 'end';
@@ -409,7 +415,7 @@ export class RequestFaultSession {
       this.merge(reply.counts);
       const held = new Set((reply.counts ?? []).map((count) => count.key));
       const gone = live.filter((rule) => !held.has(rule.key));
-      if (this.lose(gone, 'restarted')) return;
+      if (this.lose(gone, 'dropped')) return;
       if (this.restorePending || gone.length > 0) await this.restore();
       return;
     }
@@ -420,15 +426,15 @@ export class RequestFaultSession {
   }
 
   // Records the given unspent rules' totals as unknown. A lost "next" rule also stops the walk; an "every"
-  // rule goes on shaping and only its total is left out. True once a "next" rule was lost.
-  private lose(gone: readonly Armed[], cause: 'restarted' | 'unanswered'): boolean {
+  // rule goes on shaping and only its total is left out. True once a "next" rule was lost. restarted: the app
+  // reported a new runtime or no hook of this run. dropped: this run's hook answered without the rule, which
+  // shows the count is gone but not why. unanswered: the final read got no answer it could trust.
+  private lose(gone: readonly Armed[], cause: 'restarted' | 'dropped' | 'unanswered'): boolean {
     for (const rule of gone) this.uncertain.add(rule.key);
     const finite = gone.filter((one) => one.remaining !== null);
     if (finite.length > 0)
       this.countLost ??= new RequestFaultCountUnknown(
-        cause === 'restarted'
-          ? `the app's JavaScript restarted during the walk, so how many requests the rule at line ${finite[0].line} shaped is unknown`
-          : `the app gave no answer to the walk's final read of its counts, so how many requests the rule at line ${finite[0].line} shaped is unknown`,
+        `${LOSS[cause]}, so how many requests the rule at line ${finite[0].line} shaped is unknown`,
       );
     return this.countLost !== undefined;
   }
@@ -464,7 +470,7 @@ export class RequestFaultSession {
     if (reply.state === 'lost') {
       this.lose(
         live.filter((rule) => rule.key === reply.key),
-        'restarted',
+        'dropped',
       );
       return;
     }

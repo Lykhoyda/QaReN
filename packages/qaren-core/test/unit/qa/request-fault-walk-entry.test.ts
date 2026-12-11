@@ -101,7 +101,9 @@ for (const [end, exit, cleanup] of [
       result.message,
       end === 'unanswered' || end === 'answer-lost'
         ? /^the app gave no answer to the walk's final read of its counts, so how many requests the rule at line 1 shaped is unknown$/
-        : /^the app's JavaScript restarted during the walk, so how many requests the rule at line 1 shaped is unknown$/,
+        : end === 'incomplete'
+          ? /^the app answered a count read without the rule, so how many requests the rule at line 1 shaped is unknown$/
+          : /^the app's JavaScript restarted during the walk, so how many requests the rule at line 1 shaped is unknown$/,
     );
     // No read during the walk saw the loss; the core log names the final read.
     assert.match(child.stderr, /request faults: the final read found a next rule's count unknown/);
