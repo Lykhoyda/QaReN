@@ -2,12 +2,12 @@
 // Decision seam for the release trust-root transaction (.github/workflows/release.yml).
 //
 // release.yml binds finalized head H to producer candidate P by allowing only the trust-root delta.
-// Retained producer digests are the authority; public assets never redefine what gets published.
+// Retained producer digests are the authority; existing release assets never redefine the candidate.
 //
 // Stages:
 //   prepared  H is self-consistent and matches the producer handoff (offline).
 //   publish   additionally decides against the release state for vV:
-//             publish | replace-draft | already-public, or refuse.
+//             stage-draft | verify-draft | already-public, or refuse.
 //
 // Usage (CI):
 //   node scripts/runner-manifest-publication.mts --stage prepared|publish \
@@ -225,20 +225,25 @@ export function decideRunnerPublication(input) {
   const published = parseManifest(input.publishedManifest);
 
   if (release === null || release.isDraft) {
-    // A tag bound to another commit can never be reused for this candidate,
-    // whether the release is still to be created or a draft is rebuilt.
+    // A tag bound to another commit can never be reused for this candidate.
     if (tagSha !== null && tagSha !== candidateSha) {
       refuse(`tag v${version} already points at ${tagSha}, not the candidate ${candidateSha}`);
     }
   }
   if (release === null) {
-    return { ...prepared, action: 'publish', reason: `no release v${version} exists yet` };
+    return { ...prepared, action: 'stage-draft', reason: `no release v${version} exists yet` };
   }
   if (release.isDraft) {
+    if (release.targetCommitish !== candidateSha) {
+      refuse(
+        `draft v${version} targets ${release.targetCommitish}, not the candidate ${candidateSha}`,
+      );
+    }
+    // A maintainer can publish the draft between lookup and write. Verify without replacing it.
     return {
       ...prepared,
-      action: 'replace-draft',
-      reason: `a draft v${version} exists; it is prepublication state and is rebuilt from the retained bytes`,
+      action: 'verify-draft',
+      reason: `draft v${version} already targets ${candidateSha}`,
     };
   }
   const identity = tagSha ?? release.targetCommitish;

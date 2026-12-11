@@ -60,14 +60,14 @@ jobs:
       - name: Changeset-name validator unit test
         run: bash scripts/test/validate-changeset-names.test.sh
 
-      # Release notes for release.yml's publish job render from the plugin CHANGELOG.
+      # The release draft's notes render from the plugin CHANGELOG.
       - name: Release-notes renderer unit test
         run: bash scripts/test/release-notes-from-changelog.test.sh
 
       # Postpublication readiness of the release trust root: a checkout that
       # advertises a plugin version must already have that version's exact
-      # runner bytes public (release.yml publishes them before the Version
-      # Packages PR may merge; this step is what its merge job waits for).
+      # runner bytes public. The verified draft is published manually before
+      # the Version Packages PR may merge.
       # Offline unless the version or root manifest differs from the base.
       # The Version Packages pull request's own run starts when release.yml
       # pushes the release head, before that head's release is public. Only

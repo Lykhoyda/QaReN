@@ -17,7 +17,7 @@
 # release that is not readable as published is asked for again instead of
 # failing this check. ci.yml sets it only for the Version Packages pull
 # request, whose run starts when release.yml pushes the release head and so
-# before release.yml has published that head's release. It bounds the pauses
+# before a maintainer publishes that head's draft. It bounds the pauses
 # between lookups, not a lookup that is under way. A refusal after a spent
 # budget carries a code: RELEASE_UNPUBLISHED_AFTER_WAIT,
 # RELEASE_DRAFT_AFTER_WAIT or RELEASE_UNREADABLE_AFTER_WAIT.
@@ -82,7 +82,7 @@ if [ "$WAIT_SECONDS" -gt 0 ]; then
   UNPUBLISHED="RELEASE_UNPUBLISHED_AFTER_WAIT: "
   DRAFT="RELEASE_DRAFT_AFTER_WAIT: "
   UNREADABLE="RELEASE_UNREADABLE_AFTER_WAIT: "
-  ONCE_PUBLISHED=" (asked again for ${WAIT_SECONDS}s); next: once the Release workflow run has published v$V, re-run this job"
+  ONCE_PUBLISHED=" (asked again for ${WAIT_SECONDS}s); next: after v$V is published manually, re-run this CI job, not Release"
   CHECK_API=" (asked again for ${WAIT_SECONDS}s); next: check that the GitHub API answers and whether release v$V is public, then re-run this job"
 fi
 ANNOUNCED=false
@@ -117,7 +117,7 @@ while :; do
   fi
   if [ "$ANNOUNCED" = false ]; then
     ANNOUNCED=true
-    echo "release v$V is not readable as published yet ($STATE) — asking again for up to ${WAIT_SECONDS}s while release.yml publishes it"
+    echo "release v$V is not readable as published yet ($STATE) — asking again for up to ${WAIT_SECONDS}s while it awaits manual publication"
   fi
   if [ "$POLL_SECONDS" -gt "$REMAINING" ]; then
     sleep "$REMAINING"

@@ -3,7 +3,8 @@ name: Release
 # Changesets release automation (Version-PR pattern) extended into the release
 # trust-root transaction.
 #
-# On every push to main, changesets opens/updates the "Version Packages" PR
+# On a push to main with pending changesets, the workflow opens or updates the
+# "Version Packages" PR
 # (`corepack yarn version-packages`: changeset version -> sync-plugin-manifest
 # -> sync-versions --fix). Merging that PR is what makes the new plugin version
 # installable from the marketplace, so BEFORE it merges the version branch must
@@ -27,42 +28,23 @@ name: Release
 #   validate  -> offline source/package validation of H (H is P plus the trust
 #                root, unit, integration, cargo, version sync, trust root ==
 #                producer handoff)
-#   publish   -> draft release vV targeting H, attach the retained bytes and
-#                the manifest, read every byte back, then publish
-#   merge     -> require the PR head to still be H, tag vV -> H, main's required
-#                checks green on H (the core-tests job behind "Build & Test"
-#                asserts the public assets), then merge H with a merge commit
-#                and --match-head-commit
-#   sync      -> open (or reuse) the main -> develop sync PR and merge it with a
-#                merge commit once develop's required checks pass on it
+#   stage     -> draft release vV targeting H, attach the retained bytes and
+#                manifest, then read every byte back
 #
-# GH #292, AI-74: GitHub parks the ci.yml run of a pull request that
-# GITHUB_TOKEN opened or updated until a maintainer selects "Approve workflows
-# to run", and documents no supported way for GITHUB_TOKEN alone to produce
-# the required checks on such a head. Two writes therefore go through the
-# release App's installation token when it is configured (PREREQUISITES
-# below): the push of the release head H in `finalize` and the opening of the
-# sync pull request in `sync-develop`. Their CI then starts by itself; H's run
-# asks scripts/check-public-runner-assets.sh again until `publish` has made
-# the release public. Everything else stays on GITHUB_TOKEN, including both
-# merges, so a release starts no push-triggered workflow run on main or
-# develop.
+# Publication and both merges are manual. Publish the verified draft before
+# merging the Version Packages PR: its required CI checks the public bytes.
+# Merge that exact head with a merge commit, then open a main -> develop sync
+# PR and merge it separately with a merge commit after its checks pass.
+# Do not rerun historical Release runs: they use the original workflow and may
+# publish or merge. If checks need another run, rerun CI, not Release.
 #
-# Without the App the approval is the one manual step of a fresh release:
-# `merge` and `sync-develop` announce RELEASE_CI_APPROVAL_REQUIRED, wait a
-# bounded time and go on by themselves if the approved run turns green in that
-# time. The Version PR is never to be closed and its head never moved: the
-# open PR at that exact head is how a published
-# candidate is found again. After a refusal, re-run this workflow's failed
-# jobs — the candidate H, its retained bytes and the published release are
-# unchanged, so the same run resumes. A push to main while a published
-# candidate waits resumes that exact head (nothing is regenerated); a push
-# while an unpublished candidate waits regenerates and rebuilds it.
+# GitHub may park CI on a PR opened or updated by GITHUB_TOKEN until a
+# maintainer selects "Approve workflows to run". The optional release App
+# token lets the push of H in finalize start the Version PR's CI automatically.
 #
-# Nothing here ever arms auto-merge: an armed PR would land whatever head its
-# checks pass on. A published release is never rebuilt, clobbered or retagged;
-# if its candidate can no longer land, it stays published-but-not-advertised
-# and changed content ships as a new version.
+# An armed auto-merge could land an unprepared head. Disarm it before moving
+# the Version Packages branch. An already published candidate is checked
+# without writes; a published release is never rebuilt, replaced or retagged.
 #
 # PREREQUISITES (must be enabled in repo settings — cannot be set from this file):
 #   - Settings > Actions > General > "Allow GitHub Actions to create and approve pull requests"
@@ -70,9 +52,8 @@ name: Release
 #   - main allows merge commits only; develop allows merge commits for sync PRs
 #     and squash merges for feature PRs.
 #   - develop requires "Build & Test", "Lint & format" and "Require changeset".
-#   - Optional, for releases that need no approval click: a GitHub App owned by
-#     the repository owner with repository permissions Contents: read and write
-#     and Pull requests: read and write, installed on this repository only; its
+#   - Optional, to start Version PR CI without a workflow approval: a GitHub
+#     App with Contents: read and write, installed on this repository only; its
 #     client ID in the repository variable RELEASE_APP_CLIENT_ID and one of its
 #     private keys in the repository secret RELEASE_APP_PRIVATE_KEY.
 
@@ -160,8 +141,8 @@ jobs:
             echo "::error::could not determine whether tag v$V exists — refusing to guess" >&2
             exit 1
           fi
-          # A by-tag lookup never resolves a draft, and a draft belongs to a run
-          # that still holds its retained bytes: it is rebuilt, never resumed.
+          # A by-tag lookup may not resolve drafts. Only a public candidate
+          # can skip the retained-byte preparation below.
           if out=$(gh api "repos/{owner}/{repo}/releases/tags/v$V" 2>"$PROBE"); then
             DRAFT=$(jq -r '.draft' <<< "$out")
           elif [ "$(jq -r '.status // empty' <<< "$out" 2>/dev/null)" = "404" ]; then
@@ -173,7 +154,7 @@ jobs:
             exit 1
           fi
           if [ "$MV" = "$V" ] && [ -n "$TAG" ] && [ "$TAG" = "$HEAD" ] && [ "$DRAFT" = false ]; then
-            echo "release v$V is already published from PR #$NUMBER head $HEAD — resuming its merge"
+            echo "release v$V is already published from PR #$NUMBER head $HEAD — verifying the existing release without writes"
             {
               echo "resume=true"
               echo "pr-number=$NUMBER"
@@ -314,7 +295,7 @@ jobs:
           APP_TOKEN_MINTED: ${{ steps.app-token.outcome == 'success' && steps.app-token.outputs.token != '' }}
         run: |
           if [ "$APP_CONFIGURED" = true ] && [ "$APP_TOKEN_MINTED" != true ]; then
-            echo "::warning::RELEASE_APP_TOKEN_UNAVAILABLE: RELEASE_APP_CLIENT_ID is set but the step before this one minted no release App token. This job goes on with GITHUB_TOKEN; if it then pushes to or opens a pull request, that pull request's CI will wait for \"Approve workflows to run\". Next: check that the App is installed on this repository with Contents and Pull requests write access and that the secret RELEASE_APP_PRIVATE_KEY holds one of its private keys"
+            echo "::warning::RELEASE_APP_TOKEN_UNAVAILABLE: RELEASE_APP_CLIENT_ID is set but the step before this one minted no release App token. This job goes on with GITHUB_TOKEN; the Version Packages pull request's CI may wait for \"Approve workflows to run\". Next: check that the App is installed on this repository with Contents write access and that the secret RELEASE_APP_PRIVATE_KEY holds one of its private keys"
           fi
 
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2 — same pin as ci.yml
@@ -477,10 +458,9 @@ jobs:
       - name: Version sync check
         run: bash scripts/sync-versions.sh
 
-  # Publication runs trusted workflow code from main (github.sha) and reads the
-  # candidate's files by SHA; the release is staged as a draft targeting H,
-  # every byte is read back and compared with H's trust root, then published.
-  publish:
+  # Draft staging runs trusted workflow code from main (github.sha) and reads
+  # the candidate's files by SHA. Publication is a separate manual action.
+  stage-draft:
     needs: [version, prepare, finalize, validate]
     if: >-
       ${{ !cancelled()
@@ -494,7 +474,6 @@ jobs:
     env:
       HEAD: ${{ needs.version.outputs.resume == 'true' && needs.version.outputs.head-sha || needs.finalize.outputs.head-sha }}
       VERSION: ${{ needs.version.outputs.version }}
-      RESUME: ${{ needs.version.outputs.resume }}
       PR_NUMBER: ${{ needs.version.outputs.pr-number }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2 — same pin as ci.yml
@@ -599,14 +578,8 @@ jobs:
             --tag-sha "$TAG" \
             --published-manifest published-manifest.json
 
-      - name: Retire the stale draft (prepublication state only)
-        if: steps.decide.outputs.action == 'replace-draft'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release delete "v$VERSION" --yes
-
       - name: Stage the draft release from the retained bytes, targeting the candidate
-        if: steps.decide.outputs.action == 'publish' || steps.decide.outputs.action == 'replace-draft'
+        if: steps.decide.outputs.action == 'stage-draft'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           IOS: ${{ steps.decide.outputs.ios }}
@@ -619,9 +592,7 @@ jobs:
           gh release create "v$VERSION" --draft --target "$HEAD" --title "v$VERSION" --notes-file release-notes.md
           gh release upload "v$VERSION" "handoff/$IOS" "handoff/$ANDROID" "handoff/$QAREN_ARM64" candidate/runner-manifest.json
 
-      # Runs for every path — a freshly staged draft, an already published
-      # release on rerun, and a resumed candidate — so no release byte is ever
-      # taken on trust.
+      # Read back every candidate, including an existing draft or public release.
       - name: Read the release back and compare every byte with the candidate trust root
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -644,304 +615,24 @@ jobs:
           cmp -s readback/runner-manifest.json candidate/runner-manifest.json \
             || { echo "::error::the runner-manifest.json asset differs from the candidate" >&2; exit 1; }
 
-      - name: Publish the verified draft
-        if: steps.decide.outputs.action == 'publish' || steps.decide.outputs.action == 'replace-draft'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release edit "v$VERSION" --draft=false
-
-      - name: Confirm the public release is from the exact candidate
+      - name: Report the verified release state
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
-          DRAFT=$(gh api "repos/{owner}/{repo}/releases/tags/v$VERSION" --jq '.draft')
-          [ "$DRAFT" = false ] || { echo "::error::release v$VERSION is not published" >&2; exit 1; }
-          TAG=$(gh api "repos/{owner}/{repo}/git/ref/tags/v$VERSION" --jq '.object.sha')
-          [ "$TAG" = "$HEAD" ] || { echo "::error::tag v$VERSION points at $TAG, not the candidate $HEAD" >&2; exit 1; }
-          echo "release v$VERSION is published from $HEAD"
-          echo "- release: v$VERSION published from $HEAD (resume=$RESUME)" >> "$GITHUB_STEP_SUMMARY"
-
-  # Exact-head merge, only after main's required checks on H — whose core-tests
-  # job asserts the now-public assets — have succeeded. Never auto-merge.
-  merge:
-    needs: [version, finalize, publish]
-    if: >-
-      ${{ !cancelled()
-      && needs.version.result == 'success'
-      && needs.version.outputs.pr-number
-      && needs.publish.result == 'success' }}
-    runs-on: ubuntu-latest
-    permissions:
-      # read: the head's check runs and, for the wording of a refusal, its CI run.
-      actions: read
-      checks: read
-      contents: write
-      pull-requests: write
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      GH_REPO: ${{ github.repository }}
-      HEAD: ${{ needs.version.outputs.resume == 'true' && needs.version.outputs.head-sha || needs.finalize.outputs.head-sha }}
-      VERSION: ${{ needs.version.outputs.version }}
-      PR_NUMBER: ${{ needs.version.outputs.pr-number }}
-      PR_URL: ${{ github.server_url }}/${{ github.repository }}/pull/${{ needs.version.outputs.pr-number }}
-      # One rule for every refusal of the wait below: the published candidate
-      # is found again only through this open pull request at this exact head
-      # (the `pending` step of the version job).
-      KEEP: "Keep the Version PR open and its head unchanged: never close it, push to it or resolve a conflict on it. If it cannot land as it is, report it; changed content ships as a new version"
-    steps:
-      - name: Require the public release from the exact candidate
-        run: |
-          [ -n "$HEAD" ] || { echo "::error::no release head recorded — refusing to merge" >&2; exit 1; }
-          DRAFT=$(gh release view "v$VERSION" --json isDraft --jq '.isDraft')
-          [ "$DRAFT" = false ] || { echo "::error::release v$VERSION is not published" >&2; exit 1; }
-          TAG=$(gh api "repos/{owner}/{repo}/git/ref/tags/v$VERSION" --jq '.object.sha')
-          [ "$TAG" = "$HEAD" ] || { echo "::error::tag v$VERSION points at $TAG, not the candidate $HEAD" >&2; exit 1; }
-
-      - name: Require the pull request head to still be the candidate
-        run: |
-          PR=$(gh pr view "$PR_NUMBER" --json state,headRefOid)
-          [ "$(jq -r '.state' <<< "$PR")" = OPEN ] || { echo "::error::PR #$PR_NUMBER is not open" >&2; exit 1; }
-          CURRENT=$(jq -r '.headRefOid' <<< "$PR")
-          if [ "$CURRENT" != "$HEAD" ]; then
-            echo "::error::PR #$PR_NUMBER head moved from the published candidate $HEAD to $CURRENT — readiness is void; v$VERSION stays published-but-not-advertised until that exact head lands, and changed content needs a new version" >&2
-            exit 1
-          fi
-
-      # All of main's required checks, not only the aggregate: a merge sent
-      # while a sibling check is still running would be refused by GitHub.
-      - name: Wait for main's required checks on the candidate
-        run: |
-          WAIT_MINUTES=${READINESS_WAIT_MINUTES:-20}
-          DEADLINE=$(( $(date +%s) + WAIT_MINUTES * 60 ))
-          ANNOUNCED=false
-          while :; do
-            PENDING=""
-            ABSENT=true
-            for NAME in "Build & Test" "Lint & format" "Require changeset"; do
-              # Exactly this context, reported by GitHub Actions, on exactly this
-              # head. A list that cannot be read is asked for again.
-              RUN=$(gh api "repos/{owner}/{repo}/commits/$HEAD/check-runs?check_name=$(jq -rn --arg name "$NAME" '$name | @uri')&filter=latest" \
-                --jq '[.check_runs[] | select(.app.slug == "github-actions")] | first // empty | "\(.status) \(.conclusion) \(.html_url)"' 2>/dev/null) || RUN="unreadable"
-              [ -z "$RUN" ] || ABSENT=false
-              case "${RUN%% *}:$(cut -d' ' -f2 <<< "$RUN")" in
-                completed:success) ;;
-                completed:*)
-                  echo "::error::RELEASE_CI_FAILED: $NAME on PR #$PR_NUMBER ($HEAD) concluded $(cut -d' ' -f2 <<< "$RUN") (${RUN##* }). Next: rerun that CI run, then re-run this workflow's failed jobs. $KEEP" >&2
-                  exit 1
-                  ;;
-                *) PENDING="$PENDING; $NAME: ${RUN:-no check run}" ;;
-              esac
-            done
-            [ -n "$PENDING" ] || break
-            # Wording only, never a verdict, and only while no required check
-            # exists on the head at all: GitHub lists a run it parked for
-            # approval as completed/action_required and creates no check run
-            # for it. The listing is by commit, not by pull request, and an
-            # unreadable listing is "not known to be parked".
-            PARKED=""
-            if [ "$ABSENT" = true ]; then
-              PARKED=$(gh api "repos/{owner}/{repo}/actions/workflows/ci.yml/runs?head_sha=$HEAD&event=pull_request&per_page=1" \
-                --jq '.workflow_runs[0] // empty | select(.conclusion == "action_required") | .html_url' 2>/dev/null) || PARKED=""
-            fi
-            if [ "$(date +%s)" -ge "$DEADLINE" ]; then
-              if [ -n "$PARKED" ]; then
-                echo "::error::RELEASE_CI_APPROVAL_REQUIRED: PR #$PR_NUMBER has no required check on $HEAD after polling for $WAIT_MINUTES minutes, and a CI run on that commit waits for approval ($PARKED). Next: open $PR_URL. If it offers \"Approve workflows to run\", select it, wait until its checks are green, then re-run this workflow's failed jobs. If it offers no approval, re-run this workflow's failed jobs once and, if nothing changes, report the pull request, $HEAD and this run. A fresh release needs no approval once the release App is configured and mints its token (PREREQUISITES in release.yml). $KEEP" >&2
-              else
-                echo "::error::RELEASE_CI_PENDING: PR #$PR_NUMBER has no successful required checks on $HEAD yet (${PENDING#; }) after polling for $WAIT_MINUTES minutes. Next: open $PR_URL. If it offers \"Approve workflows to run\", select it; if its CI run is still running, wait for it; then re-run this workflow's failed jobs. If it shows no CI run at all, re-run this workflow's failed jobs once and, if nothing changes, report the pull request, $HEAD and this run. $KEEP" >&2
-              fi
-              exit 1
-            fi
-            if [ -n "$PARKED" ] && [ "$ANNOUNCED" = false ]; then
-              ANNOUNCED=true
-              echo "::notice::RELEASE_CI_APPROVAL_REQUIRED: a CI run on $HEAD waits for approval ($PARKED) — open $PR_URL and, if it offers \"Approve workflows to run\", select it. This job polls for $WAIT_MINUTES minutes in total and goes on by itself if the required checks turn green in that time"
-            fi
-            sleep "${READINESS_POLL_SECONDS:-60}"
-          done
-          echo "main's required checks succeeded on $HEAD"
-          echo "- readiness: Build & Test, Lint & format and Require changeset success on $HEAD" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Merge exactly the candidate
-        run: |
-          # A refused merge only states what is: nothing here tells a person what to do next.
-          if ! gh pr merge --merge --match-head-commit "$HEAD" "$PR_NUMBER"; then
-            echo "::error::gh pr merge did not succeed for PR #$PR_NUMBER: head $HEAD, tag v$VERSION, run ${GITHUB_RUN_ID:-unknown} — v$VERSION is published but not advertised" >&2
-            exit 1
-          fi
-          MERGED=$(gh pr view "$PR_NUMBER" --json state,mergeCommit --jq '"\(.state) \(.mergeCommit.oid // "")"')
-          case "$MERGED" in
-            "MERGED "?*) ;;
-            *) echo "::error::PR #$PR_NUMBER did not merge ($MERGED): head $HEAD, tag v$VERSION, run ${GITHUB_RUN_ID:-unknown} — v$VERSION is published but not advertised" >&2; exit 1 ;;
+          RELEASE=$(gh release view "v$VERSION" --json isDraft,targetCommitish)
+          case "$(jq -r '.isDraft' <<< "$RELEASE")" in
+            true)
+              TARGET=$(jq -r '.targetCommitish' <<< "$RELEASE")
+              [ "$TARGET" = "$HEAD" ] || { echo "::error::draft v$VERSION targets $TARGET, not the candidate $HEAD" >&2; exit 1; }
+              echo "v$VERSION is a verified draft targeting $HEAD"
+              echo "- Draft v$VERSION targets $HEAD; publish it manually before merging Version Packages PR #$PR_NUMBER." >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            false)
+              TAG=$(gh api "repos/{owner}/{repo}/git/ref/tags/v$VERSION" --jq '.object.sha')
+              [ "$TAG" = "$HEAD" ] || { echo "::error::tag v$VERSION points at $TAG, not the candidate $HEAD" >&2; exit 1; }
+              echo "v$VERSION is already public from $HEAD"
+              echo "- v$VERSION is already public from $HEAD; Version Packages PR #$PR_NUMBER still needs a manual merge." >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            *) echo "::error::could not determine whether v$VERSION is a draft" >&2; exit 1 ;;
           esac
-          echo "PR #$PR_NUMBER: $MERGED"
-          echo "- merged: PR #$PR_NUMBER head $HEAD as ${MERGED#* }" >> "$GITHUB_STEP_SUMMARY"
-
-  # Release and sync PRs always land as merge commits, so develop keeps main's
-  # history. A separate job: re-running it after a failure never re-checks the
-  # already-merged version PR.
-  sync-develop:
-    needs: [version, merge]
-    if: ${{ !cancelled() && needs.merge.result == 'success' }}
-    runs-on: ubuntu-latest
-    permissions:
-      # read: the head's check runs and, for the wording of a refusal, its CI run.
-      actions: read
-      checks: read
-      contents: write
-      pull-requests: write
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      GH_REPO: ${{ github.repository }}
-      VERSION: ${{ needs.version.outputs.version }}
-    steps:
-      # AI-74: opening the sync PR is the write that starts its CI.
-      # Minted only when the release App is configured; a failure to mint
-      # falls back to GITHUB_TOKEN instead of stopping the release.
-      - id: app-token
-        name: Mint the release App token for opening the sync PR
-        if: ${{ vars.RELEASE_APP_CLIENT_ID != '' }}
-        continue-on-error: true
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3.4.0 — SHA pin
-        with:
-          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-          permission-contents: read
-          permission-pull-requests: write
-
-      - name: Warn when the release App is configured but gave no token
-        env:
-          APP_CONFIGURED: ${{ vars.RELEASE_APP_CLIENT_ID != '' }}
-          APP_TOKEN_MINTED: ${{ steps.app-token.outcome == 'success' && steps.app-token.outputs.token != '' }}
-        run: |
-          if [ "$APP_CONFIGURED" = true ] && [ "$APP_TOKEN_MINTED" != true ]; then
-            echo "::warning::RELEASE_APP_TOKEN_UNAVAILABLE: RELEASE_APP_CLIENT_ID is set but the step before this one minted no release App token. This job goes on with GITHUB_TOKEN; if it then pushes to or opens a pull request, that pull request's CI will wait for \"Approve workflows to run\". Next: check that the App is installed on this repository with Contents and Pull requests write access and that the secret RELEASE_APP_PRIVATE_KEY holds one of its private keys"
-          fi
-
-      - name: Open the main to develop sync PR
-        id: open
-        env:
-          # Empty unless the release App token was minted.
-          SYNC_PR_TOKEN: ${{ steps.app-token.outcome == 'success' && steps.app-token.outputs.token || '' }}
-        run: |
-          AHEAD=$(gh api "repos/{owner}/{repo}/compare/develop...main" --jq '.ahead_by')
-          if [ "$AHEAD" = 0 ]; then
-            echo "main is already in develop — nothing to sync"
-            echo "- sync: develop already contains main" >> "$GITHUB_STEP_SUMMARY"
-            printf 'number=\nurl=\nhead=\n' >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          # A fork's "main" branch matches --head main too; only this repository's main is the sync.
-          PR=$(gh pr list --head main --base develop --state open --json number,isCrossRepository,autoMergeRequest \
-            --jq '[.[] | select(.isCrossRepository == false)] | first // empty')
-          NUMBER=$(jq -r '.number // empty' <<< "$PR")
-          if [ -n "$(jq -r '.autoMergeRequest // empty' <<< "$PR")" ]; then
-            gh pr merge --disable-auto "$NUMBER"
-          fi
-          MAIN=$(gh api "repos/{owner}/{repo}/git/ref/heads/main" --jq '.object.sha')
-          if [ -z "$NUMBER" ]; then
-            # Only this call runs as the App: every other call of this job,
-            # the merge included, stays on GITHUB_TOKEN, so that the merge
-            # starts no workflow run on develop.
-            if URL=$(GH_TOKEN="${SYNC_PR_TOKEN:-$GH_TOKEN}" gh pr create --head main --base develop \
-              --title "Sync main into develop after v$VERSION" \
-              --body "Brings the v$VERSION release commits from main back into develop. Opened and merged with a merge commit by the release workflow; never squash it."); then
-              NUMBER=${URL##*/}
-            else
-              # The command's exit status is not the outcome: look for the pull request again.
-              NUMBER=$(gh pr list --head main --base develop --state open --json number,isCrossRepository \
-                --jq '[.[] | select(.isCrossRepository == false)] | first // empty | .number' 2>/dev/null) || NUMBER=""
-              if [ -z "$NUMBER" ]; then
-                echo "::error::RELEASE_SYNC_PR_NOT_OPENED: opening the main to develop sync pull request failed and no open one was found afterwards; v$VERSION is released and advertised, only the sync is missing. Next: read the error above. If the credential was refused, check the release App's Pull requests permission or delete the variable RELEASE_APP_CLIENT_ID. Then re-run this workflow's failed jobs; the job reuses a sync pull request that is already open" >&2
-                exit 1
-              fi
-              echo "gh pr create reported a failure, but sync PR #$NUMBER is open — using it"
-            fi
-          fi
-          URL=$(gh pr view "$NUMBER" --json url --jq '.url')
-          SYNC_HEAD=$(gh pr view "$NUMBER" --json headRefOid --jq '.headRefOid')
-          if [ "$SYNC_HEAD" != "$MAIN" ]; then
-            echo "::error::sync PR $URL head $SYNC_HEAD is not main ($MAIN) — refusing to merge it" >&2
-            exit 1
-          fi
-          printf 'number=%s\nurl=%s\nhead=%s\n' "$NUMBER" "$URL" "$SYNC_HEAD" >> "$GITHUB_OUTPUT"
-          echo "sync PR: $URL"
-
-      - name: Wait for develop's required checks on the sync PR
-        env:
-          NUMBER: ${{ steps.open.outputs.number }}
-          URL: ${{ steps.open.outputs.url }}
-          HEAD: ${{ steps.open.outputs.head }}
-        run: |
-          [ -n "$NUMBER" ] || exit 0
-          if [ "$(gh pr view "$NUMBER" --json mergeable --jq '.mergeable')" = CONFLICTING ]; then
-            echo "::error::sync PR $URL conflicts with develop — resolve it with a merge commit (never squash or force), then re-run this workflow's failed jobs" >&2
-            exit 1
-          fi
-          PR_URL=$URL
-          KEEP="Keep the sync pull request open"
-          WAIT_MINUTES=${READINESS_WAIT_MINUTES:-45}
-          DEADLINE=$(( $(date +%s) + WAIT_MINUTES * 60 ))
-          ANNOUNCED=false
-          while :; do
-            PENDING=""
-            ABSENT=true
-            for NAME in "Build & Test" "Lint & format" "Require changeset"; do
-              # Exactly this context, reported by GitHub Actions, on exactly this
-              # head. A list that cannot be read is asked for again.
-              RUN=$(gh api "repos/{owner}/{repo}/commits/$HEAD/check-runs?check_name=$(jq -rn --arg name "$NAME" '$name | @uri')&filter=latest" \
-                --jq '[.check_runs[] | select(.app.slug == "github-actions")] | first // empty | "\(.status) \(.conclusion) \(.html_url)"' 2>/dev/null) || RUN="unreadable"
-              [ -z "$RUN" ] || ABSENT=false
-              case "${RUN%% *}:$(cut -d' ' -f2 <<< "$RUN")" in
-                completed:success) ;;
-                completed:*)
-                  echo "::error::RELEASE_CI_FAILED: $NAME on sync PR $URL ($HEAD) concluded $(cut -d' ' -f2 <<< "$RUN") (${RUN##* }). Next: rerun that CI run, then re-run this workflow's failed jobs; never squash the sync. $KEEP" >&2
-                  exit 1
-                  ;;
-                *) PENDING="$PENDING; $NAME: ${RUN:-no check run}" ;;
-              esac
-            done
-            [ -n "$PENDING" ] || break
-            # Wording only, never a verdict, and only while no required check
-            # exists on the head at all: GitHub lists a run it parked for
-            # approval as completed/action_required and creates no check run
-            # for it. The listing is by commit, not by pull request, and an
-            # unreadable listing is "not known to be parked".
-            PARKED=""
-            if [ "$ABSENT" = true ]; then
-              PARKED=$(gh api "repos/{owner}/{repo}/actions/workflows/ci.yml/runs?head_sha=$HEAD&event=pull_request&per_page=1" \
-                --jq '.workflow_runs[0] // empty | select(.conclusion == "action_required") | .html_url' 2>/dev/null) || PARKED=""
-            fi
-            if [ "$(date +%s)" -ge "$DEADLINE" ]; then
-              if [ -n "$PARKED" ]; then
-                echo "::error::RELEASE_CI_APPROVAL_REQUIRED: sync PR $URL has no required check on $HEAD after polling for $WAIT_MINUTES minutes, and a CI run on that commit waits for approval ($PARKED). Next: open $PR_URL. If it offers \"Approve workflows to run\", select it, wait until its checks are green, then re-run this workflow's failed jobs. If it offers no approval, re-run this workflow's failed jobs once and, if nothing changes, report the pull request, $HEAD and this run. A fresh release needs no approval once the release App is configured and mints its token (PREREQUISITES in release.yml). $KEEP" >&2
-              else
-                echo "::error::RELEASE_CI_PENDING: sync PR $URL has no successful required checks on $HEAD yet (${PENDING#; }) after polling for $WAIT_MINUTES minutes. Next: open $PR_URL. If it offers \"Approve workflows to run\", select it; if its CI run is still running, wait for it; then re-run this workflow's failed jobs. If it shows no CI run at all, re-run this workflow's failed jobs once and, if nothing changes, report the pull request, $HEAD and this run. $KEEP" >&2
-              fi
-              exit 1
-            fi
-            if [ -n "$PARKED" ] && [ "$ANNOUNCED" = false ]; then
-              ANNOUNCED=true
-              echo "::notice::RELEASE_CI_APPROVAL_REQUIRED: a CI run on $HEAD waits for approval ($PARKED) — open $PR_URL and, if it offers \"Approve workflows to run\", select it. This job polls for $WAIT_MINUTES minutes in total and goes on by itself if the required checks turn green in that time"
-            fi
-            sleep "${READINESS_POLL_SECONDS:-60}"
-          done
-          echo "develop's required checks succeeded on $HEAD"
-
-      - name: Merge the sync PR with a merge commit
-        env:
-          NUMBER: ${{ steps.open.outputs.number }}
-          URL: ${{ steps.open.outputs.url }}
-          HEAD: ${{ steps.open.outputs.head }}
-        run: |
-          [ -n "$NUMBER" ] || exit 0
-          if ! gh pr merge --merge --match-head-commit "$HEAD" "$NUMBER"; then
-            echo "::error::sync PR $URL did not merge — merge it with a merge commit (never squash or force), then re-run this workflow's failed jobs" >&2
-            exit 1
-          fi
-          MERGED=$(gh pr view "$NUMBER" --json state,mergeCommit --jq '"\(.state) \(.mergeCommit.oid // "")"')
-          case "$MERGED" in
-            "MERGED "?*) ;;
-            *) echo "::error::sync PR $URL did not merge ($MERGED)" >&2; exit 1 ;;
-          esac
-          echo "sync PR $URL: $MERGED"
-          echo "- sync: $URL merged as ${MERGED#* }" >> "$GITHUB_STEP_SUMMARY"

@@ -39,11 +39,9 @@ import {
   ghCommands,
   installGhStub,
   loadWorkflow,
-  executableLines,
   resolveExpressions,
   runJobSteps,
   shellCommands,
-  type GhCheckRun,
   type GhDispatchedRun,
   type GhPullRequest,
   type GhSeedRelease,
@@ -374,12 +372,12 @@ test('an unreadable release state is never read as "no release"', () => {
   );
 });
 
-test('no release and no tag means publish', () => {
+test('no release and no tag means stage a draft', () => {
   const decision = decideRunnerPublication(candidate({ release: null, tagSha: null }));
-  assert.equal(decision.action, 'publish');
+  assert.equal(decision.action, 'stage-draft');
 });
 
-test('a tag already bound to another commit refuses both a fresh publication and a draft rebuild', () => {
+test('a tag already bound to another commit refuses both a fresh draft and existing draft verification', () => {
   assert.throws(
     () => decideRunnerPublication(candidate({ release: null, tagSha: SHA_B })),
     /already points at b{40}, not the candidate/,
@@ -396,20 +394,17 @@ test('a tag already bound to another commit refuses both a fresh publication and
   );
   assert.equal(
     decideRunnerPublication(candidate({ release: null, tagSha: SHA_A })).action,
-    'publish',
+    'stage-draft',
   );
 });
 
-test('a draft is prepublication state and is replaced from the retained bytes', () => {
-  for (const target of [SHA_A, SHA_B]) {
-    const decision = decideRunnerPublication(
-      candidate({
-        release: { isDraft: true, targetCommitish: target, assets: [{ name: IOS_ZIP }] },
-        tagSha: null,
-      }),
-    );
-    assert.equal(decision.action, 'replace-draft');
-  }
+test('a draft is only eligible for byte verification at its exact candidate', () => {
+  const draft = { isDraft: true, targetCommitish: SHA_A, assets: [{ name: IOS_ZIP }] };
+  assert.equal(decideRunnerPublication(candidate({ release: draft })).action, 'verify-draft');
+  assert.throws(
+    () => decideRunnerPublication(candidate({ release: { ...draft, targetCommitish: SHA_B } })),
+    /draft .* targets b{40}, not the candidate/,
+  );
 });
 
 test('a release already published from this exact candidate is a no-op retry', () => {
@@ -514,7 +509,6 @@ type FixtureOptions = {
   candidateExtraFiles?: Record<string, string>;
   releases?: Record<string, GhSeedRelease>;
   tags?: Record<string, string>;
-  checks?: Record<string, GhCheckRun[]>;
   prs?: GhPullRequest[];
 };
 
@@ -606,7 +600,6 @@ function createFixture(options: FixtureOptions = {}): Fixture {
   const gh = installGhStub(root, {
     releases: options.releases,
     tags: options.tags,
-    checks: options.checks,
     prs: options.prs,
     nextPr: 11,
     gitDir: origin,
@@ -705,8 +698,6 @@ const APP_MINTED_EXPR =
   "steps.app-token.outcome == 'success' && steps.app-token.outputs.token != ''";
 const APP_TOKEN_OR_GITHUB_EXPR =
   "steps.app-token.outcome == 'success' && steps.app-token.outputs.token || github.token";
-const SYNC_PR_TOKEN_EXPR =
-  "steps.app-token.outcome == 'success' && steps.app-token.outputs.token || ''";
 
 const HEAD_EXPR =
   "needs.version.outputs.resume == 'true' && needs.version.outputs.head-sha || needs.finalize.outputs.head-sha";
@@ -722,11 +713,9 @@ function releaseCtx(
     'github.repository': REPO,
     'github.sha': fixture.base,
     'github.run_id': '4242',
-    'github.server_url': 'https://github.com',
     // The release App is not configured unless a test says so.
     [APP_CONFIGURED_EXPR]: 'false',
     [APP_MINTED_EXPR]: 'false',
-    [SYNC_PR_TOKEN_EXPR]: '',
     'needs.version.outputs.candidate-sha': fixture.candidate,
     'needs.version.outputs.version': VERSION,
     'needs.version.outputs.advertised-version': ADVERTISED,
@@ -1023,7 +1012,7 @@ test('a configured release App that gave no token is a warning with its next ste
     [{ [APP_CONFIGURED_EXPR]: 'true', [APP_MINTED_EXPR]: 'true' }, /^$/],
     [
       { [APP_CONFIGURED_EXPR]: 'true', [APP_MINTED_EXPR]: 'false' },
-      /^::warning::RELEASE_APP_TOKEN_UNAVAILABLE: .* goes on with GITHUB_TOKEN; if it then pushes to or opens a pull request.* Next: check that the App is installed/,
+      /^::warning::RELEASE_APP_TOKEN_UNAVAILABLE: .* goes on with GITHUB_TOKEN; the Version Packages pull request.* Next: check that the App is installed/,
     ],
   ];
   for (const [ctx, expected] of cases) {
@@ -1040,19 +1029,15 @@ test('a configured release App that gave no token is a warning with its next ste
   }
 });
 
-test('the App token is selected only after a successful mint with a non-empty token, by the push and by the sync PR alike', () => {
+test('the Version head push selects the App token only after a successful mint with a non-empty token', () => {
   const expr = (value: unknown) => String(value).replace(/^\$\{\{\s*|\s*\}\}$/g, '');
   const checkoutStep = steps(release, 'finalize').find((s) =>
     s.uses?.startsWith('actions/checkout@'),
   )!;
-  const open = steps(release, 'sync-develop').find((s) => s.id === 'open')!;
   assert.equal(expr(checkoutStep.with!.token), APP_TOKEN_OR_GITHUB_EXPR);
-  assert.equal(expr(open.env!.SYNC_PR_TOKEN), SYNC_PR_TOKEN_EXPR);
-  for (const jobId of ['finalize', 'sync-develop']) {
-    const warn = steps(release, jobId).find((s) => s.name === MINT_WARNING_STEP)!;
-    assert.equal(expr(warn.env!.APP_CONFIGURED), APP_CONFIGURED_EXPR, jobId);
-    assert.equal(expr(warn.env!.APP_TOKEN_MINTED), APP_MINTED_EXPR, jobId);
-  }
+  const warn = steps(release, 'finalize').find((s) => s.name === MINT_WARNING_STEP)!;
+  assert.equal(expr(warn.env!.APP_CONFIGURED), APP_CONFIGURED_EXPR);
+  assert.equal(expr(warn.env!.APP_TOKEN_MINTED), APP_MINTED_EXPR);
   // Only ==, !=, && and || on fixed lower-case words, where JavaScript and Actions agree.
   // The step id is not a JavaScript name, so it is spelled appToken for the evaluation.
   const evaluate = (expression: string, outcome: string, token: string) =>
@@ -1074,7 +1059,6 @@ test('the App token is selected only after a successful mint with a non-empty to
       minted ? 'app-token' : 'workflow-token',
       label,
     );
-    assert.equal(evaluate(SYNC_PR_TOKEN_EXPR, outcome, token), minted ? 'app-token' : '', label);
     assert.equal(Boolean(evaluate(APP_MINTED_EXPR, outcome, token)), minted, label);
   }
 });
@@ -1341,18 +1325,16 @@ test('validate reaches its verdict offline: no release asset is ever consulted',
   }
 });
 
-// --- publish: draft targeting H, read back, then published ---
+// --- stage-draft: draft targeting H, then byte readback ---
 
 const READ_STEP = "Read the candidate's files by SHA";
 const HANDOFF_STEP = 'Verify the handoff against the producer identity and the candidate';
 const DECIDE_STEP = 'Decide against the release state for this version';
-const RETIRE_STEP = 'Retire the stale draft (prepublication state only)';
 const STAGE_STEP = 'Stage the draft release from the retained bytes, targeting the candidate';
 const READBACK_STEP = 'Read the release back and compare every byte with the candidate trust root';
-const PUBLISH_STEP = 'Publish the verified draft';
-const CONFIRM_STEP = 'Confirm the public release is from the exact candidate';
+const CONFIRM_STEP = 'Report the verified release state';
 
-function runPublish(
+function runStage(
   fixture: Fixture,
   only: string[],
   { ctx = {}, env = {} }: { ctx?: Record<string, string>; env?: Record<string, string> } = {},
@@ -1361,7 +1343,7 @@ function runPublish(
   handoff(dir);
   return runJobSteps({
     workflow: release,
-    jobId: 'publish',
+    jobId: 'stage-draft',
     cwd: dir,
     ctx: releaseCtx(fixture, ctx),
     env: { ...baseEnv(fixture), ...env },
@@ -1369,26 +1351,17 @@ function runPublish(
   });
 }
 
-const PUBLISH_PATH = [
-  READ_STEP,
-  HANDOFF_STEP,
-  DECIDE_STEP,
-  STAGE_STEP,
-  READBACK_STEP,
-  PUBLISH_STEP,
-  CONFIRM_STEP,
-];
+const STAGE_PATH = [READ_STEP, HANDOFF_STEP, DECIDE_STEP, STAGE_STEP, READBACK_STEP, CONFIRM_STEP];
 
-test('first publication stages a draft targeting H, uploads the retained bytes once, reads them back, then publishes', () => {
+test('manual release: staging leaves a verified draft at H without creating a tag', () => {
   const fixture = createFixture({ prepared: true });
   try {
-    const run = runPublish(fixture, PUBLISH_PATH);
+    const run = runStage(fixture, STAGE_PATH);
     assert.ok(run.ok, run.failed?.stderr);
-    assert.equal(run.outputs.decide.action, 'publish');
     const state = fixture.gh.state();
-    assert.equal(state.releases[TAG].draft, false);
+    assert.equal(state.releases[TAG].draft, true);
     assert.equal(state.releases[TAG].target, fixture.head);
-    assert.equal(state.tags[TAG], fixture.head);
+    assert.equal(state.tags[TAG], undefined);
     assert.deepEqual(
       Object.fromEntries(
         Object.entries(state.releases[TAG].assets).map(([name, a]) => [name, a.uploads]),
@@ -1410,9 +1383,9 @@ test('first publication stages a draft targeting H, uploads the retained bytes o
       calls.join('\n'),
     );
     const create = calls.findIndex((c) => c.startsWith('release create'));
-    const publish = calls.findIndex((c) => c === `release edit ${TAG} --draft=false`);
     const readback = calls.findIndex((c) => c.startsWith(`release download ${TAG} --dir readback`));
-    assert.ok(create < readback && readback < publish, 'draft -> read back -> publish');
+    assert.ok(readback > create, 'the draft is read back after creation');
+    assert.ok(!calls.some((c) => c.startsWith('release edit')));
     assert.ok(!calls.some((c) => c.includes('--clobber')), 'no upload ever clobbers');
     assert.ok(!calls.some((c) => c.startsWith('release delete')));
   } finally {
@@ -1420,12 +1393,13 @@ test('first publication stages a draft targeting H, uploads the retained bytes o
   }
 });
 
-test('a rerun after publication is a no-op retry: nothing is created, uploaded or re-published', () => {
+test('restaging an existing draft reads it back without changing its assets or target', () => {
   const fixture = createFixture({ prepared: true });
   try {
-    assert.ok(runPublish(fixture, PUBLISH_PATH).ok);
+    assert.ok(runStage(fixture, STAGE_PATH).ok);
     const before = fixture.gh.state();
-    const run = runPublish(fixture, [
+    const offset = ghCalls(fixture).length;
+    const run = runStage(fixture, [
       READ_STEP,
       HANDOFF_STEP,
       DECIDE_STEP,
@@ -1433,16 +1407,17 @@ test('a rerun after publication is a no-op retry: nothing is created, uploaded o
       CONFIRM_STEP,
     ]);
     assert.ok(run.ok, run.failed?.stderr);
-    assert.equal(run.outputs.decide.action, 'already-public');
+    assert.equal(run.outputs.decide.action, 'verify-draft');
     assert.deepEqual(fixture.gh.state().releases, before.releases);
-    const calls = ghCalls(fixture).slice(fixture.gh.calls().length / 2);
+    assert.deepEqual(fixture.gh.state().tags, before.tags);
+    const calls = ghCalls(fixture).slice(offset);
     assert.ok(!calls.some((c) => /^release (create|upload|edit|delete)/.test(c)), calls.join('\n'));
   } finally {
     fixture.cleanup();
   }
 });
 
-test("a stale draft from an earlier candidate is retired and rebuilt from this run's retained bytes", () => {
+test('a stale draft for another candidate is left untouched', () => {
   const fixture = createFixture({
     prepared: true,
     releases: {
@@ -1450,26 +1425,17 @@ test("a stale draft from an earlier candidate is retired and rebuilt from this r
     },
   });
   try {
-    const run = runPublish(fixture, [
-      READ_STEP,
-      HANDOFF_STEP,
-      DECIDE_STEP,
-      RETIRE_STEP,
-      STAGE_STEP,
-      READBACK_STEP,
-      PUBLISH_STEP,
-      CONFIRM_STEP,
-    ]);
-    assert.ok(run.ok, run.failed?.stderr);
-    assert.equal(run.outputs.decide.action, 'replace-draft');
-    const state = fixture.gh.state();
-    assert.equal(state.releases[TAG].target, fixture.head);
-    assert.equal(readFileSync(fixture.gh.assetPath(TAG, IOS_ZIP), 'utf8'), IOS_BYTES);
-    const calls = ghCalls(fixture);
-    assert.ok(
-      calls.indexOf(`release delete ${TAG} --yes`) <
-        calls.findIndex((c) => c.startsWith('release create')),
+    const before = fixture.gh.state();
+    const run = runStage(fixture, STAGE_PATH);
+    assert.equal(run.ok, false);
+    assert.equal(run.failed?.name, DECIDE_STEP);
+    assert.match(run.failed!.stderr, /draft .* targets b{40}, not the candidate/);
+    assert.deepEqual(fixture.gh.state().releases, before.releases);
+    assert.equal(
+      readFileSync(fixture.gh.assetPath(TAG, IOS_ZIP), 'utf8'),
+      'draft-from-an-older-candidate',
     );
+    assert.ok(!ghCalls(fixture).some((c) => /^release (create|upload|edit|delete)/.test(c)));
   } finally {
     fixture.cleanup();
   }
@@ -1493,7 +1459,7 @@ test('a release already published from another head refuses before any write', (
     tags: { [TAG]: SHA_B },
   });
   try {
-    const run = runPublish(fixture, PUBLISH_PATH);
+    const run = runStage(fixture, STAGE_PATH);
     assert.equal(run.ok, false);
     assert.equal(run.failed!.name, DECIDE_STEP);
     assert.match(run.failed!.stderr, /published from b{40}, not the candidate/);
@@ -1515,7 +1481,7 @@ test('a tag bound elsewhere regenerates the candidate; publish alone refuses it'
     const pending = runVersionStep(fixture, PENDING_STEP);
     assert.ok(pending.ok, pending.failed?.stderr);
     assert.equal(pending.outputs.pending.resume, 'false');
-    const publish = runPublish(fixture, PUBLISH_PATH);
+    const publish = runStage(fixture, STAGE_PATH);
     assert.equal(publish.ok, false);
     assert.equal(publish.failed!.name, DECIDE_STEP);
     assert.match(publish.failed!.stderr, /published from b{40}, not the candidate/);
@@ -1543,7 +1509,7 @@ test('a published release missing a zip is partial and refuses', () => {
     state.releases[TAG].target = head;
     state.tags[TAG] = head;
     writeFileSync(join(fixture.root, 'gh-state', 'state.json'), JSON.stringify(state));
-    const run = runPublish(fixture, PUBLISH_PATH);
+    const run = runStage(fixture, STAGE_PATH);
     assert.equal(run.ok, false);
     assert.match(run.failed!.stderr, /without both runner zips/);
   } finally {
@@ -1572,7 +1538,7 @@ test('a published release missing a qaren tarball is partial and refuses', () =>
     state.releases[TAG].target = head;
     state.tags[TAG] = head;
     writeFileSync(join(fixture.root, 'gh-state', 'state.json'), JSON.stringify(state));
-    const run = runPublish(fixture, PUBLISH_PATH);
+    const run = runStage(fixture, STAGE_PATH);
     assert.equal(run.ok, false);
     assert.equal(run.failed!.name, DECIDE_STEP);
     assert.match(run.failed!.stderr, /without the Apple silicon qaren tarball/);
@@ -1584,9 +1550,13 @@ test('a published release missing a qaren tarball is partial and refuses', () =>
 test('tampered public bytes fail the read-back and are never re-published', () => {
   const fixture = createFixture({ prepared: true });
   try {
-    assert.ok(runPublish(fixture, PUBLISH_PATH).ok);
+    assert.ok(runStage(fixture, STAGE_PATH).ok);
+    seed(fixture, (state) => {
+      state.releases[TAG].draft = false;
+      state.tags[TAG] = fixture.head!;
+    });
     writeFileSync(fixture.gh.assetPath(TAG, ANDROID_ZIP), 'replacement-bytes-of-the-same-length');
-    const run = runPublish(fixture, [
+    const run = runStage(fixture, [
       READ_STEP,
       HANDOFF_STEP,
       DECIDE_STEP,
@@ -1602,13 +1572,13 @@ test('tampered public bytes fail the read-back and are never re-published', () =
   }
 });
 
-test('a staged draft whose bytes were swapped before publication never publishes', () => {
+test('a staged draft whose bytes were swapped is not ready for manual publication', () => {
   const fixture = createFixture({ prepared: true });
   try {
-    const run = runPublish(fixture, [READ_STEP, HANDOFF_STEP, DECIDE_STEP, STAGE_STEP], {});
+    const run = runStage(fixture, [READ_STEP, HANDOFF_STEP, DECIDE_STEP, STAGE_STEP], {});
     assert.ok(run.ok, run.failed?.stderr);
     writeFileSync(fixture.gh.assetPath(TAG, QAREN_ARM64_TGZ), 'swapped');
-    const readback = runPublish(fixture, [READ_STEP, READBACK_STEP, PUBLISH_STEP, CONFIRM_STEP]);
+    const readback = runStage(fixture, [READ_STEP, READBACK_STEP, CONFIRM_STEP]);
     assert.equal(readback.ok, false);
     assert.equal(readback.failed!.name, READBACK_STEP);
     assert.equal(fixture.gh.state().releases[TAG].draft, true, 'stays a draft');
@@ -1625,13 +1595,13 @@ test('retained bytes that disagree with the candidate trust root are refused bef
     handoff(dir, 'different-ios-bytes');
     const run = runJobSteps({
       workflow: release,
-      jobId: 'publish',
+      jobId: 'stage-draft',
       cwd: dir,
       ctx: releaseCtx(fixture, {
         'needs.prepare.outputs.ios-sha256': sha256('different-ios-bytes'),
       }),
       env: baseEnv(fixture),
-      only: PUBLISH_PATH,
+      only: STAGE_PATH,
     });
     assert.equal(run.ok, false);
     assert.equal(run.failed!.name, HANDOFF_STEP);
@@ -1645,7 +1615,7 @@ test('retained bytes that disagree with the candidate trust root are refused bef
 test('a release listing that cannot be read is never taken as "no release"', () => {
   const fixture = createFixture({ prepared: true });
   try {
-    const run = runPublish(fixture, PUBLISH_PATH, { env: { GH_STUB_FAIL: 'release view,api' } });
+    const run = runStage(fixture, STAGE_PATH, { env: { GH_STUB_FAIL: 'release view,api' } });
     assert.equal(run.ok, false);
     assert.equal(run.failed!.name, DECIDE_STEP);
     assert.match(run.failed!.stderr, /refusing to guess/);
@@ -1658,7 +1628,7 @@ test('a release listing that cannot be read is never taken as "no release"', () 
 test('a candidate that does not advertise the pinned version is refused', () => {
   const fixture = createFixture({ prepared: true });
   try {
-    const run = runPublish(fixture, PUBLISH_PATH, {
+    const run = runStage(fixture, STAGE_PATH, {
       ctx: { 'needs.version.outputs.version': '0.76.8' },
     });
     assert.equal(run.ok, false);
@@ -1668,13 +1638,17 @@ test('a candidate that does not advertise the pinned version is refused', () => 
   }
 });
 
-test('a resumed published candidate is read back byte for byte before its merge', () => {
+test('a resumed published candidate is read back byte for byte without release writes', () => {
   const fixture = createFixture({ prepared: true });
   try {
-    assert.ok(runPublish(fixture, PUBLISH_PATH).ok);
+    assert.ok(runStage(fixture, STAGE_PATH).ok);
+    seed(fixture, (state) => {
+      state.releases[TAG].draft = false;
+      state.tags[TAG] = fixture.head!;
+    });
     const resumed = runJobSteps({
       workflow: release,
-      jobId: 'publish',
+      jobId: 'stage-draft',
       cwd: checkout(fixture, 'main'),
       ctx: releaseCtx(fixture, {
         'needs.version.outputs.resume': 'true',
@@ -1688,7 +1662,7 @@ test('a resumed published candidate is read back byte for byte before its merge'
     writeFileSync(fixture.gh.assetPath(TAG, IOS_ZIP), 'swapped-after-publication');
     const tampered = runJobSteps({
       workflow: release,
-      jobId: 'publish',
+      jobId: 'stage-draft',
       cwd: checkout(fixture, 'main'),
       ctx: releaseCtx(fixture, {
         'needs.version.outputs.resume': 'true',
@@ -1705,42 +1679,13 @@ test('a resumed published candidate is read back byte for byte before its merge'
   }
 });
 
-// --- merge: readiness on the exact head, then --match-head-commit ---
-
-function check(conclusion: string | null, status = 'completed'): GhCheckRun {
-  return {
-    name: 'Build & Test',
-    status,
-    conclusion,
-    html_url: 'https://github.com/x/actions/runs/1/job/2',
-    app: { slug: 'github-actions' },
-  };
-}
-
-// The three checks main and develop require, each concluded as given.
-const REQUIRED_CHECKS = ['Build & Test', 'Lint & format', 'Require changeset'];
-
-function requiredChecks(conclusions: Record<string, string | null> = {}): GhCheckRun[] {
-  return REQUIRED_CHECKS.map((name) => {
-    const conclusion = name in conclusions ? conclusions[name] : 'success';
-    return { ...check(conclusion, conclusion === null ? 'in_progress' : 'completed'), name };
-  });
-}
-
-// A CI run GitHub parked for approval: listed as completed/action_required, no check run.
-const CI_RUN_URL = 'https://github.com/x/actions/runs/7';
-function ciRunRecord(status: string, conclusion: string | null) {
-  return { event: 'pull_request', status, conclusion, html_url: CI_RUN_URL };
-}
-const PARKED_RUN = ciRunRecord('completed', 'action_required');
+// --- ci.yml: postpublication public-asset assertion ---
 
 function seed(fixture: Fixture, change: (state: GhState) => void): void {
   const state = fixture.gh.state();
   change(state);
   writeFileSync(join(fixture.root, 'gh-state', 'state.json'), JSON.stringify(state));
 }
-
-const WAIT_MERGE_STEP = "Wait for main's required checks on the candidate";
 
 // A controlled clock for one fixture: `sleep N` returns at once and moves the
 // clock N seconds on, `date +%s` reads it. Every pause is recorded, so a test
@@ -1761,63 +1706,9 @@ function fakeClock(fixture: Fixture): { sleeps: () => string[] } {
   return { sleeps: () => readFileSync(log, 'utf8').split('\n').filter(Boolean) };
 }
 
-function checkReads(fixture: Fixture): number {
-  return ghCalls(fixture).filter((c) => c.includes('/check-runs?')).length;
-}
-
-function runListings(fixture: Fixture): number {
-  return ghCalls(fixture).filter((c) => c.includes('/actions/workflows/ci.yml/runs')).length;
-}
-
-const KEEP_VERSION_PR =
-  /Keep the Version PR open and its head unchanged: never close it, push to it or resolve a conflict on it\. If it cannot land as it is, report it; changed content ships as a new version/;
-
-// A job with its default polling budget and poll interval, on the controlled
-// clock: for a state the double changes while the job polls.
-function runWaiting(
-  fixture: Fixture,
-  jobId: 'merge' | 'sync-develop',
-  { env = {}, ctx = {} }: { env?: Record<string, string>; ctx?: Record<string, string> } = {},
-) {
-  const clock = fakeClock(fixture);
-  const run = runJobSteps({
-    workflow: release,
-    jobId,
-    cwd: fixture.root,
-    ctx: releaseCtx(fixture, ctx),
-    env: { ...baseEnv(fixture), ...env },
-  });
-  return { run, pauses: clock.sleeps() };
-}
-
-function runMergeWaiting(fixture: Fixture, env: Record<string, string> = {}) {
-  return runWaiting(fixture, 'merge', { env }).run;
-}
-
-// The three required contexts, asked for by name on the server, newest run of each.
-const CHECK_QUERIES = ['Build%20%26%20Test', 'Lint%20%26%20format', 'Require%20changeset'].map(
-  (name) => `check_name=${name}&filter=latest`,
-);
-
-function checkQueries(fixture: Fixture): string[] {
-  return ghCalls(fixture)
-    .filter((c) => c.includes('/check-runs?'))
-    .map((c) => c.slice(c.indexOf('/check-runs?') + '/check-runs?'.length).split(' ')[0]);
-}
-
-function runMerge(fixture: Fixture, ctx: Record<string, string> = {}) {
-  return runJobSteps({
-    workflow: release,
-    jobId: 'merge',
-    cwd: fixture.root,
-    ctx: releaseCtx(fixture, ctx),
-    env: { ...baseEnv(fixture), READINESS_WAIT_MINUTES: '0', READINESS_POLL_SECONDS: '0' },
-  });
-}
-
-// A release published from H the way the publish job leaves it.
-function publishedFixture(options: FixtureOptions = {}): Fixture {
-  const fixture = createFixture({ prepared: true, prs: [versionPr()], ...options });
+// A release manually published from H with the verified bytes.
+function publishedFixture(): Fixture {
+  const fixture = createFixture({ prepared: true, prs: [versionPr()] });
   const head = fixture.head!;
   const state = fixture.gh.state();
   state.releases[TAG] = {
@@ -1837,859 +1728,6 @@ function publishedFixture(options: FixtureOptions = {}): Fixture {
   writeFileSync(fixture.gh.assetPath(TAG, 'runner-manifest.json'), manifestFor());
   return fixture;
 }
-
-test("with the release public and main's required checks green on H, exactly H lands as a merge commit", () => {
-  const fixture = publishedFixture();
-  try {
-    seed(fixture, (state) => {
-      state.checks[fixture.head!] = requiredChecks();
-    });
-    const run = runMerge(fixture);
-    assert.ok(run.ok, run.failed?.stderr);
-    assert.equal(fixture.gh.state().prs[0].mergedWith, 'stub-token');
-    assert.equal(fixture.gh.state().prs[0].state, 'MERGED');
-    assert.ok(ghCalls(fixture).includes(`pr merge --merge --match-head-commit ${fixture.head} 11`));
-    assert.ok(!ghCalls(fixture).some((c) => c.includes('--auto')), 'never auto-merge');
-  } finally {
-    fixture.cleanup();
-  }
-});
-
-const PR_URL = /https:\/\/github\.com\/Lykhoyda\/QaReN\/pull\/11/;
-
-test('a bot-opened PR whose CI run is parked refuses as RELEASE_CI_APPROVAL_REQUIRED with both ways out, and merges nothing', () => {
-  const fixture = publishedFixture();
-  try {
-    seed(fixture, (state) => {
-      state.runs[fixture.head!] = [PARKED_RUN];
-    });
-    const run = runMerge(fixture);
-    assert.equal(run.ok, false);
-    assert.equal(run.failed!.name, WAIT_MERGE_STEP);
-    assert.match(
-      run.failed!.stderr,
-      /^::error::RELEASE_CI_APPROVAL_REQUIRED: PR #11 has no required check on .* a CI run on that commit waits for approval \(https:\/\/github\.com\/x\/actions\/runs\/7\)/,
-    );
-    assert.match(run.failed!.stderr, PR_URL);
-    // The run is listed by commit: the named pull request may or may not be the one that offers the approval.
-    assert.match(
-      run.failed!.stderr,
-      /If it offers "Approve workflows to run", select it, wait until its checks are green, then re-run this workflow's failed jobs\. If it offers no approval, re-run this workflow's failed jobs once and, if nothing changes, report the pull request, [0-9a-f]{40} and this run/,
-    );
-    assert.match(
-      run.failed!.stderr,
-      /A fresh release needs no approval once the release App is configured and mints its token/,
-    );
-    assert.match(run.failed!.stderr, KEEP_VERSION_PR);
-    assert.equal(fixture.gh.state().prs[0].state, 'OPEN');
-    assert.ok(!ghCalls(fixture).some((c) => c.startsWith('pr merge')));
-  } finally {
-    fixture.cleanup();
-  }
-});
-
-test('a head with no check and no parked run refuses as RELEASE_CI_PENDING: every way out keeps the Version PR open and unchanged', () => {
-  const cases: Array<[string, (state: GhState, head: string) => void]> = [
-    ['no CI run at all', () => {}],
-    [
-      'a CI run under way with no check listed yet',
-      (s, h) => (s.runs[h] = [ciRunRecord('queued', null)]),
-    ],
-    [
-      'a CI run that ended with no check listed',
-      (s, h) => (s.runs[h] = [ciRunRecord('completed', 'cancelled')]),
-    ],
-  ];
-  for (const [label, change] of cases) {
-    const fixture = publishedFixture();
-    try {
-      seed(fixture, (state) => change(state, fixture.head!));
-      const run = runMerge(fixture);
-      assert.equal(run.ok, false, label);
-      assert.match(
-        run.failed!.stderr,
-        /^::error::RELEASE_CI_PENDING: PR #11 has no successful/,
-        label,
-      );
-      assert.match(run.failed!.stderr, /Build & Test: no check run; Lint & format: no check run/);
-      assert.match(run.failed!.stderr, PR_URL);
-      assert.match(
-        run.failed!.stderr,
-        /If it shows no CI run at all, re-run this workflow's failed jobs once and, if nothing changes, report the pull request, [0-9a-f]{40} and this run/,
-      );
-      assert.match(run.failed!.stderr, KEEP_VERSION_PR);
-      assert.doesNotMatch(run.failed!.stderr, /reopen/i);
-      assert.ok(!ghCalls(fixture).some((c) => c.startsWith('pr merge')), label);
-    } finally {
-      fixture.cleanup();
-    }
-  }
-});
-
-test('a parked run on the same commit is not taken for this pull request once any of its required checks exists', () => {
-  const fixture = publishedFixture();
-  try {
-    seed(fixture, (state) => {
-      // The listing is by commit: this parked run may belong to another pull request.
-      state.runs[fixture.head!] = [PARKED_RUN];
-      state.checks[fixture.head!] = requiredChecks({ 'Build & Test': null });
-    });
-    const run = runMerge(fixture);
-    assert.equal(run.ok, false);
-    assert.match(
-      run.failed!.stderr,
-      /^::error::RELEASE_CI_PENDING: .* \(Build & Test: in_progress/,
-    );
-    assert.equal(runListings(fixture), 0, 'the run listing is not consulted while a check exists');
-  } finally {
-    fixture.cleanup();
-  }
-});
-
-test('an unreadable run listing is never taken for an approval to give or a reason to stop, even when the failed call prints a body', () => {
-  const failing = {
-    GH_STUB_FAIL: 'api repos/{owner}/{repo}/actions/workflows',
-    GH_STUB_FAIL_BODY: '{"message":"Service Unavailable","status":"503"}',
-  };
-  const refused = publishedFixture();
-  try {
-    seed(refused, (state) => {
-      state.runs[refused.head!] = [PARKED_RUN];
-    });
-    const run = runJobSteps({
-      workflow: release,
-      jobId: 'merge',
-      cwd: refused.root,
-      ctx: releaseCtx(refused),
-      env: {
-        ...baseEnv(refused),
-        READINESS_WAIT_MINUTES: '0',
-        READINESS_POLL_SECONDS: '0',
-        ...failing,
-      },
-    });
-    assert.equal(run.ok, false);
-    assert.equal(run.failed!.name, WAIT_MERGE_STEP);
-    assert.match(run.failed!.stderr, /^::error::RELEASE_CI_PENDING: /);
-    assert.doesNotMatch(run.failed!.stderr, /Service Unavailable|waits for approval/);
-  } finally {
-    refused.cleanup();
-  }
-  const merged = publishedFixture();
-  try {
-    seed(merged, (state) => {
-      state.approveAfterReads = { [merged.head!]: { reads: 6, checks: requiredChecks() } };
-    });
-    const run = runMergeWaiting(merged, failing);
-    assert.ok(run.ok, run.failed?.stderr);
-    assert.doesNotMatch(
-      stepStdout(run, WAIT_MERGE_STEP),
-      /RELEASE_CI_APPROVAL_REQUIRED|Service Unavailable/,
-    );
-    assert.ok(runListings(merged) >= 2, 'asked on each poll that found no check');
-    assert.equal(merged.gh.state().prs[0].state, 'MERGED');
-  } finally {
-    merged.cleanup();
-  }
-});
-
-test('an approval given while the merge job waits needs no re-run: the job announces it once, then merges H', () => {
-  const fixture = publishedFixture();
-  try {
-    seed(fixture, (state) => {
-      state.runs[fixture.head!] = [PARKED_RUN];
-      // Two full polls of the three checks see nothing, then the run is approved and green.
-      state.approveAfterReads = { [fixture.head!]: { reads: 6, checks: requiredChecks() } };
-    });
-    const { run, pauses } = runWaiting(fixture, 'merge');
-    assert.ok(run.ok, run.failed?.stderr);
-    assert.deepEqual(pauses, ['60', '60'], 'two pauses of the default poll interval');
-    assert.deepEqual(checkQueries(fixture), [...CHECK_QUERIES, ...CHECK_QUERIES, ...CHECK_QUERIES]);
-    const waited = stepStdout(run, WAIT_MERGE_STEP);
-    assert.equal(waited.match(/::notice::RELEASE_CI_APPROVAL_REQUIRED: /g)?.length, 1);
-    assert.match(waited, PR_URL);
-    assert.match(waited, /goes on by itself if the required checks turn green in that time/);
-    assert.equal(fixture.gh.state().prs[0].state, 'MERGED');
-  } finally {
-    fixture.cleanup();
-  }
-});
-
-test('a check list that cannot be read is asked for again, not taken for a verdict', () => {
-  const fixture = publishedFixture();
-  try {
-    seed(fixture, (state) => {
-      state.checks[fixture.head!] = requiredChecks();
-      state.unreadableCheckLists = { [fixture.head!]: 4 };
-    });
-    const run = runMergeWaiting(fixture);
-    assert.ok(run.ok, run.failed?.stderr);
-    assert.equal(fixture.gh.state().prs[0].state, 'MERGED');
-  } finally {
-    fixture.cleanup();
-  }
-  const never = publishedFixture();
-  try {
-    seed(never, (state) => {
-      state.checks[never.head!] = requiredChecks();
-      state.unreadableCheckLists = { [never.head!]: 1000 };
-    });
-    const run = runMerge(never);
-    assert.equal(run.ok, false);
-    assert.match(run.failed!.stderr, /^::error::RELEASE_CI_PENDING: .*Build & Test: unreadable/);
-    assert.ok(!ghCalls(never).some((c) => c.startsWith('pr merge')));
-  } finally {
-    never.cleanup();
-  }
-});
-
-test('a queued or running check is waited for, not treated as failure', () => {
-  const fixture = publishedFixture();
-  try {
-    seed(fixture, (state) => {
-      state.checks[fixture.head!] = requiredChecks({ 'Build & Test': null });
-    });
-    const run = runMerge(fixture);
-    assert.equal(run.ok, false);
-    assert.match(
-      run.failed!.stderr,
-      /^::error::RELEASE_CI_PENDING: PR #11 has no successful required checks on .* yet \(Build & Test: in_progress/,
-    );
-  } finally {
-    fixture.cleanup();
-  }
-});
-
-test('a green check of the same name from another app never counts: only GitHub Actions reports the required checks', () => {
-  const fixture = publishedFixture();
-  try {
-    seed(fixture, (state) => {
-      state.checks[fixture.head!] = requiredChecks().map((run) => ({
-        ...run,
-        app: { slug: 'some-other-app' },
-      }));
-    });
-    const run = runMerge(fixture);
-    assert.equal(run.ok, false);
-    assert.match(run.failed!.stderr, /^::error::RELEASE_CI_PENDING: .*Build & Test: no check run/);
-    assert.ok(!ghCalls(fixture).some((c) => c.startsWith('pr merge')));
-  } finally {
-    fixture.cleanup();
-  }
-});
-
-test('Build & Test green while a sibling required check is still running is waited for: no merge is sent for GitHub to refuse', () => {
-  const pending = publishedFixture();
-  try {
-    seed(pending, (state) => {
-      state.checks[pending.head!] = requiredChecks({ 'Lint & format': null });
-    });
-    const run = runMerge(pending);
-    assert.equal(run.ok, false);
-    assert.equal(run.failed!.name, WAIT_MERGE_STEP);
-    assert.match(
-      run.failed!.stderr,
-      /^::error::RELEASE_CI_PENDING: .* yet \(Lint & format: in_progress/,
-    );
-    assert.ok(!ghCalls(pending).some((c) => c.startsWith('pr merge')));
-  } finally {
-    pending.cleanup();
-  }
-  const late = publishedFixture();
-  try {
-    seed(late, (state) => {
-      state.checks[late.head!] = requiredChecks({ 'Require changeset': null });
-      state.approveAfterReads = { [late.head!]: { reads: 6, checks: requiredChecks() } };
-    });
-    const run = runMergeWaiting(late);
-    assert.ok(run.ok, run.failed?.stderr);
-    assert.equal(late.gh.state().prs[0].state, 'MERGED');
-  } finally {
-    late.cleanup();
-  }
-});
-
-test('a failed required check on H refuses at once as RELEASE_CI_FAILED and names the rerun, never a bypass', () => {
-  for (const [index, name] of REQUIRED_CHECKS.entries()) {
-    const fixture = publishedFixture();
-    try {
-      seed(fixture, (state) => {
-        state.checks[fixture.head!] = requiredChecks({ [name]: 'failure' });
-      });
-      // A long wait: the refusal must not depend on the deadline.
-      const run = runMergeWaiting(fixture);
-      assert.equal(run.ok, false, name);
-      assert.match(
-        run.failed!.stderr,
-        new RegExp(
-          `^::error::RELEASE_CI_FAILED: ${name} on PR #11 .* concluded failure .* Next: rerun that CI run`,
-        ),
-      );
-      assert.match(run.failed!.stderr, KEEP_VERSION_PR);
-      assert.equal(checkReads(fixture), index + 1, 'refused on the first read of that check');
-      assert.deepEqual(checkQueries(fixture), CHECK_QUERIES.slice(0, index + 1));
-      assert.equal(runListings(fixture), 0);
-      assert.ok(!ghCalls(fixture).some((c) => c.startsWith('pr merge')), name);
-    } finally {
-      fixture.cleanup();
-    }
-  }
-});
-
-test('a merge that does not happen only states what is — the pull request, the head, the tag and the run — and tells nobody what to do', () => {
-  const ADVICE =
-    /\b(next|re-run|rerun|retry|sync|push|close|reopen|resolve|approve|open the|report)\b/i;
-  // GitHub refuses the merge request.
-  const refused = publishedFixture();
-  try {
-    seed(refused, (state) => {
-      state.checks[refused.head!] = requiredChecks();
-    });
-    const run = runJobSteps({
-      workflow: release,
-      jobId: 'merge',
-      cwd: refused.root,
-      ctx: releaseCtx(refused),
-      env: {
-        ...baseEnv(refused),
-        READINESS_WAIT_MINUTES: '0',
-        READINESS_POLL_SECONDS: '0',
-        GITHUB_RUN_ID: '4242',
-        GH_STUB_FAIL: 'pr merge',
-      },
-    });
-    assert.equal(run.ok, false);
-    assert.equal(run.failed!.name, 'Merge exactly the candidate');
-    const line = run.failed!.stderr.split('\n').find((l) => l.startsWith('::error::'))!;
-    assert.equal(
-      line,
-      `::error::gh pr merge did not succeed for PR #11: head ${refused.head}, tag v0.76.7, run 4242 — v0.76.7 is published but not advertised`,
-    );
-    assert.doesNotMatch(line, ADVICE);
-    assert.equal(refused.gh.state().prs[0].state, 'OPEN');
-  } finally {
-    refused.cleanup();
-  }
-  // The request is accepted, but the pull request is read back as not merged.
-  const closed = publishedFixture();
-  try {
-    seed(closed, (state) => {
-      state.checks[closed.head!] = requiredChecks();
-    });
-    const real = join(closed.root, 'bin', 'gh');
-    const wrapped = join(closed.root, 'bin', 'gh-real');
-    writeFileSync(wrapped, readFileSync(real, 'utf8'));
-    chmodSync(wrapped, 0o755);
-    writeFileSync(
-      real,
-      `#!/bin/sh\ncase "$1 $2" in "pr merge") exit 0;; esac\nexec ${JSON.stringify(wrapped)} "$@"\n`,
-    );
-    const run = runJobSteps({
-      workflow: release,
-      jobId: 'merge',
-      cwd: closed.root,
-      ctx: releaseCtx(closed),
-      env: { ...baseEnv(closed), GITHUB_RUN_ID: '4242' },
-      only: ['Merge exactly the candidate'],
-    });
-    assert.equal(run.ok, false);
-    const line = run.failed!.stderr.split('\n').find((l) => l.startsWith('::error::'))!;
-    assert.equal(
-      line,
-      `::error::PR #11 did not merge (OPEN ): head ${closed.head}, tag v0.76.7, run 4242 — v0.76.7 is published but not advertised`,
-    );
-    assert.doesNotMatch(line, ADVICE);
-  } finally {
-    closed.cleanup();
-  }
-});
-
-test('a check that passed on another head never counts for H', () => {
-  const fixture = publishedFixture();
-  try {
-    seed(fixture, (state) => {
-      state.checks[fixture.candidate] = requiredChecks();
-    });
-    const run = runMerge(fixture);
-    assert.equal(run.ok, false);
-    assert.match(
-      run.failed!.stderr,
-      /no successful required checks on .* \(Build & Test: no check run/,
-    );
-  } finally {
-    fixture.cleanup();
-  }
-});
-
-test('a PR head that moved after publication voids readiness before any check is consulted', () => {
-  const fixture = publishedFixture();
-  try {
-    const other = fullClone(fixture);
-    git(other, 'checkout', '--quiet', 'changeset-release/main');
-    write(other, 'README.md', 'rebased\n');
-    git(other, 'commit', '--quiet', '-am', 'rebase');
-    git(other, 'push', '--quiet', 'origin', 'changeset-release/main');
-    const state = fixture.gh.state();
-    state.checks[originRef(fixture, 'refs/heads/changeset-release/main')!] = requiredChecks();
-    writeFileSync(join(fixture.root, 'gh-state', 'state.json'), JSON.stringify(state));
-    const run = runMerge(fixture);
-    assert.equal(run.ok, false);
-    assert.match(run.failed!.stderr, /head moved from the published candidate/);
-    assert.match(run.failed!.stderr, /published-but-not-advertised/);
-    assert.ok(!ghCalls(fixture).some((c) => c.includes('check-runs')));
-    assert.ok(!ghCalls(fixture).some((c) => c.startsWith('pr merge')));
-  } finally {
-    fixture.cleanup();
-  }
-});
-
-test('publication order: a draft or absent release never merges even with a green check', () => {
-  const draft = createFixture({
-    prepared: true,
-    prs: [versionPr()],
-    releases: { [TAG]: { assets: {}, draft: true } },
-  });
-  try {
-    const state = draft.gh.state();
-    state.checks[draft.head!] = requiredChecks();
-    writeFileSync(join(draft.root, 'gh-state', 'state.json'), JSON.stringify(state));
-    const run = runMerge(draft);
-    assert.equal(run.ok, false);
-    assert.equal(run.failed!.name, 'Require the public release from the exact candidate');
-    assert.ok(!ghCalls(draft).some((c) => c.startsWith('pr merge')));
-  } finally {
-    draft.cleanup();
-  }
-  const absent = createFixture({ prepared: true, prs: [versionPr()] });
-  try {
-    const run = runMerge(absent);
-    assert.equal(run.ok, false);
-    assert.equal(run.failed!.name, 'Require the public release from the exact candidate');
-  } finally {
-    absent.cleanup();
-  }
-});
-
-test('a tag that no longer points at H refuses the merge', () => {
-  const fixture = publishedFixture({ tags: { [TAG]: SHA_B } });
-  try {
-    const state = fixture.gh.state();
-    state.tags[TAG] = SHA_B;
-    state.checks[fixture.head!] = requiredChecks();
-    writeFileSync(join(fixture.root, 'gh-state', 'state.json'), JSON.stringify(state));
-    const run = runMerge(fixture);
-    assert.equal(run.ok, false);
-    assert.match(run.failed!.stderr, /points at b{40}, not the candidate/);
-  } finally {
-    fixture.cleanup();
-  }
-});
-
-// --- sync-develop: the main -> develop sync lands as a merge commit ---
-
-// main carries the merged release H; develop is still at the release base.
-function syncFixture({
-  headChecks,
-  developAtMain,
-  ...options
-}: FixtureOptions & { headChecks?: GhCheckRun[]; developAtMain?: boolean } = {}): Fixture {
-  const fixture = createFixture({
-    prepared: true,
-    prs: [versionPr({ state: 'MERGED' })],
-    ...options,
-  });
-  const head = fixture.head!;
-  git(fixture.root, '--git-dir', fixture.origin, 'update-ref', 'refs/heads/main', head);
-  git(
-    fixture.root,
-    '--git-dir',
-    fixture.origin,
-    'update-ref',
-    'refs/heads/develop',
-    developAtMain ? head : fixture.base,
-  );
-  const state = fixture.gh.state();
-  state.checks[head] = headChecks ?? requiredChecks();
-  writeFileSync(join(fixture.root, 'gh-state', 'state.json'), JSON.stringify(state));
-  return fixture;
-}
-
-function runSync(fixture: Fixture) {
-  return runJobSteps({
-    workflow: release,
-    jobId: 'sync-develop',
-    cwd: fixture.root,
-    ctx: releaseCtx(fixture),
-    env: { ...baseEnv(fixture), READINESS_WAIT_MINUTES: '0', READINESS_POLL_SECONDS: '0' },
-  });
-}
-
-function syncPr(fixture: Fixture) {
-  return fixture.gh
-    .state()
-    .prs.find(
-      (pr) => pr.headRefName === 'main' && pr.headRepo == null && pr.baseRefName === 'develop',
-    );
-}
-
-test('after the release merge, main is synced into develop with a merge commit', () => {
-  const fixture = syncFixture();
-  try {
-    const run = runSync(fixture);
-    assert.ok(run.ok, run.failed?.stderr);
-    const pr = syncPr(fixture)!;
-    assert.equal(pr.title, `Sync main into develop after v${VERSION}`);
-    assert.equal(pr.state, 'MERGED');
-    assert.equal(pr.mergeMethod, 'merge');
-    assert.ok(
-      ghCalls(fixture).includes(
-        `pr merge --merge --match-head-commit ${fixture.head} ${pr.number}`,
-      ),
-    );
-    assert.ok(!ghCalls(fixture).some((c) => c.includes('--squash') || c.includes('--admin')));
-  } finally {
-    fixture.cleanup();
-  }
-});
-
-test('an open sync PR is reused, never duplicated', () => {
-  const fixture = syncFixture({
-    prs: [
-      versionPr({ state: 'MERGED' }),
-      { number: 12, headRefName: 'main', baseRefName: 'develop', state: 'OPEN', autoMerge: null },
-    ],
-  });
-  try {
-    const run = runSync(fixture);
-    assert.ok(run.ok, run.failed?.stderr);
-    assert.ok(!ghCalls(fixture).some((c) => c.startsWith('pr create')));
-    assert.equal(syncPr(fixture)!.number, 12);
-    assert.equal(syncPr(fixture)!.state, 'MERGED');
-  } finally {
-    fixture.cleanup();
-  }
-});
-
-for (const autoMerge of ['squash', 'merge']) {
-  for (const ready of [false, true]) {
-    test(`a reused sync PR retires ${autoMerge} auto-merge before checking readiness (${ready})`, () => {
-      const fixture = syncFixture({
-        headChecks: ready ? requiredChecks() : [],
-        prs: [
-          versionPr({ state: 'MERGED' }),
-          { number: 12, headRefName: 'main', baseRefName: 'develop', state: 'OPEN', autoMerge },
-        ],
-      });
-      try {
-        const run = runSync(fixture);
-        assert.equal(run.ok, ready, run.failed?.stderr);
-        const pr = syncPr(fixture)!;
-        assert.equal(pr.autoMerge, null);
-        assert.equal(pr.state, ready ? 'MERGED' : 'OPEN');
-        assert.equal(pr.mergeMethod, ready ? 'merge' : undefined);
-        const calls = ghCalls(fixture);
-        const disabled = calls.indexOf('pr merge --disable-auto 12');
-        assert.ok(disabled >= 0);
-        assert.ok(disabled < calls.findIndex((call) => call.includes('check-runs')));
-        assert.ok(!calls.some((call) => call.startsWith('pr create')));
-      } finally {
-        fixture.cleanup();
-      }
-    });
-  }
-}
-
-test('a fork PR from a branch named main is never taken for the sync', () => {
-  const fork: GhPullRequest = {
-    number: 12,
-    headRefName: 'main',
-    headRepo: 'someone/QaReN',
-    headRefOid: 'f'.repeat(40),
-    baseRefName: 'develop',
-    state: 'OPEN',
-    autoMerge: null,
-  };
-  const fixture = syncFixture({ prs: [versionPr({ state: 'MERGED' }), fork] });
-  try {
-    const run = runSync(fixture);
-    assert.ok(run.ok, run.failed?.stderr);
-    assert.equal(fixture.gh.state().prs.find((pr) => pr.number === 12)!.state, 'OPEN');
-    assert.equal(syncPr(fixture)!.state, 'MERGED');
-    assert.ok(!ghCalls(fixture).some((c) => c.startsWith('pr merge') && c.endsWith(' 12')));
-  } finally {
-    fixture.cleanup();
-  }
-});
-
-test('develop that already contains main opens and merges nothing', () => {
-  const fixture = syncFixture({ developAtMain: true });
-  try {
-    const run = runSync(fixture);
-    assert.ok(run.ok, run.failed?.stderr);
-    assert.match(stepStdout(run, 'Open the main to develop sync PR'), /already in develop/);
-    assert.ok(!ghCalls(fixture).some((c) => c.startsWith('pr create') || c.startsWith('pr merge')));
-  } finally {
-    fixture.cleanup();
-  }
-});
-
-test('a red required check on the sync PR fails naming the PR and merges nothing', () => {
-  const fixture = syncFixture({ headChecks: requiredChecks({ 'Lint & format': 'failure' }) });
-  try {
-    const run = runSync(fixture);
-    assert.equal(run.ok, false);
-    assert.match(
-      run.failed!.stderr,
-      /::error::RELEASE_CI_FAILED: Lint & format on sync PR https:\/\/github\.com\/Lykhoyda\/QaReN\/pull\/\d+ .* concluded failure/,
-    );
-    assert.ok(!ghCalls(fixture).some((c) => c.startsWith('pr merge')));
-  } finally {
-    fixture.cleanup();
-  }
-});
-
-// GitHub's rule for a pull request a workflow opens, as the gh double models it:
-// opened with the workflow's own token its CI is parked for approval, opened
-// with the App token a CI run exists and reports the required checks, and any
-// other credential is refused.
-const APP_TOKEN = 'app-installation-token';
-
-function ciOnOpen(fixture: Fixture): void {
-  seed(fixture, (state) => {
-    state.ciOnOpen = {
-      workflowToken: 'stub-token',
-      appToken: APP_TOKEN,
-      checks: requiredChecks(),
-    };
-  });
-}
-
-const APP_CTX = {
-  [APP_CONFIGURED_EXPR]: 'true',
-  [APP_MINTED_EXPR]: 'true',
-  [SYNC_PR_TOKEN_EXPR]: APP_TOKEN,
-};
-
-test('without the release App the sync PR is opened with GITHUB_TOKEN, its CI parks, and the job refuses as RELEASE_CI_APPROVAL_REQUIRED naming the PR', () => {
-  const fixture = syncFixture({ headChecks: [] });
-  try {
-    ciOnOpen(fixture);
-    const run = runSync(fixture);
-    assert.equal(run.ok, false);
-    assert.match(
-      run.failed!.stderr,
-      /^::error::RELEASE_CI_APPROVAL_REQUIRED: sync PR https:\/\/github\.com\/.*\/pull\/\d+ has no required check on/,
-    );
-    assert.match(
-      run.failed!.stderr,
-      /open https:\/\/github\.com\/.*\/pull\/\d+\. If it offers "Approve workflows to run", select it.* If it offers no approval, re-run this workflow's failed jobs once/,
-    );
-    assert.equal(syncPr(fixture)!.createdWith, 'stub-token');
-    assert.ok(!ghCalls(fixture).some((c) => c.startsWith('pr merge')));
-  } finally {
-    fixture.cleanup();
-  }
-});
-
-test('with the release App the sync PR is opened with the App token, a CI run exists unparked, and the merge stays on GITHUB_TOKEN', () => {
-  const fixture = syncFixture({ headChecks: [] });
-  try {
-    ciOnOpen(fixture);
-    const run = runJobSteps({
-      workflow: release,
-      jobId: 'sync-develop',
-      cwd: fixture.root,
-      ctx: releaseCtx(fixture, APP_CTX),
-      env: { ...baseEnv(fixture), READINESS_WAIT_MINUTES: '0', READINESS_POLL_SECONDS: '0' },
-    });
-    assert.ok(run.ok, run.failed?.stderr);
-    const pr = syncPr(fixture)!;
-    assert.equal(pr.createdWith, APP_TOKEN);
-    assert.equal(pr.state, 'MERGED');
-    // Merging with the App token would start workflow runs on develop.
-    assert.equal(pr.mergedWith, 'stub-token');
-    assert.deepEqual(
-      fixture.gh.state().runs[fixture.head!].map((r) => r.conclusion),
-      ['success'],
-      'one CI run, never parked',
-    );
-  } finally {
-    fixture.cleanup();
-  }
-});
-
-test('an approval of the sync PR given while the job waits needs no re-run: announced once, then merged', () => {
-  const fixture = syncFixture({ headChecks: [] });
-  try {
-    ciOnOpen(fixture);
-    seed(fixture, (state) => {
-      state.approveAfterReads = { [fixture.head!]: { reads: 6, checks: requiredChecks() } };
-    });
-    const { run, pauses } = runWaiting(fixture, 'sync-develop');
-    assert.ok(run.ok, run.failed?.stderr);
-    assert.deepEqual(pauses, ['60', '60']);
-    assert.deepEqual(checkQueries(fixture), [...CHECK_QUERIES, ...CHECK_QUERIES, ...CHECK_QUERIES]);
-    const waited = stepStdout(run, "Wait for develop's required checks on the sync PR");
-    assert.equal(waited.match(/::notice::RELEASE_CI_APPROVAL_REQUIRED: /g)?.length, 1);
-    assert.equal(syncPr(fixture)!.state, 'MERGED');
-  } finally {
-    fixture.cleanup();
-  }
-});
-
-test('a sync PR with no check and no parked run refuses as RELEASE_CI_PENDING', () => {
-  const fixture = syncFixture({ headChecks: [] });
-  try {
-    const run = runSync(fixture);
-    assert.equal(run.ok, false);
-    assert.match(
-      run.failed!.stderr,
-      /^::error::RELEASE_CI_PENDING: sync PR https:\/\/github\.com\/.*\/pull\/\d+ has no successful required checks on .* \(Build & Test: no check run; Lint & format: no check run; Require changeset: no check run\)/,
-    );
-    assert.ok(!ghCalls(fixture).some((c) => c.startsWith('pr merge')));
-  } finally {
-    fixture.cleanup();
-  }
-});
-
-test('a sync PR whose check list cannot be read is asked for again, and merges only after a readable green answer', () => {
-  const fixture = syncFixture();
-  try {
-    seed(fixture, (state) => {
-      state.unreadableCheckLists = { [fixture.head!]: 4 };
-    });
-    const { run, pauses } = runWaiting(fixture, 'sync-develop');
-    assert.ok(run.ok, run.failed?.stderr);
-    // Four failed reads spread over two polls, then one poll of three readable green answers.
-    assert.equal(checkReads(fixture), 9);
-    assert.deepEqual(pauses, ['60', '60']);
-    assert.ok(!fixture.gh.state().unreadableCheckLists![fixture.head!]);
-    const calls = ghCalls(fixture);
-    const lastRead = calls.findLastIndex((c) => c.includes('/check-runs?'));
-    assert.ok(
-      calls.findIndex((c) => c.startsWith('pr merge')) > lastRead,
-      'merged after the last read',
-    );
-    assert.equal(syncPr(fixture)!.state, 'MERGED');
-  } finally {
-    fixture.cleanup();
-  }
-});
-
-test('a sync PR that cannot be opened fails as RELEASE_SYNC_PR_NOT_OPENED with its next step', () => {
-  const fixture = syncFixture({ headChecks: [] });
-  try {
-    const run = runJobSteps({
-      workflow: release,
-      jobId: 'sync-develop',
-      cwd: fixture.root,
-      ctx: releaseCtx(fixture, APP_CTX),
-      env: {
-        ...baseEnv(fixture),
-        READINESS_WAIT_MINUTES: '0',
-        READINESS_POLL_SECONDS: '0',
-        GH_STUB_FAIL: 'pr create',
-      },
-    });
-    assert.equal(run.ok, false);
-    assert.equal(run.failed!.name, 'Open the main to develop sync PR');
-    assert.match(
-      run.failed!.stderr,
-      /::error::RELEASE_SYNC_PR_NOT_OPENED: opening the main to develop sync pull request failed and no open one was found afterwards; v0\.76\.7 is released and advertised, only the sync is missing\. Next: read the error above/,
-    );
-    assert.equal(syncPr(fixture), undefined);
-  } finally {
-    fixture.cleanup();
-  }
-});
-
-test('a sync PR that was opened although gh reported failure is found again and used, never reported as not opened', () => {
-  const fixture = syncFixture();
-  try {
-    const run = runJobSteps({
-      workflow: release,
-      jobId: 'sync-develop',
-      cwd: fixture.root,
-      ctx: releaseCtx(fixture, APP_CTX),
-      env: {
-        ...baseEnv(fixture),
-        READINESS_WAIT_MINUTES: '0',
-        READINESS_POLL_SECONDS: '0',
-        GH_STUB_CREATE_LOST: '1',
-      },
-    });
-    assert.ok(run.ok, run.failed?.stderr);
-    assert.match(
-      stepStdout(run, 'Open the main to develop sync PR'),
-      /gh pr create reported a failure, but sync PR #\d+ is open — using it/,
-    );
-    assert.equal(ghCalls(fixture).filter((c) => c.startsWith('pr create')).length, 1);
-    assert.equal(syncPr(fixture)!.state, 'MERGED');
-  } finally {
-    fixture.cleanup();
-  }
-});
-
-test('a configured release App that gave no token warns in the sync job too, and the sync PR is then opened with GITHUB_TOKEN', () => {
-  const fixture = syncFixture();
-  try {
-    const run = runJobSteps({
-      workflow: release,
-      jobId: 'sync-develop',
-      cwd: fixture.root,
-      ctx: releaseCtx(fixture, { [APP_CONFIGURED_EXPR]: 'true' }),
-      env: { ...baseEnv(fixture), READINESS_WAIT_MINUTES: '0', READINESS_POLL_SECONDS: '0' },
-    });
-    assert.ok(run.ok, run.failed?.stderr);
-    assert.match(stepStdout(run, MINT_WARNING_STEP), /^::warning::RELEASE_APP_TOKEN_UNAVAILABLE: /);
-    assert.equal(syncPr(fixture)!.createdWith, 'stub-token');
-  } finally {
-    fixture.cleanup();
-  }
-});
-
-test('a conflicting sync PR fails without waiting, squashing or forcing', () => {
-  const fixture = syncFixture({
-    prs: [
-      versionPr({ state: 'MERGED' }),
-      {
-        number: 12,
-        headRefName: 'main',
-        baseRefName: 'develop',
-        state: 'OPEN',
-        mergeable: 'CONFLICTING',
-        autoMerge: null,
-      },
-    ],
-  });
-  try {
-    const run = runSync(fixture);
-    assert.equal(run.ok, false);
-    assert.match(run.failed!.stderr, /::error::sync PR .*\/pull\/12 conflicts with develop/);
-    assert.ok(!ghCalls(fixture).some((c) => c.includes('check-runs') || c.startsWith('pr merge')));
-  } finally {
-    fixture.cleanup();
-  }
-});
-
-test('the sync runs only after a successful release merge and unless cancelled', () => {
-  assert.deepEqual(release.jobs['sync-develop'].needs, ['version', 'merge']);
-  const condition = release.jobs['sync-develop'].if!.replace(/^\$\{\{\s*|\s*\}\}$/g, '');
-  const outcomes = ['success', 'failure', 'cancelled', 'skipped'];
-  for (const version of outcomes) {
-    for (const merge of outcomes) {
-      for (const cancelled of [false, true]) {
-        const actual = runInNewContext(condition, {
-          cancelled: () => cancelled,
-          needs: { version: { result: version }, merge: { result: merge } },
-        });
-        assert.equal(actual, !cancelled && merge === 'success', `${version}/${merge}/${cancelled}`);
-      }
-    }
-  }
-});
-
-// --- ci.yml: postpublication public-asset assertion ---
 
 const CI_STEP = 'Published runner assets match the trust root';
 
@@ -2718,8 +1756,8 @@ function runCi(
   });
 }
 
-// A release head whose release another job is about to publish: the by-tag
-// lookup finds no published release `lookups` times, then the release is public.
+// Model manual publication while CI is waiting: the by-tag lookup finds no
+// published release `lookups` times, then the release is public.
 function publishingFixture(lookups: number, listsDraft = false): Fixture {
   const fixture = publishedFixture();
   seed(fixture, (state) => {
@@ -2754,7 +1792,7 @@ test('the Version PR run asks again until its release is published instead of fa
       assert.deepEqual(clock.sleeps(), ['15', '15'], 'the default pause between lookups');
       const out = stepStdout(run, CI_STEP);
       assert.equal(
-        out.match(/asking again for up to 1800s while release\.yml publishes it/g)?.length,
+        out.match(/asking again for up to 1800s while it awaits manual publication/g)?.length,
         1,
       );
       assert.match(out, listsDraft ? /\(draft\)/ : /\(unpublished\)/);
@@ -2808,7 +1846,7 @@ test('the polling budget is spent, not exceeded: a release that never appears is
     assert.equal(releaseLookups(fixture), 4);
     assert.match(
       run.failed!.stderr,
-      /::error::RELEASE_UNPUBLISHED_AFTER_WAIT: release v0\.76\.7 is not published.* \(asked again for 1800s\); next: once the Release workflow run has published v0\.76\.7, re-run this job/,
+      /::error::RELEASE_UNPUBLISHED_AFTER_WAIT: release v0\.76\.7 is not published.* \(asked again for 1800s\); next: after v0\.76\.7 is published manually, re-run this CI job, not Release/,
     );
   } finally {
     fixture.cleanup();
@@ -2826,7 +1864,7 @@ test('a draft the credential is shown, when the budget is spent, fails as RELEAS
     assert.deepEqual(clock.sleeps(), ['900', '900']);
     assert.match(
       run.failed!.stderr,
-      /::error::RELEASE_DRAFT_AFTER_WAIT: release v0\.76\.7 is still a draft \(asked again for 1800s\); next: once the Release workflow run has published/,
+      /::error::RELEASE_DRAFT_AFTER_WAIT: release v0\.76\.7 is still a draft \(asked again for 1800s\); next: after v0\.76\.7 is published manually/,
     );
   } finally {
     fixture.cleanup();
@@ -2867,7 +1905,7 @@ test('an unreadable release lookup is asked again inside the budget; when it is 
     );
     assert.doesNotMatch(
       run.failed!.stderr,
-      /is not published|once the Release workflow run has published/,
+      /is not published|after v0\.76\.7 is published manually/,
     );
   } finally {
     never.cleanup();
@@ -3705,7 +2743,7 @@ test('the producer is a read-only callable: no release writes, no branch pushes,
   assert.equal(String(sweepCheckout?.with?.['persist-credentials']), 'false');
 });
 
-test('no step in either workflow clobbers a release asset, arms auto-merge or pushes main', () => {
+test('no release workflow step publishes, merges, clobbers assets or pushes main', () => {
   for (const workflow of [release, artifacts, sweepWorkflow]) {
     for (const { jobId, step } of everyRun(workflow)) {
       for (const tokens of shellCommands(step.run!).map(withoutGlobalOptions)) {
@@ -3716,10 +2754,21 @@ test('no step in either workflow clobbers a release asset, arms auto-merge or pu
             tokens[0] === 'gh' &&
             tokens[1] === 'pr' &&
             tokens[2] === 'merge' &&
-            tokens.includes('--auto')
+            !tokens.includes('--disable-auto')
           ),
           `${jobId}: ${line}`,
         );
+        if (workflow === release && tokens[0] === 'gh' && tokens[1] === 'pr') {
+          assert.notEqual(
+            tokens[2],
+            'create',
+            `${jobId}: Version PR creation belongs to Changesets`,
+          );
+        }
+        if (tokens[0] === 'gh' && tokens[1] === 'release') {
+          assert.ok(!['edit', 'delete'].includes(tokens[2]), `${jobId}: ${line}`);
+          if (tokens[2] === 'create') assert.ok(tokens.includes('--draft'), `${jobId}: ${line}`);
+        }
         if (tokens[0] === 'git' && tokens[1] === 'push') {
           assert.ok(
             tokens.some((t) => t.startsWith('HEAD:refs/heads/changeset-release/main')),
@@ -3737,7 +2786,7 @@ test('no step in either workflow clobbers a release asset, arms auto-merge or pu
   }
 });
 
-test('the release transaction is ordered: prepare -> finalize -> validate -> publish -> merge, merge by exact head', () => {
+test('the release transaction is ordered: prepare -> finalize -> validate -> stage draft', () => {
   assert.equal(release.jobs.prepare.needs, 'version');
   assert.equal(
     (release.jobs.prepare as unknown as { uses: string }).uses,
@@ -3754,19 +2803,15 @@ test('the release transaction is ordered: prepare -> finalize -> validate -> pub
   }
   assert.deepEqual(release.jobs.finalize.needs, ['version', 'prepare']);
   assert.deepEqual(release.jobs.validate.needs, ['version', 'prepare', 'finalize']);
-  assert.deepEqual(release.jobs.publish.needs, ['version', 'prepare', 'finalize', 'validate']);
-  assert.deepEqual(release.jobs.merge.needs, ['version', 'finalize', 'publish']);
-  assert.match(String(release.jobs.publish.if), /needs\.validate\.result == 'success'/);
-  assert.match(String(release.jobs.merge.if), /needs\.publish\.result == 'success'/);
-  const mergeStep = steps(release, 'merge').find((s) => s.name === 'Merge exactly the candidate');
-  assert.ok(
-    shellCommands(mergeStep!.run!).some(
-      (t) =>
-        t[0] === 'gh' && t[1] === 'pr' && t[2] === 'merge' && t.includes('--match-head-commit'),
-    ),
-  );
-  const artifactSteps = [...steps(release, 'finalize'), ...steps(release, 'publish')].filter((s) =>
-    s.uses?.startsWith('actions/download-artifact@'),
+  assert.deepEqual(release.jobs['stage-draft'].needs, [
+    'version',
+    'prepare',
+    'finalize',
+    'validate',
+  ]);
+  assert.match(String(release.jobs['stage-draft'].if), /needs\.validate\.result == 'success'/);
+  const artifactSteps = [...steps(release, 'finalize'), ...steps(release, 'stage-draft')].filter(
+    (s) => s.uses?.startsWith('actions/download-artifact@'),
   );
   assert.equal(artifactSteps.length, 2);
   const expectedIds = {
@@ -3799,20 +2844,12 @@ test('the release transaction is ordered: prepare -> finalize -> validate -> pub
       .map((id) => id.trim());
     assert.deepEqual(new Set(ids), new Set(Object.values(expectedIds)));
   }
-  for (const name of [RETIRE_STEP]) {
-    assert.equal(
-      steps(release, 'publish').find((s) => s.name === name)?.if,
-      "steps.decide.outputs.action == 'replace-draft'",
-    );
-  }
-  for (const name of [STAGE_STEP, PUBLISH_STEP]) {
-    assert.equal(
-      steps(release, 'publish').find((s) => s.name === name)?.if,
-      "steps.decide.outputs.action == 'publish' || steps.decide.outputs.action == 'replace-draft'",
-    );
-  }
   assert.equal(
-    steps(release, 'publish').find((s) => s.name === READBACK_STEP)?.if,
+    steps(release, 'stage-draft').find((s) => s.name === STAGE_STEP)?.if,
+    "steps.decide.outputs.action == 'stage-draft'",
+  );
+  assert.equal(
+    steps(release, 'stage-draft').find((s) => s.name === READBACK_STEP)?.if,
     undefined,
     'read-back runs on every path',
   );
@@ -3821,14 +2858,14 @@ test('the release transaction is ordered: prepare -> finalize -> validate -> pub
     s.uses?.startsWith('changesets/action@'),
   );
   assert.equal(changesets?.if, "steps.pending.outputs.resume != 'true'");
+  assert.equal(changesets?.with?.publish, undefined);
 });
 
-test('the release App token is optional, pinned, minimal, and used for exactly the two writes that start CI', () => {
+test('only the Version head push uses the pinned release App token to start CI', () => {
   const APP_TOKEN_ACTION =
     'actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc';
   const expected: Record<string, Record<string, string>> = {
     finalize: { 'permission-contents': 'write' },
-    'sync-develop': { 'permission-contents': 'read', 'permission-pull-requests': 'write' },
   };
   for (const [jobId, job] of Object.entries(release.jobs)) {
     const minted = (job.steps ?? []).filter((s) =>
@@ -3859,34 +2896,11 @@ test('the release App token is optional, pinned, minimal, and used for exactly t
     ref: '${{ needs.version.outputs.candidate-sha }}',
     token: `\${{ ${APP_TOKEN_OR_GITHUB_EXPR} }}`,
   });
-  // sync-develop: the token is minted before the step that opens the pull request,
-  // and only `gh pr create` runs as the App.
-  const syncSteps = steps(release, 'sync-develop');
-  assert.ok(
-    syncSteps.findIndex((s) => s.id === 'app-token') < syncSteps.findIndex((s) => s.id === 'open'),
-  );
-  const open = steps(release, 'sync-develop').find((s) => s.id === 'open')!;
-  assert.deepEqual(open.env, { SYNC_PR_TOKEN: `\${{ ${SYNC_PR_TOKEN_EXPR} }}` });
-  const everyLine = steps(release, 'sync-develop').flatMap((s) =>
-    s.run ? executableLines(s.run) : [],
-  );
-  const withAppToken = everyLine.filter((line) => line.includes('SYNC_PR_TOKEN'));
-  assert.equal(withAppToken.length, 1);
-  assert.match(
-    withAppToken[0],
-    /GH_TOKEN="\$\{?SYNC_PR_TOKEN:-\$GH_TOKEN\}?" gh pr create --head main --base develop/,
-  );
-  // Nothing else in any workflow sees the key or the token, and no step prints either.
   const text = readFileSync(join(repoRoot, '.github', 'workflows', 'release.yml'), 'utf8');
-  assert.equal(text.match(/secrets\.RELEASE_APP_PRIVATE_KEY/g)?.length, 2);
-  // The token itself is read by the checkout and by SYNC_PR_TOKEN only; the two
-  // warning steps test it for emptiness without receiving it.
-  assert.equal(text.match(/steps\.app-token\.outputs\.token \|\|/g)?.length, 2);
-  assert.equal(text.match(/steps\.app-token\.outputs\.token != ''/g)?.length, 2);
-  assert.equal(text.match(/steps\.app-token\.outputs\.token/g)?.length, 4);
-  for (const { jobId, step } of everyRun(release)) {
-    assert.doesNotMatch(step.run!, /echo[^\n]*SYNC_PR_TOKEN|printf[^\n]*SYNC_PR_TOKEN/, jobId);
-  }
+  assert.equal(text.match(/secrets\.RELEASE_APP_PRIVATE_KEY/g)?.length, 1);
+  assert.equal(text.match(/steps\.app-token\.outputs\.token \|\|/g)?.length, 1);
+  assert.equal(text.match(/steps\.app-token\.outputs\.token != ''/g)?.length, 1);
+  assert.equal(text.match(/steps\.app-token\.outputs\.token/g)?.length, 2);
   for (const name of ['ci.yml', 'runner-artifacts.yml', 'runner-artifacts-sweep.yml']) {
     assert.doesNotMatch(
       readFileSync(join(repoRoot, '.github', 'workflows', name), 'utf8'),
@@ -3894,82 +2908,9 @@ test('the release App token is optional, pinned, minimal, and used for exactly t
       name,
     );
   }
-  // The two waits only read: checks and the run listing. No job may write Actions or checks.
-  for (const jobId of ['merge', 'sync-develop']) {
-    assert.deepEqual(release.jobs[jobId].permissions, {
-      actions: 'read',
-      checks: 'read',
-      contents: 'write',
-      'pull-requests': 'write',
-    });
-  }
   for (const [jobId, job] of Object.entries(release.jobs)) {
     assert.notEqual(job.permissions?.actions, 'write', jobId);
     assert.notEqual(job.permissions?.checks, 'write', jobId);
-  }
-});
-
-test("each refusal of the two waits ends with its keep rule and says exactly the reviewed next steps, and both merges stay on the job's GITHUB_TOKEN", () => {
-  for (const jobId of ['merge', 'sync-develop']) {
-    assert.equal(release.jobs[jobId].env!.GH_TOKEN, '${{ secrets.GITHUB_TOKEN }}');
-    for (const step of steps(release, jobId)) {
-      // No step may swap the credential, by its environment or inline in front of a merge.
-      assert.equal(step.env?.GH_TOKEN, undefined, `${jobId}: ${step.name}`);
-      if (!step.run) continue;
-      assert.doesNotMatch(step.run, /reopen/i, `${jobId}: ${step.name}`);
-      for (const line of executableLines(step.run)) {
-        if (/gh pr merge/.test(line)) assert.doesNotMatch(line, /GH_TOKEN=/, `${jobId}: ${line}`);
-      }
-    }
-  }
-  assert.match(String(release.jobs.merge.env!.KEEP), KEEP_VERSION_PR);
-  // What a person is told to do is fixed text: changing it is a reviewed change of this list.
-  const APPROVE =
-    'open $PR_URL. If it offers \\"Approve workflows to run\\", select it, wait until its checks are green, then re-run this workflow\'s failed jobs. If it offers no approval, re-run this workflow\'s failed jobs once and, if nothing changes, report the pull request, $HEAD and this run. A fresh release needs no approval once the release App is configured and mints its token (PREREQUISITES in release.yml).';
-  const PENDING =
-    'open $PR_URL. If it offers \\"Approve workflows to run\\", select it; if its CI run is still running, wait for it; then re-run this workflow\'s failed jobs. If it shows no CI run at all, re-run this workflow\'s failed jobs once and, if nothing changes, report the pull request, $HEAD and this run.';
-  const expected: Record<string, [string, string[]]> = {
-    merge: [
-      WAIT_MERGE_STEP,
-      ["rerun that CI run, then re-run this workflow's failed jobs.", APPROVE, PENDING],
-    ],
-    'sync-develop': [
-      "Wait for develop's required checks on the sync PR",
-      [
-        "rerun that CI run, then re-run this workflow's failed jobs; never squash the sync.",
-        APPROVE,
-        PENDING,
-      ],
-    ],
-  };
-  for (const [jobId, [name, nextSteps]] of Object.entries(expected)) {
-    const step = steps(release, jobId).find((s) => s.name === name)!;
-    const refusals = step.run!.split('\n').filter((line) => line.includes('::error::RELEASE_CI_'));
-    assert.deepEqual(
-      refusals.map((line) => /Next: (.*) \$KEEP" >&2$/.exec(line.trim())?.[1]),
-      nextSteps,
-      jobId,
-    );
-  }
-});
-
-test('each wait asks GitHub for exactly the three required contexts by name, newest run of each', () => {
-  const merge = publishedFixture();
-  try {
-    seed(merge, (state) => {
-      state.checks[merge.head!] = requiredChecks();
-    });
-    assert.ok(runMerge(merge).ok);
-    assert.deepEqual(checkQueries(merge), CHECK_QUERIES);
-  } finally {
-    merge.cleanup();
-  }
-  const sync = syncFixture();
-  try {
-    assert.ok(runSync(sync).ok);
-    assert.deepEqual(checkQueries(sync), CHECK_QUERIES);
-  } finally {
-    sync.cleanup();
   }
 });
 
@@ -3980,8 +2921,7 @@ test('the public-asset assertion feeds the required Build & Test aggregate throu
   assert.ok(existsSync(join(repoRoot, 'scripts', 'check-public-runner-assets.sh')));
 });
 
-// --- the whole transaction: main never advertises a version its bundled trust
-// root does not describe, and the named zips are already public when it does ---
+// --- from the generated candidate to the manual release handoff ---
 
 const trace = process.env.RELEASE_TRUST_ROOT_TRANSCRIPT ? console.log : () => {};
 
@@ -4008,7 +2948,7 @@ function advertisedVersion(fixture: Fixture, ref: string): string {
   ).version;
 }
 
-test('end to end: the first main commit advertising V carries V’s trust root and its zips are already public', () => {
+test('end to end: the workflow leaves a draft, and Version PR CI requires its exact public bytes', () => {
   const fixture = createFixture({ prs: [versionPr()] });
   try {
     trace(
@@ -4039,6 +2979,14 @@ test('end to end: the first main commit advertising V carries V’s trust root a
       `release head H   ${head.slice(0, 12)} advertises ${advertisedVersion(fixture, head)}, root ${rootOf(fixture, head).version}`,
     );
 
+    git(
+      fixture.root,
+      '--git-dir',
+      fixture.origin,
+      'update-ref',
+      'refs/heads/develop',
+      fixture.base,
+    );
     const beforeValidate = ghCalls(fixture).length;
     const validated = runJobSteps({
       workflow: release,
@@ -4051,35 +2999,35 @@ test('end to end: the first main commit advertising V carries V’s trust root a
     assert.ok(validated.ok, validated.failed?.stderr);
     assert.equal(ghCalls(fixture).length, beforeValidate, 'validation is offline');
 
-    const publishRun = runPublish(fixture, PUBLISH_PATH, { ctx: atHead });
-    assert.ok(publishRun.ok, publishRun.failed?.stderr);
-    assert.equal(publishRun.outputs.decide.action, 'publish');
-    assert.equal(fixture.gh.state().releases[TAG].draft, false);
+    const staged = runStage(fixture, STAGE_PATH, { ctx: atHead });
+    assert.ok(staged.ok, staged.failed?.stderr);
+    assert.equal(staged.outputs.decide.action, 'stage-draft');
+    assert.equal(fixture.gh.state().releases[TAG].draft, true);
     assert.equal(fixture.gh.state().releases[TAG].target, head);
-    assert.equal(
-      originRef(fixture, 'refs/heads/main'),
-      fixture.base,
-      'the bytes are public while main still advertises V-1',
-    );
-    trace(
-      `published        ${TAG} -> ${head.slice(0, 12)} while main is still ${advertisedVersion(fixture, 'refs/heads/main')}`,
-    );
+    assert.equal(fixture.gh.state().tags[TAG], undefined);
+    trace(`verified draft   ${TAG} -> ${head.slice(0, 12)}; no tag or publication`);
 
+    const onDraft = runCi(fixture, checkout(fixture, head), { 'github.base_ref': 'main' });
+    assert.equal(onDraft.ok, false);
+    assert.match(onDraft.failed!.stderr, /is not published/);
+    trace('CI on draft      refused unpublished assets');
+
+    seed(fixture, (state) => {
+      state.releases[TAG].draft = false;
+      state.tags[TAG] = head;
+    });
     const ciRun = runCi(fixture, checkout(fixture, head), { 'github.base_ref': 'main' });
     assert.ok(ciRun.ok, ciRun.failed?.stderr);
-    trace(`CI on H          ${stepStdout(ciRun, CI_STEP).trim().split('\n').pop()}`);
+    trace(
+      `CI after manual publish fixture  ${stepStdout(ciRun, CI_STEP).trim().split('\n').pop()}`,
+    );
 
-    const state = fixture.gh.state();
-    state.checks[head] = requiredChecks();
-    writeFileSync(join(fixture.root, 'gh-state', 'state.json'), JSON.stringify(state));
-    const merged = runMerge(fixture, atHead);
-    assert.ok(merged.ok, merged.failed?.stderr);
-    assert.ok(ghCalls(fixture).includes(`pr merge --merge --match-head-commit ${head} 11`));
-
-    // The merge commit lands exactly H's tree on main, so H is what an install made
-    // the instant the version becomes visible reads.
-    assert.equal(fixture.gh.state().prs[0].state, 'MERGED');
-    assert.equal(originRef(fixture, 'refs/heads/main'), fixture.base, 'nothing else reached main');
+    assert.deepEqual(
+      fixture.gh.state().prs.map(({ number, state }) => [number, state]),
+      [[11, 'OPEN']],
+    );
+    assert.equal(originRef(fixture, 'refs/heads/main'), fixture.base);
+    assert.equal(originRef(fixture, 'refs/heads/develop'), fixture.base);
     assert.equal(advertisedVersion(fixture, head), VERSION);
     const root = rootOf(fixture, head);
     assert.equal(root.version, VERSION);
@@ -4104,13 +3052,11 @@ test('end to end: the first main commit advertising V carries V’s trust root a
       assert.equal(createHash('sha256').update(bytes).digest('hex'), asset.sha256, asset.name);
       assert.equal(bytes.length, asset.bytes, asset.name);
     }
-    trace(
-      `merged           --merge --match-head-commit ${head.slice(0, 12)} -> main advertises ${advertisedVersion(fixture, head)}, root ${root.version}`,
-    );
+    trace(`manual handoff   Version Packages open; no sync PR; main and develop unchanged`);
     trace(`  bundled root   ${root.ios}`);
     trace(`                 ${root.android}`);
     trace(
-      `  public ${TAG}  both zips + runner-manifest.json, bytes verified against the bundled root`,
+      `  public ${TAG}  both runner zips, CLI tarball and manifest verified against the bundled root`,
     );
   } finally {
     fixture.cleanup();
