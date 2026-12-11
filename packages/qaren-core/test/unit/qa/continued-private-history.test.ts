@@ -1,3 +1,4 @@
+import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -16,7 +17,7 @@ import { applyNativePrivateInputs } from '../../../dist/qa/private-input.js';
 import { join } from '../../../dist/qa/screen.js';
 import { screenNow, targetMissDiagnostic } from '../../../dist/qa/target-miss.js';
 import { withheldJudge } from '../../../dist/qa/questions.js';
-import { runPlan } from '../../../dist/qa/walker.js';
+import { loginBlock, runPlan } from '../../../dist/qa/walker.js';
 import { parsePrivateRequest } from '../../../dist/qa/wire.js';
 import { element, screen, scriptedJudge, walker } from './judgment-fixtures.ts';
 
@@ -120,11 +121,11 @@ test('the walk reports private history for text it saw or typed, never for runti
 });
 
 test('native capture counts a placeholder read as no history and still masks it', () => {
-  const learned = (label: string, value?: string) => {
+  const learned = (label: string, value?: string, react?: string, type = 'SecureTextField') => {
     const nodes = [
       {
         ref: '@password',
-        type: 'SecureTextField',
+        type,
         label,
         value,
         identifier: 'login_password',
@@ -138,6 +139,7 @@ test('native capture counts a placeholder read as no history and still masks it'
         role: 'textinput',
         testID: 'login_password',
         placeholder: 'Password',
+        ...(react === undefined ? {} : { value: react }),
         capabilities: { press: false, fill: true },
       },
     ];
@@ -146,7 +148,7 @@ test('native capture counts a placeholder read as no history and still masks it'
       nodes,
     );
     assert.equal(shown.elements[0].placeholder, 'Password');
-    assert.equal(shown.elements[0].secure, true);
+    assert.equal(shown.elements[0].secure, type === 'SecureTextField');
     const privacy = new ObservedPrivacy();
     privacy.observe(shown);
     for (const read of [label, value].filter((text): text is string => !!text))
@@ -161,6 +163,16 @@ test('native capture counts a placeholder read as no history and still masks it'
   assert.equal(learned('Password', 'Password'), false, 'or as its value');
   assert.equal(learned(LEARNED), true, 'a secure label that is the typed value');
   assert.equal(learned('Password', LEARNED), true, 'a secure field that reports its real value');
+  assert.equal(
+    learned('Password', 'Password', 'Password', 'TextField'),
+    true,
+    'a field the app confirms holds text equal to its placeholder',
+  );
+  assert.equal(
+    learned('Password', undefined, 'Password'),
+    true,
+    'a secure field the app confirms holds text equal to its placeholder',
+  );
 });
 
 test('a continued check masks every control identifier in its failure screen', () => {
@@ -254,6 +266,61 @@ test('under inherited history only plan literals leave as a selector, in rows, t
   const continued = await walk(true);
   assert.ok(!continued.out.includes(LEARNED), continued.out);
   assert.deepEqual(continued.selectors, [undefined, { id: 'done_button' }]);
+});
+
+test('a continued replay keeps its saved selectors working without letting them leave as plan words', async () => {
+  const appRoot = mkdtempSync(joinPath(tmpdir(), 'continued-replay-'));
+  const plan = '### Account\n1. Tap "Account"\n2. Tap "Done"';
+  const store = { appRoot, appId: 'com.example.app', platform: 'ios' as const };
+  const shown = (done: string) => () =>
+    screen([
+      element('@account', 'Account', { testID: LEARNED }),
+      element('@done', 'Done', { testID: done }),
+    ]);
+  try {
+    const first = walker([shown('done_button')()], withheldJudge);
+    first.deps.privacy = new ObservedPrivacy();
+    const saved = await runPlan(parsePlan(plan).blocks!, first.deps, [], store);
+    assert.equal(saved.verdict, 'PASS', JSON.stringify(saved.failure));
+    const before = filesUnder(appRoot).join('\n');
+    assert.ok(before.includes(LEARNED) && before.includes('done_button'), before);
+
+    // The Done control's id changed, so replay misses at line 2 and walks it again before a patched save.
+    const continued = walker([shown('done_v2')()], withheldJudge);
+    const privacy = new ObservedPrivacy();
+    privacy.inheritHistory();
+    continued.deps.privacy = privacy;
+    const ledger = await runPlan(parsePlan(plan).blocks!, continued.deps, [], store);
+    assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger.failure));
+    assert.equal(ledger.blocks?.[0]?.source, 'patched', JSON.stringify(ledger.blocks));
+    const out = JSON.stringify([ledger, continued.rows]);
+    for (const id of [LEARNED, 'done_button', 'done_v2'])
+      assert.ok(!out.includes(id), `${id}: ${out}`);
+    const after = filesUnder(appRoot).join('\n');
+    assert.ok(after.includes(LEARNED), 'the replayed step keeps the selector already saved');
+    assert.ok(!after.includes('done_v2'), 'the walked step saves no app identifier');
+  } finally {
+    rmSync(appRoot, { recursive: true, force: true });
+  }
+});
+
+test('a continued check masks the identities a saved login block acts on', async () => {
+  const stored = {
+    header: { name: 'Sign in', appId: 'com.example.app', platform: 'ios' },
+    steps: [{ raw: '1. Tap "Sign in"', kind: 'press', selector: { id: 'signin_9931' } }],
+  } as never;
+  const masked = async (inherited: boolean) => {
+    const f = walker([doneScreen()], withheldJudge);
+    const privacy = new ObservedPrivacy();
+    if (inherited) privacy.inheritHistory();
+    f.deps.privacy = privacy;
+    f.deps.login = { marker: { id: 'login-screen' }, block: loginBlock('sign-in', stored) };
+    const ledger = await runPlan(parsePlan('1. Tap "Done"').blocks!, f.deps);
+    assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger.failure));
+    return privacy.redact('the stored testID "signin_9931"');
+  };
+  assert.equal(await masked(false), 'the stored testID "signin_9931"');
+  assert.equal(await masked(true), `the stored testID "${MASK}"`);
 });
 
 test('inherited history names the withheld screen text and failure reasons when strict inputs also apply', async () => {

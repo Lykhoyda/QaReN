@@ -52,6 +52,8 @@ export function concealsScreen(screen: Screen): boolean {
 
 interface InputPrivacy {
   values: string[];
+  // Values the app's own React tree holds for the field: never a read of its placeholder.
+  confirmed?: string[];
   nativeLabelMayBeValue: boolean;
   checkSubject: EvidenceStatus;
 }
@@ -97,11 +99,15 @@ export function capturePrivateScreen(
   const reads = new Set<string>();
   const names = new Set<string>();
   // iOS reads an empty field's placeholder as its value or, for a secure field, its label. Text equal to the field's
-  // own placeholder is masked like any read but names the field rather than holding private text.
+  // own placeholder, and not a value the app's React tree holds for it, is masked like any read but names the field
+  // rather than holding private text.
   const note = (value: string, fields: readonly Element[]): void => {
     add(value);
     const placeholder = fields.some(
-      (field) => !!field.placeholder?.trim() && field.placeholder.trim() === value.trim(),
+      (field) =>
+        !!field.placeholder?.trim() &&
+        field.placeholder.trim() === value.trim() &&
+        !inputPrivacy.get(field)?.confirmed?.some((held) => held.trim() === value.trim()),
     );
     const into = placeholder ? names : reads;
     if (value) into.add(value);
@@ -825,6 +831,7 @@ export class ObservedPrivacy {
   private shown: Element[] = [];
   // The kept app may show private text an earlier check learned; this process never saw those values.
   private inherited = false;
+  private readonly storedIdentities = new Set<string>();
 
   constructor(private readonly typed: readonly string[] = []) {}
 
@@ -837,6 +844,14 @@ export class ObservedPrivacy {
     if (this.windowLatch?.reason === 'runtime-input') this.windowLatch = latch;
     if (this.latestLatch?.reason === 'runtime-input') this.latestLatch = latch;
     this.mark(latch, true);
+  }
+
+  // Under inherited history a replay or a saved login block acts on identities an earlier walk saved. Output masks
+  // them like any app identifier. They stay out of the private set, which also drives resolution and the persisted
+  // check, so the step still resolves and a patched save can write them back to the file they came from.
+  maskStoredIdentities(values: Iterable<string>): void {
+    if (!this.inherited) return;
+    for (const value of values) if (value) this.storedIdentities.add(value);
   }
 
   get inheritedHistory(): boolean {
@@ -1136,7 +1151,13 @@ export class ObservedPrivacy {
   }
 
   redact(text: string): string {
-    return matchPrivate(text, this.privateSet(), 'durable').text;
+    const masked = matchPrivate(text, this.privateSet(), 'durable').text;
+    if (!this.storedIdentities.size) return masked;
+    const stored = [...this.storedIdentities].map((text) => ({
+      text,
+      provenance: 'observed' as const,
+    }));
+    return matchPrivate(masked, { fragments: [], values: stored }, 'durable').text;
   }
 
   // Beside a SECRET input undeclared personal data cannot be masked by value; TEST-PII runs accept that.
