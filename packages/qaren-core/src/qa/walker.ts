@@ -288,6 +288,7 @@ import {
   type MediaLatch,
   concealsScreen,
   INPUT_SCREEN_TEXT_WITHHELD,
+  CONTINUED_SCREEN_TEXT_WITHHELD,
   isPrivateInput,
   privateInputCause,
   MASK,
@@ -10016,7 +10017,11 @@ export async function runPlan(
       return renderReason(
         reason,
         (text) => privacy.redact(text),
-        currentInputs()?.hasStrictInputs ? INPUT_SCREEN_TEXT_WITHHELD : undefined,
+        currentInputs()?.hasStrictInputs
+          ? INPUT_SCREEN_TEXT_WITHHELD
+          : privacy.inheritedHistory
+            ? CONTINUED_SCREEN_TEXT_WITHHELD
+            : undefined,
       );
     };
     const finish = (outcome?: WalkOutcome): WalkResult => {
@@ -10059,6 +10064,7 @@ export async function runPlan(
         videoPolicy,
         nonStrictPublication: nonStrictPublication(),
         ...(currentInputs()?.hasStrictInputs ? { strictInputs: true as const } : {}),
+        ...(privacy.learnedPrivate ? { privateHistory: true as const } : {}),
         ...(sequence.screenshots || videoCause()
           ? {
               mediaWithheld: {

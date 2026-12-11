@@ -9,6 +9,7 @@ export const WITHHOLD_CAUSES = [
   'generic-value',
   'code-row',
   'echo',
+  'continued-private',
 ] as const;
 export type WithholdCause = (typeof WITHHOLD_CAUSES)[number];
 export const MEDIA_KINDS = [
@@ -39,6 +40,8 @@ export const MASK = '•••';
 export const SCREEN_TEXT_WITHHELD = '[screen text withheld: a secure field is on screen]';
 export const INPUT_SCREEN_TEXT_WITHHELD =
   '[screen text withheld: the run holds secret runtime inputs]';
+export const CONTINUED_SCREEN_TEXT_WITHHELD =
+  '[screen text withheld: the check this run continues saw private text]';
 
 export const devErrorWithheld = (lines: number): string =>
   `A development error overlay was in front; ${lines} lines withheld.`;
@@ -802,8 +805,37 @@ export class ObservedPrivacy {
     protectedValue: boolean;
   }>();
   private shown: Element[] = [];
+  // The kept app may show private text an earlier check learned; this process never saw those values.
+  private inherited = false;
 
   constructor(private readonly typed: readonly string[] = []) {}
+
+  // A continued check cannot mask what it never learned, so every screen counts as private for media and text.
+  inheritHistory(): void {
+    this.inherited = true;
+    this.mark({ reason: 'continued-private' }, true);
+  }
+
+  get inheritedHistory(): boolean {
+    return this.inherited;
+  }
+
+  // Value-free: whether a check continuing from this one could meet private text it cannot mask. Runtime input
+  // values are excluded because the CLI carries those to the next check itself.
+  get learnedPrivate(): boolean {
+    const own = (values: Iterable<string>): boolean =>
+      [...values].some((value) => value && !this.inputValues.has(value));
+    return (
+      this.inherited ||
+      own(this.secret) ||
+      own(this.observed) ||
+      own(this.concealed) ||
+      own(this.provenCodes) ||
+      own(this.filledValues) ||
+      own(this.typed) ||
+      own(this.preclassified)
+    );
+  }
 
   // Plan values known before the walk (fills, a configured login block) are typed before anything streams.
   classify(values: readonly string[]): void {
@@ -836,6 +868,7 @@ export class ObservedPrivacy {
     this.latestLatch = undefined;
     this.secretLatestLatch = undefined;
     this.shown = screen.elements.filter((element) => !element.offscreen);
+    if (this.inherited) this.mark({ reason: 'continued-private' }, true);
     for (const field of this.concealedFields)
       if (this.showing(field.ids)) field.seen = true;
       else if (field.seen) this.concealedFields.delete(field);
@@ -1075,6 +1108,7 @@ export class ObservedPrivacy {
     if (screen.devError) return devErrorWithheld(screen.visibleText.length);
     if (concealsScreen(screen)) return SCREEN_TEXT_WITHHELD;
     if (this.strictInputValues.size) return INPUT_SCREEN_TEXT_WITHHELD;
+    if (this.inherited) return CONTINUED_SCREEN_TEXT_WITHHELD;
   }
 
   screenText(screen: Screen): string[] {
