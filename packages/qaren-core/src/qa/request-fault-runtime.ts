@@ -32,6 +32,9 @@ const INSTALL = `function (owner) {
       if (S.pending[i] === entry) { S.pending.splice(i, 1); return; }
     }
   }
+  // The rule a request matches, still unspent. Making or copying the request runs app code, which can abort it
+  // or start another matching request, so the rule is spent with take only once nothing of the app's runs
+  // before the request is shaped; a request another one took the last count from goes on unshaped.
   function pick(method, url) {
     if (!(Date.now() < S.leaseUntil)) return null;
     for (var i = 0; i < S.rules.length; i++) {
@@ -39,15 +42,15 @@ const INSTALL = `function (owner) {
       if (rule.remaining === 0) continue;
       if (rule.method && rule.method !== method) continue;
       if (url.indexOf(rule.match) < 0) continue;
-      rule.matched++;
-      if (rule.remaining !== null) rule.remaining--;
       return rule;
     }
     return null;
   }
-  function unspend(rule) {
-    rule.matched--;
-    if (rule.remaining !== null) rule.remaining++;
+  function take(rule) {
+    if (rule.remaining === 0) return false;
+    rule.matched++;
+    if (rule.remaining !== null) rule.remaining--;
+    return true;
   }
   function through(self, fn, args) {
     S.depth++;
@@ -206,18 +209,21 @@ const INSTALL = `function (owner) {
     for (var k in resolved.options) options[k] = resolved.options[k];
     try { if (options.headers !== undefined) options.headers = sameForm(options.headers, 'pairs'); } catch (e) {}
     try { if (options.body !== undefined) options.body = copyBody(options.body); } catch (e) {}
-    return [resolved.url, options];
+    return [String(resolved.url), options];
   }
   // A held call to an app's wrapper in front of Expo's fetch keeps the app's own form, with the values the call
   // had: the options are copied with the fields Expo's fetch read from them, and a Request is made afresh from
   // the fields read from it, with its body copied, so the app's Request is never used up, as Expo's fetch never
-  // uses it up. Any other input is passed as given. Null when the call cannot be copied.
-  function wrapperHeld(input, init, args, resolved) {
+  // uses it up. A URL is made afresh from the text the match read, and a string is passed as given. Null when
+  // the call cannot be copied, as for any other Request-like object, which the app could change while it waits.
+  function wrapperHeld(input, init, args, resolved, url) {
     try {
       var headers = resolved.options.headers === undefined ? undefined : sameForm(resolved.options.headers, resolved.headersForm);
       var headersFromInit = resolved.init.headers != null;
       var held = [input];
-      if (typeof G.Request === 'function' && input instanceof G.Request) {
+      if (typeof G.URL === 'function' && input instanceof G.URL) held[0] = new G.URL(url);
+      else if (input && typeof input === 'object') {
+        if (typeof G.Request !== 'function' || !(input instanceof G.Request)) return null;
         var request = resolved.request;
         var field = function (name) {
           if (Object.prototype.hasOwnProperty.call(request, name)) return request[name];
@@ -277,7 +283,8 @@ const INSTALL = `function (owner) {
   // none, leaving the app's Request used up exactly when React Native's fetch would.
   // The body is copied, since React Native's Request shares the body object it was given.
   function heldRequest(input, options) {
-    if (!input || typeof input !== 'object' || typeof input.clone !== 'function') return input;
+    if (!input || typeof input !== 'object') return input;
+    if (typeof input.clone !== 'function') return String(input);
     try {
       if (typeof G.Request !== 'function' || !(input instanceof G.Request)) return input.clone();
       var taken = new G.Request(input, options && typeof options === 'object' ? options : undefined);
@@ -398,28 +405,9 @@ const INSTALL = `function (owner) {
       // body before the signal, reusing what the match read, so an abort by then ends it as Expo's fetch would.
       if (expo && !own) {
         try { resolved = expoResolve(input, init, { init: read, request: taken }); }
-        catch (e) { unspend(rule); return new Promise(function (resolve, reject) { reject(e); }); }
+        catch (e) { return new Promise(function (resolve, reject) { reject(e); }); }
         signal = resolved.options.signal || null;
         if (signal && (typeof signal.addEventListener !== 'function' || typeof signal.removeEventListener !== 'function')) signal = null;
-      }
-      // A shaped failure still makes the Request as React Native's fetch makes it at the call: that validates
-      // the call and uses up a Request's body, so a retry with the same Request fails as after a real failure.
-      // A call the app's fetch refuses there is the app's own error and spends no rule.
-      if (action.kind !== 'delay' && !expo && typeof G.Request === 'function') {
-        try { new G.Request(input, requestOptions(init, read.method, read.signal)); }
-        catch (e) { unspend(rule); return new Promise(function (resolve, reject) { reject(e); }); }
-      }
-      var held = args;
-      if (action.kind === 'delay') {
-        if (own) held = expoHeld(resolved);
-        else if (!expo) {
-          var options = heldOptions(init, read);
-          held = [heldRequest(input, options), options];
-        } else {
-          // A call that cannot be held as it was is not shaped: it goes on as made and spends no rule.
-          held = wrapperHeld(input, init, args, resolved);
-          if (!held) { unspend(rule); return through(self, inner, args); }
-        }
       }
       // An aborted call ends with the fetch's own error, and sends nothing: React Native's rejects it with an
       // AbortError, and Expo's, given only a signal that has aborted, with its own error. That call goes to
@@ -429,12 +417,31 @@ const INSTALL = `function (owner) {
         if (ended) return through(self, expoFetch, [own ? resolved.url : url, { signal: ended }]);
         return new Promise(function (resolve, reject) { reject(abortError()); });
       }
-      // Making or copying the request runs app code, such as a getter on the options, that can abort it.
-      // The app's fetch rejects a request aborted by then, so it is not shaped and spends no rule.
-      if (signal && signal.aborted) {
-        unspend(rule);
-        return endAborted();
+      // The app's fetch rejects a request aborted at the call, before or while it is made or copied below,
+      // which runs app code such as a getter on the options: it is not shaped and spends no rule.
+      if (signal && signal.aborted) return endAborted();
+      // A shaped failure still makes the Request as React Native's fetch makes it at the call: that validates
+      // the call and uses up a Request's body, so a retry with the same Request fails as after a real failure.
+      // A call the app's fetch refuses there is the app's own error.
+      var made = null;
+      if (action.kind !== 'delay' && !expo && typeof G.Request === 'function') {
+        try { made = new G.Request(input, requestOptions(init, read.method, read.signal)); }
+        catch (e) { return new Promise(function (resolve, reject) { reject(e); }); }
       }
+      var held = args;
+      if (action.kind === 'delay') {
+        if (own) held = expoHeld(resolved);
+        else if (!expo) {
+          var options = heldOptions(init, read);
+          held = [heldRequest(input, options), options];
+        } else {
+          held = wrapperHeld(input, init, args, resolved, url);
+          // A call that cannot be held as it was is not shaped: it goes on as made.
+          if (!held) return signal && signal.aborted ? endAborted() : through(self, inner, args);
+        }
+      }
+      if (signal && signal.aborted) return endAborted();
+      if (!take(rule)) return through(self, inner, action.kind === 'delay' ? held : made ? [made] : unshaped);
       return new Promise(function (resolve, reject) {
         var timer;
         var gone = false;
@@ -521,7 +528,7 @@ const INSTALL = `function (owner) {
         var since = elapsedNow();
         // Only this request's own completion hooks can end it at its deadline without sending it; a request
         // with a timeout and without them is not held.
-        if (limit && !canEnd(xhr, false)) { unspend(rule); return through(xhr, send, args); }
+        if (limit && !canEnd(xhr, false)) return through(xhr, send, args);
         // React Native's abort() completes only a sent request, firing abort and loadend; an opened, unsent
         // one ends silently. Marked sent while held, an abort ends as it would for a request on the wire.
         // Marked before the body copy, so an abort and reopen by app code the copy runs starts a request
@@ -534,6 +541,10 @@ const INSTALL = `function (owner) {
           if (current()) xhr._sent = false;
           throw e;
         }
+        // The copy ran app code, which may have aborted or reopened this request, or sent another that took the
+        // rule's last count: a request no longer current is not held, and one the rule ran out for goes out now.
+        if (!current()) return;
+        if (!take(rule)) { xhr._sent = false; return through(xhr, send, held); }
         var timer;
         var gone = false;
         var end = function () {
@@ -573,7 +584,7 @@ const INSTALL = `function (owner) {
         timer = limit && limit <= action.ms ? setTimeout(expire, Math.max(0, limit - spent)) : setTimeout(go, Math.max(0, action.ms - spent));
         return;
       }
-      if (!canEnd(xhr, action.kind === 'status')) { unspend(rule); return through(xhr, send, args); }
+      if (!canEnd(xhr, action.kind === 'status') || !take(rule)) return through(xhr, send, args);
       xhr._sent = true;
       var id = 'qaren-request-fault-' + (++S.seq);
       setTimeout(function () {
