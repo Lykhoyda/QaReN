@@ -204,14 +204,14 @@ Suite records and redacted logs live in `native-suites/<run-id>` under the [QaRe
 - `ci.yml`, `codeql.yml` and `native-tests.yml` trigger on `main` and
   `develop`; `release.yml` and `deploy-docs.yml` trigger on `main` only, so
   nothing releases or deploys from `develop`.
-- `release.yml` and `scripts/runner-manifest-publication.mts` ship the runner
-  zips and one Apple silicon `qaren` tarball through the
-  retained-bytes transaction, with `packages/qaren-plugin/runner-manifest.json`
-  as the plugin's copy of the trust root. On `develop` only
-  `scripts/check-public-runner-assets.sh` runs; it reads the advertised version
-  from `packages/qaren-plugin/.claude-plugin/plugin.json` and asserts that
-  version's listed bytes are public. A published release is never rebuilt,
-  clobbered or retagged.
+- On a `main` push, `release.yml` stages and verifies a draft with the exact
+  candidate's runner zips, Apple silicon `qaren` tarball and trust root. Follow
+  the [Release workflow](.github/workflows/release.yml) handoff and partial-draft
+  recovery. Publication, the Version Packages merge and the `main` → `develop`
+  sync merge each need separate manual approval. Do not rerun historical
+  Release runs; they use the old automation. On the Version Packages PR,
+  `scripts/check-public-runner-assets.sh` checks both the exact tag commit and
+  the public bytes. A published release is never rebuilt, clobbered or retagged.
 
 ## Maintaining this file
 
