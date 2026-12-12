@@ -125,6 +125,13 @@ const INSTALL = `function (owner) {
     S.depth++;
     try { return fn.apply(self, args); } finally { S.depth--; }
   }
+  // A fetch that cannot be identified, called while the lease holds. Whatever it sends while it runs, through a
+  // saved fetch or its own XMLHttpRequest, is its own request rather than a known fetch's inner one, so a send
+  // there that a rule matches stops the run too. S.unknownDepth may be missing on a state an older runtime made.
+  function throughUnknown(self, fn, args) {
+    S.unknownDepth = (S.unknownDepth || 0) + 1;
+    try { return through(self, fn, args); } finally { S.unknownDepth--; }
+  }
   // The error React Native's fetch rejects an aborted request with.
   function abortError() {
     try { return new G.DOMException('Aborted', 'AbortError'); } catch (e) {}
@@ -395,10 +402,12 @@ const INSTALL = `function (owner) {
       return !!field && 'value' in field && field.value === true;
     } catch (e) { return false; }
   }
+  // A function carrying both marks is neither for certain.
   function fetchKind(fetch) {
-    if (EXPO_MARK && ownMark(fetch, EXPO_MARK)) return 'expo';
-    if (ownMark(fetch, 'polyfill')) return 'react-native';
-    return 'unknown';
+    var expo = !!EXPO_MARK && ownMark(fetch, EXPO_MARK);
+    var reactNative = ownMark(fetch, 'polyfill');
+    if (expo === reactNative) return 'unknown';
+    return expo ? 'expo' : 'react-native';
   }
   function wrapFetch() {
     var inner = G.fetch;
@@ -410,19 +419,20 @@ const INSTALL = `function (owner) {
     // match when its method or URL is not plain data, stops the run rather than be shaped by a guess, since a
     // guess can fail or delay a request in a way the app's own fetch never would. That holds for a call the
     // app's fetch makes to the global fetch while it handles another, so it is checked before the shortcut
-    // that lets a known fetch's own inner requests through.
+    // that lets a known fetch's own inner requests through. Once the lease ends nothing is inspected, so a
+    // call goes on as it would with no rule.
     var kind = fetchKind(inner);
     var expo = kind === 'expo';
     var wrapper = function (input, init) {
       var self = this;
       var args = arguments;
+      if (!(Date.now() < S.leaseUntil)) return through(self, inner, args);
       if (kind === 'unknown') {
         var hits = possible(plainCall(input, init));
         if (hits.length > 0) unknownFetch(hits);
-        return through(self, inner, args);
+        return throughUnknown(self, inner, args);
       }
       if (S.depth > 0) return inner.apply(self, args);
-      if (!(Date.now() < S.leaseUntil)) return through(self, inner, args);
       // React Native's fetch: the match reads the method and signal, each once, and a request no rule shapes
       // goes on to the app's fetch exactly as the app made it. Expo's fetch: the match resolves the whole
       // request once, as Expo's fetch would, and every path sends those values, so a getter that answers
@@ -576,20 +586,32 @@ const INSTALL = `function (owner) {
         throw e;
       }
     };
+    // React Native's own open keeps the current method and URL as _method and _url. This hook's marks can be
+    // stale: an earlier walk's hook leaves them on a request the app reuses, and an open made between walks
+    // never updates them. They stand in only where React Native's fields are absent.
+    function xhrCall(xhr) {
+      var target = xhr._url != null ? xhr._url : xhr.__qarenFaultUrl;
+      var method = xhr._method != null ? xhr._method : xhr.__qarenFaultMethod;
+      return { method: String(method || 'GET').toUpperCase(), url: String(target || ''), target: target };
+    }
     var sendWrapper = function () {
       var xhr = this;
       var args = arguments;
-      if (S.depth > 0) return send.apply(xhr, args);
       // A send React Native refuses (not opened, already sent, or held below) is the app's own error to
       // raise. Decided before a rule is picked, it spends no rule and marks nothing sent.
+      if (S.depth > 0) {
+        if (S.unknownDepth > 0 && Date.now() < S.leaseUntil && xhr.readyState === 1 && xhr._sent !== true) {
+          var made = xhrCall(xhr);
+          var hit = candidate(made.method, made.url);
+          if (hit) unknownFetch([hit]);
+        }
+        return send.apply(xhr, args);
+      }
       if (xhr.readyState !== 1 || xhr._sent === true) return through(xhr, send, args);
-      // React Native's own open keeps the current method and URL as _method and _url. This hook's marks
-      // can be stale: an earlier walk's hook leaves them on a request the app reuses, and an open made
-      // between walks never updates them. They stand in only where React Native's fields are absent.
-      var target = xhr._url != null ? xhr._url : xhr.__qarenFaultUrl;
-      var method = xhr._method != null ? xhr._method : xhr.__qarenFaultMethod;
-      var key = String(method || 'GET').toUpperCase();
-      var address = String(target || '');
+      var call = xhrCall(xhr);
+      var key = call.method;
+      var address = call.url;
+      var target = call.target;
       var rule = pick(key, address);
       if (!rule) return through(xhr, send, args);
       var opened = xhr.__qarenFaultOpened;

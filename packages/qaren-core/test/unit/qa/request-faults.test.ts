@@ -1209,8 +1209,8 @@ test('a call to an unknown fetch whose method or URL is a getter goes on with th
           { key: 'a:1', matched: 0, remaining: 1 },
           { key: 'a:2', matched: 0, remaining: 1 },
         ],
-        // The method behind a getter leaves both rules the known URL matches; only the /like one does. The URL
-        // behind a getter leaves every rule the known POST allows.
+        // With the method behind a getter, the known /like URL rules out the /other rule. With the URL behind a
+        // getter, the known POST rules out neither.
         unknownFetch: name === 'method' ? ['a:1'] : ['a:1', 'a:2'],
       },
       name,
@@ -1244,7 +1244,7 @@ test('a call to an unknown fetch that a known URL rules out leaves the run going
   assert.deepEqual(counts(app), [{ key: 'a:1', matched: 1, remaining: 0 }]);
 });
 
-test('a mock that only inherits a fetch’s mark, or shows one through a getter, is not taken for that fetch', async () => {
+test('a mock that only inherits a fetch’s mark, shows one through a getter, or carries both marks, is not taken for either fetch', async () => {
   const like = `fetch('https://api.example/feed/1/like', { method: 'POST', body: 'like' })`;
   const failLike = rule('a:1', {
     scope: 'next',
@@ -1259,6 +1259,7 @@ test('a mock that only inherits a fetch’s mark, or shows one through a getter,
       "Object.defineProperty(fetch, 'polyfill', { get: function () { return true; } })",
     'Expo mark getter':
       "Object.defineProperty(fetch, Symbol.for('expo.builtin'), { get: function () { return true; } })",
+    'both own marks': "fetch.polyfill = true; fetch[Symbol.for('expo.builtin')] = true",
   })) {
     const app = mockedApp();
     app.run(setup);
@@ -1271,7 +1272,6 @@ test('a mock that only inherits a fetch’s mark, or shows one through a getter,
       name,
     );
   }
-  // Each fetch with its own mark is shaped.
   for (const fetch of ['__originalFetch', '__expoFetch']) {
     const app = appRuntime();
     app.run(`globalThis.fetch = ${fetch}`);
@@ -1315,21 +1315,126 @@ test('a matching call an unknown fetch makes to the global fetch while it handle
 
 test('a call to an unknown fetch whose options have an endless prototype chain ends the lookup and stops the run', async () => {
   const app = wrappedFetch('__originalFetch');
-  arm(app, rule('a:1', { scope: 'next', match: '/save', action: { kind: 'status', status: 503 } }));
+  // POST only: a lookup that ended as if no method were given would read GET and leave this rule out.
+  arm(
+    app,
+    rule('a:1', {
+      scope: 'next',
+      method: 'POST',
+      match: '/save',
+      action: { kind: 'status', status: 503 },
+    }),
+  );
+  // The chain ends after BACKSTOP steps, so a lookup with no limit of its own ends the test instead of hanging it.
+  const BACKSTOP = 10_000;
   assert.equal(
     await settled(
       app.run(`(function () {
-        var init = new Proxy({}, { getPrototypeOf: function () { return init; } });
-        return fetch('https://api.example/save', init);
+        globalThis.__protoSteps = 0;
+        var init = new Proxy({}, { getPrototypeOf: function () {
+          return ++__protoSteps < ${BACKSTOP} ? init : null;
+        } });
+        var sent = fetch('https://api.example/save', init);
+        globalThis.__stepsAtCall = __protoSteps;
+        return sent;
       })()`) as Promise<unknown>,
     ),
     'status 200',
   );
+  const steps = app.run('__stepsAtCall') as number;
+  assert.ok(steps > 0 && steps < 100, `${steps} prototype steps`);
   assert.deepEqual(renewed(app), {
     state: 'ok',
     counts: [{ key: 'a:1', matched: 0, remaining: 1 }],
     unknownFetch: ['a:1'],
   });
+});
+
+test('a matching request an unknown fetch sends itself while it handles another goes out once, unshaped, and stops the run', async () => {
+  const sends = {
+    XMLHttpRequest: `var xhr = new XMLHttpRequest();
+      xhr.open('POST', 'https://api.example/save');
+      xhr.send('write');`,
+    'saved React Native fetch': `__originalFetch('https://api.example/save', { method: 'POST', body: 'write' });`,
+  };
+  for (const [name, send] of Object.entries(sends)) {
+    const app = appRuntime();
+    app.run(`globalThis.fetch = function (input, init) {
+      var url = typeof input === 'string' ? input : input.url;
+      if (url.slice(-7) === '/health') { ${send} }
+      return __originalFetch(input, init);
+    };`);
+    arm(
+      app,
+      rule('a:1', {
+        scope: 'next',
+        method: 'POST',
+        match: '/save',
+        action: { kind: 'status', status: 503 },
+      }),
+    );
+    assert.equal(
+      await settled(app.run(`fetch('https://api.example/health')`) as Promise<unknown>),
+      'status 200',
+      name,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(app.sent)),
+      [
+        { method: 'POST', url: 'https://api.example/save' },
+        { method: 'GET', url: 'https://api.example/health' },
+      ],
+      name,
+    );
+    assert.deepEqual(
+      renewed(app),
+      { state: 'ok', counts: [{ key: 'a:1', matched: 0, remaining: 1 }], unknownFetch: ['a:1'] },
+      name,
+    );
+  }
+});
+
+test('once the lease ran out, a call to an unknown fetch goes on with nothing about it read', async () => {
+  const app = wrappedFetch('__originalFetch');
+  arm(
+    app,
+    rule('a:1', {
+      scope: 'next',
+      method: 'POST',
+      match: '/save',
+      action: { kind: 'status', status: 503 },
+    }),
+  );
+  app.clock.now += REQUEST_FAULT_LEASE_MS;
+  assert.equal(
+    await settled(
+      app.run(`(function () {
+        globalThis.__traps = [];
+        var init = new Proxy({ method: 'POST', body: 'write' }, {
+          getOwnPropertyDescriptor: function (target, key) {
+            __traps.push(String(key));
+            return Object.getOwnPropertyDescriptor(target, key);
+          },
+          getPrototypeOf: function (target) {
+            __traps.push('prototype');
+            return Object.getPrototypeOf(target);
+          },
+        });
+        var sent = fetch('https://api.example/save', init);
+        globalThis.__trapsAtCall = __traps.slice();
+        return sent;
+      })()`) as Promise<unknown>,
+    ),
+    'status 200',
+  );
+  assert.equal(app.run('__trapsAtCall.join()'), '');
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [
+    { method: 'POST', url: 'https://api.example/save' },
+  ]);
+  const reply = renewed(app) as Record<string, unknown>;
+  assert.equal('unknownFetch' in reply, false);
+  assert.equal(reply.lapsed, true);
 });
 
 test('a save a getter starts while its own aborted save is made takes the next rule, and nothing reaches the server', async () => {
