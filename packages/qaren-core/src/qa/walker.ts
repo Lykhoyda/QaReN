@@ -1136,8 +1136,9 @@ async function walkBlockScoped(
   ): boolean => {
     if (item.input === undefined) return false;
     const cause = element && privateInputCause(element);
+    // A declared TEST-PII value may be shown; only a secure field makes its target private.
     const privateTarget =
-      cause !== undefined && (cause !== 'label-may-be-value' || item.sensitivity !== 'non-secret');
+      cause === 'secure-field' || (cause !== undefined && item.sensitivity !== 'non-secret');
     const privateValue =
       currentInputs()?.protectFill(item.input, privateTarget) ?? item.sensitivity !== 'non-secret';
     if (cause)
@@ -1148,6 +1149,17 @@ async function walkBlockScoped(
       }
     return privateValue;
   };
+  // A TEST-PII value that cannot be read back is still publishable test data unless its field is secure;
+  // a secure React binding the snapshot cannot see promotes the Fill through onPrivateInput before typing.
+  const shownTestPii = (
+    item: { input?: string; sensitivity?: 'non-secret' },
+    element: Element | undefined,
+    privateValue: boolean,
+  ): boolean =>
+    item.input !== undefined &&
+    item.sensitivity === 'non-secret' &&
+    !privateValue &&
+    (element === undefined || privateInputCause(element) !== 'secure-field');
   const rows: WalkRow[] = [];
   const reactGaps = new Map<number, NonNullable<LedgerRow['reactCoverage']>>();
   let reactConnections: NonNullable<LedgerRow['reactConnections']> = [];
@@ -3688,7 +3700,7 @@ async function walkBlockScoped(
     | 'typed'
   > => {
     const quoted = item.target.quoted!;
-    secretFill(item, target.element);
+    const privateValue = secretFill(item, target.element);
     let tapped = false;
     const refuse = async (
       reason: string,
@@ -3719,7 +3731,7 @@ async function walkBlockScoped(
       );
     privacy.concealFallback(
       fillText(item),
-      false,
+      { secure: false, protectedValue: !shownTestPii(item, target.element, privateValue) },
       quoted,
       target.element.testID ?? target.element.label,
     );
@@ -4032,11 +4044,13 @@ async function walkBlockScoped(
     )
       return;
     if (!(await focusProven('none', quoted))) return;
-    secretFill(
-      item,
-      before.screen.elements.find((element) => element.testID === quoted),
+    const focused = before.screen.elements.find((element) => element.testID === quoted);
+    const privateValue = secretFill(item, focused);
+    privacy.concealFallback(
+      fillText(item),
+      { secure: false, protectedValue: !shownTestPii(item, focused, privateValue) },
+      quoted,
     );
-    privacy.concealFallback(fillText(item), false, quoted);
     recordMediaLatch(privacy, sequence, deps, line);
     if (item.input === undefined) privateFills.push(item.line);
     let entry: ActResult;
@@ -7527,9 +7541,9 @@ async function walkBlockScoped(
                   {
                     secure: element.secure,
                     protectedValue: !(
-                      (item.input === undefined || item.sensitivity === 'non-secret') &&
-                      !privateValue &&
-                      privateInputCause(element) === 'label-may-be-value'
+                      shownTestPii(item, element, privateValue) ||
+                      (item.input === undefined &&
+                        privateInputCause(element) === 'label-may-be-value')
                     ),
                   },
                   element.testID ?? element.label,

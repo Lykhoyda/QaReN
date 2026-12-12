@@ -162,36 +162,73 @@ for (const labelSource of ['none', 'value', 'descendant'] as const) {
   }
 }
 
-test('an unreadable TEST-PII target stays protected', async () => {
-  const target = element('@email', 'Email', { kind: 'input', testID: 'email' });
-  captureInputPrivacy(target, {
-    checkSubject: 'unknown',
-    nativeLabelMayBeValue: false,
-    values: [],
-  });
-  const f = walker(
-    [screen([target])],
-    scriptedJudge(() => assert.fail('model-free')),
-  );
-  const { privacy, inputs } = privacyFor({ EMAIL }, ['EMAIL']);
-  f.deps.privacy = privacy;
-  const events: FillPrivacyDiagnostic[] = [];
-  f.deps.fillPrivacy = (event) => events.push(event);
-  let privateFill: boolean | undefined;
-  f.deps.fill = async (_ref, _text, _context, privateValue) => {
-    privateFill = privateValue;
-    return { ok: true, proven: true };
-  };
-  const result = await withInputs(inputs, () =>
-    runPlan(parsePlan('1. Fill "email" with input EMAIL (test-pii)').blocks!, f.deps),
-  );
-  assert.equal(result.verdict, 'PASS');
-  assert.equal(privateFill, true);
-  assert.equal(inputs.hasStrictInputs, true);
-  assert.deepEqual(events, [
-    { kind: 'fill-privacy', line: 1, cause: 'unreadable-check-subject', privateValue: true },
-  ]);
-});
+for (const tier of ['test-pii', 'secret'] as const)
+  for (const policy of ['non-strict', 'strict'] as const)
+    test(`an unreadable ${tier} target under ${policy} video keeps its declared tier`, async () => {
+      const target = () => {
+        const field = element('@email', 'Email', { kind: 'input', testID: 'email' });
+        captureInputPrivacy(field, {
+          checkSubject: 'unknown',
+          nativeLabelMayBeValue: false,
+          values: [],
+        });
+        return field;
+      };
+      const form = () => screen([target(), element('@next', 'Next', { testID: 'next' })]);
+      let account = false;
+      const f = walker(
+        [form()],
+        scriptedJudge(() => assert.fail('model-free')),
+      );
+      f.deps.captureScreen = async () => (account ? accountScreen() : form());
+      f.deps.videoPolicy = policy;
+      const { privacy, inputs } = privacyFor({ EMAIL }, tier === 'test-pii' ? ['EMAIL'] : []);
+      f.deps.privacy = privacy;
+      const events: FillPrivacyDiagnostic[] = [];
+      f.deps.fillPrivacy = (event) => events.push(event);
+      let privateFill: boolean | undefined;
+      f.deps.fill = async (_ref, _text, _context, privateValue) => {
+        privateFill = privateValue;
+        return { ok: true, proven: true };
+      };
+      f.deps.press = async () => {
+        account = true;
+        return { ok: true, proven: true };
+      };
+      const result = await withInputs(inputs, () =>
+        runPlan(
+          parsePlan(
+            `1. Fill "email" with input EMAIL (${tier})\n2. Tap "next"\n✓ "Account"\n3. Wait for "Billing address"`,
+          ).blocks!,
+          f.deps,
+        ),
+      );
+      const relaxed = tier === 'test-pii';
+      assert.equal(result.verdict, 'FAIL');
+      assert.equal(result.failure?.step, 4);
+      assert.equal(privateFill, !relaxed);
+      assert.equal(inputs.hasStrictInputs, !relaxed);
+      assert.deepEqual(events, [
+        {
+          kind: 'fill-privacy',
+          line: 1,
+          cause: 'unreadable-check-subject',
+          privateValue: !relaxed,
+        },
+      ]);
+      assert.equal(result.nonStrictPublication, relaxed ? 'eligible' : 'withheld-secret');
+      const account_ = result.steps.find((step) => step.line === 3)!;
+      assert.equal(Boolean(account_.screenshot), relaxed && policy === 'non-strict');
+      if (policy === 'non-strict')
+        assert.equal(result.mediaWithheld?.video?.reason, relaxed ? undefined : 'concealed-fill');
+      else assert.notEqual(result.videoPublication, 'eligible');
+      const seen = result.failure?.seen ?? '';
+      assert.equal(seen.includes(INPUT_SCREEN_TEXT_WITHHELD), !relaxed, seen);
+      if (relaxed) assert.ok(seen.includes('Signed in as'), seen);
+      const durable = JSON.stringify({ result, rows: f.rows });
+      for (const leaked of [EMAIL, 'qa.tester', 'staging.example.test'])
+        assert.ok(!durable.includes(leaked), `leaked ${leaked}`);
+    });
 
 for (const native of [{ type: 'TextField', secure: true }, { type: 'SecureTextField' }]) {
   test(`TEST-PII cannot override native secure evidence ${JSON.stringify(native)}`, async () => {
