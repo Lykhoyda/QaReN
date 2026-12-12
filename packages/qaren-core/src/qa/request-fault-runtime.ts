@@ -125,9 +125,11 @@ const INSTALL = `function (owner) {
     S.depth++;
     try { return fn.apply(self, args); } finally { S.depth--; }
   }
-  // A fetch that cannot be identified, called while the lease holds. Whatever it sends while it runs, through a
-  // saved fetch or its own XMLHttpRequest, is its own request rather than a known fetch's inner one, so a send
-  // there that a rule matches stops the run too. S.unknownDepth may be missing on a state an older runtime made.
+  // A fetch that cannot be identified, called while the lease holds. An XMLHttpRequest it sends before it returns,
+  // itself or through React Native's own fetch saved aside, is its own request rather than a known fetch's inner
+  // one, so such a send that a rule matches stops the run too. A request it sends after it returns is an ordinary
+  // one, and one through Expo's fetch saved aside goes straight to native code, unseen by either hook.
+  // S.unknownDepth may be missing on a state an older runtime made.
   function throughUnknown(self, fn, args) {
     S.unknownDepth = (S.unknownDepth || 0) + 1;
     try { return through(self, fn, args); } finally { S.unknownDepth--; }

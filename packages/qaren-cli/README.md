@@ -1016,10 +1016,13 @@ function forwards to Expo's `fetch`, to React Native's, or answers the call
 itself. Each call goes on exactly as the app made it; QaReN reads only its URL
 and method, and only where they are plain data fields. When a rule matches
 that call, or may match it because its URL or method sits behind a getter or a
-`URL` object, or a request that function sends itself while it handles a call
-matches, the walk stops with `REQUEST_FAULT_FETCH_UNKNOWN` (exit 4) at the
-next renewal, fault step or final read, replacing a pass or fail verdict or a
-fault step's `REQUEST_FAULT_UNAVAILABLE` as above. Nothing is shaped after that
+`URL` object, or matches an `XMLHttpRequest` the function sends before that call
+returns (as React Native's own `fetch` does), the walk stops with
+`REQUEST_FAULT_FETCH_UNKNOWN` (exit 4) at the next renewal, fault step or final
+read, replacing a pass or fail verdict or a fault step's
+`REQUEST_FAULT_UNAVAILABLE` as above. QaReN does not see a request the function
+sends through Expo's `fetch` kept aside, which goes straight to native code, and
+treats an `XMLHttpRequest` it sends after that call returned like any other. Nothing is shaped after that
 call, through `fetch` or `XMLHttpRequest`, and the receipt leaves out the total
 of each rule that call or a later request matched. Because the unshaped request may have saved something,
 check the app's data, then turn that function off in the development build,
