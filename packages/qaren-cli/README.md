@@ -1010,8 +1010,8 @@ to shape.
 
 Expo's `fetch` and React Native's own `fetch` fail, delay and reuse a request
 differently, so QaReN shapes a `fetch` request only when the app's global
-`fetch` carries the mark of one of the two. When the app put a function of its
-own there, such as a mock or a monitoring layer, QaReN cannot tell whether that
+`fetch` itself carries the mark of one of the two, not one it inherits. When
+the app put a function of its own there, such as a mock or a monitoring layer, QaReN cannot tell whether that
 function forwards to Expo's `fetch`, to React Native's, or answers the call
 itself. Each call goes on exactly as the app made it; QaReN reads only its URL
 and method, and only where they are plain data fields. When a rule matches

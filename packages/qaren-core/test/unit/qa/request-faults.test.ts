@@ -1083,7 +1083,7 @@ test('a request a rule matches through an app’s own wrapper in front of Expo�
     arm(app, rule('a:2', { scope: 'next', match: '/other', action }));
     assert.equal('unknownFetch' in renewed(app), false, action.kind);
   }
-  // Expo's own fetch and React Native's put back are known, so their matched requests are shaped unmarked.
+  // Expo's own fetch and React Native's carry their own marks, so their matched requests are shaped, with no stop.
   for (const make of [
     () => {
       const app = appRuntime();
@@ -1165,7 +1165,7 @@ test('once a request through an unknown fetch stops the run, nothing more is sha
   });
 });
 
-test('a call to an unknown fetch whose method or URL is a getter goes on with the getter unread, as with no rule, and stops the run on every live rule', async () => {
+test('a call to an unknown fetch whose method or URL is a getter goes on with the getter unread, as with no rule, and stops the run on each rule its known URL or method leaves possible', async () => {
   const calls = {
     method: `(function () {
       globalThis.__getterReads = 0;
@@ -1209,11 +1209,127 @@ test('a call to an unknown fetch whose method or URL is a getter goes on with th
           { key: 'a:1', matched: 0, remaining: 1 },
           { key: 'a:2', matched: 0, remaining: 1 },
         ],
-        unknownFetch: ['a:1', 'a:2'],
+        // The method behind a getter leaves both rules the known URL matches; only the /like one does. The URL
+        // behind a getter leaves every rule the known POST allows.
+        unknownFetch: name === 'method' ? ['a:1'] : ['a:1', 'a:2'],
       },
       name,
     );
   }
+});
+
+test('a call to an unknown fetch that a known URL rules out leaves the run going, and a later direct XMLHttpRequest is shaped', async () => {
+  const app = wrappedFetch('__originalFetch');
+  arm(
+    app,
+    rule('a:1', {
+      scope: 'next',
+      method: 'POST',
+      match: '/save',
+      action: { kind: 'status', status: 503 },
+    }),
+  );
+  assert.equal(
+    await settled(
+      app.run(`(function () {
+        var init = {};
+        Object.defineProperty(init, 'method', { enumerable: true, get: function () { return 'GET'; } });
+        return fetch('https://api.example/health', init);
+      })()`) as Promise<unknown>,
+    ),
+    'status 200',
+  );
+  assert.equal('unknownFetch' in renewed(app), false);
+  assert.equal((await app.xhr('POST', 'https://api.example/save')).status, 503);
+  assert.deepEqual(counts(app), [{ key: 'a:1', matched: 1, remaining: 0 }]);
+});
+
+test('a mock that only inherits a fetch’s mark, or shows one through a getter, is not taken for that fetch', async () => {
+  const like = `fetch('https://api.example/feed/1/like', { method: 'POST', body: 'like' })`;
+  const failLike = rule('a:1', {
+    scope: 'next',
+    method: 'POST',
+    match: '/like',
+    action: { kind: 'status', status: 503 },
+  });
+  for (const [name, setup] of Object.entries({
+    'inherits React Native’s mark': 'Object.setPrototypeOf(fetch, __originalFetch)',
+    'inherits Expo’s mark': 'Object.setPrototypeOf(fetch, __expoFetch)',
+    'polyfill getter':
+      "Object.defineProperty(fetch, 'polyfill', { get: function () { return true; } })",
+    'Expo mark getter':
+      "Object.defineProperty(fetch, Symbol.for('expo.builtin'), { get: function () { return true; } })",
+  })) {
+    const app = mockedApp();
+    app.run(setup);
+    arm(app, failLike);
+    assert.equal(await settled(app.run(like) as Promise<unknown>), 'status 200', name);
+    assert.equal(app.run('__likes'), 1, name);
+    assert.deepEqual(
+      renewed(app),
+      { state: 'ok', counts: [{ key: 'a:1', matched: 0, remaining: 1 }], unknownFetch: ['a:1'] },
+      name,
+    );
+  }
+  // Each fetch with its own mark is shaped.
+  for (const fetch of ['__originalFetch', '__expoFetch']) {
+    const app = appRuntime();
+    app.run(`globalThis.fetch = ${fetch}`);
+    arm(app, failLike);
+    assert.equal(await settled(app.run(like) as Promise<unknown>), 'status 503', fetch);
+    assert.equal('unknownFetch' in renewed(app), false, fetch);
+  }
+});
+
+test('a matching call an unknown fetch makes to the global fetch while it handles another goes out once, unshaped, and stops the run', async () => {
+  const app = appRuntime();
+  app.run(`globalThis.fetch = function (input, init) {
+    var url = typeof input === 'string' ? input : input.url;
+    if (url.slice(-7) === '/health') globalThis.fetch('https://api.example/save', { method: 'POST', body: 'write' });
+    return __originalFetch(input, init);
+  };`);
+  arm(
+    app,
+    rule('a:1', {
+      scope: 'next',
+      method: 'POST',
+      match: '/save',
+      action: { kind: 'status', status: 503 },
+    }),
+  );
+  assert.equal(
+    await settled(app.run(`fetch('https://api.example/health')`) as Promise<unknown>),
+    'status 200',
+  );
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [
+    { method: 'POST', url: 'https://api.example/save' },
+    { method: 'GET', url: 'https://api.example/health' },
+  ]);
+  assert.deepEqual(renewed(app), {
+    state: 'ok',
+    counts: [{ key: 'a:1', matched: 0, remaining: 1 }],
+    unknownFetch: ['a:1'],
+  });
+});
+
+test('a call to an unknown fetch whose options have an endless prototype chain ends the lookup and stops the run', async () => {
+  const app = wrappedFetch('__originalFetch');
+  arm(app, rule('a:1', { scope: 'next', match: '/save', action: { kind: 'status', status: 503 } }));
+  assert.equal(
+    await settled(
+      app.run(`(function () {
+        var init = new Proxy({}, { getPrototypeOf: function () { return init; } });
+        return fetch('https://api.example/save', init);
+      })()`) as Promise<unknown>,
+    ),
+    'status 200',
+  );
+  assert.deepEqual(renewed(app), {
+    state: 'ok',
+    counts: [{ key: 'a:1', matched: 0, remaining: 1 }],
+    unknownFetch: ['a:1'],
+  });
 });
 
 test('a save a getter starts while its own aborted save is made takes the next rule, and nothing reaches the server', async () => {

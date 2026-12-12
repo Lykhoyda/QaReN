@@ -68,36 +68,54 @@ const INSTALL = `function (owner) {
     for (var i = 0; i < S.rules.length; i++) if (S.rules[i].remaining !== 0) out.push(S.rules[i]);
     return out;
   }
-  // A field's value when it is a plain data field, own or inherited, read without running app code: no getter
-  // or conversion runs. Undefined when there is none; NOT_PLAIN when a getter stands there.
+  // A field's value when it is a plain data field, own or inherited, found through property descriptors, so no
+  // getter or conversion runs. Undefined when there is none; NOT_PLAIN when a getter stands there, the lookup
+  // throws, or it passes PLAIN_DEPTH objects: a Proxy's own traps still run here, and one can make the chain
+  // endless.
   var NOT_PLAIN = {};
+  var PLAIN_DEPTH = 32;
   function plainField(object, key) {
     try {
-      for (var at = object; at; at = Object.getPrototypeOf(at)) {
+      for (var at = object, seen = 0; at; at = Object.getPrototypeOf(at)) {
+        if (++seen > PLAIN_DEPTH) return NOT_PLAIN;
         var field = Object.getOwnPropertyDescriptor(at, key);
         if (field) return 'value' in field ? field.value : NOT_PLAIN;
       }
       return undefined;
     } catch (e) { return NOT_PLAIN; }
   }
-  // The method and URL text of a call to a fetch that cannot be identified, as plain data, or null when finding
-  // them would run the app's code or depend on how that fetch reads them.
+  // The URL text and method of a call to a fetch that cannot be identified, each null when finding it would
+  // run the app's code or depend on how that fetch reads it.
   function plainCall(input, init) {
-    var url = input;
+    var url = null;
     var method;
     if (input !== null && (typeof input === 'object' || typeof input === 'function')) {
-      url = plainField(input, 'url');
-      if (typeof url !== 'string') return null;
+      var given = plainField(input, 'url');
+      if (typeof given === 'string') url = given;
       method = plainField(input, 'method');
     } else url = String(input);
     if (init !== undefined && init !== null) {
-      if (typeof init !== 'object') return null;
-      var given = plainField(init, 'method');
-      if (given !== undefined) method = given;
+      var own = typeof init === 'object' || typeof init === 'function' ? plainField(init, 'method') : NOT_PLAIN;
+      if (own !== undefined) method = own;
     }
     if (method === undefined) method = 'GET';
-    if (typeof method !== 'string' || method === '') return null;
-    return { method: method.toUpperCase(), url: url };
+    return { url: url, method: typeof method === 'string' && method !== '' ? method.toUpperCase() : null };
+  }
+  // The rules such a call matches, or may match: the one rule it takes when both its URL and method are known,
+  // else every live rule the known one does not rule out.
+  function possible(call) {
+    if (call.url !== null && call.method !== null) {
+      var hit = candidate(call.method, call.url);
+      return hit ? [hit] : [];
+    }
+    var rules = live();
+    var out = [];
+    for (var i = 0; i < rules.length; i++) {
+      if (call.method !== null && rules[i].method && rules[i].method !== call.method) continue;
+      if (call.url !== null && call.url.indexOf(rules[i].match) < 0) continue;
+      out.push(rules[i]);
+    }
+    return out;
   }
   function spend(rule) {
     rule.matched++;
@@ -365,14 +383,21 @@ const INSTALL = `function (owner) {
   }
   var END_HOOKS = ['__didCreateRequest', '__didCompleteResponse'];
   var RESPONSE_HOOKS = ['__didReceiveResponse', '__didReceiveData'];
-  // Which fetch the global one is, known only by its own mark: Expo marks the fetch it installs as global, as
-  // it marks its other built-ins, and React Native's own fetch carries whatwg-fetch's polyfill flag. Any other
-  // function, such as an app's mock or monitoring wrapper, may forward to either or answer a call itself, and
-  // nothing shows which: 'unknown'.
+  // Which fetch the global one is, known only by its own mark, set on the function itself as a plain field:
+  // Expo marks the fetch it installs as global, as it marks its other built-ins, and React Native's own fetch
+  // carries whatwg-fetch's polyfill flag. A mark inherited or behind a getter does not count: an app's mock made
+  // from either fetch carries it without behaving as that fetch. Any other function, such as an app's mock or
+  // monitoring wrapper, may forward to either or answer a call itself, and nothing shows which: 'unknown'.
   var EXPO_MARK = typeof Symbol === 'function' ? Symbol['for']('expo.builtin') : null;
+  function ownMark(fetch, key) {
+    try {
+      var field = Object.getOwnPropertyDescriptor(fetch, key);
+      return !!field && 'value' in field && field.value === true;
+    } catch (e) { return false; }
+  }
   function fetchKind(fetch) {
-    try { if (EXPO_MARK && fetch[EXPO_MARK] === true) return 'expo'; } catch (e) {}
-    try { if (fetch.polyfill === true) return 'react-native'; } catch (e) {}
+    if (EXPO_MARK && ownMark(fetch, EXPO_MARK)) return 'expo';
+    if (ownMark(fetch, 'polyfill')) return 'react-native';
     return 'unknown';
   }
   function wrapFetch() {
@@ -382,22 +407,22 @@ const INSTALL = `function (owner) {
     // reads a call's body before its signal, and ends an aborted call with its own error. React Native's own
     // fetch makes a Request at every call and uses up a Request given to it. A fetch that cannot be identified
     // gets every call as the app made it, unread but for plain data fields, and a call a rule matches, or may
-    // match when its method and URL are not plain data, stops the run rather than be shaped by a guess, since
-    // a guess can fail or delay a request in a way the app's own fetch never would.
+    // match when its method or URL is not plain data, stops the run rather than be shaped by a guess, since a
+    // guess can fail or delay a request in a way the app's own fetch never would. That holds for a call the
+    // app's fetch makes to the global fetch while it handles another, so it is checked before the shortcut
+    // that lets a known fetch's own inner requests through.
     var kind = fetchKind(inner);
     var expo = kind === 'expo';
     var wrapper = function (input, init) {
       var self = this;
       var args = arguments;
-      if (S.depth > 0) return inner.apply(self, args);
-      if (!(Date.now() < S.leaseUntil)) return through(self, inner, args);
       if (kind === 'unknown') {
-        var call = plainCall(input, init);
-        var hit = call ? candidate(call.method, call.url) : null;
-        var hits = call ? (hit ? [hit] : []) : live();
+        var hits = possible(plainCall(input, init));
         if (hits.length > 0) unknownFetch(hits);
         return through(self, inner, args);
       }
+      if (S.depth > 0) return inner.apply(self, args);
+      if (!(Date.now() < S.leaseUntil)) return through(self, inner, args);
       // React Native's fetch: the match reads the method and signal, each once, and a request no rule shapes
       // goes on to the app's fetch exactly as the app made it. Expo's fetch: the match resolves the whole
       // request once, as Expo's fetch would, and every path sends those values, so a getter that answers
