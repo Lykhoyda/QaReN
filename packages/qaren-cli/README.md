@@ -1028,6 +1028,17 @@ of each rule that call or a later request matched. Because the unshaped request 
 check the app's data, then turn that function off in the development build,
 send the request with `XMLHttpRequest`, or remove the step.
 
+React Native's own `fetch` reads a call's URL, method and abort signal itself,
+so QaReN reads them only where they are plain data fields, never through a
+getter, and a call no rule shapes reaches it exactly as the app made it. When
+one of them is behind a getter, or is not plain data in another way, and a
+rule matches the call or may match it, the call goes on unshaped in the same
+way and the walk stops with `REQUEST_FAULT_FETCH_UNKNOWN` as above, since
+React Native's `fetch` could read a different method or signal than QaReN
+matched. Its `next_action` asks you to give that request its URL, method and
+signal as plain values in the development build. A call whose plain URL or
+method no rule can match goes on and the walk continues.
+
 The step runs on an iOS simulator against a development build with Metro. An
 Android plan or an [installed release build](#test-an-installed-release-build) (`--installed-app`) refuses at preflight,
 before Check selects, boots, builds or installs anything, with `CORE_REFUSED`

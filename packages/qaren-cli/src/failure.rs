@@ -103,6 +103,13 @@ pub const DOUBLE_TAP_ANDROID_NEXT: &str =
 // A drawing in the saved login block that no later step of that block proved.
 pub const LOGIN_DRAW_NOT_PROVEN_NEXT: &str =
     "Screenshots are withheld in this run, and the drawing is in the saved login block, so only a later step of that block can prove it. The reason gives that block's own line numbers: the line that refused, then the drawing's line when a later step refused. Follow the drawing in the login block with a step that only works once it is drawn, such as Tap \"Continue\", then re-run.";
+// A request fault walk stop because React Native's fetch got a call whose URL, method or abort signal is not
+// plain data: the part of the core's reason that names it, and its advice. The code is shared with an unknown
+// fetch wrapper, whose advice stays as it is.
+pub const REQUEST_FAULT_OPTIONS_REASON: &str =
+    "through a getter or another field that is not plain data";
+pub const REQUEST_FAULT_OPTIONS_NEXT: &str =
+    "a request that a request fault rule matched, or may have matched, gave React Native's fetch its URL, method or abort signal through a getter, went out without its fault and may have taken effect (a save may have been stored); check the app's data for such a change before you re-run, then give that request its URL, method and signal as plain values in the development build, send it with XMLHttpRequest, or remove the step; QaReN cannot read such a field without running the app's code and stops rather than shape the request by a guess";
 // An iOS Double tap aimed at an app alert's button: the core's fixed reply, matched exactly, and its advice.
 pub const DOUBLE_TAP_APP_ALERT_REFUSAL: &str =
     "an app alert's buttons take a single press; nothing was sent.";
@@ -1053,6 +1060,9 @@ impl Failure {
         if code == "DRAW_NOT_PROVEN" && message.starts_with("in the saved login block, line ") {
             return LOGIN_DRAW_NOT_PROVEN_NEXT;
         }
+        if code == "REQUEST_FAULT_FETCH_UNKNOWN" && message.contains(REQUEST_FAULT_OPTIONS_REASON) {
+            return REQUEST_FAULT_OPTIONS_NEXT;
+        }
         if code == "DOUBLE_TAP_UNSUPPORTED" && message == DOUBLE_TAP_ANDROID_REFUSAL {
             return DOUBLE_TAP_ANDROID_NEXT;
         }
@@ -1624,5 +1634,25 @@ mod request_fault_next_action_tests {
         assert_ne!(next, Failure::core_refusal_next_action("REQUEST_FAULT_LAPSED"));
         assert_eq!(Failure::core_refusal_next_action_for(code, "any detail"), next);
         assert!(next.contains("wrapper"));
+    }
+
+    #[test]
+    fn a_request_with_options_that_are_not_plain_data_names_its_own_next_action() {
+        let code = "REQUEST_FAULT_FETCH_UNKNOWN";
+        let wrapper = Failure::core_refusal_next_action(code);
+        let reason = format!(
+            "a request that the rule at line 4 matched, or may have matched, gave React Native's fetch its URL, method or abort signal {REQUEST_FAULT_OPTIONS_REASON}; QaReN cannot read it"
+        );
+        let next = Failure::core_refusal_next_action_for(code, &reason);
+        assert_eq!(next, REQUEST_FAULT_OPTIONS_NEXT);
+        assert_ne!(next, wrapper);
+        assert!(next.contains("plain values"));
+        assert_eq!(
+            Failure::core_refusal_next_action_for(
+                code,
+                "went through a fetch function QaReN cannot identify"
+            ),
+            wrapper
+        );
     }
 }

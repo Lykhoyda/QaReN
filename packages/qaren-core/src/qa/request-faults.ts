@@ -115,7 +115,7 @@ export interface RequestFaultRuleSummary {
   scope: RequestFault['scope'];
   count?: number;
   // Absent when the run cannot know it: the app restarted, or gave no last count for the rule. Also absent for
-  // a rule whose matching request went out unshaped through a fetch wrapper the app cannot identify, where a
+  // a rule whose matching request went out unshaped because QaReN cannot know how the app's fetch sends it, where a
   // total would not show whether the rule's URL text matched.
   matched?: number;
 }
@@ -184,7 +184,14 @@ interface AppCount {
 }
 
 type AppReply =
-  | { state: 'ok'; counts?: AppCount[]; added?: number; lapsed?: boolean; unknownFetch?: string[] }
+  | {
+      state: 'ok';
+      counts?: AppCount[];
+      added?: number;
+      lapsed?: boolean;
+      unknownFetch?: string[];
+      unknownWhy?: 'options';
+    }
   | { state: 'missing' | 'foreign' }
   | { state: 'lost'; key: string }
   | { state: 'unreachable'; reason: string };
@@ -229,10 +236,12 @@ export class RequestFaultLapsed extends RequestFaultUnavailable {
   override readonly code: string = 'REQUEST_FAULT_LAPSED';
 }
 
-// A request a rule matched, or may have matched, reached a global fetch that is neither Expo's nor React
-// Native's by its own mark, such as an app's mock or monitoring wrapper, which may forward to either or answer
-// the call itself. Those fail, delay and reuse a request differently, so the request went out unshaped and the
-// walk stops rather than shape it by a guess.
+// A request a rule matched, or may have matched, went out unshaped because QaReN cannot know how the app's fetch
+// sends it, and the walk stops rather than shape it by a guess. Either the global fetch is neither Expo's nor
+// React Native's by its own mark, such as an app's mock or monitoring wrapper, which may forward to either or
+// answer the call itself, and those fail, delay and reuse a request differently; or React Native's fetch got a
+// call whose URL, method or abort signal is not a plain data field, which QaReN cannot read without running the
+// app's code, and React Native's fetch reads it again.
 export class RequestFaultFetchUnknown extends RequestFaultUnavailable {
   override readonly code: string = 'REQUEST_FAULT_FETCH_UNKNOWN';
 }
@@ -243,7 +252,8 @@ export type RequestFaultStop =
   | RequestFaultFetchUnknown;
 
 // A PASS or FAIL reached after the walk's request faults stopped (a "next" rule's count became unknown, the
-// rules lapsed in the app, or a matched request reached a fetch wrapper it cannot identify) is not recorded; the walk ends refused, keeping its steps and request fault
+// rules lapsed in the app, or a matched request went out unshaped because QaReN cannot know how the app's fetch
+// sends it) is not recorded; the walk ends refused, keeping its steps and request fault
 // summary. A failed step keeps only where the walk stopped: its judgment, cause and suggested plan edit go,
 // because the stop, not the plan, ended the walk, so the plan is not marked broken and the advice is the
 // refusal's own. A generic fault step refusal (the app could not be reached to set a rule) gives way to the
@@ -291,8 +301,8 @@ export class RequestFaultSession {
   private stopReason?: RequestFaultStop;
   // Which read first found the stop: one during the walk (a renewal, arm or restore) or the final one.
   private lostBy?: 'walk' | 'end';
-  // The rules whose count the app lost, or whose request went out unshaped through a fetch wrapper the app
-  // cannot identify; the summary leaves their totals out.
+  // The rules whose count the app lost, or whose request went out unshaped because QaReN cannot know how the
+  // app's fetch sends it; the summary leaves their totals out.
   private readonly uncertain = new Set<string>();
   // Set once the app reported its lease ran out while a rule could still shape a request, whichever stop
   // came first: a total of 0 then does not show that a rule's URL text matched nothing.
@@ -311,8 +321,8 @@ export class RequestFaultSession {
     return this.rules.size > 0;
   }
 
-  // Set once the app lost an unspent "next" rule, its rules lapsed, or a matched request reached a fetch
-  // wrapper it cannot identify; the walk stops with it.
+  // Set once the app lost an unspent "next" rule, its rules lapsed, or a matched request went out unshaped
+  // because QaReN cannot know how the app's fetch sends it; the walk stops with it.
   get stopped(): RequestFaultStop | undefined {
     return this.stopReason;
   }
@@ -505,13 +515,17 @@ export class RequestFaultSession {
     return this.stopReason !== undefined;
   }
 
-  // Records a request the app let go out unshaped through a fetch wrapper it cannot identify, then any lapse.
+  // Records a request the app let go out unshaped because QaReN cannot know how the app's fetch sends it, then
+  // any lapse.
   private stopOn(reply: AppReply): boolean {
     if (reply.state === 'ok' && reply.unknownFetch !== undefined && reply.unknownFetch.length > 0) {
       for (const key of reply.unknownFetch) this.uncertain.add(key);
       const line = this.rules.get(reply.unknownFetch[0])?.line;
+      const which = line === undefined ? 'request fault rule' : `rule at line ${line}`;
       this.stopReason ??= new RequestFaultFetchUnknown(
-        `a request that the ${line === undefined ? 'request fault rule' : `rule at line ${line}`} matched, or may have matched, went through a fetch function QaReN cannot identify as Expo's or React Native's; it may forward to either or answer the call itself, and those fail and delay a request differently, so QaReN let the request go out without its fault and stopped instead of guessing`,
+        reply.unknownWhy === 'options'
+          ? `a request that the ${which} matched, or may have matched, gave React Native's fetch its URL, method or abort signal through a getter or another field that is not plain data; QaReN cannot read it without running the app's code, and React Native's fetch reads it again, so QaReN let the request go out without its fault and stopped instead of guessing`
+          : `a request that the ${which} matched, or may have matched, went through a fetch function QaReN cannot identify as Expo's or React Native's; it may forward to either or answer the call itself, and those fail and delay a request differently, so QaReN let the request go out without its fault and stopped instead of guessing`,
       );
       this.stopRenew?.();
       this.stopRenew = undefined;
@@ -615,10 +629,11 @@ export class RequestFaultSession {
     if (value?.state === 'lost' && typeof value.key === 'string')
       return { state: 'lost', key: value.key };
     if (value?.state !== 'ok') return { state: 'unreachable', reason: 'the app gave no answer' };
-    const { added, lapsed, unknownFetch } = value as {
+    const { added, lapsed, unknownFetch, unknownWhy } = value as {
       added?: unknown;
       lapsed?: unknown;
       unknownFetch?: unknown;
+      unknownWhy?: unknown;
     };
     return {
       state: 'ok',
@@ -628,6 +643,7 @@ export class RequestFaultSession {
       ...(Array.isArray(unknownFetch)
         ? { unknownFetch: unknownFetch.filter((key): key is string => typeof key === 'string') }
         : {}),
+      ...(unknownWhy === 'options' ? { unknownWhy } : {}),
     };
   }
 

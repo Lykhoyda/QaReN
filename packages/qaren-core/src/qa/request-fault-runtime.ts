@@ -16,7 +16,7 @@ const INSTALL = `function (owner) {
   // takeover. The session then sets its unspent rules again, or stops the walk when one was a "next" rule.
   var fresh = false;
   if (!S || S.v !== 1) {
-    S = { v: 1, owner: null, rules: [], leaseUntil: 0, lapsed: false, unknownFetch: null, pending: [], depth: 0, seq: 0, orig: {}, wrap: {} };
+    S = { v: 1, owner: null, rules: [], leaseUntil: 0, lapsed: false, unknownFetch: null, unknownWhy: null, pending: [], depth: 0, seq: 0, orig: {}, wrap: {} };
     G.${REQUEST_FAULT_GLOBAL} = S;
     fresh = true;
   }
@@ -55,9 +55,12 @@ const INSTALL = `function (owner) {
     }
     return null;
   }
-  // Records each rule a request through a fetch that cannot be identified matched, or may have matched.
-  function unknownFetch(rules) {
+  // Records each rule a request matched, or may have matched, that went out unshaped because how the app's fetch
+  // sends it cannot be known: why is 'fetch' when the fetch cannot be identified, 'options' when React Native's
+  // fetch got a call whose URL, method or signal is not plain data. The first why stays, as the run stops there.
+  function unknownFetch(rules, why) {
     if (!S.unknownFetch) S.unknownFetch = [];
+    if (!S.unknownWhy && why) S.unknownWhy = why;
     for (var i = 0; i < rules.length; i++) {
       if (S.unknownFetch.indexOf(rules[i].key) < 0) S.unknownFetch.push(rules[i].key);
     }
@@ -431,12 +434,15 @@ const INSTALL = `function (owner) {
       if (!(Date.now() < S.leaseUntil)) return through(self, inner, args);
       if (kind === 'unknown') {
         var hits = possible(plainCall(input, init));
-        if (hits.length > 0) unknownFetch(hits);
+        if (hits.length > 0) unknownFetch(hits, 'fetch');
         return throughUnknown(self, inner, args);
       }
       if (S.depth > 0) return inner.apply(self, args);
-      // React Native's fetch: the match reads the method and signal, each once, and a request no rule shapes
-      // goes on to the app's fetch exactly as the app made it. Expo's fetch: the match resolves the whole
+      // React Native's fetch: the match reads the URL, method and signal only where they are plain data fields,
+      // so no app code runs and React Native's own read sees the same values, and a request no rule shapes goes
+      // on to the app's fetch exactly as the app made it. When one of them is not plain data and a rule matches
+      // the call, or may match it, the call goes on in the same way and the run stops, rather than shape a request
+      // whose method or signal React Native's fetch may read differently. Expo's fetch: the match resolves the whole
       // request once, as Expo's fetch would, and every path sends those values, so a getter that answers
       // differently on a second read cannot change what is matched or sent. A getter that throws there is
       // Expo's own rejection.
@@ -454,13 +460,19 @@ const INSTALL = `function (owner) {
           signal = resolved.options.signal || null;
         } else {
           var target = input && typeof input === 'object' ? input : null;
-          if (target) taken.url = target.url;
-          url = String(typeof input === 'string' ? input : taken.url || String(input));
-          if (init && typeof init === 'object') { read.method = init.method; read.signal = init.signal; }
-          if (target && !read.method) taken.method = target.method;
-          if (target && !read.signal) taken.signal = target.signal;
+          if (target) taken.url = plainField(target, 'url');
+          url = taken.url === NOT_PLAIN ? null : String(typeof input === 'string' ? input : taken.url || String(input));
+          if (init && typeof init === 'object') { read.method = plainField(init, 'method'); read.signal = plainField(init, 'signal'); }
+          if (target && !read.method) taken.method = plainField(target, 'method');
+          if (target && !read.signal) taken.signal = plainField(target, 'signal');
           method = read.method || taken.method || 'GET';
           signal = read.signal || taken.signal || null;
+          if (method === NOT_PLAIN || typeof method !== 'string') method = null;
+          if (url === null || method === null || signal === NOT_PLAIN) {
+            var maybe = possible({ url: url, method: method === null ? null : method.toUpperCase() });
+            if (maybe.length > 0) unknownFetch(maybe, 'options');
+            return through(self, inner, args);
+          }
         }
       } catch (e) {
         if (expo) return new Promise(function (resolve, reject) { reject(e); });
@@ -605,7 +617,7 @@ const INSTALL = `function (owner) {
         if (S.unknownDepth > 0 && Date.now() < S.leaseUntil && xhr.readyState === 1 && xhr._sent !== true) {
           var made = xhrCall(xhr);
           var hit = candidate(made.method, made.url);
-          if (hit) unknownFetch([hit]);
+          if (hit) unknownFetch([hit], 'fetch');
         }
         return send.apply(xhr, args);
       }
@@ -742,6 +754,7 @@ const INSTALL = `function (owner) {
     S.rules = [];
     S.lapsed = false;
     S.unknownFetch = null;
+    S.unknownWhy = null;
     S.done = null;
     releaseAll();
     S.owner = owner;
@@ -764,10 +777,13 @@ const INSTALL = `function (owner) {
   function lapse() {
     return answer({ state: 'ok', counts: counts(), lapsed: true });
   }
-  // Every answer names each rule a request matched, or may have matched, through a fetch that cannot be
-  // identified, first one first, until finish, so an answer the session never got cannot hide it from the next.
+  // Every answer names each rule a request matched, or may have matched, that went out unshaped because how the
+  // app's fetch sends it cannot be known, first one first, until finish, so an answer the session never got
+  // cannot hide it from the next. It says why only when the first such request was React Native's fetch with
+  // options that are not plain data; without it, the fetch could not be identified, as an older runtime says.
   function answer(out) {
     if (S.unknownFetch) out.unknownFetch = S.unknownFetch.slice();
+    if (S.unknownFetch && S.unknownWhy === 'options') out.unknownWhy = 'options';
     return out;
   }
   function appRule(rule) {
@@ -828,6 +844,7 @@ const INSTALL = `function (owner) {
     S.rules = [];
     S.lapsed = false;
     S.unknownFetch = null;
+    S.unknownWhy = null;
     S.leaseUntil = 0;
     releaseAll();
     if (S.wrap.fetch && G.fetch === S.wrap.fetch) G.fetch = S.orig.fetch;
