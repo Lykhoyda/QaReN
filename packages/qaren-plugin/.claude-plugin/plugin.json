@@ -20,6 +20,10 @@
   ],
   "skills": [
     "./skills/using-qaren",
+    "./skills/scope",
+    "./skills/plan",
+    "./skills/triage",
+    "./skills/report",
     "./skills/setup",
     "./skills/feedback",
     "./skills/discover"

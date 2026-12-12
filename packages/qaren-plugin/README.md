@@ -1,10 +1,11 @@
 # QaReN plugin
 
 QaReN teaches Claude Code, Codex and Cursor to check React Native changes with the
-`qaren` CLI. Ask your agent to QA a feature or a pull request; it writes or selects a
-Markdown plan and runs it in your app. QaReN checks the plan you run, rather than
-automatically testing every change. A run returns PASS, FAIL or a typed refusal;
-a pull request run includes video when it can be captured and safely published.
+`qaren` CLI. Ask your agent to QA a feature or a pull request. It scopes the cases
+by risk, reuses or drafts Markdown plans, and runs them in your app. The CLI alone
+returns PASS, FAIL or a typed refusal. The agent explains non-passes and reports
+which cases the run evidence covers. A pull request run includes video when it
+can be captured and safely published.
 
 Start with the [installation guide](../../README.md#install-the-plugin-yourself),
 then use the [setup skill](skills/setup/SKILL.md) and
@@ -14,6 +15,19 @@ source and shows it before it writes or runs anything; in an app that is not set
 asks before it starts setup. Guided setup prepares an iOS simulator
 on an Apple silicon Mac. The [CLI command reference](../qaren-cli/README.md#check-a-plan)
 covers Android device support and selection.
+
+## Feature QA
+
+[`using-qaren`](skills/using-qaren/SKILL.md) is the entry point. In the same
+session, the agent uses [Scope](skills/scope/SKILL.md) to write a case charter,
+[Plan](skills/plan/SKILL.md) to select recipes or draft journeys, then runs the
+plans through the CLI. [Triage](skills/triage/SKILL.md) diagnoses non-passes
+without blind retries. [Report](skills/report/SKILL.md) joins expected and actual
+results to the receipts in one coverage table. For example, a receipt can show
+that Tasks reopened from Home while leaving app relaunch not covered because the
+run did not witness a new process. A selected plan stays within its requested
+scope; a receipt without a charter is reported as plan-only. Reports are local;
+publishing a pull request run still requires explicit confirmation.
 
 ## Network
 
