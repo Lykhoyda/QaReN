@@ -82,6 +82,7 @@ pub enum FailureCode {
     DevRedbox,
     RequestFaultCountUnknown,
     RequestFaultLapsed,
+    RequestFaultFetchUnknown,
     JevUnreachable,
     JevAuthFailed,
     JevRequestInvalid,
@@ -152,6 +153,7 @@ impl FailureCode {
                 | FailureCode::DevRedbox
                 | FailureCode::RequestFaultCountUnknown
                 | FailureCode::RequestFaultLapsed
+                | FailureCode::RequestFaultFetchUnknown
                 | FailureCode::JevUnreachable
                 | FailureCode::JevAuthFailed
                 | FailureCode::JevRequestInvalid
@@ -929,6 +931,8 @@ impl Failure {
                 "run the plan against a development build with Metro (not --installed-app), or remove its request fault steps; if a development build refused, re-run once and report the code with the run id if it repeats",
             "REQUEST_FAULT_COUNT_UNKNOWN" =>
                 "re-run the plan and keep the app from reloading during the walk (saving its source or reloading Metro restarts its JavaScript) and its debugger connection open until the walk ends; QaReN stops rather than guess how many requests a next request fault rule shaped",
+            "REQUEST_FAULT_FETCH_UNKNOWN" =>
+                "a request that matched a request fault rule went through the app's own fetch wrapper (such as a mock or monitoring layer in front of Expo's fetch) without its fault and may have taken effect (a save may have been stored); check the app's data for such a change before you re-run, then turn that wrapper off in the development build, send the request with XMLHttpRequest, or remove the step; QaReN cannot tell which fetch the wrapper forwards to and stops rather than shape the request by a guess",
             "REQUEST_FAULT_LAPSED" =>
                 "QaReN could not renew its request fault rules for over 8 seconds, so any request the app made then went out without its fault and may have taken effect (a save may have been stored); check the app's data for such a change before you re-run, then re-run with the app in the foreground, Metro running and its debugger connection steady until the walk ends",
             "DEV_MENU_HIDE_UNVERIFIED_READ_FAILED" | "DEV_MENU_HIDE_UNVERIFIED_EVALUATE_TIMEOUT" =>
@@ -1610,5 +1614,15 @@ mod request_fault_next_action_tests {
         assert_ne!(next, Failure::core_refusal_next_action("REQUEST_FAULT_COUNT_UNKNOWN"));
         assert_eq!(Failure::core_refusal_next_action_for(code, "any detail"), next);
         assert!(next.contains("8 seconds"));
+    }
+
+    #[test]
+    fn a_request_through_an_unknown_fetch_wrapper_names_its_own_next_action() {
+        let code = "REQUEST_FAULT_FETCH_UNKNOWN";
+        let next = Failure::core_refusal_next_action(code);
+        assert_ne!(next, Failure::core_refusal_next_action("UNLISTED_CODE"));
+        assert_ne!(next, Failure::core_refusal_next_action("REQUEST_FAULT_LAPSED"));
+        assert_eq!(Failure::core_refusal_next_action_for(code, "any detail"), next);
+        assert!(next.contains("wrapper"));
     }
 }

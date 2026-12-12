@@ -5390,7 +5390,8 @@ async function walkBlockScoped(
       const outcome = drawNotProven();
       if (outcome) return outcome;
     }
-    // Request faults that stopped (a count the app lost, or rules that lapsed in it) stop the walk before its next step.
+    // Request faults that stopped (a count the app lost, rules that lapsed in it, or a matched request through a
+    // fetch wrapper whose delegate is unknown) stop the walk before its next step.
     try {
       deps.requestFaults?.check?.();
     } catch (error) {

@@ -2521,6 +2521,7 @@ fn refusal_code(code: &str) -> FailureCode {
         "RUN_CANCELLED" => FailureCode::RunCancelled,
         "REQUEST_FAULT_COUNT_UNKNOWN" => FailureCode::RequestFaultCountUnknown,
         "REQUEST_FAULT_LAPSED" => FailureCode::RequestFaultLapsed,
+        "REQUEST_FAULT_FETCH_UNKNOWN" => FailureCode::RequestFaultFetchUnknown,
         "RUNNER_INSTALL_BLOCKED"
         | "ANDROID_RUNNER_ARTIFACT_UNAVAILABLE"
         | "ANDROID_PLAY_PROTECT_PROMPT"
@@ -2664,7 +2665,11 @@ mod block_start_tests {
 
     #[test]
     fn request_fault_walk_stops_keep_their_own_codes() {
-        for code in ["REQUEST_FAULT_COUNT_UNKNOWN", "REQUEST_FAULT_LAPSED"] {
+        for code in [
+            "REQUEST_FAULT_COUNT_UNKNOWN",
+            "REQUEST_FAULT_LAPSED",
+            "REQUEST_FAULT_FETCH_UNKNOWN",
+        ] {
             let mapped = refusal_code(code);
             assert_eq!(serde_json::to_value(mapped).unwrap(), code);
             assert!(mapped.is_refusal(), "{code}");

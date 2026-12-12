@@ -114,7 +114,9 @@ export interface RequestFaultRuleSummary {
   method?: RequestFaultMethod;
   scope: RequestFault['scope'];
   count?: number;
-  // Absent when the run cannot know it: the app restarted, or gave no last count for the rule.
+  // Absent when the run cannot know it: the app restarted, or gave no last count for the rule. Also absent for
+  // a rule whose matching request went out unshaped through a fetch wrapper the app cannot identify, where a
+  // total would not show whether the rule's URL text matched.
   matched?: number;
 }
 
@@ -182,7 +184,7 @@ interface AppCount {
 }
 
 type AppReply =
-  | { state: 'ok'; counts?: AppCount[]; added?: number; lapsed?: boolean }
+  | { state: 'ok'; counts?: AppCount[]; added?: number; lapsed?: boolean; unknownFetch?: string }
   | { state: 'missing' | 'foreign' }
   | { state: 'lost'; key: string }
   | { state: 'unreachable'; reason: string };
@@ -227,10 +229,20 @@ export class RequestFaultLapsed extends RequestFaultUnavailable {
   override readonly code: string = 'REQUEST_FAULT_LAPSED';
 }
 
-export type RequestFaultStop = RequestFaultCountUnknown | RequestFaultLapsed;
+// A request a rule matched reached a fetch the app put in front of Expo's installed fetch, which may forward to
+// Expo's fetch or React Native's, or answer the call itself. Those fail, delay and reuse a request differently,
+// so the request went out unshaped and the walk stops rather than shape it by a guess.
+export class RequestFaultFetchUnknown extends RequestFaultUnavailable {
+  override readonly code: string = 'REQUEST_FAULT_FETCH_UNKNOWN';
+}
 
-// A PASS or FAIL reached after the walk's request faults stopped (a "next" rule's count became unknown, or
-// the rules lapsed in the app) is not recorded; the walk ends refused, keeping its steps and request fault
+export type RequestFaultStop =
+  | RequestFaultCountUnknown
+  | RequestFaultLapsed
+  | RequestFaultFetchUnknown;
+
+// A PASS or FAIL reached after the walk's request faults stopped (a "next" rule's count became unknown, the
+// rules lapsed in the app, or a matched request reached a fetch wrapper it cannot identify) is not recorded; the walk ends refused, keeping its steps and request fault
 // summary. A failed step keeps only where the walk stopped: its judgment, cause and suggested plan edit go,
 // because the stop, not the plan, ended the walk, so the plan is not marked broken and the advice is the
 // refusal's own. A generic fault step refusal (the app could not be reached to set a rule) gives way to the
@@ -278,7 +290,8 @@ export class RequestFaultSession {
   private stopReason?: RequestFaultStop;
   // Which read first found the stop: one during the walk (a renewal, arm or restore) or the final one.
   private lostBy?: 'walk' | 'end';
-  // The rules whose count the app lost; the summary leaves their totals out.
+  // The rules whose count the app lost, or whose request went out unshaped through a fetch wrapper the app
+  // cannot identify; the summary leaves their totals out.
   private readonly uncertain = new Set<string>();
   // The rules whose count a lapsed app confirmed. A lapsed app shapes and counts nothing more until the end,
   // so a later read that loses the count leaves these totals exact.
@@ -294,7 +307,8 @@ export class RequestFaultSession {
     return this.rules.size > 0;
   }
 
-  // Set once the app lost an unspent "next" rule or its rules lapsed; the walk stops with it.
+  // Set once the app lost an unspent "next" rule, its rules lapsed, or a matched request reached a fetch
+  // wrapper it cannot identify; the walk stops with it.
   get stopped(): RequestFaultStop | undefined {
     return this.stopReason;
   }
@@ -340,7 +354,7 @@ export class RequestFaultSession {
             : 'the app did not accept the rule',
         );
       // A lapsed app added nothing; lapse keeps the other rules' counts its answer carries.
-      if (this.lapse(reply)) this.check();
+      if (this.stopOn(reply)) this.check();
       // The app moves a replaced rule to the end of its list; the session keeps the same order.
       this.rules.delete(key);
       this.rules.set(key, armed);
@@ -360,7 +374,7 @@ export class RequestFaultSession {
       if (this.rules.size === 0) {
         // An add that ran but lost its answer left a rule in the app that this session never recorded; the
         // final read still reports whether it lapsed there.
-        if (this.installSent && this.lapse(await this.finalRead())) this.lostBy ??= 'end';
+        if (this.installSent && this.stopOn(await this.finalRead())) this.lostBy ??= 'end';
         return undefined;
       }
       const first = await this.call(finishExpression(this.owner));
@@ -372,7 +386,7 @@ export class RequestFaultSession {
       if (reply.state === 'ok') {
         const held = new Set((reply.counts ?? []).map((count) => count.key));
         this.merge(reply.counts);
-        if (this.lapse(reply)) this.lostBy ??= 'end';
+        if (this.stopOn(reply)) this.lostBy ??= 'end';
         if (
           this.lose(
             live.filter((rule) => !held.has(rule.key)),
@@ -458,7 +472,7 @@ export class RequestFaultSession {
     const live = this.unspent();
     if (reply.state === 'ok') {
       this.merge(reply.counts);
-      if (this.lapse(reply)) return;
+      if (this.stopOn(reply)) return;
       const held = new Set((reply.counts ?? []).map((count) => count.key));
       const gone = live.filter((rule) => !held.has(rule.key));
       if (this.lose(gone, 'dropped')) return;
@@ -485,6 +499,20 @@ export class RequestFaultSession {
         `${LOSS[cause]}, so how many requests the rule at line ${finite[0].line} shaped is unknown`,
       );
     return this.stopReason !== undefined;
+  }
+
+  // Records a request the app let go out unshaped through a fetch wrapper it cannot identify, then any lapse.
+  private stopOn(reply: AppReply): boolean {
+    if (reply.state === 'ok' && reply.unknownFetch !== undefined) {
+      this.uncertain.add(reply.unknownFetch);
+      const line = this.rules.get(reply.unknownFetch)?.line;
+      this.stopReason ??= new RequestFaultFetchUnknown(
+        `a request matching the ${line === undefined ? 'request fault rule' : `rule at line ${line}`} went through a fetch the app put in front of Expo's fetch, which may forward to Expo's fetch or React Native's or answer the call itself; those fail and delay a request differently, so QaReN let the request go out without its fault and stopped instead of guessing`,
+      );
+      this.stopRenew?.();
+      this.stopRenew = undefined;
+    }
+    return this.lapse(reply);
   }
 
   // Records a lapse the app reported, keeps the counts it confirmed and stops renewing, since the app keeps
@@ -540,7 +568,7 @@ export class RequestFaultSession {
     }
     if (reply.state !== 'ok') return;
     this.merge(reply.counts);
-    if (this.lapse(reply)) return;
+    if (this.stopOn(reply)) return;
     this.restorePending = false;
     if ((reply.added ?? 0) > 0) this.rearmed += 1;
   }
@@ -582,12 +610,17 @@ export class RequestFaultSession {
     if (value?.state === 'lost' && typeof value.key === 'string')
       return { state: 'lost', key: value.key };
     if (value?.state !== 'ok') return { state: 'unreachable', reason: 'the app gave no answer' };
-    const { added, lapsed } = value as { added?: unknown; lapsed?: unknown };
+    const { added, lapsed, unknownFetch } = value as {
+      added?: unknown;
+      lapsed?: unknown;
+      unknownFetch?: unknown;
+    };
     return {
       state: 'ok',
       counts: Array.isArray(value.counts) ? (value.counts as AppCount[]) : [],
       ...(typeof added === 'number' ? { added } : {}),
       ...(lapsed === true ? { lapsed } : {}),
+      ...(typeof unknownFetch === 'string' ? { unknownFetch } : {}),
     };
   }
 

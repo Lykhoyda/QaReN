@@ -1008,6 +1008,21 @@ several unspent rules match one request, the earliest armed rule takes it,
 so an earlier `every` rule on the same URL text leaves a later rule nothing
 to shape.
 
+Expo's `fetch` and React Native's own `fetch` fail, delay and reuse a request
+differently, so QaReN shapes a `fetch` request only when it can tell which of
+the two the app's global `fetch` is. When the app put a function of its own in
+place of Expo's installed `fetch`, such as a mock or a monitoring layer, QaReN
+cannot tell whether that function forwards to Expo's `fetch`, to React
+Native's, or answers the call itself. A request a rule matches there goes on
+unshaped, exactly as the app made it, and the walk stops with
+`REQUEST_FAULT_FETCH_UNKNOWN` (exit 4) at the next renewal, fault step or final
+read, replacing a pass or fail verdict or a fault step's
+`REQUEST_FAULT_UNAVAILABLE` as above; the receipt leaves that rule's total out.
+Requests through `XMLHttpRequest` are still shaped. Because the unshaped request
+may have saved something, check the app's data, then turn that function off in
+the development build, send the request with `XMLHttpRequest`, or remove the
+step.
+
 The step runs on an iOS simulator against a development build with Metro. An
 Android plan or an [installed release build](#test-an-installed-release-build) (`--installed-app`) refuses at preflight,
 before Check selects, boots, builds or installs anything, with `CORE_REFUSED`
