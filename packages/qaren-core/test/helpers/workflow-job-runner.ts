@@ -84,9 +84,18 @@ export type RunJobOptions = {
   ctx: Record<string, string>;
   env?: Record<string, string>;
   only?: string[];
+  evaluateIf?: (expression: string, context: Readonly<Record<string, string>>) => boolean;
 };
 
-export function runJobSteps({ workflow, jobId, cwd, ctx, env, only }: RunJobOptions): JobRun {
+export function runJobSteps({
+  workflow,
+  jobId,
+  cwd,
+  ctx,
+  env,
+  only,
+  evaluateIf,
+}: RunJobOptions): JobRun {
   const job = workflow.jobs[jobId];
   if (!job) throw new Error(`no such job: ${jobId}`);
   // Step outputs written to $GITHUB_OUTPUT become `steps.<id>.outputs.<key>`
@@ -102,8 +111,11 @@ export function runJobSteps({ workflow, jobId, cwd, ctx, env, only }: RunJobOpti
     if (step.run === undefined) continue;
     const name = step.name ?? step.id ?? `step-${index}`;
     if (only && !only.includes(name)) continue;
-    if (step.if && !only) {
-      throw new Error(`step "${name}" is conditional; select steps explicitly to simulate it`);
+    if (step.if) {
+      if (evaluateIf && !evaluateIf(step.if, live)) continue;
+      if (!evaluateIf && !only) {
+        throw new Error(`step "${name}" is conditional; select steps explicitly to simulate it`);
+      }
     }
     const unmodelled = Object.keys(step).filter((key) => !MODELLED_STEP_KEYS.has(key));
     if (unmodelled.length > 0) {

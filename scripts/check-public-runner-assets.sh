@@ -5,9 +5,9 @@
 # fails on a missing release or asset, a draft, or any SHA-256 / length
 # difference. Nothing here ever rebuilds, replaces or re-hashes a public byte.
 #
-# A checkout whose version AND root manifest equal its base (BASE_REF for pull
-# requests, EVENT_BEFORE for pushes) stays offline: those bytes were asserted
-# when they landed.
+# The Version Packages PR always checks its release tag against VERSION_PR_HEAD.
+# Other checkouts whose version and root manifest equal their base stay offline:
+# those bytes were asserted when they landed.
 #
 # Usage: check-public-runner-assets.sh [--repair]
 #   --repair  re-upload a MISSING runner-manifest.json asset from the trust
@@ -17,7 +17,7 @@
 # release that is not readable as published is asked for again instead of
 # failing this check. ci.yml sets it only for the Version Packages pull
 # request, whose run starts when release.yml pushes the release head and so
-# before release.yml has published that head's release. It bounds the pauses
+# before a maintainer publishes that head's draft. It bounds the pauses
 # between lookups, not a lookup that is under way. A refusal after a spent
 # budget carries a code: RELEASE_UNPUBLISHED_AFTER_WAIT,
 # RELEASE_DRAFT_AFTER_WAIT or RELEASE_UNREADABLE_AFTER_WAIT.
@@ -54,7 +54,7 @@ elif [ -n "${EVENT_BEFORE:-}" ] && [ "$EVENT_BEFORE" != "00000000000000000000000
 fi
 # Offline only when the base already carried this exact version AND root:
 # a manifest edit without a version bump must still face the public bytes.
-if [ -n "$BASE" ] \
+if [ -z "${VERSION_PR_HEAD:-}" ] && [ -n "$BASE" ] \
    && [ "$(git -C "$ROOT" show "$BASE:packages/qaren-plugin/.claude-plugin/plugin.json" 2>/dev/null | jq -r '.version')" = "$V" ] \
    && [ "$(git -C "$ROOT" show "$BASE:runner-manifest.json")" = "$(cat "$MANIFEST")" ]; then
   echo "the base already carried this exact v$V trust root; its public assets were asserted when it landed — staying offline"
@@ -82,7 +82,7 @@ if [ "$WAIT_SECONDS" -gt 0 ]; then
   UNPUBLISHED="RELEASE_UNPUBLISHED_AFTER_WAIT: "
   DRAFT="RELEASE_DRAFT_AFTER_WAIT: "
   UNREADABLE="RELEASE_UNREADABLE_AFTER_WAIT: "
-  ONCE_PUBLISHED=" (asked again for ${WAIT_SECONDS}s); next: once the Release workflow run has published v$V, re-run this job"
+  ONCE_PUBLISHED=" (asked again for ${WAIT_SECONDS}s); next: after v$V is published manually, re-run this CI job, not Release"
   CHECK_API=" (asked again for ${WAIT_SECONDS}s); next: check that the GitHub API answers and whether release v$V is public, then re-run this job"
 fi
 ANNOUNCED=false
@@ -117,7 +117,7 @@ while :; do
   fi
   if [ "$ANNOUNCED" = false ]; then
     ANNOUNCED=true
-    echo "release v$V is not readable as published yet ($STATE) — asking again for up to ${WAIT_SECONDS}s while release.yml publishes it"
+    echo "release v$V is not readable as published yet ($STATE) — asking again for up to ${WAIT_SECONDS}s while it awaits manual publication"
   fi
   if [ "$POLL_SECONDS" -gt "$REMAINING" ]; then
     sleep "$REMAINING"
@@ -125,6 +125,13 @@ while :; do
     sleep "$POLL_SECONDS"
   fi
 done
+
+if [ -n "${VERSION_PR_HEAD:-}" ]; then
+  TAG=$(gh api "repos/{owner}/{repo}/git/ref/tags/v$V" --jq '.object.sha') \
+    || fail "could not read public tag v$V for Version Packages PR head $VERSION_PR_HEAD"
+  [ "$TAG" = "$VERSION_PR_HEAD" ] \
+    || fail "tag v$V points at $TAG, not Version Packages PR head $VERSION_PR_HEAD"
+fi
 
 # Every asset the trust root names: both runner zips, plus the qaren tarballs
 # once the root lists them (runner-manifest-publication.mts requires them for a release).
