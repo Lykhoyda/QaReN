@@ -1392,10 +1392,7 @@ function emptyLayer(
     (type !== 'Other' && type !== 'Toolbar') ||
     reactHintsInteractive(element) ||
     touchPolicy(element) === 'opaque' ||
-    rect.x > listClip.x ||
-    rect.y > listClip.y ||
-    rect.x + rect.width < listClip.x + listClip.width ||
-    rect.y + rect.height < listClip.y + listClip.height
+    !holds(rect, listClip)
   )
     return false;
   const descendants = screen.elements.filter((other) => ancestorsOf(other).includes(element));
