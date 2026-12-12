@@ -2414,13 +2414,14 @@ async function walkBlockScoped(
     const pending = sequence.unverifiedDraw;
     if (!pending?.notProven || pending.proving === undefined) return undefined;
     sequence.unverifiedDraw = undefined;
+    const cause = { code: 'DRAW_NOT_PROVEN', message: pending.notProven };
     return {
       block: { key: block.slug, outcome: 'fail', source: 'discovered' },
       rows,
       ...(privateFills.length ? { privateFills } : {}),
       ...(recoveries ? { recoveries } : {}),
       failure: { step: pending.proving, seen: `DRAW_NOT_PROVEN: ${pending.notProven}` },
-      refusal: { code: 'DRAW_NOT_PROVEN', message: pending.notProven },
+      refusal: activeItem?.line === pending.proving ? refuseItem(activeItem, cause) : cause,
     };
   };
   let shots = shotIndex;

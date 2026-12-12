@@ -1236,11 +1236,14 @@ wait. Other hosts have empty samples. Missing or malformed statistics do not
 change the run's verdict. Cancellation can leave the end sample unavailable.
 
 The local `report.md` includes one line with both samples, including free and
-available memory and swap in GiB; unreadable values say `unavailable`. A refusal also
-includes the end host state when load reaches the logical CPU count or memory
+available memory and swap in GiB; unreadable values say `unavailable`. For a
+walked run, host load appears in the receipt's `host` samples and that report
+line, not in the refusal detail. A refusal without a walk ledger includes the
+end host state in its detail when load reaches the logical CPU count or memory
 is constrained, except `HOST_UNDER_PRESSURE`, which already names its admission
 reading, and an Android device that ran out of its own memory (`subreason:
-device-low-memory`), which the host's load does not explain. These end samples are observations, not a diagnosis of the refusal's cause.
+device-low-memory`), which the host's load does not explain. These end samples
+are observations, not a diagnosis of the refusal's cause.
 Refusals before a run directory exists carry the samples in the receipt only.
 `qaren publish` does not include these samples in PR comments or descriptions.
 Sampling starts no device or service and introduces no cleanup resource.
