@@ -428,6 +428,14 @@ const INSTALL = `function (owner) {
     // call goes on as it would with no rule.
     var kind = fetchKind(inner);
     var expo = kind === 'expo';
+    // A call no rule shapes goes on to React Native's fetch with no depth raised: app code React Native's fetch
+    // runs while it reads the call, such as a getter, may start a request of its own, which a rule may still
+    // match, and the call's own send is decided at the XMLHttpRequest layer from what React Native read, as any
+    // send is. Only a request a rule shaped, or one made from what QaReN read, goes on with depth raised, so it
+    // is not decided twice. Expo's fetch gets the values the match resolved and sends nothing through it.
+    function passOn(self, args) {
+      return expo ? through(self, inner, args) : inner.apply(self, args);
+    }
     var wrapper = function (input, init) {
       var self = this;
       var args = arguments;
@@ -440,9 +448,10 @@ const INSTALL = `function (owner) {
       if (S.depth > 0) return inner.apply(self, args);
       // React Native's fetch: the match reads the URL, method and signal only where they are plain data fields,
       // so no app code runs and React Native's own read sees the same values, and a request no rule shapes goes
-      // on to the app's fetch exactly as the app made it. When one of them is not plain data and a rule matches
-      // the call, or may match it, the call goes on in the same way and the run stops, rather than shape a request
-      // whose method or signal React Native's fetch may read differently. Expo's fetch: the match resolves the whole
+      // on to the app's fetch exactly as the app made it. When one of them is not plain data, the URL is not
+      // converted either, and when a rule matches the call, or may match it, the call goes on in the same way and
+      // the run stops, rather than shape a request whose URL, method or signal React Native's fetch may read
+      // differently. Expo's fetch: the match resolves the whole
       // request once, as Expo's fetch would, and every path sends those values, so a getter that answers
       // differently on a second read cannot change what is matched or sent. A getter that throws there is
       // Expo's own rejection.
@@ -461,30 +470,32 @@ const INSTALL = `function (owner) {
         } else {
           var target = input && typeof input === 'object' ? input : null;
           if (target) taken.url = plainField(target, 'url');
-          url = taken.url === NOT_PLAIN ? null : String(typeof input === 'string' ? input : taken.url || String(input));
           if (init && typeof init === 'object') { read.method = plainField(init, 'method'); read.signal = plainField(init, 'signal'); }
           if (target && !read.method) taken.method = plainField(target, 'method');
           if (target && !read.signal) taken.signal = plainField(target, 'signal');
           method = read.method || taken.method || 'GET';
           signal = read.signal || taken.signal || null;
           if (method === NOT_PLAIN || typeof method !== 'string') method = null;
-          if (url === null || method === null || signal === NOT_PLAIN) {
-            var maybe = possible({ url: url, method: method === null ? null : method.toUpperCase() });
+          if (taken.url === NOT_PLAIN || method === null || signal === NOT_PLAIN) {
+            // Only a URL text given as such is known here: converting an object runs the app's code.
+            var known = typeof input === 'string' ? input : target && typeof taken.url === 'string' && taken.url ? taken.url : null;
+            var maybe = possible({ url: known, method: method === null ? null : method.toUpperCase() });
             if (maybe.length > 0) unknownFetch(maybe, 'options');
-            return through(self, inner, args);
+            return passOn(self, args);
           }
+          url = String(typeof input === 'string' ? input : taken.url || String(input));
         }
       } catch (e) {
         if (expo) return new Promise(function (resolve, reject) { reject(e); });
-        return through(self, inner, args);
+        return passOn(self, args);
       }
       var unshaped = expo ? [resolved.url, resolved.options] : args;
       if (signal && (typeof signal.addEventListener !== 'function' || typeof signal.removeEventListener !== 'function')) signal = null;
       // An aborted request ends as the app's own fetch ends it, not as a shaped failure.
-      if (signal && signal.aborted) return through(self, inner, unshaped);
+      if (signal && signal.aborted) return passOn(self, unshaped);
       var key = String(method).toUpperCase();
       var rule = pick(key, url);
-      if (!rule) return through(self, inner, unshaped);
+      if (!rule) return passOn(self, unshaped);
       // An aborted call ends with the fetch's own error, and sends nothing: React Native's rejects it with an
       // AbortError, and Expo's, given only a signal that has aborted, with its own error.
       function endAborted() {
@@ -534,7 +545,10 @@ const INSTALL = `function (owner) {
         if (signal && signal.aborted) return endAborted();
         var now = pick(key, url);
         // A call no rule is left for goes on as made.
-        if (!now) return through(self, inner, held || (made ? (sends ? [made, sends] : [made]) : unshaped));
+        if (!now) {
+          if (held) return through(self, inner, held);
+          return made ? through(self, inner, sends ? [made, sends] : [made]) : passOn(self, unshaped);
+        }
         if (now === rule) break;
         rule = now;
       }

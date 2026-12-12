@@ -244,6 +244,13 @@ export class RequestFaultLapsed extends RequestFaultUnavailable {
 // app's code, and React Native's fetch reads it again.
 export class RequestFaultFetchUnknown extends RequestFaultUnavailable {
   override readonly code: string = 'REQUEST_FAULT_FETCH_UNKNOWN';
+
+  constructor(
+    message: string,
+    readonly cause: 'fetch' | 'options' = 'fetch',
+  ) {
+    super(message);
+  }
 }
 
 export type RequestFaultStop =
@@ -526,6 +533,7 @@ export class RequestFaultSession {
         reply.unknownWhy === 'options'
           ? `a request that the ${which} matched, or may have matched, gave React Native's fetch its URL, method or abort signal through a getter or another field that is not plain data; QaReN cannot read it without running the app's code, and React Native's fetch reads it again, so QaReN let the request go out without its fault and stopped instead of guessing`
           : `a request that the ${which} matched, or may have matched, went through a fetch function QaReN cannot identify as Expo's or React Native's; it may forward to either or answer the call itself, and those fail and delay a request differently, so QaReN let the request go out without its fault and stopped instead of guessing`,
+        reply.unknownWhy === 'options' ? 'options' : 'fetch',
       );
       this.stopRenew?.();
       this.stopRenew = undefined;

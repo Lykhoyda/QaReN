@@ -5391,7 +5391,8 @@ async function walkBlockScoped(
       if (outcome) return outcome;
     }
     // Request faults that stopped (a count the app lost, rules that lapsed in it, or a matched request through a
-    // fetch wrapper whose delegate is unknown) stop the walk before its next step.
+    // fetch wrapper whose delegate is unknown or with options React Native's fetch would read again) stop the walk
+    // before its next step.
     try {
       deps.requestFaults?.check?.();
     } catch (error) {

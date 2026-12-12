@@ -109,7 +109,7 @@ pub const LOGIN_DRAW_NOT_PROVEN_NEXT: &str =
 pub const REQUEST_FAULT_OPTIONS_REASON: &str =
     "through a getter or another field that is not plain data";
 pub const REQUEST_FAULT_OPTIONS_NEXT: &str =
-    "a request that a request fault rule matched, or may have matched, gave React Native's fetch its URL, method or abort signal through a getter, went out without its fault and may have taken effect (a save may have been stored); check the app's data for such a change before you re-run, then give that request its URL, method and signal as plain values in the development build, send it with XMLHttpRequest, or remove the step; QaReN cannot read such a field without running the app's code and stops rather than shape the request by a guess";
+    "a request that a request fault rule matched, or may have matched, gave React Native's fetch its URL, method or abort signal as a field that is not plain data, such as a getter, went out without its fault and may have taken effect (a save may have been stored); check the app's data for such a change before you re-run, then give that request its URL, method and signal as plain values in the development build, send it with XMLHttpRequest, or remove the step; QaReN cannot read such a field without running the app's code and stops rather than shape the request by a guess";
 // An iOS Double tap aimed at an app alert's button: the core's fixed reply, matched exactly, and its advice.
 pub const DOUBLE_TAP_APP_ALERT_REFUSAL: &str =
     "an app alert's buttons take a single press; nothing was sent.";

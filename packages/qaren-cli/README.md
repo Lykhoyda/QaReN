@@ -1031,13 +1031,15 @@ send the request with `XMLHttpRequest`, or remove the step.
 React Native's own `fetch` reads a call's URL, method and abort signal itself,
 so QaReN reads them only where they are plain data fields, never through a
 getter, and a call no rule shapes reaches it exactly as the app made it. When
-one of them is behind a getter, or is not plain data in another way, and a
-rule matches the call or may match it, the call goes on unshaped in the same
-way and the walk stops with `REQUEST_FAULT_FETCH_UNKNOWN` as above, since
-React Native's `fetch` could read a different method or signal than QaReN
-matched. Its `next_action` asks you to give that request its URL, method and
-signal as plain values in the development build. A call whose plain URL or
-method no rule can match goes on and the walk continues.
+one of them is behind a getter, or is not plain data in another way, QaReN
+does not convert a `URL` object either. When a rule matches that call or may
+match it, the call goes on unshaped in the same way and the walk stops with
+`REQUEST_FAULT_FETCH_UNKNOWN` as above, since React Native's `fetch` could read
+a different URL, method or signal than QaReN matched. Its `next_action` asks
+you to give that request its URL, method and signal as plain values in the
+development build. A call whose plain URL or method no rule can match goes on
+and the walk continues. A request the app starts while React Native's `fetch`
+reads a call, such as from a getter, is matched like any other.
 
 The step runs on an iOS simulator against a development build with Metro. An
 Android plan or an [installed release build](#test-an-installed-release-build) (`--installed-app`) refuses at preflight,

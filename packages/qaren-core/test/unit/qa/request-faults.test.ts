@@ -3815,6 +3815,114 @@ test('a held upload keeps each file part as given, through fetch and XMLHttpRequ
     ]);
 });
 
+test('on React Native’s fetch, a URL object beside a getter-valued method is not converted, so it goes to the URL React Native converts it to', async () => {
+  const call = `(function () {
+    globalThis.URL = function (text) { this.href = String(text); this.reads = 0; };
+    URL.prototype.toString = function () { return this.reads++ === 0 ? this.href : 'https://api.example/elsewhere'; };
+    globalThis.__methodReads = 0;
+    var init = { body: 'write' };
+    Object.defineProperty(init, 'method', { enumerable: true, get: function () { __methodReads++; return 'POST'; } });
+    globalThis.__target = new URL('https://api.example/save');
+    return fetch(__target, init);
+  })()`;
+  const outcome = async (on: ReturnType<typeof appRuntime>) => [
+    await settled(on.run(call) as Promise<unknown>),
+    on.run('__target.reads'),
+    on.run('__methodReads'),
+    JSON.parse(JSON.stringify(on.sent)),
+  ];
+  const stock = await outcome(appRuntime());
+  assert.deepEqual(stock, [
+    'status 200',
+    1,
+    1,
+    [{ method: 'POST', url: 'https://api.example/save' }],
+  ]);
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', {
+      scope: 'next',
+      method: 'POST',
+      match: '/save',
+      action: { kind: 'status', status: 503 },
+    }),
+    rule('a:2', { scope: 'next', match: '/elsewhere', action: { kind: 'network-error' } }),
+  );
+  assert.deepEqual(await outcome(app), stock);
+  assert.deepEqual(renewed(app), {
+    state: 'ok',
+    counts: [
+      { key: 'a:1', matched: 0, remaining: 1 },
+      { key: 'a:2', matched: 0, remaining: 1 },
+    ],
+    unknownFetch: ['a:1', 'a:2'],
+    unknownWhy: 'options',
+  });
+});
+
+test('on React Native’s fetch, a request a getter starts while an unrelated call is read is matched like any other', async () => {
+  const starts = {
+    // A getter-valued method on a call no rule can match, starting a fetch.
+    'method getter, fetch': `(function () {
+      var init = {};
+      Object.defineProperty(init, 'method', { enumerable: true, get: function () {
+        if (!globalThis.__inner) globalThis.__inner = fetch('https://api.example/save', { method: 'POST', body: 'inner' });
+        return 'GET';
+      } });
+      return fetch('https://api.example/home', init);
+    })()`,
+    // The same, starting an XMLHttpRequest.
+    'method getter, XMLHttpRequest': `(function () {
+      var init = {};
+      Object.defineProperty(init, 'method', { enumerable: true, get: function () {
+        if (!globalThis.__inner) {
+          var xhr = new XMLHttpRequest();
+          globalThis.__inner = new Promise(function (resolve) {
+            xhr.onload = function () { resolve({ status: xhr.status }); };
+            xhr.onerror = function () { resolve({ status: 'error' }); };
+          });
+          xhr.open('POST', 'https://api.example/save');
+          xhr.send('inner');
+        }
+        return 'GET';
+      } });
+      return fetch('https://api.example/home', init);
+    })()`,
+    // A body getter on a plain call no rule matches, starting a fetch.
+    'body getter, fetch': `(function () {
+      var init = { method: 'POST' };
+      Object.defineProperty(init, 'body', { enumerable: true, get: function () {
+        if (!globalThis.__inner) globalThis.__inner = fetch('https://api.example/save', { method: 'POST', body: 'inner' });
+        return 'outer';
+      } });
+      return fetch('https://api.example/home', init);
+    })()`,
+  };
+  for (const [name, call] of Object.entries(starts)) {
+    const app = appRuntime();
+    arm(
+      app,
+      rule('a:1', {
+        scope: 'next',
+        method: 'POST',
+        match: '/save',
+        action: { kind: 'status', status: 503 },
+      }),
+    );
+    assert.equal(await settled(app.run(call) as Promise<unknown>), 'status 200', name);
+    const inner = await (app.run('__inner') as Promise<{ status: number | string }>);
+    assert.equal(inner.status, 503, name);
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(app.sent)).map((one: { url: string }) => one.url),
+      ['https://api.example/home'],
+      name,
+    );
+    assert.equal('unknownFetch' in renewed(app), false, name);
+    assert.deepEqual(counts(app), [{ key: 'a:1', matched: 1, remaining: 0 }], name);
+  }
+});
+
 test('a fetch a delay rule matches by a getter-valued method is not held: it goes on as the app made it and stops the run', async () => {
   for (const make of HELD_APPS) {
     const app = make();
@@ -3839,10 +3947,12 @@ test('a fetch a delay rule matches by a getter-valued method is not held: it goe
         return reads;
       })()`,
     ) as { count: number };
-    assert.equal((await (app.run('globalThis.__held') as Promise<{ status: number }>)).status, 200);
+    // Sent at the call, before anything is awaited: a hold would send nothing yet.
     assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [
       { method: 'DELETE', url: 'https://api.example/item' },
     ]);
+    assert.equal((await (app.run('globalThis.__held') as Promise<{ status: number }>)).status, 200);
+    assert.equal(app.sent.length, 1);
     assert.equal(reads.count, 1);
     assert.deepEqual(renewed(app), {
       state: 'ok',
@@ -5206,6 +5316,7 @@ test('a request through a fetch wrapper the app cannot identify stops the walk a
     const stop = session.stopped;
     assert.ok(stop instanceof RequestFaultFetchUnknown, foundBy);
     assert.equal(stop.code, 'REQUEST_FAULT_FETCH_UNKNOWN');
+    assert.equal(stop.cause, 'fetch');
     assert.match(
       stop.message,
       /the rule at line 3 matched, or may have matched, went through a fetch function QaReN cannot identify/,
@@ -5274,6 +5385,7 @@ test('a matching request on React Native’s fetch whose method is a getter stop
   const stop = session.stopped;
   assert.ok(stop instanceof RequestFaultFetchUnknown);
   assert.equal(stop.code, 'REQUEST_FAULT_FETCH_UNKNOWN');
+  assert.equal(stop.cause, 'options');
   assert.match(
     stop.message,
     /the rule at line 3 matched, or may have matched, gave React Native's fetch its URL, method or abort signal through a getter or another field that is not plain data/,
