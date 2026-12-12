@@ -474,6 +474,8 @@ const INSTALL = `function (owner) {
         } else {
           var target = input && typeof input === 'object' ? input : null;
           if (target) taken.url = plainField(target, 'url');
+          // A Request's own URL field, the empty text included, marks it as made already: it goes on as the object.
+          var hasUrl = typeof taken.url === 'string';
           if (init && typeof init === 'object') { read.method = plainField(init, 'method'); read.signal = plainField(init, 'signal'); }
           if (target && !read.method) taken.method = plainField(target, 'method');
           if (target && !read.signal) taken.signal = plainField(target, 'signal');
@@ -482,13 +484,13 @@ const INSTALL = `function (owner) {
           if (method === NOT_PLAIN || typeof method !== 'string') method = null;
           if (taken.url === NOT_PLAIN || method === null || signal === NOT_PLAIN) {
             // Only a URL text given as such is known here: converting an object runs the app's code.
-            var known = typeof input === 'string' ? input : target && typeof taken.url === 'string' && taken.url ? taken.url : null;
+            var known = typeof input === 'string' ? input : hasUrl ? taken.url : null;
             var maybe = possible({ url: known, method: method === null ? null : method.toUpperCase() });
             if (maybe.length > 0) unknownFetch(maybe, 'options');
             return passOn(self, args);
           }
-          url = String(typeof input === 'string' ? input : taken.url || String(input));
-          if (typeof input !== 'string' && !taken.url) convertedUrl = url;
+          url = typeof input === 'string' ? input : hasUrl ? taken.url : String(input);
+          if (typeof input !== 'string' && !hasUrl) convertedUrl = url;
         }
       } catch (e) {
         if (expo) return new Promise(function (resolve, reject) { reject(e); });
@@ -542,7 +544,7 @@ const INSTALL = `function (owner) {
           try {
             if (held) made = new G.Request(held[0], held[1]);
             else {
-              made = new G.Request(input && typeof input === 'object' && taken.url ? input : url, requestOptions(init, read.method, read.signal));
+              made = new G.Request(input && typeof input === 'object' && hasUrl ? input : url, requestOptions(init, read.method, read.signal));
               // The headers fetch sets from the app's own header object as it sends go with the made Request.
               if (!(made.signal && made.signal.aborted) && init && typeof init === 'object') {
                 var dispatched = sentHeaders(made, init.headers);

@@ -1594,6 +1594,41 @@ test('on React Native’s fetch, a URL object no rule matches at its first conve
   assert.deepEqual(counts(app), [{ key: 'a:1', matched: 0, remaining: 1 }]);
 });
 
+test('on React Native’s fetch, a Request whose URL is empty goes on as the app made it when no rule matches it', async () => {
+  const calls = {
+    aborted: `(function () {
+      var done = new AbortController(); done.abort();
+      globalThis.__request = new Request('', { method: 'POST', body: 'write', signal: done.signal });
+      return fetch(__request);
+    })()`,
+    live: `(function () {
+      globalThis.__request = new Request('', { method: 'POST', body: 'write' });
+      return fetch(__request);
+    })()`,
+  };
+  for (const [name, call] of Object.entries(calls)) {
+    const outcome = async (on: ReturnType<typeof appRuntime>) => [
+      await settled(on.run(call) as Promise<unknown>),
+      on.run('__request.bodyUsed'),
+      JSON.parse(JSON.stringify(on.sent)),
+      on.bodies.slice(),
+    ];
+    const stock = await outcome(appRuntime());
+    const app = appRuntime();
+    arm(
+      app,
+      rule('a:1', {
+        scope: 'next',
+        method: 'POST',
+        match: '/save',
+        action: { kind: 'status', status: 503 },
+      }),
+    );
+    assert.deepEqual(await outcome(app), stock, name);
+    assert.deepEqual(counts(app), [{ key: 'a:1', matched: 0, remaining: 1 }], name);
+  }
+});
+
 test('a lease that runs out while a matched request is made leaves it unshaped and its rule unspent, and the next read reports the lapse', async () => {
   const lapsedOnce = {
     state: 'ok',
