@@ -1567,6 +1567,33 @@ test('a held fetch is sent to the URL text its match read, though the URL conver
   }
 });
 
+test('on React Native’s fetch, a URL object no rule matches at its first conversion goes to that URL, and a rule on the URL it would convert to next stays unspent', async () => {
+  const call = `(function () {
+    globalThis.URL = function (text) { this.href = String(text); this.reads = 0; };
+    URL.prototype.toString = function () { return this.reads++ === 0 ? this.href : 'https://api.example/elsewhere'; };
+    globalThis.__target = new URL('https://api.example/save');
+    return fetch(__target, { method: 'POST', body: 'write' });
+  })()`;
+  const stock = appRuntime();
+  assert.equal(await settled(stock.run(call) as Promise<unknown>), 'status 200');
+  assert.equal(stock.run('__target.reads'), 1);
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', {
+      scope: 'next',
+      method: 'POST',
+      match: '/elsewhere',
+      action: { kind: 'status', status: 503 },
+    }),
+  );
+  assert.equal(await settled(app.run(call) as Promise<unknown>), 'status 200');
+  assert.equal(app.run('__target.reads'), 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), JSON.parse(JSON.stringify(stock.sent)));
+  assert.deepEqual(app.bodies, ['write']);
+  assert.deepEqual(counts(app), [{ key: 'a:1', matched: 0, remaining: 1 }]);
+});
+
 test('a lease that runs out while a matched request is made leaves it unshaped and its rule unspent, and the next read reports the lapse', async () => {
   const lapsedOnce = {
     state: 'ok',

@@ -2,9 +2,10 @@
 // ES5 only: it runs inside the already-bundled Hermes runtime, like the other injected scripts.
 //
 // One state object per runtime, __QAREN_REQUEST_FAULTS__, owned by one run (owner). It wraps the global
-// fetch and XMLHttpRequest.prototype.open/send once. A fetch implemented over XMLHttpRequest (React
-// Native's own fetch) is decided once, at the fetch layer: depth counts the synchronous part of a call
-// our wrapper passes on, and any wrapper of ours, or XMLHttpRequest.send, seen inside it passes through.
+// fetch and XMLHttpRequest.prototype.open/send once. A request is decided once: depth counts the synchronous
+// part of a call our wrapper shaped or made from what it read, or passes to Expo's fetch, and any wrapper of
+// ours, or XMLHttpRequest.send, seen inside it passes through. A call no rule shapes goes on to React Native's
+// fetch with no depth raised, and its send is decided at the XMLHttpRequest layer.
 // Rules apply only while the lease holds, so a run that ends without reaching the app stops shaping on
 // its own once the lease runs out.
 export const REQUEST_FAULT_GLOBAL = '__QAREN_REQUEST_FAULTS__';
@@ -461,6 +462,9 @@ const INSTALL = `function (owner) {
       var read = {};
       var taken = {};
       var resolved = null;
+      // The URL text an object other than a Request converted to: the call goes on with it, so React Native's
+      // fetch does not convert the object again and send to, or spend a rule on, another URL.
+      var convertedUrl = null;
       try {
         if (expo) {
           resolved = expoResolve(input, init);
@@ -484,12 +488,17 @@ const INSTALL = `function (owner) {
             return passOn(self, args);
           }
           url = String(typeof input === 'string' ? input : taken.url || String(input));
+          if (typeof input !== 'string' && !taken.url) convertedUrl = url;
         }
       } catch (e) {
         if (expo) return new Promise(function (resolve, reject) { reject(e); });
         return passOn(self, args);
       }
       var unshaped = expo ? [resolved.url, resolved.options] : args;
+      if (convertedUrl !== null) {
+        unshaped = Array.prototype.slice.call(args);
+        unshaped[0] = convertedUrl;
+      }
       if (signal && (typeof signal.addEventListener !== 'function' || typeof signal.removeEventListener !== 'function')) signal = null;
       // An aborted request ends as the app's own fetch ends it, not as a shaped failure.
       if (signal && signal.aborted) return passOn(self, unshaped);
