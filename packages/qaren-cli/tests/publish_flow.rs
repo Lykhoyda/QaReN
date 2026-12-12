@@ -3022,6 +3022,33 @@ fn a_missing_failing_screenshot_is_not_claimed_or_uploaded() {
 }
 
 #[test]
+fn a_run_level_refusal_does_not_publish_a_superseded_failure_screenshot() {
+    let (_repo, runs, dir) = run_dir(false);
+    let mut record = qaren::runrecord::RunRecord::load(&runs, RUN).unwrap();
+    record.terminal.as_mut().unwrap().verdict = "REFUSED".into();
+    record.failure = Some(qaren::failure::Failure::new(
+        "prove",
+        qaren::failure::FailureCode::CoreRefused,
+        "NATIVE_CAPTURE_UNAVAILABLE: Native capture is unavailable.",
+        "resolve the refusal, then re-run",
+    ));
+    record.save(&runs).unwrap();
+    assert!(dir.join("screenshots/01.png").is_file());
+
+    let mut runner = Git(MockRunner::new());
+    script_comment_and_label(&mut runner.0);
+    script_commit(&mut runner.0);
+    runner.0.expect_run("git push origin", CmdOutput::success(""));
+    let receipt = publish(&mut runner, &runs, RUN, &machine());
+    assert_eq!(receipt.result, ReceiptResult::Published, "{:?}", receipt.failure);
+    let comment = runner.0.calls.iter().find(|c| c.label == "gh-pr-comment").unwrap();
+    assert!(!comment.args.iter().any(|arg| arg.contains("screenshots")));
+    let body = std::fs::read_to_string(dir.join("comment.md")).unwrap();
+    assert!(body.contains("REFUSED"), "{body}");
+    assert!(!body.contains("Failing step"), "{body}");
+}
+
+#[test]
 fn a_post_admission_interruption_withholds_the_copy_and_upload() {
     let (_repo, runs, dir) = run_dir(false);
     let mut ledger: qaren::core::Ledger =

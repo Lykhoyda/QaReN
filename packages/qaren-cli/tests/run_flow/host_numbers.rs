@@ -396,19 +396,19 @@ fn f7_a_device_low_memory_refusal_names_the_device_and_never_blames_host_load() 
     assert_eq!(host_json(&receipt)["end"]["load_1m"], 12.0);
     assert_eq!(runner.inner.remaining(), 0);
 
-    // Any other early runner exit on the same loaded host keeps today's refusal and its host context.
-    let (mut runner, req, _repo) = core_refusing(
+    let (mut runner, req, repo) = core_refusing(
         "RN_ANDROID_RUNNER_DOWN",
         "Failed to start device runner: Android runner instrumentation exited before readiness (code 0)",
     );
+    runner.low_end_memory = true;
     let receipt = run(&mut runner, &req);
     let failure = receipt.failure.as_ref().unwrap();
     assert_eq!(failure.code, FailureCode::CoreRefused);
     assert_eq!(failure.subreason, None);
-    assert!(
-        failure.detail.contains("the host was under load:"),
-        "{}",
-        failure.detail
-    );
+    let stored = RunRecord::load(&repo.join("runs"), &run_id()).unwrap();
+    assert_eq!(failure.detail, stored.failure.unwrap().detail);
+    assert!(receipt.host.as_ref().unwrap().end.constrained());
+    let report = std::fs::read_to_string(&receipt.artifacts["report"]).unwrap();
+    assert!(report.contains(&receipt.host.as_ref().unwrap().report_line()));
     assert_eq!(failure.next_action, "resolve the refusal, then re-run");
 }

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { loadBlock } from '../../../dist/qa/blocks.js';
 import { parsePlan } from '../../../dist/qa/plan.js';
 import { loginBlock, replayBlock, runPlan } from '../../../dist/qa/walker.js';
+import { createWriter } from '../../../dist/qa/wire.js';
 import { cleanDiagnostic } from '../../../dist/qa/diagnostics.js';
 import type { StoredBlock } from '../../../dist/qa/blocks.js';
 import type { Block } from '../../../dist/qa/plan.js';
@@ -959,6 +960,31 @@ test('a quoted wait behind an unchanged optional pop-up declines it once and ret
   assert.deepEqual(
     rows.filter((row) => row.operationId === retry?.operationId).map((row) => row.outcome),
     ['retry', 'pass'],
+  );
+});
+
+test('a streamed interruption pass stays distinct from the authored pass at the same line', async () => {
+  const f = app(screen([element('@close', 'Skip')]));
+  ticking(f);
+  const ndjson: string[] = [];
+  f.deps.row = createWriter((line) => ndjson.push(line), 'check-interruption').row;
+  const result = await runPlan(waitPlan(), f.deps);
+  assert.equal(result.verdict, 'PASS');
+  assert.deepEqual(f.actions, ['press @close']);
+  const passes = ndjson
+    .map((line) => JSON.parse(line).payload)
+    .filter((row) => row.outcome === 'pass');
+  assert.deepEqual(
+    passes.map(({ origin, line }) => [origin, line]),
+    [
+      ['support', 1],
+      ['plan', 1],
+    ],
+  );
+  assert.ok(passes.every(({ block, text }) => block === '' && text === ''));
+  assert.deepEqual(
+    result.steps.filter((row) => row.outcome === 'pass').map((row) => row.origin),
+    ['support', 'plan'],
   );
 });
 

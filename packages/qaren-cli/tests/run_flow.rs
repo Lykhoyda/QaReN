@@ -2303,7 +2303,7 @@ fn envelope(seq: u64, kind: &str, payload: &str) -> String {
 
 fn row(line: u64, kind: &str) -> String {
     format!(
-        r#"{{"block":"plan","line":{line},"attempt":1,"kind":"{kind}","resolvedBy":"exact","screenshot":"screenshots/{line:02}.png","t":{},"outcome":"pass"}}"#,
+        r#"{{"block":"plan","origin":"plan","line":{line},"attempt":1,"kind":"{kind}","resolvedBy":"exact","screenshot":"screenshots/{line:02}.png","t":{},"outcome":"pass"}}"#,
         line * 100
     )
 }
@@ -2813,12 +2813,21 @@ fn an_unreadable_candidate_after_the_walk_is_a_verify_refusal_whatever_the_walk_
     });
     let cancelled =
         serde_json::json!({"verdict":"REFUSED","code":"RUN_CANCELLED","message":"cancelled"});
-    let fail = r#"{"verdict":"FAIL","path":"walk","blocks":[{"key":"plan","outcome":"fail","source":"discovered"}],"steps":[],"jev":{"calls":0,"medianMs":0},"llmTurns":0,"escapes":0,"recoveries":0,"failure":{"step":2,"seen":"no Tasks","kind":"step"}}"#;
+    let fail = serde_json::json!({
+        "verdict":"FAIL", "path":"walk",
+        "blocks":[{"key":"plan","outcome":"fail","source":"discovered"}],
+        "steps":[
+            {"origin":"plan","block":"plan","line":1,"attempt":1,"kind":"step","resolvedBy":"exact","t":100,"outcome":"pass","text":"Tap Tasks"},
+            {"origin":"plan","block":"plan","line":2,"attempt":1,"kind":"check","resolvedBy":"exact","t":200,"outcome":"fail","text":"Tasks"}
+        ],
+        "jev":{"calls":0,"medianMs":0},"llmTurns":0,"escapes":0,"recoveries":0,
+        "failure":{"step":2,"seen":"no Tasks","kind":"step","screenshot":"screenshots/failed-tasks.png"}
+    });
     for (label, stdout, exit) in [
         ("pass", pass_stdout(), Some(0)),
         (
             "fail",
-            envelope(2, "admitted", "{}") + "\n" + &envelope(3, "result", fail) + "\n",
+            envelope(2, "admitted", "{}") + "\n" + &envelope(3, "result", &fail.to_string()) + "\n",
             Some(1),
         ),
         (
@@ -2881,11 +2890,13 @@ fn an_unreadable_candidate_after_the_walk_is_a_verify_refusal_whatever_the_walk_
             assert_eq!(failure.code, FailureCode::CandidateUnavailable, "{label}");
             assert_eq!(failure.phase, "verify", "{label}");
             let unreadable = "the candidate could not be read (git reports not a repository, or the path is missing); nothing is known to have changed";
-            // Only the passed walk ran steps, so only its refusal says how far it got.
+            // Both walks passed authored steps; the replaced app failure cannot supply a line.
             assert_eq!(
                 failure.detail.as_str(),
                 if label == "pass" {
                     format!("{unreadable}. Before this refusal the walk passed 2 steps, the last at line 2; the app may no longer be in the state the plan started from.")
+                } else if label == "fail" {
+                    format!("{unreadable}. Before this refusal the walk passed 1 step, the last at line 1; the app may no longer be in the state the plan started from.")
                 } else {
                     unreadable.to_string()
                 },
@@ -2893,8 +2904,8 @@ fn an_unreadable_candidate_after_the_walk_is_a_verify_refusal_whatever_the_walk_
             );
             // The walk itself refused no line, so the progress names none.
             let progress = serde_json::to_value(failure).unwrap()["progress"].clone();
-            if label == "pass" {
-                assert_eq!(progress["steps_passed"], 2);
+            if matches!(label, "pass" | "fail") {
+                assert_eq!(progress["steps_passed"], if label == "pass" { 2 } else { 1 });
                 assert!(progress.get("refused_line").is_none(), "{progress}");
                 assert_eq!(progress["refused_line_sent"], false);
             } else {
@@ -2912,7 +2923,16 @@ fn an_unreadable_candidate_after_the_walk_is_a_verify_refusal_whatever_the_walk_
                 serde_json::from_slice(&std::fs::read(&receipt.artifacts["ledger"]).unwrap())
                     .unwrap();
             assert_eq!(durable["verdict"], "REFUSED");
-            if label == "pass" {
+            assert!(durable.get("failure").is_none());
+            assert!(receipt.ledger.as_ref().unwrap().failed_step.is_none());
+            assert_eq!(serde_json::to_value(record.failure.as_ref().unwrap()).unwrap(), serde_json::to_value(failure).unwrap());
+            let report = std::fs::read_to_string(&receipt.artifacts["report"]).unwrap();
+            assert!(report.contains("CANDIDATE_UNAVAILABLE"));
+            assert!(!report.contains("failed-tasks.png") && !report.contains("Step 2:"), "{report}");
+            if let Some(progress) = &failure.progress {
+                assert_eq!(report.matches(&progress.sentence()).count(), 1, "{report}");
+            }
+            if matches!(label, "pass" | "fail") {
                 assert_eq!(durable["steps"].as_array().unwrap().len(), 2, "rows kept");
             }
             assert_eq!(
@@ -4218,10 +4238,12 @@ fn a_refused_target_list_with_metro_gone_is_a_bundle_load_refusal_with_a_log_poi
                     detail.starts_with("metro_exited: before admission the core's connection to Metro's target list on port 8791 was refused; QaReN then found its Metro gone"),
                     "{detail}"
                 );
-                assert!(saved["failure"]["seen"]
-                    .as_str()
-                    .unwrap()
-                    .starts_with("BUNDLE_LOAD_FAILED: metro_exited: "));
+                assert!(saved.get("failure").is_none());
+                let record = RunRecord::load(&req.runs_root, &run_id()).unwrap();
+                assert_eq!(record.failure.unwrap().detail.as_str(), detail);
+                let report = std::fs::read_to_string(&receipt.artifacts["report"]).unwrap();
+                assert!(report.contains("BUNDLE_LOAD_FAILED"), "{report}");
+                assert!(!report.contains("Step 0:"), "{report}");
                 assert!(receipt.outcomes.get("metro_exit_check").is_none());
                 // The kept log holds the app's line; the receipt and the record point at it and hold none of it.
                 common::canary::assert_absent("receipt", &json);
@@ -4626,7 +4648,7 @@ fn cancellation_after_held_cleanup_releases_resources_and_clears_the_hold() {
     script_held_walk(&mut mock, &repo);
     script_metro_teardown(&mut mock, UDID, Some(hosts_absent()));
 
-    let mut runner = CancelAfterRunSave(mock, repo.join("runs"), |r| r.held.is_some());
+    let mut runner = CancelAfterRunSave(mock, repo.join("runs"), |r: &RunRecord| r.held.is_some());
     let receipt = run(&mut runner, &request(&repo, &app, 30));
 
     assert_eq!(receipt.result, ReceiptResult::Refused);
@@ -4650,7 +4672,7 @@ fn cancellation_after_a_held_terminal_save_releases_resources() {
     let mut mock = MockRunner::new();
     script_held_walk(&mut mock, &repo);
     script_metro_teardown(&mut mock, UDID, Some(hosts_absent()));
-    let mut runner = CancelAfterRunSave(mock, repo.join("runs"), |r| r.terminal.is_some());
+    let mut runner = CancelAfterRunSave(mock, repo.join("runs"), |r: &RunRecord| r.terminal.is_some());
 
     let receipt = run(&mut runner, &request(&repo, &app, 30));
 
@@ -8857,9 +8879,9 @@ fn walk_jev_refusals_preserve_prior_passes_and_the_complete_failure_evidence() {
             {"scope":"walk","questionIds":["front"],"inputTokens":null,"ms":38,"outcome":"http","status":status}
         ]});
         let steps = serde_json::json!([
-            {"block":"navigation","line":1,"attempt":1,"kind":"step","resolvedBy":"exact","t":10,"outcome":"pass","text":"Open tasks","screenshot":"screenshots/open-tasks.png"},
-            {"block":"navigation","line":4,"attempt":1,"kind":"check","resolvedBy":"jev","t":20,"outcome":"pass","text":"Check home","screenshot":"screenshots/home.png"},
-            {"block":"account","line":9,"attempt":1,"kind":"check","resolvedBy":"jev","t":30,"outcome":"fail","text":"Check account","reason":"judgment refused","screenshot":"screenshots/row-nine.png"}
+            {"origin":"plan","block":"navigation","line":1,"attempt":1,"kind":"step","resolvedBy":"exact","t":10,"outcome":"pass","text":"Open tasks","screenshot":"screenshots/open-tasks.png"},
+            {"origin":"plan","block":"navigation","line":4,"attempt":1,"kind":"check","resolvedBy":"jev","t":20,"outcome":"pass","text":"Check home","screenshot":"screenshots/home.png"},
+            {"origin":"plan","block":"account","line":9,"attempt":1,"kind":"check","resolvedBy":"jev","t":30,"outcome":"fail","text":"Check account","reason":"judgment refused","screenshot":"screenshots/row-nine.png"}
         ]);
         let blocks = serde_json::json!([
             {"key":"navigation","outcome":"pass","source":"discovered"},
@@ -8867,7 +8889,7 @@ fn walk_jev_refusals_preserve_prior_passes_and_the_complete_failure_evidence() {
         ]);
         let failure = serde_json::json!({"step":9,"seen":format!("{code}: distinct account screen evidence"),"screenshot":"screenshots/refusal-evidence.png"});
         let refusal = serde_json::json!({"verdict":"REFUSED","code":code,"message":"judgment refused","lease":"fixture-lease",
-            "path":"walk","steps":steps,"blocks":blocks,"failure":failure,"jev":jev,"llmTurns":1,"escapes":2,"recoveries":3});
+            "path":"walk","steps":steps,"blocks":blocks,"refusedPlanLine":9,"failure":failure,"jev":jev,"llmTurns":1,"escapes":2,"recoveries":3});
         script_drift_status(&mut mock);
         script_host_probe(&mut mock, UDID, hosts_absent());
         mock.expect_spawn_piped(
@@ -13586,9 +13608,9 @@ fn a_playable_encode_reclaims_the_runs_raw_capture_and_reports_the_bytes() {
     }
 }
 
-struct CancelAfterRunSave<T>(T, PathBuf, fn(&RunRecord) -> bool);
+struct CancelAfterRunSave<T, F>(T, PathBuf, F);
 
-impl<T: Runner> Runner for CancelAfterRunSave<T> {
+impl<T: Runner, F: Fn(&RunRecord) -> bool> Runner for CancelAfterRunSave<T, F> {
     fn env_var(&self, name: &str) -> Option<String> {
         self.0.env_var(name)
     }
@@ -13633,10 +13655,47 @@ impl<T: Runner> Runner for CancelAfterRunSave<T> {
     }
 }
 
-#[test]
-fn cancellation_during_terminal_save_withholds_the_publish_handoff() {
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum TerminalEdge {
+    Saved,
+    AfterReport,
+    Rename,
+    RenameAndCancel,
+    Rewrite,
+    Record,
+}
+
+fn terminal_report_case(edge: TerminalEdge) {
     let (repo, app) = app_repo();
     let wt = repo.join("runs").join(run_id()).join("wt");
+    let runs = repo.join("runs");
+    let run_dir = runs.join(run_id());
+    let blocked = std::cell::Cell::new(false);
+    let samples = std::cell::Cell::new(0);
+    let after_save = |record: &RunRecord| {
+        if record.terminal.is_none() {
+            return false;
+        }
+        let report = run_dir.join("report.md");
+        let landed = report.is_file();
+        let obstacle = match edge {
+            TerminalEdge::Rename | TerminalEdge::RenameAndCancel => Some(report),
+            TerminalEdge::Rewrite if landed => Some(run_dir.join(format!(".report.md.tmp.{}", std::process::id()))),
+            TerminalEdge::Record if landed => Some(run_dir.join(format!(".run.json.tmp.{}", std::process::id()))),
+            _ => None,
+        };
+        if let Some(path) = obstacle {
+            if !blocked.replace(true) {
+                std::fs::create_dir(path).unwrap();
+            }
+        }
+        match edge {
+            TerminalEdge::Saved => true,
+            TerminalEdge::AfterReport | TerminalEdge::Rewrite | TerminalEdge::Record => landed,
+            TerminalEdge::RenameAndCancel => samples.replace(samples.get() + 1) > 0,
+            TerminalEdge::Rename => false,
+        }
+    };
     let mut runner = CancelAfterRunSave(
         PrRunner {
             inner: MockRunner::new(),
@@ -13647,8 +13706,8 @@ fn cancellation_during_terminal_save_withholds_the_publish_handoff() {
             worktree_config_planted: false,
             fail_host_checkpoint: false,
         },
-        repo.join("runs"),
-        |r| r.terminal.is_some(),
+        runs.clone(),
+        after_save,
     );
     let mock = &mut runner.0.inner;
     script_pr_preflight(mock, &repo, &wt);
@@ -13673,23 +13732,77 @@ fn cancellation_during_terminal_save_withholds_the_publish_handoff() {
     mock.expect_run("gh", pr_view_json(PR_HEAD));
 
     let receipt = run(&mut runner, &pr_request(&repo, &app));
-    assert_eq!(receipt.result, ReceiptResult::Refused);
-    assert_eq!(receipt.failure.unwrap().code, FailureCode::RunCancelled);
-    assert_eq!(runner.0.inner.remaining(), 0);
-    let record = RunRecord::load(&repo.join("runs"), &run_id()).unwrap();
-    assert!(record.terminal.unwrap().cancelled);
-    assert_eq!(record.failure.unwrap().code, FailureCode::RunCancelled);
-    assert!(!repo.join("runs").join(run_id()).join("pr.json").exists());
-    assert!(!repo.join("runs").join(run_id()).join("plan.md").exists());
-    let mut publisher = qaren::exec::MockRunner::new();
-    let receipt = qaren::publish::publish(
+    assert_eq!(runner.0.inner.remaining(), 0, "{edge:?}");
+    let failure = receipt.failure.as_ref().unwrap();
+    let record = RunRecord::load(&runs, &run_id()).unwrap();
+    let terminal = record.terminal.unwrap();
+    assert_eq!(terminal.verdict, "PASS");
+    let cancelled = !matches!(edge, TerminalEdge::Rename | TerminalEdge::Record);
+    assert_eq!(terminal.cancelled, cancelled, "{edge:?}");
+    assert_eq!(receipt.result, if cancelled { ReceiptResult::Refused } else { ReceiptResult::Failed });
+    assert_eq!(failure.code, if cancelled { FailureCode::RunCancelled } else { FailureCode::RunRecordUpdateFailed });
+    if edge != TerminalEdge::Record {
+        assert_eq!(serde_json::to_value(record.failure.unwrap()).unwrap(), serde_json::to_value(failure).unwrap());
+    } else {
+        assert!(failure.next_action.contains("stale ownership"));
+    }
+    if matches!(edge, TerminalEdge::Saved | TerminalEdge::AfterReport) {
+        let progress = failure
+            .progress
+            .as_ref()
+            .expect("late cancellation retains authored passes");
+        assert_eq!(
+            (progress.steps_passed, progress.last_passed_line),
+            (2, Some(2))
+        );
+        assert!(!progress.refused_line_sent);
+        assert!(progress.refused_line.is_none());
+        let markdown = std::fs::read_to_string(&receipt.artifacts["report"]).unwrap();
+        assert!(markdown.contains("RUN_CANCELLED"), "{markdown}");
+        assert_eq!(
+            markdown.matches(&progress.sentence()).count(),
+            1,
+            "{markdown}"
+        );
+    } else {
+        assert!(!receipt.artifacts.contains_key("report"), "{edge:?}");
+        assert!(receipt.outcomes.contains_key("report_unavailable"), "{edge:?}");
+        assert!(!run_dir.join("report.md").is_file(), "{edge:?}");
+    }
+    assert!(!run_dir.join("pr.json").exists());
+    assert!(!run_dir.join("plan.md").exists());
+    let mut status_reader = MockRunner::new();
+    let status = qaren::commands::status::status(&mut status_reader, &runs, &run_id());
+    assert_eq!(status.result, ReceiptResult::Cleaned);
+    assert!(status.failure.is_none());
+    let mut publisher = MockRunner::new();
+    let attempted = qaren::publish::publish(
         &mut publisher,
-        &repo.join("runs"),
+        &runs,
         &run_id(),
         &qaren::redact::MachineIdentity::default(),
     );
-    assert_eq!(receipt.failure.unwrap().code, FailureCode::RunCancelled);
-    assert!(publisher.calls.is_empty());
+    if cancelled {
+        assert_eq!(attempted.failure.unwrap().code, FailureCode::RunCancelled);
+    }
+    assert!(publisher.calls.is_empty(), "{edge:?}");
+}
+
+#[test]
+fn cancellation_during_terminal_save_withholds_the_publish_handoff() {
+    terminal_report_case(TerminalEdge::Saved);
+}
+
+#[test]
+fn cancellation_after_report_render_updates_the_report_and_withholds_handoffs() {
+    terminal_report_case(TerminalEdge::AfterReport);
+}
+
+#[test]
+fn terminal_storage_errors_do_not_advertise_stale_reports_or_reclassify_cleaned_resources() {
+    for edge in [TerminalEdge::Rename, TerminalEdge::RenameAndCancel, TerminalEdge::Rewrite, TerminalEdge::Record] {
+        terminal_report_case(edge);
+    }
 }
 
 #[test]
@@ -16695,15 +16808,15 @@ fn a_refusal_after_steps_ran_says_how_far_the_walk_got() {
         let mut mock = MockRunner::new();
         let steps = if passed {
             serde_json::json!([
-                {"block":"plan","line":1,"attempt":1,"kind":"step","resolvedBy":"exact","t":10,"outcome":"pass","text":"Open settings"},
-                {"block":"plan","line":2,"attempt":1,"kind":"step","resolvedBy":"exact","t":20,"outcome":"retry","text":"Choose language"},
-                {"block":"plan","line":2,"attempt":2,"kind":"step","resolvedBy":"exact","t":30,"outcome":"pass","text":"Choose language"},
-                {"block":"@interruption","line":1,"attempt":1,"kind":"step","resolvedBy":"exact","t":34,"outcome":"pass","text":"Close"},
-                {"block":"plan","line":3,"attempt":1,"kind":"step","resolvedBy":"exact","t":40,"outcome":"fail","text":"Native capture is unavailable.","reason":"NATIVE_CAPTURE_UNAVAILABLE"}
+                {"block":"plan","origin":"plan","line":1,"attempt":1,"kind":"step","resolvedBy":"exact","t":10,"outcome":"pass","text":"Open settings"},
+                {"block":"plan","origin":"plan","line":2,"attempt":1,"kind":"step","resolvedBy":"exact","t":20,"outcome":"retry","text":"Choose language"},
+                {"block":"plan","origin":"plan","line":2,"attempt":2,"kind":"step","resolvedBy":"exact","t":30,"outcome":"pass","text":"Choose language"},
+                {"block":"plan","origin":"support","line":1,"attempt":1,"kind":"step","resolvedBy":"exact","t":34,"outcome":"pass","text":"Close"},
+                {"block":"plan","origin":"plan","line":3,"attempt":1,"kind":"step","resolvedBy":"exact","t":40,"outcome":"fail","text":"Native capture is unavailable.","reason":"NATIVE_CAPTURE_UNAVAILABLE"}
             ])
         } else {
             serde_json::json!([
-                {"block":"plan","line":3,"attempt":1,"kind":"step","resolvedBy":"exact","t":40,"outcome":"fail","text":"Native capture is unavailable.","reason":"NATIVE_CAPTURE_UNAVAILABLE"}
+                {"block":"plan","origin":"plan","line":3,"attempt":1,"kind":"step","resolvedBy":"exact","t":40,"outcome":"fail","text":"Native capture is unavailable.","reason":"NATIVE_CAPTURE_UNAVAILABLE"}
             ])
         };
         let mut ledger = serde_json::json!({
@@ -16711,7 +16824,7 @@ fn a_refusal_after_steps_ran_says_how_far_the_walk_got() {
             "message":"Native capture is unavailable.",
             "path":"walk", "blocks":[{"key":"native-capture","outcome":"fail","source":"discovered"}],
             "steps":steps, "jev":{"calls":0,"medianMs":0}, "llmTurns":0,"escapes":0,"recoveries":0,
-            "failure":{"step":3,"seen":"Native capture is unavailable."}
+            "refusedPlanLine":3, "failure":{"step":3,"seen":"Native capture is unavailable."}
         });
         if sent {
             ledger["refusedLineSent"] = serde_json::json!(true);
@@ -16760,54 +16873,51 @@ fn a_refusal_after_steps_ran_says_how_far_the_walk_got() {
 
 #[test]
 fn a_cancelled_run_without_block_results_still_says_how_far_the_walk_got() {
-    // A cancellation result carries the streamed rows but no block results.
+    // A nested pass is not authored progress, even after the wire masks both block names.
     let (repo, app) = app_repo();
     let mut mock = MockRunner::new();
-    let ledger = serde_json::json!({
-        "verdict":"REFUSED", "code":"RUN_CANCELLED", "message":"cancelled",
-        "steps":[
-            {"block":"plan","line":1,"attempt":1,"kind":"step","resolvedBy":"exact","t":10,"outcome":"pass","text":"Open settings"},
-            {"block":"plan","line":2,"attempt":1,"kind":"step","resolvedBy":"exact","t":20,"outcome":"pass","text":"Choose language"},
-            {"block":"@interruption","line":3,"attempt":1,"kind":"step","resolvedBy":"exact","t":30,"outcome":"pass","text":"Close"}
-        ]
-    });
-    script_recipe_walk(&mut mock, &repo, &ledger.to_string(), 4);
+    let mut wire = vec![envelope(2, "admitted", "{}")];
+    for (index, (origin, line)) in [("plan", 2), ("plan", 1), ("plan", 1), ("support", 3)].into_iter().enumerate() {
+        let row = serde_json::json!({
+            "origin":origin,"block":"","line":line,"attempt":1,"kind":"step",
+            "resolvedBy":"exact","t":10+index,"outcome":"pass","text":""
+        });
+        wire.push(envelope(3 + index as u64, "row", &row.to_string()));
+    }
+    wire.push(envelope(7, "result", r#"{"verdict":"REFUSED","code":"RUN_CANCELLED","message":"cancelled"}"#));
+    script_preflight(&mut mock, &repo);
+    script_provision(&mut mock);
+    script_drift_status(&mut mock);
+    script_host_probe(&mut mock, UDID, hosts_absent());
+    mock.expect_spawn_piped("walk.js", 9000, &wire.join("\n"), Some(4));
+    script_core_identity(&mut mock);
+    script_teardown(&mut mock);
     let receipt = run(&mut mock, &request(&repo, &app, 30));
     assert_eq!(receipt.result, ReceiptResult::Refused);
     let failure = receipt.failure.as_ref().unwrap();
     let progress = serde_json::to_value(failure).unwrap()["progress"].clone();
     assert_eq!(progress["steps_passed"], 2, "{progress}");
-    assert_eq!(progress["last_passed_line"], 2, "{progress}");
+    assert_eq!(progress["last_passed_line"], 1, "{progress}");
+    assert!(progress.get("refused_line").is_none(), "{progress}");
+    assert_eq!(progress["refused_line_sent"], false, "{progress}");
     assert!(
         failure
             .detail
             .as_str()
-            .contains("Before this refusal the walk passed 2 steps, the last at line 2"),
+            .contains("Before this refusal the walk passed 2 steps, the last at line 1"),
         "{}",
         failure.detail.as_str()
     );
     assert_eq!(mock.remaining(), 0);
 
-    // The run's login block is left out by name, like an interruption; a refused block's result
-    // carries the refusal's own key, never the plan block's.
-    let mut nested: qaren::core::Ledger = serde_json::from_value(serde_json::json!({
-        "verdict":"REFUSED", "path":"walk",
-        "blocks":[{"key":"native-capture","outcome":"fail","source":"discovered"}],
-        "steps":[
-            {"block":"plan","line":4,"attempt":1,"kind":"step","resolvedBy":"exact","t":10,"outcome":"pass","text":"Open settings"},
-            {"block":"sign-in","line":1,"attempt":1,"kind":"step","resolvedBy":"exact","t":20,"outcome":"pass","text":"Sign in"},
-            {"block":"sign-in","line":2,"attempt":1,"kind":"step","resolvedBy":"exact","t":30,"outcome":"pass","text":"Continue"}
-        ],
-        "jev":{"calls":0,"medianMs":0}, "llmTurns":0, "escapes":0, "recoveries":0
-    }))
-    .unwrap();
-    assert_eq!(nested.walk_progress().unwrap().steps_passed, 3);
-    nested.login_block = Some("sign-in".into());
-    let progress = nested.walk_progress().unwrap();
-    assert_eq!(
-        (progress.steps_passed, progress.last_passed_line),
-        (1, Some(4))
-    );
+    let mut ledger: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&receipt.artifacts["ledger"]).unwrap()).unwrap();
+    for unknown in [serde_json::Value::Null, serde_json::json!("other")] {
+        ledger["steps"][0]["origin"] = unknown;
+        let old: qaren::core::Ledger = serde_json::from_value(ledger.clone()).unwrap();
+        assert_eq!(old.steps.len(), 4);
+        assert!(old.walk_progress(None).is_none());
+    }
 }
 
 #[test]
@@ -17946,12 +18056,11 @@ fn a_recorded_android_check_records_on_api_34_and_says_why_not_below() {
 }
 
 const RUNNER_SEEN: &str = "qa704.seen@example.test";
-const RUNNER_STEP: &str = "**Failing step** 0: RN\\_ANDROID\\_RUNNER\\_DOWN: QaReN reported a build failure for its Android runner. Check that the Android SDK and a JDK are installed on the machine that ran QaReN, then run it again.";
+const RUNNER_REFUSAL: &str = "**Refusal:** RN\\_ANDROID\\_RUNNER\\_DOWN: QaReN reported a build failure for its Android runner. Check that the Android SDK and a JDK are installed on the machine that ran QaReN, then run it again.";
 
-// A refused Android runner build, run through the wire and then published from the ledger `run` wrote.
 fn publish_runner_refusal(
     inputs: Option<std::sync::Arc<qaren::redact::InputValues>>,
-    step: &str,
+    summary: &str,
 ) -> (qaren::receipt::Receipt, PathBuf, common::TempRepo) {
     let build = format!("Failed to start device runner: qaren-android-runner source build failed (gradlew assembleDebug assembleDebugAndroidTest in /opt/r). Ensure the Android SDK + a JDK are installed and on PATH. Command failed: {RUNNER_SEEN}");
     let result = serde_json::json!({
@@ -18047,16 +18156,17 @@ fn publish_runner_refusal(
         assert!(!call.args.join(" ").contains(RUNNER_SEEN), "{call:?}");
     }
     let comment = std::fs::read_to_string(dir.join("comment.md")).unwrap();
-    assert!(comment.lines().any(|line| line == step), "{comment}");
+    assert!(comment.lines().any(|line| line == summary), "{comment}");
+    assert!(!comment.contains("Failing step"), "{comment}");
     assert!(!comment.contains(RUNNER_SEEN), "{comment}");
     (receipt, dir, repo)
 }
 
 #[test]
 fn a_runner_build_refusal_reaches_the_comment_only_as_its_fixed_summary() {
-    let (receipt, dir, _repo) = publish_runner_refusal(None, RUNNER_STEP);
+    let (receipt, dir, _repo) = publish_runner_refusal(None, RUNNER_REFUSAL);
     assert!(receipt.failure.unwrap().detail.contains(RUNNER_SEEN));
-    for file in ["ledger.json", "report.md"] {
+    for file in ["run.json", "report.md"] {
         let local = std::fs::read_to_string(dir.join(file)).unwrap();
         assert!(local.contains(RUNNER_SEEN), "{file}: {local}");
     }
@@ -18070,14 +18180,11 @@ fn a_masked_runner_code_publishes_the_omission_notice() {
     )]));
     let (_, dir, _repo) = publish_runner_refusal(
         Some(inputs),
-        "**Failing step** 0: Details omitted from this comment. Ask the run owner to review the failure locally.",
+        "**Refusal:** Details omitted from this comment. Ask the run owner to review the failure locally.",
     );
-    let ledger = std::fs::read_to_string(dir.join("ledger.json")).unwrap();
-    assert!(
-        ledger.contains("RN_ANDROID_[REDACTED_INPUT]_DOWN"),
-        "{ledger}"
-    );
-    assert!(ledger.contains(RUNNER_SEEN), "{ledger}");
+    let stored = std::fs::read_to_string(dir.join("run.json")).unwrap();
+    assert!(stored.contains("RN_ANDROID_[REDACTED_INPUT]_DOWN"), "{stored}");
+    assert!(stored.contains(RUNNER_SEEN), "{stored}");
 }
 
 // A cached APK, an Android check request, and the preflight through the dependency install.

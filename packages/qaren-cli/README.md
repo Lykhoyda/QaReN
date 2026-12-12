@@ -2841,9 +2841,10 @@ When a step fails on its own target (`TARGET_NOT_FOUND`,
 `TARGET_AMBIGUOUS`, an unmet quoted wait including `TARGET_REACT_ONLY`, or a
 scroll that stayed off screen),
 the receipt's `failure` carries `screen`, `suggestion` and `subreason`.
-These diagnostics also survive a refused walk, including `BLOCK_START_MISSING`
-for an absent saved-block start marker; the receipt preserves its refusal code
-and exit code, and applies the same repeat matching described below.
+These diagnostics also survive when a walk explicitly refuses an authored line,
+including `BLOCK_START_MISSING` for an absent saved-block start marker. A run-level
+refusal preserves its own code and exit code without attributing an earlier row's
+line, send, or screenshot to the refusal.
 `screen`, the last-observed text in the ledger's `failure.seen`, and the suggestion use the
 newest admitted observation, including captures taken during step recovery;
 the failed judgment's reason retains its original screen evidence.
@@ -2853,11 +2854,14 @@ attests it blocked before any input reached the app does not count, nor does
 one a recovery such as a login replay sent for that line), says how
 far it got: the receipt's `failure.progress` carries `steps_passed` (distinct passed lines of the
 plan's own blocks; a login block's or an interruption dismissal's rows do not
-count), `last_passed_line`, `refused_line` (absent when the walk refused no line,
-as for a refusal after the walk) and `refused_line_sent`, and the same
-sentence ends `failure.detail` and follows the step in `report.md`'s Failure
-section, saying that the app may no longer be in the state the plan started
-from. A refusal before anything ran on the app carries neither.
+count), `last_passed_line`, `refused_line` (present only for an explicitly refused
+authored line), and `refused_line_sent`. The final failure in `run.json` retains
+the same progress, and one matching sentence appears in `failure.detail` and
+`report.md`, even for a refusal with no failing step. Older ledgers without
+complete row provenance do not yield an exact count. A refusal with no proven
+pass or own send carries no progress. After successful teardown, `qaren status`
+reports `cleaned` with no failure; read the check receipt or `run.json` for the
+check's outcome.
 An original `TARGET_AMBIGUOUS` code is preserved, but the displayed subreason
 and suggestion describe ambiguity only when the newest observation still has
 multiple on-screen native matches for that target.
@@ -6976,7 +6980,10 @@ or an integration-tolerant comparison or the lockfile cannot be read) refuses
 check that its volume or path is available again and re-run. After the walk this refusal replaces the
 walk's verdict, keeps the ledger rows and records the final verification's
 `classification` (`drifted` or `unreadable`). An already-cancelled walk retains
-`RUN_CANCELLED`. Passing blocks already saved remain available. See the
+`RUN_CANCELLED`. Cancellation before the final handoff check keeps the verified
+ledger verdict and withholds new publication and recipe handoffs. Passing blocks
+already saved remain available. If the final report cannot be installed or its
+record cannot be saved, the receipt does not link an older report. See the
 [publication refusal contract](#test-a-pull-request) before publishing; re-run
 against an unchanged candidate to obtain attributable evidence.
 

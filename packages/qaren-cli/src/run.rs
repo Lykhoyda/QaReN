@@ -1636,6 +1636,9 @@ fn run_inner(
                     message: unavailable.detail.to_string(),
                 };
                 outcome.ledger.verdict = "REFUSED".to_string();
+                outcome.ledger.failure = None;
+                outcome.ledger.refused_plan_line = None;
+                outcome.ledger.refused_line_sent = false;
                 outcome.failure = Some(unavailable);
                 ctx.notes
                     .push(("candidate_unavailable".to_string(), detail));
@@ -1654,7 +1657,6 @@ fn run_inner(
         }
         // The canonical plan copy goes to .qaren/plans only, never into run evidence.
         outcome.ledger.video_policy = config.video;
-        outcome.ledger.login_block = config.login_block.clone();
         outcome.ledger.video_policy_source = Some(video_policy_source.clone());
         let recipe = outcome.ledger.recipe.take();
         let ledger_path = run_dir.join("ledger.json");
@@ -1881,11 +1883,13 @@ fn run_inner(
                 }
             }
         }
-        if let (Some(failure), Verdict::Refused { .. }) = (&mut failure, &outcome.verdict) {
-            if let Some(progress) = outcome.ledger.walk_progress() {
-                *failure = failure.clone().with_walk_progress(progress);
+        let project_refusal = |mut failure: Failure, line: Option<u64>| {
+            failure.step = line;
+            if let Some(progress) = outcome.ledger.walk_progress(line) {
+                failure = failure.with_walk_progress(progress);
             }
-        }
+            failure
+        };
         let mut tested_older_commit = None;
         let mut published_video = None;
         let mut video_continuity = Vec::new();
@@ -1932,74 +1936,62 @@ fn run_inner(
                 .map(|(_, value)| value.clone())
         };
         let installed_app = note("installed_app_version").zip(note("installed_app_build"));
-        let report_path = match report::write(
-            &run_dir,
-            &ReportInput {
-                video: published_video.as_ref(),
-                installed_app: installed_app.as_ref().map(|(version, build)| {
-                    (version.as_str(), build.as_str(), final_verification.matched)
-                }),
-                run_id: &run_id,
-                platform: platform_str(req.platform),
-                app_id: &config.app_id,
-                device: &device.name,
-                ledger: &outcome.ledger,
-            },
-        ) {
-            Ok(path) => path,
-            Err(f) => return ctx.fail(f),
+        let report_input = ReportInput {
+            video: published_video.as_ref(),
+            installed_app: installed_app.as_ref().map(|(version, build)| {
+                (version.as_str(), build.as_str(), final_verification.matched)
+            }),
+            run_id: &run_id,
+            platform: platform_str(req.platform),
+            app_id: &config.app_id,
+            device: &device.name,
+            ledger: &outcome.ledger,
         };
-
-        let cancelled = match ensure_running(ctx.runner, "finalize") {
-            Err(late) => {
-                if failure.as_ref().map(|f| f.code) != Some(FailureCode::RunCancelled) {
-                    result = ReceiptResult::Refused;
-                    failure = Some(late);
-                }
+        let choose_cancel = |late, result: &mut ReceiptResult, failure: &mut Option<Failure>| {
+            *result = ReceiptResult::Refused;
+            if failure.as_ref().is_none_or(|f| f.code != FailureCode::RunCancelled) {
+                *failure = Some(project_refusal(late, None));
                 true
+            } else {
+                false
             }
-            Ok(()) => failure.as_ref().map(|f| f.code) == Some(FailureCode::RunCancelled),
         };
-        if cancelled && ctx.record.held.take().is_some() {
-            let (released, clean, proven) =
-                teardown(&mut ctx, &node, &req.runtime_dir, false, false, false, false);
-            cleanup.extend(released);
-            all_clean = clean;
-            ownership_proven = proven;
+        if result == ReceiptResult::Refused {
+            failure = failure.map(|failure| {
+                let line = if outcome.failure.is_none() && failure.code != FailureCode::RunCancelled {
+                    outcome.ledger.refused_step()
+                } else {
+                    None
+                };
+                project_refusal(failure, line)
+            });
+        }
+        if let Err(late) = ensure_running(ctx.runner, "finalize") {
+            choose_cancel(late, &mut result, &mut failure);
         }
         ctx.record.terminal = Some(TerminalResult {
             verdict: outcome.ledger.verdict.clone(),
-            cancelled,
-            final_verification,
+            cancelled: false,
+            final_verification: final_verification.clone(),
             ownership_proven,
         });
-        ctx.record.failure = failure.clone();
-        ctx.record.phase = if all_clean {
-            Phase::Cleaned
-        } else {
-            Phase::Walking
-        };
         let at = timefmt::iso8601_utc(ctx.runner.now_epoch_ms());
         let note: Vec<String> = cleanup.iter().map(|(n, o)| format!("{n}={o}")).collect();
         ctx.record
             .push_history(at, &format!("check finished: {}", note.join(" ")));
-        if let Err(f) = ctx.save() {
-            return ctx.fail(f);
-        }
-        if let Err(late) = ensure_running(ctx.runner, "publish") {
-            if failure.as_ref().map(|f| f.code) != Some(FailureCode::RunCancelled) {
-                result = ReceiptResult::Refused;
-                failure = Some(late);
-            }
-            if ctx.record.held.take().is_some() {
+        let mut persist = |ctx: &mut Ctx<'_>, failure: &Option<Failure>| {
+            let cancelled = failure
+                .as_ref()
+                .is_some_and(|f| f.code == FailureCode::RunCancelled);
+            if cancelled && ctx.record.held.take().is_some() {
                 let (released, clean, proven) =
-                    teardown(&mut ctx, &node, &req.runtime_dir, false, false, false, false);
+                    teardown(ctx, &node, &req.runtime_dir, false, false, false, false);
                 cleanup.extend(released);
                 all_clean = clean;
                 ownership_proven = proven;
             }
             let terminal = ctx.record.terminal.as_mut().unwrap();
-            terminal.cancelled = true;
+            terminal.cancelled = cancelled;
             terminal.ownership_proven = ownership_proven;
             ctx.record.phase = if all_clean {
                 Phase::Cleaned
@@ -2007,11 +1999,25 @@ fn run_inner(
                 Phase::Walking
             };
             ctx.record.failure = failure.clone();
-            if let Err(f) = ctx.save() {
-                return ctx.fail(f);
+            ctx.save()
+        };
+        let mut record_error = persist(&mut ctx, &failure).err();
+        if record_error.is_none() {
+            if let Err(late) = ensure_running(ctx.runner, "publish") {
+                if choose_cancel(late, &mut result, &mut failure) {
+                    record_error = persist(&mut ctx, &failure).err();
+                }
             }
         }
-        if let (Some(pr), Some(video)) = (&pr_state, published_video) {
+        let mut report_path = None;
+        let mut report_error = None;
+        if record_error.is_none() {
+            match report::write_final(&run_dir, &report_input, failure.as_ref()) {
+                Ok(path) => report_path = Some(path),
+                Err(error) => report_error = Some(error),
+            }
+        }
+        let pr_bytes = if let (Some(pr), Some(video)) = (&pr_state, &published_video) {
             let video_publication = outcome.ledger.video_publication.clone().unwrap_or_default();
             let pr_record = PrRunRecord {
                 number: pr.info.number,
@@ -2027,11 +2033,11 @@ fn run_inner(
                 plan_sha256: sha256_hex(plan.as_bytes()),
                 video_reason: video.reason(),
                 video_interruption: crate::publish::VideoInterruption::from_ledger(
-                    &video,
+                    video,
                     &outcome.ledger,
                     recording_from,
                 ),
-                video,
+                video: video.clone(),
                 video_continuity,
                 video_withholding_reason: config
                     .video
@@ -2051,14 +2057,10 @@ fn run_inner(
                 identity_values: identity_values(&device, config.metro_port, &ctx.record.resources),
                 proof_in_description: config.proof_in_description == Some(true),
             };
-            let bytes = serde_json::to_vec_pretty(&pr_record).unwrap_or_default();
-            if !ctx.record.terminal.as_ref().unwrap().cancelled {
-                if let Err(e) = std::fs::write(run_dir.join("pr.json"), bytes) {
-                    ctx.notes
-                        .push(("pr_record".to_string(), format!("could not persist: {e}")));
-                }
-            }
-        }
+            Some(serde_json::to_vec_pretty(&pr_record).unwrap_or_default())
+        } else {
+            None
+        };
         let terminal = ctx.record.terminal.as_ref();
         let walk = match result {
             _ if terminal.is_none_or(|t| t.cancelled) => recipes::Walk::Other,
@@ -2085,9 +2087,67 @@ fn run_inner(
         };
         let candidate = ctx.record.candidate.clone();
         let platform = platform_str(req.platform);
-        let recipe = match recipes::decide(&facts, || {
-            recipes::base_identity(&mut *ctx.runner, &candidate)
-        }) {
+        let prepared_recipe = if record_error.is_none() && report_error.is_none() {
+            recipes::decide(&facts, || recipes::base_identity(&mut *ctx.runner, &candidate))
+        } else {
+            recipes::Decision::Nothing
+        };
+
+        // The last cancellation sample follows the report and all handoff preparation.
+        let late = ensure_running(ctx.runner, "publish").err();
+        let handoff_ready = late.is_none()
+            && record_error.is_none()
+            && report_error.is_none()
+            && !ctx.record.terminal.as_ref().unwrap().cancelled;
+        if let Some(late) = late {
+            if choose_cancel(late, &mut result, &mut failure) && record_error.is_none() {
+                record_error = persist(&mut ctx, &failure).err();
+                if record_error.is_none() && report_error.is_none() {
+                    match report::write_final(&run_dir, &report_input, failure.as_ref()) {
+                        Ok(path) => report_path = Some(path),
+                        Err(error) => report_error = Some(error),
+                    }
+                }
+            }
+        }
+        let report_failed = report_error.is_some();
+        if let Some(error) = report_error {
+            ctx.notes.push(("report_write_error".into(), error.detail.to_string()));
+            if record_error.is_none() && !ctx.record.terminal.as_ref().unwrap().cancelled {
+                result = ReceiptResult::Failed;
+                failure = Some(error);
+                record_error = persist(&mut ctx, &failure).err();
+            }
+        }
+        let record_failed = record_error.is_some();
+        if let Some(mut error) = record_error {
+            result = ReceiptResult::Failed;
+            error.next_action = OutputText::from_output(
+                "the persisted run may have stale ownership; check storage, then inspect status before running cleanup",
+            );
+            failure = Some(error);
+        }
+        if report_failed || record_failed {
+            report_path = None;
+            let stale = match std::fs::remove_file(run_dir.join("report.md")) {
+                Ok(()) => "terminal report is unavailable".to_string(),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => "terminal report is unavailable".to_string(),
+                Err(error) => format!("terminal report is stale and was not advertised; could not remove it: {error}"),
+            };
+            ctx.notes.push(("report_unavailable".into(), stale));
+        }
+        if handoff_ready {
+            if let Some(bytes) = pr_bytes {
+                if let Err(e) = std::fs::write(run_dir.join("pr.json"), bytes) {
+                    ctx.notes.push(("pr_record".to_string(), format!("could not persist: {e}")));
+                }
+            }
+        }
+        let recipe = match if handoff_ready {
+            prepared_recipe
+        } else {
+            recipes::Decision::Nothing
+        } {
             recipes::Decision::Nothing => None,
             recipes::Decision::Report(outcome) => Some(outcome),
             recipes::Decision::Save { slug, markdown } => {
@@ -2104,7 +2164,7 @@ fn run_inner(
         let mut receipt = finish_receipt(ctx, result, failure);
         receipt.recipe = recipe;
         receipt.tested_older_commit = tested_older_commit;
-        receipt.ledger = Some(report::summarize(&outcome.ledger));
+        receipt.ledger = Some(report::summarize_final(&outcome.ledger, receipt.failure.as_ref()));
         receipt.blocks_written = outcome.ledger.blocks_written.clone().unwrap_or_default();
         receipt.hints = hints;
         receipt.blocks_not_saved = outcome
@@ -2118,7 +2178,9 @@ fn run_inner(
             })
             .collect();
         receipt.worktree_drift = drift;
-        receipt.artifacts.insert("report".to_string(), report_path);
+        if let Some(path) = report_path {
+            receipt.artifacts.insert("report".to_string(), path);
+        }
         receipt.artifacts.insert("ledger".to_string(), ledger_path);
         for (name, rendered) in cleanup {
             receipt.cleanup.insert(name, rendered);

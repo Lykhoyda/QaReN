@@ -233,6 +233,12 @@ pub struct Ledger {
     pub admission: Option<AdmissionFacts>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub press_evidence: Option<PressEvidence>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "passive"
+    )]
+    pub refused_plan_line: Option<u64>,
     // A refusal whose plan line had already sent an action to the app: its state may have changed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub refused_line_sent: bool,
@@ -288,10 +294,6 @@ pub struct Ledger {
     pub continuity_events_dropped: Option<u32>,
     pub path: String,
     pub blocks: Vec<BlockResult>,
-    // The run's configured login block, set by the run and never read from or written to a ledger
-    // file, so a refusal's progress can tell a login replay's rows from the plan's.
-    #[serde(skip)]
-    pub login_block: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocks_written: Option<Vec<String>>,
     pub steps: Vec<Row>,
@@ -431,10 +433,23 @@ pub struct StepStart {
     pub t: u64,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RowOrigin {
+    Plan,
+    Support,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Row {
     pub block: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "passive"
+    )]
+    pub origin: Option<RowOrigin>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub operation_id: u64,
     pub line: u64,
@@ -1359,34 +1374,37 @@ fn steps(count: u64) -> String {
 }
 
 impl Ledger {
-    // Only a refusal says how far the walk got: a failed step's own row already names where it stopped.
-    // Only the plan's own rows count. A login replay's rows carry the run's login block key and an
-    // interruption dismissal's an '@' key, each with line numbers that are not the plan's. Block
-    // results cannot name the plan's blocks: a refused block's result and row carry the refusal's
-    // own key, and a cancelled or CLI-synthesized refusal has no block results at all.
-    pub fn walk_progress(&self) -> Option<WalkProgress> {
-        if self.verdict != "REFUSED" {
+    pub fn refused_step(&self) -> Option<u64> {
+        let line = self.refused_plan_line.filter(|&line| line > 0)?;
+        if self
+            .failure
+            .as_ref()
+            .is_some_and(|failure| failure.step != line)
+            || !self.steps.iter().any(|row| {
+                row.line == line && row.origin == Some(RowOrigin::Plan) && row.outcome == "fail"
+            })
+        {
             return None;
         }
-        let plan_block =
-            |key: &str| !key.starts_with('@') && self.login_block.as_deref() != Some(key);
-        let mut passed: Vec<(&str, u64)> = Vec::new();
+        Some(line)
+    }
+
+    pub fn walk_progress(&self, refused_line: Option<u64>) -> Option<WalkProgress> {
+        let mut passed = std::collections::BTreeSet::new();
         let mut last_passed_line = None;
         for row in self
             .steps
             .iter()
-            .filter(|row| row.line != 0 && row.outcome == "pass" && plan_block(&row.block))
+            .filter(|row| row.line > 0 && row.outcome == "pass")
         {
-            last_passed_line = Some(row.line);
-            if !passed.contains(&(row.block.as_str(), row.line)) {
-                passed.push((row.block.as_str(), row.line));
+            match row.origin? {
+                RowOrigin::Plan => {
+                    last_passed_line = Some(row.line);
+                    passed.insert(row.line);
+                }
+                RowOrigin::Support => {}
             }
         }
-        let refused_line = self
-            .failure
-            .as_ref()
-            .map(|failure| failure.step)
-            .filter(|line| *line != 0);
         let refused_line_sent = self.refused_line_sent && refused_line.is_some();
         if passed.is_empty() && !refused_line_sent {
             return None;
@@ -3328,6 +3346,9 @@ fn refusal_ledger(result: &Value, rows: &[Row], seen: &str) -> Result<Ledger, St
             normalized[field] = value.clone();
         }
     }
+    if let Some(line) = result.get("refusedPlanLine") {
+        normalized["refusedPlanLine"] = line.clone();
+    }
     // Speed is passive: copied as-is, and a malformed or null value is dropped on decode.
     if let Some(speed) = result.get("speed") {
         normalized["speed"] = speed.clone();
@@ -3377,8 +3398,14 @@ fn refusal_ledger(result: &Value, rows: &[Row], seen: &str) -> Result<Ledger, St
     }) {
         return Err("invalid Jev call details".into());
     }
-    if result.get("failure").is_none() {
-        ledger.failure = Some(synthesized_failure(&ledger.steps, seen));
+    let cause = result.get("code").and_then(Value::as_str);
+    ledger.refused_plan_line = match cause {
+        Some("RUN_CANCELLED" | "REACT_COVERAGE_LOST") => None,
+        _ => ledger.refused_step(),
+    };
+    ledger.refused_line_sent &= ledger.refused_plan_line.is_some();
+    if ledger.refused_plan_line.is_none() && cause != Some("REACT_COVERAGE_LOST") {
+        ledger.failure = None;
     }
     ledger.redact_evidence();
     Ok(ledger)
@@ -3404,6 +3431,7 @@ pub fn synthesized_ledger(rows: &[Row], verdict: &str, seen: &str) -> Ledger {
     Ledger {
         admission: None,
         press_evidence: None,
+        refused_plan_line: None,
         refused_line_sent: false,
         play_protect: None,
         verdict: verdict.to_string(),
@@ -3419,9 +3447,8 @@ pub fn synthesized_ledger(rows: &[Row], verdict: &str, seen: &str) -> Ledger {
         continuity_events_dropped: None,
         path: "walk".to_string(),
         blocks: Vec::new(),
-        login_block: None,
         blocks_written: None,
-        failure: Some(synthesized_failure(&steps, seen)),
+        failure: (verdict != "REFUSED").then(|| synthesized_failure(&steps, seen)),
         steps,
         jev: JevRollup::default(),
         llm_turns: 0,

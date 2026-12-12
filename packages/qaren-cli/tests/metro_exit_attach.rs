@@ -200,9 +200,8 @@ fn a_refused_target_list_is_named_a_metro_exit_once_metro_is_proven_gone() {
     assert_eq!(first["destroys_state"], false);
     let rung = first["instruction"].as_str().unwrap();
     assert!(rung.contains("re-run once without reset or restart flags"), "{rung}");
-    let seen = &outcome.ledger.failure.as_ref().unwrap().seen;
-    assert!(seen.starts_with("BUNDLE_LOAD_FAILED: metro_exited: "), "{seen}");
-    assert!(!seen.contains("fetch failed"), "{seen}");
+    assert!(outcome.ledger.failure.is_none());
+    assert!(outcome.ledger.refused_step().is_none());
 }
 
 // S2. Every other ending keeps its own result. Each case is S1 with one fact changed; the first twelve must

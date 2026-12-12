@@ -43,6 +43,7 @@ export interface LedgerRow {
   // Whether a clearance drag across plain layers was proven by a native witness, or why not.
   groundProof?: GroundProof;
   block: string;
+  origin?: 'plan' | 'support';
   operationId?: number;
   line: number;
   text: string;
@@ -251,6 +252,7 @@ export interface RefusedLedger extends Omit<Ledger, 'verdict'> {
   verdict: 'REFUSED';
   code: string;
   message: string;
+  refusedPlanLine?: number;
   // The refused plan line had already sent an action to the app, so its state may have changed.
   refusedLineSent?: true;
 }
