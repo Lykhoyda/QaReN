@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parsePlan } from '../../../dist/qa/plan.js';
 import { appAlertInFront, join as joinScreen, type Screen } from '../../../dist/qa/screen.js';
+import { ObservedPrivacy } from '../../../dist/qa/privacy.js';
 import { walkBlock, type ActResult } from '../../../dist/qa/walker.js';
 import { scriptedJudge, walker } from './judgment-fixtures.ts';
 
@@ -213,6 +214,18 @@ test('a dialog line never presses a lone button that is not an acknowledgement w
     missing: ['acknowledgement'],
   });
   assert.equal(outcome.failure?.suggestion, `Tap the alert's button by its label: Tap "Delete".`);
+});
+
+test('a continued check never quotes an app alert button in its suggestion', async () => {
+  const label = 'account-4477-private';
+  const { f } = iosWalk(sheet({ buttons: [label] }), sheet());
+  const privacy = new ObservedPrivacy();
+  privacy.inheritHistory();
+  const outcome = await walkBlock(plan('1. Dismiss the alert'), f.deps, 0, [], privacy);
+  assert.deepEqual(f.actions, []);
+  assert.equal(outcome.failure?.subreason, 'app-alert-unanswered');
+  assert.equal(outcome.failure?.suggestion, 'Tap the alert button you intend by its quoted label.');
+  assert.ok(!(outcome.failure?.suggestion ?? '').includes(label));
 });
 
 test('a dialog line refuses a two-button app alert without tapping anything', async () => {

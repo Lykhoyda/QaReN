@@ -73,6 +73,8 @@ pub struct RunRequest {
     pub hold: Option<bool>,
     // qaren check --record: record this walk under the same rules as qaren pr.
     pub record: bool,
+    // qaren check --continue-from <run-id>: walk on the app process that run left running.
+    pub continuation: Option<crate::continuation::Request>,
 }
 
 const HOLD_REASON: &str = "retained for inspection";
@@ -505,8 +507,69 @@ fn run_inner(
         }
     }
     let input_owner = crate::redact::capture_input_scope().expect("run input scope");
-    let resolved_inputs = input_owner.admit(&names)?;
-    resolved_inputs.declare_test_pii(&non_secret_names(&inventory, &names)?);
+    let mut resolved_inputs = input_owner.admit(&names)?;
+    let test_pii = non_secret_names(&inventory, &names)?;
+    // Before any device work: the source run must be readable, and every input it typed must be known here so its
+    // values stay masked on the screens this walk inherits. A relaunch never waives the inputs.
+    let continued_from = match &req.continuation {
+        None => None,
+        Some(request) => Some(
+            match crate::continuation::source_process(&req.runs_root, &request.from_run) {
+                Ok(source) => {
+                    let missing = crate::continuation::missing_inputs(&source.inputs, |name| {
+                        input_owner.exported(name)
+                    });
+                    if !missing.is_empty() {
+                        return Err(crate::continuation::inputs_missing_failure(
+                            &request.from_run,
+                            &missing,
+                        ));
+                    }
+                    if !source.inputs.names.is_empty() {
+                        let key = crate::continuation::verifier_key(&req.runs_root);
+                        let changed = crate::continuation::changed_inputs(
+                            &source.inputs,
+                            key.as_ref(),
+                            |name| input_owner.value_of(name),
+                        );
+                        if !changed.is_empty() {
+                            return Err(crate::continuation::inputs_changed_failure(
+                                &request.from_run,
+                                &changed,
+                            ));
+                        }
+                    }
+                    resolved_inputs.inherit(&source.inputs.names, source.inputs.strict)?;
+                    Ok(source)
+                }
+                Err(unproven) if request.relaunch_if_unproven => Err(unproven.reason),
+                Err(unproven) => return Err(unproven.failure),
+            },
+        ),
+    };
+    resolved_inputs.declare_test_pii(&test_pii);
+    // Like its inputs, the source run's private text reaches this run however it opens the app. A relaunch from a
+    // source with no readable app record cannot know what that run typed or saw, and the relaunched app keeps its
+    // data, so it counts as private history.
+    let inherited_history = match &continued_from {
+        Some(Ok(source)) => source.private_history,
+        Some(Err(_)) => true,
+        None => false,
+    };
+    // A run continued from this one inherits every name this run masked, its own and the ones it inherited.
+    let input_record = crate::continuation::InputRecord {
+        strict: names.iter().any(|name| !test_pii.contains(name))
+            || resolved_inputs.inherited_strict(),
+        names: resolved_inputs
+            .names()
+            .iter()
+            .chain(resolved_inputs.inherited())
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect(),
+        verifiers: Default::default(),
+    };
     // Installed-app mode set the policy to strict above, so it prints no notice.
     if let Some(notice) = video_policy_notice(config.video, &req.config_path) {
         eprintln!("{notice}");
@@ -552,10 +615,15 @@ fn run_inner(
     {
         return Err(input_refused());
     }
+    // A continued check runs on the source run's simulator unless --device names another, which decides as other_device.
+    let source_device = continued_from
+        .as_ref()
+        .and_then(|source| source.as_ref().ok())
+        .map(|source| source.device.as_str());
     let mut device = resolve_device(
         runner,
         req.platform,
-        req.device.as_deref(),
+        req.device.as_deref().or(source_device),
         req.boot_device || req.restart_device,
         req.shutdown_device_on_exit,
         req.android_home.as_deref(),
@@ -646,6 +714,21 @@ fn run_inner(
     let scenario = build_scenario(&config, req.platform, &device, &repo_root, &project_rel);
     scenario.validate()?;
     let cand = candidate::resolve(runner, &scenario, &project_root)?;
+    let continuation = match (continued_from, &req.continuation) {
+        (Some(source), Some(request)) => Some(crate::continuation::Pending {
+            from_run: request.from_run.clone(),
+            relaunch_if_unproven: request.relaunch_if_unproven,
+            source,
+            here: crate::continuation::Here {
+                device: device.id.clone(),
+                app_id: config.app_id.clone(),
+                metro_port: config.metro_port,
+                app_root: app_root_for(&req.config_path, &project_root)?,
+                source: crate::continuation::SourceFingerprint::of(&cand),
+            },
+        }),
+        _ => None,
+    };
     if let Some(pr) = &pr_state {
         if cand.git_sha != pr.info.head_ref_oid || cand.git_dirty {
             return Err(pr_failure(format!(
@@ -852,6 +935,8 @@ fn run_inner(
         runtime_version: None,
         metro_bind: None,
         play_protect: preflight_play_protect.clone(),
+        app_process: None,
+        continuation: None,
     };
     if let Err(f) = record.save(&req.runs_root) {
         return Err(lease::release_or_annotate(&lease, f));
@@ -898,7 +983,10 @@ fn run_inner(
         build_deadline_ms: None,
         build_limit: None,
         host_wait_ms: 0,
+        continuation,
     };
+    // resolved_inputs borrows the scope, so the move closure takes a reference, never the scope itself.
+    let input_values: &crate::redact::InputValues = &input_owner;
     // Returning a receipt prevents ? from escaping this resource-owning scope.
     let held = move |mut ctx: Ctx<'_>| -> Receipt {
         let finish_failed = |ctx: Ctx, failure: Failure| {
@@ -1149,6 +1237,12 @@ fn run_inner(
                 Err(f) => return finish_failed(ctx, f),
             };
             ctx.record.build = Some(plan_decision.clone());
+            if plan_decision.decision != BuildDecision::Reuse {
+                // A native build installs a new bundle, which ends the kept process: decide before building.
+                if let Err(f) = prepare::decide_continuation(&mut ctx, &plan_decision, None) {
+                    return finish_failed(ctx, f);
+                }
+            }
             if plan_decision.decision == BuildDecision::Clean && req.platform == Platform::Ios {
                 let shortfall = match tightest_volume(ctx.runner, &[&req.runs_root, &project_root])
                 {
@@ -1300,7 +1394,14 @@ fn run_inner(
         // Taken before the spawn, so the trim offset can only cut later than the true admission frame.
         let recording_from = ctx.runner.now_epoch_ms();
         let recording_requested = pr_state.is_some() || req.record;
-        if !recording_requested {
+        if inherited_history {
+            // A recording cannot mask private text the source run learned; no capture is made to keep locally. The
+            // receipt names that reason even without --record, since --record cannot enable it.
+            events::stage("recording", StageState::Skipped, None, None);
+            video = Some(VideoStatus::unavailable(
+                "inherited private history withholds recording".to_string(),
+            ));
+        } else if !recording_requested {
             events::stage("recording", StageState::Skipped, None, None);
         } else if resolved_inputs.has_inputs()
             && (config.video.rules() != record::VideoPolicy::NonStrict
@@ -1342,6 +1443,11 @@ fn run_inner(
                 _ if req.installed_app => {
                     "not recorded: installed-app mode makes no recording".to_string()
                 }
+                Some(status)
+                    if status.reason() == Some(record::VideoReason::PrivateHistoryWithheld) =>
+                {
+                    status.to_string()
+                }
                 _ if !req.record => {
                     "not recorded; pass --record to qaren check to record this walk".to_string()
                 }
@@ -1349,6 +1455,9 @@ fn run_inner(
                 None => "unavailable(recording started; the run ended before it was finalized; the raw capture is kept in media/)".to_string(),
             };
             ctx.notes.push(("video".to_string(), provisional));
+            if let Some(status) = video.as_ref().filter(|_| !req.installed_app) {
+                video_reason_notes(&mut ctx.notes, status);
+            }
         }
         let recording_ready = ctx.runner.now_epoch_ms();
         if req.platform == Platform::Ios && resolved_inputs.has_inputs() {
@@ -1393,6 +1502,14 @@ fn run_inner(
             login_marker: config.login_marker.clone(),
             app_source: req.installed_app.then_some("installed"),
             play_protect_auto_decline,
+            continued: ctx
+                .record
+                .continuation
+                .as_ref()
+                .filter(|decided| decided.state == crate::continuation::State::Continued)
+                .and_then(|_| ctx.continuation.as_ref()?.kept())
+                .map(|kept| core::ContinuedApp { pid: kept.pid }),
+            private_history: inherited_history,
             target: CoreTarget {
                 device_id: device.id.clone(),
                 device_name: device.name.clone(),
@@ -1508,6 +1625,11 @@ fn run_inner(
                 }
             })
         };
+        // Only a PASS or FAIL ledger the core wrote reports whether it promoted an input to secret: core::wait sets
+        // failure on a ledger it synthesized, and a refusal can end the walk before its ledger. Read before later
+        // checks replace the failure or verdict.
+        let tier_unreported =
+            outcome.failure.is_some() || matches!(outcome.verdict, Verdict::Refused { .. });
         ctx.record.play_protect = play_protect_auto_decline.map(|auto_decline| {
             outcome.ledger.play_protect.clone().unwrap_or_else(|| {
                 if outcome.failure.as_ref().is_some_and(|failure| matches!(
@@ -1734,6 +1856,40 @@ fn run_inner(
             }
         }
 
+        // Read before teardown stops the runner hosts, so a later check --continue-from can prove it walks on this
+        // same process. A cancelled run ends as RUN_CANCELLED and is never continued from.
+        if req.platform == Platform::Ios
+            && pr_state.is_none()
+            && !req.installed_app
+            && ctx.runner.cancellation().is_none()
+        {
+            let source = crate::continuation::SourceFingerprint::of(&ctx.record.candidate);
+            let identity = ios::observe_app_process(ctx.runner, &device.id, &config.app_id);
+            let mut inputs = input_record.clone();
+            // The declarations miss a test-pii input the core promoted to secret at a private fill target; where the
+            // result cannot rule one out, the secret tier is recorded.
+            inputs.strict |=
+                outcome.ledger.strict_inputs || (tier_unreported && !inputs.names.is_empty());
+            if !inputs.names.is_empty() {
+                inputs.verify_values(
+                    crate::continuation::verifier_key(&req.runs_root).as_ref(),
+                    |name| input_values.value_of(name),
+                );
+            }
+            ctx.record.app_process = Some(crate::continuation::AppProcessRecord {
+                device: device.id.clone(),
+                app_id: config.app_id.clone(),
+                identity,
+                metro_port: config.metro_port,
+                app_root: app_root.clone(),
+                source,
+                inputs,
+                // A result that cannot report what the walk saw keeps the next check from trusting it.
+                private_history: inherited_history
+                    || outcome.ledger.private_history
+                    || tier_unreported,
+            });
+        }
         let runner_simulator = ctx
             .record
             .resources
@@ -1837,6 +1993,28 @@ fn run_inner(
                 })),
             ),
         };
+        // A continued walk that left the kept process says at which line; one that never started on it is unproven.
+        if let (Some(pending), Some(decided), Verdict::Refused { code, .. }) = (
+            ctx.continuation.as_ref(),
+            ctx.record.continuation.as_mut(),
+            &outcome.verdict,
+        ) {
+            let never_on_it = code == "CONTINUATION_UNPROVEN";
+            if decided.state == crate::continuation::State::Continued
+                && (never_on_it || code == "APP_PROCESS_CHANGED")
+            {
+                decided.lose(if never_on_it {
+                    None
+                } else {
+                    outcome.ledger.failure.as_ref().map(|seen| seen.step)
+                });
+                if let Some(failure) = failure.as_mut().filter(|_| never_on_it) {
+                    let seen = failure.detail.clone();
+                    *failure = pending.changed_after_continue("attach");
+                    failure.evidence.push(seen);
+                }
+            }
+        }
         if let (Some(failure), Verdict::Refused { code, .. }) = (&mut failure, &outcome.verdict) {
             // Only an admission-caused refusal takes the admission overlay; a CLI-owned verification refusal keeps its own phase and next step.
             let cause = if matches!(
@@ -2218,7 +2396,16 @@ fn finish_video(
         }
     }
     // The copy skips setup while preserving admission and pre-plan login boundaries.
-    let video = if video == VideoStatus::Available || outcome.ledger.publication_interrupted {
+    // A privacy-withheld status made no capture, so an interrupted walk cannot replace its reason.
+    let withheld = matches!(
+        video.reason(),
+        Some(
+            record::VideoReason::RuntimeInputWithheld | record::VideoReason::PrivateHistoryWithheld
+        )
+    );
+    let video = if video == VideoStatus::Available
+        || (outcome.ledger.publication_interrupted && !withheld)
+    {
         let offset = outcome.ledger.admitted_at_ms.map(|admitted| {
             admitted
                 .max(outcome.ledger.publish_from_ms.unwrap_or(admitted))
@@ -2336,6 +2523,7 @@ fn check_video_notes(
 ) {
     notes.retain(|(key, _)| key != "video");
     notes.push(("video".to_string(), video.to_string()));
+    video_reason_notes(notes, video);
     let published = record::published_video_path(run_dir);
     if let (VideoStatus::Available, Ok(file)) = (video, published.strip_prefix(run_dir)) {
         if published.is_file() {
@@ -2354,6 +2542,14 @@ fn check_video_notes(
             };
             notes.push(("video_policy_verdict".to_string(), verdict));
         }
+    }
+}
+
+// The typed no-recording reason and its next step, replacing any earlier statement.
+fn video_reason_notes(notes: &mut Vec<(String, String)>, video: &VideoStatus) {
+    notes.retain(|(key, _)| key != "videoReason" && key != "video_next_step");
+    if let Some(code) = video.reason() {
+        notes.push(("videoReason".into(), code.as_str().into()));
     }
     if let Some(step) = record::video_next_step(video) {
         notes.push(("video_next_step".to_string(), step.to_string()));
@@ -2511,6 +2707,7 @@ fn refusal_code(code: &str) -> FailureCode {
         "JEV_REQUEST_INVALID" => FailureCode::JevRequestInvalid,
         "JEV_UNREACHABLE" => FailureCode::JevUnreachable,
         "RUN_CANCELLED" => FailureCode::RunCancelled,
+        "CONTINUATION_UNPROVEN" => FailureCode::ContinuationUnproven,
         "RUNNER_INSTALL_BLOCKED"
         | "ANDROID_RUNNER_ARTIFACT_UNAVAILABLE"
         | "ANDROID_PLAY_PROTECT_PROMPT"
@@ -6471,6 +6668,7 @@ mod uncertain_ladder_tests {
             build_deadline_ms: None,
             build_limit: None,
             host_wait_ms: 0,
+            continuation: None,
         };
         let mut receipt = finish_receipt(ctx, ReceiptResult::Fail, Some(failure(suggestion)));
         assert_eq!(receipt.recovery.as_ref().unwrap().key.as_deref(), Some("ios_runner_cleanup"));

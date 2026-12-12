@@ -167,6 +167,8 @@ pub struct Receipt {
     pub recipe: Option<crate::recipes::RecipeOutcome>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held: Option<crate::runrecord::Held>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuation: Option<crate::continuation::Continuation>,
     pub next_action: String,
 }
 
@@ -225,6 +227,7 @@ impl Receipt {
             worktree_drift: Vec::new(),
             recipe: None,
             held: None,
+            continuation: None,
             next_action: String::new(),
         }
     }

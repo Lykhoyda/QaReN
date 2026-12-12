@@ -238,6 +238,7 @@ fn request(repo: &Path, app: &Path, step_seconds: u64) -> RunRequest {
         pr: None,
         hold: None,
         record: false,
+        continuation: None,
     }
 }
 
@@ -581,6 +582,546 @@ fn workspace_cache_persistence_reuses_only_the_same_workspace_and_scheme() {
     assert_ne!(artifacts[1], artifacts[2]);
     assert_ne!(fingerprints[2], fingerprints[3]);
     assert_ne!(artifacts[2], artifacts[3]);
+}
+
+// The app process an earlier check left, as that check's run.json records it under another run id.
+fn continue_from_kept_app(seed_runs: &Path, runs_root: &Path) -> &'static str {
+    let mut source = RunRecord::load(seed_runs, &run_id()).unwrap();
+    let mut recorded = source
+        .app_process
+        .clone()
+        .expect("an iOS check records its app process");
+    recorded.identity =
+        qaren::continuation::AppIdentity::Known(qaren::continuation::ProcessIdentity {
+            pid: 512,
+            birth_seconds: 1_770_000_000,
+            birth_micros: 5,
+            executable: kept_executable(),
+        });
+    source.app_process = Some(recorded);
+    source.run_id = "check-source".into();
+    source.save(runs_root).unwrap();
+    "check-source"
+}
+
+fn kept_executable() -> String {
+    format!("/sims/CoreSimulator/Devices/{UDID}/data/Containers/Bundle/Application/K/TestApp.app/TestApp")
+}
+
+fn script_kept_app(mock: &mut MockRunner, pid: i32) {
+    mock.expect_run(
+        &format!("simctl spawn {UDID} launchctl list"),
+        CmdOutput::success(&format!(
+            "PID\tStatus\tLabel\n{pid}\t0\tUIKitApplication:com.rndevagent.testapp[abc]\n"
+        )),
+    );
+    mock.expect_run(
+        qaren::process_observation::HELPER_ARG,
+        CmdOutput::success(&format!(
+            r#"{{"v":1,"pid":{pid},"birth":{{"seconds":1770000000,"micros":5}},"executable":"{}"}}"#,
+            kept_executable()
+        )),
+    );
+}
+
+// Seeds a reusable build and its check, then a check that continues from it: no install, no relaunch.
+fn seeded_continue_check(
+    relaunch_if_unproven: bool,
+) -> (common::TempRepo, PathBuf, RunRequest, PathBuf) {
+    let (repo, app) = app_repo();
+    common::write_ios_workspace(&app, "ios/First.xcworkspace");
+    configure_workspace(&app, "ios/First.xcworkspace", "Debug");
+    let mut seed = request(&repo, &app, 30);
+    seed.runs_root = repo.join("runs-seed");
+    let mut mock = MockRunner::new();
+    script_preflight(&mut mock, &repo);
+    mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
+    script_provision_build(&mut mock, "xcodebuild", common::IOS_NATIVE_FILES);
+    script_drift_status(&mut mock);
+    script_host_probe(&mut mock, UDID, hosts_absent());
+    mock.expect_spawn_piped("walk.js", 9000, &pass_stdout(), Some(0));
+    script_core_identity(&mut mock);
+    script_teardown(&mut mock);
+    let receipt = run(&mut mock, &seed);
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    let fingerprint = receipt.build.unwrap().fingerprint;
+    let artifact = common::stored_record(&seed.native_cache_root, "ios", &fingerprint)
+        .unwrap()
+        .artifact
+        .path;
+
+    let mut req = request(&repo, &app, 30);
+    req.runs_root = repo.join("runs-continue");
+    let from_run = continue_from_kept_app(&seed.runs_root, &req.runs_root);
+    req.continuation = Some(qaren::continuation::Request {
+        from_run: from_run.into(),
+        relaunch_if_unproven,
+    });
+    (repo, app, req, artifact)
+}
+
+// Preflight through the build plan of a check whose reusable build is already in the store.
+fn script_continue_until_decision(mock: &mut MockRunner, repo: &Path) {
+    script_preflight(mock, repo);
+    mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
+    script_non_dev_probe(mock);
+    mock.expect_run("ls-files", CmdOutput::success(common::IOS_NATIVE_FILES));
+    common::script_xcode(mock);
+    common::script_ios_app_verification(mock);
+    common::script_ios_metro_spawn(mock);
+}
+
+#[test]
+fn a_continued_check_walks_on_the_kept_app_without_installing_or_relaunching() {
+    let (repo, _app, req, artifact) = seeded_continue_check(false);
+    let mut mock = MockRunner::new();
+    script_continue_until_decision(&mut mock, &repo);
+    script_kept_app(&mut mock, 512);
+    mock.expect_run(
+        "simctl get_app_container",
+        CmdOutput::success(&format!("{}\n", artifact.display())),
+    );
+    script_check_inventory(&mut mock);
+    mock.expect_run("ps", CmdOutput::success(LSTART));
+    mock.expect_run("ps", CmdOutput::success("S"));
+    mock.expect_run("lsof", CmdOutput::success("6001"));
+    mock.expect_run("ps", CmdOutput::success("6000"));
+    common::script_metro_bind_ready(&mut mock);
+    mock.expect_run("qaren-request-probe", CmdOutput::success(""));
+    mock.expect_run("expo-platform", CmdOutput::success(""));
+    mock.expect_run("expo-platform", CmdOutput::success(""));
+    script_check_inventory(&mut mock);
+    mock.expect_run(
+        "simctl launch",
+        CmdOutput::success("com.rndevagent.testapp: 512\n"),
+    );
+    script_kept_app(&mut mock, 512);
+    mock.expect_run("ps", CmdOutput::success(&format!("{LSTART}\n")));
+    mock.expect_run("ps", CmdOutput::success("S\n"));
+    mock.expect_run("lsof", CmdOutput::success("6001\n"));
+    mock.expect_run("ps", CmdOutput::success("6000\n"));
+    mock.expect_run("curl", CmdOutput::success("packager-status:running"));
+    mock.expect_run(
+        "simctl get_app_container",
+        CmdOutput::success("/containers/app\n"),
+    );
+    mock.expect_run("simctl spawn", CmdOutput::success(common::APP_RUNNING));
+    mock.expect_run("simctl spawn", CmdOutput::success(common::APP_RUNNING));
+    script_kept_app(&mut mock, 512);
+    mock.expect_run("ls-files", CmdOutput::success(common::IOS_NATIVE_FILES));
+    common::script_xcode(&mut mock);
+    script_drift_status(&mut mock);
+    script_host_probe(&mut mock, UDID, hosts_absent());
+    mock.expect_spawn_piped("walk.js", 9000, &pass_stdout(), Some(0));
+    script_core_identity(&mut mock);
+    script_teardown(&mut mock);
+
+    let receipt = run(&mut mock, &req);
+
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    assert_eq!(mock.remaining(), 0);
+    let continuation = receipt.continuation.as_ref().unwrap();
+    assert_eq!(continuation.state, qaren::continuation::State::Continued);
+    assert_eq!(continuation.from_run, "check-source");
+    assert!(!labels(&mock).iter().any(|label| label == "simctl-install"));
+    assert!(!mock.calls.iter().any(
+        |call| call.rendered().contains("--terminate-running-process")
+            || call.rendered().contains("defaults write")
+    ));
+    let sent: serde_json::Value =
+        serde_json::from_str(mock.piped_stdin_text(mock.piped_stdin.len() - 1).trim()).unwrap();
+    assert_eq!(
+        sent["payload"]["continued"],
+        serde_json::json!({"pid": 512})
+    );
+    let record = RunRecord::load(&req.runs_root, &run_id()).unwrap();
+    assert_eq!(record.continuation.as_ref(), Some(continuation));
+}
+
+#[test]
+fn a_continued_check_refuses_before_any_install_when_the_kept_app_is_gone() {
+    let (repo, _app, req, _artifact) = seeded_continue_check(false);
+    let mut mock = MockRunner::new();
+    script_continue_until_decision(&mut mock, &repo);
+    mock.expect_run(
+        &format!("simctl spawn {UDID} launchctl list"),
+        hosts_absent(),
+    );
+    common::script_ios_metro_cleanup(&mut mock);
+
+    let receipt = run(&mut mock, &req);
+
+    assert_eq!(
+        receipt.result,
+        ReceiptResult::Refused,
+        "{:?}",
+        receipt.failure
+    );
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(failure.code, FailureCode::ContinuationUnproven);
+    assert!(
+        failure.detail.as_str().contains("(app_not_running)"),
+        "{failure:?}"
+    );
+    assert!(
+        failure.next_action.contains("--relaunch-if-unproven"),
+        "{failure:?} {:?}",
+        receipt.cleanup
+    );
+    assert_eq!(mock.remaining(), 0);
+    assert!(!labels(&mock).iter().any(|label| label == "simctl-install"));
+    assert!(!mock
+        .calls
+        .iter()
+        .any(|call| call.rendered().contains("simctl launch")));
+}
+
+// A foreground that lands on another process ends the continuation before any walk: the record says lost with no
+// line, never continued beside a refusal.
+#[test]
+fn a_continued_check_whose_foregrounded_app_is_another_process_records_it_lost() {
+    let (repo, _app, req, artifact) = seeded_continue_check(true);
+    let mut mock = MockRunner::new();
+    script_continue_until_decision(&mut mock, &repo);
+    script_kept_app(&mut mock, 512);
+    mock.expect_run(
+        "simctl get_app_container",
+        CmdOutput::success(&format!("{}\n", artifact.display())),
+    );
+    script_check_inventory(&mut mock);
+    mock.expect_run("ps", CmdOutput::success(LSTART));
+    mock.expect_run("ps", CmdOutput::success("S"));
+    mock.expect_run("lsof", CmdOutput::success("6001"));
+    mock.expect_run("ps", CmdOutput::success("6000"));
+    common::script_metro_bind_ready(&mut mock);
+    mock.expect_run("qaren-request-probe", CmdOutput::success(""));
+    mock.expect_run("expo-platform", CmdOutput::success(""));
+    mock.expect_run("expo-platform", CmdOutput::success(""));
+    script_check_inventory(&mut mock);
+    mock.expect_run(
+        "simctl launch",
+        CmdOutput::success("com.rndevagent.testapp: 513\n"),
+    );
+    common::script_ios_metro_cleanup(&mut mock);
+
+    let receipt = run(&mut mock, &req);
+
+    assert_eq!(
+        receipt.result,
+        ReceiptResult::Refused,
+        "{:?}",
+        receipt.failure
+    );
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(failure.code, FailureCode::ContinuationUnproven);
+    assert!(failure.detail.as_str().contains("(app_process_changed)"));
+    assert!(
+        !failure.next_action.contains("--relaunch-if-unproven"),
+        "{failure:?}"
+    );
+    let continuation = receipt.continuation.as_ref().unwrap();
+    assert_eq!(continuation.state, qaren::continuation::State::Lost);
+    assert_eq!(
+        continuation.reason,
+        Some(qaren::continuation::Reason::AppProcessChanged)
+    );
+    assert_eq!(continuation.lost_at_line, None);
+    assert!(continuation.summary().starts_with("not continued from check-source"));
+    let record = RunRecord::load(&req.runs_root, &run_id()).unwrap();
+    assert_eq!(record.continuation.as_ref(), Some(continuation));
+    assert!(!mock.calls.iter().any(|call| call.label.contains("walk")));
+}
+
+// The opt-in relaunch still masks what the source run typed, though this plan types none of it: the relaunched
+// app can show values that run persisted. The core accepts them without a kept process to continue on.
+#[test]
+fn a_relaunched_check_carries_the_source_runs_inputs_without_a_kept_process() {
+    // The core's own tier wins over the declarations: a test-pii input it promoted to secret at a private fill
+    // target is recorded strict, so a later continued check withholds as this run did. A walk that ends without
+    // its result line, or with a refusal, cannot rule a promotion out and is recorded strict too.
+    // Private text other than inputs is carried as a value-free flag the same way: learned by this walk, inherited
+    // from the source run (and sent to the core), or unreported.
+    for case in [
+        "declared",
+        "promoted",
+        "no-result",
+        "refused",
+        "learned",
+        "inherited",
+    ] {
+        let (repo, _app, req, _artifact) = seeded_continue_check(true);
+        let mut source = RunRecord::load(&req.runs_root, "check-source").unwrap();
+        let email = "first.user@example.test";
+        let mut recorded = qaren::continuation::InputRecord {
+            names: vec!["USER_A_EMAIL".into()],
+            strict: false,
+            verifiers: Default::default(),
+        };
+        recorded.verify_values(
+            qaren::continuation::verifier_key(&req.runs_root).as_ref(),
+            |_| Some(email.to_string()),
+        );
+        assert_eq!(recorded.verifiers.len(), 1);
+        let recorded_verifiers = recorded.verifiers.clone();
+        source.app_process.as_mut().unwrap().inputs = recorded;
+        source.app_process.as_mut().unwrap().private_history = case == "inherited";
+        source.save(&req.runs_root).unwrap();
+        let mut mock = MockRunner::new();
+        script_continue_until_decision(&mut mock, &repo);
+        mock.expect_run(
+            &format!("simctl spawn {UDID} launchctl list"),
+            hosts_absent(),
+        );
+        script_check_inventory(&mut mock);
+        mock.expect_run("simctl install", CmdOutput::success(""));
+        mock.expect_run("ps", CmdOutput::success(LSTART));
+        mock.expect_run("ps", CmdOutput::success("S"));
+        mock.expect_run("lsof", CmdOutput::success("6001"));
+        mock.expect_run("ps", CmdOutput::success("6000"));
+        common::script_metro_bind_ready(&mut mock);
+        mock.expect_run("qaren-request-probe", CmdOutput::success(""));
+        mock.expect_run("expo-platform", CmdOutput::success(""));
+        mock.expect_run("expo-platform", CmdOutput::success(""));
+        script_check_inventory(&mut mock);
+        common::script_devmenu_defaults(&mut mock, CmdOutput::success(""));
+        common::script_ios_launch(&mut mock);
+        script_ready_recheck(&mut mock, common::IOS_NATIVE_FILES);
+        script_drift_status(&mut mock);
+        script_host_probe(&mut mock, UDID, hosts_absent());
+        let (walk, exit) = match case {
+            "promoted" => (
+                pass_stdout().replace(
+                    r#""recoveries":0}"#,
+                    r#""recoveries":0,"strictInputs":true}"#,
+                ),
+                0,
+            ),
+            "no-result" => (
+                pass_stdout()
+                    .lines()
+                    .filter(|line| !line.contains(r#""verdict":"PASS""#))
+                    .map(|line| format!("{line}\n"))
+                    .collect(),
+                1,
+            ),
+            "refused" => (
+                pass_stdout().replace(
+                    r#""verdict":"PASS""#,
+                    r#""verdict":"REFUSED","code":"CORE_REFUSED","message":"private run teardown refused","lease":"lease""#,
+                ),
+                4,
+            ),
+            "learned" => (
+                pass_stdout().replace(
+                    r#""recoveries":0}"#,
+                    r#""recoveries":0,"privateHistory":true}"#,
+                ),
+                0,
+            ),
+            _ => (pass_stdout(), 0),
+        };
+        mock.expect_spawn_piped("walk.js", 9000, &walk, Some(exit));
+        script_core_identity(&mut mock);
+        script_teardown(&mut mock);
+
+        let inputs = std::sync::Arc::new(qaren::redact::InputValues::from_entries([(
+            std::ffi::OsString::from("QAREN_INPUT_USER_A_EMAIL"),
+            std::ffi::OsString::from(email),
+        )]));
+        let receipt = qaren::redact::with_input_scope(inputs, || run(&mut mock, &req));
+
+        if case == "no-result" {
+            assert_eq!(receipt.result, ReceiptResult::Fail, "{case}");
+            assert_eq!(
+                receipt.failure.as_ref().map(|failure| failure.code),
+                Some(FailureCode::CoreResultMissing)
+            );
+        } else if case == "refused" {
+            assert_eq!(
+                receipt.result,
+                ReceiptResult::Refused,
+                "{case}: {:?}",
+                receipt.failure
+            );
+        } else {
+            assert_eq!(
+                receipt.result,
+                ReceiptResult::Pass,
+                "{case}: {:?}",
+                receipt.failure
+            );
+        }
+        assert_eq!(mock.remaining(), 0, "{case}");
+        let continuation = receipt.continuation.as_ref().unwrap();
+        assert_eq!(continuation.state, qaren::continuation::State::Relaunched);
+        assert_eq!(
+            continuation.reason,
+            Some(qaren::continuation::Reason::AppNotRunning)
+        );
+        let sent: serde_json::Value =
+            serde_json::from_str(mock.piped_stdin_text(mock.piped_stdin.len() - 1).trim()).unwrap();
+        assert!(sent["payload"].get("continued").is_none(), "{sent}");
+        assert_eq!(
+            sent["payload"].get("privateHistory"),
+            (case == "inherited").then_some(&serde_json::Value::Bool(true)),
+            "{case}"
+        );
+        assert_eq!(
+            sent["payload"]["inheritedInputs"],
+            serde_json::json!([{"name": "USER_A_EMAIL", "value": email, "sensitivity": "test-pii"}])
+        );
+        assert!(!serde_json::to_string(&receipt).unwrap().contains(email));
+        let record = RunRecord::load(&req.runs_root, &run_id()).unwrap();
+        let kept = &record.app_process.as_ref().unwrap().inputs;
+        assert_eq!(kept.names, ["USER_A_EMAIL"]);
+        assert_eq!(kept.verifiers, recorded_verifiers);
+        assert_eq!(
+            kept.strict,
+            ["promoted", "no-result", "refused"].contains(&case),
+            "{case}"
+        );
+        assert_eq!(
+            record.app_process.as_ref().unwrap().private_history,
+            ["no-result", "refused", "learned", "inherited"].contains(&case),
+            "{case}"
+        );
+        let saved =
+            std::fs::read_to_string(RunRecord::run_dir(&req.runs_root, &run_id()).join("run.json"))
+                .unwrap();
+        assert!(!saved.contains(email));
+    }
+}
+
+// A source with no readable app record says nothing about what it typed or saw, and the relaunched app keeps its
+// data, so the opt-in relaunch withholds as after private text and passes that on.
+#[test]
+fn a_relaunch_from_a_source_without_an_app_record_counts_as_private_history() {
+    let (repo, _app, req, _artifact) = seeded_continue_check(true);
+    let mut source = RunRecord::load(&req.runs_root, "check-source").unwrap();
+    source.app_process = None;
+    source.save(&req.runs_root).unwrap();
+    let mut mock = MockRunner::new();
+    script_continue_until_decision(&mut mock, &repo);
+    script_check_inventory(&mut mock);
+    mock.expect_run("simctl install", CmdOutput::success(""));
+    mock.expect_run("ps", CmdOutput::success(LSTART));
+    mock.expect_run("ps", CmdOutput::success("S"));
+    mock.expect_run("lsof", CmdOutput::success("6001"));
+    mock.expect_run("ps", CmdOutput::success("6000"));
+    common::script_metro_bind_ready(&mut mock);
+    mock.expect_run("qaren-request-probe", CmdOutput::success(""));
+    mock.expect_run("expo-platform", CmdOutput::success(""));
+    mock.expect_run("expo-platform", CmdOutput::success(""));
+    script_check_inventory(&mut mock);
+    common::script_devmenu_defaults(&mut mock, CmdOutput::success(""));
+    common::script_ios_launch(&mut mock);
+    script_ready_recheck(&mut mock, common::IOS_NATIVE_FILES);
+    script_drift_status(&mut mock);
+    script_host_probe(&mut mock, UDID, hosts_absent());
+    mock.expect_spawn_piped("walk.js", 9000, &pass_stdout(), Some(0));
+    script_core_identity(&mut mock);
+    script_teardown(&mut mock);
+
+    let receipt = run(&mut mock, &req);
+
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    assert_eq!(mock.remaining(), 0);
+    let continuation = receipt.continuation.as_ref().unwrap();
+    assert_eq!(continuation.state, qaren::continuation::State::Relaunched);
+    assert_eq!(
+        continuation.reason,
+        Some(qaren::continuation::Reason::NoAppRecord)
+    );
+    let sent: serde_json::Value =
+        serde_json::from_str(mock.piped_stdin_text(mock.piped_stdin.len() - 1).trim()).unwrap();
+    assert_eq!(sent["payload"]["privateHistory"], serde_json::json!(true));
+    let record = RunRecord::load(&req.runs_root, &run_id()).unwrap();
+    assert!(record.app_process.as_ref().unwrap().private_history);
+}
+
+// A recording cannot mask private text the source run learned, so a check inheriting it records nothing and says so
+// with its typed reason, with or without --record and when the walk's publication was interrupted.
+#[test]
+fn a_check_inheriting_private_history_records_no_video() {
+    for (record, interrupted) in [(true, false), (true, true), (false, false)] {
+        let (repo, _app, mut req, _artifact) = seeded_continue_check(true);
+        req.record = record;
+        let mut source = RunRecord::load(&req.runs_root, "check-source").unwrap();
+        source.app_process = None;
+        source.save(&req.runs_root).unwrap();
+        let mut mock = MockRunner::new();
+        script_continue_until_decision(&mut mock, &repo);
+        script_check_inventory(&mut mock);
+        mock.expect_run("simctl install", CmdOutput::success(""));
+        mock.expect_run("ps", CmdOutput::success(LSTART));
+        mock.expect_run("ps", CmdOutput::success("S"));
+        mock.expect_run("lsof", CmdOutput::success("6001"));
+        mock.expect_run("ps", CmdOutput::success("6000"));
+        common::script_metro_bind_ready(&mut mock);
+        mock.expect_run("qaren-request-probe", CmdOutput::success(""));
+        mock.expect_run("expo-platform", CmdOutput::success(""));
+        mock.expect_run("expo-platform", CmdOutput::success(""));
+        script_check_inventory(&mut mock);
+        common::script_devmenu_defaults(&mut mock, CmdOutput::success(""));
+        common::script_ios_launch(&mut mock);
+        script_ready_recheck(&mut mock, common::IOS_NATIVE_FILES);
+        script_drift_status(&mut mock);
+        script_host_probe(&mut mock, UDID, hosts_absent());
+        let stdout = pass_stdout()
+            .lines()
+            .map(|line| {
+                let mut message: serde_json::Value = serde_json::from_str(line).unwrap();
+                if interrupted && message["type"] == "result" {
+                    message["payload"]["publicationInterrupted"] = true.into();
+                }
+                format!("{message}\n")
+            })
+            .collect::<String>();
+        mock.expect_spawn_piped("walk.js", 9000, &stdout, Some(0));
+        script_core_identity(&mut mock);
+        script_teardown(&mut mock);
+
+        let (receipt, events) = run_with_events(&mut mock, &req);
+
+        let case = format!("record {record}, interrupted {interrupted}");
+        assert_eq!(
+            receipt.result,
+            ReceiptResult::Pass,
+            "{case}: {:?}",
+            receipt.failure
+        );
+        assert_eq!(mock.remaining(), 0, "{case}: {:?}", labels(&mock));
+        assert!(
+            !labels(&mock)
+                .iter()
+                .any(|l| l.contains("record") || l.contains("ffmpeg")),
+            "{case}: {:?}",
+            labels(&mock)
+        );
+        assert_eq!(recording_stages(&events), ["skipped"], "{case}");
+        assert_eq!(
+            receipt.outcomes["video"], "unavailable(inherited private history withholds recording)",
+            "{case}"
+        );
+        assert_eq!(
+            receipt.outcomes["videoReason"], "private-history-withheld",
+            "{case}"
+        );
+        assert_eq!(
+            receipt.outcomes["video_next_step"],
+            "A check continuing from a run that typed or saw private text records no video. Record the journey in one check, without --continue-from.",
+            "{case}"
+        );
+        let run_dir = req.runs_root.join(run_id());
+        assert!(!run_dir.join("media").exists(), "{case}");
+        assert!(
+            RunRecord::load(&req.runs_root, &run_id())
+                .unwrap()
+                .app_process
+                .unwrap()
+                .private_history
+        );
+    }
 }
 
 #[test]
@@ -2267,12 +2808,35 @@ fn script_teardown_resources(
     udid: &str,
     runner_host: Option<CmdOutput>,
 ) {
+    script_app_process_record(mock, udid);
+    script_teardown_resources_unrecorded(mock, inventory, probe_dead_leader, udid, runner_host);
+}
+
+// A cancelled or pull-request walk records no app process, so its teardown starts with the core group.
+fn script_teardown_resources_unrecorded(
+    mock: &mut MockRunner,
+    inventory: CmdOutput,
+    probe_dead_leader: bool,
+    udid: &str,
+    runner_host: Option<CmdOutput>,
+) {
     mock.expect_run("ps -A", inventory.clone());
     if probe_dead_leader {
         mock.expect_run("ps -p 9000", CmdOutput::failed(1, ""));
         mock.expect_run("ps -A", inventory);
     }
     script_metro_teardown(mock, udid, runner_host);
+}
+
+// An iOS walk reads the app's process before teardown for a later --continue-from; these walks leave none running.
+fn script_app_process_record(mock: &mut MockRunner, udid: &str) {
+    let simulator = udid.len() == 36 && udid.matches('-').count() == 4;
+    if simulator {
+        mock.expect_run(
+            &format!("simctl spawn {udid} launchctl list"),
+            hosts_absent(),
+        );
+    }
 }
 
 fn script_metro_teardown(mock: &mut MockRunner, udid: &str, runner_host: Option<CmdOutput>) {
@@ -3253,7 +3817,7 @@ fn a_cancelled_walk_is_a_refusal_that_still_tears_down_and_releases_the_lease() 
     script_host_probe(&mut mock, UDID, hosts_absent());
     mock.expect_spawn_piped("walk.js", 9000, &one_row, None);
     script_core_identity(&mut mock);
-    script_teardown_resources(
+    script_teardown_resources_unrecorded(
         &mut mock,
         CmdOutput::success("1 1 S\n6000 6000 S\n"),
         false,
@@ -3307,7 +3871,7 @@ fn script_cancelled_walk(mock: &mut MockRunner, repo: &Path, runner_host: CmdOut
     script_host_probe(mock, UDID, runner_host.clone());
     mock.expect_spawn_piped("walk.js", 9000, &one_row, None);
     script_core_identity(mock);
-    script_teardown_resources(
+    script_teardown_resources_unrecorded(
         mock,
         CmdOutput::success("1 1 S\n6000 6000 S\n"),
         false,
@@ -3387,7 +3951,7 @@ fn a_cancelled_walk_waits_for_its_runner_host_without_terminating_it() {
         let one_row = format!("{}\n", envelope(2, "row", &row(1, "step")));
         mock.expect_spawn_piped("walk.js", 9000, &one_row, None);
         script_core_identity(&mut mock);
-        script_teardown_resources(
+        script_teardown_resources_unrecorded(
             &mut mock,
             CmdOutput::success("1 1 S\n6000 6000 S\n"),
             false,
@@ -4076,6 +4640,7 @@ fn script_teardown_after_metro_exit(mock: &mut MockRunner) {
     script_drift_status(mock);
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", "b".repeat(40))));
     mock.expect_run("git", CmdOutput::success(UNTRACKED_PLAN));
+    script_app_process_record(mock, UDID);
     mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
     // The launcher exited but is not collected yet: its row is a zombie with the recorded birth.
     mock.expect_run("ps -p 6000 -o lstart=", CmdOutput::success(LSTART));
@@ -4385,6 +4950,7 @@ fn script_held_result(mock: &mut MockRunner, repo: &Path, result: &str, exit: i3
     script_drift_status(mock);
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", "b".repeat(40))));
     mock.expect_run("git", CmdOutput::success(UNTRACKED_PLAN));
+    script_app_process_record(mock, UDID);
     // The core group only; Metro is held, so none of its probes or signals run.
     mock.expect_run("ps -A", CmdOutput::success("1 1 S\n6000 6000 S\n"));
     script_host_probe(mock, UDID, hosts_absent());
@@ -4467,6 +5033,7 @@ fn a_held_run_with_shutdown_on_exit_reports_its_owed_log_store_as_retained() {
     script_drift_status(&mut mock);
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", "b".repeat(40))));
     mock.expect_run("git", CmdOutput::success(UNTRACKED_PLAN));
+    script_app_process_record(&mut mock, UDID);
     mock.expect_run("ps -A", CmdOutput::success("1 1 S\n6000 6000 S\n"));
     script_host_probe(&mut mock, UDID, hosts_absent());
     let mut req = request(&repo, &app, 30);
@@ -5466,6 +6033,7 @@ fn an_unresolved_metro_group_retains_the_device_lease_for_cleanup() {
         "git",
         CmdOutput::success("?? test-app/.qaren/config.yaml\0?? test-app/plan.md\0"),
     );
+    script_app_process_record(&mut mock, UDID);
     mock.expect_run("ps -A", CmdOutput::success("1 1 S\n6000 6000 S\n"));
     mock.expect_run("ps", CmdOutput::success(&format!("{LSTART}\n")));
     mock.expect_run("ps", CmdOutput::success("S\n"));
@@ -12258,7 +12826,7 @@ fn cancelled_pr_walks_with_or_without_source_drift_cannot_publish() {
         script_core_identity(mock);
         mock.cancel_after = Some(("-p 9000".into(), "received SIGTERM".into()));
         script_recorder_stop(mock);
-        script_teardown_resources(
+        script_teardown_resources_unrecorded(
             mock,
             CmdOutput::success("1 1 S\n6000 6000 S\n"),
             false,
@@ -17358,17 +17926,22 @@ fn core_request_payload(mock: &MockRunner) -> serde_json::Value {
 
 // After the walk of a recorded iOS check: drift report, the recorder stop, then the core, Metro and host teardown.
 fn script_recorded_check_teardown(mock: &mut MockRunner) {
-    script_drift_status(mock);
-    mock.expect_run("git", CmdOutput::success(&format!("{}\n", "b".repeat(40))));
-    mock.expect_run("git", CmdOutput::success(UNTRACKED_PLAN));
-    script_recorder_stop(mock);
-    script_teardown_resources(
+    script_recorded_check_stop(mock);
+    script_app_process_record(mock, UDID);
+    script_teardown_resources_unrecorded(
         mock,
         CmdOutput::success("1 1 S\n6000 6000 S\n"),
         false,
         UDID,
         Some(hosts_absent()),
     );
+}
+
+fn script_recorded_check_stop(mock: &mut MockRunner) {
+    script_drift_status(mock);
+    mock.expect_run("git", CmdOutput::success(&format!("{}\n", "b".repeat(40))));
+    mock.expect_run("git", CmdOutput::success(UNTRACKED_PLAN));
+    script_recorder_stop(mock);
 }
 
 fn script_encode(mock: &mut MockRunner, trim: CmdOutput) {
@@ -17541,7 +18114,14 @@ fn a_recorded_check_cancelled_after_the_walk_keeps_the_provisional_video_note() 
     script_host_probe(mock, UDID, hosts_absent());
     mock.expect_spawn_piped("walk.js", 9000, &recorded_check_stdout(admitted), Some(0));
     script_core_identity(mock);
-    script_recorded_check_teardown(mock);
+    script_recorded_check_stop(mock);
+    script_teardown_resources_unrecorded(
+        mock,
+        CmdOutput::success("1 1 S\n6000 6000 S\n"),
+        false,
+        UDID,
+        Some(hosts_absent()),
+    );
     mock.cancel_after = Some(("/bin/kill".into(), "received SIGTERM".into()));
 
     let receipt = run(&mut runner, &record_request(&repo, &app));
@@ -17617,6 +18197,7 @@ fn a_failed_recorded_ios_check_stops_the_recorder_before_holding() {
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", "b".repeat(40))));
     mock.expect_run("git", CmdOutput::success(UNTRACKED_PLAN));
     script_recorder_stop(&mut mock);
+    script_app_process_record(&mut mock, UDID);
     mock.expect_run("ps -A", CmdOutput::success("1 1 S\n6000 6000 S\n"));
     script_host_probe(&mut mock, UDID, hosts_absent());
     mock.expect_run("which ffmpeg", CmdOutput::failed(1, ""));
@@ -19022,6 +19603,7 @@ mod uncertain_ladder {
         script_drift_status(&mut mock);
         mock.expect_run("git", CmdOutput::success(&format!("{}\n", "b".repeat(40))));
         mock.expect_run("git", CmdOutput::success(UNTRACKED_PLAN));
+        script_app_process_record(&mut mock, UDID);
         mock.expect_run("ps -A", CmdOutput::success("1 1 S\n6000 6000 S\n"));
         script_host_probe(&mut mock, UDID, hosts_absent());
         let mut req = request(&repo, &app, 30);
@@ -19073,6 +19655,7 @@ mod uncertain_ladder {
             CmdOutput::success("?? test-app/.qaren/config.yaml\0?? test-app/plan.md\0"),
         );
         // The Metro group survives TERM and KILL, so the lease stays with the run.
+        script_app_process_record(&mut mock, UDID);
         mock.expect_run("ps -A", CmdOutput::success("1 1 S\n6000 6000 S\n"));
         mock.expect_run("ps", CmdOutput::success(&format!("{LSTART}\n")));
         mock.expect_run("ps", CmdOutput::success("S\n"));

@@ -256,13 +256,25 @@ const SCENARIOS: Record<string, (calls: string[], frozen: boolean) => Spec> = {
         },
       },
       {
-        host: 'AndroidTextInput',
+        name: 'TextInput',
         props: {
           testID: 'name',
           value: '',
           placeholder: 'Name',
           onChangeText: handler(calls, 'name'),
         },
+        children: [
+          {
+            host: 'AndroidTextInput',
+            props: {
+              testID: 'name',
+              text: '',
+              value: '',
+              placeholder: 'Name',
+              onChangeText: handler(calls, 'name'),
+            },
+          },
+        ],
       },
     ],
   }),
@@ -408,6 +420,7 @@ async function trace(program: string, scenario: string, frozen: boolean) {
     { filter: 'Continue' },
     { testID: 'email' },
     { semanticEvidence: true },
+    { interactiveOnly: true, semanticEvidence: true, typographyEvidence: true },
   ]) {
     await record(`tree ${JSON.stringify(opts)}`, 'getTree', opts);
   }
@@ -453,6 +466,35 @@ function withoutVersion(program: string, steps: Array<[string, unknown]>) {
   );
 }
 
+// Version 110 adds one value-free digest fact to private QA captures only, a text input whose own TextInput and host hold nothing;
+// every public read and every other captured read is the base's.
+const QA_CAPTURE_STEP = /^(?:capture|read) (?:true|false)$/u;
+function withoutEmptyFact(steps: Array<[string, unknown]>): Array<[string, unknown]> {
+  return steps.map(([label, value]) =>
+    QA_CAPTURE_STEP.test(label)
+      ? [label, JSON.parse(JSON.stringify(value).replaceAll(',\\"empty\\":true', ''))]
+      : [label, value],
+  );
+}
+
+test('D: the current helpers add the emptiness fact only to QA captures of a controlled input holding nothing', async () => {
+  const steps = await trace(INJECTED_HELPERS, 'privateInput', false);
+  const captured = JSON.stringify(steps.filter(([label]) => QA_CAPTURE_STEP.test(label)));
+  assert.match(
+    captured,
+    /\\"testID\\":\\"name\\",\\"placeholder\\":\\"Name\\"[^}]*\\"empty\\":true/u,
+  );
+  assert.doesNotMatch(captured, /\\"testID\\":\\"password\\"[^}]*\\"empty\\"/u);
+  assert.doesNotMatch(
+    JSON.stringify(steps.filter(([label]) => !QA_CAPTURE_STEP.test(label))),
+    /empty/u,
+  );
+  assert.doesNotMatch(
+    JSON.stringify(await trace(baseline.program, 'privateInput', false)),
+    /empty/u,
+  );
+});
+
 for (const scenario of Object.keys(SCENARIOS)) {
   for (const frozen of scenario === 'mixed' ? [false, true] : [false]) {
     test(`D: ${scenario}${frozen ? ' (dev-frozen props)' : ''} reads the same through every API`, async () => {
@@ -460,9 +502,8 @@ for (const scenario of Object.keys(SCENARIOS)) {
         baseline.program,
         await trace(baseline.program, scenario, frozen),
       );
-      const current = withoutVersion(
-        INJECTED_HELPERS,
-        await trace(INJECTED_HELPERS, scenario, frozen),
+      const current = withoutEmptyFact(
+        withoutVersion(INJECTED_HELPERS, await trace(INJECTED_HELPERS, scenario, frozen)),
       );
       assert.deepEqual(current, base);
     });

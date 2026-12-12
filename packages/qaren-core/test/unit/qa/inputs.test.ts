@@ -627,3 +627,148 @@ test('private wire derives policy from source rather than arbitrary policy or pr
       /runtime inputs are invalid/,
     );
 });
+
+test("a continued run masks the inputs an earlier run typed, at that run's tier, and never fills them", () => {
+  const inherited = [
+    { name: 'USER_EMAIL', value: 'first.user@example.test', sensitivity: 'test-pii' },
+  ];
+  const pii = parsePrivateRequest(
+    runtimeLine('1. Tap "Next"\n', {}, { continued: { pid: 41 }, inheritedInputs: inherited }),
+  ).inputs;
+  assert.equal(pii.hasInputs, true);
+  assert.equal(pii.hasStrictInputs, false);
+  assert.deepEqual(pii.names(), []);
+  assert.equal(pii.redactDeclared('Signed in as first.user@example.test'), `Signed in as ${MASK}`);
+  assert.throws(() => pii.textFor({ input: 'USER_EMAIL' }), /runtime inputs are invalid/);
+
+  const secret = parsePrivateRequest(
+    runtimeLine(
+      source,
+      { SLOT_A: 'own-slot-value' },
+      {
+        continued: { pid: 41 },
+        inheritedInputs: [{ name: 'PASSWORD', value: 'first-run-secret', sensitivity: 'secret' }],
+      },
+    ),
+  ).inputs;
+  assert.equal(secret.hasStrictInputs, true);
+  assert.throws(() => secret.assertHashSafe('first-run-secret'), InputPrivacyRefusal);
+});
+
+// A check relaunched under --relaunch-if-unproven still masks what its source run typed: the relaunched app can
+// show persisted values from that run.
+test('a relaunched request masks inherited inputs it never fills', () => {
+  const plan = '1. Tap "Next"\n';
+  const entry = { name: 'USER_EMAIL', value: 'first.user@example.test', sensitivity: 'test-pii' };
+  const relaunched = parsePrivateRequest(runtimeLine(plan, {}, { inheritedInputs: [entry] }));
+  assert.equal(relaunched.request.continued, undefined);
+  assert.equal(
+    relaunched.inputs.redactDeclared('Signed in as first.user@example.test'),
+    `Signed in as ${MASK}`,
+  );
+  assert.throws(
+    () => relaunched.inputs.textFor({ input: 'USER_EMAIL' }),
+    /runtime inputs are invalid/,
+  );
+});
+
+test('inherited inputs travel only in their exact shape', () => {
+  const plan = '1. Tap "Next"\n';
+  const entry = { name: 'USER_EMAIL', value: 'first.user@example.test', sensitivity: 'test-pii' };
+  for (const bad of [
+    {},
+    [{ ...entry, sensitivity: 'public' }],
+    [{ ...entry, extra: true }],
+    [{ ...entry, name: 'lower' }],
+    [entry, entry],
+    [{ ...entry, value: 'op://vault/item' }],
+  ])
+    assert.throws(
+      () =>
+        parsePrivateRequest(
+          runtimeLine(plan, {}, { continued: { pid: 41 }, inheritedInputs: bad }),
+        ),
+      /runtime inputs are invalid/,
+      JSON.stringify(bad),
+    );
+  assert.throws(
+    () =>
+      parsePrivateRequest(
+        runtimeLine(
+          source,
+          { SLOT_A: 'own-slot-value' },
+          {
+            continued: { pid: 41 },
+            inheritedInputs: [{ ...entry, name: 'SLOT_A' }],
+          },
+        ),
+      ),
+    /runtime inputs are invalid/,
+    'a name this plan fills is its own input, never an inherited one',
+  );
+  assert.throws(
+    () =>
+      parsePrivateRequest(
+        runtimeLine(
+          source,
+          { SLOT_A: 'own-slot-value' },
+          {
+            continued: { pid: 41 },
+            inheritedInputs: [{ name: 'SLOT_A', value: 'other-value', sensitivity: 'secret' }],
+          },
+        ),
+      ),
+    /runtime inputs are invalid/,
+    'a kept secret tier must carry the value this plan fills',
+  );
+});
+
+// The earlier run held a name as SECRET; this plan declares the same name TEST-PII. The secret tier stays.
+test('an inherited secret tier on a name this plan fills keeps that input secret', () => {
+  const plan = '1. Fill "email" with input USER_EMAIL (test-pii)\n';
+  const own = parsePrivateRequest(
+    runtimeLine(plan, { USER_EMAIL: 'first.user@example.test' }, {}),
+  ).inputs;
+  assert.deepEqual(own.nonSecretNames(), ['USER_EMAIL']);
+  assert.equal(own.hasStrictInputs, false);
+  const kept = parsePrivateRequest(
+    runtimeLine(
+      plan,
+      { USER_EMAIL: 'first.user@example.test' },
+      {
+        continued: { pid: 41 },
+        inheritedInputs: [
+          { name: 'USER_EMAIL', value: 'first.user@example.test', sensitivity: 'secret' },
+        ],
+      },
+    ),
+  ).inputs;
+  assert.deepEqual(
+    kept.nonSecretNames(),
+    ['USER_EMAIL'],
+    'saved-block hashes keep the plan declaration',
+  );
+  assert.equal(kept.hasStrictInputs, true);
+  assert.throws(() => kept.assertHashSafe('first.user@example.test'), InputPrivacyRefusal);
+});
+
+test('a kept secret counts once toward the byte limit it shares with the plan', () => {
+  const names = Array.from({ length: 9 }, (_, index) => `SLOT_${String.fromCharCode(65 + index)}`);
+  const values = Object.fromEntries(
+    names.map((name, index) => [name, String.fromCharCode(97 + index).repeat(4096)]),
+  ) as Record<string, string>;
+  const plan = names
+    .map((name, index) => `${index + 1}. Fill "f${index}" with input ${name} (test-pii)\n`)
+    .join('');
+  const kept = names.map((name) => ({ name, value: values[name], sensitivity: 'secret' }));
+  const request = (inheritedInputs: unknown[]) =>
+    parsePrivateRequest(runtimeLine(plan, values, { continued: { pid: 41 }, inheritedInputs }))
+      .inputs;
+  assert.equal(request(kept).hasStrictInputs, true);
+  const others = Array.from({ length: 8 }, (_, index) => ({
+    name: `OTHER_${String.fromCharCode(65 + index)}`,
+    value: String.fromCharCode(106 + index).repeat(4096),
+    sensitivity: 'test-pii',
+  }));
+  assert.throws(() => request([...kept, ...others]), /runtime inputs are invalid/);
+});

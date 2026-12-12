@@ -374,6 +374,8 @@ fn evidence_documents_and_reports_still_withhold_opaque_output() {
         video_policy: Default::default(),
         video_policy_source: None,
         non_strict_publication: None,
+        strict_inputs: false,
+        private_history: false,
         media_withheld: None,
         admitted_at_ms: None,
         publish_from_ms: None,

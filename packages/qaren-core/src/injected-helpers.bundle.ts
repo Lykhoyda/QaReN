@@ -1535,6 +1535,61 @@ export const INJECTED_HELPERS = `
       var HANDLER_PROPS = ['onPress', 'onPressIn', 'onLongPress', 'onChangeText', 'onValueChange', 'onChange', 'onSubmitEditing', 'onClick'];
 
       var digestPropsCache = new WeakMap();
+      // Private QA capture only, value-free: a native read equal to the placeholder is that placeholder only when the
+      // field's own React TextInput holds its controlled value as '' and the one native input host it renders holds its
+      // text as ''. Any other value on the merged chain, that TextInput holding none, or host text other than '' (or
+      // unreadable) withdraws the fact; neither value is sent.
+      var inputEmptiness = new WeakMap();
+      var hostTextEmpty = [];
+      // Private QA capture only, value-free: a secure field's native label is its authored name, not its text, only when
+      // the field's own React TextInput names it with an accessibilityLabel while holding a controlled value other than
+      // that label, every layer on the merged chain that names it agrees and holds no value equal to it, and the one
+      // native input host it renders carries the same label while holding text other than it. Missing, unreadable or
+      // contradictory evidence withdraws the fact; neither the value nor the host text is sent.
+      var inputLabels = new WeakMap();
+      var hostOwnLabel = [];
+      function trimmed(value) { return typeof value === 'string' ? value.trim() : null; }
+      function noteInputEmptiness(target, fiber, props) {
+        var own = getName(fiber) === 'TextInput';
+        var fact = inputEmptiness.get(target) || { proven: false, contradicted: false };
+        if (own && props.value === '') fact.proven = true;
+        if ((props.value !== undefined && props.value !== '') || (own && props.value !== '')) fact.contradicted = true;
+        inputEmptiness.set(target, fact);
+        var named = inputLabels.get(target) || { own: false, labels: [], values: [], contradicted: false };
+        var label = trimmed(props.accessibilityLabel);
+        if (props.accessibilityLabel !== undefined && !label) named.contradicted = true;
+        if (label) named.labels.push(label);
+        if (props.value !== undefined) {
+          if (typeof props.value !== 'string') named.contradicted = true;
+          else named.values.push(props.value.trim());
+        }
+        if (own) {
+          if (label && typeof props.value === 'string') named.own = true;
+          else named.contradicted = true;
+        }
+        inputLabels.set(target, named);
+      }
+      function noteHostText(index, fiber) {
+        var text;
+        var label;
+        try {
+          var hostProps = qaData(fiber, 'memoizedProps');
+          text = qaData(hostProps, 'text');
+          label = qaData(hostProps, 'accessibilityLabel');
+        } catch (_) { text = null; label = null; }
+        hostTextEmpty[index] = text === '';
+        var hostLabel = trimmed(label);
+        hostOwnLabel[index] = hostLabel && typeof text === 'string' && text.trim() !== hostLabel ? hostLabel : null;
+      }
+      function provenOwnLabel(entry) {
+        var named = inputLabels.get(entry);
+        var hosts = entry.inputHostIndices;
+        if (!named || !named.own || named.contradicted || !hosts || hosts.length !== 1) return false;
+        var label = named.labels[0];
+        for (var li = 0; li < named.labels.length; li++) if (named.labels[li] !== label) return false;
+        for (var vi = 0; vi < named.values.length; vi++) if (named.values[vi] === label) return false;
+        return hostOwnLabel[hosts[0]] === label && trimmed(entry.label) === label;
+      }
       function digestProps(fiber) {
         var props = fiber.memoizedProps;
         if (!typography) return props;
@@ -1685,6 +1740,7 @@ export const INJECTED_HELPERS = `
         var wrapperCandidate = iframe.wrapperCandidate;
         var inputAncestors = iframe.inputAncestors || [];
         if (hostIndex !== null && hostEvidence.hosts[hostIndex].capabilities.fill === true) {
+          if (privateCapture) noteHostText(hostIndex, ifiber);
           for (var ai = 0; ai < inputAncestors.length; ai++) {
             var ancestor = inputAncestors[ai];
             if (!ancestor.inputHostIndices) ancestor.inputHostIndices = [];
@@ -1725,11 +1781,13 @@ export const INJECTED_HELPERS = `
             }
             forwarded.capabilities.press = forwarded.capabilities.press || entry.capabilities.press;
             forwarded.capabilities.fill = forwarded.capabilities.fill || entry.capabilities.fill;
+            if (privateCapture && entry.role === 'textinput') noteInputEmptiness(forwarded, ifiber, iprops);
             if (!entry.handlerless) delete forwarded.handlerless;
             if (entry.disabled) forwarded.disabled = true;
             if (entry.hidden) forwarded.hidden = true;
             if (hostIndex !== null && forwarded.hostIndex === undefined && !beyondPortal.has(forwarded)) forwarded.hostIndex = hostIndex;
           } else {
+            if (privateCapture && entry.role === 'textinput') noteInputEmptiness(entry, ifiber, iprops);
             salient.push(entry);
             forwarded = entry;
             if (wrapperCandidate) wrapperCandidate.compositeWrapper = true;
@@ -1764,6 +1822,14 @@ export const INJECTED_HELPERS = `
       // cap leaves the queue non-empty). Mirrors the filter branch's truncated
       // flag — a clean-looking partial list would mislead the agent into
       // "nothing more to tap here."
+      if (privateCapture) {
+        for (var ei = 0; ei < salient.length; ei++) {
+          var emptiness = inputEmptiness.get(salient[ei]);
+          var ownHosts = salient[ei].inputHostIndices;
+          if (emptiness && emptiness.proven && !emptiness.contradicted && ownHosts && ownHosts.length === 1 && hostTextEmpty[ownHosts[0]] === true) salient[ei].empty = true;
+          if (salient[ei].role === 'textinput' && provenOwnLabel(salient[ei])) salient[ei].labelOwn = true;
+        }
+      }
       var iOut = { interactive: salient, totalNodes: iScanned, rootsSeeded: iRoots.length };
       if (iQueue.length > 0 || iEnqueueTruncated) {
         iOut.truncated = true;

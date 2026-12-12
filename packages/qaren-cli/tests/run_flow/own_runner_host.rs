@@ -369,6 +369,7 @@ fn a_held_check_never_terminates_its_own_runner_host() {
     script_drift_status(&mut mock);
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", "b".repeat(40))));
     mock.expect_run("git", CmdOutput::success(UNTRACKED_PLAN));
+    script_app_process_record(&mut mock, UDID);
     mock.expect_run("ps -A", CmdOutput::success("1 1 S\n6000 6000 S\n"));
     mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
     mock.expect_run(&format!("ps -p {DRIVER_PID} -o lstart="), CmdOutput::success(""));

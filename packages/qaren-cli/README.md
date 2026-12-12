@@ -1166,14 +1166,140 @@ text under `non_development_app_installed`, whether or not the run then
 succeeds. A missing file, a directory of that name, or a failed or timed-out
 lookup gives no notice. `--installed-app` and `qaren prepare` skip the lookup.
 
+### Continue a check on the kept app
+
+```sh
+qaren check --plan-file <first.md>
+qaren check --continue-from <run-id> --plan-file <second.md>
+```
+
+A plain `qaren check` relaunches the app, which ends any state held only in
+memory. Use `--continue-from <run-id>` when a journey spans two plans on one
+app session, for example two users signing in one after the other. The second
+check walks on the app process the first check left running. It starts on that
+app's current screen, and the app keeps running the JavaScript it loaded in the
+first check.
+
+Every iOS `qaren check` records the app process it walked on in its `run.json`
+before teardown. That record holds the simulator, app id, Metro port, app
+folder and source commit, the process id with its start time, and the names of
+any runtime inputs. It never holds input values. A cancelled check records
+nothing.
+
+Before it changes anything on the simulator, a continued check proves the
+recorded process is still the one running. If the proof fails, the check refuses
+with `CONTINUATION_UNPROVEN` (exit 4), and `failure.detail` names the reason:
+
+| Reason | What differs |
+| --- | --- |
+| `no_app_record` | The source run is missing, unreadable, or recorded no app process. |
+| `source_not_finished` | The source run is still running. |
+| `app_identity_unknown` | QaReN could not read the process start time, then or now. |
+| `other_device`, `other_app`, `other_metro_port`, `other_app_root` | This check targets something else than the source run. |
+| `source_changed` | The commit, lockfile or working tree differs from the source run. |
+| `app_not_running` | The app is not running. |
+| `app_process_changed` | Another process runs the app, for example after a crash or relaunch. |
+| `build_changed` | The installed app differs from this check's build, or a native build is needed. |
+
+When the proof holds, QaReN skips the install, keeps the dev-menu settings, and
+starts Metro on the recorded port. It brings the running app to the front
+without relaunching it. The session opens without bringing the test runner to
+the front, so the app is never sent to the background. QaReN rebuilds its own
+in-app helpers and clears the network data it captured in the first check. If
+the app's inspector does not reach the new Metro, admission refuses with its
+usual code and does not relaunch the app. A different process at the first
+screen refuses with `CONTINUATION_UNPROVEN` (`app_process_changed`). A process
+change later in the walk refuses at that line with `APP_PROCESS_CHANGED`.
+
+`--relaunch-if-unproven` covers only the proof before launch. With it, a failed
+proof launches the app as a plain check would, and the walk's verdict stands.
+It never covers a process change found after QaReN chose to continue.
+
+Values the first check typed can still be on screen. Export every runtime input
+the source run declared, as `QAREN_INPUT_<NAME>` with the same value, even when
+the second plan does not use it. A missing name refuses with
+`CONTINUATION_INPUTS_MISSING` (exit 4) before any device work, with or without
+`--relaunch-if-unproven`. `run.json` keeps no value: it keeps a keyed
+HMAC-SHA256 digest of each one, under a random key that QaReN creates once as
+`runs/.continuation-input-key` in the QaReN home (mode `0600`). A value that
+does not match its digest, a source run with no digest, or a missing or damaged
+key refuses with `CONTINUATION_INPUTS_CHANGED` (exit 4) before any device
+work, also with `--relaunch-if-unproven`. The second check masks those values
+as declared inputs and withholds media as the source run's input tier
+requires. An input the source run held as `secret`, declared so or promoted
+when it filled a secure or private field, stays `secret` in the second check,
+even when the second plan declares the same name `test-pii`. A source run that
+ended without the walk's own PASS or FAIL result, such as a refusal or a walk
+deadline, counts its inputs as `secret`, since it cannot show none was promoted.
+
+The second check cannot mask other private text the source run learned, such as
+a typed literal, a secure field's value or a value an editable field showed,
+because it never saw those values. Runtime input values, the bullets iOS
+reports for a secure field, and text a field reads equal to its own placeholder
+while the field is shown to be empty do not count; the first check still masks
+them. iOS reads an empty field's placeholder as its value, or as a secure
+field's label, exactly as it reads typed text equal to the placeholder, so the
+field counts as empty only when the field's own React `TextInput` holds its
+controlled value as empty and the visible native input host it renders, bound to the
+native field by the same unique `testID`, holds no text (the capture sends that
+fact, never either value), or a secure field's own value shows nothing or the
+placeholder. Any other value on the field's React components,
+and native text other than nothing or the placeholder, such as a secure
+field's bullets, means the field is not shown to be empty.
+A secure field's label likewise counts as a possible value, since iOS reads an
+unlabelled one's placeholder there, unless the label is the field's own name: the
+field's React `TextInput` and the visible native input host it renders, bound by
+the same unique `testID`, both carry that `accessibilityLabel` while holding a
+controlled value and text other than it, and no other layer of the field names
+it otherwise or holds a value equal to it (the capture sends that fact, never
+the value or the text). The native field must itself be shown: one that is off
+screen, not visible to the user, without a finite frame of nonzero width and
+height, or placed by a frame its container contradicts keeps its label a
+possible value. The first check still masks that label.
+When the source run learned any, ended without the walk's own PASS or FAIL
+result, or left no readable app record for `--relaunch-if-unproven` to read,
+`run.json` records `app_process.private_history` with no values, and the second
+check (continued or relaunched) sends no screen to Jev, withholds screenshots and
+screen text with the cause `continued-private`, even when it also holds runtime
+inputs, masks every control identifier in `failure.screen`, target-miss
+candidates and the candidate lists of failure reasons, lets only the quoted words of the plan's lines leave as a selector in
+step rows, the ledger and saved blocks (a replayed step keeps the selector its
+saved block already holds, lines walked again after a replay miss store only
+plan words, and failure reasons mask the identities a replay or saved login
+block acts on, in quotes at any length), names an app alert's or a decline
+control's button by its role in `failure.suggestion` instead of quoting its
+label, records no video with or without `--record`
+(`videoReason` `private-history-withheld`, also when the walk is interrupted),
+and passes the flag on to a check continuing from it. Literal steps (Tap, Type, Wait for and quoted-text checks) still run; a step
+that needs a judgment refuses with `CORE_REFUSED` naming `JEV_WITHHELD`.
+
+The receipt and `run.json` carry `continuation`, which `qaren status` shows:
+`from_run`, `state` (`continued`, `lost` or `relaunched`), and, when one
+applies, `reason` and `lost_at_line`. `lost` means the kept process was gone or
+replaced after QaReN chose it; `lost_at_line` names the walk line, and is absent
+when the change was found before the walk ran on it. A continued check prints
+one line saying whether it kept the app.
+
+| Case | Result |
+| --- | --- |
+| `--continue-from` on a verb other than `check`, or with `--platform android`, `--fresh-install`, `--restart-device` or `--installed-app` | Usage error (exit 2) |
+| `--relaunch-if-unproven` without `--continue-from` | Usage error (exit 2) |
+| `--device` names another simulator than the source run's | `CONTINUATION_UNPROVEN` (`other_device`) |
+| No `--device` | The source run's simulator |
+
 ### Record a check
 
 `qaren check` records no video by default. Once a check reaches the walk, its
 receipt and stderr summary say
 `video: not recorded; pass --record to qaren check to record this walk`
 (`video: not recorded: installed-app mode makes no recording` with
-`--installed-app`, which refuses `--record`); a check refused earlier
-(preflight, build) carries no video line.
+`--installed-app`, which refuses `--record`). A check continuing from a run that
+typed or saw private text says
+`video: unavailable(inherited private history withholds recording)` instead,
+with or without `--record`, and its receipt adds `videoReason`
+`private-history-withheld` and `video_next_step` (record the journey in one
+check, without `--continue-from`). A check refused earlier (preflight, build)
+carries no video line.
 `qaren check --record` records the walk through the same recorder, start rules,
 encode and trimmed copy as `qaren pr`, including the runtime-input rule and the
 Android API 34 requirement. `--record` on `qaren pr` changes nothing, because `pr`
@@ -3617,6 +3743,7 @@ the first screenshot cause and line. Line 0 means privacy latched before the wal
 | `runtime-input` | The run holds runtime inputs. | Expected for input runs; see [reusable sign-in](#reusable-sign-in-example) for login inputs. |
 | `concealed-fill` | A filled field could not be read back. | For a clean media window, the field must be seen and then leave the screen before login completes; strict screenshots require a new run. |
 | `code-row` | One-character boxes showed a typed value. | Expected for code-entry screens. |
+| `continued-private` | The check this run continues saw private text this run cannot mask. | Expected for `--continue-from` after a run that typed or saw private text; see [Continue a check on the kept app](#continue-a-check-on-the-kept-app). |
 
 In strict mode, the first screenshot cause remains sticky for the run,
 even after the field leaves the screen. Start a new run on a screen without private
@@ -7104,7 +7231,7 @@ complete and the receipt's `video` outcome says why, after the published copy is
 prepared, so a failed trim is reported rather than `available`. An unavailable
 video also carries a closed `videoReason` code (`not-recorded`,
 `recorder-failed`, `ffmpeg-missing`, `encode-failed`, `no-playable-duration`,
-`cancelled`, `runtime-input-withheld`, `interrupted`, `no-admitted-frame`,
+`cancelled`, `runtime-input-withheld`, `private-history-withheld`, `interrupted`, `no-admitted-frame`,
 `no-window`, `trim-failed`, `android-unsupported`, `published-copy-missing`,
 `other`) in the receipt and `pr.json`, keeping the detail text unchanged; a
 too-large recording is its own outcome, and unrecognized detail text in older

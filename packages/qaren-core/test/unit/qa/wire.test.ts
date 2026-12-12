@@ -324,6 +324,29 @@ test('the request may name the installed app as its source, and only that source
     assert.throws(() => parsePublicRequest(line(bad)), /missing required fields/);
 });
 
+test('a continued request names the kept iOS process by pid, and nothing else', () => {
+  const line = (continued: unknown, extra = {}) =>
+    JSON.stringify({
+      v: 1,
+      runId: 'check-1',
+      seq: 1,
+      type: 'request',
+      payload: { ...request, continued, ...extra },
+    });
+  assert.deepEqual(parsePublicRequest(line({ pid: 41 })).continued, { pid: 41 });
+  assert.equal(parsePublicRequest(line(undefined)).continued, undefined);
+  for (const bad of [41, { pid: 0 }, { pid: 1.5 }, { pid: 41, birth: 1 }, null])
+    assert.throws(() => parsePublicRequest(line(bad)), /missing required fields/);
+  assert.throws(
+    () => parsePublicRequest(line({ pid: 41 }, { platform: 'android' })),
+    /missing required fields/,
+  );
+  assert.throws(
+    () => parsePublicRequest(line({ pid: 41 }, { appSource: 'installed' })),
+    /missing required fields/,
+  );
+});
+
 test('a multibyte character split across chunks still decodes', async () => {
   const line = `${JSON.stringify({ v: 1, runId: 'check-1', seq: 1, type: 'request', payload: { ...request, plan: '✓ "Tasks"\n' } })}\n`;
   const bytes = Buffer.from(line, 'utf8');
