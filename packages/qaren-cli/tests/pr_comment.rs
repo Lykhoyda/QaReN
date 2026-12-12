@@ -411,45 +411,32 @@ fn line_starting<'a>(body: &'a str, start: &str) -> &'a str {
         .unwrap_or_else(|| panic!("no line starting {start}:\n{body}"))
 }
 
-fn refused(seen: &str) -> Ledger {
-    ledger(serde_json::json!({
-        "verdict": "REFUSED", "path": "walk", "blocks": [], "steps": [],
-        "jev": {"calls": 0, "medianMs": 0}, "llmTurns": 0, "escapes": 0, "recoveries": 0,
-        "failure": {"step": 0, "seen": seen}
-    }))
-}
-
 #[test]
 fn an_android_runner_refusal_publishes_its_fixed_summary() {
-    let refusal = Failure::new(
-        "walk",
-        FailureCode::CoreRefused,
-        format!("core refused; caller {DETAIL}"),
-        "run it again",
-    );
+    let ledger = ledger(serde_json::json!({
+        "verdict": "REFUSED", "path": "walk", "blocks": [], "steps": [],
+        "jev": {"calls": 0, "medianMs": 0}, "llmTurns": 0, "escapes": 0, "recoveries": 0
+    }));
+    let refusal = |message: &str| {
+        Failure::new(
+            "walk",
+            FailureCode::CoreRefused,
+            format!("RN_ANDROID_RUNNER_DOWN: {message}; caller {DETAIL}"),
+            "run it again",
+        )
+    };
     let build = format!("Failed to start device runner: qaren-android-runner source build failed (gradlew assembleDebug assembleDebugAndroidTest in /opt/r). Ensure the Android SDK + a JDK are installed and on PATH. Command failed: {SEEN}");
     let install = format!("Failed to start device runner: qaren-android-runner APK install failed (adb install -r). Is the emulator/device online? Command failed: {SEEN}");
     for (message, summary) in [(build, T1), (install, T2)] {
-        let seen = format!("RN_ANDROID_RUNNER_DOWN: {message}");
-        let ledger = refused(&seen);
-        let body = comment(&ledger, Some(&refusal));
-        assert_eq!(
-            line_starting(&body, "**Failing step**"),
-            format!("**Failing step** 0: {summary}"),
-            "{body}"
-        );
+        let body = comment(&ledger, Some(&refusal(message.as_str())));
+        assert_eq!(line_starting(&body, "**Refusal:**"), format!("**Refusal:** {summary}"));
         assert!(body.contains("REFUSED: CORE\\_REFUSED"), "{body}");
+        assert!(!body.contains("Failing step"), "{body}");
         assert!(!body.contains(SEEN), "{body}");
         assert!(!body.contains(DETAIL), "{body}");
-        assert!(qaren::report::render(&input(&ledger)).contains(SEEN));
     }
-    let ledger = refused("RN_ANDROID_RUNNER_DOWN: [private output withheld]");
-    let body = comment(&ledger, Some(&refusal));
-    assert_eq!(
-        line_starting(&body, "**Failing step**"),
-        format!("**Failing step** 0: {T3}"),
-        "{body}"
-    );
+    let body = comment(&ledger, Some(&refusal("[private output withheld]")));
+    assert_eq!(line_starting(&body, "**Refusal:**"), format!("**Refusal:** {T3}"));
 }
 
 fn retried_then_moved() -> Ledger {

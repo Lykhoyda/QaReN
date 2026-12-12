@@ -123,7 +123,8 @@ pub(crate) fn finish_host(
     let os = runner.host_os();
     let end = crate::host_capacity::sample(runner, os);
     attach_device_helpers(receipt, helpers);
-    if end.constrained() {
+    if end.constrained() && receipt.ledger.is_none() {
+        // A walked run already saved its final failure. Host load remains separate in its host summary.
         // A memory refusal already names the host numbers it waited on, and a device that ran out of
         // its own memory is not explained by the host's load.
         if let Some(failure) = receipt.failure.as_mut().filter(|f| {

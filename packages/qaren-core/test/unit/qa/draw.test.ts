@@ -1173,16 +1173,26 @@ test('walker: a step that fails after an unverified draw names the draw', async 
   assert.match(JSON.stringify(outcome.failure?.seen), /after the unverified draw on line 1/);
 });
 
-test('walker: a step that passes only unverified cannot prove an unverified draw', async () => {
+test('walker: a sent but unverified Fill cannot prove a draw and is the authored refusal', async () => {
   const w = walker({ fill: { ok: true, proven: false, evidence: 'masked' } });
+  const fill = w.deps.fill;
+  w.deps.fill = (...args) => {
+    args[2].authorize();
+    return fill(...args);
+  };
   const plan = parsePlan('1. Sign "Sign here"\n2. Type "a@b.test" into "Email"\n');
-  const outcome = await withPrivateInput(w.deps, () => walkBlock(plan.blocks![0]!, w.deps));
-  assert.equal(outcome.refusal?.code, 'DRAW_NOT_PROVEN', JSON.stringify(outcome.rows));
-  assert.match(outcome.refusal?.message ?? '', /^this step passed without its own proof.*line 1$/);
-  assert.equal(outcome.failure?.step, 2);
-  const fill = outcome.rows.filter((row) => row.line === 2).at(-1);
-  assert.equal(fill?.outcome, 'fail');
-  assert.match(String(fill?.reason), /^DRAW_NOT_PROVEN: /);
+  const report = await withPrivateInput(w.deps, () => runPlan(plan.blocks!, w.deps));
+  assert.equal(report.verdict, 'REFUSED', JSON.stringify(report.steps));
+  assert.equal(report.code, 'DRAW_NOT_PROVEN');
+  assert.match(report.message, /^this step passed without its own proof.*line 1$/);
+  assert.equal(report.failure?.step, 2);
+  assert.equal(w.actions.filter((action) => action.startsWith('fill ')).length, 1);
+  assert.equal(report.refusedPlanLine, 2);
+  assert.equal(report.refusedLineSent, true);
+  const row = report.steps.findLast((step) => step.line === 2);
+  assert.equal(row?.origin, 'plan');
+  assert.equal(row?.outcome, 'fail');
+  assert.match(String(row?.reason), /^DRAW_NOT_PROVEN: /);
 });
 
 const SIGN_THEN_ERROR_GONE =

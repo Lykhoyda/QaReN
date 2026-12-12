@@ -2581,7 +2581,8 @@ fn react_coverage_loss_survives_the_child_receipt_and_report() {
         });
         assert!(rendered.contains("QaReN check: REFUSED"));
         assert!(rendered.contains(&format!("React coverage {coverage}")));
-        assert!(rendered.contains(message));
+        assert!(!rendered.contains("Step 2:"), "{rendered}");
+        assert!(json["ledger"].get("failed_step").is_none());
     }
 }
 
@@ -3052,7 +3053,7 @@ fn malformed_supplied_refusal_evidence_is_not_silently_synthesized() {
 }
 
 #[test]
-fn partial_and_startup_refusals_use_the_available_rows_for_missing_evidence() {
+fn a_run_level_refusal_retains_rows_without_borrowing_a_line_or_screenshot() {
     for supplied_steps in [false, true] {
         let repo = common::temp_repo();
         let streamed = row(1, 1, "pass");
@@ -3079,13 +3080,15 @@ fn partial_and_startup_refusals_use_the_available_rows_for_missing_evidence() {
         assert_eq!(outcome.exit, Some(4));
         let expected = if supplied_steps { 9 } else { 1 };
         assert_eq!(outcome.ledger.steps[0].line, expected);
-        let failure = outcome.ledger.failure.unwrap();
-        assert_eq!(failure.step, expected);
         assert_eq!(
-            failure.screenshot,
-            Some(format!("screenshots/{expected:02}.png"))
+            outcome.ledger.steps[0].screenshot.as_deref(),
+            Some(format!("screenshots/{expected:02}.png").as_str())
         );
-        assert_eq!(failure.seen, "JEV_AUTH_FAILED: refused");
+        assert!(outcome.ledger.failure.is_none());
+        assert_eq!(
+            outcome.verdict,
+            Verdict::Refused { code: "JEV_AUTH_FAILED".into(), message: "refused".into() }
+        );
     }
 }
 

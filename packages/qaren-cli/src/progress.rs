@@ -244,6 +244,7 @@ mod tests {
     fn row(line: u64, outcome: &str, text: &str) -> Row {
         Row {
             block: "b".into(),
+            origin: None,
             operation_id: line,
             line,
             attempt: 1,

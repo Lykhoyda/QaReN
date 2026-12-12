@@ -811,7 +811,7 @@ export interface WalkOutcome {
   block: BlockResult;
   rows: WalkRow[];
   failure?: WalkFailure;
-  refusal?: { code: string; message: string };
+  refusal?: { code: string; message: string; refusedPlanLine?: number; refusedLineSent?: true };
   pressEvidence?: PressEvidence;
   // Replay only: the line whose stored selector failed before mutation authorization.
   miss?: number;
@@ -821,6 +821,7 @@ export interface WalkOutcome {
 }
 
 export interface WalkOptions {
+  origin?: LedgerRow['origin'];
   fromLine?: number;
   mode?: 'walk' | 'replay';
   recover?: boolean;
@@ -1198,6 +1199,21 @@ async function walkBlockScoped(
   let pressSelector: Selector | undefined;
   let pressNeedsReadback = false;
   let activeItem: Item | undefined;
+  const refuseItem = (
+    item: Item,
+    cause: { code: string; message: string },
+  ): NonNullable<WalkOutcome['refusal']> => {
+    const { code, message } = cause;
+    if (opts.origin !== 'plan' || activeItem !== item || item.line <= 0) return { code, message };
+    const ownSend =
+      sequence.planItem?.line === item.line && (sequence.stepSends ?? 0) > sequence.planItem.sends;
+    return {
+      code,
+      message,
+      refusedPlanLine: item.line,
+      ...(ownSend ? { refusedLineSent: true } : {}),
+    };
+  };
   let postActionTried = false;
   let postActionShot: string | undefined;
   let postActionObservation: Observation | undefined;
@@ -2228,7 +2244,7 @@ async function walkBlockScoped(
     const message = captureRefusal
       ? 'The screen could not be read completely for Hide the keyboard; nothing was sent.'
       : result.message;
-    const outcome = ended(message, { refusal: { code, message } });
+    const outcome = ended(message, { refusal: refuseItem(item, { code, message }) });
     return { ...outcome, failure: { ...outcome.failure, cause: 'keyboard_hide' } };
   };
   // Authored Sign or Draw on: its own line outcome. Strokes go out once; no recovery, retry or
@@ -2338,7 +2354,7 @@ async function walkBlockScoped(
       );
       return {
         ...outcome,
-        refusal: { code: result.code, message: result.message },
+        refusal: refuseItem(item, result),
         ...(outcome.failure && result.subreason
           ? {
               failure: {
@@ -2410,13 +2426,14 @@ async function walkBlockScoped(
     const pending = sequence.unverifiedDraw;
     if (!pending?.notProven || pending.proving === undefined) return undefined;
     sequence.unverifiedDraw = undefined;
+    const cause = { code: 'DRAW_NOT_PROVEN', message: pending.notProven };
     return {
       block: { key: block.slug, outcome: 'fail', source: 'discovered' },
       rows,
       ...(privateFills.length ? { privateFills } : {}),
       ...(recoveries ? { recoveries } : {}),
       failure: { step: pending.proving, seen: `DRAW_NOT_PROVEN: ${pending.notProven}` },
-      refusal: { code: 'DRAW_NOT_PROVEN', message: pending.notProven },
+      refusal: activeItem?.line === pending.proving ? refuseItem(activeItem, cause) : cause,
     };
   };
   let shots = shotIndex;
@@ -2792,6 +2809,7 @@ async function walkBlockScoped(
   const interruptions = new Map<number, InterruptionReceipt>();
   const emit = (row: WalkRow): void => {
     row = proveDraw(row);
+    if (opts.origin) row = { ...row, origin: opts.origin };
     if (row.line === activeItem?.line && postActionDevError)
       row = {
         ...row,
@@ -4351,6 +4369,7 @@ async function walkBlockScoped(
     try {
       // Walk mode: a stale stored selector fails the login instead of asking for a re-walk.
       nested = await walkBlock(login, counted, shots, typed, privacy, sequence, {
+        origin: 'support',
         recover: false,
         login: true,
         nextBlockItem: () => next,
@@ -4768,7 +4787,7 @@ async function walkBlockScoped(
             typed,
             privacy,
             sequence,
-            { recover: false, singleAttempt: true },
+            { origin: 'support', recover: false, singleAttempt: true },
           );
           shots += taken;
           separateRowOperations(nested.rows);
@@ -4918,7 +4937,7 @@ async function walkBlockScoped(
     }
     return {
       ...failed(item, attempt, result.refuse.message, fresh.screen, shot),
-      refusal: result.refuse,
+      refusal: refuseItem(item, result.refuse),
     };
   };
 
@@ -5087,7 +5106,7 @@ async function walkBlockScoped(
           false,
           devError,
         ),
-        refusal: { code: `DEV_REDBOX_${cause}`, message },
+        refusal: refuseItem(item, { code: `DEV_REDBOX_${cause}`, message }),
       };
     };
     const reobserve = async (): Promise<boolean> => {
@@ -5233,7 +5252,10 @@ async function walkBlockScoped(
     };
     const captureRefused = (code: string, message: string): WalkOutcome => {
       report('capture-refused');
-      return { ...finishPress(item, attempt, message), refusal: { code, message } };
+      return {
+        ...finishPress(item, attempt, message),
+        refusal: refuseItem(item, { code, message }),
+      };
     };
     const startRead = (): void => {
       readsStarted++;
@@ -5331,7 +5353,7 @@ async function walkBlockScoped(
               error.code === 'APP_PROCESS_CHANGED' ? processChanged() : processUnknown();
             const result = finishPress(item, attempt, ended.message);
             return ended.code === 'APP_PROCESS_UNKNOWN'
-              ? { ...result, refusal: { code: ended.code, message: ended.message } }
+              ? { ...result, refusal: refuseItem(item, ended) }
               : result;
           }
           if (error.code.startsWith('DEV_REDBOX_'))
@@ -5524,7 +5546,7 @@ async function walkBlockScoped(
               : 'the screen could not be read while drawing; no stroke was sent again';
           return {
             ...failed(item, 1, `${code}: ${message}`, latest, undefined),
-            refusal: { code, message },
+            refusal: refuseItem(item, { code, message }),
           };
         }
         if (outcome) return outcome;
@@ -5972,7 +5994,7 @@ async function walkBlockScoped(
                   false,
                   'TARGET_NOT_FOUND',
                 ),
-                refusal,
+                refusal: refuseItem(item, refusal),
               };
             }
             if (replayMiss) throw replayMiss;
@@ -7646,7 +7668,10 @@ async function walkBlockScoped(
                     await shoot(item),
                     ref,
                   ),
-                  refusal: { code: DOUBLE_TAP_UNSUPPORTED, message: DOUBLE_TAP_APP_ALERT_REFUSAL },
+                  refusal: refuseItem(item, {
+                    code: DOUBLE_TAP_UNSUPPORTED,
+                    message: DOUBLE_TAP_APP_ALERT_REFUSAL,
+                  }),
                 };
                 break;
               }
@@ -7772,7 +7797,7 @@ async function walkBlockScoped(
                     await shoot(item),
                     ref,
                   ),
-                  refusal: { code, message },
+                  refusal: refuseItem(item, { code, message }),
                 };
                 break;
               }
@@ -8084,7 +8109,7 @@ async function walkBlockScoped(
                 ...(privateFills.length ? { privateFills } : {}),
                 ...(recoveries ? { recoveries } : {}),
                 failure: { step: item.line, seen: message },
-                refusal: { code, message },
+                refusal: refuseItem(item, { code, message }),
                 pressEvidence,
               };
             };
@@ -8595,7 +8620,7 @@ async function walkBlockScoped(
             ...(privateFills.length ? { privateFills } : {}),
             ...(recoveries ? { recoveries } : {}),
             failure: { step: item.line, seen: refusal.message },
-            refusal,
+            refusal: refuseItem(item, refusal),
           };
         };
         const baselineMoved = pixelMoved !== undefined && error === pixelMoved;
@@ -8971,7 +8996,7 @@ async function walkBlockScoped(
               ...(privateFills.length ? { privateFills } : {}),
               ...(recoveries ? { recoveries } : {}),
               failure: { step: item.line, seen: RUNNER_DOWN },
-              refusal: { code, message: RUNNER_DOWN },
+              refusal: refuseItem(item, { code, message: RUNNER_DOWN }),
             };
           }
           if (runner === 'app-changed') {
@@ -9030,7 +9055,7 @@ async function walkBlockScoped(
               ...(privateFills.length ? { privateFills } : {}),
               ...(recoveries ? { recoveries } : {}),
               failure: { step: item.line, seen: message },
-              refusal: front.refusal,
+              refusal: refuseItem(item, front.refusal),
             };
           }
         }
@@ -9082,7 +9107,7 @@ async function walkBlockScoped(
             ...(privateFills.length ? { privateFills } : {}),
             ...(recoveries ? { recoveries } : {}),
             failure: { step: item.line, seen: message },
-            refusal: { code: safe.code, message },
+            refusal: refuseItem(item, { code: safe.code, message }),
           };
         }
         if (
@@ -9214,11 +9239,12 @@ async function walkBlockScoped(
           interruptions.get(item.line)?.provenance !== 'ownership'
         )
           caughtOutcome.failure.suggestion = QUOTED_TAP_UNIQUE_ID;
+        const cause = refusal ?? resolutionRefusal;
         return {
           ...(error instanceof ResolutionError && error.missing
             ? judged(caughtOutcome, tapWaitEnded ? (newest ?? latest) : latest)
             : caughtOutcome),
-          ...(refusal || resolutionRefusal ? { refusal: refusal ?? resolutionRefusal } : {}),
+          ...(cause ? { refusal: refuseItem(item, cause) } : {}),
         };
       }
     }
@@ -9261,6 +9287,7 @@ function doubleTapRefusal(act: ActResult): { code: string; message: string } | u
 function valueFree(row: Omit<LedgerRow, 'reason'>): LedgerRow {
   const {
     operationId,
+    origin,
     line,
     attempt,
     kind,
@@ -9274,6 +9301,7 @@ function valueFree(row: Omit<LedgerRow, 'reason'>): LedgerRow {
   } = row;
   return {
     block: '',
+    ...(origin ? { origin } : {}),
     operationId,
     line,
     text: '',
@@ -9597,6 +9625,7 @@ export async function runPlan(
         sequence,
         {
           ...opts,
+          origin: 'plan',
           nextBlockItem: () => {
             const next = laterBlocks.find((later) => later.items.length > 0);
             if (!next) return undefined;
@@ -9728,18 +9757,19 @@ export async function runPlan(
       const publication = captureUnknown
         ? { ...withoutNonStrict, videoPublication: 'unknown' as const }
         : ledger;
-      const refusedLine = publication.failure?.step;
-      const refusedLineSent =
-        refusedLine !== undefined &&
-        sequence.planItem?.line === refusedLine &&
-        (sequence.stepSends ?? 0) > sequence.planItem.sends;
       return refusal
         ? {
             ...publication,
             code: refusal.code,
             message: refusal.message,
             ...(outcome?.pressEvidence ? { pressEvidence: outcome.pressEvidence } : {}),
-            ...(refusedLineSent ? { refusedLineSent: true as const } : {}),
+            ...(refusal.refusedPlanLine === publication.failure?.step &&
+            refusal.refusedPlanLine !== undefined
+              ? {
+                  refusedPlanLine: refusal.refusedPlanLine,
+                  ...(refusal.refusedLineSent ? { refusedLineSent: true as const } : {}),
+                }
+              : {}),
             verdict: 'REFUSED',
           }
         : publication;

@@ -300,8 +300,8 @@ for (const platform of ['ios', 'android'] as const) {
     assert.doesNotMatch(text(ledger), /TARGET_MOVED_BEFORE_DISPATCH|NATIVE_CAPTURE_UNAVAILABLE/);
     assert.deepEqual(d.sent, []);
     assert.equal(ledger.failure?.step, 2);
-    // Nothing left on the refused line, so the refusal does not say it sent.
-    assert.equal((ledger as { refusedLineSent?: true }).refusedLineSent, undefined);
+    assert.equal('refusedPlanLine' in ledger && ledger.refusedPlanLine, 2);
+    assert.ok(!('refusedLineSent' in ledger));
   });
 }
 
@@ -379,6 +379,12 @@ test('W6c a step that sent asks about a lost read once: a second death in the sa
   const ledger = await ledgerOf(TAP, d.deps);
   assert.equal(ledger.verdict, 'REFUSED', text(ledger));
   assert.equal((ledger as { code?: string }).code, 'NATIVE_CAPTURE_UNAVAILABLE');
+  assert.equal('refusedPlanLine' in ledger && ledger.refusedPlanLine, 2);
+  assert.equal('refusedLineSent' in ledger && ledger.refusedLineSent, true);
+  assert.equal(
+    ledger.steps.find((row) => row.line === 2 && row.outcome === 'fail')?.origin,
+    'plan',
+  );
   assert.equal(d.asked, 1);
   assert.deepEqual(d.sent, ['press @profile']);
 });
