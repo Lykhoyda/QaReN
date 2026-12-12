@@ -35,8 +35,16 @@ const INSTALL = `function (owner) {
   // The earliest rule a request matches, still unspent, while the lease holds. Making or copying the request
   // runs app code, which can abort it, run past the lease or start another matching request that spends this
   // rule, so a request picks again from the values its match read once that code has run, and only the rule
-  // picked then is spent: the earliest rule still eligible, or none, and the request goes on unshaped.
+  // picked then is spent: the earliest rule still eligible, or none, and the request goes on unshaped. Once a
+  // request went through a fetch that cannot be identified, nothing more is shaped or spent, as the run stops;
+  // a rule a later request matches is recorded beside it, since that request too went out without its fault.
   function pick(method, url) {
+    if (!S.unknownFetch) return candidate(method, url);
+    var missed = candidate(method, url);
+    if (missed) unknownFetch([missed]);
+    return null;
+  }
+  function candidate(method, url) {
     if (!(Date.now() < S.leaseUntil)) return null;
     for (var i = 0; i < S.rules.length; i++) {
       var rule = S.rules[i];
@@ -46,6 +54,50 @@ const INSTALL = `function (owner) {
       return rule;
     }
     return null;
+  }
+  // Records each rule a request through a fetch that cannot be identified matched, or may have matched.
+  function unknownFetch(rules) {
+    if (!S.unknownFetch) S.unknownFetch = [];
+    for (var i = 0; i < rules.length; i++) {
+      if (S.unknownFetch.indexOf(rules[i].key) < 0) S.unknownFetch.push(rules[i].key);
+    }
+  }
+  function live() {
+    var out = [];
+    if (!(Date.now() < S.leaseUntil)) return out;
+    for (var i = 0; i < S.rules.length; i++) if (S.rules[i].remaining !== 0) out.push(S.rules[i]);
+    return out;
+  }
+  // A field's value when it is a plain data field, own or inherited, read without running app code: no getter
+  // or conversion runs. Undefined when there is none; NOT_PLAIN when a getter stands there.
+  var NOT_PLAIN = {};
+  function plainField(object, key) {
+    try {
+      for (var at = object; at; at = Object.getPrototypeOf(at)) {
+        var field = Object.getOwnPropertyDescriptor(at, key);
+        if (field) return 'value' in field ? field.value : NOT_PLAIN;
+      }
+      return undefined;
+    } catch (e) { return NOT_PLAIN; }
+  }
+  // The method and URL text of a call to a fetch that cannot be identified, as plain data, or null when finding
+  // them would run the app's code or depend on how that fetch reads them.
+  function plainCall(input, init) {
+    var url = input;
+    var method;
+    if (input !== null && (typeof input === 'object' || typeof input === 'function')) {
+      url = plainField(input, 'url');
+      if (typeof url !== 'string') return null;
+      method = plainField(input, 'method');
+    } else url = String(input);
+    if (init !== undefined && init !== null) {
+      if (typeof init !== 'object') return null;
+      var given = plainField(init, 'method');
+      if (given !== undefined) method = given;
+    }
+    if (method === undefined) method = 'GET';
+    if (typeof method !== 'string' || method === '') return null;
+    return { method: method.toUpperCase(), url: url };
   }
   function spend(rule) {
     rule.matched++;
@@ -313,63 +365,44 @@ const INSTALL = `function (owner) {
   }
   var END_HOOKS = ['__didCreateRequest', '__didCompleteResponse'];
   var RESPONSE_HOOKS = ['__didReceiveResponse', '__didReceiveData'];
-  // Expo marks the fetch it installs as global, when the global is first read, as it marks its other
-  // built-ins. The mark says what Expo installed, never what a later wrapper in its place forwards to or how
-  // that wrapper answers a call. React Native's own fetch carries whatwg-fetch's polyfill flag, so it stays
-  // React Native's even after Expo marked its own and the app put React Native's back. A fetch with neither
-  // is an app's wrapper in front of Expo's installed fetch when Metro's development module registry holds
-  // Expo's fetch module with its exported fetch marked: Expo marks it only once it installed it as global, not
-  // when the app imports it for its own calls. Otherwise it is React Native's, as when the app opts out of
-  // Expo's fetch. The answer is Expo's fetch, or null.
+  // Which fetch the global one is, known only by its own mark: Expo marks the fetch it installs as global, as
+  // it marks its other built-ins, and React Native's own fetch carries whatwg-fetch's polyfill flag. Any other
+  // function, such as an app's mock or monitoring wrapper, may forward to either or answer a call itself, and
+  // nothing shows which: 'unknown'.
   var EXPO_MARK = typeof Symbol === 'function' ? Symbol['for']('expo.builtin') : null;
-  var EXPO_FETCH_MODULE = 'expo/src/winter/fetch/fetch.';
-  function isExpoFetchModule(name) {
-    var at = name.lastIndexOf(EXPO_FETCH_MODULE);
-    var rest = at < 0 ? '' : name.slice(at + EXPO_FETCH_MODULE.length);
-    return (rest === 'ts' || rest === 'js') && (at === 0 || name.charAt(at - 1) === '/');
-  }
-  function expoFetchOf(fetch) {
-    if (!EXPO_MARK) return null;
-    try { if (fetch[EXPO_MARK] === true) return fetch; } catch (e) {}
-    try { if (fetch.polyfill === true) return null; } catch (e) {}
-    try {
-      var modules = G.__r && typeof G.__r.getModules === 'function' ? G.__r.getModules() : null;
-      var found = null;
-      if (modules && typeof modules.forEach === 'function') {
-        modules.forEach(function (mod) {
-          if (found || !mod || !mod.isInitialized || !isExpoFetchModule(String(mod.verboseName || ''))) return;
-          var exported = mod.publicModule && mod.publicModule.exports;
-          var candidate = exported ? exported.fetch : null;
-          if (typeof candidate === 'function' && candidate[EXPO_MARK] === true) found = candidate;
-        });
-      }
-      return found;
-    } catch (e) { return null; }
+  function fetchKind(fetch) {
+    try { if (EXPO_MARK && fetch[EXPO_MARK] === true) return 'expo'; } catch (e) {}
+    try { if (fetch.polyfill === true) return 'react-native'; } catch (e) {}
+    return 'unknown';
   }
   function wrapFetch() {
     var inner = G.fetch;
     if (typeof inner !== 'function' || inner === S.wrap.fetch) return;
     // Expo's fetch never makes a Request, so it may send the same Request again however often it is given; it
     // reads a call's body before its signal, and ends an aborted call with its own error. React Native's own
-    // fetch makes a Request at every call and uses up a Request given to it. An app's own wrapper in front of
-    // Expo's installed fetch, such as a mock or a monitoring hook, may forward to either fetch or answer a call
-    // itself, and nothing shows which: a call a rule matches there goes on unshaped, as the app made it, and
-    // the run stops rather than shape it by a guess, since a guess can fail or delay a request in a way the
-    // app's own fetch never would.
-    var expoFetch = expoFetchOf(inner);
-    var expo = !!expoFetch && expoFetch === inner;
-    var unknown = !!expoFetch && !expo;
+    // fetch makes a Request at every call and uses up a Request given to it. A fetch that cannot be identified
+    // gets every call as the app made it, unread but for plain data fields, and a call a rule matches, or may
+    // match when its method and URL are not plain data, stops the run rather than be shaped by a guess, since
+    // a guess can fail or delay a request in a way the app's own fetch never would.
+    var kind = fetchKind(inner);
+    var expo = kind === 'expo';
     var wrapper = function (input, init) {
       var self = this;
       var args = arguments;
       if (S.depth > 0) return inner.apply(self, args);
       if (!(Date.now() < S.leaseUntil)) return through(self, inner, args);
+      if (kind === 'unknown') {
+        var call = plainCall(input, init);
+        var hit = call ? candidate(call.method, call.url) : null;
+        var hits = call ? (hit ? [hit] : []) : live();
+        if (hits.length > 0) unknownFetch(hits);
+        return through(self, inner, args);
+      }
       // React Native's fetch: the match reads the method and signal, each once, and a request no rule shapes
-      // goes on to the app's fetch exactly as the app made it. An app's wrapper in front of Expo's fetch: the
-      // match reads the URL and method only, and every call goes on as made, its body and headers unread.
-      // Expo's fetch itself: the match resolves the whole request once, as Expo's fetch would, and every path
-      // sends those values, so a getter that answers differently on a second read cannot change what is
-      // matched or sent. A getter that throws there is Expo's own rejection.
+      // goes on to the app's fetch exactly as the app made it. Expo's fetch: the match resolves the whole
+      // request once, as Expo's fetch would, and every path sends those values, so a getter that answers
+      // differently on a second read cannot change what is matched or sent. A getter that throws there is
+      // Expo's own rejection.
       var url = '';
       var method = 'GET';
       var signal = null;
@@ -386,9 +419,9 @@ const INSTALL = `function (owner) {
           var target = input && typeof input === 'object' ? input : null;
           if (target) taken.url = target.url;
           url = String(typeof input === 'string' ? input : taken.url || String(input));
-          if (init && typeof init === 'object') { read.method = init.method; if (!unknown) read.signal = init.signal; }
+          if (init && typeof init === 'object') { read.method = init.method; read.signal = init.signal; }
           if (target && !read.method) taken.method = target.method;
-          if (target && !unknown && !read.signal) taken.signal = target.signal;
+          if (target && !read.signal) taken.signal = target.signal;
           method = read.method || taken.method || 'GET';
           signal = read.signal || taken.signal || null;
         }
@@ -403,15 +436,11 @@ const INSTALL = `function (owner) {
       var key = String(method).toUpperCase();
       var rule = pick(key, url);
       if (!rule) return through(self, inner, unshaped);
-      if (unknown) {
-        if (!S.unknownFetch) S.unknownFetch = rule.key;
-        return through(self, inner, args);
-      }
       // An aborted call ends with the fetch's own error, and sends nothing: React Native's rejects it with an
       // AbortError, and Expo's, given only a signal that has aborted, with its own error.
       function endAborted() {
         var ended = expo ? abortedSignal() : null;
-        if (ended) return through(self, expoFetch, [resolved.url, { signal: ended }]);
+        if (ended) return through(self, inner, [resolved.url, { signal: ended }]);
         return new Promise(function (resolve, reject) { reject(abortError()); });
       }
       // The app's fetch rejects a request aborted at the call, before or while it is made or copied below,
@@ -686,10 +715,10 @@ const INSTALL = `function (owner) {
   function lapse() {
     return answer({ state: 'ok', counts: counts(), lapsed: true });
   }
-  // Every answer names the first rule a request matched through an app's wrapper in front of Expo's fetch,
-  // until finish, so an answer the session never got cannot hide it from the next one.
+  // Every answer names each rule a request matched, or may have matched, through a fetch that cannot be
+  // identified, first one first, until finish, so an answer the session never got cannot hide it from the next.
   function answer(out) {
-    if (S.unknownFetch) out.unknownFetch = S.unknownFetch;
+    if (S.unknownFetch) out.unknownFetch = S.unknownFetch.slice();
     return out;
   }
   function appRule(rule) {

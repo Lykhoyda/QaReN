@@ -184,7 +184,7 @@ interface AppCount {
 }
 
 type AppReply =
-  | { state: 'ok'; counts?: AppCount[]; added?: number; lapsed?: boolean; unknownFetch?: string }
+  | { state: 'ok'; counts?: AppCount[]; added?: number; lapsed?: boolean; unknownFetch?: string[] }
   | { state: 'missing' | 'foreign' }
   | { state: 'lost'; key: string }
   | { state: 'unreachable'; reason: string };
@@ -229,9 +229,10 @@ export class RequestFaultLapsed extends RequestFaultUnavailable {
   override readonly code: string = 'REQUEST_FAULT_LAPSED';
 }
 
-// A request a rule matched reached a fetch the app put in front of Expo's installed fetch, which may forward to
-// Expo's fetch or React Native's, or answer the call itself. Those fail, delay and reuse a request differently,
-// so the request went out unshaped and the walk stops rather than shape it by a guess.
+// A request a rule matched, or may have matched, reached a global fetch that is neither Expo's nor React
+// Native's by its own mark, such as an app's mock or monitoring wrapper, which may forward to either or answer
+// the call itself. Those fail, delay and reuse a request differently, so the request went out unshaped and the
+// walk stops rather than shape it by a guess.
 export class RequestFaultFetchUnknown extends RequestFaultUnavailable {
   override readonly code: string = 'REQUEST_FAULT_FETCH_UNKNOWN';
 }
@@ -293,6 +294,9 @@ export class RequestFaultSession {
   // The rules whose count the app lost, or whose request went out unshaped through a fetch wrapper the app
   // cannot identify; the summary leaves their totals out.
   private readonly uncertain = new Set<string>();
+  // Set once the app reported its lease ran out while a rule could still shape a request, whichever stop
+  // came first: a total of 0 then does not show that a rule's URL text matched nothing.
+  private expired = false;
   // The rules whose count a lapsed app confirmed. A lapsed app shapes and counts nothing more until the end,
   // so a later read that loses the count leaves these totals exact.
   private readonly frozen = new Set<string>();
@@ -416,7 +420,7 @@ export class RequestFaultSession {
         ),
       cleanup,
       ...(this.rearmed > 0 ? { rearmed: this.rearmed } : {}),
-      ...(this.stopReason instanceof RequestFaultLapsed ? { leaseExpired: true as const } : {}),
+      ...(this.expired ? { leaseExpired: true as const } : {}),
     };
   }
 
@@ -503,11 +507,11 @@ export class RequestFaultSession {
 
   // Records a request the app let go out unshaped through a fetch wrapper it cannot identify, then any lapse.
   private stopOn(reply: AppReply): boolean {
-    if (reply.state === 'ok' && reply.unknownFetch !== undefined) {
-      this.uncertain.add(reply.unknownFetch);
-      const line = this.rules.get(reply.unknownFetch)?.line;
+    if (reply.state === 'ok' && reply.unknownFetch !== undefined && reply.unknownFetch.length > 0) {
+      for (const key of reply.unknownFetch) this.uncertain.add(key);
+      const line = this.rules.get(reply.unknownFetch[0])?.line;
       this.stopReason ??= new RequestFaultFetchUnknown(
-        `a request matching the ${line === undefined ? 'request fault rule' : `rule at line ${line}`} went through a fetch the app put in front of Expo's fetch, which may forward to Expo's fetch or React Native's or answer the call itself; those fail and delay a request differently, so QaReN let the request go out without its fault and stopped instead of guessing`,
+        `a request that the ${line === undefined ? 'request fault rule' : `rule at line ${line}`} matched, or may have matched, went through a fetch function QaReN cannot identify as Expo's or React Native's; it may forward to either or answer the call itself, and those fail and delay a request differently, so QaReN let the request go out without its fault and stopped instead of guessing`,
       );
       this.stopRenew?.();
       this.stopRenew = undefined;
@@ -520,6 +524,7 @@ export class RequestFaultSession {
   // out of the summary: nothing removes a rule from uncertain.
   private lapse(reply: AppReply): boolean {
     if (reply.state === 'ok' && reply.lapsed === true) {
+      this.expired = true;
       this.merge(reply.counts);
       for (const count of reply.counts ?? []) this.frozen.add(count.key);
       this.stopReason ??= new RequestFaultLapsed(
@@ -620,7 +625,9 @@ export class RequestFaultSession {
       counts: Array.isArray(value.counts) ? (value.counts as AppCount[]) : [],
       ...(typeof added === 'number' ? { added } : {}),
       ...(lapsed === true ? { lapsed } : {}),
-      ...(typeof unknownFetch === 'string' ? { unknownFetch } : {}),
+      ...(Array.isArray(unknownFetch)
+        ? { unknownFetch: unknownFetch.filter((key): key is string => typeof key === 'string') }
+        : {}),
     };
   }
 

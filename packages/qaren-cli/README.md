@@ -1009,19 +1009,20 @@ so an earlier `every` rule on the same URL text leaves a later rule nothing
 to shape.
 
 Expo's `fetch` and React Native's own `fetch` fail, delay and reuse a request
-differently, so QaReN shapes a `fetch` request only when it can tell which of
-the two the app's global `fetch` is. When the app put a function of its own in
-place of Expo's installed `fetch`, such as a mock or a monitoring layer, QaReN
-cannot tell whether that function forwards to Expo's `fetch`, to React
-Native's, or answers the call itself. A request a rule matches there goes on
-unshaped, exactly as the app made it, and the walk stops with
-`REQUEST_FAULT_FETCH_UNKNOWN` (exit 4) at the next renewal, fault step or final
-read, replacing a pass or fail verdict or a fault step's
-`REQUEST_FAULT_UNAVAILABLE` as above; the receipt leaves that rule's total out.
-Requests through `XMLHttpRequest` are still shaped. Because the unshaped request
-may have saved something, check the app's data, then turn that function off in
-the development build, send the request with `XMLHttpRequest`, or remove the
-step.
+differently, so QaReN shapes a `fetch` request only when the app's global
+`fetch` carries the mark of one of the two. When the app put a function of its
+own there, such as a mock or a monitoring layer, QaReN cannot tell whether that
+function forwards to Expo's `fetch`, to React Native's, or answers the call
+itself. Each call goes on exactly as the app made it; QaReN reads only its URL
+and method, and only where they are plain data fields. When a rule matches
+that call, or may match it because its URL or method sits behind a getter or a
+`URL` object, the walk stops with `REQUEST_FAULT_FETCH_UNKNOWN` (exit 4) at the
+next renewal, fault step or final read, replacing a pass or fail verdict or a
+fault step's `REQUEST_FAULT_UNAVAILABLE` as above. Nothing is shaped after that
+call, through `fetch` or `XMLHttpRequest`, and the receipt leaves out the total
+of each rule that call or a later request matched. Because the unshaped request may have saved something,
+check the app's data, then turn that function off in the development build,
+send the request with `XMLHttpRequest`, or remove the step.
 
 The step runs on an iOS simulator against a development build with Metro. An
 Android plan or an [installed release build](#test-an-installed-release-build) (`--installed-app`) refuses at preflight,

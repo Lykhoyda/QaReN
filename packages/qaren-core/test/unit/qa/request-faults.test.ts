@@ -931,53 +931,52 @@ test('on Expo’s fetch, a held request ended by an abort reaches Expo only with
   assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), []);
 });
 
-// An app's own wrapper in place of the global fetch, forwarding to the fetch given, with Metro's development
-// module registry holding Expo's fetch module and that module's exported fetch.
-function wrappedFetch(forwardTo: string, exported: string | null) {
+const renewed = (app: ReturnType<typeof appRuntime>) =>
+  app.read(renewExpression('run-1', REQUEST_FAULT_LEASE_MS)) as Record<string, unknown>;
+
+// An app's own wrapper in place of the global fetch, forwarding to the fetch given, its marks not copied.
+function wrappedFetch(forwardTo: string) {
   const app = appRuntime();
   app.run(`globalThis.__forward = ${forwardTo};
-    globalThis.fetch = function (input, init) { return __forward(input, init); };
-    ${
-      exported
-        ? `globalThis.__r = { getModules: function () { return new Map([
-            [1, { isInitialized: true, verboseName: 'app/src/fetch.ts', publicModule: { exports: { fetch: __originalFetch } } }],
-            [2, { isInitialized: true, verboseName: 'node_modules/.pnpm/expo@56/node_modules/expo/src/winter/fetch/fetch.ts',
-              publicModule: { exports: { fetch: ${exported} } } }],
-          ]); } };`
-        : ''
-    }`);
+    globalThis.fetch = function (input, init) { return __forward(input, init); };`);
   return app;
 }
 
-test('an app’s own wrapper is taken as React Native’s when Expo’s fetch was only imported, not installed', async () => {
-  const app = wrappedFetch(
-    '__originalFetch',
-    'function (input, init) { return __expoFetch(input, init); }',
-  );
-  arm(
-    app,
-    rule('a:1', {
-      scope: 'next',
-      method: 'POST',
-      match: '/save',
-      action: { kind: 'status', status: 503 },
-    }),
-  );
-  app.run(
-    `globalThis.save = new Request('https://api.example/save', { method: 'POST', body: 'write' });`,
-  );
-  assert.equal(await settled(app.run('fetch(save)') as Promise<unknown>), 'status 503');
-  assert.equal(app.run('save.bodyUsed'), true);
-  assert.equal(
-    await settled(app.run('fetch(save)') as Promise<unknown>),
-    'TypeError: Already read',
-  );
+test('a request a rule matches through an app’s wrapper in front of React Native’s fetch goes on unshaped and stops the run, and React Native uses up the Request on its own', async () => {
+  for (const action of EXPO_ABORT_RULES) {
+    const app = wrappedFetch('__originalFetch');
+    arm(app, rule('a:1', { scope: 'next', method: 'POST', match: '/save', action }));
+    app.run(
+      `globalThis.save = new Request('https://api.example/save', { method: 'POST', body: 'write' });`,
+    );
+    assert.equal(
+      await settled(app.run('fetch(save)') as Promise<unknown>),
+      'status 200',
+      action.kind,
+    );
+    assert.equal(app.run('save.bodyUsed'), true, action.kind);
+    assert.equal(
+      await settled(app.run('fetch(save)') as Promise<unknown>),
+      'TypeError: Already read',
+      action.kind,
+    );
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(app.sent)),
+      [{ method: 'POST', url: 'https://api.example/save' }],
+      action.kind,
+    );
+    assert.deepEqual(
+      renewed(app),
+      { state: 'ok', counts: [{ key: 'a:1', matched: 0, remaining: 1 }], unknownFetch: ['a:1'] },
+      action.kind,
+    );
+  }
 });
 
 // An app's own mock in front of Expo's installed fetch, as an app's test build has: it answers the like
 // route itself from the options it is given, a Request alone being a GET there, and ignores the signal.
 function mockedApp() {
-  const app = wrappedFetch('__expoFetch', '__expoFetch');
+  const app = appRuntime();
   app.run(`globalThis.__likes = 0;
     globalThis.__mockCalls = 0;
     globalThis.__seen = [];
@@ -1038,7 +1037,7 @@ test('a call no rule shapes through an app’s wrapper in front of Expo’s fetc
     null,
     { scope: 'next', match: '/other', action: { kind: 'status', status: 503 } },
   ] as const) {
-    const app = wrappedFetch('__expoFetch', '__expoFetch');
+    const app = wrappedFetch('__expoFetch');
     if (fault) arm(app, rule('a:1', fault));
     assert.equal(await settled(app.run(call) as Promise<unknown>), 'status 200');
     assert.deepEqual(
@@ -1049,9 +1048,6 @@ test('a call no rule shapes through an app’s wrapper in front of Expo’s fetc
     if (fault) assert.equal('unknownFetch' in renewed(app), false);
   }
 });
-
-const renewed = (app: ReturnType<typeof appRuntime>) =>
-  app.read(renewExpression('run-1', REQUEST_FAULT_LEASE_MS)) as Record<string, unknown>;
 
 test('a request a rule matches through an app’s own wrapper in front of Expo’s fetch goes on as the app made it, unshaped and unspent, and each answer names the rule until finish', async () => {
   const like = `(function () {
@@ -1075,12 +1071,12 @@ test('a request a rule matches through an app’s own wrapper in front of Expo�
     const unspent = [{ key: 'a:1', matched: 0, remaining: 1 }];
     assert.deepEqual(
       renewed(app),
-      { state: 'ok', counts: unspent, unknownFetch: 'a:1' },
+      { state: 'ok', counts: unspent, unknownFetch: ['a:1'] },
       action.kind,
     );
     assert.equal(await settled(app.run(like) as Promise<unknown>), 'status 404', action.kind);
     assert.equal(app.run('__mockCalls'), 2, action.kind);
-    const finished = { state: 'ok', counts: unspent, unknownFetch: 'a:1' };
+    const finished = { state: 'ok', counts: unspent, unknownFetch: ['a:1'] };
     assert.deepEqual(app.read(finishExpression('run-1')), finished, action.kind);
     assert.deepEqual(app.read(finishExpression('run-1')), finished, action.kind);
     // A later install starts without the earlier run's mark.
@@ -1094,11 +1090,7 @@ test('a request a rule matches through an app’s own wrapper in front of Expo�
       app.run('globalThis.fetch = __expoFetch');
       return app;
     },
-    () => {
-      const app = wrappedFetch('__expoFetch', '__expoFetch');
-      app.run('globalThis.fetch = __originalFetch');
-      return app;
-    },
+    () => appRuntime(),
   ]) {
     const app = make();
     arm(
@@ -1118,6 +1110,109 @@ test('a request a rule matches through an app’s own wrapper in front of Expo�
       state: 'ok',
       counts: [{ key: 'a:1', matched: 1, remaining: 0 }],
     });
+  }
+});
+
+test('once a request through an unknown fetch stops the run, nothing more is shaped: not the call it forwards later, nor a direct XMLHttpRequest', async () => {
+  const every = rule('a:1', {
+    scope: 'every',
+    match: '/save',
+    action: { kind: 'status', status: 503 },
+  });
+  const control = appRuntime();
+  arm(control, every);
+  assert.equal((await control.xhr('POST', 'https://api.example/save')).status, 503);
+  const app = wrappedFetch(
+    'function (input, init) { return Promise.resolve().then(function () { return __originalFetch(input, init); }); }',
+  );
+  const later = rule('a:2', {
+    scope: 'next',
+    match: '/later',
+    action: { kind: 'status', status: 503 },
+  });
+  arm(app, every, later);
+  assert.equal(
+    await settled(
+      app.run(
+        `fetch('https://api.example/save', { method: 'POST', body: 'write' })`,
+      ) as Promise<unknown>,
+    ),
+    'status 200',
+  );
+  assert.equal((await app.xhr('POST', 'https://api.example/save')).status, 200);
+  assert.deepEqual(renewed(app), {
+    state: 'ok',
+    counts: [
+      { key: 'a:1', matched: 0, remaining: null },
+      { key: 'a:2', matched: 0, remaining: 1 },
+    ],
+    unknownFetch: ['a:1'],
+  });
+  // A request after the stop that only a later rule matches goes out too, and that rule's total is not known.
+  assert.equal((await app.xhr('POST', 'https://api.example/later')).status, 200);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.sent)), [
+    { method: 'POST', url: 'https://api.example/save' },
+    { method: 'POST', url: 'https://api.example/save' },
+    { method: 'POST', url: 'https://api.example/later' },
+  ]);
+  assert.deepEqual(renewed(app), {
+    state: 'ok',
+    counts: [
+      { key: 'a:1', matched: 0, remaining: null },
+      { key: 'a:2', matched: 0, remaining: 1 },
+    ],
+    unknownFetch: ['a:1', 'a:2'],
+  });
+});
+
+test('a call to an unknown fetch whose method or URL is a getter goes on with the getter unread, as with no rule, and stops the run on every live rule', async () => {
+  const calls = {
+    method: `(function () {
+      globalThis.__getterReads = 0;
+      var init = {};
+      Object.defineProperty(init, 'method', { enumerable: true, get: function () { return __getterReads++ === 0 ? 'GET' : 'POST'; } });
+      return fetch('https://api.example/feed/1/like', init);
+    })()`,
+    url: `(function () {
+      globalThis.__getterReads = 0;
+      var input = {};
+      Object.defineProperty(input, 'url', { get: function () { __getterReads++; return 'https://api.example/feed/1/like'; } });
+      return fetch(input, { method: 'POST' });
+    })()`,
+  };
+  const outcome = async (app: ReturnType<typeof appRuntime>, call: string) => [
+    await settled(app.run(call) as Promise<unknown>),
+    app.run('__likes'),
+    app.run('__getterReads'),
+    app.run('__mockCalls'),
+  ];
+  for (const [name, call] of Object.entries(calls)) {
+    const stock = await outcome(mockedApp(), call);
+    assert.deepEqual(stock, name === 'method' ? ['status 404', 0, 1, 1] : ['status 200', 1, 1, 1]);
+    const app = mockedApp();
+    arm(
+      app,
+      rule('a:1', {
+        scope: 'next',
+        method: 'POST',
+        match: '/like',
+        action: { kind: 'status', status: 503 },
+      }),
+      rule('a:2', { scope: 'next', match: '/other', action: { kind: 'delay', ms: 60_000 } }),
+    );
+    assert.deepEqual(await outcome(app, call), stock, name);
+    assert.deepEqual(
+      renewed(app),
+      {
+        state: 'ok',
+        counts: [
+          { key: 'a:1', matched: 0, remaining: 1 },
+          { key: 'a:2', matched: 0, remaining: 1 },
+        ],
+        unknownFetch: ['a:1', 'a:2'],
+      },
+      name,
+    );
   }
 });
 
@@ -1215,7 +1310,7 @@ test('a held fetch of a URL object is sent to the address the URL had at the cal
   }
 });
 
-// Every fetch a rule shapes: React Native's own, Expo's installed fetch, and an app's wrapper in front of it.
+// Every fetch a rule shapes: React Native's own and Expo's installed fetch.
 const EVERY_FETCH = {
   'React Native': () => appRuntime(),
   Expo: () => {
@@ -2414,15 +2509,14 @@ test('a React Native fetch refuses a header name its send cannot set before read
     }
 });
 
-test('React Native’s own fetch put back after Expo installed its fetch uses up a shaped Request as it would', async () => {
+test('React Native’s own fetch uses up a shaped Request as it would', async () => {
   const shaped: Record<string, string> = {
     status: 'status 503',
     'network-error': 'TypeError: Network request failed',
     delay: 'status 200',
   };
   for (const action of EXPO_ABORT_RULES) {
-    const app = wrappedFetch('__expoFetch', '__expoFetch');
-    app.run('globalThis.fetch = __originalFetch');
+    const app = appRuntime();
     arm(app, rule('a:1', { scope: 'next', method: 'POST', match: '/save', action }));
     app.run(
       `globalThis.save = new Request('https://api.example/save', { method: 'POST', body: 'write' });`,
@@ -2438,41 +2532,6 @@ test('React Native’s own fetch put back after Expo installed its fetch uses up
       'TypeError: Already read',
       action.kind,
     );
-  }
-});
-
-test('a fetch that forwards to React Native’s fetch without its marks uses up a shaped Request as it would', async () => {
-  const wrapped = () => {
-    const app = appRuntime();
-    app.run('globalThis.fetch = function (input, init) { return __originalFetch(input, init); }');
-    return app;
-  };
-  const retry = async (app: ReturnType<typeof appRuntime>) => {
-    app.run(
-      `globalThis.save = new Request('https://api.example/save', { method: 'POST', body: 'write' });`,
-    );
-    const first = await settled(app.run('fetch(save)') as Promise<unknown>);
-    return [
-      first,
-      app.run('save.bodyUsed'),
-      await settled(app.run('fetch(save)') as Promise<unknown>),
-    ];
-  };
-  assert.deepEqual(await retry(wrapped()), ['status 200', true, 'TypeError: Already read']);
-  const shaped: Record<string, string> = {
-    status: 'status 503',
-    'network-error': 'TypeError: Network request failed',
-    delay: 'status 200',
-  };
-  for (const action of EXPO_ABORT_RULES) {
-    const app = wrapped();
-    arm(app, rule('a:1', { scope: 'next', method: 'POST', match: '/save', action }));
-    assert.deepEqual(
-      await retry(app),
-      [shaped[action.kind], true, 'TypeError: Already read'],
-      action.kind,
-    );
-    assert.deepEqual(counts(app), [{ key: 'a:1', matched: 1, remaining: 0 }], action.kind);
   }
 });
 
@@ -4809,7 +4868,7 @@ test('a request through a fetch wrapper the app cannot identify stops the walk a
     assert.equal(stop.code, 'REQUEST_FAULT_FETCH_UNKNOWN');
     assert.match(
       stop.message,
-      /the rule at line 3 went through a fetch the app put in front of Expo's fetch/,
+      /the rule at line 3 matched, or may have matched, went through a fetch function QaReN cannot identify/,
     );
     assert.match(stop.message, /without its fault and stopped instead of guessing/);
     assert.equal(session.stoppedBy, foundBy);
@@ -4820,6 +4879,69 @@ test('a request through a fetch wrapper the app cannot identify stops the walk a
     ) as unknown as Record<string, unknown>;
     assert.deepEqual([refused.verdict, refused.code], ['REFUSED', 'REQUEST_FAULT_FETCH_UNKNOWN']);
   }
+});
+
+test('requests two rules matched in one turn through an unknown fetch leave out both totals, and a rule nothing reached keeps its 0', async () => {
+  const app = mockedApp();
+  const session = new RequestFaultSession((e) => app.evaluate(e), 'run-1', manualTimers().timers);
+  await session.arm('qa:1', 1, { ...failNext, match: '/like' });
+  await session.arm('qa:2', 2, { ...failNext, match: '/save' });
+  await session.arm('qa:3', 3, { ...failNext, match: '/other' });
+  const calls = app.run(`[
+    fetch('https://api.example/feed/1/like', { method: 'POST', body: 'like' }),
+    fetch('https://api.example/save', { method: 'POST', body: 'write' }),
+  ]`) as Promise<unknown>[];
+  assert.deepEqual(await Promise.all(calls.map(settled)), ['status 200', 'status 200']);
+  const failed = {
+    action: 'status',
+    status: 503,
+    method: 'POST',
+    scope: 'next',
+    count: 1,
+  } as const;
+  assert.deepEqual(await session.settle(), {
+    rules: [
+      { line: 1, ...failed },
+      { line: 2, ...failed },
+      { line: 3, ...failed, matched: 0 },
+    ],
+    cleanup: 'cleared',
+  });
+  assert.ok(session.stopped instanceof RequestFaultFetchUnknown);
+  assert.match(session.stopped.message, /the rule at line 1 matched/);
+});
+
+test('a lease that ran out after a request through an unknown fetch stays in the summary beside that stop', async () => {
+  const app = mockedApp();
+  const { ticks, timers } = manualTimers();
+  const session = new RequestFaultSession((e) => app.evaluate(e), 'run-1', timers);
+  await session.arm('qa:3', 3, { ...failNext, match: '/like' });
+  await session.arm('qa:4', 4, { ...failNext, match: '/other' });
+  await settled(
+    app.run(
+      `fetch('https://api.example/feed/1/like', { method: 'POST', body: 'like' })`,
+    ) as Promise<unknown>,
+  );
+  app.clock.now += REQUEST_FAULT_LEASE_MS;
+  ticks[0]!();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.ok(session.stopped instanceof RequestFaultFetchUnknown);
+  const failed = {
+    action: 'status',
+    status: 503,
+    method: 'POST',
+    scope: 'next',
+    count: 1,
+  } as const;
+  assert.deepEqual(await session.settle(), {
+    rules: [
+      { line: 3, ...failed },
+      { line: 4, ...failed, matched: 0 },
+    ],
+    cleanup: 'cleared',
+    leaseExpired: true,
+  });
+  assert.ok(session.stopped instanceof RequestFaultFetchUnknown);
 });
 
 test('a pass reached after the rules lapsed is refused with the lapse', () => {

@@ -1597,7 +1597,7 @@ export async function mainRequest(
     // unknown. The log names which read found it first.
     if (requestFaults?.stoppedBy)
       log(
-        `request faults: ${requestFaults.stoppedBy === 'end' ? 'the final read' : 'a read during the walk'} found ${requestFaults.stopped instanceof RequestFaultLapsed ? 'that the rules had lapsed in the app' : requestFaults.stopped instanceof RequestFaultFetchUnknown ? 'a matched request through a fetch wrapper it cannot identify' : "a next rule's count unknown"}`,
+        `request faults: ${requestFaults.stoppedBy === 'end' ? 'the final read' : 'a read during the walk'} found ${requestFaults.stopped instanceof RequestFaultLapsed ? 'that the rules had lapsed in the app' : requestFaults.stopped instanceof RequestFaultFetchUnknown ? 'a request through a fetch it cannot identify' : "a next rule's count unknown"}`,
       );
     payload = refuseOnRequestFaultStop(payload, requestFaults?.stopped, request.lease);
     if (currentInputs()?.hasInputs && close) {
