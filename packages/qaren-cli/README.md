@@ -4263,11 +4263,12 @@ drag is retained.
 <a id="scroll-until-overlay-policy"></a>
 
 For scroll-until bands and target coverage on iOS, a later-drawn `Other` or
-`Toolbar` is ignored when its frame contains the list's whole clip, its React
-host is not proven touch-opaque, and React supplies no press/fill hint or matched
-interactive entry. A handlerless entry without a testID that supplies only a
-role on a label does not count as interactive. Every captured descendant must
-have a frame wholly outside the list's clip; touching an edge counts as outside,
+`Toolbar` is ignored when its frame contains the list's whole clip to within
+0.01 pt on each edge, its React host is not proven touch-opaque, and React
+supplies no press/fill hint or matched interactive entry. A handlerless entry
+without a testID that supplies only a role on a label does not count as
+interactive. Every captured descendant must have a frame wholly outside the
+list's clip; touching an edge counts as outside,
 and the offscreen flag alone is insufficient. A childless `Toolbar` also qualifies,
 but a childless `Other` remains a potential dim layer. Controls, partial covers,
 touch-opaque hosts, and containers with overlapping or frameless descendants
