@@ -191,7 +191,26 @@ test('field presence preserves incomplete snapshot and unavailable capture refus
     assert.equal(result.verdict, 'REFUSED');
     assert.equal(result.code, error.code);
     assert.deepEqual(f.actions, []);
+    assertRefusedOwnLine(result);
   }
+});
+
+// The CLI keeps a refusal's failure only when refusedPlanLine names the line whose fail row it is;
+// a field line sends nothing, so it never says it sent.
+function assertRefusedOwnLine(result: Awaited<ReturnType<typeof runPlan>>, line = 1) {
+  assert.equal('refusedPlanLine' in result && result.refusedPlanLine, line);
+  assert.ok(!('refusedLineSent' in result));
+  assert.equal(result.steps.filter((row) => row.line === line).at(-1)?.outcome, 'fail');
+}
+
+test('field presence refuses an app whose process the runner does not report', async () => {
+  const f = exercise([fieldScreen([input()])]);
+  f.deps.appProcess = {};
+  const result = await f.run();
+  assert.equal(result.verdict, 'REFUSED');
+  assert.equal(result.code, 'APP_PROCESS_UNKNOWN');
+  assert.deepEqual(f.actions, []);
+  assertRefusedOwnLine(result);
 });
 
 test('field read failures and cuts ask the native runner once without spending the read or restart time', async () => {
@@ -223,6 +242,7 @@ test('field read failures and cuts ask the native runner once without spending t
       if (recovery === 'down') {
         assert.equal(result.verdict, 'REFUSED');
         assert.equal(result.code, 'RN_ANDROID_RUNNER_DOWN');
+        assertRefusedOwnLine(result);
       } else if (recovery === 'present' || recovery === 'absent') {
         assert.deepEqual(f.started, [1, 1]);
         assert.deepEqual(
@@ -247,6 +267,7 @@ test('field read failures and cuts ask the native runner once without spending t
       } else {
         assert.equal(result.verdict, 'REFUSED');
         assert.equal(result.code, 'NATIVE_CAPTURE_UNAVAILABLE');
+        assertRefusedOwnLine(result);
       }
     }
   }
@@ -264,6 +285,7 @@ test('field presence never sends to a dialog, dev menu or error overlay', async 
     if (front === 'dev-redbox') {
       assert.equal(result.verdict, 'REFUSED');
       assert.equal(result.code, 'DEV_REDBOX_NO_SAFE_DISMISS');
+      assertRefusedOwnLine(result);
     } else {
       assert.equal(result.verdict, 'FAIL');
       assert.match(
