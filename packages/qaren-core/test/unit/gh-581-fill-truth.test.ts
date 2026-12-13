@@ -647,10 +647,15 @@ for (const [code, message, mutation, lost] of [
 ] as const) {
   test(`gh-581: a ${code} fill refusal (${message.slice(0, 48)}) names ${lost ?? 'no'} lost binding`, async () => {
     const { result, calls } = await withFillSeam(
-      { fill: () => failResult(message, code, { mutation }) },
+      {
+        fill: () => failResult(message, code, { mutation }),
+        // A send that may have typed is read back; an unreadable field keeps the refusal.
+        verify: () => okResult({ verifyVerdict: 'unavailable', verifyStable: false }),
+      },
       () => performExactFill({ alwaysRetype: true, ref: '@e3', text: 'value' }, null, NATIVE_ONLY),
     );
     const env = envelope(result as never);
+    assert.equal(env.code, mutation === 'none' ? 'NO_TEXT_INPUT_TARGET' : 'TEXT_ENTRY_UNVERIFIED');
     assert.equal(env.meta.bindingLost, lost);
     if (mutation === 'none') assert.equal(env.meta.mutation, 'none');
     assert.equal(calls.filter((c) => c.cliArgs[0] === 'fill').length, 1);
