@@ -1169,9 +1169,10 @@ in a plan with runtime inputs, the line passes with reason `UNVERIFIED_DRAW`
 and the row flag `unverifiedDraw`; the receipt's `ledger.unverified_draws`
 lists it beside `unverified_presses`. The next step must then be a Tap, Fill,
 Wait or check that passes with its own proof; if it fails, its reason names
-the drawing's line. A `✓ "…" is not on screen` check proves the drawing only
-when its text was on the screen the first stroke was sent against; text
-already gone then refuses `DRAW_NOT_PROVEN`. A drawing inside a saved login
+the drawing's line. An `Expect input NAME on screen` declaration checks
+nothing, so the step after it proves the drawing instead. A
+`✓ "…" is not on screen` check proves the drawing only when its text was on
+the screen the first stroke was sent against; text already gone then refuses `DRAW_NOT_PROVEN`. A drawing inside a saved login
 block must be proven by a later step of that block, never by the plan step
 the login replay ran for. Its refusal opens with the block's own number for
 the line that refused, as `in the saved login block, line N`; when that line
@@ -1183,7 +1184,7 @@ is a later step, the reason then names the drawing's line.
 | `DRAW_SURFACE_CHANGED` | Before a stroke or after the last one, another view came in front (`front-changed`), the area moved (`surface-moved`), or a control, a prompt or the keyboard came onto the remaining strokes (`blocker-on-path`); no more strokes are sent | Per subreason: open and wait for the area before the line, wait for the screen to settle, or wait for the prompt to settle, clear what covers the area or name an area without controls |
 | `DRAW_AREA_TOO_SMALL` | No free part of the area of at least 40x20 points is left; subreason `keyboard` when the keyboard alone causes it; nothing is sent | Hide the keyboard first, or name a larger area |
 | `DRAW_PROOF_UNAVAILABLE` | QaReN could not take a stable picture for a reason privacy did not cause (a failed or unstable screenshot, or an all-black picture, from a secure window or an area that is fully black), the area kept changing before the first stroke and nothing was sent, or a prompt or other contents of the area moved or came into view inside the pictured part after the strokes (`contents-moved`) | Wait for the area to settle before the line (`contents-moved`); otherwise re-run once, and if it repeats, report the code with the run id |
-| `DRAW_NOT_PROVEN` | Screenshots are withheld and the next step is not a Tap, Fill, Wait or check (refused before any stroke, or after the strokes when screenshots became withheld during the line), or that step passed only unverified, or it is an absence check whose text was already gone before the strokes | Follow the line with a step that only works once the area is signed, such as `Tap "Continue"` |
+| `DRAW_NOT_PROVEN` | Screenshots are withheld and the next step after any `Expect input` declaration is not a Tap, Fill, Wait or check (refused before any stroke, or after the strokes when screenshots became withheld during the line), or that step passed only unverified, or it is an absence check whose text was already gone before the strokes | Follow the line with a step that only works once the area is signed, such as `Tap "Continue"` |
 
 Each is a typed refusal with exit 4. A stroke whose outcome is unknown ends
 the line as `ACTION_OUTCOME_UNCERTAIN` without sending another. A stroke the

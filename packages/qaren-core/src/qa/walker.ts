@@ -2268,8 +2268,9 @@ async function walkBlockScoped(
   // replay ladder sends them again.
   const drawLine = async (item: Item & { kind: 'draw' }): Promise<WalkOutcome | undefined> => {
     // A saved login block proves its own draws: the plan item after it is not its proving step.
+    // A declaration checks nothing on screen, so the step after it is the proving step.
     const next =
-      block.items[block.items.indexOf(item) + 1] ??
+      block.items.slice(block.items.indexOf(item) + 1).find((later) => later.kind !== 'echo') ??
       (opts.login ? undefined : opts.nextBlockItem?.());
     const reads = new Map<number, Observation>();
     let last: Observation | undefined;
@@ -5457,7 +5458,8 @@ async function walkBlockScoped(
     }
     const unproven = drawNotProven();
     if (unproven) return unproven;
-    const pendingDraw = sequence.unverifiedDraw;
+    // A declaration checks nothing on screen, so it never proves a draw; the next step does.
+    const pendingDraw = item.kind === 'echo' ? undefined : sequence.unverifiedDraw;
     if (pendingDraw && pendingDraw.proving === undefined) pendingDraw.proving = item.line;
     else if (pendingDraw && pendingDraw.proving !== item.line) {
       // The proving item ended without a row of its own, so nothing proved the draw.

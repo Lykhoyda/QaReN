@@ -1195,6 +1195,24 @@ test('walker: a sent but unverified Fill cannot prove a draw and is the authored
   assert.match(String(row?.reason), /^DRAW_NOT_PROVEN: /);
 });
 
+// AI-864: a declaration is recorded as declared, not as a check, so the step after it proves the draw.
+test('walker: a declaration after an unverified draw leaves the proof to the next step', async () => {
+  const w = walker();
+  const plan = parsePlan(
+    '1. Fill "Email" with input ACCOUNT\n2. Sign "Sign here"\n3. Expect input ACCOUNT on screen\n4. Wait for "Continue" to appear\n',
+  );
+  assert.ok(plan.blocks, JSON.stringify(plan.refused));
+  const report = await withPrivateInput(w.deps, () => runPlan(plan.blocks!, w.deps));
+  assert.equal(report.verdict, 'PASS', JSON.stringify(report.failure));
+  assert.equal(report.steps.find((row) => row.line === 2)?.unverifiedDraw, true);
+  const declaration = report.steps.filter((row) => row.line === 3);
+  assert.deepEqual(
+    declaration.map((row) => [row.outcome, row.reason]),
+    [['declared', undefined]],
+  );
+  assert.equal(report.steps.filter((row) => row.line === 4).at(-1)?.outcome, 'pass');
+});
+
 const SIGN_THEN_ERROR_GONE =
   '1. Wait for "Email" to appear\n2. Sign "Sign here"\n\u2713 "Signature error" is not on screen\n';
 
