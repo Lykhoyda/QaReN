@@ -561,7 +561,7 @@ test('gh-581: runner refusal with mutation none maps to NO_TEXT_INPUT_TARGET', a
   assert.equal(env.meta.mutation, 'none');
 });
 
-test('gh-581: a runner moved-target refusal keeps its code so the walker can settle and retry', async () => {
+test('gh-581: a runner moved-target refusal keeps its code and names the lost binding for the walker', async () => {
   const { result, calls } = await withFillSeam(
     {
       fill: () =>
@@ -576,6 +576,7 @@ test('gh-581: a runner moved-target refusal keeps its code so the walker can set
   const env = envelope(result as never);
   assert.equal(env.code, 'TARGET_MOVED_BEFORE_DISPATCH');
   assert.equal(env.meta.mutation, 'none');
+  assert.equal(env.meta.bindingLost, 'moved');
   assert.equal(calls.filter((c) => c.cliArgs[0] === 'fill').length, 1);
   // The walker matches this prefix; the runner's own code is not repeated after it.
   let thrown: unknown;
@@ -590,6 +591,105 @@ test('gh-581: a runner moved-target refusal keeps its code so the walker can set
     /^TARGET_MOVED_BEFORE_DISPATCH: The fill's native attempt was refused before mutation: target moved before dispatch \(retained /,
   );
 });
+
+// The class is read from the runner's own code before it is mapped, so a focus, synthesis,
+// alert or timeout refusal that also maps to NO_TEXT_INPUT_TARGET names no lost binding.
+for (const [code, message, mutation, lost] of [
+  [
+    'NO_TEXT_INPUT_TARGET',
+    'NO_TEXT_INPUT_TARGET: the described text input is no longer present on screen; no typing was performed',
+    'none',
+    'no-input-at-edge',
+  ],
+  [
+    'NO_TEXT_INPUT_TARGET',
+    'NO_TEXT_INPUT_TARGET: the target descriptor matches more than one live text input; no typing was performed',
+    'none',
+    'no-input-at-edge',
+  ],
+  [
+    'NO_TEXT_INPUT_TARGET',
+    "NO_TEXT_INPUT_TARGET: the target descriptor is not from the runner's current snapshot generation; refresh the snapshot and rebind the input before typing",
+    'none',
+    'no-input-at-edge',
+  ],
+  [
+    'NO_TEXT_INPUT_TARGET',
+    'Exact input @e3 could not be rebound in the current snapshot generation — nothing was dispatched. Refresh the snapshot and rebind the input.',
+    'none',
+    'no-input-at-edge',
+  ],
+  [
+    'KEYBOARD_TARGET_STALE',
+    'KEYBOARD_TARGET_STALE: the keyboard target changed before activation; no gesture was performed.',
+    'none',
+    'no-input-at-edge',
+  ],
+  [
+    'TEXT_TARGET_FOCUS_FAILED',
+    'TEXT_TARGET_FOCUS_FAILED: the bound input did not gain keyboard focus after tapping the declared focus target; no typing was performed. Increase waitForKeyboardMs or refresh the snapshot and retry.',
+    'none',
+    undefined,
+  ],
+  [
+    'TEXT_SYNTHESIS_UNAVAILABLE',
+    'text synthesis is unavailable on this Xcode; no typing was performed.',
+    'none',
+    undefined,
+  ],
+  [
+    'APP_ALERT_INTERRUPTION',
+    'APP_ALERT_INTERRUPTION: an open app alert blocks the gesture point and no alert button was pressed; no tap was performed. Snapshot the alert and tap one of its buttons.',
+    'none',
+    undefined,
+  ],
+  ['RUNNER_TIMEOUT', 'main thread execution timed out', 'possible', undefined],
+] as const) {
+  test(`gh-581: a ${code} fill refusal (${message.slice(0, 48)}) names ${lost ?? 'no'} lost binding`, async () => {
+    const { result, calls } = await withFillSeam(
+      { fill: () => failResult(message, code, { mutation }) },
+      () => performExactFill({ alwaysRetype: true, ref: '@e3', text: 'value' }, null, NATIVE_ONLY),
+    );
+    const env = envelope(result as never);
+    assert.equal(env.meta.bindingLost, lost);
+    if (mutation === 'none') assert.equal(env.meta.mutation, 'none');
+    assert.equal(calls.filter((c) => c.cliArgs[0] === 'fill').length, 1);
+  });
+}
+
+test('gh-581: a named input gone from the bind snapshot names the lost binding', async () => {
+  const { result, calls } = await withFillSeam(
+    { snapshot: () => NODES.filter((node) => node.identifier !== 'last-name') },
+    () => performExactFill({ alwaysRetype: true, ref: '@e3', text: 'value' }, null, NATIVE_ONLY),
+  );
+  const env = envelope(result as never);
+  assert.equal(env.code, 'NO_TEXT_INPUT_TARGET');
+  assert.match(env.error, /identity is absent in the current snapshot/);
+  assert.equal(env.meta.bindingLost, 'bind-lost');
+  assert.equal(calls.filter((c) => c.cliArgs[0] === 'fill').length, 0);
+});
+
+for (const [name, config, ref, testID] of [
+  // An empty capture is the bind snapshot's own failure: it proves nothing about the field.
+  ['an empty bind snapshot', { snapshot: () => [] }, '@e3', undefined],
+  ['a non-input element', {}, '@e5', undefined],
+  ['a testID that names another input', {}, '@e3', 'first-name'],
+] as const) {
+  test(`gh-581: ${name} refuses the fill without naming a lost binding`, async () => {
+    const { result, calls } = await withFillSeam(config, () =>
+      performExactFill(
+        { alwaysRetype: true, ref, text: 'value', ...(testID ? { testID } : {}) },
+        null,
+        NATIVE_ONLY,
+      ),
+    );
+    const env = envelope(result as never);
+    assert.equal(env.code, 'NO_TEXT_INPUT_TARGET');
+    assert.equal(env.meta.mutation, 'none');
+    assert.equal(env.meta.bindingLost, undefined);
+    assert.equal(calls.filter((c) => c.cliArgs[0] === 'fill').length, 0);
+  });
+}
 
 test('gh-581: occluded focus preserves its mutation-free refusal code', async () => {
   const { result } = await withFillSeam(
@@ -1365,6 +1465,7 @@ test('positional unnamed device_fill without the QA identity keeps its original 
     envelope(result).error,
     /ref @e1 has no robust pre-refresh identity for unique rebinding/,
   );
+  assert.equal(envelope(result).meta.bindingLost, undefined);
   assert.equal(client.reads, 0);
   assert.deepEqual(
     calls.map((call) => call.cliArgs[0]),

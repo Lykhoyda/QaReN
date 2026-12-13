@@ -2062,27 +2062,31 @@ follows the bounded observation window under
 control not reported selected unchanged still fails, naming whether the target
 was reported selected before and after.
 
-After a Fill refused with `TARGET_MOVED_BEFORE_DISPATCH`, before its one retry the walker
-re-captures until the same target (resolved
-through the same exact-identity rules as the step) holds one native frame
-across two captures, within the
-existing settle readbacks, and the retry dispatches only that target at its
-settled frame; a target that never settles, stops resolving, or is replaced by
-another resolution is not dispatched again and fails with its observed frames.
-This covers a field a keyboard-aware scroll view moves while the keyboard opens
-or focus changes, whether the iOS runner reports the move with its geometry or
-refuses the bound field at its input edge with nothing typed. The retry row keeps
-the runner's value-free geometry or refusal code and says nothing was typed,
-with the keyboard state the captures observed (`keyboard shown` or
-`keyboard hidden`); a Fill that passes on the retry says the same target held
-still at its settled frame and was filled once.
+On iOS, a Fill whose first attempt typed nothing because its bound input was lost
+fails at once with `TARGET_MOVED_BEFORE_DISPATCH` and is not sent again: not on a
+retry, not through a scroll, occlusion clearance or keyboard fallback, and not after
+interruption recovery. Lost means the runner refused the field as moved, or
+refused the bound field at its input edge with nothing typed because no single
+input matched its descriptor any more (`NO_TEXT_INPUT_TARGET`, `KEYBOARD_TARGET_STALE`,
+`STALE_REF`). A no-mutation Fill result that carries the moved code is refused the
+same way even when its class is missing. When the bind snapshot taken just before
+the send no longer holds the input, the step fails at once with
+`ACTION_CONTEXT_CHANGED` and nothing is sent. A focus, text synthesis, alert or
+timeout refusal, a failed bind snapshot, a non-input element or a test ID mismatch
+is not a lost binding and keeps its own handling. This covers a field a
+keyboard-aware scroll view moves while the keyboard opens or focus changes. The
+failure keeps the runner's value-free geometry or refusal code, says nothing was
+typed with the keyboard state QaReN observed (`keyboard shown` or `keyboard hidden`),
+and suggests letting the form settle, for example with a Wait step for the field,
+before the Fill. A concealing screen withholds the target's identity. A Fill that may
+have typed is never sent again either; it fails as before.
 A Tap refused that way is not sent again; it enters the bounded observation
 window under [occluded taps and focus](#occluded-taps-and-focus).
 When the runner instead refuses a sent Tap, or an Android type, because its
 retained target is gone or stale (`NO_TEXT_INPUT_TARGET`, `KEYBOARD_TARGET_STALE`,
 or an Android `exact-target-*` reason) and attests mutation `none`, the step
 fails as `TARGET_MOVED_BEFORE_DISPATCH` without retry or fallback; an iOS Fill
-refused that way takes the settled retry above. Apart from the
+refused that way fails the same way, as above. Apart from the
 [quoted iOS Tap keyboard-refusal handoff](#occluded-taps-and-focus), any other
 refusal after a send stays `ACTION_OUTCOME_UNCERTAIN`.
 Resolution, frame comparison and hit testing share one 300 ms deadline.

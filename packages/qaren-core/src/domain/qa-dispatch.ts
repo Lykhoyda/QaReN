@@ -8,6 +8,26 @@ export type QaDispatchRefusal =
   | 'ACTION_OUTCOME_UNCERTAIN'
   | 'TARGET_MOVED_BEFORE_DISPATCH';
 
+// How a Fill lost the input it bound before typing; value-free.
+export type BindingLost = 'moved' | 'no-input-at-edge' | 'bind-lost' | 'dispatch-context';
+
+// Interim rule: an iOS Fill that typed nothing because its bound input was lost is never sent
+// again. The moved code alone also refuses, so a result whose classification was dropped fails closed.
+export function fillRetryRefused(attempt: {
+  kind: string;
+  platform: string | undefined;
+  mutation: 'none' | 'observed' | 'possible' | undefined;
+  bindingLost: BindingLost | undefined;
+  code: string | undefined;
+}): boolean {
+  return (
+    attempt.kind === 'fill' &&
+    attempt.platform === 'ios' &&
+    attempt.mutation === 'none' &&
+    (attempt.bindingLost !== undefined || attempt.code === 'TARGET_MOVED_BEFORE_DISPATCH')
+  );
+}
+
 export const NATIVE_CODES = [
   'ACTION_CONTEXT_CHANGED',
   'KEYBOARD_TARGET_STALE',
