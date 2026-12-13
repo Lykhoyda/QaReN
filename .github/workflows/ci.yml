@@ -108,8 +108,8 @@ jobs:
       - name: using-qaren skill content unit test
         run: node --test scripts/test/using-qaren-scope.test.ts
 
-      - name: Plugin skill list unit test
-        run: node --test scripts/test/plugin-skills.test.ts
+      - name: Plugin skill list and directory bundle unit tests
+        run: node --test scripts/test/plugin-skills.test.ts scripts/test/directory-plugin.test.ts
 
       - name: Test temp folder guard unit test
         run: node --test scripts/test/test-tmp-guard.test.ts

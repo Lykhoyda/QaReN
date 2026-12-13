@@ -25,6 +25,7 @@ The package cut, literal `qaren check`, Jev seam, Phase 4 blocks, and PR run/pub
   SessionStart-only `hooks/hooks.json`, and `skills/`. `setup` (`/qaren:setup`),
   `using-qaren`, `feedback` and `discover` are written for the 2.0 CLI. Its `package.json`
   is the version source for changesets and `qaren` is the only released package.
+- `plugins/qaren-directory/`: slim skills-only Claude Plugin Directory bundle (no hooks, no scripts, `userConfig` with `sensitive: true`, `.claude-plugin/icon.png`), kept in version sync with `packages/qaren-plugin/package.json` by `scripts/sync-versions.sh` and `scripts/sync-plugin-manifest.mjs`, and pinned by `scripts/test/directory-plugin.test.ts`.
 - `packages/qaren-ios-runner/` (package `qaren-ios-runner`) and
   `packages/qaren-android-runner/` (package `qaren-android-runner`): native
   runner sources.
@@ -152,7 +153,7 @@ corepack yarn workspace qaren-core test:contract
 node scripts/test-tmp-guard.mts -- cargo test --manifest-path packages/qaren-cli/Cargo.toml --locked
 bash scripts/check-public-runner-assets.sh
 for t in scripts/test/*.test.sh; do bash "$t"; done
-node --test scripts/test/check-document-ownership.test.ts scripts/test/assert-qaren-check.test.ts scripts/test/gate-qaren-check.test.ts scripts/test/native-ios-command.test.ts scripts/test/test-tmp-guard.test.ts scripts/test/plugin-skills.test.ts
+node --test scripts/test/check-document-ownership.test.ts scripts/test/assert-qaren-check.test.ts scripts/test/gate-qaren-check.test.ts scripts/test/native-ios-command.test.ts scripts/test/test-tmp-guard.test.ts scripts/test/plugin-skills.test.ts scripts/test/directory-plugin.test.ts
 corepack yarn build:docs
 ```
 
@@ -183,7 +184,8 @@ Suite records and redacted logs live in `native-suites/<run-id>` under the [QaRe
 
 - A changeset must land in the same PR as the change it describes
   (`scripts/require-changeset.sh` watches `packages/qaren-core/src`,
-  `packages/qaren-cli/src` and `packages/qaren-plugin/{commands,skills,hooks,scripts}`).
+  `packages/qaren-cli/src`, `packages/qaren-plugin/{commands,skills,hooks,scripts}`
+  and `plugins/qaren-directory/skills`).
   The frontmatter key is `qaren`; `qaren-core` and both runners
   are ignored in `.changeset/config.json`.
 - `packages/qaren-plugin/package.json` is the version source.

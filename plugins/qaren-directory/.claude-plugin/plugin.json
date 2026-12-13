@@ -1,0 +1,42 @@
+{
+  "name": "qaren",
+  "version": "2.5.1",
+  "description": "A QA engineer for your coding agent. It tests each React Native change on a simulator and tells you PASS or FAIL, with video proof.",
+  "author": {
+    "name": "Anton Lykhoyda",
+    "url": "https://github.com/Lykhoyda"
+  },
+  "homepage": "https://github.com/Lykhoyda/QaReN",
+  "repository": "https://github.com/Lykhoyda/QaReN",
+  "license": "MIT",
+  "keywords": [
+    "react-native",
+    "expo",
+    "qa",
+    "testing",
+    "simulator",
+    "emulator"
+  ],
+  "skills": [
+    "./skills/using-qaren",
+    "./skills/setup",
+    "./skills/feedback",
+    "./skills/discover"
+  ],
+  "userConfig": {
+    "typesafe_api_key": {
+      "type": "string",
+      "title": "Typesafe API key (optional)",
+      "description": "Optional API key for natural-language phrase steps and checks in QaReN plans. Leave unset for literal-only plans.",
+      "sensitive": true,
+      "required": false
+    },
+    "github_token": {
+      "type": "string",
+      "title": "GitHub token (optional)",
+      "description": "Optional token for pull request checks, publishing results, and filing feedback issues on GitHub.",
+      "sensitive": true,
+      "required": false
+    }
+  }
+}

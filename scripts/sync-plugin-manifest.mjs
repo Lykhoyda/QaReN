@@ -20,12 +20,12 @@ if (typeof newVersion !== 'string' || !/^\d+\.\d+\.\d+/.test(newVersion)) {
 }
 
 let oldVersion = null;
-for (const rel of [
-  '.claude-plugin/plugin.json',
-  '.cursor-plugin/plugin.json',
-  '.codex-plugin/plugin.json',
+for (const path of [
+  join(PLUGIN_ROOT, '.claude-plugin/plugin.json'),
+  join(PLUGIN_ROOT, '.cursor-plugin/plugin.json'),
+  join(PLUGIN_ROOT, '.codex-plugin/plugin.json'),
+  join(REPO_ROOT, 'plugins/qaren-directory/.claude-plugin/plugin.json'),
 ]) {
-  const path = join(PLUGIN_ROOT, rel);
   const manifest = JSON.parse(readFileSync(path, 'utf-8'));
   oldVersion ??= manifest.version;
   manifest.version = newVersion;
