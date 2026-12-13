@@ -80,6 +80,9 @@ pub enum FailureCode {
     PressNotRegistered,
     BlockStartMissing,
     DevRedbox,
+    RequestFaultCountUnknown,
+    RequestFaultLapsed,
+    RequestFaultFetchUnknown,
     JevUnreachable,
     JevAuthFailed,
     JevRequestInvalid,
@@ -100,6 +103,13 @@ pub const DOUBLE_TAP_ANDROID_NEXT: &str =
 // A drawing in the saved login block that no later step of that block proved.
 pub const LOGIN_DRAW_NOT_PROVEN_NEXT: &str =
     "Screenshots are withheld in this run, and the drawing is in the saved login block, so only a later step of that block can prove it. The reason gives that block's own line numbers: the line that refused, then the drawing's line when a later step refused. Follow the drawing in the login block with a step that only works once it is drawn, such as Tap \"Continue\", then re-run.";
+// A request fault walk stop because React Native's fetch got a call whose URL, method or abort signal is not
+// plain data: the part of the core's reason that names it, and its advice. The code is shared with an unknown
+// fetch wrapper, whose advice stays as it is.
+pub const REQUEST_FAULT_OPTIONS_REASON: &str =
+    "through a getter or another field that is not plain data";
+pub const REQUEST_FAULT_OPTIONS_NEXT: &str =
+    "a request that a request fault rule matched, or may have matched, gave React Native's fetch its URL, method or abort signal as a field that is not plain data, such as a getter, went out without its fault and may have taken effect (a save may have been stored); check the app's data for such a change before you re-run, then give that request its URL, method and signal as plain values in the development build, send it with XMLHttpRequest, or remove the step; QaReN cannot read such a field without running the app's code and stops rather than shape the request by a guess";
 // An iOS Double tap aimed at an app alert's button: the core's fixed reply, matched exactly, and its advice.
 pub const DOUBLE_TAP_APP_ALERT_REFUSAL: &str =
     "an app alert's buttons take a single press; nothing was sent.";
@@ -148,6 +158,9 @@ impl FailureCode {
                 | FailureCode::CoreRefused
                 | FailureCode::BlockStartMissing
                 | FailureCode::DevRedbox
+                | FailureCode::RequestFaultCountUnknown
+                | FailureCode::RequestFaultLapsed
+                | FailureCode::RequestFaultFetchUnknown
                 | FailureCode::JevUnreachable
                 | FailureCode::JevAuthFailed
                 | FailureCode::JevRequestInvalid
@@ -919,6 +932,16 @@ impl Failure {
             "KEYBOARD_ENTER_UNAVAILABLE" | "KEYBOARD_PLATFORM_UNSUPPORTED" => {
                 "Tap the app's own submit control."
             }
+            "REQUEST_FAULT_PLATFORM_UNSUPPORTED" =>
+                "run the plan on an iOS simulator, or remove its request fault steps",
+            "REQUEST_FAULT_UNAVAILABLE" =>
+                "run the plan against a development build with Metro (not --installed-app), or remove its request fault steps; if a development build refused, re-run once and report the code with the run id if it repeats",
+            "REQUEST_FAULT_COUNT_UNKNOWN" =>
+                "re-run the plan and keep the app from reloading during the walk (saving its source or reloading Metro restarts its JavaScript) and its debugger connection open until the walk ends; QaReN stops rather than guess how many requests a next request fault rule shaped",
+            "REQUEST_FAULT_FETCH_UNKNOWN" =>
+                "a request that a request fault rule matched, or may have matched, went through the app's own fetch wrapper (such as a mock or monitoring layer in place of the global fetch) without its fault and may have taken effect (a save may have been stored); check the app's data for such a change before you re-run, then turn that wrapper off in the development build, send the request with XMLHttpRequest, or remove the step; QaReN cannot tell which fetch the wrapper forwards to and stops rather than shape the request by a guess",
+            "REQUEST_FAULT_LAPSED" =>
+                "QaReN could not renew its request fault rules for over 8 seconds, so any request the app made then went out without its fault and may have taken effect (a save may have been stored); check the app's data for such a change before you re-run, then re-run with the app in the foreground, Metro running and its debugger connection steady until the walk ends",
             "DEV_MENU_HIDE_UNVERIFIED_READ_FAILED" | "DEV_MENU_HIDE_UNVERIFIED_EVALUATE_TIMEOUT" =>
                 "re-run once without --fresh-install or --restart-device; if build work is active, wait for it to finish first",
             "DEV_MENU_HIDE_UNVERIFIED_NOT_HIDDEN" | "DEV_MENU_HIDE_UNVERIFIED_EVALUATE_FAILED" =>
@@ -1036,6 +1059,9 @@ impl Failure {
         // The core's LOGIN_DRAW_NOT_PROVEN prefix: the drawing is in the saved login block.
         if code == "DRAW_NOT_PROVEN" && message.starts_with("in the saved login block, line ") {
             return LOGIN_DRAW_NOT_PROVEN_NEXT;
+        }
+        if code == "REQUEST_FAULT_FETCH_UNKNOWN" && message.contains(REQUEST_FAULT_OPTIONS_REASON) {
+            return REQUEST_FAULT_OPTIONS_NEXT;
         }
         if code == "DOUBLE_TAP_UNSUPPORTED" && message == DOUBLE_TAP_ANDROID_REFUSAL {
             return DOUBLE_TAP_ANDROID_NEXT;
@@ -1573,5 +1599,60 @@ mod runner_rung_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod request_fault_next_action_tests {
+    use super::*;
+
+    #[test]
+    fn a_lost_request_fault_count_names_its_own_next_action() {
+        let code = "REQUEST_FAULT_COUNT_UNKNOWN";
+        let next = Failure::core_refusal_next_action(code);
+        assert_ne!(next, Failure::core_refusal_next_action("UNLISTED_CODE"));
+        assert_ne!(next, Failure::core_refusal_next_action("REQUEST_FAULT_UNAVAILABLE"));
+        assert_eq!(Failure::core_refusal_next_action_for(code, "any detail"), next);
+        assert!(next.contains("reloading"));
+    }
+
+    #[test]
+    fn lapsed_request_fault_rules_name_their_own_next_action() {
+        let code = "REQUEST_FAULT_LAPSED";
+        let next = Failure::core_refusal_next_action(code);
+        assert_ne!(next, Failure::core_refusal_next_action("UNLISTED_CODE"));
+        assert_ne!(next, Failure::core_refusal_next_action("REQUEST_FAULT_COUNT_UNKNOWN"));
+        assert_eq!(Failure::core_refusal_next_action_for(code, "any detail"), next);
+        assert!(next.contains("8 seconds"));
+    }
+
+    #[test]
+    fn a_request_through_an_unknown_fetch_wrapper_names_its_own_next_action() {
+        let code = "REQUEST_FAULT_FETCH_UNKNOWN";
+        let next = Failure::core_refusal_next_action(code);
+        assert_ne!(next, Failure::core_refusal_next_action("UNLISTED_CODE"));
+        assert_ne!(next, Failure::core_refusal_next_action("REQUEST_FAULT_LAPSED"));
+        assert_eq!(Failure::core_refusal_next_action_for(code, "any detail"), next);
+        assert!(next.contains("wrapper"));
+    }
+
+    #[test]
+    fn a_request_with_options_that_are_not_plain_data_names_its_own_next_action() {
+        let code = "REQUEST_FAULT_FETCH_UNKNOWN";
+        let wrapper = Failure::core_refusal_next_action(code);
+        let reason = format!(
+            "a request that the rule at line 4 matched, or may have matched, gave React Native's fetch its URL, method or abort signal {REQUEST_FAULT_OPTIONS_REASON}; QaReN cannot read it"
+        );
+        let next = Failure::core_refusal_next_action_for(code, &reason);
+        assert_eq!(next, REQUEST_FAULT_OPTIONS_NEXT);
+        assert_ne!(next, wrapper);
+        assert!(next.contains("plain values"));
+        assert_eq!(
+            Failure::core_refusal_next_action_for(
+                code,
+                "went through a fetch function QaReN cannot identify"
+            ),
+            wrapper
+        );
     }
 }

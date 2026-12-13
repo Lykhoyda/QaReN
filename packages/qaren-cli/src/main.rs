@@ -706,6 +706,13 @@ fn main_inner(args: Vec<String>) -> ExitCode {
     if let Some(line) = check_play_protect_summary(&receipt) {
         eprintln!("{line}");
     }
+    if let Some(faults) = receipt
+        .ledger
+        .as_ref()
+        .and_then(|summary| summary.request_faults.as_ref())
+    {
+        eprintln!("request faults: {}", faults.summary_line());
+    }
     if let Some(report) = receipt.artifacts.get("report") {
         eprintln!("report: {}", report.display());
     }

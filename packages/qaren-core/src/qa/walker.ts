@@ -353,6 +353,11 @@ import {
   screenshotName,
 } from './ledger.js';
 import type { InterruptionReceipt } from './ledger.js';
+import {
+  RequestFaultUnavailable,
+  ruleSummary,
+  type RequestFaultSession,
+} from './request-faults.js';
 
 export interface ActResult {
   settle?: Pick<TimingEvent, 'method' | 'ms' | 'probes'>;
@@ -405,6 +410,8 @@ const RUNNER_EDGE_STALE =
   'RUNNER_COMMANDS_STALE: the active Android runner cannot check that the app is in front at its input; re-run, and if it repeats, update or reinstall the plugin.';
 
 export interface WalkerDeps {
+  // Absent where the run has no debugger connection to the app's JavaScript.
+  requestFaults?: Pick<RequestFaultSession, 'arm'> & Partial<Pick<RequestFaultSession, 'check'>>;
   hitProbe?(
     ref: string,
     context: QaDispatchContext,
@@ -5405,6 +5412,16 @@ async function walkBlockScoped(
       const outcome = drawNotProven();
       if (outcome) return outcome;
     }
+    // Request faults that stopped (a count the app lost, rules that lapsed in it, or a matched request through a
+    // fetch wrapper whose delegate is unknown or with options React Native's fetch would read again) stop the walk
+    // before its next step.
+    try {
+      deps.requestFaults?.check?.();
+    } catch (error) {
+      if (!(error instanceof RequestFaultUnavailable)) throw error;
+      const refusal = { code: error.code, message: error.message };
+      return { ...failed(item, 1, refusal.message, latest, undefined), refusal };
+    }
     itemObservationStart = sequence.observation;
     activeItem = item;
     if (!opts.frontOperation) {
@@ -5550,6 +5567,23 @@ async function walkBlockScoped(
           };
         }
         if (outcome) return outcome;
+        continue items;
+      }
+      if (item.kind === 'request-fault') {
+        assertActive();
+        try {
+          if (!deps.requestFaults)
+            throw new RequestFaultUnavailable(
+              'request fault steps need the debugger connection of a development build',
+            );
+          await deps.requestFaults.arm(`${block.slug}:${item.line}`, item.line, item.fault);
+        } catch (error) {
+          if (!(error instanceof RequestFaultUnavailable)) throw error;
+          const refusal = { code: error.code, message: error.message };
+          return { ...failed(item, 1, refusal.message, latest, undefined), refusal };
+        }
+        const { matched: _matched, ...rule } = ruleSummary(item.line, item.fault, 0);
+        emit({ ...base(item, 1), outcome: 'pass', requestFault: rule });
         continue items;
       }
       if (item.kind === 'fill' && !typed.includes(fillText(item))) typed.push(fillText(item));
