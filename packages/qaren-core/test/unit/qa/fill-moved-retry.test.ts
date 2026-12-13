@@ -44,13 +44,14 @@ function form(
 
 // Fill fixtures that act on the real dispatch context:
 // edge: the Android runner refused at its input edge after the send;
-// native: the iOS runner answered the send with this code and mutation, as qaren-ios-runner-client.ts does;
+// native: the iOS client authorized the send and the runner answered with this code and mutation,
+// as qaren-ios-runner-client.ts does;
 // lose: the handler or wrapper lost the bound input before any send;
 // invalidate: an unrelated pre-send invalidation.
 type Fixture =
   | ActResult
   | { edge: 'none' | 'possible' }
-  | { native: string; nativeMutation: 'none' | 'possible' }
+  | { native: string; nativeMutation: 'none' | 'possible'; error?: string }
   | { lose: 'bind-lost' | 'no-input-at-edge' }
   | { invalidate: true };
 
@@ -60,8 +61,9 @@ function fake(screens: Screen[], fills: Fixture[], platform: WalkerDeps['platfor
   const shots: string[] = [];
   const queue = [...screens];
   let clock = 0;
-  // Sends authorized through the dispatch context; a returned ActResult fixture authorizes none.
-  let sends = 0;
+  // Native codes of the sends authorized through the dispatch context, in order; a returned
+  // ActResult fixture authorizes none.
+  const sent: string[] = [];
   const deps: WalkerDeps = {
     platform,
     async captureScreen() {
@@ -79,7 +81,7 @@ function fake(screens: Screen[], fills: Fixture[], platform: WalkerDeps['platfor
       if ('invalidate' in next) return context.invalidate();
       if (!('edge' in next) && !('native' in next)) return next;
       context.authorize();
-      sends += 1;
+      sent.push('edge' in next ? 'STALE_REF' : next.native);
       if ('edge' in next)
         return context.diagnoseRefusal(
           () => ({ stage: 'dispatch', mutating: true, nativeCode: 'STALE_REF' }),
@@ -95,7 +97,12 @@ function fake(screens: Screen[], fills: Fixture[], platform: WalkerDeps['platfor
         }),
         () => checkQaNativeOutcome(context, next.native, undefined, undefined, next.nativeMutation),
       );
-      return { ok: false, proven: false, mutation: next.nativeMutation, error: next.native };
+      return {
+        ok: false,
+        proven: false,
+        mutation: next.nativeMutation,
+        error: next.error ?? next.native,
+      };
     },
     async scroll() {
       calls.push('scroll');
@@ -123,8 +130,9 @@ function fake(screens: Screen[], fills: Fixture[], platform: WalkerDeps['platfor
     calls,
     notes,
     shots,
+    sent,
     get sends() {
-      return sends;
+      return sent.length;
     },
   };
 }
@@ -279,6 +287,19 @@ for (const code of ['NO_TEXT_INPUT_TARGET', 'KEYBOARD_TARGET_STALE', 'STALE_REF'
   });
 }
 
+test('an iOS runner input-edge refusal whose field keeps moving is refused without settle reads', async () => {
+  const f = fake(
+    [form(400), form(380), form(360), form(340), form(320), form(300)],
+    [{ native: 'STALE_REF', nativeMutation: 'none' }],
+  );
+  const outcome = await walkBlock(fill, f.deps);
+  refusedOnce(f, outcome);
+  assert.deepEqual(f.sent, ['STALE_REF']);
+  // The refusal ends the step on the send itself: no capture follows it to watch the field settle.
+  assert.deepEqual(f.calls, ['capture', 'fill @field']);
+  assert.doesNotMatch(seen(outcome), /did not settle/);
+});
+
 test('an iOS runner refusal that may have typed stays uncertain and is not retried', async () => {
   const f = fake(
     [form(400), form(300)],
@@ -315,6 +336,8 @@ test('an unrelated pre-send invalidation of an iOS Fill is not reported as moved
   const outcome = await walkBlock(fill, f.deps);
   assert.equal(outcome.block.outcome, 'fail');
   assert.equal(f.sends, 0);
+  assert.equal(fills(f), 1);
+  assert.match(seen(outcome), /^ACTION_CONTEXT_CHANGED; /);
   assert.doesNotMatch(seen(outcome), /TARGET_MOVED_BEFORE_DISPATCH/);
   assert.deepEqual(origins(f), []);
 });
@@ -324,6 +347,8 @@ test('an Android Fill that lost its binding before any send keeps its own refusa
   const outcome = await walkBlock(fill, f.deps);
   assert.equal(outcome.block.outcome, 'fail');
   assert.equal(f.sends, 0);
+  assert.equal(fills(f), 1);
+  assert.match(seen(outcome), /^ACTION_CONTEXT_CHANGED; /);
   assert.doesNotMatch(seen(outcome), /TARGET_MOVED_BEFORE_DISPATCH/);
   assert.deepEqual(origins(f), []);
 });
@@ -377,7 +402,9 @@ test('an iOS Tap refused as moved keeps its own path', async () => {
   };
   const outcome = await walkBlock(parsePlan('1. Tap "street"\n').blocks![0], f.deps);
   assert.equal(outcome.block.outcome, 'fail');
-  assert.ok(presses >= 1);
+  // A refused Tap enters the observation window and is never sent again.
+  assert.equal(presses, 1);
+  assert.match(seen(outcome), /^ACTION_OUTCOME_UNCERTAIN: .*The original action was never sent/);
   assert.doesNotMatch(seen(outcome), /QaReN does not send a moved Fill again/);
   assert.deepEqual(origins(f), []);
 });
@@ -441,23 +468,29 @@ test('a Fill refused as moved after a clearance scroll in the same step is not s
   assert.equal(f.sends, 1);
 });
 
-const OCCLUDED: ActResult = {
-  ok: false,
-  proven: false,
-  mutation: 'none',
-  error: 'FOCUS_TARGET_OCCLUDED: the focus or tap point is covered by another element',
-};
-
 test('a Fill refused as moved after an occlusion clearance in the same step is not sent again', async () => {
-  // The occluded attempt sends nothing; the clearance's Fill is the one native send, and nothing follows it.
   const f = fake(
     [scrollForm(700), scrollForm(500), scrollForm(500), scrollForm(500), scrollForm(500)],
-    [OCCLUDED, { native: 'NO_TEXT_INPUT_TARGET', nativeMutation: 'none' }],
+    [
+      {
+        native: 'FOCUS_TARGET_OCCLUDED',
+        nativeMutation: 'none',
+        error: 'FOCUS_TARGET_OCCLUDED: the focus or tap point is covered by another element',
+      },
+      { native: 'NO_TEXT_INPUT_TARGET', nativeMutation: 'none' },
+    ],
   );
   const outcome = await walkBlock(fill, f.deps);
   assert.equal(outcome.block.outcome, 'fail');
-  assert.equal(fills(f), 2, f.calls.join(','));
-  assert.equal(f.sends, 1);
+  // The occluded send, the clearance, one type request after it, and nothing after the moved refusal.
+  assert.deepEqual(f.sent, ['FOCUS_TARGET_OCCLUDED', 'NO_TEXT_INPUT_TARGET']);
+  const firstFill = f.calls.indexOf('fill @field');
+  const lastFill = f.calls.lastIndexOf('fill @field');
+  assert.ok(
+    f.calls.slice(firstFill + 1, lastFill).includes('scroll'),
+    `a clearance scroll between the two sends: ${f.calls.join(',')}`,
+  );
+  assert.equal(fills(f), 2);
   assert.match(seen(outcome), /^TARGET_MOVED_BEFORE_DISPATCH: /);
   assert.match(seen(outcome), REFUSED);
   assert.equal(outcome.failure?.suggestion, SETTLE);

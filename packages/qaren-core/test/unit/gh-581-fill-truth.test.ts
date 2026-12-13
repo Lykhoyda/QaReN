@@ -694,11 +694,13 @@ test('gh-581: under a QA context a named input gone from the bind snapshot loses
   );
 });
 
-for (const [name, config, ref, testID] of [
+// qaRefusal: under a QA context a failed bind snapshot invalidates the context, while a non-input
+// element or a testID mismatch returns its own refusal.
+for (const [name, config, ref, testID, qaRefusal] of [
   // An empty capture is the bind snapshot's own failure: it proves nothing about the field.
-  ['an empty bind snapshot', { snapshot: () => [] }, '@e3', undefined],
-  ['a non-input element', {}, '@e5', undefined],
-  ['a testID that names another input', {}, '@e3', 'first-name'],
+  ['an empty bind snapshot', { snapshot: () => [] }, '@e3', undefined, 'ACTION_CONTEXT_CHANGED'],
+  ['a non-input element', {}, '@e5', undefined, 'NO_TEXT_INPUT_TARGET'],
+  ['a testID that names another input', {}, '@e3', 'first-name', 'NO_TEXT_INPUT_TARGET'],
 ] as const) {
   test(`gh-581: ${name} refuses the fill without naming a lost binding`, async () => {
     const { result, calls } = await withFillSeam(config, () =>
@@ -715,9 +717,9 @@ for (const [name, config, ref, testID] of [
     assert.equal(calls.filter((c) => c.cliArgs[0] === 'fill').length, 0);
   });
 
-  test(`gh-581: under a QA context ${name} loses no binding`, async () => {
+  test(`gh-581: under a QA context ${name} keeps its own refusal and loses no binding`, async () => {
     const context = new QaDispatchContext(10, () => 1);
-    await withFillSeam(config, async () => {
+    const { result, calls } = await withFillSeam(config, async () => {
       try {
         return await performExactFill(
           {
@@ -734,8 +736,19 @@ for (const [name, config, ref, testID] of [
         return error;
       }
     });
+    if (qaRefusal === 'ACTION_CONTEXT_CHANGED') {
+      assert.equal((result as Error).message, 'ACTION_CONTEXT_CHANGED');
+      assert.equal(context.refusal?.code, 'ACTION_CONTEXT_CHANGED');
+    } else {
+      const env = envelope(result as never);
+      assert.equal(env.code, qaRefusal);
+      assert.equal(env.meta.mutation, 'none');
+      assert.equal(env.meta.bindingLost, undefined);
+      assert.doesNotThrow(() => context.assertComplete());
+    }
     assert.equal(context.bindingLostBeforeSend, undefined);
     assert.equal(context.authorizations, 0);
+    assert.equal(calls.filter((c) => c.cliArgs[0] === 'fill').length, 0);
   });
 }
 
@@ -1583,6 +1596,7 @@ for (const [name, platform, useContext, useClient] of [
     });
     if (context) {
       assert.equal(observed.result, 'ACTION_CONTEXT_CHANGED');
+      assert.equal(context.bindingLostBeforeSend, undefined);
       assert.equal(context.authorizations, 0);
     } else assert.match(envelope(observed.result as never).error, /no robust pre-refresh identity/);
     assert.equal(client.reads, 0);
