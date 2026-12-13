@@ -6,7 +6,9 @@ This directory bundle ships skills only: no command hooks and no bundled scripts
 
 ## Install
 
-Install the plugin from the Claude Plugin Directory, or install from the GitHub marketplace in Claude Code:
+Install this skills-only bundle from the Claude Plugin Directory.
+
+If you prefer the full GitHub marketplace plugin instead (which includes the SessionStart check hook and bundled CLI installer), install it in Claude Code with:
 
 ```sh
 /plugin install qaren --marketplace Lykhoyda/QaReN

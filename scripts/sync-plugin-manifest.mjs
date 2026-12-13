@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Post-`changeset version` hook: mirror the packages/qaren-plugin/package.json
-// version into the three host manifests, the two marketplaces and the CLI crate.
+// version into the three host manifests, the Claude Plugin Directory manifest,
+// the two marketplaces and the CLI crate.
 // Run via `yarn version-packages`.
 
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -61,5 +62,5 @@ writeFileSync(
 );
 
 console.log(
-  `sync-plugin-manifest: ${oldVersion} → ${newVersion} (host manifests + marketplaces + qaren-cli crate)`,
+  `sync-plugin-manifest: ${oldVersion} → ${newVersion} (host manifests + directory manifest + marketplaces + qaren-cli crate)`,
 );

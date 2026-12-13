@@ -180,7 +180,25 @@ test('directory plugin text files contain no parent-path traversal, dynamic redi
   const readmeWithoutCodeBlocks = readme.replace(/```[\s\S]*?```/g, ' ');
   const wordCount = readmeWithoutCodeBlocks.trim().split(/\s+/).filter(Boolean).length;
   assert.ok(wordCount >= 40, `README.md must have at least 40 non-code words (got ${wordCount})`);
+  assert.match(readme, /full GitHub marketplace plugin/i);
   assert.match(readme, /\/plugin install qaren --marketplace Lykhoyda\/QaReN/);
+
+  const fixedWriteGuards: Array<{ skill: string; fixedPath: string }> = [
+    { skill: 'using-qaren', fixedPath: '.qaren/draft-plan.md' },
+    { skill: 'discover', fixedPath: '.qaren/discover-tour.md' },
+    { skill: 'feedback', fixedPath: '.qaren/feedback-draft.md' },
+    { skill: 'setup', fixedPath: '.qaren/plans/smoke.md' },
+    { skill: 'setup', fixedPath: '.qaren/plans/sign-in.md' },
+  ];
+  for (const { skill, fixedPath } of fixedWriteGuards) {
+    const body = readFileSync(join(pluginRoot, 'skills', skill, 'SKILL.md'), 'utf8');
+    const escapedPath = fixedPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    assert.match(
+      body,
+      new RegExp(`for p in [^;]*${escapedPath}[^;]*; do if \\[ -L "\\$p" \\]`),
+      `${skill}/SKILL.md must symlink-check ${fixedPath} before writing`,
+    );
+  }
 
   const pluginLicense = readFileSync(join(pluginRoot, 'LICENSE'), 'utf8');
   const rootLicense = readFileSync(join(repoRoot, 'LICENSE'), 'utf8');

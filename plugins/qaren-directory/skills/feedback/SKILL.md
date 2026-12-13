@@ -43,6 +43,12 @@ Never include, unless the user explicitly asks for it:
 
 ## 3. Show the draft
 
+Before writing, updating or removing `.qaren/feedback-draft.md`, run this real-file check from the app's root. `.qaren` must be `directory` or `missing` and `.qaren/feedback-draft.md` must be `regular file` or `missing`. If either is a symbolic link or any other kind of file, stop without writing or removing it and tell the user which path it is; never look up or print where a link leads:
+
+```sh
+for p in .qaren .qaren/feedback-draft.md; do if [ -L "$p" ]; then echo "$p: symbolic link"; break; elif [ -d "$p" ]; then echo "$p: directory"; elif [ -f "$p" ]; then echo "$p: regular file"; elif [ -e "$p" ]; then echo "$p: other"; else echo "$p: missing"; fi; done
+```
+
 Write the body to the fixed file `.qaren/feedback-draft.md`, then show the title and the whole file to the user. The body holds a short summary, the steps to reproduce, the expected and actual behaviour, the environment from step 1 and the run fields from step 2.
 
 ## 4. File it after an explicit yes
@@ -53,8 +59,8 @@ Only after the user confirms the exact draft:
 gh issue create --repo Lykhoyda/QaReN --title "<title>" --body-file .qaren/feedback-draft.md
 ```
 
-If the user asks for changes, update `.qaren/feedback-draft.md` and show it again before filing. If the user declines, remove `.qaren/feedback-draft.md` and stop.
+If the user asks for changes, update `.qaren/feedback-draft.md` after confirming it is still a regular file and show it again before filing. If the user declines, confirm `.qaren/feedback-draft.md` is a regular file, remove it (`rm -f .qaren/feedback-draft.md`) and stop.
 
 ## 5. Report the issue URL
 
-Print the URL `gh` returns and remove `.qaren/feedback-draft.md`. If `gh` is unavailable or fails without a configured `github_token` plugin option, leave the draft shown in your reply and link the user to `https://github.com/Lykhoyda/QaReN/issues/new` to submit it manually.
+Print the URL `gh` returns, confirm `.qaren/feedback-draft.md` is a regular file and remove it (`rm -f .qaren/feedback-draft.md`). If `gh` is unavailable or fails without a configured `github_token` plugin option, leave the draft shown in your reply and link the user to `https://github.com/Lykhoyda/QaReN/issues/new` to submit it manually.
