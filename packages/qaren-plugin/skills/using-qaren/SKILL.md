@@ -1,6 +1,6 @@
 ---
 name: using-qaren
-description: "Route QaReN requests: QA a feature, branch or PR; draft or run an exact plan once; interpret a qaren receipt, diagnose a refusal, or write a QA coverage report."
+description: "Entry point for QaReN: QA a React Native app on the simulator with the qaren CLI. Use when the user wants to test a feature, write a QA plan, check the working tree or QA a pull request. Also use to run an exact plan once, interpret a receipt, diagnose a refusal or write a QA coverage report."
 ---
 
 # Using QaReN

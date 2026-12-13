@@ -48,7 +48,7 @@ test('saved plan selection retains requested scope and drafts missing journeys o
 });
 
 test('Scope source search reaches the Test App selector without reading saved actions', (t) => {
-  // The staged QA privacy guard found this selector through both source and saved-action content.
+  // A selector shared by source and saved actions must match only the source line.
   const root = mkdtempSync(join(tmpdir(), 'qaren-scope-search-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const selector = 'tab-tasks';
