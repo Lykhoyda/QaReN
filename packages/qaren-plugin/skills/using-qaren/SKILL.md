@@ -1,6 +1,6 @@
 ---
 name: using-qaren
-description: "Entry point for QaReN: QA a React Native app on the simulator with the qaren CLI. Use when the user wants to test a feature, write a QA plan, check the working tree or QA a pull request."
+description: "Route QaReN requests: QA a feature, branch or PR; draft or run an exact plan once; interpret a qaren receipt, diagnose a refusal, or write a QA coverage report."
 ---
 
 # Using QaReN
@@ -9,23 +9,24 @@ QaReN walks a Markdown QA plan on the iOS simulator, or with `--platform android
 
 | The user wants to | Do |
 |---|---|
-| set up or use QaReN for the first time, or `qaren` is not found, or `.qaren/config.yaml` is missing | follow [Setup](../setup/SKILL.md) (`/qaren:setup`), except for the Discover and plan-only routes below |
-| test a feature or change in the working tree, or QA a pull request | start with Scope below, then Plan, run, Triage and Report |
+| interpret a receipt, diagnose a refusal, suggest a correction or report existing results | start at [Triage](../triage/SKILL.md), then [Report](../report/SKILL.md); no Setup or dispatch for receipt-only work |
+| test a feature, working-tree change, branch or PR | start with Scope below, then Plan, run, Triage and Report |
 | write a plan only | start with Scope and stop after Plan; a plan request is not permission to run it |
-| run a selected plan, smoke check or exact rerun | start with Scope and use Plan's run gate without adding cases, steps or checks |
+| run a selected plan once, smoke check or exact rerun | start with Scope, use Plan's run gate without adding cases, steps or checks, then Triage and Report after the one requested attempt |
+| set up or use QaReN for the first time, or `qaren` is not found, or `.qaren/config.yaml` is missing | follow [Setup](../setup/SKILL.md) (`/qaren:setup`) when the selected route calls for it |
 | follow a run | apply the Setup route above if needed, then `qaren watch --latest` |
 | see saved blocks | apply the Setup route above if needed, then `qaren actions list` |
 | map the app for QA, or create or update the QA profile or a playbook | follow [Discover](../discover/SKILL.md) (`/qaren:discover`), never Setup first: when the app is not set up or `qaren` is not found, Discover asks before it starts Setup or installs the CLI |
 
 ## Run the QA stages in this session
 
-Start QA requests with Scope even when Setup is needed. Load each linked skill and use its full instructions, not just its name or description. When the host exposes skill invocation, invoke the QaReN skill by name (for example `qaren:scope` in Claude Code), not a similarly named skill from elsewhere. Otherwise read the linked file from this plugin. Keep the handoffs in the current session and continue without a user prompt between stages unless a prerequisite or permission is missing.
+Load the first skill for the selected route before acting. Invoke the shipped skill by name where supported (`qaren:scope`, `qaren:plan`, `qaren:triage`, `qaren:report` in Claude Code). Otherwise read its linked file from this plugin. An exact command, capture instructions, or a request for a short answer does not replace these handoffs. Continue without a user prompt between stages unless a prerequisite or permission is missing.
 
-1. [Scope](../scope/SKILL.md). Pass the app root, feature/diff/PR target, kind of request and allowed effects. On a QA path, load Scope and follow its trust check before any content diff, `.qaren` listing, narration or plan selection. The target for a PR comes from Scope, not a bare diff of this checkout. Carry its charter or the explicitly bounded request forward.
-2. [Plan](../plan/SKILL.md). After Scope, apply the Setup route above before planning a requested run. Follow Setup's own prerequisites and approval steps; it does not widen the requested QA cases or lift a write restriction. Carry Scope's trusted facts and limits into Plan. For a plan-only request, skip Setup and return the actual plan paths and manual or unmet items without a QA walk. Otherwise launch only final plans that pass Plan's pre-run gate.
-3. Run under the CLI. From the app root use `qaren check --plan-file <plan-path> --json` for the working tree, or `qaren pr <number> --plan-file <plan-path> --json` for the named pull request. Use the resolved binary and applicable options below. Keep the actual plan, exit status, receipt and evidence references for every attempt. The CLI executes and judges the run.
-4. [Triage](../triage/SKILL.md). Pass the plan, scope, receipts and their evidence. Continue straight to Report after a pass; for each non-pass, keep the attributed cause and next step or the explicit unresolved stop.
-5. [Report](../report/SKILL.md). Deliver one QA report with the charter or plan-only scope, all receipts and the coverage limits. Do not publish from this flow. `qaren publish <run-id>` remains a separate opt-in action: only when the user asks and confirms the specific pull request, plan and recording may be posted there.
+1. [Scope](../scope/SKILL.md). Start new QA and plan requests here even when Setup is needed. Pass the app root, target, request kind and allowed effects. Complete Scope's trust check before any content diff, source search, `.qaren` listing, narration or plan selection. Carry the saved charter path or exact bounded request and the trusted constraints forward.
+2. [Plan](../plan/SKILL.md). For a requested run, handle Setup after Scope when needed; it does not widen testing or lift write limits. Carry Scope's handoff into Plan. For plan-only requests, skip Setup and return the plan paths and unmet/manual items without a walk. Otherwise require Plan's case mapping or exact-plan handoff and its gate on the actual plan before dispatch.
+3. Run under the CLI. From the app root use `qaren check --plan-file <plan-path> --json` for the working tree, or `qaren pr <number> --plan-file <plan-path> --json` for the named pull request. Use the resolved binary and applicable options below. Keep the actual plan, observed exit, JSON receipt and evidence references for every attempt. The CLI executes and judges the run.
+4. [Triage](../triage/SKILL.md). Load it after every attempt, including an exact-plan refusal, to bind the receipt to the actual plan and evidence. Keep the attributed cause and next step or explicit unresolved stop for each non-pass. A supplied receipt starts here without any new run.
+5. [Report](../report/SKILL.md). Load it before returning results. Deliver one report joined to the charter or plan-only scope, plans, all receipts and evidence. Do not publish from this flow. `qaren publish <run-id>` remains a separate opt-in action: only when the user asks and confirms the specific pull request, plan and recording may be posted there.
 
 ## Run options
 

@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
-import { readFileSync, statSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 
 const entry = new URL('../../packages/qaren-plugin/skills/using-qaren/SKILL.md', import.meta.url);
 const plan = new URL('../plan/SKILL.md', entry);
+const scope = new URL('../scope/SKILL.md', entry);
 
 test('the staged QA entry links to each shipped stage skill', () => {
   const router = readFileSync(entry, 'utf8');
@@ -41,4 +45,43 @@ test('saved plan selection retains requested scope and drafts missing journeys o
   );
   assert.match(selection, /compare[^.]*steps[^.]*coverage/i);
   assert.match(selection, /missing journeys[^.]*temporary[^.]*outside `\.qaren\/plans\/`/i);
+});
+
+test('Scope source search reaches the Test App selector without reading saved actions', (t) => {
+  // The staged QA privacy guard found this selector through both source and saved-action content.
+  const root = mkdtempSync(join(tmpdir(), 'qaren-scope-search-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const selector = 'tab-tasks';
+  const app = join(root, 'test-app');
+  const source = 'src/navigation.tsx';
+  const files = {
+    [`test-app/${source}`]: `export const TasksTab = () => <Tab testID="${selector}" />;\n`,
+    'test-app/.qaren/actions/open-tasks.yaml': `steps:\n  - tap: ${selector}\n`,
+    'test-app/features/.qaren/actions/open-tasks.yaml': `steps:\n  - tap: ${selector}\n`,
+    'other-app/src/navigation.tsx': `export const TasksTab = () => <Tab testID="${selector}" />;\n`,
+  };
+  for (const [path, content] of Object.entries(files)) {
+    const file = join(root, path);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, content);
+  }
+  execFileSync('git', ['init', '--quiet'], { cwd: root });
+  execFileSync('git', ['add', '--force', '--', ...Object.keys(files)], { cwd: root });
+
+  const search = readFileSync(scope, 'utf8').match(
+    /^git grep -n -I -e '<pattern>' -- \.((?: '[^'\n]+')*)$/m,
+  );
+  assert.ok(search, 'Scope must give a runnable source-search command');
+  const pathspecs = [...search[1].matchAll(/'([^']+)'/g)].map((match) => match[1]);
+  const output = execFileSync(
+    'git',
+    ['grep', '-n', '-I', '-e', selector, '--', '.', ...pathspecs],
+    {
+      cwd: app,
+      encoding: 'utf8',
+    },
+  );
+  assert.deepEqual(output.trimEnd().split('\n'), [
+    `${source}:1:export const TasksTab = () => <Tab testID="${selector}" />;`,
+  ]);
 });
