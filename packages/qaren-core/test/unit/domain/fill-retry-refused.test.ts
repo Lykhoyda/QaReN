@@ -13,25 +13,42 @@ const CODES = [
   undefined,
 ] as const;
 
+// Written out by hand from the rule, not derived from it: every class with every code, and the
+// moved code with no class. Each is an iOS Fill whose mutation is 'none'.
+const REFUSED = [
+  'moved/TARGET_MOVED_BEFORE_DISPATCH',
+  'moved/NO_TEXT_INPUT_TARGET',
+  'moved/LIVE_HIT_UNPROVEN',
+  'moved/ACTION_OUTCOME_UNCERTAIN',
+  'moved/-',
+  'no-input-at-edge/TARGET_MOVED_BEFORE_DISPATCH',
+  'no-input-at-edge/NO_TEXT_INPUT_TARGET',
+  'no-input-at-edge/LIVE_HIT_UNPROVEN',
+  'no-input-at-edge/ACTION_OUTCOME_UNCERTAIN',
+  'no-input-at-edge/-',
+  'bind-lost/TARGET_MOVED_BEFORE_DISPATCH',
+  'bind-lost/NO_TEXT_INPUT_TARGET',
+  'bind-lost/LIVE_HIT_UNPROVEN',
+  'bind-lost/ACTION_OUTCOME_UNCERTAIN',
+  'bind-lost/-',
+  'dispatch-context/TARGET_MOVED_BEFORE_DISPATCH',
+  'dispatch-context/NO_TEXT_INPUT_TARGET',
+  'dispatch-context/LIVE_HIT_UNPROVEN',
+  'dispatch-context/ACTION_OUTCOME_UNCERTAIN',
+  'dispatch-context/-',
+  '-/TARGET_MOVED_BEFORE_DISPATCH',
+].map((tuple) => `fill/ios/none/${tuple}`);
+
 test('fillRetryRefused refuses exactly the iOS no-mutation Fill that lost its binding or was moved', () => {
-  let refused = 0;
+  const observed: string[] = [];
   for (const kind of ['fill', 'press', 'back', 'dialog', 'scroll'])
     for (const platform of ['ios', 'android', undefined])
       for (const mutation of ['none', 'observed', 'possible', undefined] as const)
         for (const bindingLost of [...LOST, undefined])
-          for (const code of CODES) {
-            const expected =
-              kind === 'fill' &&
-              platform === 'ios' &&
-              mutation === 'none' &&
-              (bindingLost !== undefined || code === 'TARGET_MOVED_BEFORE_DISPATCH');
-            if (expected) refused++;
-            assert.equal(
-              fillRetryRefused({ kind, platform, mutation, bindingLost, code }),
-              expected,
-              JSON.stringify({ kind, platform, mutation, bindingLost, code }),
-            );
-          }
-  // Four classes times five codes, plus the unclassified moved code.
-  assert.equal(refused, 4 * 5 + 1);
+          for (const code of CODES)
+            if (fillRetryRefused({ kind, platform, mutation, bindingLost, code }))
+              observed.push(
+                [kind, platform ?? '-', mutation ?? '-', bindingLost ?? '-', code ?? '-'].join('/'),
+              );
+  assert.deepEqual(observed.sort(), [...REFUSED].sort());
 });

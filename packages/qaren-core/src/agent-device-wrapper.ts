@@ -2093,7 +2093,8 @@ export async function runNative(
     } else if ((ios.command === 'type' || ios.command === 'verifyInput') && opts.exactTarget) {
       const decorated = decorateExactTargetIOS(ios, opts.exactTarget);
       if (decorated) {
-        opts.qaContext?.invalidate();
+        // The only refusal here is an exact input that no longer rebinds, so nothing was sent.
+        opts.qaContext?.loseBinding('no-input-at-edge');
         return decorated;
       }
     }

@@ -2068,18 +2068,20 @@ retry, not through a scroll, occlusion clearance or keyboard fallback, and not a
 interruption recovery. Lost means the runner refused the field as moved, or
 refused the bound field at its input edge with nothing typed because no single
 input matched its descriptor any more (`NO_TEXT_INPUT_TARGET`, `KEYBOARD_TARGET_STALE`,
-`STALE_REF`). A no-mutation Fill result that carries the moved code is refused the
-same way even when its class is missing. When the bind snapshot taken just before
-the send no longer holds the input, the step fails at once with
-`ACTION_CONTEXT_CHANGED` and nothing is sent. A focus, text synthesis, alert or
-timeout refusal, a failed bind snapshot, a non-input element or a test ID mismatch
-is not a lost binding and keeps its own handling. This covers a field a
-keyboard-aware scroll view moves while the keyboard opens or focus changes. The
-failure keeps the runner's value-free geometry or refusal code, says nothing was
-typed with the keyboard state QaReN observed (`keyboard shown` or `keyboard hidden`),
-and suggests letting the form settle, for example with a Wait step for the field,
-before the Fill. A concealing screen withholds the target's identity. A Fill that may
-have typed is never sent again either; it fails as before.
+`STALE_REF`), or, before anything was sent, the bind snapshot no longer held the
+input the step bound (by name, or an unnamed input whose complete placeholder
+pairing no longer matched), or the bound input could not be rebound in the current
+snapshot. A no-mutation Fill result that carries the moved code is refused the
+same way even when its class is missing. A focus, text synthesis, alert or
+timeout refusal, a failed bind snapshot, an incomplete or unreadable placeholder
+pairing, a non-input element or a test ID mismatch is not a lost binding and keeps
+its own handling. This covers a field a keyboard-aware scroll view moves while the
+keyboard opens or focus changes. The failure keeps the runner's value-free geometry
+or refusal code, says nothing was typed with the keyboard state QaReN observed
+(`keyboard shown` or `keyboard hidden`), takes no screenshot, and its next step
+suggests letting the form settle, for example with a Wait step for the field, before
+the Fill. A concealing screen withholds the target's identity. A Fill that may have
+typed is never sent again either; it fails as before.
 A Tap refused that way is not sent again; it enters the bounded observation
 window under [occluded taps and focus](#occluded-taps-and-focus).
 When the runner instead refuses a sent Tap, or an Android type, because its

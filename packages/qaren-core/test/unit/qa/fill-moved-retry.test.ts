@@ -6,6 +6,7 @@ import { parsePlan } from '../../../dist/qa/plan.js';
 import { join, type Screen } from '../../../dist/qa/screen.js';
 import { renderReason, segments } from '../../../dist/qa/untrusted.js';
 import { walkBlock } from '../../../dist/qa/walker.js';
+import { checkQaNativeOutcome } from '../../../dist/runners/qa-native-policy.js';
 import type { ActResult, WalkerDeps } from '../../../dist/qa/walker.js';
 
 const MOVED =
@@ -41,18 +42,26 @@ function form(
   };
 }
 
-// The runner refusing the bound field at its input edge throws through the dispatch context.
-type EdgeRefusal = { edge: 'none' | 'possible' };
+// Fill fixtures that act on the real dispatch context:
+// edge: the Android runner refused at its input edge after the send;
+// native: the iOS runner answered the send with this code and mutation, as qaren-ios-runner-client.ts does;
+// lose: the handler or wrapper lost the bound input before any send;
+// invalidate: an unrelated pre-send invalidation.
+type Fixture =
+  | ActResult
+  | { edge: 'none' | 'possible' }
+  | { native: string; nativeMutation: 'none' | 'possible' }
+  | { lose: 'bind-lost' | 'no-input-at-edge' }
+  | { invalidate: true };
 
-function fake(
-  screens: Screen[],
-  fills: (ActResult | EdgeRefusal)[],
-  platform: WalkerDeps['platform'] = 'ios',
-) {
+function fake(screens: Screen[], fills: Fixture[], platform: WalkerDeps['platform'] = 'ios') {
   const calls: string[] = [];
   const notes: string[] = [];
+  const shots: string[] = [];
   const queue = [...screens];
   let clock = 0;
+  // Sends authorized through the dispatch context; a returned ActResult fixture authorizes none.
+  let sends = 0;
   const deps: WalkerDeps = {
     platform,
     async captureScreen() {
@@ -66,12 +75,27 @@ function fake(
     async fill(ref, _text, context) {
       calls.push(`fill ${ref}`);
       const next = fills.shift() ?? { ok: true, proven: true };
-      if (!('edge' in next)) return next;
+      if ('lose' in next) return context.loseBinding(next.lose);
+      if ('invalidate' in next) return context.invalidate();
+      if (!('edge' in next) && !('native' in next)) return next;
       context.authorize();
-      return context.diagnoseRefusal(
-        () => ({ stage: 'dispatch', mutating: true, nativeCode: 'STALE_REF' }),
-        () => context.refuseFrontEdge(next.edge),
+      sends += 1;
+      if ('edge' in next)
+        return context.diagnoseRefusal(
+          () => ({ stage: 'dispatch', mutating: true, nativeCode: 'STALE_REF' }),
+          () => context.refuseFrontEdge(next.edge),
+        );
+      context.diagnoseRefusal(
+        () => ({
+          stage: 'native-response',
+          mutating: true,
+          responseOk: false,
+          nativeCode: next.native,
+          nativeMutation: next.nativeMutation,
+        }),
+        () => checkQaNativeOutcome(context, next.native, undefined, undefined, next.nativeMutation),
       );
+      return { ok: false, proven: false, mutation: next.nativeMutation, error: next.native };
     },
     async scroll() {
       calls.push('scroll');
@@ -84,6 +108,7 @@ function fake(
       return { ok: true, proven: true };
     },
     async screenshot(name) {
+      shots.push(name);
       return name;
     },
     now: () => (clock += 100),
@@ -93,7 +118,15 @@ function fake(
     row: () => undefined,
     note: (line) => notes.push(line),
   };
-  return { deps, calls, notes };
+  return {
+    deps,
+    calls,
+    notes,
+    shots,
+    get sends() {
+      return sends;
+    },
+  };
 }
 
 const fill = parsePlan('1. Fill "street" with "synthetic-street"\n').blocks![0];
@@ -108,11 +141,15 @@ const origins = (f: ReturnType<typeof fake>) =>
     .filter((note) => note.startsWith('fill-moved-refused '))
     .map((note) => JSON.parse(note.slice('fill-moved-refused '.length)));
 
-// One Fill dispatch, the step failed with the moved code, and no retry row.
+const SETTLE =
+  'Let the form settle before the Fill at line 1, for example add a Wait step for the field before it.';
+
 function refusedOnce(f: ReturnType<typeof fake>, outcome: Awaited<ReturnType<typeof walkBlock>>) {
   assert.equal(outcome.block.outcome, 'fail');
   assert.equal(fills(f), 1);
   assert.match(seen(outcome), /^TARGET_MOVED_BEFORE_DISPATCH: /);
+  assert.equal(outcome.failure?.suggestion, SETTLE);
+  assert.equal(outcome.failure?.screenshot, undefined);
   assert.equal(
     outcome.rows.some((row) => row.outcome === 'retry'),
     false,
@@ -120,7 +157,6 @@ function refusedOnce(f: ReturnType<typeof fake>, outcome: Awaited<ReturnType<typ
 }
 
 test('a Fill the iOS runner refused as moved is not sent again, even when the field then holds still', async () => {
-  // develop retried here once the field held still at y=300 and passed.
   const f = fake(
     [form(400), form(350), form(300), form(300), form(300)],
     [{ ...moved, bindingLost: 'moved' }],
@@ -203,6 +239,7 @@ test('a moved refusal that may have typed is never retried', async () => {
   assert.equal(outcome.block.outcome, 'fail');
   assert.equal(fills(f), 1);
   assert.match(seen(outcome), /the fill may have mutated the field; not retrying/);
+  assert.deepEqual(origins(f), []);
 });
 
 test('a moved Fill with the keyboard hidden names that state', async () => {
@@ -217,35 +254,78 @@ test('a moved Fill with the keyboard hidden names that state', async () => {
   assert.deepEqual(origins(f), [{ v: 1, line: 1, origin: 'unclassified', keyboard: 'hidden' }]);
 });
 
-test('a Fill the iOS runner refused at its input edge with nothing typed is not sent again', async () => {
-  // develop settled and retried this once on the same target.
-  const f = fake([form(400), form(350), form(300), form(300), form(300)], [{ edge: 'none' }]);
-  const outcome = await walkBlock(fill, f.deps);
-  refusedOnce(f, outcome);
-  assert.match(
-    seen(outcome),
-    /^TARGET_MOVED_BEFORE_DISPATCH: the runner refused the bound field at its input edge \(STALE_REF\); the target \(/,
-  );
-  assert.match(seen(outcome), REFUSED);
-  assert.deepEqual(origins(f), [{ v: 1, line: 1, origin: 'dispatch-context', keyboard: 'shown' }]);
-  assert.doesNotMatch(JSON.stringify(outcome), /synthetic-street/);
-});
+// The baseline's chain: one native send, the iOS runner answers NO_TEXT_INPUT_TARGET with mutation
+// none, checkQaNativeOutcome invalidates the context as attested, and the dispatch context carries it.
+for (const code of ['NO_TEXT_INPUT_TARGET', 'KEYBOARD_TARGET_STALE', 'STALE_REF']) {
+  test(`an iOS runner ${code} refusal with nothing typed is refused through the dispatch context`, async () => {
+    const f = fake(
+      [form(400), form(350), form(300), form(300), form(300)],
+      [{ native: code, nativeMutation: 'none' }],
+    );
+    const outcome = await walkBlock(fill, f.deps);
+    refusedOnce(f, outcome);
+    assert.equal(f.sends, 1);
+    assert.match(
+      seen(outcome),
+      new RegExp(
+        `^TARGET_MOVED_BEFORE_DISPATCH: the runner refused the bound field at its input edge \\(${code}\\); the target \\(`,
+      ),
+    );
+    assert.match(seen(outcome), REFUSED);
+    assert.deepEqual(origins(f), [
+      { v: 1, line: 1, origin: 'dispatch-context', keyboard: 'shown' },
+    ]);
+    assert.doesNotMatch(JSON.stringify(outcome), /synthetic-street/);
+  });
+}
 
-test('an input-edge refusal whose field keeps moving is refused without a second send', async () => {
+test('an iOS runner refusal that may have typed stays uncertain and is not retried', async () => {
   const f = fake(
-    [form(400), form(380), form(360), form(340), form(320), form(300)],
-    [{ edge: 'none' }],
+    [form(400), form(300)],
+    [{ native: 'NO_TEXT_INPUT_TARGET', nativeMutation: 'possible' }],
   );
-  const outcome = await walkBlock(fill, f.deps);
-  refusedOnce(f, outcome);
-});
-
-test('an input-edge refusal that may have typed stays uncertain and is not retried', async () => {
-  const f = fake([form(400), form(300)], [{ edge: 'possible' }]);
   const outcome = await walkBlock(fill, f.deps);
   assert.equal(outcome.block.outcome, 'fail');
   assert.equal(fills(f), 1);
+  assert.equal(f.sends, 1);
   assert.match(JSON.stringify(outcome.failure?.seen), /ACTION_OUTCOME_UNCERTAIN/);
+  assert.deepEqual(origins(f), []);
+});
+
+for (const [origin, words] of [
+  ['bind-lost', 'the bind snapshot no longer held the input the step bound'],
+  ['no-input-at-edge', 'the bound input could not be rebound in the current snapshot'],
+] as const) {
+  test(`an iOS Fill that lost its bound input before any send (${origin}) is refused with no native send`, async () => {
+    const f = fake([form(400), form(400), form(400)], [{ lose: origin }]);
+    const outcome = await walkBlock(fill, f.deps);
+    refusedOnce(f, outcome);
+    assert.equal(f.sends, 0);
+    assert.match(
+      seen(outcome),
+      new RegExp(`^TARGET_MOVED_BEFORE_DISPATCH: ${words}; the target \\(`),
+    );
+    assert.match(seen(outcome), REFUSED);
+    assert.deepEqual(origins(f), [{ v: 1, line: 1, origin, keyboard: 'shown' }]);
+  });
+}
+
+test('an unrelated pre-send invalidation of an iOS Fill is not reported as moved', async () => {
+  const f = fake([form(400), form(400), form(400)], [{ invalidate: true }]);
+  const outcome = await walkBlock(fill, f.deps);
+  assert.equal(outcome.block.outcome, 'fail');
+  assert.equal(f.sends, 0);
+  assert.doesNotMatch(seen(outcome), /TARGET_MOVED_BEFORE_DISPATCH/);
+  assert.deepEqual(origins(f), []);
+});
+
+test('an Android Fill that lost its binding before any send keeps its own refusal', async () => {
+  const f = fake([form(400), form(400), form(400)], [{ lose: 'bind-lost' }], 'android');
+  const outcome = await walkBlock(fill, f.deps);
+  assert.equal(outcome.block.outcome, 'fail');
+  assert.equal(f.sends, 0);
+  assert.doesNotMatch(seen(outcome), /TARGET_MOVED_BEFORE_DISPATCH/);
+  assert.deepEqual(origins(f), []);
 });
 
 test('an Android input-edge refusal keeps failing at once', async () => {
@@ -257,55 +337,30 @@ test('an Android input-edge refusal keeps failing at once', async () => {
     outcome.rows.find((row) => row.outcome === 'retry'),
     undefined,
   );
-});
-
-for (const [origin, error] of [
-  [
-    'no-input-at-edge',
-    "NO_TEXT_INPUT_TARGET: The fill's native attempt was refused before mutation: no text input at the bound target",
-  ],
-  [
-    'bind-lost',
-    'NO_TEXT_INPUT_TARGET: The fill could not bind an exact input: ref @e3 identity is absent in the current snapshot. No text was entered.',
-  ],
-] as const) {
-  test(`an iOS Fill whose handler lost its bound input (${origin}) is refused under the moved code`, async () => {
-    // develop sent this again through the generic retry.
-    const f = fake(
-      [form(400), form(400), form(400)],
-      [{ ok: false, proven: false, mutation: 'none', error, bindingLost: origin }],
-    );
-    const outcome = await walkBlock(fill, f.deps);
-    refusedOnce(f, outcome);
-    assert.match(
-      seen(outcome),
-      new RegExp(
-        `^TARGET_MOVED_BEFORE_DISPATCH: the fill lost its bound input before typing \\(NO_TEXT_INPUT_TARGET: `,
-      ),
-    );
-    assert.deepEqual(origins(f), [{ v: 1, line: 1, origin, keyboard: 'shown' }]);
-  });
-}
-
-test('an iOS no-mutation Fill refusal that names no lost binding still retries once', async () => {
-  // The handler's own snapshot refusal proves nothing about the field, so the gate stays shut.
-  const f = fake(
-    [form(400), form(400), form(400)],
-    [
-      {
-        ok: false,
-        proven: false,
-        mutation: 'none',
-        error:
-          'NO_TEXT_INPUT_TARGET: The fill could not snapshot the screen to bind "@field" (timeout); no text was entered.',
-      },
-    ],
-  );
-  const outcome = await walkBlock(fill, f.deps);
-  assert.equal(outcome.block.outcome, 'pass', seen(outcome));
-  assert.equal(fills(f), 2);
   assert.deepEqual(origins(f), []);
 });
+
+for (const [name, error] of [
+  [
+    'a failed bind snapshot',
+    'NO_TEXT_INPUT_TARGET: The fill could not snapshot the screen to bind "@field" (timeout); no text was entered.',
+  ],
+  [
+    'an unproven live hit',
+    'LIVE_HIT_UNPROVEN: the live hit at the focus point was not the bound input',
+  ],
+] as const) {
+  test(`an iOS no-mutation Fill refusal from ${name} names no lost binding and retries once`, async () => {
+    const f = fake(
+      [form(400), form(400), form(400)],
+      [{ ok: false, proven: false, mutation: 'none', error }],
+    );
+    const outcome = await walkBlock(fill, f.deps);
+    assert.equal(outcome.block.outcome, 'pass', seen(outcome));
+    assert.equal(fills(f), 2);
+    assert.deepEqual(origins(f), []);
+  });
+}
 
 test('an iOS Tap refused as moved keeps its own path', async () => {
   const f = fake([form(400), form(400), form(400)], []);
@@ -376,14 +431,14 @@ function scrollForm(y: number, { secure = false }: { secure?: boolean } = {}): S
 }
 
 test('a Fill refused as moved after a clearance scroll in the same step is not sent again', async () => {
-  // develop skipped the identity check after any scroll and sent the Fill again.
   const f = fake(
     [scrollForm(1000), scrollForm(300), scrollForm(300), scrollForm(300), scrollForm(300)],
-    [moved],
+    [{ native: 'NO_TEXT_INPUT_TARGET', nativeMutation: 'none' }],
   );
   const outcome = await walkBlock(fill, f.deps);
   assert.equal(f.calls.filter((call) => call === 'scroll').length, 1, f.calls.join(','));
   refusedOnce(f, outcome);
+  assert.equal(f.sends, 1);
 });
 
 const OCCLUDED: ActResult = {
@@ -394,20 +449,21 @@ const OCCLUDED: ActResult = {
 };
 
 test('a Fill refused as moved after an occlusion clearance in the same step is not sent again', async () => {
-  // develop scrolled clear of the cover, sent the Fill, and on the moved refusal sent it a third time.
+  // The occluded attempt sends nothing; the clearance's Fill is the one native send, and nothing follows it.
   const f = fake(
     [scrollForm(700), scrollForm(500), scrollForm(500), scrollForm(500), scrollForm(500)],
-    [OCCLUDED, moved],
+    [OCCLUDED, { native: 'NO_TEXT_INPUT_TARGET', nativeMutation: 'none' }],
   );
   const outcome = await walkBlock(fill, f.deps);
   assert.equal(outcome.block.outcome, 'fail');
   assert.equal(fills(f), 2, f.calls.join(','));
+  assert.equal(f.sends, 1);
   assert.match(seen(outcome), /^TARGET_MOVED_BEFORE_DISPATCH: /);
   assert.match(seen(outcome), REFUSED);
+  assert.equal(outcome.failure?.suggestion, SETTLE);
 });
 
 test('a single-attempt Fill refused as moved is not sent again through recovery', async () => {
-  // develop's last-attempt recovery declined the system alert and re-entered the Fill.
   const alertUp: Screen = {
     ...join(
       [
@@ -465,5 +521,21 @@ for (const videoPolicy of ['strict', 'non-strict'] as const) {
     assert.doesNotMatch(seen(outcome), /street|synthetic-street/);
     assert.deepEqual(origins(f), [{ v: 1, line: 1, origin: 'moved', keyboard: 'shown' }]);
     assert.doesNotMatch(f.notes.join('\n'), /street|synthetic-street/);
+  });
+
+  test(`a moved Fill takes no screenshot after a secure field appears (${videoPolicy})`, async () => {
+    // Public when the step judged privacy; a secure field is on screen once the input has moved.
+    const f = fake(
+      [scrollForm(300), scrollForm(300, { secure: true })],
+      [{ native: 'NO_TEXT_INPUT_TARGET', nativeMutation: 'none' }],
+    );
+    f.deps.videoPolicy = videoPolicy;
+    const outcome = await walkBlock(fill, f.deps);
+    refusedOnce(f, outcome);
+    assert.deepEqual(f.shots, []);
+    assert.equal(
+      outcome.rows.some((row) => row.screenshot !== undefined),
+      false,
+    );
   });
 }

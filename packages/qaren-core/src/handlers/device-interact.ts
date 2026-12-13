@@ -1469,6 +1469,8 @@ async function exactFill(
     );
   }
   let bind = bindExactFillTarget(snap.nodes, args.ref, priorSignature);
+  // Set only when a complete pairing read proved the unnamed input is no longer the one bound.
+  let pairingLost = false;
   if (
     !bind.ok &&
     args.placeholderIdentity !== undefined &&
@@ -1484,6 +1486,7 @@ async function exactFill(
     const candidate = bindExactFillTarget(snap.nodes, args.ref, priorSignature, {
       placeholderCandidate: true,
     });
+    if (nativeAcquisition === 'complete' && !candidate.ok) pairingLost = true;
     if (nativeAcquisition === 'complete' && candidate.ok) {
       try {
         const react = await captureQaReact(client);
@@ -1500,11 +1503,12 @@ async function exactFill(
           undefined,
           nativeAcquisition,
         );
-        if (
-          screen.elements.find((element) => element.ref.replace(/^@/, '') === cleanRefForSignature)
-            ?.placeholder === args.placeholderIdentity
-        )
-          bind = candidate;
+        const placeholder = screen.elements.find(
+          (element) => element.ref.replace(/^@/, '') === cleanRefForSignature,
+        )?.placeholder;
+        if (placeholder === args.placeholderIdentity) bind = candidate;
+        // An unreadable or ambiguous React read names no placeholder and proves no loss.
+        else if (placeholder !== undefined) pairingLost = true;
       } catch {
         // A failed private read retains the value-free binding refusal.
       }
@@ -1517,7 +1521,9 @@ async function exactFill(
         'TARGET_AMBIGUOUS',
         { mutation: 'none', pathsTried },
       );
-    if (!bind.unobservable) args.qaContext?.invalidate();
+    const lost = bind.lost === true || pairingLost;
+    if (lost) args.qaContext?.loseBinding('bind-lost');
+    else if (!bind.unobservable) args.qaContext?.invalidate();
     const focusedHint =
       getActiveSession()?.platform !== 'android' &&
       (bind.detail.startsWith('wrapper "') ||
@@ -1530,8 +1536,7 @@ async function exactFill(
       {
         mutation: 'none',
         pathsTried,
-        // Under a QA context the invalidation above has already thrown; this reaches callers without one.
-        ...(bind.lost ? { bindingLost: 'bind-lost' as const } : {}),
+        ...(lost ? { bindingLost: 'bind-lost' as const } : {}),
       },
     );
   }

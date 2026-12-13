@@ -2110,15 +2110,24 @@ async function walkBlockScoped(
           const row = guardRow(item.line);
           row.pressOutcomeUnknown = (row.pressOutcomeUnknown ?? 0) + 1;
         }
+        const stepFill =
+          deps.platform === 'ios' && item.kind === 'fill' && kind === 'fill' && owner === 'step';
+        const lostBeforeSend = context.bindingLostBeforeSend;
+        if (stepFill && lostBeforeSend && context.authorizations === 0)
+          return {
+            ok: false,
+            proven: false,
+            executed: false,
+            mutation: 'none',
+            bindingLost: lostBeforeSend,
+            error:
+              lostBeforeSend === 'bind-lost'
+                ? 'TARGET_MOVED_BEFORE_DISPATCH: the bind snapshot no longer held the input the step bound'
+                : 'TARGET_MOVED_BEFORE_DISPATCH: the bound input could not be rebound in the current snapshot',
+          };
         // An iOS runner that refused the bound field at its input edge with nothing typed lost the
         // binding; the step's interim gate ends it as moved.
-        if (
-          code === 'TARGET_MOVED_BEFORE_DISPATCH' &&
-          deps.platform === 'ios' &&
-          item.kind === 'fill' &&
-          kind === 'fill' &&
-          owner === 'step'
-        )
+        if (code === 'TARGET_MOVED_BEFORE_DISPATCH' && stepFill)
           return {
             ok: false,
             proven: false,
@@ -3414,14 +3423,14 @@ async function walkBlockScoped(
     return shot;
   };
   // Interim rule: an iOS Fill whose bound input was lost before typing ends here, sent once.
-  const movedFillRefused = async (
+  const movedFillRefused = (
     item: Item,
     attempt: number,
     act: ActResult,
     screen: Screen,
     target: Element | undefined,
     ref: string | undefined,
-  ): Promise<WalkOutcome> => {
+  ): WalkOutcome => {
     const keyboard = keyboardState(screen);
     const origin: BindingLost | 'unclassified' = act.bindingLost ?? 'unclassified';
     try {
@@ -3431,7 +3440,7 @@ async function walkBlockScoped(
     } catch {
       /* Diagnostics cannot change the refusal. */
     }
-    return failed(
+    const outcome = failed(
       item,
       attempt,
       [
@@ -3454,11 +3463,21 @@ async function walkBlockScoped(
         `; nothing was typed${movedKeyboard({ keyboard })}; QaReN does not send a moved Fill again on iOS; let the form settle before this Fill, for example wait for the field first`,
       ],
       screen,
-      await shoot(item),
+      // No screenshot: privacy was judged on the screen before the send, and the field has since moved.
+      undefined,
       ref,
       false,
       'TARGET_MOVED_BEFORE_DISPATCH',
     );
+    return outcome.failure
+      ? {
+          ...outcome,
+          failure: {
+            ...outcome.failure,
+            suggestion: `Let the form settle before the Fill at line ${item.line}, for example add a Wait step for the field before it.`,
+          },
+        }
+      : outcome;
   };
   // One read-only iOS live hit read inside the observation's expiry; a late or failed read is 'unavailable'.
   const readHitWithReason = async (
@@ -8180,7 +8199,7 @@ async function walkBlockScoped(
                   code: act.ok ? undefined : /^([A-Z_]+):/.exec(act.error ?? '')?.[1],
                 })
               ) {
-                outcome = await movedFillRefused(item, attempt, act, before.screen, element, ref);
+                outcome = movedFillRefused(item, attempt, act, before.screen, element, ref);
                 break;
               }
               if (

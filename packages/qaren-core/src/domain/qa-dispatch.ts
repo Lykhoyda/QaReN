@@ -214,6 +214,7 @@ export class QaDispatchContext {
   private failure?: QaDispatchError;
   private sends = 0;
   private attested = false;
+  private lostBeforeSend: 'bind-lost' | 'no-input-at-edge' | undefined;
   private diagnostic?: QaDispatchDiagnostic;
   private admission?: ReturnType<AndroidFrontOperation['admit']>;
   private readonly handles: NonNullable<ReturnType<AndroidFrontOperation['beginSend']>>[] = [];
@@ -317,6 +318,16 @@ export class QaDispatchContext {
     this.settleSend(mutation);
     if (this.frontGate) this.frontGate.operation.markFrontStop(this.frontGate.generation);
     return this.invalidate(mutation === 'none');
+  }
+
+  // A Fill's bound input could not be proven again before any send; the step ends it as moved.
+  get bindingLostBeforeSend(): 'bind-lost' | 'no-input-at-edge' | undefined {
+    return this.sends === 0 ? this.lostBeforeSend : undefined;
+  }
+
+  loseBinding(origin: 'bind-lost' | 'no-input-at-edge'): never {
+    if (!this.failure && this.sends === 0) this.lostBeforeSend = origin;
+    return this.invalidate();
   }
 
   invalidate(attestedNoMutation = false): never {

@@ -669,6 +669,31 @@ test('gh-581: a named input gone from the bind snapshot names the lost binding',
   assert.equal(calls.filter((c) => c.cliArgs[0] === 'fill').length, 0);
 });
 
+test('gh-581: under a QA context a named input gone from the bind snapshot loses the binding before any send', async () => {
+  const context = new QaDispatchContext(10, () => 1);
+  const { result, calls } = await withFillSeam(
+    { snapshot: () => NODES.filter((node) => node.identifier !== 'last-name'), authorize: true },
+    async () => {
+      try {
+        return await performExactFill(
+          { alwaysRetype: true, ref: '@e3', text: 'value', qaContext: context },
+          null,
+          NATIVE_ONLY,
+        );
+      } catch (error) {
+        return (error as Error).message;
+      }
+    },
+  );
+  assert.equal(result, 'ACTION_CONTEXT_CHANGED');
+  assert.equal(context.bindingLostBeforeSend, 'bind-lost');
+  assert.equal(context.authorizations, 0);
+  assert.deepEqual(
+    calls.map((call) => call.cliArgs[0]),
+    ['snapshot'],
+  );
+});
+
 for (const [name, config, ref, testID] of [
   // An empty capture is the bind snapshot's own failure: it proves nothing about the field.
   ['an empty bind snapshot', { snapshot: () => [] }, '@e3', undefined],
@@ -688,6 +713,29 @@ for (const [name, config, ref, testID] of [
     assert.equal(env.meta.mutation, 'none');
     assert.equal(env.meta.bindingLost, undefined);
     assert.equal(calls.filter((c) => c.cliArgs[0] === 'fill').length, 0);
+  });
+
+  test(`gh-581: under a QA context ${name} loses no binding`, async () => {
+    const context = new QaDispatchContext(10, () => 1);
+    await withFillSeam(config, async () => {
+      try {
+        return await performExactFill(
+          {
+            alwaysRetype: true,
+            ref,
+            text: 'value',
+            qaContext: context,
+            ...(testID ? { testID } : {}),
+          },
+          null,
+          NATIVE_ONLY,
+        );
+      } catch (error) {
+        return error;
+      }
+    });
+    assert.equal(context.bindingLostBeforeSend, undefined);
+    assert.equal(context.authorizations, 0);
   });
 }
 
@@ -1347,6 +1395,7 @@ for (const [name, snapshotEvidence] of [
       },
     );
     assert.equal((result as Error).message, 'ACTION_CONTEXT_CHANGED');
+    assert.equal(context.bindingLostBeforeSend, undefined);
     assert.equal(context.authorizations, 0);
     assert.equal(client.reads, 0);
     assert.deepEqual(
@@ -1437,6 +1486,11 @@ for (const [name, tree, failure] of [
     assert.ok(events.length >= 2);
     assert.ok(output.length >= 2);
     assert.equal(context.refusal?.code, 'ACTION_CONTEXT_CHANGED');
+    // Only a complete read naming another placeholder proves the unnamed input is no longer the one bound.
+    assert.equal(
+      context.bindingLostBeforeSend,
+      name === 'changed placeholder' ? 'bind-lost' : undefined,
+    );
     assert.equal(context.authorizations, 0);
     assert.equal(client.reads, 1);
     assert.deepEqual(
@@ -1452,6 +1506,41 @@ for (const [name, tree, failure] of [
         context.refusalDiagnostic,
       ]).includes(placeholderKey),
       false,
+    );
+  });
+}
+
+for (const [name, snapshot] of [
+  ['moved', () => [{ ...unnamedInput, rect: { ...unnamedInput.rect, y: 300 } }]],
+  [
+    'joined by a second input',
+    () => [unnamedInput, { ...unnamedInput, ref: '@e2', rect: { ...unnamedInput.rect, y: 300 } }],
+  ],
+] as const) {
+  test(`an unnamed input ${name} at a complete bind snapshot loses the binding before any read or send`, async () => {
+    const client = placeholderClient();
+    const context = new QaDispatchContext(10, () => 1);
+    const { result, calls } = await withFillSeam(
+      { nodes: [unnamedInput] as never, snapshot: snapshot as never, authorize: true },
+      async () => {
+        try {
+          return await performExactFill(
+            { ref: '@e1', text: 'query', placeholderIdentity: placeholderKey, qaContext: context },
+            client.client as never,
+            {},
+          );
+        } catch (error) {
+          return (error as Error).message;
+        }
+      },
+    );
+    assert.equal(result, 'ACTION_CONTEXT_CHANGED');
+    assert.equal(context.bindingLostBeforeSend, 'bind-lost');
+    assert.equal(context.authorizations, 0);
+    assert.equal(client.reads, 0);
+    assert.deepEqual(
+      calls.map((call) => call.cliArgs[0]),
+      ['snapshot'],
     );
   });
 }
