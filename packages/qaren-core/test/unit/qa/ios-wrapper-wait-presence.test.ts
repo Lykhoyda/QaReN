@@ -12,8 +12,10 @@ import type {
   ReactHostObservation,
   Screen,
 } from '../../../dist/qa/screen.js';
-import { wrapperPresence } from '../../../dist/qa/resolve.js';
+import { fieldPresence } from '../../../dist/qa/field-presence.js';
+import { fieldView, wrapperPresence } from '../../../dist/qa/resolve.js';
 import { WRAPPER_PRESENT_REASON, runPlan } from '../../../dist/qa/walker.js';
+import { guardFieldText } from './field-fixtures.ts';
 import { scriptedJudge, walker } from './judgment-fixtures.ts';
 
 const ID = 'custom-pressable';
@@ -40,6 +42,10 @@ interface Shape {
   reactComplete?: boolean;
   // The wrapper's frame lies below the window.
   wrapperY?: number;
+  // The wrapper's frame height, such as a multiline field's at the largest text size (default 50).
+  wrapperHeight?: number;
+  // The app's own native iOS alert is up, away from the wrapper's centre.
+  appAlert?: boolean;
 }
 
 // An ordinary capture: no typography, as a real one without platform presence reports it.
@@ -54,11 +60,19 @@ function capture(shape: Shape = {}): Screen {
       label: 'Street',
       parentIndex: 1,
       hittable: true,
-      rect: { x: 20, y: shape.wrapperY ?? 200, width: 360, height: 50 },
+      rect: { x: 20, y: shape.wrapperY ?? 200, width: 360, height: shape.wrapperHeight ?? 50 },
     },
   ];
   if (shape.secondWrapper)
     nodes.push({ ...nodes[2], ref: '@wrap2', rect: { x: 20, y: 400, width: 360, height: 50 } });
+  if (shape.appAlert)
+    nodes.push({
+      ref: '@alert',
+      type: 'Element(7)',
+      label: 'Discard changes?',
+      parentIndex: 1,
+      rect: { x: 40, y: 500, width: 320, height: 200 },
+    });
   if (shape.nativeInput)
     nodes.push({
       ref: '@field',
@@ -176,4 +190,86 @@ test('the wrapper itself is present by its own id on the ordinary path', async (
   const row = rows.find((r) => r.kind === 'step' && r.outcome === 'pass');
   assert.deepEqual(row?.selector, { id: WRAP });
   assert.notEqual(row?.reason, WRAPPER_PRESENT_REASON);
+});
+
+// QA at the pull request head on a complex app: a Wait on a form field's own testID passed through its
+// one native wrapper while `Expect field` on the same testID reported the react-only gap. The field
+// assertion counts the same wrapper evidence, on the same terms, and still reads no text member.
+const FIELD = `## QA\n\n### Wrapped field\n\n1. Expect field "${ID}" on screen\n`;
+
+test('Expect field counts the field inside its one pressable wrapper as Wait does, without reading text', () => {
+  const screen = guardFieldText(capture(), (key) => {
+    throw new Error(`value-bearing ${key} read by the field projection`);
+  });
+  assert.deepEqual(fieldPresence(fieldView(screen, ID, 'ios')), {
+    verdict: 'present',
+    via: 'wrapper',
+  });
+  assert.deepEqual(fieldPresence(fieldView(screen, ID, 'android')), {
+    verdict: 'unsure',
+    gap: 'react-only',
+  });
+});
+
+test('an iOS Expect field line passes on the wrapper with the fixed wrapper reason and no selector', async () => {
+  const { result, rows, actions } = await waitRun(capture(), FIELD);
+  assert.equal(result.verdict, 'PASS', JSON.stringify(result.failure));
+  const row = rows.find((r) => r.kind === 'step' && r.outcome === 'pass');
+  assert.equal(row?.reason, WRAPPER_PRESENT_REASON);
+  assert.equal(row?.selector, undefined);
+  assert.deepEqual(actions, []);
+});
+
+test('an Android Expect field line never resolves through the wrapper', async () => {
+  const { result } = await waitRun(capture(), FIELD, 'android');
+  assert.equal(result.verdict, 'FAIL');
+  assert.match(result.failure?.seen ?? '', /^FIELD_PRESENCE_UNSURE: react-only;/);
+});
+
+for (const [name, shape] of [
+  ['the wrapper holds a second input', { entryInputs: [1, 2], hosts: [OTHER_INPUT] }],
+  ['two wrappers carry the wrapper id', { secondWrapper: true }],
+  ['React saw only part of the screen', { reactComplete: false }],
+] as Array<[string, Shape]>) {
+  test(`Expect field keeps the react-only gap when ${name}`, () => {
+    assert.deepEqual(fieldPresence(fieldView(capture(shape), ID, 'ios')), {
+      verdict: 'unsure',
+      gap: 'react-only',
+    });
+  });
+}
+
+// A wrapper that stands for the field but is hidden names the gap the docs give for a hidden control, as a
+// native carrier would, instead of react-only; neither passes, as a Wait does not pass either.
+for (const [name, shape, gap] of [
+  ['the wrapper lies below the window', { wrapperY: 900 }, 'offscreen'],
+  ["the app's own iOS alert is up", { appAlert: true }, 'covered'],
+] as Array<[string, Shape, string]>) {
+  test(`Expect field reports ${gap} when ${name}, and Wait does not pass either`, async () => {
+    const screen = capture(shape);
+    assert.equal(wrapperPresence(quoted, screen), undefined);
+    assert.deepEqual(fieldPresence(fieldView(screen, ID, 'ios')), { verdict: 'unsure', gap });
+  });
+}
+
+// A wrapper taller than the window (a multiline field at the largest text size) has its centre below the
+// screen. A Wait counts it present once its shown part fills at least half the window; Expect field must
+// count it on the same terms, and report offscreen when only a sliver shows, as the Wait then fails too.
+test('Expect field counts a wrapper taller than the window exactly when a Wait does', async () => {
+  const tall = capture({ wrapperY: 200, wrapperHeight: 1400 });
+  assert.equal(tall.elements.find((e) => e.testID === WRAP)?.offscreen, true);
+  assert.equal(wrapperPresence(quoted, tall)?.ref, '@wrap');
+  assert.deepEqual(fieldPresence(fieldView(tall, ID, 'ios')), {
+    verdict: 'present',
+    via: 'wrapper',
+  });
+  const { result } = await waitRun(tall, FIELD);
+  assert.equal(result.verdict, 'PASS', JSON.stringify(result.failure));
+
+  const sliver = capture({ wrapperY: 700, wrapperHeight: 1400 });
+  assert.equal(wrapperPresence(quoted, sliver), undefined);
+  assert.deepEqual(fieldPresence(fieldView(sliver, ID, 'ios')), {
+    verdict: 'unsure',
+    gap: 'offscreen',
+  });
 });

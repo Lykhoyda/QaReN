@@ -126,6 +126,8 @@ function commandsFor(item: Item, selector: Selector | undefined, platform: Block
       ];
     case 'request-fault':
       throw new Error('a request fault step is refused before serialization');
+    case 'field':
+      return ['# qaren: field'];
     case 'check':
       if (!item.literal) return [];
       return [
@@ -153,9 +155,11 @@ export function persistedItemHit(
         ? [item.input ?? item.text]
         : item.kind === 'echo'
           ? [item.input]
-          : item.kind === 'check' && item.literal
-            ? [item.text]
-            : []),
+          : item.kind === 'field'
+            ? [item.target.quoted ?? '']
+            : item.kind === 'check' && item.literal
+              ? [item.text]
+              : []),
       selector?.id ?? selector?.text ?? '',
     ].some((text) => matchPrivate(text, privateSet, 'persisted').hit)
   );
@@ -331,6 +335,11 @@ function storedStep(
   if (declared && !('refuse' in declared) && declared.kind === 'request-fault') return undefined;
   const echo =
     declared && !('refuse' in declared) && declared.kind === 'echo' ? declared : undefined;
+  const field = declared && !('refuse' in declared) && declared.kind === 'field';
+  if (field || commands.includes('#field'))
+    return field && commands.length === 1 && first === '#field'
+      ? { raw, kind: 'field' }
+      : undefined;
   if (commands.length === 0) return echo ? undefined : { raw, kind: 'check' };
   if (commands.length === 1 && typeof first === 'string' && first.startsWith('#echo '))
     return echo?.input === first.slice(6) ? { raw, kind: 'echo', input: echo.input } : undefined;
@@ -496,7 +505,7 @@ export function readBlock(text: string): StoredBlock | { invalid: string } {
       continue;
     }
     const marker =
-      /^# qaren: (back|dialog (?:accept|dismiss)|echo [A-Z][A-Z0-9_]{0,31})$/.exec(line) ??
+      /^# qaren: (back|dialog (?:accept|dismiss)|echo [A-Z][A-Z0-9_]{0,31}|field)$/.exec(line) ??
       (DRAW_MARKER.test(line) ? [line, line.slice('# qaren: '.length)] : null);
     if (marker && open) {
       open.commands.push(`#${marker[1]}`);
