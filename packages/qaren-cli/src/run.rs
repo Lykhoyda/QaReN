@@ -2024,16 +2024,25 @@ fn run_inner(
                 _ => None,
             };
             let never_on_it = refused == Some("CONTINUATION_UNPROVEN");
-            let process_left = outcome
-                .ledger
-                .continuity_events
-                .iter()
-                .filter(|event| event.counted && event.owner() == "app")
-                .min_by_key(|event| event.at_ms)
-                .map(|event| event.line.map(u64::from))
+            let changed_refusal = refused == Some("APP_PROCESS_CHANGED");
+            // A capture snapshot or runner recovery can count a change without a line before the step that names
+            // one; the loss is still mid-walk, at the earliest line any event or the refused step names.
+            let app_events = || {
+                outcome
+                    .ledger
+                    .continuity_events
+                    .iter()
+                    .filter(|event| event.counted && event.owner() == "app")
+            };
+            let process_left = changed_refusal || app_events().next().is_some();
+            let left_at = app_events()
+                .filter_map(|event| event.line.map(|line| (event.at_ms, u64::from(line))))
+                .min()
+                .map(|(_, line)| line)
                 .or_else(|| {
-                    (refused == Some("APP_PROCESS_CHANGED"))
+                    changed_refusal
                         .then(|| outcome.ledger.failure.as_ref().map(|seen| seen.step))
+                        .flatten()
                 });
             if decided.state == crate::continuation::State::Continued {
                 if never_on_it {
@@ -2043,8 +2052,8 @@ fn run_inner(
                         *failure = pending.changed_after_continue("attach");
                         failure.evidence.push(seen);
                     }
-                } else if let Some(line) = process_left {
-                    decided.lose(line);
+                } else if process_left {
+                    decided.lose(left_at);
                 }
             }
         }

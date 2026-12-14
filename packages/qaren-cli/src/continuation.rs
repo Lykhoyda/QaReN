@@ -536,8 +536,8 @@ impl Pending {
         }
     }
 
-    // The opt-in covers only this decision before launch: a process change seen after QaReN chose to
-    // continue always refuses, because QaReN did not launch that process.
+    // The opt-in covers only this decision before launch, because QaReN did not launch the kept process: a
+    // change found before the walk ran on it still refuses, and one found mid-walk ends the continuation lost.
     pub fn unproven(&self, phase: &str, reason: Reason) -> Result<Continuation, Failure> {
         if self.relaunch_if_unproven {
             Ok(Continuation {
@@ -589,7 +589,8 @@ pub struct Continuation {
 }
 
 impl Continuation {
-    // A process change after QaReN chose the kept app; lost_at_line is None when no walk step ran on it.
+    // A process change after QaReN chose the kept app; lost_at_line is None only for a change found before
+    // the walk ran on it, or a mid-walk one that no event or refused step placed on a line.
     pub fn lose(&mut self, lost_at_line: Option<u64>) {
         self.state = State::Lost;
         self.reason = Some(Reason::AppProcessChanged);

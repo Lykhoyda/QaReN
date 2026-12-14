@@ -755,10 +755,12 @@ fn a_continued_check_walks_on_the_kept_app_without_installing_or_relaunching() {
 }
 
 // The walk reports a process change at a field or press step as an ordinary failure, and a later refusal can
-// supersede it; either way the continuation ends lost at the first line the app left the kept process.
+// supersede it; either way the continuation ends lost at the first line the app left the kept process. A capture
+// snapshot counts the change earlier without a line, which still places the loss mid-walk.
 #[test]
 fn a_continued_walk_that_left_the_kept_process_records_it_lost_at_that_line_whatever_its_verdict() {
     let events = serde_json::json!([
+        {"signal":"app-process-changed","atMs":103_000,"counted":true},
         {"signal":"runner-recovery","atMs":104_000,"line":2,"counted":false},
         {"signal":"app-process-changed","atMs":106_000,"line":4,"counted":true},
         {"signal":"app-process-changed","atMs":105_000,"line":3,"counted":true}
@@ -778,9 +780,19 @@ fn a_continued_walk_that_left_the_kept_process_records_it_lost_at_that_line_what
         },
         "continuityEvents": events
     });
+    // Only line-less events: the refused step places the loss.
+    let refused_row: serde_json::Value =
+        serde_json::from_str(&row(3, "step").replace("\"outcome\":\"pass\"", "\"outcome\":\"fail\"")).unwrap();
+    let changed = serde_json::json!({
+        "verdict":"REFUSED","code":"APP_PROCESS_CHANGED","message":"the app's process changed",
+        "steps":[refused_row],"refusedPlanLine":3,
+        "failure":{"step":3,"seen":"the app's process changed"},
+        "continuityEvents":[{"signal":"app-process-gone","atMs":103_000,"counted":true}]
+    });
     for (result, exit, expected) in [
         (failed, 1, ReceiptResult::Fail),
         (refused, 4, ReceiptResult::Refused),
+        (changed, 4, ReceiptResult::Refused),
     ] {
         let stdout = format!(
             "{}\n{}\n",
@@ -793,11 +805,17 @@ fn a_continued_walk_that_left_the_kept_process_records_it_lost_at_that_line_what
         assert_eq!(mock.remaining(), 0, "{:?}", labels(&mock));
         if expected == ReceiptResult::Refused {
             let failure = receipt.failure.as_ref().unwrap();
-            assert_eq!(failure.code, FailureCode::RequestFaultLapsed, "{failure:?}");
+            let code = result["code"].as_str().unwrap();
+            assert!(failure.detail.as_str().starts_with(code), "{failure:?}");
         }
         let continuation = receipt.continuation.as_ref().unwrap();
         assert_eq!(continuation.state, qaren::continuation::State::Lost);
-        assert_eq!(continuation.lost_at_line, Some(3));
+        assert_eq!(continuation.lost_at_line, Some(3), "{result}");
+        assert!(
+            continuation.summary().contains("replaced at line 3"),
+            "{}",
+            continuation.summary()
+        );
         let record = RunRecord::load(&req.runs_root, &run_id()).unwrap();
         assert_eq!(record.continuation.as_ref(), Some(continuation));
     }
