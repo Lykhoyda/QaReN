@@ -163,8 +163,9 @@ export function Home() {
               <span className="home-num">4</span>
               <p>
                 You get PASS or FAIL with the evidence. On a pull request,{' '}
-                <code className="docs-ic">qaren pr</code> tries to record the screen. Only when you ask
-                does <code className="docs-ic">qaren publish</code> post the result as a comment.
+                <code className="docs-ic">qaren pr</code> tries to record the screen. Only when you
+                ask does <code className="docs-ic">qaren publish</code> post the result as a
+                comment.
               </p>
             </li>
           </ol>
@@ -219,22 +220,21 @@ export function Home() {
                 <tr>
                   <th scope="row">Mac</th>
                   <td>
-                    For iOS, you need an Apple silicon Mac with full Xcode.
-                    Guided setup prepares an iOS simulator. QaReN cannot test
-                    your app on a physical iPhone.
+                    For iOS, you need an Apple silicon Mac with full Xcode. Guided setup prepares an
+                    iOS simulator. QaReN cannot test your app on a physical iPhone.
                   </td>
                 </tr>
                 <tr>
                   <th scope="row">Android</th>
                   <td>
-                    <code className="docs-ic">qaren check --platform android</code> runs
-                    your plan on a booted Android emulator or one Android phone
-                    connected by USB. The phone must be unlocked. A locked phone
-                    is refused. Guided setup prepares iOS only.
+                    <code className="docs-ic">qaren check --platform android</code> runs your plan
+                    on a booted Android emulator or one Android phone connected by USB. The phone
+                    must be unlocked. A locked phone is refused. Guided setup prepares iOS only.
                     Android guided setup is later. The{' '}
                     <a href="https://github.com/Lykhoyda/QaReN/blob/main/packages/qaren-cli/README.md#check-a-plan">
                       Android run contract
-                    </a> lists the prerequisites.
+                    </a>{' '}
+                    lists the prerequisites.
                   </td>
                 </tr>
               </tbody>
