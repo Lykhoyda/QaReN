@@ -147,7 +147,7 @@ test('anything but regular files and directories is refused', () => {
   }
 });
 
-test('the Apple silicon archive contains only Darwin helpers and passes offline install and verification', () => {
+test('the Apple silicon archive ships both Darwin helpers and manifests and passes offline install and verification', () => {
   const root = join(import.meta.dirname, '..', '..');
   const version = '1.2.3';
   const dir = mkdtempSync(join(tmpdir(), 'qaren-darwin-pack-'));
@@ -187,6 +187,8 @@ test('the Apple silicon archive contains only Darwin helpers and passes offline 
             `${top}/runtime/native/`,
             `${top}/runtime/native/darwin-process-birth`,
             `${top}/runtime/native/darwin-process-birth.json`,
+            `${top}/runtime/native/darwin-text-reader`,
+            `${top}/runtime/native/darwin-text-reader.json`,
           ],
         );
         assert.ok(names.every((name) => !name.includes('linux-conditional-publication-')));
@@ -244,7 +246,12 @@ test('the Apple silicon archive contains only Darwin helpers and passes offline 
           );
         }
         assert.ok(verified, 'the installed runtime verifies within three bounded attempts');
-        for (const name of ['darwin-process-birth', 'darwin-process-birth.json']) {
+        for (const name of [
+          'darwin-process-birth',
+          'darwin-process-birth.json',
+          'darwin-text-reader',
+          'darwin-text-reader.json',
+        ]) {
           assert.deepEqual(
             readFileSync(join(env.HOME, '.qaren', 'runtime', version, 'runtime', 'native', name)),
             readFileSync(join(root, 'packages', 'qaren-core', 'native', name)),

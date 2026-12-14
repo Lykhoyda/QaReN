@@ -301,7 +301,12 @@ function copyTrackedRunnerSources(runtimeDir: string): void {
 export function copyDarwinNative(nativeDir: string, runtimeDir: string): void {
   const dest = join(runtimeDir, 'native');
   mkdirSync(dest, { recursive: true });
-  for (const name of ['darwin-process-birth', 'darwin-process-birth.json']) {
+  for (const name of [
+    'darwin-process-birth',
+    'darwin-process-birth.json',
+    'darwin-text-reader',
+    'darwin-text-reader.json',
+  ]) {
     copyFileSync(join(nativeDir, name), join(dest, name));
   }
 }
