@@ -264,11 +264,15 @@ test('using-qaren commit blob command verifies exact path and rejects trailing-s
     git(['add', '.qaren']);
     git(['commit', '-q', '-m', 'init']);
 
-    const runBlobCmd = (pathArg: string): string => {
+    const runBlobCmd = (pathArg: string, commitArg = 'HEAD'): string => {
       const cmd = template
-        .replace("c='<commit>'", "c='HEAD'")
+        .replace("c='<commit>'", `c='${commitArg}'`)
         .replace("p='<path>'", `p='${pathArg}'`);
-      return execFileSync('sh', ['-c', cmd], { cwd: dir, encoding: 'utf8' });
+      return execFileSync('sh', ['-c', cmd], {
+        cwd: dir,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
     };
 
     assert.equal(runBlobCmd('.qaren/QA.md'), 'profile body\n');
@@ -283,6 +287,16 @@ test('using-qaren commit blob command verifies exact path and rejects trailing-s
     );
     assert.equal(runBlobCmd('.qaren/link.md'), '.qaren/link.md: symbolic link in that commit\n');
     assert.equal(runBlobCmd('.qaren/missing.md'), '.qaren/missing.md: not in that commit\n');
+    assert.throws(
+      () => runBlobCmd('.qaren/playbooks/topic/', 'no-such-commit'),
+      (err: unknown) => {
+        const res = err as { status?: number; stdout?: string };
+        return (
+          res.status === 1 &&
+          res.stdout === '.qaren/playbooks/topic/: that commit could not be read\n'
+        );
+      },
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
