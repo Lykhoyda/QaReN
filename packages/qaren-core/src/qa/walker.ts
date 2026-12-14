@@ -1,3 +1,4 @@
+import { ledger as sendLedger } from './fixture/send-ledger.js';
 import { DISPATCH_ACTIONS, DISPATCH_RESULT_CODES } from './diagnostics.js';
 import {
   appAlertAnswer,
@@ -1120,7 +1121,9 @@ export function walkBlock(
     // The walk's sequence is kept here too, so a failure after an unverified draw can name it.
     const sequence = (args[5] ??= { observation: 0 });
     try {
-      const outcome = afterUnverifiedDraw(await walkBlockScoped(...args), sequence);
+      const reads = sendLedger()?.reads;
+      const walked = reads ? reads.block(() => walkBlockScoped(...args)) : walkBlockScoped(...args);
+      const outcome = afterUnverifiedDraw(await walked, sequence);
       report(outcome.refusal ? 'refused' : outcome.block.outcome);
       return outcome;
     } catch (error) {
@@ -1140,6 +1143,7 @@ async function walkBlockScoped(
   opts: WalkOptions = {},
   operations = new Map<number, number>(),
 ): Promise<WalkOutcome> {
+  const history = sendLedger();
   const replay = opts.mode === 'replay';
   const secretFill = (
     item: { input?: string; sensitivity?: 'non-secret'; line: number },
@@ -1414,14 +1418,23 @@ async function walkBlockScoped(
           try {
             if (reads++ > 0) readStartedAt = deps.now();
             startPressGuardRead?.();
-            latest = await captureScreen({
+            history?.deadline('read', until, {
               observation: id,
-              ...(startPressGuardRead ? { pressGuardRead: true } : {}),
-              ...(platformPresence ? { platformPresence: true } : {}),
-              ...(purpose === 'modal' ? { typography: true } : {}),
-              ...(timingObserver ? { timing: timingObserver } : {}),
-              ...(until === undefined ? {} : { budgetMs: Math.max(0, until - readStartedAt) }),
+              subread: reads,
+              startedAt: readStartedAt,
             });
+            const read = () =>
+              captureScreen({
+                observation: id,
+                ...(startPressGuardRead ? { pressGuardRead: true } : {}),
+                ...(platformPresence ? { platformPresence: true } : {}),
+                ...(purpose === 'modal' ? { typography: true } : {}),
+                ...(timingObserver ? { timing: timingObserver } : {}),
+                ...(until === undefined ? {} : { budgetMs: Math.max(0, until - readStartedAt) }),
+              });
+            latest = await (history && reads === 1
+              ? history.reads.capture('after-press', read)
+              : read());
             break;
           } catch (error) {
             if (error instanceof CaptureDeadline && incomplete)
@@ -1984,6 +1997,13 @@ async function walkBlockScoped(
     const context = new (class extends QaDispatchContext {
       override authorize(): void {
         super.authorize();
+        history?.mark('dispatch', {
+          stage: 'accepted',
+          action: kind,
+          owner,
+          authorizations: this.authorizations,
+          observation: observation.id,
+        });
         sequence.authorizations = (sequence.authorizations ?? 0) + 1;
         mutationStarted = true;
         if (owner === 'step') stepDispatched = itemDispatched = true;
@@ -2017,6 +2037,7 @@ async function walkBlockScoped(
         planned: !opts.login && owner === 'step',
       },
     );
+    history?.deadline('caller', deadline, { action: kind, owner, observation: observation.id });
     if (owner === 'step') frontBase ??= observation.screen;
     try {
       context.check();
@@ -2063,6 +2084,17 @@ async function walkBlockScoped(
             : {}),
         },
       );
+      history?.mark('dispatch', {
+        stage: 'completed',
+        action: kind,
+        owner,
+        authorizations: context.authorizations,
+        ok: result.ok,
+        unsent,
+        observation: observation.id,
+      });
+      if (plannedPress && result.ok && !unsent && context.authorizations === 1)
+        history?.reads.completed('after-press');
       completed = true;
       return result;
     } catch (error) {
@@ -2152,6 +2184,7 @@ async function walkBlockScoped(
       itemDeadline ?? Infinity,
       deps.walkDeadlineMs ?? Infinity,
     );
+    history?.deadline('hide-line', deadline);
     const hideCapture = async (budgetMs: number): Promise<HideObservation> => {
       assertActive();
       const id = ++sequence.observation;
@@ -2160,14 +2193,20 @@ async function walkBlockScoped(
       const until = deps.now() + budgetMs;
       let startedAt: number;
       let screen: Screen;
+      let subread = 0;
       for (;;) {
         startedAt = deps.now();
         try {
-          screen = await captureScreen({
-            observation: id,
-            hideGuardRead: true,
-            budgetMs: Math.max(0, until - startedAt),
-          });
+          history?.deadline('read', until, { observation: id, subread: ++subread, startedAt });
+          const read = () =>
+            captureScreen({
+              observation: id,
+              hideGuardRead: true,
+              budgetMs: Math.max(0, until - startedAt),
+            });
+          screen = await (history && subread === 1
+            ? history.reads.capture('after-blur', read)
+            : read());
           break;
         } catch (error) {
           if (!(error instanceof NativeCaptureError) || !(await recoverSentRead())) throw error;
@@ -5519,6 +5558,7 @@ async function walkBlockScoped(
     implicitWaitMs = undefined;
     preparationResets = undefined;
     const operationId = operationFor(item.line);
+    history?.reads.enter(operationId, item.line, opts.origin !== 'plan');
     let budget = stepBudgets.get(operationId);
     if (!budget || budget.devErrorDismissals === 0) {
       const startedAt = deps.now();
@@ -5536,6 +5576,7 @@ async function walkBlockScoped(
     }
     itemStartedAt = budget.startedAt;
     itemDeadline = budget.deadline;
+    history?.deadline('item', itemDeadline, { startedAt: itemStartedAt });
     let pixelBaselineTaken = false;
     let fieldRunnerAsked = false;
     // This allowance survives recovery retries of the item.

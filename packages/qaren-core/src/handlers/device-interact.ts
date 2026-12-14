@@ -963,7 +963,7 @@ export async function dismissViaJs(
   qaContext?: QaDispatchContext,
 ): Promise<boolean> {
   qaContext?.authorize();
-  const r = await client.evaluate('__QAREN.dismissKeyboard()');
+  const r = await client.evaluate('__QAREN.dismissKeyboard()', false, undefined, 'blur');
   if (typeof r.value !== 'string') return false;
   try {
     const parsed = JSON.parse(r.value) as { dismissed?: boolean } | null;

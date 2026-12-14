@@ -1352,6 +1352,16 @@ pub(crate) fn is_registry_child(label: &str) -> bool {
     )
 }
 
+pub(crate) const RECOVERY_FIXTURE: &str = "QAREN_RECOVERY_FIXTURE";
+pub(crate) const RECOVERY_LEDGER: &str = "QAREN_RECOVERY_LEDGER";
+
+pub(crate) fn fixture_env(name: &[u8]) -> bool {
+    name == RECOVERY_FIXTURE.as_bytes()
+        || name == RECOVERY_LEDGER.as_bytes()
+        || name.starts_with(b"RN_QAREN_FIXTURE")
+        || name.starts_with(b"TEST_RUNNER_RN_QAREN_FIXTURE")
+}
+
 pub fn scrub_secret_env(
     command: &mut std::process::Command,
     label: &str,
@@ -1362,6 +1372,10 @@ pub fn scrub_secret_env(
         .chain(command.get_envs().map(|(key, _)| key.to_owned()))
         .filter(|key| {
             let name = key.as_encoded_bytes().to_ascii_uppercase();
+            if fixture_env(&name) {
+                // No build, registry allowlist or inherited reader option can arm a later launch.
+                return !(label == "core-walk" && (key == RECOVERY_FIXTURE || key == RECOVERY_LEDGER));
+            }
             let secret = name.starts_with(b"QAREN_INPUT_")
                 || [b"TOKEN".as_slice(), b"_API_KEY", b"APIKEY"]
                     .iter()

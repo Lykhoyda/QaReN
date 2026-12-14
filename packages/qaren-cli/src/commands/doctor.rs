@@ -276,6 +276,14 @@ pub fn doctor(
     }
     checks.extend(login_checks(runner, &app_root, config.as_ref()));
     checks.push(saved_blocks_check(runner, &app_root, config.is_some()));
+    let names = runner.env_names();
+    if names.iter().any(|name| crate::redact::fixture_env(name.as_bytes())) {
+        checks.push(Check::warn(
+            "recovery-fixture",
+            "Recovery test settings are present in the environment.",
+            "unset QAREN_RECOVERY_FIXTURE, QAREN_RECOVERY_LEDGER and any RN_QAREN_FIXTURE or TEST_RUNNER_RN_QAREN_FIXTURE settings before a normal check",
+        ));
+    }
     checks.extend(leftover_rows(
         home,
         &codex_home,
@@ -283,7 +291,7 @@ pub fn doctor(
         xdg_state.as_deref(),
         cwd,
         &path_dirs,
-        &runner.env_names(),
+        &names,
     ));
     checks.extend(host::checks(runner, std::env::consts::OS));
     checks.push(expo_mode(runner));

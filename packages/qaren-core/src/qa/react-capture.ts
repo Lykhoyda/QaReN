@@ -246,6 +246,8 @@ export async function captureQaReact(
             await evaluate(
               `globalThis.__QAREN.beginQaCapture(${typography === true ? 'true' : 'false'})`,
               remaining(),
+              undefined,
+              'read',
             ),
           );
           remaining();
@@ -257,6 +259,8 @@ export async function captureQaReact(
               await evaluate(
                 `globalThis.__QAREN.readQaCapture(${JSON.stringify(id)})`,
                 remaining(),
+                undefined,
+                'read',
               ),
               id,
             );

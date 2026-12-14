@@ -47,7 +47,12 @@ export async function dismissAndroidKeyboardForQa(
     return await client.withPrivateHelperWorld(async (evaluate) => {
       if (generation !== client.helperWorldGeneration) return context.invalidate(true);
       context.authorize();
-      return (await evaluate(BLUR_FOCUSED_INPUT, Math.min(1500, context.deadline - now()))) === true
+      return (await evaluate(
+        BLUR_FOCUSED_INPUT,
+        Math.min(1500, context.deadline - now()),
+        undefined,
+        'blur',
+      )) === true
         ? 'js'
         : 'none';
     });

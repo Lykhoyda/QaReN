@@ -1,3 +1,4 @@
+import { sendSocket, type Evaluation } from './send.js';
 import { interruptible } from '../domain/cancellation.js';
 import WebSocket from 'ws';
 import type { CDPMessage, PendingCall } from '../types.js';
@@ -24,6 +25,7 @@ export function sendWithTimeout(
   params: unknown,
   ms: number,
   onDispatched?: () => void,
+  evaluation?: Evaluation,
 ): Promise<unknown> {
   if (!ws || ws.readyState !== WebSocket.OPEN) {
     return Promise.reject(new CDPTargetClosedError('WebSocket not connected'));
@@ -33,9 +35,11 @@ export function sendWithTimeout(
     (signal) =>
       new Promise((resolve, reject) => {
         const id = nextId();
+        let complete: ReturnType<typeof sendSocket>;
         const timer = setTimeout(() => {
           signal?.removeEventListener('abort', abort);
           pending.delete(id);
+          complete?.('unknown');
           reject(
             new CDPRequestTimeoutError(
               `CDP timeout (${ms}ms): ${method}. JS thread may be blocked, paused on a breakpoint, or waiting on an unresolved promise.`,
@@ -46,6 +50,7 @@ export function sendWithTimeout(
         const abort = () => {
           clearTimeout(timer);
           pending.delete(id);
+          complete?.('unknown');
           reject(signal?.reason);
         };
         signal?.addEventListener('abort', abort, { once: true });
@@ -53,6 +58,7 @@ export function sendWithTimeout(
           <T>(settle: (value: T) => void) =>
           (value: T) => {
             signal?.removeEventListener('abort', abort);
+            complete?.(settle === resolve ? 'ok' : 'unknown');
             settle(value);
           };
         pending.set(id, { resolve: settled(resolve), reject: settled(reject), timer });
@@ -60,12 +66,17 @@ export function sendWithTimeout(
           if (!ws || ws.readyState !== WebSocket.OPEN) {
             throw new CDPTargetClosedError('WebSocket closed between check and send');
           }
-          ws.send(JSON.stringify({ id, method, params }));
+          complete = sendSocket(ws, JSON.stringify({ id, method, params }), {
+            id,
+            method,
+            evaluation,
+          });
           onDispatched?.();
         } catch (err) {
           signal?.removeEventListener('abort', abort);
           clearTimeout(timer);
           pending.delete(id);
+          complete?.('unknown');
           reject(err instanceof Error ? err : new Error(`ws.send failed: ${err}`));
         }
       }),

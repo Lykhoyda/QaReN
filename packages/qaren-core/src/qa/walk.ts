@@ -67,6 +67,8 @@ import {
   inputAlreadyHolds,
   entryMismatchOf,
 } from '../handlers/device-interact.js';
+import { withFixture } from './fixture/keys.js';
+import { ledger as sendLedger } from './fixture/send-ledger.js';
 import { captureQaScreenshot } from './screenshot.js';
 import {
   createDeviceSnapshotHandler,
@@ -792,6 +794,7 @@ export async function openSession(
   // Run-relative ms on a monotonic clock, anchored once to the CLI's t0.
   const runOffset = Date.now() - request.t0;
   const perfStart = performance.now();
+  sendLedger()?.deadline('origin', perfStart, { runOffset });
   const now = (): number => Math.round(runOffset + performance.now() - perfStart);
   let currentLine: number | undefined;
   const timing = createTimingObserver((event) => {
@@ -1177,7 +1180,7 @@ export async function openSession(
   const requestFaults = installed
     ? undefined
     : new RequestFaultSession((expression, timeoutMs) =>
-        cdp.evaluate(expression, false, timeoutMs),
+        cdp.evaluate(expression, false, timeoutMs, 'requestFault'),
       );
   const deps: WalkerDeps = {
     ...(requestFaults ? { requestFaults } : {}),
@@ -1535,8 +1538,8 @@ async function main(): Promise<void> {
   privateRun = parsed.inputs.hasInputs;
   guardCoreLog(parsed.inputs);
   parsed.inputs.onRefusal((reason) => stop.begin(reason));
-  return withInputs(parsed.inputs, () =>
-    mainRequest(parsed.request, parsed.privacy, cliParent, apiKey),
+  return withFixture(parsed.request, () =>
+    withInputs(parsed.inputs, () => mainRequest(parsed.request, parsed.privacy, cliParent, apiKey)),
   );
 }
 
@@ -1575,9 +1578,17 @@ export async function mainRequest(
   // clock start and receipt of a progress row, respectively.
   const walkDeadline =
     performance.now() + request.walkBudgetMs - Math.max(0, Date.now() - request.t0);
+  const history = sendLedger();
+  history?.deadline('walk', walkDeadline, {
+    walkMs: request.walkBudgetMs,
+    stepMs: request.stepBudgetMs ?? null,
+  });
   let lastProgressAt: number | undefined;
   const emitRow = (row: LedgerRow): void => {
-    if (row.line > 0) lastProgressAt = performance.now();
+    if (row.line > 0) {
+      lastProgressAt = performance.now();
+      history?.deadline('row', lastProgressAt, { line: row.line });
+    }
     rows.push(row);
     writer.row(row);
   };
@@ -1642,6 +1653,7 @@ export async function mainRequest(
           }
         : { ...payload, ...(playProtect ? { playProtect } : {}) },
     ));
+    history?.mark('result', { code });
     if (close) await close();
     return exitAfterDrain(code);
   };

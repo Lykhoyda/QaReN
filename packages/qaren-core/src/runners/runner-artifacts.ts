@@ -5,7 +5,7 @@ import {
   throwIfCancelled,
   withCancellation,
 } from '../domain/cancellation.js';
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from '../device-exec.js';
 import { createHash } from 'node:crypto';
 import {
   existsSync,

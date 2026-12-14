@@ -1,3 +1,4 @@
+import { sendSocket } from './send.js';
 import { createServer, type Server } from 'node:http';
 import { type AddressInfo } from 'node:net';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
@@ -212,7 +213,7 @@ export class CDPMultiplexer {
 
       const onOpen = (): void => {
         ws.off('error', onError);
-        for (const msg of this.hermesBuffer) ws.send(msg);
+        for (const msg of this.hermesBuffer) sendSocket(ws, msg, 'upstream');
         this.hermesBuffer = [];
         logger.info(this.opts.logTag, `connected to upstream Hermes at ${this.opts.hermesUrl}`);
         resolve();
@@ -318,7 +319,7 @@ export class CDPMultiplexer {
 
     const consumerWs = this.consumers.get(route.consumerId);
     if (consumerWs && consumerWs.readyState === WebSocket.OPEN) {
-      consumerWs.send(rewritten);
+      sendSocket(consumerWs, rewritten, 'consumer');
     }
   }
 
@@ -358,7 +359,7 @@ export class CDPMultiplexer {
       );
       return;
     }
-    this.hermesWs.send(rawMessage);
+    sendSocket(this.hermesWs, rawMessage, 'upstream');
   }
 
   private startRoutingSweeper(): void {
@@ -392,7 +393,7 @@ export class CDPMultiplexer {
     for (const ws of this.consumers.values()) {
       if (ws.readyState === WebSocket.OPEN) {
         try {
-          ws.send(rawMessage);
+          sendSocket(ws, rawMessage, 'consumer');
         } catch {
           /* one consumer failing should not abort the others */
         }
