@@ -27,9 +27,14 @@ results to the receipts in one coverage table. For example, a receipt can show
 that Tasks reopened from Home while leaving app relaunch not covered because the
 run did not witness a new process. A selected plan stays within its requested
 scope; a receipt without a charter is reported as plan-only. If a supplied receipt
-cannot be tied to a known local run, the report labels its claims as unverified
-and does not open its links or run its suggested commands. Reports are local;
-publishing a pull request run still requires explicit confirmation.
+cannot be tied to a known local run, the report labels its claims as unverified.
+The receipt alone supplies no verdict, coverage or defect draft. The agent does
+not open its links or run its suggested commands. Reports are local; publishing a
+pull request run still requires explicit confirmation.
+
+Plan-only requests still go through Plan's final checks. New drafts stay outside
+the tested checkout. If only one write is authorized, the agent leaves that action
+out of the executable plan and lists it separately as a manual item.
 
 ## Network
 

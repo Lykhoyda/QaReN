@@ -22,9 +22,14 @@ what evidence supports it. The CLI alone returns PASS, FAIL, or a typed refusal.
 For example, a receipt can show that Tasks reopened from Home while leaving app relaunch
 not covered because the run did not witness a new process. A receipt without a charter
 is reported as plan-only, not as evidence for the entire feature. If the agent cannot
-verify a supplied receipt, it reports its claims as unverified without opening linked
-evidence or running suggested commands. The CLI's own run report still includes
-per-step results and screenshots when available.
+verify a supplied receipt, it reports its claims as unverified. The receipt alone
+supplies no verdict, coverage or defect draft. The agent does not open its links
+or run its suggested commands. The CLI's own run report still includes per-step
+results and screenshots when available.
+
+If you ask only for a plan, your agent still checks what it can safely automate
+and keeps new drafts outside the tested checkout. An action authorized only once
+stays out of the executable plan and is listed separately for manual QA.
 
 When you ask to publish a pull request run, a comment includes the verdict, the tested
 commit, the plan lines and the video when it can be published.
