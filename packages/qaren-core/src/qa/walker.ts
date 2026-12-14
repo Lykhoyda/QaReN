@@ -448,8 +448,8 @@ export interface WalkerDeps {
   publicationInterrupted?(): boolean;
   continuityEvents?(): ContinuityEvent[];
   continuityEventsDropped?(): number;
-  // The step about to run, so continuity the snapshots observe carries its line.
-  continuityLine?(line: number): void;
+  // The plan line about to run, so continuity the snapshots observe carries it; undefined when none owns it.
+  continuityLine?(line: number | undefined): void;
   captureScreen(options?: {
     observation?: number;
     platformPresence?: boolean;
@@ -1178,6 +1178,10 @@ async function walkBlockScoped(
 ): Promise<WalkOutcome> {
   const history = sendLedger();
   const replay = opts.mode === 'replay';
+  // A loss of the app's process belongs to the plan line being walked: a nested login or recovery walk
+  // numbers its own rows from 1, so it names its owning plan item, or no line before the plan's first.
+  const lossLine = (): number | undefined =>
+    opts.recover !== false ? line : sequence.planItem?.line;
   const secretFill = (
     item: { input?: string; sensitivity?: 'non-secret'; line: number },
     element?: Element,
@@ -1387,7 +1391,7 @@ async function walkBlockScoped(
     const runner = await deps.recoverRunner();
     assertActive();
     if (runner === 'app-changed') {
-      markContinuity(sequence, { signal: 'app-process-changed', line });
+      markContinuity(sequence, { signal: 'app-process-changed', line: lossLine() });
       throw processChanged();
     }
     if (runner !== 'relaunched') return false;
@@ -1573,7 +1577,7 @@ async function walkBlockScoped(
           reason: DEV_ERROR_REFUSALS.ACTION_UNCERTAIN,
         });
       if (error instanceof ResolutionError && error.code === 'APP_PROCESS_CHANGED')
-        markContinuity(sequence, { signal: 'app-process-changed', line });
+        markContinuity(sequence, { signal: 'app-process-changed', line: lossLine() });
       throw error;
     } finally {
       if (deps.timing) {
@@ -5028,7 +5032,7 @@ async function walkBlockScoped(
       proof,
     ).catch((error: unknown) => {
       if (error instanceof AppProcessGoneError) {
-        markContinuity(sequence, { signal: 'app-process-gone', line });
+        markContinuity(sequence, { signal: 'app-process-gone', line: lossLine() });
         throw processChanged();
       }
       throw error;
@@ -5492,7 +5496,7 @@ async function walkBlockScoped(
         const observedPid = observation.screen.appProcessIdentifier;
         const beforePid = before.screen.appProcessIdentifier;
         if (beforePid && observedPid && beforePid !== observedPid) {
-          markContinuity(sequence, { signal: 'app-process-changed', line });
+          markContinuity(sequence, { signal: 'app-process-changed', line: lossLine() });
           throw processChanged();
         }
         readsAdmitted++;
@@ -5708,7 +5712,7 @@ async function walkBlockScoped(
       groundProofs.delete(item.line);
       targetRows.delete(item.line);
       line = item.line;
-      deps.continuityLine?.(line);
+      deps.continuityLine?.(lossLine());
       // Support blocks walk without recovery and never spend it; a login replay re-arms it for this retry.
       if (opts.recover !== false && (item.kind === 'press' || item.kind === 'fill')) {
         // One allowance per step: launch first; else, for a Tap, the last passed Tap's. A Fill leaves that one.
@@ -5872,7 +5876,7 @@ async function walkBlockScoped(
                 };
               }
               if (runner === 'app-changed') {
-                markContinuity(sequence, { signal: 'app-process-changed', line });
+                markContinuity(sequence, { signal: 'app-process-changed', line: lossLine() });
                 return fieldFailed(processChanged().message);
               }
             }
@@ -9407,7 +9411,7 @@ async function walkBlockScoped(
             };
           }
           if (runner === 'app-changed') {
-            markContinuity(sequence, { signal: 'app-process-changed', line });
+            markContinuity(sequence, { signal: 'app-process-changed', line: lossLine() });
             error = processChanged();
           }
         }

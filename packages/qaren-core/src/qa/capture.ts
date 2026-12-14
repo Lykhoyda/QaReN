@@ -151,7 +151,7 @@ export function postAdmissionSnapshots<A>(
       return events.some((event) => event.counted);
     },
     events: () => events.slice().sort((a, b) => a.atMs - b.atMs),
-    line: (line: number) => {
+    line: (line: number | undefined) => {
       activeLine = line;
     },
     dropped: () => dropped,
