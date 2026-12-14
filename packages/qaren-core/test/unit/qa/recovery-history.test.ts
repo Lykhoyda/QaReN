@@ -1,5 +1,6 @@
 import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -68,7 +69,15 @@ test('device commands see their own intent before running, with a separate outco
   const sim = join(root, 'xcrun');
   writeFileSync(
     adb,
-    `#!/bin/sh\ntail -1 "$HISTORY" | grep -q '"kind":"intent"' || exit 9\n[ "$1" != install ] || exit 7\necho observed\n`,
+    `#!/bin/sh
+tail -1 "$HISTORY" | grep -q '"kind":"intent"' || exit 9
+[ "$1" != install ] || exit 7
+case "$2" in
+  input) echo sent > "$HISTORY.sent"; exec /bin/sleep 10 ;;
+  terminate) kill -TERM "$$" ;;
+esac
+echo observed
+`,
     { mode: 0o700 },
   );
   symlinkSync(adb, sim);
@@ -92,11 +101,24 @@ test('device commands see their own intent before running, with a separate outco
       'observed\n',
     );
     await assert.rejects(promisify(execFile)(adb, ['install', 'private-file'], opts), { code: 7 });
-    await new Promise<void>((resolve, reject) => {
-      spawn(adb, ['forward', '--remove', 'tcp:9000'], opts)
-        .on('error', reject)
-        .on('close', (code) => (code === 0 ? resolve() : reject(new Error(String(code)))));
-    });
+    assert.deepEqual(await once(spawn(adb, ['forward', '--remove', 'tcp:9000'], opts), 'close'), [
+      0,
+      null,
+    ]);
+    // The device can receive input before its caller times out waiting for an exit status.
+    assert.throws(
+      () => execFileSync(adb, ['shell', 'input', 'tap', '10', '20'], { ...opts, timeout: 250 }),
+      { code: 'ETIMEDOUT' },
+    );
+    assert.equal(readFileSync(`${path}.sent`, 'utf8'), 'sent\n');
+    const terminate = ['simctl', 'terminate', 'private-device', 'private-app'];
+    assert.equal(runSync(sim, terminate, opts).signal, 'SIGTERM');
+    assert.deepEqual(await once(spawn(sim, terminate, opts), 'close'), [null, 'SIGTERM']);
+    await assert.rejects(promisify(execFile)(sim, terminate, opts), { signal: 'SIGTERM' });
+    const missing = join(root, 'missing', 'adb');
+    const launchError = runSync(missing, ['devices'], opts).error;
+    assert.ok(launchError && 'code' in launchError && launchError.code === 'ENOENT');
+    assert.throws(() => execFileSync(missing, ['devices'], opts), { code: 'ENOENT' });
   });
   record.finish();
   const rows = read(path);
@@ -108,11 +130,29 @@ test('device commands see their own intent before running, with a separate outco
       ['pidof', false],
       ['install', true],
       ['forward-remove', true],
+      ['input', true],
+      ['terminate', true],
+      ['terminate', true],
+      ['terminate', true],
+      ['devices', false],
+      ['devices', false],
     ],
   );
   assert.deepEqual(
     rows.filter((r) => r.kind === 'outcome').map((r) => r.outcome),
-    ['ok', 'ok', 'ok', 'failed', 'ok'],
+    [
+      'ok',
+      'ok',
+      'ok',
+      'failed',
+      'ok',
+      'unknown',
+      'unknown',
+      'unknown',
+      'unknown',
+      'failed',
+      'failed',
+    ],
   );
   assert.ok(!JSON.stringify(rows).includes('private-'));
 });

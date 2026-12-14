@@ -64,6 +64,32 @@ const reads = new Set([
   'get-state',
 ]);
 
+// A timeout or signal can interrupt the host after the device has already acted.
+function failure(error: unknown): 'unknown' | 'failed' {
+  if (!error || typeof error !== 'object') return 'failed';
+  if (('killed' in error && error.killed) || ('signal' in error && error.signal)) return 'unknown';
+  if (
+    'code' in error &&
+    (error.code === null || error.code === 'ETIMEDOUT' || error.code === 'ABORT_ERR')
+  )
+    return 'unknown';
+  // execFileSync also reports null status for a tool it could not start (pid 0).
+  return 'status' in error && error.status === null && 'pid' in error && error.pid
+    ? 'unknown'
+    : 'failed';
+}
+
+function exitOutcome(
+  code: number | null,
+  signal: NodeJS.Signals | null,
+  error: unknown,
+  killed = false,
+) {
+  if (signal || killed) return 'unknown';
+  if (error) return failure(error);
+  return code === null ? 'unknown' : code === 0 ? 'ok' : 'failed';
+}
+
 function observe<T>(args: unknown[], execute: (complete?: Complete) => T): T {
   const record = ledger();
   if (!record || typeof args[0] !== 'string') return execute();
@@ -73,7 +99,7 @@ function observe<T>(args: unknown[], execute: (complete?: Complete) => T): T {
   try {
     return execute(complete);
   } catch (error) {
-    complete('failed');
+    complete(failure(error));
     throw error;
   }
 }
@@ -88,7 +114,7 @@ export const execFileSync = ((...args: unknown[]) =>
 export const spawnSync = ((...args: unknown[]) =>
   observe(args, (complete) => {
     const result = Reflect.apply(child.spawnSync, undefined, args);
-    complete?.(result.status === 0 ? 'ok' : 'failed');
+    complete?.(exitOutcome(result.status, result.signal, result.error));
     return result;
   })) as typeof child.spawnSync;
 
@@ -96,12 +122,14 @@ function start(fn: typeof child.spawn | typeof child.execFile, args: unknown[]) 
   return observe(args, (complete) => {
     const process = Reflect.apply(fn, undefined, args) as child.ChildProcess;
     if (complete) {
-      let failed = false;
+      let error: unknown;
       const events: EventEmitter = process;
-      events.once(errorMonitor, () => {
-        failed = true;
+      events.once(errorMonitor, (cause) => {
+        error = cause;
       });
-      process.once('close', (code) => complete(!failed && code === 0 ? 'ok' : 'failed'));
+      process.once('close', (code, signal) =>
+        complete(exitOutcome(code, signal, error, process.killed)),
+      );
     }
     return process;
   });
@@ -118,7 +146,7 @@ Object.defineProperty(execFile, promisify.custom, {
       if (complete)
         result.then(
           () => complete('ok'),
-          () => complete('failed'),
+          (error: unknown) => complete(failure(error)),
         );
       return result;
     }),

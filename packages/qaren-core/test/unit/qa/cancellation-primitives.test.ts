@@ -11,7 +11,8 @@ import {
   sleep,
   spawn,
   withCancellation,
-} from '../../../src/domain/cancellation.ts';
+  withDeadline,
+} from '../../../dist/domain/cancellation.js';
 
 const execute = promisify(execFile);
 
@@ -122,7 +123,6 @@ test('ordinary primitive completion preserves results and child-process options'
 });
 
 test('one deadline interrupts every connect primitive before its continuation', async () => {
-  const { withDeadline } = await import('../../../src/domain/cancellation.ts');
   for (const primitive of ['discovery', 'handshake', 'probe', 'setup', 'retry sleep']) {
     const timeout = new Error('attach deadline exceeded');
     const effects: string[] = [];
