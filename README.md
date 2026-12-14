@@ -17,8 +17,13 @@ it writes a short plan of what to check, and QaReN runs that plan in the real ap
 - **A verdict, not a summary.** Every run ends in PASS, FAIL or a refusal with a typed
   reason and the next action, as JSON for your agent and an exit code for your scripts.
 - **Evidence you can open.** Each run keeps a step-by-step ledger and a readable report.
-  A pull request run adds a screen recording when one can be captured and can post the
-  result as a comment.
+  On a pull request, `qaren pr` tries to record the screen.
+  `qaren check` records the screen only if you pass `--record`.
+  Runtime inputs can withhold recording.
+  Android recording needs API 34 or newer.
+  `qaren check --installed-app` makes no recording.
+  When you ask, `qaren publish` posts the result as a pull request comment.
+  It attaches the video only if the file is available and the video policy allows it.
 - **It tests what you changed.** By default, QaReN builds your working tree or a pull request's
   head, and a change to the code during the walk can never pass. To check the build already on
   an iOS simulator, see [Test an installed release build](packages/qaren-cli/README.md#test-an-installed-release-build).
@@ -58,6 +63,8 @@ https://github.com/user-attachments/assets/377d31dc-7c06-4a56-97b2-7664352132aa
 
 If the player does not load, [download the clip](https://github.com/user-attachments/assets/377d31dc-7c06-4a56-97b2-7664352132aa) (MP4, 30 s, 0.65 MB).
 
+QaReN recorded this clip when it tested a pull request.
+
 What the clip runs:
 
 - **Plan:** [`examples/readme-demo.plan.md`](examples/readme-demo.plan.md), the reviewed plan the run walked, unchanged.
@@ -89,14 +96,21 @@ What the clip runs:
 
 ## Requirements
 
-- An Apple silicon Mac with Xcode.
-- Node 24 or newer, with Corepack, and `pnpm` on `PATH` (see [launcher compatibility](packages/qaren-cli/README.md#doctor)).
-- An Expo app that uses `expo-dev-client` and pnpm, with a `pnpm-lock.yaml`.
+- An Apple silicon Mac with full Xcode and an iOS simulator runtime. The supported path is macOS only.
+- Node 24 or newer, with Corepack. If Corepack is missing, `qaren doctor` issues a warning.
+- `pnpm` on your `PATH`. See [launcher compatibility](packages/qaren-cli/README.md#doctor).
+- An Expo app that uses `expo-dev-client` and pnpm. The app must have a `pnpm-lock.yaml` file.
+- Claude Code, Codex or Cursor. Other agents are untested.
+
+Android runs also need `ANDROID_HOME` with the Android SDK platform-tools (`adb`), plus a JDK on `PATH`. See the [Android run contract](packages/qaren-cli/README.md#check-a-plan).
+
+QaReN does not work with projects that use only `yarn` or only `npm`, bare React Native apps or physical iPhones.
 
 ## Set up QaReN
 
-Choose an installation option. Guided setup prepares an iOS simulator on Apple silicon;
-for Android emulators and USB phones, follow the [Android run contract](packages/qaren-cli/README.md#check-a-plan).
+Choose an installation option. Guided setup prepares an iOS simulator only.
+
+To run `qaren check` on an Android emulator or one Android phone connected by USB, follow the [Android run contract](packages/qaren-cli/README.md#check-a-plan).
 
 ### Ask your agent to install (recommended)
 
