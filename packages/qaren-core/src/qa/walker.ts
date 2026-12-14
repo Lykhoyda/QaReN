@@ -1178,8 +1178,8 @@ async function walkBlockScoped(
 ): Promise<WalkOutcome> {
   const history = sendLedger();
   const replay = opts.mode === 'replay';
-  // A loss of the app's process belongs to the plan line being walked: a nested login or recovery walk
-  // numbers its own rows from 1, so it names its owning plan item, or no line before the plan's first.
+  // A loss of the app's process during a support walk belongs to the plan item that triggered it, not to the
+  // support row: a saved login's rows restart at 1. Before the plan's first item there is no such line.
   const lossLine = (): number | undefined =>
     opts.recover !== false ? line : sequence.planItem?.line;
   const secretFill = (
