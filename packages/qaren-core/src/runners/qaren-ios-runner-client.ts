@@ -3360,10 +3360,12 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
     diagnoseRefusal('native-response', () =>
       // Interim moved-Fill rule: a lost verify verdict before any send is the runner finding no
       // single input at the bound descriptor, the same fact the wrapper's rebind refusal reports.
+      // An empty expected value that reads as the placeholder is also ambiguous, from a resolved
+      // input, so only a non-empty expected value lets ambiguous mean the input was not found.
       args.qaContext &&
       args.command === 'verifyInput' &&
       !resp.error?.code &&
-      (verifyVerdict === 'target-lost' || verifyVerdict === 'ambiguous') &&
+      (verifyVerdict === 'target-lost' || (verifyVerdict === 'ambiguous' && !!args.text)) &&
       args.qaContext.authorizations === 0
         ? args.qaContext.loseBinding('no-input-at-edge')
         : checkQaNativeOutcome(

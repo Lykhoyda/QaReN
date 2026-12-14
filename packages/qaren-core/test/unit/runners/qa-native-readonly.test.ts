@@ -174,7 +174,7 @@ for (const platform of ['ios', 'android'] as const) {
       });
       const context = new QaDispatchContext(10, () => 1);
       await assert.rejects(
-        run({ command: 'verifyInput', bundleId: 'qa.app', qaContext: context }),
+        run({ command: 'verifyInput', text: 'Ada', bundleId: 'qa.app', qaContext: context }),
         /ACTION_CONTEXT_CHANGED/,
       );
       assert.equal(context.authorizations, 0);
@@ -198,12 +198,27 @@ for (const platform of ['ios', 'android'] as const) {
       const context = new QaDispatchContext(10, () => 1);
       context.authorize();
       await assert.rejects(
-        run({ command: 'verifyInput', bundleId: 'qa.app', qaContext: context }),
+        run({ command: 'verifyInput', text: 'Ada', bundleId: 'qa.app', qaContext: context }),
         /ACTION_CONTEXT_CHANGED/,
       );
       assert.equal(context.bindingLostBeforeSend, undefined);
     });
   }
+  // The runner also answers ambiguous when an empty expected value reads as the placeholder of an
+  // input it did resolve, so that verdict is no evidence the input moved.
+  test(`${platform} ambiguous readback of an empty value is not a binding lost before a send`, async () => {
+    const { run } = fixture(platform, true, {
+      ok: true,
+      data: { verifyVerdict: 'ambiguous', verifyStable: true },
+    });
+    const context = new QaDispatchContext(10, () => 1);
+    await assert.rejects(
+      run({ command: 'verifyInput', text: '', bundleId: 'qa.app', qaContext: context }),
+      /ACTION_CONTEXT_CHANGED/,
+    );
+    assert.equal(context.authorizations, 0);
+    assert.equal(context.bindingLostBeforeSend, undefined);
+  });
   test(`${platform} unread verification of a field that left the screen keeps the dispatch context`, async () => {
     const { run } = fixture(platform, true, {
       ok: true,
