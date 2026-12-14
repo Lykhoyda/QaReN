@@ -1,5 +1,18 @@
 import assert from 'node:assert/strict';
-import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { extname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
@@ -217,4 +230,60 @@ test('directory plugin icon is a square PNG between 512 and 2048 px and under 2 
   const height = bytes.readUInt32BE(20);
   assert.equal(width, height, `icon.png must be square (got ${width}x${height})`);
   assert.ok(width >= 512 && width <= 2048, `icon.png dimension must be 512-2048 px (got ${width})`);
+});
+
+// Intent: PR #1643 review caught that deriving the blob hash from git ls-tree
+// output lets a trailing-slash directory containing one file print that child.
+// Execute the exact command published in using-qaren/SKILL.md against a real
+// git repository to verify exact-path matching and directory/symlink refusal.
+test('using-qaren commit blob command verifies exact path and rejects trailing-slash directories and symlinks', () => {
+  const skill = readFileSync(join(pluginRoot, 'skills', 'using-qaren', 'SKILL.md'), 'utf8');
+  const match = /```sh\n(c='<commit>' p='<path>';[^\n]+)\n```/.exec(skill);
+  assert.ok(match, 'using-qaren/SKILL.md must include the commit blob-read command');
+  const template = match[1];
+
+  const dir = mkdtempSync(join(tmpdir(), 'qaren-dir-blob-'));
+  try {
+    const git = (args: string[]): string =>
+      execFileSync('git', args, {
+        cwd: dir,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          GIT_AUTHOR_NAME: 'Test',
+          GIT_AUTHOR_EMAIL: 'test@example.com',
+          GIT_COMMITTER_NAME: 'Test',
+          GIT_COMMITTER_EMAIL: 'test@example.com',
+        },
+      });
+    git(['init', '-q']);
+    mkdirSync(join(dir, '.qaren', 'playbooks', 'topic'), { recursive: true });
+    writeFileSync(join(dir, '.qaren', 'QA.md'), 'profile body\n');
+    writeFileSync(join(dir, '.qaren', 'playbooks', 'topic', 'notes.md'), 'child body\n');
+    symlinkSync('/etc/hosts', join(dir, '.qaren', 'link.md'));
+    git(['add', '.qaren']);
+    git(['commit', '-q', '-m', 'init']);
+
+    const runBlobCmd = (pathArg: string): string => {
+      const cmd = template
+        .replace("c='<commit>'", "c='HEAD'")
+        .replace("p='<path>'", `p='${pathArg}'`);
+      return execFileSync('sh', ['-c', cmd], { cwd: dir, encoding: 'utf8' });
+    };
+
+    assert.equal(runBlobCmd('.qaren/QA.md'), 'profile body\n');
+    assert.equal(runBlobCmd('.qaren/playbooks/topic/notes.md'), 'child body\n');
+    assert.equal(
+      runBlobCmd('.qaren/playbooks/topic/'),
+      '.qaren/playbooks/topic/: not a regular file in that commit\n',
+    );
+    assert.equal(
+      runBlobCmd('.qaren/playbooks/topic'),
+      '.qaren/playbooks/topic: not a regular file in that commit\n',
+    );
+    assert.equal(runBlobCmd('.qaren/link.md'), '.qaren/link.md: symbolic link in that commit\n');
+    assert.equal(runBlobCmd('.qaren/missing.md'), '.qaren/missing.md: not in that commit\n');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
