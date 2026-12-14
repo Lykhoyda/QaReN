@@ -2046,14 +2046,14 @@ fn run_inner(
                 });
             if decided.state == crate::continuation::State::Continued {
                 if never_on_it {
-                    decided.lose(None);
+                    decided.lose(false, None);
                     if let Some(failure) = failure.as_mut() {
                         let seen = failure.detail.clone();
                         *failure = pending.changed_after_continue("attach");
                         failure.evidence.push(seen);
                     }
                 } else if process_left {
-                    decided.lose(left_at);
+                    decided.lose(true, left_at);
                 }
             }
         }

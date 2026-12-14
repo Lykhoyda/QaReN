@@ -1403,7 +1403,8 @@ The receipt and `run.json` carry `continuation`, which `qaren status` shows:
 `from_run`, `state` (`continued`, `lost` or `relaunched`), and, when one
 applies, `reason` and `lost_at_line`. `lost` means the kept process was gone or
 replaced after QaReN chose it; `lost_at_line` names the walk line, and is absent
-when the change was found before the walk ran on it. A continued check prints
+when the change was found before the walk ran on it. A change found during the
+walk at a line nothing recorded sets `lost_in_walk` instead. A continued check prints
 one line saying whether it kept the app.
 
 | Case | Result |

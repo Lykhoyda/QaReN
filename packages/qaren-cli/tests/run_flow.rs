@@ -789,10 +789,20 @@ fn a_continued_walk_that_left_the_kept_process_records_it_lost_at_that_line_what
         "failure":{"step":3,"seen":"the app's process changed"},
         "continuityEvents":[{"signal":"app-process-gone","atMs":103_000,"counted":true}]
     });
+    // Nothing placed the loss: it is still mid-walk, never reported as before the walk.
+    let unplaced = serde_json::json!({
+        "verdict":"FAIL","path":"walk",
+        "blocks":[{"key":"plan","outcome":"fail","source":"discovered"}],
+        "steps":[],"jev":{"calls":0,"medianMs":0},"llmTurns":0,"escapes":0,"recoveries":0,
+        "failure":{"step":3,"seen":"no Tasks","kind":"step"},
+        "continuityEvents":[{"signal":"app-process-gone","atMs":103_000,"counted":true}],
+        "continuityEventsDropped":2
+    });
     for (result, exit, expected) in [
         (failed, 1, ReceiptResult::Fail),
         (refused, 4, ReceiptResult::Refused),
         (changed, 4, ReceiptResult::Refused),
+        (unplaced, 1, ReceiptResult::Fail),
     ] {
         let stdout = format!(
             "{}\n{}\n",
@@ -810,11 +820,14 @@ fn a_continued_walk_that_left_the_kept_process_records_it_lost_at_that_line_what
         }
         let continuation = receipt.continuation.as_ref().unwrap();
         assert_eq!(continuation.state, qaren::continuation::State::Lost);
-        assert_eq!(continuation.lost_at_line, Some(3), "{result}");
+        let placed = result.get("continuityEventsDropped").is_none();
+        assert_eq!(continuation.lost_at_line, placed.then_some(3), "{result}");
+        assert_eq!(continuation.lost_in_walk, !placed, "{result}");
+        let summary = continuation.summary();
+        assert!(summary.starts_with("continued from check-source, but"), "{summary}");
         assert!(
-            continuation.summary().contains("replaced at line 3"),
-            "{}",
-            continuation.summary()
+            summary.contains(if placed { "replaced at line 3" } else { "during the walk" }),
+            "{summary}"
         );
         let record = RunRecord::load(&req.runs_root, &run_id()).unwrap();
         assert_eq!(record.continuation.as_ref(), Some(continuation));
@@ -938,6 +951,7 @@ fn a_continued_check_whose_foregrounded_app_is_another_process_records_it_lost()
         Some(qaren::continuation::Reason::AppProcessChanged)
     );
     assert_eq!(continuation.lost_at_line, None);
+    assert!(!continuation.lost_in_walk);
     assert!(continuation.summary().starts_with("not continued from check-source"));
     let record = RunRecord::load(&req.runs_root, &run_id()).unwrap();
     assert_eq!(record.continuation.as_ref(), Some(continuation));

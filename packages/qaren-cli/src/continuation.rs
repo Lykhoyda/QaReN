@@ -533,6 +533,7 @@ impl Pending {
             state: State::Continued,
             reason: None,
             lost_at_line: None,
+            lost_in_walk: false,
         }
     }
 
@@ -545,6 +546,7 @@ impl Pending {
                 state: State::Relaunched,
                 reason: Some(reason),
                 lost_at_line: None,
+            lost_in_walk: false,
             })
         } else {
             Err(unproven_failure(phase, &self.from_run, reason, true))
@@ -586,15 +588,19 @@ pub struct Continuation {
     pub reason: Option<Reason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lost_at_line: Option<u64>,
+    // Lost mid-walk at a line nothing recorded, such as when the events that named it were dropped.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lost_in_walk: bool,
 }
 
 impl Continuation {
-    // A process change after QaReN chose the kept app; lost_at_line is None only for a change found before
-    // the walk ran on it, or a mid-walk one that no event or refused step placed on a line.
-    pub fn lose(&mut self, lost_at_line: Option<u64>) {
+    // A process change after QaReN chose the kept app: before the walk ran on it, or during the walk at the
+    // line when one was recorded.
+    pub fn lose(&mut self, in_walk: bool, lost_at_line: Option<u64>) {
         self.state = State::Lost;
         self.reason = Some(Reason::AppProcessChanged);
         self.lost_at_line = lost_at_line;
+        self.lost_in_walk = in_walk && lost_at_line.is_none();
     }
 
     // The one line a person reads after the verdict.
@@ -606,6 +612,9 @@ impl Continuation {
             ),
             (State::Lost, _, Some(line)) => format!(
                 "continued from {from}, but the kept app process was gone or replaced at line {line}: the rest of the walk did not run on the kept app"
+            ),
+            (State::Lost, _, None) if self.lost_in_walk => format!(
+                "continued from {from}, but the kept app process was gone or replaced during the walk at a line QaReN could not place: the walk did not stay on the kept app"
             ),
             (State::Lost, _, None) => format!(
                 "not continued from {from}: the kept app process was gone or replaced before the walk ran on it"
@@ -1046,6 +1055,7 @@ mod tests {
             state: State::Relaunched,
             reason: Some(Reason::AppNotRunning),
             lost_at_line: None,
+            lost_in_walk: false,
         };
         assert_eq!(
             serde_json::to_value(&continuation).unwrap(),
@@ -1112,6 +1122,7 @@ mod tests {
                 state,
                 reason,
                 lost_at_line,
+                lost_in_walk: false,
             }
             .summary()
         };

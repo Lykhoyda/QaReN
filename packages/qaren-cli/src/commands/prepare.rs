@@ -4362,7 +4362,7 @@ fn require_kept_process(
         return Ok(());
     }
     if let Some(decided) = ctx.record.continuation.as_mut() {
-        decided.lose(None);
+        decided.lose(false, None);
     }
     ctx.save()?;
     Err(pending.changed_after_continue("build"))
