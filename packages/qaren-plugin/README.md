@@ -50,9 +50,9 @@ traffic; those depend on your project and toolchain.
   `qaren pr` can also download the matching `qaren-ios-runner-<version>-sim.zip`
   from the same releases URL when no valid runner is cached, verifying its
   SHA-256 against the manifest before use. Set `RN_RUNNER_BUILD=local` to build
-  the shipped runner source instead. The SessionStart hook only
-  runs `--print-bin` to verify the installed binary and print its path or an install
-  instruction; it never downloads. See the
+  the shipped runner source instead. The SessionStart hook runs `--print-bin`
+  to verify the installed binary and adds a reminder to load `qaren:using-qaren`
+  before running a selected plan once. It never downloads. See the
   [installation contract](../qaren-cli/README.md#plugin-runtime-installation).
 - **npm packages.** If Corepack has not downloaded the required pnpm version,
   prerequisite setup needs one network-enabled pnpm bootstrap. Installing your

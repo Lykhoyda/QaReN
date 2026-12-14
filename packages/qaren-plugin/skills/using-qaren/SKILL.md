@@ -1,6 +1,6 @@
 ---
 name: using-qaren
-description: "Entry point for QaReN: QA a React Native app on the simulator with the qaren CLI. Use when the user wants to test a feature, write a QA plan, check the working tree or QA a pull request. Also use to run an exact plan once, interpret a receipt, diagnose a refusal or write a QA coverage report."
+description: "Load this skill before running a selected QaReN plan once with qaren check or qaren pr, even if the request is exact. Also use for feature QA, writing a QA plan, checking a working tree or pull request, interpreting a receipt, diagnosing a refusal, or reporting QA coverage for a React Native app."
 ---
 
 # Using QaReN

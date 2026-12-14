@@ -435,9 +435,11 @@ local asset with the same verification. Re-run `--install` to recover an
 interrupted installation. The installed binary discovers its adjacent runtime;
 it does not require the source checkout's `dist/` or `QAREN_RUNTIME` override.
 
-The SessionStart hook only runs `--print-bin`; it never downloads. That mode
-always exits 0 and prints either the verified binary path, an install or repair
-instruction, or nothing, so its exit status alone does not prove installation.
+The SessionStart hook runs `--print-bin` and prints a reminder to load the QA
+entry skill before running a selected plan once; it never downloads. The
+`--print-bin` mode always exits 0 and prints either the verified binary path,
+an install or repair instruction, or nothing. Its exit status alone does not
+prove installation.
 Without `--link`, `--install` also links `qaren` into the first standard user bin directory that is
 on PATH, exists and is writable: `~/.local/bin`, `~/bin`, `/opt/homebrew/bin` or
 `/usr/local/bin`, so an earlier IDE or toolchain bin is passed over. With none of

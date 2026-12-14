@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 const pluginRoots = [
   { label: 'packages/qaren-plugin', url: new URL('../../packages/qaren-plugin/', import.meta.url) },
@@ -9,6 +13,29 @@ const pluginRoots = [
     url: new URL('../../plugins/qaren-directory/', import.meta.url),
   },
 ];
+
+test('SessionStart emits the exact-plan route without changing verify-only output', (t) => {
+  const plugin = fileURLToPath(new URL('../../packages/qaren-plugin/', import.meta.url));
+  const home = mkdtempSync(join(tmpdir(), 'qaren-session-start-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const env = { ...process.env, CLAUDE_PLUGIN_ROOT: plugin, HOME: home, QAREN_HOME: home };
+  const config = JSON.parse(readFileSync(join(plugin, 'hooks/hooks.json'), 'utf8'));
+  const command: unknown = config.hooks.SessionStart[0].hooks[0].command;
+  assert.ok(typeof command === 'string');
+  const options = { env, timeout: 5000 };
+  const verifyOnly = execFileSync(
+    join(plugin, 'scripts/ensure-qaren.sh'),
+    ['--print-bin'],
+    options,
+  );
+  const context = execFileSync('bash', ['-c', command], { ...options, encoding: 'utf8' });
+  assert.equal(
+    context,
+    verifyOnly.toString() +
+      'To run a selected QaReN plan once, load qaren:using-qaren before calling qaren check or qaren pr.\n',
+  );
+  assert.deepEqual(readdirSync(home), []);
+});
 
 // Intent: every plugin bundle lists all skill folders Claude Code should load,
 // matching each folder's SKILL.md front matter name and non-empty description.

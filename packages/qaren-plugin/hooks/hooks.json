@@ -1,5 +1,5 @@
 {
-  "description": "SessionStart verifies the qaren runtime and prints the install command; it never downloads.",
+  "description": "SessionStart checks the qaren runtime offline and reminds the host how to route an exact-plan run.",
   "hooks": {
     "SessionStart": [
       {
@@ -7,7 +7,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/ensure-qaren.sh\" --print-bin",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/ensure-qaren.sh\" --print-bin; printf '%s\\n' 'To run a selected QaReN plan once, load qaren:using-qaren before calling qaren check or qaren pr.'",
             "timeout": 30
           }
         ]
