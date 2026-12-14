@@ -19,7 +19,11 @@ interface FreshInstallEvidence {
 
 interface RunnerDriverDetails {
   result?: string;
-  drivers?: { result?: string }[];
+  drivers?: {
+    result?: string;
+    reason?: unknown;
+    liveness?: { driver?: string; group?: string };
+  }[];
 }
 
 const removedOrAbsent = (value: unknown): boolean => value === 'removed' || value === 'absent';
@@ -36,9 +40,10 @@ const KEPT_RESOURCES = [
   'runner_driver_cleanup',
 ];
 
-// Mirrors the CLI's own completion rule for runner teardown (commands/cleanup.rs): the runner host
-// counts as gone only once runner_host_absent is persisted, and drivers only when every announced
-// one is retired. A kept runner_host without that flag is a host that may still be running.
+// Mirrors the CLI's own completion rule for runner teardown (commands/cleanup.rs): after core cleanup
+// the CLI proves the exact-simulator runner host absent whether or not it recorded owning one, so
+// runner_host_absent and a clean receipt outcome are always required; drivers count only when every
+// announced one is retired with no live or unknown process or group and no refusal reason.
 function runnerTeardownProven(
   cleanup: Record<string, unknown>,
   cleanupDetails: { runner_driver?: unknown } | undefined,
@@ -50,11 +55,7 @@ function runnerTeardownProven(
   const host = resources.runner_host as { udid?: string } | null | undefined;
   const hostAbsent = resources.runner_host_absent;
   if (host != null && host.udid !== udid) return false;
-  if (
-    (host != null || hostAbsent != null || cleanup.runner_host !== undefined) &&
-    (hostAbsent !== true || !removedOrAbsent(cleanup.runner_host))
-  )
-    return false;
+  if (hostAbsent !== true || !removedOrAbsent(cleanup.runner_host)) return false;
   const drivers = resources.runner_driver_cleanup as
     | { details?: RunnerDriverDetails; retired?: unknown[] }
     | null
@@ -67,7 +68,13 @@ function runnerTeardownProven(
     Array.isArray(details?.drivers) &&
     details.drivers.length > 0 &&
     released(details.result) &&
-    details.drivers.every((driver) => released(driver?.result)) &&
+    details.drivers.every(
+      (driver) =>
+        released(driver?.result) &&
+        driver.reason == null &&
+        (driver.liveness == null ||
+          (driver.liveness.driver === 'absent' && driver.liveness.group === 'absent')),
+    ) &&
     Array.isArray(drivers?.retired) &&
     drivers.retired.length === details.drivers.length &&
     drivers.retired.every((retired) => retired === true) &&
