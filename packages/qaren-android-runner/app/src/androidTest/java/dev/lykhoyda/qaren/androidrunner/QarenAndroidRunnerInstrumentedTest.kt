@@ -55,7 +55,7 @@ class QarenAndroidRunnerInstrumentedTest {
         Configurator.getInstance().setActionAcknowledgmentTimeout(500)
         Configurator.getInstance().setScrollAcknowledgmentTimeout(500)
 
-        RunnerRuntime.dispatcher = CommandDispatcher(instrumentation, RunnerRuntime.journal)
+        RunnerRuntime.dispatcher = CommandDispatcher(instrumentation, RunnerRuntime.journal, authority.instanceId)
         server = CommandServer(port, pluginVersion, authority)
         server.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
 

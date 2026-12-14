@@ -359,6 +359,9 @@ struct ErrorPayload: Codable {
 }
 
 func runnerErrorPayload(_ error: Error, command: String? = nil) -> ErrorPayload {
+  if case RecoveryGate.Refusal.sealed = error {
+    return ErrorPayload(code: "RUNNER_FIXTURE_SEALED", message: "reader is sealed", mutation: "none")
+  }
   let nativeError = error as NSError
   if nativeError.domain == QarenIosRunnerTests.RunnerErrorDomain.general,
      nativeError.code == QarenIosRunnerTests.RunnerErrorCode.mainThreadExecutionTimedOut

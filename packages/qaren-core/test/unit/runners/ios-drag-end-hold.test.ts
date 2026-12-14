@@ -60,6 +60,7 @@ import Foundation
 #if canImport(CoreGraphics)
 import CoreGraphics
 #endif
+${section(read('RecoveryGate.swift'), 'enum ReaderPrimitive:', 'struct ReaderReceipt:')}
 ${section(models, 'enum CommandType:', 'struct Response:')}
 ${section(models, 'struct SnapshotRect:', 'struct SnapshotNode:')}
 struct ErrorPayload { var code: String? = nil; let message: String; var mutation: String? = nil }
@@ -104,7 +105,7 @@ final class Harness {
   func withTemporaryScrollIdleTimeoutIfSupported(_ app: XCUIApplication, _ operation: () -> Void) { operation() }
   func pressTvRemote(_ button: TvRemoteButton, duration: TimeInterval = 0) -> Bool { false }
   func interactionCoordinate(app: XCUIApplication, x: Double, y: Double) -> XCUICoordinate { XCUICoordinate(x: x, y: y) }
-  func gesture(_ body: () -> Void) { body() }
+  func gesture(_ kind: ReaderPrimitive, _ body: () -> Void) { body() }
 ${section(execution, '  private func unsupportedResponse(', '  private func executeFocusedType(')}
 ${section(interaction, '  func dragAt(', '  func resolvedTouchVisualizationFrame(')}
 ${section(interaction, '  func runSeries(', '  func swipe(app:')}

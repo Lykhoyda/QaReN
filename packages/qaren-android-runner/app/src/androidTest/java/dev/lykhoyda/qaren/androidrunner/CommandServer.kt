@@ -4,6 +4,7 @@
  */
 package dev.lykhoyda.qaren.androidrunner
 
+import android.os.SystemClock
 import fi.iki.elonen.NanoHTTPD
 import org.json.JSONArray
 import org.json.JSONObject
@@ -35,19 +36,29 @@ class CommandServer(
     }
 
     override fun serve(session: IHTTPSession): Response {
-        if (session.headers["authorization"] != "Bearer ${authority.capability}") {
-            return json(
+        val dispatcher = RunnerRuntime.dispatcher
+        val authorized = session.headers["authorization"] == "Bearer ${authority.capability}"
+        val reply = ReaderReply(dispatcher.gate, authorized, SystemClock::elapsedRealtimeNanos)
+        val response = if (authorized) {
+            serveAuthorized(session, dispatcher)
+        } else {
+            json(
                 Response.Status.UNAUTHORIZED,
                 JSONObject()
                     .put("ok", false)
                     .put("error", JSONObject().put("code", "RUNNER_OWNERSHIP_MISMATCH").put("message", "invalid runner capability"))
             )
         }
+        reply.finish(response::addHeader)
+        return response
+    }
+
+    private fun serveAuthorized(session: IHTTPSession, dispatcher: CommandDispatcher): Response {
         if (session.method == Method.GET && session.uri == "/health") {
             val body = JSONObject()
                 .put("ok", true)
                 .put("protocolVersion", RunnerProtocol.VERSION)
-                .put("capabilities", JSONArray(listOf("WINDOW_UPDATE", "HONEST_HITTABLE", "APP_SCOPED_EXACT_INTERACTION", "QA_READ_ONLY_V1", "FILL_EVIDENCE_V1", "DISPATCH_OCCLUSION_GUARD_V1", "SYSTEM_ALERT_TAP_V1", "A11Y_PRESENCE_V2", "FOCUSED_HIDDEN_INPUT_V1", "SCROLLABLE_FACT_V1", PlayProtectPrompt.CAPABILITY, "QA_BACK_GUARD_V1", KeyboardHidePolicy.CAPABILITY)))
+                .put("capabilities", JSONArray(listOf("WINDOW_UPDATE", "HONEST_HITTABLE", "APP_SCOPED_EXACT_INTERACTION", "QA_READ_ONLY_V1", "FILL_EVIDENCE_V1", "DISPATCH_OCCLUSION_GUARD_V1", "SYSTEM_ALERT_TAP_V1", "A11Y_PRESENCE_V2", "FOCUSED_HIDDEN_INPUT_V1", "SCROLLABLE_FACT_V1", PlayProtectPrompt.CAPABILITY, "QA_BACK_GUARD_V1", KeyboardHidePolicy.CAPABILITY, "ACTION_RECEIPT_V1")))
                 .put("commands", JSONArray(CommandDispatcher.SUPPORTED_COMMANDS))
                 .put("instanceId", authority.instanceId)
                 .put("sessionId", authority.sessionId)
@@ -79,10 +90,10 @@ class CommandServer(
             val parsed = try {
                 JSONObject(raw)
             } catch (e: Exception) {
-                if (raw.contains(PlayProtectPrompt.COMMAND)) return decline(null)
+                if (raw.contains(PlayProtectPrompt.COMMAND)) return decline(null, dispatcher)
                 throw e
             }
-            if (parsed.opt("command") == PlayProtectPrompt.COMMAND) return decline(parsed)
+            if (parsed.opt("command") == PlayProtectPrompt.COMMAND) return decline(parsed, dispatcher)
             command = parsed
             if (parsed.has("qaFrontEdge") &&
                 (parsed.opt("qaFrontEdge") != true || parsed.opt("appBundleId") != authority.appId)
@@ -106,9 +117,11 @@ class CommandServer(
                     MutationDisposition.NONE.wire,
                 )
             }
-            val body = RunnerRuntime.dispatcher.dispatch(parsed)
+            val body = dispatcher.dispatch(parsed)
             record(parsed, body)
             json(Response.Status.OK, body)
+        } catch (e: RecoveryGate.Sealed) {
+            errorResponse(command, "RUNNER_FIXTURE_SEALED", "reader is sealed", Response.Status.OK)
         } catch (e: TypedRunnerException) {
             errorResponse(
                 command,
@@ -135,7 +148,7 @@ class CommandServer(
     }
 
     // Fixed replies only: no request text, prompt text or native message reaches the reply or journal.
-    private fun decline(cmd: JSONObject?): Response {
+    private fun decline(cmd: JSONObject?, dispatcher: CommandDispatcher): Response {
         var validated = false
         val code = try {
             val budget = cmd?.opt("budgetMs")
@@ -149,7 +162,7 @@ class CommandServer(
                 id !is String || !COMMAND_ID.matches(id) -> UNPROVEN
                 else -> {
                     validated = true
-                    RunnerRuntime.dispatcher.playProtectDecline(token, budget) { accepting }.code
+                    dispatcher.playProtectDecline(token, budget) { accepting }.code
                 }
             }
         } catch (_: Throwable) {

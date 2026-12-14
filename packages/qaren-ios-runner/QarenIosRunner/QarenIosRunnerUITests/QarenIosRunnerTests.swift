@@ -45,6 +45,7 @@ class QarenIosRunnerTests: XCTestCase {
   static let springboardBundleId = "com.apple.springboard"
   var listener: NWListener?
   let commandJournal = CommandJournal()
+  let gate = RecoveryGate(instance: RunnerEnv.instanceId())
   var doneExpectation: XCTestExpectation?
   let app = XCUIApplication()
   lazy var springboard = XCUIApplication(bundleIdentifier: Self.springboardBundleId)
@@ -158,7 +159,12 @@ class QarenIosRunnerTests: XCTestCase {
     continueAfterFailure = true
     // Claim target-app alerts untouched so XCTest's default handler never presses their cancel button.
     addUIInterruptionMonitor(withDescription: "qaren-ios-runner target app alert") { [weak self] element in
-      guard let self, self.isTargetAppAlert(element) else { return false }
+      guard let self else { return false }
+      guard self.isTargetAppAlert(element) else {
+        // A later XCTest handler may press a button that this reader cannot observe.
+        self.gate.decline()
+        return false
+      }
       self.appAlertInterruptions += 1
       return true
     }
@@ -173,7 +179,21 @@ class QarenIosRunnerTests: XCTestCase {
   }
 
   @discardableResult
-  func gesture(_ body: () -> Void) -> Bool {
+  func nativeAction(_ kind: ReaderPrimitive, _ body: () -> Void) -> Bool {
+    let before = containedIssues
+    return (try? gate.counted(kind) {
+      body()
+      return containedIssues == before
+    }) ?? false
+  }
+
+  @discardableResult
+  func gesture(_ kind: ReaderPrimitive, _ body: () -> Void) -> Bool {
+    monitorGesture { _ = nativeAction(kind, body) }
+  }
+
+  @discardableResult
+  func monitorGesture(_ body: () -> Void) -> Bool {
 #if RN_FAST_RUNNER_TEST_FAULTS
     if let fault = beforeNextGesture {
       beforeNextGesture = nil
@@ -214,7 +234,7 @@ class QarenIosRunnerTests: XCTestCase {
       currentApp = try activateAttachOnlyTarget(bundleId: bundleId)
       currentBundleId = bundleId
     } else {
-      app.launch()
+      nativeAction(.launch) { app.launch() }
       currentApp = app
     }
     let queue = DispatchQueue(label: "qaren-ios-runner.runner")

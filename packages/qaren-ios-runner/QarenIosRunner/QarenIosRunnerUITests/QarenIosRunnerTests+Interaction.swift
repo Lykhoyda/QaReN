@@ -76,7 +76,7 @@ extension QarenIosRunnerTests {
     return .unsupported("\(action) is not supported on tvOS; move focus with swipe or scroll, then select the focused element")
 #else
     if element.isHittable {
-      gesture { element.tap() }
+      gesture(.tap) { element.tap() }
       return .performed
     }
     let frame = element.frame
@@ -120,7 +120,7 @@ extension QarenIosRunnerTests {
 #else
     let buttons = app.navigationBars.buttons.allElementsBoundByIndex
     if let back = buttons.first(where: { $0.isHittable }) {
-      gesture { back.tap() }
+      gesture(.back) { back.tap() }
       return true
     }
     return false
@@ -139,7 +139,7 @@ extension QarenIosRunnerTests {
     let target = app.windows.firstMatch.exists ? app.windows.firstMatch : app
     let start = target.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.5))
     let end = target.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5))
-    gesture { start.press(forDuration: 0.05, thenDragTo: end) }
+    gesture(.back) { start.press(forDuration: 0.05, thenDragTo: end) }
 #endif
   }
 
@@ -169,7 +169,7 @@ extension QarenIosRunnerTests {
     let target = app.windows.firstMatch.exists ? app.windows.firstMatch : app
     let start = target.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.99))
     let end = target.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
-    gesture { start.press(forDuration: 0.6, thenDragTo: end) }
+    gesture(.drag) { start.press(forDuration: 0.6, thenDragTo: end) }
 #endif
   }
 
@@ -180,7 +180,7 @@ extension QarenIosRunnerTests {
     if pressTvRemote(.home) {
       return
     }
-    XCUIDevice.shared.press(.home)
+    nativeAction(.home) { XCUIDevice.shared.press(.home) }
 #endif
   }
 
@@ -190,13 +190,13 @@ extension QarenIosRunnerTests {
 #else
     switch orientationName {
     case "portrait":
-      XCUIDevice.shared.orientation = .portrait
+      nativeAction(.rotate) { XCUIDevice.shared.orientation = .portrait }
     case "portrait-upside-down":
-      XCUIDevice.shared.orientation = .portraitUpsideDown
+      nativeAction(.rotate) { XCUIDevice.shared.orientation = .portraitUpsideDown }
     case "landscape-left":
-      XCUIDevice.shared.orientation = .landscapeLeft
+      nativeAction(.rotate) { XCUIDevice.shared.orientation = .landscapeLeft }
     case "landscape-right":
-      XCUIDevice.shared.orientation = .landscapeRight
+      nativeAction(.rotate) { XCUIDevice.shared.orientation = .landscapeRight }
     default:
       return false
     }
@@ -251,7 +251,7 @@ extension QarenIosRunnerTests {
 #endif
     let count = estimatedDeleteCount(for: element)
     let deletes = String(repeating: XCUIKeyboardKey.delete.rawValue, count: count)
-    gesture { element.typeText(deletes) }
+    gesture(.text) { element.typeText(deletes) }
   }
 
   // MARK: - Exact text-input targeting (GH #581)
@@ -898,9 +898,9 @@ extension QarenIosRunnerTests {
       point: point
     ) else { return false }
     if let duration {
-      gesture { element.press(forDuration: duration) }
+      gesture(.press) { element.press(forDuration: duration) }
     } else {
-      gesture { element.tap() }
+      gesture(.tap) { element.tap() }
     }
     return true
   }
@@ -920,7 +920,7 @@ extension QarenIosRunnerTests {
           insideKeyboard: true
         )
       }) {
-        gesture { hittable.tap() }
+        gesture(.dismiss) { hittable.tap() }
         return true
       }
     }
@@ -935,14 +935,14 @@ extension QarenIosRunnerTests {
 #else
     let frame = element.frame
     guard !frame.isEmpty else {
-      gesture { element.tap() }
+      gesture(.focus) { element.tap() }
       return
     }
     let origin = element.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
     let target = origin.withOffset(
       CGVector(dx: max(2, frame.width - 4), dy: max(2, frame.height / 2))
     )
-    gesture { target.tap() }
+    gesture(.focus) { target.tap() }
 #endif
   }
 
@@ -1001,9 +1001,9 @@ extension QarenIosRunnerTests {
     let coordinate = interactionCoordinate(app: app, x: x, y: y)
     switch button {
     case "primary":
-      gesture { coordinate.tap() }
+      gesture(.tap) { coordinate.tap() }
     case "secondary":
-      gesture { coordinate.rightClick() }
+      gesture(.tap) { coordinate.rightClick() }
     case "middle":
       throw NSError(
         domain: "QarenIosRunner",
@@ -1194,10 +1194,10 @@ extension QarenIosRunnerTests {
     let endPoint = target.coordinate(withNormalizedOffset: CGVector(dx: centerX, dy: max(0.1, min(0.9, endY))))
 
     // Tap first (first tap of double-tap)
-    gesture { center.tap() }
+    gesture(.tap) { center.tap() }
 
     // Immediately press and drag (second tap + drag)
-    gesture { center.press(forDuration: 0.05, thenDragTo: endPoint) }
+    gesture(.drag) { center.press(forDuration: 0.05, thenDragTo: endPoint) }
     return .performed
 #endif
   }
@@ -1215,7 +1215,7 @@ extension QarenIosRunnerTests {
     return .unsupported("coordinate tap is not supported on tvOS; move focus with swipe or scroll, then select the focused element")
 #else
     let coordinate = interactionCoordinate(app: app, x: x, y: y, anchor: anchor)
-    gesture { coordinate.tap() }
+    gesture(.tap) { coordinate.tap() }
     return .performed
 #endif
   }
@@ -1225,7 +1225,7 @@ extension QarenIosRunnerTests {
     return .unsupported("coordinate double tap is not supported on tvOS; move focus with swipe or scroll, then select the focused element")
 #else
     let coordinate = interactionCoordinate(app: app, x: x, y: y)
-    gesture { coordinate.doubleTap() }
+    gesture(.double) { coordinate.doubleTap() }
     return .performed
 #endif
   }
@@ -1235,7 +1235,7 @@ extension QarenIosRunnerTests {
     return .unsupported("coordinate long press is not supported on tvOS; move focus with swipe or scroll, then long-select the focused element")
 #else
     let coordinate = interactionCoordinate(app: app, x: x, y: y)
-    gesture { coordinate.press(forDuration: duration) }
+    gesture(.press) { coordinate.press(forDuration: duration) }
     return .performed
 #endif
   }
@@ -1252,17 +1252,17 @@ extension QarenIosRunnerTests {
 #endif
     let start = interactionCoordinate(app: app, x: drag.x, y: drag.y)
     let end = interactionCoordinate(app: app, x: drag.x2, y: drag.y2)
-    gesture {
-      if let endHold = drag.endHold {
+    if let endHold = drag.endHold {
+      gesture(.drag) {
         start.press(
           forDuration: drag.holdDuration,
           thenDragTo: end,
           withVelocity: XCUIGestureVelocity(rawValue: drag.restingVelocity),
           thenHoldForDuration: endHold
         )
-      } else {
-        start.press(forDuration: drag.holdDuration, thenDragTo: end)
       }
+    } else {
+      gesture(.drag) { start.press(forDuration: drag.holdDuration, thenDragTo: end) }
     }
     return .performed
 #endif
@@ -1322,7 +1322,7 @@ extension QarenIosRunnerTests {
       return
     }
 #if !os(tvOS)
-    gesture { element.tap() }
+    gesture(.tap) { element.tap() }
 #endif
   }
 

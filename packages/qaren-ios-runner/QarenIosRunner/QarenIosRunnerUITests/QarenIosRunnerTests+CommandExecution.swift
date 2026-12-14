@@ -57,16 +57,17 @@ extension QarenIosRunnerTests {
       var synthesis: RunnerSynthesizedTextEntryResult?
       let gestureStart = currentUptimeMs()
       withTemporaryScrollIdleTimeoutIfSupported(app) {
-        gesture {
+        monitorGesture {
           if prepareReplacement {
             synthesis = RunnerSynthesizedTextEntry.prepareReplacement(
               withApplication: app, deleteCount: UInt(deleteCount),
-              endKey: XCUIKeyboardKey.end.rawValue, deleteKey: XCUIKeyboardKey.delete.rawValue
+              endKey: XCUIKeyboardKey.end.rawValue, deleteKey: XCUIKeyboardKey.delete.rawValue,
+              countedSend: countedTextSend
             )
           } else {
             synthesis = replace
-              ? RunnerSynthesizedTextEntry.replaceText(withApplication: app, text: text)
-              : RunnerSynthesizedTextEntry.synthesizeText(withApplication: app, text: text)
+              ? RunnerSynthesizedTextEntry.replaceText(withApplication: app, text: text, countedSend: countedTextSend)
+              : RunnerSynthesizedTextEntry.synthesizeText(withApplication: app, text: text, countedSend: countedTextSend)
           }
         }
       }
@@ -114,24 +115,40 @@ extension QarenIosRunnerTests {
     }
   }
 
+  private func countedTextSend(_ send: () -> Bool) -> Bool {
+    let before = containedIssues
+    var result = false
+    do {
+      _ = try gate.counted(.text) {
+        result = send()
+        return result && containedIssues == before
+      }
+    } catch { return false }
+    return result
+  }
+
   func execute(command: Command) throws -> Response {
-    if Thread.isMainThread {
-      return try executeOnMainSafely(command: command)
-    }
     var result: Result<Response, Error>?
     let semaphore = DispatchSemaphore(value: 0)
-    DispatchQueue.main.async {
+    let pending = try gate.queued {
       do {
         result = .success(try self.executeOnMainSafely(command: command))
       } catch {
         result = .failure(error)
       }
-      semaphore.signal()
     }
-    let waitResult = semaphore.wait(timeout: .now() + mainThreadExecutionTimeout)
-    if waitResult == .timedOut {
+    if Thread.isMainThread {
+      pending()
+    } else {
+      DispatchQueue.main.async {
+        pending()
+        semaphore.signal()
+      }
+    }
+    if !Thread.isMainThread && semaphore.wait(timeout: .now() + mainThreadExecutionTimeout) == .timedOut {
       // The queued mutation is non-cancellable. Publish the wedge off-main so
       // /health makes old and new clients reap this XCTest process.
+      gate.timeout()
       markRunnerWedged()
       throw NSError(
         domain: RunnerErrorDomain.general,
@@ -361,7 +378,7 @@ extension QarenIosRunnerTests {
       if let bundleId = requestedBundleId, targetNeedsActivation(activeApp) {
         activeApp = activateTarget(bundleId: bundleId, reason: "stale_target")
       } else if requestedBundleId == nil, targetNeedsActivation(activeApp) {
-        app.activate()
+        nativeAction(.activate) { app.activate() }
         activeApp = app
       }
 
@@ -381,7 +398,7 @@ extension QarenIosRunnerTests {
         if let bundleId = requestedBundleId, activeApp.state != .runningForeground {
           activeApp = activateTarget(bundleId: bundleId, reason: "interaction_foreground_guard")
         } else if requestedBundleId == nil, activeApp.state != .runningForeground {
-          app.activate()
+          nativeAction(.activate) { app.activate() }
           activeApp = app
         }
         if !(activeApp.exists || activeApp.waitForExistence(timeout: 2)) {
@@ -560,7 +577,7 @@ extension QarenIosRunnerTests {
 #if os(tvOS)
                 return false
 #else
-                self.gesture { target.tap() }
+                self.gesture(.tap) { target.tap() }
                 if doubleTap { outcome = self.tapAt(app: activeApp, x: x, y: y) }
                 return true
 #endif
@@ -945,7 +962,7 @@ extension QarenIosRunnerTests {
 #if os(tvOS)
                 return false
 #else
-                self.gesture { element.tap() }
+                self.gesture(.focus) { element.tap() }
                 return true
 #endif
               }, coordinate: {}
@@ -1024,7 +1041,7 @@ extension QarenIosRunnerTests {
           // contract) wins over the two-burst recipe.
           let chunks = Array(text)
           for (index, character) in chunks.enumerated() {
-            gesture { target.typeText(String(character)) }
+            gesture(.text) { target.typeText(String(character)) }
             if index + 1 < chunks.count {
               Thread.sleep(forTimeInterval: delaySeconds)
             }
@@ -1032,12 +1049,12 @@ extension QarenIosRunnerTests {
         } else if let bursts = TypingRecipe.bursts(for: text) {
           // Story 10 (#391): two-burst send — first character alone, sit out
           // the post-appearance drop window, then stream the remainder.
-          gesture { target.typeText(bursts.first) }
+          gesture(.text) { target.typeText(bursts.first) }
           Thread.sleep(forTimeInterval: TypingRecipe.interBurstDelay)
-          gesture { target.typeText(bursts.remainder) }
+          gesture(.text) { target.typeText(bursts.remainder) }
           usedBurst = true
         } else {
-          gesture { target.typeText(text) }
+          gesture(.text) { target.typeText(text) }
         }
       }
       let gestureEnd = currentUptimeMs()
@@ -1249,7 +1266,7 @@ extension QarenIosRunnerTests {
       // macOS keeps the app-targeted capture behavior for window-level screenshots.
       if command.qaReadOnly != true, let bundleId = command.appBundleId, !bundleId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
         let targetApp = XCUIApplication(bundleIdentifier: bundleId)
-        targetApp.activate()
+        nativeAction(.activate) { targetApp.activate() }
         activeApp = targetApp
         // Brief wait for the app transition animation to complete
         Thread.sleep(forTimeInterval: 0.5)

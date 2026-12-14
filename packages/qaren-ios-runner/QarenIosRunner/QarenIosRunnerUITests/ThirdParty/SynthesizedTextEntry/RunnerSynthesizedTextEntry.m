@@ -37,7 +37,8 @@ static RunnerSynthesizedTextEntryResult *RunnerSynthesizeTextWithMode(
   BOOL prepareOnly,
   NSUInteger deleteCount,
   NSString *endKey,
-  NSString *deleteKey
+  NSString *deleteKey,
+  RunnerCountedSend countedSend
 );
 
 @interface RunnerSynthesizedTextEntryResult ()
@@ -54,21 +55,24 @@ static RunnerSynthesizedTextEntryResult *RunnerSynthesizeTextWithMode(
 @implementation RunnerSynthesizedTextEntry
 
 + (RunnerSynthesizedTextEntryResult *)synthesizeTextWithApplication:(id)application
-                                                               text:(NSString *)text {
-  return RunnerSynthesizeTextWithMode(application, text, NO, NO, 0, @"", @"\b");
+                                                               text:(NSString *)text
+                                                    countedSend:(NS_NOESCAPE RunnerCountedSend)countedSend {
+  return RunnerSynthesizeTextWithMode(application, text, NO, NO, 0, @"", @"\b", countedSend);
 }
 
 + (RunnerSynthesizedTextEntryResult *)replaceTextWithApplication:(id)application
-                                                           text:(NSString *)text {
-  return RunnerSynthesizeTextWithMode(application, text, YES, NO, 0, @"", @"\b");
+                                                           text:(NSString *)text
+                                                    countedSend:(NS_NOESCAPE RunnerCountedSend)countedSend {
+  return RunnerSynthesizeTextWithMode(application, text, YES, NO, 0, @"", @"\b", countedSend);
 }
 
 + (RunnerSynthesizedTextEntryResult *)prepareReplacementWithApplication:(id)application
                                                           deleteCount:(NSUInteger)deleteCount
                                                                endKey:(NSString *)endKey
-                                                            deleteKey:(NSString *)deleteKey {
+                                                            deleteKey:(NSString *)deleteKey
+                                                          countedSend:(NS_NOESCAPE RunnerCountedSend)countedSend {
   if (deleteCount > 256) return RunnerTextEntryUnavailable(@"focused clear exceeds the 256-key budget");
-  return RunnerSynthesizeTextWithMode(application, @"", YES, YES, deleteCount, endKey, deleteKey);
+  return RunnerSynthesizeTextWithMode(application, @"", YES, YES, deleteCount, endKey, deleteKey, countedSend);
 }
 
 @end
@@ -80,7 +84,8 @@ static RunnerSynthesizedTextEntryResult *RunnerSynthesizeTextWithMode(
   BOOL prepareOnly,
   NSUInteger deleteCount,
   NSString *endKey,
-  NSString *deleteKey
+  NSString *deleteKey,
+  RunnerCountedSend countedSend
 ) {
   @try {
     RunnerTextEventBridge bridge;
@@ -116,10 +121,10 @@ static RunnerSynthesizedTextEntryResult *RunnerSynthesizeTextWithMode(
         deleteCount > 0 ? endKey : @"a", deleteCount > 0 ? 0 : commandModifier, 0.0
       );
       ((RunnerMsgSendAddPath)objc_msgSend)(selectionRecord, bridge.core.addPathSelector, selectionPath);
-      NSError *selectionError = nil;
-      BOOL selected = ((RunnerMsgSendSynthesize)objc_msgSend)(
-        selectionRecord, bridge.core.synthesizeSelector, &selectionError
-      );
+      __block NSError *selectionError = nil;
+      BOOL selected = countedSend(^BOOL{
+        return ((RunnerMsgSendSynthesize)objc_msgSend)(selectionRecord, bridge.core.synthesizeSelector, &selectionError);
+      });
       if (!selected) {
         NSString *detail = selectionError.localizedDescription ?: @"synthesizeWithError returned false";
         return RunnerTextEntryFailed(
@@ -142,8 +147,10 @@ static RunnerSynthesizedTextEntryResult *RunnerSynthesizeTextWithMode(
         ((RunnerTextMsgSendTypeKey)objc_msgSend)(deletePath, bridge.typeKeySelector, deleteKey, 0, 0.0);
       }
       ((RunnerMsgSendAddPath)objc_msgSend)(deleteRecord, bridge.core.addPathSelector, deletePath);
-      NSError *deleteError = nil;
-      if (!((RunnerMsgSendSynthesize)objc_msgSend)(deleteRecord, bridge.core.synthesizeSelector, &deleteError)) {
+      __block NSError *deleteError = nil;
+      if (!countedSend(^BOOL{
+        return ((RunnerMsgSendSynthesize)objc_msgSend)(deleteRecord, bridge.core.synthesizeSelector, &deleteError);
+      })) {
         return RunnerTextEntryFailed(@"private XCTest text deletion failed");
       }
       if (prepareOnly) return RunnerTextEntryResult(RunnerSynthesizedTextEntryStatusSucceeded, nil);
@@ -164,8 +171,10 @@ static RunnerSynthesizedTextEntryResult *RunnerSynthesizeTextWithMode(
     ((RunnerTextMsgSendType)objc_msgSend)(path, bridge.typeTextSelector, text, 0.0, 60, YES);
     ((RunnerMsgSendAddPath)objc_msgSend)(record, bridge.core.addPathSelector, path);
 
-    NSError *error = nil;
-    BOOL ok = ((RunnerMsgSendSynthesize)objc_msgSend)(record, bridge.core.synthesizeSelector, &error);
+    __block NSError *error = nil;
+    BOOL ok = countedSend(^BOOL{
+      return ((RunnerMsgSendSynthesize)objc_msgSend)(record, bridge.core.synthesizeSelector, &error);
+    });
     if (!ok) {
       NSString *detail = error.localizedDescription ?: @"synthesizeWithError returned false";
       return RunnerTextEntryFailed(

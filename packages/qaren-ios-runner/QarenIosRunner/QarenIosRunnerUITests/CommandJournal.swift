@@ -33,6 +33,16 @@ final class CommandJournal {
     }
   }
 
+  func statusData(_ id: String) -> [String: Any] {
+    let entry = lookup(commandId: id)
+    var data: [String: Any] = ["commandId": id, "state": entry?.state ?? "unknown"]
+    if let body = entry?.body, let parsed = try? JSONSerialization.jsonObject(with: body) {
+      data["result"] = parsed
+      data["fromJournal"] = true
+    }
+    return data
+  }
+
   func lookup(commandId: String) -> Entry? {
     entries[commandId]
   }
