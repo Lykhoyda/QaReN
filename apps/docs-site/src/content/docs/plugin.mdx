@@ -70,8 +70,9 @@ loads.
 | Codex       | `.codex-plugin/plugin.json`     | Every skill under `skills/`.                                                                                     |
 | Cursor      | `.cursor-plugin/plugin.json`    | Every skill under `skills/`, found in its default folder. The manifest sets hooks empty, so no SessionStart hook. |
 
-The SessionStart hook only verifies the installed runtime. It prints the verified binary
-path or the command to install or repair it, and it never downloads.
+The SessionStart hook verifies the installed runtime and never downloads. It can print
+the verified binary path or the command to install or repair it. It also reminds Claude
+Code to load `qaren:using-qaren` before running a selected plan once.
 
 ## Feedback
 
