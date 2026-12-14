@@ -915,6 +915,30 @@ fn an_uninstall_that_is_not_read_back_as_gone_keeps_the_lease_for_cleanup() {
 }
 
 #[test]
+fn a_cancellation_after_the_report_landed_keeps_the_physical_iphone_section() {
+    let (repo, app) = app_repo();
+    let runs = repo.join("runs");
+    let report = runs.join(run_id()).join("report.md");
+    let mut runner = CancelAfterRunSave(MockRunner::new(), runs.clone(), |record: &RunRecord| {
+        record.terminal.is_some() && report.is_file()
+    });
+    script_full(&mut runner.0, &repo);
+
+    let receipt = run(&mut runner, &physical_request(&repo, &app, HARDWARE));
+
+    assert_eq!(runner.0.remaining(), 0, "{:?}", labels(&runner.0));
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    assert_eq!(
+        receipt.failure.as_ref().unwrap().code,
+        FailureCode::RunCancelled
+    );
+    let markdown = std::fs::read_to_string(&receipt.artifacts["report"]).unwrap();
+    assert!(markdown.contains("RUN_CANCELLED"), "{markdown}");
+    assert!(markdown.contains("## Physical iPhone"), "{markdown}");
+    assert_private(&markdown, HARDWARE);
+}
+
+#[test]
 fn the_install_identity_reread_decides_whether_the_result_describes_the_app() {
     for (case, reread, identity) in [
         ("new build", app_installed("273", APP_URL), "changed"),

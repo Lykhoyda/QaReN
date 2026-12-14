@@ -2366,17 +2366,12 @@ fn run_inner(
         let mut report_path = None;
         let mut report_error = None;
         if record_error.is_none() {
-            match report::write_final(&run_dir, &report_input, failure.as_ref()) {
-                Ok(path) => {
-                    if let Some(phone) = &ctx.record.resources.ios_physical {
-                        if let Err(error) = report::write_physical_iphone(&path, phone) {
-                            report_error = Some(error);
-                        }
-                    }
-                    report_path = Some(path);
-                }
-                Err(error) => report_error = Some(error),
-            }
+            (report_path, report_error) = write_final_report(
+                &run_dir,
+                &report_input,
+                failure.as_ref(),
+                ctx.record.resources.ios_physical.as_ref(),
+            );
         }
         let pr_bytes = if let (Some(pr), Some(video)) = (&pr_state, &published_video) {
             let video_publication = outcome.ledger.video_publication.clone().unwrap_or_default();
@@ -2464,10 +2459,14 @@ fn run_inner(
             if choose_cancel(late, &mut result, &mut failure) && record_error.is_none() {
                 record_error = persist(&mut ctx, &failure).err();
                 if record_error.is_none() && report_error.is_none() {
-                    match report::write_final(&run_dir, &report_input, failure.as_ref()) {
-                        Ok(path) => report_path = Some(path),
-                        Err(error) => report_error = Some(error),
-                    }
+                    let (path, error) = write_final_report(
+                        &run_dir,
+                        &report_input,
+                        failure.as_ref(),
+                        ctx.record.resources.ios_physical.as_ref(),
+                    );
+                    report_path = path.or(report_path);
+                    report_error = error;
                 }
             }
         }
@@ -2938,6 +2937,22 @@ pub fn worktree_drift(before: &BTreeSet<String>, after: &BTreeSet<String>) -> Ve
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect()
+}
+
+// Every write of report.md replaces the file, so each one appends the phone section again.
+fn write_final_report(
+    run_dir: &Path,
+    input: &ReportInput<'_>,
+    failure: Option<&Failure>,
+    phone: Option<&crate::runrecord::IosPhysicalResource>,
+) -> (Option<PathBuf>, Option<Failure>) {
+    match report::write_final(run_dir, input, failure) {
+        Ok(path) => {
+            let error = phone.and_then(|phone| report::write_physical_iphone(&path, phone).err());
+            (Some(path), error)
+        }
+        Err(error) => (None, Some(error)),
+    }
 }
 
 fn refusal_code(code: &str) -> FailureCode {
