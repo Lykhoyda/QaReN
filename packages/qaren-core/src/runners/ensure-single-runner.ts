@@ -5,7 +5,7 @@ import {
   interruptible,
   sleep as cancellableSleep,
 } from '../domain/cancellation.js';
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from '../device-exec.js';
 import { existsSync, readFileSync, unlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';

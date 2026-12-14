@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { spawnSync } from 'node:child_process';
+import { spawnSync } from './device-exec.js';
 import {
   doctorPinnedRunner,
   getEngineStatus,

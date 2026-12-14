@@ -1,3 +1,4 @@
+import { ledger } from './fixture/send-ledger.js';
 import { isAbort } from '../domain/cancellation.js';
 import { InputPrivacyRefusal } from './inputs.js';
 import {
@@ -133,6 +134,8 @@ export async function runKeyboardHideLine<A>(port: HideLinePort<A>): Promise<Hid
   const adapter = port.adapter;
   if (!adapter) return refused(KEYBOARD_HIDE_UNAVAILABLE);
   const evidence = new HideEvidence();
+  const history = ledger();
+  let acknowledgedBlur = false;
   // Run cancellation and the privacy stop keep their own precedence over every Hide outcome.
   const fatal = (error: unknown): boolean =>
     isAbort(error) || port.cancelled() || error instanceof InputPrivacyRefusal;
@@ -183,6 +186,10 @@ export async function runKeyboardHideLine<A>(port: HideLinePort<A>): Promise<Hid
     authority ??= pinned;
     const sampleA = await pid(until);
     baseline ??= sampleA;
+    const postSend = evidence.possible !== undefined;
+    history?.mark('hide-guard', { postSend, acknowledgedBlur, until });
+    if (acknowledgedBlur && evidence.possible === 'runtime-blur')
+      history?.reads.completed('after-blur');
     let observation: HideObservation;
     try {
       observation = await port.capture(remaining(until));
@@ -211,6 +218,7 @@ export async function runKeyboardHideLine<A>(port: HideLinePort<A>): Promise<Hid
     // A pair proves nothing once its screen read is older than the evidence window.
     if (!observationUsable(observation.timing, port.now(), port.deadline))
       throw new HideStop(KEYBOARD_HIDE_UNAVAILABLE, 'stale');
+    history?.mark('hide-pair', { postSend, ime: read.ime, observation: observation.id });
     return { observation, ime: read.ime };
   };
   const preActionStop = async (stop: HideStop): Promise<HideLineResult> => {
@@ -277,6 +285,11 @@ export async function runKeyboardHideLine<A>(port: HideLinePort<A>): Promise<Hid
           budgetMs: remaining(port.deadline),
           preSend: preSend(generation),
         });
+        acknowledgedBlur = blur === 'acknowledged';
+        history?.mark('blur', {
+          acknowledged: acknowledgedBlur,
+          retired: blur === 'completed-false',
+        });
         // Only a normally completed, current, literal false lets the native route follow.
         if (blur !== 'completed-false' || !evidence.nativeFallbackOpen) return;
       }
@@ -314,6 +327,7 @@ export async function runKeyboardHideLine<A>(port: HideLinePort<A>): Promise<Hid
 
   // Independent observation only: no resend, no other route.
   const until = Math.min(port.now() + HIDE_SETTLE_MS, port.deadline);
+  history?.deadline('hide-settle', until, { route });
   const changed = appSignature(screen);
   let lastIme: ImeState | undefined;
   for (;;) {

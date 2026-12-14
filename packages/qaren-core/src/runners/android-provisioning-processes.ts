@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from '../device-exec.js';
 import { readdirSync, readFileSync } from 'node:fs';
 import { probeProcessBirth } from '../lifecycle/process-birth.js';
 import type { ProcessBirth } from '../lifecycle/process-birth.js';

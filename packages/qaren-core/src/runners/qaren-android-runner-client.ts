@@ -1,3 +1,5 @@
+import { readerFetch, recordDecoded } from './reader-fetch.js';
+import { prepareReader } from '../qa/fixture/keys.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   ANDROID_RUNNER_APP,
@@ -41,7 +43,6 @@ import { DEVICE_LEASE_REQUIRED, leaseFromEnvironment } from './lease-env.js';
 import {
   spawn,
   execFile,
-  cancellableFetch,
   sleep,
   cancellationSignal,
   throwIfCancelled,
@@ -873,7 +874,7 @@ export async function waitForAndroidRunnerHealth(
     try {
       const capability =
         opts.capability ?? (runnerState?.hostPort === port ? runnerState.capability : undefined);
-      const resp = await cancellableFetch(fetchImpl, `http://127.0.0.1:${port}/health`, {
+      const resp = await readerFetch(fetchImpl, `http://127.0.0.1:${port}/health`, {
         signal: controller.signal,
         headers: capability ? { authorization: `Bearer ${capability}` } : {},
       });
@@ -947,7 +948,7 @@ export async function probeAndroidRunnerHealthInfo(
   try {
     const capability =
       capabilityOverride ?? (runnerState?.hostPort === port ? runnerState.capability : undefined);
-    const resp = await cancellableFetch(fetchImpl, `http://127.0.0.1:${port}/health`, {
+    const resp = await readerFetch(fetchImpl, `http://127.0.0.1:${port}/health`, {
       signal: controller.signal,
       headers: capability ? { authorization: `Bearer ${capability}` } : {},
     });
@@ -1788,6 +1789,8 @@ async function startAndroidRunnerAttempt(
   }
 
   const signal = cancellationSignal(opts._rebuildSignal);
+  const preparation = prepareReader(authority.appId);
+  const fixture = preparation ? await preparation : undefined;
   return new Promise((resolve, reject) => {
     let resolved = false;
     let forwardRemoved = false;
@@ -1799,6 +1802,10 @@ async function startAndroidRunnerAttempt(
       ).catch(() => {});
     };
 
+    if (preparation && signal?.aborted) {
+      removeForward();
+      return reject(signal.reason);
+    }
     const spawnedAt = Date.now();
     const child = spawn(
       'adb',
@@ -1812,6 +1819,7 @@ async function startAndroidRunnerAttempt(
         ...buildInstrumentPortArgs(devicePort),
         ...buildInstrumentVersionArgs(getPluginVersion()),
         ...buildInstrumentAuthorityArgs(authority),
+        ...(fixture?.android ?? []),
         '-e',
         'class',
         MAIN_LOOP_CLASS,
@@ -2086,6 +2094,7 @@ async function sendCommandOnce(
   timeoutMs: number,
   qaContext?: QaDispatchContext,
   keyboard?: KeyboardSend,
+  resend = false,
 ): Promise<RunnerResponse> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -2097,23 +2106,23 @@ async function sendCommandOnce(
     }
     const serialized = JSON.stringify(body);
     if (isMutatingCommand(body.command)) qaContext?.authorize();
-    const beforeFetch = keyboard?.beforeFetch;
-    const fetcher = beforeFetch
-      ? (((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
-          beforeFetch();
-          return fetchImpl(input, init);
-        }) as typeof fetch)
-      : fetchImpl;
-    resp = await cancellableFetch(fetcher, `http://127.0.0.1:${hostPort}/command`, {
-      method: 'POST',
-      ...(body.command === 'playProtectDecline' ? { redirect: 'error' } : {}),
-      headers: {
-        'content-type': 'application/json; charset=UTF-8',
-        authorization: `Bearer ${capability}`,
+    resp = await readerFetch(
+      fetchImpl,
+      `http://127.0.0.1:${hostPort}/command`,
+      {
+        method: 'POST',
+        ...(body.command === 'playProtectDecline' ? { redirect: 'error' } : {}),
+        headers: {
+          'content-type': 'application/json; charset=UTF-8',
+          authorization: `Bearer ${capability}`,
+        },
+        body: serialized,
+        signal: controller.signal,
       },
-      body: serialized,
-      signal: controller.signal,
-    });
+      body,
+      resend,
+      keyboard?.beforeFetch,
+    );
   } catch (err) {
     clearTimeout(timer);
     throwIfCancelled();
@@ -2144,6 +2153,7 @@ async function sendCommandOnce(
   } finally {
     clearTimeout(timer);
   }
+  recordDecoded(body, parsed);
   // GH #383: mirror the iOS /command v-stamp check — a runner hot-swapped to an
   // incompatible wire protocol mid-session is caught here (the reuse gate only
   // runs at start). runAndroid's catch maps this BEFORE isAndroidConnectionFailure.
@@ -2202,6 +2212,7 @@ async function postCommandWithRecovery(
     keyboardWaitMs?: unknown;
   },
   qaContext?: QaDispatchContext,
+  resend = false,
 ): Promise<{ resp: RunnerResponse; recovery?: TransportRecovery }> {
   const state = runnerState;
   if (!state) throw new Error('qaren-android-runner not started');
@@ -2209,7 +2220,14 @@ async function postCommandWithRecovery(
   const timeoutMs = commandTimeoutMs(body);
   try {
     return {
-      resp: await sendCommandOnce(state.hostPort, { ...body, commandId }, timeoutMs, qaContext),
+      resp: await sendCommandOnce(
+        state.hostPort,
+        { ...body, commandId },
+        timeoutMs,
+        qaContext,
+        undefined,
+        resend,
+      ),
     };
   } catch (err) {
     throwIfCancelled();
@@ -2232,6 +2250,8 @@ async function postCommandWithRecovery(
         { ...body, commandId: generateCommandId() },
         timeoutMs,
         qaContext,
+        undefined,
+        true,
       );
       return { resp: resent, recovery: { commandId, outcome: 'resent' } };
     }
@@ -2295,7 +2315,7 @@ async function probeDeclineHealth(
   port: number,
   capability: string,
 ): Promise<AndroidHealthInfo | undefined> {
-  const response = await cancellableFetch(fetchImpl, `http://127.0.0.1:${port}/health`, {
+  const response = await readerFetch(fetchImpl, `http://127.0.0.1:${port}/health`, {
     redirect: 'error',
     headers: { authorization: `Bearer ${capability}` },
   });
@@ -2640,7 +2660,7 @@ export async function admitAndroidKeyboard(
   const timer = setTimeout(() => controller.abort(), HEALTH_PROBE_TIMEOUT_MS);
   let body: KeyboardHealthBody;
   try {
-    const resp = await cancellableFetch(fetchImpl, `http://127.0.0.1:${before.hostPort}/health`, {
+    const resp = await readerFetch(fetchImpl, `http://127.0.0.1:${before.hostPort}/health`, {
       signal: controller.signal,
       headers: { authorization: `Bearer ${before.capability}` },
     });
@@ -3216,6 +3236,8 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
     }
     ({ resp, recovery } = await postCommandWithRecovery(
       withKeyboardGuard(body, args.command, process.env) as Record<string, unknown>,
+      undefined,
+      true,
     ));
     if (resp.ok) accessibilityRecovery = 'runner-restarted';
   }

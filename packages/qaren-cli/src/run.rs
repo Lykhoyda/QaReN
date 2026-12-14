@@ -385,6 +385,16 @@ fn run_inner(
         refuse_installed_app_pairs(req)?;
     }
     let (mut config, config_raw) = CheckConfig::load(&req.config_path)?;
+    if config.app_id != "com.rndevagent.testapp"
+        && runner.env_var_os(crate::redact::RECOVERY_FIXTURE).is_some()
+    {
+        return Err(Failure::new(
+            "preflight",
+            FailureCode::FixtureEnvOutsideTestApp,
+            "The recovery fixture is restricted to the Test App. No device was selected.",
+            "unset QAREN_RECOVERY_FIXTURE and run the check again",
+        ));
+    }
     let play_protect_auto_decline =
         (req.platform == Platform::Android).then(|| config.play_protect_auto_decline());
     *preflight_play_protect = play_protect_auto_decline.map(PlayProtectSummary::not_reached);

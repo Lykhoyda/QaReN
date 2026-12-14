@@ -95,6 +95,7 @@ applicable or its subject was not assessed, as explained in the row's detail.
 | `config` | `.qaren/config.yaml` (or `--config`) loads and validates; a file it cannot see (including a missing one) is skipped; a failing row gives the code and, for the stated parse faults and value rules of the [configuration refusal contract](#check-a-plan), the statement and next step; it never prints a value from the file |
 | `login` | For each configured platform, checks a saved login block and its first-screen marker, or suggests a likely saved sign-in block |
 | `saved-blocks` | Reports a primary checkout; in a linked worktree, warns about an unsupported corpus path even without a valid app config, skips when there is no corpus or no valid app config, and otherwise distinguishes a committed or uncommitted local corpus from an approved link to the main copy |
+| `recovery-fixture` | Only when present: warns about recovery test settings without showing their values. Unset `QAREN_RECOVERY_FIXTURE`, `QAREN_RECOVERY_LEDGER` and names starting with `RN_QAREN_FIXTURE` or `TEST_RUNNER_RN_QAREN_FIXTURE` before a normal check. |
 | `ios-lane` | Only with `--device <simulator-UUID>`: read-only check of that simulator against the [warm-lane contract](#warm-lane) |
 | `ios-simulator-log` | Reports the [simulator system-log policy](#ios-admission-and-cleanup); this policy row does not inspect or clear a log |
 | `raw-logs` | Reports the process-log policy (see **Process logs** under [iOS admission and cleanup](#ios-admission-and-cleanup)); this policy row does not inspect any log |
@@ -5818,6 +5819,26 @@ runner directory, [update the installed release](../../README.md#keep-it-working
 or use a fresh source checkout. Unset stale `QAREN_NATIVE_RUNNER_ROOT` or
 `QAREN_ROOT` overrides if they point at the old layout; no compatibility alias
 or shim is provided.
+
+### Recovery test settings
+
+`QAREN_RECOVERY_FIXTURE` is reserved for developer checks of the Test App
+(`com.rndevagent.testapp`). If the variable is present, even empty, `check`
+refuses any other app with `FIXTURE_ENV_OUTSIDE_TEST_APP` (exit 4) before
+reading the plan or selecting a device. Unset the variable to run normally.
+
+On the Test App, a valid setting allows one local driver check at the first
+reader launch. Without a matching response within 200 ms, Core passes no
+fixture settings to readers and creates no recovery history. The driver is
+not part of the installed runtime.
+
+An authenticated run records transport attempts and outcomes in
+`recovery-sends.jsonl` and watchdog timing in `recovery-watchdog.json` in the
+private run directory. The CLI chooses the destination, not an inherited
+`QAREN_RECOVERY_LEDGER`. These files include reader receipts, operation and
+command identifiers, and timing, not command arguments or screen values.
+A missing outcome does not prove that the action never ran. Neither file
+changes the plan verdict.
 
 ### Native action receipts
 

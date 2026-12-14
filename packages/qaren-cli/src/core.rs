@@ -12,6 +12,7 @@ use std::time::Duration;
 
 mod diagnostics;
 mod metro_exit;
+mod recovery;
 pub use metro_exit::{name_metro_exit, MetroLook, RecordedMetro};
 
 pub const WIRE_VERSION: u64 = 1;
@@ -2825,6 +2826,7 @@ pub struct CoreChild {
     rx: mpsc::Receiver<Msg>,
     diagnostics: diagnostics::Sink,
     build_completion: Option<crate::native_build_slot::GradleCompletion>,
+    watchdog: Option<recovery::Watchdog>,
 }
 
 impl CoreChild {
@@ -2859,6 +2861,7 @@ pub fn spawn_private(
     crate::cancel::ensure_running(runner, "core")?;
     let mut core_spec = spec.clone();
     core_spec.core_log = true;
+    let watchdog = recovery::Watchdog::prepare(runner, &mut core_spec, &request.run_dir);
     let mut child = runner.spawn_piped(&core_spec, stderr_log).map_err(|e| {
         Failure::new(
             "core",
@@ -2928,6 +2931,7 @@ pub fn spawn_private(
         }
     });
     Ok(CoreChild {
+        watchdog,
         build_completion: None,
         pid: child.pid,
         run_id: request.run_id.clone(),
@@ -3106,8 +3110,15 @@ pub fn wait(
         rx,
         diagnostics,
         mut build_completion,
+        mut watchdog,
     } = core;
     let started = runner.monotonic_ms();
+    let mut stamp = |kind, at| {
+        if let Some(record) = &mut watchdog {
+            record.mark(kind, at);
+        }
+    };
+    stamp("wait", started);
     let mut last_progress = started;
     let mut last_slot_poll = None;
     let mut inbox = Inbox {
@@ -3145,13 +3156,26 @@ pub fn wait(
             if let Some(reason) = runner.cancellation() {
                 deadline_failure = Some(Failure::cancelled("walk", &reason));
                 child.handle.terminate();
-                cancel_deadline = Some(runner.monotonic_ms() + CANCEL_GRACE_MS);
+                let at = runner.monotonic_ms();
+                stamp("terminate", at);
+                cancel_deadline = Some(at + CANCEL_GRACE_MS);
             }
         }
         match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(Msg::Line(line)) => {
+                let admitted = inbox.admitted;
                 if inbox.accept(&line) {
                     last_progress = runner.monotonic_ms();
+                    stamp(
+                        if !inbox.drivers.is_empty() {
+                            "driver"
+                        } else if !admitted && inbox.admitted {
+                            "admitted"
+                        } else {
+                            "row"
+                        },
+                        last_progress,
+                    );
                 }
                 for pid in std::mem::take(&mut inbox.drivers) {
                     on_driver(runner, pid);
@@ -3167,7 +3191,9 @@ pub fn wait(
             Err(mpsc::RecvTimeoutError::Timeout) => runner.sleep(Duration::from_millis(50)),
         }
         if result_at.is_none() && inbox.result.is_some() {
-            result_at = Some(runner.monotonic_ms());
+            let at = runner.monotonic_ms();
+            stamp("result", at);
+            result_at = Some(at);
         }
         let now = runner.monotonic_ms();
         if let Some(at) = killed_at {
@@ -3185,6 +3211,7 @@ pub fn wait(
             continue;
         }
         if eof {
+            stamp("eof", now);
             killed_after_result = inbox.result.is_some();
             child.handle.kill_group();
             killed_at = Some(now);
@@ -3192,6 +3219,7 @@ pub fn wait(
         }
         if let Some(deadline) = cancel_deadline {
             if now >= deadline {
+                stamp("cancel-kill", now);
                 child.handle.kill_group();
                 killed_at = Some(now);
             }
@@ -3250,12 +3278,21 @@ pub fn wait(
             if code == FailureCode::CoreRefused {
                 failure = failure.with_admission_recovery(AdmissionCause::AdmissionBudget, None);
             }
+            stamp(
+                if inbox.violation.is_some() {
+                    "wire-kill"
+                } else {
+                    "watchdog-kill"
+                },
+                now,
+            );
             deadline_failure = Some(failure);
             child.handle.kill_group();
             killed_at = Some(now);
         } else if let Some(at) = result_at {
             // The verdict is in hand; a child that overstays its exit is taken down without losing it.
             if now.saturating_sub(at) > budgets.step_seconds.saturating_mul(1000) {
+                stamp("overstay-kill", now);
                 killed_after_result = true;
                 child.handle.kill_group();
                 killed_at = Some(now);
@@ -3266,6 +3303,10 @@ pub fn wait(
     let first_step_start_ms = inbox.first_step_start_ms;
     let announcements_complete = inbox.violation.is_none() && inbox.result.is_some();
     let (ledger, verdict, failure) = interpret(inbox, exit, deadline_failure, killed_after_result);
+    if let Some(record) = watchdog {
+        // A missing or unreadable clock record invalidates fixture evidence, not the app verdict.
+        let _ = record.save(budgets, &verdict, exit);
+    }
     CoreOutcome {
         pid,
         ledger,

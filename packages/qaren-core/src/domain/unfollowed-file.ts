@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from '../device-exec.js';
 import { lstatSync, type BigIntStats } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import {

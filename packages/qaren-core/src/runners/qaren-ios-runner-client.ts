@@ -1,3 +1,5 @@
+import { readerFetch, recordDecoded } from './reader-fetch.js';
+import { prepareReader } from '../qa/fixture/keys.js';
 import {
   HIT_PROBE_RESULTS,
   CLIENT_UNAVAILABLE,
@@ -42,7 +44,6 @@ import { QA_READ_ONLY_CAPABILITY, checkQaNativeOutcome } from './qa-native-polic
 import {
   execFile,
   spawn,
-  cancellableFetch,
   sleep as cancellableSleep,
   interruptible,
   cancellationSignal,
@@ -1005,6 +1006,8 @@ export async function startFastRunner(
     }
   }
   const launch = plan[plan.length - 1];
+  const preparation = prepareReader(bundleId);
+  const fixture = preparation ? await preparation : undefined;
   const runnerTestFaultEnv = runnerTestFaultForwarded ? {} : buildRunnerTestFaultEnv(process.env);
 
   // shortcut: a hard-killed core leaves its bundle until the next launch here; move to CLI cleanup if that gap matters
@@ -1025,6 +1028,7 @@ export async function startFastRunner(
         ...buildRunnerAuthorityEnv(authority),
         ...buildRunnerTargetEnv(deviceId, bundleId),
         ...runnerTestFaultEnv,
+        ...fixture?.ios,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: true,
@@ -1532,7 +1536,7 @@ async function defaultHttpProbe(
     // probe like every other client call — production default is globalThis.fetch.
     const capability =
       capabilityOverride ?? (runnerState?.port === port ? runnerState.capability : undefined);
-    const res = await cancellableFetch(fetchImpl, url, {
+    const res = await readerFetch(fetchImpl, url, {
       signal: controller.signal,
       headers: capability ? { authorization: `Bearer ${capability}` } : {},
     });
@@ -2064,6 +2068,7 @@ async function sendCommandOnce(
   qaContext?: QaDispatchContext,
   qaTiming?: TimingContext,
   focusedProof?: () => Promise<boolean>,
+  resend = false,
 ): Promise<RunnerResponse> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -2088,15 +2093,21 @@ async function sendCommandOnce(
           at: typeStarted,
         });
       }
-      return cancellableFetch(fetchImpl, `http://127.0.0.1:${port}/command`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          authorization: `Bearer ${capability}`,
+      return readerFetch(
+        fetchImpl,
+        `http://127.0.0.1:${port}/command`,
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${capability}`,
+          },
+          body: serialized,
+          signal: controller.signal,
         },
-        body: serialized,
-        signal: controller.signal,
-      });
+        body,
+        resend,
+      );
     });
     if (!resp)
       return {
@@ -2111,6 +2122,7 @@ async function sendCommandOnce(
     const parsed = (await measureTiming(qaTiming?.observe, now, 'native-decode', () =>
       resp.json(),
     )) as RunnerResponse;
+    recordDecoded(body, parsed);
     // GH #383: defense-in-depth — the liveness gate already reaps a
     // protocol-mismatched runner, but a runner that flipped protocol mid-session
     // (hot-swapped binary) is caught here on the /command reply's `v` stamp.
@@ -2189,6 +2201,7 @@ async function postCommandWithRecovery(
   qaTiming?: TimingContext,
   focusedProof?: () => Promise<boolean>,
   qaRecovery?: { probeState?: ProbeState; sendUnresolved?: true },
+  resend = false,
 ): Promise<{ resp: RunnerResponse; recovery?: TransportRecovery }> {
   if (runnerPoisoned && body.command !== 'status') {
     throw new Error(
@@ -2212,6 +2225,7 @@ async function postCommandWithRecovery(
         qaContext,
         qaTiming,
         focusedProof,
+        resend,
       ),
     };
   } catch (err) {
@@ -2244,6 +2258,7 @@ async function postCommandWithRecovery(
         qaContext,
         qaTiming,
         focusedProof,
+        true,
       );
       return { resp: resent, recovery: { commandId, outcome: 'resent' } };
     }
@@ -3321,6 +3336,8 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
             args.qaContext,
             args.qaTiming,
             args.command === 'type' && args.focused ? args._focusedProof : undefined,
+            undefined,
+            true,
           ));
         } catch (err) {
           throwIfCancelled();

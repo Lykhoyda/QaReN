@@ -20,7 +20,7 @@ import {
   statSync,
   unlinkSync,
 } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from '../device-exec.js';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
   type ReusableAction,
