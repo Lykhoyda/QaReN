@@ -2013,25 +2013,38 @@ fn run_inner(
                 })),
             ),
         };
-        // A continued walk that left the kept process says at which line; one that never started on it is unproven.
-        if let (Some(pending), Some(decided), Verdict::Refused { code, .. }) = (
-            ctx.continuation.as_ref(),
-            ctx.record.continuation.as_mut(),
-            &outcome.verdict,
-        ) {
-            let never_on_it = code == "CONTINUATION_UNPROVEN";
-            if decided.state == crate::continuation::State::Continued
-                && (never_on_it || code == "APP_PROCESS_CHANGED")
-            {
-                decided.lose(if never_on_it {
-                    None
-                } else {
-                    outcome.ledger.failure.as_ref().map(|seen| seen.step)
+        // A continued walk that left the kept process says at which line, whatever its verdict: a field or press
+        // step reports the change as an ordinary failure, and a later refusal can supersede it. One that never
+        // started on the kept process is unproven.
+        if let (Some(pending), Some(decided)) =
+            (ctx.continuation.as_ref(), ctx.record.continuation.as_mut())
+        {
+            let refused = match &outcome.verdict {
+                Verdict::Refused { code, .. } => Some(code.as_str()),
+                _ => None,
+            };
+            let never_on_it = refused == Some("CONTINUATION_UNPROVEN");
+            let process_left = outcome
+                .ledger
+                .continuity_events
+                .iter()
+                .filter(|event| event.counted && event.owner() == "app")
+                .min_by_key(|event| event.at_ms)
+                .map(|event| event.line.map(u64::from))
+                .or_else(|| {
+                    (refused == Some("APP_PROCESS_CHANGED"))
+                        .then(|| outcome.ledger.failure.as_ref().map(|seen| seen.step))
                 });
-                if let Some(failure) = failure.as_mut().filter(|_| never_on_it) {
-                    let seen = failure.detail.clone();
-                    *failure = pending.changed_after_continue("attach");
-                    failure.evidence.push(seen);
+            if decided.state == crate::continuation::State::Continued {
+                if never_on_it {
+                    decided.lose(None);
+                    if let Some(failure) = failure.as_mut() {
+                        let seen = failure.detail.clone();
+                        *failure = pending.changed_after_continue("attach");
+                        failure.evidence.push(seen);
+                    }
+                } else if let Some(line) = process_left {
+                    decided.lose(line);
                 }
             }
         }
@@ -2185,6 +2198,10 @@ fn run_inner(
                 cleanup.extend(released);
                 all_clean = clean;
                 ownership_proven = proven;
+            }
+            // A cancelled check is never continued from, also when the cancellation lands after the app process was read.
+            if cancelled {
+                ctx.record.app_process = None;
             }
             let terminal = ctx.record.terminal.as_mut().unwrap();
             terminal.cancelled = cancelled;

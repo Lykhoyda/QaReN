@@ -671,10 +671,20 @@ fn script_continue_until_decision(mock: &mut MockRunner, repo: &Path) {
     common::script_ios_metro_spawn(mock);
 }
 
-#[test]
-fn a_continued_check_walks_on_the_kept_app_without_installing_or_relaunching() {
-    let (repo, _app, req, artifact) = seeded_continue_check(false);
+// A check proven on the kept process 512 whose walk prints `stdout` and exits with `exit`; a failed walk is not
+// held. With `cancel_after_report`, the cancellation arrives once the final report is written.
+fn continued_walk(
+    stdout: &str,
+    exit: i32,
+    cancel_after_report: bool,
+) -> (common::TempRepo, RunRequest, MockRunner, qaren::receipt::Receipt) {
+    let (repo, _app, mut req, artifact) = seeded_continue_check(false);
+    req.hold = Some(false);
     let mut mock = MockRunner::new();
+    if cancel_after_report {
+        mock.cancel_once_exists =
+            Some(RunRecord::run_dir(&req.runs_root, &run_id()).join("report.md"));
+    }
     script_continue_until_decision(&mut mock, &repo);
     script_kept_app(&mut mock, 512);
     mock.expect_run(
@@ -712,11 +722,17 @@ fn a_continued_check_walks_on_the_kept_app_without_installing_or_relaunching() {
     common::script_xcode(&mut mock);
     script_drift_status(&mut mock);
     script_host_probe(&mut mock, UDID, hosts_absent());
-    mock.expect_spawn_piped("walk.js", 9000, &pass_stdout(), Some(0));
+    mock.expect_spawn_piped("walk.js", 9000, stdout, Some(exit));
     script_core_identity(&mut mock);
     script_teardown(&mut mock);
 
     let receipt = run(&mut mock, &req);
+    (repo, req, mock, receipt)
+}
+
+#[test]
+fn a_continued_check_walks_on_the_kept_app_without_installing_or_relaunching() {
+    let (_repo, req, mock, receipt) = continued_walk(&pass_stdout(), 0, false);
 
     assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
     assert_eq!(mock.remaining(), 0);
@@ -736,6 +752,84 @@ fn a_continued_check_walks_on_the_kept_app_without_installing_or_relaunching() {
     );
     let record = RunRecord::load(&req.runs_root, &run_id()).unwrap();
     assert_eq!(record.continuation.as_ref(), Some(continuation));
+}
+
+// The walk reports a process change at a field or press step as an ordinary failure, and a later refusal can
+// supersede it; either way the continuation ends lost at the first line the app left the kept process.
+#[test]
+fn a_continued_walk_that_left_the_kept_process_records_it_lost_at_that_line_whatever_its_verdict() {
+    let events = serde_json::json!([
+        {"signal":"runner-recovery","atMs":104_000,"line":2,"counted":false},
+        {"signal":"app-process-changed","atMs":106_000,"line":4,"counted":true},
+        {"signal":"app-process-changed","atMs":105_000,"line":3,"counted":true}
+    ]);
+    let failed = serde_json::json!({
+        "verdict":"FAIL","path":"walk",
+        "blocks":[{"key":"plan","outcome":"fail","source":"discovered"}],
+        "steps":[],"jev":{"calls":0,"medianMs":0},"llmTurns":0,"escapes":0,"recoveries":0,
+        "failure":{"step":3,"seen":"the app's process changed","kind":"step"},
+        "continuityEvents": events
+    });
+    let refused = serde_json::json!({
+        "verdict":"REFUSED","code":"REQUEST_FAULT_LAPSED","message":"the walk stopped",
+        "requestFaults":{
+            "rules":[{"line":2,"action":"status","status":503,"method":"POST","scope":"every","matched":0}],
+            "cleanup":"cleared","leaseExpired":true
+        },
+        "continuityEvents": events
+    });
+    for (result, exit, expected) in [
+        (failed, 1, ReceiptResult::Fail),
+        (refused, 4, ReceiptResult::Refused),
+    ] {
+        let stdout = format!(
+            "{}\n{}\n",
+            envelope(2, "admitted", "{}"),
+            envelope(3, "result", &result.to_string())
+        );
+        let (_repo, req, mock, receipt) = continued_walk(&stdout, exit, false);
+
+        assert_eq!(receipt.result, expected, "{:?}", receipt.failure);
+        assert_eq!(mock.remaining(), 0, "{:?}", labels(&mock));
+        if expected == ReceiptResult::Refused {
+            let failure = receipt.failure.as_ref().unwrap();
+            assert_eq!(failure.code, FailureCode::RequestFaultLapsed, "{failure:?}");
+        }
+        let continuation = receipt.continuation.as_ref().unwrap();
+        assert_eq!(continuation.state, qaren::continuation::State::Lost);
+        assert_eq!(continuation.lost_at_line, Some(3));
+        let record = RunRecord::load(&req.runs_root, &run_id()).unwrap();
+        assert_eq!(record.continuation.as_ref(), Some(continuation));
+    }
+}
+
+// A cancellation that lands after the report keeps no app process, and a record that still names one, as an
+// older run's might, is refused for its cancellation.
+#[test]
+fn a_check_cancelled_after_its_report_is_never_continued_from() {
+    let (_repo, req, mock, receipt) = continued_walk(&pass_stdout(), 0, true);
+
+    assert_eq!(receipt.result, ReceiptResult::Refused, "{:?}", receipt.failure);
+    assert_eq!(receipt.failure.as_ref().unwrap().code, FailureCode::RunCancelled);
+    assert_eq!(mock.remaining(), 0);
+    assert!(RunRecord::run_dir(&req.runs_root, &run_id()).join("report.md").exists());
+    let mut record = RunRecord::load(&req.runs_root, &run_id()).unwrap();
+    assert!(record.terminal.as_ref().unwrap().cancelled);
+    assert!(record.app_process.is_none());
+    let refused = qaren::continuation::source_process(&req.runs_root, &run_id()).unwrap_err();
+    assert_eq!(refused.reason, qaren::continuation::Reason::NoAppRecord);
+
+    let source = RunRecord::load(&req.runs_root, "check-source").unwrap();
+    record.app_process = source.app_process;
+    assert!(record.app_process.is_some());
+    record.save(&req.runs_root).unwrap();
+    let refused = qaren::continuation::source_process(&req.runs_root, &run_id()).unwrap_err();
+    assert_eq!(refused.reason, qaren::continuation::Reason::NoAppRecord);
+    assert!(
+        refused.failure.evidence.iter().any(|seen| seen.as_str().contains("was cancelled")),
+        "{:?}",
+        refused.failure
+    );
 }
 
 #[test]

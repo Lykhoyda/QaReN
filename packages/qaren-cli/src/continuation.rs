@@ -3,6 +3,7 @@
 // later check may continue on it, and the reasons it may not. Adapters only gather the observations.
 
 use crate::failure::{Failure, FailureCode};
+use crate::redact::OutputText;
 use crate::runrecord::RunRecord;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -406,6 +407,13 @@ pub fn source_process(runs_root: &Path, from_run: &str) -> Result<AppProcessReco
     })?;
     if record.terminal.is_none() && record.held.is_none() {
         return Err(unproven(Reason::SourceNotFinished));
+    }
+    if record.terminal.as_ref().is_some_and(|terminal| terminal.cancelled) {
+        let mut refused = unproven(Reason::NoAppRecord);
+        refused.failure.evidence.push(OutputText::from_output(
+            "the source run was cancelled, and a cancelled check is never continued from",
+        ));
+        return Err(refused);
     }
     record
         .app_process

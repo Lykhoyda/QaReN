@@ -1306,7 +1306,8 @@ Every iOS `qaren check` records the app process it walked on in its `run.json`
 before teardown. That record holds the simulator, app id, Metro port, app
 folder and source commit, the process id with its start time, and the names of
 any runtime inputs. It never holds input values. A cancelled check records
-nothing.
+nothing, even when the cancellation arrives after its report, and no check
+continues from it.
 
 Before it changes anything on the simulator, a continued check proves the
 recorded process is still the one running. If the proof fails, the check refuses
@@ -1331,7 +1332,10 @@ in-app helpers and clears the network data it captured in the first check. If
 the app's inspector does not reach the new Metro, admission refuses with its
 usual code and does not relaunch the app. A different process at the first
 screen refuses with `CONTINUATION_UNPROVEN` (`app_process_changed`). A process
-change later in the walk refuses at that line with `APP_PROCESS_CHANGED`.
+change later in the walk ends the continuation as lost at the first line where
+the app left the kept process, whatever the verdict. The walk refuses with
+`APP_PROCESS_CHANGED`, a field or press step reports the change as an ordinary
+failure, or another refusal ends the walk first.
 
 `--relaunch-if-unproven` covers only the proof before launch. With it, a failed
 proof launches the app as a plain check would, and the walk's verdict stands.

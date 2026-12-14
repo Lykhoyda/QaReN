@@ -625,6 +625,8 @@ pub struct IosBuildRunner {
     pub hardware_keyboard_stuck: bool,
     pub hardware_keyboard_missing: bool,
     pub hardware_keyboard_read: Option<CmdOutput>,
+    // The run is cancelled once this file exists, such as the final report.
+    pub cancel_once_exists: Option<PathBuf>,
     // The build lock the last native build ran under, checked again when Metro starts.
     build_lock_dir: Option<PathBuf>,
 }
@@ -1072,6 +1074,9 @@ impl qaren::exec::Runner for IosBuildRunner {
         self.inner.commands_executed()
     }
     fn cancellation(&self) -> Option<String> {
+        if self.cancel_once_exists.as_ref().is_some_and(|path| path.exists()) {
+            return Some("received SIGTERM".into());
+        }
         self.inner.cancellation()
     }
 }
