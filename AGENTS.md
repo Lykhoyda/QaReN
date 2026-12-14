@@ -23,7 +23,8 @@ The package cut, literal `qaren check`, Jev seam, Phase 4 blocks, and PR run/pub
 - `packages/qaren-plugin/`: the multi-host plugin package. Claude, Cursor and Codex
   manifests (`.claude-plugin/`, `.cursor-plugin/`, `.codex-plugin/`), a
   SessionStart-only `hooks/hooks.json`, and `skills/`. `setup` (`/qaren:setup`),
-  `using-qaren`, `feedback` and `discover` are written for the 2.0 CLI. Its `package.json`
+  `using-qaren` routes feature QA through `scope`, `plan`, `triage` and
+  `report`; `discover` and `feedback` are separate routes. Its `package.json`
   is the version source for changesets and `qaren` is the only released package.
 - `plugins/qaren-directory/`: slim skills-only Claude Plugin Directory bundle for literal-only local checks (no hooks, no scripts, no `userConfig`, `.claude-plugin/icon.png`), kept in version sync with `packages/qaren-plugin/package.json` by `scripts/sync-versions.sh` and `scripts/sync-plugin-manifest.mjs`, and pinned by `scripts/test/plugin-skills.test.ts` and `scripts/test/directory-plugin.test.ts`.
 - `packages/qaren-ios-runner/` (package `qaren-ios-runner`) and
@@ -64,8 +65,9 @@ The package cut, literal `qaren check`, Jev seam, Phase 4 blocks, and PR run/pub
   screenshots, temporary logs, or proof captures.
 - Do not add or restore `BUGS.md`. Bugs are tracked in GitHub Issues; QaReN
   migration work is tracked in Linear.
-- The SessionStart hook must never download. `hooks/hooks.json` runs
-  `scripts/ensure-qaren.sh --print-bin`, the verify-only mode that exits 0;
+- The SessionStart hook must never download. It reminds the host to load
+  `qaren:using-qaren` before running a selected plan once. For runtime verification,
+  `hooks/hooks.json` runs `scripts/ensure-qaren.sh --print-bin`, which always exits 0;
   its output contract is documented in the script header. `maestro-runner-pin`
   no longer has an `install` subcommand.
 - Do not create compatibility symlinks or shims for removed paths and names.

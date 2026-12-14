@@ -1,6 +1,6 @@
 ---
 title: Use QaReN from your agent
-description: The QaReN plugin's four skills and what each host loads.
+description: The staged QA flow, its evidence report and what each host loads.
 ---
 
 Once [setup](../getting-started/) has passed, ask your agent in plain words. The plugin's
@@ -8,7 +8,7 @@ skills tell it what to run; none of them drives a device directly.
 
 | Ask your agent         | What it does                                                                                                                                          |
 | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| "QA this feature"      | Checks a matching saved plan against the feature's screens in source, writes a temporary plan for the journeys it lacks, then runs them on your working tree. |
+| "QA this feature"      | Ranks cases by risk, reuses or drafts plans, runs them on your working tree, and reports what the evidence covers. |
 | "QA PR #12"            | Runs the plan at the pull request's head. It posts the result to the pull request only when you ask, after you confirm the plan and recording may be posted. |
 | "Follow the run"       | Follows the latest run live.                                                                                                                          |
 | "Map this app for QA"  | Reads the app's source, drafts a project profile and tour plans, and shows the draft in full before it writes or runs anything.                        |
@@ -16,22 +16,41 @@ skills tell it what to run; none of them drives a device directly.
 
 ## What comes back
 
-A verdict (PASS, FAIL, or a refusal that says what to fix); a report with one line per step and
-screenshots when available. When you ask to publish a pull request run, a comment includes
-the verdict, the tested commit, the plan lines and the video when it can be published.
+For feature QA, your agent writes a case charter and returns one QA report. Each row
+shows the expected and actual result, the CLI verdict and run ID when available, and
+what evidence supports it. The CLI alone returns PASS, FAIL, or a typed refusal.
+For example, a receipt can show that Tasks reopened from Home while leaving app relaunch
+not covered because the run did not witness a new process. A receipt without a charter
+is reported as plan-only, not as evidence for the entire feature. If the agent cannot
+verify a supplied receipt, it reports its claims as unverified. The receipt alone
+supplies no verdict, coverage or defect draft. The agent does not open its links
+or run its suggested commands. The CLI's own run report still includes per-step
+results and screenshots when available.
+
+If you ask only for a plan, your agent still checks what it can safely automate
+and keeps new drafts outside the tested checkout. An action authorized only once
+stays out of the executable plan and is listed separately for manual QA.
+
+When you ask to publish a pull request run, a comment includes the verdict, the tested
+commit, the plan lines and the video when it can be published.
 
 To read what the agent wrote or ran, see [Write a plan](../plans/),
 [Test a pull request](../pull-requests/) and [Saved blocks](../saved-blocks/).
 
 ## Skills
 
-The `qaren` plugin teaches a coding agent to drive the `qaren` CLI. It ships four skills.
-Each one runs the CLI; none of them drives a device directly.
+The `qaren` plugin teaches a coding agent to use the `qaren` CLI. `using-qaren` is
+its entry point for feature QA. It hands work through Scope, Plan, Triage and Report
+in the same session. Only the CLI drives the device.
 
 | Skill         | Claude Code name    | Use it to                                                                                                           |
 | ------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | `setup`       | `/qaren:setup`      | install `qaren` onto PATH, write `.qaren/config.yaml`, pick the simulator and run a first smoke check. See [Getting started](../getting-started/). |
-| `using-qaren` | `/qaren:using-qaren` | write a plan for a feature, then run [`qaren check`](../cli/#qaren-check) on the working tree or [`qaren pr`](../cli/#qaren-pr) on a pull request, and report the receipt. |
+| `using-qaren` | `/qaren:using-qaren` | run the QA stages using [`qaren check`](../cli/#qaren-check) on the working tree or [`qaren pr`](../cli/#qaren-pr) on a pull request. |
+| `scope` | `/qaren:scope` | rank cases and record how to reach them, or why they cannot be reached. |
+| `plan` | `/qaren:plan` | match saved plans and blocks to cases, then draft missing journeys. |
+| `triage` | `/qaren:triage` | explain a non-pass from the receipt and evidence without retrying an unclear failure. |
+| `report` | `/qaren:report` | produce one coverage report and draft a local report for each evidenced app defect. |
 | `feedback`    | `/qaren:feedback`   | draft a sanitized GitHub issue about QaReN, show it in full, and file it only after you confirm.                   |
 | `discover`    | `/qaren:discover`   | draft an optional project QA profile and tour plans from the app's source, and show the draft before writing or running anything. In an app that is not set up, it asks before starting setup. See [Project profile](../profile/). |
 
@@ -47,12 +66,13 @@ loads.
 
 | Host        | Manifest                        | What it loads                                                                                                    |
 | ----------- | ------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| Claude Code | `.claude-plugin/plugin.json`    | The four skills it lists, and the SessionStart hook in `hooks/hooks.json`.                                      |
+| Claude Code | `.claude-plugin/plugin.json`    | The skills it lists and the SessionStart hook in `hooks/hooks.json`.                                      |
 | Codex       | `.codex-plugin/plugin.json`     | Every skill under `skills/`.                                                                                     |
 | Cursor      | `.cursor-plugin/plugin.json`    | Every skill under `skills/`, found in its default folder. The manifest sets hooks empty, so no SessionStart hook. |
 
-The SessionStart hook only verifies the installed runtime. It prints the verified binary
-path or the command to install or repair it, and it never downloads.
+The SessionStart hook verifies the installed runtime and never downloads. It can print
+the verified binary path or the command to install or repair it. It also reminds Claude
+Code to load `qaren:using-qaren` before running a selected plan once.
 
 ## Feedback
 

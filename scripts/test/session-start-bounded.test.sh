@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# The SessionStart hook runs ensure-qaren.sh --print-bin: it never touches the
-# network, never changes an installed runtime, always exits 0 and returns
-# within 2 s, printing either the verified binary or the exact install command,
-# with diagnostics on stderr. No child it started is still running when it
-# returns, and every child that exited is reaped within a bounded poll.
+# The SessionStart hook and its verifier stay offline, never change an installed
+# runtime, exit 0 and return within 2 s. The verifier reports the binary or install
+# command, while the hook appends a routing reminder. No child is still running
+# at return, and every exited child is reaped within a bounded poll.
 #
 # Run: bash scripts/test/session-start-bounded.test.sh
 
@@ -205,7 +204,7 @@ timed_hook() {
       ;;
   esac
   if [ "${TEST_KILL_HOOK:-0}" != 1 ] && { [ "$status" != 0 ] \
-    || [ "$(wc -l < "$tmp/attempt-stdout" | tr -d ' ')" -gt 1 ] \
+    || [ "$(wc -l < "$tmp/attempt-stdout" | tr -d ' ')" -gt "${TEST_STDOUT_MAX_LINES:-1}" ] \
     || [ "$(wc -l < "$tmp/attempt-stderr" | tr -d ' ')" -gt 1 ] \
     || { [ -s "$tmp/attempt-stdout" ] && [ -s "$tmp/attempt-stderr" ]; }; }; then
     echo "FAIL: ${TEST_CASE:-hook} attempt $attempt: exit or output contract" >> "$tmp/attempt-failures"
@@ -315,13 +314,13 @@ cp "$tmp/plugin/runner-manifest.json" "$tmp/plugin with space/runner-manifest.js
 hook_command=$("$NODE" -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).hooks.SessionStart[0].hooks[0].command' "$tmp/plugin with space/hooks/hooks.json")
 : > "$TEST_CHECK_PIDS"
 out=$(HOME="$tmp/home" PATH="$tmp/bin" CLAUDE_PLUGIN_ROOT="$tmp/plugin with space" \
-  TEST_CASE="hook command with a space" timed_hook /bin/sh -c "$hook_command" 2>&1)
+  TEST_CASE="hook command with a space" TEST_STDOUT_MAX_LINES=2 timed_hook /bin/sh -c "$hook_command" 2>&1)
 rc=$?
 ms=$(cat "$tmp/hook-ms")
 child_states "hook command with a space"
 bounded "hook command with a space in the plugin path"
-check "hook command with a space: prints the exact install command" \
-  "qaren v$VERSION is not installed. Install it with: bash $(printf %q "$tmp/plugin with space/scripts/ensure-qaren.sh") --install" "$out"
+check "hook command with a space: prints the exact install command first" \
+  "qaren v$VERSION is not installed. Install it with: bash $(printf %q "$tmp/plugin with space/scripts/ensure-qaren.sh") --install" "${out%%$'\n'*}"
 
 hook "no curl on PATH" "$tmp/bin-no-curl"
 bounded "no curl on PATH"

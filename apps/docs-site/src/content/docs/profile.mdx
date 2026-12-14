@@ -70,8 +70,8 @@ either way.
 
 ## How later sessions use it
 
-When `.qaren/QA.md` exists, the `using-qaren` skill reads it before it chooses scope or
-writes a plan, and uses it without asking you to repeat it:
+When `.qaren/QA.md` exists, `using-qaren` routes to Scope, which settles whether to
+use it before choosing cases or writing plans. You do not have to repeat what it says:
 
 - It adds the journeys and edge cases that apply to your request. A plan you select by
   name, a smoke-only request and an exact rerun keep the scope you asked for.
