@@ -785,6 +785,47 @@ fn the_runner_this_run_installed_is_uninstalled_and_proven_gone() {
 }
 
 #[test]
+fn a_cancelled_run_still_retires_its_runner_from_the_phone_and_releases_the_lease() {
+    let (repo, app) = app_repo();
+    let mut mock = MockRunner::new();
+    script_preflight(&mut mock, &repo, ready(), true);
+    script_reuse(&mut mock);
+    let one_row = format!("{}\n", envelope(2, "row", &row(1, "step")));
+    script_walk(&mut mock, &one_row, 4);
+    script_teardown_core(&mut mock);
+    script_retire_present(&mut mock, absent());
+    mock.cancel_after = Some(("-p 9000".into(), "received SIGINT".into()));
+
+    let receipt = run(&mut mock, &physical_request(&repo, &app, HARDWARE));
+
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    assert_eq!(
+        receipt.failure.as_ref().unwrap().code,
+        FailureCode::RunCancelled
+    );
+    assert_eq!(mock.remaining(), 0, "{:?}", labels(&mock));
+    assert_eq!(
+        receipt.cleanup["iphone_runner"], "removed",
+        "{:?}",
+        receipt.cleanup
+    );
+    assert_eq!(receipt.cleanup["device_lease"], "removed");
+    assert!(!repo
+        .join(".locks")
+        .join(qaren::lease::lock_name(Platform::Ios, HARDWARE))
+        .exists());
+    let record = RunRecord::load(&repo.join("runs"), &run_id()).unwrap();
+    assert!(record.resources.ios_physical.as_ref().unwrap().retired);
+    let uninstall = mock
+        .calls
+        .iter()
+        .find(|c| c.label == "devicectl-uninstall")
+        .unwrap();
+    assert!(uninstall.rendered().contains(HOST_PRODUCT));
+    assert_eq!(phone_changing(&mock), vec![uninstall.rendered()]);
+}
+
+#[test]
 fn a_runner_the_phone_held_before_the_run_is_kept() {
     let (repo, app) = app_repo();
     let mut mock = MockRunner::new();

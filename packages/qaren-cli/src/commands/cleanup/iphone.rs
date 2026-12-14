@@ -26,6 +26,10 @@ pub(crate) fn retire(
         .clone()
         .filter(|phone| !phone.retired)?;
     let run_id = record.run_id.clone();
+    // A cancelled run still retires what it put on the phone: these reads and the uninstall ignore
+    // the cancellation that would otherwise refuse every command.
+    let mut cleanup_runner = crate::exec::CleanupRunner(runner);
+    let runner: &mut dyn Runner = &mut cleanup_runner;
     // The pre-deploy reading is saved before the core that deploys the runner starts, so without it
     // this run put nothing on the phone and the phone is not read again.
     if phone.pre_deploy.is_empty() {
