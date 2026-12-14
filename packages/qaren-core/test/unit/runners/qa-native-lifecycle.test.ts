@@ -41,6 +41,7 @@ test('actual Swift preparation and retry loop cannot activate, retarget or recov
     timeout: 90_000,
     input: `
 import Foundation
+${section(readFileSync(new URL('RecoveryGate.swift', native), 'utf8'), 'enum ReaderPrimitive:', 'struct ReaderReceipt:')}
 ${section(readFileSync(new URL('DispatchGuard.swift', native), 'utf8'), 'enum DispatchGuard {', '  static func hitTest<T>(')}
 }
 ${section(read('Models'), 'enum CommandType:', 'struct Response:')}
@@ -94,6 +95,8 @@ class Harness {
   func isRunnerLifecycleCommand(_ command: CommandType) -> Bool { false }
   func isInteractionCommand(_ command: CommandType) -> Bool { command == .tap }
   func applyInteractionStabilizationIfNeeded() {}
+  var actions: [ReaderPrimitive] = []
+  func nativeAction(_ kind: ReaderPrimitive, _ body: () -> Void) { actions.append(kind); body() }
   func targetNeedsActivation(_ target: XCUIApplication) -> Bool { target.state != .runningForeground }
   func activateTarget(bundleId: String, reason: String) -> XCUIApplication {
     let target = XCUIApplication(bundleIdentifier: bundleId); target.activate()
@@ -169,6 +172,10 @@ let before = activations
 let legacyResult = try legacy.run(command("snapshot", qa: false))
 precondition(legacyResult.ok)
 precondition(activations == before + 1)
+// The unbound app still needs activation, and the reader must account for that action exactly once.
+let unbound = Harness(); unbound.app.state = .runningBackground
+let unboundResult = try unbound.run(command("tap", qa: false, bundle: ""))
+precondition(unboundResult.ok && unbound.actions == [.activate] && activations == before + 2)
 existenceWaits = 0
 let present = Harness()
 let presentTap = try present.run(command("tap", qa: false))

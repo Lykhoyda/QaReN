@@ -1,3 +1,4 @@
+import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -92,27 +93,39 @@ int main(void) {
   @autoreleasepool {
     InputApplication *app = [InputApplication new];
     NSMutableArray *rows = [NSMutableArray new];
+    // Each selection, deletion and insertion must pass through accounting independently.
+    __block NSUInteger started = 0, succeeded = 0;
+    BOOL (^countedSend)(BOOL (^)(void)) = ^BOOL(BOOL (^send)(void)) {
+      started++;
+      BOOL ok = send();
+      if (ok) succeeded++;
+      return ok;
+    };
     for (NSString *before in @[@"prior", @"", @"replacement", @"private-prefill"]) {
+      started = succeeded = 0;
       contents = before; selected = NO; records = 0; failRecord = 0; valueReads = 0; redacted = YES;
-      RunnerSynthesizedTextEntryResult *result = [RunnerSynthesizedTextEntry replaceTextWithApplication:app text:@"replacement"];
-      [rows addObject:@{@"exact": @([contents isEqualToString:@"replacement"]), @"status": @(result.status), @"valueReads": @(valueReads), @"redacted": @(redacted), @"records": @(records)}];
+      RunnerSynthesizedTextEntryResult *result = [RunnerSynthesizedTextEntry replaceTextWithApplication:app text:@"replacement" countedSend:countedSend];
+      [rows addObject:@{@"exact": @([contents isEqualToString:@"replacement"]), @"status": @(result.status), @"valueReads": @(valueReads), @"redacted": @(redacted), @"records": @(records), @"started": @(started), @"succeeded": @(succeeded)}];
     }
     contents = @"prior"; selected = NO; records = 0; failRecord = 0;
-    RunnerSynthesizedTextEntryResult *insert = [RunnerSynthesizedTextEntry synthesizeTextWithApplication:app text:@"replacement"];
+    RunnerSynthesizedTextEntryResult *insert = [RunnerSynthesizedTextEntry synthesizeTextWithApplication:app text:@"replacement" countedSend:countedSend];
     [rows addObject:@{@"inserted": @([contents isEqualToString:@"priorreplacement"]), @"status": @(insert.status), @"records": @(records)}];
     ignoreSelection = YES; contents = @"prior"; records = 0;
-    [RunnerSynthesizedTextEntry replaceTextWithApplication:app text:@"replacement"];
+    [RunnerSynthesizedTextEntry replaceTextWithApplication:app text:@"replacement" countedSend:countedSend];
     BOOL retainedPrefix = ![contents isEqualToString:@"replacement"];
-    [RunnerSynthesizedTextEntry prepareReplacementWithApplication:app deleteCount:contents.length endKey:@"end" deleteKey:@"\\b"];
-    [RunnerSynthesizedTextEntry synthesizeTextWithApplication:app text:@"replacement"];
+    [RunnerSynthesizedTextEntry prepareReplacementWithApplication:app deleteCount:contents.length endKey:@"end" deleteKey:@"\\b" countedSend:countedSend];
+    [RunnerSynthesizedTextEntry synthesizeTextWithApplication:app text:@"replacement" countedSend:countedSend];
     [rows addObject:@{@"neededFallback": @(retainedPrefix), @"exact": @([contents isEqualToString:@"replacement"]), @"valueReads": @(valueReads), @"redacted": @(redacted)}];
     contents = @"private-prefill"; records = 0;
-    [RunnerSynthesizedTextEntry prepareReplacementWithApplication:app deleteCount:256 endKey:@"end" deleteKey:@"\\b"];
-    [RunnerSynthesizedTextEntry synthesizeTextWithApplication:app text:@"replacement"];
+    [RunnerSynthesizedTextEntry prepareReplacementWithApplication:app deleteCount:256 endKey:@"end" deleteKey:@"\\b" countedSend:countedSend];
+    [RunnerSynthesizedTextEntry synthesizeTextWithApplication:app text:@"replacement" countedSend:countedSend];
     [rows addObject:@{@"exact": @([contents isEqualToString:@"replacement"]), @"valueReads": @(valueReads), @"redacted": @(redacted)}];
     records = 0;
-    RunnerSynthesizedTextEntryResult *oversized = [RunnerSynthesizedTextEntry prepareReplacementWithApplication:app deleteCount:257 endKey:@"end" deleteKey:@"\\b"];
+    RunnerSynthesizedTextEntryResult *oversized = [RunnerSynthesizedTextEntry prepareReplacementWithApplication:app deleteCount:257 endKey:@"end" deleteKey:@"\\b" countedSend:countedSend];
     [rows addObject:@{@"refused": @((BOOL)(oversized.status != RunnerSynthesizedTextEntryStatusSucceeded)), @"records": @(records)}];
+    started = succeeded = records = 0; failRecord = 2;
+    RunnerSynthesizedTextEntryResult *failed = [RunnerSynthesizedTextEntry replaceTextWithApplication:app text:@"replacement" countedSend:countedSend];
+    [rows addObject:@{@"failed": @((BOOL)(failed.status == RunnerSynthesizedTextEntryStatusFailed)), @"records": @(records), @"started": @(started), @"succeeded": @(succeeded)}];
     NSData *json = [NSJSONSerialization dataWithJSONObject:rows options:0 error:nil];
     puts([[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding].UTF8String);
   }
@@ -147,6 +160,9 @@ int main(void) {
       `${name} field retained contents before string insertion`,
     );
     assert.equal(rows[index].status, 0);
+    assert.equal(rows[index].started, 3);
+    assert.equal(rows[index].succeeded, 3);
+    assert.equal(rows[index].records, 3);
     assert.equal(rows[index].valueReads, 0);
     assert.equal(rows[index].redacted, true);
   }
@@ -160,4 +176,5 @@ int main(void) {
   }
   assert.equal(rows[7].refused, true);
   assert.equal(rows[7].records, 0);
+  assert.deepEqual(rows[8], { failed: true, records: 2, started: 2, succeeded: 1 });
 });

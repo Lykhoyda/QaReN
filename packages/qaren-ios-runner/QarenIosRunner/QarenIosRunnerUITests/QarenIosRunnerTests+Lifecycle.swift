@@ -61,11 +61,11 @@ extension QarenIosRunnerTests {
         ]
       )
     }
-    target.activate()
+    nativeAction(.activate) { target.activate() }
     let processAfter = observedProcessIdentifier(target)
     guard runnerAttachOnlyTargetIsRunning(target.state), processAfter == processBefore else {
       if let processAfter, processAfter != processBefore, runnerAttachOnlyTargetIsRunning(target.state) {
-        target.terminate()
+        nativeAction(.terminate) { target.terminate() }
       }
       throw NSError(
         domain: RunnerErrorDomain.general,
@@ -116,7 +116,7 @@ extension QarenIosRunnerTests {
       reason
     )
     // activate avoids terminating and relaunching the target app
-    target.activate()
+    nativeAction(.activate) { target.activate() }
     currentApp = target
     currentBundleId = bundleId
     lastTargetActivatedAt = ProcessInfo.processInfo.systemUptime

@@ -13,4 +13,16 @@
   }
 }
 
+// A Swift defer does not run when XCTest unwinds through an Objective-C exception.
++ (BOOL)performAction:(NS_NOESCAPE BOOL (^)(void))action
+           completion:(NS_NOESCAPE void (^)(BOOL))completion {
+  BOOL ok = NO;
+  @try {
+    ok = action();
+    return ok;
+  } @finally {
+    completion(ok);
+  }
+}
+
 @end

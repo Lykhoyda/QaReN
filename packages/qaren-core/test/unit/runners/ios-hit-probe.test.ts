@@ -29,6 +29,7 @@ import Foundation
 import CoreGraphics
 ${read('DispatchGuard.swift')}
 ${read('AppAlertFront.swift')}
+${section(read('RecoveryGate.swift'), 'enum ReaderPrimitive:', 'struct ReaderReceipt:')}
 ${section(models, 'enum CommandType:', 'struct Response:')}
 ${section(models, 'struct SnapshotRect:', 'struct SnapshotNode:')}
 ${section(models, 'struct RetainedSnapshotTarget', 'struct RecordedExactTypeTarget')}
@@ -140,7 +141,7 @@ ${section(execution, '  private func currentUptimeMs()', '  private func execute
 ${section(execution, '    let handlingStart = currentUptimeMs()', '    if command.command == .hitProbe')}
 ${section(execution, '    case .tap:', '    case .mouseClick:').slice('    case .tap:'.length)}
   }
-  func gesture(_ operation: () -> Void) { operation() }
+  func gesture(_ kind: ReaderPrimitive, _ operation: () -> Void) { operation() }
   func movedDispatchResponse() -> Response {
     Response(ok: false, error: ErrorPayload(code: "TARGET_MOVED_BEFORE_DISPATCH", message: "moved", mutation: "none"))
   }

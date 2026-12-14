@@ -5819,6 +5819,33 @@ or use a fresh source checkout. Unset stale `QAREN_NATIVE_RUNNER_ROOT` or
 `QAREN_ROOT` overrides if they point at the old layout; no compatibility alias
 or shim is provided.
 
+### Native action receipts
+
+Both runners advertise `ACTION_RECEIPT_V1` in `/health`. Each authenticated
+reply includes one `Qaren-Receipt` header of at most 1,024 ASCII bytes. It
+contains no screen text, input values or command arguments. The reader counts
+native calls, not successful plan steps: a single command can send several
+inputs, and a completed input does not prove that the app changed.
+
+The header starts with `1;` and separates fields with semicolons:
+
+- `g` is the runner instance UUID, `p` the process ID and `b` the process
+  start time (Android kernel ticks since boot, iOS epoch microseconds).
+  `unknown` for the instance or `0` for the start time means the reader could
+  not prove its identity.
+- `s` and `r` count requests started and replies prepared, including this one.
+  `d`, `t` and `x` count declined actions or interruptions, execution timeouts
+  and rejected requests. `u` and `v` mark request receipt and reply preparation
+  in monotonic nanoseconds (Android elapsed realtime, iOS raw uptime).
+- A primitive with at least one attempt adds `kind=intent,ok,fail`, for example
+  `tap=1,1,0`. Only these triples use lowercase base 36 to bound header size.
+  Scalar numbers use decimal.
+
+Replies before authorization carry only `1;rejected;p=0`, with no live process
+or counter data. A `status` reply has its own current header. When the journal
+retained a result, `data.fromJournal` is `true` beside the original `data.result`.
+The header does not change how QaReN decides whether to retry a command.
+
 ### Saved plans
 
 `qaren check` keeps a fully passing plan in the app's `.qaren/plans/`, and `qaren plans [--json]`,

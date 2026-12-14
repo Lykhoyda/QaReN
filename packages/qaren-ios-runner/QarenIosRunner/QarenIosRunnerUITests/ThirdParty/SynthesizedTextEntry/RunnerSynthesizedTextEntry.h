@@ -3,6 +3,8 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+typedef BOOL (^RunnerCountedSend)(BOOL (^send)(void));
+
 typedef NS_ENUM(NSInteger, RunnerSynthesizedTextEntryStatus) {
   RunnerSynthesizedTextEntryStatusSucceeded,
   RunnerSynthesizedTextEntryStatusUnavailable,
@@ -20,16 +22,19 @@ typedef NS_ENUM(NSInteger, RunnerSynthesizedTextEntryStatus) {
 
 // Types into the first responder without serializing the accessibility tree.
 + (RunnerSynthesizedTextEntryResult *)synthesizeTextWithApplication:(id)application
-                                                               text:(NSString *)text;
+                                                               text:(NSString *)text
+                                                    countedSend:(NS_NOESCAPE RunnerCountedSend)countedSend;
 
 // Sends ordered Command-A, Delete, and text records.
 + (RunnerSynthesizedTextEntryResult *)replaceTextWithApplication:(id)application
-                                                           text:(NSString *)text;
+                                                           text:(NSString *)text
+                                                    countedSend:(NS_NOESCAPE RunnerCountedSend)countedSend;
 
 + (RunnerSynthesizedTextEntryResult *)prepareReplacementWithApplication:(id)application
                                                           deleteCount:(NSUInteger)deleteCount
                                                                endKey:(NSString *)endKey
-                                                            deleteKey:(NSString *)deleteKey;
+                                                            deleteKey:(NSString *)deleteKey
+                                                          countedSend:(NS_NOESCAPE RunnerCountedSend)countedSend;
 
 @end
 

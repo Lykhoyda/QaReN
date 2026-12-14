@@ -78,7 +78,9 @@ class ExactPressException(
 class CommandDispatcher(
     private val instrumentation: Instrumentation,
     private val journal: CommandJournal = CommandJournal(),
+    instanceId: String? = null,
 ) {
+    val gate = RecoveryGate(instanceId, android.os.Process.myPid(), readerBirthTicks())
     private val device: UiDevice = UiDevice.getInstance(instrumentation)
 
     companion object {
@@ -239,11 +241,7 @@ class CommandDispatcher(
             "status" -> {
                 val id = cmd.optString("commandId")
                 if (id.isBlank()) return error("INVALID_ARGUMENT", "status requires a non-blank 'commandId'")
-                val entry = journal.lookup(id)
-                JSONObject()
-                    .put("commandId", id)
-                    .put("state", entry?.state ?: "unknown")
-                    .apply { entry?.body?.let { put("result", JSONObject(it)) } }
+                JSONObject(journal.statusData(id) { JSONObject(it) })
             }
             // Note: TS-side `device_find` is a snapshot-based orchestrator (mirrors iOS).
             // The runner exposes `findText` only as an opt-in fast-path for existence checks.
@@ -337,7 +335,7 @@ class CommandDispatcher(
     // sample and WindowManager's focus must both name the app before key-down, which follows with no further wait.
     // A later focus switch can still take the key: only app-bound delivery could rule that out.
     private fun scopedBack(): JSONObject {
-        val edge = inputEdge.get() ?: return JSONObject().put("pressed", device.pressBack())
+        val edge = inputEdge.get() ?: return JSONObject().put("pressed", gate.counted(Primitive.BACK) { device.pressBack() })
         device.waitForIdle()
         val sampledAt = SystemClock.uptimeMillis()
         val accessibility = try {
@@ -434,7 +432,7 @@ class CommandDispatcher(
                     control.isEnabled && control.isVisibleToUser && control.isClickable &&
                     labelNode.isVisibleToUser && labelNode.text?.toString() == labelText
             },
-            click = { control.performAction(AccessibilityNodeInfo.ACTION_CLICK) },
+            click = { gate.counted(Primitive.DECLINE) { control.performAction(AccessibilityNodeInfo.ACTION_CLICK) } },
         )
     }
 
@@ -459,7 +457,7 @@ class CommandDispatcher(
                 pressBack = {
                     try {
                         guardKey()
-                        device.pressBack()
+                        gate.counted(Primitive.DISMISS) { device.pressBack() }
                     } catch (e: TypedRunnerException) {
                         edgeRefusal = e
                         false
@@ -492,7 +490,7 @@ class CommandDispatcher(
         val intent = context.packageManager.getLaunchIntentForPackage(appPackage)
             ?: throw IllegalStateException("No launch intent for package $appPackage")
         intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(intent)
+        gate.counted(Primitive.START) { context.startActivity(intent) }
         val ready = device.wait(Until.hasObject(By.pkg(appPackage)), FOREGROUND_READY_TIMEOUT_MS)
         if (!ready) {
             throw IllegalStateException("Package $appPackage did not foreground within ${FOREGROUND_READY_TIMEOUT_MS}ms")
@@ -1159,7 +1157,7 @@ class CommandDispatcher(
             if (!focused.refresh() || !focused.isFocused || SystemClock.uptimeMillis() >= deadline) {
                 refuse(KeyboardHidePolicy.UNAVAILABLE, "the focused text input changed before Hide")
             }
-            focused.performAction(AccessibilityNodeInfo.ACTION_CLEAR_FOCUS)
+            gate.counted(Primitive.CLEAR) { focused.performAction(AccessibilityNodeInfo.ACTION_CLEAR_FOCUS) }
         } finally {
             @Suppress("DEPRECATION")
             focused?.recycle()
@@ -1309,7 +1307,7 @@ class CommandDispatcher(
             val editable = target.isEditable
             val dispatched = try {
                 guardNode(target)
-                target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                gate.counted(Primitive.TAP) { target.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
             } finally {
                 target.recycle()
             }
@@ -1353,7 +1351,7 @@ class CommandDispatcher(
         val kb = applyKeyboardGuard(cmd, x, y)
         val kbMs = SystemClock.uptimeMillis() - kbStart
         guardPoint(x, y)
-        return JSONObject().put("x", x).put("y", y).put("tapped", device.click(x, y))
+        return JSONObject().put("x", x).put("y", y).put("tapped", gate.counted(Primitive.TAP) { device.click(x, y) })
             .put("keyboardGuard", kb).put("keyboardGuardMs", kbMs)
     }
 
@@ -1387,7 +1385,7 @@ class CommandDispatcher(
             throw refuse("SYSTEM_ALERT_CHANGED", "the system dialog or its button changed before the tap")
         }
         val rect = Rect().also { target.getBoundsInScreen(it) }
-        if (!target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+        if (!gate.counted(Primitive.ALERT) { target.performAction(AccessibilityNodeInfo.ACTION_CLICK) }) {
             throw refuse("SYSTEM_ALERT_TAP_FAILED", "the system dialog button rejected ACTION_CLICK")
         }
         // Only an alert window yields a match.
@@ -1741,7 +1739,7 @@ class CommandDispatcher(
         val b = imeBoundsInScreen() ?: return "no_keyboard"
         return if (KeyboardGuard.shouldDismiss(b.left, b.top, b.right, b.bottom, x, y, 150)) {
             guardKey()
-            device.pressBack()
+            gate.counted(Primitive.GUARD) { device.pressBack() }
             device.waitForIdle(1500)
             "dismissed"
         } else {
@@ -1778,7 +1776,7 @@ class CommandDispatcher(
             }
             requireFocusTapUnoccluded(target, cmd.optString("appBundleId").ifBlank { null }, fx, fy)
             guardPoint(fx, fy)
-            device.click(fx, fy)
+            gate.counted(Primitive.FOCUS) { device.click(fx, fy) }
             val deadline = SystemClock.uptimeMillis() + cmd.optLong("focusWaitMs", 1500L)
             var focused = false
             while (true) {
@@ -1811,12 +1809,10 @@ class CommandDispatcher(
         }
         val before = readInput(node).text
         guardNode(node)
-        node.performAction(
-            AccessibilityNodeInfo.ACTION_SET_TEXT,
-            Bundle().apply {
-                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
-            },
-        )
+        val arguments = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }
+        gate.counted(Primitive.TEXT) { node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments) }
         var outcome = TextInputRecipe.classifySetText(text, before, readInput(node).text)
         var method = "setText"
 
@@ -1936,12 +1932,10 @@ class CommandDispatcher(
         }
         val before = readInput(node).text
         guardNode(node)
-        node.performAction(
-            AccessibilityNodeInfo.ACTION_SET_TEXT,
-            Bundle().apply {
-                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
-            },
-        )
+        val arguments = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }
+        gate.counted(Primitive.TEXT) { node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments) }
         val outcome = TextInputRecipe.classifySetText(text, before, readInput(node).text)
         if (outcome == TextInputRecipe.SetTextOutcome.REJECTED) {
             node.recycle()
@@ -2378,7 +2372,7 @@ class CommandDispatcher(
                 0,
                 InputDevice.SOURCE_KEYBOARD,
             )
-            if (!automation.injectInputEvent(event, true)) return false
+            if (!gate.counted(Primitive.KEY) { automation.injectInputEvent(event, true) }) return false
         }
         return true
     }
@@ -2390,7 +2384,7 @@ class CommandDispatcher(
         val y2 = cmd.getDouble("y2").roundToInt()
         val steps = durationToSteps(cmd.optInt("durationMs", 300))
         guardTouch(QaHierarchy.Bounds(minOf(x1, x2), minOf(y1, y2), maxOf(x1, x2) + 1, maxOf(y1, y2) + 1))
-        val ok = device.swipe(x1, y1, x2, y2, steps)
+        val ok = gate.counted(Primitive.DRAG) { device.swipe(x1, y1, x2, y2, steps) }
         return JSONObject().put("x1", x1).put("y1", y1).put("x2", x2).put("y2", y2).put("durationMs", cmd.optInt("durationMs", 300)).put("dragged", ok)
     }
 
@@ -2402,7 +2396,7 @@ class CommandDispatcher(
         val kb = applyKeyboardGuard(cmd, x, y)
         val kbMs = SystemClock.uptimeMillis() - kbStart
         guardPoint(x, y)
-        val ok = device.swipe(x, y, x, y, durationToSteps(durationMs))
+        val ok = gate.counted(Primitive.PRESS) { device.swipe(x, y, x, y, durationToSteps(durationMs)) }
         return JSONObject().put("x", x).put("y", y).put("durationMs", durationMs).put("pressed", ok)
             .put("keyboardGuard", kb).put("keyboardGuardMs", kbMs)
     }
@@ -2423,7 +2417,11 @@ class CommandDispatcher(
         val ratio = percent / 100f
         val area = root.visibleBounds
         guardTouch(AndroidInputFront.pinchArea(QaHierarchy.Bounds(area.left, area.top, area.right, area.bottom)))
-        if (scale >= 1.0) root.pinchOpen(ratio, 500) else root.pinchClose(ratio, 500)
+        if (scale >= 1.0) {
+            gate.counted(Primitive.PINCH) { root.pinchOpen(ratio, 500) }
+        } else {
+            gate.counted(Primitive.PINCH) { root.pinchClose(ratio, 500) }
+        }
         return JSONObject().put("scale", scale).put("percent", percent)
     }
 
