@@ -30,7 +30,8 @@ extension QarenIosRunnerTests {
   }
 
   // XCTest runs the most recently added monitor first, so this one sees only what the target-app
-  // monitor declined. Returning false keeps it from claiming the prompt: the owner answers it, not the run.
+  // monitor declined. It claims the prompt untouched: a declined prompt reaches XCTest's default
+  // handler, which presses its cancel button, and on the phone the owner answers it, not the run.
   func addOwnerPromptLatchMonitor() {
     addUIInterruptionMonitor(withDescription: "qaren-ios-runner owner prompt latch") { [weak self] element in
       guard let self, !self.isTargetAppAlert(element) else { return false }
@@ -38,7 +39,7 @@ extension QarenIosRunnerTests {
         NSLog("RN_FAST_RUNNER_OWNER_PROMPT_LATCHED")
       }
       self.ownerPromptLatch.latch()
-      return false
+      return true
     }
   }
 
