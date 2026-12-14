@@ -1,0 +1,177 @@
+{
+  "receipt": {
+    "schema": "qaren/1",
+    "verb": "check",
+    "run_id": "check-20261214T001554Z",
+    "phase": "cleaned",
+    "result": "pass",
+    "emitted_at": "2026-12-14T00:17:43Z",
+    "core_cleanup": {
+      "at": "2026-12-14T00:17:39Z",
+      "outcome": "absent",
+      "pgid": 18274,
+      "run_id": "check-20261214T001554Z"
+    },
+    "fresh_install": {
+      "app_id": "com.rndevagent.testapp",
+      "device_id": "6A2572E3-B449-45F6-BAB9-AB0E25AB5761",
+      "proven_absent_at": "2026-12-14T00:15:58Z",
+      "run_id": "check-20261214T001554Z",
+      "status": "proven_absent"
+    },
+    "cleanup": {
+      "core": "absent",
+      "device_lease": "removed",
+      "metro": "removed",
+      "runner_driver": "absent",
+      "runner_host": "absent",
+      "simulator": "kept",
+      "simulator_log": "kept"
+    },
+    "cleanup_details": {
+      "runner_driver": {
+        "drivers": [
+          {
+            "identity_matched": false,
+            "result": "absent",
+            "signals": []
+          }
+        ],
+        "identity_matched": true,
+        "result": "absent",
+        "signals": []
+      }
+    },
+    "ledger": {
+      "verdict": "PASS",
+      "steps": 7
+    },
+    "device": {
+      "ios_device_type": "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro",
+      "ios_name": "qaren-gate",
+      "ios_runtime": "com.apple.CoreSimulator.SimRuntime.iOS-27-2",
+      "ios_udid": "6A2572E3-B449-45F6-BAB9-AB0E25AB5761"
+    },
+    "candidate": {
+      "app_id": "com.rndevagent.testapp"
+    },
+    "outcomes": {
+      "fresh_install": "proven_absent"
+    }
+  },
+  "record": {
+    "schema": "qaren-run/1",
+    "run_id": "check-20261214T001554Z",
+    "phase": "cleaned",
+    "created_at": "2026-12-14T00:15:54Z",
+    "candidate": {
+      "app_id": "com.rndevagent.testapp"
+    },
+    "resources": {
+      "ios_simulator": {
+        "udid": "6A2572E3-B449-45F6-BAB9-AB0E25AB5761",
+        "name": "qaren-gate",
+        "device_type": "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro",
+        "runtime": "com.apple.CoreSimulator.SimRuntime.iOS-27-2",
+        "boot_authorized": false,
+        "owned_by_run": false,
+        "booted_proven_at": "2026-12-14T00:16:31Z"
+      },
+      "core_cleanup": {
+        "run_id": "check-20261214T001554Z",
+        "pgid": 18274,
+        "at": "2026-12-14T00:17:39Z",
+        "outcome": "absent"
+      },
+      "fresh_install": {
+        "run_id": "check-20261214T001554Z",
+        "app_id": "com.rndevagent.testapp",
+        "device_id": "6A2572E3-B449-45F6-BAB9-AB0E25AB5761",
+        "proven_absent_at": "2026-12-14T00:15:58Z",
+        "status": "proven_absent"
+      },
+      "lane": {
+        "device_id": "6A2572E3-B449-45F6-BAB9-AB0E25AB5761",
+        "build": "rnfp1:7737988e309c8a56f997e222a90f180fd27b190f6c69cf61b5246c83e3529d2a",
+        "layout": "en_US@sw=QWERTY;hw=Automatic",
+        "locale": "en_US",
+        "normalized": [
+          "AppleLanguages",
+          "AppleLocale",
+          "AppleKeyboards",
+          "KeyboardAutocorrection",
+          "KeyboardPrediction",
+          "KeyboardShowPredictionBar",
+          "KeyboardAutocapitalization",
+          "KeyboardAutocorrection",
+          "KeyboardPrediction",
+          "KeyboardShowPredictionBar",
+          "KeyboardAutocapitalization",
+          "ConnectHardwareKeyboard"
+        ],
+        "hardware_keyboard": false,
+        "pinned_at": "2026-12-14T00:16:38Z",
+        "first_screen": true
+      },
+      "runner_host": {
+        "udid": "6A2572E3-B449-45F6-BAB9-AB0E25AB5761",
+        "bundle_ids": [
+          "dev.lykhoyda.rndevagent.fastrunner",
+          "dev.lykhoyda.rndevagent.fastrunner.uitests.xctrunner"
+        ]
+      },
+      "runner_host_absent": true,
+      "runner_driver_cleanup": {
+        "details": {
+          "result": "absent",
+          "signals": [],
+          "identity_matched": true,
+          "drivers": [
+            {
+              "result": "absent",
+              "signals": [],
+              "identity_matched": false
+            }
+          ]
+        },
+        "retired": [true]
+      },
+      "device_borrowed": true
+    }
+  },
+  "ledger": {
+    "verdict": "PASS",
+    "llmTurns": 0,
+    "escapes": 0,
+    "recoveries": 0,
+    "jev": {
+      "callDetails": [],
+      "calls": 0,
+      "inputTokens": 0,
+      "medianMs": 0
+    },
+    "steps": [
+      {
+        "resolvedBy": "exact"
+      },
+      {
+        "resolvedBy": "exact"
+      },
+      {
+        "resolvedBy": "exact"
+      },
+      {
+        "resolvedBy": "exact"
+      },
+      {
+        "resolvedBy": "exact"
+      },
+      {
+        "resolvedBy": "exact"
+      },
+      {
+        "resolvedBy": "exact"
+      }
+    ]
+  }
+}

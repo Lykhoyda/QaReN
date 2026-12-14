@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { assertCheck } from '../assert-qaren-check.ts';
 
 const coreProof = {
@@ -242,4 +243,83 @@ test('fresh reset requires matching complete durable evidence for the selected a
       }),
     /fresh/,
   );
+});
+
+// Trimmed from a real `qaren check --fresh-install` of the literal plan on an iOS 27 simulator:
+// the receipt, run record and ledger keep every field the gate reads, verbatim.
+const cleaned = JSON.parse(
+  readFileSync(new URL('./fixtures/qaren-check-ios-cleaned.json', import.meta.url), 'utf8'),
+);
+
+test('a cleaned iOS run that kept lane, runner host and driver retirement evidence passes', () => {
+  assert.doesNotThrow(() => assertCheck(cleaned.receipt, cleaned.ledger, false, cleaned.record));
+});
+
+test('a runner host or driver not proven gone fails the gate', () => {
+  const { receipt: actual, record: stored } = cleaned;
+  const driverCleanup = stored.resources.runner_driver_cleanup;
+  const driver = driverCleanup.details.drivers[0];
+  const withResources = (resources: Record<string, unknown>) => ({
+    ...stored,
+    resources: { ...stored.resources, ...resources },
+  });
+  const withDriverCleanup = (cleanup: unknown) => withResources({ runner_driver_cleanup: cleanup });
+  for (const record of [
+    withResources({ runner_host_absent: undefined }),
+    withResources({ runner_host_absent: false }),
+    withResources({
+      runner_host: { ...stored.resources.runner_host, udid: 'other-device' },
+    }),
+    withResources({
+      lane: { ...stored.resources.lane, device_id: 'other-device' },
+    }),
+    withResources({
+      runner_drivers: [{ pgid: 9100, identity: { pid: 9100, started_at: 'x' } }],
+    }),
+    withResources({ runner_driver_unproven: true }),
+    withResources({ runner_cleanup_cause: 'host_cleanup_failed' }),
+    withDriverCleanup(undefined),
+    withDriverCleanup({ ...driverCleanup, retired: [false] }),
+    withDriverCleanup({ ...driverCleanup, retired: [] }),
+    withDriverCleanup({ ...driverCleanup, retired: [true, true] }),
+    ...['unresolved', 'refused'].map((result) =>
+      withDriverCleanup({
+        ...driverCleanup,
+        details: {
+          ...driverCleanup.details,
+          result,
+          drivers: [{ ...driver, result }],
+        },
+      }),
+    ),
+    withDriverCleanup({
+      ...driverCleanup,
+      details: {
+        ...driverCleanup.details,
+        drivers: [{ ...driver, result: 'unresolved' }],
+      },
+    }),
+  ])
+    assert.throws(() => assertCheck(actual, cleaned.ledger, false, record), /clean teardown/);
+  for (const receipt of [
+    ...[undefined, 'unresolved: runner host still running', 'kept'].map((outcome) => ({
+      ...actual,
+      cleanup: { ...actual.cleanup, runner_host: outcome },
+    })),
+    ...[undefined, 'refused: runner proof refused (Some(IdentityUnknown))'].map((outcome) => ({
+      ...actual,
+      cleanup: { ...actual.cleanup, runner_driver: outcome },
+    })),
+    { ...actual, cleanup_details: undefined },
+    {
+      ...actual,
+      cleanup_details: {
+        runner_driver: {
+          ...actual.cleanup_details.runner_driver,
+          signals: ['TERM'],
+        },
+      },
+    },
+  ])
+    assert.throws(() => assertCheck(receipt, cleaned.ledger, false, stored), /clean teardown/);
 });
