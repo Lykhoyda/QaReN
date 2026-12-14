@@ -958,6 +958,84 @@ fn a_continued_check_whose_foregrounded_app_is_another_process_records_it_lost()
     assert!(!mock.calls.iter().any(|call| call.label.contains("walk")));
 }
 
+// The kept app was not launched by this check, so readiness seeing it replaced is a lost continuation, not
+// an app that failed to start.
+#[test]
+fn a_continued_check_whose_kept_app_is_replaced_during_readiness_records_it_lost() {
+    let (repo, _app, req, artifact) = seeded_continue_check(true);
+    let mut mock = MockRunner::new();
+    script_continue_until_decision(&mut mock, &repo);
+    script_kept_app(&mut mock, 512);
+    mock.expect_run(
+        "simctl get_app_container",
+        CmdOutput::success(&format!("{}\n", artifact.display())),
+    );
+    script_check_inventory(&mut mock);
+    mock.expect_run("ps", CmdOutput::success(LSTART));
+    mock.expect_run("ps", CmdOutput::success("S"));
+    mock.expect_run("lsof", CmdOutput::success("6001"));
+    mock.expect_run("ps", CmdOutput::success("6000"));
+    common::script_metro_bind_ready(&mut mock);
+    mock.expect_run("qaren-request-probe", CmdOutput::success(""));
+    mock.expect_run("expo-platform", CmdOutput::success(""));
+    mock.expect_run("expo-platform", CmdOutput::success(""));
+    script_check_inventory(&mut mock);
+    mock.expect_run(
+        "simctl launch",
+        CmdOutput::success("com.rndevagent.testapp: 512\n"),
+    );
+    script_kept_app(&mut mock, 512);
+    mock.expect_run("ps", CmdOutput::success(&format!("{LSTART}\n")));
+    mock.expect_run("ps", CmdOutput::success("S\n"));
+    mock.expect_run("lsof", CmdOutput::success("6001\n"));
+    mock.expect_run("ps", CmdOutput::success("6000\n"));
+    mock.expect_run("curl", CmdOutput::success("packager-status:running"));
+    mock.expect_run(
+        "simctl get_app_container",
+        CmdOutput::success("/containers/app\n"),
+    );
+    mock.expect_run("simctl spawn", CmdOutput::success(common::APP_RUNNING));
+    mock.expect_run(
+        "simctl spawn",
+        CmdOutput::success("513\t0\tUIKitApplication:com.rndevagent.testapp[abc]"),
+    );
+    common::script_ios_metro_cleanup(&mut mock);
+
+    let receipt = run(&mut mock, &req);
+
+    assert_eq!(
+        receipt.result,
+        ReceiptResult::Refused,
+        "{:?}",
+        receipt.failure
+    );
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(failure.code, FailureCode::ContinuationUnproven);
+    assert!(failure.detail.as_str().contains("(app_process_changed)"));
+    assert!(
+        !failure.next_action.contains("--relaunch-if-unproven"),
+        "{failure:?}"
+    );
+    assert!(
+        failure
+            .evidence
+            .iter()
+            .any(|seen| seen.as_str().contains("readiness probes saw the kept app")),
+        "{failure:?}"
+    );
+    let continuation = receipt.continuation.as_ref().unwrap();
+    assert_eq!(continuation.state, qaren::continuation::State::Lost);
+    assert_eq!(
+        continuation.reason,
+        Some(qaren::continuation::Reason::AppProcessChanged)
+    );
+    assert_eq!(continuation.lost_at_line, None);
+    assert!(!continuation.lost_in_walk);
+    let record = RunRecord::load(&req.runs_root, &run_id()).unwrap();
+    assert_eq!(record.continuation.as_ref(), Some(continuation));
+    assert!(!mock.calls.iter().any(|call| call.label.contains("walk")));
+}
+
 // The opt-in relaunch still masks what the source run typed, though this plan types none of it: the relaunched
 // app can show values that run persisted. The core accepts them without a kept process to continue on.
 #[test]

@@ -4300,7 +4300,17 @@ pub(crate) fn run_reuse_path(ctx: &mut Ctx, plan: &BuildPlan, t: u64) -> Result<
     let t = ctx.mark("app_launch", t);
 
     enter_substage(ctx, Some("ready_probes"));
-    wait_ready_until(ctx, deadline, Some(watch), None)?;
+    if let Err(seen) = wait_ready_until(ctx, deadline, Some(watch), None) {
+        // This check did not launch the kept app, so readiness seeing it gone or replaced lost the continuation.
+        if continuing && seen.code == FailureCode::AppExitedAtLaunch {
+            let mut lost = lose_kept_process(ctx)?;
+            lost.evidence.push(crate::redact::OutputText::from_output(
+                "the readiness probes saw the kept app exit or run as another process",
+            ));
+            return Err(lost);
+        }
+        return Err(seen);
+    }
     if continuing {
         require_kept_process(ctx, ios_udid.as_deref().expect("ios continued"), None)?;
     }
@@ -4361,11 +4371,17 @@ fn require_kept_process(
     if same {
         return Ok(());
     }
+    Err(lose_kept_process(ctx)?)
+}
+
+// Records a continuation lost before the walk ran on the kept app, and returns the refusal that says so.
+fn lose_kept_process(ctx: &mut Ctx) -> Result<Failure, Failure> {
     if let Some(decided) = ctx.record.continuation.as_mut() {
         decided.lose(false, None);
     }
     ctx.save()?;
-    Err(pending.changed_after_continue("build"))
+    let pending = ctx.continuation.as_ref().expect("continued check");
+    Ok(pending.changed_after_continue("build"))
 }
 
 // Installed-app mode: admit the build already on the device and launch it as installed.

@@ -1330,8 +1330,11 @@ without relaunching it. The session opens without bringing the test runner to
 the front, so the app is never sent to the background. QaReN rebuilds its own
 in-app helpers and clears the network data it captured in the first check. If
 the app's inspector does not reach the new Metro, admission refuses with its
-usual code and does not relaunch the app. A different process at the first
-screen refuses with `CONTINUATION_UNPROVEN` (`app_process_changed`). A process
+usual code and does not relaunch the app. A kept app that exits or runs as a
+different process before the walk starts, whether at the foreground, while
+QaReN waits for it to be ready or at the first screen, refuses with
+`CONTINUATION_UNPROVEN` (`app_process_changed`) and records the continuation as
+lost. A process
 change later in the walk ends the continuation as lost at the first line where
 the app left the kept process, whatever the verdict. The walk refuses with
 `APP_PROCESS_CHANGED`, a field or press step reports the change as an ordinary
