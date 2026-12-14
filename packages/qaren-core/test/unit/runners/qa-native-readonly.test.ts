@@ -178,6 +178,30 @@ for (const platform of ['ios', 'android'] as const) {
         /ACTION_CONTEXT_CHANGED/,
       );
       assert.equal(context.authorizations, 0);
+      // Interim moved-Fill rule: on iOS a lost verdict before any send is the runner finding no
+      // single input at the bound descriptor, so the Fill ends as moved; Android keeps the plain
+      // invalidation.
+      assert.equal(
+        context.bindingLostBeforeSend,
+        platform === 'ios' ? 'no-input-at-edge' : undefined,
+      );
+      if (platform === 'ios') {
+        assert.equal(context.refusalDiagnostic?.stage, 'native-response');
+        assert.equal(context.refusalDiagnostic?.responseOk, true);
+      }
+    });
+    test(`${platform} ${verifyVerdict} verification after a send is not a binding lost before it`, async () => {
+      const { run } = fixture(platform, true, {
+        ok: true,
+        data: { verifyVerdict, verifyStable: false },
+      });
+      const context = new QaDispatchContext(10, () => 1);
+      context.authorize();
+      await assert.rejects(
+        run({ command: 'verifyInput', bundleId: 'qa.app', qaContext: context }),
+        /ACTION_CONTEXT_CHANGED/,
+      );
+      assert.equal(context.bindingLostBeforeSend, undefined);
     });
   }
   test(`${platform} unread verification of a field that left the screen keeps the dispatch context`, async () => {

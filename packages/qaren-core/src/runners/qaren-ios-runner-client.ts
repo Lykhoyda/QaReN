@@ -3355,15 +3355,24 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
       keyboardEvent('shown');
   }
   const recoveryMeta = recovery ? { transportRecovery: recovery } : {};
+  const verifyVerdict = (resp.data as { verifyVerdict?: unknown } | undefined)?.verifyVerdict;
   if (resp.error?.reason !== 'focus-proof-refused')
     diagnoseRefusal('native-response', () =>
-      checkQaNativeOutcome(
-        args.qaContext,
-        resp.error?.code,
-        resp.data,
-        resp.error?.reason,
-        resp.error?.mutation,
-      ),
+      // Interim moved-Fill rule: a lost verify verdict before any send is the runner finding no
+      // single input at the bound descriptor, the same fact the wrapper's rebind refusal reports.
+      args.qaContext &&
+      args.command === 'verifyInput' &&
+      !resp.error?.code &&
+      (verifyVerdict === 'target-lost' || verifyVerdict === 'ambiguous') &&
+      args.qaContext.authorizations === 0
+        ? args.qaContext.loseBinding('no-input-at-edge')
+        : checkQaNativeOutcome(
+            args.qaContext,
+            resp.error?.code,
+            resp.data,
+            resp.error?.reason,
+            resp.error?.mutation,
+          ),
     );
   const announce = resp.ok ? takeQuiescenceAnnouncement() : null;
   if (!resp.ok) {
