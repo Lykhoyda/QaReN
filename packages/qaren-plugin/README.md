@@ -26,7 +26,9 @@ without blind retries. [Report](skills/report/SKILL.md) joins expected and actua
 results to the receipts in one coverage table. For example, a receipt can show
 that Tasks reopened from Home while leaving app relaunch not covered because the
 run did not witness a new process. A selected plan stays within its requested
-scope; a receipt without a charter is reported as plan-only. Reports are local;
+scope; a receipt without a charter is reported as plan-only. If a supplied receipt
+cannot be tied to a known local run, the report labels its claims as unverified
+and does not open its links or run its suggested commands. Reports are local;
 publishing a pull request run still requires explicit confirmation.
 
 ## Network

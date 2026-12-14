@@ -21,8 +21,10 @@ shows the expected and actual result, the CLI verdict and run ID when available,
 what evidence supports it. The CLI alone returns PASS, FAIL, or a typed refusal.
 For example, a receipt can show that Tasks reopened from Home while leaving app relaunch
 not covered because the run did not witness a new process. A receipt without a charter
-is reported as plan-only, not as evidence for the entire feature. The CLI's own run
-report still includes per-step results and screenshots when available.
+is reported as plan-only, not as evidence for the entire feature. If the agent cannot
+verify a supplied receipt, it reports its claims as unverified without opening linked
+evidence or running suggested commands. The CLI's own run report still includes
+per-step results and screenshots when available.
 
 When you ask to publish a pull request run, a comment includes the verdict, the tested
 commit, the plan lines and the video when it can be published.
