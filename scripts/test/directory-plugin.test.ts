@@ -232,11 +232,11 @@ test('directory plugin icon is a square PNG between 512 and 2048 px and under 2 
   assert.ok(width >= 512 && width <= 2048, `icon.png dimension must be 512-2048 px (got ${width})`);
 });
 
-// Intent: PR #1643 review caught that deriving the blob hash from git ls-tree
-// output lets a trailing-slash directory containing one file print that child.
-// Execute the exact command published in using-qaren/SKILL.md against a real
-// git repository to verify exact-path matching and directory/symlink refusal.
-test('using-qaren commit blob command verifies exact path and rejects trailing-slash directories and symlinks', () => {
+// Intent: the published commit blob-read command in using-qaren/SKILL.md must
+// print only a regular file at exactly the requested app-relative path (at the
+// repository root or inside a subfolder app, including non-ASCII filenames) and
+// refuse folders, trailing slashes, symlinks, and unreadable commits.
+test('using-qaren commit blob command verifies exact path at repo root and subfolder apps and rejects folders, symlinks, and unreadable commits', () => {
   const skill = readFileSync(join(pluginRoot, 'skills', 'using-qaren', 'SKILL.md'), 'utf8');
   const match = /```sh\n(c='<commit>' p='<path>';[^\n]+)\n```/.exec(skill);
   assert.ok(match, 'using-qaren/SKILL.md must include the commit blob-read command');
@@ -260,23 +260,34 @@ test('using-qaren commit blob command verifies exact path and rejects trailing-s
     mkdirSync(join(dir, '.qaren', 'playbooks', 'topic'), { recursive: true });
     writeFileSync(join(dir, '.qaren', 'QA.md'), 'profile body\n');
     writeFileSync(join(dir, '.qaren', 'playbooks', 'topic', 'notes.md'), 'child body\n');
+    writeFileSync(join(dir, '.qaren', 'playbooks', 'café.md'), 'unicode root body\n');
     symlinkSync('/etc/hosts', join(dir, '.qaren', 'link.md'));
-    git(['add', '.qaren']);
+
+    const subApp = join(dir, 'apps', 'mobile');
+    mkdirSync(join(subApp, '.qaren', 'playbooks', 'topic'), { recursive: true });
+    writeFileSync(join(subApp, '.qaren', 'QA.md'), 'mobile profile body\n');
+    writeFileSync(join(subApp, '.qaren', 'playbooks', 'topic', 'notes.md'), 'mobile child body\n');
+    writeFileSync(join(subApp, '.qaren', 'playbooks', 'café.md'), 'mobile unicode body\n');
+    symlinkSync('/etc/hosts', join(subApp, '.qaren', 'link.md'));
+
+    git(['add', '.qaren', 'apps']);
     git(['commit', '-q', '-m', 'init']);
 
-    const runBlobCmd = (pathArg: string, commitArg = 'HEAD'): string => {
+    const runBlobCmd = (pathArg: string, commitArg = 'HEAD', cwd = dir): string => {
       const cmd = template
         .replace("c='<commit>'", `c='${commitArg}'`)
         .replace("p='<path>'", `p='${pathArg}'`);
       return execFileSync('sh', ['-c', cmd], {
-        cwd: dir,
+        cwd,
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
       });
     };
 
+    // Repository-root app cases
     assert.equal(runBlobCmd('.qaren/QA.md'), 'profile body\n');
     assert.equal(runBlobCmd('.qaren/playbooks/topic/notes.md'), 'child body\n');
+    assert.equal(runBlobCmd('.qaren/playbooks/café.md'), 'unicode root body\n');
     assert.equal(
       runBlobCmd('.qaren/playbooks/topic/'),
       '.qaren/playbooks/topic/: not a regular file in that commit\n',
@@ -296,6 +307,22 @@ test('using-qaren commit blob command verifies exact path and rejects trailing-s
           res.stdout === '.qaren/playbooks/topic/: that commit could not be read\n'
         );
       },
+    );
+
+    // Subfolder app (monorepo) cases
+    assert.equal(runBlobCmd('.qaren/QA.md', 'HEAD', subApp), 'mobile profile body\n');
+    assert.equal(
+      runBlobCmd('.qaren/playbooks/topic/notes.md', 'HEAD', subApp),
+      'mobile child body\n',
+    );
+    assert.equal(runBlobCmd('.qaren/playbooks/café.md', 'HEAD', subApp), 'mobile unicode body\n');
+    assert.equal(
+      runBlobCmd('.qaren/playbooks/topic/', 'HEAD', subApp),
+      '.qaren/playbooks/topic/: not a regular file in that commit\n',
+    );
+    assert.equal(
+      runBlobCmd('.qaren/link.md', 'HEAD', subApp),
+      '.qaren/link.md: symbolic link in that commit\n',
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });
