@@ -436,6 +436,10 @@ export interface WalkerDeps {
   ): Promise<LabelProvenance[] | undefined>;
   privacy?: ObservedPrivacy;
   videoPolicy?: 'strict' | 'non-strict' | 'undeclared';
+  // The device gives this run no screenshots: every one is withheld with this cause from the start.
+  mediaUnavailable?: MediaLatch;
+  // A physical iPhone: QaReN only reads its screen, so recovery never taps, types or replays a login.
+  readOnly?: true;
   mediaWithheld?(event: MediaWithheldDiagnostic): void;
   pressRetry?(event: PressRetryDiagnostic): void;
   walkDeadlineMs?: number;
@@ -930,6 +934,10 @@ export interface WalkSequence {
   unverifiedDraw?: { line: number; before?: Screen; proving?: number; notProven?: string };
 }
 
+function screenshotLatch(privacy: ObservedPrivacy, deps: WalkerDeps): MediaLatch | undefined {
+  return deps.mediaUnavailable ?? privacy.screenshotLatch(deps.videoPolicy);
+}
+
 function recordMediaLatch(
   privacy: ObservedPrivacy,
   sequence: WalkSequence,
@@ -938,14 +946,14 @@ function recordMediaLatch(
 ): void {
   const latch = privacy.latched();
   if (latch && !sequence.latch) sequence.latch = { line };
-  const screenshotLatch = privacy.screenshotLatch(deps.videoPolicy);
-  if (screenshotLatch && !sequence.screenshots) {
-    sequence.screenshots = { cause: screenshotLatch, line, count: 0 };
+  const shotLatch = screenshotLatch(privacy, deps);
+  if (shotLatch && !sequence.screenshots) {
+    sequence.screenshots = { cause: shotLatch, line, count: 0 };
     try {
       deps.mediaWithheld?.({
         kind: 'media-withheld',
         scope: 'screenshots',
-        cause: screenshotLatch,
+        cause: shotLatch,
         line,
       });
     } catch {
@@ -1818,7 +1826,7 @@ async function walkBlockScoped(
     assertActive();
     const allowed = () =>
       !sequence.captureUnknown &&
-      !privacy.screenshotLatch(deps.videoPolicy) &&
+      !screenshotLatch(privacy, deps) &&
       !metadataOnly &&
       !(deps.videoPolicy === 'non-strict'
         ? currentInputs()?.hasStrictInputs
@@ -3465,7 +3473,7 @@ async function walkBlockScoped(
       : outcome;
   const shoot = async (item: Item, foreignFront = false): Promise<string | undefined> => {
     assertActive();
-    const latch = privacy.screenshotLatch(deps.videoPolicy);
+    const latch = screenshotLatch(privacy, deps);
     if (latch) {
       recordMediaLatch(privacy, sequence, deps, line);
       metric('screenshot', undefined, {
@@ -4619,7 +4627,7 @@ async function walkBlockScoped(
     if (!sequence.planPassed) {
       privacy.startWindow();
       if (deps.videoPolicy === 'non-strict') {
-        const cause = privacy.screenshotLatch(deps.videoPolicy);
+        const cause = screenshotLatch(privacy, deps);
         sequence.screenshots = cause ? { cause, line, count: 0 } : undefined;
       }
       if (sequence.latch) {
@@ -4872,6 +4880,7 @@ async function walkBlockScoped(
     const result = await recover(
       fresh.screen,
       {
+        readOnly: deps.readOnly === true,
         hideDevMenu: deps.hideDevMenu,
         interruptionDiagnostic: (record) => interruptionRejected(record, fresh.id),
         dialog: async () => {

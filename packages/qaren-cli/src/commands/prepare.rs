@@ -279,6 +279,12 @@ pub(crate) fn finish_receipt(ctx: Ctx, result: ReceiptResult, failure: Option<Fa
     receipt.scenario = Some(super::scenario_identity(&ctx.record));
     receipt.candidate = Some(ctx.record.candidate.clone());
     receipt.device = Some(super::device_identity(&ctx.record));
+    receipt.app = ctx
+        .record
+        .resources
+        .ios_physical
+        .as_ref()
+        .map(|phone| phone.app_projection());
     receipt.metro = super::metro_identity(&ctx.record);
     receipt.build = ctx.record.build.clone();
     receipt.core_cleanup = ctx.record.resources.core_cleanup.clone();

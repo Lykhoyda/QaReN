@@ -16,6 +16,7 @@ use crate::failure::{
     DOUBLE_TAP_ANDROID_REFUSAL,
 };
 use crate::github::{self, PrInfo};
+use crate::ios_target::IosTarget;
 use crate::lease;
 use crate::publish::PrRunRecord;
 use crate::receipt::{Receipt, ReceiptResult};
@@ -38,6 +39,8 @@ use crate::worktree;
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+
+mod iphone;
 
 pub const DEFAULT_WALK_SECONDS: u64 = 1200;
 // Seven 150s judgment schedules during scroll-until, plus 150s for screen work.
@@ -75,6 +78,8 @@ pub struct RunRequest {
     pub record: bool,
     // qaren check --continue-from <run-id>: walk on the app process that run left running.
     pub continuation: Option<crate::continuation::Request>,
+    // --team: the Apple development team that signs QaReN's runner on a physical iPhone.
+    pub team: Option<String>,
 }
 
 const HOLD_REASON: &str = "retained for inspection";
@@ -165,7 +170,7 @@ pub(crate) struct Device {
     pub(crate) id: String,
     // The AVD name of an emulator, the sanitized model of a phone, the simulator name on iOS.
     pub(crate) name: String,
-    ios: Option<(String, String)>,
+    ios: Option<IosTarget>,
     pub(crate) android: Option<BorrowedAndroid>,
     needs_boot: bool,
     // Wall-clock time the inventory showed the simulator Booted.
@@ -376,6 +381,14 @@ fn run_inner(
     adb_server_started: &mut Option<u16>,
 ) -> Result<Receipt, Failure> {
     events::stage("preflight", StageState::Running, None, None);
+    let physical_udid = req
+        .device
+        .as_deref()
+        .filter(|_| req.platform == Platform::Ios)
+        .and_then(crate::ios_target::canonical_physical_udid);
+    if physical_udid.is_some() {
+        iphone::refuse_pairs(req)?;
+    }
     validate_boot_device(
         req.platform,
         req.device.as_deref(),
@@ -433,8 +446,12 @@ fn run_inner(
             login_block_dropped = true;
         }
     }
+    let physical_team = match physical_udid {
+        Some(_) => Some(iphone::resolve_team(req.team.as_deref(), &config)?),
+        None => None,
+    };
     config.validate_for_platform(req.platform)?;
-    if req.platform == Platform::Ios {
+    if req.platform == Platform::Ios && physical_udid.is_none() {
         if let Some(workspace) = config.ios.as_ref().and_then(|ios| ios.build.as_ref()) {
             ios::validate_workspace(&req.project_root, workspace)?;
         }
@@ -597,6 +614,7 @@ fn run_inner(
         &resolved_inputs,
         preflight_jev,
         req.installed_app,
+        physical_udid.is_some(),
     )?;
     // The parser read the file by path; the walk must use the bytes that passed.
     if read_plan(&req.plan_file)? != plan {
@@ -630,16 +648,38 @@ fn run_inner(
         .as_ref()
         .and_then(|source| source.as_ref().ok())
         .map(|source| source.device.as_str());
-    let mut device = resolve_device(
-        runner,
-        req.platform,
-        req.device.as_deref().or(source_device),
-        req.boot_device || req.restart_device,
-        req.shutdown_device_on_exit,
-        req.android_home.as_deref(),
-        config.deadlines.device_boot_seconds,
-        adb_server_started,
-    )?;
+    let physical = match (&physical_udid, physical_team) {
+        (Some(udid), Some((team, products))) => Some(iphone::admit(
+            runner,
+            udid,
+            team,
+            products,
+            &config.app_id,
+        )?),
+        _ => None,
+    };
+    let mut device = match &physical {
+        // The model names the phone in output; its name is the owner's own text and is never read.
+        Some(admitted) => Device {
+            id: admitted.iphone.hardware_udid.clone(),
+            name: admitted.iphone.product_type.clone(),
+            ios: Some(IosTarget::Physical(admitted.iphone.clone())),
+            android: None,
+            needs_boot: false,
+            booted_at_ms: None,
+            lock_note: None,
+        },
+        None => resolve_device(
+            runner,
+            req.platform,
+            req.device.as_deref().or(source_device),
+            req.boot_device || req.restart_device,
+            req.shutdown_device_on_exit,
+            req.android_home.as_deref(),
+            config.deadlines.device_boot_seconds,
+            adb_server_started,
+        )?,
+    };
     if let Some(android) = device.android.as_ref().filter(|_| req.installed_app) {
         // Proven on emulators only; a phone adds a USB claim and its own install protection to the start.
         if android.physical {
@@ -827,6 +867,11 @@ fn run_inner(
         identity.clone(),
     ) {
         Ok(lease) => lease,
+        Err(busy) if busy.failure.code == FailureCode::DeviceBusy && physical.is_some() => {
+            return Err(iphone::lease_busy(
+                busy.holder.as_ref().map(|holder| holder.run_id.as_str()),
+            ));
+        }
         Err(busy) if busy.failure.code == FailureCode::DeviceBusy => {
             if req.installed_app {
                 if let Some(holder) =
@@ -870,10 +915,11 @@ fn run_inner(
     let mut resources = Resources::default();
     resources.lease = Some(lease.clone());
     resources.device_borrowed = true;
-    resources.ios_simulator = device
-        .ios
-        .as_ref()
-        .map(|(device_type, runtime)| IosSimResource {
+    resources.ios_simulator = match &device.ios {
+        Some(IosTarget::Simulator {
+            device_type,
+            runtime,
+        }) => Some(IosSimResource {
             udid: device.id.clone(),
             name: device.name.clone(),
             device_type: device_type.clone(),
@@ -881,7 +927,10 @@ fn run_inner(
             boot_authorized: req.boot_device || req.restart_device,
             owned_by_run: false,
             booted_proven_at: device.booted_at_ms.map(timefmt::iso8601_utc),
-        });
+        }),
+        _ => None,
+    };
+    resources.ios_physical = physical.as_ref().map(iphone::Admitted::resource);
     if let Some(borrowed) = &device.android {
         let home = req
             .android_home
@@ -1023,10 +1072,12 @@ fn run_inner(
                 .push(("recovered_run".to_string(), earlier.clone()));
         }
         if let Some(run_id) = &lease.released_orphan {
-            ctx.notes.push((
-                "device_lease".to_string(),
-                lease::orphan_note(&lease.lock_dir, run_id),
-            ));
+            let note = if physical.is_some() {
+                format!("released this iPhone's device lease left by run {run_id}: its process and work group are gone and it has no run record")
+            } else {
+                lease::orphan_note(&lease.lock_dir, run_id)
+            };
+            ctx.notes.push(("device_lease".to_string(), note));
         }
         // The `usb-<serial>` claim `prepare android_usb` and handoff take, so the two routes exclude each other.
         if let Some(phone) = device.android.as_ref().filter(|a| a.physical) {
@@ -1051,10 +1102,11 @@ fn run_inner(
         };
         // A UI driver already on the device is found here, before dependencies, the build and the launch. A run
         // that removes the app or changes the device makes its own strict admission before dependencies below.
-        if !(req.fresh_install
-            || req.boot_device
-            || req.restart_device
-            || req.shutdown_device_on_exit)
+        if physical.is_none()
+            && !(req.fresh_install
+                || req.boot_device
+                || req.restart_device
+                || req.shutdown_device_on_exit)
         {
             let checked = match req.platform {
                 Platform::Ios => reclaim::check_and_reclaim(
@@ -1227,15 +1279,31 @@ fn run_inner(
                 None,
             );
             events::stage("prebuild", StageState::Skipped, None, None);
-            events::stage("native_build", StageState::Skipped, None, None);
+            // The phone's runner is built before the app is launched, so a signing refusal leaves the
+            // phone as admission found it.
+            if let Some(admitted) = &physical {
+                events::stage("native_build", StageState::Running, None, None);
+                if let Err(f) = iphone::build_runner(&mut ctx, &node, &req.runtime_dir, admitted) {
+                    return finish_failed(ctx, f);
+                }
+                events::stage("native_build", StageState::Passed, None, None);
+            } else {
+                events::stage("native_build", StageState::Skipped, None, None);
+            }
             events::stage("install_launch_ready", StageState::Running, None, None);
-            let js = match prepare::launch_installed_app(&mut ctx) {
-                Ok(js) => js,
-                Err(f) => return finish_failed(ctx, f),
+            let js = match &physical {
+                Some(admitted) => match iphone::launch(&mut ctx, admitted, &config.app_id) {
+                    Ok(()) => None,
+                    Err(f) => return finish_failed(ctx, f),
+                },
+                None => match prepare::launch_installed_app(&mut ctx) {
+                    Ok(js) => Some(js),
+                    Err(f) => return finish_failed(ctx, f),
+                },
             };
             events::stage("install_launch_ready", StageState::Passed, None, None);
             events::stage("verify", StageState::Skipped, None, None);
-            (ctx.mark("install_launch_ready", t), Some(js))
+            (ctx.mark("install_launch_ready", t), js)
         } else {
             if let Err(f) = ensure_running(&*ctx.runner, "build") {
                 return finish_failed(ctx, f);
@@ -1368,8 +1436,9 @@ fn run_inner(
         }
         // AI-468: a driver can arrive during the minutes of dependencies, build and launch, as in the field run.
         // Checked once more on the leased simulator after the launch and before the walk begins, with the run's
-        // remaining reclaim budget.
-        if req.platform == Platform::Ios {
+        // remaining reclaim budget. A phone's check runs right before the core spawn instead: nothing touches
+        // the phone between here and there.
+        if req.platform == Platform::Ios && physical.is_none() {
             match reclaim::check_and_reclaim(
                 ctx.runner,
                 reclaim::Stage::Attach,
@@ -1470,7 +1539,7 @@ fn run_inner(
             }
         }
         let recording_ready = ctx.runner.now_epoch_ms();
-        if req.platform == Platform::Ios && resolved_inputs.has_inputs() {
+        if req.platform == Platform::Ios && physical.is_none() && resolved_inputs.has_inputs() {
             ctx.notes.push((
                 "platform_log".to_string(),
                 "typed and displayed field text is recorded in the simulator system log; the simulator_log cleanup leg says whether QaReN removed it; a simulator QaReN did not create keeps its log unless the run was started with --shutdown-device-on-exit, which removes it after the shutdown; qaren doctor --device <udid> prints the command that clears it"
@@ -1541,6 +1610,10 @@ fn run_inner(
                 manifest_warm: ctx.manifest_warm.clone(),
                 warm_lane: ctx.record.resources.lane.is_some(),
                 android_launch_url: ctx.android_launch_url.clone(),
+                ios_physical: physical.as_ref().and_then(|admitted| {
+                    let pid = ctx.record.resources.ios_physical.as_ref()?.app_pid?;
+                    Some(admitted.core_target(pid))
+                }),
             },
         };
         let spec = core::spawn_spec(
@@ -1551,7 +1624,7 @@ fn run_inner(
             android_env.as_ref(),
         );
         // Ownership needs proven absence first: a host already up on this simulator is never the run's.
-        let presence = (req.platform == Platform::Ios)
+        let presence = (req.platform == Platform::Ios && physical.is_none())
             .then(|| ios::probe_runner_hosts(ctx.runner, &device.id));
         if presence == Some(ios::RunnerHostPresence::Unknown) {
             ctx.notes
@@ -1573,6 +1646,29 @@ fn run_inner(
             core_request.attach_budget_ms,
         );
         events::stage("attach", StageState::Running, None, None);
+        // The last look before the core deploys QaReN's runner onto the phone, persisted before it starts.
+        if let Some(admitted) = &physical {
+            if !lease_held() {
+                let f = Failure::new(
+                    "attach",
+                    FailureCode::DeviceBusy,
+                    "this run no longer holds the iPhone's device lease",
+                    "wait for the run that holds it to finish, then re-run",
+                );
+                return finish_failed(ctx, f);
+            }
+            match iphone::pre_deploy(ctx.runner, admitted) {
+                Ok(seen) => {
+                    if let Some(phone) = ctx.record.resources.ios_physical.as_mut() {
+                        phone.pre_deploy = seen;
+                    }
+                    if let Err(f) = ctx.save() {
+                        return finish_failed(ctx, f);
+                    }
+                }
+                Err(f) => return finish_failed(ctx, f),
+            }
+        }
         let runner_started_at = ctx.runner.now_epoch_ms();
         let mut core_child = match core::spawn_private(
             ctx.runner,
@@ -1711,8 +1807,29 @@ fn run_inner(
         }
 
         // Captured before teardown removes the candidate worktree.
-        let verified = match &installed_identity {
-            Some(before) => match prepare::installed_app_identity(&mut ctx) {
+        let verified = match (&installed_identity, ctx.record.resources.ios_physical.clone()) {
+            // An installed build on a phone is compared by its install identity, never by the checkout.
+            (_, Some(mut phone)) => {
+                let app_id = ctx.record.candidate.app_id.clone();
+                let reread = iphone::reread_identity(ctx.runner, &phone, &app_id);
+                phone.app_identity = Some(reread);
+                ctx.record.resources.ios_physical = Some(phone);
+                match reread {
+                    crate::ios_target::IdentityReread::Unchanged => Ok(()),
+                    crate::ios_target::IdentityReread::Changed => {
+                        Err(candidate::CandidateCheck::Drifted(
+                            "the installed app on the iPhone changed during the run".to_string(),
+                        ))
+                    }
+                    crate::ios_target::IdentityReread::Unreadable => {
+                        Err(candidate::CandidateCheck::Unreadable(
+                            "the installed app on the iPhone could not be read after the walk"
+                                .to_string(),
+                        ))
+                    }
+                }
+            }
+            (Some(before), None) => match prepare::installed_app_identity(&mut ctx) {
                 Some(now) if &now == before => Ok(()),
                 Some(_) => Err(candidate::CandidateCheck::Drifted(
                     if req.platform == Platform::Android {
@@ -1726,11 +1843,18 @@ fn run_inner(
                     "the installed app could not be read after the walk".to_string(),
                 )),
             },
-            None => candidate::verify_unchanged(ctx.runner, &ctx.record.candidate),
+            (None, None) => candidate::verify_unchanged(ctx.runner, &ctx.record.candidate),
         };
         let final_verification = FinalVerification {
             tested: installed_identity
                 .clone()
+                .or_else(|| {
+                    ctx.record
+                        .resources
+                        .ios_physical
+                        .as_ref()
+                        .map(|phone| phone.app_identity_sha256.clone())
+                })
                 .unwrap_or_else(|| ctx.record.candidate.git_sha.clone()),
             matched: verified.is_ok(),
             detail: verified
@@ -1753,7 +1877,14 @@ fn run_inner(
                     .push(("candidate_drift".to_string(), check.detail().to_string()));
             }
             Err(candidate::CandidateCheck::Unreadable(detail)) => {
-                let unavailable = if installed_identity.is_some() {
+                let unavailable = if physical.is_some() {
+                    Failure::new(
+                        "verify",
+                        FailureCode::CandidateUnavailable,
+                        "the installed app on the iPhone could not be read after the walk",
+                        "check that the iPhone is still connected and unlocked and the app is still installed, then re-run",
+                    )
+                } else if installed_identity.is_some() {
                     Failure::new(
                         "verify",
                         FailureCode::CandidateUnavailable,
@@ -1909,7 +2040,8 @@ fn run_inner(
             .as_ref()
             .filter(|_| !ctx.record.resources.runner_drivers.is_empty())
             .map(|sim| sim.udid.clone());
-        let hold = hold_after_walk(&mut ctx, req, &plan, &outcome);
+        // A phone is the owner's: QaReN's runner never stays on it for inspection.
+        let hold = physical.is_none() && hold_after_walk(&mut ctx, req, &plan, &outcome);
         let (mut cleanup, mut all_clean, mut ownership_proven) = teardown(
             &mut ctx,
             &node,
@@ -2234,10 +2366,12 @@ fn run_inner(
         let mut report_path = None;
         let mut report_error = None;
         if record_error.is_none() {
-            match report::write_final(&run_dir, &report_input, failure.as_ref()) {
-                Ok(path) => report_path = Some(path),
-                Err(error) => report_error = Some(error),
-            }
+            (report_path, report_error) = write_final_report(
+                &run_dir,
+                &report_input,
+                failure.as_ref(),
+                ctx.record.resources.ios_physical.as_ref(),
+            );
         }
         let pr_bytes = if let (Some(pr), Some(video)) = (&pr_state, &published_video) {
             let video_publication = outcome.ledger.video_publication.clone().unwrap_or_default();
@@ -2325,10 +2459,14 @@ fn run_inner(
             if choose_cancel(late, &mut result, &mut failure) && record_error.is_none() {
                 record_error = persist(&mut ctx, &failure).err();
                 if record_error.is_none() && report_error.is_none() {
-                    match report::write_final(&run_dir, &report_input, failure.as_ref()) {
-                        Ok(path) => report_path = Some(path),
-                        Err(error) => report_error = Some(error),
-                    }
+                    let (path, error) = write_final_report(
+                        &run_dir,
+                        &report_input,
+                        failure.as_ref(),
+                        ctx.record.resources.ios_physical.as_ref(),
+                    );
+                    report_path = path.or(report_path);
+                    report_error = error;
                 }
             }
         }
@@ -2801,6 +2939,22 @@ pub fn worktree_drift(before: &BTreeSet<String>, after: &BTreeSet<String>) -> Ve
         .collect()
 }
 
+// Every write of report.md replaces the file, so each one appends the phone section again.
+fn write_final_report(
+    run_dir: &Path,
+    input: &ReportInput<'_>,
+    failure: Option<&Failure>,
+    phone: Option<&crate::runrecord::IosPhysicalResource>,
+) -> (Option<PathBuf>, Option<Failure>) {
+    match report::write_final(run_dir, input, failure) {
+        Ok(path) => {
+            let error = phone.and_then(|phone| report::write_physical_iphone(&path, phone).err());
+            (Some(path), error)
+        }
+        Err(error) => (None, Some(error)),
+    }
+}
+
 fn refusal_code(code: &str) -> FailureCode {
     match code {
         "DEV_TARGET_MISSING" => FailureCode::DevTargetMissing,
@@ -2817,6 +2971,8 @@ fn refusal_code(code: &str) -> FailureCode {
         "REQUEST_FAULT_LAPSED" => FailureCode::RequestFaultLapsed,
         "REQUEST_FAULT_FETCH_UNKNOWN" => FailureCode::RequestFaultFetchUnknown,
         "CONTINUATION_UNPROVEN" => FailureCode::ContinuationUnproven,
+        "IOS_RUNNER_SIGNING_FAILED" => FailureCode::IosRunnerSigningFailed,
+        "IOS_OWNER_PROMPT_PRESENT" => FailureCode::IosOwnerPromptPresent,
         "RUNNER_INSTALL_BLOCKED"
         | "ANDROID_RUNNER_ARTIFACT_UNAVAILABLE"
         | "ANDROID_PLAY_PROTECT_PROMPT"
@@ -3302,7 +3458,11 @@ fn boot_selected_device(
             "check the selected simulator's health and inventory, then re-run",
         )
     };
-    let Some((device_type, runtime)) = device.ios.as_ref() else {
+    let Some(IosTarget::Simulator {
+        device_type,
+        runtime,
+    }) = device.ios.as_ref()
+    else {
         return Err(failed(
             "selected simulator lacks recorded runtime and device type",
         ));
@@ -3523,6 +3683,14 @@ fn teardown(
     if ctx.record.resources.recorder.is_some() {
         let outcome = record::stop(ctx.runner, &mut ctx.record, &ctx.runs_root);
         outcomes.push(("recorder".to_string(), outcome));
+    }
+    let producers_gone = crate::commands::cleanup::producers_quiescent(&outcomes);
+    if let Some(outcome) = crate::commands::cleanup::retire_iphone_runner(
+        ctx.runner,
+        &mut ctx.record,
+        producers_gone,
+    ) {
+        outcomes.push(("iphone_runner".to_string(), outcome));
     }
     prepare::release_build_lock(ctx);
     if ctx.record.resources.ios_simulator.is_some() {
@@ -3869,7 +4037,10 @@ fn resolve_device(
             let borrow = |sim: &ios::Simulator| Device {
                 id: sim.udid.clone(),
                 name: sim.name.clone(),
-                ios: Some((sim.device_type.clone(), sim.runtime.clone())),
+                ios: Some(IosTarget::Simulator {
+                    device_type: sim.device_type.clone(),
+                    runtime: sim.runtime.clone(),
+                }),
                 android: None,
                 needs_boot: sim.state == ios::SimState::Shutdown,
                 booted_at_ms: (sim.state == ios::SimState::Booted).then_some(observed_ms),
@@ -4432,10 +4603,22 @@ fn build_scenario(
         metro: Some(MetroSpec {
             port: config.metro_port,
         }),
-        ios: device.ios.as_ref().map(|(device_type, runtime)| IosSpec {
-            device_type: device_type.clone(),
-            runtime: runtime.clone(),
-            max_devices: None,
+        ios: device.ios.as_ref().map(|target| match target {
+            IosTarget::Simulator {
+                device_type,
+                runtime,
+            } => IosSpec {
+                device_type: device_type.clone(),
+                runtime: runtime.clone(),
+                max_devices: None,
+                physical: false,
+            },
+            IosTarget::Physical(_) => IosSpec {
+                device_type: String::new(),
+                runtime: String::new(),
+                max_devices: None,
+                physical: true,
+            },
         }),
         android: None,
         android_usb: None,
@@ -4460,6 +4643,7 @@ fn build_scenario(
                 .ios
                 .as_ref()
                 .filter(|_| platform == Platform::Ios)
+                .filter(|_| !matches!(device.ios, Some(IosTarget::Physical(_))))
                 .and_then(|ios| ios.build.clone()),
             jobs: config.build.jobs,
             priority: config.build.priority,
@@ -5180,6 +5364,25 @@ fn double_tap_refusal(value: &Value, platform: Platform) -> Option<Failure> {
     ))
 }
 
+// The core's message names the plan line by number only, never its text, so it is shown as written.
+fn physical_plan_refusal(value: &Value) -> Option<Failure> {
+    let fields = value.as_object()?;
+    let message = fields.get("message").and_then(Value::as_str)?;
+    if fields.get("ok") != Some(&Value::Bool(false))
+        || !message.starts_with("plan line ")
+        || message.len() > 400
+        || !fields
+            .keys()
+            .all(|key| ["ok", "code", "message", "jev"].contains(&key.as_str()))
+    {
+        return None;
+    }
+    Some(installed_app_unsupported(
+        message,
+        "on a physical iPhone keep only quoted checks and waits in the plan, then re-run",
+    ))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn preflight_inputs(
     runner: &mut dyn Runner,
@@ -5193,6 +5396,7 @@ fn preflight_inputs(
     inputs: &crate::redact::ResolvedInputs<'_>,
     accounting: &mut Option<core::JevRollup>,
     quoted_only: bool,
+    physical_iphone: bool,
 ) -> Result<Value, Failure> {
     let unavailable = || {
         Failure::new(
@@ -5208,6 +5412,10 @@ fn preflight_inputs(
     }
     if quoted_only {
         request["quotedOnly"] = Value::Bool(true);
+    }
+    // The core refuses a phone plan that acts here, before admission reads the phone.
+    if physical_iphone {
+        request["physicalIphone"] = Value::Bool(true);
     }
     let mut bytes = Vec::new();
     inputs
@@ -5292,6 +5500,9 @@ fn preflight_inputs(
                 )
             },
         ),
+        (Some(4), Some("INSTALLED_APP_UNSUPPORTED")) if physical_iphone && !output.timed_out() => {
+            Err(physical_plan_refusal(&value).unwrap_or_else(unavailable))
+        }
         (Some(4), _) if !output.timed_out() => Err(keyboard_refusal(&value, platform)
             .or_else(|| double_tap_refusal(&value, platform))
             .or_else(|| request_fault_refusal(&value))

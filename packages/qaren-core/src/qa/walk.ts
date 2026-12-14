@@ -1,6 +1,12 @@
 import { dismissAndroidKeyboardForQa } from './android-ime.js';
 import { keyboardEnterRefusal, planHasKeyboardEnter } from './keyboard-enter.js';
 import {
+  OwnerPromptStop,
+  isOwnerPromptReply,
+  physicalPlanRefusal,
+  physicalReadOnlyAct,
+} from './physical-read-only.js';
+import {
   admitPlannedKeyboardHide,
   androidKeyboardHideAdapter,
   planHasKeyboardHide,
@@ -92,6 +98,10 @@ import { compileFlow, FlowCompileError } from '../flow/compile.js';
 import { type ForeignCheckResult, foreignFlowGate } from '../lifecycle/foreign-flow-gate.js';
 import { ANDROID_RUNNER_PACKAGES } from '../domain/android-runner-identity.js';
 import { LEGACY_BUNDLE_IDS } from '../runners/ensure-single-runner.js';
+import {
+  physicalRunnerTestBundleId,
+  type IosPhysicalTarget,
+} from '../domain/ios-physical-target.js';
 import { androidForeignDriverMessage } from '../runners/external-runner-detect.js';
 import {
   readIOSLabelProvenance,
@@ -354,6 +364,7 @@ async function openInstalled({
   foreignDriver,
   appProcessId,
   snapshotCarriesProcess,
+  physical,
   open,
   close,
   snapshots,
@@ -365,6 +376,8 @@ async function openInstalled({
   appProcessId: () => Promise<number | undefined>;
   // iOS snapshots name the app's process; Android's do not, so the process is read again after each read.
   snapshotCarriesProcess: boolean;
+  // On a phone the CLI checked for foreign drivers and proved the app's process before the core started.
+  physical?: IosPhysicalTarget;
   open: (deadline: number) => Promise<void>;
   close: () => Promise<void>;
   snapshots: {
@@ -372,7 +385,14 @@ async function openInstalled({
     admit: () => void;
   };
 }): Promise<void> {
-  if (QAREN_RUNNER_APP_IDS.includes(appId))
+  const ownRunners = physical
+    ? [
+        ...QAREN_RUNNER_APP_IDS,
+        physical.runnerBundleId,
+        physicalRunnerTestBundleId(physical.runnerBundleId),
+      ]
+    : QAREN_RUNNER_APP_IDS;
+  if (ownRunners.includes(appId))
     throw new HandlerError(
       'CORE_REFUSED',
       "installed-app mode cannot test one of QaReN's own runner apps",
@@ -420,6 +440,16 @@ async function openInstalled({
       'INSTALLED_APP_PROCESS_UNPROVEN',
       `the app the run launched could not be proven to be the app in front (${stage}: ${reason})`,
     );
+  // A phone's runner reads only the process the CLI proved; any other answer is another owner's app.
+  const otherProcess = (launched: number, observed: unknown) =>
+    physical
+      ? new HandlerError(
+          'RUNNER_OWNERSHIP_MISMATCH',
+          `the runner did not read the app process the run proved on the iPhone (${stage})`,
+        )
+      : typeof observed === 'number'
+        ? processUnproven(`process ${launched} became ${observed}`)
+        : processUnproven('no process id in the read');
   const readProcess = async (): Promise<number> => {
     let pid: number | undefined;
     try {
@@ -450,6 +480,14 @@ async function openInstalled({
       const code =
         error instanceof HandlerError || error instanceof QaDispatchError ? error.code : '';
       const inner = /^[A-Z][A-Z0-9_]*$/.test(code) ? code : 'UNKNOWN';
+      // A phone's runner refuses another process, or an owner-only prompt, under its own code; neither is retried.
+      if (physical && inner === 'RUNNER_OWNERSHIP_MISMATCH')
+        throw otherProcess(launched, undefined);
+      if (physical && inner === 'IOS_OWNER_PROMPT_PRESENT')
+        throw new HandlerError(
+          'IOS_OWNER_PROMPT_PRESENT',
+          `a system prompt only the iPhone's owner may answer is open (${stage})`,
+        );
       throw readOnly
         ? new HandlerError(
             'INSTALLED_APP_READ_FAILED',
@@ -462,19 +500,20 @@ async function openInstalled({
     }
     if (!snapshotCarriesProcess) observed = await readProcess();
     if (typeof observed !== 'number' || !Number.isSafeInteger(observed) || observed <= 0)
-      throw processUnproven('no process id in the read');
-    if (observed !== launched) throw processUnproven(`process ${launched} became ${observed}`);
+      throw otherProcess(launched, undefined);
+    if (observed !== launched) throw otherProcess(launched, observed);
     return observed;
   };
 
   log(`installed app: start (budget ${budgetSeconds} s)`);
   try {
     await withDeadline(startDeadline, startTimeout, async () => {
-      await runStage('driver-check', async () => {
-        const foreign = await foreignDriver();
-        if (foreign !== undefined) throw new HandlerError('BUSY_FOREIGN_FLOW', foreign);
-      });
-      const launched = await runStage('process-read', readProcess);
+      if (!physical)
+        await runStage('driver-check', async () => {
+          const foreign = await foreignDriver();
+          if (foreign !== undefined) throw new HandlerError('BUSY_FOREIGN_FLOW', foreign);
+        });
+      const launched = physical ? physical.appPid : await runStage('process-read', readProcess);
       await runStage('session-open', () => (opening = open(startDeadline)));
       await runStage('bind', () => proveProcess(launched, false));
       await runStage('proof-read', () => proveProcess(launched, true));
@@ -804,6 +843,8 @@ export async function openSession(
   const { target, platform, appId, continued } = request;
   const installed = request.appSource === 'installed';
   if (request.privateHistory) privacy.inheritHistory();
+  // The wire admits a phone only for an installed iOS app; nothing below runs simctl for it.
+  const physical = installed && platform === 'ios' ? target.iosPhysical : undefined;
   // Run-relative ms on a monotonic clock, anchored once to the CLI's t0.
   const runOffset = Date.now() - request.t0;
   const perfStart = performance.now();
@@ -833,6 +874,7 @@ export async function openSession(
     platform?: string;
     attachOnly?: boolean;
     openDeadline?: number;
+    iosPhysical?: IosPhysicalTarget;
     sessionName?: string;
     platformPresence?: boolean;
     presenceBudgetMs?: number;
@@ -890,8 +932,9 @@ export async function openSession(
       deviceId: target.deviceId,
       platform,
       // A continued run must not bring the runner's host app to the front: that would background the kept app.
-      attachOnly: continued !== undefined,
+      attachOnly: continued !== undefined || physical !== undefined,
       openDeadline: deadline,
+      ...(physical ? { iosPhysical: physical } : {}),
       sessionName: `qaren-${request.runId}`,
     });
   };
@@ -930,6 +973,7 @@ export async function openSession(
       foreignDriver,
       appProcessId: () => appProcessId(appId, target.deviceId),
       snapshotCarriesProcess: platform === 'ios',
+      ...(physical ? { physical } : {}),
       open,
       close,
       snapshots: admittedSnapshots,
@@ -1103,8 +1147,16 @@ export async function openSession(
 
   observeRunnerRelaunches({ now, observe: timing });
   observeDispatchPhases({ now, observe: timing });
-  if (platform === 'ios') observeAppProcess(() => iosAppProcessId(appId, target.deviceId));
+  if (platform === 'ios' && !physical)
+    observeAppProcess(() => iosAppProcessId(appId, target.deviceId));
 
+  // A phone's runner refuses every read once the owner has a prompt open: the walk stops wherever it stands.
+  const ownerPromptStop = (error: unknown): unknown => {
+    if (!physical || !isOwnerPromptReply(error)) return error;
+    const stopped = new OwnerPromptStop();
+    stop.begin(stopped);
+    return stopped;
+  };
   const rawSnapshot = async (
     platformPresence = false,
     presenceBudgetMs?: number,
@@ -1139,7 +1191,7 @@ export async function openSession(
     } catch (error) {
       if (error instanceof HandlerError && error.meta?.reason === 'app-not-running')
         throw new AppProcessGoneError();
-      throw error;
+      throw ownerPromptStop(error);
     }
   };
   const observeDevOverlay = async () => nativeDevOverlayObservation(await rawSnapshot());
@@ -1197,6 +1249,8 @@ export async function openSession(
   if (!installed) admittedSnapshots.admit();
   cancellationSignal();
 
+  // A phone is read-only in this slice: whatever the walker asks to send, nothing leaves the host.
+  const send: typeof act = physical ? () => Promise.resolve(physicalReadOnlyAct()) : act;
   const press = createDevicePressHandler(getClient);
   const fill = createDeviceFillHandler(getClient);
   const scroll = createDeviceScrollHandler();
@@ -1204,26 +1258,55 @@ export async function openSession(
   const back = createDeviceBackHandler();
   const accept = createDeviceAcceptSystemDialogHandler();
   const dismiss = createDeviceDismissSystemDialogHandler();
-  const login = request.loginMarker
-    ? { marker: request.loginMarker, block: pinnedLogin }
-    : undefined;
+  // A login replay types and taps, so a phone never replays one.
+  const login =
+    request.loginMarker && !physical
+      ? { marker: request.loginMarker, block: pinnedLogin }
+      : undefined;
   if (login && request.loginBlock && !login.block)
     log(`login block ${request.loginBlock} is missing or unreadable; a login wall fails the step`);
 
   const captureReact = createQaReactCapture(cdp);
   // QaReN's own runner, asked when a step failed before it sent anything, or lost a read after it sent.
   const runnerRecovery = createRunnerRecovery({
+    // A rejected read is an unknown process: the host cannot read a phone's processes without simctl.
     appProcess: () =>
-      platform === 'ios'
-        ? appProcessId(appId, target.deviceId)
-        : androidAppProcessId(appId, target.deviceId),
+      physical
+        ? Promise.reject(new Error('no host process read on a physical iPhone'))
+        : platform === 'ios'
+          ? appProcessId(appId, target.deviceId)
+          : androidAppProcessId(appId, target.deviceId),
     runner: (relaunch) =>
       platform === 'ios'
-        ? recoverDownFastRunner(target.deviceId, appId, relaunch)
+        ? recoverDownFastRunner(target.deviceId, appId, relaunch, physical)
         : recoverDownAndroidRunner(target.deviceId, appId, relaunch),
     relaunched: (fromPid, toPid) => admittedSnapshots.runnerRelaunched(fromPid, toPid),
     note: log,
   });
+  const comparisonScreenshot = async (): Promise<Uint8Array | undefined> => {
+    const withheld = () =>
+      stop.stopping ||
+      (request.videoPolicy === 'non-strict'
+        ? currentInputs()?.hasStrictInputs
+        : currentInputs()?.hasInputs);
+    if (withheld()) return undefined;
+    const directory = await mkdtemp(join(request.runDir, '.tap-pixels-'));
+    try {
+      return await stop.track(async () => {
+        const path = join(directory, 'capture.png');
+        const shot = await captureQaScreenshot(
+          platform,
+          path,
+          target.deviceId,
+          appId,
+          request.videoPolicy,
+        );
+        return shot.ok && !withheld() ? await readFile(path) : undefined;
+      });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  };
   const androidImeWorld = new WeakMap<Screen, number>();
   // Rules reach the app through the debugger, which an installed release build does not offer.
   const requestFaults = installed
@@ -1235,6 +1318,10 @@ export async function openSession(
     ...(requestFaults ? { requestFaults } : {}),
     platform,
     note: log,
+    // This build reads a phone's screen as text only; no screenshot is requested from it.
+    ...(physical
+      ? { mediaUnavailable: { reason: 'physical-device' as const }, readOnly: true as const }
+      : {}),
     mediaWithheld: diagnostic,
     pressRetry: diagnostic,
     walkDeadlineMs,
@@ -1256,7 +1343,11 @@ export async function openSession(
       const budget = Math.min(20_000, Math.floor(deadline - now()));
       if (budget <= 0) return undefined;
       const read = platform === 'ios' ? readIOSLabelProvenance : readAndroidLabelProvenance;
-      return stop.track(() => read(refs, budget, appId, target.deviceId, report));
+      return stop
+        .track(() => read(refs, budget, appId, target.deviceId, report))
+        .catch((error: unknown) => {
+          throw ownerPromptStop(error);
+        });
     },
     captureScreen: (options) =>
       stop.track(() =>
@@ -1314,12 +1405,12 @@ export async function openSession(
         }
       : {}),
     press: (ref, qaContext, options) =>
-      act(() => press({ ref, qaContext, ...options, qaTiming: { now, observe: timing } }), false, {
+      send(() => press({ ref, qaContext, ...options, qaTiming: { now, observe: timing } }), false, {
         now,
         observe: timing,
       }),
     fill: (ref, text, qaContext, privateValue, onPrivateInput, alwaysRetype, options) =>
-      act(
+      send(
         () =>
           fill({
             ref,
@@ -1339,19 +1430,19 @@ export async function openSession(
         },
       ),
     scroll: (direction, qaContext, clearance, within, endAtRest) =>
-      act(
+      send(
         () => scroll({ ...scrollArgs(direction, clearance, within, endAtRest), qaContext }),
         false,
       ),
-    back: (qaContext) => act(() => back({ qaContext }), false),
-    draw: (segment, qaContext) => act(() => draw({ ...segment, qaContext }), false),
+    back: (qaContext) => send(() => back({ qaContext }), false),
+    draw: (segment, qaContext) => send(() => draw({ ...segment, qaContext }), false),
     ...(platform === 'android'
       ? {
           frontAfterBack: () => stop.track(() => readAndroidFrontAfterBack(target.deviceId, appId)),
         }
       : {}),
     dialog: (action, qaContext) =>
-      act(
+      send(
         () =>
           action === 'accept'
             ? accept({ platform, qaContext, note: log })
@@ -1359,32 +1450,9 @@ export async function openSession(
         false,
       ),
     recoverRunner: () => stop.track(() => runnerRecovery.recover()),
-    async comparisonScreenshot() {
-      const withheld = () =>
-        stop.stopping ||
-        (request.videoPolicy === 'non-strict'
-          ? currentInputs()?.hasStrictInputs
-          : currentInputs()?.hasInputs);
-      if (withheld()) return undefined;
-      const directory = await mkdtemp(join(request.runDir, '.tap-pixels-'));
-      try {
-        return await stop.track(async () => {
-          const path = join(directory, 'capture.png');
-          const shot = await captureQaScreenshot(
-            platform,
-            path,
-            target.deviceId,
-            appId,
-            request.videoPolicy,
-          );
-          return shot.ok && !withheld() ? await readFile(path) : undefined;
-        });
-      } finally {
-        await rm(directory, { recursive: true, force: true });
-      }
-    },
+    comparisonScreenshot: physical ? undefined : comparisonScreenshot,
     async screenshot(name) {
-      if (stop.stopping) return undefined;
+      if (stop.stopping || physical) return undefined;
       const path = join(request.runDir, name);
       const shot = await stop.track(() =>
         captureQaScreenshot(platform, path, target.deviceId, appId, request.videoPolicy),
@@ -1457,7 +1525,8 @@ export async function openSession(
     ...(platform === 'ios' && installed
       ? {
           appProcess: {},
-          ...(resolveKeyboardGuard(process.env)
+          // Closing a keyboard is input too; a phone's walk has none to close.
+          ...(resolveKeyboardGuard(process.env) && !physical
             ? {
                 dismissKeyboard: (qaContext: QaDispatchContext) =>
                   stop.track(() => dismissKeyboardForQa(getClient, qaContext)),
@@ -1685,16 +1754,18 @@ export async function mainRequest(
       request.platform === 'android' && serial !== undefined
         ? summarizePlayProtect(serial)
         : undefined;
+    // A refusal that stopped the walk from inside names the run's end instead of a cancellation.
+    const reason: unknown = stop.signal.reason;
+    const stopRefusal =
+      reason instanceof InputPrivacyRefusal || reason instanceof OwnerPromptStop
+        ? reason
+        : undefined;
     const code = (written = writer.result(
       stop.stopping
         ? {
             verdict: 'REFUSED',
-            code:
-              stop.signal.reason instanceof InputPrivacyRefusal ? 'CORE_REFUSED' : 'RUN_CANCELLED',
-            message:
-              stop.signal.reason instanceof InputPrivacyRefusal
-                ? stop.signal.reason.message
-                : 'the run was cancelled',
+            code: stopRefusal?.code ?? 'RUN_CANCELLED',
+            message: stopRefusal?.message ?? 'the run was cancelled',
             lease: request.lease,
             videoPublication: 'unknown',
             ...(pressReadback && !(stop.signal.reason instanceof InputPrivacyRefusal)
@@ -1768,6 +1839,9 @@ export async function mainRequest(
     const { code, message } = keyboardEnterRefusal(request.platform);
     return refuse(code, message);
   }
+  // Refused before the session opens, so the phone's runner is never started for a plan that acts.
+  const physicalRefusal = request.target?.iosPhysical ? physicalPlanRefusal(blocks) : undefined;
+  if (physicalRefusal) return refuse(physicalRefusal.code, physicalRefusal.message);
   const faultRefusal = requestFaultRefusal(blocks, request.platform, request.appSource);
   if (faultRefusal) return refuse(faultRefusal.code, faultRefusal.message);
   let opened: Session;

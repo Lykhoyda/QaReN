@@ -46,7 +46,11 @@ export const RUST_TARGETS = {
 export type QarenPlatform = keyof typeof RUST_TARGETS;
 
 // Every entry the CLI spawns from its runtime directory (packages/qaren-cli/src/core.rs).
-export const SPAWNED_ENTRIES = ['qa/walk.js', 'qa/fresh-install-preflight.js'] as const;
+export const SPAWNED_ENTRIES = [
+  'qa/walk.js',
+  'qa/fresh-install-preflight.js',
+  'runners/ios-physical-build.js',
+] as const;
 const NATIVE_RUNNERS = ['qaren-ios-runner', 'qaren-android-runner'] as const;
 
 // Bundled CommonJS dependencies call require(); an ESM bundle only has one if we give it.

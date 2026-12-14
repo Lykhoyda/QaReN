@@ -97,6 +97,15 @@ pub enum FailureCode {
     ContinuationUnproven,
     ContinuationInputsMissing,
     ContinuationInputsChanged,
+    IosDeviceNotFound,
+    IosDeviceStateUnknown,
+    IosDeviceUnpaired,
+    IosDeviceUnavailable,
+    IosDeveloperModeOff,
+    IosDeviceLocked,
+    IosRunnerSigningFailed,
+    IosAppProcessUnproven,
+    IosOwnerPromptPresent,
 }
 
 // An Android plan's Double tap line: the core's fixed reply, matched exactly, and its advice.
@@ -176,6 +185,15 @@ impl FailureCode {
                 | FailureCode::ContinuationUnproven
                 | FailureCode::ContinuationInputsMissing
                 | FailureCode::ContinuationInputsChanged
+                | FailureCode::IosDeviceNotFound
+                | FailureCode::IosDeviceStateUnknown
+                | FailureCode::IosDeviceUnpaired
+                | FailureCode::IosDeviceUnavailable
+                | FailureCode::IosDeveloperModeOff
+                | FailureCode::IosDeviceLocked
+                | FailureCode::IosRunnerSigningFailed
+                | FailureCode::IosAppProcessUnproven
+                | FailureCode::IosOwnerPromptPresent
         )
     }
 }
@@ -991,6 +1009,10 @@ impl Failure {
                 "start the app by hand on the device and check that it stays open, then re-run: installed-app mode needs the launched app to keep running",
             "INSTALLED_APP_BIND_FAILED" | "INSTALLED_APP_READ_FAILED" =>
                 "re-run once; if it repeats, report the code with the run id: QaReN's runner could not read the installed app",
+            "IOS_RUNNER_SIGNING_FAILED" =>
+                "check that Xcode is signed in to an account in the team passed with --team or ios.device.team, and that the team may provision this iPhone, then re-run",
+            "IOS_OWNER_PROMPT_PRESENT" =>
+                "a system prompt is open on the iPhone and QaReN never answers one; answer it on the phone yourself, then re-run",
             "NATIVE_SNAPSHOT_INCOMPLETE" =>
                 "QaReN could not prove it read the whole screen. Report the run id with the available snapshot detail.",
             // Authored Hide the keyboard: each refusal is decided before anything was sent.

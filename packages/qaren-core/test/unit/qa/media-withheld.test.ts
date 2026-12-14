@@ -159,6 +159,35 @@ test('clean frames have no withholding fields', async () => {
   assert.equal(ledger.steps[0].screenshotWithheld, undefined);
 });
 
+test('a physical iPhone requests no screenshot and records every one as withheld on the device', async () => {
+  const f = walker(
+    [ready(), ready()],
+    scriptedJudge(() => assert.fail('literal check')),
+  );
+  const metrics: any[] = [];
+  const warnings: unknown[] = [];
+  f.deps.timing = (event) => metrics.push(event);
+  f.deps.mediaWithheld = (event) => warnings.push(event);
+  f.deps.mediaUnavailable = { reason: 'physical-device' };
+  f.deps.screenshot = async () => assert.fail('a physical iPhone is never asked for a screenshot');
+  f.deps.comparisonScreenshot = undefined;
+  const ledger = await runPlan(parsePlan('✓ "Ready"\n✓ "Ready"').blocks!, f.deps);
+  assert.equal(ledger.verdict, 'PASS');
+  assert.equal(ledger.mediaWithheld?.screenshots?.reason, 'physical-device');
+  assert.equal(ledger.mediaWithheld?.screenshots?.count, 2);
+  assert.ok(ledger.steps.every((row) => row.screenshot === undefined));
+  assert.deepEqual(
+    ledger.steps.map((row) => row.screenshotWithheld),
+    ['physical-device', 'physical-device'],
+  );
+  assert.equal(
+    metrics.filter((event) => event.stage === 'screenshot' && event.outcome === 'withheld').length,
+    2,
+  );
+  assert.equal(warnings.length, 1);
+  assert.deepEqual(cleanDiagnostic(warnings[0]), warnings[0]);
+});
+
 test('withholding timing fields accept only closed words on withheld screenshots', () => {
   const event = {
     stage: 'screenshot',

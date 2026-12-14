@@ -125,6 +125,23 @@ import {
   readProcessBirth,
   type ProcessBirthProbe,
 } from '../lifecycle/process-birth.js';
+import {
+  parseIosPhysicalTarget,
+  physicalRunnerTestBundleId,
+  type IosPhysicalTarget,
+} from '../domain/ios-physical-target.js';
+import {
+  IosRunnerSigningError,
+  buildRunnerPhysicalEnv,
+  ensurePhysicalRunnerBuilt,
+  physicalDerivedDataPath,
+  physicalRunnerLaunchArgs,
+  physicalRunnerNotBuiltMessage,
+  runXcodebuildCapturing,
+  runnerHttpHost,
+  signingFailureCause,
+  type PhysicalRunnerBuildStatus,
+} from './ios-physical-runner.js';
 
 // Warm-launch ready gate. Overridable via RN_FAST_RUNNER_READY_TIMEOUT_MS
 // because a cold/slow CI simulator can need well over 30s to install + launch
@@ -459,6 +476,9 @@ export function parsePersistedRunnerState(
   if (s.schemaVersion !== 1) return null;
   if (typeof s.pid !== 'number' || typeof s.port !== 'number') return null;
   if (typeof s.deviceId !== 'string' || typeof s.bundleId !== 'string') return null;
+  // The phone target chooses the host every request goes to: only a valid one for this device is adopted.
+  if (s.physical !== undefined && parseIosPhysicalTarget(s.physical)?.hardwareUdid !== s.deviceId)
+    return null;
   if (!pidAlive(s.pid)) return null;
   return s as FastRunnerState;
 }
@@ -626,14 +646,19 @@ export function hasBuiltTestProduct(derivedDataPath: string): boolean {
 }
 
 /** #210: the DerivedData path the runner builds into — used to check hasBuiltTestProduct before auto-spawn. */
-export function derivedDataPathForRunner(): string {
-  return join(FAST_RUNNER_PROJECT, 'build', 'DerivedData');
+export function derivedDataPathForRunner(physical?: Pick<IosPhysicalTarget, 'teamId'>): string {
+  return physical
+    ? physicalDerivedDataPath(FAST_RUNNER_PROJECT, physical.teamId)
+    : join(FAST_RUNNER_PROJECT, 'build', 'DerivedData');
+}
+
+function runnerResultBundleDirs(physical?: Pick<IosPhysicalTarget, 'teamId'>): string[] {
+  const dirs = iosRunnerResultBundleDirs(getPluginVersion(), derivedDataPathForRunner());
+  return physical ? [...dirs, join(derivedDataPathForRunner(physical), 'Logs', 'Test')] : dirs;
 }
 
 // XCTest's own session log records the text of fields it queries, typed values included.
-export function removeRunnerResultBundles(
-  dirs = iosRunnerResultBundleDirs(getPluginVersion(), derivedDataPathForRunner()),
-): void {
+export function removeRunnerResultBundles(dirs = runnerResultBundleDirs()): void {
   for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
 }
 
@@ -932,6 +957,8 @@ export interface FastRunnerStartOptions {
   // AI-523: the caller restarts once after a missed window, so a window may end the start
   // while a restart still fits before readyDeadline; otherwise the start keeps the time.
   restartable?: boolean;
+  // A physical iPhone: its own signed build, its tunnel address, and attach-only to the CLI's app process.
+  physical?: IosPhysicalTarget;
 }
 
 // A start that missed its window returns what QaReN saw of it; any other failure is logged.
@@ -948,12 +975,75 @@ export async function ensureFastRunner(
   try {
     await startFastRunner(deviceId, bundleId, undefined, opts);
   } catch (err) {
-    if (err instanceof RunnerArtifactMismatchError) throw err;
+    if (err instanceof RunnerArtifactMismatchError || err instanceof IosRunnerSigningError)
+      throw err;
     console.error(
       `Fast runner auto-start failed: ${err instanceof Error ? err.message : String(err)}`,
     );
     if (err instanceof RunnerStartTimeoutError) return err.report;
   }
+}
+
+// The CLI's build deadline ends the build entry's process group, xcodebuild included, before this.
+const PHYSICAL_BUILD_CEILING_MS = 7_200_000;
+const XCODE_VERSION_TIMEOUT_MS = 30_000;
+
+async function readXcodeFingerprint(): Promise<string | undefined> {
+  try {
+    const read = await runXcodebuildCapturing(['-version'], XCODE_VERSION_TIMEOUT_MS);
+    const text = read.output.trim();
+    return read.code === 0 && text !== '' ? text : undefined;
+  } catch (error) {
+    if (isAbort(error)) throw error;
+    return undefined;
+  }
+}
+
+/**
+ * The phone runner's signed build for a team, run by the CLI before the session core starts
+ * (runners/ios-physical-build.ts); the session only launches what this leaves.
+ */
+export async function preparePhysicalRunner(
+  physical: Pick<IosPhysicalTarget, 'teamId' | 'runnerBundleId'>,
+  now: () => number = Date.now,
+): Promise<PhysicalRunnerBuildStatus> {
+  const projectPath = join(FAST_RUNNER_PROJECT, 'QarenIosRunner', 'QarenIosRunner.xcodeproj');
+  if (!existsSync(projectPath)) {
+    const hint = legacyNativeRunnerDirHint('qaren-ios-runner');
+    throw new Error(
+      `QarenIosRunner.xcodeproj not found at ${projectPath}.${hint ? ` ${hint}` : ''}`,
+    );
+  }
+  const derivedDataPath = derivedDataPathForRunner(physical);
+  // Every run signed by this team shares its DerivedData, and the simulator rebuild takes the same
+  // lock. Waiting is bounded by the CLI's build deadline; the build that held it is then reused.
+  while (!acquireRunnerRebuildLock()) await cancellableSleep(PHYSICAL_BUILD_LOCK_POLL_MS);
+  try {
+    return await ensureTeamRunner(physical, projectPath, derivedDataPath, now);
+  } finally {
+    releaseRunnerRebuildLock();
+  }
+}
+
+const PHYSICAL_BUILD_LOCK_POLL_MS = 500;
+
+async function ensureTeamRunner(
+  physical: Pick<IosPhysicalTarget, 'teamId' | 'runnerBundleId'>,
+  projectPath: string,
+  derivedDataPath: string,
+  now: () => number,
+): Promise<PhysicalRunnerBuildStatus> {
+  const xcode = await readXcodeFingerprint();
+  return ensurePhysicalRunnerBuilt({
+    project: { projectPath, scheme: QAREN_IOS_RUNNER_SCHEME, derivedDataPath },
+    teamId: physical.teamId,
+    runnerBundleIds: [physical.runnerBundleId, physicalRunnerTestBundleId(physical.runnerBundleId)],
+    runnerVersion: getPluginVersion() ?? undefined,
+    xcode,
+    now: now(),
+    hasTestProduct: () => hasBuiltTestProduct(derivedDataPath),
+    run: (args) => runXcodebuildCapturing(args, PHYSICAL_BUILD_CEILING_MS),
+  });
 }
 
 export async function startFastRunner(
@@ -963,6 +1053,9 @@ export async function startFastRunner(
   opts: FastRunnerStartOptions = {},
 ): Promise<FastRunnerState> {
   throwIfCancelled();
+  const physical = opts.physical;
+  if (physical && physical.hardwareUdid !== deviceId)
+    throw new Error('the physical iPhone runner was asked to start for another device');
   if (!runnerState) assertRunnerDriverExited();
   adoptPersistedFastRunnerState(deviceId);
   if (shouldReuseRunner(runnerState, deviceId)) return runnerState!;
@@ -979,23 +1072,45 @@ export async function startFastRunner(
     );
   }
 
-  const artifacts = await resolveIosRunnerArtifacts(
-    getPluginVersion(),
-    derivedDataPathForRunner(),
-    undefined,
-    opts.forceLocalBuild,
-  );
+  // Released prebuilt runners are simulator builds; a phone's runner is always built and signed here.
+  const artifacts = physical
+    ? {
+        provenance: 'build-local' as const,
+        derivedDataPath: derivedDataPathForRunner(physical),
+        note: undefined,
+      }
+    : await resolveIosRunnerArtifacts(
+        getPluginVersion(),
+        derivedDataPathForRunner(),
+        undefined,
+        opts.forceLocalBuild,
+      );
   throwIfCancelled();
   const derivedDataPath = artifacts.derivedDataPath;
   if (artifacts.note) pendingFastRunnerArtifactNote = artifacts.note;
-  const plan = resolveRunnerStartPlan({
-    projectPath,
-    scheme: QAREN_IOS_RUNNER_SCHEME,
-    deviceId,
-    derivedDataPath,
-    onlyTesting: QAREN_IOS_RUNNER_ONLY_TESTING,
-    hasBuiltTestProduct: hasBuiltTestProduct(derivedDataPath),
-  });
+  if (physical && !hasBuiltTestProduct(derivedDataPath))
+    throw new Error(physicalRunnerNotBuiltMessage(physical.teamId));
+  const plan: RunnerStartStep[] = physical
+    ? [
+        {
+          action: 'test-without-building',
+          args: physicalRunnerLaunchArgs({
+            projectPath,
+            scheme: QAREN_IOS_RUNNER_SCHEME,
+            derivedDataPath,
+            onlyTesting: QAREN_IOS_RUNNER_ONLY_TESTING,
+            hardwareUdid: physical.hardwareUdid,
+          }),
+        },
+      ]
+    : resolveRunnerStartPlan({
+        projectPath,
+        scheme: QAREN_IOS_RUNNER_SCHEME,
+        deviceId,
+        derivedDataPath,
+        onlyTesting: QAREN_IOS_RUNNER_ONLY_TESTING,
+        hasBuiltTestProduct: hasBuiltTestProduct(derivedDataPath),
+      });
 
   for (const step of plan.slice(0, -1)) {
     await runXcodebuildToExit(step.args, BUILD_READY_TIMEOUT_MS);
@@ -1011,7 +1126,7 @@ export async function startFastRunner(
   const runnerTestFaultEnv = runnerTestFaultForwarded ? {} : buildRunnerTestFaultEnv(process.env);
 
   // shortcut: a hard-killed core leaves its bundle until the next launch here; move to CLI cleanup if that gap matters
-  removeRunnerResultBundles();
+  removeRunnerResultBundles(runnerResultBundleDirs(physical));
   const signal = cancellationSignal();
   const hardDeadline = opts.readyDeadline ?? Infinity;
   const readyMs = Math.min(READY_TIMEOUT_MS, hardDeadline - performance.now());
@@ -1023,10 +1138,12 @@ export async function startFastRunner(
         ...process.env,
         ...buildRunnerPortEnv(desired),
         ...buildRunnerVersionEnv(getPluginVersion()),
-        ...buildRunnerAttachOnlyEnv(opts.attachOnly === true),
+        // A phone's app is the CLI's to launch; the runner only ever attaches to its proven process.
+        ...buildRunnerAttachOnlyEnv(opts.attachOnly === true || physical !== undefined),
         ...buildRunnerQuiescenceEnv(process.env),
         ...buildRunnerAuthorityEnv(authority),
         ...buildRunnerTargetEnv(deviceId, bundleId),
+        ...(physical ? buildRunnerPhysicalEnv(physical) : {}),
         ...runnerTestFaultEnv,
         ...fixture?.ios,
       },
@@ -1050,6 +1167,8 @@ export async function startFastRunner(
     let windowMissed = false;
     let resolved = false;
     let timer: NodeJS.Timeout;
+    // Kept apart from the post-mortem tail, which a private run withholds, and never reported verbatim.
+    let launchOutput = '';
     const seen = (now: number) => ({
       stage: testStartedAt === undefined ? ('xctest' as const) : ('listener' as const),
       ...(testStartedAt === undefined
@@ -1091,6 +1210,7 @@ export async function startFastRunner(
 
     const handleChunk = (chunk: string, stream: 'stdout' | 'stderr'): void => {
       appendRunnerOutput(stream, chunk);
+      if (physical && !resolved) launchOutput = (launchOutput + chunk).slice(-16_000);
       if (resolved) return;
       if (signal?.aborted) {
         resolved = true;
@@ -1118,6 +1238,7 @@ export async function startFastRunner(
         provenance: artifactProvenanceToState(artifacts.provenance),
         ...(result.quiescence !== undefined ? { quiescence: result.quiescence } : {}),
         ...authority,
+        ...(physical ? { physical } : {}),
       };
       const processBirth = readProcessBirth(child.pid!);
       if (!processBirth) {
@@ -1163,6 +1284,7 @@ export async function startFastRunner(
     child.on('exit', (code, signal) => {
       // AI-523: a driver that ends by itself while its start waits past a window keeps the facts.
       const ended = !resolved && windowMissed ? seen(performance.now()) : undefined;
+      const signing = physical && !resolved ? signingFailureCause(launchOutput) : undefined;
       resolved = true;
       lastRunnerPostMortem = {
         available: true,
@@ -1177,9 +1299,13 @@ export async function startFastRunner(
       }
       clearTimeout(timer);
       reject(
-        ended
-          ? new RunnerStartTimeoutError({ ...ended, restart: true, ended: true })
-          : new Error(`xcodebuild exited unexpectedly (code ${code}, signal ${signal ?? 'none'})`),
+        signing
+          ? new IosRunnerSigningError(signing, physical!.teamId)
+          : ended
+            ? new RunnerStartTimeoutError({ ...ended, restart: true, ended: true })
+            : new Error(
+                `xcodebuild exited unexpectedly (code ${code}, signal ${signal ?? 'none'})`,
+              ),
       );
     });
   });
@@ -1428,6 +1554,7 @@ export interface StateSnapshot {
   sessionId?: string;
   claimEpoch?: number;
   processBirth?: string;
+  physical?: IosPhysicalTarget;
 }
 
 export interface HttpProbeResult {
@@ -1511,6 +1638,11 @@ async function reapDelay(
   });
 }
 
+// A phone's runner answers at its tunnel address; anything else is the simulator's loopback listener.
+function runnerHostForPort(port: number): string {
+  return runnerHttpHost(runnerState?.port === port ? runnerState.physical : undefined);
+}
+
 function defaultProcessAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -1525,10 +1657,10 @@ async function defaultHttpProbe(
   timeoutMs: number,
   capabilityOverride?: string,
 ): Promise<HttpProbeResult> {
-  // Use the same IPv4 loopback as the /command client (postCommand). The prior
+  // Use the same host as the /command client (postCommand): IPv4 loopback on a simulator. The prior
   // [::1] here meant the health probe and the command channel could resolve to
   // different stacks, so a healthy IPv4 listener looked dead over IPv6.
-  const url = `http://127.0.0.1:${port}/health`;
+  const url = `http://${runnerHostForPort(port)}:${port}/health`;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -1803,7 +1935,7 @@ export async function reapStaleFastRunner(deps: ReapDeps = {}): Promise<void> {
   const sleep = deps.sleep ?? cancellableSleep;
   const clearState = (expected: StateSnapshot): void => {
     (deps.clearState ?? clearStateFileIfMatches)(expected);
-    removeRunnerResultBundles();
+    removeRunnerResultBundles(runnerResultBundleDirs(expected.physical));
   };
   const graceMs = deps.graceMs ?? 500;
 
@@ -2095,7 +2227,7 @@ async function sendCommandOnce(
       }
       return readerFetch(
         fetchImpl,
-        `http://127.0.0.1:${port}/command`,
+        `http://${runnerHostForPort(port)}:${port}/command`,
         {
           method: 'POST',
           headers: {
@@ -2277,7 +2409,7 @@ async function postCommand(
 }
 
 async function reapAndRelaunchFastRunner(
-  state: Pick<FastRunnerState, 'deviceId' | 'bundleId'>,
+  state: Pick<FastRunnerState, 'deviceId' | 'bundleId' | 'physical'>,
   reapDisposition: 'reaped' | 'already-absent' = 'reaped',
 ): Promise<RunnerPostMortem> {
   poisonReap ??= (async () => {
@@ -2301,6 +2433,7 @@ async function reapAndRelaunchFastRunner(
       await ensureFastRunner(state.deviceId, state.bundleId, {
         attachOnly: true,
         readyDeadline: deadline,
+        ...(state.physical ? { physical: state.physical } : {}),
       });
       const launched = runnerState;
       let ready = false;
@@ -2348,6 +2481,7 @@ export async function recoverDownFastRunner(
   deviceId: string,
   bundleId: string,
   relaunch: boolean,
+  physical?: IosPhysicalTarget,
 ): Promise<'alive' | 'relaunched' | 'down'> {
   // A timeout containment owns the runner until its own reap and relaunch have finished: wait for
   // that one bounded relaunch (READY window), then judge the runner it left.
@@ -2392,7 +2526,7 @@ export async function recoverDownFastRunner(
   if (!relaunch || runnerPoisoned || poisonReap) return 'down';
   try {
     await reapAndRelaunchFastRunner(
-      { deviceId, bundleId },
+      { deviceId, bundleId, ...(physical ? { physical } : {}) },
       runnerState ? 'reaped' : 'already-absent',
     );
   } catch (error) {

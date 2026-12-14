@@ -82,6 +82,20 @@ pub struct CoreTarget {
     // Android: the dev-client deep link of this run's own launch, for the core's one restart.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub android_launch_url: Option<String>,
+    // A physical iPhone: device_id stays its hardware UDID, which xcodebuild names it by.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ios_physical: Option<CorePhysical>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CorePhysical {
+    pub hardware_udid: String,
+    pub coredevice_id: String,
+    pub tunnel_address: String,
+    pub team_id: String,
+    pub runner_bundle_id: String,
+    pub app_pid: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -118,6 +132,7 @@ pub enum WithholdCause {
     CodeRow,
     Echo,
     ContinuedPrivate,
+    PhysicalDevice,
 }
 
 impl WithholdCause {
@@ -131,6 +146,7 @@ impl WithholdCause {
             Self::CodeRow => "code-row",
             Self::Echo => "echo",
             Self::ContinuedPrivate => "continued-private",
+            Self::PhysicalDevice => "physical-device",
         }
     }
 
@@ -144,6 +160,7 @@ impl WithholdCause {
             Self::CodeRow => "one-character boxes showed a typed value",
             Self::Echo => "a value already treated as private reappeared as text",
             Self::ContinuedPrivate => "the check this run continues saw private text",
+            Self::PhysicalDevice => "this build takes no screenshots on a physical iPhone",
         }
     }
 }
@@ -1925,6 +1942,33 @@ fn with_android_env(spec: CmdSpec, android: &AndroidEnv) -> CmdSpec {
             &crate::adapters::android::server_socket(android.server_port),
         )
         .env("PATH", &path.to_string_lossy())
+}
+
+// The phone runner's signed build, through the core's own entry so the xcodebuild command and its
+// signing classification keep one owner. It runs as its own stage under the build deadline: inside
+// the session it ran under the start deadline, which a cold signed build can outlast.
+pub fn iphone_runner_build_spec(
+    node: &Path,
+    runtime_dir: &Path,
+    team: &str,
+    runner_bundle_id: &str,
+    timeout_seconds: u64,
+) -> CmdSpec {
+    CmdSpec::new(
+        "iphone-runner-build",
+        &node.to_string_lossy(),
+        &[
+            &runtime_dir
+                .join("runners")
+                .join("ios-physical-build.js")
+                .to_string_lossy(),
+            "--team",
+            team,
+            "--runner-bundle-id",
+            runner_bundle_id,
+        ],
+        timeout_seconds,
+    )
 }
 
 pub fn preflight_spec(node: &Path, runtime_dir: &Path, plan_file: &Path) -> CmdSpec {

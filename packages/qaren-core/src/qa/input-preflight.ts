@@ -16,6 +16,7 @@ import { requestFaultRefusal } from './request-faults.js';
 import { planHasKeyboardHide } from './keyboard-hide-session.js';
 import { HIDE_MESSAGES, KEYBOARD_PLATFORM_UNSUPPORTED } from '../domain/keyboard-hide.js';
 import { DOUBLE_TAP_ANDROID_REFUSAL, DOUBLE_TAP_UNSUPPORTED } from '../domain/double-tap.js';
+import { physicalPlanRefusal } from './physical-read-only.js';
 
 export interface LoginSnapshot {
   slug: string;
@@ -190,6 +191,12 @@ async function inputPreflight(value: unknown, judge: Judge): Promise<object> {
     const result = await preflightPlan(value.plan as string, judge, {
       quotedOnly: value.quotedOnly === true,
     });
+    // Decided here, before admission reads the phone, so a plan that acts never reaches the device.
+    const physical =
+      result.ok && value.physicalIphone === true
+        ? physicalPlanRefusal(result.prepared.blocks)
+        : undefined;
+    if (physical) return { ok: false, ...physical, jev: result.jev };
     if (result.ok && planHasKeyboardEnter(result.prepared.blocks))
       return { ok: false, ...keyboardEnterRefusal(platform), jev: result.jev };
     if (result.ok && platform === 'ios' && planHasKeyboardHide(result.prepared.blocks))

@@ -127,6 +127,16 @@ pub struct IosConfig {
     pub runtime: Option<String>,
     #[serde(default)]
     pub build: Option<IosWorkspaceBuild>,
+    #[serde(default)]
+    pub device: Option<IosDeviceConfig>,
+}
+
+// Only a physical iPhone reads this block.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct IosDeviceConfig {
+    #[serde(default)]
+    pub team: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

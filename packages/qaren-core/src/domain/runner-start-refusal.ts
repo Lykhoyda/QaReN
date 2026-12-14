@@ -35,8 +35,13 @@ export function runnerDeviceRefusal(message: string): RunnerStartRefusal | undef
   return playProtect === undefined ? undefined : { code: PLAY_PROTECT_REFUSAL, text: playProtect };
 }
 
+// The phone's team could not sign the runner; the text names the cause's own next step.
+const SIGNING_REFUSALS = ['IOS_RUNNER_SIGNING_FAILED'] as const satisfies readonly ToolErrorCode[];
+
 /** Any typed refusal of a runner start; undefined for a failure with no code of its own. */
 export function runnerStartRefusal(message: string): RunnerStartRefusal | undefined {
-  const code = COMPATIBILITY_REFUSALS.find((prefix) => message.startsWith(prefix));
+  const code = [...COMPATIBILITY_REFUSALS, ...SIGNING_REFUSALS].find((prefix) =>
+    message.startsWith(prefix),
+  );
   return code ? { code, text: message } : runnerDeviceRefusal(message);
 }

@@ -31,6 +31,11 @@ import {
   seconds,
 } from './runners/qaren-ios-runner-client.js';
 import type { HealthDetail } from './qa/timing.js';
+import type { IosPhysicalTarget } from './domain/ios-physical-target.js';
+import {
+  IosRunnerSigningError,
+  physicalRunnerNotBuiltMessage,
+} from './runners/ios-physical-runner.js';
 export { ensureFastRunner } from './runners/qaren-ios-runner-client.js';
 import { getPluginVersion } from './runners/protocol.js';
 import type {
@@ -1056,6 +1061,8 @@ export interface EnsureRunnerDeps {
   /** GH #418: open-path only — permits DerivedData invalidation + cold rebuild. */
   allowArtifactRebuild?: boolean;
   attachOnly?: boolean;
+  /** A physical iPhone: every start, rebuild and artifact check uses its team's own build. */
+  physical?: IosPhysicalTarget;
   /** GH #418: test seams for the rebuild tier. */
   invalidateArtifact?: () => void;
   reap?: () => Promise<void>;
@@ -1231,7 +1238,7 @@ async function rebuildStaleRunnerArtifact(
     await reap();
     const invalidate =
       deps.invalidateArtifact ??
-      (() => rmSync(derivedDataPathForRunner(), { recursive: true, force: true }));
+      (() => rmSync(derivedDataPathForRunner(deps.physical), { recursive: true, force: true }));
     invalidate();
     if (plugin !== null) budget.recordRebuild(plugin);
     const ensure = deps.ensure ?? ensureFastRunner;
@@ -1241,6 +1248,7 @@ async function rebuildStaleRunnerArtifact(
     await ensure(deviceId, bundleId, {
       forceLocalBuild: true,
       ...(deps.attachOnly === true ? { attachOnly: true } : {}),
+      ...(deps.physical ? { physical: deps.physical } : {}),
     });
   } finally {
     release();
@@ -1277,17 +1285,35 @@ export async function ensureRunnerForCommand(
   bundleId: string,
   deps: EnsureRunnerDeps = {},
 ): Promise<EnsureRunnerResult> {
+  try {
+    return await startRunnerForCommand(deviceId, bundleId, deps);
+  } catch (error) {
+    // A signing refusal is the team's to fix: neither a restart nor a rebuild can change it.
+    if (error instanceof IosRunnerSigningError)
+      return { ok: false, code: 'IOS_RUNNER_SIGNING_FAILED', message: error.message };
+    throw error;
+  }
+}
+
+async function startRunnerForCommand(
+  deviceId: string | null,
+  bundleId: string,
+  deps: EnsureRunnerDeps,
+): Promise<EnsureRunnerResult> {
   const probe = deps.probe ?? probeFastRunnerLivenessDetailed;
   const ensure = deps.ensure ?? ensureFastRunner;
-  const prebuilt = deps.prebuilt ?? (() => hasBuiltTestProduct(derivedDataPathForRunner()));
+  const prebuilt =
+    deps.prebuilt ?? (() => hasBuiltTestProduct(derivedDataPathForRunner(deps.physical)));
   const adopt = deps.adopt ?? adoptPersistedFastRunnerState;
 
   adopt(deviceId ?? undefined);
   const first = await probe();
+  // A phone's runner is built only by the CLI's build stage: the session never deletes or builds it.
+  const mayRebuild = deps.allowArtifactRebuild === true && !!deviceId && !deps.physical;
   // GH #418: artifact staleness at open — a respawn launches the same stale
   // .xctestrun, so skip it and invalidate up front (multi-LLM review amendment).
-  if (isArtifactStaleReason(first.staleReason) && deps.allowArtifactRebuild && deviceId) {
-    return rebuildStaleRunnerArtifact(first, deviceId, bundleId, deps);
+  if (isArtifactStaleReason(first.staleReason) && mayRebuild) {
+    return rebuildStaleRunnerArtifact(first, deviceId!, bundleId, deps);
   }
   const decision = decideRunnerSpawn({ liveness: first.liveness, prebuilt: prebuilt(), deviceId });
   if (decision.action === 'proceed') return { ok: true };
@@ -1296,7 +1322,7 @@ export async function ensureRunnerForCommand(
   // message directs users to open. With a device present, open must fall
   // through to ensure(), which cold-builds. Without this, any runner death
   // after a cold `xcodebuild test` (which leaves no .xctestrun) bricks opens.
-  if (decision.action === 'error' && !(deps.allowArtifactRebuild && deviceId)) {
+  if (decision.action === 'error' && !mayRebuild) {
     // GH #418 (multi-review): a stale runner missing commands surfaces the
     // typed refusal even when nothing is prebuilt — not the generic
     // not-prebuilt message, whose code would be RN_FAST_RUNNER_DOWN.
@@ -1324,6 +1350,8 @@ export async function ensureRunnerForCommand(
           `Re-run to restart it.`,
       };
     }
+    if (deps.physical)
+      return { ok: false, message: physicalRunnerNotBuiltMessage(deps.physical.teamId) };
     return { ok: false, message: decision.message };
   }
 
@@ -1333,6 +1361,7 @@ export async function ensureRunnerForCommand(
   const spawnOpts: FastRunnerStartOptions = {
     ...(deps.attachOnly === true ? { attachOnly: true } : {}),
     ...(deps.readyDeadline !== undefined ? { readyDeadline: deps.readyDeadline } : {}),
+    ...(deps.physical ? { physical: deps.physical } : {}),
   };
   const launchCount = deps.launchCount ?? getRunnerLaunchCount;
   const launchesBefore = launchCount();

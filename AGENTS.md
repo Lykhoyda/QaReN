@@ -166,6 +166,8 @@ Jev unit tests are hermetic. `corepack yarn jev:evals` requires `TYPESAFE_API_KE
 
 For a shutdown iOS target, explicitly pass `check --boot-device --device <UUID>`; the existing lease and durable record precede strict admission, boot and exact-target readiness readback. Default selection remains booted-only, and cleanup keeps the borrowed simulator. The gate forwards this opt-in with `QAREN_BOOT_DEVICE=1` alongside `QAREN_DEVICE_UDID`.
 
+A physical iPhone is reached only through `check --installed-app --device <iPhone UDID> --team <TEAMID>` and `doctor --device <iPhone UDID>`; follow the [phone contract](packages/qaren-cli/README.md#on-a-physical-iphone). Phone plans are read-only, and QaReN never installs, replaces or terminates the app under test there. Hermetic tests script `devicectl` with the fixtures in `packages/qaren-cli/tests/fixtures/devicectl/`; a live phone run signs QaReN's runner with a real team, so coordinate with the phone's owner first.
+
 CLI-owned iOS builds require `devClientScheme`; use the default app-local Expo generic-build route or explicitly configure `ios.build` with an existing workspace and Xcode scheme for older Expo CLIs (see `packages/qaren-cli/README.md`, including native-dependency preparation limits). Both routes verify a finite simulator bundle before exact-device installation. Workspace builds bind route and selection into the native cache and retire run-local outputs only after verified publication and proven build-group shutdown; unknown cleanup retains the build lock and device lease for `qaren cleanup`.
 
 Saved-action and saved-block writes go through the proven-identity action write

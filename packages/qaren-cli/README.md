@@ -87,6 +87,7 @@ applicable or its subject was not assessed, as explained in the row's detail.
 | `native-build-lock` | Read-only iOS lock and shared [build-slot observation](#native-fingerprint-build-selection); never claims or reclaims a lock |
 | `android-sdk`, `android-avd` | When `android` is configured: `ANDROID_HOME`, an executable `adb` file (never run; its version is not checked), the emulator binary and the configured AVD via `emulator -list-avds` |
 | `android-devices` | When `android-sdk` passes or warns: the physical devices the running adb server lists, described [below](#android-device-rows); an unusable device warns, no answering server skips unless the default-server inventory finds a ready phone |
+| `ios-device-target` | Only with `--device <physical iPhone UDID>`: the same read-only admission [`check --installed-app`](#on-a-physical-iphone) runs on that iPhone (paired, cabled, Developer Mode, unlocked, tunnel); anything but ready fails with the refusal code `check` would give |
 | `android-target` | Only with `--device <android-serial>`: that phone or emulator, read [the same way](#android-device-rows); anything but ready fails |
 | `qaren-path` | The first `qaren` on `PATH` is this binary and the installed build; later copies warn, and so does a separate install that `PATH` runs instead (another `QAREN_HOME` or the other release or source-build line) |
 | `installed-build` | The runtime under `$QAREN_HOME/runtime/<version>/` and the runtime `check` would use (`QAREN_RUNTIME` when set) are complete; a binary outside it that `PATH` runs instead of an install fails |
@@ -1204,7 +1205,8 @@ qaren check --installed-app --plan-file <plan.md>
 ```
 
 `qaren check --installed-app` requires a release build of the app that you
-installed yourself, on an iOS simulator or an Android emulator
+installed yourself, on an iOS simulator, a physical iPhone (see
+[On a physical iPhone](#on-a-physical-iphone)) or an Android emulator
 (`--platform android`). The checkout still needs `package.json`, an existing
 `pnpm-lock.yaml`, and `devClientScheme` in `.qaren/config.yaml`. QaReN checks
 for `git`, `node` and `ps`, plus `xcrun` on iOS or `adb` under `ANDROID_HOME`
@@ -1258,6 +1260,24 @@ place. Add those screens to the plan, including any sign-in steps.
 | A tap target matches a labelled container of unproven role and a control inside it | `TARGET_AMBIGUOUS` | Quote the inner control's own identifier. |
 | A fill target does not appear as an input in the native tree | Fill refusal | Use an input exposed in the native tree, or omit `--installed-app`. |
 | The installed app's JavaScript (iOS) or base APK (Android) changes during the walk | `CANDIDATE_DRIFTED` | Rerun against an unchanged build. |
+| A physical iPhone UDID without `--installed-app`, or with `--fresh-install`, `--record`, `--boot-device`, `--restart-device` or `--shutdown-device-on-exit` | `INSTALLED_APP_UNSUPPORTED` before any device command | Add `--installed-app`, or omit the named flag. |
+| `--team` without `check` and a physical iPhone UDID | Usage error (exit 2) | Pass `--team` only with `check --device <physical iPhone UDID>`. |
+| No team, or a team ID that is not 10 uppercase letters or digits | `IOS_RUNNER_SIGNING_FAILED` | Pass `--team` or set `ios.device.team`. |
+| The iPhone is not listed by `xcrun devicectl list devices` | `IOS_DEVICE_NOT_FOUND` | Check the UDID, connect and unlock the iPhone. |
+| The device list, lock state, installed apps or running processes cannot be read | `IOS_DEVICE_STATE_UNKNOWN` | Keep the iPhone connected and unlocked, check `xcrun devicectl list devices`, then rerun. |
+| The device is not an iPhone | `INSTALLED_APP_UNSUPPORTED` | Use a physical iPhone or a simulator. |
+| The iPhone is not paired with this Mac | `IOS_DEVICE_UNPAIRED` | Connect it with a cable, unlock it and tap Trust. |
+| The iPhone has no connection, is reached over the network instead of a cable, or its cable connection stays closed or connecting for 10 seconds (QaReN opens an idle cable connection once with a read-only lock-state request) | `IOS_DEVICE_UNAVAILABLE` | Connect it with a data cable and unlock it. |
+| Developer Mode is off | `IOS_DEVELOPER_MODE_OFF` | Turn on Developer Mode on the iPhone. |
+| The iPhone needs its passcode | `IOS_DEVICE_LOCKED` | Unlock the iPhone and keep it unlocked during the run. |
+| Another UI test runner, WebDriverAgent or an `xcodebuild` test on this Mac is driving the iPhone, or another QaReN run holds its lease | `DEVICE_BUSY` | Stop the other driver or wait for the other run. QaReN never stops it or reclaims the lease. |
+| The app's process cannot be found running from the installed app | `IOS_APP_PROCESS_UNPROVEN` | Open the app on the iPhone by hand, check that it stays open, then rerun. |
+| Xcode cannot sign QaReN's runner for the team | `IOS_RUNNER_SIGNING_FAILED`, before the app is launched | Follow `next_action`: it names the missing account, the unregistered iPhone or the profile problem. |
+| QaReN's runner build for the iPhone does not finish within `deadlines.build_seconds`, or fails for a reason other than signing | `BUILD_FAILED`, before the app is launched | Raise `deadlines.build_seconds`, or check that Xcode can build for iOS devices, then rerun. |
+| The plan taps, types, scrolls or goes back on a physical iPhone | `INSTALLED_APP_UNSUPPORTED` before any device work | Keep only quoted checks and waits in the plan. |
+| A system prompt is in front of the app on the iPhone | `IOS_OWNER_PROMPT_PRESENT` | Answer the prompt on the iPhone yourself, then rerun. |
+| The app on the iPhone is replaced, updated or removed during the run | `CANDIDATE_DRIFTED` | Rerun against an unchanged install. |
+| The app on the iPhone cannot be read after the walk | `CANDIDATE_UNAVAILABLE` | Keep the iPhone connected and unlocked, then rerun. |
 
 The report identifies the installed version and build when that information
 is available. It identifies that build as tested only when the final check
@@ -1279,6 +1299,52 @@ When QaReN taps a system dialog button, its label is written to the run log.
 
 This mode skips Metro, the app build, and all pnpm commands. The checkout can
 omit `node_modules`.
+
+#### On a physical iPhone
+
+```sh
+qaren check --installed-app --device <iPhone UDID> --team <TEAMID> --plan-file <plan.md>
+```
+
+The iPhone must be paired with this Mac, connected by cable, unlocked, and
+have Developer Mode on; `qaren doctor --device <iPhone UDID>` reads those
+without changing the phone. `--team` (or `ios.device.team` in
+`.qaren/config.yaml`) names the Apple development team that signs QaReN's
+runner, and Xcode must be signed in to an account in that team. Automatic
+provisioning may create or update App IDs, provisioning profiles and a
+development certificate in that team. QaReN never registers devices, and it
+never installs, replaces or terminates the app under test: it uses the app's
+running process, or launches it once.
+
+Before it changes anything, QaReN reads the iPhone's state and the installed
+app's version, build and install location. It then builds and signs its runner
+for the team, before it launches the app, within `deadlines.build_seconds`
+rather than the session's start deadline. The signed build is kept per team and
+reused while the Xcode version, the team, the runner's version and IDs are
+unchanged and its provisioning profiles have not expired; otherwise it is
+rebuilt. One runner build runs at a time on this Mac: a run that finds another
+build under way waits for it within the same deadline, then reuses its result
+when it matches. Immediately before the runner goes onto the phone, QaReN checks again
+that no other driver is using it and reads whether its own runner is already
+installed. At the end it removes only the runner apps it installed
+and reads back that they are gone; a runner that was on the phone before the
+run stays. If removal cannot be proven, the device lease stays and
+`qaren cleanup <run-id>` retries once the iPhone is connected and unlocked.
+The result describes the tested build only when the app's install identity is
+unchanged after the walk.
+
+The receipt and report name the phone by model and iOS version only. They
+leave out its UDID, name and network address, and the app's install location.
+They give the app's version and build, and `app.developer_install` as the
+phone reports it: `true` for a development, ad hoc or TestFlight install,
+`false` for an App Store install. It does not tell a TestFlight build from an
+ad hoc one, so read the build number to know which build was tested.
+No screenshots or recordings are taken on a physical iPhone.
+
+On a physical iPhone QaReN only reads the screen: a plan may hold quoted `✓`
+checks and waits, and a line that taps, types, scrolls or goes back is refused
+before any device work. QaReN never answers a system prompt on the phone; a
+prompt in front of the app ends the run with `IOS_OWNER_PROMPT_PRESENT`.
 
 A default iOS `check` or `pr` still replaces the installed app with QaReN's
 development build. After simulator admission and boot, before any

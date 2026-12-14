@@ -1,5 +1,7 @@
+mod iphone;
 mod remove_runner;
 mod runner;
+pub(crate) use iphone::retire as retire_iphone_runner;
 pub use remove_runner::remove_runner;
 pub use runner::RunnerCleanupPolicy;
 
@@ -480,6 +482,12 @@ fn cleanup_with_authority(
             && record.resources.ios_simulator.is_some()
             && record.resources.lease.is_some());
     let guarded_phone = record.resources.android_device.is_some();
+    // Runner products on a person's iPhone are retired only once the run's own process is proven gone.
+    let guarded_iphone = record
+        .resources
+        .ios_physical
+        .as_ref()
+        .is_some_and(|phone| !phone.retired);
     let cache_owned = record
         .resources
         .deps_cache
@@ -487,14 +495,19 @@ fn cleanup_with_authority(
         .is_some_and(|r| r.reader || r.staging);
     let guarded_build_slot = record.resources.build_slot.is_some();
     let owner = match (
-        producers || guarded_simulator || guarded_phone || cache_owned || guarded_build_slot,
+        producers
+            || guarded_simulator
+            || guarded_phone
+            || guarded_iphone
+            || cache_owned
+            || guarded_build_slot,
         &record.prepare,
     ) {
         (true, Some(prepare)) => Some(probe_pid_identity(runner, prepare)),
         _ => None,
     };
     if owner == Some(PidLiveness::AliveMatching)
-        || ((guarded_simulator || guarded_phone || guarded_build_slot)
+        || ((guarded_simulator || guarded_phone || guarded_iphone || guarded_build_slot)
             && !matches!(owner, Some(PidLiveness::Dead | PidLiveness::AliveForeign)))
     {
         if had_runner {
@@ -505,6 +518,8 @@ fn cleanup_with_authority(
                 "simulator"
             } else if guarded_phone {
                 "android_device"
+            } else if guarded_iphone {
+                "iphone_runner"
             } else if guarded_build_slot {
                 "build_slot"
             } else {
@@ -646,6 +661,12 @@ fn cleanup_with_authority(
                 if let Some(log) = log {
                     outcomes.push(("simulator_log".to_string(), log));
                 }
+            }
+            let producers_gone = producers_quiescent(&outcomes)
+                && record.resources.core.is_none()
+                && record.resources.runner_drivers.is_empty();
+            if let Some(outcome) = retire_iphone_runner(runner, &mut record, producers_gone) {
+                outcomes.push(("iphone_runner".to_string(), outcome));
             }
         }
         // A borrowed device has no owned server or tunnel; a phone's claim and the lease below gate on its legs.

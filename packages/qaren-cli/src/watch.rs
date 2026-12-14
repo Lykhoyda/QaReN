@@ -1591,6 +1591,7 @@ mod tests {
             "deps_cache",
             "android_runner_packages",
             "usb_device_claim",
+            "iphone_runner",
         ] {
             let root = temp_runs(&format!("unclean-{leg}"));
             let path = root.join("check-1/logs/events.jsonl");

@@ -47,6 +47,7 @@ extension QarenIosRunnerTests {
   }
 
   func activateAttachOnlyTarget(bundleId: String) throws -> XCUIApplication {
+    let physical = RunnerEnv.isPhysical()
     let target = XCUIApplication(bundleIdentifier: bundleId)
     guard runnerAttachOnlyTargetIsRunning(target.state),
           let processBefore = observedProcessIdentifier(target),
@@ -61,10 +62,16 @@ extension QarenIosRunnerTests {
         ]
       )
     }
+    if physical, !PhysicalDeviceGuard.ownsTarget(expectedPid: RunnerEnv.appPid(), observedPid: processBefore) {
+      throw Self.attachOnlyOwnershipError("attach-only target is not the process this run proved")
+    }
     nativeAction(.activate) { target.activate() }
     let processAfter = observedProcessIdentifier(target)
-    guard runnerAttachOnlyTargetIsRunning(target.state), processAfter == processBefore else {
-      if let processAfter, processAfter != processBefore, runnerAttachOnlyTargetIsRunning(target.state) {
+    let running = runnerAttachOnlyTargetIsRunning(target.state)
+    guard running, processAfter == processBefore else {
+      if PhysicalDeviceGuard.attachMayTerminateReplacement(
+        physical: physical, processBefore: processBefore, processAfter: processAfter, running: running
+      ) {
         nativeAction(.terminate) { target.terminate() }
       }
       throw NSError(

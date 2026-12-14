@@ -1551,6 +1551,7 @@ fn request() -> CoreRequest {
             manifest_warm: None,
             warm_lane: false,
             android_launch_url: None,
+            ios_physical: None,
         },
     }
 }
