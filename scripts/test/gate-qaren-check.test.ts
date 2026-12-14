@@ -58,6 +58,7 @@ exit "\${FIXTURE_EXIT:-0}"
       ios_simulator: { udid: 'device-test' },
       core_cleanup: core,
       fresh_install: fresh,
+      runner_host_absent: true,
     },
   };
   writeFileSync(join(root, 'run.json'), JSON.stringify(record));
@@ -86,6 +87,7 @@ exit "\${FIXTURE_EXIT:-0}"
       simulator: 'kept',
       simulator_log: 'kept',
       device_lease: 'removed',
+      runner_host: 'absent',
     },
     emitted_at: '2026-02-02T02:43:00Z',
     candidate: { app_id: 'com.fixture' },

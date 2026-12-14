@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { assertCheck } from '../assert-qaren-check.ts';
 
 const coreProof = {
@@ -31,6 +32,7 @@ const receipt = {
     simulator: 'kept',
     simulator_log: 'kept',
     device_lease: 'removed',
+    runner_host: 'absent',
   },
   emitted_at: '2026-02-02T02:43:00Z',
   candidate: { app_id: 'com.fixture' },
@@ -48,6 +50,7 @@ const record = {
     ios_simulator: { udid: 'selected-device' },
     core_cleanup: coreProof,
     fresh_install: resetProof,
+    runner_host_absent: true,
   },
 };
 const base = {
@@ -125,6 +128,7 @@ test('PASS alone is not proof of a clean fresh-install gate', () => {
           simulator: 'kept',
           simulator_log: 'kept',
           device_lease: 'absent',
+          runner_host: 'removed',
         },
       },
       base,
@@ -242,4 +246,117 @@ test('fresh reset requires matching complete durable evidence for the selected a
       }),
     /fresh/,
   );
+});
+
+// Trimmed from a real `qaren check --fresh-install` of the literal plan on an iOS 27 simulator:
+// the receipt, run record and ledger keep every field the gate reads, verbatim.
+const cleaned = JSON.parse(
+  readFileSync(new URL('./fixtures/qaren-check-ios-cleaned.json', import.meta.url), 'utf8'),
+);
+
+test('a cleaned iOS run that kept lane, runner host and driver retirement evidence passes', () => {
+  assert.doesNotThrow(() => assertCheck(cleaned.receipt, cleaned.ledger, false, cleaned.record));
+});
+
+const omit = <T extends Record<string, unknown>>(value: T, key: string) =>
+  Object.fromEntries(Object.entries(value).filter(([name]) => name !== key));
+
+test('a runner host or driver not proven gone fails the gate', () => {
+  const { receipt: actual, record: stored, ledger } = cleaned;
+  const withResources = (resources: Record<string, unknown>) => ({
+    ...stored,
+    resources: { ...stored.resources, ...resources },
+  });
+  for (const record of [
+    { ...stored, resources: omit(stored.resources, 'runner_host_absent') },
+    withResources({ runner_host_absent: false }),
+    withResources({ runner_host: { ...stored.resources.runner_host, udid: 'other-device' } }),
+    withResources({ lane: { ...stored.resources.lane, device_id: 'other-device' } }),
+    withResources({
+      runner_drivers: [{ pgid: 9100, identity: { pid: 9100, started_at: 'x' } }],
+    }),
+    withResources({ runner_driver_unproven: true }),
+    withResources({ runner_cleanup_cause: 'host_cleanup_failed' }),
+    { ...stored, resources: omit(stored.resources, 'runner_driver_cleanup') },
+  ])
+    assert.throws(() => assertCheck(actual, ledger, false, record), /clean teardown/);
+  // An observed host absence needs no recorded ownership, but it is never optional.
+  const unowned = {
+    ...stored,
+    resources: omit(omit(stored.resources, 'runner_host'), 'runner_host_absent'),
+  };
+  assert.throws(
+    () =>
+      assertCheck(
+        { ...actual, cleanup: omit(actual.cleanup, 'runner_host') },
+        ledger,
+        false,
+        unowned,
+      ),
+    /clean teardown/,
+  );
+  assert.doesNotThrow(() =>
+    assertCheck(actual, ledger, false, {
+      ...stored,
+      resources: omit(stored.resources, 'runner_host'),
+    }),
+  );
+  for (const receipt of [
+    ...['unresolved: runner host still running', 'kept'].map((outcome) => ({
+      ...actual,
+      cleanup: { ...actual.cleanup, runner_host: outcome },
+    })),
+    { ...actual, cleanup: omit(actual.cleanup, 'runner_host') },
+    { ...actual, cleanup: omit(actual.cleanup, 'runner_driver') },
+    {
+      ...actual,
+      cleanup: {
+        ...actual.cleanup,
+        runner_driver: 'refused: runner proof refused (IdentityUnknown)',
+      },
+    },
+    omit(actual, 'cleanup_details'),
+  ])
+    assert.throws(() => assertCheck(receipt, ledger, false, stored), /clean teardown/);
+});
+
+test('driver retirement must be complete and free of live, unknown or refused proof', () => {
+  const { receipt: actual, record: stored, ledger } = cleaned;
+  const driverCleanup = stored.resources.runner_driver_cleanup;
+  const details = driverCleanup.details;
+  const driver = details.drivers[0];
+  // The receipt projects the record's details, so each bad proof is written to both documents.
+  const both = (bad: Record<string, unknown>, retired: unknown[] = driverCleanup.retired) =>
+    [
+      { ...actual, cleanup_details: { runner_driver: bad } },
+      {
+        ...stored,
+        resources: { ...stored.resources, runner_driver_cleanup: { details: bad, retired } },
+      },
+    ] as const;
+  const withDriver = (changes: Record<string, unknown>) => ({
+    ...details,
+    drivers: [{ ...driver, ...changes }],
+  });
+  for (const [receipt, record] of [
+    ...['unresolved', 'refused'].map((result) => both({ ...details, result })),
+    ...['unresolved', 'refused'].map((result) => both(withDriver({ result }))),
+    both(withDriver({ reason: 'identity_unknown' })),
+    ...[
+      { driver: 'present', group: 'absent' },
+      { driver: 'unknown', group: 'absent' },
+      { driver: 'foreign', group: 'absent' },
+      { driver: 'absent', group: 'present' },
+      { driver: 'absent', group: 'unknown' },
+    ].map((liveness) => both(withDriver({ liveness }))),
+    both(details, [false]),
+    both(details, []),
+    both(details, [true, true]),
+    both({ ...details, drivers: [] }, []),
+  ])
+    assert.throws(() => assertCheck(receipt, ledger, false, record), /clean teardown/);
+  const [receipt, record] = both(
+    withDriver({ result: 'reaped', liveness: { driver: 'absent', group: 'absent' } }),
+  );
+  assert.doesNotThrow(() => assertCheck(receipt, ledger, false, record));
 });

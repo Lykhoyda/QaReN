@@ -526,6 +526,7 @@ test('the offline CLI analyzes frozen manifest and actual emitted log shapes, re
         ios_simulator: { udid: target.device },
         core_cleanup: core,
         fresh_install: fresh,
+        runner_host_absent: true,
       },
     });
     put(`${runId}/ledger.json`, ledger);
@@ -559,6 +560,7 @@ test('the offline CLI analyzes frozen manifest and actual emitted log shapes, re
         simulator: 'kept',
         simulator_log: 'kept',
         device_lease: 'removed',
+        runner_host: 'absent',
       },
       core_cleanup: core,
       fresh_install: fresh,
