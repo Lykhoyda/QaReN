@@ -213,12 +213,12 @@ extension QarenIosRunnerTests {
       Thread.sleep(forTimeInterval: 35)
     }
 #endif
-    // Checked once per request, before any XCTest query or activation the command would make.
-    if RunnerEnv.isPhysical(), let refusal = physicalCommandRefusal(command) {
-      return refusal
-    }
     var hasRetried = false
     while true {
+      // Checked before every attempt, so a retry never skips the latch or the attached-process check.
+      if RunnerEnv.isPhysical(), let refusal = physicalCommandRefusal(command) {
+        return refusal
+      }
       var response: Response?
       var swiftError: Error?
       appAlertInterruptions = 0
@@ -231,6 +231,13 @@ extension QarenIosRunnerTests {
         }
       })
       inGesture = false
+
+      // XCTest aborts a call when the owner-prompt monitor claims a system prompt; report the prompt,
+      // not the read or bind failure the abort looks like.
+      if RunnerEnv.isPhysical(), exceptionMessage != nil || swiftError != nil || response?.ok != true,
+         let refusal = physicalCommandRefusal(command) {
+        return refusal
+      }
 
       if let exceptionMessage {
         // XCTest aborts the gesture before synthesizing it when our monitor claimed an app alert.
