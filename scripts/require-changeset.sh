@@ -18,7 +18,7 @@ BASE_REF="${BASE_REF:-origin/main}"
 # Shippable surface: the core and CLI sources plus the hand-authored plugin
 # surface (commands/skills/hooks/scripts) that marketplace installs run directly. Tests,
 # docs, CI, and the plugin manifests/CHANGELOGs (the changeset output) stay excluded.
-WATCHED='^packages/qaren-core/src/|^packages/qaren-cli/src/|^packages/qaren-plugin/(commands|skills|hooks|scripts)/'
+WATCHED='^packages/qaren-core/src/|^packages/qaren-cli/src/|^packages/qaren-plugin/(commands|skills|hooks|scripts)/|^plugins/qaren-directory/skills/'
 
 git_diff_mode=false
 if [ -n "${CHANGED_FILES+x}" ]; then

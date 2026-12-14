@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Post-`changeset version` hook: mirror the packages/qaren-plugin/package.json
-// version into the three host manifests, the two marketplaces and the CLI crate.
+// version into the three host manifests, the Claude Plugin Directory manifest,
+// the two marketplaces and the CLI crate.
 // Run via `yarn version-packages`.
 
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -20,12 +21,12 @@ if (typeof newVersion !== 'string' || !/^\d+\.\d+\.\d+/.test(newVersion)) {
 }
 
 let oldVersion = null;
-for (const rel of [
-  '.claude-plugin/plugin.json',
-  '.cursor-plugin/plugin.json',
-  '.codex-plugin/plugin.json',
+for (const path of [
+  join(PLUGIN_ROOT, '.claude-plugin/plugin.json'),
+  join(PLUGIN_ROOT, '.cursor-plugin/plugin.json'),
+  join(PLUGIN_ROOT, '.codex-plugin/plugin.json'),
+  join(REPO_ROOT, 'plugins/qaren-directory/.claude-plugin/plugin.json'),
 ]) {
-  const path = join(PLUGIN_ROOT, rel);
   const manifest = JSON.parse(readFileSync(path, 'utf-8'));
   oldVersion ??= manifest.version;
   manifest.version = newVersion;
@@ -61,5 +62,5 @@ writeFileSync(
 );
 
 console.log(
-  `sync-plugin-manifest: ${oldVersion} → ${newVersion} (host manifests + marketplaces + qaren-cli crate)`,
+  `sync-plugin-manifest: ${oldVersion} → ${newVersion} (host manifests + directory manifest + marketplaces + qaren-cli crate)`,
 );

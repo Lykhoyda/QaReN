@@ -100,6 +100,10 @@ CHANGED_FILES=$'packages/qaren-plugin/scripts/ensure-qaren.sh' \
   REPO_ROOT="$tmp" bash "$GUARD" >/dev/null 2>&1
 check "plugin installer change without changeset fails" 1 $?
 
+CHANGED_FILES=$'plugins/qaren-directory/skills/setup/SKILL.md' \
+  REPO_ROOT="$tmp" bash "$GUARD" >/dev/null 2>&1
+check "directory plugin skill change without changeset fails" 1 $?
+
 # 3e. plugin-surface change WITH a qaren changeset -> passes
 printf -- '---\n"qaren": patch\n---\nship surface\n' > "$tmp/.changeset/calm-owls.md"
 CHANGED_FILES=$'packages/qaren-plugin/commands/check.md' \
@@ -108,12 +112,15 @@ check "plugin-surface change with plugin changeset passes" 0 $?
 CHANGED_FILES=$'packages/qaren-plugin/scripts/ensure-qaren.sh' \
   REPO_ROOT="$tmp" bash "$GUARD" >/dev/null 2>&1
 check "plugin installer change with plugin changeset passes" 0 $?
+CHANGED_FILES=$'plugins/qaren-directory/skills/setup/SKILL.md' \
+  REPO_ROOT="$tmp" bash "$GUARD" >/dev/null 2>&1
+check "directory plugin skill change with plugin changeset passes" 0 $?
 rm -f "$tmp/.changeset/calm-owls.md"
 
 # 3f. release-PR paths (manifests, CHANGELOG, runner-manifest, core mirrors)
 # stay EXCLUDED — the Version Packages bot PR must not be asked for a changeset,
 # and the qaren-core/scripts mirrors are build outputs of watched src.
-CHANGED_FILES=$'packages/qaren-plugin/package.json\npackages/qaren-plugin/.claude-plugin/plugin.json\n.claude-plugin/marketplace.json\npackages/qaren-plugin/CHANGELOG.md\nrunner-manifest.json\npackages/qaren-cli/Cargo.toml' \
+CHANGED_FILES=$'packages/qaren-plugin/package.json\npackages/qaren-plugin/.claude-plugin/plugin.json\nplugins/qaren-directory/.claude-plugin/plugin.json\n.claude-plugin/marketplace.json\npackages/qaren-plugin/CHANGELOG.md\nrunner-manifest.json\npackages/qaren-cli/Cargo.toml' \
   REPO_ROOT="$tmp" bash "$GUARD" >/dev/null 2>&1
 check "manifest/CHANGELOG/version-only change without changeset passes" 0 $?
 
