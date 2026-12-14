@@ -76,6 +76,22 @@ function entry(kind: string, root: string) {
         f.deps.continuityEventsDropped = snapshots.dropped;
         privacy.classify = () => { throw new Error('synthetic outer error'); };
       }
+      if (kind === 'capture-changed') {
+        const observations = [41, 77].map((pid) => okResult({ appProcessIdentifier: pid, nodes: [] }, { meta: { foregroundSurface: 'app' } }));
+        const snapshots = postAdmissionSnapshots(async () => observations.shift(), request.appId);
+        await snapshots.snapshot({});
+        snapshots.admit();
+        f.deps.publicationInterrupted = snapshots.interrupted;
+        f.deps.continuityEvents = snapshots.events;
+        f.deps.continuityEventsDropped = snapshots.dropped;
+        f.deps.continuityLine = snapshots.line;
+        const capture = f.deps.captureScreen;
+        f.deps.captureScreen = async (options) => {
+          if (!moved) return capture(options);
+          await snapshots.snapshot({});
+          throw new NativeSnapshotIncomplete(0, ['synthetic']);
+        };
+      }
       f.deps.row = row;
       if (kind === 'warm') f.deps.captureScreen = async () => ({ front: 'unknown', elements: [], visibleText: [], coverage: { native: 'complete', react: 'complete' } });
       if (kind === 'cancel-open') process.emit('SIGTERM');
@@ -161,4 +177,26 @@ test('walk entry finalizes pending continuity evidence on an outer walk error', 
   assert.equal(result.continuityEvents[0].counted, true);
   assert.equal(result.continuityEvents[0].detail.unresolved, true);
   assert.ok(result.continuityEvents[0].atMs >= result.admittedAtMs);
+});
+
+// The snapshot that shows another app process is itself incomplete, so the walker never reads its process:
+// the change still carries the step's line, and the capture's own refusal stands.
+test('walk entry places a process change on the step whose incomplete capture saw it', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'qaren-continuity-line-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const child = entry('capture-changed', root);
+  assert.equal(child.status, 4, child.stderr + child.stdout);
+  const result = child.stdout
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line))
+    .at(-1).payload;
+  assert.equal(result.code, 'NATIVE_SNAPSHOT_INCOMPLETE');
+  const changed = result.continuityEvents.filter(
+    (event: { signal: string }) => event.signal === 'app-process-changed',
+  );
+  assert.deepEqual(
+    changed.map((event: { counted: boolean; line?: number }) => [event.counted, event.line]),
+    [[true, 1]],
+  );
 });

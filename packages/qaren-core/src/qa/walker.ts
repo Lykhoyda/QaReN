@@ -448,6 +448,8 @@ export interface WalkerDeps {
   publicationInterrupted?(): boolean;
   continuityEvents?(): ContinuityEvent[];
   continuityEventsDropped?(): number;
+  // The step about to run, so continuity the snapshots observe carries its line.
+  continuityLine?(line: number): void;
   captureScreen(options?: {
     observation?: number;
     platformPresence?: boolean;
@@ -5706,6 +5708,7 @@ async function walkBlockScoped(
       groundProofs.delete(item.line);
       targetRows.delete(item.line);
       line = item.line;
+      deps.continuityLine?.(line);
       // Support blocks walk without recovery and never spend it; a login replay re-arms it for this retry.
       if (opts.recover !== false && (item.kind === 'press' || item.kind === 'fill')) {
         // One allowance per step: launch first; else, for a Tap, the last passed Tap's. A Fill leaves that one.

@@ -1251,6 +1251,7 @@ export async function openSession(
     publicationInterrupted: admittedSnapshots.interrupted,
     continuityEvents: admittedSnapshots.events,
     continuityEventsDropped: admittedSnapshots.dropped,
+    continuityLine: admittedSnapshots.line,
     readLabelProvenance: async (refs, deadline, report) => {
       const budget = Math.min(20_000, Math.floor(deadline - now()));
       if (budget <= 0) return undefined;
