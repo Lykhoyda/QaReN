@@ -317,6 +317,7 @@ fn continuation_refuses_missing_or_changed_inputs_and_unknown_sources_before_dev
                 from_run: "check-source".into(),
                 relaunch_if_unproven,
             }),
+            team: None,
         };
         let secret = "synthetic-password-value";
         let receipt = with_input_scope(owner(&[("QAREN_INPUT_PASSWORD", secret)]), || {
