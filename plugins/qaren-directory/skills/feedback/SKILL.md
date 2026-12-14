@@ -49,7 +49,7 @@ Before writing, updating or removing `.qaren/feedback-draft.md`, run this real-f
 for p in .qaren .qaren/feedback-draft.md; do if [ -L "$p" ]; then echo "$p: symbolic link"; break; elif [ -d "$p" ]; then echo "$p: directory"; elif [ -f "$p" ]; then echo "$p: regular file"; elif [ -e "$p" ]; then echo "$p: other"; else echo "$p: missing"; fi; done
 ```
 
-Write the body to the fixed file `.qaren/feedback-draft.md`, then show the title and the whole file to the user. The body holds a short summary, the steps to reproduce, the expected and actual behaviour, the environment from step 1 and the run fields from step 2.
+If `.qaren/feedback-draft.md` already exists as a `regular file` before this session created it, ask the user for approval before overwriting it. Write the body to the fixed file `.qaren/feedback-draft.md` (tracking that this session wrote it), then show the title and the whole file to the user. The body holds a short summary, the steps to reproduce, the expected and actual behaviour, the environment from step 1 and the run fields from step 2.
 
 ## 4. Review and submit manually
 
@@ -57,4 +57,4 @@ Link the user to `https://github.com/Lykhoyda/QaReN/issues/new` to open the issu
 
 ## 5. Clean up
 
-Once the user confirms they have submitted the draft or decided not to file it, confirm with the step 3 path check that `.qaren` is a directory and `.qaren/feedback-draft.md` is a regular file (never remove a symbolic link), then remove `.qaren/feedback-draft.md` (`rm -f .qaren/feedback-draft.md`).
+If this session wrote `.qaren/feedback-draft.md` in step 3, once the user confirms they have submitted the draft or decided not to file it, confirm with the step 3 path check that `.qaren` is a directory and `.qaren/feedback-draft.md` is a regular file (never remove a symbolic link), then remove `.qaren/feedback-draft.md` (`rm -f .qaren/feedback-draft.md`). If this session did not write `.qaren/feedback-draft.md`, skip removal and leave any pre-existing file untouched.

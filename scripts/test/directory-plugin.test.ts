@@ -199,6 +199,25 @@ test('directory plugin text files enforce path, credential, literal-only, instal
     );
   }
 
+  const sessionOwnedTempFiles: Array<{ skill: string; fixedPath: string }> = [
+    { skill: 'discover', fixedPath: '.qaren/discover-tour.md' },
+    { skill: 'using-qaren', fixedPath: '.qaren/draft-plan.md' },
+    { skill: 'feedback', fixedPath: '.qaren/feedback-draft.md' },
+  ];
+  for (const { skill, fixedPath } of sessionOwnedTempFiles) {
+    const body = readFileSync(join(pluginRoot, 'skills', skill, 'SKILL.md'), 'utf8');
+    assert.match(
+      body,
+      /before this session created it, ask the user for approval before overwriting it/i,
+      `${skill}/SKILL.md must require approval before overwriting a pre-existing ${fixedPath}`,
+    );
+    assert.match(
+      body,
+      /if this session wrote/i,
+      `${skill}/SKILL.md must remove ${fixedPath} only if this session wrote it`,
+    );
+  }
+
   const pluginLicense = readFileSync(join(pluginRoot, 'LICENSE'), 'utf8');
   const rootLicense = readFileSync(join(repoRoot, 'LICENSE'), 'utf8');
   assert.equal(pluginLicense, rootLicense);
