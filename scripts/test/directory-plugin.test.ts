@@ -131,6 +131,12 @@ test('directory plugin text files enforce path, credential, literal-only, instal
     },
     { label: 'local password manager prompt', pattern: /password manager/i },
     { label: 'GitHub CLI command in skills-only bundle', pattern: /\bgh (pr|issue)\b/ },
+    { label: 'unquoted --plan-file placeholder', pattern: /--plan-file\s+<[^>]+>/ },
+    {
+      label: 'unquoted qaren status/cleanup run-id placeholder',
+      pattern: /\bqaren (?:status|cleanup)\s+<[^>]+>/,
+    },
+    { label: 'unquoted --device placeholder', pattern: /--device\s+<[^>]+>/ },
   ];
 
   const textFiles = listAllFiles(pluginRoot).filter(
@@ -180,6 +186,8 @@ test('directory plugin text files enforce path, credential, literal-only, instal
 
   const usingSkill = readFileSync(join(pluginRoot, 'skills', 'using-qaren', 'SKILL.md'), 'utf8');
   assert.doesNotMatch(usingSkill, /\bqaren (pr|publish)\b/);
+  assert.match(usingSkill, /--plan-file '<plan-path>'/);
+  assert.match(usingSkill, /Refuse to run any saved plan whose basename starts with `-`/);
 
   const fixedWriteGuards: Array<{ skill: string; fixedPath: string }> = [
     { skill: 'using-qaren', fixedPath: '.qaren/draft-plan.md' },

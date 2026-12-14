@@ -143,7 +143,7 @@ A yes to the draft is not a yes to a run. Ask whether to run the approved tours 
    qaren check --plan-file .qaren/discover-tour.md --json
    ```
 
-   Tell the user they can follow live progress with `qaren watch --latest`, and ask them to share the printed JSON receipt or `run_id` (which you can also inspect with `qaren status <run-id> --json`).
+   Tell the user they can follow live progress with `qaren watch --latest`, and ask them to share the printed JSON receipt or `run_id` (which you can also inspect with `qaren status '<run-id>' --json`).
 5. Report each receipt's `result`, `run_id` and `recipe` outcome. QaReN saves a passing tour in `.qaren/plans/` itself. When `result` is not `pass`, quote `failure.code` and `failure.next_action` verbatim and follow `using-qaren`; never edit a tour to dodge a refusal.
 
 Without a yes, or with no device, say the tours were not run. The journeys in the profile keep their routes.

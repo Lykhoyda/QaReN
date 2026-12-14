@@ -71,8 +71,8 @@ xcrun simctl list devices booted -j
 ```
 
 - One booted simulator: pass no device flag.
-- None booted: choose the newest available iPhone from `xcrun simctl list devices available -j` and pass `--boot-device --device <udid>`; `qaren` boots it under its device lease.
-- Several booted: ask the user which one, then pass `--device <udid>`.
+- None booted: choose the newest available iPhone from `xcrun simctl list devices available -j` and pass `--boot-device --device '<udid>'`; `qaren` boots it under its device lease.
+- Several booted: ask the user which one, then pass `--device '<udid>'`.
 
 ## 5. Smoke plan
 
@@ -102,7 +102,7 @@ qaren check --plan-file .qaren/plans/smoke.md --json
 Tell the user they can follow live progress in another terminal with `qaren watch --latest`, and ask them to reply with the printed JSON receipt or `run_id`. Once they share the `run_id`, you can also read the run's state and next action with:
 
 ```sh
-qaren status <run-id> --json
+qaren status '<run-id>' --json
 ```
 
 Report the receipt's `result`, `run_id` and `next_action`. When `result` is not `pass`, quote `failure.code` and `failure.next_action` verbatim if present and stop. One managed native build runs per Mac at a time by default, so a check can wait for another run's build; private lock namespaces are independent, and `qaren cleanup` of a dead holder, run from that holder's home, affects only that holder's proven resources. When a `pass` receipt's `next_action` is a `qaren cleanup` command, teardown was incomplete: offer to run it. On `pass`, continue to step 7.
@@ -128,7 +128,7 @@ For input echoes and optional echo declarations, follow the [runtime-input hash 
 qaren check --plan-file .qaren/plans/sign-in.md --json
 ```
 
-For a label-only app, follow the README's [runtime-input prerequisites](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#runtime-inputs). Read the receipt's `hints` and stderr (or inspect via `qaren status <run-id> --json`): when `LOGIN_BLOCK_CANDIDATE` names a likely login block and prints `loginBlock` and `loginMarker`, ask the user to confirm that block signs in, then show those lines and paste them into `.qaren/config.yaml` only with the user's consent, as in step 3. When `LOGIN_MARKER_MISMATCH` appears, confirm with the user that the configured marker is visible only on the sign-in screen, or switch to the printed first selector. When `LOGIN_BLOCK_NO_INPUTS` appears, re-save the block as it says. When `LOGIN_BLOCK_RUN_ONLY` appears, the block exists only in that run's evidence: save it with `qaren check` in the main copy before configuring login. If `LOGIN_BLOCK_SIGNS_OUT` appears, split out the sign-out steps and re-save the sign-in block before configuring it. Follow `CORPUS_NOT_SHARED` when working in a linked worktree. If no block was saved, read `blocks_not_saved` and resolve its reason; do not invent a marker or login configuration.
+For a label-only app, follow the README's [runtime-input prerequisites](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#runtime-inputs). Read the receipt's `hints` and stderr (or inspect via `qaren status '<run-id>' --json`): when `LOGIN_BLOCK_CANDIDATE` names a likely login block and prints `loginBlock` and `loginMarker`, ask the user to confirm that block signs in, then show those lines and paste them into `.qaren/config.yaml` only with the user's consent, as in step 3. When `LOGIN_MARKER_MISMATCH` appears, confirm with the user that the configured marker is visible only on the sign-in screen, or switch to the printed first selector. When `LOGIN_BLOCK_NO_INPUTS` appears, re-save the block as it says. When `LOGIN_BLOCK_RUN_ONLY` appears, the block exists only in that run's evidence: save it with `qaren check` in the main copy before configuring login. If `LOGIN_BLOCK_SIGNS_OUT` appears, split out the sign-out steps and re-save the sign-in block before configuring it. Follow `CORPUS_NOT_SHARED` when working in a linked worktree. If no block was saved, read `blocks_not_saved` and resolve its reason; do not invent a marker or login configuration.
 
 Confirm `qaren doctor` reports the saved login for the selected platform. Every later run needs the configured login block's `QAREN_INPUT_<NAME>` test values in the user's shell. The [worked example](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#reusable-sign-in-example) covers setup, replay and worktrees. Continue to step 8.
 
