@@ -288,6 +288,7 @@ import {
   type MediaLatch,
   concealsScreen,
   INPUT_SCREEN_TEXT_WITHHELD,
+  CONTINUED_SCREEN_TEXT_WITHHELD,
   isPrivateInput,
   privateInputCause,
   MASK,
@@ -447,6 +448,8 @@ export interface WalkerDeps {
   publicationInterrupted?(): boolean;
   continuityEvents?(): ContinuityEvent[];
   continuityEventsDropped?(): number;
+  // The plan line about to run, so continuity the snapshots observe carries it; undefined when none owns it.
+  continuityLine?(line: number | undefined): void;
   captureScreen(options?: {
     observation?: number;
     platformPresence?: boolean;
@@ -1137,6 +1140,32 @@ export function walkBlock(
   });
 }
 
+// The quotes of each authored line. Under inherited history these alone may leave as a selector: any other
+// identifier came from the app and may hold private text the source run learned. Read from the line, not the target,
+// because replay and a saved login block put a stored identity in the target.
+const AUTHORED_QUOTE = /"([^"]+)"|“([^”]+)”/gu;
+function planLiterals(blocks: readonly Block[]): ReadonlySet<string> {
+  return new Set(
+    blocks.flatMap((block) =>
+      block.items.flatMap((item) =>
+        [...planLineBody(item.raw).matchAll(AUTHORED_QUOTE)].map((match) => match[1] ?? match[2]!),
+      ),
+    ),
+  );
+}
+
+// The identities a block's targets name beyond its authored quotes: replay and a saved login block act on stored
+// ones. A patched save may write them back to the block file they came from, but they never count as the plan's words.
+function storedIdentities(block: Block): string[] {
+  const literals = planLiterals([block]);
+  return block.items.flatMap((item) =>
+    [
+      'target' in item ? item.target?.quoted : undefined,
+      'until' in item ? item.until?.quoted : undefined,
+    ].filter((quoted): quoted is string => quoted !== undefined && !literals.has(quoted)),
+  );
+}
+
 async function walkBlockScoped(
   block: Block,
   deps: WalkerDeps,
@@ -1149,6 +1178,10 @@ async function walkBlockScoped(
 ): Promise<WalkOutcome> {
   const history = sendLedger();
   const replay = opts.mode === 'replay';
+  // A loss of the app's process during a support walk belongs to the plan item that triggered it, not to the
+  // support row: a saved login's rows restart at 1. Before the plan's first item there is no such line.
+  const lossLine = (): number | undefined =>
+    opts.recover !== false ? line : sequence.planItem?.line;
   const secretFill = (
     item: { input?: string; sensitivity?: 'non-secret'; line: number },
     element?: Element,
@@ -1358,7 +1391,7 @@ async function walkBlockScoped(
     const runner = await deps.recoverRunner();
     assertActive();
     if (runner === 'app-changed') {
-      markContinuity(sequence, { signal: 'app-process-changed', line });
+      markContinuity(sequence, { signal: 'app-process-changed', line: lossLine() });
       throw processChanged();
     }
     if (runner !== 'relaunched') return false;
@@ -1544,7 +1577,7 @@ async function walkBlockScoped(
           reason: DEV_ERROR_REFUSALS.ACTION_UNCERTAIN,
         });
       if (error instanceof ResolutionError && error.code === 'APP_PROCESS_CHANGED')
-        markContinuity(sequence, { signal: 'app-process-changed', line });
+        markContinuity(sequence, { signal: 'app-process-changed', line: lossLine() });
       throw error;
     } finally {
       if (deps.timing) {
@@ -2978,11 +3011,15 @@ async function walkBlockScoped(
   };
   const redact = (text: string): string => privacy.redact(text);
   // A stored selector is written to the action file, so it must not carry a protected value.
+  const literals = privacy.inheritedHistory
+    ? new Set([...planLiterals([block]), ...storedIdentities(block)])
+    : undefined;
   const stored = (selector: Selector | undefined): { selector?: Selector } => {
     const value = selector?.id ?? selector?.text;
     return selector &&
       value !== undefined &&
-      !matchPrivate(value, privacy.privateSet('persisted'), 'persisted').hit
+      !matchPrivate(value, privacy.privateSet('persisted'), 'persisted').hit &&
+      (!literals || literals.has(value))
       ? { selector }
       : {};
   };
@@ -3033,7 +3070,8 @@ async function walkBlockScoped(
       outcome.failure.suggestion =
         label !== undefined &&
         facts.missing.includes('acknowledgement') &&
-        !currentInputs()?.hasInputs
+        !currentInputs()?.hasInputs &&
+        !privacy.inheritedHistory
           ? `Tap the alert's button by its label: Tap "${redact(label)}".`
           : 'Tap the alert button you intend by its quoted label.';
     }
@@ -3327,7 +3365,7 @@ async function walkBlockScoped(
         ];
         const label = privacy.redactElementLabel(decline);
         lastScreen.suggestion =
-          label === decline.label
+          label === decline.label && !privacy.inheritedHistory
             ? redact(`Add a step after line ${sequence.plannedPress.line}: Tap "${label}".`)
             : `Add a step after line ${sequence.plannedPress.line} that taps the decline control.`;
       }
@@ -4708,11 +4746,11 @@ async function walkBlockScoped(
     const askedAgain = (outcome: WalkOutcome, decline: string): WalkOutcome => {
       if (outcome.failure) {
         const after = sequence.plannedPress?.line;
-        outcome.failure.suggestion = redact(
-          after !== undefined
-            ? `Add a step after line ${after}: Tap "${decline}".`
-            : `Add a step before line ${item.line}: Tap "${decline}".`,
-        );
+        const where = after !== undefined ? `after line ${after}` : `before line ${item.line}`;
+        // A continued check cannot mask a label the earlier check learned, so it names the control by role.
+        outcome.failure.suggestion = privacy.inheritedHistory
+          ? `Add a step ${where} that taps the decline control.`
+          : redact(`Add a step ${where}: Tap "${decline}".`);
       }
       return outcome;
     };
@@ -4994,7 +5032,7 @@ async function walkBlockScoped(
       proof,
     ).catch((error: unknown) => {
       if (error instanceof AppProcessGoneError) {
-        markContinuity(sequence, { signal: 'app-process-gone', line });
+        markContinuity(sequence, { signal: 'app-process-gone', line: lossLine() });
         throw processChanged();
       }
       throw error;
@@ -5458,7 +5496,7 @@ async function walkBlockScoped(
         const observedPid = observation.screen.appProcessIdentifier;
         const beforePid = before.screen.appProcessIdentifier;
         if (beforePid && observedPid && beforePid !== observedPid) {
-          markContinuity(sequence, { signal: 'app-process-changed', line });
+          markContinuity(sequence, { signal: 'app-process-changed', line: lossLine() });
           throw processChanged();
         }
         readsAdmitted++;
@@ -5674,6 +5712,7 @@ async function walkBlockScoped(
       groundProofs.delete(item.line);
       targetRows.delete(item.line);
       line = item.line;
+      deps.continuityLine?.(lossLine());
       // Support blocks walk without recovery and never spend it; a login replay re-arms it for this retry.
       if (opts.recover !== false && (item.kind === 'press' || item.kind === 'fill')) {
         // One allowance per step: launch first; else, for a Tap, the last passed Tap's. A Fill leaves that one.
@@ -5837,7 +5876,7 @@ async function walkBlockScoped(
                 };
               }
               if (runner === 'app-changed') {
-                markContinuity(sequence, { signal: 'app-process-changed', line });
+                markContinuity(sequence, { signal: 'app-process-changed', line: lossLine() });
                 return fieldFailed(processChanged().message);
               }
             }
@@ -9372,7 +9411,7 @@ async function walkBlockScoped(
             };
           }
           if (runner === 'app-changed') {
-            markContinuity(sequence, { signal: 'app-process-changed', line });
+            markContinuity(sequence, { signal: 'app-process-changed', line: lossLine() });
             error = processChanged();
           }
         }
@@ -9905,6 +9944,7 @@ export async function runPlan(
     privacy.classify(
       deps.login?.block?.items.flatMap((i) => (i.kind === 'fill' ? [fillText(i)] : [])) ?? [],
     );
+    if (deps.login?.block) privacy.maskStoredIdentities(storedIdentities(deps.login.block));
     let recoveries = 0;
     const privateFills: number[] = [];
     // A login replay before any plan pass opens the publishable window.
@@ -10006,8 +10046,10 @@ export async function runPlan(
       );
       return privateTitle || matchPrivate(slug, values, 'identifier').hit ? MASK : slug;
     };
+    const literals = planLiterals(deps.login?.block ? [...blocks, deps.login.block] : blocks);
     const unprotected = (value: string): boolean =>
-      !matchPrivate(value, privacy.privateSet('persisted'), 'persisted').hit;
+      !matchPrivate(value, privacy.privateSet('persisted'), 'persisted').hit &&
+      (!privacy.inheritedHistory || literals.has(value));
     const render = (reason: Reason): string => {
       // Late observations cannot rewrite closed Press explanations. Apply the declared input mask
       // when the run has a runtime input namespace, as the wire and receipt do.
@@ -10016,7 +10058,11 @@ export async function runPlan(
       return renderReason(
         reason,
         (text) => privacy.redact(text),
-        currentInputs()?.hasStrictInputs ? INPUT_SCREEN_TEXT_WITHHELD : undefined,
+        privacy.inheritedHistory
+          ? CONTINUED_SCREEN_TEXT_WITHHELD
+          : currentInputs()?.hasStrictInputs
+            ? INPUT_SCREEN_TEXT_WITHHELD
+            : undefined,
       );
     };
     const finish = (outcome?: WalkOutcome): WalkResult => {
@@ -10058,6 +10104,8 @@ export async function runPlan(
         videoPublication: videoPublication(),
         videoPolicy,
         nonStrictPublication: nonStrictPublication(),
+        ...(currentInputs()?.hasStrictInputs ? { strictInputs: true as const } : {}),
+        ...(privacy.learnedPrivate ? { privateHistory: true as const } : {}),
         ...(sequence.screenshots || videoCause()
           ? {
               mediaWithheld: {
@@ -10172,7 +10220,9 @@ export async function runPlan(
       const stored = storedChoice(block);
       if (store && stored) {
         const operations = new Map<number, number>();
-        const replayed = await walk(replayBlock(block, stored), { mode: 'replay' }, operations);
+        const replaying = replayBlock(block, stored);
+        privacy.maskStoredIdentities(storedIdentities(replaying));
+        const replayed = await walk(replaying, { mode: 'replay' }, operations);
         steps.push(...replayed.rows);
         if (!replayed.failure) {
           results.push(

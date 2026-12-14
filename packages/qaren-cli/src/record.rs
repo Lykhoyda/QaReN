@@ -30,6 +30,7 @@ pub enum VideoReason {
     NoPlayableDuration,
     Cancelled,
     RuntimeInputWithheld,
+    PrivateHistoryWithheld,
     Interrupted,
     NoAdmittedFrame,
     NoWindow,
@@ -54,6 +55,7 @@ impl VideoReason {
             "encode failed" => Self::EncodeFailed,
             "ffprobe found no playable duration" => Self::NoPlayableDuration,
             "runtime inputs withhold recording" => Self::RuntimeInputWithheld,
+            "inherited private history withholds recording" => Self::PrivateHistoryWithheld,
             "app continuity was interrupted after admission" => Self::Interrupted,
             "no admitted app frame was recorded" => Self::NoAdmittedFrame,
             "no positive publication window was recorded" => Self::NoWindow,
@@ -86,6 +88,7 @@ impl VideoReason {
             Self::NoPlayableDuration => "ffprobe found no playable duration",
             Self::Cancelled => "the run was cancelled",
             Self::RuntimeInputWithheld => "runtime inputs withhold recording",
+            Self::PrivateHistoryWithheld => "inherited private history withholds recording",
             Self::Interrupted => "app continuity was interrupted after admission",
             Self::NoAdmittedFrame => "no admitted app frame was recorded",
             Self::NoWindow => "no positive publication window was recorded",
@@ -105,6 +108,7 @@ impl VideoReason {
             Self::NoPlayableDuration => "no-playable-duration",
             Self::Cancelled => "cancelled",
             Self::RuntimeInputWithheld => "runtime-input-withheld",
+            Self::PrivateHistoryWithheld => "private-history-withheld",
             Self::Interrupted => "interrupted",
             Self::NoAdmittedFrame => "no-admitted-frame",
             Self::NoWindow => "no-window",
@@ -189,6 +193,9 @@ pub fn video_next_step(status: &VideoStatus) -> Option<&'static str> {
         }
         VideoStatus::Unavailable { detail: reason, .. } if reason == "runtime inputs withhold recording" => {
             Some("Recording a run with runtime inputs requires non-strict rules, a TEST-PII-only inventory, and private output mode off. A standard run uses non-strict rules with no video key or with video: non-strict. Keep real secrets classified as SECRET.")
+        }
+        VideoStatus::Unavailable { detail: reason, .. } if reason == "inherited private history withholds recording" => {
+            Some("A check continuing from a run that typed or saw private text records no video. Record the journey in one check, without --continue-from.")
         }
         VideoStatus::Unavailable { detail: reason, .. } if reason.starts_with("Android API <34") => {
             Some("use an emulator with API 34 or later to record")

@@ -122,7 +122,7 @@ import { createRunnerRecovery } from './runner-recovery.js';
 import type { LedgerRow, StepStart } from './ledger.js';
 import { parsePlanWithJev, planTitle, readPreparedPlan } from './plan.js';
 import { createJev } from './jev.js';
-import { isRecord } from './questions.js';
+import { isRecord, withheldJudge } from './questions.js';
 import {
   createTimingObserver,
   INPUT_FREE_DIAGNOSTIC_STAGES,
@@ -801,8 +801,9 @@ export async function openSession(
   androidForeignDriver: (serial: string) => Promise<string | undefined> = (serial) =>
     androidForeignDriverMessage(serial),
 ): Promise<Session> {
-  const { target, platform, appId } = request;
+  const { target, platform, appId, continued } = request;
   const installed = request.appSource === 'installed';
+  if (request.privateHistory) privacy.inheritHistory();
   // Run-relative ms on a monotonic clock, anchored once to the CLI's t0.
   const runOffset = Date.now() - request.t0;
   const perfStart = performance.now();
@@ -888,12 +889,39 @@ export async function openSession(
       appId,
       deviceId: target.deviceId,
       platform,
-      attachOnly: false,
+      // A continued run must not bring the runner's host app to the front: that would background the kept app.
+      attachOnly: continued !== undefined,
       openDeadline: deadline,
       sessionName: `qaren-${request.runId}`,
     });
   };
   const admittedSnapshots = postAdmissionSnapshots(snapshot, appId, { releaseApp: installed });
+  // The CLI proved the process before launch; the session open and admission must have kept it, and the
+  // previous run's helper state must not leak into this walk.
+  const admitContinued = async (pid: number): Promise<void> => {
+    const running = await interruptible(() => appProcessId(appId, target.deviceId));
+    if (running !== pid) {
+      await close();
+      throw new HandlerError(
+        'CONTINUATION_UNPROVEN',
+        `the app process is not the one the earlier run left running (app_process_changed): expected pid ${pid}, found ${running ?? 'none'}`,
+      );
+    }
+    const rebuilt = await cdp
+      .resetHelpersForContinuedRun(Math.max(1, Math.min(5_000, remainingMs())))
+      .catch((error: unknown) => {
+        if (isAbort(error)) throw error;
+        return false;
+      });
+    if (!rebuilt) {
+      await close();
+      throw new HandlerError(
+        'HELPERS_NOT_INJECTED',
+        "QaReN could not rebuild its in-app helpers on the kept app after clearing the earlier run's helper state",
+      );
+    }
+    log(`continued on the kept app process ${pid}; QaReN's in-app helpers were rebuilt`);
+  };
   if (installed) {
     await openInstalled({
       appId,
@@ -986,20 +1014,28 @@ export async function openSession(
                     );
                     return manifest;
                   },
-                  relaunch: async (deadline) => {
-                    await withDeadline(
-                      deadline,
-                      new Error('Dev-client relaunch deadline exceeded'),
-                      async () => {
-                        bundleRequests?.relaunching();
-                        await relaunchIosDevClient(
-                          appId,
-                          target.deviceId,
-                          devClientLaunchUrl(target),
-                        );
-                      },
-                    );
-                  },
+                  // A relaunch would end the kept app a continued run walks on, so its admission refuses instead.
+                  ...(continued
+                    ? {
+                        refusalNote: () =>
+                          `; the app is the process an earlier run left running (pid ${continued.pid}), and QaReN does not relaunch it: its inspector did not reach Metro on port ${target.metroPort}`,
+                      }
+                    : {
+                        relaunch: async (deadline: number) => {
+                          await withDeadline(
+                            deadline,
+                            new Error('Dev-client relaunch deadline exceeded'),
+                            async () => {
+                              bundleRequests?.relaunching();
+                              await relaunchIosDevClient(
+                                appId,
+                                target.deviceId,
+                                devClientLaunchUrl(target),
+                              );
+                            },
+                          );
+                        },
+                      }),
                   appAlive: async () => {
                     const alive = await isAppRunning('ios', appId, undefined, target.deviceId);
                     if (alive) log('app alive without a target');
@@ -1045,6 +1081,7 @@ export async function openSession(
       );
   if (gate) log(`android start: admission returned at ${now()} ms`);
   cancellationSignal();
+  if (continued) await admitContinued(continued.pid);
   // A plan holding Hide the keyboard admits the feature here, before the walk's first QA read.
   if (
     platform === 'android' &&
@@ -1204,14 +1241,17 @@ export async function openSession(
     videoPolicy: request.videoPolicy ?? 'undeclared',
     privacy,
     // An empty key refuses every question before any request; undefined would read the environment.
-    judge: createJev({ apiKey: installed ? '' : apiKey, now, timing }),
-    interruptionVeto: !installed && !!apiKey,
+    judge: request.privateHistory
+      ? withheldJudge
+      : createJev({ apiKey: installed ? '' : apiKey, now, timing }),
+    interruptionVeto: !installed && !request.privateHistory && !!apiKey,
     ...(installed ? { releaseApp: true } : {}),
     presenceUnavailable: platform === 'android',
     timing,
     publicationInterrupted: admittedSnapshots.interrupted,
     continuityEvents: admittedSnapshots.events,
     continuityEventsDropped: admittedSnapshots.dropped,
+    continuityLine: admittedSnapshots.line,
     readLabelProvenance: async (refs, deadline, report) => {
       const budget = Math.min(20_000, Math.floor(deadline - now()));
       if (budget <= 0) return undefined;
@@ -1427,7 +1467,8 @@ export async function openSession(
       : {}),
     ...(platform === 'ios' && !installed
       ? {
-          appProcess: {},
+          // A continued walk must stay on the kept process from its first screen.
+          appProcess: continued ? { expected: continued.pid } : {},
           reactFocused: (testID: string) => reactFocused(cdpClientOrNull(getClient), testID),
           fillAlreadySet: (testID, text, privateValue, onPrivateInput) =>
             inputAlreadyHolds(

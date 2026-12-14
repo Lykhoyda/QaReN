@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { hiddenFromAccessibility, hiddenTextClause } from '../../../dist/qa/hidden-text.js';
-import { MASK, ObservedPrivacy } from '../../../dist/qa/privacy.js';
+import { ObservedPrivacy } from '../../../dist/qa/privacy.js';
 import { RunInputs } from '../../../dist/qa/inputs.js';
 import type { Target } from '../../../dist/qa/plan.js';
 import type { ReactHostObservation, Screen } from '../../../dist/qa/screen.js';
@@ -224,8 +224,16 @@ test('the clause names a labelled button by its frame and test id, and counts se
     'exact',
   );
   const masked = hiddenTextClause(secretId!, 'Plan', secretPrivacy);
-  assert.ok(masked.endsWith(`, or target ${MASK}`), masked);
-  assert.ok(!masked.includes('card-'), masked);
+  assert.equal(
+    masked,
+    '; "Plan" is inside a button that hides its children from accessibility and has no accessibilityLabel (the button at 0,0,100,50, a withheld testID), so no element carries it. Give the button an accessibilityLabel, or target its testID from the app\'s source',
+  );
+  const inherited = new ObservedPrivacy();
+  inherited.inheritHistory();
+  assert.equal(
+    hiddenTextClause(labelled!, 'Plan', inherited),
+    '; "Plan" is inside a button that hides its children from accessibility (the button at 0,0,100,50, a withheld testID); the button is reached by its own label or its testID from the app\'s source, not by this text',
+  );
   assert.equal(
     hiddenTextClause({ hosts: [0], via: 'text' }, 'Plan', privacy),
     '; "Plan" exists only inside a view the app hides from accessibility, so no element carries it',

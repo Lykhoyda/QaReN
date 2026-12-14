@@ -965,6 +965,100 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn a_continued_run_carries_the_source_runs_inputs_as_masked_only() {
+        let entry = |name: &str, value: &str| (format!("QAREN_INPUT_{name}").into(), value.into());
+        let inputs = super::InputValues::from_entries([
+            entry("EMAIL", "first@example.com"),
+            entry("PASSWORD", "hunter-two"),
+        ]);
+        let mut resolved = inputs.admit(&["EMAIL".into()]).unwrap();
+        resolved
+            .inherit(&["EMAIL".into(), "PASSWORD".into(), "lower".into()], true)
+            .unwrap();
+        assert_eq!(resolved.names(), ["EMAIL"]);
+        assert_eq!(
+            resolved.inherited(),
+            ["PASSWORD"],
+            "plan names and invalid names stay out"
+        );
+        assert!(resolved.inherited_strict());
+
+        resolved.declare_test_pii(&["EMAIL".into()]);
+        assert!(
+            !inputs
+                .test_pii_only
+                .load(std::sync::atomic::Ordering::SeqCst),
+            "a secret the source run typed keeps this run's output private"
+        );
+
+        let mut line = Vec::new();
+        resolved
+            .write_private(&mut line, &serde_json::json!({"plan": "p"}), None)
+            .unwrap();
+        let request: serde_json::Value = serde_json::from_slice(&line).unwrap();
+        assert_eq!(
+            request["inputs"],
+            serde_json::json!({"EMAIL": "first@example.com"})
+        );
+        assert_eq!(
+            request["inheritedInputs"],
+            serde_json::json!([
+                {"name": "PASSWORD", "value": "hunter-two", "sensitivity": "secret"},
+                {"name": "EMAIL", "value": "first@example.com", "sensitivity": "secret"}
+            ]),
+            "a name this plan fills keeps the source run's secret tier"
+        );
+    }
+
+    // Every source name is one this plan fills as TEST-PII: nothing is inherited, but the tier is.
+    #[test]
+    fn a_secret_tier_survives_when_this_plan_fills_every_inherited_name() {
+        let inputs = super::InputValues::from_entries([(
+            "QAREN_INPUT_EMAIL".into(),
+            "first@example.com".into(),
+        )]);
+        let mut resolved = inputs.admit(&["EMAIL".into()]).unwrap();
+        resolved.inherit(&["EMAIL".into()], true).unwrap();
+        assert!(resolved.inherited().is_empty());
+        assert!(resolved.inherited_strict());
+        resolved.declare_test_pii(&["EMAIL".into()]);
+        assert!(!inputs
+            .test_pii_only
+            .load(std::sync::atomic::Ordering::SeqCst));
+        let mut line = Vec::new();
+        resolved
+            .write_private(&mut line, &serde_json::json!({"plan": "p"}), None)
+            .unwrap();
+        let request: serde_json::Value = serde_json::from_slice(&line).unwrap();
+        assert_eq!(
+            request["inheritedInputs"],
+            serde_json::json!([{"name": "EMAIL", "value": "first@example.com", "sensitivity": "secret"}])
+        );
+
+        let mut relaxed = inputs.admit(&["EMAIL".into()]).unwrap();
+        relaxed.inherit(&["EMAIL".into()], false).unwrap();
+        assert!(!relaxed.inherited_strict());
+        let mut line = Vec::new();
+        relaxed
+            .write_private(&mut line, &serde_json::json!({"plan": "p"}), None)
+            .unwrap();
+        let request: serde_json::Value = serde_json::from_slice(&line).unwrap();
+        assert!(request.get("inheritedInputs").is_none());
+    }
+
+    #[test]
+    fn inherited_values_meet_the_same_bounds_as_plan_inputs() {
+        let inputs = super::InputValues::from_entries([(
+            std::ffi::OsString::from("QAREN_INPUT_TOKEN"),
+            std::ffi::OsString::from("x"),
+        )]);
+        let mut resolved = inputs.admit(&[]).unwrap();
+        let refused = resolved.inherit(&["TOKEN".into()], false).unwrap_err();
+        assert_eq!(refused.code, crate::failure::FailureCode::CoreRefused);
+        assert!(resolved.inherited().is_empty());
+    }
 }
 
 pub struct InputValues {
@@ -975,6 +1069,11 @@ pub struct InputValues {
 pub struct ResolvedInputs<'a> {
     owner: &'a InputValues,
     names: Vec<String>,
+    // Names an earlier run of the same app session typed, outside this run's plan: masked, never filled.
+    inherited: Vec<String>,
+    inherited_strict: bool,
+    // Names this plan fills that the earlier run held at the secret tier: they stay secret here.
+    kept_secret: Vec<String>,
 }
 
 impl InputValues {
@@ -1056,14 +1155,24 @@ impl InputValues {
                 "set the required QAREN_INPUT_<NAME> variables and re-run",
             ));
         }
-        let mut total = 0;
-        for name in &names {
+        self.check_values(&names, &mut 0).ok_or_else(invalid)?;
+        Ok(ResolvedInputs {
+            owner: self,
+            names,
+            inherited: Vec::new(),
+            inherited_strict: false,
+            kept_secret: Vec::new(),
+        })
+    }
+
+    // None when a value is unreadable or outside the bounds the core accepts.
+    fn check_values(&self, names: &[String], total: &mut usize) -> Option<()> {
+        for name in names {
             let value = self
                 .entries
                 .get(&std::ffi::OsString::from(format!("QAREN_INPUT_{name}")))
-                .and_then(|value| value.to_str())
-                .ok_or_else(invalid)?;
-            total += value.len();
+                .and_then(|value| value.to_str())?;
+            *total += value.len();
             let scheme = value.split_once(':').is_some_and(|(prefix, _)| {
                 !prefix.is_empty()
                     && prefix.as_bytes()[0].is_ascii_alphabetic()
@@ -1073,17 +1182,33 @@ impl InputValues {
             });
             if value.len() > 4096
                 || value.trim().chars().count() < 3
-                || total > 65536
+                || *total > 65536
                 || value.bytes().any(|b| b < 32 || b == 127)
                 || scheme
                 || ["${", "$(", "{{"]
                     .iter()
                     .any(|pattern| value.contains(pattern))
             {
-                return Err(invalid());
+                return None;
             }
         }
-        Ok(ResolvedInputs { owner: self, names })
+        Some(())
+    }
+
+    // The exported value, read only to key a continuation verifier; never logged or recorded.
+    pub fn value_of(&self, name: &str) -> Option<String> {
+        self.entries
+            .get(&std::ffi::OsString::from(format!("QAREN_INPUT_{name}")))
+            .and_then(|value| value.to_str())
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    }
+
+    // QAREN_INPUT_<NAME> is set and not empty; its value stays unread.
+    pub fn exported(&self, name: &str) -> bool {
+        self.entries
+            .get(&std::ffi::OsString::from(format!("QAREN_INPUT_{name}")))
+            .is_some_and(|value| !value.is_empty())
     }
 
     pub fn redact(&self, raw: &str) -> String {
@@ -1153,15 +1278,66 @@ pub fn valid_input_name(name: &str) -> bool {
 
 impl ResolvedInputs<'_> {
     pub fn has_inputs(&self) -> bool {
-        !self.names.is_empty()
+        !self.names.is_empty() || !self.inherited.is_empty()
+    }
+    // check --continue-from: the source run's input names, exported again by the caller. strict is the source
+    // run's tier: any secret input makes every inherited value a secret one.
+    pub fn inherit(
+        &mut self,
+        names: &[String],
+        strict: bool,
+    ) -> Result<(), crate::failure::Failure> {
+        let inherited: Vec<String> = names
+            .iter()
+            .filter(|name| valid_input_name(name) && !self.names.contains(name))
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let mut total = 0;
+        if self.names.len() + inherited.len() > 64
+            || self
+                .owner
+                .check_values(&self.names, &mut total)
+                .and_then(|()| self.owner.check_values(&inherited, &mut total))
+                .is_none()
+        {
+            return Err(crate::failure::Failure::new(
+                "preflight",
+                crate::failure::FailureCode::CoreRefused,
+                "runtime inputs are invalid",
+                "supply bounded owner-resolved runtime inputs",
+            ));
+        }
+        // A name this plan fills is deduplicated, never downgraded: the earlier run's secret tier wins.
+        self.kept_secret = if strict {
+            self.names
+                .iter()
+                .filter(|name| names.contains(name))
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.inherited_strict = strict && (!inherited.is_empty() || !self.kept_secret.is_empty());
+        self.inherited = inherited;
+        Ok(())
+    }
+    pub fn inherited(&self) -> &[String] {
+        &self.inherited
+    }
+    pub fn inherited_strict(&self) -> bool {
+        self.inherited_strict
     }
     pub fn declare_test_pii(&self, test_pii: &[String]) {
         let only = self.has_inputs()
+            && !self.inherited_strict
             && self.owner.entries.keys().all(|key| {
                 key.to_str()
                     .and_then(|key| key.strip_prefix("QAREN_INPUT_"))
                     .is_some_and(|name| {
-                        self.names.iter().any(|n| n == name) && test_pii.iter().any(|n| n == name)
+                        (self.names.iter().any(|n| n == name) && test_pii.iter().any(|n| n == name))
+                            || self.inherited.iter().any(|n| n == name)
                     })
             });
         self.owner
@@ -1184,6 +1360,14 @@ impl ResolvedInputs<'_> {
             public: &'a T,
             input_protocol: u8,
             inputs: std::collections::BTreeMap<&'a str, &'a str>,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            inherited_inputs: Vec<Inherited<'a>>,
+        }
+        #[derive(serde::Serialize)]
+        struct Inherited<'a> {
+            name: &'a str,
+            value: &'a str,
+            sensitivity: &'static str,
         }
         #[derive(serde::Serialize)]
         #[serde(rename_all = "camelCase")]
@@ -1194,23 +1378,42 @@ impl ResolvedInputs<'_> {
             r#type: &'static str,
             payload: T,
         }
+        let value_of = |name: &str| {
+            self.owner
+                .entries
+                .get(&std::ffi::OsString::from(format!("QAREN_INPUT_{name}")))
+                .and_then(|value| value.to_str())
+                .expect("admitted immutable runtime input")
+        };
         let values = self
             .names
             .iter()
-            .map(|name| {
-                let value = self
-                    .owner
-                    .entries
-                    .get(&std::ffi::OsString::from(format!("QAREN_INPUT_{name}")))
-                    .and_then(|value| value.to_str())
-                    .expect("admitted immutable runtime input");
-                (name.as_str(), value)
+            .map(|name| (name.as_str(), value_of(name)))
+            .collect();
+        let sensitivity = if self.inherited_strict {
+            "secret"
+        } else {
+            "test-pii"
+        };
+        let inherited_inputs = self
+            .inherited
+            .iter()
+            .map(|name| Inherited {
+                name,
+                value: value_of(name),
+                sensitivity,
             })
+            .chain(self.kept_secret.iter().map(|name| Inherited {
+                name,
+                value: value_of(name),
+                sensitivity: "secret",
+            }))
             .collect();
         let payload = Payload {
             public,
             input_protocol: 1,
             inputs: values,
+            inherited_inputs,
         };
         let mut bytes = match run_id {
             Some(run_id) => serde_json::to_vec(&Envelope {

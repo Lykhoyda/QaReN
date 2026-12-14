@@ -103,6 +103,9 @@ export function postAdmissionSnapshots<A>(
 ) {
   let admitted = false;
   let appProcess: number | undefined;
+  // The plan line whose step is running: a change seen in its snapshot or runner recovery belongs to it,
+  // even when that capture is then refused before the walker reads its process.
+  let activeLine: number | undefined;
   const events: ContinuityEvent[] = [];
   let dropped = 0;
   let pending:
@@ -116,7 +119,7 @@ export function postAdmissionSnapshots<A>(
     if (!admitted) {
       event.counted = false;
       event.beforeAdmission = true;
-    }
+    } else if (event.line === undefined && activeLine !== undefined) event.line = activeLine;
     dropped += appendContinuityEvent(events, event);
     return event;
   };
@@ -148,6 +151,9 @@ export function postAdmissionSnapshots<A>(
       return events.some((event) => event.counted);
     },
     events: () => events.slice().sort((a, b) => a.atMs - b.atMs),
+    line: (line: number | undefined) => {
+      activeLine = line;
+    },
     dropped: () => dropped,
     // QaReN restarted its own runner, before a step sent or at a read after it sent. The same app
     // process on both sides is proof and is not counted; a different one is the app's interruption;

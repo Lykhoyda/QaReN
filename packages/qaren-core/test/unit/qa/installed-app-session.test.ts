@@ -155,6 +155,74 @@ test('an installed-app session opens without the debugger, the model or dev surf
   assert.ok(!deps.continuityEvents?.().some((event) => event.signal === 'dev-client-picker'));
 });
 
+test('a session carrying private history inherits it and refuses every Jev question unasked', async (t) => {
+  const scratch = await mkdtemp(join(tmpdir(), 'qaren-history-session-'));
+  const realFetch = globalThis.fetch;
+  let fetches = 0;
+  globalThis.fetch = ((...args: Parameters<typeof fetch>) => {
+    fetches++;
+    return realFetch(...args);
+  }) as typeof fetch;
+  let close: (() => Promise<void>) | undefined;
+  t.after(async () => {
+    globalThis.fetch = realFetch;
+    await close?.();
+    await rm(scratch, { recursive: true, force: true });
+  });
+  const plan = '1. Tap "Start"';
+  const request: WireRequest = {
+    runId: 'synthetic-history',
+    t0: Date.now(),
+    walkBudgetMs: 6000,
+    attachBudgetMs: 2000,
+    plan,
+    prepared: preparePlan(plan, parsePlan(plan).blocks!),
+    platform: 'ios',
+    appId: 'com.example.synthetic',
+    appRoot: root,
+    runDir: scratch,
+    lease: 'synthetic-history:0123456789abcdef0123456789abcdef',
+    target: {
+      deviceId: '00000000-0000-0000-0000-000000000000',
+      deviceName: 'Synthetic iPhone',
+      metroPort: 65535,
+      metroUrlForDevice: 'http://127.0.0.1:65535',
+      worktree: root,
+    },
+    appSource: 'installed',
+    privateHistory: true,
+  };
+  const privacy = new ObservedPrivacy();
+  const { deps } = await openSession(
+    request,
+    () => undefined,
+    () => undefined,
+    (onClose) => {
+      close = onClose;
+    },
+    privacy,
+    undefined,
+    () => undefined,
+    'synthetic-argument-key',
+    undefined,
+    () => snapshot,
+    async () => ({ active: false, warning: null, fromCache: false, scanMs: 0 }),
+    async () => 41,
+  );
+  assert.equal(privacy.inheritedHistory, true);
+  assert.equal(privacy.canScreenshot(), false);
+  await assert.rejects(
+    deps.judge.ask(
+      'ready',
+      { ready: { type: 'noul', instructions: 'The screen is ready.' } },
+      'walk',
+    ),
+    (error: unknown) => error instanceof JevError && error.code === 'JEV_WITHHELD',
+  );
+  assert.equal(fetches, 0, 'the judge made no request');
+  assert.equal(deps.interruptionVeto, false);
+});
+
 type SnapshotHandler = ReturnType<typeof createDeviceSnapshotHandler>;
 type AppProcessRead = (appId: string, deviceId: string) => Promise<number | undefined>;
 

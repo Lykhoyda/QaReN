@@ -896,6 +896,18 @@ test('each consumer refusal site carries one fixed cause and integer counters', 
       'entry-shape',
       treeCounters,
     ],
+    [
+      'emptiness other than true',
+      readyWith(countedTree({ interactive: [{ role: 'textinput', empty: false }] })),
+      'entry-shape',
+      treeCounters,
+    ],
+    [
+      'emptiness on another role',
+      readyWith(countedTree({ interactive: [{ role: 'switch', empty: true }] })),
+      'entry-shape',
+      treeCounters,
+    ],
   ];
   for (const [name, responses, reason, counters] of cases) {
     const mock = mockClient(responses);

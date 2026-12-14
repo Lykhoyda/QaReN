@@ -63,6 +63,7 @@ impl Fixture {
             build_deadline_ms: None,
             build_limit: None,
             host_wait_ms: 0,
+            continuation: None,
         }
     }
     fn modules(&self) {

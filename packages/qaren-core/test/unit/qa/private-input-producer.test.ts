@@ -1656,3 +1656,443 @@ test('the producer never executes TextInput text, default, secure or value props
     }
   }
 });
+
+// iOS reports an empty plain field's placeholder as its value, the same read as typed text equal to the placeholder.
+// Only the field's own controlled value, sent as a value-free emptiness fact, tells the two apart.
+type FieldSpec = {
+  name?: string;
+  hostType?: string;
+  props?: Record<string, unknown>;
+  children?: FieldSpec[];
+};
+
+// React Native's TextInput forwards its props to InternalTextInput, whose host view takes the text as `text`.
+function rnInput(props: Record<string, unknown>): FieldSpec {
+  const { value, ...rest } = props;
+  const own = { placeholder: 'Email', onChangeText() {}, ...props };
+  return {
+    name: 'TextInput',
+    props: own,
+    children: [
+      {
+        name: 'InternalTextInput',
+        props: own,
+        children: [
+          {
+            hostType: 'RCTSinglelineTextInputView',
+            props: { ...rest, placeholder: own.placeholder, text: value ?? '', onChange() {} },
+          },
+        ],
+      },
+    ],
+  };
+}
+
+type Rect = { x: number; y: number; width: number; height: number };
+// `parentRect` places the field inside a container with that frame; one wholly off screen contradicts the field's frame.
+type NativeField = {
+  identifier?: string;
+  label: string;
+  value: string;
+  secure?: boolean;
+  rect?: Rect;
+  visibleToUser?: boolean;
+  parentRect?: Rect;
+};
+
+// `ordinary` captures the plain snapshot, which carries no presence observations.
+async function placeholderHistory(fields: FieldSpec[], natives: NativeField[], ordinary = false) {
+  const fixture = setup({}, 'RCTView');
+  const tag = (fiber: { type: unknown; tag?: number; child: unknown; sibling: unknown }): void => {
+    fiber.tag = typeof fiber.type === 'string' ? 5 : 0;
+    if (fiber.child) tag(fiber.child as typeof fiber);
+    if (fiber.sibling) tag(fiber.sibling as typeof fiber);
+  };
+  let previous: { sibling: unknown } | null = null;
+  for (const spec of fields) {
+    const child = buildFiber(spec, fixture.fiber) as {
+      type: unknown;
+      child: unknown;
+      sibling: unknown;
+    };
+    tag(child);
+    if (previous) previous.sibling = child;
+    else fixture.fiber.child = child;
+    previous = child;
+  }
+  const provenance = nativeCapture();
+  const react = () =>
+    captureQaReact({
+      isConnected: true,
+      async withPrivateHelperWorld(run) {
+        return run(async (expression) => vm.runInContext(expression, fixture.sandbox));
+      },
+    });
+  const digest = JSON.stringify((await react()).interactive);
+  const nodes: Array<Record<string, unknown>> = [];
+  natives.forEach((field, i) => {
+    let parentIndex = 0;
+    if (field.parentRect) {
+      parentIndex = nodes.length + 1;
+      nodes.push({
+        ...provenance.nodes[1],
+        ref: `@box${i}`,
+        index: parentIndex,
+        type: 'Other',
+        identifier: undefined,
+        label: undefined,
+        rect: field.parentRect,
+        presence: { ...provenance.nodes[1].presence, nodeIndex: parentIndex },
+      });
+    }
+    const index = nodes.length + 1;
+    nodes.push({
+      ...provenance.nodes[1],
+      ref: `@field${i}`,
+      index,
+      parentIndex,
+      depth: parentIndex ? 2 : 1,
+      type: field.secure ? 'SecureTextField' : 'TextField',
+      ...(field.identifier ? { identifier: field.identifier } : { identifier: undefined }),
+      label: field.label,
+      value: field.value,
+      secure: field.secure === true,
+      hittable: true,
+      enabled: true,
+      ...(field.visibleToUser !== undefined ? { visibleToUser: field.visibleToUser } : {}),
+      rect: field.rect ?? { x: 20, y: 100 + 60 * i, width: 300, height: 44 },
+      presence: { ...provenance.nodes[1].presence, nodeIndex: index },
+    });
+  });
+  const shown = await captureScreen({
+    requirePrivateInputs: true,
+    appId: 'com.test',
+    native: async () => {
+      const all = [provenance.nodes[0], ...nodes];
+      const capture = {
+        ...provenance,
+        snapshotVerdict: { ...provenance.snapshotVerdict, nodeCount: all.length },
+        nodes: ordinary ? all.map(({ presence: _presence, ...node }) => node) : all,
+      };
+      if (!ordinary) return capture;
+      const { presenceCapture: _presenceCapture, ...plain } = capture;
+      return plain;
+    },
+    react,
+  });
+  const privacy = new ObservedPrivacy();
+  privacy.observe(shown);
+  return { learned: privacy.learnedPrivate, digest, shown, api: fixture.api };
+}
+
+test('a plain field read equal to its placeholder is private history unless its own TextInput proves it empty', async () => {
+  const email = { identifier: 'field', label: 'Email', value: 'Email' };
+  const empty = await placeholderHistory([rnInput({ testID: 'field', value: '' })], [email]);
+  assert.equal(
+    empty.shown.elements.find((element) => element.ref === '@field0')?.placeholder,
+    'Email',
+  );
+  assert.equal(empty.learned, false, 'a controlled field holding nothing reads its placeholder');
+  assert.match(empty.digest, /"empty":true/u);
+  for (const [fields, why] of [
+    [[rnInput({ testID: 'field', value: 'Email' })], 'typed text equal to the placeholder'],
+    [[rnInput({ testID: 'field' })], 'an uncontrolled field proves nothing'],
+    [
+      [
+        {
+          hostType: 'RCTSinglelineTextInputView',
+          props: { testID: 'field', placeholder: 'Email', value: '', onChangeText() {} },
+        },
+      ],
+      'only the React TextInput holds the controlled value',
+    ],
+  ] as const) {
+    const typed = await placeholderHistory(fields as unknown as FieldSpec[], [email]);
+    assert.equal(typed.learned, true, why);
+    assert.doesNotMatch(typed.digest, /"empty"/u, why);
+  }
+  const canary = await placeholderHistory(
+    [rnInput({ testID: 'field', value: 'typed-canary-77' })],
+    [{ ...email, value: 'typed-canary-77' }],
+  );
+  assert.equal(canary.learned, true);
+  assert.ok(!canary.digest.includes('typed-canary-77'), 'the digest never carries the typed value');
+});
+
+test("an emptiness fact needs the field's own TextInput holding nothing and no other value on the field", async () => {
+  const wrapper = (inner: Record<string, unknown>): FieldSpec => ({
+    name: 'Field',
+    props: { testID: 'field', placeholder: 'Email', value: '', onChangeText() {} },
+    children: [rnInput({ testID: 'field', ...inner })],
+  });
+  const email = { identifier: 'field', label: 'Email', value: 'Email' };
+  const same = await placeholderHistory([wrapper({ value: '' })], [email]);
+  assert.equal(same.learned, false, 'wrapper and TextInput both hold nothing');
+  for (const [inner, why] of [
+    [{ value: 'Email' }, 'the TextInput holds text equal to the placeholder'],
+    [{}, 'the TextInput is uncontrolled'],
+  ] as const) {
+    const result = await placeholderHistory([wrapper(inner)], [email]);
+    assert.equal(result.learned, true, why);
+    assert.doesNotMatch(result.digest, /"empty"/u, why);
+  }
+  const filledHost = await placeholderHistory(
+    [
+      {
+        name: 'Field',
+        props: { testID: 'field', placeholder: 'Email', value: '', onChangeText() {} },
+        children: [
+          {
+            hostType: 'RCTSinglelineTextInputView',
+            props: { testID: 'field', placeholder: 'Email', value: 'Email', onChangeText() {} },
+          },
+        ],
+      },
+    ],
+    [email],
+  );
+  assert.equal(filledHost.learned, true, 'a wrapper merged with a filled input proves nothing');
+  assert.doesNotMatch(filledHost.digest, /"empty"/u);
+  const filledWrapper = await placeholderHistory(
+    [
+      {
+        name: 'Field',
+        props: { testID: 'field', placeholder: 'Email', value: 'Email', onChangeText() {} },
+        children: [rnInput({ testID: 'field', value: '' })],
+      },
+    ],
+    [email],
+  );
+  assert.equal(filledWrapper.learned, true, 'a value on any layer of the field withdraws the fact');
+  assert.doesNotMatch(filledWrapper.digest, /"empty"/u);
+});
+
+test('an emptiness fact joined only by a label does not prove the native field empty', async () => {
+  const result = await placeholderHistory(
+    [
+      {
+        name: 'TextInput',
+        props: { accessibilityLabel: 'Email', placeholder: 'Email', value: '', onChangeText() {} },
+        children: [{ hostType: 'RCTSinglelineTextInputView', props: { text: '', onChange() {} } }],
+      },
+      {
+        name: 'TextInput',
+        props: { placeholder: 'Email', value: 'Email', onChangeText() {} },
+        children: [
+          { hostType: 'RCTSinglelineTextInputView', props: { text: 'Email', onChange() {} } },
+        ],
+      },
+    ],
+    [{ label: 'Email', value: 'Email' }],
+  );
+  assert.match(result.digest, /"empty":true/u);
+  assert.equal(result.learned, true);
+});
+
+test('an emptiness fact needs the native input host bound to the same field and holding no text', async () => {
+  const email = { identifier: 'field', label: 'Email', value: 'Email' };
+  const chain = (host: Record<string, unknown>): FieldSpec => {
+    const own = { testID: 'field', placeholder: 'Email', value: '', onChangeText() {} };
+    return {
+      name: 'TextInput',
+      props: own,
+      children: [
+        {
+          name: 'InternalTextInput',
+          props: own,
+          children: [
+            {
+              hostType: 'RCTSinglelineTextInputView',
+              props: { placeholder: 'Email', onChange() {}, ...host },
+            },
+          ],
+        },
+      ],
+    };
+  };
+  const control = await placeholderHistory([chain({ testID: 'field', text: '' })], [email]);
+  assert.equal(control.learned, false, 'TextInput and its own host both hold nothing');
+  const foreign = await placeholderHistory([chain({ testID: 'other', text: '' })], [email]);
+  assert.equal(foreign.learned, true, 'the input host belongs to another field');
+  const hiddenHost = await placeholderHistory(
+    [chain({ testID: 'field', text: '', accessibilityElementsHidden: true })],
+    [email],
+  );
+  assert.match(hiddenHost.digest, /"empty":true/u, 'the visible TextInput still carries the fact');
+  assert.equal(hiddenHost.learned, true, 'a hidden input host cannot be the displayed field');
+  for (const [host, why] of [
+    [{ testID: 'field', text: 'Email' }, 'the input host holds text'],
+    [{ testID: 'field' }, 'the input host shows no controlled text'],
+  ] as const) {
+    const result = await placeholderHistory([chain(host)], [email]);
+    assert.equal(result.learned, true, why);
+    assert.doesNotMatch(result.digest, /"empty"/u, why);
+    assert.ok(!result.digest.includes('"text"'), 'host text is never sent');
+  }
+});
+
+test('native text other than the placeholder contradicts a React emptiness fact', async () => {
+  const result = await placeholderHistory(
+    [rnInput({ testID: 'pw', placeholder: 'Password', value: '', secureTextEntry: true })],
+    [{ identifier: 'pw', label: 'Password', value: '••••••', secure: true }],
+  );
+  assert.match(result.digest, /"empty":true/u);
+  assert.equal(result.learned, true);
+});
+
+// iOS reports a secure field's accessibilityLabel as its label, or an unlabelled one's placeholder, beside bullets for
+// typed text. Only the field's own TextInput and native input host, bound by one testID, show the label is authored.
+test('a secure label names the field only when its TextInput and input host author it and hold other text', async () => {
+  const pw = { identifier: 'pw', label: 'Password', value: '••••••••', secure: true };
+  const chain = (
+    own: Record<string, unknown>,
+    host: Record<string, unknown> = {},
+    wrapper?: Record<string, unknown>,
+    inner: Record<string, unknown> = {},
+  ): FieldSpec => {
+    const props = {
+      testID: 'pw',
+      accessibilityLabel: 'Password',
+      placeholder: 'Password',
+      secureTextEntry: true,
+      value: 'synthetic-secret-41',
+      onChangeText() {},
+      ...own,
+    };
+    const field: FieldSpec = {
+      name: 'TextInput',
+      props,
+      children: [
+        {
+          name: 'InternalTextInput',
+          props: { ...props, ...inner },
+          children: [
+            {
+              hostType: 'RCTSinglelineTextInputView',
+              props: {
+                testID: props.testID,
+                accessibilityLabel: props.accessibilityLabel,
+                placeholder: props.placeholder,
+                text: props.value,
+                onChange() {},
+                ...host,
+              },
+            },
+          ],
+        },
+      ],
+    };
+    return wrapper
+      ? { name: 'Field', props: { testID: 'pw', onChangeText() {}, ...wrapper }, children: [field] }
+      : field;
+  };
+  const named = await placeholderHistory([chain({})], [pw]);
+  assert.equal(named.learned, false, 'an authored label beside bullets names the field');
+  assert.match(named.digest, /"labelOwn":true/u);
+  assert.ok(!named.digest.includes('synthetic-secret-41'), 'the value is never sent');
+  assert.ok(!named.digest.includes('"text"'), 'host text is never sent');
+  assert.ok(
+    inputValues(named.shown).includes('Password') ||
+      named.shown.elements.some((element) => element.label === 'Password'),
+  );
+  const masked = new ObservedPrivacy();
+  masked.observe(named.shown);
+  assert.equal(masked.redact('Password'), '•••', 'the label is still masked like any read');
+  const boxed = await placeholderHistory(
+    [chain({})],
+    [{ ...pw, parentRect: { x: 10, y: 90, width: 320, height: 100 } }],
+  );
+  assert.equal(boxed.learned, false, 'a container within the screen contradicts nothing');
+  // The plain snapshot keeps an input with no visibility fact and its frame as reported, so the frame alone must show it.
+  const plain = await placeholderHistory([chain({})], [pw], true);
+  assert.equal(plain.learned, false, 'the plain snapshot names a field shown with its frame');
+  for (const [rect, why] of [
+    [{ x: 20, y: 120, width: 0, height: 0 }, 'a field with no area, in view by its origin alone'],
+    [{ x: 20, y: 120, width: 300, height: 0 }, 'a field with no height'],
+    [{ x: 20, y: 120, width: Number.NaN, height: 44 }, 'a field with no finite width'],
+  ] as const) {
+    const unshown = await placeholderHistory([chain({})], [{ ...pw, rect }], true);
+    assert.equal(unshown.learned, true, why);
+  }
+  // The same eligible field, read through every public tree, never carries the private fact or its value.
+  for (const opts of [
+    {},
+    { interactiveOnly: true },
+    { interactiveOnly: true, semanticEvidence: true, typographyEvidence: true },
+  ]) {
+    const reply: unknown = await named.api.getTree(opts);
+    const tree = typeof reply === 'string' ? reply : JSON.stringify(reply);
+    assert.match(tree, /"testID":"pw"/u, 'the field is in the public tree');
+    assert.doesNotMatch(tree, /labelOwn|"empty"|synthetic-secret-41/u);
+  }
+  for (const [fields, native, why] of [
+    [[chain({ value: 'Password' })], pw, 'a value equal to the label'],
+    [[chain({ value: ' Password ' })], pw, 'a value equal to the label once trimmed'],
+    [[chain({ accessibilityLabel: undefined })], pw, 'the label is only the placeholder'],
+    [[chain({ value: undefined })], pw, 'an uncontrolled field'],
+    [[chain({}, { accessibilityLabel: undefined })], pw, 'the input host carries no label'],
+    [[chain({}, { accessibilityLabel: 'Passcode' })], pw, 'the input host carries another label'],
+    [[chain({}, { text: 'Password' })], pw, 'the input host holds text equal to the label'],
+    [[chain({}, { text: undefined })], pw, 'the input host shows no controlled text'],
+    [[chain({}, { testID: 'other' })], pw, 'the input host belongs to another field'],
+    [
+      [chain({}, { accessibilityElementsHidden: true })],
+      pw,
+      'a hidden input host cannot be the displayed field',
+    ],
+    [[chain({}, {}, { accessibilityLabel: 'Secret' })], pw, 'a wrapper names it otherwise'],
+    [[chain({}, {}, { value: 'Password' })], pw, 'a wrapper holds a value equal to the label'],
+    [
+      [chain({}, {}, undefined, { accessibilityLabel: 'Secret' })],
+      pw,
+      'an inner layer names it otherwise',
+    ],
+    [[chain({})], { ...pw, label: 'Passcode' }, 'the native label is not the authored one'],
+    [
+      [chain({})],
+      { ...pw, rect: { x: 20, y: 1200, width: 300, height: 44 } },
+      'the native field lies outside the screen',
+    ],
+    [[chain({})], { ...pw, visibleToUser: false }, 'the native field is not visible to the user'],
+    [
+      [chain({})],
+      { ...pw, parentRect: { x: 0, y: -3000, width: 400, height: 500 } },
+      "the native field's frame is contradicted by its container",
+    ],
+    [
+      [chain({ testID: undefined }, { testID: undefined })],
+      { ...pw, identifier: undefined },
+      'a label join',
+    ],
+  ] as const) {
+    const result = await placeholderHistory(fields as unknown as FieldSpec[], [native]);
+    assert.equal(result.learned, true, why);
+    assert.ok(!result.digest.includes('synthetic-secret-41'), why);
+  }
+});
+
+test('public interactive trees never read a text input value accessor or send the emptiness fact', async () => {
+  const fixture = setup({}, 'RCTView');
+  const input = buildFiber(rnInput({ testID: 'field' }), fixture.fiber) as {
+    memoizedProps: Record<string, unknown>;
+  };
+  fixture.fiber.child = input;
+  let calls = 0;
+  Object.defineProperty(input.memoizedProps, 'value', {
+    enumerable: true,
+    get() {
+      calls++;
+      throw new Error('value-accessor-canary');
+    },
+  });
+  for (const opts of [
+    { interactiveOnly: true },
+    { interactiveOnly: true, semanticEvidence: true, typographyEvidence: true },
+  ]) {
+    const reply: unknown = await fixture.api.getTree(opts);
+    const tree = typeof reply === 'string' ? reply : JSON.stringify(reply);
+    assert.match(tree, /"testID":"field"/u, 'the field is in the tree');
+    assert.equal(calls, 0);
+    assert.doesNotMatch(tree, /value-accessor-canary|empty|labelOwn/u);
+  }
+});
