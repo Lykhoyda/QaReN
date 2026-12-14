@@ -949,7 +949,7 @@ fn the_install_identity_reread_decides_whether_the_result_describes_the_app() {
             assert_eq!(failure.code, FailureCode::CandidateUnavailable, "{case}");
             assert_eq!(
                 failure.detail.as_str(),
-                "the installed app on the iPhone could not be read after the walk"
+                "the installed app on the iPhone could not be read after the walk. Before this refusal the walk passed 2 steps, the last at line 2; the app may no longer be in the state the plan started from."
             );
         }
         let json = serde_json::to_value(&receipt).unwrap();
