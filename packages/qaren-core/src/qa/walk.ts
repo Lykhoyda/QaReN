@@ -615,6 +615,7 @@ function act(
             ? { method: fillMethodOf((error as HandlerError).meta) }
             : {}),
           ...entryMismatchFrom(error),
+          ...bindingLostFrom(error),
         };
       }
     },
@@ -646,6 +647,7 @@ function act(
           ? { method: fillMethodOf((error as HandlerError).meta) }
           : {}),
         ...entryMismatchFrom(error),
+        ...bindingLostFrom(error),
       };
     },
   );
@@ -759,6 +761,16 @@ function entryMismatchFrom(error: unknown): Pick<ActResult, 'entryMismatch'> {
   const entryMismatch =
     error instanceof HandlerError ? entryMismatchOf(error.meta?.entryMismatch) : undefined;
   return entryMismatch ? { entryMismatch } : {};
+}
+
+function bindingLostFrom(error: unknown): Pick<ActResult, 'bindingLost'> {
+  const lost = error instanceof HandlerError ? error.meta?.bindingLost : undefined;
+  return lost === 'moved' ||
+    lost === 'no-input-at-edge' ||
+    lost === 'bind-lost' ||
+    lost === 'dispatch-context'
+    ? { bindingLost: lost }
+    : {};
 }
 
 function fillMethodOf(meta: Record<string, unknown> | undefined): ActResult['method'] {

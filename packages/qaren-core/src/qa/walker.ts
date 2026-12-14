@@ -312,7 +312,9 @@ import {
   QaDispatchError,
   asUncertainReason,
   asPressRetryReason,
+  fillRetryRefused,
   pressDisposition,
+  type BindingLost,
   type PressRetryReason,
   uncertainReason,
   uncertainReasonOf,
@@ -381,6 +383,8 @@ export interface ActResult {
   kept?: { typed: number; observed: number[] };
   // A refused private fill's value-free difference from the requested text.
   entryMismatch?: EntryMismatch;
+  // A no-mutation Fill that lost the input it bound before typing, and how.
+  bindingLost?: BindingLost;
   // The system dialog button the runner proved it tapped, with its frame; value-free.
   dialog?: { label: string; rect: { x: number; y: number; width: number; height: number } };
   // Android exact tap on an editable field: whether its keyboard was shown within the tap's settle budget.
@@ -2138,20 +2142,30 @@ async function walkBlockScoped(
           const row = guardRow(item.line);
           row.pressOutcomeUnknown = (row.pressOutcomeUnknown ?? 0) + 1;
         }
-        // AI-871: an iOS runner that refuses the bound field at its input edge with nothing typed
-        // is the moved-field case the step's settled retry owns; thrown, it would fail the step at once.
-        if (
-          code === 'TARGET_MOVED_BEFORE_DISPATCH' &&
-          deps.platform === 'ios' &&
-          item.kind === 'fill' &&
-          kind === 'fill' &&
-          owner === 'step'
-        )
+        const stepFill =
+          deps.platform === 'ios' && item.kind === 'fill' && kind === 'fill' && owner === 'step';
+        const lostBeforeSend = context.bindingLostBeforeSend;
+        if (stepFill && lostBeforeSend && context.authorizations === 0)
           return {
             ok: false,
             proven: false,
             executed: false,
             mutation: 'none',
+            bindingLost: lostBeforeSend,
+            error:
+              lostBeforeSend === 'bind-lost'
+                ? 'TARGET_MOVED_BEFORE_DISPATCH: the bind snapshot no longer held the input the step bound'
+                : 'TARGET_MOVED_BEFORE_DISPATCH: the bound input could not be rebound in the current snapshot',
+          };
+        // An iOS runner that refused the bound field at its input edge with nothing typed lost the
+        // binding; the step's interim gate ends it as moved.
+        if (code === 'TARGET_MOVED_BEFORE_DISPATCH' && stepFill)
+          return {
+            ok: false,
+            proven: false,
+            executed: false,
+            mutation: 'none',
+            bindingLost: 'dispatch-context',
             error: `TARGET_MOVED_BEFORE_DISPATCH: the runner refused the bound field at its input edge${
               context.refusalDiagnostic?.nativeCode
                 ? ` (${context.refusalDiagnostic.nativeCode})`
@@ -3446,6 +3460,63 @@ async function walkBlockScoped(
     }
     assertActive();
     return shot;
+  };
+  // Interim rule: an iOS Fill whose bound input was lost before typing ends here, sent once.
+  const movedFillRefused = (
+    item: Item,
+    attempt: number,
+    act: ActResult,
+    screen: Screen,
+    target: Element | undefined,
+    ref: string | undefined,
+  ): WalkOutcome => {
+    const keyboard = keyboardState(screen);
+    const origin: BindingLost | 'unclassified' = act.bindingLost ?? 'unclassified';
+    try {
+      deps.note?.(
+        `fill-moved-refused ${JSON.stringify({ v: 1, line: item.line, origin, keyboard })}`,
+      );
+    } catch {
+      /* Diagnostics cannot change the refusal. */
+    }
+    const outcome = failed(
+      item,
+      attempt,
+      [
+        // The step's code is the reason's prefix; a handler-classified loss keeps its own refusal inside.
+        redact(
+          act.error?.startsWith('TARGET_MOVED_BEFORE_DISPATCH')
+            ? act.error
+            : `TARGET_MOVED_BEFORE_DISPATCH: the fill lost its bound input before typing${act.error ? ` (${act.error})` : ''}`,
+        ),
+        ...(target
+          ? [
+              '; the target (',
+              {
+                app: identityText(target),
+                ...(concealsScreen(screen) ? { withheld: MASK } : {}),
+              },
+              ')',
+            ]
+          : []),
+        `; nothing was typed${movedKeyboard({ keyboard })}; QaReN does not send a moved Fill again on iOS; let the form settle before this Fill, for example wait for the field first`,
+      ],
+      screen,
+      // No screenshot: privacy was judged on the screen before the send, and the field has since moved.
+      undefined,
+      ref,
+      false,
+      'TARGET_MOVED_BEFORE_DISPATCH',
+    );
+    return outcome.failure
+      ? {
+          ...outcome,
+          failure: {
+            ...outcome.failure,
+            suggestion: `Let the form settle before the Fill at line ${item.line}, for example add a Wait step for the field before it.`,
+          },
+        }
+      : outcome;
   };
   // One read-only iOS live hit read inside the observation's expiry; a late or failed read is 'unavailable'.
   const readHitWithReason = async (
@@ -8156,6 +8227,20 @@ async function walkBlockScoped(
                   false,
                   'TARGET_AMBIGUOUS',
                 );
+                break;
+              }
+              // Interim rule: refused before any clearance, fallback, retry or recovery can send it again.
+              if (
+                item.kind === 'fill' &&
+                fillRetryRefused({
+                  kind: item.kind,
+                  platform: deps.platform,
+                  mutation: act.mutation,
+                  bindingLost: act.bindingLost,
+                  code: act.ok ? undefined : /^([A-Z_]+):/.exec(act.error ?? '')?.[1],
+                })
+              ) {
+                outcome = movedFillRefused(item, attempt, act, before.screen, element, ref);
                 break;
               }
               if (

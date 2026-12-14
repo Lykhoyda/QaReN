@@ -732,7 +732,7 @@ for (const kind of ['press', 'fill'] as const) {
       r.reason,
       kind === 'press'
         ? /The original action was never sent/
-        : /TARGET_MOVED_BEFORE_DISPATCH.*did not settle/,
+        : /TARGET_MOVED_BEFORE_DISPATCH.*nothing was typed.*QaReN does not send a moved Fill again on iOS/,
     );
   });
 }

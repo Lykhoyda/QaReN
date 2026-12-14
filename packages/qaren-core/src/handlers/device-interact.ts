@@ -12,7 +12,7 @@ import {
 import { randomUUID } from 'node:crypto';
 import { measureDispatchPhase, measureTiming, type TimingContext } from '../qa/timing.js';
 import type { EntryMismatch } from '../qa/ledger.js';
-import { QaDispatchContext, QaDispatchError } from '../domain/qa-dispatch.js';
+import { QaDispatchContext, QaDispatchError, type BindingLost } from '../domain/qa-dispatch.js';
 import { currentAndroidFrontOperation } from '../domain/android-front-operation.js';
 import { execFile as execFileCb } from '../domain/cancellation.js';
 import { promisify } from 'node:util';
@@ -709,7 +709,7 @@ export interface ExactFillBinding {
 
 export type ExactBindOutcome =
   | { ok: true; binding: ExactFillBinding }
-  | { ok: false; detail: string; unobservable?: true; ambiguous?: true };
+  | { ok: false; detail: string; unobservable?: true; ambiguous?: true; lost?: true };
 
 function cleanNodeRef(node: SnapshotNode): string {
   return node.ref.startsWith('@') ? node.ref.slice(1) : node.ref;
@@ -817,7 +817,8 @@ export function bindExactFillTarget(
     if (matches.length !== 1) {
       return {
         ok: false,
-        ...(matches.length > 1 ? { ambiguous: true as const } : {}),
+        // The input the step bound by name is gone from this snapshot.
+        ...(matches.length > 1 ? { ambiguous: true as const } : { lost: true as const }),
         detail: `ref @${clean} identity ${matches.length > 1 ? 'matches multiple elements' : 'is absent'} in the current snapshot`,
       };
     }
@@ -1344,6 +1345,7 @@ interface FillFailureOpts {
   verification?: NativeVerification;
   hint?: string;
   entryMismatch?: EntryMismatch;
+  bindingLost?: BindingLost;
 }
 
 function fillFailure(
@@ -1362,6 +1364,7 @@ function fillFailure(
     mutation: opts.mutation,
     pathsTried: opts.pathsTried,
     ...(opts.entryMismatch ? { entryMismatch: opts.entryMismatch } : {}),
+    ...(opts.bindingLost ? { bindingLost: opts.bindingLost } : {}),
     ...(opts.verification
       ? {
           verification: {
@@ -1466,6 +1469,8 @@ async function exactFill(
     );
   }
   let bind = bindExactFillTarget(snap.nodes, args.ref, priorSignature);
+  // Set only when a complete pairing read proved the unnamed input is no longer the one bound.
+  let pairingLost = false;
   if (
     !bind.ok &&
     args.placeholderIdentity !== undefined &&
@@ -1481,6 +1486,7 @@ async function exactFill(
     const candidate = bindExactFillTarget(snap.nodes, args.ref, priorSignature, {
       placeholderCandidate: true,
     });
+    if (nativeAcquisition === 'complete' && !candidate.ok) pairingLost = true;
     if (nativeAcquisition === 'complete' && candidate.ok) {
       try {
         const react = await captureQaReact(client);
@@ -1497,11 +1503,12 @@ async function exactFill(
           undefined,
           nativeAcquisition,
         );
-        if (
-          screen.elements.find((element) => element.ref.replace(/^@/, '') === cleanRefForSignature)
-            ?.placeholder === args.placeholderIdentity
-        )
-          bind = candidate;
+        const placeholder = screen.elements.find(
+          (element) => element.ref.replace(/^@/, '') === cleanRefForSignature,
+        )?.placeholder;
+        if (placeholder === args.placeholderIdentity) bind = candidate;
+        // An unreadable or ambiguous React read names no placeholder and proves no loss.
+        else if (placeholder !== undefined) pairingLost = true;
       } catch {
         // A failed private read retains the value-free binding refusal.
       }
@@ -1514,7 +1521,9 @@ async function exactFill(
         'TARGET_AMBIGUOUS',
         { mutation: 'none', pathsTried },
       );
-    if (!bind.unobservable) args.qaContext?.invalidate();
+    const lost = bind.lost === true || pairingLost;
+    if (lost) args.qaContext?.loseBinding('bind-lost');
+    else if (!bind.unobservable) args.qaContext?.invalidate();
     const focusedHint =
       getActiveSession()?.platform !== 'android' &&
       (bind.detail.startsWith('wrapper "') ||
@@ -1524,7 +1533,11 @@ async function exactFill(
     return fillFailure(
       'NO_TEXT_INPUT_TARGET',
       `The fill could not bind an exact input: ${bind.detail}. No text was entered.${focusedHint}`,
-      { mutation: 'none', pathsTried },
+      {
+        mutation: 'none',
+        pathsTried,
+        ...(lost ? { bindingLost: 'bind-lost' as const } : {}),
+      },
     );
   }
   const binding = bind.binding;
@@ -1645,12 +1658,18 @@ async function exactFill(
     }
     if (mutation === 'none') {
       const code = extractErrorCode(primary);
-      // The walker's settled retry keys on this code; under NO_TEXT_INPUT_TARGET a moved field was re-sent once without waiting for it to hold still.
+      // Read from the raw native code: a focus, synthesis, alert or timeout refusal also maps to NO_TEXT_INPUT_TARGET below but lost nothing.
+      const bindingLost: BindingLost | undefined =
+        code === 'TARGET_MOVED_BEFORE_DISPATCH'
+          ? 'moved'
+          : code === 'NO_TEXT_INPUT_TARGET' || code === 'KEYBOARD_TARGET_STALE'
+            ? 'no-input-at-edge'
+            : undefined;
       if (code === 'TARGET_MOVED_BEFORE_DISPATCH') {
         return fillFailure(
           code,
           `The fill's native attempt was refused before mutation: ${extractErrorText(primary).replace(/^TARGET_MOVED_BEFORE_DISPATCH:\s*/, '')}`,
-          { mutation: 'none', pathsTried },
+          { mutation: 'none', pathsTried, bindingLost },
         );
       }
       return fillFailure(
@@ -1661,7 +1680,7 @@ async function exactFill(
           ? code
           : 'NO_TEXT_INPUT_TARGET',
         `The fill's native attempt was refused before mutation: ${extractErrorText(primary)}`,
-        { mutation: 'none', pathsTried },
+        { mutation: 'none', pathsTried, ...(bindingLost ? { bindingLost } : {}) },
       );
     }
     const verification = await finalVerification(

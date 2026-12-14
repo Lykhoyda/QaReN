@@ -35,7 +35,7 @@ import {
   performExactFill,
 } from '../../../dist/handlers/device-interact.js';
 import { clearRefMap, updateRefMapFromFlat } from '../../../dist/fast-runner-ref-map.js';
-import { okResult } from '../../../dist/utils.js';
+import { failResult, okResult } from '../../../dist/utils.js';
 import { createRowTimer } from '../../../dist/qa/row-timing.js';
 import { HandlerError, describeError, fillEvidence, unwrap } from '../../../dist/qa/adapt.js';
 import { classifyNativeVerification } from '../../../dist/handlers/fill-verify.js';
@@ -937,5 +937,38 @@ test('AI-796 A1 refuses terminally through the action adapter and never calls ru
     resetActiveSessionInMemoryForTest();
     _setAndroidRunnerStateForTest(null);
     setAndroidFetch(fetch);
+  }
+});
+
+// The walker's moved-Fill gate reads the handler's lost-binding class from either error branch.
+for (const origin of ['moved', 'no-input-at-edge', 'bind-lost'] as const) {
+  test(`act carries a refused Fill's lost binding (${origin}) from both error branches`, async () => {
+    const meta = { mutation: 'none', pathsTried: [], bindingLost: origin };
+    const refused = await fixture().act(
+      async () => failResult('no text was entered', 'NO_TEXT_INPUT_TARGET', meta),
+      false,
+    );
+    assert.equal(refused.ok, false);
+    assert.equal(refused.mutation, 'none');
+    assert.equal(refused.bindingLost, origin);
+    const thrown = await fixture().act(async () => {
+      throw new HandlerError('NO_TEXT_INPUT_TARGET', 'no text was entered', meta);
+    }, false);
+    assert.equal(thrown.mutation, 'none');
+    assert.equal(thrown.bindingLost, origin);
+  });
+}
+
+test('act carries no lost binding for a refusal that names none or an unknown one', async () => {
+  for (const meta of [{ mutation: 'none' }, { mutation: 'none', bindingLost: 'PRIVATE-label' }]) {
+    const refused = await fixture().act(
+      async () => failResult('no text was entered', 'NO_TEXT_INPUT_TARGET', meta),
+      false,
+    );
+    assert.equal(refused.bindingLost, undefined);
+    const thrown = await fixture().act(async () => {
+      throw new HandlerError('NO_TEXT_INPUT_TARGET', 'no text was entered', meta);
+    }, false);
+    assert.equal(thrown.bindingLost, undefined);
   }
 });

@@ -8,6 +8,26 @@ export type QaDispatchRefusal =
   | 'ACTION_OUTCOME_UNCERTAIN'
   | 'TARGET_MOVED_BEFORE_DISPATCH';
 
+// How a Fill lost the input it bound before typing; value-free.
+export type BindingLost = 'moved' | 'no-input-at-edge' | 'bind-lost' | 'dispatch-context';
+
+// Interim rule: an iOS Fill that typed nothing because its bound input was lost is never sent
+// again. The moved code alone also refuses, so a result whose classification was dropped fails closed.
+export function fillRetryRefused(attempt: {
+  kind: string;
+  platform: string | undefined;
+  mutation: 'none' | 'observed' | 'possible' | undefined;
+  bindingLost: BindingLost | undefined;
+  code: string | undefined;
+}): boolean {
+  return (
+    attempt.kind === 'fill' &&
+    attempt.platform === 'ios' &&
+    attempt.mutation === 'none' &&
+    (attempt.bindingLost !== undefined || attempt.code === 'TARGET_MOVED_BEFORE_DISPATCH')
+  );
+}
+
 export const NATIVE_CODES = [
   'ACTION_CONTEXT_CHANGED',
   'KEYBOARD_TARGET_STALE',
@@ -194,6 +214,7 @@ export class QaDispatchContext {
   private failure?: QaDispatchError;
   private sends = 0;
   private attested = false;
+  private lostBeforeSend: 'bind-lost' | 'no-input-at-edge' | undefined;
   private diagnostic?: QaDispatchDiagnostic;
   private admission?: ReturnType<AndroidFrontOperation['admit']>;
   private readonly handles: NonNullable<ReturnType<AndroidFrontOperation['beginSend']>>[] = [];
@@ -297,6 +318,16 @@ export class QaDispatchContext {
     this.settleSend(mutation);
     if (this.frontGate) this.frontGate.operation.markFrontStop(this.frontGate.generation);
     return this.invalidate(mutation === 'none');
+  }
+
+  // A Fill's bound input could not be proven again before any send; the step ends it as moved.
+  get bindingLostBeforeSend(): 'bind-lost' | 'no-input-at-edge' | undefined {
+    return this.sends === 0 ? this.lostBeforeSend : undefined;
+  }
+
+  loseBinding(origin: 'bind-lost' | 'no-input-at-edge'): never {
+    if (!this.failure && this.sends === 0) this.lostBeforeSend = origin;
+    return this.invalidate();
   }
 
   invalidate(attestedNoMutation = false): never {
