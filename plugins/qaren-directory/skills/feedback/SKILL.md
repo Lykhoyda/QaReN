@@ -1,11 +1,11 @@
 ---
 name: feedback
-description: Use when the user wants to report a QaReN bug or request a feature. Drafts a sanitized GitHub issue and files it only after the user confirms.
+description: Use when the user wants to report a QaReN bug or request a feature. Drafts a sanitized GitHub issue locally for the user to review and submit.
 ---
 
 # Report a QaReN issue
 
-Draft the issue locally, show it in full, and file it only after the user says yes.
+Draft the issue locally, show it in full, and let the user submit it manually on GitHub. This slim directory bundle never runs GitHub CLI commands or accesses GitHub credentials.
 
 ## 1. Gather the environment
 
@@ -22,14 +22,14 @@ If a command is missing or fails, record that instead of guessing a value.
 
 ## 2. Add the run, when the report is about one
 
-Take these fields from that run's receipt (the JSON `qaren check` or `qaren pr` printed):
+Take these fields from that run's receipt (the JSON `qaren check` printed):
 
 - `result`
 - `run_id`
 - `failure.code`
 - `failure.next_action`
 
-Include the report at the receipt's `artifacts.report` path when present. Its plan lines come from the walk's privacy-projected rows, not the raw plan file; a failure line can carry tool output, so read it before including it. If it shows a value the user typed, stop and report that as a privacy bug rather than filing the draft.
+Include the report at the receipt's `artifacts.report` path when present. Its plan lines come from the walk's privacy-projected rows, not the raw plan file; a failure line can carry tool output, so read it before including it. If it shows a value the user typed, stop and report that as a privacy bug rather than keeping the draft.
 
 Never read, quote or attach anything under the run's `logs/` folder.
 
@@ -51,16 +51,10 @@ for p in .qaren .qaren/feedback-draft.md; do if [ -L "$p" ]; then echo "$p: symb
 
 Write the body to the fixed file `.qaren/feedback-draft.md`, then show the title and the whole file to the user. The body holds a short summary, the steps to reproduce, the expected and actual behaviour, the environment from step 1 and the run fields from step 2.
 
-## 4. File it after an explicit yes
+## 4. Review and submit manually
 
-Only after the user confirms the exact draft:
+Link the user to `https://github.com/Lykhoyda/QaReN/issues/new` to open the issue with the reviewed title and body from `.qaren/feedback-draft.md`. If the user asks for changes, update `.qaren/feedback-draft.md` after confirming it is still a regular file and show it again.
 
-```sh
-gh issue create --repo Lykhoyda/QaReN --title "<title>" --body-file .qaren/feedback-draft.md
-```
+## 5. Clean up
 
-If the user asks for changes, update `.qaren/feedback-draft.md` after confirming it is still a regular file and show it again before filing. If the user declines, confirm `.qaren/feedback-draft.md` is a regular file, remove it (`rm -f .qaren/feedback-draft.md`) and stop.
-
-## 5. Report the issue URL
-
-Print the URL `gh` returns, confirm `.qaren/feedback-draft.md` is a regular file and remove it (`rm -f .qaren/feedback-draft.md`). If `gh` is unavailable or fails without a configured `github_token` plugin option, leave the draft shown in your reply and link the user to `https://github.com/Lykhoyda/QaReN/issues/new` to submit it manually.
+Once the user confirms they have submitted the draft or decided not to file it, confirm with the step 3 path check that `.qaren` is a directory and `.qaren/feedback-draft.md` is a regular file (never remove a symbolic link), then remove `.qaren/feedback-draft.md` (`rm -f .qaren/feedback-draft.md`).

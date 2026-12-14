@@ -25,7 +25,7 @@ The package cut, literal `qaren check`, Jev seam, Phase 4 blocks, and PR run/pub
   SessionStart-only `hooks/hooks.json`, and `skills/`. `setup` (`/qaren:setup`),
   `using-qaren`, `feedback` and `discover` are written for the 2.0 CLI. Its `package.json`
   is the version source for changesets and `qaren` is the only released package.
-- `plugins/qaren-directory/`: slim skills-only Claude Plugin Directory bundle (no hooks, no scripts, `userConfig` with `sensitive: true`, `.claude-plugin/icon.png`), kept in version sync with `packages/qaren-plugin/package.json` by `scripts/sync-versions.sh` and `scripts/sync-plugin-manifest.mjs`, and pinned by `scripts/test/directory-plugin.test.ts`.
+- `plugins/qaren-directory/`: slim skills-only Claude Plugin Directory bundle for literal-only local checks (no hooks, no scripts, no `userConfig`, `.claude-plugin/icon.png`), kept in version sync with `packages/qaren-plugin/package.json` by `scripts/sync-versions.sh` and `scripts/sync-plugin-manifest.mjs`, and pinned by `scripts/test/plugin-skills.test.ts` and `scripts/test/directory-plugin.test.ts`.
 - `packages/qaren-ios-runner/` (package `qaren-ios-runner`) and
   `packages/qaren-android-runner/` (package `qaren-android-runner`): native
   runner sources.
@@ -115,7 +115,7 @@ The package cut, literal `qaren check`, Jev seam, Phase 4 blocks, and PR run/pub
   (no generated host copy). Carry edits to `packages/qaren-plugin/skills/` into the
   hand-maintained skills-only copy in `plugins/qaren-directory/skills/`, preserving
   its directory-bundle rules (no hooks, no scripts, no `..` paths, symlink-checked
-  fixed write paths and `userConfig` with `sensitive: true`).
+  fixed write paths, literal-only local checks and no local credential reads).
 - Native runners: edit `packages/qaren-ios-runner/` or
   `packages/qaren-android-runner/`.
 - Docs site: edit `apps/docs-site/`, then `corepack yarn build:docs`.

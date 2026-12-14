@@ -1,6 +1,6 @@
 ---
 name: setup
-description: "Set up QaReN in this app: verify the qaren CLI on PATH, write .qaren/config.yaml, pick the simulator and run a first smoke check. Use for /qaren:setup, first use in an app, or when qaren is not found."
+description: "Set up QaReN in this app: verify the qaren CLI on PATH, write .qaren/config.yaml, pick the simulator and guide the first literal smoke check. Use for /qaren:setup, first use in an app, or when qaren is not found."
 ---
 
 # Set up QaReN
@@ -26,7 +26,15 @@ command -v qaren && qaren --version
 ```
 
 - If `qaren` is found and prints its version, use that binary for every later `qaren` command in this session.
-- If `qaren` is not found, stop and ask the user to install the `qaren` CLI first following the [QaReN installation guide](https://github.com/Lykhoyda/QaReN#set-up-qaren), then rerun `/qaren:setup`. Do not download or execute an installer script from the plugin.
+- If `qaren` is not found, stop and ask the user to install `qaren` in their own terminal from the matching `v<version>` release tag (matching `version` in `.claude-plugin/plugin.json`), then rerun `/qaren:setup`:
+
+  ```sh
+  git clone --depth 1 --branch v<version> https://github.com/Lykhoyda/QaReN.git
+  cd QaReN
+  bash packages/qaren-plugin/scripts/ensure-qaren.sh --install
+  ```
+
+  To build from source instead (requires Rust), they can run `bash scripts/install-qaren-from-source.sh` from that checkout. Do not download or execute an installer script from this plugin.
 
 Run `qaren doctor` before setup continues. Stop on a `FAIL` and give its fix.
 Present `ios-toolchain-match` warnings before building.
@@ -87,19 +95,25 @@ Read the app's launch path in source (its root navigator and any auth gate) and 
 ✓ "<text>"
 ```
 
-This literal-only plan needs no `typesafe_api_key`.
+This literal-only plan needs no API key.
 
 ## 6. Run
 
-The first run builds and installs the app; a cold iOS build needs about 10 GiB free on the home and app volumes (`check` refuses `DISK_BUDGET_EXCEEDED` with less) and can take longer than 10 minutes. Run the smoke check directly from the app root, appending any device flags from step 4:
+The first run builds and installs the app; a cold iOS build needs about 10 GiB free on the home and app volumes (`check` refuses `DISK_BUDGET_EXCEEDED` with less) and can take longer than Claude Code's 10-minute command limit. Because `qaren` ends a run as `RUN_CANCELLED` when its calling process exits, do not start the cold first build in a host tool command.
+
+Instead, ask the user up front to run this exact command from the app root in their own terminal (with any device flags from step 4 filled in):
 
 ```sh
 qaren check --plan-file .qaren/plans/smoke.md --json
 ```
 
-If a cold build exceeds the host command timeout, ask the user to run that exact command in their own terminal and follow progress with `qaren watch --latest`. You can inspect an active or finished run's receipt state with `qaren status <run-id> --json`.
+Tell the user they can follow live progress in another terminal with `qaren watch --latest`, and ask them to reply with the printed JSON receipt or `run_id`. Once they share the `run_id`, you can also read the run's state and next action with:
 
-Read the JSON receipt `qaren check` prints. Report the receipt's `result`, `run_id` and `next_action`. When `result` is not `pass`, quote `failure.code` and `failure.next_action` verbatim if present and stop. One managed native build runs per Mac at a time by default, so a check can wait for another run's build; private lock namespaces are independent, and `qaren cleanup` of a dead holder, run from that holder's home, affects only that holder's proven resources. When a `pass` receipt's `next_action` is a `qaren cleanup` command, teardown was incomplete: offer to run it. On `pass`, continue to step 7.
+```sh
+qaren status <run-id> --json
+```
+
+Report the receipt's `result`, `run_id` and `next_action`. When `result` is not `pass`, quote `failure.code` and `failure.next_action` verbatim if present and stop. One managed native build runs per Mac at a time by default, so a check can wait for another run's build; private lock namespaces are independent, and `qaren cleanup` of a dead holder, run from that holder's home, affects only that holder's proven resources. When a `pass` receipt's `next_action` is a `qaren cleanup` command, teardown was incomplete: offer to run it. On `pass`, continue to step 7.
 
 ## 7. Sign-in (optional)
 
@@ -116,9 +130,13 @@ If the launch path read in step 5 has no auth gate, continue to step 8. Otherwis
 ✓ "<signed-in text>"
 ```
 
-For input echoes and optional echo declarations, follow the [runtime-input hash protections](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#runtime-inputs). Ask the user to supply non-production test account values for `QAREN_INPUT_USERNAME` and `QAREN_INPUT_PASSWORD` in their own shell; never read local credential files, ask for, print or write any value in plans, messages or tool output. Ensure the check inherits that shell's inputs. Use the same app configuration and device flags as step 6; for a label-only app, follow the README's [runtime-input prerequisites](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#runtime-inputs).
+For input echoes and optional echo declarations, follow the [runtime-input hash protections](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#runtime-inputs). Ask the user to supply non-production test account values for `QAREN_INPUT_USERNAME` and `QAREN_INPUT_PASSWORD` in their own shell; never read local credential files, ask for, print or write any value in plans, messages or tool output. Ensure the check inherits that shell's inputs by asking the user to run this command from that same terminal (with step 4's device flags):
 
-Run `qaren check --plan-file .qaren/plans/sign-in.md --json` (with step 4's device flags). Read the receipt's `hints` and stderr: when `LOGIN_BLOCK_CANDIDATE` names a likely login block and prints `loginBlock` and `loginMarker`, ask the user to confirm that block signs in, then show those lines and paste them into `.qaren/config.yaml` only with the user's consent, as in step 3. When `LOGIN_MARKER_MISMATCH` appears, confirm with the user that the configured marker is visible only on the sign-in screen, or switch to the printed first selector. When `LOGIN_BLOCK_NO_INPUTS` appears, re-save the block as it says. When `LOGIN_BLOCK_RUN_ONLY` appears, the block exists only in that PR run's evidence: save it with `qaren check` in the main copy before configuring login. If `LOGIN_BLOCK_SIGNS_OUT` appears, split out the sign-out steps and re-save the sign-in block before configuring it. Follow `CORPUS_NOT_SHARED` when working in a linked worktree. If no block was saved, read `blocks_not_saved` and resolve its reason; do not invent a marker or login configuration.
+```sh
+qaren check --plan-file .qaren/plans/sign-in.md --json
+```
+
+For a label-only app, follow the README's [runtime-input prerequisites](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#runtime-inputs). Read the receipt's `hints` and stderr (or inspect via `qaren status <run-id> --json`): when `LOGIN_BLOCK_CANDIDATE` names a likely login block and prints `loginBlock` and `loginMarker`, ask the user to confirm that block signs in, then show those lines and paste them into `.qaren/config.yaml` only with the user's consent, as in step 3. When `LOGIN_MARKER_MISMATCH` appears, confirm with the user that the configured marker is visible only on the sign-in screen, or switch to the printed first selector. When `LOGIN_BLOCK_NO_INPUTS` appears, re-save the block as it says. When `LOGIN_BLOCK_RUN_ONLY` appears, the block exists only in that run's evidence: save it with `qaren check` in the main copy before configuring login. If `LOGIN_BLOCK_SIGNS_OUT` appears, split out the sign-out steps and re-save the sign-in block before configuring it. Follow `CORPUS_NOT_SHARED` when working in a linked worktree. If no block was saved, read `blocks_not_saved` and resolve its reason; do not invent a marker or login configuration.
 
 Confirm `qaren doctor` reports the saved login for the selected platform. Every later run needs the configured login block's `QAREN_INPUT_<NAME>` test values in the user's shell. The [worked example](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#reusable-sign-in-example) covers setup, replay and worktrees. Continue to step 8.
 

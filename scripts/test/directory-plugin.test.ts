@@ -23,91 +23,35 @@ function listAllFiles(dir: string): string[] {
   return files;
 }
 
-interface UserConfigField {
-  type?: string;
-  title?: string;
-  description?: string;
-  sensitive?: boolean;
-  required?: boolean;
-}
-
 interface DirectoryPluginManifest {
   name?: string;
-  version?: string;
   description?: string;
   license?: string;
   keywords?: string[];
-  skills?: string[];
   hooks?: unknown;
   mcpServers?: unknown;
-  userConfig?: Record<string, UserConfigField>;
+  userConfig?: unknown;
 }
 
-// Intent: plugins/qaren-directory is the slim skills-only Claude Plugin Directory
-// bundle for an unverified organization, so it must carry valid metadata, every
-// listed skill folder, sensitive userConfig entries, and zero hooks or MCP servers.
-test('directory plugin manifest declares synced version, all skills, sensitive userConfig, and no hooks or MCP servers', () => {
+// Intent: plugins/qaren-directory is a slim, skills-only literal-local Claude
+// Plugin Directory bundle for an unverified organization, so it declares no
+// hooks, MCP servers, inert userConfig options, or competing-tool keywords.
+// Skill-list completeness is owned by plugin-skills.test.ts and version sync
+// is owned by scripts/sync-versions.sh.
+test('directory plugin manifest declares literal-only metadata with no hooks, MCP servers, or inert userConfig', () => {
   const manifestPath = join(pluginRoot, '.claude-plugin', 'plugin.json');
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as DirectoryPluginManifest;
-  const sourcePkg = JSON.parse(
-    readFileSync(join(repoRoot, 'packages', 'qaren-plugin', 'package.json'), 'utf8'),
-  ) as { version: string };
 
   assert.equal(manifest.name, 'qaren');
-  assert.equal(manifest.version, sourcePkg.version);
   assert.equal(manifest.license, 'MIT');
   assert.equal(manifest.hooks, undefined);
   assert.equal(manifest.mcpServers, undefined);
+  assert.equal(manifest.userConfig, undefined);
 
   const keywords = manifest.keywords ?? [];
   assert.ok(keywords.length > 0, 'manifest must declare keywords');
   for (const keyword of keywords) {
     assert.doesNotMatch(keyword, /maestro/i, 'first-party framing forbids competing tool names');
-  }
-
-  const folders = readdirSync(join(pluginRoot, 'skills'), { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => entry.name)
-    .filter((name) => existsSync(join(pluginRoot, 'skills', name, 'SKILL.md')))
-    .sort();
-  assert.ok(folders.length > 0, 'directory plugin must ship at least one skill');
-
-  const listed = (manifest.skills ?? []).map((entry) => {
-    assert.match(
-      entry,
-      /^\.\/skills\/[a-z0-9-]+$/,
-      `skill path must stay under ./skills/: ${entry}`,
-    );
-    return entry.replace(/^\.\/skills\//, '');
-  });
-  assert.deepEqual([...listed].sort(), folders);
-
-  for (const folder of folders) {
-    const skill = readFileSync(join(pluginRoot, 'skills', folder, 'SKILL.md'), 'utf8');
-    const frontMatter = /^---\n([\s\S]*?)\n---\n/.exec(skill)?.[1] ?? '';
-    const field = (key: string): string =>
-      new RegExp(`^${key}:[ \\t]*(.*)$`, 'm')
-        .exec(frontMatter)?.[1]
-        ?.replace(/^"|"$/g, '')
-        .trim() ?? '';
-
-    assert.equal(field('name'), folder, `${folder}/SKILL.md front matter name`);
-    assert.notEqual(field('description'), '', `${folder}/SKILL.md front matter description`);
-  }
-
-  const userConfig = manifest.userConfig ?? {};
-  const configKeys = Object.keys(userConfig);
-  assert.ok(
-    configKeys.includes('typesafe_api_key'),
-    'typesafe_api_key userConfig must be declared',
-  );
-  for (const key of configKeys) {
-    const option = userConfig[key];
-    assert.equal(option.type, 'string', `userConfig.${key}.type`);
-    assert.equal(option.sensitive, true, `userConfig.${key}.sensitive`);
-    assert.equal(option.required, false, `userConfig.${key}.required`);
-    assert.ok((option.title ?? '').length > 0, `userConfig.${key}.title`);
-    assert.ok((option.description ?? '').length > 0, `userConfig.${key}.description`);
   }
 });
 
@@ -149,20 +93,27 @@ test('directory plugin ships skills and metadata only, with no hooks, scripts, p
 });
 
 // Intent: directory bundle content must stay inside ${CLAUDE_PLUGIN_ROOT}, write
-// only to fixed file names, and never instruct reading local machine credentials.
-test('directory plugin text files contain no parent-path traversal, dynamic redirects, or local credential reads', () => {
+// only to symlink-checked fixed file names, promise literal-only local checks
+// without reading local credentials, document a user-run CLI install route, and
+// ask users up front to run cold setup/tour checks in their own terminal.
+test('directory plugin text files enforce path, credential, literal-only, install-route, cold-run, and symlink-guard contracts', () => {
   const forbiddenPatterns: Array<{ label: string; pattern: RegExp }> = [
     { label: 'parent path traversal (..)', pattern: /\.\./ },
     { label: 'dynamic mktemp directory', pattern: /\bmktemp\b/ },
     { label: 'detached sh -c subshell', pattern: /\bnohup\b|\bsh -c\b/ },
-    { label: 'removed ensure-qaren script', pattern: /ensure-qaren\.sh/ },
     { label: 'removed hooks.json reference', pattern: /hooks\.json/ },
+    { label: 'plugin-root script invocation', pattern: /CLAUDE_PLUGIN_ROOT|<plugin root>/ },
     {
       label: 'local GitHub token env read',
       pattern: /\bGH_TOKEN\b|\bGITHUB_TOKEN\b|gh auth login/,
     },
     { label: 'local TYPESAFE_API_KEY env read', pattern: /\bTYPESAFE_API_KEY\b/ },
+    {
+      label: 'inert userConfig option reference',
+      pattern: /\btypesafe_api_key\b|\bgithub_token\b/,
+    },
     { label: 'local password manager prompt', pattern: /password manager/i },
+    { label: 'GitHub CLI command in skills-only bundle', pattern: /\bgh (pr|issue)\b/ },
   ];
 
   const textFiles = listAllFiles(pluginRoot).filter(
@@ -182,11 +133,24 @@ test('directory plugin text files contain no parent-path traversal, dynamic redi
   assert.ok(wordCount >= 40, `README.md must have at least 40 non-code words (got ${wordCount})`);
   assert.match(readme, /full GitHub marketplace plugin/i);
   assert.match(readme, /\/plugin install qaren --marketplace Lykhoyda\/QaReN/);
+  assert.match(readme, /git clone --depth 1 --branch v<version>/);
+
+  const setupSkill = readFileSync(join(pluginRoot, 'skills', 'setup', 'SKILL.md'), 'utf8');
+  assert.match(setupSkill, /git clone --depth 1 --branch v<version>/);
+  assert.match(setupSkill, /do not start the cold first build in a host tool command/i);
+  assert.match(setupSkill, /in their own terminal/i);
+
+  const discoverSkill = readFileSync(join(pluginRoot, 'skills', 'discover', 'SKILL.md'), 'utf8');
+  assert.match(discoverSkill, /ask the user up front to run this command/i);
+
+  const usingSkill = readFileSync(join(pluginRoot, 'skills', 'using-qaren', 'SKILL.md'), 'utf8');
+  assert.doesNotMatch(usingSkill, /\bqaren (pr|publish)\b/);
 
   const fixedWriteGuards: Array<{ skill: string; fixedPath: string }> = [
     { skill: 'using-qaren', fixedPath: '.qaren/draft-plan.md' },
     { skill: 'discover', fixedPath: '.qaren/discover-tour.md' },
     { skill: 'feedback', fixedPath: '.qaren/feedback-draft.md' },
+    { skill: 'setup', fixedPath: '.qaren/config.yaml' },
     { skill: 'setup', fixedPath: '.qaren/plans/smoke.md' },
     { skill: 'setup', fixedPath: '.qaren/plans/sign-in.md' },
   ];
