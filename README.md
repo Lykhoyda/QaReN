@@ -162,12 +162,13 @@ the details. If the installed plugin has no QaReN tarball yet, use the
 If you installed the skills-only Claude Plugin Directory bundle (which ships no installer script), install the matching `qaren` CLI release directly in your terminal. Replace `<version>` with the plugin version (for example `2.5.1`):
 
 ```sh
-git clone --depth 1 --branch v<version> https://github.com/Lykhoyda/QaReN.git
-cd QaReN
-bash packages/qaren-plugin/scripts/ensure-qaren.sh --install
+d=$(mktemp -d) &&
+  git clone --depth 1 --branch v<version> https://github.com/Lykhoyda/QaReN.git "$d/QaReN" &&
+  bash "$d/QaReN/packages/qaren-plugin/scripts/ensure-qaren.sh" --install &&
+  rm -rf "$d"
 ```
 
-The installer downloads the Apple silicon macOS release tarball from GitHub Releases, verifies its SHA-256 and byte length against the tag's `runner-manifest.json`, unpacks it under `~/.qaren/runtime/<version>/`, and links `qaren` onto `PATH`. Confirm with `qaren --version`, then delete the clone if you do not need it. See the [installation contract](packages/qaren-cli/README.md#plugin-runtime-installation) for PATH linking and existing-command protection.
+The installer downloads the Apple silicon macOS release tarball from GitHub Releases, verifies its SHA-256 and byte length against the tag's `runner-manifest.json`, unpacks it under `~/.qaren/runtime/<version>/`, links `qaren` onto `PATH`, and removes the temporary clone. Confirm with `qaren --version`. See the [installation contract](packages/qaren-cli/README.md#plugin-runtime-installation) for PATH linking and existing-command protection.
 
 ### Install from source
 

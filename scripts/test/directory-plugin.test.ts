@@ -147,7 +147,10 @@ test('directory plugin text files enforce path, credential, literal-only, instal
   const releaseInstallUrl = 'https://github.com/Lykhoyda/QaReN#install-the-cli-from-a-release-tag';
   const rootReadme = readFileSync(join(repoRoot, 'README.md'), 'utf8');
   assert.match(rootReadme, /^### Install the CLI from a release tag$/m);
-  assert.match(rootReadme, /git clone --depth 1 --branch v<version>/);
+  assert.match(
+    rootReadme,
+    /d=\$\(mktemp -d\) &&\s+git clone --depth 1 --branch v<version> https:\/\/github\.com\/Lykhoyda\/QaReN\.git "\$d\/QaReN" &&\s+bash "\$d\/QaReN\/packages\/qaren-plugin\/scripts\/ensure-qaren\.sh" --install &&\s+rm -rf "\$d"/,
+  );
 
   const readme = readFileSync(join(pluginRoot, 'README.md'), 'utf8');
   const readmeWithoutCodeBlocks = readme.replace(/```[\s\S]*?```/g, ' ');
@@ -323,6 +326,64 @@ test('using-qaren commit blob command verifies exact path at repo root and subfo
     assert.equal(
       runBlobCmd('.qaren/link.md', 'HEAD', subApp),
       '.qaren/link.md: symbolic link in that commit\n',
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Intent: the release-tag CLI install snippet in root README.md must clone into
+// a freshly created directory and halt on clone failure so an untrusted
+// pre-existing QaReN/ directory in the current working directory can never be
+// executed.
+test('root README release-tag CLI install snippet stops on clone failure and ignores a pre-existing QaReN directory', () => {
+  const rootReadme = readFileSync(join(repoRoot, 'README.md'), 'utf8');
+  const sectionMatch = /### Install the CLI from a release tag[\s\S]*?```sh\n([\s\S]*?)\n```/.exec(
+    rootReadme,
+  );
+  assert.ok(
+    sectionMatch,
+    'README.md must include a sh block under Install the CLI from a release tag',
+  );
+
+  const dir = mkdtempSync(join(tmpdir(), 'qaren-readme-install-'));
+  try {
+    const scratchTmp = join(dir, 'tmp');
+    const decoyScript = join(
+      dir,
+      'QaReN',
+      'packages',
+      'qaren-plugin',
+      'scripts',
+      'ensure-qaren.sh',
+    );
+    const marker = join(dir, 'decoy-ran');
+    mkdirSync(scratchTmp, { recursive: true });
+    mkdirSync(join(dir, 'QaReN', 'packages', 'qaren-plugin', 'scripts'), { recursive: true });
+    writeFileSync(decoyScript, `#!/usr/bin/env bash\ntouch "${marker}"\n`);
+
+    const missingRemote = `file://${join(dir, 'no-such-remote.git')}`;
+    const cmd = sectionMatch[1]
+      .replace('https://github.com/Lykhoyda/QaReN.git', missingRemote)
+      .replace('v<version>', 'v0.0.0');
+
+    assert.throws(
+      () =>
+        execFileSync('sh', ['-c', cmd], {
+          cwd: dir,
+          encoding: 'utf8',
+          env: { ...process.env, TMPDIR: scratchTmp },
+          stdio: ['ignore', 'pipe', 'pipe'],
+        }),
+      (err: unknown) => {
+        const res = err as { status?: number };
+        return typeof res.status === 'number' && res.status !== 0;
+      },
+    );
+    assert.equal(
+      existsSync(marker),
+      false,
+      'pre-existing QaReN/ ensure-qaren.sh must never run when git clone fails',
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });
