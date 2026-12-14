@@ -16,15 +16,7 @@ If you want the full GitHub marketplace plugin instead (which includes the Sessi
 
 ## Install the `qaren` CLI
 
-Because this directory bundle carries no installer script, install the `qaren` CLI yourself in a terminal before running `/qaren:setup`. Match `<version>` to the `version` field in `.claude-plugin/plugin.json`:
-
-```sh
-git clone --depth 1 --branch v<version> https://github.com/Lykhoyda/QaReN.git
-cd QaReN
-bash packages/qaren-plugin/scripts/ensure-qaren.sh --install
-```
-
-That release installer downloads the Apple silicon macOS tarball from GitHub Releases, verifies its SHA-256 and byte length against the tag's `runner-manifest.json`, and links `qaren` onto `PATH`. To build from source instead (requires Rust), run `bash scripts/install-qaren-from-source.sh` from that checkout. See the [QaReN setup guide](https://github.com/Lykhoyda/QaReN#set-up-qaren) for full host requirements.
+Because this directory bundle carries no installer script, install the matching `qaren` CLI release in your own terminal before running `/qaren:setup` by following [Install the CLI from a release tag](https://github.com/Lykhoyda/QaReN#install-the-cli-from-a-release-tag) (matching the `version` field in `.claude-plugin/plugin.json`). Confirm `qaren --version` succeeds, then run `/qaren:setup`. See the [QaReN setup guide](https://github.com/Lykhoyda/QaReN#set-up-qaren) for full host requirements.
 
 ## Included skills
 

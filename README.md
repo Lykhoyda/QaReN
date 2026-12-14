@@ -95,7 +95,7 @@ What the clip runs:
 
 ## Set up QaReN
 
-Choose one of three installation options. Guided setup prepares an iOS simulator on Apple silicon;
+Choose an installation option. Guided setup prepares an iOS simulator on Apple silicon;
 for Android emulators and USB phones, follow the [Android run contract](packages/qaren-cli/README.md#check-a-plan).
 
 ### Ask your agent to install (recommended)
@@ -156,6 +156,18 @@ verifying the tarball against the plugin's
 the first check. The [setup skill](packages/qaren-plugin/skills/setup/SKILL.md) owns
 the details. If the installed plugin has no QaReN tarball yet, use the
 [source installation](#install-from-source) below.
+
+### Install the CLI from a release tag
+
+If you installed the skills-only Claude Plugin Directory bundle (which ships no installer script), install the matching `qaren` CLI release directly in your terminal. Replace `<version>` with the plugin version (for example `2.5.1`):
+
+```sh
+git clone --depth 1 --branch v<version> https://github.com/Lykhoyda/QaReN.git
+cd QaReN
+bash packages/qaren-plugin/scripts/ensure-qaren.sh --install
+```
+
+The installer downloads the Apple silicon macOS release tarball from GitHub Releases, verifies its SHA-256 and byte length against the tag's `runner-manifest.json`, unpacks it under `~/.qaren/runtime/<version>/`, and links `qaren` onto `PATH`. Confirm with `qaren --version`, then delete the clone if you do not need it. See the [installation contract](packages/qaren-cli/README.md#plugin-runtime-installation) for PATH linking and existing-command protection.
 
 ### Install from source
 

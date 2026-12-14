@@ -102,6 +102,10 @@ test('directory plugin text files enforce path, credential, literal-only, instal
     { label: 'dynamic mktemp directory', pattern: /\bmktemp\b/ },
     { label: 'detached sh -c subshell', pattern: /\bnohup\b|\bsh -c\b/ },
     { label: 'removed hooks.json reference', pattern: /hooks\.json/ },
+    {
+      label: 'installer script name in bundle',
+      pattern: /ensure-qaren\.sh|install-qaren-from-source\.sh/,
+    },
     { label: 'plugin-root script invocation', pattern: /CLAUDE_PLUGIN_ROOT|<plugin root>/ },
     {
       label: 'local GitHub token env read',
@@ -127,20 +131,35 @@ test('directory plugin text files enforce path, credential, literal-only, instal
     }
   }
 
+  const releaseInstallUrl = 'https://github.com/Lykhoyda/QaReN#install-the-cli-from-a-release-tag';
+  const rootReadme = readFileSync(join(repoRoot, 'README.md'), 'utf8');
+  assert.match(rootReadme, /^### Install the CLI from a release tag$/m);
+  assert.match(rootReadme, /git clone --depth 1 --branch v<version>/);
+
   const readme = readFileSync(join(pluginRoot, 'README.md'), 'utf8');
   const readmeWithoutCodeBlocks = readme.replace(/```[\s\S]*?```/g, ' ');
   const wordCount = readmeWithoutCodeBlocks.trim().split(/\s+/).filter(Boolean).length;
   assert.ok(wordCount >= 40, `README.md must have at least 40 non-code words (got ${wordCount})`);
   assert.match(readme, /full GitHub marketplace plugin/i);
   assert.match(readme, /\/plugin install qaren --marketplace Lykhoyda\/QaReN/);
-  assert.match(readme, /git clone --depth 1 --branch v<version>/);
+  assert.ok(
+    readme.includes(releaseInstallUrl),
+    'bundle README must link to root release-tag CLI install section',
+  );
 
   const setupSkill = readFileSync(join(pluginRoot, 'skills', 'setup', 'SKILL.md'), 'utf8');
-  assert.match(setupSkill, /git clone --depth 1 --branch v<version>/);
+  assert.ok(
+    setupSkill.includes(releaseInstallUrl),
+    'setup skill must link to root release-tag CLI install section',
+  );
   assert.match(setupSkill, /do not start the cold first build in a host tool command/i);
   assert.match(setupSkill, /in their own terminal/i);
 
   const discoverSkill = readFileSync(join(pluginRoot, 'skills', 'discover', 'SKILL.md'), 'utf8');
+  assert.ok(
+    discoverSkill.includes(releaseInstallUrl),
+    'discover skill must link to root release-tag CLI install section',
+  );
   assert.match(discoverSkill, /ask the user up front to run this command/i);
 
   const usingSkill = readFileSync(join(pluginRoot, 'skills', 'using-qaren', 'SKILL.md'), 'utf8');

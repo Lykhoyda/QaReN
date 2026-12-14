@@ -26,15 +26,7 @@ command -v qaren && qaren --version
 ```
 
 - If `qaren` is found and prints its version, use that binary for every later `qaren` command in this session.
-- If `qaren` is not found, stop and ask the user to install `qaren` in their own terminal from the matching `v<version>` release tag (matching `version` in `.claude-plugin/plugin.json`), then rerun `/qaren:setup`:
-
-  ```sh
-  git clone --depth 1 --branch v<version> https://github.com/Lykhoyda/QaReN.git
-  cd QaReN
-  bash packages/qaren-plugin/scripts/ensure-qaren.sh --install
-  ```
-
-  To build from source instead (requires Rust), they can run `bash scripts/install-qaren-from-source.sh` from that checkout. Do not download or execute an installer script from this plugin.
+- If `qaren` is not found, stop and ask the user to install the matching `qaren` CLI release in their own terminal by following [Install the CLI from a release tag](https://github.com/Lykhoyda/QaReN#install-the-cli-from-a-release-tag) (matching `version` in `.claude-plugin/plugin.json`), confirm `qaren --version`, and then rerun `/qaren:setup`. Do not download or execute an installer script from this plugin.
 
 Run `qaren doctor` before setup continues. Stop on a `FAIL` and give its fix.
 Present `ios-toolchain-match` warnings before building.
