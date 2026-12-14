@@ -1333,6 +1333,10 @@ unchanged after the walk.
 
 The receipt and report name the phone by model and iOS version only. They
 leave out its UDID, name and network address, and the app's install location.
+They give the app's version and build, and `app.developer_install` as the
+phone reports it: `true` for a development, ad hoc or TestFlight install,
+`false` for an App Store install. It does not tell a TestFlight build from an
+ad hoc one, so read the build number to know which build was tested.
 No screenshots or recordings are taken on a physical iPhone.
 
 On a physical iPhone QaReN only reads the screen: a plan may hold quoted `✓`
