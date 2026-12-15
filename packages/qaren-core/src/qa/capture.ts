@@ -155,7 +155,7 @@ export function postAdmissionSnapshots<A>(
       activeLine = line;
     },
     dropped: () => dropped,
-    // QaReN restarted its own runner, before a step sent or at a read after it sent. The same app
+    // QaReN restarted its own runner before the step sent anything. The same app
     // process on both sides is proof and is not counted; a different one is the app's interruption;
     // without both reads the next snapshot decides.
     runnerRelaunched(fromPid: number | undefined, toPid: number | undefined, atMs = Date.now()) {

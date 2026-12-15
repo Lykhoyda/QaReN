@@ -20013,11 +20013,9 @@ mod uncertain_ladder {
         assert_recovery(&receipt, &recovery(Some(&run_id())));
     }
 
-    #[test]
-    fn u_an_unclean_unheld_run_reviews_then_owes_its_cleanup() {
-        let (repo, app) = app_repo();
+    fn with_unresolved_metro(repo: &Path, app: &Path, wire: &str, exit: i32) -> qaren::receipt::Receipt {
         let mut mock = MockRunner::new();
-        script_preflight(&mut mock, &repo);
+        script_preflight(&mut mock, repo);
         script_admission(&mut mock);
         common::script_ios_deps(&mut mock);
         script_admission(&mut mock);
@@ -20029,9 +20027,9 @@ mod uncertain_ladder {
         let stdout = format!(
             "{}\n{}\n",
             envelope(2, "admitted", "{}"),
-            envelope(3, "result", &result("dispatch-unconfirmed", None))
+            envelope(3, "result", wire)
         );
-        mock.expect_spawn_piped("walk.js", 9000, &stdout, Some(1));
+        mock.expect_spawn_piped("walk.js", 9000, &stdout, Some(exit));
         script_core_identity(&mut mock);
         script_drift_status(&mut mock);
         mock.expect_run("git", CmdOutput::success(&format!("{}\n", "b".repeat(40))));
@@ -20055,16 +20053,41 @@ mod uncertain_ladder {
         mock.expect_run("ps", CmdOutput::success(&format!("{LSTART}\n")));
         mock.expect_run("ps", CmdOutput::success("S\n"));
         script_host_probe(&mut mock, UDID, hosts_absent());
-        let mut req = request(&repo, &app, 30);
+        let mut req = request(repo, app, 30);
         req.fresh_install = true;
         req.hold = Some(false);
 
         let receipt = run(&mut mock, &req);
 
-        assert_eq!(receipt.result, ReceiptResult::Fail, "{:?}", receipt.failure);
         assert_eq!(mock.remaining(), 0, "{:?}", labels(&mock));
         assert!(receipt.held.is_none());
         assert!(receipt.cleanup["metro"].starts_with("unresolved"));
+        receipt
+    }
+
+    #[test]
+    fn sent_capture_refusal_keeps_review_before_owed_cleanup() {
+        let (repo, app) = app_repo();
+        let wire = serde_json::json!({
+            "verdict":"REFUSED", "code":"NATIVE_CAPTURE_UNAVAILABLE", "message":"Native capture is unavailable.",
+            "path":"walk", "blocks":[{"key":"native-capture","outcome":"fail","source":"discovered"}],
+            "steps":[{"block":"plan","origin":"plan","line":1,"attempt":1,"kind":"step","resolvedBy":"exact","t":40,"outcome":"fail","text":"Native capture is unavailable.","reason":"NATIVE_CAPTURE_UNAVAILABLE"}],
+            "jev":{"calls":0,"medianMs":0},"llmTurns":0,"escapes":0,"recoveries":0,
+            "refusedPlanLine":1,"refusedLineSent":true,"failure":{"step":1,"seen":"Native capture is unavailable."}
+        });
+        let receipt = with_unresolved_metro(&repo, &app, &wire.to_string(), 4);
+        assert_eq!(receipt.result, ReceiptResult::Refused);
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(failure.code, FailureCode::CoreRefused);
+        assert_eq!(receipt.next_action, failure.next_action.as_str());
+        assert_eq!(receipt.next_action, format!("{REVIEW}{}{STOP}", cleanup(false, "")));
+    }
+
+    #[test]
+    fn u_an_unclean_unheld_run_reviews_then_owes_its_cleanup() {
+        let (repo, app) = app_repo();
+        let receipt = with_unresolved_metro(&repo, &app, &result("dispatch-unconfirmed", None), 1);
+        assert_eq!(receipt.result, ReceiptResult::Fail, "{:?}", receipt.failure);
         let failure = receipt.failure.as_ref().unwrap();
         assert_eq!(
             failure.next_action.as_str(),

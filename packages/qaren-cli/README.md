@@ -2210,14 +2210,19 @@ when the target's selection cannot be verified.
 Its ordered
 recovery ladder skips held press as unsafe and app/Metro/runner restart, device
 restart, native rebuild, and cleanup/fresh prepare as unable to verify the
-selection contract. A capture fault instead makes those later recovery options
+selection contract. If a capture fault follows a proven send on the refused
+plan line, QaReN keeps the press evidence but offers no recovery ladder. Both
+`next_action` and `failure.next_action` say to review the evidence without
+repeating the action, address any owed cleanup and stop if the effect is unclear.
+Without that send evidence, a capture fault makes the later recovery options
 available, restricted to owned resources and explicit approval for state loss,
 with `reprepare_after_capture_recovery` as the next action. The walker has exited,
 so no receipt offers another read within that walk's observation window.
 No recovery action runs automatically. Deadline or cancellation returns
-`rerun_when_ready`. If teardown retains resources, the receipt's top-level
-`qaren cleanup <run> --json` action takes precedence: it releases owned resources
-without performing the ladder's cleanup-and-fresh-prepare rung.
+`rerun_when_ready`. If teardown retains resources, follow the receipt’s cleanup
+instructions. For a sent line with a lost read, review the evidence first.
+`qaren cleanup <run> --json` releases owned resources without performing the
+ladder's cleanup-and-fresh-prepare rung.
 Controls outside this heuristic keep the existing press contract;
 unselected controls outside it remain a verification gap.
 
@@ -4135,10 +4140,10 @@ a restart whose app process could not be read is counted as an interruption. A
 step that has sent anything is never sent again. If the screen read after a
 send fails, the walker does not request another runner restart. Ordinary read
 retries and native timeout handling still apply, including iOS relaunch during
-the read itself. A Tap that ends with `NATIVE_CAPTURE_UNAVAILABLE` after a
-proven send keeps its `CORE_REFUSED` result (exit 4). Inspect the effect in the
-available evidence without repeating the action. If the evidence cannot settle
-it, stop. Follow any recorded inspection hold or cleanup obligation.
+the read itself. An authored line (including Tap, Fill or Scroll) that ends
+with `NATIVE_CAPTURE_UNAVAILABLE` after a proven send keeps its `CORE_REFUSED`
+result (exit 4). Inspect the available evidence without repeating the action.
+If the evidence cannot settle the effect, stop. Follow any recorded inspection hold or cleanup obligation.
 Press-guard reads keep their refusal. Paths that return
 without the step catch—pre-dispatch refusals from an iOS live-hit probe that
 reported `unavailable`, a Wait poll cut off by its deadline after the first read,

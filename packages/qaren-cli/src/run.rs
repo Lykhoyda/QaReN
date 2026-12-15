@@ -2233,13 +2233,15 @@ fn run_inner(
                 }
             }
         }
+        let lost_sent_read = |code: FailureCode, progress: &core::WalkProgress| {
+            progress.refused_line_sent
+                && code == FailureCode::CoreRefused
+                && matches!(&outcome.verdict, Verdict::Refused { code, .. } if code == "NATIVE_CAPTURE_UNAVAILABLE")
+        };
         let project_refusal = |mut failure: Failure, line: Option<u64>| {
             failure.step = line;
             if let Some(progress) = outcome.ledger.walk_progress(line) {
-                if progress.refused_line_sent
-                    && failure.code == FailureCode::CoreRefused
-                    && matches!(&outcome.verdict, Verdict::Refused { code, .. } if code == "NATIVE_CAPTURE_UNAVAILABLE")
-                {
+                if lost_sent_read(failure.code, &progress) {
                     // A fresh run could repeat the sent action, even with a press recovery ladder.
                     failure.recovery = None;
                     failure.next_action = OutputText::from_output(&format!(
@@ -2555,12 +2557,9 @@ fn run_inner(
         for (name, rendered) in cleanup {
             receipt.cleanup.insert(name, rendered);
         }
-        if !all_clean
-            && receipt
-                .recovery
-                .as_ref()
-                .is_none_or(|r| r.key.as_deref() != Some("ios_runner_cleanup"))
-        {
+        let runner_cleanup = receipt.recovery.as_ref()
+            .filter(|r| r.key.as_deref() == Some("ios_runner_cleanup"));
+        if !all_clean && runner_cleanup.is_none() {
             let mut next = format!("qaren cleanup {run_id} --json");
             // A held run's failure already names the inspection steps and this cleanup command.
             if let Some(failure) = receipt.failure.as_mut().filter(|_| receipt.held.is_none()) {
@@ -2568,6 +2567,20 @@ fn run_inner(
                 failure.next_action = crate::redact::OutputText::from_output(&next);
             }
             receipt.next_action = next;
+        }
+        // Both normal teardown and iOS runner cleanup can replace the original inspection advice.
+        if let Some(failure) = receipt.failure.as_mut().filter(|f| {
+            (!all_clean || runner_cleanup.is_some())
+                && f.progress.as_ref().is_some_and(|p| lost_sent_read(f.code, p))
+        }) {
+            let step = match runner_cleanup {
+                Some(r) if r.next_rung.is_none() => r.runner_next_action(&run_id),
+                _ => cleanup_step(&run_id, &owed, runner_cleanup.map(|r| r.action)),
+            };
+            receipt.next_action = format!(
+                "{} {step} {}", crate::failure::UNCERTAIN_REVIEW, crate::failure::UNCERTAIN_STOP
+            );
+            failure.next_action = OutputText::from_output(&receipt.next_action);
         }
         settle_uncertain(&mut receipt, &owed);
         receipt

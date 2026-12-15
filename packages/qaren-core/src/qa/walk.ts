@@ -1267,7 +1267,7 @@ export async function openSession(
     log(`login block ${request.loginBlock} is missing or unreadable; a login wall fails the step`);
 
   const captureReact = createQaReactCapture(cdp);
-  // QaReN's own runner, asked when a step failed before it sent anything, or lost a read after it sent.
+  // Only a pre-send failure can start this recovery; a lost read cannot authorize replay.
   const runnerRecovery = createRunnerRecovery({
     // A rejected read is an unknown process: the host cannot read a phone's processes without simctl.
     appProcess: () =>
