@@ -25,10 +25,26 @@ pub enum RunError {
     Spawn(String),
     /// Killed at the deadline.
     TimedOut,
+    /// A stop signal or the caller's exit; the child's group was killed and reaped.
+    Cancelled(String),
 }
 
-/// Runs `program` with stdin closed, killing its whole process group at `deadline` (whole seconds,
-/// rounded up).
+static CALLER: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+
+/// Remembers the calling process, so a vanished caller reads as a stop like a signal does.
+pub fn watch_caller() {
+    let _ = CALLER.set(std::os::unix::process::parent_id());
+}
+
+/// Why `qaren update` must stop now: a caught stop signal or a caller that exited.
+pub fn stop_reason() -> Option<String> {
+    let now = std::os::unix::process::parent_id();
+    crate::cancel::reason(crate::cancel::caught(), *CALLER.get().unwrap_or(&now), now)
+}
+
+/// Runs `program` with stdin closed, killing its whole process group at `deadline` or on a stop.
+/// The deadline is held to the millisecond by the capture loop; the whole-second timeout under it
+/// only backs it up.
 pub fn run_bounded(
     program: &str,
     args: &[&str],
@@ -36,6 +52,8 @@ pub fn run_bounded(
     env: &[(&str, &str)],
     deadline: Duration,
 ) -> Result<Finished, RunError> {
+    let started = Instant::now();
+    let end = started + deadline;
     let seconds = deadline.as_millis().div_ceil(1000).max(1) as u64;
     let mut spec = CmdSpec::new("update", program, args, seconds);
     if let Some(cwd) = cwd {
@@ -44,8 +62,24 @@ pub fn run_bounded(
     for (key, value) in env {
         spec = spec.env(key, value);
     }
-    let output = crate::exec::run_captured(&spec, &Instant::now(), None, || None)
-        .map_err(|e| RunError::Spawn(e.to_string()))?;
+    let stop: std::cell::RefCell<Option<String>> = Default::default();
+    let past_deadline = std::cell::Cell::new(false);
+    let output = crate::exec::run_captured(&spec, &started, None, || {
+        if Instant::now() >= end {
+            past_deadline.set(true);
+            return Some("deadline".to_string());
+        }
+        let reason = stop_reason();
+        stop.borrow_mut().clone_from(&reason);
+        reason
+    });
+    if past_deadline.get() {
+        return Err(RunError::TimedOut);
+    }
+    if let Some(reason) = stop.into_inner() {
+        return Err(RunError::Cancelled(reason));
+    }
+    let output = output.map_err(|e| RunError::Spawn(e.to_string()))?;
     if output.timed_out {
         return Err(RunError::TimedOut);
     }
@@ -107,9 +141,31 @@ mod tests {
             run_bounded("sh", &["-c", &script], None, &[], Duration::from_secs(1)).unwrap_err(),
             RunError::TimedOut
         );
-        assert!(began.elapsed() < Duration::from_secs(4), "{:?}", began.elapsed());
-        let helper: i32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+        assert!(
+            began.elapsed() < Duration::from_secs(4),
+            "{:?}",
+            began.elapsed()
+        );
+        let helper: i32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
         assert!(!alive(helper), "the helper outlived the deadline");
+    }
+
+    #[test]
+    fn the_deadline_is_held_to_the_millisecond() {
+        let began = Instant::now();
+        assert_eq!(
+            run_bounded("sleep", &["5"], None, &[], Duration::from_millis(300)).unwrap_err(),
+            RunError::TimedOut
+        );
+        assert!(
+            began.elapsed() < Duration::from_millis(900),
+            "{:?}",
+            began.elapsed()
+        );
     }
 
     #[test]
@@ -125,7 +181,11 @@ mod tests {
         .unwrap();
         let helper: i32 = done.stdout.trim().parse().unwrap();
         unsafe { libc::kill(helper, libc::SIGKILL) };
-        assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
+        assert!(
+            began.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            began.elapsed()
+        );
     }
 
     #[test]

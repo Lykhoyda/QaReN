@@ -494,10 +494,19 @@ pub(crate) struct CommandLog {
 }
 
 impl CommandLog {
-    pub(crate) fn new(file: std::fs::File) -> io::Result<Self> {
+    /// Creates `path` for this log only: a new file this user alone can read, opened for append so
+    /// withholding, which truncates the file, leaves the marker at its start rather than after a
+    /// gap of zero bytes.
+    pub(crate) fn create(path: &Path) -> io::Result<Self> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let file = std::fs::OpenOptions::new()
+            .append(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)?;
         Ok(CommandLog {
             sink: Sink {
-                start: file.metadata()?.len(),
+                start: 0,
                 file,
                 withheld: false,
                 bundles: None,
@@ -662,5 +671,36 @@ fn drain(paired: bool, mut control: UnixStream, key: Option<String>) -> io::Resu
         } else {
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+}
+
+#[cfg(test)]
+mod command_log_tests {
+    use super::CommandLog;
+
+    // Review finding: a log withheld after earlier lines kept the marker behind a gap of zero
+    // bytes, because truncation does not move a non-append write offset.
+    #[test]
+    fn a_withheld_log_holds_only_the_marker() {
+        let dir = crate::test_tmp::TestDir::new("command-log-withheld");
+        let path = dir.join("build.log");
+        let mut log = CommandLog::create(&path).unwrap();
+        log.write(b"yarn install\nbuilding qaren-core\n").unwrap();
+        log.write(b"-----BEGIN PRIVATE KEY-----\nbody\n").unwrap();
+        log.finish().unwrap();
+        assert!(log.withheld());
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            format!("{}\n", crate::redact::PRIVATE_KEY_WITHHELD).into_bytes()
+        );
+    }
+
+    #[test]
+    fn a_log_never_reuses_an_existing_path() {
+        let dir = crate::test_tmp::TestDir::new("command-log-exists");
+        let path = dir.join("build.log");
+        std::fs::write(&path, "someone else's\n").unwrap();
+        assert!(CommandLog::create(&path).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "someone else's\n");
     }
 }

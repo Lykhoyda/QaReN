@@ -18,20 +18,37 @@ pub trait ReleasePort {
     fn latest(&self) -> Result<String, String>;
 }
 
-pub struct GithubReleases;
+pub struct GithubReleases {
+    /// The curl program; tests give a stand-in.
+    pub curl: String,
+}
+
+impl Default for GithubReleases {
+    fn default() -> Self {
+        GithubReleases {
+            curl: "curl".to_string(),
+        }
+    }
+}
 
 // The release page's redirect names the latest tag without the API's per-address rate limit.
 const LATEST_PAGE: &str = "https://github.com/Lykhoyda/QaReN/releases/latest";
 
-/// One curl request that ends by `end`: curl's own --max-time is the time left, and the process
-/// group is killed at that time rounded up to a whole second if curl ignores it.
-fn curl(extra: &[&str], url: &str, end: Instant) -> Result<super::process::Finished, String> {
+/// One curl request that ends by `end`: curl's own --max-time is the time left, cut down to a
+/// tenth of a second, and the process group is killed at `end` if curl ignores it.
+fn curl(
+    program: &str,
+    extra: &[&str],
+    url: &str,
+    end: Instant,
+) -> Result<super::process::Finished, String> {
     let left = end.saturating_duration_since(Instant::now());
     if left < LEAST_REQUEST {
         return Err("the 5 s release check ran out of time".to_string());
     }
-    let max_time = format!("{:.1}", left.as_secs_f64());
-    let connect = format!("{:.1}", left.as_secs_f64().min(3.0));
+    let tenths = |d: Duration| format!("{:.1}", (d.as_millis() / 100) as f64 / 10.0);
+    let max_time = tenths(left);
+    let connect = tenths(left.min(Duration::from_secs(3)));
     let mut args = vec![
         "--proto",
         "=https",
@@ -48,7 +65,7 @@ fn curl(extra: &[&str], url: &str, end: Instant) -> Result<super::process::Finis
     ];
     args.extend_from_slice(extra);
     args.push(url);
-    match run_bounded("curl", &args, None, &[], left) {
+    match run_bounded(program, &args, None, &[], left) {
         Ok(done) if done.success => Ok(done),
         Ok(done) => Err(match done.code {
             Some(6) | Some(7) => "GitHub could not be reached".to_string(),
@@ -58,13 +75,15 @@ fn curl(extra: &[&str], url: &str, end: Instant) -> Result<super::process::Finis
         }),
         Err(RunError::TimedOut) => Err("GitHub did not answer in time".to_string()),
         Err(RunError::Spawn(_)) => Err("curl is not available".to_string()),
+        Err(RunError::Cancelled(reason)) => Err(format!("stopped: {reason}")),
     }
 }
 
 impl GithubReleases {
     /// The tag the release page redirects to, as a release document without notes.
-    fn from_page(api_reason: &str, end: Instant) -> Result<String, String> {
+    fn from_page(&self, api_reason: &str, end: Instant) -> Result<String, String> {
         let done = curl(
+            &self.curl,
             &["-o", "/dev/null", "-w", "%{http_code} %{redirect_url}"],
             LATEST_PAGE,
             end,
@@ -84,6 +103,7 @@ impl ReleasePort for GithubReleases {
     fn latest(&self) -> Result<String, String> {
         let end = Instant::now() + RELEASE_READ_BUDGET;
         let done = curl(
+            &self.curl,
             &[
                 "-L",
                 "-H",
@@ -98,10 +118,10 @@ impl ReleasePort for GithubReleases {
         match status.trim() {
             "200" => Ok(body.to_string()),
             "403" | "429" => {
-                Self::from_page("GitHub's API rate limit for this network is used up", end)
+                self.from_page("GitHub's API rate limit for this network is used up", end)
             }
             "404" => Err("no published release was found".to_string()),
-            other => Self::from_page(&format!("GitHub's API answered {other}"), end),
+            other => self.from_page(&format!("GitHub's API answered {other}"), end),
         }
     }
 }
@@ -132,7 +152,6 @@ impl Version {
         if parts.next().is_some() {
             return None;
         }
-        // The whole prerelease is checked before any reading of it.
         if let Some(pre) = pre {
             let valid = !pre.is_empty()
                 && pre
@@ -147,7 +166,9 @@ impl Version {
             .and_then(|pre| pre.strip_prefix("dev."))
             .is_some_and(|commit| {
                 (7..=40).contains(&commit.len())
-                    && commit.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                    && commit
+                        .bytes()
+                        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
             });
         let pre = pre.filter(|_| !source_build).map(str::to_string);
         Some(Version { core: numbers, pre })
@@ -357,12 +378,65 @@ mod tests {
         );
     }
 
+    /// A curl stand-in: the API answers 403 at once, so the page fallback runs, and that request
+    /// ignores --max-time and sleeps; each call is counted in `calls`.
+    fn stand_in(root: &std::path::Path) -> GithubReleases {
+        use std::os::unix::fs::PermissionsExt;
+        let script = root.join("curl");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho call >> '{}'\ncase \"$*\" in *api.github.com*) printf '{{}}\\n403' ;; *) exec sleep 30 ;; esac\n",
+                root.join("calls").display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        GithubReleases {
+            curl: script.to_string_lossy().into_owned(),
+        }
+    }
+
     #[test]
     fn a_spent_budget_skips_the_request() {
+        let root = crate::test_tmp::TestDir::new("qaren-update-release-budget");
+        let port = stand_in(&root);
         let began = Instant::now();
-        let error = curl(&[], LATEST_URL, Instant::now() + Duration::from_millis(100)).unwrap_err();
+        let error = curl(
+            &port.curl,
+            &[],
+            LATEST_URL,
+            Instant::now() + Duration::from_millis(100),
+        )
+        .unwrap_err();
         assert_eq!(error, "the 5 s release check ran out of time");
         assert!(began.elapsed() < Duration::from_millis(100));
+        assert!(
+            !root.join("calls").exists(),
+            "curl ran with the budget spent"
+        );
+    }
+
+    #[test]
+    fn both_requests_end_within_the_five_second_total() {
+        let root = crate::test_tmp::TestDir::new("qaren-update-release-total");
+        let port = stand_in(&root);
+        let began = Instant::now();
+        let error = port.latest().unwrap_err();
+        let took = began.elapsed();
+        assert!(
+            took < RELEASE_READ_BUDGET + Duration::from_millis(300),
+            "{took:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("calls"))
+                .unwrap()
+                .lines()
+                .count(),
+            2,
+            "the page fallback did not run"
+        );
+        assert!(error.starts_with("GitHub's API rate limit"), "{error}");
     }
 
     #[test]

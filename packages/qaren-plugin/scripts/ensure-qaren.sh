@@ -114,15 +114,15 @@ installed_bin() {
 }
 
 # runtime_complete <dir> <version>: the tree holds what a qaren build ships besides its binary, a
-# VERSION naming this version and the screen child's entry, none of them links. Reuse needs it too,
-# so a runtime with a lost file is reinstalled even when its digest still matches.
+# VERSION naming this version and the screen child's entry, none of them links and both yours.
+# Reuse needs it too, so a runtime with a lost file is reinstalled even when its digest still matches.
 runtime_complete() {
   local dir="$1" version="$2" named
-  [ ! -L "$dir/VERSION" ] && [ -f "$dir/VERSION" ] || return 1
+  [ ! -L "$dir/VERSION" ] && [ -f "$dir/VERSION" ] && [ -O "$dir/VERSION" ] || return 1
   named=$(exec 9>&-; head -c 256 "$dir/VERSION")
   [ "$named" = "$version" ] || return 1
   [ ! -L "$dir/runtime" ] && [ ! -L "$dir/runtime/qa" ] && [ ! -L "$dir/runtime/qa/walk.js" ] \
-    && [ -f "$dir/runtime/qa/walk.js" ]
+    && [ -f "$dir/runtime/qa/walk.js" ] && [ -O "$dir/runtime/qa/walk.js" ]
 }
 
 # Staging names are .staging-<version>.<six mktemp characters>; matching exactly six keeps

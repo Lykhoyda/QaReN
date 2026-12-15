@@ -430,10 +430,10 @@ In a QaReN source checkout (a directory holding `scripts/install-qaren-from-sour
 | --- | --- |
 | preflight | Reads the checkout's version, commit, branch and upstream with read-only git (no index refresh, no on-demand object fetch). Refuses, changing nothing, when the working tree has local changes (with staged, modified and untracked counts), HEAD is detached or unreadable, or the branch tracks no upstream. |
 | pull | `git pull --ff-only`, stopped after 120 s with credential prompts off. Shows the commits before and after, the new version and up to five pulled subjects. A diverged branch, an unreachable remote or another git failure refuses with git's last lines and a next step. |
-| build | Runs `scripts/install-qaren-from-source.sh` in its own process group. Skipped when HEAD did not move and that commit's runtime is complete: a runtime root and version directory owned by you and not links, an owned executable `bin/qaren` in a real `bin` directory, a `.tarball-sha256` of exactly 64 hex characters, a matching `VERSION`, a regular `runtime/qa/walk.js` and no leftover `.staging-<version>.*` directory. `--force` rebuilds anyway. |
-| verify | The tarball's name, bytes, SHA-256 and archive entries, read from the installer's install report. After the installer exits 0, `qaren update` checks the build record and the same completeness rules before it reports any phase as passed; an incomplete runtime fails with `install-incomplete` and keeps the log. When the build is skipped, this phase checks the installed runtime instead. |
+| build | Runs `scripts/install-qaren-from-source.sh` in its own process group. Skipped when HEAD did not move and that commit's runtime is complete: a runtime root (which may be a link) that resolves to a directory you own in a parent you own, a version directory you own that is not a link, an owned executable `bin/qaren` in a real `bin` directory, a `.tarball-sha256` of exactly 64 hex characters, a matching `VERSION` and a regular `runtime/qa/walk.js`, both yours, and no leftover `.staging-<version>.*` directory. `--force` rebuilds anyway. |
+| verify | The tarball's name, bytes, SHA-256 and archive entries, read from the installer's install report. After the installer exits 0, `qaren update` checks the build record and the same completeness rules, and that the report's version, binary and SHA-256 and the path printed on stdout name this commit's runtime, before it reports any phase as passed; a disagreement fails with `install-incomplete` and keeps the log. When the installer reused an installed build, verify and install read `skipped`. When the build is skipped, this phase checks the installed runtime instead. |
 | install | The installed binary path. |
-| link | Whether the first `qaren` on PATH runs this build. `--link` passes `--link` to the installer, so `$HOME/.local/bin/qaren` points at this build; without it a release link is kept, as in [Plugin runtime installation](#plugin-runtime-installation). When the commit is already installed, `--link` links it without rebuilding, through the checkout's own `ensure-qaren.sh --install --link` on that build. A regular file at `$HOME/.local/bin/qaren` is never replaced. |
+| link | Whether the first `qaren` on PATH runs this build, read after the installer finishes; a link the installer wrote that PATH does not reach first is named beside it. `--link` passes `--link` to the installer, so `$HOME/.local/bin/qaren` points at this build; without it a release link is kept, as in [Plugin runtime installation](#plugin-runtime-installation). When the commit is already installed, `--link` links it without rebuilding, through the checkout's own `ensure-qaren.sh --install --link` on that build. Only an absent `$HOME/.local/bin/qaren` or a link into some install's `runtime/` is replaced, so `--link` is suggested only then; a regular file is never replaced. |
 
 The build's output goes to a log under `$QAREN_HOME/logs/update-<time>-<pid>.log` (mode 0600;
 `logs` is created 0700 and an existing one keeps its mode) under the project's subprocess log
@@ -442,7 +442,7 @@ once private key material appears, on the terminal too. It is deleted after a su
 and kept, with its last lines and path printed, when the build or the runtime check fails;
 a log that could not be written is reported as unavailable. `--verbose` also streams it on
 stderr and keeps it. A helper the installer leaves holding its output gets 2 s after the
-installer exits before its process group is stopped.
+installer exits before its process group is stopped. When the log cannot be written, the output is not shown either. SIGINT, SIGTERM, SIGHUP or the exit of the calling process stops the running git command, release read or installer with its whole process group, removes the install report and keeps the log, and `qaren update` exits 1 with error kind `cancelled`.
 
 stdout carries the result: `updated qaren <old> → <new>`, `rebuilt`, `installed` or
 `already current`, the build's short SHA-256, the elapsed time and the binary path.
@@ -452,7 +452,7 @@ document on stdout with `mode`, `outcome`, `before`, `after`, `upstream`, `chang
 and `elapsed_ms`.
 
 `--check` changes nothing. In a checkout it compares HEAD with the upstream branch through
-`git ls-remote`, without fetching, and says whether the commit's runtime is installed. A tip
+`git ls-remote`, without fetching, and says whether the commit's runtime is installed (`installed` in `--json`). A tip
 already fetched is compared both ways: `up-to-date`, `update-available` with the commits it
 would pull, `ahead` when the branch has commits its upstream lacks, or a `diverged` refusal. A
 tip not fetched here is reported as `update-available`; `qaren update` fetches it and pulls
@@ -460,7 +460,7 @@ only if it fast-forwards.
 
 Outside a checkout, `qaren update` compares its own version with the latest published
 release, read from GitHub's releases API (or, when that API's rate limit is used up, from the
-release page's redirect) over HTTPS within 5 s in total. It prints up to five release notes and
+release page's redirect) over HTTPS within 5 s in total. It prints up to five notes of the latest release, also when this binary is already current, and
 the commands that update the plugin in Claude Code, Codex and Cursor, a Claude Plugin Directory
 install and a source checkout. It installs nothing there and exits 2; with `--check` it exits 0,
 with outcome `unknown` when the latest release could not be read. `QAREN_OFFLINE=1` skips the
@@ -468,7 +468,7 @@ network read. With `--json`, a QaReN home that cannot be used is answered with o
 whose error kind is `home-unavailable`.
 
 Exit codes: 0 for a finished update or check, 1 when the build or install failed after work
-began (`build-failed`, `no-build-record`, `install-incomplete`), 2 for a refusal or usage error.
+began (`build-failed`, `no-build-record`, `install-incomplete`) or the update was stopped (`cancelled`), 2 for a refusal or usage error.
 
 ### Plugin runtime installation
 

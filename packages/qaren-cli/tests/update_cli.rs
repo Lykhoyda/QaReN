@@ -180,3 +180,60 @@ fn json_answers_with_one_document_when_the_home_cannot_be_used() {
     assert_eq!(value["error"]["kind"], "home-unavailable");
     assert!(!c.work.join("relative").exists());
 }
+
+// Review finding: a stop signal ended qaren update at once and left the installer's process
+// group running, with the install report behind it.
+#[test]
+fn sigint_stops_the_installer_group_and_answers_cancelled() {
+    let c = checkout();
+    let pid_file = c.user.join("helper.pid");
+    std::fs::write(
+        c.work.join("scripts/install-qaren-from-source.sh"),
+        format!(
+            "echo building >&2\nsleep 60 & echo $! > '{}'\nwait\n",
+            pid_file.display()
+        ),
+    )
+    .unwrap();
+    git(&c.work, &["commit", "-qam", "slow installer"]);
+    git(&c.work, &["push", "-q", "origin", "HEAD"]);
+    let child = Command::new(env!("CARGO_BIN_EXE_qaren"))
+        .args(["update", "--json"])
+        .current_dir(&c.work)
+        .env("QAREN_HOME", &c.home)
+        .env("HOME", &c.user)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("QAREN_INSTALL_REPORT")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let began = std::time::Instant::now();
+    while !pid_file.exists() || std::fs::read_to_string(&pid_file).unwrap().trim().is_empty() {
+        assert!(began.elapsed() < std::time::Duration::from_secs(30), "the installer never started");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
+    let stopped = std::time::Instant::now();
+    let done = child.wait_with_output().unwrap();
+    assert!(stopped.elapsed() < std::time::Duration::from_secs(5), "{:?}", stopped.elapsed());
+    assert_eq!(done.status.code(), Some(1), "{}", text(&done.stderr));
+    let value: serde_json::Value = serde_json::from_slice(&done.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", text(&done.stdout)));
+    assert_eq!(value["error"]["kind"], "cancelled");
+    assert!(value["error"]["detail"].as_str().unwrap().contains("SIGINT"), "{value}");
+    let helper = std::fs::read_to_string(&pid_file).unwrap();
+    let state = Command::new("ps")
+        .args(["-o", "stat=", "-p", helper.trim()])
+        .output()
+        .unwrap();
+    let state = text(&state.stdout).trim().to_string();
+    assert!(state.is_empty() || state.starts_with('Z'), "helper still {state}");
+    let left: Vec<String> = std::fs::read_dir(c.home.join("logs"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(left.iter().all(|n| !n.ends_with(".install-report.json")), "{left:?}");
+    assert!(left.iter().any(|n| n.ends_with(".log")), "the log was not kept: {left:?}");
+}

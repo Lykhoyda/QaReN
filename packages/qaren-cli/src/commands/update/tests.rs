@@ -159,9 +159,14 @@ printf '// walk\n' > "$rd/runtime/qa/walk.js"
 printf '%s\n' "$v" > "$rd/VERSION"
 printf '%s\n' {sha} > "$rd/.tarball-sha256"
 echo "qaren: installed $rd/bin/qaren" >&2
+status=kept
+if [ "${{1:-}}" = --link ]; then
+  ln -sfn "$rd/bin/qaren" "{link}"
+  status=linked
+fi
 if [ -n "${{QAREN_INSTALL_REPORT:-}}" ]; then
-  printf '{{"binary":"%s","bytes":6529429,"entries":148,"link_notice":null,"link_path":"%s","link_status":"linked","link_target":"%s","name":"qaren-%s-darwin-arm64.tar.gz","sha256":"{sha}","status":"installed","unpacked_bytes":19293798,"version":"%s"}}\n' \
-    "$rd/bin/qaren" "{link}" "$rd/bin/qaren" "$v" "$v" > "$QAREN_INSTALL_REPORT"
+  printf '{{"binary":"%s","bytes":6529429,"entries":148,"link_notice":null,"link_path":"%s","link_status":"%s","link_target":"%s","name":"qaren-%s-darwin-arm64.tar.gz","sha256":"{sha}","status":"installed","unpacked_bytes":19293798,"version":"%s"}}\n' \
+    "$rd/bin/qaren" "{link}" "$status" "$rd/bin/qaren" "$v" "$v" > "$QAREN_INSTALL_REPORT"
 fi
 echo "$rd/bin/qaren"
 "#,
@@ -172,21 +177,30 @@ echo "$rd/bin/qaren"
     );
     std::fs::write(dir.join("scripts/install-qaren-from-source.sh"), script).unwrap();
     // The plugin installer `--link` alone reaches: it records its arguments and the manifest it was
-    // handed, links, and reports like ensure-qaren.sh's write_report on its reuse path.
+    // handed, links the manifest's version's binary as ensure-qaren.sh does, and reports like its
+    // write_report on its reuse path.
     std::fs::create_dir_all(dir.join("packages/qaren-plugin/scripts")).unwrap();
     let plugin = format!(
         r#"set -eu
 printf '%s\n' "$@" > "{args}"
-cp "$(dirname "$0")/../runner-manifest.json" "{manifest}"
-ln -sfn "{runtime}/$1" "{link}" 2>/dev/null || true
-printf '{{"link_path":"%s","link_status":"linked","link_target":"%s","status":"already-installed"}}\n' "{link}" "{link}" > "$QAREN_INSTALL_REPORT"
+manifest="$(dirname "$0")/../runner-manifest.json"
+cp "$manifest" "{manifest}"
+v=$(sed -n 's/.*"version":"\([^"]*\)".*/\1/p' "$manifest")
+bin="{runtime}/$v/bin/qaren"
+[ -f "$bin" ]
+ln -sfn "$bin" "{link}"
+printf '{{"binary":"%s","link_path":"%s","link_status":"linked","link_target":"%s","status":"already-installed","version":"%s"}}\n' "$bin" "{link}" "$bin" "$v" > "$QAREN_INSTALL_REPORT"
 "#,
         args = f.home.join("plugin-args").display(),
         manifest = f.home.join("plugin-manifest.json").display(),
         runtime = f.home.join("runtime").display(),
         link = f.path_dir.join("qaren").display(),
     );
-    std::fs::write(dir.join("packages/qaren-plugin/scripts/ensure-qaren.sh"), plugin).unwrap();
+    std::fs::write(
+        dir.join("packages/qaren-plugin/scripts/ensure-qaren.sh"),
+        plugin,
+    )
+    .unwrap();
 }
 
 fn push_upstream_commit(f: &Fixture, version: &str, sha: &str, subject: &str) -> String {
@@ -273,7 +287,7 @@ fn a_pull_reports_the_version_and_commit_diff_and_the_verified_build() {
         Some(NEW)
     );
     let changes = report.changes.as_ref().unwrap();
-    assert_eq!(changes.commits, 1);
+    assert_eq!(changes.commits, Some(1));
     assert!(
         changes.subjects[0].ends_with(" feat: tap twice"),
         "{changes:?}"
@@ -292,7 +306,8 @@ fn a_pull_reports_the_version_and_commit_diff_and_the_verified_build() {
         stage(&report, "verify").details,
         ["bytes 6,529,429 · sha256 7f3a2c1e7f3a… · ustar 148 entries (18.4 MiB unpacked)"]
     );
-    assert_eq!(report.link.as_ref().unwrap().status, LinkStatus::Linked);
+    // Without --link the installer links nothing here, and no qaren is on PATH.
+    assert_eq!(report.link.as_ref().unwrap().status, LinkStatus::Absent);
     assert!(
         progress.contains(&format!("current  {old_version}  (develop @ {old_head})")),
         "{progress}"
@@ -402,12 +417,34 @@ fn check_reads_the_remote_without_changing_the_checkout() {
         },
     );
     assert_eq!(report.outcome, UpdateOutcome::UpToDate);
+    assert_eq!(report.installed, Some(true));
+    assert!(present::summary(&report).contains(&format!("qaren {version} is installed")));
+
+    std::fs::remove_dir_all(runtime::runtime_dir(&f.home, &version)).unwrap();
+    let (report, _) = f.run(
+        &work,
+        UpdateOptions {
+            check: true,
+            ..Default::default()
+        },
+    );
+    // Review finding: --check said "up to date" without saying this commit was not installed.
+    assert_eq!(report.installed, Some(false));
+    assert!(
+        present::summary(&report).contains("is not installed"),
+        "{}",
+        present::summary(&report)
+    );
+    install_runtime(&f, &version, OLD);
 
     push_upstream_commit(&f, "2.6.0", NEW, "fix: one");
     let refs = git(&work, &["for-each-ref"]);
     let objects = git(&work, &["count-objects", "-v"]);
     let index = std::fs::read(work.join(".git/index")).unwrap();
-    let index_time = std::fs::metadata(work.join(".git/index")).unwrap().modified().unwrap();
+    let index_time = std::fs::metadata(work.join(".git/index"))
+        .unwrap()
+        .modified()
+        .unwrap();
     // A tracked file whose stat no longer matches the index is what a status refresh rewrites.
     std::fs::File::options()
         .write(true)
@@ -434,7 +471,10 @@ fn check_reads_the_remote_without_changing_the_checkout() {
     assert_eq!(git(&work, &["count-objects", "-v"]), objects);
     assert_eq!(std::fs::read(work.join(".git/index")).unwrap(), index);
     assert_eq!(
-        std::fs::metadata(work.join(".git/index")).unwrap().modified().unwrap(),
+        std::fs::metadata(work.join(".git/index"))
+            .unwrap()
+            .modified()
+            .unwrap(),
         index_time
     );
     assert!(!f.installer_ran());
@@ -448,7 +488,7 @@ fn check_reads_the_remote_without_changing_the_checkout() {
             ..Default::default()
         },
     );
-    assert_eq!(report.changes.as_ref().unwrap().commits, 1);
+    assert_eq!(report.changes.as_ref().unwrap().commits, Some(1));
     assert!(
         present::summary(&report).starts_with("update available: 1 new commit on origin/develop")
     );
@@ -470,17 +510,28 @@ fn link_on_an_installed_commit_links_without_a_rebuild() {
     assert_eq!(report.outcome, UpdateOutcome::AlreadyCurrent, "{progress}");
     assert!(!f.installer_ran(), "--link rebuilt an installed commit");
     let args = std::fs::read_to_string(f.home.join("plugin-args")).unwrap();
-    assert!(args.starts_with("--install\n--link\n--from-file\n"), "{args}");
-    let manifest: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(f.home.join("plugin-manifest.json")).unwrap())
-            .unwrap();
+    assert!(
+        args.starts_with("--install\n--link\n--from-file\n"),
+        "{args}"
+    );
+    let manifest: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(f.home.join("plugin-manifest.json")).unwrap(),
+    )
+    .unwrap();
     assert_eq!(manifest["version"], version.as_str());
     assert_eq!(manifest["assets"]["qaren"]["darwin-arm64"]["sha256"], NEW);
     assert_eq!(
         manifest["assets"]["qaren"]["darwin-arm64"]["name"],
         format!("qaren-{version}-darwin-arm64.tar.gz").as_str()
     );
-    assert_eq!(report.link.as_ref().unwrap().status, LinkStatus::Linked);
+    let link = report.link.as_ref().unwrap();
+    assert_eq!(link.status, LinkStatus::Linked, "{progress}");
+    let written = f.path_dir.join("qaren");
+    assert_eq!(link.path.as_deref(), Some(written.as_path()));
+    assert_eq!(
+        std::fs::canonicalize(&written).unwrap(),
+        std::fs::canonicalize(runtime::binary(&f.home, &version)).unwrap()
+    );
     assert!(stage(&report, "link").ms.is_some());
     assert!(
         logs(&f).is_empty(),
@@ -508,6 +559,52 @@ fn link_on_a_new_build_is_passed_to_the_installer() {
     assert!(!f.home.join("plugin-args").exists());
     assert_eq!(report.link.as_ref().unwrap().status, LinkStatus::Linked);
     assert!(stage(&report, "link").ms.is_some());
+}
+
+// Review finding: a link the installer wrote was reported as current although PATH found
+// another qaren first.
+#[test]
+fn a_written_link_path_does_not_reach_first_is_named_beside_the_one_it_finds() {
+    let f = Fixture::new("link-shadowed");
+    let work = checkout(&f, "2.6.0", NEW);
+    let earlier = f.root.join("earlier-bin");
+    std::fs::create_dir_all(&earlier).unwrap();
+    let other = earlier.join("qaren");
+    std::fs::write(&other, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&other, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let env = Environment {
+        release: &Releases(Ok(release_json("v2.6.0"))),
+        current_version: "2.5.1",
+        current_binary: None,
+        offline: false,
+        path_env: Some(std::env::join_paths([earlier.clone(), f.path_dir.clone()]).unwrap()),
+        home_dir: Some(f.user_home.clone()),
+    };
+    let options = UpdateOptions {
+        link: true,
+        ..Default::default()
+    };
+    let report = update(&work, &f.home, options, &env, &mut Vec::new());
+    assert_eq!(
+        report.outcome,
+        UpdateOutcome::Installed,
+        "{:?}",
+        report.error
+    );
+    let link = report.link.as_ref().unwrap();
+    assert_eq!(link.status, LinkStatus::Kept);
+    assert_eq!(link.path.as_deref(), Some(other.as_path()));
+    assert_eq!(
+        link.written.as_deref(),
+        Some(f.path_dir.join("qaren").as_path())
+    );
+    assert!(
+        link.hint
+            .as_deref()
+            .is_some_and(|h| h.contains("before ~/.local/bin on PATH")),
+        "{:?}",
+        link.hint
+    );
 }
 
 #[test]
@@ -694,7 +791,7 @@ fn json_carries_the_same_facts_as_one_document() {
     assert_eq!(value["mode"], "source");
     assert_eq!(value["outcome"], "installed");
     assert_eq!(value["artifact"]["bytes"], 6529429);
-    assert_eq!(value["link"]["status"], "linked");
+    assert_eq!(value["link"]["status"], "absent");
     assert_eq!(value["stages"][0]["name"], "preflight");
     assert_eq!(value["stages"][0]["status"], "passed");
     assert!(value["elapsed_ms"].is_u64());
@@ -878,7 +975,10 @@ fn check_tells_a_branch_ahead_of_its_upstream_from_a_diverged_one() {
     let error = diverged.error.as_ref().unwrap();
     assert_eq!(error.kind, ErrorKind::Diverged, "{progress}");
     assert_eq!(diverged.exit_code(), 2);
-    assert!(error.next.contains("git rebase origin/develop"), "{error:?}");
+    assert!(
+        error.next.contains("git rebase origin/develop"),
+        "{error:?}"
+    );
     assert_eq!(head(&work), before);
 }
 
@@ -887,7 +987,10 @@ fn a_branch_name_longer_than_a_shown_line_is_still_read_whole() {
     let f = Fixture::new("long-branch");
     let work = checkout(&f, "2.6.0", NEW);
     let branch = format!("feature/{}", "x".repeat(MAX_LINE + 20));
-    git(&work, &["checkout", "-q", "-b", &branch, "--track", "origin/develop"]);
+    git(
+        &work,
+        &["checkout", "-q", "-b", &branch, "--track", "origin/develop"],
+    );
     let (report, progress) = f.run(
         &work,
         UpdateOptions {
@@ -973,14 +1076,25 @@ fn a_helper_left_holding_stderr_does_not_hold_the_update() {
     let began = std::time::Instant::now();
     let (report, progress) = f.run(&work, UpdateOptions::default());
     assert_eq!(report.outcome, UpdateOutcome::Installed, "{progress}");
-    assert!(began.elapsed() < std::time::Duration::from_secs(20), "{:?}", began.elapsed());
-    let helper: i32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+    assert!(
+        began.elapsed() < std::time::Duration::from_secs(20),
+        "{:?}",
+        began.elapsed()
+    );
+    let helper: i32 = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
     let state = std::process::Command::new("ps")
         .args(["-o", "stat=", "-p", &helper.to_string()])
         .output()
         .unwrap();
     let state = String::from_utf8_lossy(&state.stdout).trim().to_string();
-    assert!(state.is_empty() || state.starts_with('Z'), "helper still {state}");
+    assert!(
+        state.is_empty() || state.starts_with('Z'),
+        "helper still {state}"
+    );
 }
 
 #[test]
@@ -1017,4 +1131,132 @@ fn a_bad_qaren_home_still_answers_json_with_one_document() {
     let value: serde_json::Value = serde_json::from_str(&present::json(&report)).unwrap();
     assert_eq!(value["outcome"], "refused");
     assert_eq!(value["error"]["kind"], "home-unavailable");
+}
+
+fn edit_installer(work: &Path, edit: impl Fn(String) -> String, subject: &str) {
+    let script = work.join("scripts/install-qaren-from-source.sh");
+    let text = std::fs::read_to_string(&script).unwrap();
+    let edited = edit(text.clone());
+    assert_ne!(edited, text, "the edit changed nothing");
+    std::fs::write(&script, edited).unwrap();
+    git(work, &["commit", "-qam", subject]);
+    git(work, &["push", "-q", "origin", "HEAD"]);
+}
+
+// Review finding: the install report's version, binary and digest were trusted without being
+// compared with the runtime read from disk.
+#[test]
+fn an_install_report_naming_another_build_fails_the_install() {
+    let f = Fixture::new("report-disagrees");
+    let work = checkout(&f, "2.6.0", NEW);
+    edit_installer(
+        &work,
+        |t| {
+            t.replace(
+                "\"$v\" \"$v\" > \"$QAREN_INSTALL_REPORT\"",
+                "\"$v\" 9.9.9 > \"$QAREN_INSTALL_REPORT\"",
+            )
+        },
+        "installer reports another version",
+    );
+    let (report, progress) = f.run(&work, UpdateOptions::default());
+    let error = report.error.as_ref().unwrap();
+    assert_eq!(error.kind, ErrorKind::InstallIncomplete, "{progress}");
+    assert!(error.detail.contains("9.9.9"), "{error:?}");
+    assert!(error.log.as_ref().is_some_and(|l| l.is_file()));
+
+    let g = Fixture::new("report-other-binary");
+    let work = checkout(&g, "2.6.0", NEW);
+    edit_installer(
+        &work,
+        |t| t.replace("echo \"$rd/bin/qaren\"\n", "echo /usr/bin/true\n"),
+        "installer prints another binary",
+    );
+    let (report, progress) = g.run(&work, UpdateOptions::default());
+    let error = report.error.as_ref().unwrap();
+    assert_eq!(error.kind, ErrorKind::InstallIncomplete, "{progress}");
+    assert!(error.detail.contains("/usr/bin/true"), "{error:?}");
+}
+
+// Review finding: a reused runtime showed verify and install as passed with no time.
+#[test]
+fn a_build_the_installer_reused_shows_verify_and_install_as_skipped() {
+    let f = Fixture::new("reused");
+    let work = checkout(&f, "2.6.0", NEW);
+    edit_installer(
+        &work,
+        |t| {
+            t.replace(
+                "echo \"qaren: installing v$v (darwin-arm64) into $rd\" >&2\n",
+                "echo \"qaren: v$v is already installed and verified at $rd\" >&2\n",
+            )
+            .replace("echo \"qaren: verified bytes (6529429), sha256 (7f3a2c1e7f3a…), archive (148 entries, 18.4 MiB unpacked)\" >&2\n", "")
+            .replace("echo \"qaren: installed $rd/bin/qaren\" >&2\n", "")
+            .replace("\"status\":\"installed\"", "\"status\":\"already-installed\"")
+        },
+        "installer reuses the runtime",
+    );
+    let (report, progress) = f.run(&work, UpdateOptions::default());
+    assert!(report.error.is_none(), "{progress}");
+    assert_eq!(
+        stage(&report, "verify").status,
+        StageStatus::Skipped,
+        "{progress}"
+    );
+    assert_eq!(
+        stage(&report, "install").status,
+        StageStatus::Skipped,
+        "{progress}"
+    );
+    assert!(
+        stage(&report, "install").summary.starts_with("reused "),
+        "{progress}"
+    );
+}
+
+// Review finding: stdout was read only to 64 KiB, so an installer writing more blocked on a full
+// pipe and held the update.
+#[test]
+fn an_installer_flooding_stdout_neither_hangs_nor_passes_as_a_binary() {
+    let f = Fixture::new("stdout-flood");
+    let work = checkout(&f, "2.6.0", NEW);
+    edit_installer(
+        &work,
+        |t| {
+            t.replace(
+                "set -eu\n",
+                "set -eu\nhead -c 300000 /dev/zero | tr '\\0' x\necho\n",
+            )
+        },
+        "installer floods stdout",
+    );
+    let began = std::time::Instant::now();
+    let (report, progress) = f.run(&work, UpdateOptions::default());
+    assert!(
+        began.elapsed() < std::time::Duration::from_secs(20),
+        "{:?}",
+        began.elapsed()
+    );
+    assert_eq!(
+        report.error.as_ref().map(|e| e.kind),
+        Some(ErrorKind::InstallIncomplete),
+        "{progress}"
+    );
+}
+
+// Review finding: the logs directory was created with every missing ancestor, a home whose
+// parent did not exist included.
+#[test]
+fn a_home_whose_parent_is_missing_is_refused_without_creating_it() {
+    let mut f = Fixture::new("home-parent");
+    f.home = f.root.join("missing").join("home");
+    let work = checkout(&f, "2.6.0", NEW);
+    let (report, progress) = f.run(&work, UpdateOptions::default());
+    assert_eq!(
+        report.error.as_ref().map(|e| e.kind),
+        Some(ErrorKind::HomeUnavailable),
+        "{progress}"
+    );
+    assert!(!f.root.join("missing").exists());
+    assert!(!f.installer_ran());
 }

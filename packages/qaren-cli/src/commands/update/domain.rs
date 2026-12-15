@@ -96,7 +96,9 @@ pub struct Snapshot {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ChangeSummary {
-    pub commits: usize,
+    /// None when git could not count them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commits: Option<usize>,
     /// `<short sha> <subject>`, newest first, at most MAX_SUBJECTS.
     pub subjects: Vec<String>,
 }
@@ -136,6 +138,9 @@ pub struct LinkSummary {
     pub path: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    /// The link this run wrote, when it is not the qaren PATH finds first (`path`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub written: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
 }
@@ -173,14 +178,20 @@ pub enum ErrorKind {
     NoBuildRecord,
     InstallIncomplete,
     HomeUnavailable,
+    /// A stop signal or the caller's exit; the owned git or installer group was stopped.
+    Cancelled,
 }
 
 impl ErrorKind {
-    /// 1: the build or install failed. 2: refused before building, so nothing was installed,
-    /// though a refusal found after `git pull` (no version, an unreadable HEAD) follows the pull.
+    /// 1: the build or install failed, or a stop signal ended the update. 2: refused before
+    /// building, so nothing was installed, though a refusal found after `git pull` (no version, an
+    /// unreadable HEAD) follows the pull.
     pub fn exit_code(self) -> u8 {
         match self {
-            ErrorKind::BuildFailed | ErrorKind::NoBuildRecord | ErrorKind::InstallIncomplete => 1,
+            ErrorKind::BuildFailed
+            | ErrorKind::NoBuildRecord
+            | ErrorKind::InstallIncomplete
+            | ErrorKind::Cancelled => 1,
             _ => 2,
         }
     }
@@ -226,6 +237,9 @@ pub struct UpdateReport {
     /// `--check`: commits on the branch that its upstream lacks.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ahead: Option<usize>,
+    /// `--check` in a checkout: whether this commit's build is installed and complete.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installed: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub artifact: Option<ArtifactVerification>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -250,6 +264,7 @@ impl UpdateReport {
             upstream: None,
             changes: None,
             ahead: None,
+            installed: None,
             artifact: None,
             link: None,
             release: None,
@@ -301,6 +316,8 @@ mod tests {
         report.outcome = UpdateOutcome::Unknown;
         assert_eq!(report.exit_code(), 0);
         report.error = Some(UpdateError::new(ErrorKind::InstallIncomplete, "x", "y"));
+        assert_eq!(report.exit_code(), 1);
+        report.error = Some(UpdateError::new(ErrorKind::Cancelled, "x", "y"));
         assert_eq!(report.exit_code(), 1);
         report.error = Some(UpdateError::new(ErrorKind::BuildFailed, "x", "y"));
         assert_eq!(report.exit_code(), 1);

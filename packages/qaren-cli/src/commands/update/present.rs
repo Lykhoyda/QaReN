@@ -115,7 +115,11 @@ pub fn link_stage(link: &LinkSummary) -> (StageStatus, String, Vec<String>) {
         .map(|p| p.display().to_string())
         .unwrap_or_default();
     let target = link.target.clone().unwrap_or_default();
-    let hint: Vec<String> = link.hint.iter().cloned().collect();
+    let mut hint: Vec<String> = Vec::new();
+    if let Some(written) = &link.written {
+        hint.push(format!("linked {} at this build", written.display()));
+    }
+    hint.extend(link.hint.iter().cloned());
     match link.status {
         LinkStatus::Linked => (StageStatus::Passed, format!("{path} → {target}"), hint),
         LinkStatus::Current => (StageStatus::Passed, format!("{path} runs this build"), hint),
@@ -162,7 +166,7 @@ pub fn summary(report: &UpdateReport) -> String {
         }
         (UpdateMode::Source, UpdateOutcome::UpdateAvailable) => {
             let upstream = report.upstream.as_deref().unwrap_or("the upstream");
-            match report.changes.as_ref().map(|c| c.commits) {
+            match report.changes.as_ref().and_then(|c| c.commits) {
                 Some(n) if n > 0 => format!(
                     "update available: {n} new commit{} on {upstream}; run qaren update\n",
                     if n == 1 { "" } else { "s" }
@@ -170,28 +174,50 @@ pub fn summary(report: &UpdateReport) -> String {
                 _ => format!("update available: {upstream} has new commits; run qaren update\n"),
             }
         }
-        (UpdateMode::Source, UpdateOutcome::Ahead) => format!(
-            "nothing to pull: {} has {} commit{} that {} lacks; qaren {} is built from this checkout\n",
-            before.and_then(|b| b.branch.as_deref()).unwrap_or("this branch"),
-            report.ahead.unwrap_or(0),
-            if report.ahead == Some(1) { "" } else { "s" },
-            report.upstream.as_deref().unwrap_or("its upstream"),
-            before.map(|b| b.version.as_str()).unwrap_or("")
-        ),
+        (UpdateMode::Source, UpdateOutcome::Ahead) => {
+            let commits = match report.ahead {
+                Some(1) => "1 commit".to_string(),
+                Some(n) => format!("{n} commits"),
+                None => "commits".to_string(),
+            };
+            format!(
+                "nothing to pull: {} has {commits} that {} lacks; {}\n",
+                before
+                    .and_then(|b| b.branch.as_deref())
+                    .unwrap_or("this branch"),
+                report.upstream.as_deref().unwrap_or("its upstream"),
+                installed_state(report)
+            )
+        }
         (UpdateMode::Source, _) => format!(
-            "up to date: qaren {} matches {}\n",
-            before.map(|b| b.version.as_str()).unwrap_or(""),
-            report.upstream.as_deref().unwrap_or("its upstream")
+            "up to date with {}; {}\n",
+            report.upstream.as_deref().unwrap_or("its upstream"),
+            installed_state(report)
         ),
         (UpdateMode::Release, _) => report
             .release
             .as_ref()
-            .map(release_block)
+            .map(|r| release_block(r, report.outcome == UpdateOutcome::Guidance))
             .unwrap_or_default(),
     }
 }
 
-fn release_block(release: &ReleaseCheck) -> String {
+/// Where the checkout stands is not whether its build is installed; `--check` says both.
+fn installed_state(report: &UpdateReport) -> String {
+    let version = report
+        .before
+        .as_ref()
+        .map(|b| b.version.as_str())
+        .unwrap_or("");
+    match report.installed {
+        Some(true) => format!("qaren {version} is installed"),
+        Some(false) => format!("qaren {version} is not installed; run qaren update to build it"),
+        None => format!("this is qaren {version}"),
+    }
+}
+
+/// `steps`: a run without --check, which promised how to update whatever the comparison found.
+fn release_block(release: &ReleaseCheck, steps: bool) -> String {
     let mut out = String::new();
     let tag = release
         .latest
@@ -215,23 +241,31 @@ fn release_block(release: &ReleaseCheck) -> String {
             release.current
         )),
     }
-    if release.update_available {
-        if !release.notes.is_empty() {
+    if !release.notes.is_empty() || release.url.is_some() {
+        if release.update_available {
             out.push_str(&format!("\nwhat changed in {tag}:\n"));
-            for note in &release.notes {
-                out.push_str(&format!("  · {note}\n"));
-            }
+        } else {
+            out.push_str(&format!("\nin the latest release, {tag}:\n"));
+        }
+        for note in &release.notes {
+            out.push_str(&format!("  · {note}\n"));
         }
         if let Some(url) = &release.url {
             out.push_str(&format!("  · full notes: {url}\n"));
         }
     }
-    if release.update_available || release.latest.is_none() {
-        out.push_str("\nhow to update (the plugin's runner manifest verifies the download):\n");
+    if steps || release.update_available || release.latest.is_none() {
+        if release.latest.is_some() && !release.update_available {
+            out.push_str("\nhow to update when a newer release is out (the plugin's runner manifest verifies the download):\n");
+        } else {
+            out.push_str("\nhow to update (the plugin's runner manifest verifies the download):\n");
+        }
         out.push_str("  Claude Code plugin\n");
         out.push_str("    claude plugin marketplace update qaren\n    claude plugin update qaren@qaren, then restart Claude Code\n");
         out.push_str("  Codex plugin\n");
-        out.push_str("    codex plugin marketplace upgrade qaren\n    codex plugin add qaren@qaren\n");
+        out.push_str(
+            "    codex plugin marketplace upgrade qaren\n    codex plugin add qaren@qaren\n",
+        );
         out.push_str("  Cursor plugin\n");
         out.push_str("    cursor-agent plugin marketplace update https://github.com/Lykhoyda/QaReN\n    reinstall qaren from /plugin > Marketplace\n");
         out.push_str("  then, in any host, install the runtime the updated plugin names\n");

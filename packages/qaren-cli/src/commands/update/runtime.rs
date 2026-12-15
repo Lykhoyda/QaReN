@@ -23,10 +23,42 @@ pub fn build_record(home: &Path, version: &str) -> Option<String> {
 }
 
 fn record_in(dir: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(dir.join(RECORD)).ok()?;
+    let text = owned_head(&dir.join(RECORD), 66)?;
     let sha = text.strip_suffix('\n').unwrap_or(&text);
     (sha.len() == 64 && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
         .then(|| sha.to_string())
+}
+
+/// At most `max` bytes of `path`, only when it is a regular file this user owns and not a link.
+/// The file is opened without blocking, so a FIFO swapped in after the check cannot hold the read.
+fn owned_head(path: &Path, max: u64) -> Option<String> {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let uid = unsafe { libc::geteuid() };
+    let regular = |m: &std::fs::Metadata| m.file_type().is_file() && m.uid() == uid;
+    if !std::fs::symlink_metadata(path).is_ok_and(|m| regular(&m)) {
+        return None;
+    }
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(path)
+        .ok()?;
+    if !file.metadata().is_ok_and(|m| regular(&m)) {
+        return None;
+    }
+    let mut text = String::new();
+    file.take(max).read_to_string(&mut text).ok()?;
+    Some(text)
+}
+
+/// Whether this user may run `path`, as the installer's `[ -x ]` decides it (effective IDs).
+fn runnable(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    unsafe { libc::faccessat(libc::AT_FDCWD, c.as_ptr(), libc::X_OK, libc::AT_EACCESS) == 0 }
 }
 
 /// Why the installed `version` cannot be reused without rebuilding, or None only when every
@@ -34,7 +66,7 @@ fn record_in(dir: &Path) -> Option<String> {
 /// parent yours, no linked runtime, bin directory or binary, an executable bin/qaren you own, an
 /// exact build record) plus the runtime's VERSION and runtime/qa/walk.js, and no interrupted install.
 pub fn incomplete(home: &Path, version: &str) -> Option<String> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::os::unix::fs::MetadataExt;
     let uid = unsafe { libc::geteuid() };
     let owned = |m: &std::fs::Metadata| m.uid() == uid;
     let lstat = |p: &Path| std::fs::symlink_metadata(p).ok();
@@ -58,19 +90,18 @@ pub fn incomplete(home: &Path, version: &str) -> Option<String> {
         Some(m) if m.file_type().is_dir() && owned(&m) => {}
         Some(_) => return Some(format!("{} is not a directory you own", dir.display())),
     }
-    let file = |rel: &str| {
-        lstat(&dir.join(rel)).filter(|m| m.file_type().is_file() && owned(m))
-    };
+    let file = |rel: &str| lstat(&dir.join(rel)).filter(|m| m.file_type().is_file() && owned(m));
     let real_dir = |rel: &str| lstat(&dir.join(rel)).is_some_and(|m| m.file_type().is_dir());
-    let executable = file("bin/qaren").is_some_and(|m| m.permissions().mode() & 0o111 != 0);
+    let executable = file("bin/qaren").is_some() && runnable(&dir.join("bin/qaren"));
     if !real_dir("bin") || !executable {
         return Some("bin/qaren is missing or not an executable file you own".to_string());
     }
     if file(RECORD).is_none() || record_in(&dir).is_none() {
         return Some(format!("{RECORD} is missing or not a sha256"));
     }
-    let named = file("VERSION").and_then(|_| std::fs::read_to_string(dir.join("VERSION")).ok());
-    if named.as_deref().map(str::trim) != Some(version) {
+    // The installer compares `$(head -c 256 VERSION)`, which drops only trailing newlines.
+    let named = owned_head(&dir.join("VERSION"), 256);
+    if named.as_deref().map(|v| v.trim_end_matches('\n')) != Some(version) {
         return Some(format!("VERSION does not name {version}"));
     }
     if !real_dir("runtime") || !real_dir("runtime/qa") || file("runtime/qa/walk.js").is_none() {
@@ -100,7 +131,8 @@ pub fn incomplete(home: &Path, version: &str) -> Option<String> {
 }
 
 /// The first executable `qaren` on PATH, found the way `qaren doctor` finds it, compared with
-/// `binary`. Only reads. `--link` writes `$HOME/.local/bin/qaren`, which may not be the one found.
+/// `binary`. Only reads. `--link` writes `$HOME/.local/bin/qaren`, which may not be the one found,
+/// and replaces it only when it is absent or another install's link.
 pub fn observe_link(
     path_env: Option<&OsStr>,
     binary: &Path,
@@ -116,15 +148,26 @@ pub fn observe_link(
     let found = crate::commands::doctor::find_on_path(&dirs, "qaren")
         .into_iter()
         .next();
+    let installed = binary.is_file();
+    let run_it = if installed {
+        format!("run this build as {}", binary.display())
+    } else {
+        "run qaren update to build and install this commit".to_string()
+    };
+    let home_link = home_dir.map(|h| h.join(".local").join("bin").join("qaren"));
+    let linkable = installed && home_link.as_deref().is_some_and(link_replaceable);
     let Some(found) = found else {
+        let hint = if linkable {
+            format!("no qaren is on PATH; {run_it}, or `qaren update --link` and add ~/.local/bin to PATH")
+        } else {
+            format!("no qaren is on PATH; {run_it}")
+        };
         return LinkSummary {
             status: LinkStatus::Absent,
             path: None,
             target: None,
-            hint: Some(format!(
-                "no qaren is on PATH; run {}, or `qaren update --link` and add ~/.local/bin to PATH",
-                binary.display()
-            )),
+            written: None,
+            hint: Some(hint),
         };
     };
     let target = std::fs::read_link(&found)
@@ -139,34 +182,46 @@ pub fn observe_link(
             status: LinkStatus::Current,
             path: Some(found),
             target,
+            written: None,
             hint: None,
         };
     }
-    let home_link = home_dir.map(|h| h.join(".local").join("bin").join("qaren"));
-    // The installer replaces only a link; a regular file at ~/.local/bin/qaren is never touched.
-    let home_is_file = home_link
-        .as_deref()
-        .and_then(|link| std::fs::symlink_metadata(link).ok())
-        .is_some_and(|m| !m.file_type().is_symlink());
-    let run_it = format!("run this build as {}", binary.display());
     let hint = if home_link.as_deref() == Some(found.as_path()) {
-        if home_is_file {
-            format!("~/.local/bin/qaren is a file, not an install link, so it is never replaced; {run_it}, or replace that file yourself")
-        } else {
+        if linkable {
             "run `qaren update --link` to point it at this build".to_string()
+        } else if installed {
+            format!("~/.local/bin/qaren is not an install link, so it is never replaced; {run_it}, or replace it yourself")
+        } else {
+            run_it
         }
     } else if home_link_runs(home_dir, binary) {
         format!("it comes before ~/.local/bin on PATH; put ~/.local/bin first, or {run_it}")
-    } else if home_is_file {
-        run_it
-    } else {
+    } else if linkable {
         format!("{run_it}, or `qaren update --link` and put ~/.local/bin first on PATH")
+    } else {
+        run_it
     };
     LinkSummary {
         status: LinkStatus::Kept,
         path: Some(found),
         target,
+        written: None,
         hint: Some(hint),
+    }
+}
+
+/// Whether ensure-qaren.sh --link would write `link`: nothing is there, or it is a symbolic link
+/// into some install's runtime (`/*/runtime/*/bin/qaren`, the script's own test).
+pub fn link_replaceable(link: &Path) -> bool {
+    match std::fs::symlink_metadata(link) {
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        Ok(m) if !m.file_type().is_symlink() => false,
+        Ok(_) => std::fs::read_link(link).is_ok_and(|target| {
+            let t = target.to_string_lossy();
+            t.starts_with('/')
+                && t.ends_with("/bin/qaren")
+                && t[1..t.len() - "/bin/qaren".len()].contains("/runtime/")
+        }),
     }
 }
 
@@ -187,6 +242,7 @@ pub fn home_link_runs(home_dir: Option<&Path>, binary: &Path) -> bool {
 /// The installer's install report (ensure-qaren.sh write_report).
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct InstallReport {
+    pub version: Option<String>,
     pub artifact: Option<ArtifactVerification>,
     pub binary: Option<PathBuf>,
     pub link: Option<LinkSummary>,
@@ -218,9 +274,11 @@ pub fn read_install_report(text: &str) -> Option<InstallReport> {
         status,
         path: s("link_path").map(PathBuf::from),
         target: s("link_target"),
+        written: None,
         hint: s("link_notice"),
     });
     Some(InstallReport {
+        version: s("version"),
         artifact,
         binary: s("binary").map(PathBuf::from),
         link,
@@ -303,8 +361,7 @@ mod tests {
                 "walk-link",
                 |d| {
                     std::fs::rename(d.join("runtime"), d.join("real-runtime")).unwrap();
-                    std::os::unix::fs::symlink(d.join("real-runtime"), d.join("runtime"))
-                        .unwrap();
+                    std::os::unix::fs::symlink(d.join("real-runtime"), d.join("runtime")).unwrap();
                 },
                 "walk.js",
             ),
@@ -368,24 +425,26 @@ mod tests {
         std::fs::create_dir_all(decoys.join("a/qaren")).unwrap();
         std::fs::create_dir_all(decoys.join("b")).unwrap();
         std::fs::write(decoys.join("b/qaren"), "not a program").unwrap();
-        std::fs::set_permissions(decoys.join("b/qaren"), std::fs::Permissions::from_mode(0o644))
-            .unwrap();
+        std::fs::set_permissions(
+            decoys.join("b/qaren"),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
         // A relative entry that reaches an executable qaren from the test's own directory.
         std::fs::create_dir_all(decoys.join("rel")).unwrap();
         std::fs::write(decoys.join("rel/qaren"), "#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(decoys.join("rel/qaren"), std::fs::Permissions::from_mode(0o755))
-            .unwrap();
-        let up = std::env::current_dir().unwrap().components().count();
-        let relative = PathBuf::from("../".repeat(up))
-            .join(decoys.join("rel").strip_prefix("/").unwrap());
-        assert!(relative.join("qaren").is_file());
-        let path = std::env::join_paths([
-            relative,
-            decoys.join("a"),
-            decoys.join("b"),
-            bin.clone(),
-        ])
+        std::fs::set_permissions(
+            decoys.join("rel/qaren"),
+            std::fs::Permissions::from_mode(0o755),
+        )
         .unwrap();
+        let up = std::env::current_dir().unwrap().components().count();
+        let relative =
+            PathBuf::from("../".repeat(up)).join(decoys.join("rel").strip_prefix("/").unwrap());
+        assert!(relative.join("qaren").is_file());
+        let path =
+            std::env::join_paths([relative, decoys.join("a"), decoys.join("b"), bin.clone()])
+                .unwrap();
         let none = observe_link(Some(&path), &binary(&root, v), Some(&root));
         assert_eq!(none.status, LinkStatus::Absent);
         std::os::unix::fs::symlink(binary(&root, "2.6.0"), bin.join("qaren")).unwrap();
@@ -417,7 +476,10 @@ mod tests {
         let kept = observe_link(Some(&path), &binary(&root, v), Some(&root));
         assert_eq!(kept.status, LinkStatus::Kept);
         let hint = kept.hint.unwrap();
-        assert!(hint.contains("never replaced") && !hint.contains("--link"), "{hint}");
+        assert!(
+            hint.contains("never replaced") && !hint.contains("--link"),
+            "{hint}"
+        );
     }
 
     #[test]
