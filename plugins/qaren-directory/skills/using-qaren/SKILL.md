@@ -130,13 +130,54 @@ for p in .qaren .qaren/draft-plan.md; do if [ -L "$p" ]; then echo "$p: symbolic
 
 Draft missing journeys in the fixed file `.qaren/draft-plan.md` (outside `.qaren/plans/`). If `.qaren/draft-plan.md` already exists as a `regular file` before this session created it, ask the user for approval before overwriting it. Track when this session writes `.qaren/draft-plan.md`, and remove it after the run only if this session wrote it and the check above confirms it is still a regular file; leave any pre-existing file this session did not write untouched. Reuse the source and applicable steps from the recipe. Join blocks only when the previous block's actual end screen satisfies the next block's start condition. Otherwise run the journey separately with its normal user setup. If no recipe matches, draft all applicable journeys in `.qaren/draft-plan.md`. After the write check below, run `.qaren/draft-plan.md` and any selected recipe journeys it does not repeat. QaReN saves fully passing plans and maintains recipe status. Report the receipt's `recipe` outcome. Do not write, edit or mark files in `.qaren/plans/` yourself.
 
-**Before running any plan**, including an exact or saved-plan rerun, check which writes are authorized and whether the execution path can repeat them. The ordinary walker can dispatch a press twice after inconclusive readback. If only one deliberate mutation is authorized, exclude the Save press from automation before starting. Use one witnessed manual tap with authorized capture already active if counting. If that path is unavailable, leave the write unexecuted. Inspect the independent attempt witness before any recovery. Never make real production writes, repeat a mutation speculatively or clear data to retry.
+**Before writing or running any plan**, including an exact or saved-plan rerun, check which writes are authorized and whether the execution path can repeat them. The ordinary walker can dispatch a press twice after inconclusive readback. If only one deliberate mutation is authorized, exclude the Save press from automation before starting. Use one witnessed manual tap with authorized capture already active if counting. If that path is unavailable, leave the write unexecuted. Inspect the independent attempt witness before any recovery. Never make real production writes, repeat a mutation speculatively or clear data to retry.
+
+## Derive cases from the diff
+
+For general feature or change QA, build the case list from what the change does, not from memory, and return it in your reply before any run. Check the changed path names first with `git diff --merge-base --name-status '<base>' '<head>'` followed by the profile-excluding words under **Project profile**. Print no diff that would show an entry under `.qaren/actions/`, which can hold literal typed values: read the named source files outside `.qaren/` instead. Find every item of the four kinds below and give it every case its row lists. An item that gets fewer cases says why, for example that the request has no follow-up read.
+
+| Diff item | Class | Case |
+|---|---|---|
+| a request the diff adds or changes | `request-status` | it fails with a status the code branches on |
+| | `request-network` | it fails with a network error |
+| | `request-slow` | it answers only after the screen transition has finished |
+| | `write-and-read-fail` | the write and its follow-up read both fail |
+| | `leave-during` | the user leaves while it is pending, one case per exit (Back, close, tab switch), then where its late answer lands |
+| | `tap-again` | the same control is tapped again while it is pending |
+| | `tap-other` | another control is tapped while it is pending |
+| | `retry-after-failure` | the app's own retry after the failure, through to success |
+| | `reenter-after-failure` | after the failure the user leaves and comes back, or reaches the same result another way, and the old error is gone |
+| a shared state flag or ref the diff adds | `state-cross-path` | set it on one path and observe it on each other path that reads it, including pending, error and counter flags |
+| an eligibility or ranking rule the diff adds | `rule-combinations` | each data combination the rule filters, both sides of each condition |
+| | `rule-agreement` | every other rule in source that decides the same fact, one case per combination where the two could disagree |
+| a layout the diff changes | `layout-cell` | each supported phone width class, with a 420 pt wide phone among them, times the default, XXXL and AX-M text sizes, times each shipped locale |
+
+Read the supported devices and shipped locales from the app's source and configuration; never assume them. A follow-up read belongs in `write-and-read-fail` only when source shows the app starts it on the failure path too. Ask the user before changing a simulator's text size or language; until it is set, that cell waits as a missing prerequisite. A case that waits on a missing write authorization, input, retry policy or device setting is a prerequisite you name to the user, never a Not shown case. Then add the cases the diff does not name but the feature still needs, as **Write a plan** lists them.
+
+Rank cases by harm. **High**: saved data lost, duplicated or wrong; a user left with no way out; content or a retry message that vanishes; a wrong offer or eligibility. **Medium**: a stale or missing message, no feedback while a request is pending, a control or content hidden by layout. **Low**: cosmetic. Within a level, changed behavior comes first. State the budget in one line: `Budget: <N> device journeys (<source>). Derived <D>, selected <S>, Not shown <X>.` with S + X = D, where the source is the user's number, the profile's, or your own with its reason. Cut from the bottom; before any run, name every High case that does not fit and ask whether to raise the budget. List each case that will not run under **Not shown** with its class, harm, one reason from the table below and nothing else in that field, and what would show it. A unit test counts as cover only when you name its file, its test and the exact combination it asserts, and you read that assertion in source; a test name alone is never cover.
+
+## Not shown reasons
+
+These seven values are the whole list; write them exactly as shown.
+
+| Reason | Use when |
+|---|---|
+| `android-request-fault` | the case needs a failed or delayed request on Android, where request faults refuse |
+| `native-request` | the request does not go through the app's JavaScript `fetch` or `XMLHttpRequest`, such as an image load or a native SDK call |
+| `needs-fixture` | the case needs server data the test account cannot hold |
+| `needs-burst-tap` | a second tap must land before the screen settles, and no request can be delayed to hold that moment open |
+| `needs-deep-link` | the case can only start from an externally launched link |
+| `ranked-out` | reachable, but cut by the stated budget |
+| `outside-qaren` | nothing on screen shows it or no plan step reaches it, such as an analytics payload, a screen reader, speed, or a request fault on an installed build |
+
+Move only the cases that need the missing capability, and never a reachable case to save effort.
 
 ## Write a plan
 
 1. Read the feature's screens in source for `testID`s and visible labels.
 2. Write one `###` block per user journey under `## QA`: numbered user actions such as `Tap "…"`, `Double tap "…"` (iOS only; two taps about a third of a second apart, for a control that must act once on a repeated tap), `Fill "…" with "…"` (or `Fill "…" with input PASSWORD` for a named test input provided via `QAREN_INPUT_PASSWORD`; never put a real secret or credential in a plan), `Wait for "…" to appear`, `Sign "…"` on a signature pad (follow it with the step it unlocks, such as `Tap "Continue"`), scroll (`Scroll right until "…"` or `Swipe left until "…"` for a row or carousel that scrolls sideways) and back, with `✓ "…"` checks of what the user should then see (a literal `✓ "…"` matches the accessibility text the app exposes, not the drawn letters, so truncated or clipped text still passes; check truncation in the step screenshot) and `✓ "…" is not on screen` for what must be gone, after a line naming that screen; open a block that continues a journey with `starts on: <testID or text>`.
    To record a retry message or a save that lands late, put `Fail the next POST request to "/save" with status 503` (or `with a network error`, or `Delay the next request to "/save" by 4 seconds`) before the step that sends it; iOS development builds only, see the [request fault contract](https://github.com/Lykhoyda/QaReN/blob/main/packages/qaren-cli/README.md#fail-or-delay-an-app-request).
+   Before writing one, read how the app retries a failed request in source (a retry library's options, the query layer's retry setting, interceptors) for that method and failure kind, and fail one more request than it retries, so one retry means `the next 2`; a plan that fails only `the next` request can pass while testing nothing. Size the write and the read separately, and for `write-and-read-fail` arm both before the tap that sends the write, for example `Fail the next 2 POST requests to "/items" with a network error` and `Fail the next 2 GET requests to "/items" with a network error`. When source does not settle the count, or it needs more than 20, use `every` only in a journey that ends with the rule still armed; a journey that needs a later success waits on the policy. For `request-slow`, `leave-during`, `tap-again` and `tap-other`, put a `Delay` longer than the screen transition before the tap, then the Back, close, tab or second Tap while it is pending. A `Fail` line lifts no write rule: a retry through to success and a second tap on a write are writes.
    For input echoes and optional `Expect input NAME on screen` declarations, follow the [runtime-input hash protections](https://github.com/Lykhoyda/QaReN/blob/main/packages/qaren-cli/README.md#runtime-inputs).
    `Expect field "testID" on screen` [asserts a control is present](https://github.com/Lykhoyda/QaReN/blob/main/packages/qaren-cli/README.md#field-presence-assertion) without reading its value.
    In dev default and `video: strict`, runtime inputs default to SECRET. Explicit `(test-pii)` opts in to TEST-PII; `(non-secret)` is the older spelling of `(test-pii)` and also means TEST-PII. For secure-field promotion, readback, log redaction, media withholding and the limits on undeclared on-screen data, follow the [runtime-input tier contract](https://github.com/Lykhoyda/QaReN/blob/main/packages/qaren-cli/README.md#runtime-inputs) before annotating a Fill. Apply the [media policy](https://github.com/Lykhoyda/QaReN/blob/main/packages/qaren-cli/README.md#video-publication) in both modes.
@@ -191,6 +232,8 @@ For example, this screen-only journey starts at Home with a clean synthetic reco
 ```
 
 Keep manual OS steps and request notes outside executable Markdown. Report the receipt's result and run ID. For each manual item give the step, expected and observed facts, and run ID if available.
+
+When you report a feature round, give one row per case and the Not shown list after them. A request case counts as covered only when its own outcome was checked and each `Fail` or `Delay` line it planned shows the expected total in the receipt's `ledger.request_faults` for that plan line: exactly the count for `the next N`, at least one for `every`; otherwise give the planned and observed numbers and mark it not covered. Look at each step screenshot at an artifact path of a receipt your own `qaren check` returned in this session: text or a picture that is cut off, cropped, covered or overlapping is a layout finding, open until the user accepts it in their own words, whatever the `✓` checks said. Withheld screenshots leave that step not judged.
 
 ## Optional interruptions
 

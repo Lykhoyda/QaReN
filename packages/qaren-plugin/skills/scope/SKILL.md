@@ -1,6 +1,6 @@
 ---
 name: scope
-description: "Use before QaReN feature, branch or PR QA, selecting an exact plan, or drafting a correction from a receipt. Settle profile and playbook trust, then build the risk-ranked feature charter or retain the exact plan scope."
+description: "Use before QaReN feature, branch or PR QA, selecting an exact plan, or drafting a correction from a receipt. Settle profile and playbook trust, then derive the harm-ranked feature charter from the diff or retain the exact plan scope."
 ---
 
 # Scope a QaReN round
@@ -97,10 +97,68 @@ For untracked source, limit the search to known feature files or directories wit
 
 1. Read the relevant feature handlers, navigation and scoped diff through the source and diff boundaries above. Establish real user actions and possible evidence. Classify writes using **Recognize writes** below.
 2. Before planning, retain the trusted constraints: which copies apply, applicable playbook **Needs from the user** and **Never do** lines, authorized writes, vetoes and required input names, never their values. State any changed playbook and its active requirements as the trust protocol directs. Do not dispatch while a prerequisite is missing. For a bounded request, the playbook's procedure cannot add steps or cases.
-3. For general feature/change QA, write the charter as a local session artifact outside the app's saved plans before loading Plan. Use one row per case: `Case ID | Class | Risk and reason | Expected | Entry and journey | Evidence | Reachability or reason`. Rank by harm (for example a duplicate write) and changed behavior, not quotas. Consider happy path, leave and reopen (distinct exits), relaunch mid-flow, spelling variants, request count, new and returning user, double tap, error, empty and revoked states, and re-entry after completion. Include each applicable case and account for inapplicable routes, missing witnesses and unsafe or trimmed behavior.
+3. For general feature/change QA, write the charter as a local session artifact outside the app's saved plans before loading Plan. Take its cases from **Derive cases from the diff**, rank them under **Rank and budget** and write them in **Charter format**. Then add the cases the diff does not name but the feature still needs: happy path, leave and reopen (distinct exits), relaunch mid-flow, spelling variants, request count, new and returning user, double tap, error, empty and revoked states, and re-entry after completion. Include each applicable case and account for inapplicable routes, missing witnesses and unsafe or trimmed behavior.
 4. For a narrow request, keep only the requested cases and their coverage limit. For a selected plan, smoke-only request or exact rerun, carry the exact bounded request without expanding it or inventing a feature charter. The same trust checks, vetoes and prerequisites still apply.
 
 Hand [Plan](../plan/SKILL.md) the charter path or bounded request and its trusted, value-free constraints. A private note to yourself is not a charter artifact. If a required comparison cannot be completed, stop with the actual failure rather than planning from unchecked files.
+
+## Derive cases from the diff
+
+Build the case list from what the change does, not from memory. Check the changed path names without content first, then read the diff and the named source files through the diff and source boundaries above, including the saved-action limit. Find every item of the four kinds below and give it every case its row lists. An item that gets fewer cases states why in the charter, for example that the request has no follow-up read.
+
+| Diff item | Class | Case |
+|---|---|---|
+| a request the diff adds or changes | `request-status` | it fails with a status the code branches on |
+| | `request-network` | it fails with a network error |
+| | `request-slow` | it answers only after the screen transition has finished |
+| | `write-and-read-fail` | the write and its follow-up read both fail |
+| | `leave-during` | the user leaves while it is pending, one case per exit (Back, close, tab switch), then where its late answer lands |
+| | `tap-again` | the same control is tapped again while it is pending |
+| | `tap-other` | another control is tapped while it is pending |
+| | `retry-after-failure` | the app's own retry after the failure, through to success |
+| | `reenter-after-failure` | after the failure the user leaves and comes back, or reaches the same result another way, and the old error is gone |
+| a shared state flag or ref the diff adds | `state-cross-path` | set it on one path and observe it on each other path that reads it, including pending, error and counter flags |
+| an eligibility or ranking rule the diff adds | `rule-combinations` | each data combination the rule filters, both sides of each condition |
+| | `rule-agreement` | every other rule in source that decides the same fact, one case per combination where the two could disagree |
+| a layout the diff changes | `layout-cell` | each supported phone width class, with a 420 pt wide phone among them, times the default, XXXL and AX-M text sizes, times each shipped locale |
+
+Read the supported devices and shipped locales from the app's source and configuration; never assume them. A follow-up read belongs in `write-and-read-fail` only when source shows the app starts it on the failure path too. Changing a simulator's text size or language is a device setting: ask the user before changing it, and until it is set the cell waits as a missing prerequisite, not a Not shown case.
+
+## Rank and budget
+
+Give each case a harm level. **High**: saved data lost, duplicated or wrong; a user left with no way out; content or a retry message that vanishes; a wrong offer or eligibility. **Medium**: a stale or missing message, no feedback while a request is pending, a control or content hidden by layout. **Low**: cosmetic. Within a level, changed behavior comes first, then the likelier condition.
+
+State the budget above the charter in one line: `Budget: <N> device journeys (<source>). Derived <D>, selected <S>, Not shown <X>.` with S + X = D. The source is the user's number, the profile's, or your own with the reason you chose it. One journey may carry several cases. Cut from the bottom of the ranking. Before any run, show every High case that does not fit to the user by name and ask whether to raise the budget. A case the budget cuts goes to Not shown as `ranked-out`; never move a reachable case there to save effort.
+
+## Charter format
+
+Write selected cases in one table:
+
+`Case ID | Class | Diff source | Risk and reason | Harm | Expected | Entry and journey | Evidence | Reachability or reason`
+
+`Diff source` names the file and symbol, value-free. Then write every case that will not run in a `Not shown` table:
+
+`Case ID | Class | Diff source | Harm | Reason | Detail | Unit test cover`
+
+`Reason` is one value from **Not shown reasons**, with no other text. `Detail` names, value-free, what would show the case. `Unit test cover` is empty unless a unit test asserts the case: then name its file, its test name and the exact combination it asserts, such as which request outcome, which user action and which expected screen, or which data combination and which result. A test named without the combination it asserts is not cover. Report reads the assertion before it counts it.
+
+A case that waits on a missing write authorization, input, policy or device setting is not Not shown: it is a prerequisite, named to the user before any run as **Build the charter** step 2 says.
+
+## Not shown reasons
+
+These seven values are the whole list; write them exactly as shown.
+
+| Reason | Use when |
+|---|---|
+| `android-request-fault` | the case needs a failed or delayed request on Android, where request faults refuse |
+| `native-request` | the request does not go through the app's JavaScript `fetch` or `XMLHttpRequest`, such as an image load or a native SDK call |
+| `needs-fixture` | the case needs server data the test account cannot hold |
+| `needs-burst-tap` | a second tap must land before the screen settles, and no request can be delayed to hold that moment open |
+| `needs-deep-link` | the case can only start from an externally launched link |
+| `ranked-out` | reachable, but cut by the stated budget |
+| `outside-qaren` | nothing on screen shows it or no plan step reaches it, such as an analytics payload, a screen reader, speed, or a request fault on an installed build |
+
+Move only the cases that need the missing capability. A retry or re-entry that the app can reach without it stays selected.
 
 ## Recognize writes
 

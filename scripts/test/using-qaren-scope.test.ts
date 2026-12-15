@@ -85,3 +85,78 @@ test('Scope source search reaches the Test App selector without reading saved ac
     `${source}:1:export const TasksTab = () => <Tab testID="${selector}" />;`,
   ]);
 });
+
+const directoryEntry = new URL(
+  '../../plugins/qaren-directory/skills/using-qaren/SKILL.md',
+  import.meta.url,
+);
+
+function section(text: string, heading: string): string {
+  return text.split(`\n## ${heading}\n`)[1]?.split('\n## ')[0] ?? '';
+}
+
+function column(table: string, name: string): string[] {
+  const rows = table.split('\n').filter((line) => line.startsWith('|'));
+  const header = rows[0]?.split('|').map((cell) => cell.trim()) ?? [];
+  const at = header.indexOf(name);
+  assert.ok(at > 0, `table has no ${name} column`);
+  return rows
+    .slice(2)
+    .map((row) => row.split('|')[at]?.trim() ?? '')
+    .filter((cell) => cell.length > 0)
+    .map((cell) => cell.replace(/^`|`$/g, ''));
+}
+
+// Intent: Not shown takes only the seven typed reasons the approved charter plan
+// names, shared with the receipt coverage work, and both bundles teach the same set.
+test('both bundles give Not shown exactly the seven shared typed reasons', () => {
+  const shared = [
+    'android-request-fault',
+    'native-request',
+    'needs-fixture',
+    'needs-burst-tap',
+    'needs-deep-link',
+    'ranked-out',
+    'outside-qaren',
+  ].sort();
+  for (const file of [scope, directoryEntry]) {
+    const reasons = column(section(readFileSync(file, 'utf8'), 'Not shown reasons'), 'Reason');
+    assert.deepEqual([...reasons].sort(), shared, `${file.pathname} reasons`);
+  }
+});
+
+// Intent: the slim directory bundle derives the same case classes from a diff as
+// the staged Scope skill, so a charter means the same thing in either plugin.
+test('both bundles derive the same case classes from the diff', () => {
+  const classes = [scope, directoryEntry].map((file) =>
+    column(section(readFileSync(file, 'utf8'), 'Derive cases from the diff'), 'Class'),
+  );
+  assert.ok(classes[0].length > 0, 'Scope lists no case classes');
+  assert.equal(new Set(classes[0]).size, classes[0].length, 'case classes repeat');
+  assert.deepEqual(classes[1], classes[0]);
+});
+
+// Intent: every request fault line the skills teach, including the retry-beating
+// `the next 2` examples, is one the shipped parser accepts rather than refuses.
+test('every taught Fail and Delay line parses as a request fault', async () => {
+  const parser = new URL('../../packages/qaren-core/dist/qa/request-faults.js', import.meta.url);
+  assert.ok(
+    statSync(parser, { throwIfNoEntry: false })?.isFile(),
+    'Run corepack yarn build:core before this test',
+  );
+  const { parseRequestFault } = (await import(parser.href)) as {
+    parseRequestFault: (line: string) => { refuse: string } | { count?: number } | null;
+  };
+  const lines = [entry, plan, scope, directoryEntry].flatMap((file) => {
+    const text = readFileSync(file, 'utf8');
+    return [
+      ...Array.from(text.matchAll(/`((?:Fail|Delay) (?:the next|every)[^`\n]*)`/g), (m) => m[1]),
+      ...Array.from(text.matchAll(/^\s*\d+\. ((?:Fail|Delay) [^\n]*)$/gm), (m) => m[1]),
+    ];
+  });
+  assert.ok(lines.some((line) => line.startsWith('Fail the next 2 POST requests')));
+  for (const line of lines) {
+    const parsed = parseRequestFault(line);
+    assert.ok(parsed && !('refuse' in parsed), `refused or unparsed: ${line}`);
+  }
+});

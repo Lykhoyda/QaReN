@@ -106,7 +106,9 @@ refusal codes, see the
 
 A request step shapes requests the app starts after it: `Fail` ends `with status 503` (400 to 599)
 or `with a network error`, `Delay` ends `by 4 seconds` (up to 60). It runs on an iOS simulator
-against a development build, and a block holding it is not saved. For the full grammar, its
+against a development build, and a block holding it is not saved. When the app retries a failed
+request, fail one more than it retries: `Fail the next 2 POST requests to "/items" with a network error`
+beats one retry, while failing only the next request can pass without showing the failure. For the full grammar, its
 refusals and the receipt, see the
 [request fault contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#fail-or-delay-an-app-request).
 
