@@ -4052,8 +4052,11 @@ Re-reads on both ordinary and platform-presence routes, including readiness prob
 and snapshot transport, stop waiting at that deadline.
 A required private ordinary capture with no caller budget also re-reads a nonempty,
 untruncated snapshot whose only incomplete cause is `dropped=<n>`, within that shared
-deadline. Wait polls and platform-presence captures keep one native read for this
-cause. Each dropped-snapshot re-read emits a
+deadline. A Tap or Fill's target poll (the launch wait and the after-Tap wait) also
+re-reads this cause, inside the same retry window, ending no later than 500 ms before
+that read's share of the wait runs out, so drops that outlast it refuse with these
+counts before the wait ends. Wait polls and platform-presence captures keep one
+native read for this cause. Each dropped-snapshot re-read emits a
 value-free `native-reread` point in `logs/core-diagnostics.jsonl`, with or without
 runtime inputs. Only a fresh complete read is admitted. Persistent drops refuse
 with their latest node count, dropped count and `retry-deadline`, including when an
@@ -6148,6 +6151,9 @@ label); Fill keeps its ordinary exact identities, including input placeholders.
 Disabled, ambiguous, off-screen, stored-selector and described targets keep their
 existing resolution and recovery behavior without this wait. Polling is never
 repeated by an ordinary retry, and recovery does not renew its deadline.
+A read whose only gap is dropped nodes is read again inside the wait; drops that
+last longer than the retry window end the step with
+`NATIVE_SNAPSHOT_INCOMPLETE` and the node, dropped and read counts.
 A target that never appears fails
 `TARGET_NOT_FOUND_AFTER_LAUNCH`, with the screen-change count from the presence
 read when it saw any, and a suggestion to insert a `Wait for` the target before
@@ -6223,6 +6229,9 @@ differences.
   completing a matching capture (for example `TARGET_AMBIGUOUS` when label
   provenance cannot be read), or from a refused capture keeps its own code and
   reason.
+- A read whose only gap is dropped nodes is read again inside the wait; drops
+  that last longer than the retry window end the step with
+  `NATIVE_SNAPSHOT_INCOMPLETE` and the node, dropped and read counts.
 
 The 15 s is not scaled by host load. A Tap whose own first readback proves no
 effect is decided first by the observation window under
