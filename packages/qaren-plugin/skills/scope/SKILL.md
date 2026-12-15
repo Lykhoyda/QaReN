@@ -91,7 +91,7 @@ Use this boundary for every QA stage that searches or reads app source. Use name
 git grep -n -I -e '<pattern>' -- . ':(exclude,glob)**/.qaren' ':(exclude,glob)**/.qaren/**'
 ```
 
-For a pull request or branch whose head is not what this checkout holds, search and read the tested commits instead of the checkout, so rules, locales, the retry policy and tests come from the code under test: `git grep -n -I -e '<pattern>' '<head>' -- . ':(exclude,glob)**/.qaren' ':(exclude,glob)**/.qaren/**'` to search, and `git show '<head>:<path>'` only for a named path outside `.qaren/`.
+For a pull request, always search and read the verified head commit from **Which copy to trust**, never this checkout, even when its `HEAD` matches but has local edits, so rules, locales, the retry policy and tests come from the code under test. Search with `git grep -n -I -e '<pattern>' '<head>' -- . ':(exclude,glob)**/.qaren' ':(exclude,glob)**/.qaren/**'` from the app's root, and read a named file outside `.qaren/` with `git show '<head>:./<path>'`, where the path is relative to the app's root as `git grep` prints it after the commit id. Do the same for a branch whose head is not what this checkout holds.
 
 For untracked source, limit the search to known feature files or directories with `.qaren` excluded at every depth and without following symlinks. If the search tool cannot enforce those limits, read named source files instead. Apply this to host Grep/Glob, shell searches and delegated searches alike. Read profiles and playbooks only by the trust protocol above and plans by [Plan](../plan/SKILL.md#saved-plans). Never read or search saved-action files indirectly through a broad content search; use only the CLI's value-free metadata.
 
@@ -106,7 +106,7 @@ Hand [Plan](../plan/SKILL.md) the charter path or bounded request and its truste
 
 ## Derive cases from the diff
 
-Build the case list from what the change does, not from memory. Check the changed path names without content first, then read the diff and the named source files through the diff and source boundaries above, including the saved-action limit. Find every item of the four kinds below and give it every case its row lists. An item that gets fewer cases states why in the charter, for example that the request has no follow-up read.
+Build the case list from what the change does, not from memory. Check the changed path names without content first, then read the diff and the named source files through the diff and source boundaries above, including the saved-action limit. Find every item of each kind below and give it every case its row lists. An item that gets fewer cases states why in the charter, for example that the request has no follow-up read.
 
 | Diff item | Class | Case |
 |---|---|---|
