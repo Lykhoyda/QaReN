@@ -32,6 +32,13 @@ pub struct ScenarioIdentity {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DeviceIdentity {
+    // A physical iPhone is named by these three alone: its identifiers and name stay private.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ios: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ios_udid: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -111,6 +118,9 @@ pub struct Receipt {
     pub candidate: Option<Candidate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<DeviceIdentity>,
+    // The installed app a physical-iPhone check tested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<crate::ios_target::AppProjection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metro: Option<MetroIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -134,6 +144,8 @@ pub struct Receipt {
     pub runtime_version: Option<crate::expo_updates::RuntimeVersion>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metro_bind: Option<crate::runrecord::MetroBind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play_protect: Option<crate::runrecord::PlayProtectSummary>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub cleanup: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -165,6 +177,8 @@ pub struct Receipt {
     pub recipe: Option<crate::recipes::RecipeOutcome>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held: Option<crate::runrecord::Held>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuation: Option<crate::continuation::Continuation>,
     pub next_action: String,
 }
 
@@ -188,6 +202,7 @@ impl Receipt {
             scenario: None,
             candidate: None,
             device: None,
+            app: None,
             metro: None,
             build: None,
             outcomes: if verb == "pr" {
@@ -207,6 +222,7 @@ impl Receipt {
             build_lock_waits: Vec::new(),
             runtime_version: None,
             metro_bind: None,
+            play_protect: None,
             cleanup: BTreeMap::new(),
             cleanup_details: None,
             core_cleanup: None,
@@ -222,6 +238,7 @@ impl Receipt {
             worktree_drift: Vec::new(),
             recipe: None,
             held: None,
+            continuation: None,
             next_action: String::new(),
         }
     }

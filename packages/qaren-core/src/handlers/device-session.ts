@@ -7,7 +7,10 @@ import {
   withCancellation,
 } from '../domain/cancellation.js';
 import { QaDispatchError, type QaDispatchContext } from '../domain/qa-dispatch.js';
+import { setPlayProtectPhase } from '../domain/play-protect-prompt.js';
 import type { TimingContext } from '../qa/timing.js';
+import { admitAndroidOpen, type AndroidOpenAdmission } from '../qa/android-front.js';
+import type { AndroidFrontHold } from '../qa/walker.js';
 import { promisify } from 'node:util';
 import {
   runNative,
@@ -60,6 +63,7 @@ import {
   type RunnerLeakNode,
 } from './runner-leak-recovery.js';
 import { closeDeviceSession } from './device-session-close.js';
+import type { IosPhysicalTarget } from '../domain/ios-physical-target.js';
 import { recommendForegroundSurfaceRemedy } from '../domain/foreground-surface-remedy.js';
 import { foregroundSurfaceFromSnapshot } from './expo-dev-menu.js';
 
@@ -87,6 +91,8 @@ interface SnapshotArgs {
   attachOnly?: boolean;
   /** AI-523: performance.now() ms by which the open must finish; its iOS runner start fits inside. */
   openDeadline?: number;
+  /** An attach-only open on a physical iPhone: the CLI launched and proved the app; no simctl runs. */
+  iosPhysical?: IosPhysicalTarget;
   platformPresence?: boolean;
   presenceBudgetMs?: number;
 }
@@ -292,6 +298,12 @@ interface DeviceSnapshotDependencies {
   startAndroidRunner?: (deviceId: string, appId: string) => Promise<unknown>;
   launchIosApp?: (deviceId: string, appId: string) => Promise<unknown>;
   launchAndroidApp?: (deviceId: string, appId: string) => Promise<void>;
+  admitAndroidOpen?: (
+    deviceId: string,
+    appId: string,
+    budgetMs: number,
+    launch: () => Promise<void>,
+  ) => Promise<AndroidOpenAdmission>;
   bindRunner?: (
     platform: 'ios' | 'android',
     deviceId: string,
@@ -302,9 +314,15 @@ interface DeviceSnapshotDependencies {
   ensureIosRunner?: typeof ensureRunnerForCommand;
   stopIosRunner?: typeof stopFastRunner;
   terminateIosRunnerHost?: typeof terminateRunnerHost;
+  ensureSingleIosRunner?: typeof ensureSingleRunner;
+  suppressIosAutocorrect?: typeof suppressIOSAutocorrect;
   reapAndroidRunner?: typeof reapActiveAndroidRunner;
   remedyAuthorityAvailable?: () => boolean | Promise<boolean>;
 }
+
+const openNote = (line: string): void => {
+  process.stderr.write(`qaren-core: ${line}\n`);
+};
 
 export function createDeviceSnapshotHandler(
   deps: DeviceSnapshotDependencies = {},
@@ -334,6 +352,7 @@ export function createDeviceSnapshotHandler(
         encoding: 'utf8',
       });
     });
+  const admitOpen = deps.admitAndroidOpen ?? admitAndroidOpen;
   const ensureIosRunner = deps.ensureIosRunner ?? ensureRunnerForCommand;
   const stopIosRunner = deps.stopIosRunner ?? stopFastRunner;
   const reapAndroidRunner = deps.reapAndroidRunner ?? reapActiveAndroidRunner;
@@ -349,6 +368,7 @@ export function createDeviceSnapshotHandler(
       let autoDetected = false;
       let reactNativeUiReady: boolean | null = null;
       let androidUiReadRefused = false;
+      let openHold: AndroidFrontHold | undefined;
 
       if (!appId) {
         const platform = args.platform ?? 'ios';
@@ -399,10 +419,22 @@ export function createDeviceSnapshotHandler(
         );
       }
 
+      const physical = args.iosPhysical;
+      if (
+        physical &&
+        (lockPlatform !== 'ios' || physical.hardwareUdid !== deviceId || args.attachOnly !== true)
+      ) {
+        return failResult(
+          'A physical iPhone opens attach-only, on iOS, for the device the run named.',
+          'DEVICE_AUTHORITY_MISMATCH',
+        );
+      }
+
       // B112 (D641): attachOnly mode — skip the app launch when the user knows
       // the app is already running. Avoids the unconditional relaunch that
       // invalidates CDP sessions and can race Metro bundle loading.
-      if (args.attachOnly) {
+      // A phone has no simctl: the CLI proved its app process, and the runner binds only that pid.
+      if (args.attachOnly && !physical) {
         const running = await interruptible(() => isAppRunningFn(platform, appId, deviceId));
         if (!running) {
           return failResult(
@@ -438,6 +470,7 @@ export function createDeviceSnapshotHandler(
               allowArtifactRebuild: true,
               attachOnly: args.attachOnly === true,
               ...(readyDeadline !== undefined ? { readyDeadline } : {}),
+              ...(physical ? { physical } : {}),
             }),
           );
           if (!ready.ok) {
@@ -472,7 +505,8 @@ export function createDeviceSnapshotHandler(
           // GH #418: open may invalidate stale runner APKs + Gradle-rebuild.
           await startAndroidRunnerFn(deviceId, appId);
           upgradeNote = consumePendingAndroidUpgradeNote();
-          if (!args.attachOnly) {
+          setPlayProtectPhase('open');
+          const sendLaunch = async (): Promise<void> => {
             try {
               await interruptible(() => launchAndroidApp(deviceId, appId));
             } catch (err) {
@@ -481,7 +515,35 @@ export function createDeviceSnapshotHandler(
                 `Failed to launch ${appId} on ${deviceId}: ${err instanceof Error ? err.message : String(err)}`,
               );
             }
+          };
+          // Check before launch so an optional Play Protect prompt can be declined once, or left
+          // in front for the operator when auto-decline is disabled.
+          const walkOpen = args.openDeadline !== undefined && !args.attachOnly;
+          let launch: 'sent' | 'skipped' | undefined;
+          if (walkOpen) {
+            openNote('android-open runner=ready');
+            const budget = Math.min(5_000, args.openDeadline! - performance.now());
+            const opening: AndroidOpenAdmission =
+              budget > 0
+                ? await interruptible(() => admitOpen(deviceId, appId, budget, sendLaunch))
+                : { kind: 'not-applicable' };
+            if (opening.kind !== 'not-applicable') {
+              openNote(`play-protect-recovery scope=open cut=admission result=${opening.kind}`);
+              if (opening.kind === 'held') {
+                openHold = opening.reason;
+                androidUiReadRefused = true;
+                throw new Error(
+                  `ANDROID_UI_NOT_READY: the app was not in front; hold: ${opening.reason}`,
+                );
+              }
+              launch = opening.launched ? 'sent' : 'skipped';
+            }
           }
+          if (!args.attachOnly && launch === undefined) {
+            await sendLaunch();
+            launch = 'sent';
+          }
+          if (walkOpen) openNote(`launch=${launch}`);
           const readiness = await interruptible(() => probeAndroidUi(deviceId, appId));
           if (readiness.isError) {
             const envelope = JSON.parse(readiness.content[0]?.text ?? '{}') as {
@@ -503,6 +565,7 @@ export function createDeviceSnapshotHandler(
               `${envelope.code ?? 'ANDROID_UI_NOT_READY'}: ${envelope.error ?? 'the app did not expose its UI through accessibility after launch'}`,
             );
           }
+          if (walkOpen) openNote('readiness=app');
           reactNativeUiReady = deps.probeReactNativeUi
             ? await interruptible(() => deps.probeReactNativeUi!('android', deviceId, appId)).catch(
                 (error) => {
@@ -547,7 +610,7 @@ export function createDeviceSnapshotHandler(
           `Failed to start device runner: ${msg}`,
           code,
           androidUiReadRefused && cleanupFailure === undefined
-            ? { androidUiReadRefused: true }
+            ? { androidUiReadRefused: true, ...(openHold ? { androidFrontHold: openHold } : {}) }
             : undefined,
         );
       }
@@ -596,9 +659,15 @@ export function createDeviceSnapshotHandler(
       // known here (device-open), so scope-kill any stale AgentDeviceRunner
       // targeting THIS simulator and clear orphaned daemon lock files.
       // Default-on; opt out with RN_DEVICE_KILL_LEGACY=0.
-      if (process.env.RN_DEVICE_KILL_LEGACY !== '0' && platform === 'ios' && deviceId) {
+      // Its legacy-app sweep is simctl's; a phone's runner products are the CLI's to retire.
+      if (
+        process.env.RN_DEVICE_KILL_LEGACY !== '0' &&
+        platform === 'ios' &&
+        deviceId &&
+        !physical
+      ) {
         try {
-          const r = await ensureSingleRunner({ udid: deviceId });
+          const r = await (deps.ensureSingleIosRunner ?? ensureSingleRunner)({ udid: deviceId });
           if (r.killedPids.length) {
             logger.info(
               'rn-device',
@@ -642,10 +711,11 @@ export function createDeviceSnapshotHandler(
           });
       }
 
-      if (platform === 'ios') {
+      // QaReN never changes a phone's settings.
+      if (platform === 'ios' && !physical) {
         // #191 prong 3 — best-effort predictive-keyboard suppression. Gated on
         // iOS+udid only (NOT the kill-legacy opt-out — orthogonal concern).
-        await suppressIOSAutocorrect(deviceId)
+        await (deps.suppressIosAutocorrect ?? suppressIOSAutocorrect)(deviceId)
           .then((sup) => {
             if (sup.warnings.length)
               logger.info('rn-device', `suppressIOSAutocorrect: ${sup.warnings.join('; ')}`);

@@ -561,6 +561,202 @@ test('gh-581: runner refusal with mutation none maps to NO_TEXT_INPUT_TARGET', a
   assert.equal(env.meta.mutation, 'none');
 });
 
+test('gh-581: a runner moved-target refusal keeps its code and names the lost binding for the walker', async () => {
+  const { result, calls } = await withFillSeam(
+    {
+      fill: () =>
+        failResult(
+          'TARGET_MOVED_BEFORE_DISPATCH: target moved before dispatch (retained 20.0,400.0,300.0,44.0; live 20.0,300.0,300.0,44.0; delta 0.0,-100.0,0.0,0.0; tolerance 1.0); no tap or typing was performed.',
+          'TARGET_MOVED_BEFORE_DISPATCH',
+          { mutation: 'none' },
+        ),
+    },
+    () => performExactFill({ alwaysRetype: true, ref: '@e3', text: 'value' }, null, NATIVE_ONLY),
+  );
+  const env = envelope(result as never);
+  assert.equal(env.code, 'TARGET_MOVED_BEFORE_DISPATCH');
+  assert.equal(env.meta.mutation, 'none');
+  assert.equal(env.meta.bindingLost, 'moved');
+  assert.equal(calls.filter((c) => c.cliArgs[0] === 'fill').length, 1);
+  // The walker matches this prefix; the runner's own code is not repeated after it.
+  let thrown: unknown;
+  try {
+    unwrap(result as never);
+  } catch (error) {
+    thrown = error;
+  }
+  assert.ok(thrown instanceof HandlerError);
+  assert.match(
+    `${thrown.code}: ${thrown.message}`,
+    /^TARGET_MOVED_BEFORE_DISPATCH: The fill's native attempt was refused before mutation: target moved before dispatch \(retained /,
+  );
+});
+
+// The class is read from the runner's own code before it is mapped, so a focus, synthesis,
+// alert or timeout refusal that also maps to NO_TEXT_INPUT_TARGET names no lost binding.
+for (const [code, message, mutation, lost] of [
+  [
+    'NO_TEXT_INPUT_TARGET',
+    'NO_TEXT_INPUT_TARGET: the described text input is no longer present on screen; no typing was performed',
+    'none',
+    'no-input-at-edge',
+  ],
+  [
+    'NO_TEXT_INPUT_TARGET',
+    'NO_TEXT_INPUT_TARGET: the target descriptor matches more than one live text input; no typing was performed',
+    'none',
+    'no-input-at-edge',
+  ],
+  [
+    'NO_TEXT_INPUT_TARGET',
+    "NO_TEXT_INPUT_TARGET: the target descriptor is not from the runner's current snapshot generation; refresh the snapshot and rebind the input before typing",
+    'none',
+    'no-input-at-edge',
+  ],
+  [
+    'NO_TEXT_INPUT_TARGET',
+    'Exact input @e3 could not be rebound in the current snapshot generation — nothing was dispatched. Refresh the snapshot and rebind the input.',
+    'none',
+    'no-input-at-edge',
+  ],
+  [
+    'KEYBOARD_TARGET_STALE',
+    'KEYBOARD_TARGET_STALE: the keyboard target changed before activation; no gesture was performed.',
+    'none',
+    'no-input-at-edge',
+  ],
+  [
+    'TEXT_TARGET_FOCUS_FAILED',
+    'TEXT_TARGET_FOCUS_FAILED: the bound input did not gain keyboard focus after tapping the declared focus target; no typing was performed. Increase waitForKeyboardMs or refresh the snapshot and retry.',
+    'none',
+    undefined,
+  ],
+  [
+    'TEXT_SYNTHESIS_UNAVAILABLE',
+    'text synthesis is unavailable on this Xcode; no typing was performed.',
+    'none',
+    undefined,
+  ],
+  [
+    'APP_ALERT_INTERRUPTION',
+    'APP_ALERT_INTERRUPTION: an open app alert blocks the gesture point and no alert button was pressed; no tap was performed. Snapshot the alert and tap one of its buttons.',
+    'none',
+    undefined,
+  ],
+  ['RUNNER_TIMEOUT', 'main thread execution timed out', 'possible', undefined],
+] as const) {
+  test(`gh-581: a ${code} fill refusal (${message.slice(0, 48)}) names ${lost ?? 'no'} lost binding`, async () => {
+    const { result, calls } = await withFillSeam(
+      {
+        fill: () => failResult(message, code, { mutation }),
+        // A send that may have typed is read back; an unreadable field keeps the refusal.
+        verify: () => okResult({ verifyVerdict: 'unavailable', verifyStable: false }),
+      },
+      () => performExactFill({ alwaysRetype: true, ref: '@e3', text: 'value' }, null, NATIVE_ONLY),
+    );
+    const env = envelope(result as never);
+    assert.equal(env.code, mutation === 'none' ? 'NO_TEXT_INPUT_TARGET' : 'TEXT_ENTRY_UNVERIFIED');
+    assert.equal(env.meta.bindingLost, lost);
+    if (mutation === 'none') assert.equal(env.meta.mutation, 'none');
+    assert.equal(calls.filter((c) => c.cliArgs[0] === 'fill').length, 1);
+  });
+}
+
+test('gh-581: a named input gone from the bind snapshot names the lost binding', async () => {
+  const { result, calls } = await withFillSeam(
+    { snapshot: () => NODES.filter((node) => node.identifier !== 'last-name') },
+    () => performExactFill({ alwaysRetype: true, ref: '@e3', text: 'value' }, null, NATIVE_ONLY),
+  );
+  const env = envelope(result as never);
+  assert.equal(env.code, 'NO_TEXT_INPUT_TARGET');
+  assert.match(env.error, /identity is absent in the current snapshot/);
+  assert.equal(env.meta.bindingLost, 'bind-lost');
+  assert.equal(calls.filter((c) => c.cliArgs[0] === 'fill').length, 0);
+});
+
+test('gh-581: under a QA context a named input gone from the bind snapshot loses the binding before any send', async () => {
+  const context = new QaDispatchContext(10, () => 1);
+  const { result, calls } = await withFillSeam(
+    { snapshot: () => NODES.filter((node) => node.identifier !== 'last-name'), authorize: true },
+    async () => {
+      try {
+        return await performExactFill(
+          { alwaysRetype: true, ref: '@e3', text: 'value', qaContext: context },
+          null,
+          NATIVE_ONLY,
+        );
+      } catch (error) {
+        return (error as Error).message;
+      }
+    },
+  );
+  assert.equal(result, 'ACTION_CONTEXT_CHANGED');
+  assert.equal(context.bindingLostBeforeSend, 'bind-lost');
+  assert.equal(context.authorizations, 0);
+  assert.deepEqual(
+    calls.map((call) => call.cliArgs[0]),
+    ['snapshot'],
+  );
+});
+
+// qaRefusal: under a QA context a failed bind snapshot invalidates the context, while a non-input
+// element or a testID mismatch returns its own refusal.
+for (const [name, config, ref, testID, qaRefusal] of [
+  // An empty capture is the bind snapshot's own failure: it proves nothing about the field.
+  ['an empty bind snapshot', { snapshot: () => [] }, '@e3', undefined, 'ACTION_CONTEXT_CHANGED'],
+  ['a non-input element', {}, '@e5', undefined, 'NO_TEXT_INPUT_TARGET'],
+  ['a testID that names another input', {}, '@e3', 'first-name', 'NO_TEXT_INPUT_TARGET'],
+] as const) {
+  test(`gh-581: ${name} refuses the fill without naming a lost binding`, async () => {
+    const { result, calls } = await withFillSeam(config, () =>
+      performExactFill(
+        { alwaysRetype: true, ref, text: 'value', ...(testID ? { testID } : {}) },
+        null,
+        NATIVE_ONLY,
+      ),
+    );
+    const env = envelope(result as never);
+    assert.equal(env.code, 'NO_TEXT_INPUT_TARGET');
+    assert.equal(env.meta.mutation, 'none');
+    assert.equal(env.meta.bindingLost, undefined);
+    assert.equal(calls.filter((c) => c.cliArgs[0] === 'fill').length, 0);
+  });
+
+  test(`gh-581: under a QA context ${name} keeps its own refusal and loses no binding`, async () => {
+    const context = new QaDispatchContext(10, () => 1);
+    const { result, calls } = await withFillSeam(config, async () => {
+      try {
+        return await performExactFill(
+          {
+            alwaysRetype: true,
+            ref,
+            text: 'value',
+            qaContext: context,
+            ...(testID ? { testID } : {}),
+          },
+          null,
+          NATIVE_ONLY,
+        );
+      } catch (error) {
+        return error;
+      }
+    });
+    if (qaRefusal === 'ACTION_CONTEXT_CHANGED') {
+      assert.equal((result as Error).message, 'ACTION_CONTEXT_CHANGED');
+      assert.equal(context.refusal?.code, 'ACTION_CONTEXT_CHANGED');
+    } else {
+      const env = envelope(result as never);
+      assert.equal(env.code, qaRefusal);
+      assert.equal(env.meta.mutation, 'none');
+      assert.equal(env.meta.bindingLost, undefined);
+      assert.doesNotThrow(() => context.assertComplete());
+    }
+    assert.equal(context.bindingLostBeforeSend, undefined);
+    assert.equal(context.authorizations, 0);
+    assert.equal(calls.filter((c) => c.cliArgs[0] === 'fill').length, 0);
+  });
+}
+
 test('gh-581: occluded focus preserves its mutation-free refusal code', async () => {
   const { result } = await withFillSeam(
     {
@@ -1217,6 +1413,7 @@ for (const [name, snapshotEvidence] of [
       },
     );
     assert.equal((result as Error).message, 'ACTION_CONTEXT_CHANGED');
+    assert.equal(context.bindingLostBeforeSend, undefined);
     assert.equal(context.authorizations, 0);
     assert.equal(client.reads, 0);
     assert.deepEqual(
@@ -1307,6 +1504,11 @@ for (const [name, tree, failure] of [
     assert.ok(events.length >= 2);
     assert.ok(output.length >= 2);
     assert.equal(context.refusal?.code, 'ACTION_CONTEXT_CHANGED');
+    // Only a complete read naming another placeholder proves the unnamed input is no longer the one bound.
+    assert.equal(
+      context.bindingLostBeforeSend,
+      name === 'changed placeholder' ? 'bind-lost' : undefined,
+    );
     assert.equal(context.authorizations, 0);
     assert.equal(client.reads, 1);
     assert.deepEqual(
@@ -1326,6 +1528,41 @@ for (const [name, tree, failure] of [
   });
 }
 
+for (const [name, snapshot] of [
+  ['moved', () => [{ ...unnamedInput, rect: { ...unnamedInput.rect, y: 300 } }]],
+  [
+    'joined by a second input',
+    () => [unnamedInput, { ...unnamedInput, ref: '@e2', rect: { ...unnamedInput.rect, y: 300 } }],
+  ],
+] as const) {
+  test(`an unnamed input ${name} at a complete bind snapshot loses the binding before any read or send`, async () => {
+    const client = placeholderClient();
+    const context = new QaDispatchContext(10, () => 1);
+    const { result, calls } = await withFillSeam(
+      { nodes: [unnamedInput] as never, snapshot: snapshot as never, authorize: true },
+      async () => {
+        try {
+          return await performExactFill(
+            { ref: '@e1', text: 'query', placeholderIdentity: placeholderKey, qaContext: context },
+            client.client as never,
+            {},
+          );
+        } catch (error) {
+          return (error as Error).message;
+        }
+      },
+    );
+    assert.equal(result, 'ACTION_CONTEXT_CHANGED');
+    assert.equal(context.bindingLostBeforeSend, 'bind-lost');
+    assert.equal(context.authorizations, 0);
+    assert.equal(client.reads, 0);
+    assert.deepEqual(
+      calls.map((call) => call.cliArgs[0]),
+      ['snapshot'],
+    );
+  });
+}
+
 test('positional unnamed device_fill without the QA identity keeps its original refusal', async () => {
   const client = placeholderClient();
   const { result, calls } = await withFillSeam({ nodes: [unnamedInput] as never }, () =>
@@ -1335,6 +1572,7 @@ test('positional unnamed device_fill without the QA identity keeps its original 
     envelope(result).error,
     /ref @e1 has no robust pre-refresh identity for unique rebinding/,
   );
+  assert.equal(envelope(result).meta.bindingLost, undefined);
   assert.equal(client.reads, 0);
   assert.deepEqual(
     calls.map((call) => call.cliArgs[0]),
@@ -1363,6 +1601,7 @@ for (const [name, platform, useContext, useClient] of [
     });
     if (context) {
       assert.equal(observed.result, 'ACTION_CONTEXT_CHANGED');
+      assert.equal(context.bindingLostBeforeSend, undefined);
       assert.equal(context.authorizations, 0);
     } else assert.match(envelope(observed.result as never).error, /no robust pre-refresh identity/);
     assert.equal(client.reads, 0);

@@ -465,6 +465,15 @@ test('walk.js --compile prints the plan or the refusal', () => {
   }
 });
 
+test('saved field assertions refuse compilation rather than disappearing from the flow', () => {
+  const field = '# 2. Expect field "login_email" on screen\n# qaren: field\n';
+  for (const command of ['', '- tapOn: { id: continue }\n']) {
+    const error = refusal(`${command}${field}`);
+    assert.equal(error.reason, 'field-presence assertions require qaren check or pr');
+    assert.equal(error.line, command ? 7 : 6);
+  }
+});
+
 test('symbolic inputs remain unsupported with or without fixture sensitivity', () => {
   for (const fields of ['input: FIXTURE', 'input: FIXTURE, sensitivity: non-secret']) {
     const error = refusal(`- inputText: { ${fields} }\n`);

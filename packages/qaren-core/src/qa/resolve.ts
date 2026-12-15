@@ -2,11 +2,15 @@ import {
   trimScrollBand,
   scrollBandTooSmall,
   computeScrollFromDirection,
+  HORIZONTAL_EDGE_INSET,
+  MIN_SCROLL_BAND_HEIGHT,
 } from '../domain/scroll-gesture.js';
 import type { OverlayHits } from './live-hit.js';
 import { fillText } from './inputs.js';
 import type { Check, Step, Target } from './plan.js';
 import type { Selector } from './ledger.js';
+import type { FieldCover, FieldView } from './field-presence.js';
+import type { BlockPlatform } from './blocks.js';
 import { hostPath } from './host-association.js';
 import {
   type Element,
@@ -27,6 +31,7 @@ import {
   isScrollContainer,
   reportsNotScrollable,
   isWindow,
+  behindAppAlert,
   insideAlert,
   hasNativeSheet,
   matchedHostPress,
@@ -71,16 +76,22 @@ import {
   mentionsPrivateValue,
   MASK,
   ObservedPrivacy,
+  shownIdentifier,
   nativeLabelMayBeValue,
   privateCheckSubjects,
 } from './privacy.js';
-import { literalEvidence, literalTextProjection, type LiteralVerdict } from './evidence.js';
+import {
+  absenceEvidence,
+  literalEvidence,
+  literalTextProjection,
+  type LiteralVerdict,
+} from './evidence.js';
 import { clip } from './native-presence.js';
 
 export { ACT, CHECK } from './questions.js';
 export const MAX_CANDIDATES = 30;
 type Rect = NonNullable<NativeNode['rect']>;
-// A same-label wrapper counted as the control it wraps; value-free.
+// A same-label candidate counted as the innermost same-label control inside it; value-free.
 export interface CollapsedCandidate {
   ref: string;
   kind: Element['kind'];
@@ -167,7 +178,8 @@ export interface TargetQuestion {
 // Value-free: kind, testID or its absence, and the rounded native frame; never a label or value.
 function describeCandidate(e: Element): string {
   const frame = elementFrame(e);
-  return `${e.kind} ${e.testID ? `id=${e.testID}` : 'no-id'} frame=${
+  const id = shownIdentifier(e);
+  return `${e.kind} ${id ? `id=${id}` : 'no-id'} frame=${
     frame ? [frame.x, frame.y, frame.width, frame.height].map(Math.round).join(',') : 'unknown'
   } ${e.ref.startsWith('react:') ? 'react-only' : 'native'}${forwardedInputOf(e) ? ' wraps-input' : ''}`;
 }
@@ -196,21 +208,14 @@ function strictlyInside(inner: Rect | undefined, outer: Rect | undefined): boole
   );
 }
 
-// The outer offers no action of its own and holds nothing but the inner (and wrappers already counted as it).
-function wraps(
-  outer: Element,
-  inner: Element,
-  absorbed: readonly Element[],
-  target: Target,
-  screen: Screen,
-): boolean {
+// A control a user can press, named like the outer, inside it by native ancestry and strictly by frame, in its window.
+function pressableInside(outer: Element, inner: Element, target: Target): boolean {
   const quoted = target.quoted;
   const named = (key: 'label' | 'testID') => outer[key] === quoted && inner[key] === quoted;
   return (
     !outer.ref.startsWith('react:') &&
     !inner.ref.startsWith('react:') &&
     ancestorsOf(inner).includes(outer) &&
-    matchedHostPress(outer) === false &&
     inner.semantic?.press === 'supported' &&
     matchedHostPress(inner) !== false &&
     (target.exact === 'id'
@@ -223,15 +228,7 @@ function wraps(
     !inner.disabled &&
     inner.semantic?.disabled !== true &&
     ancestorsOf(inner).find(isWindow) === ancestorsOf(outer).find(isWindow) &&
-    strictlyInside(elementFrame(inner), elementFrame(outer)) &&
-    screen.elements.every(
-      (e) =>
-        e === outer ||
-        e === inner ||
-        absorbed.includes(e) ||
-        !ancestorsOf(e).includes(outer) ||
-        ancestorsOf(e).includes(inner),
-    )
+    strictlyInside(elementFrame(inner), elementFrame(outer))
   );
 }
 
@@ -441,41 +438,63 @@ export function contend(
   return { ...result, ...recorded };
 }
 
-// Press only: collapses wrappers from the innermost outward; never resolves to a wrapper.
-function collapseWrappers(
+// Press only: an outer candidate whose same-label candidates form one chain inside it counts as the innermost
+// when it is a control itself, since a tap on the innermost lands inside every control of the chain, or when it
+// is a wrapper proven to have no press handler and to hold nothing but that chain. A labelled container of
+// unproven role stays a candidate, as do two same-label branches inside one outer. Never resolves to an outer.
+function collapseNested(
   identities: Identity[],
   target: Target,
   screen: Screen,
 ): { identities: Identity[]; collapsed: CollapsedCandidate[] } {
   const collapsed: CollapsedCandidate[] = [];
-  const absorbed = new Map<Element, Element[]>();
   let kept = identities;
-  for (let changed = true; changed && kept.length > 1; ) {
-    changed = false;
-    for (const { element: outer } of kept) {
-      const inner = kept.find(
-        ({ element }) =>
-          element !== outer && wraps(outer, element, absorbed.get(element) ?? [], target, screen),
-      )?.element;
-      if (!inner) continue;
-      absorbed.set(inner, [...(absorbed.get(inner) ?? []), outer, ...(absorbed.get(outer) ?? [])]);
-      const frame = elementFrame(outer);
-      collapsed.push({
-        ref: outer.ref,
-        kind: outer.kind,
-        ...(frame ? { frame } : {}),
-        into: inner.ref,
-      });
-      kept = kept.filter(({ element }) => element !== outer);
-      changed = true;
-      break;
-    }
+  const depth = ({ element }: Identity) => ancestorsOf(element).length;
+  // Innermost outward, so each outer is recorded against the control a press reaches.
+  for (const { element: outer } of [...identities].sort((a, b) => depth(b) - depth(a))) {
+    const inside = kept
+      .map(({ element }) => element)
+      .filter((element) => element !== outer && ancestorsOf(element).includes(outer));
+    const innermost = inside.filter(
+      (element) =>
+        !inside.some((other) => other !== element && ancestorsOf(other).includes(element)),
+    );
+    if (innermost.length !== 1 || !pressableInside(outer, innermost[0], target)) continue;
+    const inner = innermost[0];
+    const chain = identities
+      .map(({ element }) => element)
+      .filter((element) => ancestorsOf(inner).includes(element));
+    const control = outer.semantic?.press === 'supported';
+    const bareWrapper =
+      matchedHostPress(outer) === false &&
+      screen.elements.every(
+        (element) =>
+          element === outer ||
+          !ancestorsOf(element).includes(outer) ||
+          element === inner ||
+          chain.includes(element) ||
+          ancestorsOf(element).includes(inner),
+      );
+    if (!control && !bareWrapper) continue;
+    const frame = elementFrame(outer);
+    collapsed.push({
+      ref: outer.ref,
+      kind: outer.kind,
+      ...(frame ? { frame } : {}),
+      into: inner.ref,
+    });
+    kept = kept.filter(({ element }) => element !== outer);
   }
   return { identities: kept, collapsed };
 }
 
 export function stepTarget(step: Step): Target | undefined {
-  return step.kind === 'back' || step.kind === 'dialog' || step.kind === 'echo'
+  return step.kind === 'back' ||
+    step.kind === 'dialog' ||
+    step.kind === 'echo' ||
+    step.kind === 'keyboard-enter' ||
+    step.kind === 'keyboard-hide' ||
+    step.kind === 'request-fault'
     ? undefined
     : step.kind === 'scroll'
       ? step.until
@@ -522,7 +541,7 @@ export function prepareTarget(step: Step, screen: Screen): Resolution | TargetQu
     const named = replayIdentities(exactIdentities(screen, target, step.kind), target, step.kind);
     const collapse =
       step.kind === 'press' && named.length > 1
-        ? collapseWrappers(named, target, screen)
+        ? collapseNested(named, target, screen)
         : { identities: named, collapsed: [] };
     const { collapsed } = collapse;
     let { identities } = collapse;
@@ -856,12 +875,14 @@ export interface BandCut {
 }
 
 // Keyboard-owned targets bypass keyboard and overlay coverage, never the trusted viewport clip.
+// `shown`: a presence Wait's shown part of a frame longer than its clip, tested in place of the whole frame.
 export function centreCovered(
   element: Element,
   screen: Screen,
   observe?: (diagnostic: Readonly<CentreCoverageDiagnostic>) => void,
+  shown?: Rect,
 ): boolean {
-  const frame = elementFrame(element);
+  const frame = shown ?? elementFrame(element);
   const facts: CentreCoverageDiagnostic = {
     framePresent: frame !== undefined,
     viewportPresent: null,
@@ -899,7 +920,8 @@ export function centreCovered(
     const keyboardFramePresent = screen.keyboardFrame !== undefined;
     facts.keyboardFramePresent = keyboardFramePresent;
     if (keyboardFramePresent) {
-      const keyboardCoverage = keyboardCoversElement(element);
+      // The keyboard fact is judged at the whole frame's centre; a shown part's centre is judged where it is.
+      const keyboardCoverage = shown !== undefined || keyboardCoversElement(element);
       facts.keyboardCoverage = keyboardCoverage;
       if (keyboardCoverage) {
         const centreInsideKeyboard = inside(screen.keyboardFrame!);
@@ -994,11 +1016,81 @@ export function probeIdentifiable(element: Element, screen: Screen): boolean {
   return same.length === 1;
 }
 
-function presenceCovered(element: Element, screen: Screen, hits?: OverlayHits): boolean {
+function presenceCovered(
+  element: Element,
+  screen: Screen,
+  hits?: OverlayHits,
+  shown?: Rect,
+): boolean {
   return (
-    centreCovered(element, screen) &&
-    !(hits?.get(element, screen) === 'hittable' && overlayProbeCoverage(element, screen))
+    behindAppAlert(element, screen) ||
+    (centreCovered(element, screen, undefined, shown) &&
+      !(hits?.get(element, screen) === 'hittable' && overlayProbeCoverage(element, screen)))
   );
+}
+
+// A native frame longer than its clip along an axis, and the part of it the clip shows. Along such an axis it
+// counts in view when it covers at least half the clip, as a frame that fits counts when its centre is inside;
+// along an axis it fits, the centre rule stands. Undefined for a frame that fits its clip on both axes or lies
+// wholly outside it, and for a node not reported as visible to the user or with contradicted frames.
+export interface OversizedView {
+  frame: Rect;
+  viewport: Rect;
+  shown: Rect;
+  inView: boolean;
+  // The longer-than-clip axis whose shown part covers less than half the clip.
+  short?: 'vertical' | 'horizontal';
+}
+
+export function oversizedView(element: Element): OversizedView | undefined {
+  if (
+    element.ref.startsWith('react:') ||
+    reportedNotVisibleToUser(element) ||
+    element.visibilityEvidence === 'unresolved'
+  )
+    return undefined;
+  const frame = elementFrame(element);
+  const viewport = elementViewport(element);
+  if (!frame || !viewport || !(frame.width > 0 && frame.height > 0)) return undefined;
+  if (!(viewport.width > 0 && viewport.height > 0)) return undefined;
+  const tall = frame.height > viewport.height;
+  const wide = frame.width > viewport.width;
+  if (!tall && !wide) return undefined;
+  const shown = clip(frame, viewport);
+  if (!(shown.width > 0 && shown.height > 0)) return undefined;
+  const centred = (start: number, length: number, from: number, span: number) =>
+    start + length / 2 >= from && start + length / 2 < from + span;
+  const short: OversizedView['short'] =
+    tall && shown.height * 2 < viewport.height
+      ? 'vertical'
+      : wide && shown.width * 2 < viewport.width
+        ? 'horizontal'
+        : undefined;
+  const inView =
+    !short &&
+    (tall || centred(frame.y, frame.height, viewport.y, viewport.height)) &&
+    (wide || centred(frame.x, frame.width, viewport.x, viewport.width));
+  return { frame, viewport, shown, inView, ...(short ? { short } : {}) };
+}
+
+const points = (value: number) => `${Math.round(value)} pt`;
+
+// Why an oversized identity is not counted in view, in frame sizes only.
+export function oversizedWords({ frame, viewport, shown, short }: OversizedView): string {
+  const tall = short !== 'horizontal';
+  const side = tall ? 'taller' : 'wider';
+  const [length, span, part] = tall
+    ? [frame.height, viewport.height, shown.height]
+    : [frame.width, viewport.width, shown.width];
+  return `is ${side} than its visible area (${points(length)} against ${points(span)}) and only ${points(part)} of it is in view; a Wait counts such an element present once it fills at least half of that area`;
+}
+
+// A Wait's rule for one identity: in view and clear at its centre, or, for a frame longer than its clip, shown
+// over at least half the clip and clear at the centre of the shown part.
+function idInView(element: Element, screen: Screen, hits?: OverlayHits): boolean {
+  if (!element.offscreen) return !presenceCovered(element, screen, hits);
+  const view = oversizedView(element);
+  return !!view?.inView && !presenceCovered(element, screen, hits, view.shown);
 }
 
 export function overlayProbeCandidates(target: Target, screen: Screen): Element[] {
@@ -1052,9 +1144,13 @@ export function clearanceBand(
   const container = ancestorsOf(element).find(isScrollContainer);
   const floor = container ?? ancestorsOf(element).find(isWindow);
   const behind = floor ? screen.elements.indexOf(floor) : 0;
+  // iOS lists an app alert's window before the app's own window, so capture order would put the app's
+  // content over the alert; the alert is modal, so content outside it is under it.
+  const inAlert = insideAlert(element);
   for (const [i, other] of screen.elements.entries()) {
     // An overlay is a touchable non-text element outside the target's own lineage whose frame straddles a band edge.
     if (lineage.has(other) || other.kind === 'text' || other.offscreen || !other.hittable) continue;
+    if (inAlert && behindAppAlert(other, screen)) continue;
     // Rows of the target's own list, and anything drawn before that list or its window, lie under it, never over it.
     if (i < behind || (container && ancestorsOf(other).includes(container))) continue;
     if (
@@ -1318,6 +1414,12 @@ export function scrollUntilDirection(
 
 // Android containers that scroll only sideways cannot move a vertical scroll-until target.
 const HORIZONTAL_ONLY_SUFFIXES = ['HorizontalScrollView', 'ViewPager2', 'ViewPager'];
+// Android classes that scroll only vertically; an iOS ScrollView names no axis, so geometry decides there.
+function verticalOnlyContainer(type: string | undefined): boolean {
+  if (!type?.includes('.') || horizontalOnlyContainer(type)) return false;
+  const leaf = type.slice(type.lastIndexOf('.') + 1);
+  return leaf.endsWith('ScrollView') || leaf === 'ListView';
+}
 function horizontalOnlyContainer(type: string | undefined): boolean {
   const leaf = (type ?? '').slice((type ?? '').lastIndexOf('.') + 1);
   return HORIZONTAL_ONLY_SUFFIXES.some((suffix) => leaf.endsWith(suffix));
@@ -1338,21 +1440,238 @@ export function scrollUntilContainer(target: Target, screen: Screen): Element | 
     if (!element.offscreen || aboveKeyboard(elementViewport(element), screen))
       return ancestorsOf(element).find(isScrollContainer);
   }
-  let best: Element | undefined;
-  for (const element of screen.elements) {
+  const eligible = screen.elements.filter((element) => {
     if (!isScrollContainer(element) || horizontalOnlyContainer(scrollContainerType(element)))
-      continue;
+      return false;
     const frame = elementFrame(element);
-    if (!frame) continue;
-    if (aboveKeyboard(clip(frame, elementViewport(element)), screen)) best = element;
-  }
-  return best;
+    return !!frame && !!aboveKeyboard(clip(frame, elementViewport(element)), screen);
+  });
+  const last = eligible.at(-1);
+  if (!last || hostsUntilDrag(last, screen)) return last;
+  // The last list's visible part cannot take a drag, such as a nested row peeking out under a tab
+  // bar: the nearest list holding it scrolls the same content. An unrelated list is never guessed;
+  // without a holding list that fits, the last list and its refusal stand.
+  return (
+    ancestorsOf(last).find(
+      (element) => eligible.includes(element) && hostsUntilDrag(element, screen),
+    ) ?? last
+  );
+}
+
+// Whether a list's visible part, cut by the views in front of it, can take a scroll-until drag.
+function hostsUntilDrag(container: Element, screen: Screen): boolean {
+  const band = containerBand(container, screen).band;
+  const root =
+    applicationFrame(screen) ?? screen.elements.filter(isWindow).map(elementFrame).find(Boolean);
+  if (!band || !root) return false;
+  const keyboardTop = screen.keyboardVisible !== false ? (screen.keyboardFrame?.y ?? null) : null;
+  const gesture = trimScrollBand(band, root, keyboardTop);
+  return !scrollBandTooSmall(gesture) && !!computeScrollFromDirection('down', 0.5, gesture);
 }
 
 // The visible part of a list's frame above the keyboard.
 function listClip(container: Element, screen: Screen): NativeNode['rect'] {
   const frame = elementFrame(container);
   return frame && aboveKeyboard(clip(frame, elementViewport(container)), screen);
+}
+
+// A list carries sideways travel when its own content, not a nested list's, runs past its left or
+// right edge and none runs past its top or bottom; Android names sideways-only lists by type.
+function horizontalTravel(container: Element, screen: Screen): boolean {
+  const type = scrollContainerType(container);
+  if (horizontalOnlyContainer(type)) return true;
+  if (verticalOnlyContainer(type)) return false;
+  const frame = elementFrame(container);
+  if (!frame) return false;
+  const slack = screen.pointScale ?? 1;
+  let sideways = false;
+  for (const element of screen.elements) {
+    if (ancestorsOf(element).find(isScrollContainer) !== container) continue;
+    const rect = elementFrame(element);
+    if (!rect || rect.width <= 0 || rect.height <= 0) continue;
+    if (rect.y < frame.y - slack || rect.y + rect.height > frame.y + frame.height + slack)
+      return false;
+    if (rect.x < frame.x - slack || rect.x + rect.width > frame.x + frame.width + slack)
+      sideways = true;
+  }
+  return sideways;
+}
+
+// The sideways list a horizontal scroll-until drags: the nearest one holding the target, or with no
+// target in the native tree the only sideways list on screen. Anything else is named, never guessed.
+// A match known only to React has no frame and no native parent: Android captures only the chips in
+// view, so an off-screen chip's testID is such a match, and it says nothing about its row.
+export function horizontalScrollOwner(
+  target: Target,
+  screen: Screen,
+): Element | 'not-in-row' | 'no-row' | 'several-rows' {
+  const matches = exactIdentities(screen, target, 'scroll').filter(
+    ({ element }) => elementFrame(element) !== undefined,
+  );
+  if (matches.length) {
+    const owners = new Set(
+      matches.map(({ element }) =>
+        ancestorsOf(element)
+          .filter(isScrollContainer)
+          .find((container) => horizontalTravel(container, screen)),
+      ),
+    );
+    if (owners.size !== 1) return 'several-rows';
+    return [...owners][0] ?? 'not-in-row';
+  }
+  const rows = screen.elements.filter(
+    (element) =>
+      isScrollContainer(element) &&
+      listClip(element, screen) !== undefined &&
+      horizontalTravel(element, screen),
+  );
+  return rows.length === 1 ? rows[0] : rows.length ? 'several-rows' : 'no-row';
+}
+
+// Whether `b`, in the later `screen`, is the sideways list `a`: same type and testID, still scrolling
+// sideways, with its top edge and sideways span within 2 points. A testID alone is not enough: two
+// lists may share one. Height is left out because a pager shrinks when the controls below it grow on
+// its last page; this assumes no other sideways list of the same type and testID takes its place at
+// the same top edge and span.
+export function sameScrollOwner(a: Element, b: Element, screen: Screen): boolean {
+  if (scrollContainerType(a) !== scrollContainerType(b) || a.testID !== b.testID) return false;
+  if (!horizontalTravel(b, screen)) return false;
+  const first = elementFrame(a);
+  const second = elementFrame(b);
+  const tolerance = 2 * (screen.pointScale ?? 1);
+  return (
+    !!first &&
+    !!second &&
+    (['x', 'y', 'width'] as const).every(
+      (axis) => Math.abs(first[axis] - second[axis]) <= tolerance,
+    )
+  );
+}
+
+// The sideways list `owner` in the later `screen`, found by the list's own identity rather than by
+// the target, so a drag can be measured even when the target turned up elsewhere; one match only.
+export function sameScrollOwnerIn(owner: Element, screen: Screen): Element | undefined {
+  const same = screen.elements.filter(
+    (element) => isScrollContainer(element) && sameScrollOwner(owner, element, screen),
+  );
+  return same.length === 1 ? same[0] : undefined;
+}
+
+export interface HorizontalPlacement {
+  // The uniquely matched target's centre lies inside the list's visible part.
+  placed: boolean;
+  // Content side to bring in, and how far the target's centre is from the visible part's centre.
+  direction: 'left' | 'right';
+  distance: number;
+}
+
+export function horizontalPlacement(
+  target: Target,
+  screen: Screen,
+  owner: Element,
+  planned: 'left' | 'right',
+): HorizontalPlacement | undefined {
+  const matches = exactIdentities(screen, target, 'scroll');
+  const frame = matches.length === 1 ? elementFrame(matches[0].element) : undefined;
+  const visible = listClip(owner, screen);
+  if (!frame || !visible) return undefined;
+  const x = frame.x + frame.width / 2;
+  const y = frame.y + frame.height / 2;
+  const middle = visible.x + visible.width / 2;
+  const placed =
+    x >= visible.x &&
+    x < visible.x + visible.width &&
+    y >= visible.y &&
+    y < visible.y + visible.height;
+  const direction = x >= visible.x + visible.width ? 'right' : x < visible.x ? 'left' : planned;
+  return { placed, direction, distance: Math.abs(x - middle) };
+}
+
+// A sideways list's visible part kept clear of the screen's side edges, before any cover is taken out.
+function horizontalStart(owner: Element, screen: Screen): ScrollBandReceipt {
+  const visible = listClip(owner, screen);
+  const root =
+    applicationFrame(screen) ?? screen.elements.filter(isWindow).map(elementFrame).find(Boolean);
+  if (!visible || !root) return { status: 'no-geometry' };
+  const inset = HORIZONTAL_EDGE_INSET * (screen.pointScale ?? 1);
+  const left = Math.max(visible.x, root.x + inset);
+  const right = Math.min(visible.x + visible.width, root.x + root.width - inset);
+  const band = { ...visible, x: left, width: Math.max(0, right - left) };
+  if (band.width < MIN_SCROLL_BAND_HEIGHT || band.height < 2) return { status: 'too-small', band };
+  return { status: 'clear', band };
+}
+
+export function horizontalStartBand(owner: Element, screen: Screen): NativeNode['rect'] {
+  const start = horizontalStart(owner, screen);
+  return start.status === 'clear' ? start.band : undefined;
+}
+
+// The part of a sideways list a drag may cross: its visible part, kept 24 points from each side
+// edge of the screen where system Back gestures start, less front covers and nested sideways lists,
+// whose drag would move them instead. A cover blocks only the rows it spans, so a drag may pass
+// beside a narrow one; the widest free run that can take a drag wins.
+export function horizontalScrollBand(
+  owner: Element,
+  screen: Screen,
+  leaveOut?: LeaveOut,
+): ScrollBandReceipt {
+  // The app's own alert is modal: a list behind it takes no drag, even beside the alert's box.
+  if (behindAppAlert(owner, screen)) return { status: 'overlay-cut' };
+  const start = horizontalStart(owner, screen);
+  const band = start.band;
+  if (start.status !== 'clear' || !band) return start;
+  const padding = 4 * (screen.pointScale ?? 1);
+  const covers = [
+    ...frontOverlayFrames(owner, band, screen, false, leaveOut).map(({ rect }) => rect),
+    ...screen.elements
+      .filter(
+        (element) =>
+          element !== owner &&
+          isScrollContainer(element) &&
+          ancestorsOf(element).includes(owner) &&
+          horizontalTravel(element, screen),
+      )
+      .map((nested) => listClip(nested, screen))
+      .filter((rect) => rect !== undefined),
+  ].map((rect) => ({
+    top: rect.y - padding,
+    bottom: rect.y + rect.height + padding,
+    left: rect.x - padding,
+    right: rect.x + rect.width + padding,
+  }));
+  const top = band.y;
+  const bottom = band.y + band.height;
+  const edges = [...new Set([top, bottom, ...covers.flatMap((c) => [c.top, c.bottom])])]
+    .filter((y) => y >= top && y <= bottom)
+    .sort((a, b) => a - b);
+  let best: NonNullable<NativeNode['rect']> | undefined;
+  for (const [i, y0] of edges.slice(0, -1).entries()) {
+    const y1 = edges[i + 1];
+    let runs = [{ from: band.x, to: band.x + band.width }];
+    for (const cover of covers) {
+      if (cover.bottom <= y0 || cover.top >= y1) continue;
+      runs = runs.flatMap((run) =>
+        cover.right <= run.from || cover.left >= run.to
+          ? [run]
+          : [
+              { from: run.from, to: Math.min(run.to, cover.left) },
+              { from: Math.max(run.from, cover.right), to: run.to },
+            ].filter((part) => part.to > part.from),
+      );
+    }
+    for (const run of runs) {
+      const width = run.to - run.from;
+      const candidate = { x: run.from, y: y0, width, height: y1 - y0 };
+      // A sliver left between a cover's padding and the row's edge cannot take a drag; ranked by
+      // width alone it would beat a usable band beside the cover.
+      if (scrollBandTooSmall(candidate, 'horizontal')) continue;
+      if (!best || width > best.width || (width === best.width && y1 - y0 > best.height))
+        best = candidate;
+    }
+  }
+  if (!best || best.width < MIN_SCROLL_BAND_HEIGHT || best.height < 2)
+    return { status: 'overlay-cut', band: best ?? { ...band, height: 0 } };
+  return { status: sameRect(band, best) ? 'clear' : 'overlay-cut', band: best };
 }
 
 export interface ScrollBandReceipt {
@@ -1836,7 +2155,7 @@ export function targetEvidence(target: Target, screen: Screen, hits?: OverlayHit
         refuse: matches.length > 1 ? 'TARGET_AMBIGUOUS' : 'REPLAY_SELECTOR',
         reason: `${matches.length} identities match the stored id "${target.quoted}"`,
       });
-    return !matches[0].offscreen && !presenceCovered(matches[0], screen, hits) ? 'pass' : 'fail';
+    return idInView(matches[0], screen, hits) ? 'pass' : 'fail';
   }
   if (!target.exact && idSeen(target.quoted, screen, hits)) return 'pass';
   const text = literalEvidence(screen, target.quoted, 'equals').verdict;
@@ -1871,9 +2190,7 @@ function idIdentities(id: string, screen: Screen): Identity[] {
 
 function idSeen(id: string | undefined, screen: Screen, hits?: OverlayHits): boolean {
   const ids = id ? idIdentities(id, screen) : [];
-  return (
-    ids.length === 1 && !ids[0].element.offscreen && !presenceCovered(ids[0].element, screen, hits)
-  );
+  return ids.length === 1 && idInView(ids[0].element, screen, hits);
 }
 
 export function targetOnScreen(
@@ -1887,8 +2204,7 @@ export function targetOnScreen(
   if (
     target.exact !== 'text' &&
     idIdentities(quoted, screen).some(
-      ({ element }) =>
-        includeHidden || (!element.offscreen && !presenceCovered(element, screen, hits)),
+      ({ element }) => includeHidden || idInView(element, screen, hits),
     )
   )
     return true;
@@ -1933,20 +2249,37 @@ export function presenceMiss(
     };
   if (ids.length === 1) {
     const [only] = ids;
+    const oversized = only.offscreen ? oversizedView(only) : undefined;
+    // An oversized identity in view is tested at the centre of its shown part, as idInView tests it.
+    const shown = oversized?.inView ? oversized.shown : undefined;
     let branch = 'none';
-    centreCovered(only, screen, (facts) => (branch = facts.branch));
+    centreCovered(only, screen, (facts) => (branch = facts.branch), shown);
     const why = only.ref.startsWith('react:')
       ? 'is in the React tree but not the native capture'
-      : only.offscreen
-        ? 'is offscreen'
-        : presenceCovered(only, screen, hits)
-          ? `has its centre covered (${branch})`
-          : undefined;
+      : oversized?.short
+        ? oversizedWords(oversized)
+        : only.offscreen && !shown
+          ? 'is offscreen'
+          : behindAppAlert(only, screen)
+            ? "is behind the app's alert"
+            : presenceCovered(only, screen, hits, shown)
+              ? `has its ${shown ? 'shown part' : 'centre'} covered (${branch})`
+              : undefined;
     return why
       ? { reason: `the element carrying the identifier "${quoted}" ${why}: ${list(ids)}` }
       : undefined;
   }
   return { reason: `no captured element carries the identifier "${quoted}"` };
+}
+
+// The one native identity carrying a quoted id whose frame is longer than its clip and shows over less than
+// half of it; read only to word a Wait's failure.
+export function oversizedMiss(target: Target, screen: Screen): OversizedView | undefined {
+  const quoted = target.quoted;
+  if (quoted === undefined || target.exact === 'text') return undefined;
+  const ids = idIdentities(quoted, screen);
+  const view = ids.length === 1 ? oversizedView(ids[0].element) : undefined;
+  return view?.short ? view : undefined;
 }
 
 // Android: the one native identity carrying a quoted id that this read reports as not visible to the user while
@@ -2014,6 +2347,93 @@ export function hiddenInputPresence(target: Target, screen: Screen, hits?: Overl
   const element = ids.length === 1 ? ids[0].element : undefined;
   if (!element?.hiddenInView || element.ref.startsWith('react:')) return false;
   return hiddenInputGap(element, screen, hits) === undefined;
+}
+
+// iOS: an accessible pressable around a TextInput (a form library's Controller field) hides the input from the
+// native capture, so a presence check on the input's own id sees it only in React. This is the native wrapper
+// standing for it, before any visibility fact: the quoted id names that lone React-only identity, the wrapper is
+// the one standing for it (wrapperEquivalence), its own React entry holds exactly that input and no other
+// (fillHostInside), and exactly one identity carries the wrapper's id. Undefined for every other shape.
+export function wrapperIdentity(target: Target, screen: Screen): Element | undefined {
+  const quoted = target.quoted;
+  if (quoted === undefined || target.exact !== undefined || !reactOnlyTarget(target, screen))
+    return undefined;
+  const wrapper = wrapperEquivalence(screen, quoted);
+  if (!wrapper?.testID || wrapper.ref.startsWith('react:')) return undefined;
+  return fillHostInside(screen, quoted, wrapper) &&
+    idIdentities(wrapper.testID, screen).length === 1
+    ? wrapper
+    : undefined;
+}
+
+// The wrapper a presence Wait counts instead of the field: wrapperIdentity, seen on a visible id's terms (idSeen).
+// Undefined keeps today's evidence for every other shape.
+export function wrapperPresence(
+  target: Target,
+  screen: Screen,
+  hits?: OverlayHits,
+): Element | undefined {
+  const wrapper = wrapperIdentity(target, screen);
+  return wrapper && idSeen(wrapper.testID, screen, hits) ? wrapper : undefined;
+}
+
+const CONTROL_KINDS: ReadonlySet<Element['kind']> = new Set(['input', 'button', 'switch', 'link']);
+
+// On iOS a lone React-only carrier is replaced by the one native wrapper standing for it (wrapperIdentity),
+// so this line and a presence Wait agree on the same screen; Android never has that wrapper rule. The
+// wrapper's own facts below are judged as idInView judges them, a frame longer than its clip included, so the
+// passing screens match a Wait's while a hidden wrapper reports its real gap instead of react-only. Native
+// carriers keep the centre rule.
+export function fieldView(screen: Screen, testID: string, platform?: BlockPlatform): FieldView {
+  const identities = idIdentities(testID, screen);
+  const wrapper =
+    platform === 'ios' && identities.length === 1 && identities[0].tag === 'react-only'
+      ? wrapperIdentity({ quoted: testID, phrase: testID }, screen)
+      : undefined;
+  return {
+    front: screen.front,
+    native: screen.captureCoverage?.native ?? screen.coverage?.native ?? 'unknown',
+    react: screen.coverage?.react ?? 'unknown',
+    carriers: (wrapper ? [{ element: wrapper }] : identities).map(({ element }) => {
+      const native = !element.ref.startsWith('react:');
+      const kind = element.nativeKind ?? element.kind;
+      const oversized = wrapper && element.offscreen ? oversizedView(element) : undefined;
+      const shown = oversized?.inView ? oversized.shown : undefined;
+      let cover: FieldCover = 'none';
+      if (native && behindAppAlert(element, screen)) cover = 'overlay';
+      else if (native) centreCovered(element, screen, (facts) => (cover = facts.branch), shown);
+      if (wrapper)
+        // fillHostInside proved the wrapper's own React view holds exactly this one fill-capable input.
+        return {
+          origin: 'wrapper',
+          kind,
+          control: 'yes',
+          offscreen: element.offscreen && !shown,
+          hiddenInPlace: false,
+          cover,
+        };
+      return {
+        origin: native ? 'native' : 'react-only',
+        kind,
+        control: !native
+          ? 'no'
+          : CONTROL_KINDS.has(kind) ||
+              CONTROL_KINDS.has(element.kind) ||
+              element.semantic?.press === 'supported' ||
+              element.semantic?.fill === 'supported'
+            ? 'yes'
+            : !element.semantic ||
+                element.semantic.press === 'unknown' ||
+                element.semantic.fill === 'unknown'
+              ? 'unknown'
+              : 'no',
+        offscreen: element.offscreen,
+        hiddenInPlace:
+          native && !!element.hiddenInView && hiddenInputGap(element, screen) === undefined,
+        cover,
+      };
+    }),
+  };
 }
 
 // The one identity carrying a quoted id when it is React-only; a native carrier drops its twin first.
@@ -2260,6 +2680,9 @@ export function judgeCheck(
   screen: Screen,
   answer?: Answer,
 ): 'pass' | 'fail' | 'unsure' {
+  // One read cannot pass an absence check: its pass needs the walker's settled reads of the intended screen.
+  if (check.absent)
+    return absenceEvidence(screen, check.text).verdict === 'present' ? 'fail' : 'unsure';
   return check.literal
     ? literalEvidence(screen, check.text, 'contains').verdict
     : checkVerdict(checkQuestion(check), answer);
@@ -2569,4 +2992,97 @@ export async function resolveTarget(step: Step, screen: Screen, judge: Judge): P
     step.kind === 'fill' ? [fillText(step)] : [],
   );
   return decision.target ?? { refuse: 'NO_TARGET', reason: 'this step has no target to resolve' };
+}
+
+// The drawing surface a Sign or Draw on line names, among the elements carrying its quote.
+export type SurfaceBinding =
+  | { surface: Element; frame: Rect; others: Element[] }
+  | { code: 'TARGET_NOT_FOUND' | 'TARGET_AMBIGUOUS'; reason: string };
+
+// A same-label element a pad draws over itself: a plain text, view or image, no proven action, in
+// the pad's window. iOS reports such a view as hittable whatever its pointer events, and a screen
+// often holds React press handlers the capture cannot tie to native views, which leaves every plain
+// view's press unknown; so neither fact decides. The label stays a stroke blocker (drawBlockers),
+// so even a handler QaReN cannot see on it is never touched.
+function labelOver(other: Element, surface: Element): boolean {
+  return (
+    !ancestorsOf(surface).includes(other) &&
+    (other.kind === 'text' || other.kind === 'other' || other.kind === 'image') &&
+    other.semantic?.press !== 'supported' &&
+    ancestorsOf(other).find(isWindow) === ancestorsOf(surface).find(isWindow)
+  );
+}
+
+function drawNamed(screen: Screen, target: Target): { quoted: string; named: Element[] } {
+  const quoted = target.quoted ?? target.phrase;
+  const named = exactIdentities(screen, { ...target, quoted }, 'draw')
+    .map(({ element }) => element)
+    .filter((e) => !e.offscreen);
+  return { quoted, named };
+}
+
+// The other native elements carrying the surface's quote on a later read of the same screen. Each
+// read builds new element objects, so the binding read's list never matches them.
+export function surfaceLabels(screen: Screen, target: Target, surface: Element): Element[] {
+  return drawNamed(screen, target).named.filter(
+    (e) => e !== surface && !e.ref.startsWith('react:'),
+  );
+}
+
+// One native candidate binds. Among several, the surface is the one that strictly contains every
+// other candidate's frame, where each other is either its native descendant or a label drawn over
+// it. A surface that only contains labels it does not own must not fill the app's frame, so a
+// same-label backdrop never wins over the pad it covers. React-only twins never bind: the runner
+// draws by native frame.
+export function bindSurface(screen: Screen, target: Target): SurfaceBinding {
+  const { quoted, named } = drawNamed(screen, target);
+  const native = named.filter((e) => !e.ref.startsWith('react:'));
+  const finite = (e: Element): Rect | undefined => {
+    const frame = elementFrame(e);
+    return frame &&
+      [frame.x, frame.y, frame.width, frame.height].every(Number.isFinite) &&
+      frame.width > 0 &&
+      frame.height > 0
+      ? frame
+      : undefined;
+  };
+  if (!native.length)
+    return {
+      code: 'TARGET_NOT_FOUND',
+      reason: named.length
+        ? `no native element with a frame carries "${quoted}"; the drawing area must be a native view, so name it by its testID`
+        : `no element labelled or identified "${quoted}" is on screen`,
+    };
+  const root = applicationFrame(screen);
+  const surfaces = native.filter((surface) => {
+    const frame = finite(surface);
+    if (!frame || isWindow(surface) || insideAlert(surface)) return false;
+    const others = native.filter((e) => e !== surface);
+    if (!others.every((o) => strictlyInside(finite(o), frame))) return false;
+    if (others.every((o) => ancestorsOf(o).includes(surface))) return true;
+    return (
+      others.every((o) => ancestorsOf(o).includes(surface) || labelOver(o, surface)) &&
+      !!root &&
+      frame.width * frame.height < 0.9 * root.width * root.height
+    );
+  });
+  if (surfaces.length === 1) {
+    const surface = surfaces[0]!;
+    return {
+      surface,
+      frame: finite(surface)!,
+      others: native.filter((e) => e !== surface),
+    };
+  }
+  if (native.length === 1)
+    return {
+      code: 'TARGET_NOT_FOUND',
+      reason: `the element carrying "${quoted}" has no usable frame or sits in an alert, so nothing can be drawn on it`,
+    };
+  return {
+    code: 'TARGET_AMBIGUOUS',
+    reason: `multiple elements labelled or identified "${quoted}" match and none is one drawing area containing the others; candidates: ${describeCandidates(
+      native,
+    )}`,
+  };
 }

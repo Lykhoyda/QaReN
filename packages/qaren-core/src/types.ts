@@ -1,4 +1,5 @@
 import type { ReplayEngineStatus } from './domain/engine-pin.js';
+import type { IosPhysicalTarget } from './domain/ios-physical-target.js';
 
 export interface CDPMessage {
   id?: number;
@@ -250,8 +251,13 @@ export type ToolErrorCode =
   | 'BUNDLE_IDENTITY_MISMATCH'
   | 'CDP_TARGET_AUTHORITY_MISMATCH'
   | 'RUNNER_OWNERSHIP_MISMATCH'
+  | 'IOS_RUNNER_SIGNING_FAILED' // the team could not sign QaReN's runner for a physical iPhone
+  | 'IOS_OWNER_PROMPT_PRESENT' // a phone's runner left an open system prompt for its owner; terminal
+  | 'IOS_PHYSICAL_READ_ONLY' // a phone's runner refused a command that would act on the app
   | 'RUNNER_INSTALL_BLOCKED' // runner apps from another signer or version could not be replaced
   | 'ANDROID_PLAY_PROTECT_PROMPT' // a Play Protect prompt held the runner install and was not answered
+  | 'ANDROID_RUNNER_ARTIFACT_UNAVAILABLE' // the runtime's packaged runner APKs are missing or changed
+  | 'ANDROID_DEVICE_LOW_MEMORY' // the device's low-memory killer stopped the runner while it started
   | 'RUNNER_ADOPTION_REQUIRED'
   | 'ANDROID_API_UNSUPPORTED' // GH #741: device API below the pinned engine's minimum
   | 'EXACT_ANDROID_DEVICE_REQUIRED'
@@ -334,6 +340,8 @@ export type ToolErrorCode =
   // inside the visible keyboard (typed by the runner; mutation:'none').
   | 'TEXT_TARGET_FOCUS_FAILED'
   | 'FOCUS_TARGET_OCCLUDED'
+  // The iOS runner found the bound input's live frame away from its snapshot frame; nothing was typed.
+  | 'TARGET_MOVED_BEFORE_DISPATCH'
   | 'LIVE_HIT_UNPROVEN'
   | 'TYPE_OPERATION_FAILED' // runner type raised; field value unknown (mutation:'possible')
   | 'VERIFY_OPERATION_FAILED' // runner verifyInput failed to execute
@@ -341,6 +349,7 @@ export type ToolErrorCode =
   // GH #418: command-surface gate.
   | 'UNSUPPORTED_COMMAND' // runner rejected a verb its artifact predates (typed by the runner)
   | 'RUNNER_COMMANDS_STALE' // liveness gate: artifact lacks required commands; re-open to rebuild
+  | 'QA_BACK_UNSCOPED' // Android QA Back without the bound app or input-edge check; nothing sent
   | 'DEVICE_RESET_INVALID_APPID' // device_reset_state
   | 'INVALID_PACKAGE_NAME' // device_deeplink
   | 'INVALID_BUNDLE_ID' // GH #262 codex-pair: cdp_restart explicit bundleId arg failed strict validation
@@ -409,6 +418,8 @@ export type ToolErrorCode =
   | 'RUNNER_DISABLED'
   // GH #656: runner lacks the feature required for exact keyboard targeting.
   | 'RN_FAST_RUNNER_STALE'
+  // A double tap this platform or target cannot send; nothing was tapped.
+  | 'DOUBLE_TAP_UNSUPPORTED'
   // A SpringBoard alert tap the runner refused before tapping, or one it could not prove.
   | 'SYSTEM_ALERT_NOT_FOUND'
   | 'SYSTEM_ALERT_BUTTON_NOT_FOUND'
@@ -474,4 +485,6 @@ export interface FastRunnerState {
   claimEpoch?: number;
   capability?: string;
   processBirth?: string;
+  // A runner on a physical iPhone: reached at its tunnel address and bound to the CLI's app process.
+  physical?: IosPhysicalTarget;
 }

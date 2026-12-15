@@ -250,10 +250,17 @@ struct DataPayload: Codable {
   let textEntryRoute: String?
   let occlusionCheck: String?
   var liveCheckReason: String? = nil
+  // A double tap's read-back: the taps it sent back to back.
+  var taps: Int? = nil
   var appProcessIdentifier: Int? = nil
   var tappedLabel: String? = nil
   var tappedRect: SnapshotRect? = nil
   var alertClosed: Bool? = nil
+  // Value-free counts of a tap on an app alert: identical stacked alerts bound through, and open alerts
+  // read just before dispatch and once the count settled after it.
+  var appAlertTwins: Int? = nil
+  var appAlertsBeforeDispatch: Int? = nil
+  var appAlertsAfterDispatch: Int? = nil
   var systemModal: SystemModalDiagnostic? = nil
   var labelProvenance: [CandidateLabelProvenance]? = nil
   var labelProvenanceDiagnostics: CandidateLabelProvenanceDiagnostics? = nil
@@ -352,6 +359,9 @@ struct ErrorPayload: Codable {
 }
 
 func runnerErrorPayload(_ error: Error, command: String? = nil) -> ErrorPayload {
+  if case RecoveryGate.Refusal.sealed = error {
+    return ErrorPayload(code: "RUNNER_FIXTURE_SEALED", message: "reader is sealed", mutation: "none")
+  }
   let nativeError = error as NSError
   if nativeError.domain == QarenIosRunnerTests.RunnerErrorDomain.general,
      nativeError.code == QarenIosRunnerTests.RunnerErrorCode.mainThreadExecutionTimedOut
@@ -592,6 +602,8 @@ struct CandidateLabelProvenanceDiagnostics: Codable {
   var fieldMask = 0
   var deadlineExpired = false
   var outcome = "unavailable"
+  // How many identical stacked app alerts the label was read through.
+  var appAlertTwins: Int? = nil
 }
 
 struct RetainedSnapshotTarget {

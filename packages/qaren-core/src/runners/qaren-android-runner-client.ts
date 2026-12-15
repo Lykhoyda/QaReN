@@ -1,3 +1,6 @@
+import { readerFetch, recordDecoded } from './reader-fetch.js';
+import { prepareReader } from '../qa/fixture/keys.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   ANDROID_RUNNER_APP,
   ANDROID_RUNNER_PACKAGES,
@@ -17,17 +20,36 @@ import { currentInputs } from '../qa/inputs.js';
  * SPDX-License-Identifier: MIT
  */
 import { QaDispatchError, type QaDispatchContext } from '../domain/qa-dispatch.js';
+import {
+  currentAndroidFrontOperation,
+  markAndroidFrontStop,
+  markAndroidRunnerStale,
+} from '../domain/android-front-operation.js';
+import {
+  HIDE_CONTEXT_CHANGED,
+  HideStop,
+  KEYBOARD_HIDE_UNAVAILABLE,
+  KEYBOARD_RUNNER_PAIR_REQUIRED,
+  hideReadFailure,
+  type HideAdmission,
+  type HideEvidence,
+  type HideRead,
+  type HideReadFailureCode,
+  type ImeState,
+  type NativeOutcome,
+} from '../domain/keyboard-hide.js';
 import { QA_READ_ONLY_CAPABILITY, checkQaNativeOutcome } from './qa-native-policy.js';
 import { DEVICE_LEASE_REQUIRED, leaseFromEnvironment } from './lease-env.js';
 import {
   spawn,
   execFile,
-  cancellableFetch,
   sleep,
   cancellationSignal,
   throwIfCancelled,
   isAbort,
   withCancellation,
+  withDeadline,
+  interruptible,
 } from '../domain/cancellation.js';
 import type { ChildProcess } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -43,11 +65,19 @@ import {
   getCachedMetadata,
   getFreshRefTarget,
   type FlatNode,
+  type RefMapUpdateOutcome,
 } from '../fast-runner-ref-map.js';
 import { findFreePort } from './free-port.js';
 import { PlayProtectGuard } from './play-protect-guard.js';
 import { PlayProtectPromptError } from '../domain/play-protect-prompt.js';
-import { runnerInstallRefusal } from '../domain/runner-start-refusal.js';
+import { runnerDeviceRefusal } from '../domain/runner-start-refusal.js';
+import {
+  androidDeviceLowMemoryMessage,
+  androidRunnerExitProbeCommand,
+  classifyAndroidRunnerExit,
+  parseAndroidRunnerExitProbe,
+  type AndroidRunnerExitCause,
+} from '../domain/android-runner-exit.js';
 import { withAndroidRunnerApkLock } from './android-runner-apk-lock.js';
 import { join } from 'node:path';
 import { withKeyboardGuard } from './keyboard-guard.js';
@@ -79,11 +109,15 @@ import {
 import { readProcessBirth } from '../lifecycle/process-birth.js';
 import { openAuthorityStore } from '../util/sqlite-store.js';
 import {
+  ANDROID_RUNNER_ARTIFACT_UNAVAILABLE,
+  failureText,
   resolveAndroidInstallAction,
+  runnerInstallBlock,
   type AndroidRunnerBuildIdentity,
+  type RunnerInstallBlock,
 } from '../domain/android-runner-build.js';
-export { resolveAndroidInstallAction } from '../domain/android-runner-build.js';
-export type { AndroidInstallAction } from '../domain/android-runner-build.js';
+export { resolveAndroidInstallAction, runnerInstallBlock } from '../domain/android-runner-build.js';
+export type { AndroidInstallAction, RunnerInstallBlock } from '../domain/android-runner-build.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -132,6 +166,11 @@ const ANDROID_REBUILD_CLEANUP_TIMEOUT_MS = 30_000;
 const ADB_CLEANUP_TIMEOUT_MS = 5_000;
 const GRADLE_BUILD_TIMEOUT_MS = 600_000; // cold assembleDebug can take minutes on a fresh machine
 const ADB_INSTALL_TIMEOUT_MS = 120_000;
+// Android writes a process's exit record once both its death and the low-memory killer's report have
+// arrived, which can trail the instrumentation's own exit by a moment.
+const EXIT_RECORD_READS = 4;
+const EXIT_RECORD_GAP_MS = 750;
+const EXIT_PROBE_TIMEOUT_MS = 3_000;
 
 interface AndroidRunnerState {
   schemaVersion: 1;
@@ -255,6 +294,12 @@ let testAuthorityState = false;
 
 export function _setFetchForTest(fn: typeof fetch): void {
   fetchImpl = fn;
+}
+
+// Points the artifact resolver at a fixture installed runtime; undefined restores this module's own.
+let runtimeModuleDirForTest: string | undefined;
+export function _setAndroidRunnerRuntimeForTest(moduleDir: string | undefined): void {
+  runtimeModuleDirForTest = moduleDir;
 }
 
 export function _setAndroidRunnerStateForTest(state: AndroidRunnerState | null): void {
@@ -532,28 +577,9 @@ async function installedAndroidApkHash(
 
 const RUNNER_PACKAGES = [ANDROID_RUNNER_APP, ANDROID_RUNNER_TEST] as const;
 
-export type RunnerInstallBlock = 'signature' | 'downgrade';
-
-/** The install refusals a copy of the runner apps from another signer, or a newer one, causes. */
-export function runnerInstallBlock(text: string): RunnerInstallBlock | undefined {
-  if (text.includes('INSTALL_FAILED_UPDATE_INCOMPATIBLE')) return 'signature';
-  if (text.includes('INSTALL_FAILED_VERSION_DOWNGRADE')) return 'downgrade';
-  return undefined;
-}
-
-// adb may print its reason on stdout, which a failed command's message does not include.
-function adbFailureText(error: unknown): string {
-  const failure = error as { stdout?: unknown; stderr?: unknown } | undefined;
-  return [failure?.stdout, failure?.stderr, errMessage(error)]
-    .filter((part) => typeof part === 'string' || Buffer.isBuffer(part))
-    .map(String)
-    .join('\n');
-}
-
 function adbReason(error: unknown): string {
   return (
-    /\b(?:INSTALL|DELETE)_FAILED_[A-Z_]+[^\n\]]*/.exec(adbFailureText(error))?.[0] ??
-    errMessage(error)
+    /\b(?:INSTALL|DELETE)_FAILED_[A-Z_]+[^\n\]]*/.exec(failureText(error))?.[0] ?? errMessage(error)
   );
 }
 
@@ -650,7 +676,11 @@ async function ensureAndroidRunnerInstalled(
     );
   }
 
-  if (!existsSync(GRADLEW)) {
+  const artifacts = resolveAndroidRunnerArtifacts(
+    { appApk: APK_APP, testApk: APK_TEST },
+    runtimeModuleDirForTest,
+  );
+  if (artifacts.provenance === 'build-local' && !existsSync(GRADLEW)) {
     const hint = legacyNativeRunnerDirHint('qaren-android-runner');
     throw new Error(
       `Android runner not found at ${RN_ANDROID_RUNNER_DIR} (no gradlew).${hint ? ` ${hint}` : ''}`,
@@ -674,24 +704,19 @@ async function ensureAndroidRunnerInstalled(
     if (isAbort(error)) throw error;
     // adb/pm unavailable → treat as not registered; the install/adb step below surfaces the real error.
   }
-  // Android holds each install below until a Play Protect prompt is answered; QaReN's runner cannot
-  // read the screen until it is installed, so this guard answers "Don't send" from adb.
+  // The runner cannot read the screen while a Play Protect prompt holds its install. The guard
+  // uses adb to watch focus and only answers the prompt if auto-decline is enabled.
   const playProtect = deviceId ? new PlayProtectGuard(deviceId) : undefined;
   await playProtect?.check(opts.signal);
   return withAndroidRunnerApkLock(
     ANDROID_APK_LOCK,
     async () => {
-      const artifacts = resolveAndroidRunnerArtifacts({ appApk: APK_APP, testApk: APK_TEST });
       const provenance = artifactProvenanceToState(artifacts.provenance);
       if (artifacts.note) pendingUpgradeNote = artifacts.note;
 
       // Gradle's incremental build establishes the expected bytes for the current
       // shipped source, even when APKs from an earlier checkout still exist.
-      if (
-        artifacts.provenance === 'build-local' ||
-        !existsSync(artifacts.appApk) ||
-        !existsSync(artifacts.testApk)
-      ) {
+      if (artifacts.provenance === 'build-local') {
         try {
           await execFileAsync(GRADLEW, buildGradleAssembleArgs(), {
             cwd: RN_ANDROID_RUNNER_DIR,
@@ -715,6 +740,15 @@ async function ensureAndroidRunnerInstalled(
         appSha256: createHash('sha256').update(readFileSync(artifacts.appApk)).digest('hex'),
         testSha256: createHash('sha256').update(readFileSync(artifacts.testApk)).digest('hex'),
       };
+      if (
+        artifacts.expectedBuild &&
+        (expectedBuild.appSha256 !== artifacts.expectedBuild.appSha256 ||
+          expectedBuild.testSha256 !== artifacts.expectedBuild.testSha256)
+      ) {
+        throw new Error(
+          `${ANDROID_RUNNER_ARTIFACT_UNAVAILABLE}: this QaReN runtime's packaged Android runner apps changed while it read them; nothing was installed and QaReN does not rebuild them`,
+        );
+      }
       const instrumentationRegistered =
         !opts.forceReinstall && isInstrumentationRegistered(pmOut, INSTRUMENTATION);
       let installedBuild: AndroidRunnerBuildIdentity | undefined;
@@ -751,7 +785,7 @@ async function ensureAndroidRunnerInstalled(
       } catch (err) {
         throwIfCancelled(opts.signal);
         if (isAbort(err) || err instanceof PlayProtectPromptError) throw err;
-        const block = runnerInstallBlock(adbFailureText(err));
+        const block = runnerInstallBlock(failureText(err));
         if (!block || !deviceId) {
           throw new Error(
             `qaren-android-runner APK install failed (adb install -r). Is the emulator/device online? ` +
@@ -840,7 +874,7 @@ export async function waitForAndroidRunnerHealth(
     try {
       const capability =
         opts.capability ?? (runnerState?.hostPort === port ? runnerState.capability : undefined);
-      const resp = await cancellableFetch(fetchImpl, `http://127.0.0.1:${port}/health`, {
+      const resp = await readerFetch(fetchImpl, `http://127.0.0.1:${port}/health`, {
         signal: controller.signal,
         headers: capability ? { authorization: `Bearer ${capability}` } : {},
       });
@@ -914,7 +948,7 @@ export async function probeAndroidRunnerHealthInfo(
   try {
     const capability =
       capabilityOverride ?? (runnerState?.hostPort === port ? runnerState.capability : undefined);
-    const resp = await cancellableFetch(fetchImpl, `http://127.0.0.1:${port}/health`, {
+    const resp = await readerFetch(fetchImpl, `http://127.0.0.1:${port}/health`, {
       signal: controller.signal,
       headers: capability ? { authorization: `Bearer ${capability}` } : {},
     });
@@ -1755,6 +1789,8 @@ async function startAndroidRunnerAttempt(
   }
 
   const signal = cancellationSignal(opts._rebuildSignal);
+  const preparation = prepareReader(authority.appId);
+  const fixture = preparation ? await preparation : undefined;
   return new Promise((resolve, reject) => {
     let resolved = false;
     let forwardRemoved = false;
@@ -1766,6 +1802,11 @@ async function startAndroidRunnerAttempt(
       ).catch(() => {});
     };
 
+    if (preparation && signal?.aborted) {
+      removeForward();
+      return reject(signal.reason);
+    }
+    const spawnedAt = Date.now();
     const child = spawn(
       'adb',
       [
@@ -1778,6 +1819,7 @@ async function startAndroidRunnerAttempt(
         ...buildInstrumentPortArgs(devicePort),
         ...buildInstrumentVersionArgs(getPluginVersion()),
         ...buildInstrumentAuthorityArgs(authority),
+        ...(fixture?.android ?? []),
         '-e',
         'class',
         MAIN_LOOP_CLASS,
@@ -1863,14 +1905,22 @@ async function startAndroidRunnerAttempt(
         clearAndroidStateFile();
       }
       removeForward();
-      if (!resolved) {
-        resolved = true;
-        reject(
-          new Error(
-            `Android runner instrumentation exited before readiness (code ${code})${diag ? `\n${diag.trim()}` : ''}`,
+      if (resolved) return;
+      resolved = true;
+      const exited = new Error(
+        `Android runner instrumentation exited before readiness (code ${code})${diag ? `\n${diag.trim()}` : ''}`,
+      );
+      // `am instrument` exits 0 even when the device killed the runner, so only Android's own exit
+      // record can tell a low-memory kill from any other early exit.
+      readAndroidRunnerExitCause(serial, spawnedAt, signal).then(
+        (cause) =>
+          reject(
+            cause.kind === 'low-memory'
+              ? new Error(androidDeviceLowMemoryMessage(cause.memory))
+              : exited,
           ),
-        );
-      }
+        (error: unknown) => reject(isAbort(error) ? error : exited),
+      );
     });
 
     // GH#243: readiness is the runner's own /health, not the (stale-prone) logcat
@@ -1936,6 +1986,27 @@ async function startAndroidRunnerAttempt(
       reject(error);
     });
   });
+}
+
+async function readAndroidRunnerExitCause(
+  serial: string,
+  spawnedAt: number,
+  signal?: AbortSignal,
+): Promise<AndroidRunnerExitCause> {
+  const command = androidRunnerExitProbeCommand(ANDROID_RUNNER_APP);
+  for (let read = 1; ; read++) {
+    const { stdout } = await execFileAsync('adb', [...adbSerialArgs(serial), 'shell', command], {
+      timeout: EXIT_PROBE_TIMEOUT_MS,
+      signal,
+    });
+    const cause = classifyAndroidRunnerExit(
+      parseAndroidRunnerExitProbe(String(stdout)),
+      ANDROID_RUNNER_APP,
+      Date.now() - spawnedAt,
+    );
+    if (cause.kind !== 'unrecorded' || read === EXIT_RECORD_READS) return cause;
+    await sleep(EXIT_RECORD_GAP_MS, signal);
+  }
 }
 
 // A QA step that sent nothing found the runner not answering. Probes it; with `relaunch`, the start
@@ -2010,11 +2081,20 @@ function commandTimeoutMs(body: { command?: unknown; keyboardWaitMs?: unknown })
 // RUNNER_TIMEOUT map, the non-JSON-body error (AMBIGUOUS — a reply arrived but
 // was garbled, so the command may have executed), and the /command v-stamp check
 // all live here so postCommandWithRecovery's catch wraps them.
+// Keyboard verbs keep their request deadline through the body and see the HTTP status; Hide marks
+// its route at the invocation of the underlying POST fetcher, with nothing awaited in between.
+interface KeyboardSend {
+  beforeFetch?(): void;
+  httpStatus?(ok: boolean): void;
+}
+
 async function sendCommandOnce(
   hostPort: number,
   body: { command?: unknown; commandId?: string },
   timeoutMs: number,
   qaContext?: QaDispatchContext,
+  keyboard?: KeyboardSend,
+  resend = false,
 ): Promise<RunnerResponse> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -2026,16 +2106,25 @@ async function sendCommandOnce(
     }
     const serialized = JSON.stringify(body);
     if (isMutatingCommand(body.command)) qaContext?.authorize();
-    resp = await cancellableFetch(fetchImpl, `http://127.0.0.1:${hostPort}/command`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json; charset=UTF-8',
-        authorization: `Bearer ${capability}`,
+    resp = await readerFetch(
+      fetchImpl,
+      `http://127.0.0.1:${hostPort}/command`,
+      {
+        method: 'POST',
+        ...(body.command === 'playProtectDecline' ? { redirect: 'error' } : {}),
+        headers: {
+          'content-type': 'application/json; charset=UTF-8',
+          authorization: `Bearer ${capability}`,
+        },
+        body: serialized,
+        signal: controller.signal,
       },
-      body: serialized,
-      signal: controller.signal,
-    });
+      body,
+      resend,
+      keyboard?.beforeFetch,
+    );
   } catch (err) {
+    clearTimeout(timer);
     throwIfCancelled();
     if ((err as { name?: string } | undefined)?.name === 'AbortError') {
       throw new Error(
@@ -2044,15 +2133,27 @@ async function sendCommandOnce(
     }
     throw err;
   } finally {
-    clearTimeout(timer);
+    if (!keyboard) clearTimeout(timer);
   }
+  if (body.command === 'playProtectDecline' && resp.status === 401)
+    throw new DeclineOwnershipError();
   let parsed: RunnerResponse;
   try {
-    parsed = (await resp.json()) as RunnerResponse;
+    keyboard?.httpStatus?.(resp.ok);
+    parsed = (
+      body.command === 'playProtectDecline' ? await boundedRunnerJson(resp, 512) : await resp.json()
+    ) as RunnerResponse;
   } catch {
     throwIfCancelled();
+    if (keyboard && controller.signal.aborted)
+      throw new Error(
+        `RUNNER_TIMEOUT: qaren-android-runner did not finish "${String(body.command)}" within ${timeoutMs}ms`,
+      );
     throw new Error('qaren-android-runner returned a non-JSON response body');
+  } finally {
+    clearTimeout(timer);
   }
+  recordDecoded(body, parsed);
   // GH #383: mirror the iOS /command v-stamp check — a runner hot-swapped to an
   // incompatible wire protocol mid-session is caught here (the reuse gate only
   // runs at start). runAndroid's catch maps this BEFORE isAndroidConnectionFailure.
@@ -2098,12 +2199,20 @@ async function probeCommandStatus(
 // rethrows and runAndroid's catch maps it to RN_ANDROID_RUNNER_DOWN). Recovery
 // info travels in the return value so callers that don't surface meta (the
 // settle probes) discard it with the response.
+const singleNativeRead = new AsyncLocalStorage<true>();
+
+// A Hide read takes one native snapshot: a lost reply is never read again with a second snapshot.
+export function withSingleNativeRead<T>(operation: () => Promise<T>): Promise<T> {
+  return singleNativeRead.run(true, operation);
+}
+
 async function postCommandWithRecovery(
   body: {
     command?: unknown;
     keyboardWaitMs?: unknown;
   },
   qaContext?: QaDispatchContext,
+  resend = false,
 ): Promise<{ resp: RunnerResponse; recovery?: TransportRecovery }> {
   const state = runnerState;
   if (!state) throw new Error('qaren-android-runner not started');
@@ -2111,7 +2220,14 @@ async function postCommandWithRecovery(
   const timeoutMs = commandTimeoutMs(body);
   try {
     return {
-      resp: await sendCommandOnce(state.hostPort, { ...body, commandId }, timeoutMs, qaContext),
+      resp: await sendCommandOnce(
+        state.hostPort,
+        { ...body, commandId },
+        timeoutMs,
+        qaContext,
+        undefined,
+        resend,
+      ),
     };
   } catch (err) {
     throwIfCancelled();
@@ -2128,12 +2244,14 @@ async function postCommandWithRecovery(
         recovery: { commandId, outcome: decision.outcome },
       };
     }
-    if (decision.action === 'resend-once') {
+    if (decision.action === 'resend-once' && singleNativeRead.getStore() !== true) {
       const resent = await sendCommandOnce(
         state.hostPort,
         { ...body, commandId: generateCommandId() },
         timeoutMs,
         qaContext,
+        undefined,
+        true,
       );
       return { resp: resent, recovery: { commandId, outcome: 'resent' } };
     }
@@ -2143,6 +2261,617 @@ async function postCommandWithRecovery(
 
 async function postCommand(body: { command?: unknown }): Promise<RunnerResponse> {
   return (await postCommandWithRecovery(body)).resp;
+}
+
+const PLAY_PROTECT_DECLINE_CAPABILITY = 'PLAY_PROTECT_DECLINE_V1';
+const QA_BACK_GUARD_CAPABILITY = 'QA_BACK_GUARD_V1';
+const BACK_GUARD_OWNERS = new Set(['app', 'foreign', 'unknown']);
+
+// One line of fixed words and device-uptime numbers: never a package, window or screen text.
+function logBackGuard(guard: unknown): void {
+  const g = guard && typeof guard === 'object' ? (guard as Record<string, unknown>) : undefined;
+  const ms = (value: unknown) =>
+    Number.isSafeInteger(value) && (value as number) >= 0 ? String(value) : 'invalid';
+  const owner = (value: unknown) =>
+    typeof value === 'string' && BACK_GUARD_OWNERS.has(value) ? value : 'invalid';
+  const line = !g
+    ? 'guard=absent'
+    : `scoped=${typeof g.scoped === 'boolean' ? g.scoped : 'invalid'} sampledAtMs=${ms(g.sampledAtMs)} accessibility=${owner(g.accessibility)} windowManager=${owner(g.windowManager)} key=${g.keyAtMs === undefined || g.keyAtMs === null ? 'none' : ms(g.keyAtMs)}`;
+  process.stderr.write(`qaren-core: android-back-guard v=1 ${line}\n`);
+}
+const declineError = {
+  RUNNER_OWNERSHIP_MISMATCH: 'authority-changed',
+  PLAY_PROTECT_UNPROVEN: 'unproven',
+  PLAY_PROTECT_MOVED: 'moved',
+  PLAY_PROTECT_NOT_CLOSED: 'not-closed',
+  PLAY_PROTECT_PRESS_REFUSED: 'press-refused',
+  PLAY_PROTECT_REPEATED: 'repeated',
+} as const;
+
+async function boundedRunnerJson(response: Response, maxBytes: number): Promise<unknown> {
+  if (!response.ok || !response.body) throw new Error('Invalid runner response');
+  const reader = response.body.getReader();
+  const buffer = new Uint8Array(maxBytes);
+  let length = 0;
+  try {
+    for (;;) {
+      const { done, value } = await interruptible(() => reader.read());
+      if (done)
+        return JSON.parse(
+          new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, length)),
+        );
+      if (length + value.byteLength > maxBytes) throw new Error('Runner response limit');
+      buffer.set(value, length);
+      length += value.byteLength;
+    }
+  } finally {
+    void reader.cancel().catch(() => undefined);
+  }
+}
+
+class DeclineOwnershipError extends Error {}
+
+async function probeDeclineHealth(
+  port: number,
+  capability: string,
+): Promise<AndroidHealthInfo | undefined> {
+  const response = await readerFetch(fetchImpl, `http://127.0.0.1:${port}/health`, {
+    redirect: 'error',
+    headers: { authorization: `Bearer ${capability}` },
+  });
+  if (response.status === 401) throw new DeclineOwnershipError();
+  const body = await boundedRunnerJson(response, 8_192);
+  if (!body || typeof body !== 'object') return;
+  const {
+    ok,
+    v,
+    protocolVersion,
+    runnerVersion,
+    capabilities,
+    commands,
+    instanceId,
+    sessionId,
+    claimEpoch,
+    deviceId,
+    appId,
+  } = body as Record<string, unknown>;
+  if (
+    ok !== true ||
+    v !== RUNNER_PROTOCOL_VERSION ||
+    protocolVersion !== RUNNER_PROTOCOL_VERSION ||
+    (runnerVersion !== undefined && typeof runnerVersion !== 'string') ||
+    !stringList(capabilities) ||
+    !stringList(commands)
+  )
+    return;
+  // Do not fill missing identity from process state. The caller validates every field.
+  return {
+    reachable: true,
+    ok,
+    protocolVersion,
+    runnerVersion,
+    capabilities,
+    commands,
+    instanceId: typeof instanceId === 'string' ? instanceId : undefined,
+    sessionId: typeof sessionId === 'string' ? sessionId : undefined,
+    claimEpoch: typeof claimEpoch === 'number' ? claimEpoch : undefined,
+    deviceId: typeof deviceId === 'string' ? deviceId : undefined,
+    appId: typeof appId === 'string' ? appId : undefined,
+  };
+}
+
+function stringList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((part) => typeof part === 'string');
+}
+
+function hasExactKeys(value: unknown, keys: string[]): value is Record<string, unknown> {
+  return (
+    !!value &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    Object.keys(value).length === keys.length &&
+    keys.every((key) => Object.hasOwn(value, key))
+  );
+}
+
+function decodePlayProtectDecline(value: unknown): PlayProtectDeclineReply {
+  if (
+    hasExactKeys(value, ['v', 'ok', 'data']) &&
+    value.v === RUNNER_PROTOCOL_VERSION &&
+    value.ok === true &&
+    hasExactKeys(value.data, ['status']) &&
+    value.data.status === 'closed'
+  )
+    return 'closed';
+
+  if (
+    hasExactKeys(value, ['v', 'ok', 'error']) &&
+    value.v === RUNNER_PROTOCOL_VERSION &&
+    value.ok === false &&
+    hasExactKeys(value.error, ['code']) &&
+    typeof value.error.code === 'string' &&
+    Object.hasOwn(declineError, value.error.code)
+  )
+    return declineError[value.error.code as keyof typeof declineError];
+
+  return 'press-refused';
+}
+
+type PlayProtectDeclineReply =
+  | 'closed'
+  | 'runner-stale'
+  | (typeof declineError)[keyof typeof declineError];
+
+/** Decline through the already-owned runner exactly once. No runner provisioning or retry. */
+export async function sendActiveAndroidPlayProtectDecline(
+  deviceId: string,
+  appId: string,
+  expected: AndroidRunnerState | null,
+  token: string,
+  timeoutMs: number,
+): Promise<PlayProtectDeclineReply> {
+  throwIfCancelled();
+  const bearer = expected?.capability;
+  const leaseMatches = () => {
+    const lease = leaseFromEnvironment();
+    return (
+      testAuthorityState ||
+      (lease?.sessionId === expected?.sessionId && lease?.claimEpoch === expected?.claimEpoch)
+    );
+  };
+  if (
+    !expected ||
+    !bearer ||
+    !expected.instanceId ||
+    !expected.sessionId ||
+    !Number.isSafeInteger(expected.claimEpoch) ||
+    (expected.claimEpoch ?? 0) < 1 ||
+    runnerState !== expected ||
+    expected.deviceId !== deviceId ||
+    expected.bundleId !== appId ||
+    !leaseMatches()
+  )
+    return 'authority-changed';
+
+  if (!/^[0-9a-f]{1,32}$/.test(token) || !Number.isSafeInteger(timeoutMs) || timeoutMs <= 0)
+    return 'unproven';
+
+  const deadline = performance.now() + Math.min(timeoutMs, 4_000);
+  const timedOut = new Error('Decline deadline');
+  try {
+    return await withDeadline(deadline, timedOut, async () => {
+      const info = await probeDeclineHealth(expected.hostPort, bearer);
+      if (runnerState !== expected || !leaseMatches()) return 'authority-changed';
+      if (!info) return 'press-refused';
+      if (
+        !androidHealthMatchesAuthority(info, {
+          instanceId: expected.instanceId,
+          sessionId: expected.sessionId,
+          claimEpoch: expected.claimEpoch,
+          deviceId,
+          appId,
+        })
+      )
+        return 'authority-changed';
+      if (!classifyAndroidHealth(info).compatible) return 'press-refused';
+      const capability = info.capabilities?.includes(PLAY_PROTECT_DECLINE_CAPABILITY);
+      const command = info.commands?.includes('playProtectDecline');
+      if (!capability && !command) return 'runner-stale';
+      if (!capability || !command) return 'press-refused';
+      throwIfCancelled();
+      const remaining = Math.floor(deadline - performance.now());
+      if (remaining <= 0) return 'press-refused';
+      const request = {
+        command: 'playProtectDecline',
+        commandId: generateCommandId(),
+        appBundleId: appId,
+        token,
+        budgetMs: remaining,
+      };
+      const response = await sendCommandOnce(expected.hostPort, request, remaining);
+      if (runnerState !== expected || !leaseMatches()) return 'authority-changed';
+      return performance.now() < deadline ? decodePlayProtectDecline(response) : 'press-refused';
+    });
+  } catch (error) {
+    throwIfCancelled();
+    if (isAbort(error)) throw error;
+    if (error instanceof DeclineOwnershipError || runnerState !== expected || !leaseMatches())
+      return 'authority-changed';
+    return 'press-refused';
+  }
+}
+
+// --- Authored Hide the keyboard: feature admission, the two keyboard verbs and their strict replies.
+
+export const QA_KEYBOARD_HIDE_CAPABILITY = 'QA_KEYBOARD_HIDE_V1';
+const KEYBOARD_COMMANDS = ['qaKeyboardState', 'qaKeyboardHide'] as const;
+const IME_STATES: readonly ImeState[] = ['absent', 'shown', 'unknown'];
+// Server refusals the runner returns only before it acts; each states mutation none.
+const HIDE_PRE_ACT_CODES = new Set([
+  'RUNNER_OWNERSHIP_MISMATCH',
+  'ACTION_CONTEXT_CHANGED',
+  'KEYBOARD_HIDE_UNAVAILABLE',
+  'INVALID_ARGUMENT',
+]);
+const CONTEXT_READ_CODES = new Set(['RUNNER_OWNERSHIP_MISMATCH', 'ACTION_CONTEXT_CHANGED']);
+const KEYBOARD_COMMAND_TIMEOUT_MS = 10_000;
+
+// The admitted runner claim itself: its identity is the authority a Hide line pins.
+export type AndroidKeyboardAuthority = { readonly __androidKeyboardAuthority: unique symbol };
+
+const asAuthority = (state: AndroidRunnerState): AndroidKeyboardAuthority =>
+  state as unknown as AndroidKeyboardAuthority;
+const stateOf = (authority: AndroidKeyboardAuthority): AndroidRunnerState =>
+  authority as unknown as AndroidRunnerState;
+
+class KeyboardDeadline extends Error {
+  constructor() {
+    super('the keyboard read deadline passed');
+    this.name = 'KeyboardDeadline';
+  }
+}
+
+const plainRecord = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === 'object' && !Array.isArray(value);
+const own = (record: Record<string, unknown>, key: string): unknown =>
+  Object.getOwnPropertyDescriptor(record, key)?.value;
+const keysWithin = (record: Record<string, unknown>, allowed: readonly string[]): boolean =>
+  Object.keys(record).every((key) => allowed.includes(key));
+const wireStampValid = (record: Record<string, unknown>): boolean => {
+  if (!Object.hasOwn(record, 'v')) return true;
+  const v = own(record, 'v');
+  return (
+    Number.isSafeInteger(v) &&
+    (v as number) >= MIN_SUPPORTED_RUNNER_PROTOCOL &&
+    (v as number) <= RUNNER_PROTOCOL_VERSION
+  );
+};
+
+// One closed success: literal ok true, no error, and data with exactly one known imeState.
+export function decodeKeyboardSuccess(body: unknown): ImeState | undefined {
+  if (!plainRecord(body) || !keysWithin(body, ['ok', 'data', 'v']) || !wireStampValid(body))
+    return undefined;
+  if (own(body, 'ok') !== true || Object.hasOwn(body, 'error')) return undefined;
+  const data = own(body, 'data');
+  if (!plainRecord(data)) return undefined;
+  const keys = Object.keys(data);
+  if (keys.length !== 1 || keys[0] !== 'imeState') return undefined;
+  const ime = own(data, 'imeState');
+  return IME_STATES.find((state) => state === ime);
+}
+
+// One closed pre-act refusal: literal ok false, no data, and an error with a known code, a string
+// message and mutation none. The message text is never read.
+export function decodeKeyboardRefusal(body: unknown): string | undefined {
+  if (!plainRecord(body) || !keysWithin(body, ['ok', 'error', 'v']) || !wireStampValid(body))
+    return undefined;
+  if (own(body, 'ok') !== false || Object.hasOwn(body, 'data')) return undefined;
+  const error = own(body, 'error');
+  if (!plainRecord(error) || !keysWithin(error, ['code', 'message', 'mutation'])) return undefined;
+  const code = own(error, 'code');
+  if (
+    typeof code !== 'string' ||
+    !HIDE_PRE_ACT_CODES.has(code) ||
+    typeof own(error, 'message') !== 'string' ||
+    own(error, 'mutation') !== 'none'
+  )
+    return undefined;
+  return code;
+}
+
+// A read failure states mutation none; the code is read only to name ownership.
+function readFailureOf(body: unknown): HideRead {
+  const error = plainRecord(body) ? own(body, 'error') : undefined;
+  const code = plainRecord(error) ? own(error, 'code') : undefined;
+  return hideReadFailure(
+    typeof code === 'string' && CONTEXT_READ_CODES.has(code)
+      ? HIDE_CONTEXT_CHANGED
+      : KEYBOARD_HIDE_UNAVAILABLE,
+  );
+}
+
+function nativeRefusal(body: unknown): NativeOutcome {
+  const read = readFailureOf(body);
+  return { refusedBeforeAct: read.kind === 'failure' ? read.code : KEYBOARD_HIDE_UNAVAILABLE };
+}
+
+function decodeStateReply(body: unknown, httpOk: boolean): HideRead {
+  const ime = httpOk ? decodeKeyboardSuccess(body) : undefined;
+  if (ime) return { kind: 'state', ime };
+  return readFailureOf(body);
+}
+
+interface KeyboardProbe {
+  state: 'completed' | 'failed' | 'unknown';
+  result: unknown;
+}
+
+// The one correlated status read of a keyboard command; the raw retained body is kept for the
+// keyboard decoder, and nothing here ever schedules a resend.
+async function probeKeyboardStatus(
+  hostPort: number,
+  commandId: string,
+  timeoutMs: number,
+): Promise<KeyboardProbe | undefined> {
+  let httpOk = false;
+  let reply: RunnerResponse;
+  try {
+    reply = await sendCommandOnce(
+      hostPort,
+      { command: 'status', commandId },
+      timeoutMs,
+      undefined,
+      {
+        httpStatus: (ok) => {
+          httpOk = ok;
+        },
+      },
+    );
+  } catch {
+    throwIfCancelled();
+    return undefined;
+  }
+  if (
+    !httpOk ||
+    !plainRecord(reply) ||
+    !keysWithin(reply, ['ok', 'data', 'v']) ||
+    !wireStampValid(reply) ||
+    own(reply, 'ok') !== true
+  )
+    return undefined;
+  const data = own(reply, 'data');
+  if (!plainRecord(data) || own(data, 'commandId') !== commandId) return undefined;
+  const state = own(data, 'state');
+  if (state !== 'completed' && state !== 'failed' && state !== 'unknown') return undefined;
+  return { state, result: own(data, 'result') };
+}
+
+interface KeyboardHealthBody {
+  ok?: unknown;
+  protocolVersion?: unknown;
+  runnerVersion?: unknown;
+  capabilities?: unknown;
+  commands?: unknown;
+  instanceId?: unknown;
+  sessionId?: unknown;
+  claimEpoch?: unknown;
+  deviceId?: unknown;
+  appId?: unknown;
+}
+
+const strings = (value: unknown): string[] | undefined =>
+  Array.isArray(value) && value.every((entry) => typeof entry === 'string')
+    ? (value as string[])
+    : undefined;
+
+// Authenticated live health of the one admitted runner, read from the reply alone.
+export async function admitAndroidKeyboard(
+  appId: string,
+  deviceId: string,
+): Promise<HideAdmission<AndroidKeyboardAuthority>> {
+  const refuse = (code: HideReadFailureCode): HideAdmission<AndroidKeyboardAuthority> => ({
+    ok: false,
+    code,
+  });
+  const before = runnerState;
+  if (!before?.capability || before.deviceId !== deviceId || before.bundleId !== appId)
+    return refuse(HIDE_CONTEXT_CHANGED);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), HEALTH_PROBE_TIMEOUT_MS);
+  let body: KeyboardHealthBody;
+  try {
+    const resp = await readerFetch(fetchImpl, `http://127.0.0.1:${before.hostPort}/health`, {
+      signal: controller.signal,
+      headers: { authorization: `Bearer ${before.capability}` },
+    });
+    if (resp.status === 401) return refuse(HIDE_CONTEXT_CHANGED);
+    if (!resp.ok) return refuse(KEYBOARD_HIDE_UNAVAILABLE);
+    body = (await resp.json()) as KeyboardHealthBody;
+  } catch (error) {
+    throwIfCancelled();
+    if (isAbort(error) && !controller.signal.aborted) throw error;
+    return refuse(KEYBOARD_HIDE_UNAVAILABLE);
+  } finally {
+    clearTimeout(timer);
+  }
+  if (runnerState !== before) return refuse(HIDE_CONTEXT_CHANGED);
+  if (!plainRecord(body) || body.ok !== true) return refuse(KEYBOARD_HIDE_UNAVAILABLE);
+  if (
+    body.instanceId !== before.instanceId ||
+    body.sessionId !== before.sessionId ||
+    body.claimEpoch !== before.claimEpoch ||
+    body.deviceId !== deviceId ||
+    body.appId !== appId ||
+    typeof body.instanceId !== 'string' ||
+    typeof body.sessionId !== 'string' ||
+    typeof body.claimEpoch !== 'number'
+  )
+    return refuse(HIDE_CONTEXT_CHANGED);
+  const capabilities = strings(body.capabilities);
+  const commands = strings(body.commands);
+  const info: AndroidHealthInfo = {
+    reachable: true,
+    ok: true,
+    ...(Number.isSafeInteger(body.protocolVersion)
+      ? { protocolVersion: body.protocolVersion as number }
+      : {}),
+    ...(typeof body.runnerVersion === 'string' ? { runnerVersion: body.runnerVersion } : {}),
+    ...(capabilities ? { capabilities } : {}),
+    ...(commands ? { commands } : {}),
+  };
+  if (
+    !classifyAndroidHealth(info).compatible ||
+    !capabilities?.includes(QA_READ_ONLY_CAPABILITY) ||
+    !capabilities.includes(QA_KEYBOARD_HIDE_CAPABILITY) ||
+    !KEYBOARD_COMMANDS.every((command) => commands?.includes(command))
+  )
+    return refuse(KEYBOARD_RUNNER_PAIR_REQUIRED);
+  return { ok: true, authority: asAuthority(before) };
+}
+
+export function androidKeyboardAuthorityCurrent(authority: AndroidKeyboardAuthority): boolean {
+  return runnerState === stateOf(authority);
+}
+
+function keyboardBody(authority: AndroidKeyboardAuthority, command: string) {
+  const state = stateOf(authority);
+  return { command, appBundleId: state.bundleId, deviceId: state.deviceId };
+}
+
+function transportFailure(error: unknown): HideReadFailureCode {
+  const message = errMessage(error);
+  if (message.startsWith('RUNNER_PROTOCOL_MISMATCH')) return KEYBOARD_RUNNER_PAIR_REQUIRED;
+  if (message.startsWith('RUNNER_OWNERSHIP_MISMATCH')) return HIDE_CONTEXT_CHANGED;
+  return KEYBOARD_HIDE_UNAVAILABLE;
+}
+
+// The independent read-only focused keyboard state. Its own health, command, body, single status
+// probe and decoding all run under one deadline; every failure is a typed read failure with mutation none.
+export async function androidKeyboardState(
+  authority: AndroidKeyboardAuthority,
+  budgetMs: number,
+  windowId: number,
+): Promise<HideRead> {
+  if (!(budgetMs > 0) || !Number.isSafeInteger(windowId))
+    return hideReadFailure(KEYBOARD_HIDE_UNAVAILABLE);
+  const deadline = performance.now() + budgetMs;
+  const reason = new KeyboardDeadline();
+  try {
+    return await withDeadline(deadline, reason, async () => {
+      const state = stateOf(authority);
+      const admission = await admitAndroidKeyboard(state.bundleId ?? '', state.deviceId ?? '');
+      if (!admission.ok) return hideReadFailure(admission.code);
+      if (admission.authority !== authority || runnerState !== state)
+        return hideReadFailure(HIDE_CONTEXT_CHANGED);
+      const commandId = generateCommandId();
+      const timeoutMs = () => Math.max(1, Math.floor(deadline - performance.now()));
+      let httpOk = false;
+      let reply: RunnerResponse;
+      try {
+        reply = await sendCommandOnce(
+          state.hostPort,
+          {
+            ...keyboardBody(authority, 'qaKeyboardState'),
+            qaReadOnly: true,
+            windowId,
+            commandId,
+          } as {
+            command: string;
+            commandId: string;
+          },
+          Math.min(KEYBOARD_COMMAND_TIMEOUT_MS, timeoutMs()),
+          undefined,
+          {
+            httpStatus: (ok) => {
+              httpOk = ok;
+            },
+          },
+        );
+      } catch (error) {
+        throwIfCancelled();
+        if (runnerState !== state) return hideReadFailure(HIDE_CONTEXT_CHANGED);
+        const code = transportFailure(error);
+        if (code !== KEYBOARD_HIDE_UNAVAILABLE || !isAmbiguousTransportFailure(errMessage(error)))
+          return hideReadFailure(code);
+        const probe = await probeKeyboardStatus(
+          state.hostPort,
+          commandId,
+          Math.min(STATUS_PROBE_TIMEOUT_MS, timeoutMs()),
+        );
+        if (runnerState !== state) return hideReadFailure(HIDE_CONTEXT_CHANGED);
+        if (probe?.state === 'completed') {
+          const ime = decodeKeyboardSuccess(probe.result);
+          return ime ? { kind: 'state', ime } : hideReadFailure(KEYBOARD_HIDE_UNAVAILABLE);
+        }
+        return probe?.state === 'failed' && plainRecord(probe.result)
+          ? readFailureOf(probe.result)
+          : hideReadFailure(KEYBOARD_HIDE_UNAVAILABLE);
+      }
+      if (runnerState !== state) return hideReadFailure(HIDE_CONTEXT_CHANGED);
+      return decodeStateReply(reply, httpOk);
+    });
+  } catch (error) {
+    throwIfCancelled();
+    return hideReadFailure(error === reason ? KEYBOARD_HIDE_UNAVAILABLE : transportFailure(error));
+  }
+}
+
+export interface AndroidKeyboardHideRequest {
+  authority: AndroidKeyboardAuthority;
+  context: QaDispatchContext;
+  evidence: HideEvidence;
+  budgetMs: number;
+  preSend(): Promise<void>;
+}
+
+// The one native Hide POST. Health, capability and the request are prepared first; then the line's
+// final pair; then only synchronous checks before the fetch, which alone opens the route.
+export async function androidKeyboardHide(
+  request: AndroidKeyboardHideRequest,
+): Promise<NativeOutcome> {
+  const { authority, context, evidence } = request;
+  const state = stateOf(authority);
+  const deadline = performance.now() + request.budgetMs;
+  const admission = await admitAndroidKeyboard(state.bundleId ?? '', state.deviceId ?? '');
+  throwIfCancelled();
+  if (!admission.ok) throw new HideStop(admission.code, 'admission');
+  if (admission.authority !== authority || runnerState !== state)
+    throw new HideStop(HIDE_CONTEXT_CHANGED, 'admission');
+  const body = keyboardBody(authority, 'qaKeyboardHide');
+  await request.preSend();
+  if (runnerState !== state) throw new HideStop(HIDE_CONTEXT_CHANGED, 'admission');
+  const remaining = Math.min(KEYBOARD_COMMAND_TIMEOUT_MS, Math.floor(deadline - performance.now()));
+  if (!(remaining > 0)) throw new HideStop(KEYBOARD_HIDE_UNAVAILABLE, 'deadline');
+  const commandId = generateCommandId();
+  let posted = false;
+  let httpOk = false;
+  let reply: RunnerResponse;
+  try {
+    reply = await sendCommandOnce(
+      state.hostPort,
+      { ...body, budgetMs: remaining, commandId } as { command: string; commandId: string },
+      remaining,
+      context,
+      {
+        beforeFetch: () => {
+          if (runnerState !== state) throw new HideStop(HIDE_CONTEXT_CHANGED, 'admission');
+          if (performance.now() >= deadline)
+            throw new HideStop(KEYBOARD_HIDE_UNAVAILABLE, 'deadline');
+          context.check();
+          evidence.nativeDispatched();
+          posted = true;
+        },
+        httpStatus: (ok) => {
+          httpOk = ok;
+        },
+      },
+    );
+  } catch (error) {
+    throwIfCancelled();
+    if (!posted) throw error;
+    if (!isAmbiguousTransportFailure(errMessage(error)) || runnerState !== state)
+      return 'unresolved';
+    const probe = await probeKeyboardStatus(
+      state.hostPort,
+      commandId,
+      Math.max(1, Math.min(STATUS_PROBE_TIMEOUT_MS, Math.floor(deadline - performance.now()))),
+    );
+    if (runnerState !== state || !probe) return 'unresolved';
+    if (probe.state === 'completed' && decodeKeyboardSuccess(probe.result) === 'absent')
+      return 'acknowledged';
+    if (probe.state === 'failed' && decodeKeyboardRefusal(probe.result)) {
+      evidence.nativeRetired();
+      return nativeRefusal(probe.result);
+    }
+    return 'unresolved';
+  }
+  if (runnerState !== state) return 'unresolved';
+  if (httpOk && decodeKeyboardSuccess(reply) === 'absent') return 'acknowledged';
+  if (httpOk && decodeKeyboardRefusal(reply)) {
+    evidence.nativeRetired();
+    return nativeRefusal(reply);
+  }
+  return 'unresolved';
 }
 
 export function getAndroidRunnerHostPort(): number | null {
@@ -2268,6 +2997,28 @@ function presenceCaptureUnavailable(reason: string, code: ToolErrorCode): ToolRe
   );
 }
 
+// The greatest QA snapshot generation received from each admitted runner, complete or not.
+const qaGenerationHighWater = new WeakMap<AndroidRunnerState, number>();
+
+// A reply that arrives after its runner was replaced, or after a newer generation, must not rebind refs.
+function admitQaSnapshotReply(
+  admitted: AndroidRunnerState | null,
+  generation: unknown,
+  qaContext: QaDispatchContext | undefined,
+): void {
+  const highWater = admitted ? qaGenerationHighWater.get(admitted) : undefined;
+  if (
+    !admitted ||
+    runnerState !== admitted ||
+    (isNonNegativeSafeInteger(generation) && highWater !== undefined && generation < highWater)
+  ) {
+    qaContext?.invalidate();
+    throw new QaDispatchError('ACTION_CONTEXT_CHANGED');
+  }
+  if (isNonNegativeSafeInteger(generation) && (highWater === undefined || generation > highWater))
+    qaGenerationHighWater.set(admitted, generation);
+}
+
 export function shouldRecoverAndroidAccessibility(
   command: string,
   response: Pick<RunnerResponse, 'ok' | 'error'>,
@@ -2278,12 +3029,29 @@ export function shouldRecoverAndroidAccessibility(
 }
 
 export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
+  if (KEYBOARD_COMMANDS.some((command) => command === (args.command as string))) {
+    args.qaContext?.invalidate();
+    return failResult(
+      'INVALID_ARGUMENT: the keyboard verbs run only through their scoped Hide adapters.',
+      'INVALID_ARGUMENT',
+      { dispatched: false, mutation: 'none' },
+    );
+  }
   const qaReadOnly =
     (args.qaContext !== undefined || args.qaReadOnly === true) && !isMutatingCommand(args.command);
   if (args.qaReadOnly && isMutatingCommand(args.command)) {
     if (args.qaContext) args.qaContext.invalidate();
     throw new QaDispatchError('ACTION_CONTEXT_CHANGED');
   }
+  const authorityBefore = runnerState;
+  // A 2b Android walk call: checked at the runner's input edge, or held when the runner cannot check.
+  const edgeScoped =
+    currentAndroidFrontOperation() !== undefined &&
+    (args.qaContext !== undefined || args.qaReadOnly === true) &&
+    args.command !== 'systemAlertTap';
+  let edgeCapable = false;
+  let backGuarded = false;
+  let admitted: AndroidRunnerState | null = null;
   if (args.qaContext || args.qaReadOnly) {
     args.qaContext?.assertComplete();
     const before = runnerState;
@@ -2308,6 +3076,35 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
       if (args.qaContext) args.qaContext.invalidate();
       throw new QaDispatchError('ACTION_CONTEXT_CHANGED');
     }
+    edgeCapable =
+      info.capabilities?.includes(PLAY_PROTECT_DECLINE_CAPABILITY) === true &&
+      info.commands?.includes('playProtectDecline') === true;
+    backGuarded = info.capabilities?.includes(QA_BACK_GUARD_CAPABILITY) === true;
+    admitted = before;
+  }
+  // A QA Back leaves only for the bound app under the runner's input-edge check.
+  const qaBack = args.command === 'back' && args.qaContext !== undefined;
+  if (qaBack && (!edgeScoped || !args.bundleId))
+    return failResult(
+      'QA_BACK_UNSCOPED: a QA Back on Android needs the bound app and the input-edge check; nothing was sent',
+      'QA_BACK_UNSCOPED',
+      { dispatched: false, mutation: 'none' },
+    );
+  if (qaBack && edgeCapable && !backGuarded) {
+    markAndroidRunnerStale();
+    return failResult(
+      'RUNNER_COMMANDS_STALE: the active Android runner cannot check both focus reads before a Back; re-run, and if it repeats, update or reinstall the plugin.',
+      'RUNNER_COMMANDS_STALE',
+      { missingFeatures: [QA_BACK_GUARD_CAPABILITY], dispatched: false, mutation: 'none' },
+    );
+  }
+  if (edgeScoped && !edgeCapable && isMutatingCommand(args.command)) {
+    markAndroidRunnerStale();
+    return failResult(
+      'RUNNER_COMMANDS_STALE: the active Android runner cannot check that the app is in front at its input; re-run, and if it repeats, update or reinstall the plugin.',
+      'RUNNER_COMMANDS_STALE',
+      { missingFeatures: [PLAY_PROTECT_DECLINE_CAPABILITY], dispatched: false, mutation: 'none' },
+    );
   }
   if (args._staleRef) {
     args.qaContext?.invalidate();
@@ -2350,6 +3147,7 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
 
   const body: Record<string, unknown> = { command: args.command };
   if (qaReadOnly) body.qaReadOnly = true;
+  if (edgeScoped && edgeCapable) body.qaFrontEdge = true;
   if (presenceRequested) {
     body.platformPresence = true;
     body.presenceBudgetMs = args.presenceBudgetMs;
@@ -2404,8 +3202,8 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
         hint: 'The installed runner APK predates this plugin version. Rebuild + reinstall (command in the error), then retry.',
       });
     }
-    const installRefusal = runnerInstallRefusal(m);
-    if (installRefusal) return failResult(installRefusal.text, installRefusal.code);
+    const deviceRefusal = runnerDeviceRefusal(m);
+    if (deviceRefusal) return failResult(deviceRefusal.text, deviceRefusal.code);
     // GH#243: a connection failure (runner just restarted after a flow, or can't bind
     // its port) must surface as a structured, retryable error — never a bare
     // "fetch failed". RUNNER_TIMEOUT (a wedged-but-bound instrument) is NOT a connection
@@ -2432,12 +3230,14 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
       throwIfCancelled();
       if (isAbort(err)) throw err;
       const m = errMessage(err);
-      const installRefusal = runnerInstallRefusal(m);
-      if (installRefusal) return failResult(installRefusal.text, installRefusal.code);
+      const deviceRefusal = runnerDeviceRefusal(m);
+      if (deviceRefusal) return failResult(deviceRefusal.text, deviceRefusal.code);
       throw err;
     }
     ({ resp, recovery } = await postCommandWithRecovery(
       withKeyboardGuard(body, args.command, process.env) as Record<string, unknown>,
+      undefined,
+      true,
     ));
     if (resp.ok) accessibilityRecovery = 'runner-restarted';
   }
@@ -2450,6 +3250,26 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
     ...(recovery ? { transportRecovery: recovery } : {}),
     ...(accessibilityRecovery ? { accessibilityRecovery } : {}),
   };
+  if (qaBack && body.qaFrontEdge === true)
+    logBackGuard(
+      resp.ok
+        ? (resp.data as { backGuard?: unknown } | undefined)?.backGuard
+        : (resp.error as { backGuard?: unknown } | undefined)?.backGuard,
+    );
+  const edgeCode = body.qaFrontEdge === true && !resp.ok ? resp.error?.code : undefined;
+  if (
+    edgeCode === 'QA_FRONT_BLOCKED' ||
+    (edgeCode === 'ACTION_CONTEXT_CHANGED' && resp.error?.reason === 'foreign-front')
+  )
+    markAndroidFrontStop();
+  if (args.qaContext && isMutatingCommand(args.command)) {
+    const correlated = runnerState === authorityBefore && !recovery && !accessibilityRecovery;
+    if (edgeCode === 'QA_FRONT_BLOCKED')
+      args.qaContext.refuseFrontEdge(
+        correlated && resp.error?.mutation === 'none' ? 'none' : 'possible',
+      );
+    else args.qaContext.settleSend(resp.ok ? 'completed' : 'possible');
+  }
   checkQaNativeOutcome(
     args.qaContext,
     resp.error?.code,
@@ -2554,18 +3374,23 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
       truncated?: unknown;
       normalizationDroppedNodes?: unknown;
       appAlertWindowIndex?: unknown;
+      focusedWindowId?: unknown;
       snapshotGeneration?: unknown;
       keyboardVisible?: unknown;
       presenceCapture?: unknown;
       pointScale?: unknown;
+      requiresFreshGeneration?: unknown;
     };
     if (Array.isArray(data.nodes)) {
+      if (qaReadOnly) admitQaSnapshotReply(admitted, data.snapshotGeneration, args.qaContext);
       const flat = mapRunnerNodesToFlat(data.nodes, qaReadOnly);
+      // A presence pass that could not certify its sampled leaves asks for a fresh generation instead.
+      const staleGeneration = presenceRequested && data.requiresFreshGeneration === true;
       const freshness = {
         ...(isNonNegativeSafeInteger(data.snapshotGeneration)
           ? { snapshotGeneration: data.snapshotGeneration }
           : {}),
-        ...(typeof data.keyboardVisible === 'boolean'
+        ...(!staleGeneration && typeof data.keyboardVisible === 'boolean'
           ? { keyboardVisible: data.keyboardVisible }
           : {}),
       };
@@ -2574,10 +3399,12 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
         presence && typeof presence === 'object' && 'pointScale' in presence
           ? presence.pointScale
           : undefined;
-      const outcome = updateRefMapFromFlat(flat, {
-        ...freshness,
-        pointScale: data.pointScale ?? presencePointScale,
-      });
+      const outcome: RefMapUpdateOutcome = staleGeneration
+        ? { applied: false, reason: 'snapshot-ref-freshness-unknown' }
+        : updateRefMapFromFlat(flat, {
+            ...freshness,
+            pointScale: data.pointScale ?? presencePointScale,
+          });
       const snapshotVerdict = buildSnapshotVerdict('qaren-android-runner', flat.length, outcome);
       const producerDropped = data.normalizationDroppedNodes;
       const dropped =
@@ -2599,6 +3426,9 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
           ...freshness,
           ...(qaReadOnly && isNonNegativeSafeInteger(data.appAlertWindowIndex)
             ? { appAlertWindowIndex: data.appAlertWindowIndex }
+            : {}),
+          ...(qaReadOnly && Number.isSafeInteger(data.focusedWindowId)
+            ? { focusedWindowId: data.focusedWindowId }
             : {}),
           ...(qaReadOnly && Object.hasOwn(data, 'presenceCapture')
             ? { presenceCapture: data.presenceCapture }

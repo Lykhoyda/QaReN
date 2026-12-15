@@ -86,6 +86,13 @@ The fields you read most:
 | `recipe`               | Whether the plan was saved, flagged or cleared under `.qaren/plans/`; see [saved plans](../plans/#saved-plans) |
 | `worktree_drift`       | App files whose `git status` changed during the walk; never changes the verdict |
 
+On Android, `play_protect` in `run.json` and the JSON receipt reports whether
+QaReN saw a prompt, pressed it, confirmed a decline or left it to the operator.
+Each recorded prompt names its phase: `install`, `open` or `mid_walk`. The
+field stays available on secret-input runs and carries no prompt text, screenshots,
+package IDs or input values. `qaren status` shows the saved field, and
+`qaren check` prints a short `play protect:` line on stderr.
+
 See [Troubleshooting](../troubleshooting/) for the common codes.
 
 The local report and PR comment show how many blocks were replayed; see the
@@ -111,7 +118,7 @@ The [run storage contract](https://github.com/Lykhoyda/QaReN/blob/develop/packag
 | Path               | Contents                                                         |
 | ------------------ | ---------------------------------------------------------------- |
 | `run.json`         | The durable run record                                           |
-| `ledger.json`      | Every walked step with its outcome, timing and evidence          |
+| `ledger.json`      | Every walked step with its outcome (`pass`, `fail`, `retry` or `declared`), timing and evidence |
 | `report.md`        | The human-readable report; app text follows the [failure text contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#app-derived-failure-text) |
 | `logs/events.jsonl`| The local event stream that `qaren watch` reads; see the [run identity and privacy contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#watch-a-run) |
 | `logs/core.log`    | The screen child's private log                                   |

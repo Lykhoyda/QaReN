@@ -196,24 +196,28 @@ function pressAdapter(press: ReturnType<typeof createDevicePressHandler>): Walke
   const to = source.indexOf('// Attach over CDP', from);
   const start = source.indexOf('press: (ref, qaContext, options) =>');
   const end = source.indexOf('fill: (ref, text,', start);
-  return runInNewContext(`${source.slice(from, to)}; ({ ${source.slice(start, end)} }).press`, {
-    press,
-    stop: createStop(),
-    now: () => 0,
-    timing: undefined,
-    log() {},
-    observeTiming,
-    QaDispatchError,
-    AppProcessGoneError,
-    HandlerError,
-    describeError,
-    fillEvidence,
-    unwrap,
-    extractMutationDisposition,
-    entryMismatchOf,
-    isRecord,
-    sentAfterUnavailableRead: liveHit.sentAfterUnavailableRead,
-  });
+  // The adapters send through `send`, which is `act` off a physical iPhone.
+  return runInNewContext(
+    `${source.slice(from, to)}; const send = act; ({ ${source.slice(start, end)} }).press`,
+    {
+      press,
+      stop: createStop(),
+      now: () => 0,
+      timing: undefined,
+      log() {},
+      observeTiming,
+      QaDispatchError,
+      AppProcessGoneError,
+      HandlerError,
+      describeError,
+      fillEvidence,
+      unwrap,
+      extractMutationDisposition,
+      entryMismatchOf,
+      isRecord,
+      sentAfterUnavailableRead: liveHit.sentAfterUnavailableRead,
+    },
+  );
 }
 
 afterEach(() => {

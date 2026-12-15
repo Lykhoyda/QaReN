@@ -1,5 +1,6 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 
 interface CoreCleanupEvidence {
   run_id?: string;
@@ -14,6 +15,71 @@ interface FreshInstallEvidence {
   device_id?: string;
   proven_absent_at?: string;
   status?: string;
+}
+
+interface RunnerDriverDetails {
+  result?: string;
+  drivers?: {
+    result?: string;
+    reason?: unknown;
+    liveness?: { driver?: string; group?: string };
+  }[];
+}
+
+const removedOrAbsent = (value: unknown): boolean => value === 'removed' || value === 'absent';
+
+// Evidence a cleaned iOS run keeps beside the borrowed simulator; every other resource must be gone.
+const KEPT_RESOURCES = [
+  'device_borrowed',
+  'ios_simulator',
+  'core_cleanup',
+  'fresh_install',
+  'lane',
+  'runner_host',
+  'runner_host_absent',
+  'runner_driver_cleanup',
+];
+
+// Mirrors the CLI's own completion rule for runner teardown (commands/cleanup.rs): after core cleanup
+// the CLI proves the exact-simulator runner host absent whether or not it recorded owning one, so
+// runner_host_absent and a clean receipt outcome are always required; drivers count only when every
+// announced one is retired with no live or unknown process or group and no refusal reason.
+function runnerTeardownProven(
+  cleanup: Record<string, unknown>,
+  cleanupDetails: { runner_driver?: unknown } | undefined,
+  resources: Record<string, unknown>,
+  udid: string,
+): boolean {
+  const lane = resources.lane as { device_id?: string } | null | undefined;
+  if (lane != null && lane.device_id !== udid) return false;
+  const host = resources.runner_host as { udid?: string } | null | undefined;
+  const hostAbsent = resources.runner_host_absent;
+  if (host != null && host.udid !== udid) return false;
+  if (hostAbsent !== true || !removedOrAbsent(cleanup.runner_host)) return false;
+  const drivers = resources.runner_driver_cleanup as
+    | { details?: RunnerDriverDetails; retired?: unknown[] }
+    | null
+    | undefined;
+  if (drivers == null && cleanup.runner_driver === undefined && cleanupDetails == null) return true;
+  const released = (result: unknown) => ['reaped', 'removed', 'absent'].includes(result as string);
+  const details = drivers?.details;
+  return (
+    removedOrAbsent(cleanup.runner_driver) &&
+    Array.isArray(details?.drivers) &&
+    details.drivers.length > 0 &&
+    released(details.result) &&
+    details.drivers.every(
+      (driver) =>
+        released(driver?.result) &&
+        driver.reason == null &&
+        (driver.liveness == null ||
+          (driver.liveness.driver === 'absent' && driver.liveness.group === 'absent')),
+    ) &&
+    Array.isArray(drivers?.retired) &&
+    drivers.retired.length === details.drivers.length &&
+    drivers.retired.every((retired) => retired === true) &&
+    isDeepStrictEqual(cleanupDetails?.runner_driver, details)
+  );
 }
 
 function timestamp(value: unknown): number {
@@ -43,6 +109,7 @@ export function assertCheck(
         ledger?: { verdict?: string };
         device?: { ios_udid?: string };
         cleanup?: Record<string, unknown>;
+        cleanup_details?: { runner_driver?: unknown };
         outcomes?: { fresh_install?: string };
       }
     | undefined;
@@ -74,7 +141,6 @@ export function assertCheck(
     | undefined;
   if (r?.result !== 'pass' || r?.ledger?.verdict !== 'PASS' || l?.verdict !== 'PASS')
     throw new Error('receipt and ledger must both say PASS');
-  const removedOrAbsent = (value: unknown): boolean => value === 'removed' || value === 'absent';
   if (
     r.schema !== 'qaren/1' ||
     r.verb !== 'check' ||
@@ -101,10 +167,9 @@ export function assertCheck(
     record.resources?.device_borrowed !== true ||
     record.resources.ios_simulator?.udid !== r.device.ios_udid ||
     Object.entries(record.resources).some(
-      ([name, value]) =>
-        !['device_borrowed', 'ios_simulator', 'core_cleanup', 'fresh_install'].includes(name) &&
-        value != null,
-    )
+      ([name, value]) => !KEPT_RESOURCES.includes(name) && value != null,
+    ) ||
+    !runnerTeardownProven(r.cleanup, r.cleanup_details, record.resources, r.device.ios_udid)
   )
     throw new Error(
       'the phase gate requires proven clean teardown in the receipt and matching run record',

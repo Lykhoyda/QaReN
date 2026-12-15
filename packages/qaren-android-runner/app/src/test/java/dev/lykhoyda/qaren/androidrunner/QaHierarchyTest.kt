@@ -482,6 +482,266 @@ class QaHierarchyTest {
         assertFalse(QaHierarchy.closed(before, listOf(statusBar, appWindow(node("A")), permissionDialog(button("Allow"), id = 9)), app))
     }
 
+    // AI-859: a QA read refreshes each eligible text leaf once and copies only that fresh sample.
+    private class Live(
+        var className: String? = QaHierarchy.REFRESHED_LEAF_CLASS,
+        var text: String? = null,
+        var desc: String? = null,
+        var resource: String? = null,
+        var packageName: String? = "com.example.app",
+        var window: Int = 1,
+        var visible: Boolean = true,
+        var editable: Boolean = false,
+        var password: Boolean = false,
+        var children: List<Live> = emptyList(),
+    ) {
+        fun snapshot() = Live(className, text, desc, resource, packageName, window, visible, editable, password, children)
+    }
+
+    private class Handle(val source: Live, val view: Live, val parent: Live?)
+
+    private class FakeTree(roots: List<Live>) : QaHierarchy.LiveTree<Handle> {
+        val stale = mutableMapOf<Live, Live>()
+        val refreshResult = mutableMapOf<Live, String>()
+        val reparent = mutableMapOf<Live, Live?>()
+        val swappedTo = mutableMapOf<Live, Live>()
+        val parents = mutableMapOf<Live, Live>()
+        var onRefresh: () -> Unit = {}
+        var refreshes = 0
+        var parentReads = 0
+        var released = 0
+        var owned = 0
+        val rawOn = mutableListOf<Handle>()
+
+        init {
+            fun link(node: Live) {
+                node.children.forEach { parents[it] = node; link(it) }
+            }
+            roots.forEach(::link)
+        }
+
+        fun root(live: Live) = Handle(live, live.snapshot(), null)
+
+        override fun childCount(node: Handle) = node.view.children.size
+        override fun child(parent: Handle, index: Int): Handle {
+            val source = parent.view.children[index]
+            owned += 1
+            return Handle(source, stale[source] ?: source.snapshot(), parent.source)
+        }
+        override fun shape(node: Handle) = QaHierarchy.LeafShape(
+            node.view.packageName, node.view.window, node.view.className, node.view.resource,
+            node.view.children.size, node.view.visible, node.view.editable, node.view.password,
+        )
+        override fun refreshedCopy(node: Handle): Handle? {
+            refreshes += 1
+            onRefresh()
+            when (refreshResult[node.source]) {
+                "false" -> return null
+                "throw" -> throw IllegalStateException("refresh")
+            }
+            owned += 1
+            val source = swappedTo[node.source] ?: node.source
+            return Handle(source, source.snapshot(), if (source in reparent) reparent[source] else parents[source])
+        }
+        override fun parent(node: Handle): Handle? {
+            parentReads += 1
+            val parent = node.parent ?: return null
+            owned += 1
+            return Handle(parent, parent.snapshot(), parents[parent])
+        }
+        override fun sameSource(a: Handle, b: Handle) = a.source === b.source
+        override fun raw(node: Handle, children: List<RawNode?>, handle: Handle?): RawNode {
+            rawOn.add(node)
+            return RawNode(
+                className = node.view.className, text = node.view.text, contentDescription = node.view.desc,
+                viewIdResourceName = node.view.resource, packageName = node.view.packageName,
+                bounds = Bounds(0, 0, 100, 100), enabled = true, visibleToUser = node.view.visible,
+                selected = false, checked = false, password = node.view.password, heading = false,
+                children = children, editable = node.view.editable, handle = handle,
+            )
+        }
+        override fun release(node: Handle) {
+            released += 1
+        }
+    }
+
+    private fun allowance(
+        totalNanos: Long = 1_000_000_000L,
+        nanos: () -> Long = { 0L },
+        uptime: () -> Long = { 0L },
+        deadline: Long? = null,
+    ) = QaHierarchy.SampleAllowance(totalNanos, nanos, uptime, deadline)
+
+    private fun enumerate(
+        tree: FakeTree,
+        windows: List<Pair<RawWindow, Live>>,
+        allowance: QaHierarchy.SampleAllowance? = allowance(),
+        handles: MutableList<Handle>? = null,
+    ) = QaHierarchy.enumerate(windows.map { (w, r) -> w to tree.root(r) }, app, display, tree, handles, allowance)!!
+
+    private fun leaf(text: String?, id: String, desc: String? = null, window: Int = 1) =
+        Live(text = text, desc = desc, resource = "$app:id/$id", window = window)
+
+    private fun frame(vararg children: Live, window: Int = 1) =
+        Live(className = "android.widget.FrameLayout", window = window, children = children.toList())
+
+    private fun List<QaHierarchy.QaNode>.id(identifier: String) = single { it.identifier == identifier }
+
+    @Test fun eligibleLeafUsesOneFreshSampleWithoutKnowingItsNextLabel() {
+        val count = leaf("Button presses 1", "count")
+        val blankToText = leaf("Submits 1", "submits", desc = "Submits")
+        val textToBlank = leaf("", "blurs", desc = "Blurs")
+        val excluded = listOf(
+            Live(className = "android.widget.Button", text = "Go 1", resource = "$app:id/go"),
+            Live(text = "Untagged 1", desc = "untagged"),
+            leaf("Hidden 1", "hidden").apply { visible = false },
+            leaf("Field 1", "field").apply { editable = true },
+            leaf("Secret 1", "secret").apply { password = true },
+            leaf("Box 1", "box").apply { children = listOf(Live(className = "android.view.View", desc = "inner")) },
+            leaf("Foreign 1", "foreign").apply { packageName = "com.example.other" },
+        )
+        val root = frame(count, blankToText, textToBlank, *excluded.toTypedArray())
+        val tree = FakeTree(listOf(root))
+        tree.stale[count] = count.snapshot().apply { text = "Button presses 0" }
+        tree.stale[blankToText] = blankToText.snapshot().apply { text = "" }
+        tree.stale[textToBlank] = textToBlank.snapshot().apply { text = "Blurs 0" }
+        for (other in excluded) tree.stale[other] = other.snapshot().apply { text = text!!.replace(" 1", " 0") }
+
+        val out = enumerate(tree, listOf(appWindow(null) to root))
+        val nodes = out.assembled.nodes
+
+        assertEquals("the refreshed counter reads its committed label", "Button presses 1", nodes.id("count").label)
+        assertTrue(nodes.id("count").hasText)
+        assertEquals("blank text becomes the fresh text", "Submits 1", nodes.id("submits").label)
+        assertEquals("cleared text falls back to the description", "Blurs", nodes.id("blurs").label)
+        assertFalse(nodes.id("blurs").hasText)
+        assertEquals(listOf(true, true, true), listOf("count", "submits", "blurs").map { nodes.id(it).source!!.sampled })
+        for (id in listOf("go", "untagged", "hidden", "field", "secret", "box", "foreign")) {
+            assertFalse("$id keeps the existing read", nodes.id(id).source!!.sampled)
+            assertTrue("$id keeps the existing read", nodes.id(id).label.endsWith(" 0"))
+        }
+        assertEquals("one refresh per eligible leaf", 3, tree.refreshes)
+        assertEquals("one traversal-parent read per eligible leaf", 3, tree.parentReads)
+        assertTrue("an eligible leaf's own cached text is never copied", tree.rawOn.none { it.view.text == "Button presses 0" })
+        assertEquals(0, out.assembled.droppedNodes)
+        assertFalse(out.sampleFailed)
+        assertEquals("every owned copy, parent and child is released", tree.owned, tree.released)
+        val frameIndex = nodes.single { it.type == "android.widget.FrameLayout" }.index
+        assertTrue(nodes.filter { it.identifier != "inner" && it.index > frameIndex }.all { it.parentIndex == frameIndex })
+        assertEquals(nodes.id("box").index, nodes.id("inner").parentIndex)
+    }
+
+    @Test fun aWindowRootAndAnAlertTakeTheExistingPathAndHandlesStayRequestLocal() {
+        val rootLeaf = leaf("Root 1", "root")
+        val tree = FakeTree(listOf(rootLeaf))
+        val rootOut = enumerate(tree, listOf(appWindow(null) to rootLeaf))
+        assertEquals(0, tree.refreshes)
+        assertFalse(rootOut.assembled.nodes.id("root").source!!.sampled)
+
+        val dialogLeaf = leaf("Allow 1", "allow").apply { packageName = permissions; window = 5 }
+        val dialogRoot = frame(dialogLeaf, window = 5).apply { packageName = permissions }
+        val appCount = leaf("Button presses 1", "count")
+        val appRoot = frame(appCount)
+        val alertTree = FakeTree(listOf(dialogRoot, appRoot))
+        val alertOut = enumerate(alertTree, listOf(appWindow(null) to appRoot, permissionDialog().copy(root = null) to dialogRoot))
+        assertEquals("Alert", alertOut.assembled.nodes.first().type)
+        assertEquals("a foreign front window is never sampled", 0, alertTree.refreshes)
+
+        val count = leaf("Button presses 1", "count")
+        val parent = frame(count)
+        val held = FakeTree(listOf(parent))
+        val handles = mutableListOf<Handle>()
+        val kept = enumerate(held, listOf(appWindow(null) to parent), handles = handles).assembled.nodes.id("count").source!!
+        assertTrue(kept.sampled)
+        assertTrue("the presence handle is the original child", (kept.handle as Handle) in handles)
+        assertEquals(count, (kept.handle as Handle).source)
+        assertEquals("the traversal parent is kept with it", parent, (kept.sampledParent as Handle).source)
+        val unheld = enumerate(FakeTree(listOf(parent)), listOf(appWindow(null) to parent)).assembled.nodes.id("count").source!!
+        assertNull(unheld.handle)
+        assertNull(unheld.sampledParent)
+        assertFalse(QaHierarchy.enumerate(listOf(appWindow(null) to held.root(parent)), app, display, held, null, null)!!
+            .assembled.nodes.id("count").source!!.sampled)
+    }
+
+    @Test fun refreshFailureOrChangedBindingDropsTheLeaf() {
+        val other = leaf("Button presses 1", "count")
+        val cases = listOf<Pair<String, (FakeTree, Live, Live) -> Unit>>(
+            "refresh false" to { t, c, _ -> t.refreshResult[c] = "false" },
+            "refresh throws" to { t, c, _ -> t.refreshResult[c] = "throw" },
+            "same label, different source" to { t, c, _ -> t.swappedTo[c] = other },
+            "changed parent" to { t, c, _ -> t.reparent[c] = frame() },
+            "lost parent" to { t, c, _ -> t.reparent[c] = null },
+            "changed window" to { _, c, _ -> c.window = 2 },
+            "changed resource" to { _, c, _ -> c.resource = "$app:id/other" },
+            "changed class" to { _, c, _ -> c.className = "android.widget.Button" },
+            "became editable" to { _, c, _ -> c.editable = true },
+            "became secure" to { _, c, _ -> c.password = true },
+            "became hidden" to { _, c, _ -> c.visible = false },
+            "leaf became a parent" to { _, c, _ -> c.children = listOf(Live(className = "android.view.View")) },
+        )
+        for ((name, change) in cases) {
+            val count = leaf("Button presses 1", "count")
+            val sibling = leaf("Submits 0", "submits")
+            val after = Live(className = "android.widget.Button", desc = "after")
+            val root = frame(count, sibling, after)
+            val tree = FakeTree(listOf(root, other))
+            tree.stale[count] = count.snapshot().apply { text = "Button presses 0" }
+            change(tree, count, root)
+            val out = enumerate(tree, listOf(appWindow(null) to root))
+            val nodes = out.assembled.nodes
+            assertEquals(name, 1, out.assembled.droppedNodes)
+            assertTrue(name, out.sampleFailed)
+            assertTrue("$name: no stale or substituted counter", nodes.none { it.label.startsWith("Button presses") })
+            assertEquals(name, "Submits 0", nodes.id("submits").label)
+            val frameIndex = nodes.single { it.type == "android.widget.FrameLayout" }.index
+            assertEquals(name, listOf(frameIndex, frameIndex), listOf(nodes.id("submits").parentIndex, nodes.id("after").parentIndex))
+            assertEquals("$name: one refresh per eligible leaf", 2, tree.refreshes)
+            assertEquals("$name: every owned handle is released", tree.owned, tree.released)
+        }
+    }
+
+    @Test fun samplingBudgetIsSharedAndNeverReturnsCachedTail() {
+        var now = 0L
+        val first = (1..3).map { leaf("A$it new", "a$it") }
+        val second = (1..3).map { leaf("B$it new", "b$it", window = 2) }
+        val top = frame(*first.toTypedArray())
+        val modal = frame(*second.toTypedArray(), window = 2)
+        val tree = FakeTree(listOf(top, modal))
+        (first + second).forEach { tree.stale[it] = it.snapshot().apply { text = text!!.replace("new", "old") } }
+        tree.onRefresh = { now += 300 }
+        val windows = listOf(
+            appWindow(null) to top,
+            appWindow(null, id = 2, layer = 9, bounds = Bounds(100, 600, 980, 1800)) to modal,
+        )
+        val out = enumerate(tree, windows, allowance(totalNanos = 1_000, nanos = { now }))
+        val nodes = out.assembled.nodes
+
+        assertEquals("the allowance spans both windows", 4, tree.refreshes)
+        assertEquals(listOf("A1 new", "A2 new", "A3 new"), listOf("a1", "a2", "a3").map { nodes.id(it).label })
+        assertTrue("the sample that reached the limit is discarded", nodes.none { it.identifier == "b1" })
+        assertTrue("no cached tail", nodes.none { it.label.endsWith(" old") })
+        assertEquals(3, out.assembled.droppedNodes)
+        assertTrue(out.sampleFailed)
+        assertEquals(tree.owned, tree.released)
+
+        val shared = allowance(totalNanos = 1_000, nanos = { now })
+        now = 0
+        val again = FakeTree(listOf(top))
+        again.onRefresh = { now += 300 }
+        enumerate(again, listOf(windows[0]), shared)
+        val later = enumerate(again, listOf(windows[0]), shared)
+        assertEquals("a later enumeration of the same request shares the allowance", 4, again.refreshes)
+        assertEquals(3, later.assembled.droppedNodes)
+
+        var uptime = 0L
+        val deadlined = FakeTree(listOf(top))
+        deadlined.onRefresh = { uptime += 50 }
+        val late = enumerate(deadlined, listOf(windows[0]), allowance(uptime = { uptime }, deadline = 100))
+        assertEquals("the request deadline stops sampling", 2, deadlined.refreshes)
+        assertEquals("the last sample ending at the deadline is not used", listOf("A1 new"), late.assembled.nodes.filter { it.identifier.startsWith("a") }.map { it.label })
+        assertEquals(2, late.assembled.droppedNodes)
+    }
+
     private fun appWindow(
         root: RawNode?,
         id: Int = 1,

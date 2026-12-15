@@ -1133,3 +1133,20 @@ test('C2 a stop during the confirming pause preempts the decision', async () => 
   assert.deepEqual(f.events, []);
   assert.equal(f.reads.length, 10);
 });
+
+test('P1: recovered press requires original absence and two complete same-app votes', () => {
+  const next = plan()[0].items[1];
+  const before = { ...draft(), appProcessIdentifier: 811 };
+  const yes = { ...review(), appProcessIdentifier: 811 };
+  const vote = pressRetry.recoveredPressProven ?? (() => false);
+  assert.equal(vote(next, before, yes, yes), true);
+  assert.equal(vote(next, before, before, yes), false);
+  assert.equal(vote(next, yes, yes, yes), false);
+  assert.equal(vote(next, before, yes, { ...yes, appProcessIdentifier: 812 }), false);
+  assert.equal(vote(next, before, yes, { ...yes, front: 'dialog' }), false);
+  assert.equal(
+    vote(next, before, yes, { ...yes, coverage: { native: 'incomplete', react: 'complete' } }),
+    false,
+  );
+  assert.equal(vote(undefined, before, yes, yes), false);
+});

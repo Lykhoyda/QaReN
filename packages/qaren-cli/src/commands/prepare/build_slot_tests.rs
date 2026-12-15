@@ -654,6 +654,7 @@ impl Fixture {
             build_deadline_ms: None,
             build_limit: None,
             host_wait_ms: 0,
+            continuation: None,
         }
     }
     fn foreign_slot(&mut self) -> PathBuf {
@@ -1334,6 +1335,9 @@ fn review_s2_core_wait_releases_a_late_gradle_completion_before_teardown() {
         login_block: None,
         login_marker: None,
         app_source: None,
+        play_protect_auto_decline: None,
+        continued: None,
+        private_history: false,
         video_policy: Default::default(),
         target: crate::core::CoreTarget {
             device_id: "fixture-device".into(),
@@ -1345,6 +1349,7 @@ fn review_s2_core_wait_releases_a_late_gradle_completion_before_teardown() {
             manifest_warm: None,
             warm_lane: false,
             android_launch_url: None,
+            ios_physical: None,
         },
     };
     let record = ctx.record.clone();

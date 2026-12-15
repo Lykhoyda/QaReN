@@ -155,6 +155,74 @@ test('an installed-app session opens without the debugger, the model or dev surf
   assert.ok(!deps.continuityEvents?.().some((event) => event.signal === 'dev-client-picker'));
 });
 
+test('a session carrying private history inherits it and refuses every Jev question unasked', async (t) => {
+  const scratch = await mkdtemp(join(tmpdir(), 'qaren-history-session-'));
+  const realFetch = globalThis.fetch;
+  let fetches = 0;
+  globalThis.fetch = ((...args: Parameters<typeof fetch>) => {
+    fetches++;
+    return realFetch(...args);
+  }) as typeof fetch;
+  let close: (() => Promise<void>) | undefined;
+  t.after(async () => {
+    globalThis.fetch = realFetch;
+    await close?.();
+    await rm(scratch, { recursive: true, force: true });
+  });
+  const plan = '1. Tap "Start"';
+  const request: WireRequest = {
+    runId: 'synthetic-history',
+    t0: Date.now(),
+    walkBudgetMs: 6000,
+    attachBudgetMs: 2000,
+    plan,
+    prepared: preparePlan(plan, parsePlan(plan).blocks!),
+    platform: 'ios',
+    appId: 'com.example.synthetic',
+    appRoot: root,
+    runDir: scratch,
+    lease: 'synthetic-history:0123456789abcdef0123456789abcdef',
+    target: {
+      deviceId: '00000000-0000-0000-0000-000000000000',
+      deviceName: 'Synthetic iPhone',
+      metroPort: 65535,
+      metroUrlForDevice: 'http://127.0.0.1:65535',
+      worktree: root,
+    },
+    appSource: 'installed',
+    privateHistory: true,
+  };
+  const privacy = new ObservedPrivacy();
+  const { deps } = await openSession(
+    request,
+    () => undefined,
+    () => undefined,
+    (onClose) => {
+      close = onClose;
+    },
+    privacy,
+    undefined,
+    () => undefined,
+    'synthetic-argument-key',
+    undefined,
+    () => snapshot,
+    async () => ({ active: false, warning: null, fromCache: false, scanMs: 0 }),
+    async () => 41,
+  );
+  assert.equal(privacy.inheritedHistory, true);
+  assert.equal(privacy.canScreenshot(), false);
+  await assert.rejects(
+    deps.judge.ask(
+      'ready',
+      { ready: { type: 'noul', instructions: 'The screen is ready.' } },
+      'walk',
+    ),
+    (error: unknown) => error instanceof JevError && error.code === 'JEV_WITHHELD',
+  );
+  assert.equal(fetches, 0, 'the judge made no request');
+  assert.equal(deps.interruptionVeto, false);
+});
+
 type SnapshotHandler = ReturnType<typeof createDeviceSnapshotHandler>;
 type AppProcessRead = (appId: string, deviceId: string) => Promise<number | undefined>;
 
@@ -165,9 +233,12 @@ function start(
     attachBudgetMs?: number;
     walkBudgetMs?: number;
     checkDriver?: () => Promise<unknown>;
+    platform?: 'ios' | 'android';
+    appId?: string;
   } = {},
 ) {
   const plan = '1. Tap "Start"';
+  const android = options.platform === 'android';
   const request: WireRequest = {
     runId: 'synthetic-installed-start',
     t0: Date.now(),
@@ -175,14 +246,14 @@ function start(
     attachBudgetMs: options.attachBudgetMs ?? 2000,
     plan,
     prepared: preparePlan(plan, parsePlan(plan).blocks!),
-    platform: 'ios',
-    appId: 'com.example.synthetic',
+    platform: options.platform ?? 'ios',
+    appId: options.appId ?? 'com.example.synthetic',
     appRoot: root,
     runDir: root,
     lease: 'synthetic-installed-start:0123456789abcdef0123456789abcdef',
     target: {
-      deviceId: '00000000-0000-0000-0000-000000000000',
-      deviceName: 'Synthetic iPhone',
+      deviceId: android ? 'emulator-5554' : '00000000-0000-0000-0000-000000000000',
+      deviceName: android ? 'Synthetic_AVD' : 'Synthetic iPhone',
       metroPort: 65535,
       metroUrlForDevice: 'http://127.0.0.1:65535',
       worktree: root,
@@ -205,6 +276,10 @@ function start(
       return { active: false, warning: null, fromCache: false, scanMs: 0 };
     },
     appProcessId,
+    async () => {
+      await options.checkDriver?.();
+      return undefined;
+    },
   );
 }
 
@@ -371,6 +446,127 @@ for (const entry of bindingCases) {
     }
   });
 }
+
+const androidProcessRead = 'process-read:com.example.synthetic:emulator-5554';
+// An Android tree names no app process: the start reads the process again after each runner read.
+const androidTree = () =>
+  okResult(
+    { nodes, truncated: false, normalizationDroppedNodes: 0 },
+    {
+      meta: {
+        snapshotVerdict: { state: 'ok', nodeCount: nodes.length, refMapUpdated: true, reasons: [] },
+      },
+    },
+  );
+
+const androidCases: {
+  name: string;
+  pids: (number | undefined)[];
+  code?: string;
+  message?: RegExp;
+  calls: string[];
+}[] = [
+  {
+    name: 'proves the same process after the bind and the proof read',
+    pids: [41, 41, 41],
+    calls: [
+      androidProcessRead,
+      'open',
+      bindCall,
+      androidProcessRead,
+      proofCall,
+      androidProcessRead,
+    ],
+  },
+  {
+    name: 'refuses a process that changed by the bind',
+    pids: [41, 42],
+    code: processUnproven,
+    message: /bind: process 41 became 42/,
+    calls: [androidProcessRead, 'open', bindCall, androidProcessRead, 'close'],
+  },
+  {
+    name: 'refuses a process gone by the bind',
+    pids: [41, undefined],
+    code: processUnproven,
+    message: /bind: no process/,
+    calls: [androidProcessRead, 'open', bindCall, androidProcessRead, 'close'],
+  },
+  {
+    name: 'refuses a process that changed by the proof read',
+    pids: [41, 41, 42],
+    code: processUnproven,
+    message: /proof-read: process 41 became 42/,
+    calls: [
+      androidProcessRead,
+      'open',
+      bindCall,
+      androidProcessRead,
+      proofCall,
+      androidProcessRead,
+      'close',
+    ],
+  },
+];
+
+for (const entry of androidCases) {
+  test(`Android installed-app start ${entry.name}`, async () => {
+    const calls: string[] = [];
+    const pids = [...entry.pids];
+    const starting = start(
+      async (args) => {
+        if (args.action !== 'snapshot') {
+          calls.push(args.action);
+          if (args.action === 'open') {
+            assert.equal(args.platform, 'android');
+            assert.equal(args.attachOnly, false);
+          }
+          return okResult({});
+        }
+        calls.push(
+          args.qaReadOnly ? `proof-read:${args.leakRecovery}` : `bind:${args.leakRecovery}`,
+        );
+        return androidTree();
+      },
+      async (appId, deviceId) => {
+        calls.push(`process-read:${appId}:${deviceId}`);
+        return pids.shift();
+      },
+      { platform: 'android' },
+    );
+
+    if (entry.code) {
+      await assert.rejects(starting, refusal(entry.code, entry.message));
+      assert.deepEqual(calls, entry.calls);
+    } else {
+      const session = await starting;
+      try {
+        assert.deepEqual(calls, entry.calls);
+      } finally {
+        await session.close();
+      }
+    }
+  });
+}
+
+test("Android installed-app start refuses QaReN's own runner app before any device read", async () => {
+  const calls: string[] = [];
+  await assert.rejects(
+    start(
+      async (args) => {
+        calls.push(args.action ?? 'snapshot');
+        return okResult({});
+      },
+      async () => {
+        calls.push('process-read');
+        return 41;
+      },
+      { platform: 'android', appId: 'dev.lykhoyda.qaren.androidrunner' },
+    ),
+    refusal('CORE_REFUSED', /QaReN's own runner apps/),
+  );
+  assert.deepEqual(calls, []);
+});
 
 const openTimeout = refusal('INSTALLED_APP_OPEN_TIMEOUT', /stage session-open/);
 
@@ -544,10 +740,148 @@ test('installed-app start logs while open is pending and stops after admission',
     for (const line of progress) {
       assert.match(
         line,
-        /^session-open running for \d+ s of 120 s; a first start on a simulator builds or downloads the runner$/,
+        /^session-open running for \d+ s of 120 s; a first start on a device builds or downloads the runner$/,
       );
     }
   } finally {
     await session.close();
   }
 });
+
+const iosPhysical = {
+  hardwareUdid: '00008130-0000000000000001',
+  coredeviceId: '11111111-2222-3333-4444-555555555555',
+  tunnelAddress: 'fd00::1',
+  teamId: 'ABCDE12345',
+  runnerBundleId: 'dev.qaren.runner.abcde12345',
+  appPid: 36623,
+};
+
+// A phone has no simctl: the driver check and the host process read fail the test if they run.
+// A phone's plan only reads; the walk entry refuses any other line before it opens a session.
+function startPhysical(handler: SnapshotHandler, appId = 'com.example.synthetic') {
+  const plan = '1. Wait for "Start"\n✓ "Start"';
+  const request: WireRequest = {
+    runId: 'synthetic-installed-physical',
+    t0: Date.now(),
+    walkBudgetMs: 6000,
+    attachBudgetMs: 2000,
+    plan,
+    prepared: preparePlan(plan, parsePlan(plan).blocks!),
+    platform: 'ios',
+    appId,
+    appRoot: root,
+    runDir: root,
+    lease: 'synthetic-installed-physical:0123456789abcdef0123456789abcdef',
+    target: {
+      deviceId: iosPhysical.hardwareUdid,
+      deviceName: 'Synthetic iPhone',
+      metroPort: 65535,
+      metroUrlForDevice: 'http://127.0.0.1:65535',
+      worktree: root,
+      iosPhysical,
+    },
+    appSource: 'installed',
+  };
+  return openSession(
+    request,
+    () => undefined,
+    () => undefined,
+    () => undefined,
+    new ObservedPrivacy(),
+    undefined,
+    () => undefined,
+    undefined,
+    undefined,
+    () => handler,
+    async () => assert.fail('the simulator driver check ran for a physical iPhone'),
+    async () => assert.fail('the simulator process read ran for a physical iPhone'),
+  );
+}
+
+function physicalHandler(calls: string[], opens: Record<string, unknown>[], pid?: number) {
+  return (async (args: Record<string, unknown>) => {
+    if (args.action === 'snapshot') {
+      calls.push(args.qaReadOnly ? 'proof-read' : `bind:${args.leakRecovery}`);
+      return completeTree(pid);
+    }
+    calls.push(String(args.action));
+    if (args.action === 'open') opens.push(args);
+    return okResult({});
+  }) as unknown as SnapshotHandler;
+}
+
+test('a physical iPhone opens attach-only on the proven process with no simulator reads', async () => {
+  const calls: string[] = [];
+  const opens: Record<string, unknown>[] = [];
+  const session = await startPhysical(physicalHandler(calls, opens, iosPhysical.appPid));
+  try {
+    assert.equal(opens.length, 1);
+    assert.equal(opens[0].attachOnly, true);
+    assert.equal(opens[0].deviceId, iosPhysical.hardwareUdid);
+    assert.deepEqual(opens[0].iosPhysical, iosPhysical);
+    assert.deepEqual(calls, ['open', bindCall, 'proof-read']);
+    const { deps } = session;
+    assert.deepEqual(deps.mediaUnavailable, { reason: 'physical-device' });
+    assert.equal(deps.comparisonScreenshot, undefined);
+    assert.equal(await deps.screenshot('01-line1.png'), undefined);
+    assert.deepEqual(calls, ['open', bindCall, 'proof-read'], 'no screenshot request');
+    assert.equal(deps.readOnly, true);
+    assert.equal(deps.dismissKeyboard, undefined);
+    const sent = [
+      await deps.press('e1', undefined as never),
+      await deps.fill('e1', 'text', undefined as never),
+      await deps.scroll('down', undefined as never),
+      await deps.back(undefined as never),
+      await deps.dialog('dismiss', undefined as never),
+      await deps.dialog('accept', undefined as never),
+    ];
+    for (const result of sent) {
+      assert.equal(result.ok, false);
+      assert.equal(result.executed, false);
+      assert.equal(result.mutation, 'none');
+      assert.match(result.error ?? '', /^IOS_PHYSICAL_READ_ONLY: /);
+    }
+    assert.deepEqual(calls, ['open', bindCall, 'proof-read'], 'nothing reached the runner');
+  } finally {
+    await session.close();
+  }
+});
+
+for (const [name, pid] of [
+  ['another process', 41],
+  ['no process id', undefined],
+] as const)
+  test(`a physical iPhone refuses a first read of ${name} as a runner ownership mismatch`, async () => {
+    const calls: string[] = [];
+    await assert.rejects(
+      startPhysical(physicalHandler(calls, [], pid)),
+      refusal('RUNNER_OWNERSHIP_MISMATCH', /did not read the app process the run proved/),
+    );
+    assert.deepEqual(calls, ['open', bindCall, 'close']);
+  });
+
+test("a physical iPhone refuses to test its own team's runner apps", async () => {
+  for (const appId of [
+    iosPhysical.runnerBundleId,
+    `${iosPhysical.runnerBundleId}.uitests.xctrunner`,
+  ])
+    await assert.rejects(
+      startPhysical(physicalHandler([], []), appId),
+      refusal('CORE_REFUSED', /own runner apps/),
+    );
+});
+
+for (const [code, message] of [
+  ['RUNNER_OWNERSHIP_MISMATCH', /did not read the app process the run proved/],
+  ['IOS_OWNER_PROMPT_PRESENT', /only the iPhone's owner may answer/],
+] as const)
+  test(`a phone runner's ${code} at bind keeps its own code`, async () => {
+    const calls: string[] = [];
+    const handler = (async (args: Record<string, unknown>) => {
+      calls.push(args.action === 'snapshot' ? `bind:${args.leakRecovery}` : String(args.action));
+      return args.action === 'snapshot' ? failResult('private diagnostic', code) : okResult({});
+    }) as unknown as SnapshotHandler;
+    await assert.rejects(startPhysical(handler), refusal(code, message));
+    assert.deepEqual(calls, ['open', bindCall, 'close']);
+  });

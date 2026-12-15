@@ -20,6 +20,10 @@ pub struct CmdSpec {
     // A spawn_group drain also keeps a count of output lines beside the log.
     #[serde(skip)]
     pub(crate) count_lines: bool,
+    // A spawn_group drain creates this file when the child prints the recorder's start line,
+    // even while it withholds the log itself.
+    #[serde(skip)]
+    pub(crate) recording_started: Option<PathBuf>,
     pub label: String,
     pub program: String,
     pub args: Vec<String>,
@@ -39,6 +43,7 @@ impl CmdSpec {
         CmdSpec {
             core_log: false,
             count_lines: false,
+            recording_started: None,
             label: label.to_string(),
             program: program.to_string(),
             args: args.iter().map(|s| s.to_string()).collect(),
@@ -52,6 +57,11 @@ impl CmdSpec {
 
     pub fn count_lines(mut self) -> Self {
         self.count_lines = true;
+        self
+    }
+
+    pub fn recording_started_marker(mut self, path: &Path) -> Self {
+        self.recording_started = Some(path.to_path_buf());
         self
     }
 
@@ -376,6 +386,9 @@ pub trait Runner {
     fn adb_server_devices(&self, port: u16) -> Result<String, String> {
         crate::adapters::android::server_devices(port)
     }
+    fn adb_server_getprop(&self, port: u16, serial: &str, prop: &str) -> Result<String, String> {
+        crate::adapters::android::server_shell(port, serial, &format!("getprop {prop}"), 256)
+    }
 }
 
 pub(crate) struct DeadlineRunner<'a> {
@@ -494,6 +507,9 @@ impl Runner for DeadlineRunner<'_> {
     fn adb_server_devices(&self, port: u16) -> Result<String, String> {
         self.inner.adb_server_devices(port)
     }
+    fn adb_server_getprop(&self, port: u16, serial: &str, prop: &str) -> Result<String, String> {
+        self.inner.adb_server_getprop(port, serial, prop)
+    }
 }
 
 pub(crate) struct CleanupRunner<'a>(pub(crate) &'a mut dyn Runner);
@@ -560,6 +576,9 @@ impl Runner for CleanupRunner<'_> {
     }
     fn adb_server_devices(&self, port: u16) -> Result<String, String> {
         self.0.adb_server_devices(port)
+    }
+    fn adb_server_getprop(&self, port: u16, serial: &str, prop: &str) -> Result<String, String> {
+        self.0.adb_server_getprop(port, serial, prop)
     }
 }
 
@@ -704,6 +723,7 @@ impl Runner for RealRunner {
                     .iter()
                     .any(|(key, value)| key == "DEBUG" && value == log::METRO_REQUEST_LOG),
                 line_count.as_deref(),
+                spec.recording_started.as_deref(),
             )?;
             let mut cmd = Command::new(&spec.program);
             cmd.args(&spec.args)
@@ -782,6 +802,7 @@ impl Runner for RealRunner {
                     true,
                     false,
                     Some(&count),
+                    None,
                 )?;
                 (log, Stdio::from(OwnedFd::from(stdout)), stderr)
             } else {
@@ -1189,6 +1210,8 @@ pub struct MockRunner {
     pub adb_servers: Vec<(u16, u32)>,
     // (port, host:devices reply body) of those servers; an unlisted port refuses the connection.
     pub adb_devices: Vec<(u16, String)>,
+    // (port, serial, property, answer) of getprop reads through those servers; anything else fails.
+    pub adb_props: Vec<(u16, String, String, Result<String, String>)>,
     // Answers to log_lines in read order; once empty, the real count file answers.
     pub scripted_log_lines: VecDeque<Option<u64>>,
     pub scripted_host_readings: VecDeque<Option<HostReading>>,
@@ -1203,6 +1226,9 @@ pub struct MockRunner {
     // How long one loopback connect takes on the scripted clock.
     pub connect_takes_ms: u64,
     script: VecDeque<MockExpectation>,
+    // Spawn_group logs hold only the withheld line, as in a run with runtime inputs; the
+    // recording-started marker still follows the scripted output.
+    pub withhold_logs: bool,
     // Shared with scripted children that exit at a clock time.
     now_ms: Arc<AtomicU64>,
 }
@@ -1224,6 +1250,7 @@ impl MockRunner {
             adb_server_after_start: None,
             adb_servers: Vec::new(),
             adb_devices: Vec::new(),
+            adb_props: Vec::new(),
             scripted_log_lines: VecDeque::new(),
             scripted_host_readings: VecDeque::new(),
             host_read_times: Vec::new(),
@@ -1232,6 +1259,7 @@ impl MockRunner {
             refusing_ports: Vec::new(),
             connect_takes_ms: 0,
             script: VecDeque::new(),
+            withhold_logs: false,
             now_ms: Arc::new(AtomicU64::new(1_770_000_000_000)),
         }
     }
@@ -1389,6 +1417,13 @@ impl Runner for MockRunner {
             .map(|(_, listed)| listed.clone())
             .ok_or_else(|| "connection refused".to_string())
     }
+    fn adb_server_getprop(&self, port: u16, serial: &str, prop: &str) -> Result<String, String> {
+        self.adb_props
+            .iter()
+            .find(|(p, s, name, _)| *p == port && s == serial && name == prop)
+            .map(|(_, _, _, answer)| answer.clone())
+            .unwrap_or_else(|| Err(format!("no scripted {prop} for {serial} on port {port}")))
+    }
     fn execute(&mut self, spec: &CmdSpec, _interruptible: bool) -> CmdOutput {
         // Unscripted diagnostics stay unavailable in fixtures for unrelated run behavior.
         if matches!(
@@ -1489,7 +1524,18 @@ impl Runner for MockRunner {
         match self.next_for(spec).result {
             MockResult::Spawn(result, log_content) => {
                 if let Some(content) = log_content {
-                    let _ = std::fs::write(log_path, content);
+                    let logged = if self.withhold_logs {
+                        "[private output withheld]\n"
+                    } else {
+                        content.as_str()
+                    };
+                    let _ = std::fs::write(log_path, logged);
+                    // As the drain does: the marker follows the child's output, not the log file.
+                    if let Some(marker) = &spec.recording_started {
+                        if content.contains(log::RECORDING_STARTED) {
+                            let _ = std::fs::write(marker, "1\n");
+                        }
+                    }
                 }
                 result
             }

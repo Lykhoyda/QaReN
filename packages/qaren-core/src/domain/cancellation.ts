@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { execFile as nativeExecFile, spawn as nativeSpawn } from 'node:child_process';
+import { execFile as nativeExecFile, spawn as nativeSpawn } from '../device-exec.js';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -68,7 +68,7 @@ export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 export function cancellableFetch(
-  fetcher: typeof fetch,
+  fetcher: (...args: Parameters<typeof fetch>) => Promise<Response>,
   input: string | URL | Request,
   init?: RequestInit,
 ): Promise<Response> {

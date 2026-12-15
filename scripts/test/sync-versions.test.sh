@@ -36,6 +36,7 @@ mkdir -p \
   "$tmp/packages/qaren-plugin/.claude-plugin" \
   "$tmp/packages/qaren-plugin/.cursor-plugin" \
   "$tmp/packages/qaren-plugin/.codex-plugin" \
+  "$tmp/plugins/qaren-directory/.claude-plugin" \
   "$tmp/packages/qaren-cli" \
   "$tmp/.claude-plugin" \
   "$tmp/.cursor-plugin"
@@ -44,6 +45,7 @@ printf '%s\n' '{"name": "qaren", "version": "1.2.3"}' > "$tmp/packages/qaren-plu
 for m in .claude-plugin .cursor-plugin .codex-plugin; do
   printf '%s\n' '{"name": "qaren", "version": "1.0.8"}' > "$tmp/packages/qaren-plugin/$m/plugin.json"
 done
+printf '%s\n' '{"name": "qaren", "version": "1.0.8"}' > "$tmp/plugins/qaren-directory/.claude-plugin/plugin.json"
 printf '%s\n' '{"plugins": [{"name": "qaren", "version": "1.0.8"}]}' > "$tmp/.claude-plugin/marketplace.json"
 printf '%s\n' '{"plugins": [{"name": "qaren", "version": "1.0.8"}]}' > "$tmp/.cursor-plugin/marketplace.json"
 printf '[package]\nname = "qaren"\nversion = "1.0.8"\n\n[dependencies]\nserde = { version = "1.0.8" }\n' > "$tmp/packages/qaren-cli/Cargo.toml"
@@ -61,6 +63,7 @@ check "in sync after --fix" 0 "$?"
 for m in .claude-plugin .cursor-plugin .codex-plugin; do
   check "$m/plugin.json bumped" 1 "$(grep -c '"version": "1.2.3"' "$tmp/packages/qaren-plugin/$m/plugin.json")"
 done
+check "plugins/qaren-directory/.claude-plugin/plugin.json bumped" 1 "$(grep -c '"version": "1.2.3"' "$tmp/plugins/qaren-directory/.claude-plugin/plugin.json")"
 check ".claude-plugin/marketplace.json bumped" 1 "$(grep -c '"version": "1.2.3"' "$tmp/.claude-plugin/marketplace.json")"
 check ".cursor-plugin/marketplace.json bumped" 1 "$(grep -c '"version": "1.2.3"' "$tmp/.cursor-plugin/marketplace.json")"
 check "Cargo.toml package version bumped" 1 "$(grep -c '^version = "1.2.3"' "$tmp/packages/qaren-cli/Cargo.toml")"

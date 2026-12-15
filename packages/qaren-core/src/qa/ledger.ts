@@ -1,3 +1,4 @@
+import type { AppAlertFacts } from './app-alert.js';
 import type {
   CandidateExclusion,
   CollapsedCandidate,
@@ -5,12 +6,15 @@ import type {
   GroundProof,
   ScrollBandReceipt,
 } from './resolve.js';
+import type { WirePlayProtect } from '../domain/play-protect-prompt.js';
 import type { LiveCheckReason, OverlayHitReceipt } from './live-hit.js';
 import type { PressEvidence } from './selection-press.js';
 import type { MediaLatch, WithholdCause } from './privacy.js';
 import type { Item } from './plan.js';
+import type { RequestFaultRuleSummary, RequestFaultSummary } from './request-faults.js';
 import type { InterruptionDiagnostic, InterruptionScreenClass } from './recover.js';
-export type RowOutcome = 'pass' | 'fail' | 'retry';
+// A declared row retains the plan line without recording a screen observation.
+export type RowOutcome = 'pass' | 'fail' | 'retry' | 'declared';
 
 export interface Selector {
   id?: string;
@@ -41,6 +45,7 @@ export interface LedgerRow {
   // Whether a clearance drag across plain layers was proven by a native witness, or why not.
   groundProof?: GroundProof;
   block: string;
+  origin?: 'plan' | 'support';
   operationId?: number;
   line: number;
   text: string;
@@ -54,9 +59,12 @@ export interface LedgerRow {
   outcome: RowOutcome;
   reason?: string;
   unverifiedPress?: true;
+  unverifiedDraw?: true;
   reactCoverage?: (typeof REACT_GAPS)[number];
   reactConnections?: ReactConnectionEvent[];
   timing?: RowTiming;
+  // A fault step's rule as armed; the result line's requestFaults carries its match count.
+  requestFault?: Omit<RequestFaultRuleSummary, 'matched'>;
   selector?: Selector;
   // Typed and held character counts of an unverified fill, kept out of the masked reason.
   kept?: { typed: number; observed: number[] };
@@ -85,7 +93,7 @@ export interface LedgerRow {
   implicitWaitMs?: number;
   // What interruption recovery decided for this step; value-free.
   interruption?: InterruptionReceipt;
-  // Same-label wrappers counted as the control they wrap.
+  // Same-label matches counted as the innermost same-label control inside them.
   collapsed?: CollapsedCandidate[];
   // Same-label candidates set aside on proof before the target was chosen or refused.
   candidateExclusions?: CandidateExclusion[];
@@ -95,6 +103,8 @@ export interface LedgerRow {
   inconclusivePresses?: Partial<Record<LiveCheckReason, number>>;
   // Authorised taps of this row whose reply was lost and whose journal answered unknown or was unreadable.
   pressOutcomeUnknown?: number;
+  // A Double tap row: the runner's read-back that it sent both taps back to back.
+  taps?: 2;
 }
 
 export interface InterruptionReceipt {
@@ -136,7 +146,8 @@ export interface LedgerFailure {
   kind?: 'step';
   // The last observed screen, one suggested plan edit and the miss reason of a target-class failure;
   // subreason is also the reason of a step that ended ACTION_OUTCOME_UNCERTAIN, or `back-left-app`
-  // for an Android Back after which the device's home activity was in front.
+  // for an Android Back after which the device's home activity was in front, or why a Sign or Draw
+  // on line refused.
   screen?: ScreenNow;
   suggestion?: string;
   subreason?:
@@ -147,13 +158,20 @@ export interface LedgerFailure {
     | 'keyboard-covered'
     | 'back-left-app'
     | 'app-alert-in-front'
+    | 'app-alert-unanswered'
+    | 'app-alert-not-closed'
+    | DrawSubreason
     | UncertainReason;
+  // Value-free facts of the app alert a step could not answer or close.
+  appAlert?: AppAlertFacts;
   // Why a scroll step failed; set only by the walker, never read from reason prose.
   cause?:
     | 'scroll_dispatch_failed'
     | 'scroll_context_changed'
     | 'scroll_target_absent'
-    | 'scroll_container_unreachable';
+    | 'scroll_container_unreachable'
+    // An authored Hide the keyboard line ended uncertain or refused.
+    | 'keyboard_hide';
 }
 
 export interface BlockResult {
@@ -205,11 +223,19 @@ export function appendContinuityEvent(events: ContinuityEvent[], event: Continui
 }
 
 export interface Ledger {
+  playProtect?: WirePlayProtect;
+  requestFaults?: RequestFaultSummary;
   pressEvidence?: PressEvidence;
   verdict: 'PASS' | 'FAIL';
   videoPublication?: 'eligible' | 'withheld-fill' | 'withheld-privacy' | 'unknown';
   videoPolicy?: 'strict' | 'non-strict' | 'undeclared';
   nonStrictPublication?: 'eligible' | 'withheld-secret';
+  // The run ended holding a secret input, declared or promoted by a private fill target; a later continued check
+  // inherits that tier.
+  strictInputs?: true;
+  // The walk saw or typed private text other than runtime inputs, or continued a run that did; a check continuing
+  // from this one cannot mask that text, so it sends no screen to Jev and withholds media and screen text.
+  privateHistory?: true;
   mediaWithheld?: {
     screenshots?: MediaLatch & { line: number; count: number };
     video?: MediaLatch & { line: number };
@@ -237,6 +263,9 @@ export interface RefusedLedger extends Omit<Ledger, 'verdict'> {
   verdict: 'REFUSED';
   code: string;
   message: string;
+  refusedPlanLine?: number;
+  // The refused plan line had already sent an action to the app, so its state may have changed.
+  refusedLineSent?: true;
 }
 
 export type WalkResult = Ledger | RefusedLedger;
@@ -336,4 +365,5 @@ export function screenshotName(index: number, line: number): string {
 import type { JevCall } from './questions.js';
 import type { ScreenNow, TargetMissDiagnostic } from './target-miss.js';
 import type { UncertainReason } from '../domain/qa-dispatch.js';
+import type { DrawSubreason } from './draw.js';
 import { summarizeSpeed, type LedgerSpeed, type RowTiming } from './row-timing.js';

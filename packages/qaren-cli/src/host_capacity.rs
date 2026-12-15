@@ -186,6 +186,14 @@ impl Sample {
                 .is_some_and(|bytes| bytes < LANE_HEADROOM)
     }
 
+    // Before a native build: explicit macOS kernel normal pressure waits only at 2 GiB or less known available.
+    pub fn build_memory_constrained(&self, os: &str) -> bool {
+        if os == "macos" && self.pressure == Some(Pressure::Normal) {
+            return self.available_bytes.is_some_and(|bytes| bytes <= 2 * GIB);
+        }
+        self.memory_constrained()
+    }
+
     pub fn memory_unread(&self) -> bool {
         self.pressure.is_none() && self.available_bytes.is_none()
     }
@@ -809,6 +817,52 @@ mod tests {
             assert_eq!(sample.memory_constrained(), constrained);
             assert!(!sample.memory_unread());
         }
+    }
+
+    #[test]
+    fn a_build_waits_on_explicit_normal_macos_pressure_only_at_or_below_two_gib() {
+        let (normal, warning, critical) = (
+            Some(Pressure::Normal),
+            Some(Pressure::Warning),
+            Some(Pressure::Critical),
+        );
+        for (os, pressure, available, waits) in [
+            ("macos", normal, Some(2 * GIB), true),
+            ("macos", normal, Some(2 * GIB + 1), false),
+            ("macos", normal, None, false),
+            ("macos", warning, Some(8 * GIB), true),
+            ("macos", critical, Some(8 * GIB), true),
+            ("macos", None, Some(LANE_HEADROOM - 1), true),
+            ("macos", None, Some(LANE_HEADROOM), false),
+            ("macos", None, None, false),
+            ("linux", normal, Some(3 * GIB), true),
+            ("linux", normal, Some(LANE_HEADROOM), false),
+            ("linux", warning, Some(8 * GIB), true),
+        ] {
+            let sample = Sample {
+                pressure,
+                available_bytes: available,
+                ..Sample::default()
+            };
+            assert_eq!(
+                sample.build_memory_constrained(os),
+                waits,
+                "{os} {pressure:?} {available:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_admitted_normal_macos_host_under_four_gib_still_reads_as_constrained() {
+        let sample = Sample {
+            load_1m: Some(1.0),
+            cores: Some(8),
+            pressure: Some(Pressure::Normal),
+            available_bytes: Some(3 * GIB),
+            ..Sample::default()
+        };
+        assert!(!sample.build_memory_constrained("macos"));
+        assert!(sample.constrained());
     }
 
     #[test]

@@ -16,6 +16,7 @@ literal checks evaluate the screen text locally.
 | A line with a verb the grammar does not recognize | Yes: an unrecognized verb requires Jev. |
 | `Tap "tab-tasks"` or `Wait for "Welcome" to appear` | No: a quoted target. Prefer a `testID` over a label for action targets. |
 | `✓ "Welcome"` | No: a literal check, whose entire payload is one quoted string. |
+| `✓ "Promo card" is not on screen` | No: an absence check, read locally like a literal check. |
 | Recognized back, dialog and fixed-scroll steps | No. |
 
 An unchanged saved block replays its stored identities without Jev for quoted targets
@@ -83,5 +84,5 @@ This plan needs no `TYPESAFE_API_KEY`. Without one, it runs without Jev. Adding 
 outside a check's quoted payload makes it a phrase check and requires the key.
 
 The [CLI's plan and screen-evidence contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#plan-checks-and-screen-evidence)
-and the plugin's [using-qaren skill](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-plugin/skills/using-qaren/SKILL.md#write-a-plan)
+and the plugin's [Plan skill](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-plugin/skills/plan/SKILL.md#write-a-plan)
 are the sources for these plan-writing rules.

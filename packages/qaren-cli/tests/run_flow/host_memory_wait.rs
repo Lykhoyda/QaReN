@@ -3,8 +3,10 @@ use common::host::HostRunner;
 
 // (macOS pressure level, free KiB); the fixture reports no inactive or speculative pages.
 const OK: (u8, u64) = (1, 8 * 1024 * 1024);
-// Under 4 GiB available at normal pressure.
+// At most 2 GiB available at normal pressure.
 const LOW: (u8, u64) = (1, 2 * 1024 * 1024);
+// Under 4 GiB but above 2 GiB at explicit normal pressure: macOS admits a build.
+const NORMAL_3G: (u8, u64) = (1, 3 * 1024 * 1024);
 // Pressure alone, with plenty available.
 const WARNING: (u8, u64) = (2, 8 * 1024 * 1024);
 const CRITICAL: (u8, u64) = (4, 8 * 1024 * 1024);
@@ -73,7 +75,7 @@ fn report(receipt: &qaren::receipt::Receipt) -> String {
 
 #[test]
 fn d1_low_memory_that_recovers_after_three_polls_waits_then_builds() {
-    let (mut runner, req, _repo) = building(&[LOW, LOW, LOW, OK]);
+    let (mut runner, req, _repo) = building(&[LOW, LOW, LOW, NORMAL_3G]);
     let (receipt, events) = run_with_events(&mut runner, &req);
     assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
     let trail = stage_trail(&events);
@@ -91,8 +93,20 @@ fn d1_low_memory_that_recovers_after_three_polls_waits_then_builds() {
     let note = &receipt.outcomes["host_wait"];
     assert!(note.contains("waited 15 s"), "{note}");
     assert!(note.contains("recovered"), "{note}");
-    assert!(note.contains("8.0 GiB available"), "{note}");
+    assert!(note.contains("3.0 GiB available"), "{note}");
     assert!(report(&receipt).contains(note.as_str()));
+    assert_eq!(runner.inner.remaining(), 0);
+}
+
+#[test]
+fn d1_normal_macos_pressure_above_two_gib_builds_without_a_wait() {
+    let (mut runner, req, _repo) = building(&[NORMAL_3G]);
+    let (receipt, events) = run_with_events(&mut runner, &req);
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    assert!(waits(&events).is_empty(), "{:?}", waits(&events));
+    assert!(!receipt.outcomes.contains_key("host_wait"));
+    assert!(stage_trail(&events).contains(&"native_build passed".to_string()));
+    assert_eq!(runner.samples(), 3);
     assert_eq!(runner.inner.remaining(), 0);
 }
 

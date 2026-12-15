@@ -3,7 +3,7 @@ import {
   type PressDisposition,
   type PressRetryReason,
 } from '../domain/qa-dispatch.js';
-import { literalEvidence, type LiteralVerdict } from './evidence.js';
+import { absenceEvidence, literalEvidence, type LiteralVerdict } from './evidence.js';
 import { exactIdentities, sameIdentity } from './identity.js';
 import type { Item, Step, Target } from './plan.js';
 import { elementSelector, prepareTarget, ResolutionError, targetEvidence } from './resolve.js';
@@ -133,20 +133,23 @@ function idEvidence(step: Step, target: Target, screen: Screen): LiteralVerdict 
   return 'unsure';
 }
 
-function appVote(
+function successorVotes(
   next: Item | undefined,
-  before: Screen,
-  first: Screen,
-  current: Screen,
-): string | undefined {
-  if (!next || !appFront(first) || !appFront(current)) return;
-  const screens = [before, first, current];
+  screens: [Screen, Screen, Screen],
+): { source: string; votes: LiteralVerdict[] } | undefined {
+  if (!next) return;
+  // The press reached its screen when the target an absence check names was there before and then left. These
+  // reads carry no React per-host text; the vote only shows the press took effect, and the check keeps its own rule.
+  if (next.kind === 'check' && next.absent) {
+    const votes = screens.map((screen): LiteralVerdict => {
+      const verdict = absenceEvidence(screen, next.text, undefined, 'unavailable').verdict;
+      return verdict === 'absent' ? 'pass' : verdict === 'present' ? 'fail' : 'unsure';
+    });
+    return { source: 'absence', votes };
+  }
   if (next.kind === 'check' && next.literal) {
-    const [a, b, c] = screens.map(
-      (screen) => literalEvidence(screen, next.text, 'contains').verdict,
-    );
-    if (a === 'fail' && b === 'fail' && c === 'pass') return 'check';
-    return;
+    const votes = screens.map((screen) => literalEvidence(screen, next.text, 'contains').verdict);
+    return { source: 'check', votes };
   }
   if (next.kind !== 'wait' && next.kind !== 'press' && next.kind !== 'fill') return;
   const target = next.target;
@@ -167,8 +170,40 @@ function appVote(
       return 'unsure';
     }
   };
-  const [a, b, c] = screens.map(verdict);
-  if (a === 'fail' && b === 'fail' && c === 'pass') return useId ? 'id' : 'text';
+  return { source: useId ? 'id' : 'text', votes: screens.map(verdict) };
+}
+
+function appVote(
+  next: Item | undefined,
+  before: Screen,
+  first: Screen,
+  current: Screen,
+): string | undefined {
+  if (!appFront(first) || !appFront(current)) return;
+  const evidence = successorVotes(next, [before, first, current]);
+  const [a, b, c] = evidence?.votes ?? [];
+  if (a === 'fail' && b === 'fail' && c === 'pass') return evidence?.source;
+}
+
+/** The caller supplies consecutive fresh, same-authority read-only captures. */
+export function recoveredPressProven(
+  next: Item | undefined,
+  before: Screen,
+  first: Screen,
+  second: Screen,
+): boolean {
+  const screens: [Screen, Screen, Screen] = [before, first, second];
+  if (!screens.every(appFront)) return false;
+  const processes = screens.map((screen) => screen.appProcessIdentifier);
+  if (
+    processes.some((pid) => pid !== undefined) &&
+    (!Number.isSafeInteger(processes[0]) ||
+      processes[0]! <= 0 ||
+      !processes.every((pid) => pid === processes[0]))
+  )
+    return false;
+  const [a, b, c] = successorVotes(next, screens)?.votes ?? [];
+  return a === 'fail' && b === 'pass' && c === 'pass';
 }
 
 export class PressRetryEvidence {

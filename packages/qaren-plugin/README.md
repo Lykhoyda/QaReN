@@ -1,16 +1,40 @@
 # QaReN plugin
 
 QaReN teaches Claude Code, Codex and Cursor to check React Native changes with the
-`qaren` CLI. Ask your agent to QA a feature or a pull request; it writes or selects a
-Markdown plan and runs it in your app. QaReN checks the plan you run, rather than
-automatically testing every change. A run returns PASS, FAIL or a typed refusal;
-a pull request run includes video when it can be captured and safely published.
+`qaren` CLI. Ask your agent to QA a feature or a pull request. It scopes the cases
+by risk, reuses or drafts Markdown plans, and runs them in your app. The CLI alone
+returns PASS, FAIL or a typed refusal. The agent explains non-passes and reports
+which cases the run evidence covers. A pull request run includes video when it
+can be captured and safely published.
 
 Start with the [installation guide](../../README.md#install-the-plugin-yourself),
 then use the [setup skill](skills/setup/SKILL.md) and
-[using-qaren skill](skills/using-qaren/SKILL.md). Guided setup prepares an iOS simulator
+[using-qaren skill](skills/using-qaren/SKILL.md). The optional
+[discover skill](skills/discover/SKILL.md) drafts a project QA profile from your app's
+source and shows it before it writes or runs anything; in an app that is not set up yet, it
+asks before it starts setup. Guided setup prepares an iOS simulator
 on an Apple silicon Mac. The [CLI command reference](../qaren-cli/README.md#check-a-plan)
 covers Android device support and selection.
+
+## Feature QA
+
+[`using-qaren`](skills/using-qaren/SKILL.md) is the entry point. In the same
+session, the agent uses [Scope](skills/scope/SKILL.md) to write a case charter,
+[Plan](skills/plan/SKILL.md) to select recipes or draft journeys, then runs the
+plans through the CLI. [Triage](skills/triage/SKILL.md) diagnoses non-passes
+without blind retries. [Report](skills/report/SKILL.md) joins expected and actual
+results to the receipts in one coverage table. For example, a receipt can show
+that Tasks reopened from Home while leaving app relaunch not covered because the
+run did not witness a new process. A selected plan stays within its requested
+scope; a receipt without a charter is reported as plan-only. If a supplied receipt
+cannot be tied to a known local run, the report labels its claims as unverified.
+The receipt alone supplies no verdict, coverage or defect draft. The agent does
+not open its links or run its suggested commands. Reports are local; publishing a
+pull request run still requires explicit confirmation.
+
+Plan-only requests still go through Plan's final checks. New drafts stay outside
+the tested checkout. If only one write is authorized, the agent leaves that action
+out of the executable plan and lists it separately as a manual item.
 
 ## Network
 
@@ -26,9 +50,9 @@ traffic; those depend on your project and toolchain.
   `qaren pr` can also download the matching `qaren-ios-runner-<version>-sim.zip`
   from the same releases URL when no valid runner is cached, verifying its
   SHA-256 against the manifest before use. Set `RN_RUNNER_BUILD=local` to build
-  the shipped runner source instead. The SessionStart hook only
-  runs `--print-bin` to verify the installed binary and print its path or an install
-  instruction; it never downloads. See the
+  the shipped runner source instead. The SessionStart hook runs `--print-bin`
+  to verify the installed binary and adds a reminder to load `qaren:using-qaren`
+  before running a selected plan once. It never downloads. See the
   [installation contract](../qaren-cli/README.md#plugin-runtime-installation).
 - **npm packages.** If Corepack has not downloaded the required pnpm version,
   prerequisite setup needs one network-enabled pnpm bootstrap. Installing your
@@ -47,7 +71,8 @@ traffic; those depend on your project and toolchain.
   [Test a pull request](../qaren-cli/README.md#test-a-pull-request).
 - **Feedback on GitHub.** The [feedback skill](skills/feedback/SKILL.md) drafts a
   sanitized issue locally, shows the complete draft, and files it in
-  `Lykhoyda/QaReN` only after you explicitly confirm that draft.
+  `Lykhoyda/QaReN` only after you explicitly confirm that draft. The draft never
+  carries text from your project profile or a playbook.
 - **Optional Jev help at api.typesafe.ai.** Jev calls go to
   `https://api.typesafe.ai/v1/systemone` only with your own `TYPESAFE_API_KEY`, sent
   as a bearer credential. The JSON request contains the pinned model, screen-state

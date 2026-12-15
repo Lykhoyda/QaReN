@@ -52,6 +52,34 @@ export function parseHomeActivity(output: string): HomeActivity | undefined {
   return { packageName: component[1], activity: cls.slice(cls.lastIndexOf('.') + 1) };
 }
 
+/** Canonical full Android component for the intentional-open launch edge. */
+function canonicalComponent(output: string): string | undefined {
+  const match = /^([A-Za-z][\w.]*)\/([\w.$]+)$/.exec(output);
+  if (!match || match[1] === 'android') return undefined;
+  const [, owner, className] = match;
+  const fullClass = className.startsWith('.') ? owner + className : className;
+  return fullClass.includes('.') ? owner + '/' + fullClass : undefined;
+}
+
+export async function confirmRestoredAndroidHome(
+  resolvedHome: string,
+  readFocus: () => Promise<string>,
+  launchIfCurrent: () => Promise<boolean>,
+): Promise<boolean> {
+  const last = resolvedHome
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .at(-1);
+  const home = last && canonicalComponent(last);
+  if (!home) return false;
+  const focus = /^\s*mCurrentFocus=Window\{[0-9a-f]{1,32} u\d+ ([^}]+)\}\s*$/.exec(
+    await readFocus(),
+  );
+  if (!focus || canonicalComponent(focus[1]) !== home) return false;
+  return launchIfCurrent();
+}
+
 // Only a foreign window with a component needs the home activity to be told apart.
 export function frontNeedsHome(focus: FocusRead, appId: string): boolean {
   return focus.state === 'window' && focus.packageName !== undefined && focus.packageName !== appId;

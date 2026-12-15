@@ -10,14 +10,15 @@ extension QarenIosRunnerTests {
 
   // MARK: - Request Parsing
 
-  private func receiveRequest(connection: NWConnection, buffer: Data) {
+  private func receiveRequest(connection: NWConnection, buffer: Data, admitted: ReaderReply? = nil) {
     connection.receive(minimumIncompleteLength: 1, maximumLength: 1024 * 1024) { [weak self] data, _, _, _ in
       guard let self = self, let data = data else {
         connection.cancel()
         return
       }
       if buffer.count + data.count > self.maxRequestBytes {
-        let response = self.jsonResponse(
+        let reply = admitted ?? ReaderReply(gate: self.gate, authorized: false)
+        let response = reply.jsonResponse(
           status: 413,
           response: Response(ok: false, error: ErrorPayload(message: "request too large"))
         )
@@ -31,8 +32,8 @@ extension QarenIosRunnerTests {
         self.receiveRequest(connection: connection, buffer: combined)
         return
       }
-      if !self.isAuthorized(combined) {
-        let response = self.jsonResponse(
+      if admitted == nil && !self.isAuthorized(combined) {
+        let response = ReaderReply(gate: self.gate, authorized: false).jsonResponse(
           status: 401,
           response: Response(
             ok: false,
@@ -42,9 +43,10 @@ extension QarenIosRunnerTests {
         self.sendResponse(response, over: connection)
         return
       }
+      let reply = admitted ?? ReaderReply(gate: self.gate, authorized: true)
       if self.isHealthRequest(combined) {
         let wedged = self.isRunnerWedged()
-        let response = self.jsonResponse(
+        let response = reply.jsonResponse(
           status: 200,
           response: Response(
             ok: !wedged,
@@ -52,7 +54,7 @@ extension QarenIosRunnerTests {
             protocolVersion: RunnerProtocol.version,
             runnerVersion: RunnerEnv.pluginVersion(),
             capabilities: QuiescenceStatus.current().capabilities
-              + ["SCREEN_STATIC", "HONEST_HITTABLE", "EXACT_KEYBOARD_TARGET_GUARD", "PLATFORM_PRESENCE_V2", "QA_READ_ONLY_V1", "FILL_EVIDENCE_V1", "FOCUSED_REPLACE_V2", "HIT_TESTED_DISPATCH_V1", "TARGET_FRAME_GUARD_V1", "SNAPSHOT_FIDELITY_V1", "SYSTEM_ALERT_TAP_V1", "STRICT_LIVE_HIT_V1", "LIVE_HIT_PROBE_V1", "DRAG_END_HOLD_V1"],
+              + ["SCREEN_STATIC", "HONEST_HITTABLE", "EXACT_KEYBOARD_TARGET_GUARD", "PLATFORM_PRESENCE_V2", "QA_READ_ONLY_V1", "FILL_EVIDENCE_V1", "FOCUSED_REPLACE_V2", "HIT_TESTED_DISPATCH_V1", "TARGET_FRAME_GUARD_V1", "SNAPSHOT_FIDELITY_V1", "SYSTEM_ALERT_TAP_V1", "STRICT_LIVE_HIT_V1", "LIVE_HIT_PROBE_V1", "DRAG_END_HOLD_V1", "DOUBLE_TAP_V1", "ACTION_RECEIPT_V1"],
             commands: CommandType.allCases.map(\.rawValue),
             instanceId: RunnerEnv.instanceId(),
             sessionId: RunnerEnv.sessionId(),
@@ -66,20 +68,20 @@ extension QarenIosRunnerTests {
       }
       switch self.parseRequest(data: combined) {
       case .body(let body):
-        let result = self.handleRequestBody(body)
+        let result = self.handleRequestBody(body, reply: reply)
         self.sendResponse(result.data, over: connection) { [weak self] in
           if result.shouldFinish {
             self?.finish()
           }
         }
       case .invalid:
-        let response = self.jsonResponse(
+        let response = reply.jsonResponse(
           status: 400,
           response: Response(ok: false, error: ErrorPayload(message: "invalid Content-Length"))
         )
         self.sendResponse(response, over: connection)
       case .incomplete:
-        self.receiveRequest(connection: connection, buffer: combined)
+        self.receiveRequest(connection: connection, buffer: combined, admitted: reply)
       }
     }
   }
@@ -155,16 +157,16 @@ extension QarenIosRunnerTests {
     return nil
   }
 
-  private func handleRequestBody(_ body: Data) -> (data: Data, shouldFinish: Bool) {
+  private func handleRequestBody(_ body: Data, reply: ReaderReply) -> (data: Data, shouldFinish: Bool) {
     guard let json = String(data: body, encoding: .utf8) else {
       return (
-        jsonResponse(status: 400, response: Response(ok: false, error: ErrorPayload(message: "invalid json"))),
+        reply.jsonResponse(status: 400, response: Response(ok: false, error: ErrorPayload(message: "invalid json"))),
         false
       )
     }
     guard let data = json.data(using: .utf8) else {
       return (
-        jsonResponse(status: 400, response: Response(ok: false, error: ErrorPayload(message: "invalid json"))),
+        reply.jsonResponse(status: 400, response: Response(ok: false, error: ErrorPayload(message: "invalid json"))),
         false
       )
     }
@@ -179,7 +181,7 @@ extension QarenIosRunnerTests {
       // GH #418: a verb this artifact doesn't know is a typed refusal, not a
       // dataCorrupted decode error (B235). Mirrors the Android runner's shape.
       return (
-        jsonResponse(status: 200, response: Response(
+        reply.jsonResponse(status: 200, response: Response(
           ok: false,
           error: ErrorPayload(
             code: "UNSUPPORTED_COMMAND",
@@ -192,7 +194,7 @@ extension QarenIosRunnerTests {
 
     // Story 14 (#407): outcome probe — answered from the journal, no execute().
     if probe?.command == CommandType.status.rawValue {
-      return (statusResponse(commandId: probe?.commandId), false)
+      return (statusResponse(commandId: probe?.commandId, reply: reply), false)
     }
 
     // Decode failures never reach execution — mutation is provably "none".
@@ -206,18 +208,18 @@ extension QarenIosRunnerTests {
       )
       let body = encodeBody(response)
       commandJournal.record(commandId: probe?.commandId, command: probe?.command, ok: false, body: body)
-      return (httpResponse(status: 400, body: String(decoding: body, as: UTF8.self)), false)
+      return (reply.httpResponse(status: 400, body: String(decoding: body, as: UTF8.self)), false)
     }
     do {
       let response = try execute(command: command)
       let body = encodeBody(response)
       commandJournal.record(commandId: probe?.commandId, command: probe?.command, ok: response.ok, body: body)
-      return (httpResponse(status: 200, body: String(decoding: body, as: UTF8.self)), command.command == .shutdown)
+      return (reply.httpResponse(status: 200, body: String(decoding: body, as: UTF8.self)), command.command == .shutdown)
     } catch {
       let response = Response(ok: false, error: runnerErrorPayload(error, command: probe?.command))
       let body = encodeBody(response)
       commandJournal.record(commandId: probe?.commandId, command: probe?.command, ok: false, body: body)
-      return (httpResponse(status: 500, body: String(decoding: body, as: UTF8.self)), false)
+      return (reply.httpResponse(status: 500, body: String(decoding: body, as: UTF8.self)), false)
     }
   }
 
@@ -230,45 +232,30 @@ extension QarenIosRunnerTests {
   // The recorded body is spliced back verbatim as data.result — Codable models
   // cannot express "arbitrary recorded JSON", so this one response is built via
   // JSONSerialization.
-  private func statusResponse(commandId: String?) -> Data {
+  private func statusResponse(commandId: String?, reply: ReaderReply) -> Data {
     guard let id = commandId, !id.isEmpty else {
-      return jsonResponse(status: 200, response: Response(
+      return reply.jsonResponse(status: 200, response: Response(
         ok: false,
         error: ErrorPayload(code: "INVALID_ARGUMENT", message: "status requires a non-blank 'commandId'")
       ))
     }
-    let entry = commandJournal.lookup(commandId: id)
-    var data: [String: Any] = ["commandId": id, "state": entry?.state ?? "unknown"]
-    if let body = entry?.body,
-       let parsed = try? JSONSerialization.jsonObject(with: body) {
-      data["result"] = parsed
-    }
+    let data = commandJournal.statusData(id)
     let payload: [String: Any] = ["ok": true, "v": RunnerProtocol.version, "data": data]
     let encoded = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{}".utf8)
-    return httpResponse(status: 200, body: String(decoding: encoded, as: UTF8.self))
-  }
-
-  private func jsonResponse(status: Int, response: Response) -> Data {
-    let encoder = JSONEncoder()
-    let body = (try? encoder.encode(response)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-    return httpResponse(status: status, body: body)
-  }
-
-  private func httpResponse(status: Int, body: String) -> Data {
-    let headers = [
-      "HTTP/1.1 \(status) OK",
-      "Content-Type: application/json",
-      "Content-Length: \(body.utf8.count)",
-      "Connection: close",
-      "",
-      body
-    ].joined(separator: "\r\n")
-    return Data(headers.utf8)
+    return reply.httpResponse(status: 200, body: String(decoding: encoded, as: UTF8.self))
   }
 
   private func finish() {
     listener?.cancel()
     listener = nil
     doneExpectation?.fulfill()
+  }
+}
+
+private extension ReaderReply {
+  func jsonResponse(status: Int, response: Response) -> Data {
+    let encoder = JSONEncoder()
+    let body = (try? encoder.encode(response)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+    return httpResponse(status: status, body: body)
   }
 }

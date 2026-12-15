@@ -39,7 +39,7 @@ import {
   type TouchPointGap,
   type HostAssociationDiagnostic,
   type FrameMatch,
-  unnamedFrameMatches,
+  frameTiedButtons,
 } from './host-association.js';
 
 export type Kind = 'button' | 'input' | 'switch' | 'link' | 'cell' | 'text' | 'image' | 'other';
@@ -184,6 +184,8 @@ const scrollContainers = new WeakMap<Element, string>();
 const notScrollable = new WeakSet<Element>();
 const windows = new WeakSet<Element>();
 const alerts = new WeakSet<Element>();
+// The subset of alerts the runner sends as action sheets (XCUIElement type 5).
+const actionSheets = new WeakSet<Element>();
 const sheets = new WeakSet<Element>();
 const keyboards = new WeakSet<Element>();
 const applications = new WeakSet<Element>();
@@ -192,6 +194,10 @@ const localCapabilities = new WeakMap<
   Element,
   Pick<NonNullable<Element['semantic']>, 'press' | 'fill'>
 >();
+
+export function isKeyboardElement(element: Element): boolean {
+  return keyboards.has(element);
+}
 
 export function localPressCapability(element: Element): EvidenceStatus | undefined {
   return localCapabilities.get(element)?.press;
@@ -226,6 +232,15 @@ export function reachOf(element: Element): Reach {
   return reaches.get(element) ?? (element.ref.startsWith('react:') ? 'unlocated' : 'unknown');
 }
 
+function sizedFrame(rect: NativeNode['rect']): rect is NonNullable<NativeNode['rect']> {
+  return (
+    !!rect &&
+    [rect.x, rect.y, rect.width, rect.height].every(Number.isFinite) &&
+    rect.width > 0 &&
+    rect.height > 0
+  );
+}
+
 // Whole-frame facts only: any part left on screen, inside its clip and off the keyboard stays reachable.
 function frameReach(
   rect: NativeNode['rect'],
@@ -233,13 +248,7 @@ function frameReach(
   clip: NativeNode['rect'],
   keyboard: NativeNode['rect'],
 ): Reach | undefined {
-  if (
-    !rect ||
-    ![rect.x, rect.y, rect.width, rect.height].every(Number.isFinite) ||
-    rect.width <= 0 ||
-    rect.height <= 0
-  )
-    return undefined;
+  if (!sizedFrame(rect)) return undefined;
   const overlaps = (r: NonNullable<NativeNode['rect']>) =>
     r.width > 0 &&
     r.height > 0 &&
@@ -299,6 +308,13 @@ export function frameMatchedHostOf(element: Element): number | undefined {
 // The same tie when it only locates the element: it may be cut off or under another element.
 export function frameLocatedOf(element: Element): FrameMatch | undefined {
   return frameMatches.get(element);
+}
+
+const labelledFrameHosts = new WeakMap<Element, number>();
+
+// The React control a labelled native control without a test ID is proven to be.
+export function labelledFrameHostOf(element: Element): number | undefined {
+  return labelledFrameHosts.get(element);
 }
 
 export function keyboardCoversElement(element: Element): boolean {
@@ -420,6 +436,11 @@ export interface DigestEntry {
   label?: string;
   placeholder?: string;
   value?: string | boolean;
+  // A text input whose own React TextInput and native input host both hold nothing; neither value is sent.
+  empty?: true;
+  // A text input whose own React TextInput and native input host carry the same accessibilityLabel while holding a
+  // value other than it; neither value is sent.
+  labelOwn?: true;
   disabled?: boolean;
   capabilities?: { press: boolean; fill: boolean };
   // Interactive only by role or component name: no handler prop and nothing to fill.
@@ -910,7 +931,15 @@ export function join(
   const associatedIndices = new Map(
     [...associations].map(([hostIndex, { nativeIndex }]) => [nativeIndex, hostIndex]),
   );
-  const frameIndices = unnamedFrameMatches(nodes, reactHostEvidence, presence);
+  const frameIndices = frameTiedButtons(nodes, reactHostEvidence, presence, (host, label) => {
+    // iOS names a control from its child text only when nothing authored a label.
+    const unlabelled =
+      reactHostEvidence?.typography?.nodes[host]?.accessibility?.authoredLabel === 'absent';
+    return digest.some((d) => {
+      const name = d.label ?? (unlabelled ? d.text : undefined);
+      return !d.hidden && d.hostIndex === host && !!name && norm(name) === norm(label);
+    });
+  });
   // React heading evidence wins over a navigation title on the same node.
   const headings = new Map<number, HeadingEvidence>([
     ...navigationTitles(nodes, presence),
@@ -1024,6 +1053,82 @@ export function join(
   let semanticUnassociatedReact = digest.filter(
     (d) => !d.hidden && !((d.handlerless || d.compositeWrapper) && !d.testID),
   ).length;
+  const inputHost = (d: DigestEntry): number | undefined =>
+    d.inputHostIndices?.length === 1 ? d.inputHostIndices[0] : undefined;
+  // A React fact describes a native field only when the node's own unique testID joins it, every React entry
+  // with that testID is a layer of one input host, and that host itself is the visible fill-capable host holding the
+  // same unique testID (and the host this node is associated with, when association ran); a label join proves nothing.
+  // A host hidden from accessibility cannot be the displayed field, even when its composite stays visible.
+  // React Native's host view and a custom wrapper add their own entries for the same input: each layer that can be
+  // filled must carry the fact, and so must any other entry the node's label reaches.
+  const boundLayers = (
+    nodeIndex: number,
+    testID: string | undefined,
+    identifier: string | undefined,
+  ): DigestEntry[] | undefined => {
+    if (testID === undefined || identifier !== testID || nativeIds.get(testID) !== 1) return;
+    const layers = digest.filter((d) => !d.hidden && d.testID === testID);
+    const host = layers.length ? inputHost(layers[0]) : undefined;
+    if (host === undefined || !reactHostEvidence?.complete) return;
+    const bound = reactHostEvidence.hosts[host];
+    const associated = associatedIndices.get(nodeIndex);
+    return bound?.capabilities.fill === true &&
+      bound.hidden !== true &&
+      bound.testID === testID &&
+      reactHostEvidence.hosts.filter((h) => h.testID === testID).length === 1 &&
+      (associated === undefined || associated === host) &&
+      layers.every((d) => inputHost(d) === host)
+      ? layers
+      : undefined;
+  };
+  const layersProve = (
+    layers: readonly DigestEntry[] | undefined,
+    testID: string | undefined,
+    candidates: readonly DigestEntry[],
+    fact: (d: DigestEntry) => boolean,
+  ): boolean =>
+    !!layers &&
+    layers.some(fact) &&
+    layers.every(
+      (d) => fact(d) || (d.capabilities?.fill !== true && kindOfRole(d.role) !== 'input'),
+    ) &&
+    candidates.every((d) => d.testID === testID || fact(d));
+  const provenEmpty = (
+    nodeIndex: number,
+    testID: string | undefined,
+    identifier: string | undefined,
+    candidates: readonly DigestEntry[],
+  ): boolean =>
+    layersProve(
+      boundLayers(nodeIndex, testID, identifier),
+      testID,
+      candidates,
+      (d) => d.empty === true,
+    );
+  // The same binding proves a native label is the field's authored name: the label must be the one the proven layers
+  // carry, so a native label from any other source, such as a placeholder or the text, stays a possible value. The
+  // native field must itself be shown in view with a finite, nonempty frame nothing contradicts: a field known to be off
+  // screen, placed by a frame its ancestry contradicts, or with no area, which the viewport rules place by its origin
+  // alone, may not be the displayed field the React host describes.
+  const provenOwnLabel = (
+    nodeIndex: number,
+    testID: string | undefined,
+    identifier: string | undefined,
+    label: string | undefined,
+    candidates: readonly DigestEntry[],
+  ): boolean =>
+    label !== undefined &&
+    sizedFrame(nodes[nodeIndex].rect) &&
+    nodes[nodeIndex].visibleToUser !== false &&
+    !viewport.has(nodeIndex) &&
+    !offscreen.has(nodeIndex) &&
+    !contradicted.has(nodeIndex) &&
+    layersProve(
+      boundLayers(nodeIndex, testID, identifier),
+      testID,
+      candidates,
+      (d) => d.labelOwn === true && d.label?.trim() === label.trim(),
+    );
   const elements: Element[] = nodes.map((n, nodeIndex) => {
     const native = presence?.nodes[nodeIndex];
     // A React view takes this node's touch at this capture: identified, but neither seen nor operable.
@@ -1178,7 +1283,9 @@ export function join(
     const associatedIndex = associatedIndices.get(nodeIndex);
     if (associatedIndex !== undefined) associatedHostIndices.set(element, associatedIndex);
     const frameMatch = frameIndices.get(nodeIndex);
-    if (frameMatch) frameMatches.set(element, frameMatch);
+    // Consumers of frameMatches treat the button as unnamed, so a labelled tie is kept apart.
+    if (frameMatch && !label) frameMatches.set(element, frameMatch);
+    if (frameMatch?.proven && label) labelledFrameHosts.set(element, frameMatch.host);
     const privateNativeLabel = presenceMode && observed?.labelSource !== 'direct';
     // Privacy may over-associate input observations without granting semantic capabilities.
     const possibleDigestInput = reactCandidates.some(
@@ -1210,6 +1317,9 @@ export function join(
           ...reactCandidates.map((d) => digestValue(d.value)),
           ...(privateNativeLabel ? [label] : []),
         ].filter((value): value is string => !!value),
+        nativeValue: nodeValue ?? '',
+        reactEmpty: provenEmpty(nodeIndex, testID, n.identifier, reactCandidates),
+        reactOwnLabel: provenOwnLabel(nodeIndex, testID, n.identifier, label, reactCandidates),
         nativeLabelMayBeValue:
           privateNativeLabel ||
           ANDROID_KINDS.some(([suffix, kind]) => kind === 'input' && n.type?.endsWith(suffix)),
@@ -1522,6 +1632,7 @@ export function join(
     if (n.type === 'Window') windows.add(elements[i]);
     if (n.type === 'Application') applications.add(elements[i]);
     if (isAppAlertType(n.type)) alerts.add(elements[i]);
+    if (n.type === 'Element(5)') actionSheets.add(elements[i]);
     if (n.type === 'Sheet') sheets.add(elements[i]);
     if (n.type === 'Keyboard' || (ownWindow && windowOf(i) === keyboardWindow))
       keyboards.add(elements[i]);
@@ -1914,6 +2025,26 @@ function isAppAlertType(type: string | undefined): boolean {
 // An app-owned alert closes on any of its buttons, so its closure alone never proves which one fired.
 export function insideAlert(element: Element): boolean {
   return ancestorsOf(element).some((ancestor) => alerts.has(ancestor));
+}
+
+export function appAlertKind(element: Element): 'alert' | 'action-sheet' | undefined {
+  return actionSheets.has(element) ? 'action-sheet' : alerts.has(element) ? 'alert' : undefined;
+}
+
+// A root Alert node is a system dialog, which the capture puts in front as `dialog`, never an app alert.
+export function appAlertInFront(screen: Screen): boolean {
+  return (
+    screen.front === 'app' && screen.elements.some((alert) => alerts.has(alert) && !alert.offscreen)
+  );
+}
+
+// The app's own alert or action sheet is modal: an element it neither holds nor sits inside is behind
+// it, even where the alert's box leaves that element's centre clear.
+export function behindAppAlert(element: Element, screen: Screen): boolean {
+  if (alerts.has(element) || insideAlert(element)) return false;
+  return screen.elements.some(
+    (alert) => alerts.has(alert) && !alert.offscreen && !ancestorsOf(alert).includes(element),
+  );
 }
 
 // Native content rows of a screen, and the rows that belong to its alerts, keyboard, roots and windows.

@@ -482,6 +482,49 @@ test('a login replay re-arms the allowance for the step it retries, after the fi
   assert.ok(passed.implicitWaitMs! >= 2_000, `implicitWaitMs ${passed.implicitWaitMs}`);
 });
 
+// The login block numbers its own rows from 1; a process change seen while it replays for plan line 2 belongs
+// to line 2, not to the plan's already passed line 1.
+test('a process change inside a login replay names the plan line that replayed it', async () => {
+  const wall = view([element('@signin', 'Sign in', { testID: 'login-screen' })]);
+  const device = app((_t, pressed) =>
+    pressed.includes('press @start') ? wall : view([element('@start', 'Start')]),
+  );
+  const capture = device.deps.captureScreen;
+  let walls = 0;
+  device.deps.captureScreen = async (options) => {
+    const screen = await capture(options);
+    if (screen.elements.some((el) => el.ref === '@signin')) walls++;
+    // Walls 1-3 are the plan's own reads: line 1's readback and line 2's; the login replay reads the fourth.
+    return { ...screen, appProcessIdentifier: walls >= 4 ? 77 : 41 };
+  };
+  device.deps.appProcess = { expected: 41 };
+  const lines: (number | undefined)[] = [];
+  device.deps.continuityLine = (line) => lines.push(line);
+  device.deps.login = {
+    marker: { id: 'login-screen' },
+    block: { ...blocks('1. Tap "Sign in"\n')[0], slug: 'login' },
+  };
+  const ledger = await ledgerOf('1. Tap "Start"\n2. Tap "Profile"\n', device.deps);
+  assert.deepEqual(
+    ledger.steps.map((row) => [row.block, row.line]),
+    [
+      ['plan', 1],
+      ['login', 1],
+      ['plan', 2],
+    ],
+  );
+  assert.deepEqual(lines, [1, 2, 2]);
+  const lost = (ledger.continuityEvents ?? []).filter(
+    (event) => event.signal === 'app-process-changed',
+  );
+  assert.ok(lost.length > 0);
+  assert.deepEqual(
+    lost.map((event) => event.line),
+    lost.map(() => 2),
+    JSON.stringify(ledger.continuityEvents),
+  );
+});
+
 test('with both allowances armed the next Tap holds the launch allowance, not the one the earlier Tap armed', async () => {
   const wall = view([element('@signin', 'Sign in', { testID: 'login-screen' })]);
   let signedIn = false;

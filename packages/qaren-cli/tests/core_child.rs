@@ -1538,6 +1538,9 @@ fn request() -> CoreRequest {
         login_block: None,
         login_marker: None,
         app_source: None,
+        play_protect_auto_decline: None,
+        continued: None,
+        private_history: false,
         target: CoreTarget {
             device_id: "AAAA-1111".to_string(),
             device_name: "qaren-check".to_string(),
@@ -1548,6 +1551,7 @@ fn request() -> CoreRequest {
             manifest_warm: None,
             warm_lane: false,
             android_launch_url: None,
+            ios_physical: None,
         },
     }
 }
@@ -2580,7 +2584,8 @@ fn react_coverage_loss_survives_the_child_receipt_and_report() {
         });
         assert!(rendered.contains("QaReN check: REFUSED"));
         assert!(rendered.contains(&format!("React coverage {coverage}")));
-        assert!(rendered.contains(message));
+        assert!(!rendered.contains("Step 2:"), "{rendered}");
+        assert!(json["ledger"].get("failed_step").is_none());
     }
 }
 
@@ -3051,7 +3056,7 @@ fn malformed_supplied_refusal_evidence_is_not_silently_synthesized() {
 }
 
 #[test]
-fn partial_and_startup_refusals_use_the_available_rows_for_missing_evidence() {
+fn a_run_level_refusal_retains_rows_without_borrowing_a_line_or_screenshot() {
     for supplied_steps in [false, true] {
         let repo = common::temp_repo();
         let streamed = row(1, 1, "pass");
@@ -3078,13 +3083,15 @@ fn partial_and_startup_refusals_use_the_available_rows_for_missing_evidence() {
         assert_eq!(outcome.exit, Some(4));
         let expected = if supplied_steps { 9 } else { 1 };
         assert_eq!(outcome.ledger.steps[0].line, expected);
-        let failure = outcome.ledger.failure.unwrap();
-        assert_eq!(failure.step, expected);
         assert_eq!(
-            failure.screenshot,
-            Some(format!("screenshots/{expected:02}.png"))
+            outcome.ledger.steps[0].screenshot.as_deref(),
+            Some(format!("screenshots/{expected:02}.png").as_str())
         );
-        assert_eq!(failure.seen, "JEV_AUTH_FAILED: refused");
+        assert!(outcome.ledger.failure.is_none());
+        assert_eq!(
+            outcome.verdict,
+            Verdict::Refused { code: "JEV_AUTH_FAILED".into(), message: "refused".into() }
+        );
     }
 }
 
@@ -3773,6 +3780,35 @@ fn admission_facts_reach_private_diagnostics_only_as_allowlisted_admission_point
 }
 
 #[test]
+fn refusal_ledger_preserves_a_declaration_and_rejects_an_unknown_outcome() {
+    for (row_outcome, accepted) in [("declared", true), ("maybe", false)] {
+        let repo = common::temp_repo();
+        let step: serde_json::Value = serde_json::from_str(&row(2, 1, row_outcome)).unwrap();
+        let refusal = serde_json::json!({
+            "verdict": "REFUSED", "code": "JEV_AUTH_FAILED", "message": "refused", "steps": [step]
+        });
+        let mut mock = MockRunner::new();
+        mock.expect_spawn_piped(
+            "walk.js",
+            9000,
+            &format!("{}\n", envelope(2, "result", &refusal.to_string())),
+            Some(4),
+        );
+        let outcome = run_child(&mut mock, &repo.join("core.log"));
+        if accepted {
+            assert!(matches!(outcome.verdict, Verdict::Refused { .. }));
+            assert_eq!(outcome.exit, Some(4));
+            assert_eq!(outcome.ledger.steps[0].outcome, "declared");
+        } else {
+            assert_eq!(outcome.verdict, Verdict::Fail);
+            let failure = outcome.failure.unwrap();
+            assert_eq!(failure.code, FailureCode::CoreResultMissing);
+            assert!(failure.detail.contains("invalid ledger steps"));
+        }
+    }
+}
+
+#[test]
 fn exact_selection_refusal_classes_survive_private_diagnostics() {
     use qaren::redact::{with_input_scope, InputValues};
     use serde_json::json;
@@ -4150,7 +4186,10 @@ fn continuous_diagnostics_before_any_row_cannot_extend_the_total_watchdog() {
       reader.once('line', input => {
         const {runId} = JSON.parse(input);
         let seq = 1;
-        setInterval(() => process.stdout.write(JSON.stringify({v:1,runId,seq:++seq,type:'diagnostic',payload:{kind:'metric',stage:'admission',edge:'point',outcome:'unknown',at:seq,admission:'retry',walkBudgetMs:1000,attachBudgetMs:120000}}) + '\n'), 10);
+        const diagnostic = () => JSON.stringify({v:1,runId,seq:++seq,type:'diagnostic',payload:{kind:'metric',stage:'admission',edge:'point',outcome:'unknown',at:seq,admission:'retry',walkBudgetMs:1000,attachBudgetMs:120000}}) + '\n';
+        // Observe diagnostic traffic even if the host coalesces timer ticks.
+        process.stdout.write(Array.from({length: 11}, diagnostic).join(''));
+        setInterval(() => process.stdout.write(diagnostic()), 10);
       });
     "#;
     let inputs = std::sync::Arc::new(qaren::redact::InputValues::from_entries([(
@@ -4887,4 +4926,230 @@ fn reclaim_cancelled_right_before_an_action_records_none() {
     assert!(!mock.calls.iter().any(|c| c.label == "simctl-terminate"));
     assert_eq!((refused.failure.phase.as_str(), refused.failure.code), ("preflight", FailureCode::RunCancelled));
     assert!(refused.notes.is_empty(), "{:?}", refused.notes);
+}
+
+fn play_protect_wire() -> serde_json::Value {
+    serde_json::json!({
+        "autoDecline": false, "status": "left_to_operator", "promptShown": true,
+        "shown": 1, "pressed": 0, "declined": 0, "leftToOperator": 1, "unresolved": 0,
+        "outcomes": [{"phase": "open", "outcome": "left_to_operator", "pressed": false,
+            "declined": false, "reason": "auto_decline_disabled"}]
+    })
+}
+
+#[test]
+fn play_protect_accounting_is_kept_on_each_result_and_rejects_inconsistent_input() {
+    let wire = play_protect_wire();
+    for (verdict, exit) in [("PASS", 0), ("FAIL", 1), ("REFUSED", 4)] {
+        let mut result = block_ledger("walk", "discovered");
+        result["verdict"] = verdict.into();
+        if verdict == "REFUSED" {
+            result["code"] = "ANDROID_WALK_PLAY_PROTECT_IN_FRONT".into();
+        }
+        result["playProtect"] = wire.clone();
+        let outcome = run_result(&result, exit);
+        assert!(outcome.failure.is_none(), "{:?}", outcome.failure);
+        let ledger = serde_json::to_value(outcome.ledger).unwrap();
+        assert_eq!(ledger["playProtect"]["status"], "left_to_operator");
+        assert_eq!(ledger["playProtect"]["outcomes"], wire["outcomes"]);
+    }
+    for (key, bad) in [
+        ("shown", 2.into()),
+        ("autoDecline", true.into()),
+        ("untrusted", "private-wire-field".into()),
+        ("status", "private-wire-field".into()),
+    ] {
+        let mut malformed = wire.clone();
+        malformed[key] = bad;
+        let result = serde_json::json!({"verdict": "REFUSED", "playProtect": malformed});
+        let failure = run_result(&result, 4).failure.unwrap();
+        assert_eq!(failure.code, FailureCode::CoreResultMissing);
+        assert!(!failure.detail.contains("private-wire-field"));
+    }
+}
+
+#[test]
+fn play_protect_accounting_survives_a_result_received_during_cancellation() {
+    let repo = common::temp_repo();
+    let summary = play_protect_wire();
+    let result =
+        serde_json::json!({"verdict":"REFUSED","code":"RUN_CANCELLED","playProtect":summary});
+    let mut mock = MockRunner::new();
+    mock.expect_spawn_piped_holding(
+        "walk.js",
+        9000,
+        &format!("{}\n", envelope(2, "result", &result.to_string())),
+        None,
+        HoldStdout::UntilKill,
+    );
+    mock.cancel_at_ms = Some((mock.monotonic_ms() + 50, "received SIGTERM".into()));
+    let outcome = run_child(&mut mock, &repo.join("core.log"));
+    assert_eq!(outcome.failure.unwrap().code, FailureCode::RunCancelled);
+    assert_eq!(
+        serde_json::to_value(outcome.ledger).unwrap()["playProtect"],
+        summary
+    );
+}
+
+fn request_fault_wire() -> serde_json::Value {
+    serde_json::json!({
+        "rules": [
+            {"line": 2, "action": "status", "status": 503, "method": "POST", "scope": "next", "count": 1, "matched": 1},
+            {"line": 4, "action": "delay", "delayMs": 4000, "scope": "every", "matched": 0}
+        ],
+        "cleanup": "cleared",
+        "rearmed": 1
+    })
+}
+
+fn request_fault_row() -> String {
+    let mut row: serde_json::Value = serde_json::from_str(&row(2, 1, "pass")).unwrap();
+    row["requestFault"] = serde_json::json!(
+        {"line": 2, "action": "status", "status": 503, "method": "POST", "scope": "next", "count": 1}
+    );
+    row.to_string()
+}
+
+#[test]
+fn request_fault_accounting_is_kept_on_each_result_and_rejects_inconsistent_input() {
+    let wire = request_fault_wire();
+    for (verdict, exit) in [("PASS", 0), ("FAIL", 1), ("REFUSED", 4)] {
+        let mut result = block_ledger("walk", "discovered");
+        result["verdict"] = verdict.into();
+        if verdict == "REFUSED" {
+            result["code"] = "REQUEST_FAULT_UNAVAILABLE".into();
+        }
+        result["requestFaults"] = wire.clone();
+        let outcome = run_result(&result, exit);
+        assert!(
+            outcome.failure.is_none() || verdict != "PASS",
+            "{:?}",
+            outcome.failure
+        );
+        assert_ne!(
+            outcome.failure.as_ref().map(|failure| failure.code),
+            Some(FailureCode::CoreResultMissing)
+        );
+        let ledger = serde_json::to_value(&outcome.ledger).unwrap();
+        assert_eq!(ledger["requestFaults"], wire, "{verdict}");
+        let summary = qaren::report::summarize(&outcome.ledger);
+        assert_eq!(
+            summary.request_faults.unwrap().summary_line(),
+            "line 2: 1 of 1 POST request failed with 503; line 4: 0 requests delayed by 4000 ms; \
+             rules cleared in the app; set again 1 time after the app's JavaScript restarted"
+        );
+    }
+    for (rule, bad) in [
+        ("status", serde_json::json!(200)),
+        ("status", serde_json::json!(null)),
+        ("count", serde_json::json!(21)),
+        ("untrusted", serde_json::json!("private-wire-field")),
+        ("method", serde_json::json!("private-wire-field")),
+    ] {
+        let mut malformed = wire.clone();
+        malformed["rules"][0][rule] = bad;
+        if malformed["rules"][0][rule].is_null() {
+            malformed["rules"][0].as_object_mut().unwrap().remove(rule);
+        }
+        let mut result = block_ledger("walk", "discovered");
+        result["requestFaults"] = malformed;
+        let failure = run_result(&result, 0).failure.unwrap();
+        assert_eq!(failure.code, FailureCode::CoreResultMissing, "{rule}");
+        assert!(!failure.detail.contains("private-wire-field"));
+    }
+    let mut empty = block_ledger("walk", "discovered");
+    empty["requestFaults"] = serde_json::json!({"rules": [], "cleanup": "cleared"});
+    assert_eq!(
+        run_result(&empty, 0).failure.unwrap().code,
+        FailureCode::CoreResultMissing
+    );
+}
+
+#[test]
+fn a_rule_whose_count_the_app_lost_is_kept_without_a_count_and_never_reads_as_unmatched() {
+    let mut wire = request_fault_wire();
+    wire["rules"][0].as_object_mut().unwrap().remove("matched");
+    wire["cleanup"] = "reloaded".into();
+    let mut result = block_ledger("walk", "discovered");
+    result["verdict"] = "REFUSED".into();
+    result["code"] = "REQUEST_FAULT_COUNT_UNKNOWN".into();
+    result["requestFaults"] = wire.clone();
+    let outcome = run_result(&result, 4);
+    assert_ne!(
+        outcome.failure.as_ref().map(|failure| failure.code),
+        Some(FailureCode::CoreResultMissing)
+    );
+    assert_eq!(serde_json::to_value(&outcome.ledger).unwrap()["requestFaults"], wire);
+    let faults = outcome.ledger.request_faults.unwrap();
+    assert_eq!(faults.unmatched_lines(), vec![4]);
+    assert_eq!(
+        faults.summary_line(),
+        "line 2: an unknown number of POST requests failed with 503; line 4: 0 requests delayed by 4000 ms; \
+         the app's JavaScript had restarted and held no rules; set again 1 time after the app's JavaScript restarted"
+    );
+}
+
+#[test]
+fn armed_rules_without_a_settled_count_are_reported_as_lapsed_with_unknown_counts() {
+    let repo = common::temp_repo();
+    let fault = request_fault_row();
+    let stdout = format!(
+        "{}\n{}\n",
+        envelope(2, "row", &fault),
+        envelope(3, "row", &row(3, 1, "pass")),
+    );
+    let mut mock = MockRunner::new();
+    mock.expect_spawn_piped("walk.js", 9000, &stdout, Some(1));
+    let outcome = run_child(&mut mock, &repo.join("core.log"));
+    assert_eq!(
+        outcome.failure.as_ref().map(|failure| failure.code),
+        Some(FailureCode::CoreResultMissing)
+    );
+    let faults = outcome
+        .ledger
+        .request_faults
+        .expect("rules read from the rows");
+    assert_eq!(
+        serde_json::to_value(&faults).unwrap(),
+        serde_json::json!({
+            "rules": [{"line": 2, "action": "status", "status": 503, "method": "POST", "scope": "next", "count": 1}],
+            "cleanup": "lapsed"
+        })
+    );
+    assert_eq!(
+        faults.summary_line(),
+        "line 2: an unknown number of POST requests failed with 503; the end got no answer it could trust; \
+         any rules still in the app stop on their own within 8 s"
+    );
+
+    let mut result: serde_json::Value = serde_json::from_str(&pass_ledger(&[fault])).unwrap();
+    result["verdict"] = "PASS".into();
+    let outcome = run_result(&result, 0);
+    assert_eq!(
+        outcome.ledger.request_faults.map(|faults| faults.cleanup),
+        Some(core::RequestFaultCleanup::Lapsed)
+    );
+}
+
+#[test]
+fn request_fault_accounting_survives_a_result_received_during_cancellation() {
+    let repo = common::temp_repo();
+    let summary = request_fault_wire();
+    let result =
+        serde_json::json!({"verdict":"REFUSED","code":"RUN_CANCELLED","requestFaults":summary});
+    let mut mock = MockRunner::new();
+    mock.expect_spawn_piped_holding(
+        "walk.js",
+        9000,
+        &format!("{}\n", envelope(2, "result", &result.to_string())),
+        None,
+        HoldStdout::UntilKill,
+    );
+    mock.cancel_at_ms = Some((mock.monotonic_ms() + 50, "received SIGTERM".into()));
+    let outcome = run_child(&mut mock, &repo.join("core.log"));
+    assert_eq!(outcome.failure.unwrap().code, FailureCode::RunCancelled);
+    assert_eq!(
+        serde_json::to_value(outcome.ledger).unwrap()["requestFaults"],
+        summary
+    );
 }

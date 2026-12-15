@@ -21,6 +21,7 @@ const entry = fileURLToPath(
   new URL('../../../dist/qa/fresh-install-preflight.js', import.meta.url),
 );
 const args = ['--platform', 'ios', '--device', UDID];
+const exitedLine = (pid: number) => JSON.stringify({ v: 1, pid, status: 'exited' });
 const ordinary = '1 /sbin/launchd\n2 /usr/bin/login\n';
 const secret = '/private/secret-token/flow.yaml';
 const driver = (name: string, device = UDID) =>
@@ -1308,6 +1309,327 @@ test('a shell running a -c string is classified by kernel identity, never by tha
   }
 });
 
+test('a shell running a script operand is classified by that operand from exact argv, never by its arguments', async () => {
+  const xcodebuild = '/Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild';
+  const build = [
+    'xcodebuild',
+    'build-for-testing',
+    '-project',
+    '/repo/packages/qaren-ios-runner/QarenIosRunner.xcodeproj',
+    '-scheme',
+    'QarenIosRunner',
+    '-destination',
+    'generic/platform=iOS',
+    '-derivedDataPath',
+    '/tmp/runner-build',
+  ];
+  const driverArgv = [xcodebuild, 'test-without-building', '-destination', `id=${UDID}`];
+  // `later` is what a second read of the same pid sees: the process was replaced under its pid.
+  type Kernel = {
+    executable: string;
+    argv: string[];
+    later?: { executable?: string; birth?: number };
+  };
+  const observer = (table: Record<number, Kernel>, seen: Array<boolean | undefined> = []) => {
+    const reads = new Map<number, number>();
+    return (async (pid: number, _timeout: number, withArgv?: boolean) => {
+      const kernel = table[pid];
+      const read = (reads.get(pid) ?? 0) + 1;
+      reads.set(pid, read);
+      if (pid === 20) seen.push(withArgv);
+      const later = read > 1 ? kernel.later : undefined;
+      return {
+        v: 1,
+        pid,
+        birth: { seconds: later?.birth ?? 1, micros: 0 },
+        executable: later?.executable ?? kernel.executable,
+        ...(withArgv ? { argv: kernel.argv } : {}),
+      };
+    }) as never;
+  };
+  const row = (pid: number, argv: string[]) => `${pid} ${argv.join(' ')}\n`;
+  const wrappers: Array<[string, string[]]> = [
+    // A job queue runs its payload under a bash script; the payload is its own row.
+    [
+      '/bin/bash',
+      [
+        '/bin/bash',
+        '/opt/queue/bin/queued-run',
+        'run',
+        '--processors',
+        '4',
+        '--memory-mib',
+        '8192',
+        '--',
+        ...build,
+      ],
+    ],
+    [
+      '/bin/bash',
+      [
+        '/bin/sh',
+        '/Users/Test User/Library/Application Support/tools/wrap.sh',
+        '--device',
+        UDID,
+        ...build,
+      ],
+    ],
+    ['/bin/zsh', ['/bin/zsh', '-o', 'errexit', '--', '/opt/tools/run', '/tmp/XCTRunner', ...build]],
+  ];
+  for (const [executable, argv] of wrappers) {
+    const seen: Array<boolean | undefined> = [];
+    const kernel = observer(
+      { 20: { executable, argv }, 21: { executable: xcodebuild, argv: build } },
+      seen,
+    );
+    const table = `${row(20, argv)}${row(21, build)}`;
+    assert.deepEqual(
+      await probeIosExternalRunnerAdmission(fakePs(table), UDID, kernel),
+      { status: 'clear' },
+      argv[1],
+    );
+    assert.deepEqual(seen, [undefined, true], 'the operand is read from exact argv');
+    assert.deepEqual(
+      await probeIosExternalRunnerAdmission(fakePs(table), UDID, kernel, 2_000, true),
+      { status: 'clear' },
+      `${argv[1]} before dependencies`,
+    );
+    const driving = observer({
+      20: { executable, argv },
+      21: { executable: xcodebuild, argv: build },
+      22: { executable: xcodebuild, argv: driverArgv },
+    });
+    assert.deepEqual(
+      await probeIosExternalRunnerAdmission(
+        fakePs(`${table}${row(22, driverArgv)}`),
+        UDID,
+        driving,
+      ),
+      {
+        status: 'busy',
+        evidence: { reason: 'driver_on_selected_device', pid: 22 },
+      },
+      'a driver the script starts is still its own row',
+    );
+  }
+  const loadRun = wrappers[0][1];
+  const refused: Array<[string, Kernel, string?]> = [
+    [
+      'a runner wrapper operand',
+      {
+        executable: '/bin/sh',
+        argv: ['/bin/sh', '/opt/homebrew/bin/maestro', 'test', '--device', OTHER],
+      },
+    ],
+    [
+      'a runner wrapper operand whose path holds a space',
+      {
+        executable: '/bin/bash',
+        argv: ['/bin/sh', '/Users/Test User/.maestro/bin/maestro', 'test'],
+      },
+    ],
+    [
+      'a bare runner wrapper operand',
+      {
+        executable: '/bin/sh',
+        argv: ['/bin/sh', 'maestro', 'test', '/tmp/XCTRunner'],
+      },
+    ],
+    [
+      'a relative runner wrapper operand',
+      {
+        executable: '/bin/sh',
+        argv: ['/bin/sh', './bin/maestro', 'test', '--device', UDID],
+      },
+    ],
+    [
+      'an operand after options the grammar cannot place',
+      {
+        executable: '/bin/bash',
+        argv: ['/bin/bash', '-euo', 'pipefail', ...loadRun.slice(1)],
+      },
+    ],
+    [
+      'argv that does not match the process table',
+      {
+        executable: '/bin/bash',
+        argv: ['/bin/bash', '/opt/tools/other-script', 'run'],
+      },
+      row(20, loadRun),
+    ],
+    [
+      'a shell born again under the same pid',
+      { executable: '/bin/bash', argv: loadRun, later: { birth: 2 } },
+    ],
+    [
+      'a shell replaced by another executable',
+      {
+        executable: '/bin/bash',
+        argv: loadRun,
+        later: { executable: '/usr/bin/java' },
+      },
+    ],
+  ];
+  for (const [name, kernel, table] of refused) {
+    assert.deepEqual(
+      await probeIosExternalRunnerAdmission(
+        fakePs(table ?? row(20, kernel.argv)),
+        UDID,
+        observer({ 20: kernel }),
+      ),
+      {
+        status: 'unknown',
+        evidence: { reason: 'executable_identity_unproven', pid: 20 },
+      },
+      name,
+    );
+  }
+  const withoutArgv = (async (pid: number) => ({
+    v: 1,
+    pid,
+    birth: { seconds: 1, micros: 0 },
+    executable: '/bin/bash',
+  })) as never;
+  assert.deepEqual(
+    await probeIosExternalRunnerAdmission(fakePs(row(20, loadRun)), UDID, withoutArgv),
+    {
+      status: 'unknown',
+      evidence: { reason: 'executable_identity_unproven', pid: 20 },
+    },
+    'an observer that cannot read argv proves nothing',
+  );
+});
+
+test('a candidate whose process ended before its identity read is gone, not unproven', async () => {
+  const xcodebuild = '/Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild';
+  const compiler = [
+    '/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift-frontend',
+    '-frontend',
+    '-c',
+    '-primary-file',
+    '/repo/packages/qaren-ios-runner/QarenIosRunner/QarenIosRunnerUITests/Command.swift',
+    '-o',
+    '/tmp/runner-dd/Build/Intermediates.noindex/QarenIosRunner.build/Command.o',
+  ];
+  const build = [
+    xcodebuild,
+    'build-for-testing',
+    '-scheme',
+    'QarenIosRunner',
+    '-destination',
+    'generic/platform=iOS',
+  ];
+  const driverArgv = [xcodebuild, 'test-without-building', '-destination', `id=${UDID}`];
+  const loadRun = ['/bin/bash', '/opt/queue/bin/queued-run', 'run', '--', ...build];
+  const row = (pid: number, argv: string[]) => `${pid} ${argv.join(' ')}\n`;
+  const ended = (pid: number) => ({ v: 1, pid, status: 'exited' });
+  type Answer = 'ended' | 'failed' | 'ended-on-argv';
+  // A kernel answering for pids 20 to 23; `answers` says how each read of a pid ends instead.
+  const kernel = (answers: Record<number, Answer>) =>
+    (async (pid: number, _timeout: number, withArgv?: boolean) => {
+      const answer = answers[pid];
+      if (answer === 'ended' || (answer === 'ended-on-argv' && withArgv)) return ended(pid);
+      if (answer === 'failed') return { observationFailure: 'observer_failed' };
+      const argv = { 20: compiler, 21: build, 22: loadRun, 23: driverArgv }[pid]!;
+      const executable = pid === 22 ? '/bin/bash' : argv[0];
+      return {
+        v: 1,
+        pid,
+        birth: { seconds: 1, micros: 0 },
+        executable,
+        ...(withArgv ? { argv } : {}),
+      };
+    }) as never;
+  const table = `${row(20, compiler)}${row(21, build)}${row(22, loadRun)}`;
+  for (const driverCheck of [false, true]) {
+    const probe = (ps: string, answers: Record<number, Answer>) =>
+      probeIosExternalRunnerAdmission(fakePs(ps), UDID, kernel(answers), 2_000, driverCheck);
+    assert.deepEqual(await probe(table, {}), { status: 'clear' }, 'a running build');
+    for (const answers of [
+      { 20: 'ended' },
+      { 21: 'ended' },
+      { 21: 'ended-on-argv' },
+      { 22: 'ended' },
+      { 22: 'ended-on-argv' },
+      { 20: 'ended', 21: 'ended', 22: 'ended' },
+    ] as Array<Record<number, Answer>>) {
+      assert.deepEqual(await probe(table, answers), { status: 'clear' }, JSON.stringify(answers));
+    }
+    assert.deepEqual(
+      await probe(table, { 20: 'failed' }),
+      { status: 'unknown', evidence: { reason: 'observer_failed', pid: 20 } },
+      'a read that fails without proof the process ended still refuses',
+    );
+    assert.deepEqual(
+      await probe(`${table}${row(23, driverArgv)}`, { 20: 'ended' }),
+      {
+        status: 'busy',
+        evidence: {
+          reason: 'driver_on_selected_device',
+          pid: 23,
+          ...(driverCheck ? { driver: 'xcodebuild_test' } : {}),
+        },
+      },
+      'an ended compiler never hides a live driver',
+    );
+  }
+  const wrongPid = (async (pid: number) => ended(pid + 1)) as never;
+  assert.deepEqual(
+    await probeIosExternalRunnerAdmission(fakePs(row(20, compiler)), UDID, wrongPid),
+    { status: 'unknown', evidence: { reason: 'executable_identity_unproven', pid: 20 } },
+    'an ended answer for another pid proves nothing',
+  );
+});
+
+test('a candidate born while the process table is read is the row it lists', async () => {
+  const compiler = [
+    '/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift-frontend',
+    '-frontend',
+    '-c',
+    '-primary-file',
+    '/repo/packages/qaren-ios-runner/QarenIosRunner/QarenIosRunnerUITests/Command.swift',
+  ];
+  const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  const at = (ms: number) => ({ seconds: Math.floor(ms / 1_000), micros: (ms % 1_000) * 1_000 });
+  let bornDuringRead = 0;
+  // The scan's clock starts before this read; the compiler is born 20 ms into it and listed 20 ms later.
+  const ps = (async () => {
+    await pause(20);
+    bornDuringRead = Date.now();
+    await pause(20);
+    return { stdout: `20 ${compiler.join(' ')}\n`, stderr: '' };
+  }) as unknown as typeof execFile;
+  const kernel = (birth: () => number, delay = 0) =>
+    (async (pid: number, _timeout: number, withArgv?: boolean) => {
+      await pause(delay);
+      return {
+        v: 1,
+        pid,
+        birth: at(birth()),
+        executable: compiler[0],
+        ...(withArgv ? { argv: compiler } : {}),
+      };
+    }) as never;
+  for (const driverCheck of [false, true]) {
+    assert.deepEqual(
+      await probeIosExternalRunnerAdmission(
+        ps,
+        UDID,
+        kernel(() => bornDuringRead),
+        2_000,
+        driverCheck,
+      ),
+      { status: 'clear' },
+      'a compiler born during the read',
+    );
+    assert.deepEqual(
+      await probeIosExternalRunnerAdmission(ps, UDID, kernel(Date.now, 20), 2_000, driverCheck),
+      { status: 'unknown', evidence: { reason: 'executable_identity_unproven', pid: 20 } },
+      'a process born after the read cannot be the row it lists',
+    );
+  }
+});
+
 test('strict path ambiguity scans long commands without treating length alone as relevant', async () => {
   const command = `/usr/bin/agent ${'word '.repeat(4_000)}`;
   assert.equal(await probeIosExternalRunnerStrict(fakePs(`20 ${command}\n`), UDID), 'clear');
@@ -1606,6 +1928,30 @@ else {
       [{ FAKE_OBSERVER_STDERR: secret }, 'unknown'],
       [{ FAKE_OBSERVER_EXIT: '4' }, 'unknown'],
       [{ FAKE_OBSERVER_MODE: 'timeout' }, 'unknown'],
+      // The process ended between the table read and the observer's reads.
+      [{ FAKE_OBSERVER_OUTPUT: `${exitedLine(20)}\n`, FAKE_OBSERVER_EXIT: '4' }, 'clear'],
+      [{ FAKE_OBSERVER_OUTPUT: `${exitedLine(21)}\n`, FAKE_OBSERVER_EXIT: '4' }, 'unknown'],
+      [{ FAKE_OBSERVER_OUTPUT: exitedLine(20), FAKE_OBSERVER_EXIT: '4' }, 'unknown'],
+      [{ FAKE_OBSERVER_OUTPUT: `${exitedLine(20)}\n` }, 'unknown'],
+      [
+        {
+          FAKE_OBSERVER_OUTPUT: `${exitedLine(20)}\n`,
+          FAKE_OBSERVER_EXIT: '4',
+          FAKE_OBSERVER_STDERR: 'x',
+        },
+        'unknown',
+      ],
+      [
+        {
+          FAKE_OBSERVER_OUTPUT: `${JSON.stringify({ v: 1, pid: 20, status: 'exited', at: 1 })}\n`,
+          FAKE_OBSERVER_EXIT: '4',
+        },
+        'unknown',
+      ],
+      [
+        { FAKE_OBSERVER_OUTPUT: '{"v":1,"status":"unknown"}\n', FAKE_OBSERVER_EXIT: '4' },
+        'unknown',
+      ],
     ] as const) {
       assertResult(
         await invoke(root, marker, [...args, '--process-observer', observer], {

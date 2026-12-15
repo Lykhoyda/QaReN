@@ -803,6 +803,8 @@ for (const line of [
   `Wait until "${ID}" appears`,
   `Wait for “${ID}” to appear`,
   `WAIT FOR "${ID}" TO APPEAR`,
+  `Wait for "${ID}" to appear within 8s`,
+  `Wait until "${ID}" appears within 2 s`,
 ])
   test(`W2: the presence form ${line} counts the hidden input`, async () => {
     const { result, seen } = await walk(`1. ${line}`, {});

@@ -1429,3 +1429,50 @@ fn r7_a_group_child_asked_to_count_is_counted_while_it_lives() {
     std::thread::sleep(Duration::from_millis(100));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn the_recorder_drain_marks_its_start_line_even_while_a_test_pii_run_withholds_the_log() {
+    const EMAIL: &str = "qa.tester+run7@staging.example.test";
+    let dir = common::temp_repo();
+    let drained = |name: &str, script: &str, inputs: bool, marked: bool| {
+        let run = || {
+            let mut runner = RealRunner::with_log_executable(env!("CARGO_BIN_EXE_qaren").into());
+            let log = dir.join(format!("{name}.log"));
+            let marker = dir.join(format!("{name}.started"));
+            let mut spec = shell(script, &dir);
+            if marked {
+                spec = spec.recording_started_marker(&marker);
+            }
+            let spawned = runner.spawn_group(&spec, &log).unwrap();
+            until(|| runner.try_reap(spawned.pid));
+            runner.flush_logs().unwrap();
+            (
+                std::fs::read_to_string(&log).unwrap(),
+                std::fs::read_to_string(&marker).ok(),
+            )
+        };
+        if !inputs {
+            return run();
+        }
+        let entries = vec![("QAREN_INPUT_EMAIL".into(), EMAIL.into())];
+        let values = Arc::new(qaren::redact::InputValues::from_entries(entries));
+        qaren::redact::with_input_scope(values.clone(), || {
+            let resolved = values.admit(&["EMAIL".to_string()]).unwrap();
+            resolved.declare_test_pii(&["EMAIL".to_string()]);
+            run()
+        })
+    };
+    let started = "printf 'Note: No display specified.\\n' >&2; printf 'Recording started\\n' >&2";
+    let (log, marker) = drained("withheld", started, true, true);
+    assert_eq!(log, "[private output withheld]\n");
+    assert_eq!(marker.as_deref(), Some("1\n"));
+    let (log, marker) = drained("plain", started, false, true);
+    assert!(log.contains("Recording started"), "{log}");
+    assert_eq!(marker.as_deref(), Some("1\n"));
+    let (_, marker) = drained("unasked", started, true, false);
+    assert_eq!(marker, None);
+    let silent = "printf 'Note: No display specified.\\n' >&2; exit 1";
+    let (_, marker) = drained("silent", silent, true, true);
+    assert_eq!(marker, None);
+    std::fs::remove_dir_all(dir).unwrap();
+}

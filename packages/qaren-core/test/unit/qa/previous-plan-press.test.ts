@@ -248,6 +248,40 @@ test('a protected decline label matching a private value stays masked in the pla
   assert.ok(!JSON.stringify(result.failure).includes('Skip'));
 });
 
+test('a continued check names the decline control by role in its plan suggestions', async () => {
+  const continued = <T extends { deps: WalkerDeps }>(f: T): T => {
+    f.deps.privacy = new ObservedPrivacy();
+    f.deps.privacy.inheritHistory();
+    return f;
+  };
+  const opened = continued(
+    app(opener(), { '@open': () => screen([close('Skip'), element('@accept', 'Allow')]) }),
+  );
+  const first = await run('1. Tap "Open"\n2. Wait for "Ready" to appear', opened);
+  assert.equal(first.verdict, 'FAIL');
+  assert.equal(first.failure?.suggestion, 'Add a step after line 1 that taps the decline control.');
+  const returned = continued(
+    app(opener(), {
+      '@open': () => permission(),
+      '@decline': () => screen([element('@again', 'Again')]),
+      '@again': () => permission(),
+    }),
+  );
+  const repeated = await run(
+    '1. Tap "Open"\n2. Tap "Again"\n3. Wait for "Ready" to appear',
+    returned,
+  );
+  assert.equal(repeated.verdict, 'FAIL');
+  assert.match(repeated.failure?.seen ?? '', /asked again after recovery declined/);
+  assert.equal(
+    repeated.failure?.suggestion,
+    'Add a step after line 2 that taps the decline control.',
+  );
+  for (const label of ['Skip', 'Not now'])
+    for (const result of [first, repeated])
+      assert.ok(!(result.failure?.suggestion ?? '').includes(label), label);
+});
+
 test('a consent or opt-in already present at planned press readback stays protected', async () => {
   for (const accept of ['Allow all', 'Accept all', 'Enable all notifications', 'Allow']) {
     const consent = () => screen([close('Skip'), element('@accept', accept)]);
@@ -442,14 +476,17 @@ test('a later pass with static Later text permits recovery, but uncertain press 
   }
 });
 
-test('an input declaration cannot lapse protection using the previous press loading capture', async () => {
+test('Runtime input contract: an input declaration cannot lapse protection using the previous press loading capture', async () => {
   const f = app(opener(), {
     '@open': () => screen([element('@loading', 'Loading', { kind: 'text' })]),
     '@skip': ready,
   });
+  let showedInterruption = false;
   f.deps.row = (row) => {
-    if (row.line === 2 && row.outcome === 'pass')
+    if (row.line === 2 && row.outcome === 'declared') {
       f.show(screen([element('@skip', 'Skip'), element('@allow', 'Allow')]));
+      showedInterruption = true;
+    }
   };
   const result = await withInputs(new RunInputs({ EMAIL: 'fixture@example.test' }, ['EMAIL']), () =>
     run(
@@ -457,7 +494,7 @@ test('an input declaration cannot lapse protection using the previous press load
       f,
     ),
   );
-  assert.ok(result.steps.some((row) => row.line === 2 && row.outcome === 'pass'));
+  assert.ok(showedInterruption, 'the interruption followed the emitted declaration');
   assert.equal(result.verdict, 'FAIL');
   assert.equal(result.failure?.step, 3);
   assert.equal(result.failure?.subreason, 'previous-plan-press');

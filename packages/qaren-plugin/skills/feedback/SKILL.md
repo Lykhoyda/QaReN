@@ -34,6 +34,8 @@ user typed, stop and report that as a privacy bug rather than filing the draft.
 
 Never read, quote or attach anything under the run's `logs/` folder.
 
+Never open, quote, summarise or attach `.qaren/QA.md` or a file under `.qaren/playbooks/`, and never carry a sentence from them into the title or body. This holds even when the user asks and even when you read them earlier in this conversation: they describe the user's app, not QaReN. For a report about the profile or the `discover` skill, say what QaReN did and name the section heading; the user can add their own text to the issue after it is filed.
+
 Never include, unless the user explicitly asks for it:
 
 - anything under the run's `media/` or `screenshots/` directories;

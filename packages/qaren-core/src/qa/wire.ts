@@ -1,5 +1,5 @@
 import { cleanAdmissionFacts, type AdmissionFacts } from './admission-facts.js';
-import { RunInputs, withInputs, currentInputs } from './inputs.js';
+import { RunInputs, withInputs, currentInputs, type InheritedInput } from './inputs.js';
 import { cleanDiagnostic } from './diagnostics.js';
 import { INPUT_FREE_DIAGNOSTIC_STAGES } from './timing.js';
 import { ObservedPrivacy } from './privacy.js';
@@ -14,6 +14,7 @@ import { type JevCall, isRecord } from './questions.js';
 import type { LoginMarker } from './recover.js';
 import { isValidActionId } from '../domain/path-safety.js';
 import { isAndroidDevClientLaunchUrl } from '../handlers/app-lifecycle.js';
+import { parseIosPhysicalTarget, type IosPhysicalTarget } from '../domain/ios-physical-target.js';
 
 export const WIRE_VERSION = 1 as const;
 
@@ -56,6 +57,8 @@ export interface WireTarget {
   warmLane?: true;
   // Android: the CLI's dev-client deep link of this run's own launch, for the admission's one restart.
   androidLaunchUrl?: string;
+  // An installed-app run on a physical iPhone; deviceId is then its hardware UDID.
+  iosPhysical?: IosPhysicalTarget;
 }
 
 export interface WireRequest {
@@ -74,11 +77,17 @@ export interface WireRequest {
   lease: string;
   target: WireTarget;
   videoPolicy?: 'strict' | 'non-strict' | 'undeclared';
+  playProtectAutoDecline?: boolean;
   loginBlock?: string;
   loginMarker?: LoginMarker;
   loginSnapshot?: { slug: string; content: string | null };
-  // The app already installed on the simulator: no debugger, no bundle proof, no model.
+  // The app already installed on the device: no debugger, no bundle proof, no model.
   appSource?: 'installed';
+  // check --continue-from: the CLI proved this iOS process is the one an earlier run left on screen and did
+  // not launch it again; the walk must start and stay on it.
+  continued?: { pid: number };
+  // The run this one continues from may have shown private text this process never learned: no screen leaves.
+  privateHistory?: true;
 }
 
 // Exactly one of id or text, never empty.
@@ -277,7 +286,20 @@ export function parsePublicRequest(line: string): WireRequest {
     (p.loginMarker !== undefined && !validMarker(p.loginMarker)) ||
     (p.videoPolicy !== undefined &&
       !['strict', 'non-strict', 'undeclared'].includes(p.videoPolicy)) ||
-    (p.appSource !== undefined && p.appSource !== 'installed');
+    (p.playProtectAutoDecline !== undefined && typeof p.playProtectAutoDecline !== 'boolean') ||
+    (p.appSource !== undefined && p.appSource !== 'installed') ||
+    (p.continued !== undefined &&
+      (p.platform !== 'ios' ||
+        p.appSource !== undefined ||
+        !isRecord(p.continued) ||
+        Object.keys(p.continued).join(',') !== 'pid' ||
+        !Number.isSafeInteger(p.continued.pid) ||
+        p.continued.pid < 1)) ||
+    (p.privateHistory !== undefined && (p.privateHistory !== true || p.platform !== 'ios')) ||
+    (target.iosPhysical !== undefined &&
+      (p.platform !== 'ios' ||
+        p.appSource !== 'installed' ||
+        parseIosPhysicalTarget(target.iosPhysical)?.hardwareUdid !== target.deviceId));
   if (bad) throw new WireError('the request payload is missing required fields');
   if (p.runId !== envelope.runId) throw new WireError('the request payload names another run');
   const {
@@ -301,10 +323,13 @@ export function parsePublicRequest(line: string): WireRequest {
     'lease',
     'target',
     'videoPolicy',
+    'playProtectAutoDecline',
     'loginBlock',
     'loginMarker',
     'loginSnapshot',
     'appSource',
+    'continued',
+    'privateHistory',
   ];
   return Object.fromEntries(
     Object.entries(publicRequest).filter(([key]) => keys.includes(key)),
@@ -361,14 +386,23 @@ export function parsePrivateRequest(line: string): {
   const inventory = inputInventory(request.plan, request.loginSnapshot);
   const names = inventory.requiredInputs;
   if (
-    (names.length || payload.inputs !== undefined || payload.inputProtocol !== undefined) &&
+    (names.length ||
+      payload.inputs !== undefined ||
+      payload.inheritedInputs !== undefined ||
+      payload.inputProtocol !== undefined) &&
     payload.inputProtocol !== 1
   )
     throw new WireError('runtime inputs are invalid');
   if (request.loginBlock && names.length && !request.loginSnapshot)
     throw new WireError('runtime inputs are invalid');
   const privacy = new ObservedPrivacy();
-  const inputs = new RunInputs(payload.inputs ?? {}, names, privacy, inventory.nonSecretInputs);
+  const inputs = new RunInputs(
+    payload.inputs ?? {},
+    names,
+    privacy,
+    inventory.nonSecretInputs,
+    (payload.inheritedInputs ?? []) as InheritedInput[],
+  );
   withInputs(inputs, () => {
     assertLoginPolicy(request.loginSnapshot, inputs);
     for (const text of [request.runId, request.appId, request.lease, request.loginBlock ?? ''])

@@ -7,6 +7,10 @@ package dev.lykhoyda.qaren.androidrunner
 import android.app.Activity
 import android.app.AlertDialog
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.Message
+import android.os.Messenger
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
@@ -14,12 +18,20 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.TextView
 
 // A nested layout whose second button and second input sit under clickable covers drawn above them,
 // and a one-row scroll view whose second button is scrolled out of view.
 class QaHierarchyFixtureActivity : Activity() {
+    private var counter: TextView? = null
+    private var count = 0
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (intent.hasExtra(COUNTER_VISIT)) {
+            launchCounterFixture()
+            return
+        }
         val clear = Button(this).apply { contentDescription = CLEAR_IDENTIFIER }
         clear.setOnLongClickListener {
             AlertDialog.Builder(this)
@@ -85,6 +97,74 @@ class QaHierarchyFixtureActivity : Activity() {
         root.requestFocus()
     }
 
+    @Suppress("DEPRECATION")
+    private fun launchCounterFixture() {
+        val visit = intent.getStringExtra(COUNTER_VISIT)
+        val replies = intent.getParcelableExtra<Messenger>(COUNTER_REPLIES) ?: return
+        val counterId = resources.getIdentifier(COUNTER_ID, "id", packageName)
+        val siblingId = resources.getIdentifier(COUNTER_SIBLING_ID, "id", packageName)
+        if (counterId == 0 || siblingId == 0) throw IllegalStateException("Counter fixture IDs are missing")
+        val original = counterView(counterId, COUNTER_ZERO)
+        val sibling = counterView(siblingId, COUNTER_SIBLING)
+        counter = original
+        original.setOnClickListener {
+            count += 1
+            original.setText(COUNTER_ONE)
+        }
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(original, LinearLayout.LayoutParams(ROW_WIDTH, COUNTER_ROW_HEIGHT))
+            addView(sibling, LinearLayout.LayoutParams(ROW_WIDTH, COUNTER_ROW_HEIGHT))
+        }
+        val root = FrameLayout(this)
+        val params = FrameLayout.LayoutParams(ROW_WIDTH, COUNTER_ROW_HEIGHT * 2, Gravity.TOP)
+        params.topMargin = TOP_OFFSET / 2
+        root.addView(column, params)
+        setContentView(root)
+        val controller = Messenger(Handler(Looper.getMainLooper()) { msg: Message? ->
+            val requestVisit = msg?.data?.getString(COUNTER_VISIT) ?: return@Handler false
+            if (!requestVisit.equals(visit)) return@Handler false
+            val current = counter ?: return@Handler false
+            val bound = when (msg.what) {
+                COUNTER_COMMIT -> {
+                    current.performClick()
+                    val displayed = original.text
+                    current === original && original.isAttachedToWindow && original.parent === column &&
+                        displayed != null && COUNTER_ONE.equals(displayed.toString())
+                }
+                COUNTER_REPLACE -> {
+                    column.removeView(current)
+                    val twin = counterView(counterId, if (count == 0) COUNTER_ZERO else COUNTER_ONE)
+                    twin.isClickable = true
+                    column.addView(twin, 0, LinearLayout.LayoutParams(ROW_WIDTH, COUNTER_ROW_HEIGHT))
+                    counter = twin
+                    !original.isAttachedToWindow && twin.parent === column
+                }
+                COUNTER_CLOSE -> {
+                    finish()
+                    isFinishing
+                }
+                else -> return@Handler false
+            }
+            val reply = Message.obtain(null, msg.what, count, if (bound) 1 else 0)
+            reply.data.putString(COUNTER_VISIT, visit)
+            replies.send(reply)
+            true
+        })
+        val ready = Message.obtain(null, COUNTER_READY)
+        ready.replyTo = controller
+        ready.data.putString(COUNTER_VISIT, visit)
+        replies.send(ready)
+    }
+
+    private fun counterView(resourceId: Int, label: String?): TextView {
+        val view = TextView(this)
+        view.id = resourceId
+        view.setText(label)
+        view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+        return view
+    }
+
     private fun clickableCover(identifier: String): View {
         val cover = View(this)
         cover.contentDescription = identifier
@@ -105,6 +185,18 @@ class QaHierarchyFixtureActivity : Activity() {
         const val KEYBOARD_INPUT_IDENTIFIER = "qa-keyboard-input"
         const val SCROLLED_OUT_IDENTIFIER = "qa-scrolled-out"
         const val COVERED_INPUT_TEXT = "before"
+        const val COUNTER_VISIT = "counter-visit"
+        const val COUNTER_REPLIES = "counter-replies"
+        const val COUNTER_READY = 1
+        const val COUNTER_COMMIT = 2
+        const val COUNTER_REPLACE = 3
+        const val COUNTER_CLOSE = 4
+        const val COUNTER_ID = "qa_counter"
+        const val COUNTER_SIBLING_ID = "qa_counter_sibling"
+        const val COUNTER_ZERO = "Button presses 0"
+        const val COUNTER_ONE = "Button presses 1"
+        const val COUNTER_SIBLING = "Submits 0"
+        const val COUNTER_ROW_HEIGHT = 96
         const val ROW_WIDTH = 600
         const val ROW_HEIGHT = 240
         const val TOP_OFFSET = 480

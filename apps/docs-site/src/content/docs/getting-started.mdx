@@ -98,6 +98,10 @@ Follow [release and source builds side by side](https://github.com/Lykhoyda/QaRe
 
 Setup runs six steps from the app's root directory. When a step stops, it gives the one
 reason and the fix.
+Before the first step it checks that `.qaren` and `.qaren/plans`, when they exist, are real
+directories. When one is something else, such as a symbolic link, setup stops and tells
+you which path it is and what it is instead, without printing where a link leads. Setup
+writes inside these folders, and a link there can send what it writes outside your app.
 
 1. **CLI.** It verifies or installs the plugin's matching `qaren` runtime; follow the
    [installation contract](https://github.com/Lykhoyda/QaReN/blob/main/packages/qaren-cli/README.md#plugin-runtime-installation)
@@ -128,6 +132,9 @@ reason and the fix.
    minute the progress log names the run, and you can watch it in your own terminal with
    `qaren watch <run-id>`. It then reports the receipt's `result`, `run_id` and
    `next_action`.
+
+After a passing smoke check, setup offers to save a sign-in block when the app has an
+auth gate, and then offers once to draft a [project profile](../profile/).
 
 On `pass`, QaReN is set up. If a `pass` receipt's `next_action` is a `qaren cleanup` command,
 teardown was incomplete and setup offers to run it.

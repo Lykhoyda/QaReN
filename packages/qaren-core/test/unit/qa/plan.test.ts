@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import {
   parsePlan,
   parseStep,
+  planDiagnostics,
   planNeedsJev,
   preparePlan,
   readPreparedPlan,
@@ -128,6 +129,57 @@ test('every grammar shape parses to its step kind', () => {
   for (const [line, expected] of cases) {
     assert.deepEqual(parseStep(line), expected, line);
   }
+});
+
+test('a Double tap is a press that asks for two taps back to back', () => {
+  for (const line of [
+    'Double tap "Save once"',
+    'Double-tap "Save once"',
+    'double tap on the "Save once"',
+    'Doubletap "Save once"',
+  ])
+    assert.deepEqual(
+      parseStep(line),
+      { kind: 'press', target: { quoted: 'Save once', phrase: 'Save once' }, double: true },
+      line,
+    );
+  assert.deepEqual(parseStep('Double tap the like button'), {
+    kind: 'press',
+    target: { quoted: undefined, phrase: 'like button' },
+    double: true,
+  });
+  assert.equal(
+    'double' in (parseStep('Tap "Save once"') as object),
+    false,
+    'a plain Tap stays a single tap',
+  );
+  assert.equal(planNeedsJev('## QA\n### Save\n1. Double tap "Save once"'), false);
+});
+
+test('a horizontal step names where the content comes from; Swipe names the finger', () => {
+  const chip = { quoted: 'chip-e', phrase: 'chip-e' };
+  const cases = [
+    ['Scroll right until "chip-e"', { kind: 'scroll', direction: 'right', until: chip }],
+    ['Scroll left to "chip-e"', { kind: 'scroll', direction: 'left', until: chip }],
+    ['Swipe left until "chip-e"', { kind: 'scroll', direction: 'right', until: chip }],
+    ['swipe right until you see "chip-e"', { kind: 'scroll', direction: 'left', until: chip }],
+  ] as const;
+  for (const [line, expected] of cases) assert.deepEqual(parseStep(line), expected, line);
+});
+
+test('a horizontal step without an until target is refused with its repair', () => {
+  for (const line of ['Scroll right', 'Scroll left', 'Swipe left', 'Swipe right'])
+    assert.deepEqual(parseStep(line), { refuse: 'horizontal scroll needs an until target' }, line);
+  const parsed = parsePlan('## Chips\n1. Swipe left');
+  assert.equal(parsed.blocks, undefined);
+  assert.equal(parsed.refused?.[0]?.line, 2);
+  assert.deepEqual(planDiagnostics(parsed.refused!), [
+    {
+      line: 2,
+      reason: 'horizontal scroll needs an until target',
+      nextAction: 'use Scroll right until "target" or Swipe left until "target"',
+    },
+  ]);
 });
 
 test('lines the grammar cannot read return null', () => {
@@ -393,6 +445,34 @@ test('a declared input echo parses as its own step and refuses every malformed f
   assert.equal(planNeedsJev(source), false);
   const without = parsePlan(source.replace('2. Expect input EMAIL on screen\n', ''));
   assert.notEqual(without.blocks![0].planHash, plan.blocks[0].planHash);
+});
+
+test('field presence names only a quoted testID and never falls back to Jev', () => {
+  for (const line of [
+    'Expect field "login_email" on screen',
+    'expect field “login_email” on this screen',
+  ]) {
+    assert.deepEqual(parseStep(line), {
+      kind: 'field',
+      target: { quoted: 'login_email', phrase: 'login_email', exact: 'id' },
+    });
+    const source = `# Sign in\n1. ${line}\n`;
+    const { blocks } = parsePlan(source);
+    assert.ok(blocks);
+    assert.deepEqual(readPreparedPlan(source, preparePlan(source, blocks)), blocks);
+    assert.equal(planNeedsJev(source), false);
+  }
+  const reason = 'expect field needs a quoted testID and "on screen"';
+  for (const line of [
+    'Expect field login_email on screen',
+    'Expect field "a"',
+    'Expect field "a" on the sheet',
+    'Expect field EMAIL on screen',
+    'Expect field "a" on screen (test-pii)',
+  ]) {
+    assert.deepEqual(parseStep(line), { refuse: reason });
+    assert.equal(planNeedsJev(`# Sign in\n1. ${line}\n`), false);
+  }
 });
 
 test('named fixture grammar is finite and literal fill shapes remain unchanged', () => {

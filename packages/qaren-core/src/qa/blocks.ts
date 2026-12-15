@@ -21,28 +21,44 @@ import {
 import { parseM7Header, serializeM7Header } from '../domain/reusable-action.js';
 import { atomicWriter } from '../domain/atomic-writer.js';
 import type { Block, Item } from './plan.js';
-import { normalizedSlug, parseStep, slugify } from './plan.js';
+import type { DrawStyle } from '../domain/stroke-path.js';
+import { normalizedSlug, parseKeyboardStep, parseStep, slugify } from './plan.js';
 import type { LedgerRow, Selector } from './ledger.js';
+import { WAIT_BUDGET_MS } from './timing.js';
 import { type PrivateSet, matchPrivate, planLineBody, projectPlanLine } from './privacy.js';
 
 export type BlockPlatform = 'ios' | 'android';
 
 export interface StoredStep {
   raw: string;
-  kind: Item['kind'];
+  // A request fault step is never stored (serializeBlock refuses it).
+  kind: Exclude<Item['kind'], 'request-fault'>;
   selector?: Selector;
+  double?: true;
   text?: string;
   input?: string;
   sensitivity?: 'non-secret';
   alwaysRetype?: true;
-  direction?: 'down' | 'up';
+  direction?: 'down' | 'up' | 'left' | 'right';
   until?: Selector;
+  style?: DrawStyle;
   action?: 'accept' | 'dismiss';
+  timeoutMs?: number;
+  absent?: true;
 }
+
+// scrollUntilVisible names the side the content comes from, as the plan does.
+const UNTIL_DIRECTIONS = { UP: 'up', DOWN: 'down', LEFT: 'left', RIGHT: 'right' } as const;
 
 export interface StoredBlock {
   header: { appId: string; plan: string; planHash: string; platform: BlockPlatform };
   steps: StoredStep[];
+}
+
+export function loginStepsAllowed(steps: StoredStep[]): steps is (StoredStep & {
+  kind: Exclude<StoredStep['kind'], 'keyboard-enter' | 'keyboard-hide'>;
+})[] {
+  return steps.every((step) => step.kind !== 'keyboard-enter' && step.kind !== 'keyboard-hide');
 }
 
 export class BlockWriteError extends Error {
@@ -62,10 +78,17 @@ const selectorYaml = (selector: Selector): string =>
     ? `{ id: ${quote(selector.id)} }`
     : `{ text: ${quote(selector.text!)} }`;
 
+const KEYBOARD_ENTER_MARKER = '# qaren: keyboard-enter';
+const KEYBOARD_HIDE_MARKER = '# qaren: keyboard-hide';
+const RESERVED_KEYBOARD_MARKER = /^\s*#\s*qaren:\s*keyboard/i;
+const DRAW_MARKER = /^# qaren: draw (sign|line) (id|text) ("(?:[^"\\]|\\.)*")$/;
+const keyboardEnterComment = Symbol();
+const keyboardHideComment = Symbol();
+
 function commandsFor(item: Item, selector: Selector | undefined, platform: BlockPlatform) {
   switch (item.kind) {
     case 'press':
-      return [`- tapOn: ${selectorYaml(selector!)}`];
+      return [`- ${item.double ? 'doubleTapOn' : 'tapOn'}: ${selectorYaml(selector!)}`];
     case 'fill':
       return [
         `- tapOn: ${selectorYaml(selector!)}`,
@@ -74,19 +97,42 @@ function commandsFor(item: Item, selector: Selector | undefined, platform: Block
     case 'scroll':
       if (item.until)
         return [
-          `- scrollUntilVisible: { element: ${selectorYaml(selector!)}, direction: ${item.direction === 'up' ? 'UP' : 'DOWN'} }`,
+          `- scrollUntilVisible: { element: ${selectorYaml(selector!)}, direction: ${item.direction.toUpperCase()} }`,
         ];
       return [item.direction === 'up' ? '- swipe: { direction: DOWN }' : '- scroll'];
     case 'wait':
-      return [`- extendedWaitUntil: { visible: ${selectorYaml(selector!)}, timeout: 15000 }`];
+      return [
+        `- extendedWaitUntil: { visible: ${selectorYaml(selector!)}, timeout: ${item.timeoutMs ?? WAIT_BUDGET_MS} }`,
+      ];
     case 'back':
       return [platform === 'android' ? '- back' : '# qaren: back'];
+    case 'keyboard-enter':
+      return [KEYBOARD_ENTER_MARKER];
+    case 'keyboard-hide':
+      return [KEYBOARD_HIDE_MARKER];
     case 'dialog':
       return [`# qaren: dialog ${item.action}`];
     case 'echo':
       return [`# qaren: echo ${item.input}`];
+    // Never a tapOn: a replay must rebuild the draw item so its strokes go out once, through the
+    // same proof as a walk.
+    case 'draw':
+      return [
+        `# qaren: draw ${item.style} ${
+          selector!.id !== undefined
+            ? `id ${quote(selector!.id)}`
+            : `text ${quote(selector!.text!)}`
+        }`,
+      ];
+    case 'request-fault':
+      throw new Error('a request fault step is refused before serialization');
+    case 'field':
+      return ['# qaren: field'];
     case 'check':
-      return item.literal ? [`- assertVisible: { text: ${quote(item.text)} }`] : [];
+      if (!item.literal) return [];
+      return [
+        `- ${item.absent ? 'assertNotVisible' : 'assertVisible'}: { text: ${quote(item.text)} }`,
+      ];
   }
 }
 
@@ -94,6 +140,7 @@ const needsSelector = (item: Item): boolean =>
   item.kind === 'press' ||
   item.kind === 'fill' ||
   item.kind === 'wait' ||
+  item.kind === 'draw' ||
   (item.kind === 'scroll' && item.until !== undefined);
 
 export function persistedItemHit(
@@ -108,9 +155,11 @@ export function persistedItemHit(
         ? [item.input ?? item.text]
         : item.kind === 'echo'
           ? [item.input]
-          : item.kind === 'check' && item.literal
-            ? [item.text]
-            : []),
+          : item.kind === 'field'
+            ? [item.target.quoted ?? '']
+            : item.kind === 'check' && item.literal
+              ? [item.text]
+              : []),
       selector?.id ?? selector?.text ?? '',
     ].some((text) => matchPrivate(text, privateSet, 'persisted').hit)
   );
@@ -175,6 +224,14 @@ export function serializeBlock(
     '',
   ];
   for (const item of block.items) {
+    if (
+      (item.kind === 'keyboard-enter' || item.kind === 'keyboard-hide') &&
+      meta.platform !== 'android'
+    )
+      return { unsavable: 'a keyboard action requires an Android block' };
+    // A fault rule shapes the app's requests for the rest of a walk, which a stored block cannot replay.
+    if (item.kind === 'request-fault')
+      return { unsavable: `line ${item.line}: a request fault step is not saved in a block` };
     let selector: Selector | undefined;
     if (needsSelector(item)) {
       const passed = rows.filter(
@@ -215,7 +272,11 @@ function selectorFrom(value: unknown): Selector | undefined {
   return undefined;
 }
 
-type Command = Record<string, unknown> | string;
+type Command =
+  | Record<string, unknown>
+  | string
+  | typeof keyboardEnterComment
+  | typeof keyboardHideComment;
 
 function parseCommand(line: string): Command | undefined {
   let parsed: unknown;
@@ -241,13 +302,44 @@ function only(value: unknown, keys: string[]): Record<string, unknown> | undefin
 }
 
 // Map one item's commands back onto a stored step; anything not written by serializeBlock is invalid.
-function storedStep(raw: string, commands: Command[]): StoredStep | undefined {
+function storedStep(
+  raw: string,
+  commands: Command[],
+  platform: BlockPlatform,
+): StoredStep | undefined {
   const [first, second] = commands;
   const map = (command: Command | undefined, key: string): unknown =>
     command && typeof command === 'object' && key in command ? command[key] : undefined;
-  const declared = parseStep(planLineBody(raw));
+  const body = planLineBody(raw);
+  const keyboard = parseKeyboardStep(body);
+  if (keyboard || commands.includes(keyboardEnterComment)) {
+    return platform === 'android' &&
+      body !== raw &&
+      keyboard &&
+      'kind' in keyboard &&
+      commands.length === 1 &&
+      first === keyboardEnterComment
+      ? { raw, kind: 'keyboard-enter' }
+      : undefined;
+  }
+  const declared = parseStep(body);
+  const hide = !!declared && !('refuse' in declared) && declared.kind === 'keyboard-hide';
+  if (hide || commands.includes(keyboardHideComment))
+    return hide &&
+      platform === 'android' &&
+      body !== raw &&
+      commands.length === 1 &&
+      first === keyboardHideComment
+      ? { raw, kind: 'keyboard-hide' }
+      : undefined;
+  if (declared && !('refuse' in declared) && declared.kind === 'request-fault') return undefined;
   const echo =
     declared && !('refuse' in declared) && declared.kind === 'echo' ? declared : undefined;
+  const field = declared && !('refuse' in declared) && declared.kind === 'field';
+  if (field || commands.includes('#field'))
+    return field && commands.length === 1 && first === '#field'
+      ? { raw, kind: 'field' }
+      : undefined;
   if (commands.length === 0) return echo ? undefined : { raw, kind: 'check' };
   if (commands.length === 1 && typeof first === 'string' && first.startsWith('#echo '))
     return echo?.input === first.slice(6) ? { raw, kind: 'echo', input: echo.input } : undefined;
@@ -255,10 +347,42 @@ function storedStep(raw: string, commands: Command[]): StoredStep | undefined {
     return { raw, kind: 'scroll', direction: 'down' };
   if (commands.length === 1 && first === 'back') return { raw, kind: 'back' };
   if (commands.length === 1 && first === '#back') return { raw, kind: 'back' };
+  if (commands.length === 1 && typeof first === 'string' && first.startsWith('#draw ')) {
+    const draw = DRAW_MARKER.exec(`# qaren: ${first.slice(1)}`);
+    let value: unknown;
+    try {
+      value = draw ? yaml.parse(draw[3]!) : undefined;
+    } catch {
+      return undefined;
+    }
+    if (
+      !draw ||
+      typeof value !== 'string' ||
+      !value ||
+      !declared ||
+      'refuse' in declared ||
+      declared.kind !== 'draw' ||
+      declared.style !== draw[1]
+    )
+      return undefined;
+    return {
+      raw,
+      kind: 'draw',
+      style: declared.style,
+      selector: draw[2] === 'id' ? { id: value } : { text: value },
+    };
+  }
   if (commands.length === 1 && (first === '#dialog accept' || first === '#dialog dismiss'))
     return { raw, kind: 'dialog', action: first === '#dialog accept' ? 'accept' : 'dismiss' };
   const tap = selectorFrom(map(first, 'tapOn'));
-  if (commands.length === 1 && tap) return { raw, kind: 'press', selector: tap };
+  const double =
+    !!declared && !('refuse' in declared) && declared.kind === 'press' && declared.double;
+  // The stored gesture must be the one the plan line names: a single tap never replays a Double tap line.
+  if (commands.length === 1 && tap)
+    return double ? undefined : { raw, kind: 'press', selector: tap };
+  const doubleTap = selectorFrom(map(first, 'doubleTapOn'));
+  if (commands.length === 1 && doubleTap)
+    return double ? { raw, kind: 'press', selector: doubleTap, double: true } : undefined;
   const typed = map(second, 'inputText');
   const alwaysRetype =
     declared && !('refuse' in declared) && declared.kind === 'fill' && declared.alwaysRetype
@@ -302,18 +426,32 @@ function storedStep(raw: string, commands: Command[]): StoredStep | undefined {
   if (swipe?.direction === 'DOWN') return { raw, kind: 'scroll', direction: 'up' };
   const until = only(map(first, 'scrollUntilVisible'), ['element', 'direction']);
   const untilSelector = selectorFrom(until?.element);
-  if (untilSelector && (until!.direction === 'DOWN' || until!.direction === 'UP'))
+  const untilDirection =
+    typeof until?.direction === 'string' && Object.hasOwn(UNTIL_DIRECTIONS, until.direction)
+      ? UNTIL_DIRECTIONS[until.direction as keyof typeof UNTIL_DIRECTIONS]
+      : undefined;
+  if (untilSelector && untilDirection)
     return {
       raw,
       kind: 'scroll',
-      direction: until!.direction === 'UP' ? 'up' : 'down',
+      direction: untilDirection,
       until: untilSelector,
     };
   const wait = only(map(first, 'extendedWaitUntil'), ['visible', 'timeout']);
   const waitSelector = selectorFrom(wait?.visible);
-  if (waitSelector && wait!.timeout === 15000) return { raw, kind: 'wait', selector: waitSelector };
+  const limit =
+    declared && !('refuse' in declared) && declared.kind === 'wait' ? declared : undefined;
+  if (waitSelector && wait!.timeout === (limit?.timeoutMs ?? WAIT_BUDGET_MS))
+    return {
+      raw,
+      kind: 'wait',
+      selector: waitSelector,
+      ...(limit?.timeoutMs !== undefined ? { timeoutMs: limit.timeoutMs } : {}),
+    };
   const assert = selectorFrom(map(first, 'assertVisible'));
   if (assert?.text !== undefined) return { raw, kind: 'check', text: assert.text };
+  const absent = selectorFrom(map(first, 'assertNotVisible'));
+  if (absent?.text !== undefined) return { raw, kind: 'check', text: absent.text, absent: true };
   return undefined;
 }
 
@@ -322,6 +460,12 @@ export function readBlock(text: string): StoredBlock | { invalid: string } {
   const rest = [...headerLines, ...bodyLines];
   const blank = rest.findIndex((line) => !line.trim());
   if (blank < 0) return { invalid: 'the header is not followed by a blank line' };
+  if (
+    [...topSection.split('\n'), ...rest.slice(0, blank)].some((line) =>
+      RESERVED_KEYBOARD_MARKER.test(line),
+    )
+  )
+    return { invalid: 'a keyboard action marker must follow its authored step' };
   let top: unknown;
   try {
     top = yaml.parse(topSection);
@@ -337,20 +481,32 @@ export function readBlock(text: string): StoredBlock | { invalid: string } {
     (header.platform !== 'ios' && header.platform !== 'android')
   )
     return { invalid: 'the header does not name an appId, plan, planHash and platform' };
+  const platform = header.platform;
   const steps: StoredStep[] = [];
   let open: { raw: string; commands: Command[] } | undefined;
   const close = (): boolean => {
     if (!open) return true;
-    const step = storedStep(open.raw, open.commands);
+    const step = storedStep(open.raw, open.commands, platform);
     if (!step) return false;
     steps.push(step);
     return true;
   };
   for (const line of rest.slice(blank + 1)) {
     if (!line.trim()) continue;
-    const marker = /^# qaren: (back|dialog (?:accept|dismiss)|echo [A-Z][A-Z0-9_]{0,31})$/.exec(
-      line,
-    );
+    if (RESERVED_KEYBOARD_MARKER.test(line)) {
+      const comment =
+        line === KEYBOARD_ENTER_MARKER
+          ? keyboardEnterComment
+          : line === KEYBOARD_HIDE_MARKER
+            ? keyboardHideComment
+            : undefined;
+      if (!comment || !open) return { invalid: 'unexpected keyboard action marker' };
+      open.commands.push(comment);
+      continue;
+    }
+    const marker =
+      /^# qaren: (back|dialog (?:accept|dismiss)|echo [A-Z][A-Z0-9_]{0,31}|field)$/.exec(line) ??
+      (DRAW_MARKER.test(line) ? [line, line.slice('# qaren: '.length)] : null);
     if (marker && open) {
       open.commands.push(`#${marker[1]}`);
       continue;
@@ -370,7 +526,7 @@ export function readBlock(text: string): StoredBlock | { invalid: string } {
       appId,
       plan: header.plan,
       planHash: header.planHash,
-      platform: header.platform,
+      platform,
     },
     steps,
   };
@@ -383,7 +539,10 @@ export function storedMatches(block: Block, stored: StoredBlock): boolean {
     block.items.every((item, i) => {
       const step = stored.steps[i];
       if (step.raw !== item.raw || step.kind !== item.kind) return false;
-      if (item.kind === 'check') return item.literal ? step.text === item.text : !step.text;
+      if (item.kind === 'check')
+        return item.literal
+          ? step.text === item.text && !!step.absent === !!item.absent
+          : !step.text;
       if (item.kind === 'fill')
         return (
           step.text === item.text &&
@@ -393,8 +552,10 @@ export function storedMatches(block: Block, stored: StoredBlock): boolean {
         );
       if (item.kind === 'scroll')
         return step.direction === item.direction && !!step.until === !!item.until;
+      if (item.kind === 'press') return step.double === item.double;
       if (item.kind === 'dialog') return step.action === item.action;
       if (item.kind === 'echo') return step.input === item.input;
+      if (item.kind === 'draw') return step.style === item.style;
       return true;
     })
   );

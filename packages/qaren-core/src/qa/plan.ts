@@ -4,6 +4,19 @@ import { isDeepStrictEqual } from 'node:util';
 import { ACTION_ID_MAX_LEN } from '../domain/path-safety.js';
 import { type Judge, type Questions, confidentChoice, isRecord } from './questions.js';
 import { MASK, matchPrivate, modelMask, projectPlanLine } from './privacy.js';
+import { PHRASE_WAIT_BUDGET_MS, WAIT_BUDGET_MS } from './timing.js';
+import type { DrawStyle } from '../domain/stroke-path.js';
+import {
+  type RequestFault,
+  REQUEST_FAULT_COUNT,
+  REQUEST_FAULT_DELAY,
+  REQUEST_FAULT_FORM,
+  REQUEST_FAULT_METHOD,
+  REQUEST_FAULT_REPAIR,
+  REQUEST_FAULT_STATUS,
+  REQUEST_FAULT_TEXT,
+  parseRequestFault,
+} from './request-faults.js';
 
 export interface Target {
   quoted?: string;
@@ -17,19 +30,30 @@ export type Fill = { kind: 'fill'; target: Target; anyMethod?: true; alwaysRetyp
   | { input: string; text?: never; sensitivity?: 'non-secret' }
 );
 
+// double: two taps sent back to back in one runner command, with no capture between them.
 export type Step =
-  | { kind: 'press'; target: Target }
+  | { kind: 'press'; target: Target; double?: true }
   | Fill
   | { kind: 'scroll'; direction: 'down' | 'up'; until?: Target }
-  | { kind: 'wait'; target: Target; precondition?: true }
+  // A horizontal scroll moves the target's own row, so it always names the target.
+  | { kind: 'scroll'; direction: 'left' | 'right'; until: Target }
+  // timeoutMs: the line's own `within` limit, never above the default allowance.
+  | { kind: 'wait'; target: Target; precondition?: true; timeoutMs?: number }
   | { kind: 'back' }
+  | { kind: 'keyboard-enter' }
+  | { kind: 'keyboard-hide' }
   | { kind: 'dialog'; action: 'accept' | 'dismiss' }
-  | { kind: 'echo'; input: string };
+  | { kind: 'echo'; input: string }
+  | { kind: 'draw'; style: DrawStyle; target: Target }
+  | { kind: 'request-fault'; fault: RequestFault }
+  | { kind: 'field'; target: Target };
 
 export interface Check {
   kind: 'check';
   text: string;
   literal: boolean;
+  // `✓ "X" is not on screen`: passes only on proven absence of the literal text or testID X.
+  absent?: true;
 }
 
 // declared: runtime only, set by replay; the plan's own target for a step replayed by its stored selector.
@@ -60,8 +84,17 @@ export interface PlanDiagnostic {
 }
 
 const NEEDS_MODEL = 'this line needs the model, and installed-app mode runs quoted lines only';
+const WAIT_LIMIT_FORM = 'a Wait time limit must be written as Wait for <target> within N s';
+const WAIT_LIMIT_RANGE = 'a Wait time limit must lie between 1 s and the default allowance';
+const WAIT_LIMIT_MIN_MS = 1_000;
+const INSTALLED_HIDE =
+  'Hide the keyboard needs the debugger connection, which installed-app mode on Android never opens';
+const ABSENCE_ANCHOR = 'an absence check needs the intended screen named before it in its block';
+const HORIZONTAL_NEEDS_UNTIL = 'horizontal scroll needs an until target';
+const KEYBOARD_REPAIR = 'keyboard action needs one explicit Enter or Done';
 
 const PLAN_REPAIRS: Record<string, string> = {
+  [KEYBOARD_REPAIR]: 'use Keyboard Enter or Keyboard Done',
   'another block is already named': 'give each block a distinct heading',
   'distinct block titles produce the same action ID':
     'rename one block so its action ID is distinct',
@@ -80,6 +113,8 @@ const PLAN_REPAIRS: Record<string, string> = {
     'add the target after the text: Type "text" into "field"',
   'expect input needs a declared input name and "on screen"':
     'use Expect input NAME on screen with a name declared by a fill step',
+  'expect field needs a quoted testID and "on screen"':
+    'use Expect field "testID" on screen, quoting the control\'s testID',
   'expect input names an input no fill step in this plan uses':
     'add a Fill "field" with input NAME step for this input, or use an already declared name',
   'conflicting runtime input declarations':
@@ -95,8 +130,24 @@ const PLAN_REPAIRS: Record<string, string> = {
     'use Type "text" into "field"',
   'scroll fallback needs an explicit until target or a bare direction':
     'use Scroll down, Scroll up, or Scroll down until "target"',
+  [WAIT_LIMIT_FORM]:
+    'end the Wait with within and a time in seconds or milliseconds, such as Wait for "Welcome" to appear within 8 s',
+  [WAIT_LIMIT_RANGE]:
+    'state a time from 1 s to 15 s for a quoted target or to 65 s for a described target, or remove within to use the default',
+  [ABSENCE_ANCHOR]:
+    'add Wait for "<testID or text of the intended screen>", starts on: or a ✓ "<text>" check before the absence check in the same block',
+  [HORIZONTAL_NEEDS_UNTIL]: 'use Scroll right until "target" or Swipe left until "target"',
+  [REQUEST_FAULT_FORM]: REQUEST_FAULT_REPAIR,
+  [REQUEST_FAULT_COUNT]: 'use a count from 1 to 20, or every request',
+  [REQUEST_FAULT_METHOD]:
+    'name GET, POST, PUT, PATCH, DELETE, HEAD or OPTIONS, or leave the method out',
+  [REQUEST_FAULT_TEXT]: 'quote a part of the request URL, such as "/api/orders"',
+  [REQUEST_FAULT_STATUS]: 'use an HTTP error status from 400 to 599',
+  [REQUEST_FAULT_DELAY]: 'use a delay from 1 ms to 60 seconds',
   [NEEDS_MODEL]:
     'quote the target (its testID or exact label) or make the ✓ line a quoted literal; or run without --installed-app',
+  [INSTALLED_HIDE]:
+    'tap a control in the app that closes the keyboard instead; or run without --installed-app',
 };
 
 const knownProblem = (reason: string): string | undefined =>
@@ -132,17 +183,32 @@ export function targetFrom(text: string): Target {
 }
 
 const BACK = /^(?:go|navigate|press|tap)?\s*back(?:\s+(?:button|arrow))?$/i;
+const KEYBOARD_HIDE = /^hide\s+the\s+keyboard$/i;
 const DIALOG =
   /^(accept|allow|dismiss|deny|decline|cancel)\b.*\b(?:dialog|prompt|alert|permissions?)\b/i;
-const SCROLL =
-  /^scroll(?:\s+(down|up))?(?:\s+(?:until|till|to)\b\s*(?:you\s+(?:see|reach|find)\s+|(?:see|reach|find)\s+)?(.+))?$/i;
+const UNTIL = String.raw`(?:\s+(?:until|till|to)\b\s*(?:you\s+(?:see|reach|find)\s+|(?:see|reach|find)\s+)?(.+))?`;
+const SCROLL = new RegExp(String.raw`^scroll(?:\s+(down|up|left|right))?${UNTIL}$`, 'i');
+// Swipe names the finger's direction: swiping left brings in what lies to the right.
+const SWIPE = new RegExp(String.raw`^swipe\s+(left|right)${UNTIL}$`, 'i');
 const WAIT =
   /^wait\s+(?:for|until)\s+(.+?)(?:\s+(?:to\s+)?(?:appears?|is\s+visible|shows?(?:\s+up)?))?$/i;
+const WAIT_WITHIN = /\s+within\s+(\d+(?:\.\d{1,3})?)\s*(ms|milliseconds?|s|secs?|seconds?)\.?$/i;
+// A time limit written any other way would otherwise be read as part of the target and ignored.
+const STATED_LIMIT =
+  /\b(?:within|in|after|timeout|time\s*out|up\s+to|at\s+most)\s+\d+(?:\.\d+)?\s*(?:ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?)\b/i;
 const FILL = /^(?:type|enter|input|write|fill(?:\s+in)?)\b\s*(.*)$/i;
 const FILL_WITH = /^(.*?)\s+with\s+("[^"]+"|“[^”]+”)\s*$/i;
+const DOUBLE_TAP = /^double[\s-]?tap\b\s*(?:on\s+)?(?:the\s+)?(.+)$/i;
 const PRESS =
   /^(?:tap|press|click|open|select|choose|toggle|hit|go\s+to)\b\s*(?:on\s+)?(?:the\s+)?(.+)$/i;
 const ECHO = /^expect\s+input\b(.*)$/i;
+const DRAW = /^(sign|draw)(?:\s+on)?\s+("[^"]+"|“[^”]+”)\s*$/i;
+const DRAW_WORD = /^(?:sign|draw)\b/i;
+// Sign in, Sign up, Sign out and Sign off name buttons, not a drawing area; they keep Jev's route.
+const SIGN_BUTTON = /^sign(?:\s+|-)(?:in|up|out|off)\b/i;
+export const DRAW_REPAIR =
+  'sign or draw needs only the drawing area in quotes, such as Sign "signature-pad" or Draw on "canvas"';
+const FIELD = /^expect\s+field\b(.*)$/i;
 
 type Grammar = Step | { refuse: string } | null;
 
@@ -208,12 +274,93 @@ function parseFillBody(rest: string): Grammar {
   return { kind: 'fill', target: targetFrom(after), text };
 }
 
+export function parseKeyboardStep(
+  rest: string,
+): Extract<Step, { kind: 'keyboard-enter' }> | { refuse: string } | null {
+  const text = rest.trim();
+  if (!/^keyboard\b/i.test(text)) return null;
+  return /^keyboard\s+(?:enter|done)$/i.test(text)
+    ? { kind: 'keyboard-enter' }
+    : { refuse: KEYBOARD_REPAIR };
+}
+
+const statesLimit = (text: string): boolean =>
+  STATED_LIMIT.test(text.replace(/"[^"]*"|“[^”]*”/g, '""'));
+
+// The allowance a Wait polls for its target: the line's own limit, or the default for its target kind.
+export function waitAllowanceMs(step: { target: Target; timeoutMs?: number }): number {
+  return (
+    step.timeoutMs ?? (step.target.quoted === undefined ? PHRASE_WAIT_BUDGET_MS : WAIT_BUDGET_MS)
+  );
+}
+
+// A Wait line without its trailing within limit, so a form check reads the same words with or without one.
+export function withoutWaitLimit(text: string): string {
+  const limit = WAIT_WITHIN.exec(text);
+  return limit ? text.slice(0, limit.index) : text;
+}
+
+function parseWait(rest: string): Grammar {
+  const limit = WAIT_WITHIN.exec(rest);
+  const wait = WAIT.exec(withoutWaitLimit(rest));
+  if (!wait) return null;
+  const target = targetFrom(wait[1]);
+  if (statesLimit(wait[1])) return { refuse: WAIT_LIMIT_FORM };
+  if (!limit) return { kind: 'wait', target };
+  const amount = Number(limit[1]);
+  // At most three decimals: rounding only removes binary floating-point error, such as 8.05 * 1000.
+  const timeoutMs = Math.round(/^m/i.test(limit[2]) ? amount : amount * 1000);
+  const most = waitAllowanceMs({ target });
+  if (timeoutMs < WAIT_LIMIT_MIN_MS || timeoutMs > most)
+    return {
+      refuse: `${WAIT_LIMIT_RANGE}, ${most / 1000} s for ${target.quoted === undefined ? 'a described' : 'a quoted'} target`,
+    };
+  return { kind: 'wait', target, timeoutMs };
+}
+
+function scrollStep(direction: string, until: string | undefined): Grammar {
+  if (direction === 'left' || direction === 'right')
+    return until
+      ? { kind: 'scroll', direction, until: targetFrom(until) }
+      : { refuse: HORIZONTAL_NEEDS_UNTIL };
+  const vertical = direction as 'down' | 'up';
+  return until
+    ? { kind: 'scroll', direction: vertical, until: targetFrom(until) }
+    : { kind: 'scroll', direction: vertical };
+}
+
+// Any other line that starts with sign or draw is refused rather than left to Jev, which could
+// only classify it as a press: one tap on a signature pad leaves a dot, never a signature.
+export function parseDrawStep(
+  text: string,
+): Extract<Step, { kind: 'draw' }> | { refuse: string } | null {
+  if (!DRAW_WORD.test(text) || SIGN_BUTTON.test(text)) return null;
+  const draw = DRAW.exec(text);
+  if (!draw) return { refuse: DRAW_REPAIR };
+  return {
+    kind: 'draw',
+    style: draw[1]!.toLowerCase() === 'sign' ? 'sign' : 'line',
+    target: targetFrom(draw[2]!),
+  };
+}
+
 export function parseStep(rest: string): Grammar {
+  const keyboard = parseKeyboardStep(rest);
+  if (keyboard) return keyboard;
+  const field = FIELD.exec(rest);
+  if (field) {
+    const named = /^\s+("[^"]+"|“[^”]+”)\s+on\s+(?:this\s+)?screen$/i.exec(field[1]);
+    return named
+      ? { kind: 'field', target: { ...targetFrom(named[1]), exact: 'id' } }
+      : { refuse: 'expect field needs a quoted testID and "on screen"' };
+  }
   if (
     !FILL.test(rest) &&
     (RELAXING_NOTE.test(rest) || /\bwith\s+input\b/i.test(rest.replace(/"[^"]*"|“[^”]*”/g, '""')))
   )
     return { refuse: 'invalid runtime input declaration' };
+  const fault = parseRequestFault(rest);
+  if (fault) return 'refuse' in fault ? fault : { kind: 'request-fault', fault };
   const echo = ECHO.exec(rest);
   if (echo) {
     const named = /^\s+([^"“”\s]+)\s+on\s+(?:this\s+)?screen$/i.exec(echo[1]);
@@ -222,19 +369,21 @@ export function parseStep(rest: string): Grammar {
       : { refuse: 'expect input needs a declared input name and "on screen"' };
   }
   if (BACK.test(rest)) return { kind: 'back' };
+  const draw = parseDrawStep(rest.trim());
+  if (draw) return draw;
+  if (KEYBOARD_HIDE.test(rest.trim())) return { kind: 'keyboard-hide' };
   const dialog = DIALOG.exec(rest);
   if (dialog) return explicitDialog(rest);
   const scroll = SCROLL.exec(rest);
-  if (scroll) {
-    const direction = (scroll[1] ?? 'down').toLowerCase() as 'down' | 'up';
-    return scroll[2]
-      ? { kind: 'scroll', direction, until: targetFrom(scroll[2]) }
-      : { kind: 'scroll', direction };
-  }
-  const wait = WAIT.exec(rest);
-  if (wait) return { kind: 'wait', target: targetFrom(wait[1]) };
+  if (scroll) return scrollStep((scroll[1] ?? 'down').toLowerCase(), scroll[2]);
+  const swipe = SWIPE.exec(rest);
+  if (swipe) return scrollStep(swipe[1].toLowerCase() === 'left' ? 'right' : 'left', swipe[2]);
+  const wait = parseWait(rest);
+  if (wait) return wait;
   const fill = FILL.exec(rest);
   if (fill) return parseFill(fill[1]);
+  const double = DOUBLE_TAP.exec(rest);
+  if (double) return { kind: 'press', target: targetFrom(double[1]), double: true };
   const press = PRESS.exec(rest);
   if (press) return { kind: 'press', target: targetFrom(press[1]) };
   return null;
@@ -273,6 +422,27 @@ export function planHash(
 }
 
 const CHECK = /^(?:[-*]\s*)?[✓✔]\s*(.+)$/;
+const ABSENCE_CHECK = /^(?:"([^"]+)"|“([^”]+)”)\s+is\s+not\s+(?:on\s+(?:the\s+)?screen|visible)$/i;
+
+// The line an absence check of `text` is scoped by: the nearest earlier quoted Wait (a block start included),
+// else the nearest earlier literal ✓ check. A line naming the target itself is passed over, since it cannot be on
+// screen while the target is gone. Without one, absence could be read on any screen and prove nothing.
+export function absenceAnchorOf<T extends Step | Check>(
+  items: readonly T[],
+  text: string,
+): T | undefined {
+  const overlaps = (other: string) => other.includes(text) || text.includes(other);
+  const earlier = [...items].reverse();
+  return (
+    earlier.find(
+      (item) =>
+        item.kind === 'wait' && item.target.quoted !== undefined && !overlaps(item.target.quoted),
+    ) ??
+    earlier.find(
+      (item) => item.kind === 'check' && item.literal && !item.absent && !overlaps(item.text),
+    )
+  );
+}
 const NUMBERED = /^(\d+)[.)]\s+(.+)$/;
 const HEADING = /^###\s+(.+)$/;
 const STARTS_ON = /^starts?\s+on:\s*(.+)$/i;
@@ -370,6 +540,14 @@ export function planJevLines(markdown: string): RefusedLine[] {
     ...pending.map(({ line, text }) => ({ line, text, reason: NEEDS_MODEL })),
     ...items.filter(needsModel).map(({ line, raw }) => ({ line, text: raw, reason: NEEDS_MODEL })),
   ].sort((a, b) => a.line - b.line);
+}
+
+export function planInstalledHideLines(markdown: string): RefusedLine[] {
+  const items: Item[] = [];
+  scanPlan(markdown, new Map(), [], undefined, items);
+  return items
+    .filter((item) => item.kind === 'keyboard-hide')
+    .map(({ line, raw }) => ({ line, text: raw, reason: INSTALLED_HIDE }));
 }
 
 export function planNeedsJev(markdown: string): boolean {
@@ -501,6 +679,22 @@ function scanPlan(
     }
     const block = current ?? open(title, line, text);
     if (check) {
+      const absence = ABSENCE_CHECK.exec(check[1].trim());
+      if (absence) {
+        const target = absence[1] ?? absence[2];
+        if (!absenceAnchorOf(block.items, target))
+          refused.push({ line, text, reason: ABSENCE_ANCHOR });
+        block.items.push({
+          kind: 'check',
+          text: target,
+          literal: true,
+          absent: true,
+          line,
+          raw: text,
+          source: 'grammar',
+        });
+        continue;
+      }
       const match = /^(?:"([^"]+)"|“([^”]+)”)$/.exec(check[1].trim());
       const quoted = match ? (match[1] ?? match[2]) : undefined;
       block.items.push({
@@ -635,8 +829,9 @@ function explicitDialog(text: string): Step | { refuse: string } {
 function fallbackItem(text: string, kind: string): Step | Check | { refuse: string } {
   const target = { phrase: text };
   switch (kind) {
-    case 'press':
     case 'wait':
+      return statesLimit(text) ? { refuse: WAIT_LIMIT_FORM } : { kind, target };
+    case 'press':
       return { kind, target };
     case 'back':
       return { kind };
@@ -646,19 +841,21 @@ function fallbackItem(text: string, kind: string): Step | Check | { refuse: stri
       return fallbackFill(text);
     case 'scroll': {
       const match =
-        /^(?:please\s+)?(swipe|scroll)\s+(up|down)(?:\s+(?:until|till|to)\s+(.+?)|\s+please)?[.!]?$/i.exec(
+        /^(?:please\s+)?(swipe|scroll)\s+(up|down|left|right)(?:\s+(?:until|till|to)\s+(.+?)|\s+please)?[.!]?$/i.exec(
           text,
         );
       if (!match)
         return { refuse: 'scroll fallback needs an explicit until target or a bare direction' };
       const gesture = match[2].toLowerCase();
+      const opposite = { up: 'down', down: 'up', left: 'right', right: 'left' } as const;
       const direction =
         match[1].toLowerCase() === 'swipe'
-          ? gesture === 'up'
-            ? 'down'
-            : 'up'
-          : (gesture as 'up' | 'down');
-      return match[3] ? { kind, direction, until: targetFrom(match[3]) } : { kind, direction };
+          ? opposite[gesture as keyof typeof opposite]
+          : (gesture as keyof typeof opposite);
+      const step = scrollStep(direction, match[3]);
+      return step && 'kind' in step && step.kind === 'scroll'
+        ? step
+        : { refuse: HORIZONTAL_NEEDS_UNTIL };
     }
     case 'dialog':
       return explicitDialog(text);

@@ -73,7 +73,7 @@ pub struct CompilerIdentity {
 impl CompilerIdentity {
     pub fn collect(runner: &mut dyn Runner) -> Self {
         let mut identity = Self::collect_xcode(runner);
-        let swift = runner.run_private(&crate::adapters::ios::swift_version_spec(), &[]);
+        let swift = swift_version(runner);
         let text = swift.stdout().trim();
         if swift.exit_code() == Some(0)
             && !swift.timed_out()
@@ -108,6 +108,42 @@ impl CompilerIdentity {
                 .then(|| sha256_hex(xcode_text.as_bytes())),
         }
     }
+}
+
+// `swift --version` runs the Swift driver, which leaves a TemporaryDirectory.XXXXXX folder in
+// TMPDIR whenever it hands its one job to the frontend (swift-driver issue 2049), once per
+// Doctor run and iOS fingerprint. The probe gets a new private folder as its TMPDIR and the
+// folder is removed afterwards. When no such folder can be made, the probe runs as before,
+// because the reading feeds compatibility verdicts and a leftover folder does not.
+fn swift_version(runner: &mut dyn Runner) -> crate::exec::PrivateOutput {
+    let spec = crate::adapters::ios::swift_version_spec();
+    let Some((dir, dir_text)) = private_probe_dir() else {
+        return runner.run_private(&spec, &[]);
+    };
+    let output = runner.run_private(&spec.env("TMPDIR", &dir_text), &[]);
+    // A folder that cannot be removed stays in the system temp folder, as it did before this
+    // probe had its own; the version reading does not depend on it.
+    let _ = std::fs::remove_dir_all(&dir);
+    output
+}
+
+// A new folder only this process made, inside the system temp folder, with its path as text.
+fn private_probe_dir() -> Option<(std::path::PathBuf, String)> {
+    use std::os::unix::fs::DirBuilderExt;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static PROBES: AtomicU32 = AtomicU32::new(0);
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let dir = std::env::temp_dir().canonicalize().ok()?.join(format!(
+        "qaren-swift-probe-{}-{}-{nonce}",
+        std::process::id(),
+        PROBES.fetch_add(1, Ordering::Relaxed)
+    ));
+    let text = dir.to_str()?.to_string();
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).ok()?;
+    Some((dir, text))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -260,4 +296,82 @@ pub fn classify_failure(log: &str, observation: Option<&Observation>) -> Option<
         fallback.get_or_insert(failure);
     }
     fallback
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn swift_probe_child() {
+        if std::env::var_os("QAREN_TEST_SWIFT_PROBE_CHILD").is_none() {
+            return;
+        }
+        let identity = CompilerIdentity::collect(&mut crate::exec::RealRunner::new());
+        assert_eq!(identity.swift, SwiftVersion::parse("6.4"));
+    }
+
+    // On macOS every `xcrun swift --version` left a TemporaryDirectory.XXXXXX folder in TMPDIR,
+    // seven per guarded `cargo test` run. The stand-in xcrun leaves one the same way and records
+    // the TMPDIR it was given. The probe runs in a child whose TMPDIR, PATH and working folder
+    // are this fixture's, so a regression leaves its folders here, not in the caller's TMPDIR.
+    #[test]
+    fn the_swift_probe_leaves_nothing_in_the_callers_temp_folder() {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let s = crate::test_tmp::TestDir::new("swift-probe-tmp");
+        let bin = s.join("bin");
+        let tmp = s.join("tmp");
+        std::fs::create_dir(&bin).unwrap();
+        std::fs::DirBuilder::new().mode(0o700).create(&tmp).unwrap();
+        for (name, script) in [
+            (
+                "xcrun",
+                "#!/bin/sh\nprintf '%s' \"${TMPDIR:-unset}\" > xcrun-tmpdir\n[ \"$1\" = swift ] || exit 2\nmktemp -d \"$TMPDIR/TemporaryDirectory.XXXXXX\" >/dev/null || exit 3\nprintf 'swift-driver version: 1.0 Apple Swift version 6.4 (swiftlang-test clang-test)\\n'\n",
+            ),
+            (
+                "xcodebuild",
+                "#!/bin/sh\nprintf 'Xcode 27.0\\nBuild version 27A1\\n'\n",
+            ),
+        ] {
+            let tool = bin.join(name);
+            std::fs::write(&tool, script).unwrap();
+            std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "ios_toolchain::tests::swift_probe_child",
+                "--nocapture",
+            ])
+            .current_dir(&*s)
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("TMPDIR", &tmp)
+            .env("QAREN_TEST_SWIFT_PROBE_CHILD", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let probe_tmp =
+            std::path::PathBuf::from(std::fs::read_to_string(s.join("xcrun-tmpdir")).unwrap());
+        assert_eq!(
+            probe_tmp.parent(),
+            Some(tmp.as_path()),
+            "the probe ran in the caller's own temp folder: {}",
+            probe_tmp.display()
+        );
+        let left: Vec<_> = std::fs::read_dir(&tmp)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert!(
+            left.is_empty(),
+            "the probe left {left:?} in the caller's temp folder"
+        );
+    }
 }

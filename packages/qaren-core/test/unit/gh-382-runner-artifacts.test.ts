@@ -421,7 +421,7 @@ test('iOS: unzip leaves no xctestrun -> build-local', async () => {
 
 // --- Android orchestrator ---
 
-test('Android always uses the runner built from the shipped source, never a published one', () => {
+test('a source checkout builds the Android runner from its source, never a published one', () => {
   assert.deepEqual(resolveAndroidRunnerArtifacts(LOCAL_APKS), {
     provenance: 'build-local',
     ...LOCAL_APKS,

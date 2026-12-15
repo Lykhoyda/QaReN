@@ -152,6 +152,17 @@ test('speed summarizes every logical step and check across all attempts', () => 
   assert.deepEqual(buildLedger([], rows).speed, summarizeSpeed(rows));
 });
 
+test('Runtime input contract: declaration time stays in the walk but not in step counts or percentiles', () => {
+  assert.deepEqual(
+    summarizeSpeed([
+      timed(1, 100),
+      timed(2, 20, { outcome: 'declared' }),
+      timed(3, 300, { outcome: 'fail' }),
+    ]),
+    { stepMedianMs: 200, stepP95Ms: 300, walkMs: 420, steps: 2, passed: 1, failed: 1 },
+  );
+});
+
 test('retry and success windows sum to the elapsed logical step time', () => {
   for (const kind of ['step', 'check'] as const) {
     assert.deepEqual(

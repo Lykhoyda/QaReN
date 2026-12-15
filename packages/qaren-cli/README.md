@@ -36,11 +36,18 @@ still checked. A `SKIP` means compiler compatibility was not assessed.
 Doctor reads static app config
 without executing it. See [native build recovery](#native-fingerprint-build-selection)
 for the remedies. The check neither installs Pods nor changes storage.
+It reads the Swift version with a new private temporary folder as `TMPDIR` and
+then removes that folder with the Swift driver's own temporary folder inside it.
+If the private folder cannot be created, the probe uses the inherited `TMPDIR` as
+before; if it cannot be removed, it stays in the system temp folder. The version
+reading is used either way.
 
 Doctor prints the running binary's version, path, build, runtime and the
 [`QAREN_HOME`](#release-and-source-builds-side-by-side) in use, then one
 `PASS`, `WARN`, `FAIL` or `SKIP` row per check, each problem with its manual fix.
-It reads files and runs bounded version, package-resolution, process-group, inventory, host-statistics and Watchman probes.
+It reads files and runs bounded version, package-resolution, process-group,
+inventory, host-statistics, Git and Watchman probes. The Git probes inspect
+checkout metadata and saved-block status without refreshing the Git index.
 When an app config is valid, the five-second `watch-project` probe may establish a watch on its candidate directory;
 the subsequent [cookie sync](#ios-simulator-lifecycle) writes a cookie in the resolved watch root and may leave it there on timeout.
 Doctor never starts a Watchman service, starts a device or resets a service. It does not run ADB
@@ -49,8 +56,10 @@ file contents, credentials or unrelated config values;
 it may name the configured iOS runtime and Android AVD. Android device rows also
 report device serials, adb server ports, invalid adb server settings and server
 error replies. It also prints diagnostic
-paths, key names and environment variable names. It exits 1 when any row fails,
-0 otherwise, and 2 on a usage error. `--json` prints
+paths, key names and environment variable names. The saved-block diagnostics
+may name a block identifier, its first-screen selector, and runtime input
+names. They do not print the values supplied for those inputs. Doctor exits 1
+when any row fails, 0 otherwise, and 2 on a usage error. `--json` prints
 `{identity, checks: [{id, status, detail, fix?}], verdict}` and nothing else.
 
 `FAIL` means a host prerequisite or an explicitly selected device check failed.
@@ -78,12 +87,16 @@ applicable or its subject was not assessed, as explained in the row's detail.
 | `native-build-lock` | Read-only iOS lock and shared [build-slot observation](#native-fingerprint-build-selection); never claims or reclaims a lock |
 | `android-sdk`, `android-avd` | When `android` is configured: `ANDROID_HOME`, an executable `adb` file (never run; its version is not checked), the emulator binary and the configured AVD via `emulator -list-avds` |
 | `android-devices` | When `android-sdk` passes or warns: the physical devices the running adb server lists, described [below](#android-device-rows); an unusable device warns, no answering server skips unless the default-server inventory finds a ready phone |
-| `android-target` | Only with `--device <android-serial>`: that device, read the same way; anything but ready fails |
+| `ios-device-target` | Only with `--device <physical iPhone UDID>`: the same read-only admission [`check --installed-app`](#on-a-physical-iphone) runs on that iPhone (paired, cabled, Developer Mode, unlocked, tunnel); anything but ready fails with the refusal code `check` would give |
+| `android-target` | Only with `--device <android-serial>`: that phone or emulator, read [the same way](#android-device-rows); anything but ready fails |
 | `qaren-path` | The first `qaren` on `PATH` is this binary and the installed build; later copies warn, and so does a separate install that `PATH` runs instead (another `QAREN_HOME` or the other release or source-build line) |
 | `installed-build` | The runtime under `$QAREN_HOME/runtime/<version>/` and the runtime `check` would use (`QAREN_RUNTIME` when set) are complete; a binary outside it that `PATH` runs instead of an install fails |
 | `runtime-dirs` | Interrupted installs and other versions under `$QAREN_HOME/runtime/` |
 | `source-checkout` | From a QaReN checkout: its source version (`<version>-dev.<commit>`) matches this binary |
 | `config` | `.qaren/config.yaml` (or `--config`) loads and validates; a file it cannot see (including a missing one) is skipped; a failing row gives the code and, for the stated parse faults and value rules of the [configuration refusal contract](#check-a-plan), the statement and next step; it never prints a value from the file |
+| `login` | For each configured platform, checks a saved login block and its first-screen marker, or suggests a likely saved sign-in block |
+| `saved-blocks` | Reports a primary checkout; in a linked worktree, warns about an unsupported corpus path even without a valid app config, skips when there is no corpus or no valid app config, and otherwise distinguishes a committed or uncommitted local corpus from an approved link to the main copy |
+| `recovery-fixture` | Only when present: warns about recovery test settings without showing their values. Unset `QAREN_RECOVERY_FIXTURE`, `QAREN_RECOVERY_LEDGER` and names starting with `RN_QAREN_FIXTURE` or `TEST_RUNNER_RN_QAREN_FIXTURE` before a normal check. |
 | `ios-lane` | Only with `--device <simulator-UUID>`: read-only check of that simulator against the [warm-lane contract](#warm-lane) |
 | `ios-simulator-log` | Reports the [simulator system-log policy](#ios-admission-and-cleanup); this policy row does not inspect or clear a log |
 | `raw-logs` | Reports the process-log policy (see **Process logs** under [iOS admission and cleanup](#ios-admission-and-cleanup)); this policy row does not inspect any log |
@@ -137,8 +150,9 @@ the exact group QaReN started.
 
 `android-devices` requires Android configuration and an executable SDK `adb`
 file; `android-target` runs whenever an Android serial is selected,
-even without Android configuration. Select a plain serial containing only
-letters, digits, `.`, `_` or `-`, not starting with `-` or `emulator-`;
+even without Android configuration. Select a phone by a plain serial containing only
+letters, digits, `.`, `_` or `-`, not starting with `-` or `emulator-`, or an
+emulator by its `emulator-NNNN` serial (four or five digits);
 `booted` and `host:port` endpoints are not accepted, and a simulator UUID
 selects `ios-lane` instead.
 
@@ -163,6 +177,14 @@ unusable attached device makes `android-devices` warn rather than fail, so a
 phone left charging does not fail doctor; `--device <android-serial>` fails
 unless that device is ready. `check` and `pr` refuse the same causes with the
 same texts when they select a phone.
+
+For an `emulator-NNNN` serial, `android-target` passes only when `check --device`
+would admit that emulator: the run's adb server lists it as `device` and its
+`sys.boot_completed` reads `1`. Doctor reads that property through the same
+adb server protocol, still without an adb client, and gives up after three
+seconds. An emulator the server does not list, one listed in another state or
+one still booting fails with the cause and the next step; the server on 5037 is
+not consulted for an emulator.
 
 ### Host budget
 
@@ -336,6 +358,7 @@ Steps fold by value-free numeric operation identity, keeping login and plan
 operations distinct even when line numbers match. Replay-to-walk retries retain
 the same identity. The latest event in sequence order determines the outcome,
 including recovery that resets the attempt number. Startup line zero is ignored.
+A `declared` row shows `·` and counts in neither side of the passed total.
 Each plan line streams a value-free start (operation identity, line and kind)
 before it runs, so its TTY and JSON row shows as running until its outcome
 arrives; a started line that never reports before the run ends is shown as
@@ -345,7 +368,7 @@ On a TTY, the view redraws every 250 ms; Ctrl-C exits only the viewer.
 The owner's identity is checked at most every two seconds and never after the
 end event, so a finished run's snapshot does not wait on a process probe.
 `--plain`, non-TTY stdout, `CI` or `NO_COLOR` prints each observed final stage
-and passed or failed step attempt once, without escape codes or stdin reads;
+and each passed, failed or declared step attempt once, without escape codes or stdin reads;
 build queue updates follow the [waiting contract](#native-fingerprint-build-selection).
 `--json` prints a single folded snapshot and exits without following the run;
 a live snapshot still performs the initial owner check.
@@ -406,14 +429,18 @@ bash scripts/ensure-qaren.sh --print-bin
 
 `--install` verifies the tarball's SHA-256 and byte length against the plugin's
 [`runner-manifest.json`](../qaren-plugin/runner-manifest.json) before installing
-under `$QAREN_HOME/runtime/<version>/`. `--install --from-file <tarball>` uses a
+under `$QAREN_HOME/runtime/<version>/`. The tarball carries the release's
+Android runner APKs, which provisioning verifies again before each install (see
+[Android runner provisioning](#android-runner-provisioning)). `--install --from-file <tarball>` uses a
 local asset with the same verification. Re-run `--install` to recover an
 interrupted installation. The installed binary discovers its adjacent runtime;
 it does not require the source checkout's `dist/` or `QAREN_RUNTIME` override.
 
-The SessionStart hook only runs `--print-bin`; it never downloads. That mode
-always exits 0 and prints either the verified binary path, an install or repair
-instruction, or nothing, so its exit status alone does not prove installation.
+The SessionStart hook runs `--print-bin` and prints a reminder to load the QA
+entry skill before running a selected plan once; it never downloads. The
+`--print-bin` mode always exits 0 and prints either the verified binary path,
+an install or repair instruction, or nothing. Its exit status alone does not
+prove installation.
 Without `--link`, `--install` also links `qaren` into the first standard user bin directory that is
 on PATH, exists and is writable: `~/.local/bin`, `~/bin`, `/opt/homebrew/bin` or
 `/usr/local/bin`, so an earlier IDE or toolchain bin is passed over. With none of
@@ -455,7 +482,8 @@ installs in two homes still refuse each other's simulators.
 `scripts/install-qaren-from-source.sh` and `qaren update` name a source build
 `<plugin version>-dev.<12-character commit>`. It installs into its own runtime
 directory beside any release, never matches a published runner manifest (its runners
-build from the shipped source) and `qaren --version` prints that version. A build
+build from the shipped source; the installer packs it with `--local-android-runner`)
+and `qaren --version` prints that version. A build
 from a checkout with local changes takes its HEAD's version and replaces that build.
 
 To keep a source build fully apart from a release install, give it its own home and
@@ -815,11 +843,21 @@ required to release the lease.
 
 A walk that never started a runner reads as `absent`; a run that never reached
 the walk needs no runner release. On a phone, once that leg proves the runner
-stopped, the `android_runner_packages` leg uninstalls both runner packages and
-proves them absent with `pm list packages` (they are QaReN's own and hold no
-user data; emulators keep them), then `usb_device_claim` releases the claim.
-An unproven leg keeps the claim and the lease, so a later
-`qaren cleanup <run-id>` can finish. Cleanup preserves the adb server, installed
+stopped, the `android_runner_packages` leg decides what happens to the two runner
+packages (they are QaReN's own and hold no user data; emulators keep them). After
+a passing, uncancelled walk whose cleanup legs are all clean so far, it reads both
+exact packages with `pm list packages`; when both are installed it records them
+as kept in the run record before any claim or lease is released and reports
+`kept`, so the next run can reuse the pair. A failed, refused or cancelled run, a
+held or retained lease, an unclean leg, a missing package or a disposition that
+cannot be saved instead uninstalls both packages and proves them absent;
+cancellation is read again after that package read, just before the disposition
+is saved, and a signal after the save leaves the kept pair in place. Then
+`usb_device_claim` releases the claim. An unproven leg keeps the claim and the
+lease, so a later `qaren cleanup <run-id>` can finish; for a kept pair that retry
+reports `kept` again and releases only what is left, without uninstalling.
+`qaren cleanup --remove-runner --device <serial>` removes a kept pair on demand;
+see [Android runner provisioning](#android-runner-provisioning). Cleanup preserves the adb server, installed
 app and running device: `--remove-app` on a borrowed Android device refuses
 `APP_REMOVAL_NOT_CONFIRMED` (uninstall the app yourself), and `qaren status`
 probes the device only through the borrowed adb server, rechecking compatibility
@@ -836,24 +874,364 @@ the alert instead of the last observed screen text, and its suggestion and
 and the target is visible. A [repeat](#plan-checks-and-screen-evidence) appends
 the earlier run after that sentence.
 
+### App-owned native alerts on iOS
+
+An app's own alert or action sheet on iOS is modal. While one is open, a quoted
+Wait counts only the alert's own title, message and buttons as present: a
+control or text behind it is not present, even where the alert's box leaves
+its centre clear. If a quoted Wait reaches a terminal miss while the latest
+usable read still shows an app alert in front, it fails as on Android: subreason
+`app-alert-in-front`, a `failure.seen` that names the alert instead of the last
+observed screen text, and the same suggestion. A forgotten tap on the second of
+two stacked alerts therefore fails on the next Wait, naming the alert. A Scroll
+until line does not count a target behind the alert as found either. An
+`Expect field` line that still finds its control behind the alert at the
+deadline reports `FIELD_PRESENCE_UNSURE` with the `covered` gap. Recovery never
+taps a button of that alert, so a Wait never answers it; tap one of its buttons in the plan first.
+The alert's own text counts as present over content of the app that the
+capture lists after it, such as a bottom sheet.
+
+A Tap on the only button of an app alert, such as the OK of a React Native
+`Alert.alert` error, is sent only when the runner's live read proves that
+button hittable, and passes only when exactly that alert closed. The runner
+counts the open app alerts before the tap and again at the first drop after
+it, so a drop of one passes even when the alert's button opens a system
+permission prompt or a different alert; without those counts the line passes
+only when no app alert is left on the app's screen. When an app shows the same
+alert more than once, the alerts stack and only the front one can be answered:
+the runner binds the Tap to the front alert's button, and the line passes with
+the reason `the alert closed; N identical alert(s) remain in front`, or `N app
+alert(s) remain open` when the alert now in front differs. Write one Tap per alert; a forgotten
+second Tap fails on the next Wait, naming the alert. A Tap after which as many
+alerts are open as before, or after which more than one closed, fails with
+subreason `app-alert-not-closed` and is never sent again. A Tap on a button of
+an alert with two or more buttons keeps the `UNVERIFIED_PRESS` rule.
+
+`Dismiss the alert` and `Accept the alert` answer an app alert only when it
+has one button and that button's label is `OK`, `Close`, `Dismiss`, `Got it`,
+`Done` or `Continue`. They press it once under the same rules as the Tap, and
+the passing row names the label. Any other app alert, an action sheet, or an
+alert whose one button cannot be pressed refuses before anything is tapped,
+with subreason `app-alert-unanswered` and the suggestion to tap the intended
+button by its label. On iOS a dialog step never falls back to Maestro: with
+neither a system dialog nor such an alert in front it refuses
+`NO_SYSTEM_DIALOG`, and a two-button app alert is answered only by a Tap.
+
+Both subreasons carry `failure.app_alert` in the receipt: the alert's `kind`
+(`alert` or `action-sheet`), its button count `actions`, the open alert count
+`stack` when the runner read it, and `missing`, the words naming what was not
+proven (`front`, `single-action`, `acknowledgement`, `outcome`). It holds no
+label, title, message or frame, so it is kept in runs with secret inputs too.
+
+### Double tap
+
+`Double tap "<target>"` (also `Double-tap`, `Doubletap` and `Double tap on the`)
+is a press: the target is resolved, checked for a live hit and proven the same way
+as for `Tap`, and the line is one ledger row. The difference is the gesture. The
+iOS runner sends two ordinary taps back to back in one command: QaReN reads no
+screen and does not settle between them, and settles once after the pair.
+XCTest's own double-tap gesture is not used, because a React Native control
+receives it as one press. XCTest still takes about a third of a second on a
+simulator to send the second tap, so by then the app has usually drawn the
+first tap's result. The step therefore catches a control that acts on two
+separate taps, for example `Double tap "Save"` followed by `✓ "Saved: 1"` on a
+save button that should ignore a repeat. It does not reproduce two taps landing
+within one frame, so a guard that fails only when both taps arrive before the
+next render still passes. A control that recognizes a double tap only when the
+taps fall closer together may treat the pair as two single taps.
+
+A Double tap line passes only on the runner's read-back that it sent two taps;
+the row then reads `2 taps sent back to back` and the ledger row carries
+`taps: 2`, and the receipt's `ledger.double_taps` lists the line. A changed
+screen never stands in for that read-back, because one tap on a guarded control
+looks the same as two. Without it the line refuses (exit 4) and is never sent
+again, so a double tap is never repeated and never becomes a single tap:
+
+| Code | When | Taps sent |
+|---|---|---|
+| `DOUBLE_TAP_UNSUPPORTED` | an Android plan holds the line (refused at preflight, before any device work); the target is a keyboard key or has no coordinates; on iOS, the target is a button of the app's own alert or action sheet, whose first tap can close it and leave the second to land on what it uncovered | none |
+| `RN_FAST_RUNNER_STALE` | the iOS runner does not report capability `DOUBLE_TAP_V1` | none |
+| `DOUBLE_TAP_UNCONFIRMED` | the runner's reply did not confirm both taps | one or two may have landed |
+
+A passed block saves the line as `doubleTapOn` with the target's stored identity
+and replays it as a double tap. A stored `tapOn` under a Double tap line, or a
+`doubleTapOn` under any other line, is an invalid block and is walked again.
+
+### Fail or delay an app request
+
+A plan step can shape the app's own network requests, so a retry message or a
+save that lands late can be checked like any other screen. The step names the
+request by a quoted, case-sensitive part of its URL and applies to requests
+the app starts after the step:
+
+```markdown
+1. Fail the next POST request to "/policies" with status 503
+2. Tap "Save"
+3. ✓ "Something went wrong. Try again"
+4. Delay the next PUT request to "/save" by 4 seconds
+5. Fail every request matching "/cards" with a network error
+```
+
+The form is `Fail` or `Delay`, then `the next` (one request), `the next N`
+(N from 1 to 20) or `every`, an optional method (`GET`, `POST`, `PUT`,
+`PATCH`, `DELETE`, `HEAD` or `OPTIONS`), `request` or `requests`, then `to`,
+`for` or `matching` and the quoted URL text (1 to 200 characters). `Fail`
+ends `with status N` (400 to 599) or `with a network error`; `Delay` ends
+`by N ms` or `by N seconds` (up to 60 seconds). The line is matched exactly;
+no [Jev](#check-a-plan) reading becomes this step, and a line outside these
+bounds refuses the plan with `PLAN_UNPARSEABLE` and the bound it broke.
+
+QaReN shapes the request inside the app's JavaScript, through the same
+debugger connection the walk uses, so only the app under test is affected.
+A failed request never leaves the app: `fetch` resolves with the status and a
+`{}` JSON body, or rejects the way an offline request does, and
+`XMLHttpRequest` completes through its own callbacks with that status or an
+error event. A delayed request that still has time is sent unchanged once the
+delay ends, or at once when the walk ends first. The delay counts against an
+`XMLHttpRequest`'s own `timeout`, as a slow network would: once that timeout
+has run out, the request times out through its own timeout event and is never
+sent, even when the walk ends later; otherwise it goes out with only the time
+left. A `fetch` built over `XMLHttpRequest` is
+shaped once. Rules only shape while the run renews them (every 2 seconds,
+holding for 8), so a run that ends without reaching the app stops shaping on
+its own within 8 seconds. When a renewal, a later fault step or the walk's last
+read finds those 8 seconds ran out while a rule could still shape a request,
+the walk stops with `REQUEST_FAULT_LAPSED` (exit 4), and the same refusal
+replaces a pass or fail verdict, or a fault step's `REQUEST_FAULT_UNAVAILABLE`,
+since any request the app made in that gap went out without its fault. The app
+shapes nothing more after the lapse, so each total the app confirmed then stays
+exact, even when a later read gets no answer; a total already unknown after an
+earlier restart stays unknown. Because a save made in the gap may have reached
+the server, check the app's data before running the plan again. If the app's JavaScript
+restarts during the walk, QaReN sets unspent `every` rules again. A restart
+while a `next` rule is unspent stops the walk with `REQUEST_FAULT_COUNT_UNKNOWN` (exit 4), since a
+request may have used the rule just before the restart; QaReN does not guess
+how many requests the rule still shapes. The same refusal replaces a pass or
+fail verdict, or a fault step's `REQUEST_FAULT_UNAVAILABLE`, when the walk's last read of the counts finds the restart, leaves
+out an unspent `next` rule, or gets no answer it can trust after two tries. Only requests made from the app's
+JavaScript through `fetch` or `XMLHttpRequest` are shaped; native requests,
+such as image loads, native SDK calls and WebSocket traffic, are not. When
+several unspent rules match one request, the earliest armed rule takes it,
+so an earlier `every` rule on the same URL text leaves a later rule nothing
+to shape.
+
+Expo's `fetch` and React Native's own `fetch` fail, delay and reuse a request
+differently, so QaReN shapes a `fetch` request only when the app's global
+`fetch` itself carries the mark of exactly one of the two, not one it inherits. When
+the app put a function of its own there, such as a mock or a monitoring layer, QaReN cannot tell whether that
+function forwards to Expo's `fetch`, to React Native's, or answers the call
+itself. Each call goes on exactly as the app made it; QaReN reads only its URL
+and method, and only where they are plain data fields. When a rule matches
+that call, or may match it because its URL or method sits behind a getter or a
+`URL` object, or matches an `XMLHttpRequest` the function sends before that call
+returns (as React Native's own `fetch` does), the walk stops with
+`REQUEST_FAULT_FETCH_UNKNOWN` (exit 4) at the next renewal, fault step or final
+read, replacing a pass or fail verdict or a fault step's
+`REQUEST_FAULT_UNAVAILABLE` as above. QaReN does not see a request the function
+sends through Expo's `fetch` kept aside, which goes straight to native code, and
+treats an `XMLHttpRequest` it sends after that call returned like any other. Nothing is shaped after that
+call, through `fetch` or `XMLHttpRequest`, and the receipt leaves out the total
+of each rule that call or a later request matched. Because the unshaped request may have saved something,
+check the app's data, then turn that function off in the development build,
+send the request with `XMLHttpRequest`, or remove the step.
+
+React Native's own `fetch` reads a call's URL, method and abort signal itself,
+so QaReN reads them only where they are plain data fields, never through a
+getter, and a call no rule shapes reaches it exactly as the app made it. When
+one of them is behind a getter, or is not plain data in another way, QaReN
+does not convert a `URL` object either. When a rule matches that call or may
+match it, the call goes on unshaped in the same way and the walk stops with
+`REQUEST_FAULT_FETCH_UNKNOWN` as above, since React Native's `fetch` could read
+a different URL, method or signal than QaReN matched. Its `next_action` asks
+you to give that request its URL, method and signal as plain values in the
+development build. A call whose plain URL or method no rule can match goes on
+and the walk continues. A request the app starts while React Native's `fetch`
+reads a call, such as from a getter, is matched like any other.
+
+The step runs on an iOS simulator against a development build with Metro. An
+Android plan or an [installed release build](#test-an-installed-release-build) (`--installed-app`) refuses at preflight,
+before Check selects, boots, builds or installs anything, with `CORE_REFUSED`
+carrying `REQUEST_FAULT_PLATFORM_UNSUPPORTED` or `REQUEST_FAULT_UNAVAILABLE`.
+An app QaReN cannot reach, or one that cannot be failed this way, refuses
+`REQUEST_FAULT_UNAVAILABLE` at the step, before the next step runs. A block
+holding the step is never saved; the plan itself is.
+
+The receipt's `ledger.request_faults`, the report's Request faults section
+and a `request faults:` line on stderr name each rule by its plan line, never
+its URL text, with how many requests it shaped and how shaping ended:
+`cleared` in the app, `lapsed` when the end got no answer it could trust (any
+rules still in the app stop within 8 seconds), or `reloaded` when the app's
+JavaScript had restarted and held no rules. A rule whose count is unknown has
+no total: the receipt says it shaped an unknown number of requests. That
+includes an `every` rule set again after a restart or missing from the last
+read; such a rule never stops the walk. When a `next` rule's count is unknown,
+the run's `core.log` says whether a read during the walk or the final read found
+it, and the same for a lapse. Both refusals are the receipt's `failure.code`.
+After a lapse, the `request faults:` line says the app stopped applying the
+rules, and a confirmed total counts only the requests shaped before the gap.
+No rule then adds the unmatched hint, whatever refusal the run ends with, since
+a matching request may have gone out in the gap. Otherwise a rule that shaped
+nothing adds the `REQUEST_FAULT_UNMATCHED` hint, which names the URL text, the
+request's timing and an earlier matching rule as the possible causes.
+
+### Hide the keyboard on Android
+
+The plan line `Hide the keyboard` is matched exactly; no other wording and no
+[Jev](#check-a-plan) reading becomes this step. It runs on Android only. An iOS
+plan that holds the line refuses at preflight, before Check selects, boots,
+builds or installs anything on a device, with `CORE_REFUSED` carrying
+`KEYBOARD_PLATFORM_UNSUPPORTED`. No earlier step of the plan runs, and the
+receipt advises a tap on an app control that closes the keyboard. A plan that
+also holds `Keyboard Enter` or `Keyboard Done` keeps their refusal and advice.
+If the line is reached on iOS any other way, it refuses with the same code
+before anything is read or sent.
+
+When the plan holds the line, `check` admits the feature once the session has
+opened and before the first step runs, and again when the line starts.
+Admission needs the QaReN Android runner apps that ship with this QaReN
+version. An older or different runner pair refuses with
+`KEYBOARD_RUNNER_PAIR_REQUIRED`, and QaReN never uses it for this line.
+
+Each read on the line is a pair: the app's process, one complete screen read,
+a separate read-only keyboard read of the app window the screen read found in
+focus, then the app's process again. Both process readings must be the same
+app process. The keyboard read counts only when the window list and the
+system input method agree; if another window, such as an app alert, has taken
+focus, the pair proves nothing: it refuses before a send and leaves the
+outcome uncertain after one. If the first pair proves the keyboard
+is already hidden, a second pair must agree, and the step passes as `Keyboard
+already hidden` with nothing sent. Otherwise QaReN sends at most one action: a
+blur of the focused input in a development build, or the runner's native clear
+of focus. The native route ships disabled, so on a device it refuses before
+acting. The step passes only when a later pair proves the keyboard is gone.
+The row then reads `Keyboard hidden`, or `Keyboard hidden; app screen changed`
+when the app's own elements differ. No Back, Escape, tap or submit is ever
+sent, and nothing is sent twice.
+
+Before anything is sent, a problem refuses with a typed code and exit 4:
+`KEYBOARD_HIDE_UNAVAILABLE`, `ACTION_CONTEXT_CHANGED` when the app is not
+proven in front in the same process, the usual screen-read codes, or the
+development-overlay refusal. After an action may have been sent, a failure is
+`PLAN_STEP_FAILED` with `ACTION_OUTCOME_UNCERTAIN` and one of the subreasons
+`keyboard-visible`, `deadline-expired` or `context-unverified`. If a timely
+process check after the send proves a different process or confirms absence,
+`context-unverified` stays the subreason. The failure also names
+`APP_PROCESS_CHANGED` and the ledger records `app-process-changed`. Losing the
+reader alone proves neither a process change nor a hidden keyboard. A run that is
+cancelled still ends as `RUN_CANCELLED`. A saved block stores the line with
+the comment `# qaren: keyboard-hide` and replays it only on Android. A
+[login block](#saved-blocks) never holds it.
+
+### Draw and sign
+
+`Sign "area"` and `Sign on "area"` draw the letters QA; `Draw "area"` and
+`Draw on "area"` draw a short zig-zag line. Both run on iOS and Android, and the
+quoted area names the drawing view by its testID or label, such as a signature
+pad in a WebView. The line is matched by grammar, never by
+[Jev](#check-a-plan). `Sign in`, `Sign up`, `Sign out` and `Sign off` lines keep
+their usual reading; any other line that starts with `Sign` or `Draw` and does
+not name one quoted area refuses as `PLAN_UNPARSEABLE`, so it never becomes a
+tap.
+
+The area binds when one native element carrying the quote contains every other
+one: its own children, or plain text, views or images carrying the same quote
+that QaReN has not proven pressable, such as a "Sign here" prompt. Strokes may
+cross the area's own children, such as the inner view a bordered pad repeats its
+label on, but stay clear of those prompts. Two areas side by side, a control
+carrying the same quote, or a backdrop covering almost the whole screen refuse
+`TARGET_AMBIGUOUS`. The strokes stay inside the part of the area shown on
+screen and in any scroll view around it, with a margin of 8% (at least 6
+points), clear of controls inside it, the keyboard and the system gesture
+edges. Each stroke is one touch sent by QaReN's own runner (a drag of
+300 ms on Android), drawn right to left or straight up or down, so it never
+starts the iOS back gesture a rightward drag can start anywhere on a pushed
+screen. Before each one a fresh read proves the area is still
+the same one in the same place, still shown wherever the strokes go, with the
+app in front, and finds its prompts again, so a prompt that moved onto the
+remaining strokes stops them. A stroke is sent at
+most once; nothing is retried or resent, also on replay of a
+[saved block](#saved-blocks), which stores the line as
+`# qaren: draw sign|line id|text "<value>"`.
+
+The line passes when ink appears in the area, judged on two stable pictures
+after the strokes, or when the area's native contents changed. Neither counts
+once a scroll view hides part of where the strokes went, and the contents are
+compared only in the part shown at both reads, so a scroll that hides a hint
+is not such a change. A child present at both reads never counts, whatever
+hides or shows it; one that appears or goes away counts only when a read shows
+it and could not be one already there coming into view, so a child hidden by
+its own scroll view, reported hidden by Android, or of no size does not.
+Elements carrying the area's quote that are not the area's own children, such
+as a prompt drawn over it or a heading elsewhere, are never its contents,
+wherever they move. A prompt or hint that moves or comes into view inside the
+pictured part before the first stroke is pictured again; after the strokes it
+leaves the pictures no proof when the read after the strokes or the read after
+the pictures shows it there. One that comes and goes between those reads is
+not seen. At the read after the pictures, only the area's own children count as
+its contents changing; anything else drawn inside it is judged as such a move. An all-black picture counts as one the screen
+withheld, as Android does for a secure window, so pictures never prove ink on
+an area that is fully black before the strokes: unless its native contents
+changed, its line refuses `DRAW_PROOF_UNAVAILABLE`. Its row says
+how many strokes were sent. When screenshots are withheld for privacy, such as
+in a plan with runtime inputs, the line passes with reason `UNVERIFIED_DRAW`
+and the row flag `unverifiedDraw`; the receipt's `ledger.unverified_draws`
+lists it beside `unverified_presses`. The next step must then be a Tap, Fill,
+Wait or check that passes with its own proof; if it fails, its reason names
+the drawing's line. An `Expect input NAME on screen` declaration checks
+nothing, so the step after it proves the drawing instead. A
+`✓ "…" is not on screen` check proves the drawing only when its text was on
+the screen the first stroke was sent against; text already gone then refuses `DRAW_NOT_PROVEN`. A drawing inside a saved login
+block must be proven by a later step of that block, never by the plan step
+the login replay ran for. Its refusal opens with the block's own number for
+the line that refused, as `in the saved login block, line N`; when that line
+is a later step, the reason then names the drawing's line.
+
+| Code | When | Next step |
+| --- | --- | --- |
+| `DRAW_NOT_REGISTERED` | Every stroke reached the area, the pictures were available, and neither ink nor the area's contents changed | Check that the area accepts drawing by touch, then re-run |
+| `DRAW_SURFACE_CHANGED` | Before a stroke or after the last one, another view came in front (`front-changed`), the area moved (`surface-moved`), or a control, a prompt or the keyboard came onto the remaining strokes (`blocker-on-path`); no more strokes are sent | Per subreason: open and wait for the area before the line, wait for the screen to settle, or wait for the prompt to settle, clear what covers the area or name an area without controls |
+| `DRAW_AREA_TOO_SMALL` | No free part of the area of at least 40x20 points is left; subreason `keyboard` when the keyboard alone causes it; nothing is sent | Hide the keyboard first, or name a larger area |
+| `DRAW_PROOF_UNAVAILABLE` | QaReN could not take a stable picture for a reason privacy did not cause (a failed or unstable screenshot, or an all-black picture, from a secure window or an area that is fully black), the area kept changing before the first stroke and nothing was sent, or a prompt or other contents of the area moved or came into view inside the pictured part after the strokes (`contents-moved`) | Wait for the area to settle before the line (`contents-moved`); otherwise re-run once, and if it repeats, report the code with the run id |
+| `DRAW_NOT_PROVEN` | Screenshots are withheld and the next step after any `Expect input` declaration is not a Tap, Fill, Wait or check (refused before any stroke, or after the strokes when screenshots became withheld during the line), or that step passed only unverified, or it is an absence check whose text was already gone before the strokes | Follow the line with a step that only works once the area is signed, such as `Tap "Continue"` |
+
+Each is a typed refusal with exit 4. A stroke whose outcome is unknown ends
+the line as `ACTION_OUTCOME_UNCERTAIN` without sending another. A stroke the
+runner refuses before sending ends the line with that refusal's own code and
+the count of strokes already sent. A change inside the area before the first
+stroke is the area still settling, never proof: QaReN takes the area's state
+and picture again, up to twice, and an area that keeps changing refuses
+`DRAW_PROOF_UNAVAILABLE` before any stroke.
+
 ### Test an installed release build
 
 ```sh
 qaren check --installed-app --plan-file <plan.md>
 ```
 
-`qaren check --installed-app` requires an iOS simulator with a release build of
-the app you installed yourself. The checkout still needs `package.json`, an
-existing `pnpm-lock.yaml`, and `devClientScheme` in `.qaren/config.yaml`.
-QaReN checks for `git`, `node`, `ps`, and `xcrun`. It launches the installed
-app without replacing it or attaching a debugger.
+`qaren check --installed-app` requires a release build of the app that you
+installed yourself, on an iOS simulator, a physical iPhone (see
+[On a physical iPhone](#on-a-physical-iphone)) or an Android emulator
+(`--platform android`). The checkout still needs `package.json`, an existing
+`pnpm-lock.yaml`, and `devClientScheme` in `.qaren/config.yaml`. QaReN checks
+for `git`, `node` and `ps`, plus `xcrun` on iOS or `adb` under `ANDROID_HOME`
+on Android. It launches the installed app without replacing it or attaching a
+debugger.
+
+On Android the app must be installed as one universal APK, for example
+`bundletool build-apks --mode=universal` followed by `adb install` of the APK
+inside, on an emulator running Android 9 or later. QaReN reads the APK in place
+with the device's `unzip`, records its `versionName` as the version and
+`versionCode` as the build, stops the app with `am force-stop` (its data stays)
+and starts it from its launcher. A physical Android phone is not supported in
+this mode.
 
 QaReN taps and types as the plan directs, so a run can change the app's data,
 including data on its servers. QaReN cannot make the run read-only. Use an account
 and environment where those changes are acceptable. Strict media rules always
 apply in this mode.
 
-Use quoted action targets and quoted `✓` literals. Targets must be readable in
+Use quoted action targets and quoted `✓` literals; an [absence check](#absence-checks)
+reads only the native tree in this mode. Targets must be readable in
 the native accessibility tree by `testID` or exact visible label. A secure-field
 fill passes with `UNVERIFIED_FILL` because the value reads back masked. Verify
 the result with a subsequent step or check. QaReN can handle system dialogs,
@@ -863,28 +1241,53 @@ place. Add those screens to the plan, including any sign-in steps.
 | Case | Result | Next step |
 | --- | --- | --- |
 | `--installed-app` on a verb other than `check`, including `pr` | Usage error (exit 2) | Use `qaren check`. |
-| Android | `INSTALLED_APP_UNSUPPORTED` | Omit `--installed-app` or use an iOS simulator. |
+| An Android phone | `INSTALLED_APP_UNSUPPORTED` | Install the release APK on an Android emulator, or omit `--installed-app`. |
+| An Android emulator below Android 9 (API 28) | `INSTALLED_APP_UNSUPPORTED` | Install the release APK on an emulator running Android 9 or later, or omit `--installed-app`. |
+| The Android app is installed as split APKs | `INSTALLED_APP_UNSUPPORTED` | Install the universal APK. |
 | `--fresh-install` | `INSTALLED_APP_UNSUPPORTED` | Omit `--fresh-install` to keep the installed app, or omit `--installed-app`. |
 | `--record` | `INSTALLED_APP_UNSUPPORTED` | Omit `--record`. |
 | A missing `devClientScheme`, `package.json` or `pnpm-lock.yaml` | Standard configuration or checkout refusal | Supply the required configuration and checkout files. |
 | A plan line needs model interpretation or does not match the grammar | `PLAN_UNPARSEABLE`, with an entry per invalid line before device access | Quote each target and `✓` literal, use supported plan syntax, or omit `--installed-app`. |
 | A dead run holds the lease for a simulator it created | `DEVICE_BUSY` | Use a simulator QaReN did not create, or clean up the earlier run if its simulator can be deleted. |
 | The app is missing | `INSTALLED_APP_MISSING` | Install the build to test or omit `--installed-app`. |
-| The bundle has no `main.jsbundle` | `INSTALLED_APP_NOT_STANDALONE` | Install a release build with `main.jsbundle` or omit `--installed-app` to test a development build with Metro. |
+| The bundle has no `main.jsbundle` (iOS), or the APK has no `assets/index.android.bundle` (Android) | `INSTALLED_APP_NOT_STANDALONE` | Install a release build or omit `--installed-app` to test a development build with Metro. |
+| The Android APK, its version or its listing cannot be read | `APP_PRESENCE_UNKNOWN` | Check that the emulator answers `adb` and the app is still installed, then rerun. |
 | The selected app is one of QaReN's own runner apps | `CORE_REFUSED` | Choose another app. |
-| The launched app exited or its process identity cannot be proven | `CORE_REFUSED` with `INSTALLED_APP_PROCESS_UNPROVEN` | Start the app by hand on the simulator and check that it stays open, then rerun. |
+| The launched app exited or its process identity cannot be proven | `CORE_REFUSED` with `INSTALLED_APP_PROCESS_UNPROVEN` | Start the app by hand on the device and check that it stays open, then rerun. |
+| The Android app shows no process within 10 seconds of its launcher start | `CORE_REFUSED` | Start the app by hand on the emulator and check that it stays open, then rerun. |
 | The runner cannot bind or read the app | `CORE_REFUSED` with `INSTALLED_APP_BIND_FAILED` or `INSTALLED_APP_READ_FAILED` | Rerun once. If it repeats, report the code and run ID. |
 | QaReN's own iOS runner does not finish starting within the start deadline | `CORE_REFUSED` with `RN_FAST_RUNNER_START_TIMEOUT` | Follow `next_action`; see [iOS admission and cleanup](#ios-admission-and-cleanup). |
 | Startup exhausts the attach budget (120 seconds by default) or the remaining walk budget | `CORE_REFUSED` with `INSTALLED_APP_OPEN_TIMEOUT` | Rerun once. A first start may build or download the runner. If it repeats, report the code and run ID. |
+| An Android plan holds `Hide the keyboard` | `PLAN_UNPARSEABLE`, with an entry for that line before device access | Tap a control in the app that closes the keyboard, or omit `--installed-app`. |
 | A quoted target is visible only to React | `PLAN_STEP_FAILED` | Give the control a `testID` or exact visible label. |
 | An unplanned app screen or login wall covers the target | `PLAN_STEP_FAILED` | Add the missing steps to the plan. |
-| A tap target matches a wrapper and its inner control | `TARGET_AMBIGUOUS` | Quote the inner control's own identifier. |
+| A tap target matches a labelled container of unproven role and a control inside it | `TARGET_AMBIGUOUS` | Quote the inner control's own identifier. |
 | A fill target does not appear as an input in the native tree | Fill refusal | Use an input exposed in the native tree, or omit `--installed-app`. |
-| The installed app's JavaScript changes during the walk | `CANDIDATE_DRIFTED` | Rerun against an unchanged build. |
+| The installed app's JavaScript (iOS) or base APK (Android) changes during the walk | `CANDIDATE_DRIFTED` | Rerun against an unchanged build. |
+| A physical iPhone UDID without `--installed-app`, or with `--fresh-install`, `--record`, `--boot-device`, `--restart-device` or `--shutdown-device-on-exit` | `INSTALLED_APP_UNSUPPORTED` before any device command | Add `--installed-app`, or omit the named flag. |
+| `--team` without `check` and a physical iPhone UDID | Usage error (exit 2) | Pass `--team` only with `check --device <physical iPhone UDID>`. |
+| No team, or a team ID that is not 10 uppercase letters or digits | `IOS_RUNNER_SIGNING_FAILED` | Pass `--team` or set `ios.device.team`. |
+| The iPhone is not listed by `xcrun devicectl list devices` | `IOS_DEVICE_NOT_FOUND` | Check the UDID, connect and unlock the iPhone. |
+| The device list, lock state, installed apps or running processes cannot be read | `IOS_DEVICE_STATE_UNKNOWN` | Keep the iPhone connected and unlocked, check `xcrun devicectl list devices`, then rerun. |
+| The device is not an iPhone | `INSTALLED_APP_UNSUPPORTED` | Use a physical iPhone or a simulator. |
+| The iPhone is not paired with this Mac | `IOS_DEVICE_UNPAIRED` | Connect it with a cable, unlock it and tap Trust. |
+| The iPhone has no connection, is reached over the network instead of a cable, or its cable connection stays closed or connecting for 10 seconds (QaReN opens an idle cable connection once with a read-only lock-state request) | `IOS_DEVICE_UNAVAILABLE` | Connect it with a data cable and unlock it. |
+| Developer Mode is off | `IOS_DEVELOPER_MODE_OFF` | Turn on Developer Mode on the iPhone. |
+| The iPhone needs its passcode | `IOS_DEVICE_LOCKED` | Unlock the iPhone and keep it unlocked during the run. |
+| Another UI test runner, WebDriverAgent or an `xcodebuild` test on this Mac is driving the iPhone, or another QaReN run holds its lease | `DEVICE_BUSY` | Stop the other driver or wait for the other run. QaReN never stops it or reclaims the lease. |
+| The app's process cannot be found running from the installed app | `IOS_APP_PROCESS_UNPROVEN` | Open the app on the iPhone by hand, check that it stays open, then rerun. |
+| Xcode cannot sign QaReN's runner for the team | `IOS_RUNNER_SIGNING_FAILED`, before the app is launched | Follow `next_action`: it names the missing account, the unregistered iPhone or the profile problem. |
+| QaReN's runner build for the iPhone does not finish within `deadlines.build_seconds`, or fails for a reason other than signing | `BUILD_FAILED`, before the app is launched | Raise `deadlines.build_seconds`, or check that Xcode can build for iOS devices, then rerun. |
+| The plan taps, types, scrolls or goes back on a physical iPhone | `INSTALLED_APP_UNSUPPORTED` before any device work | Keep only quoted checks and waits in the plan. |
+| A system prompt is in front of the app on the iPhone | `IOS_OWNER_PROMPT_PRESENT` | Answer the prompt on the iPhone yourself, then rerun. |
+| The app on the iPhone is replaced, updated or removed during the run | `CANDIDATE_DRIFTED` | Rerun against an unchanged install. |
+| The app on the iPhone cannot be read after the walk | `CANDIDATE_UNAVAILABLE` | Keep the iPhone connected and unlocked, then rerun. |
 
 The report identifies the installed version and build when that information
 is available. It identifies that build as tested only when the final check
-proves its JavaScript is unchanged.
+proves it unchanged: the sha256 of `main.jsbundle` on iOS, recorded as
+`installed_app_js_sha256`, or of the base APK on Android, recorded as
+`installed_app_apk_sha256`.
 
 Installed-app mode always uses strict media rules and records
 `video_policy_source: installed-app mode`. A `non-strict` declaration produces
@@ -894,12 +1297,58 @@ run text. Without protected inputs, screenshots stop when a secure field or
 input value is observed. App-displayed text, such as a name or balance, can
 still appear in local report text and earlier screenshots. Protected values
 travel locally over the private input channel and in the runner's typing and
-verification commands. The simulator's system log can contain typed and displayed
-field text. For runs with inputs, see `platform_log` for clearing guidance.
+verification commands. The simulator's or emulator's system log can contain typed
+and displayed field text. For runs with inputs, see `platform_log` for clearing guidance.
 When QaReN taps a system dialog button, its label is written to the run log.
 
 This mode skips Metro, the app build, and all pnpm commands. The checkout can
 omit `node_modules`.
+
+#### On a physical iPhone
+
+```sh
+qaren check --installed-app --device <iPhone UDID> --team <TEAMID> --plan-file <plan.md>
+```
+
+The iPhone must be paired with this Mac, connected by cable, unlocked, and
+have Developer Mode on; `qaren doctor --device <iPhone UDID>` reads those
+without changing the phone. `--team` (or `ios.device.team` in
+`.qaren/config.yaml`) names the Apple development team that signs QaReN's
+runner, and Xcode must be signed in to an account in that team. Automatic
+provisioning may create or update App IDs, provisioning profiles and a
+development certificate in that team. QaReN never registers devices, and it
+never installs, replaces or terminates the app under test: it uses the app's
+running process, or launches it once.
+
+Before it changes anything, QaReN reads the iPhone's state and the installed
+app's version, build and install location. It then builds and signs its runner
+for the team, before it launches the app, within `deadlines.build_seconds`
+rather than the session's start deadline. The signed build is kept per team and
+reused while the Xcode version, the team, the runner's version and IDs are
+unchanged and its provisioning profiles have not expired; otherwise it is
+rebuilt. One runner build runs at a time on this Mac: a run that finds another
+build under way waits for it within the same deadline, then reuses its result
+when it matches. Immediately before the runner goes onto the phone, QaReN checks again
+that no other driver is using it and reads whether its own runner is already
+installed. At the end it removes only the runner apps it installed
+and reads back that they are gone; a runner that was on the phone before the
+run stays. If removal cannot be proven, the device lease stays and
+`qaren cleanup <run-id>` retries once the iPhone is connected and unlocked.
+The result describes the tested build only when the app's install identity is
+unchanged after the walk.
+
+The receipt and report name the phone by model and iOS version only. They
+leave out its UDID, name and network address, and the app's install location.
+They give the app's version and build, and `app.developer_install` as the
+phone reports it: `true` for a development, ad hoc or TestFlight install,
+`false` for an App Store install. It does not tell a TestFlight build from an
+ad hoc one, so read the build number to know which build was tested.
+No screenshots or recordings are taken on a physical iPhone.
+
+On a physical iPhone QaReN only reads the screen: a plan may hold quoted `✓`
+checks and waits, and a line that taps, types, scrolls or goes back is refused
+before any device work. QaReN never answers a system prompt on the phone; a
+prompt in front of the app ends the run with `IOS_OWNER_PROMPT_PRESENT`.
 
 A default iOS `check` or `pr` still replaces the installed app with QaReN's
 development build. After simulator admission and boot, before any
@@ -911,14 +1360,148 @@ text under `non_development_app_installed`, whether or not the run then
 succeeds. A missing file, a directory of that name, or a failed or timed-out
 lookup gives no notice. `--installed-app` and `qaren prepare` skip the lookup.
 
+### Continue a check on the kept app
+
+```sh
+qaren check --plan-file <first.md>
+qaren check --continue-from <run-id> --plan-file <second.md>
+```
+
+A plain `qaren check` relaunches the app, which ends any state held only in
+memory. Use `--continue-from <run-id>` when a journey spans two plans on one
+app session, for example two users signing in one after the other. The second
+check walks on the app process the first check left running. It starts on that
+app's current screen, and the app keeps running the JavaScript it loaded in the
+first check.
+
+Every iOS `qaren check` records the app process it walked on in its `run.json`
+before teardown. That record holds the simulator, app id, Metro port, app
+folder and source commit, the process id with its start time, and the names of
+any runtime inputs. It never holds input values. A cancelled check records
+nothing, even when the cancellation arrives after its report, and no check
+continues from it.
+
+Before it changes anything on the simulator, a continued check proves the
+recorded process is still the one running. If the proof fails, the check refuses
+with `CONTINUATION_UNPROVEN` (exit 4), and `failure.detail` names the reason:
+
+| Reason | What differs |
+| --- | --- |
+| `no_app_record` | The source run is missing, unreadable, or recorded no app process. |
+| `source_not_finished` | The source run is still running. |
+| `app_identity_unknown` | QaReN could not read the process start time, then or now. |
+| `other_device`, `other_app`, `other_metro_port`, `other_app_root` | This check targets something else than the source run. |
+| `source_changed` | The commit, lockfile or working tree differs from the source run. |
+| `app_not_running` | The app is not running. |
+| `app_process_changed` | Another process runs the app, for example after a crash or relaunch. |
+| `build_changed` | The installed app differs from this check's build, or a native build is needed. |
+
+When the proof holds, QaReN skips the install, keeps the dev-menu settings, and
+starts Metro on the recorded port. It brings the running app to the front
+without relaunching it. The session opens without bringing the test runner to
+the front, so the app is never sent to the background. QaReN rebuilds its own
+in-app helpers and clears the network data it captured in the first check. If
+the app's inspector does not reach the new Metro, admission refuses with its
+usual code and does not relaunch the app. A kept app that exits or runs as a
+different process before the walk starts, whether at the foreground, while
+QaReN waits for it to be ready or at the first screen, refuses with
+`CONTINUATION_UNPROVEN` (`app_process_changed`) and records the continuation as
+lost. A process
+change later in the walk ends the continuation as lost at the first line where
+the app left the kept process, whatever the verdict. The walk refuses with
+`APP_PROCESS_CHANGED`, a field or press step reports the change as an ordinary
+failure, or another refusal ends the walk first.
+
+`--relaunch-if-unproven` covers only the proof before launch. With it, a failed
+proof launches the app as a plain check would, and the walk's verdict stands.
+It never covers a process change found after QaReN chose to continue.
+
+Values the first check typed can still be on screen. Export every runtime input
+the source run declared, as `QAREN_INPUT_<NAME>` with the same value, even when
+the second plan does not use it. A missing name refuses with
+`CONTINUATION_INPUTS_MISSING` (exit 4) before any device work, with or without
+`--relaunch-if-unproven`. `run.json` keeps no value: it keeps a keyed
+HMAC-SHA256 digest of each one, under a random key that QaReN creates once as
+`runs/.continuation-input-key` in the QaReN home (mode `0600`). A value that
+does not match its digest, a source run with no digest, or a missing or damaged
+key refuses with `CONTINUATION_INPUTS_CHANGED` (exit 4) before any device
+work, also with `--relaunch-if-unproven`. The second check masks those values
+as declared inputs and withholds media as the source run's input tier
+requires. An input the source run held as `secret`, declared so or promoted
+when it filled a secure or private field, stays `secret` in the second check,
+even when the second plan declares the same name `test-pii`. A source run that
+ended without the walk's own PASS or FAIL result, such as a refusal or a walk
+deadline, counts its inputs as `secret`, since it cannot show none was promoted.
+
+The second check cannot mask other private text the source run learned, such as
+a typed literal, a secure field's value or a value an editable field showed,
+because it never saw those values. Runtime input values, the bullets iOS
+reports for a secure field, and text a field reads equal to its own placeholder
+while the field is shown to be empty do not count; the first check still masks
+them. iOS reads an empty field's placeholder as its value, or as a secure
+field's label, exactly as it reads typed text equal to the placeholder, so the
+field counts as empty only when the field's own React `TextInput` holds its
+controlled value as empty and the visible native input host it renders, bound to the
+native field by the same unique `testID`, holds no text (the capture sends that
+fact, never either value), or a secure field's own value shows nothing or the
+placeholder. Any other value on the field's React components,
+and native text other than nothing or the placeholder, such as a secure
+field's bullets, means the field is not shown to be empty.
+A secure field's label likewise counts as a possible value, since iOS reads an
+unlabelled one's placeholder there, unless the label is the field's own name: the
+field's React `TextInput` and the visible native input host it renders, bound by
+the same unique `testID`, both carry that `accessibilityLabel` while holding a
+controlled value and text other than it, and no other layer of the field names
+it otherwise or holds a value equal to it (the capture sends that fact, never
+the value or the text). The native field must itself be shown: one that is off
+screen, not visible to the user, without a finite frame of nonzero width and
+height, or placed by a frame its container contradicts keeps its label a
+possible value. The first check still masks that label.
+When the source run learned any, ended without the walk's own PASS or FAIL
+result, or left no readable app record for `--relaunch-if-unproven` to read,
+`run.json` records `app_process.private_history` with no values, and the second
+check (continued or relaunched) sends no screen to Jev, withholds screenshots and
+screen text with the cause `continued-private`, even when it also holds runtime
+inputs, masks every control identifier in `failure.screen`, target-miss
+candidates and the candidate lists of failure reasons, lets only the quoted words of the plan's lines leave as a selector in
+step rows, the ledger and saved blocks (a replayed step keeps the selector its
+saved block already holds, lines walked again after a replay miss store only
+plan words, and failure reasons mask the identities a replay or saved login
+block acts on, in quotes at any length), names an app alert's or a decline
+control's button by its role in `failure.suggestion` instead of quoting its
+label, records no video with or without `--record`
+(`videoReason` `private-history-withheld`, also when the walk is interrupted),
+and passes the flag on to a check continuing from it. Literal steps (Tap, Type, Wait for and quoted-text checks) still run; a step
+that needs a judgment refuses with `CORE_REFUSED` naming `JEV_WITHHELD`.
+
+The receipt and `run.json` carry `continuation`, which `qaren status` shows:
+`from_run`, `state` (`continued`, `lost` or `relaunched`), and, when one
+applies, `reason` and `lost_at_line`. `lost` means the kept process was gone or
+replaced after QaReN chose it; `lost_at_line` names the walk line, and is absent
+when the change was found before the walk ran on it. A change found during the
+walk at a line nothing recorded sets `lost_in_walk` instead. A continued check prints
+one line saying whether it kept the app.
+
+| Case | Result |
+| --- | --- |
+| `--continue-from` on a verb other than `check`, or with `--platform android`, `--fresh-install`, `--restart-device` or `--installed-app` | Usage error (exit 2) |
+| `--relaunch-if-unproven` without `--continue-from` | Usage error (exit 2) |
+| `--device` names another simulator than the source run's | `CONTINUATION_UNPROVEN` (`other_device`) |
+| No `--device` | The source run's simulator |
+
 ### Record a check
 
 `qaren check` records no video by default. Once a check reaches the walk, its
 receipt and stderr summary say
 `video: not recorded; pass --record to qaren check to record this walk`
 (`video: not recorded: installed-app mode makes no recording` with
-`--installed-app`, which refuses `--record`); a check refused earlier
-(preflight, build) carries no video line.
+`--installed-app`, which refuses `--record`). A check continuing from a run that
+typed or saw private text says
+`video: unavailable(inherited private history withholds recording)` instead,
+with or without `--record`, and its receipt adds `videoReason`
+`private-history-withheld` and `video_next_step` (record the journey in one
+check, without `--continue-from`). A check refused earlier (preflight, build)
+carries no video line.
 `qaren check --record` records the walk through the same recorder, start rules,
 encode and trimmed copy as `qaren pr`, including the runtime-input rule and the
 Android API 34 requirement. `--record` on `qaren pr` changes nothing, because `pr`
@@ -940,6 +1523,11 @@ The receipt's `outcomes` gains these keys:
 - `video`: the final status, `available`, `too-large` or `unavailable(<reason>)`.
   A check that ends after the recorder started, before the video was finalized,
   carries `unavailable(recording started; the run ended before it was finalized; the raw capture is kept in media/)`.
+  On iOS the recorder counts as started once it prints its start line, which the
+  log drain notes even when the run's runtime inputs withhold `logs/recorder.log`.
+  A recorder that exits first, or stays silent for 10 s, is stopped and started
+  once more; when that fails too, the status names the cause, for example
+  `unavailable(recording did not start after 2 attempts: the recorder exited before it reported recording (stop: removed))`.
 - `video_file`: `media/video-published.mp4`, only when the status is `available`
   and that file exists.
 - `video_policy_verdict`: present only with `video_file`. It is the effective
@@ -976,10 +1564,14 @@ wait. Other hosts have empty samples. Missing or malformed statistics do not
 change the run's verdict. Cancellation can leave the end sample unavailable.
 
 The local `report.md` includes one line with both samples, including free and
-available memory and swap in GiB; unreadable values say `unavailable`. A refusal also
-includes the end host state when load reaches the logical CPU count or memory
+available memory and swap in GiB; unreadable values say `unavailable`. For a
+walked run, host load appears in the receipt's `host` samples and that report
+line, not in the refusal detail. A refusal without a walk ledger includes the
+end host state in its detail when load reaches the logical CPU count or memory
 is constrained, except `HOST_UNDER_PRESSURE`, which already names its admission
-reading. These end samples are observations, not a diagnosis of the refusal's cause.
+reading, and an Android device that ran out of its own memory (`subreason:
+device-low-memory`), which the host's load does not explain. These end samples
+are observations, not a diagnosis of the refusal's cause.
 Refusals before a run directory exists carry the samples in the receipt only.
 `qaren publish` does not include these samples in PR comments or descriptions.
 Sampling starts no device or service and introduces no cleanup resource.
@@ -1011,7 +1603,10 @@ facts in its receipt; dependency-cache cleanup does not inspect helpers.
 Before a native build claims its build lock, `check`, `pr` and `prepare` take
 an admission sample. A run that reuses its build takes no admission sample.
 Memory is constrained when
-pressure is `warning` or `critical`, or less than 4 GiB is available; load
+pressure is `warning` or `critical`, or less than 4 GiB is available. On
+macOS, when the kernel reports `normal` pressure, the build waits only while
+a readable sample shows 2 GiB or less available, and goes on when available
+memory is unreadable; Linux keeps the 4 GiB rule even at `normal`. Load
 alone never makes a run wait or refuse. A constrained host waits in the
 `host_wait` stage (code `memory_low` or `memory_critical`), polling every
 5 s with one 10-minute allowance per build admission, including probe time.
@@ -1052,14 +1647,59 @@ starts and the outcome when it ends.
 
 ### Android runner provisioning
 
-The Android runner uses the runtime's shipped source; no published runner APK
-is downloaded or installed. Before starting instrumentation, provisioning asks
-Gradle to refresh the main and test APKs from the shipped source, then compares
-their SHA-256 hashes with both installed packages. It reuses only a matching
-pair; a mismatch or unreadable installed identity reinstalls both expected APKs.
-Package versions and the launch-supplied runner version do not prove freshness.
-Provisioning requires the Android SDK and a JDK on PATH; unchanged source uses
-Gradle's incremental build.
+An installed release runtime carries the runner's two APKs in
+`runtime/android-runner-apks/`, and its `runner-manifest.json` records their
+SHA-256 hashes and byte lengths (`androidRunnerMode: embedded`). Before starting
+instrumentation, provisioning checks that both files are regular files of the
+recorded length and hash, and checks again after reading them. A missing,
+linked, resized or changed APK, or a manifest that does not name exactly the two
+APKs for this runtime's version, refuses `DEVICE_UNAVAILABLE` with `subreason:
+runner-artifact-unavailable` before anything is installed. That runtime never
+falls back to building the runner; reinstall the release, or extract the
+verified tarball again into a new directory. Do not edit the APKs or their
+recorded hashes.
+
+A source build (`<version>-dev.<commit>`, packed with `--local-android-runner`)
+and a source checkout build the runner from the shipped source instead: Gradle
+refreshes the main and test APKs, which needs the Android SDK and a JDK on PATH;
+unchanged source uses Gradle's incremental build. A release version cannot be
+packed that way.
+
+Either way, provisioning then compares the APKs' SHA-256 hashes with both
+installed packages. It reuses only a matching pair; a mismatch or unreadable
+installed identity reinstalls both expected APKs. Package versions and the
+launch-supplied runner version do not prove freshness.
+
+`am instrument` exits 0 even when Android's low-memory killer ends the runner, so
+when the runner's instrumentation exits before it answers, QaReN reads the
+runner's newest process exit record (`dumpsys activity exit-info`, Android 11
+and later) with the device's clock and memory, in one shell read repeated up to
+four times while the record is not yet written. A record from this start with
+reason `LOW_MEMORY` refuses `DEVICE_UNAVAILABLE` with `subreason:
+device-low-memory`; the detail names the device's total and available memory,
+and the next action says to give the emulator more memory (`-memory 8192`, or
+`hw.ramSize` in the AVD's `config.ini` and a cold boot), since more host memory
+does not help. Any other reason, an older record, an unreadable clock or an
+older Android keeps the `RN_ANDROID_RUNNER_DOWN` refusal. The read takes no
+logs and no app data. Owners:
+[`android-runner-exit`](../qaren-core/src/domain/android-runner-exit.ts) and
+`startAndroidRunner` in
+[the Android runner client](../qaren-core/src/runners/qaren-android-runner-client.ts).
+
+A phone keeps the stopped runner pair after a passing run (see
+[Android cleanup](#check-a-plan)), so the next run on that phone with the same
+runtime reuses it without installing. To remove the pair, run
+`qaren cleanup --remove-runner --device <serial> [--json]`. It borrows the phone
+like a check, takes the same device lease and `usb-<serial>` claim before it
+touches anything, stops only `dev.lykhoyda.qaren.androidrunner` and
+`dev.lykhoyda.qaren.androidrunner.test` with read-back, uninstalls exactly those two
+and proves them absent, then releases the claim and the lease. It refuses an
+emulator serial, a held lease (`DEVICE_BUSY`) or a claim held elsewhere
+(`DEVICE_CLAIM_CONTENDED`) without stopping or uninstalling anything. It never
+touches the app under test, device settings or the adb server, apart from
+starting one when none runs, as a check does. Its receipt names a
+`remove-runner-<time>` run id; when a leg stays unproven, it keeps the claim and
+the lease and `qaren cleanup <run-id>` finishes the removal.
 
 The runner apps are `dev.lykhoyda.qaren.androidrunner` (QaReN Android Runner)
 and `dev.lykhoyda.qaren.androidrunner.test` (QaReN Android Runner Tests).
@@ -1121,9 +1761,9 @@ must succeed before app reset.
 
 On a device with Google Play, Android hands every `adb install` to Google Play
 Protect's verifier and `adb install` waits for its answer. When Play Protect
-asks to send an app for a security check while QaReN installs its runner (a
-phone keeps no QaReN app behind, so this install happens on every phone run),
-QaReN answers the prompt itself. It reads only the focused window over adb;
+asks to send an app for a security check while QaReN installs its runner (on a
+phone this happens on the first run, and again after a run that did not keep the
+runner pair), QaReN answers the prompt itself by default. It reads only the focused window over adb;
 when that window is the Play Store's `PlayProtectDialogsActivity`, it reads the
 prompt's controls with `uiautomator dump` and presses "Don't send" once, only
 when exactly one control carries that label and a send control sits beside it.
@@ -1133,25 +1773,38 @@ label only if it is still the one such label and in the same place. QaReN then
 waits up to 3 seconds for the prompt to go. It never presses a send control or
 any other control, changes no Play Protect setting, takes no screenshot and
 keeps none of the prompt's text; the dump file is removed from the device at
-once. It never presses one prompt window twice, answers at most four prompts
-per device in a run, and writes
+once. It shares the [run's prompt allowance](#android-play-protect-recovery)
+and writes
 `play-protect: pressed prompt=<n> at=<x>,<y> during=<look|install>` and
 `play-protect: declined prompt=<n>` to `core.log`. A prompt it cannot answer
 (labels in another language, another kind of Play Protect prompt, a device it
 cannot read, a press the device rejects, a prompt that stays, or a fifth
 prompt) while it holds the runner install stops that install at once and refuses
 `DEVICE_UNAVAILABLE` with `subreason: play-protect-prompt` and the reason in the
-detail, instead of running out the attach deadline as `CDP_NOT_CONNECTED`. One
-that holds no install is left in front and logged as `play-protect: left
-prompt`, and the run continues as before. Only the English labels are
-recognised.
+detail, instead of running out the attach deadline as `CDP_NOT_CONNECTED`. The
+install guard leaves a prompt that holds no install in front and logs
+`play-protect: left prompt`. Only the English labels are recognised.
+
+With [auto-decline disabled](#android-play-protect-recovery), QaReN does not
+read or press the prompt's controls. A runner install waits for the operator
+within its existing deadline. If the prompt still holds the failed install,
+QaReN reports `DEVICE_UNAVAILABLE` with `subreason: play-protect-prompt`.
 
 Plans contain a `## QA` section, named `###` blocks, numbered actions and
 `✓` checks. See the executable
 [literal](../qaren-core/test/fixtures/plans/literal.md) and
 [phrase](../qaren-core/test/fixtures/plans/phrases.md) fixtures and the
-[parser](../qaren-core/src/qa/plan.ts) for accepted grammar. Quoted press and fill
-targets resolve observed labels or test IDs locally. A Fill also accepts an input's
+[parser](../qaren-core/src/qa/plan.ts) for accepted grammar.
+
+Check recognizes `Keyboard Enter` and `Keyboard Done` as standalone numbered
+steps, ignoring case. A plan containing either step refuses at preflight, before
+Check selects, boots, builds or installs anything on a device, with `CORE_REFUSED`
+carrying `KEYBOARD_ENTER_UNAVAILABLE` on Android or
+`KEYBOARD_PLATFORM_UNSUPPORTED` on iOS. No earlier step of the plan runs. Use a
+Tap on the app's own submit control in the plan. Any other numbered step that
+starts with the word `Keyboard` refuses `PLAN_UNPARSEABLE` at that line.
+
+Quoted press and fill targets resolve observed labels or test IDs locally. A Fill also accepts an input's
 React placeholder. For an unnamed positional input on iOS, dispatch uses one additional
 bounded React confirmation read to re-confirm that placeholder against the live tree
 and the sole native input of a complete snapshot. Its positional ref, native type
@@ -1170,13 +1823,19 @@ suggests targeting the field by test id. Quoted targets count distinct identitie
 before kind, disabled, hittability or offscreen eligibility checks, subject to the
 identity and reach proofs below. Two or more remaining matches refuse with
 `TARGET_AMBIGUOUS`, without a Jev tie-break, even if the target adds positional words
-such as `Tap "Save" at the bottom`. For a press, wrapper collapse runs first; a
+such as `Tap "Save" at the bottom`. For a press, nested-match collapse runs first; a
 press or fill then narrows the count only on proof of what a user can reach.
-A press counts a same-label wrapper as the control it wraps when native ancestry,
-a React host anchored by the wrapper's own unique testID
-with no press handler, no other content and strict frame containment all hold; an
-inner control that is offscreen, disabled or not hittable never collapses, and the
-wrapper is never chosen. When a quoted press or fill still has multiple matches,
+A press counts an outer match as the innermost same-label match inside it when
+the matches inside it form one chain by native ancestry, the innermost is a
+pressable control, hittable, enabled and on screen in the same window, strictly
+inside the outer's frame, and the outer is either a control itself (a button,
+switch or link, with or without a press handler of its own and whatever else it
+holds, such as a full-screen backdrop around a sheet's close button) or a wrapper
+whose React host, anchored by its own unique testID, has no press handler and
+holds nothing but that chain. A tap on the innermost control lands inside every
+match of the chain. A labelled container of unproven role, two same-label
+branches inside one outer, and an inner control that is offscreen, disabled or
+not hittable never collapse, and the outer match is never chosen. When a quoted press or fill still has multiple matches,
 a match whose whole frame is off screen, outside its list's
 clip or under the keyboard is set aside unless it is nested with another match; a
 later window or an inferred overlay sets nothing aside. On iOS, when every remaining
@@ -1551,14 +2210,19 @@ when the target's selection cannot be verified.
 Its ordered
 recovery ladder skips held press as unsafe and app/Metro/runner restart, device
 restart, native rebuild, and cleanup/fresh prepare as unable to verify the
-selection contract. A capture fault instead makes those later recovery options
+selection contract. If a capture fault follows a proven send on the refused
+plan line, QaReN keeps the press evidence but offers no recovery ladder. Both
+`next_action` and `failure.next_action` say to review the evidence without
+repeating the action, address any owed cleanup and stop if the effect is unclear.
+Without that send evidence, a capture fault makes the later recovery options
 available, restricted to owned resources and explicit approval for state loss,
 with `reprepare_after_capture_recovery` as the next action. The walker has exited,
 so no receipt offers another read within that walk's observation window.
 No recovery action runs automatically. Deadline or cancellation returns
-`rerun_when_ready`. If teardown retains resources, the receipt's top-level
-`qaren cleanup <run> --json` action takes precedence: it releases owned resources
-without performing the ladder's cleanup-and-fresh-prepare rung.
+`rerun_when_ready`. If teardown retains resources, follow the receipt’s cleanup
+instructions. For a sent line with a lost read, review the evidence first.
+`qaren cleanup <run> --json` releases owned resources without performing the
+ladder's cleanup-and-fresh-prepare rung.
 Controls outside this heuristic keep the existing press contract;
 unselected controls outside it remain a verification gap.
 
@@ -1580,11 +2244,13 @@ single native application root's dimensions in points; a derived scale must
 agree on both axes. Before comparing pixels, QaReN re-finds the same target in
 the post-tap tree and requires its frame and scale to match the original baseline.
 One screenshot immediately before the first dispatch adds about 200 ms per
-eligible press; that baseline is retained across the retry. The screenshot
+eligible press. Ordinary retries retain that baseline. The screenshot
 follows the read that found the target. After it QaReN reads the tree once,
 requires the target at the same frame and scale, and sends the press on that
-read. When that read shows the target moved, no press is sent on it; when it
-shows private content that withholds screenshots, the baseline is discarded.
+read. When that read shows the target moved, no press is sent on it. On Android
+this can trigger [Play Protect recovery](#android-play-protect-recovery).
+When the read shows private content that withholds screenshots, the baseline
+is discarded.
 Either way the screenshot was already taken. Only an otherwise
 unproven press with an unchanged screen comparison that has not passed as already
 selected takes two after-shots, 200 ms apart. After both shots, QaReN reads the
@@ -1608,19 +2274,33 @@ follows the bounded observation window under
 control not reported selected unchanged still fails, naming whether the target
 was reported selected before and after.
 
-After a Fill refused with `TARGET_MOVED_BEFORE_DISPATCH`, before its one retry the walker
-re-captures until the same target (resolved
-through the same exact-identity rules as the step) holds one native frame
-across two captures, within the
-existing settle readbacks, and the retry dispatches only that target at its
-settled frame; a target that never settles, stops resolving, or is replaced by
-another resolution is not dispatched again and fails with its observed frames.
+On iOS, a Fill whose first attempt typed nothing because its bound input was lost
+fails at once with `TARGET_MOVED_BEFORE_DISPATCH` and is not sent again: not on a
+retry, not through a scroll, occlusion clearance or keyboard fallback, and not after
+interruption recovery. Lost means the runner refused the field as moved, or
+refused the bound field at its input edge with nothing typed because no single
+input matched its descriptor any more (`NO_TEXT_INPUT_TARGET`, `KEYBOARD_TARGET_STALE`,
+`STALE_REF`), or, before anything was sent, the bind snapshot no longer held the
+input the step bound (by name, or an unnamed input whose complete placeholder
+pairing no longer matched), or the bound input could not be rebound in the current
+snapshot. A no-mutation Fill result that carries the moved code is refused the
+same way even when its class is missing. A focus, text synthesis, alert or
+timeout refusal, a failed bind snapshot, an incomplete or unreadable placeholder
+pairing, a non-input element or a test ID mismatch is not a lost binding and keeps
+its own handling. This covers a field a keyboard-aware scroll view moves while the
+keyboard opens or focus changes. The failure keeps the runner's value-free geometry
+or refusal code, says nothing was typed with the keyboard state QaReN observed
+(`keyboard shown` or `keyboard hidden`), takes no screenshot, and its next step
+suggests letting the form settle, for example with a Wait step for the field, before
+the Fill. A concealing screen withholds the target's identity. A Fill that may have
+typed is never sent again either; it fails as before.
 A Tap refused that way is not sent again; it enters the bounded observation
 window under [occluded taps and focus](#occluded-taps-and-focus).
-When the runner instead refuses a sent tap or type because its retained target
-is gone or stale (`NO_TEXT_INPUT_TARGET`, `KEYBOARD_TARGET_STALE`, or an Android
-`exact-target-*` reason) and attests mutation `none`, the step fails as
-`TARGET_MOVED_BEFORE_DISPATCH` without retry or fallback. Apart from the
+When the runner instead refuses a sent Tap, or an Android type, because its
+retained target is gone or stale (`NO_TEXT_INPUT_TARGET`, `KEYBOARD_TARGET_STALE`,
+or an Android `exact-target-*` reason) and attests mutation `none`, the step
+fails as `TARGET_MOVED_BEFORE_DISPATCH` without retry or fallback; an iOS Fill
+refused that way fails the same way, as above. Apart from the
 [quoted iOS Tap keyboard-refusal handoff](#occluded-taps-and-focus), any other
 refusal after a send stays `ACTION_OUTCOME_UNCERTAIN`.
 Resolution, frame comparison and hit testing share one 300 ms deadline.
@@ -1742,6 +2422,46 @@ content, write `Scroll down until "<text>"`: it still fails when the target
 never appears, with cause `scroll_target_absent`. These causes are diagnostic
 metadata and preserve existing guidance and repeat behavior.
 
+To reach content in a list that scrolls sideways, such as a row of chips or a
+carousel, write `Scroll right until "<target>"` or `Swipe left until "<target>"`.
+`Scroll` names the side the content comes from, as `Scroll down` does; `Swipe`
+names the finger's direction, so `Swipe left` is the same step as `Scroll right`
+and `Swipe right` the same as `Scroll left`. A sideways step needs its until
+target: a bare `Scroll right` or `Swipe left` is refused when the plan is read.
+QaReN drags only the list that holds the target: the nearest scroll container
+whose own content runs past its left or right edge and not past its top or
+bottom, or on Android a `HorizontalScrollView` or `ViewPager`. While the target
+is not in the native tree, it drags the only such list on screen; an ID known
+only to React has no position and names no list. Each drag runs along
+the widest part of that list's visible area that is large enough to take a drag
+and clear of front overlays, lists nested inside it that scroll sideways, the
+keyboard, and 24 points from each side edge of the screen, so it does not start
+the system Back gesture or move the page behind the list. On iOS, an empty view that holds the whole list,
+such as a screen container the capture lists beside the list rather than around
+it, is not a front overlay once a live hit read finds an element of the list
+touchable, and a placed target such a view seems to cover passes when its own
+live hit read finds it touchable. When the target is in the native tree but outside the
+list's visible part, the drag is sized to bring its centre to the list's middle.
+A target with one exact match passes only once its centre lies inside the
+visible part of the list the step drags, so a following `Tap "<target>"` acts
+on a current observation; one already in view outside every sideways list passes
+without a drag, but one that appears there after a drag does not. A target with no exact match, such as a phrase the model
+resolves, or a label with several matches in that list, passes once the
+visibility check finds it in view, unless its exact matches lie in another list
+or in more than one. After six drags the step fails (exit 1) with a reason that
+starts `TARGET_NOT_FOUND:`, cause `scroll_target_absent`, and says on how many
+drags the list's own content moved, or that the list did not move. It fails the
+same way, after the drags already sent, when no sideways list is on screen, when
+the target could be in more than one, when the target is in the native tree but
+in no sideways list, when a later capture finds it in a different list, or when
+the list is covered or too narrow for a drag. On Android the native capture
+holds only what is on screen, so an off-screen target is not in the native tree,
+even when React knows its ID: with two or more sideways lists on screen the step
+cannot tell which one to drag and fails before any drag. A screen with one sideways list works on both platforms, and
+iOS also reaches an off-screen target in any of several lists. A saved block
+stores the step as `scrollUntilVisible` with direction `LEFT` or `RIGHT`, the
+side the content comes from.
+
 While it serves commands, the iOS runner contains XCTest UI automation issues,
 such as a read of an element that vanished, instead of letting XCTest end its
 test, and logs only the issue type. A tap, press, drag, swipe or typing gesture
@@ -1771,8 +2491,15 @@ one of the fixed reasons below.
 | `unknown` | no classified reason; any other value is recorded as `unknown` | QaReN recorded no classified reason for the uncertain outcome |
 
 The first refusal of an action decides the reason; a cancellation keeps
-`RUN_CANCELLED`. On Android, `keyboard-visible` and `alert-blocked` do not
-occur. No input value, screen label or app text reaches the word, its
+`RUN_CANCELLED`. On Android, `alert-blocked` does not occur, and
+`keyboard-visible` occurs only for [Hide the keyboard](#hide-the-keyboard-on-android).
+For that step the failure also carries `step_cause: keyboard_hide`, and
+`keyboard-visible`, `deadline-expired` and `context-unverified` use their own
+explanations: “Hide the keyboard may have acted, and the keyboard was still
+shown afterwards”, “Hide the keyboard may have acted, and the time allowed ran
+out before the keyboard was proven hidden” and “Hide the keyboard may have
+acted, and QaReN could no longer prove the same app in front afterwards”.
+No input value, screen label or app text reaches the word, its
 explanation or a diagnostic that carries the reason; existing fields such as
 `failure.screen` keep their own masking rules. When the final receipt's failure is this `PLAN_STEP_FAILED`, it keeps that
 `subreason`, and its two next-action values (`failure.next_action` and the
@@ -1873,15 +2600,102 @@ app, the run refuses `DEVICE_UNAVAILABLE` (exit 4) with `subreason`
 `system-dialog`, `other-app`, `launcher` or `play-protect-prompt`, a detail
 such as `ANDROID_WALK_OTHER_APP_IN_FRONT: front: other-app`, and a next action
 to clear that window and run again. For a Play Protect dialog the detail reads
-`front: system-dialog (com.android.vending); reason: play-protect-prompt`;
-follow the receipt's instruction to choose **Don't send** on the device. If
+`front: system-dialog (com.android.vending); reason: play-protect-prompt`. If
 the step may have run, its uncertain failure, subreason and advice to review
 the available evidence without repeating the action stay in force, with
 `; front: …` added to `failure.seen` and the detail. No other package, window
 title or text is printed. The app's own window, an unreadable focus or a read
 that runs out of time adds nothing. QaReN withholds the failed step's still
-when the read shows a foreign window. A window that takes focus between the
-step's last screen read and its input can still receive that input.
+when the read shows a foreign window.
+
+<a id="android-play-protect-recovery"></a>
+On Android the runner checks, just before each tap, Back, key or gesture it
+sends for a check, that the app's window has focus on the main display and that
+no window of another or unknown owner covers the touch; the ordinary keyboard
+is allowed, and an action on the app's own input node needs only that node's
+window to be the app's. A guarded pinch uses the app's root on the main display
+and checks the area its pointers can reach within the gesture margins. A missing
+app root stops the pinch before any touch. The window check and input are separate,
+so focus can still change between them. When the guard stops a step before it sends
+anything and a fresh focus read shows the app in front again, QaReN reads the screen
+and restarts the step once.
+
+A check's Back also needs WindowManager's current focus to name the app. The
+runner reads the live focus section of `dumpsys window` within 2 seconds, after any
+idle wait and the accessibility read. A foreign, unknown or disagreeing owner stops
+the Back with nothing sent, under the same restart. The key follows the second read
+with no further wait, so a focus change after it can still take the key. Before
+sending, the client refuses `QA_BACK_UNSCOPED` for a check's Back without the bound
+app or this guard, and `RUNNER_COMMANDS_STALE` when the active runner lacks
+`QA_BACK_GUARD_V1`. `core.log` records each guarded Back as one value-free line:
+`qaren-core: android-back-guard v=1 scoped=true sampledAtMs=<n>
+accessibility=<app|foreign|unknown> windowManager=<app|foreign|unknown> key=<n|none>`.
+If a Back sent or may have sent its key and the screen did not change, QaReN does
+not send it again. It passes only when two fresh reads show the next step's quoted
+target newly present. Otherwise it ends `ACTION_OUTCOME_UNCERTAIN`, and the
+[Back-left-app diagnosis](#back-left-app) still applies. Only a Back proven to have
+sent nothing is sent once more.
+
+When Google Play Protect's optional prompt to send an app for a security check
+(the Play Store's `PlayProtectDialogsActivity` with one "Don't send" control
+and a separate send control) covers a running walk, QaReN by default answers it
+"Don't send" once through its runner's own accessibility action, never a
+coordinate, then reads the focused window again. A step that had sent nothing
+is read and sent once more; a step that may have been sent is never sent again
+and passes only when two fresh reads show the next step's quoted target newly
+present (a Tap or Back) or the original write reads back exactly (a Fill);
+otherwise it keeps its first uncertainty. The runner-install guard, app opening
+and walk share an allowance of four prompt windows per device per run. Each
+window gets at most one decline press, and each step recovers at most once. A
+foreign window again afterwards ends with the refusal above. The same single decline runs
+during the app's opening, before its launch: when the app is in front again the
+launch is skipped, and when the device's exact home activity is in front QaReN
+launches the app once; anything else refuses with nothing launched. Scan requests, blocked installs,
+harmful-app warnings, verification and settings screens are never touched.
+
+To handle these prompts yourself, set this in `.qaren/config.yaml`:
+
+```yaml
+android:
+  playProtectAutoDecline: false
+```
+
+Omit `playProtectAutoDecline` or set it to `true` to keep automatic handling.
+`null` and other non-boolean values refuse as `SCENARIO_INVALID`. With `false`,
+QaReN leaves the prompt untouched. A prompt in front at opening or before a step
+can send input produces a refusal; when a step might already have sent input,
+QaReN keeps `ACTION_OUTCOME_UNCERTAIN` and does not replay the step.
+
+Android `check` and `pr` put `play_protect` in `run.json` and the JSON receipt;
+`qaren status` shows the saved value. The field includes whether a prompt was
+seen, counts for observations, presses and confirmed declines, and an outcome
+for each recorded window (up to eight) in `install`, `open` or `mid_walk`.
+It distinguishes `none`, `declined`, `cleared` without a press,
+`left_to_operator`, and `unresolved`. A stop before Core reports `not_reached`
+once the config is valid. An interrupted or missing Core result without
+accounting reports `unresolved` with `core_interrupted` or `core_result_missing`,
+respectively. The field contains no prompt text, screenshots, package IDs or
+input values, so it remains available on secret-input runs. `qaren check`
+also prints a short `play protect:` summary on stderr, for example
+`play protect: 1 shown, 1 declined (install: 1 declined)`.
+
+If the pixel baseline detects a moved Tap target before dispatch, QaReN reads
+the focused window and uses this recovery only for the optional prompt. Once
+the app returns, a step that sent nothing resolves the Tap again and takes a
+fresh baseline if eligible. If earlier input may have reached the app, the next
+step's target cannot prove this unsent Tap passed. If the focus read cannot
+identify the prompt, or the pre-send check finds movement again after recovery,
+the original `TARGET_MOVED_BEFORE_DISPATCH` applies. A target move reported by
+the Tap dispatch itself follows the [bounded observation path](#occluded-taps-and-focus).
+
+When QaReN cannot decline, the refusal's detail adds a fixed reason, for example
+`; hold: not-closed`: `runner-stale` (the device's runner predates this check;
+the next action is to update QaReN so the device gets its matching runner),
+`unproven`, `moved`, `not-closed`, `press-refused`, `repeated`,
+`budget-exhausted` or `app-not-restored`. `core.log` records value-free lines
+such as `play-protect-recovery scope=item line=3 cut=restartable result=restored
+proof=none`; no prompt text, window token or typed value leaves the device. A
+recovered pass keeps the run's normal screenshot and video policy.
 
 <a id="covered-target-recovery"></a>
 
@@ -2369,12 +3183,27 @@ When a step fails on its own target (`TARGET_NOT_FOUND`,
 `TARGET_AMBIGUOUS`, an unmet quoted wait including `TARGET_REACT_ONLY`, or a
 scroll that stayed off screen),
 the receipt's `failure` carries `screen`, `suggestion` and `subreason`.
-These diagnostics also survive a refused walk, including `BLOCK_START_MISSING`
-for an absent saved-block start marker; the receipt preserves its refusal code
-and exit code, and applies the same repeat matching described below.
+These diagnostics also survive when a walk explicitly refuses an authored line,
+including `BLOCK_START_MISSING` for an absent saved-block start marker. A run-level
+refusal preserves its own code and exit code without attributing an earlier row's
+line, send, or screenshot to the refusal.
 `screen`, the last-observed text in the ledger's `failure.seen`, and the suggestion use the
 newest admitted observation, including captures taken during step recovery;
 the failed judgment's reason retains its original screen evidence.
+A refused walk that passed a step, or whose refused line had already sent its
+own action to the app (the ledger's `refusedLineSent`; an action the runner
+attests it blocked before any input reached the app does not count, nor does
+one a recovery such as a login replay sent for that line), says how
+far it got: the receipt's `failure.progress` carries `steps_passed` (distinct passed lines of the
+plan's own blocks; a login block's or an interruption dismissal's rows do not
+count), `last_passed_line`, `refused_line` (present only for an explicitly refused
+authored line), and `refused_line_sent`. The final failure in `run.json` retains
+the same progress, and one matching sentence appears in `failure.detail` and
+`report.md`, even for a refusal with no failing step. Older ledgers without
+complete row provenance do not yield an exact count. A refusal with no proven
+pass or own send carries no progress. After successful teardown, `qaren status`
+reports `cleaned` with no failure; read the check receipt or `run.json` for the
+check's outcome.
 An original `TARGET_AMBIGUOUS` code is preserved, but the displayed subreason
 and suggestion describe ambiguity only when the newest observation still has
 multiple on-screen native matches for that target.
@@ -2431,7 +3260,11 @@ not matched as a repeat.
 When one of the last 20 `check` runs failed the same plan line with the same code and
 subreason on the same platform, app, recorded Git revision, worktree fingerprint
 and plan hash, `failure.repeat` names it and the walk's guidance leads with
-"same failure, plan unchanged". For `evidence-incomplete`, the notice instead
+"same failure, plan unchanged". When one of those runs of the same plan on the same subject
+passed after the oldest such failure, `failure.repeat.passed_since` names the newest such pass and the
+guidance says the app can show the step a different screen on a re-run, such as
+a prompt it shows only once, instead of saying a re-run is unlikely to differ.
+For `evidence-incomplete`, the notice instead
 follows the existing re-run advice; `previous-plan-press` keeps its
 `inspect_last_observed_screen` next action and records only `failure.repeat`
 ([step recovery](#step-recovery)). Plan identity and step-line comparison ignore
@@ -2457,6 +3290,52 @@ device selection or leasing. Plans with only quoted targets and literal checks
 need no key; recognised back, dialog and fixed-scroll steps also stay model-free.
 When a key is available, [app-interruption recovery](#step-recovery) may ask Jev
 for a safety veto even in a plan with only quoted targets.
+
+#### Absence checks
+
+`✓ "Promo card" is not on screen` (or `… is not visible`) passes only when the
+app proves the quoted text or testID is gone. Text is matched as a case-sensitive
+substring, so quote it exactly as the app shows it: a misspelled target is
+always absent. It needs no key and never asks Jev.
+Before this form existed the same line was a phrase check judged by Jev.
+
+The intended screen must be named earlier in the same block: the nearest quoted
+`Wait for`, `starts on:` or literal `✓` line whose text does not overlap the
+absent target. A block without one refuses `PLAN_UNPARSEABLE` with "an absence
+check needs the intended screen named before it in its block". That screen stays
+mounted in the native tree on every passing read; a scrolled-out anchor counts.
+
+The check reads the screen for up to 15 s, sending nothing and running no
+[step recovery](#step-recovery), so no dismissal can close the very card it
+checks. It passes when consecutive complete reads, from the start of the first
+to the end of the last at least 1 s apart, show the target absent with an
+unchanged screen. The target is present when its text is visible, a visible
+element's accessibility label contains it, or a visible element's testID equals
+it. An element taller or wider than its visible area counts as visible once it
+fills at least half of that area, the rule a `Wait` uses. When the target is
+present on the last read that finishes within the allowance, the check fails
+with
+`"<text>" is still on screen <how it was found> after the check's 15 s allowance`.
+That failure is definite and, like a failed literal check, can mark a saved
+plan broken. A read the allowance cuts short does not count: when at least
+1.5 s of the allowance remained after that sighting, time enough for a pass,
+the check ends unsure instead.
+
+Missing evidence never proves absence. The check ends `CHECK_UNSURE` with
+"the absence of "<text>" was not proven" and a cause when no read finished,
+the screen kept changing, a system dialog or the development menu stayed in
+front, a read did not finish after the target was last seen with at least 1.5 s
+of the allowance left, the last read was incomplete, a node carrying the target is still
+mounted but not shown (off screen, hidden, under the keyboard or React-only),
+React's per-host text, which carries views iOS hides from accessibility, was
+not read completely or could not read a hidden view's text (such as animated
+text), a hidden view has an accessibility label (React reports that one exists,
+not its words), or the anchor screen was not on the last read. A last read refused as an
+incomplete snapshot refuses `NATIVE_SNAPSHOT_INCOMPLETE`, as a literal check
+does. In installed-app mode, without React evidence, hidden React hosts cannot
+be read and are not checked. A screen that changes continuously, such as an
+animation or a countdown, never settles and stays unsure; a card a late network
+response adds after the check passed is outside what one check can prove.
 
 Child environments remove names case-insensitively when they end in `TOKEN`,
 `_API_KEY` or `APIKEY`, contain `SECRET`, `PASSWORD`, `PASSWD`, `_CREDENTIALS` or
@@ -2552,6 +3431,25 @@ the requested capture budget. The version-2 capture uses `android-a11y-live`,
 [presence validator](../qaren-core/src/qa/native-presence.ts) requires matching
 app, capture and generation identities, the requested budget and complete,
 in-budget evidence. An incomplete capture resets every node to `unknown`.
+
+An Android QA read refreshes each visible, app-owned, resource-identified
+TextView leaf that is neither editable nor a password field once before copying
+its text, and keeps it only while it is still under the same parent. One request
+shares 1 s of this sampling across its windows and reads; a leaf whose refresh
+fails or runs past that allowance leaves the read incomplete. The presence pass
+pairs these sampled leaves with later reads by platform source, never by position.
+When it cannot certify one, for example because a refresh or parent read returns
+nothing, the reply sets `requiresFreshGeneration` and omits keyboard state. When a
+later read contradicts one (another parent, a changed projection, a lost sampled
+window, or its absence from a complete second enumeration), the reply also
+withholds its nodes. Neither reply binds refs; the core reads again under the
+[capture retry conditions](#why-were-my-screenshots-withheld). A QA read reply that
+arrives after its runner was replaced, or that carries an older snapshot generation
+than one already received from that runner, refuses `ACTION_CONTEXT_CHANGED`
+without rebinding refs. The
+[QA hierarchy](../qaren-android-runner/app/src/main/java/dev/lykhoyda/qaren/androidrunner/QaHierarchy.kt)
+owns leaf eligibility and the sampling allowance.
+
 The [Android cover rule](../qaren-android-runner/app/src/main/java/dev/lykhoyda/qaren/androidrunner/PresenceRules.kt)
 requires the node's visible centre to be clear of higher windows and of unrelated
 enabled, visible, clickable nodes of its window drawn above it; its own ancestors
@@ -2663,7 +3561,10 @@ screen appears unchanged; prior observations do not establish current presence.
 Literal checks, quoted text waits, quoted scroll-until-text and replay text waits
 share [`literalEvidence`](../qaren-core/src/qa/evidence.ts): a trusted visible
 occurrence passes; otherwise matching unresolved text is unsure; otherwise
-complete native coverage proves failure. Literal checks match substrings;
+complete native coverage proves failure. The text compared is the accessibility
+text the app exposes (labels, input field values and merged labels), never the drawn letters:
+truncated ("Nummer ei…") or clipped ("Num") text still passes, so check
+truncation in the step screenshot. Literal checks match substrings;
 text targets match the whole contribution, with an additional
 [aggregate visibility fallback](#check-a-plan) for quoted waits and scroll-until.
 React-only text, structural and
@@ -2685,16 +3586,31 @@ populate the heading evidence used by phrase checks.
 A visible, hittable native `Other` element with
 a label and no accessibility text descendant contributes its merged label;
 this also admits an icon-only control's explicit label. A literal check passing
-through that contribution records `matched an accessibility label` in the ledger.
+through that contribution records `matched an accessibility label` in the ledger,
+even when the label is drawn truncated or clipped.
 Quoted waits and scroll-until targets also accept a unique visible testID as
 identity evidence, independently of literal text; a React-only twin of a native
 element carrying that testID does not break its uniqueness.
+A native element taller or wider than its visible clip, such as a card at the
+largest text size, can never fit that clip. A quoted Wait, a block's starts on:
+line, a saved block's replay and an iOS `Expect field` line that counts a field
+through its native wrapper count it visible when
+the part of it in view fills at least half the clip along that longer side, its
+centre still inside the clip along any side it fits, and the centre of that shown
+part passes the same keyboard, overlay and app-alert clearance check. When less of
+it shows to a Wait,
+the failure reads `is taller than its visible area (<frame> pt against <clip> pt)
+and only <shown> pt of it is in view` (or `wider`), and its advice is to scroll it
+further into view or wait for the testID of a part that fits, such as its title.
+A quoted scroll-until target still scrolls until its whole frame's centre passes
+that check. An element that fits its clip keeps the centre rule.
 
 On Android, an element can be on screen but hidden in place: Android reports it
 as not visible to the user although its frame overlaps the visible area with its
 centre inside, such as a code field's transparent input behind its digit boxes.
 A Wait written `Wait for "<testID>"`, `Wait for "<testID>" to appear` or
-`Wait until "<testID>" appears` counts such an element present when the testID
+`Wait until "<testID>" appears`, each optionally ending with a `within` time limit,
+counts such an element present when the testID
 and literal-text evidence above do not pass, before the check for a testID
 inside a longer container label. On one capture, it must be the only element
 carrying that testID, as for a visible testID. Its frame must have a positive
@@ -2729,6 +3645,23 @@ that edit. When a saved login block replayed by [recovery](#step-recovery) fails
 that way, the failure of the step it interrupted carries the same suggestion,
 prefixed `in the saved login block:`. iOS reports no visible-to-user fact, so
 none of this applies there.
+
+On iOS, an accessible pressable around a text input, such as a form library's
+controlled field inside `<testID>-pressable`, hides the input from the native
+capture, so the input's own testID is seen only in React. The same three
+presence forms count that input present through its wrapper when the testID
+and literal-text evidence above do not pass: the quoted testID must name one
+React-only identity and no native element, the wrapper must be the one
+[the fill fallback](#fill-verification-and-keyboard-fallback) maps that testID
+to, complete React host evidence must show that the wrapper's own React view
+holds exactly that one input and no other, and the wrapper must pass the visible
+testID rules above (one element carrying its testID, onscreen or shown over at
+least half its clip when larger than it, and that centre not covered). The ledger row's reason reads
+`present: iOS exposes this field only through its one native wrapper, whose React view holds no other input`,
+and its stored selector is the wrapper's testID, so a saved block replays
+against what the native capture shows. A wrapper holding a second input, a
+second element carrying the wrapper's testID or incomplete React evidence
+leaves the Wait on the rules above, which can end in `TARGET_REACT_ONLY`.
 
 When a literal check fails and a node's label contains the plan's literal, the
 failure can explain why that node did not count: `not-visible` means it was
@@ -2799,7 +3732,10 @@ of the requested direction. With no single matching identity, an already visible
 target or no known viewport, the requested direction is retained. The
 scroll-until drag starts inside the list it is meant to move (the target's own
 scroll container, or the frontmost one above the keyboard), not at the screen
-centre. The band excludes padded hittable non-text elements drawn after that
+centre. When that frontmost list's visible part, cut by the views in front of
+it, cannot take a drag, as with a nested row peeking out under a floating tab
+bar, the nearest list holding it that can takes the drag; with none, the
+frontmost list and its refusal stand. The band excludes padded hittable non-text elements drawn after that
 list, outside its subtree, including controls in other windows. Its largest
 remaining vertical span supplies the drag band; an exhausted span refuses
 `SCROLL_BAND_TOO_SMALL`. Padding uses four points, scaled by the captured Android
@@ -2832,7 +3768,9 @@ clear; drag bands still exclude the overlay frame. Phrase capture policy is unch
 Selected-tab changes or disappearance/replacement of the dragged list refuse
 `SCROLL_NAVIGATED` before searching a different screen. An identified list matches
 by type and testID through keyboard/header resizing; unidentified lists retain the
-two-point frame tolerance. Native navigation-title text is not a screen marker.
+two-point frame tolerance. A sideways step's list, identified or not, matches by type,
+testID and a left edge, top edge and width within two points while it still scrolls
+sideways; its height may change. Native navigation-title text is not a screen marker.
 One clearance swipe lifts a covered row by at most its list's visible band above
 the keyboard.
 A uniquely name-matched off-screen row further away is scrolled toward again,
@@ -2841,6 +3779,20 @@ covered rows and other scroll origins still get one clearance swipe, subject to
 the [covered-target recovery exceptions](#covered-target-recovery). See the
 [scroll-until direction regressions](../qaren-core/test/unit/qa/scroll-until-direction.test.ts).
 
+A Wait's deadline is 15 s from the step's start for a quoted target and 65 s for a
+described one. A Wait line may end with its own limit, `within N s` or `within N ms`
+(`s`, `sec`, `seconds`, `ms` and `milliseconds` are accepted, with or without a space),
+such as `Wait for "Welcome" to appear within 8 s`; that time replaces the deadline for
+this step, and the failure names it (`"Welcome" did not appear within 8s`). A saved
+block stores it as the step's `extendedWaitUntil` timeout. The limit can shorten the
+deadline but not extend it: a time below 1 s or above the target's default refuses the
+plan at that line, and so does a time written any other way, such as `in 8s`,
+`after 3 seconds`, `(timeout 8s)` or `within 1 minute`, which would otherwise be read
+as part of the target. A recovery that acts starts the step again with the same
+deadline, as it does for the default. A short limit can end before one screen read or
+judgment finishes; the `TARGET_WAIT_TIMEOUT` and `VISIBILITY_UNSURE: ITEM_DEADLINE_EXCEEDED`
+failures then add that the line's own `within` limit ended first, and suggest raising or
+removing it.
 Waits poll unresolved text as not yet present and end with `VISIBILITY_UNSURE`
 when the final evidence remains unsure. Initial captures, polling captures and
 evidence-refresh captures, including a refresh during the first visibility check,
@@ -3012,6 +3964,7 @@ the first screenshot cause and line. Line 0 means privacy latched before the wal
 | `runtime-input` | The run holds runtime inputs. | Expected for input runs; see [reusable sign-in](#reusable-sign-in-example) for login inputs. |
 | `concealed-fill` | A filled field could not be read back. | For a clean media window, the field must be seen and then leave the screen before login completes; strict screenshots require a new run. |
 | `code-row` | One-character boxes showed a typed value. | Expected for code-entry screens. |
+| `continued-private` | The check this run continues saw private text this run cannot mask. | Expected for `--continue-from` after a run that typed or saw private text; see [Continue a check on the kept app](#continue-a-check-on-the-kept-app). |
 
 In strict mode, the first screenshot cause remains sticky for the run,
 even after the field leaves the screen. Start a new run on a screen without private
@@ -3184,8 +4137,14 @@ after a restart or after a failed start, or on iOS read before a restart and
 differing from the last capture, is `APP_PROCESS_CHANGED` rather than
 runner-down, and a failed start records no `runner-recovery` event; on Android,
 a restart whose app process could not be read is counted as an interruption. A
-step that has sent anything is never sent again: a runner that dies after a
-dispatch keeps the existing outcome. Paths that return
+step that has sent anything is never sent again. If the screen read after a
+send fails, the walker does not request another runner restart. Ordinary read
+retries and native timeout handling still apply, including iOS relaunch during
+the read itself. An authored line (including Tap, Fill or Scroll) that ends
+with `NATIVE_CAPTURE_UNAVAILABLE` after a proven send keeps its `CORE_REFUSED`
+result (exit 4). Inspect the available evidence without repeating the action.
+If the evidence cannot settle the effect, stop. Follow any recorded inspection hold or cleanup obligation.
+Press-guard reads keep their refusal. Paths that return
 without the step catch—pre-dispatch refusals from an iOS live-hit probe that
 reported `unavailable`, a Wait poll cut off by its deadline after the first read,
 and a nested interruption or dev-overlay recovery that fails before authorization—
@@ -3805,12 +4764,19 @@ names possible per-request fingerprint recomputation first and suggests a
 fixed development `runtimeVersion`, or your own dev server from a scratch
 copy with the resolved string. Early watcher refusals keep their own cause.
 
-QaReN starts iOS Metro with `--localhost`. Before startup, it asks pnpm for its
-effective `node-options`, including workspace, user and global configuration and pnpm's interpolation
-and escaping. It composes that value (or inherited `NODE_OPTIONS` when unset)
-with IPv4-first DNS and a quoted `--require` of the preload, then passes the
-result through both `NODE_OPTIONS` and `npm_config_node_options` and pnpm's
-`--config.node-options` override so workspace settings cannot remove it.
+QaReN starts iOS Metro with `--localhost` and Android Metro with `expo start --port`.
+The Android cold-build route, `expo run:android`, is unchanged: it still listens on all
+interfaces and records no `metro_bind`. Before either `expo start`, QaReN writes
+`metro-listen-pin.cjs` in the run directory and asks pnpm for its effective `node-options`,
+including workspace, user and global configuration and pnpm's interpolation and escaping.
+It composes that value (or inherited `NODE_OPTIONS` when unset) with IPv4-first DNS and a
+quoted `--require` of the listen pin (and, on iOS, the runtime-version preload first), then
+passes the result through both `NODE_OPTIONS` and `npm_config_node_options` and pnpm's
+`--config.node-options` override so workspace settings cannot remove it. The listen pin
+rewrites the host of every listen on that run's Metro port to `127.0.0.1`; its first rewrite
+leaves `metro-listen-pin.applied` beside it, which tells the exposure notice below whether the
+bind took effect. If the pin cannot be written, the start continues without it and the receipt notes that. Every start also sets
+`EXPO_UNSTABLE_BONJOUR=0`, so the dev server is not announced on the local network.
 The query uses `--json`: pnpm 9 and later print a JSON string after any warning,
 while pnpm 8 prints the raw value, so pnpm's warning and notice lines are dropped
 (colour codes included) and one remaining raw line of Node flags is the value.
@@ -3821,7 +4787,9 @@ prevents startup.
 A native-side configuration override is not visible in the artifact.
 
 The iOS Metro wait does not trust how `localhost` resolves. Once the port's
-listener is proven to be in QaReN's Metro group, each turn reads the port's
+listener is proven to be in QaReN's Metro group (when another process also listens on the
+port at a specific network address, every listener that can take a loopback connection must
+be in that group, and each read of that check ends by the wait's deadline), each turn reads the port's
 listeners (`lsof -nP -iTCP:<port> -sTCP:LISTEN`) and probes `/status` on
 `127.0.0.1` and `[::1]` without a proxy. A successful probe requires a 2xx
 response with body `packager-status:running`; Metro is ready when `127.0.0.1`
@@ -3830,9 +4798,10 @@ passes that probe. When only `[::1]` answers, the listener is QaReN's on `[::1]`
 more looks one second apart, and the listener is unchanged, the Metro is
 `[::1]`-only. The first time an iOS run sees that, QaReN stops its Metro
 through the same process-group stop that cleanup uses, then starts it once more
-without `--localhost`, with the same Node options and preload and with
-`REACT_NATIVE_PACKAGER_HOSTNAME=127.0.0.1`. The restarted Metro listens on all
-network interfaces for that run, as every Android run's Metro does. It logs to
+without `--localhost`, with IPv4-first Node options and the runtime-version preload only
+(not the listen pin) and with `REACT_NATIVE_PACKAGER_HOSTNAME=127.0.0.1`. With the listen
+pin in place a first Metro should not be `[::1]`-only; QaReN does not prove why one is, and
+one possible cause is a script that drops `NODE_OPTIONS`, so the pin never loads. The restarted Metro listens on all network interfaces for that run. It logs to
 `logs/metro-restart.log`; the first log is kept. Once the replacement process
 spawns, the receipt's `outcomes.metro_bind_recovery` and the report say
 "Metro was restarted once on all network interfaces during this run", even if
@@ -3848,10 +4817,23 @@ for cleanup. The detail names the listener forms seen (only `127.0.0.1`,
 restarted its Metro once on all interfaces" or "the first Metro could not be
 stopped". The next step is the cleanup command, then a check of the project's
 Node DNS result order. Anything less consistent keeps waiting. The run record
-and receipt carry `metro_bind`: `127.0.0.1`, `127.0.0.1 after restart on all
-interfaces`, `[::1]-only`, or `inconclusive` when the
-deadline passed; it survives Metro's cleanup and `status` prints it. Android
-keeps its single `127.0.0.1` probe and never restarts.
+and receipt carry `metro_bind`: `127.0.0.1` when every listener is loopback and one is
+IPv4 loopback; `127.0.0.1 on all interfaces` when a listener is wider, with
+`outcomes.metro_bind_exposure` and the report saying either that the bind did not take
+effect in the dev server or that the dev server opened a listener the bind did not cover
+when the wider listener is in Metro's process group, and otherwise that the Metro port was
+open beyond loopback through another process's listener or through one QaReN could not
+attribute, also when the allowance ran out first;
+`127.0.0.1, listeners unread` when the read after the answer could not be taken;
+`127.0.0.1 after restart on all interfaces` after the one restart; `[::1]-only`; or
+`inconclusive` when the deadline passed. After Metro answers on `127.0.0.1`, QaReN reads
+the port's listeners once more, and once again one second later if that read is empty,
+fails, or exits with a warning that its listing may be incomplete; a wider listener printed
+beside such a warning still counts. Those reads, and the process-group reads that attribute a
+wider listener, share a 31 second allowance and do not count against the launch budget that follows. The value survives Metro's cleanup and `status` prints it. An older `qaren` beside
+this one cannot read a run record that uses `127.0.0.1 on all interfaces` or
+`127.0.0.1, listeners unread`. Android `expo start` uses the same listener read and never
+restarts.
 
 A request-handler timeout after `/status` responds names startup or a
 stalled watcher as possible causes; steady answers near 30 seconds also name a
@@ -3951,6 +4933,24 @@ resources before retrying those errors.
 Android APK installs issued directly by QaReN use `adb install -r -d` with a
 300-second first-attempt limit. This covers fresh builds for borrowed Android
 devices or tunnelled emulators and cached installs on emulators or USB devices.
+
+On an Android cache hit, `qaren check` and `qaren pr` can skip the install on a
+borrowed device. QaReN verifies that the installed app is a single user
+`base.apk` with the same SHA-256 as the cached APK, confirms the foreground user
+is user 0, and force-stops the app and verifies its process is absent before
+launching it again. The entire check gets at most 20 seconds. A mismatch,
+unreadable result or timeout falls back to the normal install. With
+`--fresh-install`, after a fresh build, or in `qaren prepare`, QaReN does not
+check for an identical install.
+
+For borrowed-device runs, the receipt's `outcomes.install_reuse` is
+`sha256-match` or `no (<reason>)`, for example `no (sha256-differs)` or
+`no (fresh-install)`. It contains no device output, APK path or hash.
+`outcomes.install_reuse_check_ms` records elapsed milliseconds when the first
+probe ran. A skipped install records `resources.app_install.via` as
+`installed-identical` instead of `adb-install`. `prepare` does not report the
+reuse outcomes.
+
 Fresh scenario-based `prepare` builds through `android_usb:` remain built and
 installed by `expo run:android` and do not use this recovery. If the
 first attempt fails or lacks `Success`, an `INSTALL_FAILED_` or
@@ -4141,16 +5141,18 @@ value before running qaren; qaren reads no `.env` file, reference or secret stor
 Inputs are SECRET unless their named Fill explicitly opts in to TEST-PII with
 `(test-pii)` (or the older spelling `(non-secret)`), for example
 `Fill "email-field" with input TEST_EMAIL (test-pii)` for a staging test account; `(secret)`
-states the default. A secure field or a field whose check subject cannot be read safely
-promotes its runtime input to SECRET whatever the plan says; literal plan text is PUBLIC.
+states the default. A secure field, including a hidden one the app reports secure while
+typing, promotes its runtime input to SECRET whatever the plan says; a field whose check
+subject cannot be read safely promotes only an input that is not TEST-PII. Literal plan text
+is PUBLIC.
 A SECRET value is never read back to the host: for a controlled non-secure field,
 the app compares it in place, and a mismatch records only value-free `entryMismatch` facts
 (`len`, `exp`, `prefix`, `suffix`, `caseEq`) on the ledger row. Secure fields retain the
 [focused-fill verification limits](#fill-verification-and-keyboard-fallback).
 A TEST-PII value uses ordinary in-memory readback on a readable, non-secure field unless
 it collides with a SECRET value. A native label classified as possibly containing the
-field's value does not alone promote an explicitly opted-in TEST-PII Fill to SECRET;
-label masking and media withholding still apply.
+field's value, or a field QaReN cannot read back, does not alone promote an explicitly
+opted-in TEST-PII Fill to SECRET; label masking and strict media withholding still apply.
 The tier also relaxes execution hash and echo checks: pure fixture labels, identifiers
 and types retain their original hash operands, even at the filled field, and a redundant expected-echo declaration
 does not mask them to a constant. SECRET matches win on equal or overlapping values; a
@@ -4232,7 +5234,8 @@ secret despite artifact redaction.
   plan row's `line` when known.
   When a runtime Fill target has privacy evidence, `fill-privacy` records only the
   plan `line`, a fixed `cause` and the resulting `privateValue` protection flag; a private
-  label can therefore record `privateValue: false` for TEST-PII. The
+  label or an unreadable check subject can therefore record `privateValue: false` for
+  TEST-PII. The
   [diagnostic implementation](../qaren-core/src/qa/diagnostics.ts) owns the allowed causes
   and field validation.
   Attachment emits an `admission` point metric at each retry decision and once on cancellation
@@ -4266,7 +5269,8 @@ secret despite artifact redaction.
   whole-value strict echoes are all of declared inputs hashes as the same constant marker; a
   label that also holds an undeclared input's value uses verified redaction instead. Every
   identifier and type stays guarded. Replay uses the same block scope; resuming from a patched line restores earlier
-  declarations, and a nested login replay gets its own scope.
+  declarations, and a nested login replay gets its own scope. The row is `declared`;
+  runs recorded by earlier builds keep `pass` on those rows.
 - Snapshot hashes refuse `CORE_REFUSED` before any hashing when an identifier, type or
   unmasked label contains a strict input's whole value in its raw, trimmed, NFC, NFD or JSON-escaped form, or a numeric
   value's complete digit sequence with only separators between; partial echoes do not
@@ -4278,6 +5282,67 @@ secret despite artifact redaction.
   as the lockfile, dirty-file, config and session-path hashes, keep their exact bytes. The
   settle engine no longer uses the iOS screenshot-equality tier; it settles on the Android
   window gate or snapshot equality.
+
+#### Field-presence assertion
+
+`Expect field "testID" on screen` (also `on this screen`) checks for one native control
+carrying the exact testID. Quote the control's own testID: a label, placeholder, visible
+text or current value cannot identify it. A malformed line refuses `PLAN_UNPARSEABLE`
+before device selection, without asking Jev.
+
+An input, button, switch or link qualifies by native type. A native element also
+qualifies when its own React node provides a positively identified press or fill
+handler. A plain native view with a joined React control role qualifies even without
+a handler and even if the role pairing is not unique. That role-only exception does
+not apply to Text or images. A pressable parent does not establish that its child
+is a control. If several React nodes carry a pressable's testID, the handler does not
+establish control. Native cells, sliders and pickers need React role or handler
+evidence; a non-editable iOS text view qualifies by its input type.
+
+QaReN polls every 500 ms with a 15 s allowance. It passes on the first read that
+proves the control is on screen and clear. A supported Android text input hidden in
+place counts under the same geometry rule as a quoted presence Wait. On iOS, a
+field seen only in React inside its one native wrapper counts present through that
+wrapper on exactly the terms of a quoted presence Wait's wrapper rule (see
+[plan checks and screen evidence](#plan-checks-and-screen-evidence)). The passing
+row carries the same fixed wrapper reason and no selector. Absence and
+inconclusive evidence are reported only when the allowance ends. The report names
+the outcome and, where a plan edit applies, gives a suggestion:
+
+| Result or gap | What QaReN can establish | Next step |
+| --- | --- | --- |
+| Pass | One matching native control is on screen and not covered | None |
+| `FIELD_ABSENT` | The app is in front, native and React reads are complete, and no element carries the testID | Quote the control's exact testID or open the screen that shows it first |
+| `front` | The app is not in front | Answer or close a system dialog first; for other front surfaces add a Wait or Tap before the field line |
+| `capture` | No complete native read proves presence or absence | No plan edit applies |
+| `ambiguous` | More than one identity carries the testID | Give the control a unique testID |
+| `react-only` | The testID appears only in React, not on a native control, and no single iOS native wrapper stands for it | If the field sits inside a native wrapper with its own testID, quote that testID to assert the wrapper is present. Otherwise, no plan edit applies |
+| `not-control` | A carrier exists, but QaReN found no proof it is a control | Quote the control's own testID |
+| `offscreen`, `under-keyboard` or `covered` | The control is outside the viewport, behind the keyboard, behind the app's own iOS alert or covered by another view | Bring it into view with a prior step |
+| `react-coverage` without `kind=` | No carrier was found and the React read was not complete | No plan edit applies |
+| `react-coverage` with `kind=` | A carrier was found but QaReN could not look for a handler | Quote the control's own testID |
+
+Gap results use `FIELD_PRESENCE_UNSURE`. In `--installed-app` mode only natively typed
+controls can pass, and an absent testID cannot produce `FIELD_ABSENT`. On iOS, `covered`
+uses capture geometry; the assertion does not probe a live hit to override it.
+An incomplete native snapshot, unavailable capture or development error overlay keeps
+its existing typed refusal. An app restart or unknown app process keeps its existing
+result. The line performs no app recovery, replay or dismissal within the assertion.
+QaReN can ask its own runner once to recover from a failed capture or an allowance
+with no admitted read. On relaunch it restarts the read window and excludes the
+failed read and the runner's restart time from the allowance.
+
+The assertion decides from a projection of booleans and fixed tokens. It decides
+from, records and publishes no value, label, placeholder or screen text, takes no
+screenshot in dev or strict mode and sends nothing to the app. QaReN's privacy guard
+still inspects each screen read during the line, as it does on every line. This preserves
+the media-withholding cause, line and video decision of a quoted Wait on the same
+testID; the field line does not request the Wait's screenshot. A passing field line
+never lapses planned-press protection. A later failure may still be described as
+following the previous planned press.
+
+Saved blocks retain the plan line and `# qaren: field` for replay. The flow compiler
+refuses this marker: field assertions need `qaren check` or `qaren pr`.
 
 ### iOS admission and cleanup
 
@@ -4297,9 +5362,19 @@ that takes its whole prompt as one argument) coexists even when those arguments
 name drivers, their paths or the selected simulator, because a real driver it
 starts appears as its own process. A kernel-proven shell running a `-c` command
 string coexists for the same reason; a shell running a script operand is
-classified by that operand. A kernel identity of `env`, Java or `osascript`
+classified by that operand, read from its exact arguments, and the words after
+the operand are the script's own arguments. A wrapper script that builds a
+runner coexists; one whose own path is a runner, such as a Maestro wrapper,
+refuses. A kernel identity of `env`, Java or `osascript`
 alone does not rule out automation.
 Unknown identity or scope for an automation candidate, or an incomplete process table, refuses.
+A candidate whose process the kernel shows has ended by the time its identity is
+read, with no process left under its PID or only an unreaped zombie, drives nothing and
+coexists, so a build's short-lived compiler processes do not refuse admission;
+any other failed identity read still refuses. A candidate started while the
+process table was being read, such as a build's next compiler, is judged by its
+kernel identity like any other; one whose kernel start time falls after the read
+ended is not the process the table listed, and its identity stays unproven.
 The scan cannot exclude uncooperative automation inside an otherwise admitted
 process and is not an external coordination lease.
 
@@ -4480,13 +5555,25 @@ before the deadline) and starts the runner once more. When a second start does n
 budget after a missed window, the start in progress keeps waiting until the
 deadline instead. A start whose `xcodebuild` ends by itself keeps its one retry
 while a whole window remains, and its stage facts when a window had already passed. QaReN
-never starts a second driver while the first is alive, never sends `SIGKILL` and
-never signals the XCTest helpers; at the attach deadline the existing cancellation
-still sends the driver `SIGTERM`. A start that is still not ready refuses the run
+never starts a second driver while the first is alive, and while a start is still
+waiting for readiness it never sends `SIGKILL` and never signals the XCTest helpers; at
+the attach deadline the existing cancellation still sends the driver `SIGTERM`. A runner
+that reports ready and then does not answer its `/health` request (a timeout after
+2 seconds, a refused or reset connection, a 5xx or a wedged reply) is asked again half a
+second after each miss, for up to 10 seconds from the first miss and never past the
+start's deadline; a request already sent may end up to 2 seconds after that bound. One
+that answers is used as it is. One that still does not answer is past readiness, so QaReN
+stops it the way it stops any stale runner of its own: an authenticated shutdown request
+with up to 3 seconds to exit, then `SIGTERM` to the driver's process group and `SIGKILL` after 500 ms if the group
+remains. The start then counts as a missed window: QaReN starts it once
+more when the rule above leaves time, and settles that start the same way. A `4xx` reply
+belongs to another credential and is never waited out or restarted, and QaReN only waits
+out or stops a runner its own start launched. A start that is still not ready refuses the run
 with `RN_FAST_RUNNER_START_TIMEOUT` (exit 4; the receipt's `failure.code` is
 `CORE_REFUSED`). Its message names each start's slow stage and the seconds
 measured, for example `Start 1: XCTest had not started the runner's test after
-30.0 s.`, and says when the interrupted start had not exited; the next action lists
+30.0 s.` or `Start 1: it reported ready, then did not answer its health check (abort)
+for 10.0 s.`, and says when the interrupted start had not exited; the next action lists
 the next rungs: re-run; on a busy machine, raise `deadlines.attach_seconds` in
 `.qaren/config.yaml` (the user's setting); restart the simulator (ask the user first: it ends the app's
 session); rebuilding the app does not help; `qaren cleanup` and a fresh
@@ -4494,15 +5581,17 @@ session); rebuilding the app does not help; `qaren cleanup` and a fresh
 again: in a run, teardown interrupts its recorded driver and keeps the lease until
 it exits; outside a run (the MCP device tools) the driver's exit clears it, and a
 start asked for before then does not launch and is refused `RN_FAST_RUNNER_DOWN`. `core.log` records each start that becomes ready
-(`Fast runner ready after … s (runner test started after … s)`) and each wait for
+(`Fast runner ready after … s (runner test started after … s)`), each health check
+answered after a miss or a runner stopped for one, and each wait for
 an interrupted start to exit; with secret runtime inputs the core log and the
 message are withheld and the code still selects the next action. The Android
 runner start is unchanged: one 30-second `/health` window from the instrumentation
 start. Owners: [`startFastRunner`](../qaren-core/src/runners/qaren-ios-runner-client.ts)
 and [`ensureRunnerForCommand`](../qaren-core/src/agent-device-wrapper.ts);
 regressions in
-[ios-runner-staged-start](../qaren-core/test/unit/runners/ios-runner-staged-start.test.ts)
-and [ios-runner-start-restart](../qaren-core/test/unit/runners/ios-runner-start-restart.test.ts).
+[ios-runner-staged-start](../qaren-core/test/unit/runners/ios-runner-staged-start.test.ts),
+[ios-runner-start-restart](../qaren-core/test/unit/runners/ios-runner-start-restart.test.ts)
+and [ios-runner-health-after-ready](../qaren-core/test/unit/runners/ios-runner-health-after-ready.test.ts).
 
 Before runner readiness, graceful cleanup interrupts only the `xcodebuild` driver and
 waits for its exit without force-killing its initializing XCTest helpers. The
@@ -4777,7 +5866,8 @@ the checked working tree). The file is a Maestro-shaped action: each plan line a
 comment, then the commands with the exact `testID` (or, without one, the label) the
 step used. On the next run a block whose plan lines, platform, app and
 [runtime input](#runtime-inputs) policy are unchanged is replayed by those stored identities through the same walk, without Jev for quoted
-targets or literal checks; phrase checks still ask Jev. An ambiguous stored
+targets or literal checks, including [absence checks](#absence-checks) stored as
+`assertNotVisible`; phrase checks still ask Jev. An ambiguous stored
 identity refuses `TARGET_AMBIGUOUS` without re-walking. A stored identity that no
 longer resolves before that step authorizes any mutation re-walks
 the block from that line; earlier completed steps are kept. A stored wait or
@@ -4943,6 +6033,53 @@ or use a fresh source checkout. Unset stale `QAREN_NATIVE_RUNNER_ROOT` or
 `QAREN_ROOT` overrides if they point at the old layout; no compatibility alias
 or shim is provided.
 
+### Recovery test settings
+
+`QAREN_RECOVERY_FIXTURE` is reserved for developer checks of the Test App
+(`com.rndevagent.testapp`). If the variable is present, even empty, `check`
+refuses any other app with `FIXTURE_ENV_OUTSIDE_TEST_APP` (exit 4) before
+reading the plan or selecting a device. Unset the variable to run normally.
+
+On the Test App, a valid setting allows one local driver check at the first
+reader launch. Without a matching response within 200 ms, Core passes no
+fixture settings to readers and creates no recovery history. The driver is
+not part of the installed runtime.
+
+An authenticated run records transport attempts and outcomes in
+`recovery-sends.jsonl` and watchdog timing in `recovery-watchdog.json` in the
+private run directory. The CLI chooses the destination, not an inherited
+`QAREN_RECOVERY_LEDGER`. These files include reader receipts, operation and
+command identifiers, and timing, not command arguments or screen values.
+A missing outcome does not prove that the action never ran. Neither file
+changes the plan verdict.
+
+### Native action receipts
+
+Both runners advertise `ACTION_RECEIPT_V1` in `/health`. Each authenticated
+reply includes one `Qaren-Receipt` header of at most 1,024 ASCII bytes. It
+contains no screen text, input values or command arguments. The reader counts
+native calls, not successful plan steps: a single command can send several
+inputs, and a completed input does not prove that the app changed.
+
+The header starts with `1;` and separates fields with semicolons:
+
+- `g` is the runner instance UUID, `p` the process ID and `b` the process
+  start time (Android kernel ticks since boot, iOS epoch microseconds).
+  `unknown` for the instance or `0` for the start time means the reader could
+  not prove its identity.
+- `s` and `r` count requests started and replies prepared, including this one.
+  `d`, `t` and `x` count declined actions or interruptions, execution timeouts
+  and rejected requests. `u` and `v` mark request receipt and reply preparation
+  in monotonic nanoseconds (Android elapsed realtime, iOS raw uptime).
+- A primitive with at least one attempt adds `kind=intent,ok,fail`, for example
+  `tap=1,1,0`. Only these triples use lowercase base 36 to bound header size.
+  Scalar numbers use decimal.
+
+Replies before authorization carry only `1;rejected;p=0`, with no live process
+or counter data. A `status` reply has its own current header. When the journal
+retained a result, `data.fromJournal` is `true` beside the original `data.result`.
+The header does not change how QaReN decides whether to retry a command.
+
 ### Saved plans
 
 `qaren check` keeps a fully passing plan in the app's `.qaren/plans/`, and `qaren plans [--json]`,
@@ -4993,6 +6130,10 @@ nested in its repository they do not make the next run's candidate dirty.
 
 Selection-proof refusals bypass step recovery; follow the
 [press evidence contract](#occluded-taps-and-focus) before retrying.
+
+An [absence check](#absence-checks) runs no step recovery. Its target still counts as a
+later target for the steps before it, so their recovery does not dismiss a surface that
+shows it.
 
 The first top-level Tap or Fill of a run gets one bounded wait for a quoted
 target that is absent while the screen is still loading; a passing login replay
@@ -5342,6 +6483,8 @@ Exactly one eligible control must be visible, hittable, enabled,
 non-secure and have proven press support, with one of these exact English labels:
 `Close`, `Not now`, `Not Now`, `Maybe later`, `Later`, `Skip`, `No thanks`,
 `Dismiss`, `Cancel`, `Don't allow`, `Don't Allow` (either apostrophe).
+A control inside the app's own iOS alert or action sheet is never eligible:
+only a plan step answers that alert.
 Zero candidates leave the original failure in place; several refuse
 `INTERRUPTION_AMBIGUOUS` without tapping.
 Within a replayed block, recovery uses the stored selector that will run the item;
@@ -5349,8 +6492,17 @@ later blocks use their declared targets until prepared for replay.
 The failure names the blocking app screen, its controls and the matching later
 item's line, with the same privacy masks as other interruption failures.
 Planned-container protection follows native ancestry and proven React host
-ancestry. The React ancestry guard stops at a modal host, so the presenting
-screen does not protect the modal's controls.
+ancestry, so a close button stays up when it belongs to the element the current
+or a later step names, even where the native tree lists that element beside it.
+On iOS, a labelled decline control without a test ID has proven React ancestry
+only when complete evidence shows one native button, link or switch and one
+pressable React host at its exact frame, that host has the same accessibility
+label (or the same child text where no label is set), and nothing takes the tap
+in front of it. A container named by its text counts through its own element.
+Containers that share a test ID are told apart by their frames; where they cannot
+be, a decline control with its own test ID stays protected and one without is
+judged as if the text matched neither. The React ancestry guard stops at a modal
+host, so the presenting screen does not protect the modal's controls.
 
 A screen the plan's own press opened is never dismissed. Every planned press
 accepted as passed, including when readback establishes success despite a handler
@@ -5377,8 +6529,8 @@ is still on screen keeps it. After the
 lapse, a later step targeting the interruption still keeps it through the later-target
 veto, which is checked before planned-press protection. Static decline text does not
 keep protection; an on-screen, non-structural decline with supported or unknown press
-capability, or a button, link, cell or switch kind, does. Declaration-only passes such
-as Expect input never lapse protection using a previous item's capture.
+capability, or a button, link, cell or switch kind, does. Declarations such as
+`Expect input` are not passes and never lapse protection.
 A planned Accept re-arms protection for its own
 destination, even when it closes an identified modal. If that destination has no
 identifiable container, protection remains on, including against later sheets,
@@ -5618,12 +6770,14 @@ supported React TextInput; a label alone does not establish private-fill admissi
    Doctor fails the login check if a configured block's stored YAML is malformed,
    including its appId document or trailing content, without printing the body
    or parser diagnostics. Re-run the plan containing `### Sign in` to save it again.
-   Doctor and later runs warn `LOGIN_MARKER_MISMATCH`, printing the block's first
-   selector as `loginMarker` lines, when the configured marker differs from it; a
-   different marker can work, so make sure it is visible only on the sign-in
-   screen. They warn `LOGIN_BLOCK_NO_INPUTS` when the configured block fills no
-   runtime inputs. Required inputs include non-secret ones, but only a strict
-   fill makes a block a likely login block by position.
+   Doctor and later runs warn `LOGIN_MARKER_MISMATCH` when they cannot confirm
+   the configured marker against the block's first selector. Doctor reports
+   a caution, not a replay failure. A different marker can still trigger login
+   recovery if it is visible only on the sign-in screen. The hint prints the
+   first selector as `loginMarker` lines when one is available. The separate
+   `LOGIN_BLOCK_NO_INPUTS` warning means the configured block fills no runtime
+   inputs. Required inputs include non-secret ones, but only a strict fill makes
+   a block a likely login block by position.
 
 5. Keep the named inputs exported and run a later feature plan. When its step
    meets the configured sign-in marker, QaReN replays `sign-in` from its first
@@ -5649,10 +6803,16 @@ main-copy link described under [Saved blocks](#saved-blocks). `CORPUS_NOT_SHARED
 points this out after a check writes blocks there; `qaren doctor` warns while
 that corpus holds untracked, modified or ignored blocks and passes once they are committed.
 `qaren pr` reads login from the PR head's committed corpus; local hints do not
-publish configuration or blocks. A likely login block that a PR run writes exists
-only in that run's evidence, so the run prints `LOGIN_BLOCK_RUN_ONLY` instead of
-`loginBlock` lines: save it with `qaren check` in the main copy, then configure
-login from that run's hint. See [Test a pull request](#test-a-pull-request).
+publish configuration or blocks. A block the PR run saves stays only in that
+run's evidence. For a configured login block saved there, the CLI prints
+`LOGIN_BLOCK_RUN_ONLY` even if the marker matches or the block has no first
+selector. The sign-out and no-input warnings still take precedence. Without a
+configured login block, the same run-only hint replaces the suggestion for a
+newly saved sign-in candidate unless it triggers the sign-out warning. The
+run-only hint includes no `loginBlock` or `loginMarker` YAML: save the block
+with `qaren check` in the main copy, then use that run's hint. A configured
+block replayed unchanged from the committed corpus still gets the usual marker
+mismatch guidance. See [Test a pull request](#test-a-pull-request).
 
 ### Walk timing
 
@@ -5910,8 +7070,9 @@ passing and failing attempt of one operation sums into one logical-step duration
 even when a capture refusal changes the block name. `stepMedianMs`
 and nearest-rank `stepP95Ms` cover all those logical steps; `steps`, `passed`
 and `failed` count them, with the last attempt determining whether a step
-passed. `walkMs` sums all timed row windows, not app preparation or teardown.
-`report.md` prints these summary values under Run details; inspect the ledger
+passed. Declarations are excluded from the step counts and percentiles. Their time
+still contributes to `walkMs`, which sums all timed row windows, not app preparation
+or teardown. `report.md` prints these summary values under Run details; inspect the ledger
 for individual timing breakdowns.
 
 Without timed rows, `speed` is omitted. With timed rows but no timed actions
@@ -6250,16 +7411,17 @@ lockfile hash and worktree fingerprint. The fingerprint hashes normalized
 NUL-delimited Git status records plus affected file contents, symlink targets,
 absence and executable permission bits, so editing an already-dirty file is
 still detected. Repository-root `.qaren/` state is excluded, as are the selected
-app root's `.qaren/actions` entry itself, such as an untracked main-copy link, and
-direct `.yaml` and `.yml` action files under it.
+app root's `.qaren/actions` entry itself, such as an untracked main-copy link,
+direct `.yaml` and `.yml` action files under it, direct `.md` files under its
+`.qaren/plans` and `.qaren/playbooks`, and its project profile `.qaren/QA.md`.
 Untracked watchman sync cookies (`.watchman-cookie-*`) anywhere in the repository
 are excluded because watchman creates and removes them in the watch root during
 synced queries; tracked or modified files and directory entries of that name
 remain changes. This also excludes an untracked file or symlink deliberately
 named like a cookie, without any Git ignore configuration.
-Changes outside these exclusions, including a nested app's `.qaren/config.yaml`
-or source files, and renames crossing the excluded boundary remain candidate
-changes.
+Changes outside these exclusions, including a nested app's `.qaren/config.yaml`,
+other files or folders under its `.qaren/playbooks`, or source files, and
+renames crossing the excluded boundary remain candidate changes.
 
 Preparation rechecks provenance before emitting `ready`; `check` and `pr`
 recheck it before and after the walk. Detected drift fails with
@@ -6270,7 +7432,10 @@ or an integration-tolerant comparison or the lockfile cannot be read) refuses
 check that its volume or path is available again and re-run. After the walk this refusal replaces the
 walk's verdict, keeps the ledger rows and records the final verification's
 `classification` (`drifted` or `unreadable`). An already-cancelled walk retains
-`RUN_CANCELLED`. Passing blocks already saved remain available. See the
+`RUN_CANCELLED`. Cancellation before the final handoff check keeps the verified
+ledger verdict and withholds new publication and recipe handoffs. Passing blocks
+already saved remain available. If the final report cannot be installed or its
+record cannot be saved, the receipt does not link an older report. See the
 [publication refusal contract](#test-a-pull-request) before publishing; re-run
 against an unchanged candidate to obtain attributable evidence.
 
@@ -6387,13 +7552,15 @@ but skip recording with the explicit video-unavailable reason that Android
 API <34 stops screen recording at 180 seconds.
 
 Both platforms encode the capture to `media/video.mp4` (H.264, 30 fps), using
-`ffmpeg` and checking playable duration with `ffprobe`. If these tools are
+`ffmpeg` and checking playable duration with `ffprobe`. Each frame keeps the
+capture's presentation time; the capture's decode timestamps are ignored, so
+the published trim lands on the recorded moment. If these tools are
 unavailable, capture cannot start, or finalization fails, the walk can still
 complete and the receipt's `video` outcome says why, after the published copy is
 prepared, so a failed trim is reported rather than `available`. An unavailable
 video also carries a closed `videoReason` code (`not-recorded`,
 `recorder-failed`, `ffmpeg-missing`, `encode-failed`, `no-playable-duration`,
-`cancelled`, `runtime-input-withheld`, `interrupted`, `no-admitted-frame`,
+`cancelled`, `runtime-input-withheld`, `private-history-withheld`, `interrupted`, `no-admitted-frame`,
 `no-window`, `trim-failed`, `android-unsupported`, `published-copy-missing`,
 `other`) in the receipt and `pr.json`, keeping the detail text unchanged; a
 too-large recording is its own outcome, and unrecognized detail text in older
@@ -6532,7 +7699,7 @@ video: non-strict
 ```
 
 - `strict`: privacy mode; today's privacy checks apply; clean walks can publish.
-- `non-strict`: use only when the app shows test data. Non-SECRET observations, literal fills and TEST-PII inputs can publish video and screenshots. Detected SECRET causes still withhold them: secure fields (including empty fields), fills into unreadable fields, concealed fills of protected values, code rows and echoes attributable to protected values. A readable, non-secure field whose native label may contain its value does not alone veto a PUBLIC or TEST-PII fill. A run holding SECRET runtime inputs also withholds video and screenshots, even if they are unused.
+- `non-strict`: use only when the app shows test data. Non-SECRET observations, literal fills and TEST-PII inputs can publish video and screenshots. Detected SECRET causes still withhold them: secure fields (including empty fields), SECRET or literal fills into unreadable fields, concealed fills of protected values, code rows and echoes attributable to protected values. A TEST-PII Fill that cannot be read back is not protected unless its field is secure or its value collides with a SECRET value. A readable, non-secure field whose native label may contain its value does not alone veto a PUBLIC or TEST-PII fill. A run holding SECRET runtime inputs also withholds video and screenshots, even if they are unused.
 - Absent: dev mode, the default: non-strict rules apply, recorded as default-non-strict in the receipt, ledger.json and pr.json; doctor warns so the choice is visible. Runs recorded by earlier versions without a declaration keep their recorded undeclared policy and strict rules when published later. Any other value, including null, refuses SCENARIO_INVALID.
 
 The run receipt and local report name the selected config using the existing local redaction: its app-relative path for files inside the invoking project, or its filename for external configs, with private values redacted. The PR comment names the policy and refers to the selected app config. The optional proof section uses the same fixed reference when it gives legacy policy guidance. Both public bodies omit the config path. Policy and eligibility are persisted with the run; `qaren publish` never re-reads the current app config. A missing or unknown eligibility verdict still withholds video. Saved-block publication retains strict rules; temporary tap-comparison screenshots follow the selected mode.
@@ -6667,6 +7834,7 @@ qaren status  <run-id> [--json]
 qaren complete <run-id> <build-log> [--json]   # cooperative handoff only
 qaren cleanup <run-id> [--json]
 qaren cleanup <run-id> [--json] --remove-app --confirm-remove-app <run-id>/<remote-serial>/<app-id>
+qaren cleanup --remove-runner --device <android-serial> [--json]
 ```
 
 Every syntactically valid preparation invocation writes exactly one `qaren/1` JSON
@@ -6680,7 +7848,9 @@ evidence).
 
 `--remove-app` and `--confirm-remove-app` must be supplied together and only
 on `cleanup`; a missing flag or confirmation value, or use on another verb,
-is a usage error (exit `2`, no receipt).
+is a usage error (exit `2`, no receipt). `--remove-runner` needs `--device` and
+takes no run id, `--deps-cache` or app removal; see
+[Android runner provisioning](#android-runner-provisioning).
 
 `status`, `cleanup` and `complete` load the host-level run record described
 under [iOS admission and cleanup](#ios-admission-and-cleanup). `--dry-run` on `prepare`
@@ -7194,20 +8364,29 @@ build to have recorded its provenance and the record to remain valid when the
 build lock is held. When QaReN must generate or regenerate `android/` and can
 neither update nor remove the build record that names it, it stops before
 generation and explains how to restore write access.
-Android's worktree state also holds the cached APK, kept under
-`.qaren/native-cache/artifacts/` in that worktree.
+QaReN creates the cache folder's own `.gitignore` with `*` once, without
+replacing an existing file. With that rule, untracked cache contents stay out
+of `git status` and survive `git clean -fd`. If the ignore file cannot be
+written, the run continues and reports `native_cache_ignore`. Dry runs never
+write it. Under `.qaren/native-cache/artifacts/`, QaReN keeps a recovery copy
+called `native-cache-state.json` beside the Android APK. This copy carries no
+generated-directory provenance.
 
 1. **Reuse** — on iOS, the machine store holds a build of this complete
    fingerprint whose content hash verifies against its record, its kind matches
    the platform, and `dev_client_scheme` is configured. Missing, invalid or
    other-worktree state does not block reuse and appears in the evidence, as
-   does `artifact from machine store <path>`. On Android, the state matches this
-   worktree/platform/app, fingerprints are equal and complete, and the state's
-   APK verifies, with `dev_client_scheme` configured. The
-   verified dev client is installed and deep-linked onto candidate-bound Metro;
-   iOS startup ordering follows [CLI-owned iOS build routes](#cli-owned-ios-build-routes).
-   Android installs with `adb install -r -d`, then starts Metro with
-   `expo start --port` and launches with package-constrained `am start`,
+   does `artifact from machine store <path>`. On Android, QaReN uses the state
+   for this worktree and app, or, when the state file is missing, the newest
+   record beside an APK of this exact fingerprint, app and worktree. Recovery
+   is in memory only and never restores generated-directory provenance. Android
+   reuse still requires equal, complete fingerprints, a verified APK hash and
+   `dev_client_scheme`. The verified dev client is installed and deep-linked
+   onto candidate-bound Metro. iOS startup ordering follows
+   [CLI-owned iOS build routes](#cli-owned-ios-build-routes).
+   Android installs with `adb install -r -d` unless the borrowed-device reuse
+   check proves the installed APK is identical and the app has stopped. It then
+   starts Metro with `expo start --port`, the listen pin and IPv4-first Node options, and launches with package-constrained `am start`,
    with Expo's `EXDevMenuDisableAutoLaunch` extra so the dev menu
    does not open at launch, after trying to turn the dev client's floating button off in its saved preferences. Fresh candidate JS always comes from Metro; the evidence
    records which candidate built the binary and which serves JS — native
@@ -7225,9 +8404,10 @@ Android's worktree state also holds the cached APK, kept under
    `prepare` recompiles with `expo run:android` over the existing Gradle caches.
 3. **Clean** — `build.strategy: clean` always bypasses reuse. Otherwise, mandatory
    whenever compatibility is unprovable and no verified
-   stored build exists: missing or invalid state, cross-worktree state,
-   unproven generated-dir provenance, changed native inputs or an incomplete
-   fingerprint for an existing generated native directory.
+   stored build exists: state is missing and no record beside a retained APK
+   proves it, state is invalid or from another worktree, generated-directory
+   provenance is unproven, or an existing generated native directory has
+   changed inputs or an incomplete fingerprint.
    A generated (git-ignored) native dir is regenerated
    using only `expo prebuild --platform <platform> --clean`, which deletes the
    directory with its installed native dependencies and build outputs; build
@@ -7236,6 +8416,12 @@ Android's worktree state also holds the cached APK, kept under
    there means dropping the derived build outputs (`ios/build`,
    `android/build`, `android/app/build`, `android/.gradle`).
 
+Android receipts report `native_cache_state_source`: `recorded`, `invalid`,
+`reconstructed`, or `missing (<reason>)`. A present but invalid file never
+triggers reconstruction. If a rebuilt state's APK fails its hash, the usual
+mismatch rule applies: incremental with a committed or absent `android/`,
+or clean with regeneration for a generated `android/`.
+
 For a clean decision requiring generated-directory regeneration, `--dry-run`
 includes the same `expo prebuild --platform <platform> --clean` command before
 compilation on both platforms.
@@ -7243,15 +8429,19 @@ compilation on both platforms.
 After a successful build the dev client (single `.app` bundle / debug apk)
 is copied and content-hashed in a staging directory inside its fingerprint's
 store entry (iOS) or under `.qaren/native-cache/artifacts/android/<app_id>-<fingerprint-key>/`
-(Android). Copying checks cancellation between entries and file chunks. A final
-cancellation check precedes moving the staged bundle into an exclusively created
-run-specific generation and atomically saving cache state with the
-readiness-rechecked fingerprint, retaining the Android plan-time fingerprint when
-plan-time Expo evaluation was unavailable. Native-input drift during the build
-fails the run as `CANDIDATE_DRIFTED`.
+(Android). Android writes the recovery record in staging without
+generated-directory provenance and publishes it with the APK in the same
+rename. If the record write fails, the APK can still be cached and the receipt
+reports `artifact_cache_record`. Copying checks cancellation between entries
+and file chunks. A final cancellation check precedes moving the staged bundle
+into an exclusively created run-specific generation and atomically saving cache
+state with the readiness-rechecked fingerprint. Android retains the plan-time
+fingerprint when plan-time Expo evaluation was unavailable. Native-input drift
+during the build fails the run as `CANDIDATE_DRIFTED`.
 Cancellation before publication removes staging without changing cache state or
-installation ownership. A failed state save removes the new generation and
-leaves cache state as it stood after any earlier provenance withdrawal.
+installation ownership. A failed state save removes the new generation and its
+recovery record, leaving cache state as it stood after any earlier provenance
+withdrawal.
 On iOS a complete fingerprint then
 publishes `artifact.json` (`path` relative to the entry, `sha256`, `kind`, `built_at`, `candidate_sha`)
 create-new: the first build of a fingerprint wins, a concurrent or later build of

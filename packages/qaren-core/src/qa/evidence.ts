@@ -8,6 +8,7 @@ import {
   type Element,
   type Screen,
 } from './screen.js';
+import { oversizedView } from './resolve.js';
 
 export type LiteralVerdict = 'pass' | 'unsure' | 'fail';
 
@@ -115,4 +116,116 @@ function nearMissOf(screen: Screen, hit: (line: string) => boolean): LiteralNear
   if (carriers.some((e) => hidden(e) && e.kind !== 'other')) return 'not-visible';
   if (carriers.some((e) => !hidden(e) && e.kind === 'other')) return 'not-literal-kind';
   return carriers.some(hidden) ? 'not-visible' : undefined;
+}
+
+// Why one read could not prove absence. Each keeps the check from passing on that read.
+export type AbsenceCause =
+  // Something other than the app is in front, so the app's screen is not what was read.
+  | 'front'
+  // The native snapshot was not complete, or the text sits on a frame whose visibility is unresolved.
+  | 'incomplete'
+  // A node still carries the text or testID but is not shown: outside the visible area, under the keyboard,
+  // hidden in place, hidden from accessibility, or known only to React.
+  | 'mounted'
+  // The intended screen's anchor is not in the app's native tree on this read.
+  | 'anchor';
+
+// How a present target was found, so a failure says which kind of node showed it.
+export type AbsenceMatch = 'text' | 'label' | 'testID';
+
+export type AbsenceEvidence =
+  | { verdict: 'absent' }
+  | { verdict: 'present'; via: AbsenceMatch }
+  | { verdict: 'unsure'; cause: AbsenceCause };
+
+// The positive line an absence check is scoped by, as the walker reads it on each absence read.
+export type AbsenceAnchor =
+  | { kind: 'wait'; quoted: string; exact?: 'id' | 'text' }
+  | { kind: 'check'; text: string };
+
+// A native node in view: React-only hosts carry no frame the user sees. A frame longer than its clip is offscreen by
+// its centre, yet shown once it fills half the clip, the rule a Wait uses, so a returning tall card fails the check.
+const shownElement = (element: Element): boolean =>
+  !element.ref.startsWith('react:') &&
+  (element.offscreen
+    ? !!oversizedView(element)?.inView
+    : (element.visibilityEvidence ?? 'visible') === 'visible') &&
+  element.hiddenInView === undefined &&
+  !keyboardCoversElement(element);
+
+// The anchor only scopes the read to a screen, so a native node scrolled out of view still counts; a React-only
+// host does not, since a screen kept mounted under another one carries it too.
+export function anchorMounted(screen: Screen, anchor: AbsenceAnchor): boolean {
+  const native = screen.elements.filter((e) => !e.ref.startsWith('react:'));
+  if (anchor.kind === 'check')
+    return (
+      literalEvidence(screen, anchor.text, 'contains').verdict === 'pass' ||
+      native.some((e) => e.label?.includes(anchor.text))
+    );
+  return (
+    (anchor.exact !== 'text' && native.some((e) => e.testID === anchor.quoted)) ||
+    (anchor.exact !== 'id' &&
+      (literalEvidence(screen, anchor.quoted, 'equals').verdict === 'pass' ||
+        native.some((e) => e.label === anchor.quoted)))
+  );
+}
+
+// iOS leaves a subtree hidden from accessibility out of its native tree; only React's per-host text still has it.
+// Without complete per-host text the hidden subtree is unread, so it is unknown whether one carries the target.
+// A complete read can still mark one host's text unsupported (animated text, unknown styles): that host is unread.
+// React records only whether a host has an authored accessibility label, not its words, so a hidden host with one,
+// or without that fact, is unread too. A nested text run (RCTVirtualText) never carries a label of its own.
+function hiddenReactCarrier(screen: Screen, text: string): 'carrier' | 'none' | 'unknown' {
+  const evidence = screen.reactHostEvidence;
+  const typography = evidence?.typography;
+  if (!evidence?.complete || !typography?.complete) return 'unknown';
+  let unread = false;
+  for (const [index, host] of evidence.hosts.entries()) {
+    if (host.hidden !== true) continue;
+    if (host.testID === text) return 'carrier';
+    const node = typography.nodes[index];
+    let words = node?.text;
+    // A nested run's words live in the block of the host that owns it.
+    if (words?.kind === 'inline') words = typography.nodes[words.ownerHostIndex]?.text;
+    if (words?.kind === 'block' && words.content.includes(text)) return 'carrier';
+    if (words?.kind === 'unsupported') unread = true;
+    if (node?.hostType !== 'RCTVirtualText' && node?.accessibility?.authoredLabel !== 'absent')
+      unread = true;
+  }
+  return unread ? 'unknown' : 'none';
+}
+
+// One read's evidence for `✓ "X" is not on screen`: the literal check's rule inverted, widened to every node that
+// carries X. Absence needs a complete native read of the app, its anchor mounted, and no carrier of X anywhere in
+// the captured tree, whatever its kind, visibility or the keyboard over it.
+export function absenceEvidence(
+  screen: Screen,
+  text: string,
+  anchor?: AbsenceAnchor,
+  // An installed release build exposes no React evidence; its documented limit is the native tree alone.
+  react: 'required' | 'unavailable' = 'required',
+): AbsenceEvidence {
+  if (screen.front !== 'app') return { verdict: 'unsure', cause: 'front' };
+  const unscoped = anchor !== undefined && !anchorMounted(screen, anchor);
+  const present = (via: AbsenceMatch): AbsenceEvidence =>
+    unscoped ? { verdict: 'unsure', cause: 'anchor' } : { verdict: 'present', via };
+  const literal = literalEvidence(screen, text, 'contains');
+  if (literal.verdict === 'pass') return present(literal.label ? 'label' : 'text');
+  const byId = screen.elements.filter((e) => e.testID === text);
+  if (byId.some(shownElement)) return present('testID');
+  const byLabel = screen.elements.filter((e) => e.label?.includes(text));
+  if (byLabel.some(shownElement)) return present('label');
+  if (literal.verdict === 'unsure') return { verdict: 'unsure', cause: 'incomplete' };
+  const painted = [...(screen.paintedText ?? screen.visibleText), ...(screen.labelText ?? [])];
+  const hidden = react === 'required' ? hiddenReactCarrier(screen, text) : 'none';
+  if (
+    byId.length > 0 ||
+    byLabel.length > 0 ||
+    painted.some((line) => line.includes(text)) ||
+    hidden === 'carrier'
+  )
+    return { verdict: 'unsure', cause: 'mounted' };
+  if (hidden === 'unknown') return { verdict: 'unsure', cause: 'incomplete' };
+  if (unscoped) return { verdict: 'unsure', cause: 'anchor' };
+  return { verdict: 'absent' };
 }

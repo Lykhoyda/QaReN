@@ -39,12 +39,15 @@ class QarenIosRunnerTests: XCTestCase {
     static let commandReturnedNoResponse = 2
     static let mainThreadExecutionTimedOut = 3
     static let attachOnlyTargetUnavailable = 4
+    static let bindAddressNotLocal = 5
     static let objcException = 1
   }
 
   static let springboardBundleId = "com.apple.springboard"
   var listener: NWListener?
   let commandJournal = CommandJournal()
+  let gate = RecoveryGate(instance: RunnerEnv.instanceId())
+  let ownerPromptLatch = OwnerPromptLatch()
   var doneExpectation: XCTestExpectation?
   let app = XCUIApplication()
   lazy var springboard = XCUIApplication(bundleIdentifier: Self.springboardBundleId)
@@ -88,6 +91,10 @@ class QarenIosRunnerTests: XCTestCase {
   var lastLiveTarget: XCUIElement?
   // Why the last live target check was unavailable, for a strict tap's refusal.
   var lastLiveCheckUnavailable: String?
+  // Identical stacked app alerts the latest live target check bound through to the front one.
+  var lastAppAlertTwins: Int?
+  // Open app alerts the latest tap anchor read, just before dispatch.
+  var lastAppAlertsBeforeDispatch: Int?
   var appAlertInterruptions = 0
   var servingCommands = false
   var containedIssues = 0
@@ -152,9 +159,17 @@ class QarenIosRunnerTests: XCTestCase {
 
   override func setUp() {
     continueAfterFailure = true
+    if RunnerEnv.isPhysical() {
+      addOwnerPromptLatchMonitor()
+    }
     // Claim target-app alerts untouched so XCTest's default handler never presses their cancel button.
     addUIInterruptionMonitor(withDescription: "qaren-ios-runner target app alert") { [weak self] element in
-      guard let self, self.isTargetAppAlert(element) else { return false }
+      guard let self else { return false }
+      guard self.isTargetAppAlert(element) else {
+        // A later XCTest handler may press a button that this reader cannot observe.
+        self.gate.decline()
+        return false
+      }
       self.appAlertInterruptions += 1
       return true
     }
@@ -169,7 +184,21 @@ class QarenIosRunnerTests: XCTestCase {
   }
 
   @discardableResult
-  func gesture(_ body: () -> Void) -> Bool {
+  func nativeAction(_ kind: ReaderPrimitive, _ body: () -> Void) -> Bool {
+    let before = containedIssues
+    return (try? gate.counted(kind) {
+      body()
+      return containedIssues == before
+    }) ?? false
+  }
+
+  @discardableResult
+  func gesture(_ kind: ReaderPrimitive, _ body: () -> Void) -> Bool {
+    monitorGesture { _ = nativeAction(kind, body) }
+  }
+
+  @discardableResult
+  func monitorGesture(_ body: () -> Void) -> Bool {
 #if RN_FAST_RUNNER_TEST_FAULTS
     if let fault = beforeNextGesture {
       beforeNextGesture = nil
@@ -196,6 +225,12 @@ class QarenIosRunnerTests: XCTestCase {
   @MainActor
   func testCommand() throws {
     doneExpectation = expectation(description: "qaren-ios-runner command handled")
+    // Resolved before attaching so a refused address leaves the owner's app untouched.
+    let physicalBindAddress = try RunnerEnv.isPhysical() ? resolvePhysicalBindAddress() : nil
+    if RunnerEnv.isPhysical(), !RunnerEnv.attachOnly() || RunnerEnv.appPid() == nil {
+      // Launching would start the runner host app on the owner's phone instead of joining their app.
+      throw Self.attachOnlyOwnershipError("a physical device runner attaches only to a supplied app process")
+    }
     if RunnerEnv.attachOnly() {
       guard let bundleId = RunnerEnv.appId(), !bundleId.isEmpty else {
         throw NSError(
@@ -210,7 +245,7 @@ class QarenIosRunnerTests: XCTestCase {
       currentApp = try activateAttachOnlyTarget(bundleId: bundleId)
       currentBundleId = bundleId
     } else {
-      app.launch()
+      nativeAction(.launch) { app.launch() }
       currentApp = app
     }
     let queue = DispatchQueue(label: "qaren-ios-runner.runner")
@@ -223,7 +258,7 @@ class QarenIosRunnerTests: XCTestCase {
     } else {
       NSLog("%@", quiescence.startupMarker)
     }
-    listener = try makeRunnerListener(desiredPort: desiredPort)
+    listener = try makeRunnerListener(desiredPort: desiredPort, physicalBindAddress: physicalBindAddress)
     listener?.stateUpdateHandler = { [weak self] state in
       switch state {
       case .ready:
@@ -265,7 +300,34 @@ class QarenIosRunnerTests: XCTestCase {
     }
   }
 
-  private func makeRunnerListener(desiredPort: UInt16) throws -> NWListener {
+  // No wildcard fallback: on a phone the runner listens only on the address the host proved reachable.
+  private func resolvePhysicalBindAddress() throws -> String {
+    if let address = PhysicalDeviceGuard.localBindAddress(
+      RunnerEnv.bindAddress(),
+      interfaceAddresses: PhysicalDeviceGuard.interfaceAddresses()
+    ) {
+      return address
+    }
+    let marker = Self.bindAddressNotLocalMarker
+    recordListenerStartupFailure(marker)
+    NSLog("RN_FAST_RUNNER_LISTENER_FAILED=%@", marker)
+    throw NSError(
+      domain: RunnerErrorDomain.general,
+      code: RunnerErrorCode.bindAddressNotLocal,
+      userInfo: [NSLocalizedDescriptionKey: "runner listener failed to start: \(marker)"]
+    )
+  }
+
+  private func makeRunnerListener(desiredPort: UInt16, physicalBindAddress: String?) throws -> NWListener {
+    if let physicalBindAddress {
+      let parameters = NWParameters.tcp
+      parameters.allowLocalEndpointReuse = true
+      parameters.requiredLocalEndpoint = .hostPort(
+        host: NWEndpoint.Host(physicalBindAddress),
+        port: desiredPort > 0 ? NWEndpoint.Port(rawValue: desiredPort) ?? .any : .any
+      )
+      return try NWListener(using: parameters)
+    }
     if desiredPort > 0, let port = NWEndpoint.Port(rawValue: desiredPort) {
       #if os(macOS)
         let parameters = NWParameters.tcp

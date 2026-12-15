@@ -1,10 +1,22 @@
 import { isAbsolute } from 'node:path';
-import { loadBlock, readBlock } from './blocks.js';
-import { collectInputInventory, planDiagnostics, planHash, type RefusedLine } from './plan.js';
+import { loadBlock, loginStepsAllowed, readBlock } from './blocks.js';
+import {
+  collectInputInventory,
+  planDiagnostics,
+  planHash,
+  planInstalledHideLines,
+  type RefusedLine,
+} from './plan.js';
 import { RunInputs, withInputs } from './inputs.js';
 import { ObservedPrivacy } from './privacy.js';
 import { isRecord, type Judge } from './questions.js';
 import { preflightPlan } from './preflight.js';
+import { keyboardEnterRefusal, planHasKeyboardEnter } from './keyboard-enter.js';
+import { requestFaultRefusal } from './request-faults.js';
+import { planHasKeyboardHide } from './keyboard-hide-session.js';
+import { HIDE_MESSAGES, KEYBOARD_PLATFORM_UNSUPPORTED } from '../domain/keyboard-hide.js';
+import { DOUBLE_TAP_ANDROID_REFUSAL, DOUBLE_TAP_UNSUPPORTED } from '../domain/double-tap.js';
+import { physicalPlanRefusal } from './physical-read-only.js';
 
 export interface LoginSnapshot {
   slug: string;
@@ -25,7 +37,12 @@ export function eligibleLogin(
 ): LoginSnapshot {
   if (content !== null) {
     const stored = readBlock(content);
-    if ('invalid' in stored || stored.header.appId !== appId || stored.header.platform !== platform)
+    if (
+      'invalid' in stored ||
+      stored.header.appId !== appId ||
+      stored.header.platform !== platform ||
+      !loginStepsAllowed(stored.steps)
+    )
       content = null;
   }
   return { slug, content };
@@ -111,9 +128,10 @@ async function inputPreflight(value: unknown, judge: Judge): Promise<object> {
     value.v !== 1 ||
     typeof value.plan !== 'string' ||
     typeof value.appId !== 'string' ||
-    !['ios', 'android'].includes(String(value.platform))
+    (value.platform !== 'ios' && value.platform !== 'android')
   )
     throw invalid();
+  const platform = value.platform;
   if (value.phase === 'input-inventory') {
     let loginSnapshot: LoginSnapshot | undefined;
     if (value.login !== undefined) {
@@ -129,22 +147,12 @@ async function inputPreflight(value: unknown, judge: Judge): Promise<object> {
         typeof source.appRoot === 'string' &&
         isAbsolute(source.appRoot)
       )
-        loginSnapshot = ownedLogin(
-          value.login.slug,
-          source.appRoot,
-          value.appId,
-          String(value.platform),
-        );
+        loginSnapshot = ownedLogin(value.login.slug, source.appRoot, value.appId, platform);
       else if (
         source.kind === 'git' &&
         (source.content === null || typeof source.content === 'string')
       )
-        loginSnapshot = eligibleLogin(
-          value.login.slug,
-          source.content,
-          value.appId,
-          String(value.platform),
-        );
+        loginSnapshot = eligibleLogin(value.login.slug, source.content, value.appId, platform);
       else throw invalid();
     }
     return {
@@ -165,7 +173,7 @@ async function inputPreflight(value: unknown, judge: Judge): Promise<object> {
       Object.keys(snap).sort().join(',') !== 'content,slug'
     )
       throw invalid();
-    loginSnapshot = eligibleLogin(snap.slug, snap.content, value.appId, String(value.platform));
+    loginSnapshot = eligibleLogin(snap.slug, snap.content, value.appId, platform);
     if (loginSnapshot.content !== snap.content) throw invalid();
   }
   const inventory = inputInventory(value.plan, loginSnapshot);
@@ -180,12 +188,56 @@ async function inputPreflight(value: unknown, judge: Judge): Promise<object> {
     assertLoginPolicy(loginSnapshot, inputs);
     inputs.assertHashSafe(value.appId as string);
     if (loginSnapshot?.content) inputs.assertHashSafe(loginSnapshot.content);
-    return {
-      ...(await preflightPlan(value.plan as string, judge, {
-        quotedOnly: value.quotedOnly === true,
-      })),
-      inputProtocol: 1,
-      ...inventory,
-    };
+    const result = await preflightPlan(value.plan as string, judge, {
+      quotedOnly: value.quotedOnly === true,
+    });
+    // Decided here, before admission reads the phone, so a plan that acts never reaches the device.
+    const physical =
+      result.ok && value.physicalIphone === true
+        ? physicalPlanRefusal(result.prepared.blocks)
+        : undefined;
+    if (physical) return { ok: false, ...physical, jev: result.jev };
+    if (result.ok && planHasKeyboardEnter(result.prepared.blocks))
+      return { ok: false, ...keyboardEnterRefusal(platform), jev: result.jev };
+    if (result.ok && platform === 'ios' && planHasKeyboardHide(result.prepared.blocks))
+      return {
+        ok: false,
+        code: KEYBOARD_PLATFORM_UNSUPPORTED,
+        message: HIDE_MESSAGES[KEYBOARD_PLATFORM_UNSUPPORTED],
+        jev: result.jev,
+      };
+    if (result.ok && platform === 'android' && value.quotedOnly === true) {
+      const hide = planInstalledHideLines(value.plan as string);
+      if (hide.length > 0)
+        return {
+          ok: false,
+          code: 'PLAN_UNPARSEABLE',
+          message: 'the plan has lines installed-app mode cannot run',
+          refused: planDiagnostics(hide),
+          jev: result.jev,
+        };
+    }
+    if (
+      result.ok &&
+      platform === 'android' &&
+      result.prepared.blocks.some((block) =>
+        block.items.some((item) => item.kind === 'press' && item.double),
+      )
+    )
+      return {
+        ok: false,
+        code: DOUBLE_TAP_UNSUPPORTED,
+        message: DOUBLE_TAP_ANDROID_REFUSAL,
+        jev: result.jev,
+      };
+    const fault = result.ok
+      ? requestFaultRefusal(
+          result.prepared.blocks,
+          platform,
+          value.quotedOnly === true ? 'installed' : undefined,
+        )
+      : undefined;
+    if (fault) return { ok: false, ...fault, jev: result.jev };
+    return { ...result, inputProtocol: 1, ...inventory };
   });
 }

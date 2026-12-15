@@ -181,7 +181,8 @@ impl Report {
     }
 }
 
-// Host probes never change a device or start a service; watch-project may establish a watch.
+// Doctor's Git probes inspect layout and corpus state without refreshing the index.
+// Host probes never change a device or start a service; Watchman may establish a watch and write a cookie.
 pub fn doctor(
     runner: &mut dyn Runner,
     home: &Path,
@@ -274,7 +275,15 @@ pub fn doctor(
         checks.push(video_policy_check(config.video, &config_file));
     }
     checks.extend(login_checks(runner, &app_root, config.as_ref()));
-    checks.push(saved_blocks_check(runner, &app_root));
+    checks.push(saved_blocks_check(runner, &app_root, config.is_some()));
+    let names = runner.env_names();
+    if names.iter().any(|name| crate::redact::fixture_env(name.as_bytes())) {
+        checks.push(Check::warn(
+            "recovery-fixture",
+            "Recovery test settings are present in the environment.",
+            "unset QAREN_RECOVERY_FIXTURE, QAREN_RECOVERY_LEDGER and any RN_QAREN_FIXTURE or TEST_RUNNER_RN_QAREN_FIXTURE settings before a normal check",
+        ));
+    }
     checks.extend(leftover_rows(
         home,
         &codex_home,
@@ -282,7 +291,7 @@ pub fn doctor(
         xdg_state.as_deref(),
         cwd,
         &path_dirs,
-        &runner.env_names(),
+        &names,
     ));
     checks.extend(host::checks(runner, std::env::consts::OS));
     checks.push(expo_mode(runner));
@@ -980,9 +989,13 @@ fn android_devices_row(runner: &dyn Runner) -> Check {
     }
 }
 
-// `doctor --device <android serial>`: that one device, read like android-devices; anything but ready fails.
+// `doctor --device <android serial>`: that one phone, read like android-devices, or that one emulator, read as
+// check admits it; anything but ready fails.
 pub fn android_target_row(runner: &dyn Runner, serial: &str) -> Check {
     const ID: &str = "android-target";
+    if crate::scenario::is_emulator_serial(serial) {
+        return emulator_target_row(runner, serial);
+    }
     if crate::scenario::is_wireless_serial(serial) {
         return device_check(ID, Status::Fail, &[android::wireless_not_supported(serial)]);
     }
@@ -1021,6 +1034,73 @@ pub fn android_target_row(runner: &dyn Runner, serial: &str) -> Check {
             format!("Android device {serial} is ready on the adb server at port {port}"),
         ),
         Some(problem) => device_check(ID, Status::Fail, &[problem]),
+    }
+}
+
+// `doctor --device emulator-NNNN`: ready only as `check --device` admits it, listed as `device` on the
+// run's adb server and finished booting. The boot property is read through the server's own protocol.
+fn emulator_target_row(runner: &dyn Runner, serial: &str) -> Check {
+    const ID: &str = "android-target";
+    let (port, rows) = match adb_listing(runner) {
+        Ok(listing) => listing,
+        Err((_, _, detail, fix)) => return Check::fail(ID, detail, fix),
+    };
+    match rows.iter().find(|(s, _)| s == serial).map(|(_, state)| state.as_str()) {
+        None => Check::fail(
+            ID,
+            format!("Android emulator {serial} is not listed on the adb server at port {port}"),
+            "boot the emulator named by --device, then re-run",
+        ),
+        Some("device") => match runner.adb_server_getprop(port, serial, "sys.boot_completed") {
+            Ok(value) if value.trim() == "1" => Check::pass(
+                ID,
+                format!("Android emulator {serial} is booted on the adb server at port {port}"),
+            ),
+            Ok(_) => Check::fail(
+                ID,
+                format!("Android emulator {serial} has not finished booting (sys.boot_completed is not 1)"),
+                "wait for the emulator to finish booting, then re-run",
+            ),
+            Err(e) => Check::fail(
+                ID,
+                format!("cannot read sys.boot_completed of Android emulator {serial}: {e}"),
+                "check that the emulator is responsive, then re-run",
+            ),
+        },
+        Some(state) => Check::fail(
+            ID,
+            format!(
+                "Android emulator {serial}: not ready (adb: {})",
+                android::shown_state(state)
+            ),
+            "wait for the emulator to finish starting, or restart it, then re-run",
+        ),
+    }
+}
+
+// `doctor --device <physical iPhone UDID>`: the same read-only admission `check --installed-app` runs on
+// that iPhone (paired, connected, Developer Mode, unlocked, tunnel); anything but ready fails.
+pub fn ios_device_target_row(runner: &mut dyn Runner, hardware_udid: &str) -> Check {
+    const ID: &str = "ios-device-target";
+    match crate::adapters::ios_device::admit(runner, hardware_udid) {
+        Ok(iphone) => Check::pass(
+            ID,
+            format!(
+                "the iPhone ({}, iOS {}) is paired, connected, unlocked and in Developer Mode",
+                iphone.product_type, iphone.os_version
+            ),
+        ),
+        Err(failure) => {
+            let code = serde_json::to_value(&failure.code)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            Check::fail(
+                ID,
+                format!("{code}: {}", failure.detail),
+                failure.next_action.to_string(),
+            )
+        }
     }
 }
 
@@ -1454,11 +1534,13 @@ fn login_checks(runner: &mut dyn Runner, root: &Path, config: Option<&CheckConfi
                     );
                 };
                 if let Some(hint) = block.config_hint(slug, config.login_marker.as_ref()) {
-                    return Check::warn(
-                        "login",
-                        format!("loginBlock {slug} for {platform} cannot replay as login"),
-                        hint.text,
-                    );
+                    let detail = match hint.code.as_str() {
+                        "LOGIN_MARKER_MISMATCH" => format!(
+                            "loginBlock {slug} for {platform}: could not confirm loginMarker against the first selector"
+                        ),
+                        _ => format!("loginBlock {slug} for {platform} cannot replay as login"),
+                    };
+                    return Check::warn("login", detail, hint.text);
                 }
                 Check::pass(
                     "login",
@@ -1503,57 +1585,71 @@ fn login_checks(runner: &mut dyn Runner, root: &Path, config: Option<&CheckConfi
         .collect()
 }
 
-fn saved_blocks_check(runner: &mut dyn Runner, root: &Path) -> Check {
-    use crate::actions::{corpus_hint, corpus_location, CorpusLocation};
-    match corpus_location(runner, root) {
-        CorpusLocation::NotGit => Check::skip("saved-blocks", "not a Git checkout"),
-        CorpusLocation::Primary => Check::pass("saved-blocks", "primary checkout"),
-        CorpusLocation::Linked { local: true }
-            if crate::actions::actions_dir(runner, root).is_ok() =>
-        {
-            let status = crate::worktree::git(
-                runner,
-                "git-corpus-status",
-                root,
-                &[
-                    "status",
-                    "--porcelain=v1",
-                    "-z",
-                    "--untracked-files=all",
-                    "--ignored=matching",
-                    "--",
-                    ".qaren/actions",
-                ],
-                10,
-            );
-            match status
-                .ok()
-                .then(|| crate::run::porcelain_entries(&status.stdout).len())
-            {
-                Some(0) => Check::pass(
-                    "saved-blocks",
-                    "saved blocks in this linked worktree are committed",
-                ),
-                changed => Check::warn(
-                    "saved-blocks",
-                    "uncommitted saved blocks stay in this linked worktree",
-                    corpus_hint(changed.unwrap_or_else(|| {
-                        crate::actions::list(runner, root)
-                            .map(|blocks| blocks.len())
-                            .unwrap_or(0)
-                    }))
-                    .text,
-                ),
-            }
+fn saved_blocks_check(runner: &mut dyn Runner, root: &Path, configured: bool) -> Check {
+    use crate::actions::{actions_dir, corpus_hint, corpus_location, CorpusLocation};
+    let local = match corpus_location(runner, root) {
+        CorpusLocation::NotGit => return Check::skip("saved-blocks", "not a Git checkout"),
+        CorpusLocation::Primary => return Check::pass("saved-blocks", "primary checkout"),
+        CorpusLocation::Linked { local } => local,
+    };
+    let unsupported = || {
+        Check::warn(
+            "saved-blocks",
+            "unsupported saved-block corpus path in this linked worktree",
+            "use a local .qaren/actions directory or the main-copy link described in the saved-block contract",
+        )
+    };
+    // Validate links before checking absence or config so a rejected link cannot become a skip.
+    let Ok(dir) = actions_dir(runner, root) else {
+        return unsupported();
+    };
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) if meta.is_dir() => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Check::skip("saved-blocks", "no saved-block corpus in this linked worktree");
         }
-        CorpusLocation::Linked { local: false }
-            if crate::actions::actions_dir(runner, root).is_ok_and(|dir| dir.is_dir()) =>
-        {
-            Check::pass("saved-blocks", "saved blocks are linked to the main copy")
-        }
-        CorpusLocation::Linked { .. } => Check::warn("saved-blocks",
-            "no shared saved-block corpus in this linked worktree",
-            "commit saved blocks for other checkouts, or use the main-copy link described in the saved-block contract"),
+        _ => return unsupported(),
+    }
+    if !configured {
+        return Check::skip("saved-blocks", "no valid app config");
+    }
+    if !local {
+        return Check::pass("saved-blocks", "saved blocks are linked to the main copy");
+    }
+    let status = crate::worktree::git(
+        runner,
+        "git-corpus-status",
+        root,
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--ignored=matching",
+            "--",
+            ".qaren/actions",
+        ],
+        10,
+    );
+    match status
+        .ok()
+        .then(|| crate::run::porcelain_entries(&status.stdout).len())
+    {
+        Some(0) => Check::pass(
+            "saved-blocks",
+            "saved blocks in this linked worktree are committed",
+        ),
+        changed => Check::warn(
+            "saved-blocks",
+            "uncommitted saved blocks stay in this linked worktree",
+            corpus_hint(changed.unwrap_or_else(|| {
+                crate::actions::list(runner, root)
+                    .map(|blocks| blocks.len())
+                    .unwrap_or(0)
+            }))
+            .text,
+        ),
     }
 }
 
@@ -3605,6 +3701,7 @@ mod tests {
         let mut runner = MockRunner::new();
         let config = AndroidConfig {
             avd: Some("Pixel".into()),
+            ..Default::default()
         };
         let checks = android_checks(&mut runner, Some(&config), s.path("sdk").to_str());
         assert_eq!(checks[0].status, Status::Fail);
@@ -3641,7 +3738,7 @@ mod tests {
         let mut runner = adb_host(env, servers);
         let [sdk, _, devices] = android_checks(
             &mut runner,
-            Some(&AndroidConfig { avd: None }),
+            Some(&AndroidConfig::default()),
             s.path("sdk").to_str(),
         );
         assert_eq!(sdk.status, Status::Pass);
@@ -3969,6 +4066,91 @@ mod tests {
     }
 
     #[test]
+    fn android_target_reads_an_emulator_as_check_admits_it() {
+        const SERIAL: &str = "emulator-5554";
+        let target = |listed: Option<&str>, boot: Option<Result<&str, &str>>| {
+            let env = [("ANDROID_ADB_SERVER_PORT", "5147")];
+            let servers: Vec<_> = listed.map(|rows| (5147, Some(rows))).into_iter().collect();
+            let mut runner = adb_host(&env, &servers);
+            if let Some(answer) = boot {
+                runner.adb_props.push((
+                    5147,
+                    SERIAL.to_string(),
+                    "sys.boot_completed".to_string(),
+                    answer.map(str::to_string).map_err(str::to_string),
+                ));
+            }
+            let row = android_target_row(&runner, SERIAL);
+            assert_eq!(row.id, "android-target");
+            // Read through the server's own protocol: no adb client runs and no server starts.
+            assert!(runner.calls.is_empty(), "{:?}", runner.calls);
+            row
+        };
+        let listed = "emulator-5554\tdevice\n0A1B2C3D\tunauthorized\n";
+        let booted = target(Some(listed), Some(Ok("1\r\n")));
+        assert_eq!(booted.status, Status::Pass);
+        assert_eq!(
+            booted.detail,
+            "Android emulator emulator-5554 is booted on the adb server at port 5147"
+        );
+        for still_booting in ["", "0\n"] {
+            let row = target(Some(listed), Some(Ok(still_booting)));
+            assert_eq!(row.status, Status::Fail, "{still_booting:?}");
+            assert_eq!(row.detail, "Android emulator emulator-5554 has not finished booting (sys.boot_completed is not 1)");
+            assert_eq!(
+                row.fix.as_deref(),
+                Some("wait for the emulator to finish booting, then re-run")
+            );
+        }
+        let unreadable = target(Some(listed), Some(Err("device offline")));
+        assert_eq!(unreadable.status, Status::Fail);
+        assert_eq!(
+            unreadable.detail,
+            "cannot read sys.boot_completed of Android emulator emulator-5554: device offline"
+        );
+        let offline = target(Some("emulator-5554\toffline\n"), None);
+        assert_eq!(offline.status, Status::Fail);
+        assert_eq!(
+            offline.detail,
+            "Android emulator emulator-5554: not ready (adb: offline)"
+        );
+        assert_eq!(
+            offline.fix.as_deref(),
+            Some("wait for the emulator to finish starting, or restart it, then re-run")
+        );
+        let odd = target(Some("emulator-5554\tbad\u{1b}[31mstate\n"), None);
+        assert_eq!(
+            odd.detail,
+            "Android emulator emulator-5554: not ready (adb: an unrecognized state)"
+        );
+        for absent in ["", "emulator-5556\tdevice\n"] {
+            let row = target(Some(absent), None);
+            assert_eq!(row.status, Status::Fail, "{absent:?}");
+            assert_eq!(
+                row.detail,
+                "Android emulator emulator-5554 is not listed on the adb server at port 5147"
+            );
+            assert_eq!(
+                row.fix.as_deref(),
+                Some("boot the emulator named by --device, then re-run")
+            );
+        }
+        let no_server = target(None, None);
+        assert_eq!(no_server.status, Status::Fail);
+        assert_eq!(
+            no_server.detail,
+            "no adb server answers on port 5147 (connection refused)"
+        );
+        // An emulator is never a phone held by the server on 5037.
+        let runner = adb_host(
+            &[("ANDROID_ADB_SERVER_PORT", "5147")],
+            &[(5037, Some("emulator-5554\tdevice\n"))],
+        );
+        let elsewhere = android_target_row(&runner, SERIAL);
+        assert!(!elsewhere.detail.contains("5037"), "{}", elsewhere.detail);
+    }
+
+    #[test]
     fn android_target_fails_unless_that_device_is_ready() {
         let target = |env: &[(&str, &str)], servers: &[(u16, Option<&str>)], serial: &str| {
             let runner = adb_host(env, servers);
@@ -4119,7 +4301,7 @@ mod tests {
     }
 
     // The one next step for every stated parse fault: no edit of its own, and where each key is read.
-    const KEY_FAULT_NEXT: &str = "in the config file, correct what the detail identifies; this qaren reads, at the top level: appId, video, packageManager, registryAuthEnv, metroPort, ios, android, nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, depsCache, build, deadlines; under `ios:`: deviceType, runtime, build; under `ios:` then `build:`: workspace, scheme; under `android:`: avd; under `loginMarker:`: id, text; under `build:`: jobs, priority, arch; under `deadlines:`: install_deps_seconds, build_seconds, device_boot_seconds, manifest_warmup_seconds, attach_seconds; then run the same command again";
+    const KEY_FAULT_NEXT: &str = "in the config file, correct what the detail identifies; this qaren reads, at the top level: appId, video, packageManager, registryAuthEnv, metroPort, ios, android, nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, depsCache, build, deadlines; under `ios:`: deviceType, runtime, build, device; under `ios:` then `build:`: workspace, scheme; under `ios:` then `device:`: team; under `android:`: avd, playProtectAutoDecline; under `loginMarker:`: id, text; under `build:`: jobs, priority, arch; under `deadlines:`: install_deps_seconds, build_seconds, device_boot_seconds, manifest_warmup_seconds, attach_seconds; then run the same command again";
 
     #[test]
     fn the_config_row_names_the_key_and_its_place_and_never_a_value() {
@@ -4418,15 +4600,20 @@ mod tests {
 
     #[test]
     fn login_rows_check_the_configured_marker_and_runtime_inputs() {
+        // A different marker on the same screen can still trigger recovery.
         let s = Scratch::new("login-marker");
         let mut config: CheckConfig = serde_yaml::from_str(
-            "appId: com.example.app\ndevClientScheme: exp+example\nloginBlock: sign-in\nloginMarker:\n  id: home-tab\n",
+            "appId: com.example.app\ndevClientScheme: exp+example\nloginBlock: sign-in\nloginMarker:\n  text: Welcome back\n",
         )
         .unwrap();
         let block = "appId: com.example.app\n---\n# id: sign-in\n# intent: Sign in\n# appId: com.example.app\n# platform: ios\n\n# 1. Fill email\n- tapOn: { id: login-email }\n- inputText: { input: USERNAME }\n";
         s.file(".qaren/actions/sign-in.yaml", block);
         let mismatch = &login_checks(&mut MockRunner::new(), &s.0, Some(&config))[0];
         assert_eq!(mismatch.status, Status::Warn);
+        assert_eq!(
+            mismatch.detail,
+            "loginBlock sign-in for ios: could not confirm loginMarker against the first selector"
+        );
         let fix = mismatch.fix.as_ref().unwrap();
         assert!(fix.contains("is not the first selector"), "{fix}");
         assert!(fix.contains("visible only on the sign-in screen"), "{fix}");
@@ -4434,7 +4621,7 @@ mod tests {
             fix.contains("loginMarker:\n      id: \"login-email\""),
             "{fix}"
         );
-        assert!(!fix.contains("home-tab"), "{fix}");
+        assert!(!fix.contains("Welcome back"), "{fix}");
         config.login_marker = None;
         let unset = &login_checks(&mut MockRunner::new(), &s.0, Some(&config))[0];
         assert_eq!(unset.status, Status::Warn);
@@ -4453,6 +4640,10 @@ mod tests {
         );
         let no_inputs = &login_checks(&mut MockRunner::new(), &s.0, Some(&config))[0];
         assert_eq!(no_inputs.status, Status::Warn);
+        assert_eq!(
+            no_inputs.detail,
+            "loginBlock sign-in for ios cannot replay as login"
+        );
         assert!(no_inputs
             .fix
             .as_ref()
@@ -4610,20 +4801,91 @@ mod tests {
             "--git-common-dir",
             CmdOutput::failed(128, "not a git checkout"),
         );
-        let check = saved_blocks_check(&mut runner, Path::new("/not-a-checkout"));
+        let check = saved_blocks_check(&mut runner, Path::new("/not-a-checkout"), true);
         assert_eq!(check.status, Status::Skip);
         assert_eq!(check.detail, "not a Git checkout");
         assert!(check.fix.is_none());
     }
 
     #[test]
+    fn saved_blocks_check_leaves_a_refreshable_linked_index_unchanged() {
+        let scratch = crate::test_tmp::TestDir::new("doctor-linked-index");
+        let primary = scratch.join("primary");
+        let linked = scratch.join("linked");
+        let git = |root: &Path, args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(root)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_OPTIONAL_LOCKS", "1")
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}: {output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        git(&scratch, &["init", "--template=", "primary"]);
+        let corpus = primary.join(".qaren/actions");
+        std::fs::create_dir_all(&corpus).unwrap();
+        std::fs::write(
+            corpus.join("sign-in.yaml"),
+            "appId: com.example.app\n---\n# id: sign-in\n- tapOn: { id: sign-in }\n",
+        )
+        .unwrap();
+        git(&primary, &["add", ".qaren/actions"]);
+        git(
+            &primary,
+            &[
+                "-c",
+                "user.name=Doctor Test",
+                "-c",
+                "user.email=doctor@example.invalid",
+                "commit",
+                "-m",
+                "Add a saved sign-in block",
+            ],
+        );
+        git(&primary, &["worktree", "add", "--detach", "../linked"]);
+        let index = git(
+            &linked,
+            &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+        );
+        let index = Path::new(index.trim());
+
+        // #1263: unchanged contents with stale stat data make plain Git status refresh the index.
+        let block = std::fs::File::open(linked.join(".qaren/actions/sign-in.yaml")).unwrap();
+        block
+            .set_times(
+                std::fs::FileTimes::new()
+                    .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1)),
+            )
+            .unwrap();
+        let before = std::fs::read(index).unwrap();
+        let row = saved_blocks_check(&mut crate::exec::RealRunner::new(), &linked, true);
+        assert_eq!(row.status, Status::Pass, "{row:?}");
+        assert!(
+            std::fs::read(index).unwrap() == before,
+            "Doctor refreshed the linked worktree index"
+        );
+
+        assert!(git(&linked, &["status", "--porcelain=v1", "--", ".qaren/actions"]).is_empty());
+        assert!(
+            std::fs::read(index).unwrap() != before,
+            "the fixture's index was not refreshable"
+        );
+    }
+
+    #[test]
     fn saved_block_rows_inspect_only_an_isolated_temporary_git_repository() {
-        let s = Scratch::new("corpus-rows");
+        let s = crate::test_tmp::TestDir::new("doctor-corpus-rows");
         let mut runner = crate::exec::RealRunner::new();
-        let primary = s.dir("primary");
-        let linked = s.path("linked");
+        let primary = s.join("primary");
+        std::fs::create_dir(&primary).unwrap();
+        let linked = s.join("linked");
         for args in [
-            vec!["init"],
+            vec!["init", "--template="],
+            vec!["config", "commit.gpgsign", "false"],
+            vec!["config", "core.excludesFile", "/dev/null"],
             vec![
                 "-c",
                 "user.name=Test",
@@ -4640,18 +4902,29 @@ mod tests {
             assert!(output.ok(), "{}", output.stderr);
         }
         assert_eq!(
-            saved_blocks_check(&mut runner, &primary).status,
+            saved_blocks_check(&mut runner, &primary, true).status,
             Status::Pass
         );
+        // #1264: a new linked checkout has nothing to commit or share.
+        let absent = saved_blocks_check(&mut runner, &linked, true);
+        assert_eq!(absent.status, Status::Skip, "{absent:?}");
+        assert!(absent.fix.is_none());
+
         std::fs::create_dir_all(linked.join(".qaren/actions")).unwrap();
-        std::fs::write(linked.join(".qaren/actions/sign-in.yaml"), "steps: []\n").unwrap();
-        let local = saved_blocks_check(&mut runner, &linked);
+        let block = "appId: com.example.app\n---\n# id: sign-in\n# intent: Sign in\n- tapOn: { id: sign-in }\n";
+        std::fs::write(linked.join(".qaren/actions/sign-in.yaml"), block).unwrap();
+        let unconfigured = saved_blocks_check(&mut runner, &linked, false);
+        assert_eq!(unconfigured.status, Status::Skip, "{unconfigured:?}");
+        assert_eq!(unconfigured.detail, "no valid app config");
+        assert!(unconfigured.fix.is_none());
+
+        let local = saved_blocks_check(&mut runner, &linked, true);
         assert_eq!(local.status, Status::Warn);
         let fix = local.fix.unwrap();
         assert!(fix.starts_with("▸ saved blocks: 1 written"), "{fix}");
         assert!(fix.contains("then: ln -s <main>/<app>/.qaren/actions .qaren/actions"));
         std::fs::write(linked.join(".gitignore"), ".qaren/actions/\n").unwrap();
-        let ignored = saved_blocks_check(&mut runner, &linked);
+        let ignored = saved_blocks_check(&mut runner, &linked, true);
         assert_eq!(ignored.status, Status::Warn, "{ignored:?}");
         assert!(ignored.fix.unwrap().contains("they leave with this"));
         std::fs::remove_file(linked.join(".gitignore")).unwrap();
@@ -4671,7 +4944,7 @@ mod tests {
             assert!(output.ok(), "{}", output.stderr);
         }
         assert_eq!(
-            saved_blocks_check(&mut runner, &linked).status,
+            saved_blocks_check(&mut runner, &linked, true).status,
             Status::Pass
         );
         std::fs::write(
@@ -4681,17 +4954,21 @@ mod tests {
         .unwrap();
         std::fs::write(
             linked.join(".qaren/actions/session-only.yaml"),
-            "steps: []\n",
+            "appId: com.example.app\n---\n# id: session-only\n# intent: Open settings\n- tapOn: { id: settings }\n",
         )
         .unwrap();
-        let mixed = saved_blocks_check(&mut runner, &linked);
+        let mixed = saved_blocks_check(&mut runner, &linked, true);
         assert_eq!(mixed.status, Status::Warn, "{mixed:?}");
         assert!(mixed.fix.unwrap().contains("they leave with this"));
         std::fs::remove_file(linked.join(".qaren/actions/session-only.yaml")).unwrap();
         std::fs::remove_file(linked.join(".gitignore")).unwrap();
-        std::fs::write(linked.join(".qaren/actions/sign-in.yaml"), "steps: [1]\n").unwrap();
+        std::fs::write(
+            linked.join(".qaren/actions/sign-in.yaml"),
+            block.replace("{ id: sign-in }", "{ id: sign-in-confirm }"),
+        )
+        .unwrap();
         assert_eq!(
-            saved_blocks_check(&mut runner, &linked).status,
+            saved_blocks_check(&mut runner, &linked, true).status,
             Status::Warn
         );
         let output = runner.run(
@@ -4704,14 +4981,14 @@ mod tests {
         std::os::unix::fs::symlink(&target, linked.join(".qaren/actions")).unwrap();
         assert!(crate::actions::list(&mut runner, &linked).is_ok());
         assert_eq!(
-            saved_blocks_check(&mut runner, &linked).status,
+            saved_blocks_check(&mut runner, &linked, true).status,
             Status::Pass
         );
-        let private_root = s.path("private-corpus-canary");
+        let private_root = s.join("private-corpus-canary");
         std::fs::rename(primary.join(".qaren"), &private_root).unwrap();
         std::os::unix::fs::symlink(&private_root, primary.join(".qaren")).unwrap();
         assert!(crate::actions::list(&mut runner, &linked).is_err());
-        let rejected = saved_blocks_check(&mut runner, &linked);
+        let rejected = saved_blocks_check(&mut runner, &linked, true);
         assert_eq!(rejected.status, Status::Warn);
         assert!(!rejected.detail.contains("private-corpus-canary"));
         assert!(!rejected.fix.unwrap().contains("private-corpus-canary"));
@@ -4719,23 +4996,32 @@ mod tests {
         std::fs::rename(&private_root, primary.join(".qaren")).unwrap();
         assert!(crate::actions::list(&mut runner, &linked).is_ok());
         assert_eq!(
-            saved_blocks_check(&mut runner, &linked).status,
+            saved_blocks_check(&mut runner, &linked, true).status,
             Status::Pass
         );
         std::fs::remove_file(linked.join(".qaren/actions")).unwrap();
-        std::os::unix::fs::symlink(s.dir("unrelated"), linked.join(".qaren/actions")).unwrap();
-        assert!(crate::actions::list(&mut runner, &linked).is_err());
-        assert_eq!(
-            saved_blocks_check(&mut runner, &linked).status,
-            Status::Warn
-        );
-        std::fs::remove_file(linked.join(".qaren/actions")).unwrap();
+        let unrelated = s.join("unrelated");
+        std::fs::create_dir(&unrelated).unwrap();
+        for target in [unrelated, s.join("missing")] {
+            let link = linked.join(".qaren/actions");
+            std::os::unix::fs::symlink(target, &link).unwrap();
+            let unsupported = saved_blocks_check(&mut runner, &linked, true);
+            assert_eq!(unsupported.status, Status::Warn, "{unsupported:?}");
+            assert_eq!(
+                unsupported.detail,
+                "unsupported saved-block corpus path in this linked worktree"
+            );
+            assert!(unsupported.fix.is_some());
+            std::fs::remove_file(link).unwrap();
+        }
         std::fs::remove_dir(linked.join(".qaren")).unwrap();
         std::os::unix::fs::symlink(primary.join(".qaren"), linked.join(".qaren")).unwrap();
         assert!(crate::actions::list(&mut runner, &linked).is_err());
+        let unsupported = saved_blocks_check(&mut runner, &linked, false);
+        assert_eq!(unsupported.status, Status::Warn, "{unsupported:?}");
         assert_eq!(
-            saved_blocks_check(&mut runner, &linked).status,
-            Status::Warn
+            unsupported.detail,
+            "unsupported saved-block corpus path in this linked worktree"
         );
     }
 }
@@ -5004,6 +5290,63 @@ mod video_tests {
         assert_eq!(
             row.fix.as_deref(),
             Some("add video: strict when this app can show real private data, or video: non-strict to keep dev mode")
+        );
+    }
+}
+
+#[cfg(test)]
+mod ios_device_target_tests {
+    use super::*;
+    use crate::exec::{CmdOutput, MockRunner};
+
+    const LIST: &str = include_str!("../../tests/fixtures/devicectl/list-devices.json");
+    const LOCK: &str = include_str!("../../tests/fixtures/devicectl/lock-state.json");
+    const UDID: &str = "00008130-0000000000000001";
+
+    #[test]
+    fn a_ready_iphone_passes_with_only_read_commands() {
+        let mut runner = MockRunner::new();
+        runner.expect_run("devicectl list devices", CmdOutput::success(LIST));
+        runner.expect_run("lockState", CmdOutput::success(LOCK));
+        let row = ios_device_target_row(&mut runner, UDID);
+        assert_eq!(row.status, Status::Pass, "{}", row.detail);
+        assert!(row.detail.contains("iPhone16,2"), "{}", row.detail);
+        assert!(!row.detail.contains(UDID), "{}", row.detail);
+        assert_eq!(runner.calls.len(), 2);
+        assert!(runner.calls.iter().all(|c| {
+            let rendered = c.rendered();
+            !rendered.contains(" install")
+                && !rendered.contains(" launch")
+                && !rendered.contains(" uninstall")
+        }));
+    }
+
+    #[test]
+    fn a_locked_iphone_fails_with_the_typed_cause_and_its_next_step() {
+        let mut runner = MockRunner::new();
+        runner.expect_run("devicectl list devices", CmdOutput::success(LIST));
+        let locked = LOCK.replace("\"passcodeRequired\": false", "\"passcodeRequired\": true");
+        runner.expect_run("lockState", CmdOutput::success(&locked));
+        let row = ios_device_target_row(&mut runner, UDID);
+        assert_eq!(row.status, Status::Fail);
+        assert!(
+            row.detail.starts_with("IOS_DEVICE_LOCKED: "),
+            "{}",
+            row.detail
+        );
+        assert!(row.fix.as_deref().is_some_and(|f| f.contains("unlock")));
+    }
+
+    #[test]
+    fn an_unknown_iphone_fails_not_found() {
+        let mut runner = MockRunner::new();
+        runner.expect_run("devicectl list devices", CmdOutput::success(LIST));
+        let row = ios_device_target_row(&mut runner, "00008130-00000000000000FF");
+        assert_eq!(row.status, Status::Fail);
+        assert!(
+            row.detail.starts_with("IOS_DEVICE_NOT_FOUND: "),
+            "{}",
+            row.detail
         );
     }
 }

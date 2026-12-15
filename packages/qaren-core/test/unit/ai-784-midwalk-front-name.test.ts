@@ -378,5 +378,16 @@ test('N14 both watchdogs keep the result reserve and skip naming without headroo
     assert.deepEqual(constrained.result, held.result);
     assert.equal(constrained.reads, 0);
   }
-  assert.equal(entry('walk', 'named').result.code, promptCode);
+  const named = entry('walk', 'named');
+  assert.equal(named.result.code, promptCode);
+  assert.ok(named.rows.some((row) => row.type === 'admitted'));
+  assert.deepEqual(named.result.playProtect.outcomes, [
+    {
+      phase: 'mid_walk',
+      pressed: false,
+      declined: false,
+      outcome: 'unresolved',
+      reason: 'not_recovered',
+    },
+  ]);
 });

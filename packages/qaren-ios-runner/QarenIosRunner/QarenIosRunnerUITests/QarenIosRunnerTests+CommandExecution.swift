@@ -57,16 +57,17 @@ extension QarenIosRunnerTests {
       var synthesis: RunnerSynthesizedTextEntryResult?
       let gestureStart = currentUptimeMs()
       withTemporaryScrollIdleTimeoutIfSupported(app) {
-        gesture {
+        monitorGesture {
           if prepareReplacement {
             synthesis = RunnerSynthesizedTextEntry.prepareReplacement(
               withApplication: app, deleteCount: UInt(deleteCount),
-              endKey: XCUIKeyboardKey.end.rawValue, deleteKey: XCUIKeyboardKey.delete.rawValue
+              endKey: XCUIKeyboardKey.end.rawValue, deleteKey: XCUIKeyboardKey.delete.rawValue,
+              countedSend: countedTextSend
             )
           } else {
             synthesis = replace
-              ? RunnerSynthesizedTextEntry.replaceText(withApplication: app, text: text)
-              : RunnerSynthesizedTextEntry.synthesizeText(withApplication: app, text: text)
+              ? RunnerSynthesizedTextEntry.replaceText(withApplication: app, text: text, countedSend: countedTextSend)
+              : RunnerSynthesizedTextEntry.synthesizeText(withApplication: app, text: text, countedSend: countedTextSend)
           }
         }
       }
@@ -114,24 +115,40 @@ extension QarenIosRunnerTests {
     }
   }
 
+  private func countedTextSend(_ send: () -> Bool) -> Bool {
+    let before = containedIssues
+    var result = false
+    do {
+      _ = try gate.counted(.text) {
+        result = send()
+        return result && containedIssues == before
+      }
+    } catch { return false }
+    return result
+  }
+
   func execute(command: Command) throws -> Response {
-    if Thread.isMainThread {
-      return try executeOnMainSafely(command: command)
-    }
     var result: Result<Response, Error>?
     let semaphore = DispatchSemaphore(value: 0)
-    DispatchQueue.main.async {
+    let pending = try gate.queued {
       do {
         result = .success(try self.executeOnMainSafely(command: command))
       } catch {
         result = .failure(error)
       }
-      semaphore.signal()
     }
-    let waitResult = semaphore.wait(timeout: .now() + mainThreadExecutionTimeout)
-    if waitResult == .timedOut {
+    if Thread.isMainThread {
+      pending()
+    } else {
+      DispatchQueue.main.async {
+        pending()
+        semaphore.signal()
+      }
+    }
+    if !Thread.isMainThread && semaphore.wait(timeout: .now() + mainThreadExecutionTimeout) == .timedOut {
       // The queued mutation is non-cancellable. Publish the wedge off-main so
       // /health makes old and new clients reap this XCTest process.
+      gate.timeout()
       markRunnerWedged()
       throw NSError(
         domain: RunnerErrorDomain.general,
@@ -198,6 +215,10 @@ extension QarenIosRunnerTests {
 #endif
     var hasRetried = false
     while true {
+      // Checked before every attempt, so a retry never skips the latch or the attached-process check.
+      if RunnerEnv.isPhysical(), let refusal = physicalCommandRefusal(command) {
+        return refusal
+      }
       var response: Response?
       var swiftError: Error?
       appAlertInterruptions = 0
@@ -210,6 +231,13 @@ extension QarenIosRunnerTests {
         }
       })
       inGesture = false
+
+      // XCTest aborts a call when the owner-prompt monitor claims a system prompt; report the prompt,
+      // not the read or bind failure the abort looks like.
+      if RunnerEnv.isPhysical(), exceptionMessage != nil || swiftError != nil || response?.ok != true,
+         let refusal = physicalCommandRefusal(command) {
+        return refusal
+      }
 
       if let exceptionMessage {
         // XCTest aborts the gesture before synthesizing it when our monitor claimed an app alert.
@@ -361,7 +389,7 @@ extension QarenIosRunnerTests {
       if let bundleId = requestedBundleId, targetNeedsActivation(activeApp) {
         activeApp = activateTarget(bundleId: bundleId, reason: "stale_target")
       } else if requestedBundleId == nil, targetNeedsActivation(activeApp) {
-        app.activate()
+        nativeAction(.activate) { app.activate() }
         activeApp = app
       }
 
@@ -381,7 +409,7 @@ extension QarenIosRunnerTests {
         if let bundleId = requestedBundleId, activeApp.state != .runningForeground {
           activeApp = activateTarget(bundleId: bundleId, reason: "interaction_foreground_guard")
         } else if requestedBundleId == nil, activeApp.state != .runningForeground {
-          app.activate()
+          nativeAction(.activate) { app.activate() }
           activeApp = app
         }
         if !(activeApp.exists || activeApp.waitForExistence(timeout: 2)) {
@@ -418,6 +446,12 @@ extension QarenIosRunnerTests {
         error: ErrorPayload(code: "INVALID_ARGUMENT", message: "status is handled at the transport layer")
       )
     case .tap:
+      if command.doubleTap == true, command.text != nil {
+        return Response(
+          ok: false,
+          error: ErrorPayload(code: "DOUBLE_TAP_UNSUPPORTED", message: "DOUBLE_TAP_UNSUPPORTED: a double tap needs x/y; no gesture was performed.", mutation: "none")
+        )
+      }
       if let text = command.text {
         if let element = findElement(app: activeApp, text: text) {
           var outcome = RunnerInteractionOutcome.performed
@@ -442,6 +476,12 @@ extension QarenIosRunnerTests {
         return Response(ok: false, error: ErrorPayload(message: "element not found"))
       }
       if let x = command.x, let y = command.y {
+        // A double tap is two ordinary taps at this point: React Native counts XCTest's own
+        // doubleTap() as one press. The second tap picks its anchor afresh, because the first
+        // may remove the target or its alert. No snapshot or settle falls between the taps,
+        // but XCTest takes about a third of a second to send the second one, so the app
+        // has usually drawn the first tap's result by then.
+        let doubleTap = command.doubleTap == true
         let touchFrame = resolvedTouchVisualizationFrame(app: activeApp, x: x, y: y)
         let keyboardGuardStartMs = currentUptimeMs()
         let keyboardGuardAction = applyKeyboardGuard(
@@ -474,6 +514,12 @@ extension QarenIosRunnerTests {
             error: ErrorPayload(code: "KEYBOARD_RELAYOUT_REQUIRED", message: "Keyboard dismissed; refresh the snapshot and re-resolve the target before one retry. No tap was performed.", mutation: "none")
           )
         case .keyboardTarget(let retained, let point):
+          if doubleTap {
+            return Response(
+              ok: false,
+              error: ErrorPayload(code: "DOUBLE_TAP_UNSUPPORTED", message: "DOUBLE_TAP_UNSUPPORTED: a keyboard key cannot be double-tapped; no gesture was performed.", mutation: "none")
+            )
+          }
           var activated = false
           let timing = measureGesture {
             activated = activateKeyboardTarget(
@@ -534,17 +580,25 @@ extension QarenIosRunnerTests {
         let timing = measureGesture {
           withTemporaryScrollIdleTimeoutIfSupported(activeApp) {
             dispatched = DispatchGuard.dispatchTap(
-              requireLiveHit: command.requireLiveHit == true,
+              // A coordinate gesture in a stack of alerts reaches XCTest's interruption check for the alerts
+              // behind; activating the front twin itself does not.
+              requireLiveHit: command.requireLiveHit == true || lastAppAlertTwins != nil,
               liveTarget: lastLiveTarget,
               activate: { target in
 #if os(tvOS)
                 return false
 #else
-                self.gesture { target.tap() }
+                self.gesture(.tap) { target.tap() }
+                if doubleTap { outcome = self.tapAt(app: activeApp, x: x, y: y) }
                 return true
 #endif
               },
-              coordinate: { outcome = self.tapAt(app: activeApp, x: x, y: y, anchor: anchor) }
+              coordinate: {
+                outcome = self.tapAt(app: activeApp, x: x, y: y, anchor: anchor)
+                if doubleTap, case .performed = outcome {
+                  outcome = self.tapAt(app: activeApp, x: x, y: y)
+                }
+              }
             )
           }
         }
@@ -572,6 +626,12 @@ extension QarenIosRunnerTests {
           occlusionCheck: liveCheck.hittable == nil ? "unavailable" : "hit-tested"
         )
         payload.liveCheckReason = DispatchGuard.sentAfterUnavailable(liveCheck, reason: lastLiveCheckUnavailable)
+        if doubleTap { payload.taps = 2 }
+        payload.appAlertTwins = lastAppAlertTwins
+        if let before = lastAppAlertsBeforeDispatch, before > 0 {
+          payload.appAlertsBeforeDispatch = before
+          payload.appAlertsAfterDispatch = appAlertsAfterDispatch(app: activeApp, before: before)
+        }
         return Response(ok: true, data: payload)
       }
       return Response(ok: false, error: ErrorPayload(message: "tap requires text or x/y"))
@@ -913,7 +973,7 @@ extension QarenIosRunnerTests {
 #if os(tvOS)
                 return false
 #else
-                self.gesture { element.tap() }
+                self.gesture(.focus) { element.tap() }
                 return true
 #endif
               }, coordinate: {}
@@ -992,7 +1052,7 @@ extension QarenIosRunnerTests {
           // contract) wins over the two-burst recipe.
           let chunks = Array(text)
           for (index, character) in chunks.enumerated() {
-            gesture { target.typeText(String(character)) }
+            gesture(.text) { target.typeText(String(character)) }
             if index + 1 < chunks.count {
               Thread.sleep(forTimeInterval: delaySeconds)
             }
@@ -1000,12 +1060,12 @@ extension QarenIosRunnerTests {
         } else if let bursts = TypingRecipe.bursts(for: text) {
           // Story 10 (#391): two-burst send — first character alone, sit out
           // the post-appearance drop window, then stream the remainder.
-          gesture { target.typeText(bursts.first) }
+          gesture(.text) { target.typeText(bursts.first) }
           Thread.sleep(forTimeInterval: TypingRecipe.interBurstDelay)
-          gesture { target.typeText(bursts.remainder) }
+          gesture(.text) { target.typeText(bursts.remainder) }
           usedBurst = true
         } else {
-          gesture { target.typeText(text) }
+          gesture(.text) { target.typeText(text) }
         }
       }
       let gestureEnd = currentUptimeMs()
@@ -1217,7 +1277,7 @@ extension QarenIosRunnerTests {
       // macOS keeps the app-targeted capture behavior for window-level screenshots.
       if command.qaReadOnly != true, let bundleId = command.appBundleId, !bundleId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
         let targetApp = XCUIApplication(bundleIdentifier: bundleId)
-        targetApp.activate()
+        nativeAction(.activate) { targetApp.activate() }
         activeApp = targetApp
         // Brief wait for the app transition animation to complete
         Thread.sleep(forTimeInterval: 0.5)

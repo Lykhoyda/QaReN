@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { parsePlan, parseStep } from '../../../dist/qa/plan.js';
 import {
   ACT,
@@ -84,6 +85,25 @@ test('phrase picks retain matching names from labels, IDs, placeholders and merg
     assert.ok('ref' in resolved, `${line}: ${JSON.stringify(resolved)}`);
     assert.equal(resolved.ref, '@pick');
   }
+});
+
+test('the phrases fixture names the Test App onboarding done control by its observed name', async () => {
+  const plan = parsePlan(
+    readFileSync(new URL('../../fixtures/plans/phrases.md', import.meta.url), 'utf8'),
+  );
+  assert.ok(plan.blocks, JSON.stringify(plan));
+  const done = plan.blocks
+    .flatMap((block) => block.items)
+    .find((item) => item.kind === 'press' && /\bdone\b/.test(item.target.phrase));
+  assert.ok(done && done.kind === 'press');
+  // The last onboarding page of the Test App, as an iOS run observed it: one control.
+  const observed = screen([element('@done', 'Get Started', { testID: 'onboarding-done' })]);
+  const judge = scriptedJudge((q) =>
+    Object.fromEntries(Object.entries(q).map(([id, question]) => [id, choice(question)])),
+  );
+  const resolved = await resolveTarget(done, observed, judge);
+  assert.ok('ref' in resolved, JSON.stringify(resolved));
+  assert.equal(resolved.ref, '@done');
 });
 
 test('Header action visibility is not a heading claim; heading and title still need evidence', async () => {

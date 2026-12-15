@@ -26,6 +26,10 @@ afterEach(() => {
   androidFetch(fetch);
 });
 
+// An Android QA Back now needs the input-edge scope, so the Android send seams use a tap.
+const sent = (platform: 'ios' | 'android') =>
+  platform === 'ios' ? { command: 'back' } : { command: 'tap', x: 1, y: 2 };
+
 function fixture(
   platform: 'ios' | 'android',
   capable = true,
@@ -90,7 +94,7 @@ for (const platform of ['ios', 'android'] as const) {
     const { requests, run } = fixture(platform);
     let now = 1;
     const context = new QaDispatchContext(10, () => now);
-    await run({ command: 'back', bundleId: 'qa.app', qaContext: context });
+    await run({ ...sent(platform), bundleId: 'qa.app', qaContext: context });
     now = 11;
     const probes = (platform === 'ios' ? buildIosProbes : buildAndroidProbes)('qa.app', context);
     await probes.snapshotHash();
@@ -116,7 +120,7 @@ for (const platform of ['ios', 'android'] as const) {
   test(`${platform} a sent mutation does not acquire the native read-only policy`, async () => {
     const { requests, run } = fixture(platform);
     await run({
-      command: 'back',
+      ...sent(platform),
       bundleId: 'qa.app',
       qaContext: new QaDispatchContext(10, () => 1),
     });
@@ -170,12 +174,51 @@ for (const platform of ['ios', 'android'] as const) {
       });
       const context = new QaDispatchContext(10, () => 1);
       await assert.rejects(
-        run({ command: 'verifyInput', bundleId: 'qa.app', qaContext: context }),
+        run({ command: 'verifyInput', text: 'Ada', bundleId: 'qa.app', qaContext: context }),
         /ACTION_CONTEXT_CHANGED/,
       );
       assert.equal(context.authorizations, 0);
+      // Interim moved-Fill rule: on iOS a lost verdict before any send is the runner finding no
+      // single input at the bound descriptor, so the Fill ends as moved; Android keeps the plain
+      // invalidation.
+      assert.equal(
+        context.bindingLostBeforeSend,
+        platform === 'ios' ? 'no-input-at-edge' : undefined,
+      );
+      if (platform === 'ios') {
+        assert.equal(context.refusalDiagnostic?.stage, 'native-response');
+        assert.equal(context.refusalDiagnostic?.responseOk, true);
+      }
+    });
+    test(`${platform} ${verifyVerdict} verification after a send is not a binding lost before it`, async () => {
+      const { run } = fixture(platform, true, {
+        ok: true,
+        data: { verifyVerdict, verifyStable: false },
+      });
+      const context = new QaDispatchContext(10, () => 1);
+      context.authorize();
+      await assert.rejects(
+        run({ command: 'verifyInput', text: 'Ada', bundleId: 'qa.app', qaContext: context }),
+        /ACTION_CONTEXT_CHANGED/,
+      );
+      assert.equal(context.bindingLostBeforeSend, undefined);
     });
   }
+  // The runner also answers ambiguous when an empty expected value reads as the placeholder of an
+  // input it did resolve, so that verdict is no evidence the input moved.
+  test(`${platform} ambiguous readback of an empty value is not a binding lost before a send`, async () => {
+    const { run } = fixture(platform, true, {
+      ok: true,
+      data: { verifyVerdict: 'ambiguous', verifyStable: true },
+    });
+    const context = new QaDispatchContext(10, () => 1);
+    await assert.rejects(
+      run({ command: 'verifyInput', text: '', bundleId: 'qa.app', qaContext: context }),
+      /ACTION_CONTEXT_CHANGED/,
+    );
+    assert.equal(context.authorizations, 0);
+    assert.equal(context.bindingLostBeforeSend, undefined);
+  });
   test(`${platform} unread verification of a field that left the screen keeps the dispatch context`, async () => {
     const { run } = fixture(platform, true, {
       ok: true,

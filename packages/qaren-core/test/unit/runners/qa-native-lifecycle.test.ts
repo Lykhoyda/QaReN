@@ -41,6 +41,7 @@ test('actual Swift preparation and retry loop cannot activate, retarget or recov
     timeout: 90_000,
     input: `
 import Foundation
+${section(readFileSync(new URL('RecoveryGate.swift', native), 'utf8'), 'enum ReaderPrimitive:', 'struct ReaderReceipt:')}
 ${section(readFileSync(new URL('DispatchGuard.swift', native), 'utf8'), 'enum DispatchGuard {', '  static func hitTest<T>(')}
 }
 ${section(read('Models'), 'enum CommandType:', 'struct Response:')}
@@ -52,6 +53,7 @@ func runnerPayload(_ payload: DataPayload, appProcessIdentifier: Int?) -> DataPa
 struct Response { let ok: Bool; var data: DataPayload? = nil; var error: ErrorPayload? = nil }
 enum RunnerErrorDomain { static let exception = "exception"; static let general = "general" }
 enum RunnerErrorCode { static let objcException = 1; static let commandReturnedNoResponse = 2 }
+enum RunnerEnv { static var physical = false; static func isPhysical() -> Bool { physical } }
 var activations = 0
 var existenceWaits = 0
 class XCUIApplication {
@@ -94,6 +96,8 @@ class Harness {
   func isRunnerLifecycleCommand(_ command: CommandType) -> Bool { false }
   func isInteractionCommand(_ command: CommandType) -> Bool { command == .tap }
   func applyInteractionStabilizationIfNeeded() {}
+  var actions: [ReaderPrimitive] = []
+  func nativeAction(_ kind: ReaderPrimitive, _ body: () -> Void) { actions.append(kind); body() }
   func targetNeedsActivation(_ target: XCUIApplication) -> Bool { target.state != .runningForeground }
   func activateTarget(bundleId: String, reason: String) -> XCUIApplication {
     let target = XCUIApplication(bundleIdentifier: bundleId); target.activate()
@@ -112,6 +116,13 @@ class Harness {
   func observedProcessIdentifier(_ target: XCUIApplication) -> Int? { 7 }
   var alertTaps = 0
   func systemAlertTap(label: String?) -> Response { alertTaps += 1; return Response(ok: true) }
+  var refusalAfter: Int? = nil
+  var refusalChecks = 0
+  func physicalCommandRefusal(_ command: Command) -> Response? {
+    refusalChecks += 1
+    guard let after = refusalAfter, refusalChecks > after else { return nil }
+    return Response(ok: false, error: ErrorPayload(code: "IOS_OWNER_PROMPT_PRESENT", message: "a system prompt is open"))
+  }
 ${helpers}
 ${safe}
 ${prepare}
@@ -169,6 +180,10 @@ let before = activations
 let legacyResult = try legacy.run(command("snapshot", qa: false))
 precondition(legacyResult.ok)
 precondition(activations == before + 1)
+// The unbound app still needs activation, and the reader must account for that action exactly once.
+let unbound = Harness(); unbound.app.state = .runningBackground
+let unboundResult = try unbound.run(command("tap", qa: false, bundle: ""))
+precondition(unboundResult.ok && unbound.actions == [.activate] && activations == before + 2)
 existenceWaits = 0
 let present = Harness()
 let presentTap = try present.run(command("tap", qa: false))
@@ -180,6 +195,25 @@ precondition(alertResult.ok && alert.alertTaps == 1 && activations == beforeAler
 let gone = Harness(); gone.currentApp!.exists = false; gone.app.exists = false
 _ = try gone.run(command("tap", qa: false))
 precondition(existenceWaits > 0, "a missing app must still be waited for")
+// On a phone, a prompt latched during the call ends it as the prompt, never as a failed or retried read.
+RunnerEnv.physical = true
+for failure in ["exception", "swift", "response"] {
+  for qa in [true, false] {
+    let h = Harness(); h.refusalAfter = 1
+    RunnerObjCExceptionCatcher.failNext = failure == "exception"
+    h.throwRead = failure == "swift"; h.refuseRead = failure == "response"
+    let result = try h.run(command("snapshot", qa: qa))
+    precondition(!result.ok && result.error?.code == "IOS_OWNER_PROMPT_PRESENT", "prompt hidden by \\(failure) qa=\\(qa)")
+    precondition(h.sleeps == 0 && h.reads <= 1, "prompt retried after \\(failure) qa=\\(qa)")
+  }
+}
+let latched = Harness(); latched.refusalAfter = 0
+let latchedResult = try latched.run(command("snapshot"))
+precondition(latchedResult.error?.code == "IOS_OWNER_PROMPT_PRESENT" && latched.reads == 0)
+let clean = Harness()
+let cleanResult = try clean.run(command("snapshot"))
+precondition(cleanResult.ok && clean.refusalChecks == 1)
+RunnerEnv.physical = false
 `,
   });
   assert.equal(result.status, 0, result.stderr || String(result.error));

@@ -245,37 +245,52 @@ test('S5 an Android placing scroll sends the same command as before', async () =
   assert.deepEqual(commands, [ANDROID_PLACING]);
 });
 
-test('S6 a placing drag the band cuts short, a horizontal one, and one a point short by rounding are sent without a hold', async () => {
+test('S6 a placing drag the band cuts short, and one a point short by rounding, are sent without a hold', async () => {
   iphone();
   const commands = iosRunner([END_HOLD], [END_HOLD]);
   const lines = await dragLines(async () => {
     await placing(428);
-    // A distance that rounds to 0 is covered by any travel, so only the direction keeps these unheld.
-    for (const [direction, distance] of [
-      ['right', 182],
-      ['left', 0.4],
-    ] as const)
-      await createDeviceScrollHandler()({
-        direction,
-        distance,
-        within: BAND,
-        endAtRest: true,
-        qaContext: context(),
-      } as never);
     await placing(261, { x: 0, y: 476.5, width: 402, height: 291.5 });
   });
   assert.deepEqual(
     commands.map(({ x, y, x2, y2, endHoldMs }) => ({ x, y, x2, y2, endHoldMs })),
     [
       { x: 201, y: 738, x2: 201, y2: 477, endHoldMs: undefined },
-      { x: 161, y: 622, x2: 241, y2: 622, endHoldMs: undefined },
-      { x: 241, y: 622, x2: 161, y2: 622, endHoldMs: undefined },
       { x: 201, y: 738, x2: 201, y2: 478, endHoldMs: undefined },
     ],
   );
   assert.ok(commands.every((command) => !('endHoldMs' in command)));
   assert.deepEqual(
     lines.map((line) => line.slice(line.lastIndexOf(' ') + 1)),
-    ['endHold=none\n', 'endHold=none\n', 'endHold=none\n', 'endHold=none\n'],
+    ['endHold=none\n', 'endHold=none\n'],
+  );
+});
+
+test('S7 a sideways placing drag ends held when it covers its distance and unheld when the row cuts it short', async () => {
+  iphone();
+  const commands = iosRunner([END_HOLD], [END_HOLD]);
+  const sideways = (direction: 'left' | 'right', distance: number) =>
+    createDeviceScrollHandler()({
+      direction,
+      distance,
+      within: BAND,
+      endAtRest: true,
+      qaContext: context(),
+    } as never);
+  const lines = await dragLines(async () => {
+    await sideways('right', 182);
+    await sideways('left', 500);
+  });
+  // The row keeps 24 points from each side edge of the 402-point screen and runs along its middle.
+  assert.deepEqual(
+    commands.map(({ x, y, x2, y2, endHoldMs }) => ({ x, y, x2, y2, endHoldMs })),
+    [
+      { x: 60, y: 622, x2: 242, y2: 622, endHoldMs: 250 },
+      { x: 342, y: 622, x2: 25, y2: 622, endHoldMs: undefined },
+    ],
+  );
+  assert.deepEqual(
+    lines.map((line) => line.slice(line.lastIndexOf(' ') + 1)),
+    ['endHold=250ms\n', 'endHold=none\n'],
   );
 });

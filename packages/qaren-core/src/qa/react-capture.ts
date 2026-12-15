@@ -153,6 +153,14 @@ function publicObservation(tree: unknown): ReactObservation {
       if (typeof entry.value !== 'boolean' || entry.role !== 'switch') throw entryShape();
       result.value = entry.value;
     }
+    if (entry.empty !== undefined) {
+      if (entry.empty !== true || entry.role !== 'textinput') throw entryShape();
+      result.empty = true;
+    }
+    if (entry.labelOwn !== undefined) {
+      if (entry.labelOwn !== true || entry.role !== 'textinput') throw entryShape();
+      result.labelOwn = true;
+    }
     if (entry.disabled !== undefined) {
       if (typeof entry.disabled !== 'boolean') throw entryShape();
       result.disabled = entry.disabled;
@@ -246,6 +254,8 @@ export async function captureQaReact(
             await evaluate(
               `globalThis.__QAREN.beginQaCapture(${typography === true ? 'true' : 'false'})`,
               remaining(),
+              undefined,
+              'read',
             ),
           );
           remaining();
@@ -257,6 +267,8 @@ export async function captureQaReact(
               await evaluate(
                 `globalThis.__QAREN.readQaCapture(${JSON.stringify(id)})`,
                 remaining(),
+                undefined,
+                'read',
               ),
               id,
             );

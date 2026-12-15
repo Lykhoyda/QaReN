@@ -6,7 +6,7 @@
 //   3. Reconcile knownQuirks (retest each listed quirk; add/remove entries).
 //   4. Update version + sha256 here; add a changeset.
 
-import { spawnSync } from 'node:child_process';
+import { spawnSync } from '../device-exec.js';
 import { createHash } from 'node:crypto';
 import {
   accessSync,

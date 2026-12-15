@@ -12,7 +12,7 @@ use crate::fingerprint::{self, NativeFingerprint};
 use crate::handoff::{self, ExpectedReceipt, HandoffDocument, HandoffState, HANDOFF_SCHEMA};
 use crate::pool::{self, PoolMember};
 use crate::receipt::{Receipt, ReceiptResult};
-use crate::redact::redact_secrets;
+use crate::redact::{redact_secrets, OutputText};
 use crate::runrecord::{
     capture_pid_identity, probe_pid_identity, AppInstallResource, BuildLockObservation,
     BuildLockResource, BuildSlotResource, BuildSlotWork, Cleanup, FarmResource, IosSimResource,
@@ -88,6 +88,8 @@ pub(crate) struct Ctx<'a> {
     pub(crate) build_limit: Option<crate::build_timings::Limit>,
     // Memory-wait time this build admission has spent of its one 10-minute allowance.
     pub(crate) host_wait_ms: u64,
+    // A check --continue-from source still to be decided against this run; the outcome goes to record.continuation.
+    pub(crate) continuation: Option<crate::continuation::Pending>,
 }
 
 impl<'a> Ctx<'a> {
@@ -168,6 +170,7 @@ impl<'a> Ctx<'a> {
                     | FailureCode::DeviceNotBooted
                     | FailureCode::InstalledAppMissing
                     | FailureCode::InstalledAppNotStandalone
+                    | FailureCode::ContinuationUnproven
             ) {
                 format!("{cleanup}; then {}", failure.next_action)
             } else {
@@ -276,6 +279,12 @@ pub(crate) fn finish_receipt(ctx: Ctx, result: ReceiptResult, failure: Option<Fa
     receipt.scenario = Some(super::scenario_identity(&ctx.record));
     receipt.candidate = Some(ctx.record.candidate.clone());
     receipt.device = Some(super::device_identity(&ctx.record));
+    receipt.app = ctx
+        .record
+        .resources
+        .ios_physical
+        .as_ref()
+        .map(|phone| phone.app_projection());
     receipt.metro = super::metro_identity(&ctx.record);
     receipt.build = ctx.record.build.clone();
     receipt.core_cleanup = ctx.record.resources.core_cleanup.clone();
@@ -285,10 +294,12 @@ pub(crate) fn finish_receipt(ctx: Ctx, result: ReceiptResult, failure: Option<Fa
     receipt.build_lock_waits = ctx.record.build_lock_waits.clone();
     receipt.runtime_version = ctx.record.runtime_version.clone();
     receipt.metro_bind = ctx.record.metro_bind;
+    receipt.play_protect = ctx.record.play_protect.clone();
     for (name, value) in &ctx.notes {
         receipt.outcomes.insert(name.clone(), value.clone());
     }
     receipt.held = ctx.record.held.clone();
+    receipt.continuation = ctx.record.continuation.clone();
     let failure = failure.map(|mut failure| {
         if let Some(held) = &receipt.held {
             let run_id = &ctx.record.run_id;
@@ -670,6 +681,9 @@ fn prepare_validated(
         build_lock_waits: Vec::new(),
         runtime_version: None,
         metro_bind: None,
+        play_protect: None,
+        app_process: None,
+        continuation: None,
     };
     if let Err(f) = record.save(&args.runs_root) {
         return Err(match &record.resources.lease {
@@ -699,6 +713,7 @@ fn prepare_validated(
         build_deadline_ms: None,
         build_limit: None,
         host_wait_ms: 0,
+        continuation: None,
     };
     let t = ctx.mark("validate", started_ms);
     if let Some(earlier) = recovered {
@@ -1134,8 +1149,19 @@ pub(crate) fn check_prereqs(
 }
 
 // Installed-app mode runs no pnpm, Metro or build, so it needs only these tools.
-pub(crate) fn check_installed_prereqs(runner: &mut dyn Runner) -> Result<(), Failure> {
-    prereqs_result(missing_tools(runner, &["git", "node", "ps", "xcrun"]))
+pub(crate) fn check_installed_prereqs(
+    runner: &mut dyn Runner,
+    platform: Platform,
+    android_home: Option<&str>,
+) -> Result<(), Failure> {
+    let mut missing = match platform {
+        Platform::Ios => missing_tools(runner, &["git", "node", "ps", "xcrun"]),
+        Platform::Android => missing_tools(runner, &["git", "node", "ps"]),
+    };
+    if platform == Platform::Android {
+        missing.extend(missing_android_sdk(android_home));
+    }
+    prereqs_result(missing)
 }
 
 fn missing_tools(runner: &mut dyn Runner, tools: &[&str]) -> Vec<String> {
@@ -2413,6 +2439,55 @@ fn allocate_android(ctx: &mut Ctx, android_home: Option<&str>) -> Result<(), Fai
     Ok(())
 }
 
+fn load_cache_state(
+    repo_root: &Path,
+    platform: &str,
+    app_id: &str,
+    fingerprint: &str,
+    notes: &mut Vec<(String, String)>,
+) -> (StateStatus, Option<String>) {
+    let state = buildplan::load_state(repo_root, platform, app_id);
+    if platform != "android" {
+        return (state, None);
+    }
+    let (state, source, evidence) = match state {
+        StateStatus::Loaded(_) => (state, "recorded".into(), None),
+        StateStatus::Invalid(_) => (state, "invalid".into(), None),
+        StateStatus::Missing => match buildplan::reconstruct_android_state(
+            repo_root,
+            app_id,
+            fingerprint,
+        ) {
+            buildplan::Reconstruction::Rebuilt { state, record } => (
+                StateStatus::Loaded(state),
+                "reconstructed".into(),
+                Some(format!(
+                    "native cache state was missing; rebuilt in memory from the artifact record {}",
+                    record.display()
+                )),
+            ),
+            buildplan::Reconstruction::NotApplied(reason) => (
+                StateStatus::Missing,
+                format!("missing ({reason})"),
+                Some(format!(
+                    "no artifact record beside a retained APK proves this fingerprint: {reason}"
+                )),
+            ),
+        },
+    };
+    notes.push(("native_cache_state_source".into(), source));
+    (state, evidence)
+}
+
+fn note_cache_ignore(repo_root: &Path, notes: &mut Vec<(String, String)>) {
+    if let Err(e) = buildplan::ensure_cache_ignored(repo_root) {
+        notes.push((
+            "native_cache_ignore".into(),
+            format!("not written: {:?}", e.kind()),
+        ));
+    }
+}
+
 pub(crate) fn plan_build(ctx: &mut Ctx) -> Result<BuildPlan, Failure> {
     if ctx.record.scenario.platform == Platform::Android {
         ctx.record.runtime_version = Some(crate::expo_updates::RuntimeVersion::android());
@@ -2424,7 +2499,14 @@ pub(crate) fn plan_build(ctx: &mut Ctx) -> Result<BuildPlan, Failure> {
         .with_ios_workspace(ctx.record.scenario.build.ios_workspace.as_ref())
         .with_android_abi(device_abi(ctx).as_deref());
     record_fingerprint_timings(ctx, "plan", &fp);
-    let state = buildplan::load_state(&repo_root, platform, &ctx.record.candidate.app_id);
+    let (state, state_evidence) = load_cache_state(
+        &repo_root,
+        platform,
+        &ctx.record.candidate.app_id,
+        &fp.value,
+        &mut ctx.notes,
+    );
+    note_cache_ignore(&repo_root, &mut ctx.notes);
     if let Some(compiler) = &fp.ios_compiler {
         ctx.ios_generated_native = !fp.native_dir_in_candidate;
         ctx.ios_observation = Some(crate::ios_toolchain::inspect(
@@ -2462,7 +2544,10 @@ pub(crate) fn plan_build(ctx: &mut Ctx) -> Result<BuildPlan, Failure> {
         None
     };
     ctx.notes.extend(fingerprint_notes(&fp));
-    let plan = buildplan::decide(&build_decision_inputs(ctx, &fp), &state, store);
+    let mut plan = buildplan::decide(&build_decision_inputs(ctx, &fp), &state, store);
+    if let Some(evidence) = state_evidence {
+        plan.evidence.insert(0, OutputText::from_output(&evidence));
+    }
     ctx.plan_fingerprint = Some(fp);
     Ok(plan)
 }
@@ -2626,12 +2711,16 @@ fn verify_artifact(artifact: &CachedArtifact) -> ArtifactStatus {
 }
 
 fn lock_holder_for(ctx: &mut Ctx) -> LockHolder {
-    let (home, qaren_home) = crate::lease::holder_homes(ctx.runner);
+    record_lock_holder(ctx.runner, &ctx.record)
+}
+
+fn record_lock_holder(runner: &mut dyn Runner, record: &RunRecord) -> LockHolder {
+    let (home, qaren_home) = crate::lease::holder_homes(runner);
     LockHolder {
-        holder: android::holder(&ctx.record.run_id),
-        run_id: ctx.record.run_id.clone(),
-        identity: ctx.record.prepare.clone(),
-        at: timefmt::iso8601_utc(ctx.runner.now_epoch_ms()),
+        holder: android::holder(&record.run_id),
+        run_id: record.run_id.clone(),
+        identity: record.prepare.clone(),
+        at: timefmt::iso8601_utc(runner.now_epoch_ms()),
         home,
         qaren_home,
         group: None,
@@ -2730,7 +2819,7 @@ fn wait_for_host_memory(ctx: &mut Ctx) -> Result<(), Failure> {
         ));
         return Ok(());
     }
-    if !host.memory_constrained() {
+    if !host.build_memory_constrained(os) {
         if previous_ms > 0 {
             ctx.notes.push((
                 "host_wait".into(),
@@ -2756,7 +2845,7 @@ fn wait_for_host_memory(ctx: &mut Ctx) -> Result<(), Failure> {
         crate::events::stage("host_wait", state, code, Some(waited));
         crate::progress::finished("host-wait", state == StageState::Passed);
     };
-    while host.memory_constrained() && waited < allowance_ms {
+    while host.build_memory_constrained(os) && waited < allowance_ms {
         // One-second sleeps, checked after the last one too, so a cancellation leaves the wait at once.
         loop {
             if let Err(f) = ensure_running(ctx.runner, "host_wait") {
@@ -2791,7 +2880,7 @@ fn wait_for_host_memory(ctx: &mut Ctx) -> Result<(), Failure> {
     }
     ctx.host_wait_ms = previous_ms.saturating_add(waited);
     let seconds = ctx.host_wait_ms / 1000;
-    if !host.memory_constrained() {
+    if !host.build_memory_constrained(os) {
         end(StageState::Passed, None, waited);
         ctx.notes.push((
             "host_wait".into(),
@@ -3261,32 +3350,39 @@ pub(crate) fn claim_usb_device(
     lock_root: &Path,
     serial: &str,
 ) -> Result<(), Failure> {
-    let holder = lock_holder_for(ctx);
+    let note = claim_usb_device_for(ctx.runner, &mut ctx.record, &ctx.runs_root, lock_root, serial)?;
+    ctx.notes.extend(note.map(|note| ("usb_device_lock".to_string(), note)));
+    Ok(())
+}
+
+// Returns the note for an orphaned claim it released first.
+pub(crate) fn claim_usb_device_for(
+    runner: &mut dyn Runner,
+    record: &mut RunRecord,
+    runs_root: &Path,
+    lock_root: &Path,
+    serial: &str,
+) -> Result<Option<String>, Failure> {
+    let holder = record_lock_holder(runner, record);
     let lock_name = android::usb_lock_name(serial);
     let lock_dir = buildplan::lock_dir(lock_root, &lock_name);
     // Persist-before-claim: an interrupted claim stays discoverable, and a
     // foreign holder at cleanup proves this run never owned the device.
-    ctx.record.resources.usb_device = Some(UsbDeviceResource {
+    record.resources.usb_device = Some(UsbDeviceResource {
         serial: serial.to_string(),
         lock_dir: lock_dir.clone(),
         holder: holder.holder.clone(),
     });
-    ctx.save()?;
+    record.save(runs_root)?;
     match crate::lease::claim_reclaiming_orphan(
-        ctx.runner,
+        runner,
         lock_root,
         &lock_name,
         &holder,
         LockPolicy::Strict,
     ) {
         (LockOutcome::Claimed { .. }, orphan) => {
-            if let Some(run_id) = orphan {
-                ctx.notes.push((
-                    "usb_device_lock".to_string(),
-                    crate::lease::orphan_note(&lock_dir, &run_id),
-                ));
-            }
-            Ok(())
+            Ok(orphan.map(|run_id| crate::lease::orphan_note(&lock_dir, &run_id)))
         }
         (
             LockOutcome::Contended {
@@ -3548,50 +3644,95 @@ fn withdraw_generated_dir(ctx: &mut Ctx, platform: &str) -> Result<(), Failure> 
     Ok(())
 }
 
+fn record_listen_exposure(ctx: &mut Ctx, port: u16, owner: i32, pgid: i32) -> u64 {
+    let run_dir = RunRecord::run_dir(&ctx.runs_root, &ctx.record.run_id);
+    let started = ctx.runner.monotonic_ms();
+    let (seen, listeners) = metro::listen_exposure(ctx.runner, port);
+    let wider = (seen == metro::Exposure::Wider).then(|| {
+        let deadline = started + metro::LISTEN_DIAGNOSIS_MS;
+        metro::wider_listener(ctx.runner, &listeners, owner, pgid, deadline)
+    });
+    let read_ms = ctx.runner.monotonic_ms().saturating_sub(started);
+    ctx.record.metro_bind = Some(match seen {
+        metro::Exposure::Loopback => MetroBind::V4,
+        metro::Exposure::Wider => MetroBind::V4Wide,
+        metro::Exposure::Unread => MetroBind::V4Unread,
+    });
+    let cause = match wider {
+        None => None,
+        Some(metro::WiderListener::Metro) if crate::metro_listen_pin::applied(&run_dir) => {
+            Some("pin-loaded")
+        }
+        Some(metro::WiderListener::Metro) => Some("pin-not-loaded"),
+        Some(metro::WiderListener::OtherProcess) => Some("other-process"),
+        Some(metro::WiderListener::Unattributed) => Some("unattributed"),
+    };
+    if let Some(cause) = cause {
+        ctx.notes.push(("metro_bind_exposure".into(), cause.into()));
+    }
+    read_ms
+}
+
 fn spawn_metro_only(ctx: &mut Ctx, listen: metro::Listen) -> Result<(), Failure> {
     let port = qaren_metro_port(&ctx.record.scenario);
     let project_root = ctx.record.candidate.project_root.clone();
     let run_dir = RunRecord::run_dir(&ctx.runs_root, &ctx.record.run_id);
     let ios = ctx.record.scenario.platform == Platform::Ios;
-    let preload = if ios {
+    let runtime_pin = if ios {
         crate::expo_updates::write_preload(&run_dir, &project_root)
     } else {
         None
     };
-    let inherited = ctx.runner.env_var("NODE_OPTIONS");
-    let configured = if ios {
-        let output = ctx.runner.run_private(
-            &crate::exec::CmdSpec::new(
-                "pnpm-node-options",
-                "pnpm",
-                &["config", "get", "node-options", "--json"],
-                15,
-            )
-            .cwd(&project_root),
-            &[],
-        );
-        let read = (output.exit_code() == Some(0)
-            && !output.timed_out()
-            && ctx.runner.cancellation().is_none())
-        .then(|| metro::parse_pnpm_node_options(output.stdout()))
-        .flatten();
-        if read.is_none() {
-            ctx.notes.push((
-                "pnpm_node_options".into(),
-                "effective configuration unavailable or unreadable; inherited NODE_OPTIONS used"
-                    .into(),
-            ));
-        }
-        read.flatten()
-    } else {
+    let listen_pin = if listen == metro::Listen::AllPinned {
         None
+    } else {
+        match crate::metro_listen_pin::write(&run_dir, port) {
+            Some(path) => Some(path),
+            None => {
+                ctx.notes.push((
+                    "metro_listen_pin".into(),
+                    "not written; Metro starts without it".into(),
+                ));
+                None
+            }
+        }
     };
+    let mut preloads = Vec::new();
+    if let Some(path) = runtime_pin.as_deref() {
+        preloads.push(path);
+    }
+    if let Some(path) = listen_pin.as_deref() {
+        preloads.push(path);
+    }
+    let inherited = ctx.runner.env_var("NODE_OPTIONS");
+    let output = ctx.runner.run_private(
+        &crate::exec::CmdSpec::new(
+            "pnpm-node-options",
+            "pnpm",
+            &["config", "get", "node-options", "--json"],
+            15,
+        )
+        .cwd(&project_root),
+        &[],
+    );
+    let read = (output.exit_code() == Some(0)
+        && !output.timed_out()
+        && ctx.runner.cancellation().is_none())
+    .then(|| metro::parse_pnpm_node_options(output.stdout()))
+    .flatten();
+    if read.is_none() {
+        ctx.notes.push((
+            "pnpm_node_options".into(),
+            "effective configuration unavailable or unreadable; inherited NODE_OPTIONS used".into(),
+        ));
+    }
+    let configured = read.flatten();
     let spec = metro::start_spec(
         &project_root,
         port,
         listen,
         metro::expo_online(ctx.runner),
-        preload.as_deref(),
+        &preloads,
         configured.as_deref().or(inherited.as_deref()),
     );
     // The restart writes its own log, so the first Metro's log is kept.
@@ -3642,7 +3783,9 @@ fn spawn_metro_only(ctx: &mut Ctx, listen: metro::Listen) -> Result<(), Failure>
     Ok(())
 }
 
-fn wait_metro_responding(ctx: &mut Ctx) -> Result<(), Failure> {
+// Ok holds the milliseconds the listener read after the answer took; the caller adds them to the
+// launch budget, because that read is a diagnosis and must not shorten the launch.
+fn wait_metro_responding(ctx: &mut Ctx) -> Result<u64, Failure> {
     let deadline = ctx.runner.monotonic_ms() + ctx.record.scenario.deadlines.build_seconds * 1000;
     let mut restarted = false;
     loop {
@@ -3669,27 +3812,46 @@ fn wait_metro_responding(ctx: &mut Ctx) -> Result<(), Failure> {
             {
                 Some(pid)
             }
+            metro::PortOwners::Multiple => metro::owner_among_listeners(
+                ctx.runner,
+                metro_resource.port,
+                metro_resource.spawned.pgid,
+                deadline,
+            ),
             _ => None,
         };
         if let Some(owner) = owner {
             if ctx.record.scenario.platform != Platform::Ios {
                 if metro::metro_responding(ctx.runner, metro_resource.port) {
+                    let read_ms = record_listen_exposure(
+                        ctx,
+                        metro_resource.port,
+                        owner,
+                        metro_resource.spawned.pgid,
+                    );
+                    ctx.save()?;
                     ensure_running(ctx.runner, "build")?;
-                    return Ok(());
+                    return Ok(read_ms);
                 }
             } else {
                 let (seen, class) =
                     metro::observe_bind(ctx.runner, metro_resource.port, Some(owner));
                 match class {
                     metro::BindClass::V4 => {
-                        ctx.record.metro_bind = Some(if restarted {
-                            MetroBind::V4AfterRestart
+                        let read_ms = if restarted {
+                            ctx.record.metro_bind = Some(MetroBind::V4AfterRestart);
+                            0
                         } else {
-                            MetroBind::V4
-                        });
+                            record_listen_exposure(
+                                ctx,
+                                metro_resource.port,
+                                owner,
+                                metro_resource.spawned.pgid,
+                            )
+                        };
                         ctx.save()?;
                         ensure_running(ctx.runner, "build")?;
-                        return Ok(());
+                        return Ok(read_ms);
                     }
                     metro::BindClass::V6Only if !restarted => {
                         restart_metro_on_all_interfaces(ctx, &metro_resource, &seen.listeners)?;
@@ -3893,7 +4055,24 @@ pub(crate) fn run_reuse_path(ctx: &mut Ctx, plan: &BuildPlan, t: u64) -> Result<
                         )
                     })?;
             }
-            install_cached_ios_app(ctx, &sim.udid, &artifact, deadline)?;
+            if decide_continuation(ctx, plan, Some((&sim.udid, &artifact)))? {
+                // simctl install would end the kept process, so it runs only when the bundle differs; the
+                // custody proofs stand either way.
+                if let InstallTarget::BudgetSpent = prove_sim_booted_before_install(ctx, deadline)?
+                {
+                    return Err(artifact_install_failure(
+                        &ctx.record.run_id,
+                        &artifact,
+                        "preparation budget spent before the kept app was proven".into(),
+                        ArtifactInstallFailure::InstallTimeout,
+                    ));
+                }
+                require_sim_custody(ctx)?;
+                ctx.notes
+                    .push(("install".into(), "skipped: kept app continued".into()));
+            } else {
+                install_cached_ios_app(ctx, &sim.udid, &artifact, deadline)?;
+            }
         }
         Platform::Android => {
             let (adb, serial, server_port) =
@@ -3902,13 +4081,21 @@ pub(crate) fn run_reuse_path(ctx: &mut Ctx, plan: &BuildPlan, t: u64) -> Result<
             if ctx.record.resources.borrowed_android().is_some() {
                 wake_and_unlock(ctx, &adb, server_port, &serial)?;
             }
-            install_cached_android_apk(ctx, &artifact, &adb, server_port, &serial, deadline)?;
+            let via = install_cached_android_apk(
+                ctx,
+                &artifact,
+                &adb,
+                server_port,
+                &serial,
+                deadline,
+                plan.decision,
+            )?;
             ctx.record.resources.app_install = Some(AppInstallResource {
                 app_id: ctx.record.candidate.app_id.clone(),
                 serial: serial.clone(),
                 server_port,
                 artifact: artifact.clone(),
-                via: "adb-install".to_string(),
+                via: via.to_string(),
                 installed_at: timefmt::iso8601_utc(ctx.runner.now_epoch_ms()),
                 removal: None,
             });
@@ -3973,11 +4160,16 @@ pub(crate) fn run_reuse_path(ctx: &mut Ctx, plan: &BuildPlan, t: u64) -> Result<
         };
         spawn_metro_only(ctx, listen)?;
     }
-    wait_metro_responding(ctx)?;
+    let deadline = deadline + wait_metro_responding(ctx)?;
     let t = ctx.mark("metro_ready", t);
 
     enter_substage(ctx, Some("dev_client_manifest"));
     warm_dev_client_manifest(ctx, metro_port, deadline)?;
+    let continuing = ctx
+        .record
+        .continuation
+        .as_ref()
+        .is_some_and(|c| c.state == crate::continuation::State::Continued);
     let launch = match ctx.record.scenario.platform {
         Platform::Ios => {
             reprove_borrowed_prepare(ctx, Some(deadline))?;
@@ -3991,29 +4183,34 @@ pub(crate) fn run_reuse_path(ctx: &mut Ctx, plan: &BuildPlan, t: u64) -> Result<
                 enter_substage(ctx, Some("lane_normalize"));
                 normalize_lane(ctx, &sim.udid, deadline)?;
             }
-            enter_substage(ctx, Some("dev_menu_defaults"));
-            let defaults = ios::devmenu_defaults_specs(&sim.udid, &ctx.record.candidate.app_id);
-            let mut failed = 0;
-            let mut attempts = 0;
-            for spec in &defaults {
-                let output =
-                    run_launch_command(ctx, spec, deadline, &mut attempts, &mut |_| false)?;
-                if output.timed_out {
-                    return Err(launch_failure(
-                        "dev-menu defaults",
-                        &output,
-                        crate::core::host_load_1m(),
-                        attempts,
-                        &ctx.record.run_id,
-                    ));
+            if continuing {
+                // Dev-menu defaults are read at the next launch, and the kept app is not launched again.
+                ios::foreground_spec(&sim.udid, &ctx.record.candidate.app_id)
+            } else {
+                enter_substage(ctx, Some("dev_menu_defaults"));
+                let defaults = ios::devmenu_defaults_specs(&sim.udid, &ctx.record.candidate.app_id);
+                let mut failed = 0;
+                let mut attempts = 0;
+                for spec in &defaults {
+                    let output =
+                        run_launch_command(ctx, spec, deadline, &mut attempts, &mut |_| false)?;
+                    if output.timed_out {
+                        return Err(launch_failure(
+                            "dev-menu defaults",
+                            &output,
+                            crate::core::host_load_1m(),
+                            attempts,
+                            &ctx.record.run_id,
+                        ));
+                    }
+                    failed += usize::from(!output.ok());
                 }
-                failed += usize::from(!output.ok());
+                if failed > 0 {
+                    ctx.notes
+                        .push(("dev_menu_defaults".to_string(), "unconfirmed".to_string()));
+                }
+                ios::launch_spec(&sim.udid, &ctx.record.candidate.app_id, metro_port)
             }
-            if failed > 0 {
-                ctx.notes
-                    .push(("dev_menu_defaults".to_string(), "unconfirmed".to_string()));
-            }
-            ios::launch_spec(&sim.udid, &ctx.record.candidate.app_id, metro_port)
         }
         Platform::Android => {
             let scheme = ctx
@@ -4060,7 +4257,10 @@ pub(crate) fn run_reuse_path(ctx: &mut Ctx, plan: &BuildPlan, t: u64) -> Result<
         downs: 0,
     };
     enter_substage(ctx, Some("app_launch"));
-    if matches!(ctx.record.scenario.platform, Platform::Ios) {
+    if continuing {
+        // The kept app loaded its bundle in the earlier run, so no request is expected since this launch.
+        ctx.bundle_requests_at_launch = None;
+    } else if matches!(ctx.record.scenario.platform, Platform::Ios) {
         ctx.bundle_requests_at_launch = ctx.record.resources.metro.as_ref().map(|metro| {
             (
                 crate::exec::log::read_bundle_requests(&metro.log).unwrap_or(0),
@@ -4095,19 +4295,109 @@ pub(crate) fn run_reuse_path(ctx: &mut Ctx, plan: &BuildPlan, t: u64) -> Result<
             &ctx.record.run_id,
         ));
     }
+    if continuing {
+        let foregrounded = ios::launched_pid(&launched.stdout);
+        require_kept_process(
+            ctx,
+            ios_udid.as_deref().expect("ios continued"),
+            foregrounded,
+        )?;
+    }
     let t = ctx.mark("app_launch", t);
 
     enter_substage(ctx, Some("ready_probes"));
-    wait_ready_until(ctx, deadline, Some(watch), None)?;
+    if let Err(seen) = wait_ready_until(ctx, deadline, Some(watch), None) {
+        // This check did not launch the kept app, so readiness seeing it gone or replaced lost the continuation.
+        if continuing && seen.code == FailureCode::AppExitedAtLaunch {
+            let mut lost = lose_kept_process(ctx)?;
+            lost.evidence.push(crate::redact::OutputText::from_output(
+                "the readiness probes saw the kept app exit or run as another process",
+            ));
+            return Err(lost);
+        }
+        return Err(seen);
+    }
+    if continuing {
+        require_kept_process(ctx, ios_udid.as_deref().expect("ios continued"), None)?;
+    }
     ctx.mark("ready_probes", t);
     enter_substage(ctx, None);
     Ok(())
 }
 
-// Installed-app mode: admit the build already on the simulator and launch it as installed.
-// Returns the sha256 of its main.jsbundle; nothing here installs, removes or reconfigures the app.
+// Decides a check --continue-from before anything on the device changes. true: walk on the kept process;
+// false: install and launch as usual (no continuation, or relaunched under --relaunch-if-unproven).
+// target is None before a native build, which would replace the installed bundle.
+pub(crate) fn decide_continuation(
+    ctx: &mut Ctx,
+    plan: &BuildPlan,
+    target: Option<(&str, &CachedArtifact)>,
+) -> Result<bool, Failure> {
+    use crate::continuation::{AppIdentity, Decision, Reason, State};
+    let Some(pending) = ctx.continuation.clone() else {
+        return Ok(false);
+    };
+    if let Some(decided) = &ctx.record.continuation {
+        return Ok(decided.state == State::Continued);
+    }
+    let decision = match (&pending.source, target) {
+        (Err(reason), _) => Decision::Unproven(*reason),
+        (Ok(recorded), Some((udid, artifact))) if plan.decision == BuildDecision::Reuse => {
+            let running = ios::observe_app_process(ctx.runner, udid, &ctx.record.candidate.app_id);
+            // The bundle is read only for a process that can still be the kept one.
+            let bundle_matches = matches!(&running, AppIdentity::Known(_))
+                && installed_bundle_matches(ctx, udid, artifact);
+            crate::continuation::decide(recorded, &pending.here.observed(&running, bundle_matches))
+        }
+        (Ok(_), _) => Decision::Unproven(Reason::BuildChanged),
+    };
+    let decided = match decision {
+        Decision::Continue => pending.continued(),
+        Decision::Unproven(reason) => pending.unproven("build", reason)?,
+    };
+    let continuing = decided.state == State::Continued;
+    ctx.record.continuation = Some(decided);
+    ctx.save()?;
+    Ok(continuing)
+}
+
+// After QaReN chose to continue, the app it foregrounds and waits on must still be the recorded process.
+fn require_kept_process(
+    ctx: &mut Ctx,
+    udid: &str,
+    foregrounded: Option<i32>,
+) -> Result<(), Failure> {
+    let pending = ctx.continuation.clone().expect("continued check");
+    let kept = pending.kept().expect("continued from a known process");
+    let same = foregrounded.is_none_or(|pid| pid == kept.pid)
+        && matches!(
+            ios::observe_app_process(ctx.runner, udid, &ctx.record.candidate.app_id),
+            crate::continuation::AppIdentity::Known(now) if &now == kept
+        );
+    if same {
+        return Ok(());
+    }
+    Err(lose_kept_process(ctx)?)
+}
+
+// Records a continuation lost before the walk ran on the kept app, and returns the refusal that says so.
+fn lose_kept_process(ctx: &mut Ctx) -> Result<Failure, Failure> {
+    if let Some(decided) = ctx.record.continuation.as_mut() {
+        decided.lose(false, None);
+    }
+    ctx.save()?;
+    let pending = ctx.continuation.as_ref().expect("continued check");
+    Ok(pending.changed_after_continue("build"))
+}
+
+// Installed-app mode: admit the build already on the device and launch it as installed.
+// Returns the identity the post-walk read compares against: the sha256 of the iOS main.jsbundle,
+// or of the Android base APK. Nothing here installs, removes or reconfigures the app.
 pub(crate) fn launch_installed_app(ctx: &mut Ctx) -> Result<String, Failure> {
     ensure_running(ctx.runner, "launch")?;
+    if ctx.record.resources.borrowed_android().is_some() {
+        return launch_installed_android(ctx);
+    }
     let udid = ctx
         .record
         .resources
@@ -4224,6 +4514,212 @@ pub(crate) fn launch_installed_app(ctx: &mut Ctx) -> Result<String, Failure> {
     Ok(js_sha256)
 }
 
+fn installed_app_unreadable(app_id: &str, what: &str) -> Failure {
+    Failure::new(
+        "launch",
+        FailureCode::AppPresenceUnknown,
+        format!("the installed {app_id} could not be read: {what}"),
+        "check that the emulator answers adb and the app is still installed, then re-run",
+    )
+}
+
+// The single base APK `pm path` names for the app, refused unless the app is installed as one APK.
+fn installed_android_apk(
+    runner: &mut dyn Runner,
+    adb: &Path,
+    server_port: u16,
+    serial: &str,
+    app_id: &str,
+) -> Result<String, Failure> {
+    use android::InstalledBaseApk::*;
+    match android::installed_base_apk(&runner.run(&android::pm_path_spec(
+        adb,
+        server_port,
+        serial,
+        app_id,
+        30,
+    ))) {
+        Single(path) => Ok(path),
+        NotInstalled => Err(Failure::new(
+            "launch",
+            FailureCode::InstalledAppMissing,
+            format!("{app_id} is not installed on {serial}; installed-app mode tests an app that is already installed and never installs one"),
+            "install the release APK you want to test on this emulator (adb install <app>.apk), then re-run; or drop --installed-app to let QaReN build and install its development build",
+        )),
+        Multiple => Err(Failure::new(
+            "launch",
+            FailureCode::InstalledAppUnsupported,
+            format!("{app_id} is installed on {serial} as split APKs; installed-app mode reads one universal APK"),
+            "install a universal APK (bundletool build-apks --mode=universal, then adb install the APK inside), then re-run",
+        )),
+        Unrecognised | Unreadable => Err(Failure::new(
+            "launch",
+            FailureCode::AppPresenceUnknown,
+            format!("the package manager on {serial} did not prove {app_id} present or absent"),
+            "check that the emulator answers adb shell pm path, then re-run",
+        )),
+    }
+}
+
+fn android_apk_sha256(
+    runner: &mut dyn Runner,
+    adb: &Path,
+    server_port: u16,
+    serial: &str,
+    apk: &str,
+) -> Option<String> {
+    let read = runner.run(&android::sha256sum_spec(adb, server_port, serial, apk));
+    read.ok()
+        .then(|| android::parse_sha256sum(&read.stdout, apk))
+        .flatten()
+}
+
+fn android_app_running(
+    ctx: &mut Ctx,
+    adb: &Path,
+    server_port: u16,
+    serial: &str,
+    app_id: &str,
+) -> bool {
+    let read = ctx
+        .runner
+        .run(&android::pidof_spec(adb, server_port, serial, app_id));
+    android::devmenu_process_read(&read) == android::ProcessRead::Running
+}
+
+// The process can appear a moment after monkey returns; the read repeats within this window.
+const ANDROID_INSTALLED_START_PROOF_MS: u64 = 10_000;
+
+fn launch_installed_android(ctx: &mut Ctx) -> Result<String, Failure> {
+    let (adb, serial, server_port) = ctx
+        .record
+        .resources
+        .adb_endpoint()
+        .expect("android allocated");
+    let app_id = ctx.record.candidate.app_id.clone();
+    let apk = installed_android_apk(ctx.runner, &adb, server_port, &serial, &app_id)?;
+    match android::apk_embedded_bundle(&ctx.runner.run(&android::apk_listing_spec(
+        &adb,
+        server_port,
+        &serial,
+        &apk,
+    ))) {
+        android::EmbeddedBundle::Present => {}
+        android::EmbeddedBundle::Absent => {
+            return Err(Failure::new(
+                "launch",
+                FailureCode::InstalledAppNotStandalone,
+                format!(
+                    "the installed {app_id} has no embedded JavaScript bundle ({}), so it needs Metro: it is a development build",
+                    android::EMBEDDED_JS_ASSET
+                ),
+                "drop --installed-app to test this development build with Metro; or install a release APK and re-run",
+            ));
+        }
+        android::EmbeddedBundle::Unreadable => {
+            return Err(installed_app_unreadable(
+                &app_id,
+                "the APK listing",
+            ));
+        }
+    }
+    let package = ctx.runner.run(&android::dumpsys_package_spec(
+        &adb,
+        server_port,
+        &serial,
+        &app_id,
+    ));
+    let Some((version, build)) = package
+        .ok()
+        .then(|| android::parse_package_version(&package.stdout, &app_id))
+        .flatten()
+    else {
+        return Err(installed_app_unreadable(
+            &app_id,
+            "dumpsys package names no versionName or versionCode",
+        ));
+    };
+    let apk_sha256 = android_apk_sha256(ctx.runner, &adb, server_port, &serial, &apk)
+        .ok_or_else(|| installed_app_unreadable(&app_id, "the base APK"))?;
+    ctx.notes.extend([
+        ("app_source".to_string(), "installed".to_string()),
+        ("installed_app_version".to_string(), version),
+        ("installed_app_build".to_string(), build),
+        ("installed_app_apk_sha256".to_string(), apk_sha256.clone()),
+        (
+            "source_proof".to_string(),
+            "none: the app's JavaScript is not proven to come from this checkout".to_string(),
+        ),
+    ]);
+    let deadline = ctx.runner.monotonic_ms() + ctx.record.scenario.deadlines.build_seconds * 1000;
+    enter_substage(ctx, Some("app_launch"));
+    // A running copy would keep its own screen state; the stop leaves the app's data in place.
+    let stopped = ctx.runner.run(&android::force_stop_spec(
+        &adb,
+        server_port,
+        &serial,
+        &app_id,
+    ));
+    if !stopped.ok() {
+        return Err(Failure::new(
+            "launch",
+            FailureCode::CoreRefused,
+            format!(
+                "adb could not stop {app_id} before its launch: {}",
+                stopped.summary()
+            ),
+            "check that the emulator answers adb, then re-run",
+        ));
+    }
+    let launch = android::launcher_launch_spec(&adb, server_port, &serial, &app_id);
+    let mut attempts = 0;
+    let mut proven = false;
+    let launched = run_launch_command(ctx, &launch, deadline, &mut attempts, &mut |ctx| {
+        proven = android_app_running(ctx, &adb, server_port, &serial, &app_id);
+        proven
+    })?;
+    if !launched.ok() && !proven {
+        let load = launched.timed_out.then(crate::core::host_load_1m).flatten();
+        return Err(launch_failure(
+            "installed app launch",
+            &launched,
+            load,
+            attempts,
+            &ctx.record.run_id,
+        ));
+    }
+    let window = ctx.runner.monotonic_ms() + ANDROID_INSTALLED_START_PROOF_MS;
+    while !proven {
+        ensure_running(ctx.runner, "launch")?;
+        proven = android_app_running(ctx, &adb, server_port, &serial, &app_id);
+        if !proven && ctx.runner.monotonic_ms() >= window.min(deadline) {
+            return Err(Failure::new(
+                "launch",
+                FailureCode::CoreRefused,
+                format!("the installed {app_id} did not start: no process within {} s of its launcher start", ANDROID_INSTALLED_START_PROOF_MS / 1000),
+                "start the app by hand on the emulator and check that it stays open, then re-run",
+            ));
+        }
+        if !proven {
+            ctx.runner.sleep(std::time::Duration::from_millis(500));
+        }
+    }
+    enter_substage(ctx, None);
+    Ok(apk_sha256)
+}
+
+// The identity launch_installed_app returned, read again now; None when the app or its file cannot be read.
+pub(crate) fn installed_app_identity(ctx: &mut Ctx) -> Option<String> {
+    let app_id = ctx.record.candidate.app_id.clone();
+    if ctx.record.resources.borrowed_android().is_some() {
+        let (adb, serial, server_port) = ctx.record.resources.adb_endpoint()?;
+        let apk = installed_android_apk(ctx.runner, &adb, server_port, &serial, &app_id).ok()?;
+        return android_apk_sha256(ctx.runner, &adb, server_port, &serial, &apk);
+    }
+    let udid = ctx.record.resources.ios_simulator.as_ref()?.udid.clone();
+    installed_js_sha256(ctx.runner, &udid, &app_id)
+}
+
 pub(crate) fn installed_bundle_path(
     runner: &mut dyn Runner,
     udid: &str,
@@ -4241,12 +4737,7 @@ pub(crate) fn embedded_js_bundle(bundle: &Path) -> Option<PathBuf> {
         .then_some(js)
 }
 
-// The sha256 of the installed app's main.jsbundle now, or None when the app or the file cannot be read.
-pub(crate) fn installed_js_sha256(
-    runner: &mut dyn Runner,
-    udid: &str,
-    app_id: &str,
-) -> Option<String> {
+fn installed_js_sha256(runner: &mut dyn Runner, udid: &str, app_id: &str) -> Option<String> {
     let bundle = installed_bundle_path(runner, udid, app_id)?;
     file_sha256(&bundle.join("main.jsbundle"))
 }
@@ -4456,6 +4947,129 @@ fn install_cached_ios_app(
     ))
 }
 
+const ANDROID_REUSE_CHECK_BUDGET_MS: u64 = 20_000;
+
+fn installed_apk_reuse(
+    ctx: &mut Ctx,
+    artifact: &CachedArtifact,
+    adb: &Path,
+    server_port: u16,
+    serial: &str,
+    deadline: u64,
+    decision: BuildDecision,
+) -> Result<Result<(), &'static str>, Failure> {
+    if ctx.record.resources.fresh_install.is_some() {
+        return Ok(Err("fresh-install"));
+    }
+    if decision != BuildDecision::Reuse {
+        return Ok(Err("fresh-build"));
+    }
+    let app_id = &ctx.record.candidate.app_id;
+    if app_id.is_empty()
+        || !app_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_'))
+    {
+        return Ok(Err("app id"));
+    }
+
+    let check_deadline = deadline.min(
+        ctx.runner
+            .monotonic_ms()
+            .saturating_add(ANDROID_REUSE_CHECK_BUDGET_MS),
+    );
+    let mut started = None;
+    let mut probe = |mut spec: CmdSpec| {
+        ensure_running(ctx.runner, "build")?;
+        let now = ctx.runner.monotonic_ms();
+        let left = check_deadline.saturating_sub(now) / 1000;
+        if left == 0 {
+            return Ok(None);
+        }
+        spec.timeout_seconds = spec.timeout_seconds.min(left);
+        started.get_or_insert(now);
+        let out = ctx.runner.run(&spec);
+        ensure_running(ctx.runner, "build")?;
+        Ok::<_, Failure>((ctx.runner.monotonic_ms() <= check_deadline).then_some(out))
+    };
+    let result = (|| {
+        let Some(path_read) = probe(android::install_reuse_path_spec(
+            adb,
+            server_port,
+            serial,
+            app_id,
+            10,
+        ))?
+        else {
+            return Ok(Err("budget"));
+        };
+        use android::InstalledBaseApk::*;
+        let path = match android::installed_base_apk(&path_read) {
+            Single(path) => path,
+            NotInstalled => return Ok(Err("not-installed")),
+            Multiple => return Ok(Err("multiple-apks")),
+            Unrecognised => return Ok(Err("path-unrecognised")),
+            Unreadable => return Ok(Err("unreadable: pm path")),
+        };
+        let Some(hash_read) = probe(android::sha256sum_spec(adb, server_port, serial, &path))?
+        else {
+            return Ok(Err("budget"));
+        };
+        let Some(hash) = hash_read
+            .ok()
+            .then(|| android::parse_sha256sum(&hash_read.stdout, &path))
+            .flatten()
+        else {
+            return Ok(Err("unreadable: sha256sum"));
+        };
+        if hash != artifact.sha256 {
+            return Ok(Err("sha256-differs"));
+        }
+        let Some(user_read) = probe(android::devmenu_current_user_spec(adb, server_port, serial))?
+        else {
+            return Ok(Err("budget"));
+        };
+        let user = user_read.stdout.trim();
+        if !user_read.ok() || user.is_empty() || !user.bytes().all(|b| b.is_ascii_digit()) {
+            return Ok(Err("unreadable: am get-current-user"));
+        }
+        if user != "0" {
+            return Ok(Err("user"));
+        }
+        // A replace install would stop the app before the dev-client launch.
+        let Some(stop) = probe(android::force_stop_spec(adb, server_port, serial, app_id))? else {
+            return Ok(Err("budget"));
+        };
+        if !stop.ok() {
+            return Ok(Err("unreadable: am force-stop"));
+        }
+        let Some(pid) = probe(android::devmenu_pidof_spec(
+            adb,
+            server_port,
+            serial,
+            app_id,
+        ))?
+        else {
+            return Ok(Err("budget"));
+        };
+        Ok(match android::devmenu_process_read(&pid) {
+            android::ProcessRead::Absent => Ok(()),
+            android::ProcessRead::Running => Err("app-running"),
+            android::ProcessRead::Unreadable => Err("unreadable: pidof"),
+        })
+    })();
+    if let Some(started) = started {
+        ctx.notes.push((
+            "install_reuse_check_ms".into(),
+            ctx.runner
+                .monotonic_ms()
+                .saturating_sub(started)
+                .to_string(),
+        ));
+    }
+    result
+}
+
 // The run owns recovery: one missing acknowledgement may be retried after the
 // package manager answers steadily. A package-manager verdict is terminal.
 fn install_cached_android_apk(
@@ -4465,13 +5079,26 @@ fn install_cached_android_apk(
     server_port: u16,
     serial: &str,
     deadline: u64,
-) -> Result<(), Failure> {
+    decision: BuildDecision,
+) -> Result<&'static str, Failure> {
     ensure_running(ctx.runner, "build")?;
+    if ctx.record.resources.borrowed_android().is_some() {
+        match installed_apk_reuse(ctx, artifact, adb, server_port, serial, deadline, decision)? {
+            Ok(()) => {
+                ctx.notes
+                    .push(("install_reuse".into(), "sha256-match".into()));
+                return Ok("installed-identical");
+            }
+            Err(reason) => ctx
+                .notes
+                .push(("install_reuse".into(), format!("no ({reason})"))),
+        }
+    }
     let spec = android::adb_install_spec(adb, server_port, serial, &artifact.path);
     let first = ctx.runner.run(&spec);
     let wait_started = ctx.runner.monotonic_ms();
     if first.ok() && first.stdout.contains("Success") {
-        return Ok(());
+        return Ok("adb-install");
     }
     ensure_running(ctx.runner, "build")?;
     if [&first.stdout, &first.stderr]
@@ -4570,7 +5197,7 @@ fn install_cached_android_apk(
         "install_recovery_wait_ms".into(),
         recovery_wait_ms.to_string(),
     ));
-    Ok(())
+    Ok("adb-install")
 }
 
 // check and pr only: prepare rejects --fresh-install, so its text stays.
@@ -4844,16 +5471,7 @@ pub(crate) fn record_build_result(
     let bucket = if ios {
         buildplan::store_dir(&ctx.native_cache_root, platform, &app_id, &fp.value)
     } else {
-        let fp_key: String = fp
-            .value
-            .chars()
-            .filter(|c| c.is_ascii_hexdigit())
-            .take(16)
-            .collect();
-        buildplan::cache_dir(&repo_root)
-            .join("artifacts")
-            .join(platform)
-            .join(format!("{app_id}-{fp_key}"))
+        buildplan::android_artifact_bucket(&repo_root, &app_id, &fp.value)
     };
     let staging = bucket.join(format!(
         ".staging-{}-{}",
@@ -4948,6 +5566,18 @@ pub(crate) fn record_build_result(
         artifact: (!ios).then(|| artifact.clone()),
         fingerprint_parts: fp.parts.clone(),
     };
+    if !ios {
+        let mut recovery = state.clone();
+        recovery.generated_native_dirs.clear();
+        if let Err(e) =
+            buildplan::save_json(&staging.join(buildplan::ARTIFACT_STATE_RECORD), &recovery)
+        {
+            ctx.notes.push((
+                "artifact_cache_record".into(),
+                format!("not written: {:?}", e.kind()),
+            ));
+        }
+    }
     let path = buildplan::state_path(&repo_root, platform, &app_id);
     if let Err(f) = ensure_running(ctx.runner, "native_cache") {
         if !ios {
@@ -4980,6 +5610,7 @@ pub(crate) fn record_build_result(
         ));
         return Ok(None);
     }
+    note_cache_ignore(&repo_root, &mut ctx.notes);
     if let Some(copy) = private_copy.take() {
         copy.retain();
     }
@@ -5893,6 +6524,7 @@ fn with_build_window<T>(
         build_deadline_ms: ctx.build_deadline_ms,
         build_limit: ctx.build_limit.take(),
         host_wait_ms: ctx.host_wait_ms,
+        continuation: ctx.continuation.clone(),
     };
     let result = operation(&mut scoped);
     let budget = ensure_build_budget(&mut scoped);
@@ -6845,8 +7477,14 @@ fn dry_run_receipt(
     match fingerprint::compute(runner, &cand.repo_root, &cand.project_root, platform) {
         Ok(fp) => {
             let fp = fp.with_ios_workspace(scenario.build.ios_workspace.as_ref());
-            let state = buildplan::load_state(&cand.repo_root, platform, &cand.app_id);
             let mut notes = Vec::new();
+            let (state, state_evidence) = load_cache_state(
+                &cand.repo_root,
+                platform,
+                &cand.app_id,
+                &fp.value,
+                &mut notes,
+            );
             let store = cached_artifact(
                 native_cache_root,
                 platform,
@@ -6871,7 +7509,11 @@ fn dry_run_receipt(
                 native_dir_exists: cand.project_root.join(platform).is_dir(),
                 native_dir_in_candidate: fp.native_dir_in_candidate,
             };
-            receipt.build = Some(buildplan::decide(&inputs, &state, store));
+            let mut plan = buildplan::decide(&inputs, &state, store);
+            if let Some(evidence) = state_evidence {
+                plan.evidence.insert(0, OutputText::from_output(&evidence));
+            }
+            receipt.build = Some(plan);
             receipt.outcomes.extend(fingerprint_notes(&fp));
         }
         Err(failure) => {
@@ -6946,7 +7588,7 @@ fn dry_run_receipt(
                 port,
                 metro::Listen::Loopback,
                 metro::expo_online(runner),
-                None,
+                &[],
                 None,
             ));
             planned.push(ios::build_spec(
@@ -7109,7 +7751,7 @@ fn dry_run_receipt(
                     port,
                     metro::Listen::Loopback,
                     metro::expo_online(runner),
-                    None,
+                    &[],
                     None,
                 ));
                 planned.push(ios::install_app_spec(udid, &artifact_path));
@@ -7146,7 +7788,7 @@ fn dry_run_receipt(
                     port,
                     metro::Listen::Default,
                     metro::expo_online(runner),
-                    None,
+                    &[],
                     None,
                 ));
                 planned.push(android_request_probe_spec(port));
@@ -7741,6 +8383,7 @@ mod launch_tests {
             previous_run_id: "check-0".into(),
             count: 1,
             same_recorded_revision: true,
+            passed_since: None,
         });
         assert_eq!(
             report_next_action(report(), Some(&failure)),
@@ -7813,6 +8456,9 @@ mod launch_tests {
                 build_lock_waits: Vec::new(),
                 runtime_version: None,
                 metro_bind: None,
+                play_protect: None,
+                app_process: None,
+                continuation: None,
             };
             let run_dir = RunRecord::run_dir(&root, &record.run_id);
             let output = run_dir.join("ios-build");
@@ -7876,6 +8522,7 @@ mod launch_tests {
                 build_deadline_ms: None,
                 build_limit: None,
                 host_wait_ms: 0,
+                continuation: None,
             };
             ctx.save().unwrap();
             let fp = NativeFingerprint {

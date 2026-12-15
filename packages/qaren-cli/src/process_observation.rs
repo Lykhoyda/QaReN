@@ -206,23 +206,73 @@ fn valid_birth(seconds: u64, micros: u64) -> bool {
 pub fn run_helper(args: &[OsString]) -> u8 {
     let with_argv = args.len() == 3 && args[2] == ARGV_ARG;
     let inspect_paths = args.len() == 3 && args[2] == INSPECT_IOS_PATHS_ARG;
-    let observation = if (args.len() == 2 || with_argv || inspect_paths) && args[0] == HELPER_ARG {
+    let pid = if (args.len() == 2 || with_argv || inspect_paths) && args[0] == HELPER_ARG {
         args[1]
             .to_str()
             .and_then(|pid| pid.parse::<i32>().ok())
             .filter(|pid| *pid > 0)
-            .and_then(|pid| observe_mode(pid, with_argv, inspect_paths))
     } else {
         None
     };
-    let (line, exit) = match observation {
-        Some(observation) => (serde_json::to_string(&observation).unwrap(), 0),
-        None => (r#"{"v":1,"status":"unknown"}"#.to_string(), 4),
-    };
+    let (line, exit) = helper_answer(
+        pid,
+        |pid| observe_mode(pid, with_argv, inspect_paths),
+        process_exited,
+    );
     if writeln!(std::io::stdout().lock(), "{line}").is_err() {
         return 4;
     }
     exit
+}
+
+// Every answer that is not an observation exits 4, so callers that only accept an observation are unchanged.
+// `exited` is asked only after the reads failed: a process that ended between a caller's process-table read and
+// these reads is named as ended instead of unknown.
+fn helper_answer(
+    pid: Option<i32>,
+    observe: impl FnOnce(i32) -> Option<Observation>,
+    exited: impl FnOnce(i32) -> bool,
+) -> (String, u8) {
+    let Some(pid) = pid else {
+        return (r#"{"v":1,"status":"unknown"}"#.to_string(), 4);
+    };
+    match observe(pid) {
+        Some(observation) => (serde_json::to_string(&observation).unwrap(), 0),
+        None if exited(pid) => (format!(r#"{{"v":1,"pid":{pid},"status":"exited"}}"#), 4),
+        None => (r#"{"v":1,"status":"unknown"}"#.to_string(), 4),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn process_exited(_pid: i32) -> bool {
+    false
+}
+
+// Only the kernel's own answer counts: no process holds the pid, or the one that does is a zombie, which has
+// already ended. A process another user owns, or any read that fails otherwise, is not proven ended.
+#[cfg(target_os = "macos")]
+fn process_exited(pid: i32) -> bool {
+    use std::mem::{size_of, MaybeUninit};
+    if unsafe { libc::kill(pid, 0) } != 0 {
+        return std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+    }
+    let mut info = MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    let size = size_of::<libc::proc_bsdinfo>();
+    // A nonzero argument lets the BSD-info read return a zombie.
+    let read = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            1,
+            info.as_mut_ptr().cast(),
+            size as libc::c_int,
+        )
+    };
+    if read != size as libc::c_int {
+        return false;
+    }
+    let info = unsafe { info.assume_init() };
+    info.pbi_pid == pid as u32 && info.pbi_status == libc::SZOMB
 }
 
 pub fn observe(pid: i32, with_argv: bool) -> Option<Observation> {
@@ -402,6 +452,36 @@ mod tests {
         assert!(valid_path(
             "/Applications/Test App.app/Contents/MacOS/テスト"
         ));
+    }
+
+    #[test]
+    fn helper_names_an_ended_process_only_after_its_reads_fail() {
+        let observation = || Observation {
+            v: 1,
+            pid: 42,
+            birth: Birth {
+                seconds: 1,
+                micros: 2,
+            },
+            executable: "/bin/sh".into(),
+            argv: None,
+            ios_path_inspection: None,
+        };
+        let (line, exit) = helper_answer(Some(42), |_| Some(observation()), |_| panic!("asked"));
+        assert_eq!(exit, 0);
+        assert!(line.contains(r#""executable":"/bin/sh""#));
+        assert_eq!(
+            helper_answer(Some(42), |_| None, |pid| pid == 42),
+            (r#"{"v":1,"pid":42,"status":"exited"}"#.to_string(), 4)
+        );
+        assert_eq!(
+            helper_answer(Some(42), |_| None, |_| false),
+            (r#"{"v":1,"status":"unknown"}"#.to_string(), 4)
+        );
+        assert_eq!(
+            helper_answer(None, |_| panic!("observed"), |_| panic!("asked")),
+            (r#"{"v":1,"status":"unknown"}"#.to_string(), 4)
+        );
     }
 
     #[test]

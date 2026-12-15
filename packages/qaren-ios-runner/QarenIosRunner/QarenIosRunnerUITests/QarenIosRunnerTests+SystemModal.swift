@@ -123,7 +123,7 @@ extension QarenIosRunnerTests {
       return refuse("SYSTEM_ALERT_CHANGED", "the alert or its button changed before the tap")
     }
     var issueRaised = false
-    let exception = RunnerObjCExceptionCatcher.catchException({ issueRaised = gesture { button.tap() } })
+    let exception = RunnerObjCExceptionCatcher.catchException({ issueRaised = gesture(.alert) { button.tap() } })
     if exception != nil || issueRaised {
       return Response(ok: false, error: ErrorPayload(
         code: "SYSTEM_ALERT_TAP_FAILED",

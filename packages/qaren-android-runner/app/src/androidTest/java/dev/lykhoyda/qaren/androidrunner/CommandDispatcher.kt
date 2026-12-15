@@ -12,12 +12,14 @@ import android.graphics.Point
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Base64
 import android.view.InputDevice
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.WindowManager
+import android.view.Display
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.test.uiautomator.By
@@ -61,6 +63,10 @@ class FocusTargetOccludedException(message: String) :
 class SetTextRejectedException(message: String, mutation: MutationDisposition) :
     TypedRunnerException("SET_TEXT_REJECTED", message, mutation)
 
+// A scoped Back refused at its focus reads; the receipt names the reads, never a package.
+class BackGuardRefusal(val guard: JSONObject, mutation: MutationDisposition) :
+    TypedRunnerException("QA_FRONT_BLOCKED", "QA_FRONT_BLOCKED", mutation)
+
 class AccessibilityUnavailableException(message: String) : IllegalStateException(message)
 class ExactPressException(
     val pressCode: String,
@@ -72,15 +78,24 @@ class ExactPressException(
 class CommandDispatcher(
     private val instrumentation: Instrumentation,
     private val journal: CommandJournal = CommandJournal(),
+    instanceId: String? = null,
 ) {
+    val gate = RecoveryGate(instanceId, android.os.Process.myPid(), readerBirthTicks())
     private val device: UiDevice = UiDevice.getInstance(instrumentation)
 
     companion object {
         val SUPPORTED_COMMANDS = listOf(
             "snapshot", "tap", "press", "type", "fill", "verifyInput", "drag", "swipe",
             "scroll", "screenshot", "back", "dismissKeyboard", "keyboard", "longPress",
-            "pinch", "findText", "isWindowUpdating", "status", "systemAlertTap",
+            "pinch", "findText", "isWindowUpdating", "status", "systemAlertTap", PlayProtectPrompt.COMMAND,
+            KeyboardHidePolicy.STATE_COMMAND, KeyboardHidePolicy.HIDE_COMMAND,
         )
+
+        private val INPUT_COMMANDS = setOf(
+            "tap", "press", "type", "fill", "drag", "swipe", "scroll", "back",
+            "dismissKeyboard", "keyboard", "longPress", "pinch", "systemAlertTap",
+        )
+        private const val OTHER_LABEL = "\u0000"
 
         // GH #378: cold-start-only relaunch wait. The windows-based fast-path below
         // means this is reached only on a confirmed cold state (no app window, hence
@@ -93,6 +108,9 @@ class CommandDispatcher(
 
         // Within the client's 10s command budget: the dialog animates out and the app's window returns.
         const val SYSTEM_ALERT_CLOSE_TIMEOUT_MS = 3_000L
+
+        // The WindowManager focus read before a scoped Back; past it the focus counts as unknown.
+        const val BACK_FOCUS_READ_MS = 2_000L
 
         // GH #581: actual Android input class spellings — fully qualified only
         // (RN TextInput reports android.widget.EditText; bare names never match).
@@ -118,9 +136,18 @@ class CommandDispatcher(
         }
     }
 
+    private class InputEdge(val app: String) {
+        var attempted = false
+    }
+
+    private val inputMonitor = Any()
+    private val inputEdge = ThreadLocal<InputEdge?>()
+    private val decline = PlayProtectDecline(SystemClock::uptimeMillis)
+
     fun dispatch(cmd: JSONObject): JSONObject {
         val command = cmd.getString("command")
         val appPackage = cmd.optString("appBundleId").ifBlank { null }
+        val edgeApp = appPackage?.takeIf { cmd.opt("qaFrontEdge") == true }
 
         if (cmd.has("qaReadOnly") && cmd.opt("qaReadOnly") !is Boolean) {
             return error("INVALID_ARGUMENT", "qaReadOnly must be a boolean")
@@ -134,12 +161,23 @@ class CommandDispatcher(
             }
         }
         if (cmd.optBoolean("qaReadOnly", false)) {
-            if (command !in setOf("snapshot", "verifyInput", "isWindowUpdating", "findText", "screenshot", "status") ||
-                appPackage == null || QaHierarchy.front(liveWindows(), appPackage) == null
-            ) {
-                return error("ACTION_CONTEXT_CHANGED", "QA read requires the unchanged foreground target; no recovery attempted")
+            val front = appPackage
+                ?.takeIf {
+                    command in setOf(
+                        "snapshot", "verifyInput", "isWindowUpdating", "findText", "screenshot", "status",
+                        KeyboardHidePolicy.STATE_COMMAND,
+                    )
+                }
+                ?.let { QaHierarchy.front(liveWindows(), it) }
+                ?: return error("ACTION_CONTEXT_CHANGED", "QA read requires the unchanged foreground target; no recovery attempted")
+            if (edgeApp != null && front is QaHierarchy.Front.Alert && front.window.packageName == PlayProtectPrompt.OWNER) {
+                return error(
+                    "ACTION_CONTEXT_CHANGED",
+                    "QA read requires the unchanged foreground target; no recovery attempted",
+                    "foreign-front",
+                )
             }
-        } else if (appPackage != null && command in setOf(
+        } else if (edgeApp == null && appPackage != null && command in setOf(
                 "snapshot", "findText", "tap", "press", "type", "fill",
                 "longPress", "drag", "swipe", "scroll", "pinch",
             )
@@ -147,13 +185,20 @@ class CommandDispatcher(
             foreground(appPackage)
         }
 
+        if (command == KeyboardHidePolicy.STATE_COMMAND && !cmd.optBoolean("qaReadOnly", false)) {
+            return error("INVALID_ARGUMENT", "qaKeyboardState is a scoped QA read")
+        }
         // GH #581: the recorded type target is only valid until the screen can
         // change under it — any verb other than the type/verify pair drops it.
-        if (command !in setOf("type", "fill", "verifyInput", "snapshot", "status", "isWindowUpdating", "screenshot")) {
+        if (command !in setOf(
+                "type", "fill", "verifyInput", "snapshot", "status", "isWindowUpdating", "screenshot",
+                KeyboardHidePolicy.STATE_COMMAND,
+            )
+        ) {
             recordedTypeTarget = null
         }
 
-        val data = when (command) {
+        val data = inputRequest(edgeApp, command in INPUT_COMMANDS) { when (command) {
             // Fork A: QA reads take one live traversal of the windows; device tools keep the XML dump.
             "snapshot" -> if (cmd.optBoolean("qaReadOnly", false)) {
                 if (cmd.has("labelProvenance")) {
@@ -169,7 +214,7 @@ class CommandDispatcher(
             "verifyInput" -> verifyInput(cmd)
             "drag", "swipe", "scroll" -> drag(cmd)
             "screenshot" -> screenshot()
-            "back" -> JSONObject().put("pressed", device.pressBack())
+            "back" -> scopedBack()
             "dismissKeyboard", "keyboard" -> dismissKeyboard(appPackage)
             // Settle probe (#385): read-only window-gate, deliberately absent from
             // the foregrounding whitelist above — it must never steal foreground,
@@ -181,6 +226,8 @@ class CommandDispatcher(
             "longPress" -> longPress(cmd)
             "pinch" -> pinch(cmd)
             "systemAlertTap" -> systemAlertTap(cmd, appPackage)
+            KeyboardHidePolicy.STATE_COMMAND -> keyboardState(cmd, appPackage!!)
+            KeyboardHidePolicy.HIDE_COMMAND -> keyboardHide(cmd, appPackage)
             // GH #444: optString defaults missing text to "" and By.textContains("")
             // matches an arbitrary node — refuse malformed requests instead.
             "findText" -> {
@@ -194,18 +241,199 @@ class CommandDispatcher(
             "status" -> {
                 val id = cmd.optString("commandId")
                 if (id.isBlank()) return error("INVALID_ARGUMENT", "status requires a non-blank 'commandId'")
-                val entry = journal.lookup(id)
-                JSONObject()
-                    .put("commandId", id)
-                    .put("state", entry?.state ?: "unknown")
-                    .apply { entry?.body?.let { put("result", JSONObject(it)) } }
+                JSONObject(journal.statusData(id) { JSONObject(it) })
             }
             // Note: TS-side `device_find` is a snapshot-based orchestrator (mirrors iOS).
             // The runner exposes `findText` only as an opt-in fast-path for existence checks.
             else -> return error("UNSUPPORTED_COMMAND", "Unsupported Android runner command: $command")
-        }
+        } }
 
         return JSONObject().put("ok", true).put("data", data)
+    }
+
+    private inline fun <T> inputRequest(edgeApp: String?, input: Boolean, block: () -> T): T {
+        if (!input) return block()
+        synchronized(inputMonitor) {
+            inputEdge.set(edgeApp?.let(::InputEdge))
+            try {
+                return block()
+            } finally {
+                inputEdge.remove()
+            }
+        }
+    }
+
+    // One window sample before an existing global input call; zero input only if this request sent none yet.
+    private fun edgeBlocked(edge: InputEdge): Nothing = throw TypedRunnerException(
+        "QA_FRONT_BLOCKED",
+        "QA_FRONT_BLOCKED",
+        if (edge.attempted) MutationDisposition.POSSIBLE else MutationDisposition.NONE,
+    )
+
+    private fun guardTouch(region: QaHierarchy.Bounds?) {
+        val edge = inputEdge.get() ?: return
+        if (!AndroidInputFront.allowsTouchInput(inputWindows(), edge.app, region)) edgeBlocked(edge)
+        edge.attempted = true
+    }
+
+    private fun guardPoint(x: Int, y: Int) = guardTouch(QaHierarchy.Bounds(x, y, x + 1, y + 1))
+
+    private fun guardKey() {
+        val edge = inputEdge.get() ?: return
+        if (!AndroidInputFront.allowsKeyInput(inputWindows(), edge.app)) edgeBlocked(edge)
+        edge.attempted = true
+    }
+
+    // A node action reaches the bound node itself, so only that node's own window must be the app's.
+    private fun guardNode(node: AccessibilityNodeInfo) {
+        val edge = inputEdge.get() ?: return
+        val window = node.window
+        if (window == null || window.type != AccessibilityWindowInfo.TYPE_APPLICATION ||
+            window.root?.packageName?.toString() != edge.app || node.packageName?.toString() != edge.app
+        ) edgeBlocked(edge)
+        edge.attempted = true
+    }
+
+    private fun inputWindows(): List<AndroidInputFront.Window> {
+        val automation = instrumentation.uiAutomation
+        val sampled = if (Build.VERSION.SDK_INT >= 30) {
+            val all = automation.windowsOnAllDisplays
+            (0 until all.size()).flatMap { index -> all.valueAt(index).map { all.keyAt(index) to it } }
+        } else {
+            automation.windows.map { Display.DEFAULT_DISPLAY to it }
+        }
+        return sampled.map { (display, info) ->
+            val bounds = Rect().also { info.getBoundsInScreen(it) }
+            AndroidInputFront.Window(
+                owner = info.root?.packageName?.toString(),
+                layer = info.layer,
+                focused = info.isFocused,
+                application = info.type == AccessibilityWindowInfo.TYPE_APPLICATION,
+                defaultDisplay = display == Display.DEFAULT_DISPLAY,
+                bounds = QaHierarchy.Bounds(bounds.left, bounds.top, bounds.right, bounds.bottom),
+                ordinaryKeyboard = info.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD,
+            )
+        }
+    }
+
+    fun playProtectDecline(token: String, budgetMs: Int, accepting: () -> Boolean): PlayProtectDecline.Result {
+        val deadline = SystemClock.uptimeMillis() + budgetMs
+        val thread = Thread.currentThread()
+        synchronized(inputMonitor) {
+            return decline.run(
+                token,
+                deadline,
+                alive = { accepting() && !thread.isInterrupted },
+                prove = { proveDecline(deadline) },
+                focus = ::readFocus,
+                sleep = SystemClock::sleep,
+            )
+        }
+    }
+
+    // Outside the input edge a Back stays UiDevice's. Under it any idle wait comes first, then the accessibility
+    // sample and WindowManager's focus must both name the app before key-down, which follows with no further wait.
+    // A later focus switch can still take the key: only app-bound delivery could rule that out.
+    private fun scopedBack(): JSONObject {
+        val edge = inputEdge.get() ?: return JSONObject().put("pressed", gate.counted(Primitive.BACK) { device.pressBack() })
+        device.waitForIdle()
+        val sampledAt = SystemClock.uptimeMillis()
+        val accessibility = try {
+            AndroidInputFront.keyOwner(inputWindows(), edge.app)
+        } catch (e: Exception) {
+            AndroidInputFront.KeyOwner.UNKNOWN
+        }
+        val deadline = SystemClock.uptimeMillis() + BACK_FOCUS_READ_MS
+        // The live focus section only: a full dump can print an earlier ANR's saved focus first.
+        val focus = try {
+            readFocus(deadline, if (Build.VERSION.SDK_INT >= 29) "dumpsys window displays" else "dumpsys window windows")
+        } catch (e: Exception) {
+            null
+        }
+        val windowManager = if (SystemClock.uptimeMillis() < deadline) {
+            AndroidInputFront.keyOwner(focus, edge.app)
+        } else {
+            AndroidInputFront.KeyOwner.UNKNOWN
+        }
+        val guard = JSONObject()
+            .put("v", 1)
+            .put("scoped", true)
+            .put("sampledAtMs", sampledAt)
+            .put("accessibility", accessibility.wire)
+            .put("windowManager", windowManager.wire)
+        if (!AndroidInputFront.allowsBack(accessibility, windowManager)) {
+            throw BackGuardRefusal(guard, if (edge.attempted) MutationDisposition.POSSIBLE else MutationDisposition.NONE)
+        }
+        edge.attempted = true
+        val keyAt = SystemClock.uptimeMillis()
+        guard.put("keyAtMs", keyAt)
+        return JSONObject().put("pressed", sendKey(KeyEvent.KEYCODE_BACK, 0, keyAt)).put("backGuard", guard)
+    }
+
+    private fun readFocus(until: Long, dump: String = "dumpsys window"): PlayProtectPrompt.Focus? {
+        val fd = instrumentation.uiAutomation.executeShellCommand(dump)
+        return ParcelFileDescriptor.AutoCloseInputStream(fd).use { stream ->
+            PlayProtectPrompt.readFocusLine(stream, until, SystemClock::uptimeMillis, SystemClock::sleep)
+        }?.let(PlayProtectPrompt::focus)
+    }
+
+    // Strict copy of the focused prompt window: only the fixed labels survive, other text is one sentinel.
+    private fun proveDecline(deadline: Long): PlayProtectDecline.BoundDecline? {
+        val window = instrumentation.uiAutomation.windows.singleOrNull { it.isFocused } ?: return null
+        if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION) return null
+        if (Build.VERSION.SDK_INT >= 30 && window.displayId != Display.DEFAULT_DISPLAY) return null
+        val rootNode = window.root ?: return null
+        if (rootNode.packageName?.toString() != PlayProtectPrompt.OWNER) return null
+        val handles = HashMap<List<Int>, AccessibilityNodeInfo>()
+        var count = 0
+        var label: AccessibilityNodeInfo? = null
+        fun copy(node: AccessibilityNodeInfo, path: List<Int>): QaHierarchy.RawNode? {
+            if (++count > PlayProtectPrompt.MAX_NODES || path.size > PlayProtectPrompt.MAX_DEPTH) return null
+            if (SystemClock.uptimeMillis() >= deadline || node.childCount > PlayProtectPrompt.MAX_NODES - count) return null
+            handles[path] = node
+            val raw = node.text?.toString()
+            if (raw in PlayProtectPrompt.DECLINE_LABELS) label = node
+            val children = ArrayList<QaHierarchy.RawNode?>(node.childCount)
+            for (index in 0 until node.childCount) {
+                children.add(copy(node.getChild(index) ?: return null, path + index) ?: return null)
+            }
+            val bounds = Rect().also { node.getBoundsInScreen(it) }
+            return QaHierarchy.RawNode(
+                className = null,
+                text = when {
+                    raw.isNullOrEmpty() -> null
+                    raw in PlayProtectPrompt.DECLINE_LABELS || raw in PlayProtectPrompt.SEND_LABELS -> raw
+                    else -> OTHER_LABEL
+                },
+                contentDescription = null,
+                viewIdResourceName = null,
+                packageName = node.packageName?.toString(),
+                bounds = QaHierarchy.Bounds(bounds.left, bounds.top, bounds.right, bounds.bottom),
+                enabled = node.isEnabled,
+                visibleToUser = node.isVisibleToUser,
+                selected = false,
+                checked = false,
+                password = false,
+                heading = false,
+                children = children,
+                clickable = node.isClickable,
+            )
+        }
+        val target = PlayProtectPrompt.declineTarget(copy(rootNode, emptyList()) ?: return null) ?: return null
+        val control = handles[target.path] ?: return null
+        val labelNode = label ?: return null
+        val labelText = labelNode.text?.toString()
+        val windowId = window.id
+        return PlayProtectDecline.BoundDecline(
+            refresh = {
+                control.refresh() && labelNode.refresh() && control.windowId == windowId &&
+                    control.window?.isFocused == true &&
+                    control.packageName?.toString() == PlayProtectPrompt.OWNER &&
+                    control.isEnabled && control.isVisibleToUser && control.isClickable &&
+                    labelNode.isVisibleToUser && labelNode.text?.toString() == labelText
+            },
+            click = { gate.counted(Primitive.DECLINE) { control.performAction(AccessibilityNodeInfo.ACTION_CLICK) } },
+        )
     }
 
     private fun dismissKeyboard(appPackage: String?): JSONObject {
@@ -217,6 +445,7 @@ class CommandDispatcher(
             if (read.exhausted || read.assembled.truncated || read.assembled.droppedNodes != 0) return null
             return front.windows.map { it.id } to KeyboardGuard.screenContent(read.assembled.nodes)
         }
+        var edgeRefusal: TypedRunnerException? = null
         val result = try {
             KeyboardGuard.dismiss(
                 shown = { KeyboardGuard.inputShown(device.executeShellCommand("dumpsys input_method")) },
@@ -225,11 +454,20 @@ class CommandDispatcher(
                     if (baseline == null) baseline = current
                     current != null && current == baseline
                 },
-                pressBack = { device.pressBack() },
+                pressBack = {
+                    try {
+                        guardKey()
+                        gate.counted(Primitive.DISMISS) { device.pressBack() }
+                    } catch (e: TypedRunnerException) {
+                        edgeRefusal = e
+                        false
+                    }
+                },
                 now = { SystemClock.uptimeMillis() },
                 sleep = { SystemClock.sleep(it) },
             )
         } catch (e: KeyboardGuard.DismissRefused) {
+            edgeRefusal?.let { throw it }
             throw TypedRunnerException(
                 e.code,
                 "Keyboard dismissal could not prove an unchanged foreground screen and hidden input method",
@@ -252,7 +490,7 @@ class CommandDispatcher(
         val intent = context.packageManager.getLaunchIntentForPackage(appPackage)
             ?: throw IllegalStateException("No launch intent for package $appPackage")
         intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(intent)
+        gate.counted(Primitive.START) { context.startActivity(intent) }
         val ready = device.wait(Until.hasObject(By.pkg(appPackage)), FOREGROUND_READY_TIMEOUT_MS)
         if (!ready) {
             throw IllegalStateException("Package $appPackage did not foreground within ${FOREGROUND_READY_TIMEOUT_MS}ms")
@@ -315,8 +553,36 @@ class CommandDispatcher(
             .put("normalizationDroppedNodes", normalizationDroppedNodes)
     }
 
+    // The source-free scalar baseline of the last complete QA read, which provenance compares against.
+    private val baselineLock = Any()
     private var qaSnapshotGeneration = 0
     private var qaSnapshotNodes: List<QaHierarchy.QaNode> = emptyList()
+
+    private fun reserveGeneration(): Int = synchronized(baselineLock) {
+        qaSnapshotGeneration += 1
+        qaSnapshotNodes = emptyList()
+        qaSnapshotGeneration
+    }
+
+    private fun publishBaseline(generation: Int, nodes: List<QaHierarchy.QaNode>) {
+        val sourceFree = nodes.map { it.copy(source = null) }
+        synchronized(baselineLock) {
+            if (qaSnapshotGeneration == generation) qaSnapshotNodes = sourceFree
+        }
+    }
+
+    private fun pinnedBaseline(): Pair<Int, List<QaHierarchy.QaNode>> =
+        synchronized(baselineLock) { qaSnapshotGeneration to qaSnapshotNodes }
+
+    private fun baselineCurrent(generation: Int, nodes: List<QaHierarchy.QaNode>): Boolean =
+        synchronized(baselineLock) { qaSnapshotGeneration == generation && qaSnapshotNodes === nodes }
+
+    private fun sampleAllowance(deadlineUptimeMs: Long?) = QaHierarchy.SampleAllowance(
+        QaHierarchy.SampleAllowance.TOTAL_MS * 1_000_000L,
+        sampleNanoTime,
+        SystemClock::uptimeMillis,
+        deadlineUptimeMs,
+    )
 
     private fun qaLabelProvenance(appPackage: String, cmd: JSONObject): JSONObject {
         val result = JSONObject()
@@ -334,70 +600,103 @@ class CommandDispatcher(
         }
         val requested = cmd.optJSONArray("labelProvenance") ?: return finish("baseline-unavailable")
         val indices = (0 until requested.length()).map { requested.optInt(it, -1) }
-        if (!cmd.optBoolean("platformPresence") || cmd.optInt("snapshotGeneration", -1) != qaSnapshotGeneration ||
+        val (generation, pinned) = pinnedBaseline()
+        if (!cmd.optBoolean("platformPresence") || cmd.optInt("snapshotGeneration", -1) != generation ||
             indices.isEmpty() || indices.size > 64 || indices.distinct().size != indices.size ||
-            indices.any { it !in qaSnapshotNodes.indices }) return finish("baseline-unavailable")
-        val baseline = indices.map { qaSnapshotNodes[it] }
+            indices.any { it !in pinned.indices }) return finish("baseline-unavailable")
+        // Authority holds only while the baseline it compared against is still the current one.
+        fun authority(outcome: String): JSONObject {
+            if (baselineCurrent(generation, pinned)) return finish(outcome)
+            result.remove("labelProvenance")
+            return finish("baseline-unavailable")
+        }
+        val baseline = indices.map { pinned[it] }
+        val allowance = sampleAllowance(started + budget)
+        // Owned copies of each requested sampled leaf and its traversal parent, held until comparison ends.
+        val identities = mutableMapOf<Int, Pair<AccessibilityNodeInfo, AccessibilityNodeInfo>>()
+        var sampledIndices: Set<Int>? = null
         var previous: List<QaHierarchy.QaNode>? = null
         var previousSources: List<String>? = null
-        while (SystemClock.uptimeMillis() - started < budget) {
-            val handles = mutableListOf<AccessibilityNodeInfo>()
-            try {
-                val enumerated = enumerateQa(appPackage, handles) ?: return finish("read-unavailable")
-                val (windows, assembled, exhausted) = enumerated
-                diagnostic.put("sampleCount", diagnostic.getInt("sampleCount") + 1)
-                if (!assembled.eligible || assembled.truncated || exhausted ||
-                    indices.any { it !in assembled.nodes.indices }) return finish("enumeration-incomplete")
-                val selected = indices.map { assembled.nodes[it] }
-                val pass = PresencePass(appPackage, qaSnapshotGeneration, started, budget,
-                    windows, assembled, exhausted, indices.toSet()).run()
-                val sources = indices.map { pass.node(it).optString("labelSource") }
-                indices.forEachIndexed { offset, index -> if (sources[offset] == "direct") directLabelIndices.add(index) }
-                val observed = indices.all { pass.node(it).optString("status") == "observed" }
-                val comparison = if (PresenceRules.sameEnumeration(baseline, selected)) previous else baseline
-                comparison?.indices?.firstOrNull { !PresenceRules.sameEnumeration(listOf(comparison[it]), listOf(selected[it])) }?.let { offset ->
-                    diagnostic.put("nodeIndex", indices[offset]).put("fieldMask", candidateFieldMask(comparison[offset], selected[offset]))
+        try {
+            while (SystemClock.uptimeMillis() - started < budget) {
+                val handles = mutableListOf<AccessibilityNodeInfo>()
+                try {
+                    beforeQaReadStage?.invoke("provenance-enumeration")
+                    val enumerated = enumerateQa(appPackage, handles, allowance) ?: return finish("read-unavailable")
+                    val (windows, assembled, exhausted) = enumerated
+                    diagnostic.put("sampleCount", diagnostic.getInt("sampleCount") + 1)
+                    if (!assembled.eligible || assembled.truncated || exhausted || enumerated.sampleFailed ||
+                        assembled.droppedNodes != 0 ||
+                        indices.any { it !in assembled.nodes.indices }) return finish("enumeration-incomplete")
+                    val selected = indices.map { assembled.nodes[it] }
+                    val sampled = indices.filter { assembled.nodes[it].source?.sampled == true }.toSet()
+                    if (sampledIndices != null && sampled != sampledIndices) return finish("identity-mismatch")
+                    sampledIndices = sampled
+                    for (index in sampled) {
+                        val source = assembled.nodes[index].source!!
+                        val leaf = source.handle as AccessibilityNodeInfo
+                        val parent = source.sampledParent as AccessibilityNodeInfo
+                        val held = identities[index]
+                        if (held == null) {
+                            @Suppress("DEPRECATION")
+                            identities[index] = AccessibilityNodeInfo.obtain(leaf) to AccessibilityNodeInfo.obtain(parent)
+                        } else if (held.first != leaf || held.second != parent) {
+                            return finish("identity-mismatch")
+                        }
+                    }
+                    val pass = PresencePass(appPackage, generation, started, budget,
+                        windows, assembled, exhausted, indices.toSet(), allowance = allowance).run()
+                    if (pass.invalidated) return finish("identity-mismatch")
+                    val sources = indices.map { pass.node(it).optString("labelSource") }
+                    indices.forEachIndexed { offset, index -> if (sources[offset] == "direct") directLabelIndices.add(index) }
+                    val observed = indices.all { pass.node(it).optString("status") == "observed" }
+                    val comparison = if (PresenceRules.sameEnumeration(baseline, selected)) previous else baseline
+                    comparison?.indices?.firstOrNull { !PresenceRules.sameEnumeration(listOf(comparison[it]), listOf(selected[it])) }?.let { offset ->
+                        diagnostic.put("nodeIndex", indices[offset]).put("fieldMask", candidateFieldMask(comparison[offset], selected[offset]))
+                    }
+                    previousSources?.indices?.firstOrNull { previousSources?.get(it) != sources[it] }?.let { offset ->
+                        val mask = if (diagnostic.optInt("nodeIndex", -1) == indices[offset]) diagnostic.getInt("fieldMask") else 0
+                        diagnostic.put("nodeIndex", indices[offset]).put("fieldMask", mask or 256)
+                    }
+                    if (!PresenceRules.sameEnumeration(baseline, selected) ||
+                        (previous != null && !PresenceRules.sameEnumeration(previous, selected))) return finish("identity-mismatch")
+                    if (previousSources != null && previousSources != sources) return finish("source-changed")
+                    if (!observed) {
+                        val node = indices.first { pass.node(it).optString("status") != "observed" }
+                        diagnostic.put("nodeIndex", node)
+                        val reason = pass.node(node).optString("unknownReason")
+                        val failure = pass.capture().optJSONObject("diagnostics")?.optJSONObject("failure")?.optString("reason")
+                        return finish(if (reason.isNotEmpty()) reason else if (failure == "deadline") "deadline" else "observation-unavailable")
+                    }
+                    if (previous != null && previousSources == sources) {
+                        result.put("labelProvenance", JSONArray().apply {
+                            indices.forEachIndexed { offset, index -> put(JSONObject().put("index", index).put("labelSource", sources[offset])) }
+                        })
+                        return authority("available")
+                    }
+                    previous = selected.map { it.copy(source = null) }
+                    previousSources = sources
+                } finally {
+                    if (Build.VERSION.SDK_INT < 33) handles.forEach { it.recycle() }
                 }
-                previousSources?.indices?.firstOrNull { previousSources?.get(it) != sources[it] }?.let { offset ->
-                    val mask = if (diagnostic.optInt("nodeIndex", -1) == indices[offset]) diagnostic.getInt("fieldMask") else 0
-                    diagnostic.put("nodeIndex", indices[offset]).put("fieldMask", mask or 256)
-                }
-                if (!PresenceRules.sameEnumeration(baseline, selected) ||
-                    (previous != null && !PresenceRules.sameEnumeration(previous, selected))) return finish("identity-mismatch")
-                if (previousSources != null && previousSources != sources) return finish("source-changed")
-                if (!observed) {
-                    val node = indices.first { pass.node(it).optString("status") != "observed" }
-                    diagnostic.put("nodeIndex", node)
-                    val reason = pass.node(node).optString("unknownReason")
-                    val failure = pass.capture().optJSONObject("diagnostics")?.optJSONObject("failure")?.optString("reason")
-                    return finish(if (reason.isNotEmpty()) reason else if (failure == "deadline") "deadline" else "observation-unavailable")
-                }
-                if (previous != null && previousSources == sources) {
-                    result.put("labelProvenance", JSONArray().apply {
-                        indices.forEachIndexed { offset, index -> put(JSONObject().put("index", index).put("labelSource", sources[offset])) }
-                    })
-                    return finish("available")
-                }
-                previous = selected.map { it.copy(source = null) }
-                previousSources = sources
-            } finally {
-                if (Build.VERSION.SDK_INT < 33) handles.forEach { it.recycle() }
+                val remaining = budget - (SystemClock.uptimeMillis() - started)
+                if (remaining <= 0) break
+                SystemClock.sleep(minOf(100L, remaining))
             }
-            val remaining = budget - (SystemClock.uptimeMillis() - started)
-            if (remaining <= 0) break
-            SystemClock.sleep(minOf(100L, remaining))
+        } finally {
+            if (Build.VERSION.SDK_INT < 33) identities.values.forEach { (leaf, parent) -> leaf.recycle(); parent.recycle() }
         }
         if (previous == null || diagnostic.getInt("fieldMask") != 0) return finish("deadline")
         for (index in indices) {
             var child = index
-            var parent = qaSnapshotNodes[child].parentIndex
+            var parent = pinned[child].parentIndex
             while (parent != null && parent in 0 until child) {
                 if (parent in directLabelIndices) return finish("deadline")
                 child = parent
-                parent = qaSnapshotNodes[child].parentIndex
+                parent = pinned[child].parentIndex
             }
         }
-        return finish("deadline-clean")
+        return authority("deadline-clean")
     }
 
     private fun candidateFieldMask(a: QaHierarchy.QaNode, b: QaHierarchy.QaNode): Int {
@@ -420,39 +719,50 @@ class CommandDispatcher(
     // presenceBudgetMs: when set, the A11Y_PRESENCE_V2 pass runs after enumeration within that budget.
     private fun qaSnapshot(appPackage: String, presenceBudgetMs: Int?): JSONObject {
         val started = SystemClock.uptimeMillis()
+        val generation = reserveGeneration()
         val deadline = started + 10_000
         while (QaHierarchy.front(liveWindows(), appPackage) == null && SystemClock.uptimeMillis() < deadline) {
             SystemClock.sleep(100)
         }
         val handles = if (presenceBudgetMs != null) mutableListOf<AccessibilityNodeInfo>() else null
+        val allowance = sampleAllowance(presenceBudgetMs?.let { started + it })
         try {
-            val enumerated = enumerateQa(appPackage, handles)
+            val enumerated = enumerateQa(appPackage, handles, allowance)
                 ?: throw AccessibilityUnavailableException(
                     "App $appPackage is foreground but absent from UIAutomator accessibility after 10000ms; restart the qaren-android-runner session or fix the app's accessibility exposure"
                 )
-            val (windows, assembled, exhausted) = enumerated
-            qaSnapshotGeneration += 1
-            qaSnapshotNodes = assembled.nodes.map { it.copy(source = null) }
+            val (windows, assembled, exhausted, sampleFailed) = enumerated
             val presence = presenceBudgetMs?.let {
-                PresencePass(appPackage, qaSnapshotGeneration, started, it, windows, assembled, exhausted).run()
+                PresencePass(appPackage, generation, started, it, windows, assembled, exhausted,
+                    sampleFailed = sampleFailed, allowance = allowance).run()
             }
+            // A contradicted sample withholds the first tree; either way the generation grants no authority.
+            val withheld = presence?.invalidated == true
+            val fresh = presence?.requiresFreshGeneration == true
+            val complete = !fresh && !sampleFailed && !exhausted && !assembled.truncated && assembled.droppedNodes == 0
+            if (complete) publishBaseline(generation, assembled.nodes)
             val nodes = JSONArray()
-            assembled.nodes.forEachIndexed { index, node ->
-                val json = qaNodeJson(node)
-                presence?.let { json.put("presence", it.node(index)) }
-                nodes.put(json)
+            if (!withheld) {
+                assembled.nodes.forEachIndexed { index, node ->
+                    val json = qaNodeJson(node)
+                    presence?.let { json.put("presence", it.node(index)) }
+                    nodes.put(json)
+                }
             }
             return JSONObject()
                 .put("nodes", nodes)
                 .put("truncated", assembled.truncated || exhausted)
                 .put("normalizationDroppedNodes", assembled.droppedNodes)
-                .put("snapshotGeneration", qaSnapshotGeneration)
-                .put("keyboardVisible", assembled.keyboardVisible)
+                .put("snapshotGeneration", generation)
                 .put("pointScale", instrumentation.targetContext.resources.displayMetrics.density.toDouble())
                 .apply {
+                    if (fresh) put("requiresFreshGeneration", true) else put("keyboardVisible", assembled.keyboardVisible)
                     val alertIndex = if (presence == null) assembled.appAlertWindowIndex else presence.appAlertWindowIndex()
-                    if (!exhausted && !assembled.truncated && assembled.droppedNodes == 0) {
-                        alertIndex?.let { put("appAlertWindowIndex", it) }
+                    if (complete) alertIndex?.let { put("appAlertWindowIndex", it) }
+                    if (complete) {
+                        (QaHierarchy.front(windows, appPackage) as? QaHierarchy.Front.App)
+                            ?.let { QaHierarchy.focusedTop(it) }
+                            ?.let { put("focusedWindowId", it.id) }
                     }
                     presence?.let { put("presenceCapture", it.capture()) }
                 }
@@ -461,28 +771,60 @@ class CommandDispatcher(
         }
     }
 
-    private data class Enumerated(
-        val windows: List<QaHierarchy.RawWindow>,
-        val assembled: QaHierarchy.Assembled,
-        val exhausted: Boolean,
-    )
+    // Instrumented tests replace the child read to hand the traversal an owned handle they hold.
+    internal var childGetter: (AccessibilityNodeInfo, Int) -> AccessibilityNodeInfo? = { parent, index -> parent.getChild(index) }
+    internal var beforeQaReadStage: ((String) -> Unit)? = null
+    internal var sampleNanoTime: () -> Long = System::nanoTime
+
+    private val liveTree = object : QaHierarchy.LiveTree<AccessibilityNodeInfo> {
+        override fun childCount(node: AccessibilityNodeInfo): Int = node.childCount
+        override fun child(parent: AccessibilityNodeInfo, index: Int): AccessibilityNodeInfo? = childGetter(parent, index)
+        override fun shape(node: AccessibilityNodeInfo) = QaHierarchy.LeafShape(
+            packageName = node.packageName?.toString(),
+            windowId = node.windowId,
+            className = node.className?.toString(),
+            resourceName = node.viewIdResourceName,
+            childCount = node.childCount,
+            visibleToUser = node.isVisibleToUser,
+            editable = node.isEditable,
+            password = node.isPassword,
+        )
+        override fun refreshedCopy(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+            @Suppress("DEPRECATION")
+            val copy = AccessibilityNodeInfo.obtain(node)
+            val refreshed = try {
+                copy.refresh()
+            } catch (e: RuntimeException) {
+                false
+            }
+            if (refreshed) return copy
+            release(copy)
+            return null
+        }
+        override fun parent(node: AccessibilityNodeInfo): AccessibilityNodeInfo? = node.parent
+        override fun sameSource(a: AccessibilityNodeInfo, b: AccessibilityNodeInfo): Boolean = a == b
+        override fun raw(
+            node: AccessibilityNodeInfo,
+            children: List<QaHierarchy.RawNode?>,
+            handle: AccessibilityNodeInfo?,
+        ): QaHierarchy.RawNode = rawNode(node, children, handle)
+        override fun release(node: AccessibilityNodeInfo) {
+            @Suppress("DEPRECATION")
+            if (Build.VERSION.SDK_INT < 33) node.recycle()
+        }
+    }
 
     // One live traversal of the front windows; with handles, every live node is kept for the presence pass.
-    private fun enumerateQa(appPackage: String, handles: MutableList<AccessibilityNodeInfo>?): Enumerated? {
+    private fun enumerateQa(
+        appPackage: String,
+        handles: MutableList<AccessibilityNodeInfo>?,
+        allowance: QaHierarchy.SampleAllowance? = null,
+    ): QaHierarchy.Enumerated? {
         val live = instrumentation.uiAutomation.windows.map { info ->
             val root = info.root
             rawWindow(info, root?.packageName?.toString()) to root
         }
-        val front = QaHierarchy.front(live.map { it.first }, appPackage) ?: return null
-        val read = when (front) {
-            is QaHierarchy.Front.App -> front.windows.map { it.id }.toSet()
-            is QaHierarchy.Front.Alert -> setOf(front.window.id)
-        }
-        val budget = CopyBudget(QaHierarchy.MAX_NODES + 1)
-        val windows = live.map { (window, root) ->
-            if (window.id in read && root != null) window.copy(root = copyNode(root, budget, handles)) else window
-        }
-        return Enumerated(windows, QaHierarchy.assemble(windows, appPackage, displayBounds()), budget.exhausted)
+        return QaHierarchy.enumerate(live, appPackage, displayBounds(), liveTree, handles, allowance)
     }
 
     /**
@@ -499,6 +841,8 @@ class CommandDispatcher(
         private val assembled: QaHierarchy.Assembled,
         private val exhausted: Boolean,
         private val candidateIndices: Set<Int>? = null,
+        private val sampleFailed: Boolean = false,
+        private val allowance: QaHierarchy.SampleAllowance? = null,
     ) {
         private val captureId = "android-${java.util.UUID.randomUUID()}"
         private val phaseMs = JSONObject()
@@ -508,6 +852,30 @@ class CommandDispatcher(
         private var observations: List<PresenceRules.Observation> = emptyList()
         private var observedAt: LongArray = LongArray(0)
         private var ended = started
+
+        private val sampled = assembled.nodes.any { it.source?.sampled == true }
+        private val sampledWindows = assembled.nodes.filter { it.source?.sampled == true }.mapNotNull { it.windowId }.toSet()
+
+        // A later live read contradicted a sampled leaf: the first tree must not be published.
+        var invalidated = false
+            private set
+
+        // A sampled tree that this pass could not certify: the next read must be a fresh generation.
+        var requiresFreshGeneration = false
+            private set
+
+        private fun invalidate(phase: String, reason: String) {
+            if (failure == null) {
+                invalidated = true
+                requiresFreshGeneration = true
+            }
+            fail(phase, reason)
+        }
+
+        private fun uncertified(phase: String, reason: String) {
+            if (failure == null && sampled) requiresFreshGeneration = true
+            fail(phase, reason)
+        }
 
         private fun expired(phase: String, read: String): Boolean {
             if (SystemClock.uptimeMillis() - started < budgetMs) return false
@@ -522,12 +890,15 @@ class CommandDispatcher(
 
         private inline fun phase(name: String, block: () -> Unit) {
             val at = SystemClock.uptimeMillis()
-            if (failure == null) block()
+            if (failure == null) {
+                beforeQaReadStage?.invoke(name)
+                block()
+            }
             phaseMs.put(name, SystemClock.uptimeMillis() - at)
         }
 
         private fun eligible(assembled: QaHierarchy.Assembled): Boolean =
-            assembled.eligible && !assembled.truncated && !exhausted && isPackageForeground(appPackage)
+            assembled.eligible && !assembled.truncated && !exhausted && !sampleFailed && isPackageForeground(appPackage)
 
         fun run(): PresencePass {
             val nodes = assembled.nodes
@@ -547,23 +918,34 @@ class CommandDispatcher(
             }
             phase("final-eligibility") {
                 if (!expired("final-eligibility", "app-state")) {
-                    val again = QaHierarchy.front(liveWindows(), appPackage)
+                    val listed = liveWindows()
+                    val again = QaHierarchy.front(listed, appPackage)
                     val same = again is QaHierarchy.Front.App &&
                         again.windows.map { it.id } == windows.filter { it.root != null }.map { it.id }
-                    if (!same || !isPackageForeground(appPackage)) fail("final-eligibility", "ineligible")
+                    if (!same || !isPackageForeground(appPackage)) {
+                        if (sampledWindows.any { id -> listed.none { it.id == id } }) {
+                            invalidate("final-eligibility", "ineligible")
+                        } else {
+                            uncertified("final-eligibility", "ineligible")
+                        }
+                    }
                 }
             }
             phase("revalidation") {
                 if (candidateIndices == null && !expired("revalidation", "revalidation")) {
                     val handles = mutableListOf<AccessibilityNodeInfo>()
                     try {
-                        val again = enumerateQa(appPackage, handles)
-                        if (again == null || again.exhausted ||
-                            !PresenceRules.sameEnumeration(nodes, again.assembled.nodes)
-                        ) {
-                            fail("revalidation", "enumeration-changed")
-                        } else {
-                            revalidatedAppAlert = QaHierarchy.confirmedAppAlertWindow(assembled, again.assembled)
+                        val again = enumerateQa(appPackage, handles, allowance)
+                        val second = again?.takeUnless { it.exhausted || it.sampleFailed }?.assembled
+                        val read = second?.let {
+                            PresenceRules.compareSampled(nodes, it.nodes, !it.truncated && it.droppedNodes == 0)
+                        } ?: PresenceRules.SampledRead.UNCERTIFIED
+                        when {
+                            read == PresenceRules.SampledRead.CONTRADICTED -> invalidate("revalidation", "enumeration-changed")
+                            second == null || read == PresenceRules.SampledRead.UNCERTIFIED ||
+                                !PresenceRules.sameEnumeration(nodes, second.nodes) ->
+                                uncertified("revalidation", "enumeration-changed")
+                            else -> revalidatedAppAlert = QaHierarchy.confirmedAppAlertWindow(assembled, second)
                         }
                     } finally {
                         if (Build.VERSION.SDK_INT < 33) handles.forEach { it.recycle() }
@@ -576,21 +958,57 @@ class CommandDispatcher(
         }
 
         // The refresh, hit check and re-read of one node; null when the live node cannot be refreshed.
+        // A sampled leaf must also still be the same eligible leaf under its traversal parent, with the same evidence.
         private fun live(nodes: List<QaHierarchy.QaNode>, index: Int): PresenceRules.Live? {
-            val handle = nodes[index].source?.handle as? AccessibilityNodeInfo ?: return null
+            val initial = nodes[index]
+            val source = initial.source
+            val handle = source?.handle as? AccessibilityNodeInfo ?: return null
             val refreshed = try {
                 handle.refresh()
             } catch (e: RuntimeException) {
                 false
             }
-            if (!refreshed) return null
+            val read = when {
+                !source.sampled -> PresenceRules.SampledRead.CONSISTENT
+                !refreshed -> PresenceRules.SampledRead.UNCERTIFIED
+                else -> try {
+                    binding(handle, source, initial.windowId)
+                } catch (e: RuntimeException) {
+                    PresenceRules.SampledRead.UNCERTIFIED
+                }
+            }
+            if (read == PresenceRules.SampledRead.CONTRADICTED) invalidate("observation", "read-unavailable")
+            if (read == PresenceRules.SampledRead.UNCERTIFIED) uncertified("observation", "read-unavailable")
+            if (!refreshed || read != PresenceRules.SampledRead.CONSISTENT) return null
             val hit = PresenceRules.hit(nodes, index, windows)
             val reread = try {
                 QaHierarchy.node(rawNode(handle, emptyList(), null))
             } catch (e: RuntimeException) {
                 null
             }
+            if (source.sampled) {
+                if (reread == null) {
+                    uncertified("observation", "read-unavailable")
+                } else if (!PresenceRules.sameProjection(initial, reread)) {
+                    invalidate("observation", "read-unavailable")
+                }
+            }
             return PresenceRules.Live(hit, reread)
+        }
+
+        // A missing parent may be a read timeout; only another parent or a changed bound leaf contradicts it.
+        private fun binding(handle: AccessibilityNodeInfo, source: QaHierarchy.RawNode, windowId: Int?): PresenceRules.SampledRead {
+            if (windowId == null) return PresenceRules.SampledRead.UNCERTIFIED
+            val parent = handle.parent ?: return PresenceRules.SampledRead.UNCERTIFIED
+            try {
+                if (parent != source.sampledParent) return PresenceRules.SampledRead.CONTRADICTED
+            } finally {
+                liveTree.release(parent)
+            }
+            val shape = liveTree.shape(handle)
+            val same = QaHierarchy.refreshesLeaf(shape, appPackage, windowId) &&
+                shape.className == source.className && shape.resourceName == source.viewIdResourceName
+            return if (same) PresenceRules.SampledRead.CONSISTENT else PresenceRules.SampledRead.CONTRADICTED
         }
 
         fun appAlertWindowIndex(): Int? = revalidatedAppAlert.takeIf { failure == null }
@@ -627,52 +1045,6 @@ class CommandDispatcher(
                 .put("pointScale", instrumentation.targetContext.resources.displayMetrics.density.toDouble())
                 .put("diagnostics", diagnostics)
         }
-    }
-
-    private class CopyBudget(private val limit: Int) {
-        private var used = 0
-        var exhausted = false
-            private set
-
-        fun take(): Boolean {
-            if (used >= limit) {
-                exhausted = true
-                return false
-            }
-            used += 1
-            return true
-        }
-    }
-
-    // A node that cannot be read is null, which the assembly counts as dropped. With
-    // handles, the live children are kept (and recycled by the caller) for the presence pass.
-    private fun copyNode(
-        node: AccessibilityNodeInfo,
-        budget: CopyBudget,
-        handles: MutableList<AccessibilityNodeInfo>? = null,
-    ): QaHierarchy.RawNode? = try {
-        val children = mutableListOf<QaHierarchy.RawNode?>()
-        for (index in 0 until node.childCount) {
-            if (!budget.take()) break
-            val child = node.getChild(index)
-            children.add(
-                child?.let {
-                    if (handles != null) {
-                        handles.add(it)
-                        copyNode(it, budget, handles)
-                    } else {
-                        try {
-                            copyNode(it, budget)
-                        } finally {
-                            it.recycle()
-                        }
-                    }
-                },
-            )
-        }
-        rawNode(node, children, if (handles != null) node else null)
-    } catch (e: RuntimeException) {
-        null
     }
 
     private fun rawNode(
@@ -719,6 +1091,80 @@ class CommandDispatcher(
             bounds = QaHierarchy.Bounds(bounds.left, bounds.top, bounds.right, bounds.bottom),
             focused = info.isFocused,
         )
+    }
+
+    private fun liveWindowsOrNull(): List<QaHierarchy.RawWindow>? =
+        try {
+            liveWindows()
+        } catch (e: RuntimeException) {
+            null
+        }
+
+    private fun imeStateNow(windows: List<QaHierarchy.RawWindow>?, app: String): QaHierarchy.ImeState {
+        val windowState = QaHierarchy.imeState(windows, app)
+        if (windowState == QaHierarchy.ImeState.UNKNOWN) return windowState
+        val shown = try {
+            KeyboardGuard.inputShown(device.executeShellCommand("dumpsys input_method"))
+        } catch (e: Exception) {
+            null
+        }
+        return KeyboardHidePolicy.corroborate(windowState, shown)
+    }
+
+    // The paired state read: the screen read's focused window must still be the app's focused top window.
+    private fun keyboardState(cmd: JSONObject, app: String): JSONObject {
+        val windowId = cmd.opt("windowId") as? Int
+            ?: throw TypedRunnerException("INVALID_ARGUMENT", "qaKeyboardState needs the screen read's windowId", MutationDisposition.NONE)
+        val windows = liveWindowsOrNull()
+        if (windows != null && !KeyboardHidePolicy.sameFocusedWindow(windows, app, windowId)) {
+            throw TypedRunnerException(
+                KeyboardHidePolicy.CONTEXT_CHANGED,
+                "the app's focused window changed since the screen read",
+                MutationDisposition.NONE,
+            )
+        }
+        return JSONObject().put("imeState", imeStateNow(windows, app).wire)
+    }
+
+    // Authored Hide: every refusal here is before anything acted, and says so.
+    private fun keyboardHide(cmd: JSONObject, appPackage: String?): JSONObject {
+        fun refuse(code: String, message: String): Nothing =
+            throw TypedRunnerException(code, message, MutationDisposition.NONE)
+        if (cmd.has("qaReadOnly")) refuse("INVALID_ARGUMENT", "Hide the keyboard is not a QA read")
+        val budgetMs = KeyboardHidePolicy.budget(cmd.opt("budgetMs"))
+            ?: refuse("INVALID_ARGUMENT", "Hide the keyboard needs a positive integer budgetMs")
+        val deadline = SystemClock.uptimeMillis() + budgetMs
+        val app = appPackage ?: refuse(KeyboardHidePolicy.CONTEXT_CHANGED, "Hide the keyboard needs the app under test")
+        val windows = liveWindowsOrNull() ?: refuse(KeyboardHidePolicy.UNAVAILABLE, "the window inventory is unreadable")
+        val front = QaHierarchy.front(windows, app) as? QaHierarchy.Front.App
+            ?: refuse(KeyboardHidePolicy.CONTEXT_CHANGED, "the app under test is not alone in front")
+        val top = QaHierarchy.focusedTop(front)
+            ?: refuse(KeyboardHidePolicy.CONTEXT_CHANGED, "the app's top window does not hold focus")
+        if (imeStateNow(windows, app) != QaHierarchy.ImeState.SHOWN) {
+            refuse(KeyboardHidePolicy.UNAVAILABLE, "the keyboard is not proven shown")
+        }
+        if (!KeyboardHidePolicy.qualified(Build.FINGERPRINT)) {
+            refuse(KeyboardHidePolicy.UNAVAILABLE, "this device build is not qualified for Hide the keyboard")
+        }
+        val info = instrumentation.uiAutomation.windows.firstOrNull { it.id == top.id }
+            ?: refuse(KeyboardHidePolicy.CONTEXT_CHANGED, "the app's top window changed")
+        val root = info.root ?: refuse(KeyboardHidePolicy.UNAVAILABLE, "the app's top window is unreadable")
+        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        try {
+            if (focused == null || !focused.isEditable || focused.packageName?.toString() != app) {
+                refuse(KeyboardHidePolicy.UNAVAILABLE, "no single focused text input of the app")
+            }
+            if (!focused.refresh() || !focused.isFocused || SystemClock.uptimeMillis() >= deadline) {
+                refuse(KeyboardHidePolicy.UNAVAILABLE, "the focused text input changed before Hide")
+            }
+            gate.counted(Primitive.CLEAR) { focused.performAction(AccessibilityNodeInfo.ACTION_CLEAR_FOCUS) }
+        } finally {
+            @Suppress("DEPRECATION")
+            focused?.recycle()
+            @Suppress("DEPRECATION")
+            root.recycle()
+        }
+        return JSONObject().put("imeState", imeStateNow(liveWindowsOrNull(), app).wire)
     }
 
     private fun liveWindows(): List<QaHierarchy.RawWindow> =
@@ -860,7 +1306,8 @@ class CommandDispatcher(
             )
             val editable = target.isEditable
             val dispatched = try {
-                target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                guardNode(target)
+                gate.counted(Primitive.TAP) { target.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
             } finally {
                 target.recycle()
             }
@@ -903,7 +1350,8 @@ class CommandDispatcher(
         val kbStart = SystemClock.uptimeMillis()
         val kb = applyKeyboardGuard(cmd, x, y)
         val kbMs = SystemClock.uptimeMillis() - kbStart
-        return JSONObject().put("x", x).put("y", y).put("tapped", device.click(x, y))
+        guardPoint(x, y)
+        return JSONObject().put("x", x).put("y", y).put("tapped", gate.counted(Primitive.TAP) { device.click(x, y) })
             .put("keyboardGuard", kb).put("keyboardGuardMs", kbMs)
     }
 
@@ -925,7 +1373,7 @@ class CommandDispatcher(
         val alertRoot = (front as? QaHierarchy.Front.Alert)?.let { alert -> live.first { it.first.id == alert.window.id }.second }
         val copied = when (front) {
             is QaHierarchy.Front.Alert ->
-                front.copy(window = front.window.copy(root = alertRoot?.let { copyNode(it, CopyBudget(QaHierarchy.MAX_NODES + 1)) }))
+                front.copy(window = front.window.copy(root = alertRoot?.let { QaHierarchy.copy(it, liveTree, QaHierarchy.CopyBudget(QaHierarchy.MAX_NODES + 1)) }))
             else -> front
         }
         val button = when (val match = QaHierarchy.dialogMatch(copied, labels, QaHierarchy.SYSTEM_DIALOG_OWNERS)) {
@@ -937,7 +1385,7 @@ class CommandDispatcher(
             throw refuse("SYSTEM_ALERT_CHANGED", "the system dialog or its button changed before the tap")
         }
         val rect = Rect().also { target.getBoundsInScreen(it) }
-        if (!target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+        if (!gate.counted(Primitive.ALERT) { target.performAction(AccessibilityNodeInfo.ACTION_CLICK) }) {
             throw refuse("SYSTEM_ALERT_TAP_FAILED", "the system dialog button rejected ACTION_CLICK")
         }
         // Only an alert window yields a match.
@@ -1290,7 +1738,8 @@ class CommandDispatcher(
         if (!cmd.optBoolean("guardKeyboard", true)) return "off"
         val b = imeBoundsInScreen() ?: return "no_keyboard"
         return if (KeyboardGuard.shouldDismiss(b.left, b.top, b.right, b.bottom, x, y, 150)) {
-            device.pressBack()
+            guardKey()
+            gate.counted(Primitive.GUARD) { device.pressBack() }
             device.waitForIdle(1500)
             "dismissed"
         } else {
@@ -1326,7 +1775,8 @@ class CommandDispatcher(
                 }
             }
             requireFocusTapUnoccluded(target, cmd.optString("appBundleId").ifBlank { null }, fx, fy)
-            device.click(fx, fy)
+            guardPoint(fx, fy)
+            gate.counted(Primitive.FOCUS) { device.click(fx, fy) }
             val deadline = SystemClock.uptimeMillis() + cmd.optLong("focusWaitMs", 1500L)
             var focused = false
             while (true) {
@@ -1358,12 +1808,11 @@ class CommandDispatcher(
             )
         }
         val before = readInput(node).text
-        node.performAction(
-            AccessibilityNodeInfo.ACTION_SET_TEXT,
-            Bundle().apply {
-                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
-            },
-        )
+        guardNode(node)
+        val arguments = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }
+        gate.counted(Primitive.TEXT) { node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments) }
         var outcome = TextInputRecipe.classifySetText(text, before, readInput(node).text)
         var method = "setText"
 
@@ -1482,12 +1931,11 @@ class CommandDispatcher(
             )
         }
         val before = readInput(node).text
-        node.performAction(
-            AccessibilityNodeInfo.ACTION_SET_TEXT,
-            Bundle().apply {
-                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
-            },
-        )
+        guardNode(node)
+        val arguments = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }
+        gate.counted(Primitive.TEXT) { node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments) }
         val outcome = TextInputRecipe.classifySetText(text, before, readInput(node).text)
         if (outcome == TextInputRecipe.SetTextOutcome.REJECTED) {
             node.recycle()
@@ -1905,7 +2353,11 @@ class CommandDispatcher(
     // every keycode and would let a typed value be rebuilt from logcat.
     private fun injectKey(keyCode: Int, metaState: Int) {
         device.waitForIdle()
-        val time = SystemClock.uptimeMillis()
+        guardKey()
+        sendKey(keyCode, metaState, SystemClock.uptimeMillis())
+    }
+
+    private fun sendKey(keyCode: Int, metaState: Int, time: Long): Boolean {
         val automation = instrumentation.uiAutomation
         for (action in intArrayOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
             val event = KeyEvent(
@@ -1920,8 +2372,9 @@ class CommandDispatcher(
                 0,
                 InputDevice.SOURCE_KEYBOARD,
             )
-            if (!automation.injectInputEvent(event, true)) return
+            if (!gate.counted(Primitive.KEY) { automation.injectInputEvent(event, true) }) return false
         }
+        return true
     }
 
     private fun drag(cmd: JSONObject): JSONObject {
@@ -1930,7 +2383,8 @@ class CommandDispatcher(
         val x2 = cmd.getDouble("x2").roundToInt()
         val y2 = cmd.getDouble("y2").roundToInt()
         val steps = durationToSteps(cmd.optInt("durationMs", 300))
-        val ok = device.swipe(x1, y1, x2, y2, steps)
+        guardTouch(QaHierarchy.Bounds(minOf(x1, x2), minOf(y1, y2), maxOf(x1, x2) + 1, maxOf(y1, y2) + 1))
+        val ok = gate.counted(Primitive.DRAG) { device.swipe(x1, y1, x2, y2, steps) }
         return JSONObject().put("x1", x1).put("y1", y1).put("x2", x2).put("y2", y2).put("durationMs", cmd.optInt("durationMs", 300)).put("dragged", ok)
     }
 
@@ -1941,21 +2395,33 @@ class CommandDispatcher(
         val kbStart = SystemClock.uptimeMillis()
         val kb = applyKeyboardGuard(cmd, x, y)
         val kbMs = SystemClock.uptimeMillis() - kbStart
-        val ok = device.swipe(x, y, x, y, durationToSteps(durationMs))
+        guardPoint(x, y)
+        val ok = gate.counted(Primitive.PRESS) { device.swipe(x, y, x, y, durationToSteps(durationMs)) }
         return JSONObject().put("x", x).put("y", y).put("durationMs", durationMs).put("pressed", ok)
             .put("keyboardGuard", kb).put("keyboardGuardMs", kbMs)
     }
 
     private fun pinch(cmd: JSONObject): JSONObject {
         val scale = cmd.optDouble("scale", 1.0)
-        val root = device.findObject(By.depth(0)) ?: throw IllegalStateException("No root object available for pinch")
+        // Under the input edge the gesture and its guard share the app's own default-display root and the area the pointers touch.
+        val edge = inputEdge.get()
+        val root = device.findObject(edge?.let { By.pkg(it.app).displayId(Display.DEFAULT_DISPLAY).depth(0) } ?: By.depth(0))
+            ?: edge?.let(::edgeBlocked)
+            ?: throw IllegalStateException("No root object available for pinch")
+        root.setGestureMarginPercentage(AndroidInputFront.PINCH_MARGIN)
         // UIAutomator's pinchOpen/pinchClose take a Float ratio (0.0-1.0)
         // representing the percentage of the object's diagonal length.
         // The local `percent` (1-100, derived from `abs(scale - 1.0) * 100`)
         // is converted to that ratio by dividing by 100f.
         val percent = max(1, (abs(scale - 1.0) * 100).roundToInt()).coerceAtMost(100)
         val ratio = percent / 100f
-        if (scale >= 1.0) root.pinchOpen(ratio, 500) else root.pinchClose(ratio, 500)
+        val area = root.visibleBounds
+        guardTouch(AndroidInputFront.pinchArea(QaHierarchy.Bounds(area.left, area.top, area.right, area.bottom)))
+        if (scale >= 1.0) {
+            gate.counted(Primitive.PINCH) { root.pinchOpen(ratio, 500) }
+        } else {
+            gate.counted(Primitive.PINCH) { root.pinchClose(ratio, 500) }
+        }
         return JSONObject().put("scale", scale).put("percent", percent)
     }
 
@@ -2019,9 +2485,9 @@ class CommandDispatcher(
         return (durationMs / 5).coerceIn(1, 200)
     }
 
-    private fun error(code: String, message: String): JSONObject {
-        return JSONObject()
-            .put("ok", false)
-            .put("error", JSONObject().put("code", code).put("message", message))
+    private fun error(code: String, message: String, reason: String? = null): JSONObject {
+        val error = JSONObject().put("code", code).put("message", message)
+        if (reason != null) error.put("reason", reason)
+        return JSONObject().put("ok", false).put("error", error)
     }
 }

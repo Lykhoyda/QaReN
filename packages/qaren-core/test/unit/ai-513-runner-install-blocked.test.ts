@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { promisify } from 'node:util';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -105,7 +106,7 @@ function harness(t: TestContext, fx: Fixture = {}) {
   const device = new Map<string, 'this-host' | 'foreign'>();
   for (const pkg of fx.foreign ?? []) device.set(pkg, 'foreign');
   const commands: string[][] = [];
-  const effects = { installs: 0, uninstalls: [] as string[] };
+  const effects = { installs: 0, uninstalls: [] as string[], gradle: 0 };
   const originalLease = process.env.QAREN_DEVICE_LEASE;
   const originalSerial = process.env.ANDROID_SERIAL;
   const originalExecFile = childProcess.execFile;
@@ -121,6 +122,7 @@ function harness(t: TestContext, fx: Fixture = {}) {
     childProcess.execFile = originalExecFile;
     syncBuiltinESMExports();
     client._setAndroidRunnerStateForTest(null);
+    client._setAndroidRunnerRuntimeForTest(undefined);
     client.consumePendingAndroidUpgradeNote();
     clearActiveSession();
     // A forced stop keeps the APK fence on purpose; each test starts from a fresh one.
@@ -133,7 +135,10 @@ function harness(t: TestContext, fx: Fixture = {}) {
   Object.defineProperty(execute, promisify.custom, {
     configurable: true,
     value: async (file: string, args: string[]) => {
-      if (file === join(runner, 'gradlew')) return { stdout: '', stderr: '' };
+      if (file === join(runner, 'gradlew')) {
+        effects.gradle++;
+        return { stdout: '', stderr: '' };
+      }
       assert.equal(file, 'adb');
       commands.push(args);
       const joined = args.join(' ');
@@ -191,7 +196,7 @@ function harness(t: TestContext, fx: Fixture = {}) {
       }
       if (command[0] === 'install') {
         effects.installs++;
-        const pkg = command[2] === appApk ? MAIN : TEST;
+        const pkg = command[2].endsWith('/app-debug.apk') ? MAIN : TEST;
         if (fx.unrelated && pkg === MAIN) throw rejection(args, fx, fx.unrelated);
         if (device.get(pkg) === 'foreign' || (fx.stickyBlock && effects.uninstalls.length > 0))
           throw rejection(args, fx, blockText(fx.kind ?? 'signature', pkg));
@@ -528,4 +533,68 @@ test('the runner starts only the QaReN Android Runner instrumentation component 
     'dev.lykhoyda.qaren.androidrunner.QarenAndroidRunnerInstrumentedTest#mainLoop',
     'dev.lykhoyda.qaren.androidrunner.test/androidx.test.runner.AndroidJUnitRunner',
   ]);
+});
+
+// An installed runtime: <runtime>/qa holds the bundled modules, beside its manifest and packaged APKs.
+function installedRuntime(t: TestContext) {
+  const runtime = mkdtempSync(join(tmpdir(), 'qaren-embedded-runner-'));
+  t.after(() => rmSync(runtime, { recursive: true, force: true }));
+  const version = '2.4.0-dev.0123456789ab';
+  const apks = join(runtime, 'android-runner-apks');
+  mkdirSync(join(runtime, 'qa'));
+  mkdirSync(apks);
+  writeFileSync(join(runtime, 'package.json'), JSON.stringify({ name: 'qaren-runtime', version }));
+  const embedded = ['app-debug.apk', 'app-debug-androidTest.apk'].map((name) => {
+    const bytes = Buffer.from(`the packaged ${name}`);
+    writeFileSync(join(apks, name), bytes);
+    return { name, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
+  });
+  writeFileSync(
+    join(runtime, 'runner-manifest.json'),
+    JSON.stringify({
+      version,
+      assets: { ios: [], android: [] },
+      androidRunnerMode: 'embedded',
+      embeddedAndroidRunner: embedded,
+    }),
+  );
+  client._setAndroidRunnerRuntimeForTest(join(runtime, 'qa'));
+  return { app: join(apks, 'app-debug.apk'), test: join(apks, 'app-debug-androidTest.apk') };
+}
+
+test('P6: an installed runtime installs its two packaged APKs and never runs Gradle', async (t) => {
+  const { commands, effects } = harness(t);
+  const packaged = installedRuntime(t);
+  await assert.rejects(client.startAndroidRunner(SERIAL, 'com.example', 0), LAUNCHED);
+  assert.equal(effects.gradle, 0);
+  assert.deepEqual(
+    commands.filter((args) => args[2] === 'install').map((args) => args.slice(2)),
+    [
+      ['install', '-r', packaged.app],
+      ['install', '-r', packaged.test],
+    ],
+  );
+});
+
+test('P6: a changed packaged APK refuses before any install, start or Gradle build', async (t) => {
+  const { effects, launches } = harness(t);
+  const packaged = installedRuntime(t);
+  writeFileSync(
+    packaged.test,
+    Buffer.alloc(Buffer.byteLength('the packaged app-debug-androidTest.apk'), 1),
+  );
+  await assert.rejects(client.startAndroidRunner(SERIAL, 'com.example', 0), (err: Error) => {
+    assert.match(err.message, /^ANDROID_RUNNER_ARTIFACT_UNAVAILABLE: /);
+    return true;
+  });
+  assert.equal(effects.installs, 0);
+  assert.equal(effects.gradle, 0);
+  assert.deepEqual(launches, []);
+});
+
+test('P6: a source checkout still builds its runner with Gradle before installing', async (t) => {
+  const { effects } = harness(t);
+  await assert.rejects(client.startAndroidRunner(SERIAL, 'com.example', 0), LAUNCHED);
+  assert.equal(effects.gradle, 1);
+  assert.equal(effects.installs, 2);
 });

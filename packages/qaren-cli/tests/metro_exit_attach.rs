@@ -31,6 +31,9 @@ fn request() -> CoreRequest {
         login_block: None,
         login_marker: None,
         app_source: None,
+        play_protect_auto_decline: None,
+        continued: None,
+        private_history: false,
         target: CoreTarget {
             device_id: "AAAA-1111".to_string(),
             device_name: "qaren-check".to_string(),
@@ -41,6 +44,7 @@ fn request() -> CoreRequest {
             manifest_warm: None,
             warm_lane: false,
             android_launch_url: None,
+            ios_physical: None,
         },
     }
 }
@@ -199,9 +203,8 @@ fn a_refused_target_list_is_named_a_metro_exit_once_metro_is_proven_gone() {
     assert_eq!(first["destroys_state"], false);
     let rung = first["instruction"].as_str().unwrap();
     assert!(rung.contains("re-run once without reset or restart flags"), "{rung}");
-    let seen = &outcome.ledger.failure.as_ref().unwrap().seen;
-    assert!(seen.starts_with("BUNDLE_LOAD_FAILED: metro_exited: "), "{seen}");
-    assert!(!seen.contains("fetch failed"), "{seen}");
+    assert!(outcome.ledger.failure.is_none());
+    assert!(outcome.ledger.refused_step().is_none());
 }
 
 // S2. Every other ending keeps its own result. Each case is S1 with one fact changed; the first twelve must

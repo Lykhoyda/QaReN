@@ -80,6 +80,11 @@ ready for Xcode.
 | Key   | Type   | Meaning                 |
 | ----- | ------ | ----------------------- |
 | `avd` | string | Accepted, but not used by `check` or `pr`. |
+| `playProtectAutoDecline` | optional boolean | Defaults to `true`. Set `false` to leave the optional Play Protect prompt to the operator. |
+
+Use a YAML boolean for `playProtectAutoDecline`; `null` or any non-boolean
+value refuses with `SCENARIO_INVALID`. See [Play Protect recovery](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#android-play-protect-recovery)
+for the Android wait and refusal behavior.
 
 For `check` and `pr` device selection, follow the
 [Android run contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#check-a-plan).

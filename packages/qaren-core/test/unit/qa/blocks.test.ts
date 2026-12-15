@@ -413,6 +413,47 @@ test('every command form serializes canonically and reads back', () => {
   }
 });
 
+test('a sideways scroll-until saves with LEFT or RIGHT naming the content side and reads back', () => {
+  const block = blockOf(
+    ['### Chips', '1. Scroll right until "chip-e"', '2. Swipe right until "chip-a"'].join('\n'),
+  );
+  const [right, left] = block.items.map((item) => item.line);
+  const rows = passRows(block, {
+    [right]: { id: 'chip-e' },
+    [left]: { id: 'chip-a' },
+  });
+  const yaml = serialized(block, rows);
+  assert.match(
+    yaml,
+    /# 1\. Scroll right until "chip-e"\n- scrollUntilVisible: \{ element: \{ id: "chip-e" \}, direction: RIGHT \}\n/,
+  );
+  assert.match(
+    yaml,
+    /# 2\. Swipe right until "chip-a"\n- scrollUntilVisible: \{ element: \{ id: "chip-a" \}, direction: LEFT \}\n/,
+  );
+  const read = readBlock(yaml);
+  assert.ok(!('invalid' in read), JSON.stringify(read));
+  assert.ok(storedMatches(block, read));
+  assert.deepEqual(
+    read.steps.map((s) => [s.direction, s.until]),
+    [
+      ['right', { id: 'chip-e' }],
+      ['left', { id: 'chip-a' }],
+    ],
+  );
+});
+
+test('a saved scroll-until reads back only a direction that is one of the four names', () => {
+  const block = blockOf('### Chips\n1. Scroll right until "chip-e"');
+  const yaml = serialized(block, passRows(block, { [block.items[0].line]: { id: 'chip-e' } }));
+  assert.ok(!('invalid' in readBlock(yaml)));
+  for (const direction of ['[RIGHT]', 'toString', 'right'])
+    assert.ok(
+      'invalid' in readBlock(yaml.replace('direction: RIGHT', `direction: ${direction}`)),
+      direction,
+    );
+});
+
 test('the selector rule: a step without a stored identity makes the block unsavable', () => {
   const block = blockOf(literal);
   const { 10: _missing, ...rest } = literalSelectors;
@@ -480,6 +521,55 @@ test('a hand-edited non-canonical command is invalid', () => {
     assert.ok('invalid' in readBlock(yaml.replace(from, to)), to);
   const extra = readBlock(yaml.replace('# 2. Tap', '- launchApp\n# 2. Tap'));
   assert.ok('invalid' in extra);
+});
+
+test('a Double tap saves as doubleTapOn, replays as a double press, and never swaps gestures', () => {
+  const block = blockOf('### Save\n1. Double tap "Save once"\n2. Tap "Close"');
+  const rows = passRows(block, {
+    [block.items[0].line]: { id: 'save-once' },
+    [block.items[1].line]: { id: 'close' },
+  });
+  const yaml = serialized(block, rows);
+  assert.match(yaml, /# 1\. Double tap "Save once"\n- doubleTapOn: \{ id: "save-once" \}\n/);
+  assert.match(yaml, /# 2\. Tap "Close"\n- tapOn: \{ id: "close" \}\n/);
+  const read = readBlock(yaml);
+  assert.ok(!('invalid' in read), JSON.stringify(read));
+  assert.deepEqual(read.steps[0], {
+    raw: '1. Double tap "Save once"',
+    kind: 'press',
+    selector: { id: 'save-once' },
+    double: true,
+  });
+  assert.equal(read.steps[1].double, undefined);
+  assert.ok(storedMatches(block, read));
+  // A saved login block replays the same gestures as the plan's own replay.
+  const login = loginBlock('save', read).items;
+  assert.equal(login[0].kind === 'press' && login[0].double, true);
+  assert.equal(login[1].kind === 'press' && login[1].double, undefined);
+  const dir = mkdtempSync(join(tmpdir(), 'qaren-double-tap-compile-'));
+  const file = join(dir, 'save.yaml');
+  writeFileSync(file, yaml);
+  assert.deepEqual(
+    compileFlow({ file, params: {}, platform: 'ios' }).steps.map((step) => [
+      step.op,
+      step.selector,
+    ]),
+    [
+      ['doubleTapOn', { id: 'save-once' }],
+      ['tapOn', { id: 'close' }],
+    ],
+  );
+  // A single tap stored under a Double tap line, or a double tap under a Tap line, is not this plan's block.
+  assert.ok(
+    'invalid' in
+      readBlock(yaml.replace('- doubleTapOn: { id: "save-once" }', '- tapOn: { id: "save-once" }')),
+  );
+  assert.ok(
+    'invalid' in
+      readBlock(yaml.replace('- tapOn: { id: "close" }', '- doubleTapOn: { id: "close" }')),
+  );
+  const single = blockOf('### Save\n1. Tap "Save once"\n2. Tap "Close"');
+  assert.ok(!storedMatches(single, read));
 });
 
 test('a stored block whose lines differ from the plan does not match it', () => {
@@ -799,6 +889,24 @@ test('a declared echo saves as its plan line and a name-only marker', () => {
   for (const marker of ['# qaren: echo email', '# qaren: echo OTP']) {
     assert.ok('invalid' in readBlock(yaml.replace('# qaren: echo EMAIL', marker)), marker);
   }
+});
+
+test('a field assertion round-trips through its canonical marker and login replay plan', () => {
+  const block = blockOf('### Login\n1. Tap "next"\n2. Expect field "email" on screen\n');
+  const result = serializeBlock(block, passRows(block, { 2: { id: 'next' } }), ios);
+  assert.ok('yaml' in result, JSON.stringify(result));
+  const { yaml } = result;
+  assert.match(yaml, /# 2\. Expect field "email" on screen\n# qaren: field\n/);
+  const read = readBlock(yaml);
+  assert.ok(!('invalid' in read), JSON.stringify(read));
+  assert.deepEqual(read.steps[1], { raw: block.items[1].raw, kind: 'field' });
+  assert.ok(storedMatches(block, read));
+  assert.ok(storedFits(block, read, yaml, ios));
+  const item = loginBlock('login', read).items[1];
+  assert.equal(item.kind, 'field');
+  assert.deepEqual(item.target, { quoted: 'email', phrase: 'email', exact: 'id' });
+  assert.ok('invalid' in readBlock(yaml.replace('# qaren: field\n', '')));
+  assert.ok('invalid' in readBlock(yaml.replace('Expect field "email" on screen', 'Tap "email"')));
 });
 
 const recipeSource = [

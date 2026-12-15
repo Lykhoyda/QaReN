@@ -11,10 +11,13 @@ function identities(values: (string | undefined)[]): string {
   return JSON.stringify([...new Set(values.flatMap((value) => (value ? [value] : [])))].sort());
 }
 
+// `sameList` names the scrolled list again in the later capture; by default its testID, or its type
+// and whole frame within 2 points.
 export function scrollNavigationChange(
   before: Screen,
   after: Screen,
   container?: Element,
+  sameList?: (later: Element) => boolean,
 ): string | undefined {
   const selected = (screen: Screen) =>
     identities(
@@ -33,11 +36,9 @@ export function scrollNavigationChange(
     const frame = elementFrame(container);
     const tolerance = 2 * (before.pointScale ?? 1);
     const present = after.elements.some((element) => {
-      if (
-        !isScrollContainer(element) ||
-        scrollContainerType(element) !== scrollContainerType(container)
-      )
-        return false;
+      if (!isScrollContainer(element)) return false;
+      if (sameList) return sameList(element);
+      if (scrollContainerType(element) !== scrollContainerType(container)) return false;
       if (container.testID) return element.testID === container.testID;
       const next = elementFrame(element);
       return (

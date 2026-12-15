@@ -1657,6 +1657,10 @@ fn android_reuse_path_records_install_provenance_after_a_successful_adb_install(
         "-s 127.0.0.1:5555 reverse tcp:8792 tcp:8792",
         CmdOutput::success(""),
     );
+    mock.expect_run(
+        "pnpm config get node-options",
+        CmdOutput::success("undefined\n"),
+    );
     mock.expect_spawn(
         "expo start",
         Spawned {
@@ -1672,6 +1676,10 @@ fn android_reuse_path_records_install_provenance_after_a_successful_adb_install(
     mock.expect_run("lsof", CmdOutput::success("6001\n"));
     mock.expect_run("ps", CmdOutput::success("6000\n"));
     mock.expect_run("curl", CmdOutput::success("packager-status:running"));
+    mock.expect_run(
+        common::LISTEN_READ,
+        common::listening(&[(6001, "127.0.0.1:8792")]),
+    );
     mock.expect_run("qaren-request-probe", CmdOutput::success(""));
     mock.expect_run(
         "expo-platform",

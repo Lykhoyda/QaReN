@@ -1,5 +1,5 @@
 import { throwIfInputPrivacyRefused } from './qa/inputs.js';
-import { throwIfCancelled } from './domain/cancellation.js';
+import { sleep as cancellableSleep, throwIfCancelled } from './domain/cancellation.js';
 import { RunnerArtifactMismatchError } from './domain/runner-artifact-identity.js';
 import { unlinkSync, rmSync } from 'node:fs';
 import { QaDispatchError, type QaDispatchContext } from './domain/qa-dispatch.js';
@@ -30,6 +30,12 @@ import {
   RUNNER_START_SETTLE_MS,
   seconds,
 } from './runners/qaren-ios-runner-client.js';
+import type { HealthDetail } from './qa/timing.js';
+import type { IosPhysicalTarget } from './domain/ios-physical-target.js';
+import {
+  IosRunnerSigningError,
+  physicalRunnerNotBuiltMessage,
+} from './runners/ios-physical-runner.js';
 export { ensureFastRunner } from './runners/qaren-ios-runner-client.js';
 import { getPluginVersion } from './runners/protocol.js';
 import type {
@@ -473,7 +479,10 @@ export function buildRunIOSArgs(
     case 'press':
     case 'tap': {
       const ref = positionals[0] && pinnedElementRef(positionals[0]);
-      const strict = cliArgs.includes(REQUIRE_LIVE_HIT_FLAG) ? { requireLiveHit: true } : {};
+      const strict = {
+        ...(cliArgs.includes(REQUIRE_LIVE_HIT_FLAG) ? { requireLiveHit: true } : {}),
+        ...(cliArgs.includes('--double-tap') ? { doubleTap: true } : {}),
+      };
       if (ref && ref.startsWith('@')) {
         const center = isRefMapFresh() ? refCenter(ref) : null;
         if (!center) {
@@ -1052,6 +1061,8 @@ export interface EnsureRunnerDeps {
   /** GH #418: open-path only — permits DerivedData invalidation + cold rebuild. */
   allowArtifactRebuild?: boolean;
   attachOnly?: boolean;
+  /** A physical iPhone: every start, rebuild and artifact check uses its team's own build. */
+  physical?: IosPhysicalTarget;
   /** GH #418: test seams for the rebuild tier. */
   invalidateArtifact?: () => void;
   reap?: () => Promise<void>;
@@ -1061,6 +1072,8 @@ export interface EnsureRunnerDeps {
   awaitSpawnExit?: (graceMs: number) => Promise<boolean>;
   /** GH #629: monotonic launch-child count; the retry needs it to advance. */
   launchCount?: () => number;
+  /** AI-523: the pause between /health re-probes of a runner that missed one. */
+  sleep?: (ms: number) => Promise<void>;
   releaseBuildLock?: () => void;
   rebuildBudget?: { alreadyRebuiltFor(v: string): boolean; recordRebuild(v: string): void };
   pluginVersion?: string | null;
@@ -1078,20 +1091,83 @@ function runnerStartRefusal(
   second: RunnerStartReport | undefined,
   retried: boolean,
   unsettledMs: number | undefined,
+  health: [HealthMiss | undefined, HealthMiss | undefined] = [undefined, undefined],
 ): string {
-  const ended = (report: RunnerStartReport | undefined) =>
-    report ? describeRunnerStart(report) : 'it ended before it was ready';
+  const ended = (report: RunnerStartReport | undefined, miss: HealthMiss | undefined) =>
+    report
+      ? describeRunnerStart(report)
+      : miss
+        ? describeHealthMiss(miss)
+        : 'it ended before it was ready';
   const parts = [
     "QaReN's own iOS runner did not finish starting; the app and the plan are not the cause.",
-    `Start 1: ${ended(first)}.`,
+    `Start 1: ${ended(first, health[0])}.`,
   ];
-  if (retried) parts.push(`Start 2: ${ended(second)}.`);
+  if (retried) parts.push(`Start 2: ${ended(second, health[1])}.`);
   else if (unsettledMs !== undefined)
     parts.push(
       `QaReN did not start it again: the interrupted start had not exited ${seconds(unsettledMs)} s after its interrupt.`,
     );
   else parts.push("No time was left in this run's attach budget to start it again.");
   return parts.join(' ');
+}
+
+// AI-523: a runner that has just reported ready can miss its first /health requests on a loaded
+// host. The settle bounds how long QaReN keeps asking before it stops that runner and restarts it.
+export const RUNNER_HEALTH_SETTLE_MS = 10_000;
+const RUNNER_HEALTH_REPROBE_MS = 500;
+
+// What QaReN saw of a started runner that did not answer /health; waitedMs is the settle it waited.
+interface HealthMiss {
+  detail: HealthDetail | undefined;
+  waitedMs: number;
+}
+
+// A 4xx answers for another credential: restarting cannot fix it, as at walk time.
+function isHealthMiss(probe: FastRunnerLivenessDetail): boolean {
+  return (
+    probe.liveness === 'stale' &&
+    probe.staleReason === 'health' &&
+    probe.healthDetail !== 'http-4xx'
+  );
+}
+
+// Value-free: liveness, stale reason and health detail only.
+function describeReadiness(probe: FastRunnerLivenessDetail): string {
+  const why = [probe.staleReason, probe.healthDetail].filter((part) => part !== undefined);
+  return why.length > 0 ? `${probe.liveness} (${why.join(', ')})` : probe.liveness;
+}
+
+function describeHealthMiss(miss: HealthMiss): string {
+  return `it reported ready, then did not answer its health check (${miss.detail ?? 'other'}) for ${seconds(miss.waitedMs)} s`;
+}
+
+// Re-asks /health until it answers, the settle ends or the start deadline passes.
+async function settleRunnerHealth(
+  probe: () => Promise<FastRunnerLivenessDetail>,
+  first: FastRunnerLivenessDetail,
+  now: () => number,
+  deadline: number,
+  sleep: (ms: number) => Promise<void>,
+): Promise<{ after: FastRunnerLivenessDetail; miss?: HealthMiss }> {
+  const from = now();
+  const until = Math.min(from + RUNNER_HEALTH_SETTLE_MS, deadline);
+  let after = first;
+  while (isHealthMiss(after) && now() < until) {
+    await sleep(Math.min(RUNNER_HEALTH_REPROBE_MS, until - now()));
+    throwIfCancelled();
+    after = await probe();
+  }
+  const waitedMs = now() - from;
+  if (!isHealthMiss(after)) {
+    console.error(
+      after.liveness === 'alive'
+        ? `Fast runner answered its health check ${seconds(waitedMs)} s after a miss`
+        : `Fast runner readiness read ${describeReadiness(after)} ${seconds(waitedMs)} s after a health miss`,
+    );
+    return { after };
+  }
+  return { after, miss: { detail: after.healthDetail ?? first.healthDetail, waitedMs } };
 }
 
 const PROTOCOL_STALE_REASONS = new Set([
@@ -1162,7 +1238,7 @@ async function rebuildStaleRunnerArtifact(
     await reap();
     const invalidate =
       deps.invalidateArtifact ??
-      (() => rmSync(derivedDataPathForRunner(), { recursive: true, force: true }));
+      (() => rmSync(derivedDataPathForRunner(deps.physical), { recursive: true, force: true }));
     invalidate();
     if (plugin !== null) budget.recordRebuild(plugin);
     const ensure = deps.ensure ?? ensureFastRunner;
@@ -1172,6 +1248,7 @@ async function rebuildStaleRunnerArtifact(
     await ensure(deviceId, bundleId, {
       forceLocalBuild: true,
       ...(deps.attachOnly === true ? { attachOnly: true } : {}),
+      ...(deps.physical ? { physical: deps.physical } : {}),
     });
   } finally {
     release();
@@ -1208,17 +1285,35 @@ export async function ensureRunnerForCommand(
   bundleId: string,
   deps: EnsureRunnerDeps = {},
 ): Promise<EnsureRunnerResult> {
+  try {
+    return await startRunnerForCommand(deviceId, bundleId, deps);
+  } catch (error) {
+    // A signing refusal is the team's to fix: neither a restart nor a rebuild can change it.
+    if (error instanceof IosRunnerSigningError)
+      return { ok: false, code: 'IOS_RUNNER_SIGNING_FAILED', message: error.message };
+    throw error;
+  }
+}
+
+async function startRunnerForCommand(
+  deviceId: string | null,
+  bundleId: string,
+  deps: EnsureRunnerDeps,
+): Promise<EnsureRunnerResult> {
   const probe = deps.probe ?? probeFastRunnerLivenessDetailed;
   const ensure = deps.ensure ?? ensureFastRunner;
-  const prebuilt = deps.prebuilt ?? (() => hasBuiltTestProduct(derivedDataPathForRunner()));
+  const prebuilt =
+    deps.prebuilt ?? (() => hasBuiltTestProduct(derivedDataPathForRunner(deps.physical)));
   const adopt = deps.adopt ?? adoptPersistedFastRunnerState;
 
   adopt(deviceId ?? undefined);
   const first = await probe();
+  // A phone's runner is built only by the CLI's build stage: the session never deletes or builds it.
+  const mayRebuild = deps.allowArtifactRebuild === true && !!deviceId && !deps.physical;
   // GH #418: artifact staleness at open — a respawn launches the same stale
   // .xctestrun, so skip it and invalidate up front (multi-LLM review amendment).
-  if (isArtifactStaleReason(first.staleReason) && deps.allowArtifactRebuild && deviceId) {
-    return rebuildStaleRunnerArtifact(first, deviceId, bundleId, deps);
+  if (isArtifactStaleReason(first.staleReason) && mayRebuild) {
+    return rebuildStaleRunnerArtifact(first, deviceId!, bundleId, deps);
   }
   const decision = decideRunnerSpawn({ liveness: first.liveness, prebuilt: prebuilt(), deviceId });
   if (decision.action === 'proceed') return { ok: true };
@@ -1227,7 +1322,7 @@ export async function ensureRunnerForCommand(
   // message directs users to open. With a device present, open must fall
   // through to ensure(), which cold-builds. Without this, any runner death
   // after a cold `xcodebuild test` (which leaves no .xctestrun) bricks opens.
-  if (decision.action === 'error' && !(deps.allowArtifactRebuild && deviceId)) {
+  if (decision.action === 'error' && !mayRebuild) {
     // GH #418 (multi-review): a stale runner missing commands surfaces the
     // typed refusal even when nothing is prebuilt — not the generic
     // not-prebuilt message, whose code would be RN_FAST_RUNNER_DOWN.
@@ -1255,6 +1350,8 @@ export async function ensureRunnerForCommand(
           `Re-run to restart it.`,
       };
     }
+    if (deps.physical)
+      return { ok: false, message: physicalRunnerNotBuiltMessage(deps.physical.teamId) };
     return { ok: false, message: decision.message };
   }
 
@@ -1264,6 +1361,7 @@ export async function ensureRunnerForCommand(
   const spawnOpts: FastRunnerStartOptions = {
     ...(deps.attachOnly === true ? { attachOnly: true } : {}),
     ...(deps.readyDeadline !== undefined ? { readyDeadline: deps.readyDeadline } : {}),
+    ...(deps.physical ? { physical: deps.physical } : {}),
   };
   const launchCount = deps.launchCount ?? getRunnerLaunchCount;
   const launchesBefore = launchCount();
@@ -1278,6 +1376,19 @@ export async function ensureRunnerForCommand(
     throw err;
   }
   let after = await probe();
+  const sleep = deps.sleep ?? cancellableSleep;
+  // AI-523: only a runner this call launched is QaReN's to wait out and stop.
+  const health: [HealthMiss | undefined, HealthMiss | undefined] = [undefined, undefined];
+  if (isHealthMiss(after) && launchCount() > launchesBefore) {
+    const settled = await settleRunnerHealth(probe, after, now, deadline, sleep);
+    after = settled.after;
+    if (settled.miss) {
+      health[0] = settled.miss;
+      console.error(`Fast runner start 1: ${describeHealthMiss(settled.miss)}; stopping it`);
+      await (deps.reap ?? reapStaleFastRunner)();
+      after = await probe();
+    }
+  }
   // GH #629: a fresh simulator's first XCTest bootstrap predictably overruns
   // the warm READY window and primes the next spawn — absorb it with exactly
   // one retry, gated on the first attempt having actually reached the launch
@@ -1315,6 +1426,12 @@ export async function ensureRunnerForCommand(
         firstStartRetried = true;
         secondStart = (await ensure(spawnDeviceId, bundleId, spawnOpts)) ?? undefined;
         after = await probe();
+        // The restart gets the same settle and is never restarted again.
+        if (isHealthMiss(after) && launchCount() > launchesAfter) {
+          const settled = await settleRunnerHealth(probe, after, now, deadline, sleep);
+          after = settled.after;
+          health[1] = settled.miss;
+        }
       }
     }
   }
@@ -1333,6 +1450,12 @@ export async function ensureRunnerForCommand(
               : first.staleReason === 'authority-mismatch'
                 ? 'runner upgraded (authority identity mismatch)'
                 : 'runner upgraded (protocol/version mismatch)',
+      };
+    }
+    if (health[0]) {
+      return {
+        ok: true,
+        note: 'runner ready after one restart (its first start did not answer its health check)',
       };
     }
     if (firstStartRetried) {
@@ -1390,14 +1513,25 @@ export async function ensureRunnerForCommand(
     return {
       ok: false,
       code: 'RN_FAST_RUNNER_START_TIMEOUT',
-      message: runnerStartRefusal(firstStart, secondStart, firstStartRetried, unsettledMs),
+      message: runnerStartRefusal(firstStart, secondStart, firstStartRetried, unsettledMs, health),
       settled: false,
     };
+  // A started runner that never answered is a start that did not finish: the code carries the ladder.
+  if (health[0] || health[1])
+    return {
+      ok: false,
+      code: 'RN_FAST_RUNNER_START_TIMEOUT',
+      message: runnerStartRefusal(undefined, undefined, firstStartRetried, unsettledMs, health),
+      ...(unsettledMs !== undefined ? { settled: false as const } : {}),
+    };
+  console.error(
+    `Fast runner not ready after auto-spawn: readiness read ${describeReadiness(after)}`,
+  );
   return {
     ok: false,
     message:
-      `qaren-ios-runner did not become ready after auto-spawn${firstStartRetried ? ' (one internal retry included)' : ''}. ` +
-      'Re-run.',
+      `qaren-ios-runner did not become ready after auto-spawn${firstStartRetried ? ' (one internal retry included)' : ''}; ` +
+      `its readiness read ${describeReadiness(after)}. Re-run.`,
     ...(unsettledMs !== undefined ? { settled: false as const } : {}),
   };
 }
@@ -1988,7 +2122,8 @@ export async function runNative(
     } else if ((ios.command === 'type' || ios.command === 'verifyInput') && opts.exactTarget) {
       const decorated = decorateExactTargetIOS(ios, opts.exactTarget);
       if (decorated) {
-        opts.qaContext?.invalidate();
+        // The only refusal here is an exact input that no longer rebinds, so nothing was sent.
+        opts.qaContext?.loseBinding('no-input-at-edge');
         return decorated;
       }
     }

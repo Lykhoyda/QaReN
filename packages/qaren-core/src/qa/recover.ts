@@ -1,21 +1,31 @@
 import type { Item, Target } from './plan.js';
 import {
   ancestorsOf,
+  appAlertInFront,
+  associatedHostOf,
   behindPresentedModal,
   elementFrame,
   hostAssociationIdentity,
+  insideAlert,
   isWindow,
   modalCoverDiagnostic,
   type ModalCoverDiagnostic,
+  labelledFrameHostOf,
   type Element,
   type Screen,
 } from './screen.js';
-import { hostPath, MODAL_HOST_TYPES, type HostAssociationDiagnostic } from './host-association.js';
+import {
+  hostPath,
+  MODAL_HOST_TYPES,
+  sameFrame,
+  type HostAssociationDiagnostic,
+} from './host-association.js';
 import { concealsScreen } from './privacy.js';
 import { reactOnlyTarget, targetOnScreen } from './resolve.js';
 import type { Reason } from './untrusted.js';
 import type { UncertainReason } from '../domain/qa-dispatch.js';
 import type { ActResult } from './walker.js';
+import { IOS_OWNER_PROMPT_REFUSAL } from './physical-read-only.js';
 
 export interface LoginMarker {
   id?: string;
@@ -64,6 +74,8 @@ export type LoginReplay =
   | { refuse: { code: string; message: string } };
 
 export interface RecoverDeps {
+  // A physical iPhone: recovery only reads, and the walk stops at a system prompt the owner must answer.
+  readOnly?: boolean;
   dialog(): Promise<ActResult>;
   hideDevMenu(): Promise<ActResult>;
   replayLogin?(): Promise<LoginReplay>;
@@ -89,6 +101,9 @@ export async function recover(
   planTargets: readonly RecoveryTarget[] = [],
   proof?: InterruptionProof,
 ): Promise<Recovery | undefined> {
+  // Recovery's answers are all taps, keyboard input or a login replay; a phone gets none of them.
+  if (deps.readOnly)
+    return screen.front === 'dialog' ? { refuse: { ...IOS_OWNER_PROMPT_REFUSAL } } : undefined;
   if (screen.front === 'dialog') {
     const acted = await deps.dialog();
     return acted.ok && acted.proven && acted.executed !== false
@@ -214,11 +229,14 @@ export interface InterruptionDiagnostic {
       | 'press-not-supported'
       | 'not-visible'
       | 'secure'
-      | 'target-ancestor';
+      | 'target-ancestor'
+      | 'app-alert';
     association?: HostAssociationDiagnostic['identity'];
   }>;
   // Why the capture did or did not prove a presented modal over the target, with counts.
   cover?: ModalCoverDiagnostic;
+  // The app's own alert or sheet is in front, which only a plan step answers.
+  appAlert?: true;
 }
 
 export function dismissCandidate(
@@ -253,6 +271,7 @@ export function dismissCandidate(
         controls: controlEvidence(screen).evidence,
         elements,
         ...(cover ? { cover } : {}),
+        ...(appAlertInFront(screen) ? { appAlert: true as const } : {}),
       });
     } catch {
       /* Diagnostics cannot change recovery. */
@@ -293,6 +312,8 @@ export function dismissCandidate(
   const failedPredicate = (
     e: Element,
   ): InterruptionDiagnostic['elements'][number]['failed'] | undefined => {
+    // Any button of the app's own alert or sheet closes it with the app's own effect: only the plan answers it.
+    if (insideAlert(e)) return 'app-alert';
     if (e.offscreen) return 'offscreen';
     if (!e.hittable) return 'not-hittable';
     if (e.disabled || e.semantic?.disabled === true) return 'disabled';
@@ -799,26 +820,57 @@ function hasPlannedReactAncestor(
 ): boolean {
   const evidence = screen.reactHostEvidence;
   const typography = evidence?.typography;
-  if (!element.testID || !evidence?.complete || !typography) return false;
-  return evidence.hosts.some((host, index) => {
-    if (host.testID !== element.testID) return false;
+  if (!evidence?.complete || !typography) return false;
+  // The native nodes of one host's own instance, so a repeated test ID does not lend one
+  // container's text to another. Undefined where the instances cannot be told apart.
+  const instanceOf = (host: number, sharing: Element[]): Element[] | undefined => {
+    const associated = sharing.filter((e) => associatedHostOf(e) === host);
+    if (associated.length) return associated;
+    const id = evidence.hosts[host].testID;
+    const twins = typography.nodes.filter((_, i) => evidence.hosts[i]?.testID === id);
+    // A presented sheet offsets its native frames, so an ID nothing repeats needs no frame.
+    if (twins.length === 1 && sharing.length === 1) return sharing;
+    const rect = typography.nodes[host].rect;
+    // Android frames are pixels against a calibrated origin, which this does not derive.
+    if (screen.pointScale !== undefined || !rect) return undefined;
+    const unmoved = { scale: 1, x: 0, y: 0, tolerance: 0 };
+    if (twins.filter((twin) => sameFrame(twin.rect, rect, unmoved)).length !== 1) return undefined;
+    const framed = sharing.filter((e) => {
+      const window = windowOf(e);
+      const origin = window && elementFrame(window);
+      return !!origin && sameFrame(rect, elementFrame(e), { ...unmoved, x: origin.x, y: origin.y });
+    });
+    return framed.length === 1 ? framed : undefined;
+  };
+  const underPlanned = (index: number): boolean => {
     for (const parent of hostPath(typography, index)?.slice(1) ?? []) {
       const id = evidence.hosts[parent]?.testID;
-      if (
-        id &&
-        targets.some(
-          (target) =>
-            matchesTarget({ testID: id }, target) ||
-            screen.elements.some((e) => e.testID === id && matchesTarget(e, target)),
+      if (id) {
+        const sharing = screen.elements.filter((e) => e.testID === id);
+        // Where instances cannot be told apart, a control with its own test ID stays protected.
+        const own = instanceOf(parent, sharing) ?? (element.testID ? sharing : []);
+        if (
+          targets.some(
+            (target) =>
+              matchesTarget({ testID: id }, target) || own.some((e) => matchesTarget(e, target)),
+          )
         )
-      )
-        return true;
+          return true;
+      }
       const type = typography.nodes[parent].hostType;
       // A modal is a separate surface; its React parents do not own the controls inside it.
       if (MODAL_HOST_TYPES.has(type ?? '')) break;
     }
     return false;
-  });
+  };
+  if (element.testID)
+    return evidence.hosts.some(
+      (host, index) => host.testID === element.testID && underPlanned(index),
+    );
+  // Without a test ID the control joins no host, and the iOS tree can list a containing view beside
+  // it rather than above it, so only its frame and label tie it to React.
+  const host = labelledFrameHostOf(element);
+  return host !== undefined && underPlanned(host);
 }
 
 function matchesTarget(

@@ -706,3 +706,46 @@ fn run_state_readers_answer_as_the_field_expressions_did() {
     }
     assert_eq!(checked, 54);
 }
+
+#[test]
+fn play_protect_status_refuses_a_record_with_inconsistent_accounting() {
+    let repo = common::temp_repo();
+    let record = common::base_record(
+        &repo,
+        &common::android_scenario_yaml(8791),
+        "check-protect",
+        Phase::Cleaned,
+    );
+    record.save(&repo).unwrap();
+    let path = RunRecord::path(&repo, &record.run_id);
+    let valid = serde_json::json!({
+        "auto_decline": true, "status": "declined", "prompt_shown": true, "shown": 1,
+        "pressed": 1, "declined": 1, "left_to_operator": 0, "unresolved": 0,
+        "outcomes": [{"phase": "install", "outcome": "declined", "pressed": true, "declined": true}]
+    });
+    let mut stored: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert!(stored.get("play_protect").is_none());
+    for (field, invalid) in [
+        ("shown", 0.into()),
+        ("pressed", 0.into()),
+        ("status", "none".into()),
+        ("reason", "core_result_missing".into()),
+    ] {
+        let mut bad = valid.clone();
+        bad[field] = invalid;
+        stored["play_protect"] = bad;
+        std::fs::write(&path, serde_json::to_vec(&stored).unwrap()).unwrap();
+        let receipt = qaren::commands::status::status(
+            &mut qaren::exec::MockRunner::new(),
+            &repo,
+            &record.run_id,
+        );
+        assert_eq!(
+            receipt.failure.unwrap().code,
+            FailureCode::RunRecordInvalid,
+            "{field}"
+        );
+        assert!(receipt.play_protect.is_none());
+    }
+}

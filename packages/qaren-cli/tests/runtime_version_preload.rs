@@ -85,7 +85,7 @@ fn node() -> bool {
 // Loads the middleware the way the dev server does, under the composed NODE_OPTIONS.
 fn serve(fx: &Fixture, cli_dir: &Path, extra_require: Option<&Path>) -> serde_json::Value {
     let preload = write_preload(&fx.run_dir, &fx.app).expect("preload written");
-    let mut options = metro::dev_server_node_options(None, Some(&preload));
+    let mut options = metro::node_options(None, &[&preload]);
     if let Some(first) = extra_require {
         options = format!("--require \"{}\" {options}", first.display());
     }
@@ -163,7 +163,7 @@ mw("ios").then(value => console.log(JSON.stringify({{ value, options: process.en
         8791,
         metro::Listen::Loopback,
         false,
-        Some(&preload),
+        &[&preload],
         Some(base.trim()),
     );
     let output = Command::new(&spec.program)

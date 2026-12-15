@@ -20,20 +20,23 @@ The package cut, literal `qaren check`, Jev seam, Phase 4 blocks, and PR run/pub
   with `cargo` directly.
 - `packages/qaren-cli/`: Rust CLI, library and binary `qaren`, `publish = false`. `src/run.rs` orchestrates `check`; the prototype debug verbs remain. Device lease root selection follows the [lock-root contract](packages/qaren-cli/README.md#ios-admission-and-cleanup). Run evidence follows the [run storage contract](packages/qaren-cli/README.md#ios-admission-and-cleanup). `check` reclaims a lease whose holder is proven dead by running that run's own cleanup (`commands/cleanup.rs`), except where the [iOS cleanup contract](packages/qaren-cli/README.md#ios-admission-and-cleanup) says otherwise; a live or unprovable holder still refuses `DEVICE_BUSY`. For runner-host ownership and lease retention, follow the [iOS cleanup contract](packages/qaren-cli/README.md#ios-admission-and-cleanup). An external `qaren cleanup` refuses run-owned cleanup without signaling its processes or saving its records while the run's core is recorded and its recorded qaren owner is proven alive. A signal or a vanished caller ends the run as `RUN_CANCELLED` after normal teardown (`src/cancel.rs`). `src/exec/log.rs` owns redaction before durable subprocess logging, including detached debug runs. `observe/` is the Observe SPA (Vite); `target/` and `observe/dist/` are ignored.
 - `packages/qaren-core/`: TypeScript screen child, entered through `src/qa/walk.ts`. The `qa/` module owns parsing, judgments, screen projections, walking and the ledger, using the kept handlers, CDP helpers, native runners and learned-action domain. `corepack yarn build:core` generates uncommitted `dist/`; entries run as `node packages/qaren-core/dist/<entry>.js`. The package is private; `scripts/build-qaren-tarball.ts` bundles its spawned entries into the CLI tarball.
-- `packages/qaren-plugin/`: the one host package. Claude, Cursor and Codex
+- `packages/qaren-plugin/`: the multi-host plugin package. Claude, Cursor and Codex
   manifests (`.claude-plugin/`, `.cursor-plugin/`, `.codex-plugin/`), a
   SessionStart-only `hooks/hooks.json`, and `skills/`. `setup` (`/qaren:setup`),
-  `using-qaren` and `feedback` are written for the 2.0 CLI. Its `package.json`
+  `using-qaren` routes feature QA through `scope`, `plan`, `triage` and
+  `report`; `discover` and `feedback` are separate routes. Its `package.json`
   is the version source for changesets and `qaren` is the only released package.
+- `plugins/qaren-directory/`: slim skills-only Claude Plugin Directory bundle for literal-only local checks (no hooks, no scripts, no `userConfig`, `.claude-plugin/icon.png`), kept in version sync with `packages/qaren-plugin/package.json` by `scripts/sync-versions.sh` and `scripts/sync-plugin-manifest.mjs`, and pinned by `scripts/test/plugin-skills.test.ts` and `scripts/test/directory-plugin.test.ts`.
 - `packages/qaren-ios-runner/` (package `qaren-ios-runner`) and
   `packages/qaren-android-runner/` (package `qaren-android-runner`): native
   runner sources.
 - `apps/docs-site/` (package `qaren-docs`): standalone Bun documentation site, outside the Yarn workspace.
-- Engineering processes, plans, stories, audits and research live in the
-  workspace [`docs/`](https://github.com/Lykhoyda/qaren-workspace/tree/main/docs/);
-  never add a top-level `docs/` tree here. Captain-approved architecture records
-  belong in [Anton Factory `architect-docs`](https://github.com/Lykhoyda/anton-factory/tree/main/architect-docs/);
-  link to either owner instead of copying.
+- Engineering processes, audits and research live in the workspace
+  [`docs/`](https://github.com/Lykhoyda/qaren-workspace/tree/main/docs/). Approved
+  architecture plans, story records and ADRs live in
+  [`qaren-factory/architect`](https://github.com/Lykhoyda/qaren-factory/tree/main/architect)
+  (requires repository access). Link to the owning repository instead of copying;
+  never add a top-level `docs/` tree here.
 
 ## Editing Rules
 
@@ -62,8 +65,9 @@ The package cut, literal `qaren check`, Jev seam, Phase 4 blocks, and PR run/pub
   screenshots, temporary logs, or proof captures.
 - Do not add or restore `BUGS.md`. Bugs are tracked in GitHub Issues; QaReN
   migration work is tracked in Linear.
-- The SessionStart hook must never download. `hooks/hooks.json` runs
-  `scripts/ensure-qaren.sh --print-bin`, the verify-only mode that exits 0;
+- The SessionStart hook must never download. It reminds the host to load
+  `qaren:using-qaren` before running a selected plan once. For runtime verification,
+  `hooks/hooks.json` runs `scripts/ensure-qaren.sh --print-bin`, which always exits 0;
   its output contract is documented in the script header. `maestro-runner-pin`
   no longer has an `install` subcommand.
 - Do not create compatibility symlinks or shims for removed paths and names.
@@ -76,6 +80,15 @@ The package cut, literal `qaren check`, Jev seam, Phase 4 blocks, and PR run/pub
   there. Prove "is X bundled?" with Metro's dev registry
   (`globalThis.__r.getModules()`, per-module `verboseName`) or fiber/render
   evidence, bounded and fail-closed.
+
+## Product reliability
+
+- QaReN must reach the app and give a verdict about the app. Failures along the
+  way that are not caused by the app's behavior or the plan belong to QaReN.
+- Prevent in preflight, recover automatically within bounds on owned resources,
+  or refuse early with the real cause and a next step. Always account for cleanup.
+- Read [QaReN reliability](.agents/skills/qaren-reliability/SKILL.md) for product
+  rules and [QaReN device runs](.agents/skills/qaren-device-run/SKILL.md) for refusals and cleanup.
 
 ## Architecture Rules
 
@@ -100,8 +113,11 @@ The package cut, literal `qaren check`, Jev seam, Phase 4 blocks, and PR run/pub
   scripts rebuild it automatically before running them.
 - CLI: edit `packages/qaren-cli/src/`, then
   `cargo test --manifest-path packages/qaren-cli/Cargo.toml --locked`.
-- Host surface: edit `packages/qaren-plugin/` in place. There is no mirror,
-  no generated host copy and no sync gate.
+- Host surface: edit `packages/qaren-plugin/` in place for the multi-host package
+  (no generated host copy). Carry edits to `packages/qaren-plugin/skills/` into the
+  hand-maintained skills-only copy in `plugins/qaren-directory/skills/`, preserving
+  its directory-bundle rules (no hooks, no scripts, no `..` paths, symlink-checked
+  fixed write paths, literal-only local checks and no local credential reads).
 - Native runners: edit `packages/qaren-ios-runner/` or
   `packages/qaren-android-runner/`.
 - Docs site: edit `apps/docs-site/`, then `corepack yarn build:docs`.
@@ -142,13 +158,15 @@ corepack yarn workspace qaren-core test:contract
 node scripts/test-tmp-guard.mts -- cargo test --manifest-path packages/qaren-cli/Cargo.toml --locked
 bash scripts/check-public-runner-assets.sh
 for t in scripts/test/*.test.sh; do bash "$t"; done
-node --test scripts/test/check-document-ownership.test.ts scripts/test/assert-qaren-check.test.ts scripts/test/gate-qaren-check.test.ts scripts/test/native-ios-command.test.ts scripts/test/test-tmp-guard.test.ts
+node --test scripts/test/check-document-ownership.test.ts scripts/test/assert-qaren-check.test.ts scripts/test/gate-qaren-check.test.ts scripts/test/native-ios-command.test.ts scripts/test/test-tmp-guard.test.ts scripts/test/plugin-skills.test.ts scripts/test/directory-plugin.test.ts
 corepack yarn build:docs
 ```
 
 Jev unit tests are hermetic. `corepack yarn jev:evals` requires `TYPESAFE_API_KEY` and makes live calls; run it before changing the pinned model. The device-bound `gate:qaren-check` follows the [plan readiness contract](packages/qaren-cli/README.md#check-a-plan) and uninstalls the selected test app through `qaren check --fresh-install` under the CLI's device lease; coordinate external device ownership before running it. It accepts `--plan-file` for the phrase fixture under `packages/qaren-core/test/fixtures/plans/`.
 
 For a shutdown iOS target, explicitly pass `check --boot-device --device <UUID>`; the existing lease and durable record precede strict admission, boot and exact-target readiness readback. Default selection remains booted-only, and cleanup keeps the borrowed simulator. The gate forwards this opt-in with `QAREN_BOOT_DEVICE=1` alongside `QAREN_DEVICE_UDID`.
+
+A physical iPhone is reached only through `check --installed-app --device <iPhone UDID> --team <TEAMID>` and `doctor --device <iPhone UDID>`; follow the [phone contract](packages/qaren-cli/README.md#on-a-physical-iphone). Phone plans are read-only, and QaReN never installs, replaces or terminates the app under test there. Hermetic tests script `devicectl` with the fixtures in `packages/qaren-cli/tests/fixtures/devicectl/`; a live phone run signs QaReN's runner with a real team, so coordinate with the phone's owner first.
 
 CLI-owned iOS builds require `devClientScheme`; use the default app-local Expo generic-build route or explicitly configure `ios.build` with an existing workspace and Xcode scheme for older Expo CLIs (see `packages/qaren-cli/README.md`, including native-dependency preparation limits). Both routes verify a finite simulator bundle before exact-device installation. Workspace builds bind route and selection into the native cache and retire run-local outputs only after verified publication and proven build-group shutdown; unknown cleanup retains the build lock and device lease for `qaren cleanup`.
 
@@ -173,7 +191,8 @@ Suite records and redacted logs live in `native-suites/<run-id>` under the [QaRe
 
 - A changeset must land in the same PR as the change it describes
   (`scripts/require-changeset.sh` watches `packages/qaren-core/src`,
-  `packages/qaren-cli/src` and `packages/qaren-plugin/{commands,skills,hooks,scripts}`).
+  `packages/qaren-cli/src`, `packages/qaren-plugin/{commands,skills,hooks,scripts}`
+  and `plugins/qaren-directory/skills`).
   The frontmatter key is `qaren`; `qaren-core` and both runners
   are ignored in `.changeset/config.json`.
 - `packages/qaren-plugin/package.json` is the version source.
@@ -187,20 +206,21 @@ Suite records and redacted logs live in `native-suites/<run-id>` under the [QaRe
 
 ## Branches, CI And Release
 
+- Branch from `develop` and open ordinary pull requests against `develop`, not `main`.
 - `main` is protected and its only required check is `Build & Test`
   (`ci.yml`), which now requires `cargo-test` as well. Nothing reaches `main`
   except a PR carrying that check green.
 - `ci.yml`, `codeql.yml` and `native-tests.yml` trigger on `main` and
   `develop`; `release.yml` and `deploy-docs.yml` trigger on `main` only, so
   nothing releases or deploys from `develop`.
-- `release.yml` and `scripts/runner-manifest-publication.mts` ship the runner
-  zips and one Apple silicon `qaren` tarball through the
-  retained-bytes transaction, with `packages/qaren-plugin/runner-manifest.json`
-  as the plugin's copy of the trust root. On `develop` only
-  `scripts/check-public-runner-assets.sh` runs; it reads the advertised version
-  from `packages/qaren-plugin/.claude-plugin/plugin.json` and asserts that
-  version's listed bytes are public. A published release is never rebuilt,
-  clobbered or retagged.
+- On a `main` push, `release.yml` stages and verifies a draft with the exact
+  candidate's runner zips, Apple silicon `qaren` tarball and trust root. Follow
+  the [Release workflow](.github/workflows/release.yml) handoff and partial-draft
+  recovery. Publication, the Version Packages merge and the `main` → `develop`
+  sync merge each need separate manual approval. Do not rerun historical
+  Release runs; they use the old automation. On the Version Packages PR,
+  `scripts/check-public-runner-assets.sh` checks both the exact tag commit and
+  the public bytes. A published release is never rebuilt, clobbered or retagged.
 
 ## Maintaining this file
 

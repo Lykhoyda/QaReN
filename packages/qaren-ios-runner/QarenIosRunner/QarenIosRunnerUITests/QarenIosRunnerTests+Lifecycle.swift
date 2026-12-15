@@ -47,6 +47,7 @@ extension QarenIosRunnerTests {
   }
 
   func activateAttachOnlyTarget(bundleId: String) throws -> XCUIApplication {
+    let physical = RunnerEnv.isPhysical()
     let target = XCUIApplication(bundleIdentifier: bundleId)
     guard runnerAttachOnlyTargetIsRunning(target.state),
           let processBefore = observedProcessIdentifier(target),
@@ -61,11 +62,17 @@ extension QarenIosRunnerTests {
         ]
       )
     }
-    target.activate()
+    if physical, !PhysicalDeviceGuard.ownsTarget(expectedPid: RunnerEnv.appPid(), observedPid: processBefore) {
+      throw Self.attachOnlyOwnershipError("attach-only target is not the process this run proved")
+    }
+    nativeAction(.activate) { target.activate() }
     let processAfter = observedProcessIdentifier(target)
-    guard runnerAttachOnlyTargetIsRunning(target.state), processAfter == processBefore else {
-      if let processAfter, processAfter != processBefore, runnerAttachOnlyTargetIsRunning(target.state) {
-        target.terminate()
+    let running = runnerAttachOnlyTargetIsRunning(target.state)
+    guard running, processAfter == processBefore else {
+      if PhysicalDeviceGuard.attachMayTerminateReplacement(
+        physical: physical, processBefore: processBefore, processAfter: processAfter, running: running
+      ) {
+        nativeAction(.terminate) { target.terminate() }
       }
       throw NSError(
         domain: RunnerErrorDomain.general,
@@ -116,7 +123,7 @@ extension QarenIosRunnerTests {
       reason
     )
     // activate avoids terminating and relaunching the target app
-    target.activate()
+    nativeAction(.activate) { target.activate() }
     currentApp = target
     currentBundleId = bundleId
     lastTargetActivatedAt = ProcessInfo.processInfo.systemUptime

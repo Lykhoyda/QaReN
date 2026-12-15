@@ -128,3 +128,42 @@ fn live_self_process_yields_only_path_and_birth_or_unknown_on_unsupported_hosts(
         assert_eq!(value, serde_json::json!({"v":1,"status":"unknown"}));
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_ended_process_is_named_exited_whether_reaped_or_a_zombie() {
+    use std::process::Stdio;
+
+    let spawn = || {
+        Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let exited = |pid: u32| (4, serde_json::json!({"v":1,"pid":pid,"status":"exited"}));
+
+    // Not yet waited for: the ended child stays in the process table as a zombie.
+    let mut zombie = spawn();
+    let pid = zombie.id();
+    let started = std::time::Instant::now();
+    let mut answer = probe(&[&pid.to_string(), "--argv"]);
+    while answer.0 == 0 && started.elapsed() < std::time::Duration::from_secs(5) {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        answer = probe(&[&pid.to_string(), "--argv"]);
+    }
+    assert_eq!(answer, exited(pid));
+    assert!(zombie.wait().unwrap().success());
+
+    let mut reaped = spawn();
+    let pid = reaped.id();
+    assert!(reaped.wait().unwrap().success());
+    for args in [vec![], vec!["--argv"], vec!["--inspect-ios-paths"]] {
+        let mut request = vec![pid.to_string()];
+        request.extend(args.iter().map(|arg| arg.to_string()));
+        let request: Vec<&str> = request.iter().map(String::as_str).collect();
+        assert_eq!(probe(&request), exited(pid));
+    }
+}

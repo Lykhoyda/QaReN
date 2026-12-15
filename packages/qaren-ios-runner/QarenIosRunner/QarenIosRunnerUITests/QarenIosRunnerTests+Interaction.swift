@@ -76,7 +76,7 @@ extension QarenIosRunnerTests {
     return .unsupported("\(action) is not supported on tvOS; move focus with swipe or scroll, then select the focused element")
 #else
     if element.isHittable {
-      gesture { element.tap() }
+      gesture(.tap) { element.tap() }
       return .performed
     }
     let frame = element.frame
@@ -120,7 +120,7 @@ extension QarenIosRunnerTests {
 #else
     let buttons = app.navigationBars.buttons.allElementsBoundByIndex
     if let back = buttons.first(where: { $0.isHittable }) {
-      gesture { back.tap() }
+      gesture(.back) { back.tap() }
       return true
     }
     return false
@@ -139,7 +139,7 @@ extension QarenIosRunnerTests {
     let target = app.windows.firstMatch.exists ? app.windows.firstMatch : app
     let start = target.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.5))
     let end = target.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5))
-    gesture { start.press(forDuration: 0.05, thenDragTo: end) }
+    gesture(.back) { start.press(forDuration: 0.05, thenDragTo: end) }
 #endif
   }
 
@@ -169,7 +169,7 @@ extension QarenIosRunnerTests {
     let target = app.windows.firstMatch.exists ? app.windows.firstMatch : app
     let start = target.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.99))
     let end = target.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
-    gesture { start.press(forDuration: 0.6, thenDragTo: end) }
+    gesture(.drag) { start.press(forDuration: 0.6, thenDragTo: end) }
 #endif
   }
 
@@ -180,7 +180,7 @@ extension QarenIosRunnerTests {
     if pressTvRemote(.home) {
       return
     }
-    XCUIDevice.shared.press(.home)
+    nativeAction(.home) { XCUIDevice.shared.press(.home) }
 #endif
   }
 
@@ -190,13 +190,13 @@ extension QarenIosRunnerTests {
 #else
     switch orientationName {
     case "portrait":
-      XCUIDevice.shared.orientation = .portrait
+      nativeAction(.rotate) { XCUIDevice.shared.orientation = .portrait }
     case "portrait-upside-down":
-      XCUIDevice.shared.orientation = .portraitUpsideDown
+      nativeAction(.rotate) { XCUIDevice.shared.orientation = .portraitUpsideDown }
     case "landscape-left":
-      XCUIDevice.shared.orientation = .landscapeLeft
+      nativeAction(.rotate) { XCUIDevice.shared.orientation = .landscapeLeft }
     case "landscape-right":
-      XCUIDevice.shared.orientation = .landscapeRight
+      nativeAction(.rotate) { XCUIDevice.shared.orientation = .landscapeRight }
     default:
       return false
     }
@@ -251,7 +251,7 @@ extension QarenIosRunnerTests {
 #endif
     let count = estimatedDeleteCount(for: element)
     let deletes = String(repeating: XCUIKeyboardKey.delete.rawValue, count: count)
-    gesture { element.typeText(deletes) }
+    gesture(.text) { element.typeText(deletes) }
   }
 
   // MARK: - Exact text-input targeting (GH #581)
@@ -693,9 +693,27 @@ extension QarenIosRunnerTests {
     ).hittable
   }
 
+  // Several live matches of a target inside an app alert are one per identical stacked alert;
+  // the sole hittable one is the front alert's. nil leaves the matches ambiguous.
+  private func frontAppAlertTwin(predicate: NSPredicate, type: String, index: Int, app: XCUIApplication) -> XCUIElement? {
+    guard let twins = liveAppAlertTwins(app: app) else { return nil }
+    var matches: [XCUIElement] = []
+    var live: [AppAlertFront.LiveMatch] = []
+    let exception = RunnerObjCExceptionCatcher.catchException({
+      matches = app.descendants(matching: .any).matching(predicate).allElementsBoundByIndex.filter {
+        self.elementTypeName($0.elementType) == type
+      }
+      live = matches.map { AppAlertFront.LiveMatch(frame: $0.frame, hittable: $0.isHittable) }
+    })
+    guard exception == nil, let front = AppAlertFront.frontMatch(live, twins: twins) else { return nil }
+    lastAppAlertTwins = twins
+    return matches[front]
+  }
+
   func liveTargetCheck(app: XCUIApplication, command: Command, deadline: Double, checkHittability: Bool = true) -> DispatchGuard.TargetCheck {
     lastMovedFrames = nil
     lastLiveTarget = nil
+    lastAppAlertTwins = nil
     lastLiveCheckUnavailable = "expired"
     guard let index = command.snapshotNodeIndex,
           let retained = retainedSnapshotTargets[index],
@@ -719,6 +737,20 @@ extension QarenIosRunnerTests {
     )
     var live: CGRect?
     var liveIdentity: DispatchGuard.NodeIdentity?
+    // Reading a stack of alerts costs more than the hit test's budget, so it runs first and the
+    // budget starts again after it. The restarted deadline shadows the caller's so the hittability read
+    // uses it too: on a large React Native tree the caller's has passed by the time the lookup ends.
+    var front: XCUIElement?
+    var deadline = deadline
+    if retainedInsideAppAlert(index) {
+      var open = 0
+      let budget = deadline - ProcessInfo.processInfo.systemUptime
+      _ = RunnerObjCExceptionCatcher.catchException({ open = app.alerts.count })
+      if open >= 2, budget > 0 {
+        front = frontAppAlertTwin(predicate: predicate, type: retained.type, index: index, app: app)
+        if front != nil { deadline = ProcessInfo.processInfo.systemUptime + budget }
+      }
+    }
     let check = DispatchGuard.hitTest(
       deadline: deadline,
       now: { ProcessInfo.processInfo.systemUptime },
@@ -729,6 +761,7 @@ extension QarenIosRunnerTests {
             self.elementTypeName($0.elementType) == retained.type
           }
         })
+        if exception == nil, let front, matches.count == self.lastAppAlertTwins { return front }
         if exception != nil || matches.count != 1 {
           self.lastLiveCheckUnavailable = exception != nil ? "exception" : matches.isEmpty ? "absent" : "ambiguous"
         }
@@ -778,10 +811,12 @@ extension QarenIosRunnerTests {
     let savedTarget = lastLiveTarget
     let savedFrames = lastMovedFrames
     let savedUnavailable = lastLiveCheckUnavailable
+    let savedTwins = lastAppAlertTwins
     defer {
       lastLiveTarget = savedTarget
       lastMovedFrames = savedFrames
       lastLiveCheckUnavailable = savedUnavailable
+      lastAppAlertTwins = savedTwins
     }
     let check = liveTargetCheck(app: app, command: command, deadline: ProcessInfo.processInfo.systemUptime + 0.3)
     switch check {
@@ -863,9 +898,9 @@ extension QarenIosRunnerTests {
       point: point
     ) else { return false }
     if let duration {
-      gesture { element.press(forDuration: duration) }
+      gesture(.press) { element.press(forDuration: duration) }
     } else {
-      gesture { element.tap() }
+      gesture(.tap) { element.tap() }
     }
     return true
   }
@@ -885,7 +920,7 @@ extension QarenIosRunnerTests {
           insideKeyboard: true
         )
       }) {
-        gesture { hittable.tap() }
+        gesture(.dismiss) { hittable.tap() }
         return true
       }
     }
@@ -900,14 +935,14 @@ extension QarenIosRunnerTests {
 #else
     let frame = element.frame
     guard !frame.isEmpty else {
-      gesture { element.tap() }
+      gesture(.focus) { element.tap() }
       return
     }
     let origin = element.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
     let target = origin.withOffset(
       CGVector(dx: max(2, frame.width - 4), dy: max(2, frame.height / 2))
     )
-    gesture { target.tap() }
+    gesture(.focus) { target.tap() }
 #endif
   }
 
@@ -966,9 +1001,9 @@ extension QarenIosRunnerTests {
     let coordinate = interactionCoordinate(app: app, x: x, y: y)
     switch button {
     case "primary":
-      gesture { coordinate.tap() }
+      gesture(.tap) { coordinate.tap() }
     case "secondary":
-      gesture { coordinate.rightClick() }
+      gesture(.tap) { coordinate.rightClick() }
     case "middle":
       throw NSError(
         domain: "QarenIosRunner",
@@ -1159,10 +1194,10 @@ extension QarenIosRunnerTests {
     let endPoint = target.coordinate(withNormalizedOffset: CGVector(dx: centerX, dy: max(0.1, min(0.9, endY))))
 
     // Tap first (first tap of double-tap)
-    gesture { center.tap() }
+    gesture(.tap) { center.tap() }
 
     // Immediately press and drag (second tap + drag)
-    gesture { center.press(forDuration: 0.05, thenDragTo: endPoint) }
+    gesture(.drag) { center.press(forDuration: 0.05, thenDragTo: endPoint) }
     return .performed
 #endif
   }
@@ -1180,7 +1215,7 @@ extension QarenIosRunnerTests {
     return .unsupported("coordinate tap is not supported on tvOS; move focus with swipe or scroll, then select the focused element")
 #else
     let coordinate = interactionCoordinate(app: app, x: x, y: y, anchor: anchor)
-    gesture { coordinate.tap() }
+    gesture(.tap) { coordinate.tap() }
     return .performed
 #endif
   }
@@ -1190,7 +1225,7 @@ extension QarenIosRunnerTests {
     return .unsupported("coordinate double tap is not supported on tvOS; move focus with swipe or scroll, then select the focused element")
 #else
     let coordinate = interactionCoordinate(app: app, x: x, y: y)
-    gesture { coordinate.doubleTap() }
+    gesture(.double) { coordinate.doubleTap() }
     return .performed
 #endif
   }
@@ -1200,7 +1235,7 @@ extension QarenIosRunnerTests {
     return .unsupported("coordinate long press is not supported on tvOS; move focus with swipe or scroll, then long-select the focused element")
 #else
     let coordinate = interactionCoordinate(app: app, x: x, y: y)
-    gesture { coordinate.press(forDuration: duration) }
+    gesture(.press) { coordinate.press(forDuration: duration) }
     return .performed
 #endif
   }
@@ -1217,17 +1252,17 @@ extension QarenIosRunnerTests {
 #endif
     let start = interactionCoordinate(app: app, x: drag.x, y: drag.y)
     let end = interactionCoordinate(app: app, x: drag.x2, y: drag.y2)
-    gesture {
-      if let endHold = drag.endHold {
+    if let endHold = drag.endHold {
+      gesture(.drag) {
         start.press(
           forDuration: drag.holdDuration,
           thenDragTo: end,
           withVelocity: XCUIGestureVelocity(rawValue: drag.restingVelocity),
           thenHoldForDuration: endHold
         )
-      } else {
-        start.press(forDuration: drag.holdDuration, thenDragTo: end)
       }
+    } else {
+      gesture(.drag) { start.press(forDuration: drag.holdDuration, thenDragTo: end) }
     }
     return .performed
 #endif
@@ -1244,6 +1279,7 @@ extension QarenIosRunnerTests {
   }
 
   func coordinateAnchor(app: XCUIApplication, point: CGPoint, liveTarget: XCUIElement?) -> (decision: DispatchGuard.TapAnchor, element: XCUIElement) {
+    lastAppAlertsBeforeDispatch = nil
     var alerts: [XCUIElement] = []
     var alertFrames: [CGRect] = []
     var liveFrame: CGRect?
@@ -1253,11 +1289,28 @@ extension QarenIosRunnerTests {
       liveFrame = liveTarget?.frame
     })
     guard exception == nil else { return (.firstWindow, interactionRoot(app: app)) }
+    lastAppAlertsBeforeDispatch = alerts.count
     let decision = DispatchGuard.tapAnchor(point: point, liveTarget: liveFrame, alerts: alertFrames)
     switch decision {
     case .liveTarget: return (decision, liveTarget ?? interactionRoot(app: app))
     case .alert(let index): return (decision, alerts[index])
     case .firstWindow, .outsideAlerts: return (decision, interactionRoot(app: app))
+    }
+  }
+
+  // The open app alert count once it drops below the count read before the tap, or the last count read
+  // when it has not dropped within 1.5 s: a closing alert stays counted while it fades out. nil when no
+  // read succeeded.
+  func appAlertsAfterDispatch(app: XCUIApplication, before: Int) -> Int? {
+    let deadline = ProcessInfo.processInfo.systemUptime + 1.5
+    var last: Int?
+    while true {
+      var count: Int?
+      let exception = RunnerObjCExceptionCatcher.catchException({ count = app.alerts.count })
+      if exception == nil, let count { last = count }
+      if let last, last < before { return last }
+      if ProcessInfo.processInfo.systemUptime >= deadline { return last }
+      Thread.sleep(forTimeInterval: 0.1)
     }
   }
 #endif
@@ -1269,7 +1322,7 @@ extension QarenIosRunnerTests {
       return
     }
 #if !os(tvOS)
-    gesture { element.tap() }
+    gesture(.tap) { element.tap() }
 #endif
   }
 

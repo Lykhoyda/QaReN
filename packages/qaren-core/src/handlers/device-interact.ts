@@ -5,12 +5,15 @@ import {
   scrollBandTooSmall,
   computeScrollFromDirection,
   placingDragEndHold,
+  scrollAxis,
+  HORIZONTAL_EDGE_INSET,
   type ScrollBand as Band,
 } from '../domain/scroll-gesture.js';
 import { randomUUID } from 'node:crypto';
 import { measureDispatchPhase, measureTiming, type TimingContext } from '../qa/timing.js';
 import type { EntryMismatch } from '../qa/ledger.js';
-import type { QaDispatchContext } from '../domain/qa-dispatch.js';
+import { QaDispatchContext, QaDispatchError, type BindingLost } from '../domain/qa-dispatch.js';
+import { currentAndroidFrontOperation } from '../domain/android-front-operation.js';
 import { execFile as execFileCb } from '../domain/cancellation.js';
 import { promisify } from 'node:util';
 
@@ -62,6 +65,7 @@ import {
   reactCoverage,
 } from '../qa/acquisition-coverage.js';
 import type { NativeObservation } from '../qa/capture.js';
+import { DOUBLE_TAP_ANDROID_REFUSAL, DOUBLE_TAP_UNSUPPORTED } from '../domain/double-tap.js';
 import {
   getCachedSignature,
   getKeyboardTop,
@@ -705,7 +709,7 @@ export interface ExactFillBinding {
 
 export type ExactBindOutcome =
   | { ok: true; binding: ExactFillBinding }
-  | { ok: false; detail: string; unobservable?: true; ambiguous?: true };
+  | { ok: false; detail: string; unobservable?: true; ambiguous?: true; lost?: true };
 
 function cleanNodeRef(node: SnapshotNode): string {
   return node.ref.startsWith('@') ? node.ref.slice(1) : node.ref;
@@ -813,7 +817,8 @@ export function bindExactFillTarget(
     if (matches.length !== 1) {
       return {
         ok: false,
-        ...(matches.length > 1 ? { ambiguous: true as const } : {}),
+        // The input the step bound by name is gone from this snapshot.
+        ...(matches.length > 1 ? { ambiguous: true as const } : { lost: true as const }),
         detail: `ref @${clean} identity ${matches.length > 1 ? 'matches multiple elements' : 'is absent'} in the current snapshot`,
       };
     }
@@ -959,7 +964,7 @@ export async function dismissViaJs(
   qaContext?: QaDispatchContext,
 ): Promise<boolean> {
   qaContext?.authorize();
-  const r = await client.evaluate('__QAREN.dismissKeyboard()');
+  const r = await client.evaluate('__QAREN.dismissKeyboard()', false, undefined, 'blur');
   if (typeof r.value !== 'string') return false;
   try {
     const parsed = JSON.parse(r.value) as { dismissed?: boolean } | null;
@@ -1029,6 +1034,13 @@ export function createDevicePressHandler(
         'INVALID_ARGUMENT',
       );
     }
+    // Only the iOS runner sends both taps in one command; elsewhere the flag would become one tap.
+    if (args.doubleTap && getActiveSession()?.platform !== 'ios')
+      return failResult(
+        `${DOUBLE_TAP_UNSUPPORTED}: ${DOUBLE_TAP_ANDROID_REFUSAL}`,
+        DOUBLE_TAP_UNSUPPORTED,
+        { dispatched: false, mutation: 'none' },
+      );
     const target = hasRef ? (args.ref!.startsWith('@') ? args.ref! : `@${args.ref!}`) : undefined;
     const flags: string[] = [];
     if (args.doubleTap) flags.push('--double-tap');
@@ -1333,6 +1345,7 @@ interface FillFailureOpts {
   verification?: NativeVerification;
   hint?: string;
   entryMismatch?: EntryMismatch;
+  bindingLost?: BindingLost;
 }
 
 function fillFailure(
@@ -1342,7 +1355,8 @@ function fillFailure(
     | 'TEXT_ENTRY_UNVERIFIED'
     | 'TARGET_AMBIGUOUS'
     | 'LIVE_HIT_UNPROVEN'
-    | 'RN_FAST_RUNNER_STALE',
+    | 'RN_FAST_RUNNER_STALE'
+    | 'TARGET_MOVED_BEFORE_DISPATCH',
   message: string,
   opts: FillFailureOpts,
 ): ToolResult {
@@ -1350,6 +1364,7 @@ function fillFailure(
     mutation: opts.mutation,
     pathsTried: opts.pathsTried,
     ...(opts.entryMismatch ? { entryMismatch: opts.entryMismatch } : {}),
+    ...(opts.bindingLost ? { bindingLost: opts.bindingLost } : {}),
     ...(opts.verification
       ? {
           verification: {
@@ -1454,6 +1469,8 @@ async function exactFill(
     );
   }
   let bind = bindExactFillTarget(snap.nodes, args.ref, priorSignature);
+  // Set only when a complete pairing read proved the unnamed input is no longer the one bound.
+  let pairingLost = false;
   if (
     !bind.ok &&
     args.placeholderIdentity !== undefined &&
@@ -1469,6 +1486,7 @@ async function exactFill(
     const candidate = bindExactFillTarget(snap.nodes, args.ref, priorSignature, {
       placeholderCandidate: true,
     });
+    if (nativeAcquisition === 'complete' && !candidate.ok) pairingLost = true;
     if (nativeAcquisition === 'complete' && candidate.ok) {
       try {
         const react = await captureQaReact(client);
@@ -1485,11 +1503,12 @@ async function exactFill(
           undefined,
           nativeAcquisition,
         );
-        if (
-          screen.elements.find((element) => element.ref.replace(/^@/, '') === cleanRefForSignature)
-            ?.placeholder === args.placeholderIdentity
-        )
-          bind = candidate;
+        const placeholder = screen.elements.find(
+          (element) => element.ref.replace(/^@/, '') === cleanRefForSignature,
+        )?.placeholder;
+        if (placeholder === args.placeholderIdentity) bind = candidate;
+        // An unreadable or ambiguous React read names no placeholder and proves no loss.
+        else if (placeholder !== undefined) pairingLost = true;
       } catch {
         // A failed private read retains the value-free binding refusal.
       }
@@ -1502,7 +1521,9 @@ async function exactFill(
         'TARGET_AMBIGUOUS',
         { mutation: 'none', pathsTried },
       );
-    if (!bind.unobservable) args.qaContext?.invalidate();
+    const lost = bind.lost === true || pairingLost;
+    if (lost) args.qaContext?.loseBinding('bind-lost');
+    else if (!bind.unobservable) args.qaContext?.invalidate();
     const focusedHint =
       getActiveSession()?.platform !== 'android' &&
       (bind.detail.startsWith('wrapper "') ||
@@ -1512,7 +1533,11 @@ async function exactFill(
     return fillFailure(
       'NO_TEXT_INPUT_TARGET',
       `The fill could not bind an exact input: ${bind.detail}. No text was entered.${focusedHint}`,
-      { mutation: 'none', pathsTried },
+      {
+        mutation: 'none',
+        pathsTried,
+        ...(lost ? { bindingLost: 'bind-lost' as const } : {}),
+      },
     );
   }
   const binding = bind.binding;
@@ -1560,6 +1585,18 @@ async function exactFill(
   };
   const tNative = Date.now();
   const operationToken = randomUUID();
+  // Android walk recovery may verify this one write later, by its own token and read-only authority.
+  if (getActiveSession()?.platform === 'android')
+    currentAndroidFrontOperation()?.registerFillVerifier(async () => {
+      const now = () => performance.now();
+      const verification = await finalVerification(
+        binding,
+        args.text,
+        operationToken,
+        new QaDispatchContext(now() + 4_000, now),
+      );
+      return verification.verified ? 'exact' : 'uncertain';
+    });
   const primary = timings.observe(
     await runNative(
       // A fill replaces the field's content; verification expects exactly args.text.
@@ -1621,6 +1658,20 @@ async function exactFill(
     }
     if (mutation === 'none') {
       const code = extractErrorCode(primary);
+      // Read from the raw native code: a focus, synthesis, alert or timeout refusal also maps to NO_TEXT_INPUT_TARGET below but lost nothing.
+      const bindingLost: BindingLost | undefined =
+        code === 'TARGET_MOVED_BEFORE_DISPATCH'
+          ? 'moved'
+          : code === 'NO_TEXT_INPUT_TARGET' || code === 'KEYBOARD_TARGET_STALE'
+            ? 'no-input-at-edge'
+            : undefined;
+      if (code === 'TARGET_MOVED_BEFORE_DISPATCH') {
+        return fillFailure(
+          code,
+          `The fill's native attempt was refused before mutation: ${extractErrorText(primary).replace(/^TARGET_MOVED_BEFORE_DISPATCH:\s*/, '')}`,
+          { mutation: 'none', pathsTried, bindingLost },
+        );
+      }
       return fillFailure(
         code === 'FOCUS_TARGET_OCCLUDED' ||
           code === 'TARGET_AMBIGUOUS' ||
@@ -1629,7 +1680,7 @@ async function exactFill(
           ? code
           : 'NO_TEXT_INPUT_TARGET',
         `The fill's native attempt was refused before mutation: ${extractErrorText(primary)}`,
-        { mutation: 'none', pathsTried },
+        { mutation: 'none', pathsTried, ...(bindingLost ? { bindingLost } : {}) },
       );
     }
     const verification = await finalVerification(
@@ -2600,12 +2651,15 @@ export function buildDirectionalSwipeCliArgs(
   ];
 }
 
-function dragBand(within?: Band): Band {
+function dragBand(within: Band | undefined, direction: 'up' | 'down' | 'left' | 'right'): Band {
   return trimScrollBand(
     within,
     getCachedScreenRect() ?? DEFAULT_SCREEN,
     getKeyboardTop(),
     getActiveSession()?.platform === 'android' ? 48 * getScreenPointScale() : undefined,
+    within && scrollAxis(direction) === 'horizontal'
+      ? HORIZONTAL_EDGE_INSET * getScreenPointScale()
+      : undefined,
   );
 }
 
@@ -2618,8 +2672,8 @@ export function buildDirectionalScrollCliArgs(
   within?: Band,
 ): string[] {
   const clamped = Math.min(Math.max(amount ?? 0.5, 0), 1);
-  const band = dragBand(within);
-  const refusal = scrollBandTooSmall(band);
+  const band = dragBand(within, direction);
+  const refusal = scrollBandTooSmall(band, scrollAxis(direction));
   if (refusal) throw new Error(`SCROLL_BAND_TOO_SMALL: ${refusal}`);
   const coords = computeScrollFromDirection(direction, clamped, band, distance);
   if (!coords)
@@ -2803,8 +2857,8 @@ export function createDeviceScrollHandler(): (args: ScrollArgs) => Promise<ToolR
   return withQaSession(async (args) => {
     // The fast path bypasses XCTest quiescence on animated scroll views.
     const amount = Math.min(Math.max(args.amount ?? 0.5, 0), 1);
-    const band = dragBand(args.within);
-    const refusal = scrollBandTooSmall(band);
+    const band = dragBand(args.within, args.direction);
+    const refusal = scrollBandTooSmall(band, scrollAxis(args.direction));
     if (refusal) return failResult(refusal, 'SCROLL_BAND_TOO_SMALL', { mutation: 'none' });
     const coords = computeScrollFromDirection(args.direction, amount, band, args.distance);
     if (!coords)
@@ -2872,6 +2926,62 @@ export function createDeviceScrollHandler(): (args: ScrollArgs) => Promise<ToolR
       ),
       { qaContext: args.qaContext },
     );
+  });
+}
+
+// --- Draw ---
+
+// One straight stroke of a Sign or Draw on line, in capture-frame units (points on iOS, pixels
+// on Android). iOS presses for DRAW_PRESS_MS before moving, long enough to start a touch on a web
+// canvas and short of a long press, and lifts without an end hold; Android drags over
+// DRAW_DRAG_MS.
+export const DRAW_PRESS_MS = 50;
+export const DRAW_DRAG_MS = 300;
+
+interface DrawArgs {
+  qaContext: QaDispatchContext;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+export function drawCliArgs(args: Pick<DrawArgs, 'x1' | 'y1' | 'x2' | 'y2'>): string[] {
+  return [
+    'scroll',
+    String(Math.round(args.x1)),
+    String(Math.round(args.y1)),
+    String(Math.round(args.x2)),
+    String(Math.round(args.y2)),
+    String(DRAW_DRAG_MS),
+  ];
+}
+
+export function createDeviceDrawHandler(): (args: DrawArgs) => Promise<ToolResult> {
+  return withQaSession(async (args) => {
+    const { x1, y1, x2, y2 } = args;
+    if (getActiveSession()?.platform === 'ios') {
+      if (!isFastRunnerAvailable()) args.qaContext.refuse('ACTION_CONTEXT_CHANGED');
+      const bundleId = getActiveSession()?.appId ?? resolveBundleId('ios') ?? undefined;
+      try {
+        const resp = await fastSwipe(
+          x1,
+          y1,
+          x2,
+          y2,
+          DRAW_PRESS_MS,
+          bundleId,
+          args.qaContext,
+          getActiveSession()?.deviceId,
+          undefined,
+        );
+        if (resp.ok) return okResult({ method: 'fast-runner', x1, y1, x2, y2 });
+      } catch (error) {
+        if (error instanceof QaDispatchError) throw error;
+      }
+      return args.qaContext.refuse('ACTION_OUTCOME_UNCERTAIN', 'dispatch-unconfirmed');
+    }
+    return runNative(drawCliArgs(args), { qaContext: args.qaContext });
   });
 }
 

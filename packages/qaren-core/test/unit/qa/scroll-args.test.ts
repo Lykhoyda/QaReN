@@ -36,3 +36,20 @@ test('a placing scroll carries end at rest beside its distance; others omit it',
     within,
   });
 });
+
+test('the walker names the content side; the handler takes left and right as finger directions', () => {
+  const within = { x: 0, y: 199, width: 402, height: 49 };
+  assert.deepEqual(scrollArgs('right', undefined, within), {
+    direction: 'left',
+    amount: 0.6,
+    within,
+  });
+  assert.deepEqual(scrollArgs('left', 90, within, true), {
+    direction: 'right',
+    amount: 0.6,
+    distance: 90,
+    within,
+    endAtRest: true,
+  });
+  assert.equal(scrollArgs('up').direction, 'up');
+});

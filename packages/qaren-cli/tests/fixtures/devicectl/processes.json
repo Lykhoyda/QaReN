@@ -1,0 +1,31 @@
+{
+ "result": {
+  "deviceIdentifier": "11111111-2222-3333-4444-555555555555",
+  "runningProcesses": [
+   {
+    "executable": "file:///sbin/launchd",
+    "processIdentifier": 1
+   },
+   {
+    "executable": "file:///usr/libexec/backboardd",
+    "processIdentifier": 21283
+   },
+   {
+    "executable": "file:///System/Library/CoreServices/SpringBoard.app/SpringBoard",
+    "processIdentifier": 21285
+   },
+   {
+    "executable": "file:///usr/libexec/lockdownd",
+    "processIdentifier": 21286
+   },
+   {
+    "executable": "file:///usr/sbin/mediaserverd",
+    "processIdentifier": 21287
+   },
+   {
+    "executable": "file:///private/var/containers/Bundle/Application/AAAAAAAA-0000-0000-0000-000000000001/Example.app/Example",
+    "processIdentifier": 36623
+   }
+  ]
+ }
+}

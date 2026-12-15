@@ -60,21 +60,20 @@ jobs:
       - name: Changeset-name validator unit test
         run: bash scripts/test/validate-changeset-names.test.sh
 
-      # Release notes for release.yml's publish job render from the plugin CHANGELOG.
+      # The release draft's notes render from the plugin CHANGELOG.
       - name: Release-notes renderer unit test
         run: bash scripts/test/release-notes-from-changelog.test.sh
 
       # Postpublication readiness of the release trust root: a checkout that
       # advertises a plugin version must already have that version's exact
-      # runner bytes public (release.yml publishes them before the Version
-      # Packages PR may merge; this step is what its merge job waits for).
-      # Offline unless the version or root manifest differs from the base.
+      # runner bytes public. The verified draft is published manually before
+      # the Version Packages PR may merge.
+      # Other runs stay offline if the version and trust root match the base.
       # The Version Packages pull request's own run starts when release.yml
       # pushes the release head, before that head's release is public. Only
-      # that run (this repository's changeset-release/main into main, compared
-      # in the shell because the comparison must be exact) gets a polling
-      # budget of 30 minutes to ask again instead of failing early. Every other
-      # run fails at once on an unpublished release.
+      # that run (this repository's changeset-release/main into main) checks
+      # the tag against the PR head, not the synthetic checkout, and waits up
+      # to 30 minutes for publication. Other runs fail on unpublished bytes.
       - name: Published runner assets match the trust root
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -84,10 +83,15 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           HEAD_REF: ${{ github.head_ref }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           if [ "$EVENT_NAME" = pull_request ] && [ "$BASE_REF" = main ] \
             && [ "$HEAD_REF" = changeset-release/main ] && [ "$HEAD_REPO" = "$GH_REPO" ]; then
-            export PUBLICATION_WAIT_SECONDS=1800
+            if ! [[ "$PR_HEAD" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::Version Packages PR event has no full head SHA" >&2
+              exit 1
+            fi
+            export PUBLICATION_WAIT_SECONDS=1800 VERSION_PR_HEAD="$PR_HEAD"
           fi
           echo "publication polling budget: ${PUBLICATION_WAIT_SECONDS:-0}s"
           bash scripts/check-public-runner-assets.sh
@@ -98,18 +102,24 @@ jobs:
       - name: Documentation ownership gate unit test
         run: node --test scripts/test/check-document-ownership.test.ts
 
+      - name: Check iOS reader action accounting
+        run: bash scripts/test/reader-primitive-guard.test.sh
+
       - name: QaReN device-gate and native-command unit tests
         run: node --test scripts/test/assert-qaren-check.test.ts scripts/test/gate-qaren-check.test.ts scripts/test/native-ios-command.test.ts
 
       - name: using-qaren skill content unit test
         run: node --test scripts/test/using-qaren-scope.test.ts
 
+      - name: Plugin skill list and directory bundle unit tests
+        run: node --test scripts/test/plugin-skills.test.ts scripts/test/directory-plugin.test.ts
+
       - name: Test temp folder guard unit test
         run: node --test scripts/test/test-tmp-guard.test.ts
 
       - name: qaren tarball, SessionStart hook and install unit tests
         run: |
-          node --test scripts/test/build-qaren-tarball.test.ts
+          node --test scripts/test/build-qaren-tarball.test.ts scripts/test/android-runner-handoff.test.ts
           bash scripts/test/session-start-bounded.test.sh
           bash scripts/test/ensure-qaren-install.test.sh
 
@@ -218,11 +228,14 @@ jobs:
       - run: corepack yarn install --immutable
       - name: Rust target for Apple silicon
         run: rustup target add aarch64-apple-darwin
+      # A source build of this commit (<release>-dev.<commit>) builds its Android runner locally;
+      # release and candidate tarballs embed the retained APK pair instead (runner-artifacts.yml).
       - name: Two builds of one commit are byte-identical, the second with a relocated toolchain
         run: |
-          V=$(jq -r '.version' packages/qaren-plugin/.claude-plugin/plugin.json)
+          RELEASE=$(jq -r '.version' packages/qaren-plugin/.claude-plugin/plugin.json)
+          V="$RELEASE-dev.$(git rev-parse --short=12 HEAD)"
           echo "V=$V" >> "$GITHUB_ENV"
-          node scripts/build-qaren-tarball.ts --version "$V" --platform darwin-arm64 --out-dir "$RUNNER_TEMP/first"
+          node scripts/build-qaren-tarball.ts --version "$V" --platform darwin-arm64 --local-android-runner --out-dir "$RUNNER_TEMP/first"
           cp -Rp "$(rustc --print sysroot)" "$RUNNER_TEMP/relocated-toolchain"
           RELOCATED="$RUNNER_TEMP/relocated-toolchain/bin/rustc"
           echo "global sysroot: $(rustc --print sysroot)"
@@ -231,7 +244,7 @@ jobs:
           [ "$(rustc --print sysroot)" != "$("$RELOCATED" --print sysroot)" ] \
             || { echo "::error::the relocated toolchain reports the global sysroot" >&2; exit 1; }
           RUSTC="$RELOCATED" CARGO_TARGET_DIR="$RUNNER_TEMP/fresh-target" \
-            node scripts/build-qaren-tarball.ts --version "$V" --platform darwin-arm64 --out-dir "$RUNNER_TEMP/second"
+            node scripts/build-qaren-tarball.ts --version "$V" --platform darwin-arm64 --local-android-runner --out-dir "$RUNNER_TEMP/second"
           cmp "$RUNNER_TEMP/first/qaren-$V-darwin-arm64.tar.gz" "$RUNNER_TEMP/second/qaren-$V-darwin-arm64.tar.gz"
       - name: SessionStart hook, verified install, then qaren --version (no device)
         run: |
@@ -269,7 +282,7 @@ jobs:
           export PATH="$HOME/bin:$PATH"
           mkdir -p "$HOME/bin"
           # A source build is its own version, so it never lands in the release runtime directory.
-          DEV="$V-dev.$(git rev-parse --short=12 HEAD)"
+          DEV="$V"
           BIN=$(bash scripts/install-qaren-from-source.sh)
           [ "$BIN" = "$(cd -P "$HOME" && pwd -P)/.qaren/runtime/$DEV/bin/qaren" ] || { echo "::error::the source build installed to $BIN" >&2; exit 1; }
           [ "$(readlink "$HOME/bin/qaren")" = "$BIN" ] || { echo "::error::qaren is not linked into the first standard bin directory on PATH" >&2; exit 1; }
@@ -296,7 +309,8 @@ jobs:
   metro-bind:
     name: Metro bind smoke (macOS)
     runs-on: macos-15
-    timeout-minutes: 60
+    # Room for the install and the three shape steps, each held to 25 minutes.
+    timeout-minutes: 110
     env:
       COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
     steps:
@@ -354,6 +368,43 @@ jobs:
             exit 1
           }
           # cargo passes when the name matches no test; the result file proves the test ran.
+          grep -qx 'bind=127.0.0.1' "$QAREN_METRO_SMOKE_OUT/runs/metro-smoke/result.txt" || {
+            echo "::error title=Metro bind smoke::METRO_SMOKE_DID_NOT_RUN: cargo passed but no result says bind=127.0.0.1; next: check that the test name in this step matches packages/qaren-cli/tests/metro_bind_smoke.rs"
+            exit 1
+          }
+      # The start an Android run makes: no host flag, so only the listen pin keeps it on 127.0.0.1.
+      - name: QaReN's Android Metro answers on 127.0.0.1 only
+        timeout-minutes: 25
+        env:
+          QAREN_METRO_SMOKE_SHAPE: android
+          QAREN_METRO_SMOKE_OUT: ${{ runner.temp }}/metro-smoke/android
+        run: |
+          mkdir -p "$QAREN_METRO_SMOKE_OUT"
+          cargo test --manifest-path packages/qaren-cli/Cargo.toml --locked --test metro_bind_smoke -- --ignored --exact qarens_own_metro_answers_on_ipv4_loopback --nocapture || {
+            failure=$(sed -n 's/^failure=//p' "$QAREN_METRO_SMOKE_OUT/runs/metro-smoke/result.txt" 2>/dev/null || true)
+            [ -n "$failure" ] || failure="METRO_SMOKE_SETUP: the test ended before it wrote a result; next: read the first cargo error or Rust panic in the log of this step"
+            echo "::error title=Metro bind smoke::$failure"
+            exit 1
+          }
+          grep -qx 'bind=127.0.0.1' "$QAREN_METRO_SMOKE_OUT/runs/metro-smoke/result.txt" || {
+            echo "::error title=Metro bind smoke::METRO_SMOKE_DID_NOT_RUN: cargo passed but no result says bind=127.0.0.1; next: check that the test name in this step matches packages/qaren-cli/tests/metro_bind_smoke.rs"
+            exit 1
+          }
+      # Last: it writes a Metro configuration into the installed fixture for its run, so localhost
+      # resolves to ::1 first inside the dev server, as on a Mac where the iOS restart was needed.
+      - name: QaReN's iOS Metro answers on 127.0.0.1 where localhost resolves to ::1 first
+        timeout-minutes: 25
+        env:
+          QAREN_METRO_SMOKE_SHAPE: ios-localhost-v6
+          QAREN_METRO_SMOKE_OUT: ${{ runner.temp }}/metro-smoke/ios-localhost-v6
+        run: |
+          mkdir -p "$QAREN_METRO_SMOKE_OUT"
+          cargo test --manifest-path packages/qaren-cli/Cargo.toml --locked --test metro_bind_smoke -- --ignored --exact qarens_own_metro_answers_on_ipv4_loopback --nocapture || {
+            failure=$(sed -n 's/^failure=//p' "$QAREN_METRO_SMOKE_OUT/runs/metro-smoke/result.txt" 2>/dev/null || true)
+            [ -n "$failure" ] || failure="METRO_SMOKE_SETUP: the test ended before it wrote a result; next: read the first cargo error or Rust panic in the log of this step"
+            echo "::error title=Metro bind smoke::$failure"
+            exit 1
+          }
           grep -qx 'bind=127.0.0.1' "$QAREN_METRO_SMOKE_OUT/runs/metro-smoke/result.txt" || {
             echo "::error title=Metro bind smoke::METRO_SMOKE_DID_NOT_RUN: cargo passed but no result says bind=127.0.0.1; next: check that the test name in this step matches packages/qaren-cli/tests/metro_bind_smoke.rs"
             exit 1

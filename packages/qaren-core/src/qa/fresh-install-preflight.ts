@@ -44,12 +44,27 @@ async function observeProcess(
     );
     if (stderr !== '') return { observationFailure: 'observer_stderr' };
     try {
-      return JSON.parse(stdout);
+      const observation: unknown = JSON.parse(stdout);
+      // An ended process is answered only on exit 4; a status beside a successful exit is no observation.
+      if (observation && typeof observation === 'object' && 'status' in observation)
+        return { observationFailure: 'observer_invalid_json' };
+      return observation;
     } catch {
       return { observationFailure: 'observer_invalid_json' };
     }
   } catch (error) {
-    const failure = error as NodeJS.ErrnoException & { killed?: boolean };
+    const failure = error as NodeJS.ErrnoException & {
+      killed?: boolean;
+      stdout?: unknown;
+      stderr?: unknown;
+    };
+    // The observer exits 4 with this exact line when the process it was asked about has ended.
+    if (
+      (failure.code as unknown) === 4 &&
+      failure.stderr === '' &&
+      failure.stdout === `${JSON.stringify({ v: 1, pid, status: 'exited' })}\n`
+    )
+      return { v: 1, pid, status: 'exited' };
     return {
       observationFailure:
         failure.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'

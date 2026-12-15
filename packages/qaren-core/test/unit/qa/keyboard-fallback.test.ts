@@ -1606,6 +1606,38 @@ for (const route of ['transition', 'keyboard-up', 'no-target'] as const) {
 }
 
 for (const route of ['transition', 'keyboard-up', 'no-target'] as const) {
+  for (const tier of ['test-pii', 'secret'] as const) {
+    test(`${route} keeps a ${tier} fallback Fill's concealed cause at its tier`, async () => {
+      const fake = app({
+        ...(route === 'no-target' ? { initial: [submit] } : {}),
+        initialKeyboard: route !== 'transition',
+        reactFocused: true,
+      });
+      const target = route === 'no-target' ? 'qa-otp-code' : 'qa-hidden-email';
+      const markdown = slotPlan('EMAIL', target).replace('input EMAIL', `input EMAIL (${tier})`);
+      const privacy = new ObservedPrivacy();
+      const inputs = new RunInputs(
+        { EMAIL },
+        ['EMAIL'],
+        privacy,
+        tier === 'test-pii' ? ['EMAIL'] : [],
+      );
+      const result = await withInputs(inputs, () =>
+        walkBlock(blocks(markdown)[0], fake.deps, 0, [], privacy),
+      );
+      assert.equal(result.block.outcome, 'pass', JSON.stringify(result.failure));
+      assert.equal(privacy.canScreenshot(), false, 'strict screenshots stay withheld');
+      assert.equal(
+        privacy.secretWindowLatched()?.reason,
+        tier === 'test-pii' ? undefined : 'concealed-fill',
+      );
+      assert.equal(inputs.hasStrictInputs, tier === 'secret');
+      assert.equal(privacy.textWithheld(screenOf([submit])) === undefined, tier === 'test-pii');
+    });
+  }
+}
+
+for (const route of ['transition', 'keyboard-up', 'no-target'] as const) {
   for (const runtimeValue of [false, true]) {
     test(`${route} derives focused Fill privacy from its own value source`, async () => {
       const fake = app({

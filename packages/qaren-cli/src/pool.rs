@@ -216,6 +216,7 @@ mod tests {
             device_type: TYPE.into(),
             runtime: RUNTIME.into(),
             max_devices: None,
+            physical: false,
         }
     }
 

@@ -188,13 +188,19 @@ const pixels: Partial<WalkerDeps> = {
   },
 };
 
-test('W1 a runner that died before the step is restarted on the first read and the step passes', async () => {
+function inBothModes(name: string, check: (policy: 'strict' | 'non-strict') => Promise<void>) {
+  for (const policy of ['non-strict', 'strict'] as const)
+    test(`${policy} ${name}`, () => check(policy));
+}
+
+inBothModes('W1 pre-send recovery still presses once', async (videoPolicy) => {
   // Capture 1 is the Wait; the Tap's first read meets the dead runner.
   const d = device({
     render: tapScreens,
     dies: ({ capture }) => capture === 2,
     recover: ['relaunched'],
   });
+  d.deps.videoPolicy = videoPolicy;
   const ledger = await ledgerOf(TAP, d.deps);
   assert.equal(ledger.verdict, 'PASS', text(ledger));
   assert.deepEqual(d.sent, ['press @profile']);
@@ -300,6 +306,8 @@ for (const platform of ['ios', 'android'] as const) {
     assert.doesNotMatch(text(ledger), /TARGET_MOVED_BEFORE_DISPATCH|NATIVE_CAPTURE_UNAVAILABLE/);
     assert.deepEqual(d.sent, []);
     assert.equal(ledger.failure?.step, 2);
+    assert.equal('refusedPlanLine' in ledger && ledger.refusedPlanLine, 2);
+    assert.ok(!('refusedLineSent' in ledger));
   });
 }
 
@@ -317,15 +325,17 @@ test('W5 a runner that stays down at the pixel pre-check refuses as runner down,
   assert.deepEqual(d.sent, []);
 });
 
-test('W6 after a press was sent, a dead runner is never asked and the press is never sent again', async () => {
-  // The press goes out; every read after it meets the dead runner.
+inBothModes('W6 a lost Tap read stops without a restart', async (videoPolicy) => {
+  // The press goes out; the read after it meets the dead runner once.
   const run = async (withoutRecovery: boolean) => {
+    let killed = false;
     const d = device({
       render: tapScreens,
-      dies: ({ sent }) => sent.length > 0,
-      recover: ['relaunched', 'relaunched'],
+      dies: ({ sent }) => sent.length > 0 && !killed && (killed = true),
+      recover: ['relaunched'],
       withoutRecovery,
     });
+    d.deps.videoPolicy = videoPolicy;
     const ledger = await ledgerOf(TAP, d.deps);
     return { d, ledger };
   };
@@ -333,11 +343,88 @@ test('W6 after a press was sent, a dead runner is never asked and the press is n
   const plain = await run(true);
   assert.deepEqual(fixed.d.sent, ['press @profile']);
   assert.equal(fixed.d.asked, 0);
-  assert.notEqual(fixed.ledger.verdict, 'PASS');
-  // Same verdict and same words as a walk that has no recovery port at all.
-  assert.equal(fixed.ledger.verdict, plain.ledger.verdict);
-  assert.equal((fixed.ledger as { code?: string }).code, (plain.ledger as { code?: string }).code);
-  assert.deepEqual(fixed.ledger.failure, plain.ledger.failure);
+  assert.equal(fixed.ledger.verdict, 'REFUSED', text(fixed.ledger));
+  // The read cannot justify repeating the action.
+  assert.ok(!fixed.ledger.steps.some((row) => row.line === 2 && row.outcome === 'retry'));
+  // Without the port the same walk is refused at the read, after the press went out.
+  assert.deepEqual(plain.d.sent, ['press @profile']);
+  assert.equal(plain.ledger.verdict, 'REFUSED', text(plain.ledger));
+  assert.equal((plain.ledger as { code?: string }).code, 'NATIVE_CAPTURE_UNAVAILABLE');
+  assert.equal(plain.ledger.refusedLineSent, true);
+});
+
+inBothModes('W6b reader status is not queried after Tap', async (videoPolicy) => {
+  for (const answer of ['down', 'alive'] as const) {
+    const d = device({
+      render: tapScreens,
+      dies: ({ sent }) => sent.length > 0,
+      recover: [answer],
+    });
+    if (answer === 'alive') {
+      // A runner that answers while the read still fails is not QaReN's to restart.
+      d.deps.recoverRunner = async () => {
+        d.asked += 1;
+        return 'alive';
+      };
+    }
+    d.deps.videoPolicy = videoPolicy;
+    const ledger = await ledgerOf(TAP, d.deps);
+    assert.equal(ledger.verdict, 'REFUSED', `${answer} ${text(ledger)}`);
+    assert.equal((ledger as { code?: string }).code, 'NATIVE_CAPTURE_UNAVAILABLE');
+    assert.equal(ledger.refusedLineSent, true);
+    assert.equal(ledger.failure?.step, 2);
+    assert.deepEqual(d.sent, ['press @profile']);
+    assert.equal(d.asked, 0, answer);
+  }
+});
+
+inBothModes('W6c a persistent outage preserves the authored line and send', async (videoPolicy) => {
+  const d = device({
+    render: tapScreens,
+    dies: ({ sent }) => sent.length > 0,
+    recover: ['relaunched', 'relaunched'],
+  });
+  d.deps.videoPolicy = videoPolicy;
+  const ledger = await ledgerOf(TAP, d.deps);
+  assert.equal(ledger.verdict, 'REFUSED', text(ledger));
+  assert.equal((ledger as { code?: string }).code, 'NATIVE_CAPTURE_UNAVAILABLE');
+  assert.equal('refusedPlanLine' in ledger && ledger.refusedPlanLine, 2);
+  assert.equal('refusedLineSent' in ledger && ledger.refusedLineSent, true);
+  assert.equal(
+    ledger.steps.find((row) => row.line === 2 && row.outcome === 'fail')?.origin,
+    'plan',
+  );
+  assert.equal(d.asked, 0);
+  assert.deepEqual(d.sent, ['press @profile']);
+});
+
+inBothModes('W6d reader loss proves no process change', async (videoPolicy) => {
+  const d = device({
+    render: tapScreens,
+    dies: ({ sent }) => sent.length > 0,
+    recover: ['app-changed'],
+  });
+  d.deps.videoPolicy = videoPolicy;
+  const ledger = await ledgerOf(TAP, d.deps);
+  assert.equal(ledger.verdict, 'REFUSED', text(ledger));
+  assert.doesNotMatch(text(ledger), /APP_PROCESS_CHANGED/);
+  assert.ok(!ledger.continuityEvents?.some((event) => event.signal === 'app-process-changed'));
+  assert.deepEqual(d.sent, ['press @profile']);
+  assert.equal(d.asked, 0);
+});
+
+inBothModes('W6e a lost scroll read stops after one send', async (videoPolicy) => {
+  let killed = false;
+  const d = device({
+    render: (_t, sent) => view(sent.length ? [home, profile] : [home]),
+    dies: ({ sent }) => sent.length > 0 && !killed && (killed = true),
+    recover: ['relaunched'],
+  });
+  d.deps.videoPolicy = videoPolicy;
+  const ledger = await ledgerOf('1. Scroll down until "Profile"\n', d.deps);
+  assert.equal(ledger.verdict, 'REFUSED', text(ledger));
+  assert.equal(d.asked, 0);
+  assert.deepEqual(d.sent, ['scroll down']);
 });
 
 test('W7 a runner that answers leaves a real failure exactly as it was', async () => {
@@ -452,28 +539,23 @@ test('W13 a walk without the port keeps the base outcome', async () => {
   assert.equal((ledger as { code?: string }).code, 'NATIVE_CAPTURE_UNAVAILABLE');
 });
 
-test('W14 after a Fill was sent, a dead runner is never asked and nothing is typed again', async () => {
-  // The fill goes out (authorized); its readback meets the dead runner.
-  const run = async (withoutRecovery: boolean) => {
-    const d = device({
-      render: (_t, sent) =>
-        view(sent.length ? [home, { ...name, value: 'Ada' } as Element] : [home, name]),
-      dies: ({ sent }) => sent.length > 0,
-      recover: ['relaunched', 'relaunched'],
-      withoutRecovery,
-    });
-    const ledger = await ledgerOf('1. Wait for "Home"\n2. Type "Ada" into "Name"\n', d.deps);
-    return { d, ledger };
-  };
-  const fixed = await run(false);
-  const plain = await run(true);
-  assert.equal(fixed.d.sent.filter((entry) => entry.startsWith('fill')).length, 1);
-  assert.equal(fixed.d.asked, 0);
-  assert.equal(fixed.ledger.verdict, plain.ledger.verdict);
-  assert.deepEqual(fixed.ledger.failure, plain.ledger.failure);
+inBothModes('W14 a lost Fill read never repeats input', async (videoPolicy) => {
+  // The fill goes out (authorized); its readback meets the dead runner once.
+  let killed = false;
+  const d = device({
+    render: (_t, sent) =>
+      view(sent.length ? [home, { ...name, value: 'Ada' } as Element] : [home, name]),
+    dies: ({ sent }) => sent.length > 0 && !killed && (killed = true),
+    recover: ['relaunched', 'relaunched'],
+  });
+  d.deps.videoPolicy = videoPolicy;
+  const ledger = await ledgerOf('1. Wait for "Home"\n2. Type "Ada" into "Name"\n', d.deps);
+  assert.equal(d.sent.filter((entry) => entry.startsWith('fill')).length, 1);
+  assert.equal(d.asked, 0);
+  assert.equal(ledger.verdict, 'REFUSED', text(ledger));
 });
 
-test('W15 a recovery that tapped an interruption, then met a dead runner, is never asked and never taps again', async () => {
+inBothModes('W15 a nested dismissal is not repeated', async (videoPolicy) => {
   // The step's target is missing behind a pop-up; recovery's nested walk taps Close, the next
   // `after` reads succeed, then every read fails: wherever that lands, Close is tapped once.
   for (let after = 0; after <= 4; after++) {
@@ -522,7 +604,9 @@ test('W15 a recovery that tapped an interruption, then met a dead runner, is nev
       async sleep() {},
       row() {},
     };
-    await runPlan(blocks('1. Tap "Settings"\n'), deps);
+    deps.videoPolicy = videoPolicy;
+    const ledger = await ledgerOf('1. Tap "Settings"\n', deps);
+    if (!sent.includes('press @settings')) assert.ok(!ledger.refusedLineSent);
     assert.equal(
       sent.filter((entry) => entry === 'press @close').length,
       1,

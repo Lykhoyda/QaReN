@@ -17,6 +17,11 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    // The distributed test APK declares no fixture activity and no launcher; fixture tests keep the full manifest.
+    if (providers.gradleProperty("qarenRunnerDistribution").orNull == "true") {
+        sourceSets.getByName("androidTest").manifest.srcFile("src/androidTestDistribution/AndroidManifest.xml")
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

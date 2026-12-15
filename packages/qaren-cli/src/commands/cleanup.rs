@@ -1,4 +1,8 @@
+mod iphone;
+mod remove_runner;
 mod runner;
+pub(crate) use iphone::retire as retire_iphone_runner;
+pub use remove_runner::remove_runner;
 pub use runner::RunnerCleanupPolicy;
 
 use crate::adapters::{android, ios, metro};
@@ -478,6 +482,12 @@ fn cleanup_with_authority(
             && record.resources.ios_simulator.is_some()
             && record.resources.lease.is_some());
     let guarded_phone = record.resources.android_device.is_some();
+    // Runner products on a person's iPhone are retired only once the run's own process is proven gone.
+    let guarded_iphone = record
+        .resources
+        .ios_physical
+        .as_ref()
+        .is_some_and(|phone| !phone.retired);
     let cache_owned = record
         .resources
         .deps_cache
@@ -485,14 +495,19 @@ fn cleanup_with_authority(
         .is_some_and(|r| r.reader || r.staging);
     let guarded_build_slot = record.resources.build_slot.is_some();
     let owner = match (
-        producers || guarded_simulator || guarded_phone || cache_owned || guarded_build_slot,
+        producers
+            || guarded_simulator
+            || guarded_phone
+            || guarded_iphone
+            || cache_owned
+            || guarded_build_slot,
         &record.prepare,
     ) {
         (true, Some(prepare)) => Some(probe_pid_identity(runner, prepare)),
         _ => None,
     };
     if owner == Some(PidLiveness::AliveMatching)
-        || ((guarded_simulator || guarded_phone || guarded_build_slot)
+        || ((guarded_simulator || guarded_phone || guarded_iphone || guarded_build_slot)
             && !matches!(owner, Some(PidLiveness::Dead | PidLiveness::AliveForeign)))
     {
         if had_runner {
@@ -503,6 +518,8 @@ fn cleanup_with_authority(
                 "simulator"
             } else if guarded_phone {
                 "android_device"
+            } else if guarded_iphone {
+                "iphone_runner"
             } else if guarded_build_slot {
                 "build_slot"
             } else {
@@ -645,11 +662,23 @@ fn cleanup_with_authority(
                     outcomes.push(("simulator_log".to_string(), log));
                 }
             }
+            let producers_gone = producers_quiescent(&outcomes)
+                && record.resources.core.is_none()
+                && record.resources.runner_drivers.is_empty();
+            if let Some(outcome) = retire_iphone_runner(runner, &mut record, producers_gone) {
+                outcomes.push(("iphone_runner".to_string(), outcome));
+            }
         }
         // A borrowed device has no owned server or tunnel; a phone's claim and the lease below gate on its legs.
         Platform::Android if record.resources.borrowed_android().is_some() => {
             outcomes.extend(release_borrowed_android(runner, &record));
-            outcomes.extend(release_runner_packages(runner, &record, &outcomes));
+            outcomes.extend(release_runner_packages(
+                runner,
+                &mut record,
+                runs_root,
+                &outcomes,
+                false,
+            ));
             release_borrowed_phone_claim(&mut record, runs_root, &mut outcomes);
         }
         Platform::Android => {
@@ -1369,14 +1398,18 @@ pub(crate) fn release_usb_claim(
     outcomes.push(("usb_device_claim".to_string(), outcome));
 }
 
-// A phone keeps no QaReN app behind: once its runner is proven stopped, uninstall the two runner
-// packages (QaReN's own, no user data) and prove them absent. Emulators keep them, as before.
+// Once a phone's runner is proven stopped, a passing, uncancelled run whose every leg so far is
+// clean keeps the complete runner pair installed for the next run, saving that disposition before
+// any claim or lease is released. Anything else uninstalls the two runner packages (QaReN's own,
+// no user data) and proves them absent. Emulators keep them, as before.
 pub(crate) fn release_runner_packages(
     runner: &mut dyn Runner,
-    record: &RunRecord,
+    record: &mut RunRecord,
+    runs_root: &Path,
     outcomes: &[(String, Outcome)],
+    keep: bool,
 ) -> Option<(String, Outcome)> {
-    let phone = record.resources.android_device.as_ref()?;
+    let phone = record.resources.android_device.clone()?;
     // The runner leg passed the lease, serial and server checks moments ago and proved it stopped;
     // otherwise this leg takes that leg's kind, so only a refused ownership refuses.
     let runner_leg = outcomes
@@ -1392,6 +1425,10 @@ pub(crate) fn release_runner_packages(
         };
         return Some(("android_runner_packages".to_string(), outcome));
     }
+    // Saved before the claim release, so a retry releases only what is left.
+    if record.resources.android_runner_packages_kept {
+        return Some(("android_runner_packages".to_string(), Outcome::Kept));
+    }
     if let Err(reason) = record.require_android_cleanup_ownership() {
         return Some((
             "android_runner_packages".to_string(),
@@ -1400,6 +1437,17 @@ pub(crate) fn release_runner_packages(
     }
     let adb = record.resources.adb_path.clone()?;
     let mut cleanup_runner = crate::exec::CleanupRunner(runner);
+    if keep
+        && outcomes.iter().all(|(_, outcome)| outcome.clean())
+        && runner_pair_installed(&mut cleanup_runner, &adb, phone.server_port, &phone.serial)
+        && cleanup_runner.0.cancellation().is_none()
+    {
+        record.resources.android_runner_packages_kept = true;
+        if record.save(runs_root).is_ok() {
+            return Some(("android_runner_packages".to_string(), Outcome::Kept));
+        }
+        record.resources.android_runner_packages_kept = false;
+    }
     let runner: &mut dyn Runner = &mut cleanup_runner;
     let mut removed = false;
     for package in android::RUNNER_PACKAGES {
@@ -1439,6 +1487,17 @@ pub(crate) fn release_runner_packages(
         Outcome::Absent
     };
     Some(("android_runner_packages".to_string(), outcome))
+}
+
+// Both exact runner packages in one successful read (the filter matches the test package too);
+// anything less is not a pair to keep.
+fn runner_pair_installed(runner: &mut dyn Runner, adb: &Path, port: u16, serial: &str) -> bool {
+    let [_, app] = android::RUNNER_PACKAGES;
+    let listed = runner.run(&android::pm_list_packages_spec(adb, port, serial, app));
+    listed.ok()
+        && android::RUNNER_PACKAGES
+            .iter()
+            .all(|package| android::package_list_has_exact(&listed.stdout, package))
 }
 
 fn removal_confirmed(record: &RunRecord, confirmation: &str) -> Result<(), String> {
@@ -2384,6 +2443,7 @@ pub(crate) fn release_borrowed_android(
     if record.phase == Phase::Walking
         || record.resources.core.is_some()
         || record.resources.core_cleanup.is_some()
+        || record.resources.android_runner_removal
     {
         legs.push("android_runner");
     }

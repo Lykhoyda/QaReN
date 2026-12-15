@@ -170,6 +170,9 @@ fn fixture(name: &str, custody: Custody, booted_minutes_ago: Option<u64>) -> Fix
         build_lock_waits: Vec::new(),
         runtime_version: None,
         metro_bind: None,
+        play_protect: None,
+        app_process: None,
+        continuation: None,
     };
     let artifact = CachedArtifact {
         sha256: "a".repeat(64),
@@ -211,6 +214,7 @@ impl Fixture {
             build_deadline_ms: None,
             build_limit: None,
             host_wait_ms: 0,
+            continuation: None,
         }
     }
 

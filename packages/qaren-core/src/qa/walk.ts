@@ -1,4 +1,16 @@
 import { dismissAndroidKeyboardForQa } from './android-ime.js';
+import { keyboardEnterRefusal, planHasKeyboardEnter } from './keyboard-enter.js';
+import {
+  OwnerPromptStop,
+  isOwnerPromptReply,
+  physicalPlanRefusal,
+  physicalReadOnlyAct,
+} from './physical-read-only.js';
+import {
+  admitPlannedKeyboardHide,
+  androidKeyboardHideAdapter,
+  planHasKeyboardHide,
+} from './keyboard-hide-session.js';
 import type { Screen } from './screen.js';
 import { routeWalkDiagnostic } from './diagnostics.js';
 import { androidStartGate } from './android-start-gate.js';
@@ -10,11 +22,18 @@ import {
 } from './live-hit.js';
 import type { PressEvidence } from './selection-press.js';
 import { devOverlayDeadline } from '../domain/dev-overlay.js';
+import {
+  configurePlayProtectRun,
+  setPlayProtectPhase,
+  summarizePlayProtect,
+} from '../domain/play-protect-prompt.js';
 import { QaDispatchError } from '../domain/qa-dispatch.js';
+import type { ScrollDirection } from '../domain/scroll-gesture.js';
 import { ownedLogin, parseInputPreflight } from './input-preflight.js';
 import {
   readAndroidLabelProvenance,
   recoverDownAndroidRunner,
+  withSingleNativeRead,
 } from '../runners/qaren-android-runner-client.js';
 import { ObservedPrivacy } from './privacy.js';
 import { InputPrivacyRefusal, withInputs, currentInputs, type RunInputs } from './inputs.js';
@@ -47,12 +66,15 @@ import {
   extractMutationDisposition,
   createDevicePressHandler,
   createDeviceScrollHandler,
+  createDeviceDrawHandler,
   dismissKeyboardForQa,
   dismissViaJs,
   readReactInputValue,
   inputAlreadyHolds,
   entryMismatchOf,
 } from '../handlers/device-interact.js';
+import { withFixture } from './fixture/keys.js';
+import { ledger as sendLedger } from './fixture/send-ledger.js';
 import { captureQaScreenshot } from './screenshot.js';
 import {
   createDeviceSnapshotHandler,
@@ -61,7 +83,11 @@ import {
   iosAppProcessId,
   isAppRunning,
 } from '../handlers/device-session.js';
-import { readAndroidFailureFront, readAndroidFrontAfterBack } from './android-front.js';
+import {
+  readAndroidFailureFront,
+  readAndroidFrontAfterBack,
+  recoverAndroidFront,
+} from './android-front.js';
 import { relaunchIosDevClient } from '../handlers/app-lifecycle.js';
 import {
   createDeviceAcceptSystemDialogHandler,
@@ -70,7 +96,12 @@ import {
 import { foregroundSurfaceFromSnapshot } from '../handlers/expo-dev-menu.js';
 import { compileFlow, FlowCompileError } from '../flow/compile.js';
 import { type ForeignCheckResult, foreignFlowGate } from '../lifecycle/foreign-flow-gate.js';
+import { ANDROID_RUNNER_PACKAGES } from '../domain/android-runner-identity.js';
 import { LEGACY_BUNDLE_IDS } from '../runners/ensure-single-runner.js';
+import {
+  physicalRunnerTestBundleId,
+  type IosPhysicalTarget,
+} from '../domain/ios-physical-target.js';
 import { androidForeignDriverMessage } from '../runners/external-runner-detect.js';
 import {
   readIOSLabelProvenance,
@@ -101,7 +132,7 @@ import { createRunnerRecovery } from './runner-recovery.js';
 import type { LedgerRow, StepStart } from './ledger.js';
 import { parsePlanWithJev, planTitle, readPreparedPlan } from './plan.js';
 import { createJev } from './jev.js';
-import { isRecord } from './questions.js';
+import { isRecord, withheldJudge } from './questions.js';
 import {
   createTimingObserver,
   INPUT_FREE_DIAGNOSTIC_STAGES,
@@ -129,6 +160,7 @@ import {
   metroDevicePin,
 } from './admission.js';
 import { type ActResult, type WalkerDeps, WAIT_BUDGET_MS, loginBlock, runPlan } from './walker.js';
+import type { AppAlertCounts } from './app-alert.js';
 import { loadBlock, readBlock } from './blocks.js';
 import {
   type ResultPayload,
@@ -141,6 +173,14 @@ import {
   resultForWalk,
   startupRow,
 } from './wire.js';
+import {
+  RequestFaultSession,
+  type RequestFaultSummary,
+  RequestFaultFetchUnknown,
+  RequestFaultLapsed,
+  refuseOnRequestFaultStop,
+  requestFaultRefusal,
+} from './request-faults.js';
 
 const log = (message: string): void => {
   process.stderr.write(
@@ -174,6 +214,14 @@ export async function reactFocused(client: CDPClient | null, testID: string): Pr
   return (await readReactInputValue(client, testID, { focusOnly: true }))?.focused === true;
 }
 
+// The scroll handler takes left and right as finger directions; the walker names the content side.
+const FINGER_DIRECTION = {
+  down: 'down',
+  up: 'up',
+  left: 'right',
+  right: 'left',
+} as const satisfies Record<ScrollDirection, ScrollDirection>;
+
 export function scrollArgs(
   direction: Parameters<WalkerDeps['scroll']>[0],
   clearance?: number,
@@ -181,7 +229,7 @@ export function scrollArgs(
   endAtRest?: boolean,
 ) {
   return {
-    direction,
+    direction: FINGER_DIRECTION[direction],
     amount: 0.6,
     ...(clearance !== undefined ? { distance: clearance } : {}),
     ...(within ? { within } : {}),
@@ -283,6 +331,7 @@ function compileOnly(args: string[]): Promise<never> {
 interface Session {
   deps: WalkerDeps;
   close(): Promise<void>;
+  requestFaults?: RequestFaultSession;
   // Epoch ms once the bundle is proven and dev overlays are cleared; earlier frames are never published.
   admittedAtMs: number;
 }
@@ -295,7 +344,16 @@ const QAREN_RUNNER_APP_IDS: readonly string[] = [
   ...LEGACY_BUNDLE_IDS,
   RUNNER_HOST_BUNDLE_ID,
   RUNNER_TEST_BUNDLE_ID,
+  ...ANDROID_RUNNER_PACKAGES,
 ];
+
+type AppProcessRead = (bundleId: string, deviceId: string) => Promise<number | undefined>;
+
+function platformAppProcessRead(platform: string): AppProcessRead {
+  return platform === 'android'
+    ? (bundleId, deviceId) => androidAppProcessId(bundleId, deviceId)
+    : iosAppProcessId;
+}
 
 type InstalledStartStage = 'driver-check' | 'process-read' | 'session-open' | 'bind' | 'proof-read';
 
@@ -305,6 +363,8 @@ async function openInstalled({
   walkDeadline,
   foreignDriver,
   appProcessId,
+  snapshotCarriesProcess,
+  physical,
   open,
   close,
   snapshots,
@@ -314,6 +374,10 @@ async function openInstalled({
   walkDeadline: number;
   foreignDriver: () => Promise<string | undefined>;
   appProcessId: () => Promise<number | undefined>;
+  // iOS snapshots name the app's process; Android's do not, so the process is read again after each read.
+  snapshotCarriesProcess: boolean;
+  // On a phone the CLI checked for foreign drivers and proved the app's process before the core started.
+  physical?: IosPhysicalTarget;
   open: (deadline: number) => Promise<void>;
   close: () => Promise<void>;
   snapshots: {
@@ -321,7 +385,14 @@ async function openInstalled({
     admit: () => void;
   };
 }): Promise<void> {
-  if (QAREN_RUNNER_APP_IDS.includes(appId))
+  const ownRunners = physical
+    ? [
+        ...QAREN_RUNNER_APP_IDS,
+        physical.runnerBundleId,
+        physicalRunnerTestBundleId(physical.runnerBundleId),
+      ]
+    : QAREN_RUNNER_APP_IDS;
+  if (ownRunners.includes(appId))
     throw new HandlerError(
       'CORE_REFUSED',
       "installed-app mode cannot test one of QaReN's own runner apps",
@@ -347,9 +418,7 @@ async function openInstalled({
     const elapsed = () => performance.now() - stageStarted;
     const heartbeat = setInterval(() => {
       const note =
-        name === 'session-open'
-          ? '; a first start on a simulator builds or downloads the runner'
-          : '';
+        name === 'session-open' ? '; a first start on a device builds or downloads the runner' : '';
       log(
         `installed app: ${name} running for ${Math.floor(elapsed() / 1000)} s of ${budgetSeconds} s${note}`,
       );
@@ -371,6 +440,16 @@ async function openInstalled({
       'INSTALLED_APP_PROCESS_UNPROVEN',
       `the app the run launched could not be proven to be the app in front (${stage}: ${reason})`,
     );
+  // A phone's runner reads only the process the CLI proved; any other answer is another owner's app.
+  const otherProcess = (launched: number, observed: unknown) =>
+    physical
+      ? new HandlerError(
+          'RUNNER_OWNERSHIP_MISMATCH',
+          `the runner did not read the app process the run proved on the iPhone (${stage})`,
+        )
+      : typeof observed === 'number'
+        ? processUnproven(`process ${launched} became ${observed}`)
+        : processUnproven('no process id in the read');
   const readProcess = async (): Promise<number> => {
     let pid: number | undefined;
     try {
@@ -393,7 +472,7 @@ async function openInstalled({
             : { action: 'snapshot', leakRecovery: false },
         ),
       );
-      observed = data?.appProcessIdentifier;
+      observed = snapshotCarriesProcess ? data?.appProcessIdentifier : undefined;
     } catch (error) {
       if (isAbort(error)) throw error;
       if (readOnly && error instanceof HandlerError && error.meta?.reason === 'app-not-running')
@@ -401,6 +480,14 @@ async function openInstalled({
       const code =
         error instanceof HandlerError || error instanceof QaDispatchError ? error.code : '';
       const inner = /^[A-Z][A-Z0-9_]*$/.test(code) ? code : 'UNKNOWN';
+      // A phone's runner refuses another process, or an owner-only prompt, under its own code; neither is retried.
+      if (physical && inner === 'RUNNER_OWNERSHIP_MISMATCH')
+        throw otherProcess(launched, undefined);
+      if (physical && inner === 'IOS_OWNER_PROMPT_PRESENT')
+        throw new HandlerError(
+          'IOS_OWNER_PROMPT_PRESENT',
+          `a system prompt only the iPhone's owner may answer is open (${stage})`,
+        );
       throw readOnly
         ? new HandlerError(
             'INSTALLED_APP_READ_FAILED',
@@ -411,20 +498,22 @@ async function openInstalled({
             `the runner could not bind the installed app (${inner})`,
           );
     }
+    if (!snapshotCarriesProcess) observed = await readProcess();
     if (typeof observed !== 'number' || !Number.isSafeInteger(observed) || observed <= 0)
-      throw processUnproven('no process id in the read');
-    if (observed !== launched) throw processUnproven(`process ${launched} became ${observed}`);
+      throw otherProcess(launched, undefined);
+    if (observed !== launched) throw otherProcess(launched, observed);
     return observed;
   };
 
   log(`installed app: start (budget ${budgetSeconds} s)`);
   try {
     await withDeadline(startDeadline, startTimeout, async () => {
-      await runStage('driver-check', async () => {
-        const foreign = await foreignDriver();
-        if (foreign !== undefined) throw new HandlerError('BUSY_FOREIGN_FLOW', foreign);
-      });
-      const launched = await runStage('process-read', readProcess);
+      if (!physical)
+        await runStage('driver-check', async () => {
+          const foreign = await foreignDriver();
+          if (foreign !== undefined) throw new HandlerError('BUSY_FOREIGN_FLOW', foreign);
+        });
+      const launched = physical ? physical.appPid : await runStage('process-read', readProcess);
       await runStage('session-open', () => (opening = open(startDeadline)));
       await runStage('bind', () => proveProcess(launched, false));
       await runStage('proof-read', () => proveProcess(launched, true));
@@ -481,6 +570,9 @@ function act(
           caseNormalizedChars?: unknown;
           tappedLabel?: unknown;
           tappedRect?: unknown;
+          taps?: unknown;
+          appAlertsBeforeDispatch?: unknown;
+          appAlertsAfterDispatch?: unknown;
         }>(result);
         const method = fillMethodOf(meta);
         const settle = logActionSettle(meta, timing);
@@ -517,11 +609,25 @@ function act(
             : undefined;
         const chars = data?.caseNormalizedChars;
         const liveCheck = actionLiveCheck(data);
+        const count = (value: unknown) =>
+          Number.isSafeInteger(value) && (value as number) >= 0 ? (value as number) : undefined;
+        const appAlert = {
+          before: count(data?.appAlertsBeforeDispatch),
+          after: count(data?.appAlertsAfterDispatch),
+        };
         return {
           ...settle,
           ok: true,
           proven: proven || verified,
           ...(liveCheck ? { liveCheck } : {}),
+          ...(data?.taps === 2 ? { taps: 2 as const } : {}),
+          ...(appAlert.before !== undefined
+            ? {
+                appAlert: Object.fromEntries(
+                  Object.entries(appAlert).filter(([, v]) => v !== undefined),
+                ) as AppAlertCounts,
+              }
+            : {}),
           ...(keyboard !== undefined ? { keyboardShown: keyboard } : {}),
           ...(dialog ? { dialog } : {}),
           ...(kept ? { kept } : {}),
@@ -548,6 +654,7 @@ function act(
             ? { method: fillMethodOf((error as HandlerError).meta) }
             : {}),
           ...entryMismatchFrom(error),
+          ...bindingLostFrom(error),
         };
       }
     },
@@ -579,6 +686,7 @@ function act(
           ? { method: fillMethodOf((error as HandlerError).meta) }
           : {}),
         ...entryMismatchFrom(error),
+        ...bindingLostFrom(error),
       };
     },
   );
@@ -694,6 +802,16 @@ function entryMismatchFrom(error: unknown): Pick<ActResult, 'entryMismatch'> {
   return entryMismatch ? { entryMismatch } : {};
 }
 
+function bindingLostFrom(error: unknown): Pick<ActResult, 'bindingLost'> {
+  const lost = error instanceof HandlerError ? error.meta?.bindingLost : undefined;
+  return lost === 'moved' ||
+    lost === 'no-input-at-edge' ||
+    lost === 'bind-lost' ||
+    lost === 'dispatch-context'
+    ? { bindingLost: lost }
+    : {};
+}
+
 function fillMethodOf(meta: Record<string, unknown> | undefined): ActResult['method'] {
   const method = meta?.fillMethod;
   return method === 'already-set' ||
@@ -718,16 +836,19 @@ export async function openSession(
   snapshotHandler = createDeviceSnapshotHandler,
   foreignFlowCheck: (udid: string) => Promise<ForeignCheckResult> = (udid) =>
     foreignFlowGate.check(udid),
-  appProcessId: (
-    bundleId: string,
-    deviceId: string,
-  ) => Promise<number | undefined> = iosAppProcessId,
+  appProcessId: AppProcessRead = platformAppProcessRead(request.platform),
+  androidForeignDriver: (serial: string) => Promise<string | undefined> = (serial) =>
+    androidForeignDriverMessage(serial),
 ): Promise<Session> {
-  const { target, platform, appId } = request;
+  const { target, platform, appId, continued } = request;
   const installed = request.appSource === 'installed';
+  if (request.privateHistory) privacy.inheritHistory();
+  // The wire admits a phone only for an installed iOS app; nothing below runs simctl for it.
+  const physical = installed && platform === 'ios' ? target.iosPhysical : undefined;
   // Run-relative ms on a monotonic clock, anchored once to the CLI's t0.
   const runOffset = Date.now() - request.t0;
   const perfStart = performance.now();
+  sendLedger()?.deadline('origin', perfStart, { runOffset });
   const now = (): number => Math.round(runOffset + performance.now() - perfStart);
   let currentLine: number | undefined;
   const timing = createTimingObserver((event) => {
@@ -753,6 +874,7 @@ export async function openSession(
     platform?: string;
     attachOnly?: boolean;
     openDeadline?: number;
+    iosPhysical?: IosPhysicalTarget;
     sessionName?: string;
     platformPresence?: boolean;
     presenceBudgetMs?: number;
@@ -790,7 +912,7 @@ export async function openSession(
   // The lease coordinates qaren processes only; a foreign Maestro, XCUITest or UIAutomator driver is a probe.
   const foreignDriver = async (): Promise<string | undefined> => {
     if (platform === 'android') {
-      const message = await interruptible(() => androidForeignDriverMessage(target.deviceId));
+      const message = await interruptible(() => androidForeignDriver(target.deviceId));
       if (gate && message === undefined)
         log(`android start: driver check allowed the opening at ${now()} ms`);
       return message;
@@ -809,12 +931,40 @@ export async function openSession(
       appId,
       deviceId: target.deviceId,
       platform,
-      attachOnly: false,
+      // A continued run must not bring the runner's host app to the front: that would background the kept app.
+      attachOnly: continued !== undefined || physical !== undefined,
       openDeadline: deadline,
+      ...(physical ? { iosPhysical: physical } : {}),
       sessionName: `qaren-${request.runId}`,
     });
   };
   const admittedSnapshots = postAdmissionSnapshots(snapshot, appId, { releaseApp: installed });
+  // The CLI proved the process before launch; the session open and admission must have kept it, and the
+  // previous run's helper state must not leak into this walk.
+  const admitContinued = async (pid: number): Promise<void> => {
+    const running = await interruptible(() => appProcessId(appId, target.deviceId));
+    if (running !== pid) {
+      await close();
+      throw new HandlerError(
+        'CONTINUATION_UNPROVEN',
+        `the app process is not the one the earlier run left running (app_process_changed): expected pid ${pid}, found ${running ?? 'none'}`,
+      );
+    }
+    const rebuilt = await cdp
+      .resetHelpersForContinuedRun(Math.max(1, Math.min(5_000, remainingMs())))
+      .catch((error: unknown) => {
+        if (isAbort(error)) throw error;
+        return false;
+      });
+    if (!rebuilt) {
+      await close();
+      throw new HandlerError(
+        'HELPERS_NOT_INJECTED',
+        "QaReN could not rebuild its in-app helpers on the kept app after clearing the earlier run's helper state",
+      );
+    }
+    log(`continued on the kept app process ${pid}; QaReN's in-app helpers were rebuilt`);
+  };
   if (installed) {
     await openInstalled({
       appId,
@@ -822,6 +972,8 @@ export async function openSession(
       walkDeadline,
       foreignDriver,
       appProcessId: () => appProcessId(appId, target.deviceId),
+      snapshotCarriesProcess: platform === 'ios',
+      ...(physical ? { physical } : {}),
       open,
       close,
       snapshots: admittedSnapshots,
@@ -906,20 +1058,28 @@ export async function openSession(
                     );
                     return manifest;
                   },
-                  relaunch: async (deadline) => {
-                    await withDeadline(
-                      deadline,
-                      new Error('Dev-client relaunch deadline exceeded'),
-                      async () => {
-                        bundleRequests?.relaunching();
-                        await relaunchIosDevClient(
-                          appId,
-                          target.deviceId,
-                          devClientLaunchUrl(target),
-                        );
-                      },
-                    );
-                  },
+                  // A relaunch would end the kept app a continued run walks on, so its admission refuses instead.
+                  ...(continued
+                    ? {
+                        refusalNote: () =>
+                          `; the app is the process an earlier run left running (pid ${continued.pid}), and QaReN does not relaunch it: its inspector did not reach Metro on port ${target.metroPort}`,
+                      }
+                    : {
+                        relaunch: async (deadline: number) => {
+                          await withDeadline(
+                            deadline,
+                            new Error('Dev-client relaunch deadline exceeded'),
+                            async () => {
+                              bundleRequests?.relaunching();
+                              await relaunchIosDevClient(
+                                appId,
+                                target.deviceId,
+                                devClientLaunchUrl(target),
+                              );
+                            },
+                          );
+                        },
+                      }),
                   appAlive: async () => {
                     const alive = await isAppRunning('ios', appId, undefined, target.deviceId);
                     if (alive) log('app alive without a target');
@@ -965,6 +1125,20 @@ export async function openSession(
       );
   if (gate) log(`android start: admission returned at ${now()} ms`);
   cancellationSignal();
+  if (continued) await admitContinued(continued.pid);
+  // A plan holding Hide the keyboard admits the feature here, before the walk's first QA read.
+  if (
+    platform === 'android' &&
+    planHasKeyboardHide(readPreparedPlan(request.plan, request.prepared) ?? [])
+  ) {
+    const refused = await stop.track(() =>
+      admitPlannedKeyboardHide(appId, target.deviceId, Math.min(5_000, remainingMs())),
+    );
+    if (refused) {
+      await close();
+      throw new HandlerError(refused.code, refused.message);
+    }
+  }
   log(
     proof
       ? `bundle proven: ${proof.scriptURL} (${proof.appModules} app modules under ${target.worktree}) on device ${JSON.stringify(devicePin ?? target.deviceId)}`
@@ -973,8 +1147,16 @@ export async function openSession(
 
   observeRunnerRelaunches({ now, observe: timing });
   observeDispatchPhases({ now, observe: timing });
-  if (platform === 'ios') observeAppProcess(() => iosAppProcessId(appId, target.deviceId));
+  if (platform === 'ios' && !physical)
+    observeAppProcess(() => iosAppProcessId(appId, target.deviceId));
 
+  // A phone's runner refuses every read once the owner has a prompt open: the walk stops wherever it stands.
+  const ownerPromptStop = (error: unknown): unknown => {
+    if (!physical || !isOwnerPromptReply(error)) return error;
+    const stopped = new OwnerPromptStop();
+    stop.begin(stopped);
+    return stopped;
+  };
   const rawSnapshot = async (
     platformPresence = false,
     presenceBudgetMs?: number,
@@ -1000,6 +1182,7 @@ export async function openSession(
         truncated: data.truncated,
         normalizationDroppedNodes: data.normalizationDroppedNodes,
         appAlertWindowIndex: data.appAlertWindowIndex,
+        focusedWindowId: data.focusedWindowId,
         snapshotVerdict: meta?.snapshotVerdict,
         systemModal: meta?.systemModal,
         snapshotDiagnostics: data.snapshotDiagnostics,
@@ -1008,7 +1191,7 @@ export async function openSession(
     } catch (error) {
       if (error instanceof HandlerError && error.meta?.reason === 'app-not-running')
         throw new AppProcessGoneError();
-      throw error;
+      throw ownerPromptStop(error);
     }
   };
   const observeDevOverlay = async () => nativeDevOverlayObservation(await rawSnapshot());
@@ -1066,80 +1249,141 @@ export async function openSession(
   if (!installed) admittedSnapshots.admit();
   cancellationSignal();
 
+  // A phone is read-only in this slice: whatever the walker asks to send, nothing leaves the host.
+  const send: typeof act = physical ? () => Promise.resolve(physicalReadOnlyAct()) : act;
   const press = createDevicePressHandler(getClient);
   const fill = createDeviceFillHandler(getClient);
   const scroll = createDeviceScrollHandler();
+  const draw = createDeviceDrawHandler();
   const back = createDeviceBackHandler();
   const accept = createDeviceAcceptSystemDialogHandler();
   const dismiss = createDeviceDismissSystemDialogHandler();
-  const login = request.loginMarker
-    ? { marker: request.loginMarker, block: pinnedLogin }
-    : undefined;
+  // A login replay types and taps, so a phone never replays one.
+  const login =
+    request.loginMarker && !physical
+      ? { marker: request.loginMarker, block: pinnedLogin }
+      : undefined;
   if (login && request.loginBlock && !login.block)
     log(`login block ${request.loginBlock} is missing or unreadable; a login wall fails the step`);
 
   const captureReact = createQaReactCapture(cdp);
-  // QaReN's own runner, asked when a step failed before it sent anything.
+  // Only a pre-send failure can start this recovery; a lost read cannot authorize replay.
   const runnerRecovery = createRunnerRecovery({
+    // A rejected read is an unknown process: the host cannot read a phone's processes without simctl.
     appProcess: () =>
-      platform === 'ios'
-        ? appProcessId(appId, target.deviceId)
-        : androidAppProcessId(appId, target.deviceId),
+      physical
+        ? Promise.reject(new Error('no host process read on a physical iPhone'))
+        : platform === 'ios'
+          ? appProcessId(appId, target.deviceId)
+          : androidAppProcessId(appId, target.deviceId),
     runner: (relaunch) =>
       platform === 'ios'
-        ? recoverDownFastRunner(target.deviceId, appId, relaunch)
+        ? recoverDownFastRunner(target.deviceId, appId, relaunch, physical)
         : recoverDownAndroidRunner(target.deviceId, appId, relaunch),
     relaunched: (fromPid, toPid) => admittedSnapshots.runnerRelaunched(fromPid, toPid),
     note: log,
   });
+  const comparisonScreenshot = async (): Promise<Uint8Array | undefined> => {
+    const withheld = () =>
+      stop.stopping ||
+      (request.videoPolicy === 'non-strict'
+        ? currentInputs()?.hasStrictInputs
+        : currentInputs()?.hasInputs);
+    if (withheld()) return undefined;
+    const directory = await mkdtemp(join(request.runDir, '.tap-pixels-'));
+    try {
+      return await stop.track(async () => {
+        const path = join(directory, 'capture.png');
+        const shot = await captureQaScreenshot(
+          platform,
+          path,
+          target.deviceId,
+          appId,
+          request.videoPolicy,
+        );
+        return shot.ok && !withheld() ? await readFile(path) : undefined;
+      });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  };
   const androidImeWorld = new WeakMap<Screen, number>();
+  // Rules reach the app through the debugger, which an installed release build does not offer.
+  const requestFaults = installed
+    ? undefined
+    : new RequestFaultSession((expression, timeoutMs) =>
+        cdp.evaluate(expression, false, timeoutMs, 'requestFault'),
+      );
   const deps: WalkerDeps = {
+    ...(requestFaults ? { requestFaults } : {}),
     platform,
     note: log,
+    // This build reads a phone's screen as text only; no screenshot is requested from it.
+    ...(physical
+      ? { mediaUnavailable: { reason: 'physical-device' as const }, readOnly: true as const }
+      : {}),
     mediaWithheld: diagnostic,
     pressRetry: diagnostic,
     walkDeadlineMs,
     videoPolicy: request.videoPolicy ?? 'undeclared',
     privacy,
     // An empty key refuses every question before any request; undefined would read the environment.
-    judge: createJev({ apiKey: installed ? '' : apiKey, now, timing }),
-    interruptionVeto: !installed && !!apiKey,
+    judge: request.privateHistory
+      ? withheldJudge
+      : createJev({ apiKey: installed ? '' : apiKey, now, timing }),
+    interruptionVeto: !installed && !request.privateHistory && !!apiKey,
+    ...(installed ? { releaseApp: true } : {}),
     presenceUnavailable: platform === 'android',
     timing,
     publicationInterrupted: admittedSnapshots.interrupted,
     continuityEvents: admittedSnapshots.events,
     continuityEventsDropped: admittedSnapshots.dropped,
+    continuityLine: admittedSnapshots.line,
     readLabelProvenance: async (refs, deadline, report) => {
       const budget = Math.min(20_000, Math.floor(deadline - now()));
       if (budget <= 0) return undefined;
       const read = platform === 'ios' ? readIOSLabelProvenance : readAndroidLabelProvenance;
-      return stop.track(() => read(refs, budget, appId, target.deviceId, report));
+      return stop
+        .track(() => read(refs, budget, appId, target.deviceId, report))
+        .catch((error: unknown) => {
+          throw ownerPromptStop(error);
+        });
     },
     captureScreen: (options) =>
       stop.track(() =>
         boundedCapture(options?.budgetMs, async () => {
           const generation = cdp.helperWorldGeneration;
-          const screen = await captureScreen({
-            appId,
-            requirePrivateInputs: true,
-            releaseApp: installed,
-            observation: options?.observation,
-            platformPresence: options?.platformPresence,
-            budgetMs: options?.budgetMs,
-            now,
-            timing: options?.timing,
-            ...(options?.pressGuardRead ? { pressGuardRead: true } : { warn: log }),
-            native: (presenceBudgetMs) =>
-              rawSnapshot(
-                options?.platformPresence,
-                presenceBudgetMs,
-                options?.timing ? { now, observe: options.timing } : undefined,
-              ),
-            react: installed
-              ? async () => ({})
-              : () =>
-                  captureReact(options?.platformPresence === true || options?.typography === true),
-          });
+          const read = () =>
+            captureScreen({
+              appId,
+              requirePrivateInputs: true,
+              releaseApp: installed,
+              observation: options?.observation,
+              platformPresence: options?.platformPresence,
+              budgetMs: options?.budgetMs,
+              now,
+              timing: options?.timing,
+              ...(options?.pressGuardRead
+                ? { pressGuardRead: true }
+                : options?.hideGuardRead
+                  ? { hideGuardRead: true }
+                  : { warn: log }),
+              native: (presenceBudgetMs) =>
+                rawSnapshot(
+                  options?.platformPresence,
+                  presenceBudgetMs,
+                  options?.timing ? { now, observe: options.timing } : undefined,
+                ),
+              react: installed
+                ? async () => ({})
+                : () =>
+                    captureReact(
+                      options?.platformPresence === true || options?.typography === true,
+                    ),
+            });
+          const screen = await (options?.hideGuardRead && platform === 'android'
+            ? withSingleNativeRead(read)
+            : read());
           if (
             platform === 'android' &&
             screen.captureCoverage?.react === 'complete' &&
@@ -1161,12 +1405,12 @@ export async function openSession(
         }
       : {}),
     press: (ref, qaContext, options) =>
-      act(() => press({ ref, qaContext, ...options, qaTiming: { now, observe: timing } }), false, {
+      send(() => press({ ref, qaContext, ...options, qaTiming: { now, observe: timing } }), false, {
         now,
         observe: timing,
       }),
     fill: (ref, text, qaContext, privateValue, onPrivateInput, alwaysRetype, options) =>
-      act(
+      send(
         () =>
           fill({
             ref,
@@ -1186,18 +1430,19 @@ export async function openSession(
         },
       ),
     scroll: (direction, qaContext, clearance, within, endAtRest) =>
-      act(
+      send(
         () => scroll({ ...scrollArgs(direction, clearance, within, endAtRest), qaContext }),
         false,
       ),
-    back: (qaContext) => act(() => back({ qaContext }), false),
+    back: (qaContext) => send(() => back({ qaContext }), false),
+    draw: (segment, qaContext) => send(() => draw({ ...segment, qaContext }), false),
     ...(platform === 'android'
       ? {
           frontAfterBack: () => stop.track(() => readAndroidFrontAfterBack(target.deviceId, appId)),
         }
       : {}),
     dialog: (action, qaContext) =>
-      act(
+      send(
         () =>
           action === 'accept'
             ? accept({ platform, qaContext, note: log })
@@ -1205,32 +1450,9 @@ export async function openSession(
         false,
       ),
     recoverRunner: () => stop.track(() => runnerRecovery.recover()),
-    async comparisonScreenshot() {
-      const withheld = () =>
-        stop.stopping ||
-        (request.videoPolicy === 'non-strict'
-          ? currentInputs()?.hasStrictInputs
-          : currentInputs()?.hasInputs);
-      if (withheld()) return undefined;
-      const directory = await mkdtemp(join(request.runDir, '.tap-pixels-'));
-      try {
-        return await stop.track(async () => {
-          const path = join(directory, 'capture.png');
-          const shot = await captureQaScreenshot(
-            platform,
-            path,
-            target.deviceId,
-            appId,
-            request.videoPolicy,
-          );
-          return shot.ok && !withheld() ? await readFile(path) : undefined;
-        });
-      } finally {
-        await rm(directory, { recursive: true, force: true });
-      }
-    },
+    comparisonScreenshot: physical ? undefined : comparisonScreenshot,
     async screenshot(name) {
-      if (stop.stopping) return undefined;
+      if (stop.stopping || physical) return undefined;
       const path = join(request.runDir, name);
       const shot = await stop.track(() =>
         captureQaScreenshot(platform, path, target.deviceId, appId, request.videoPolicy),
@@ -1277,6 +1499,18 @@ export async function openSession(
       currentLine = start.line;
       emitStart(start);
     },
+    ...(platform === 'android' && !installed
+      ? {
+          keyboardHide: androidKeyboardHideAdapter({
+            appId,
+            deviceId: target.deviceId,
+            helperWorld: cdp,
+            runtimeWorld: (screen) => androidImeWorld.get(screen),
+            appProcess: androidAppProcessId,
+            track: (operation) => stop.track(operation),
+          }),
+        }
+      : {}),
     ...(platform === 'android' && !installed && resolveKeyboardGuard(process.env)
       ? {
           dismissAndroidKeyboard: (context: QaDispatchContext, screen: Screen) =>
@@ -1291,7 +1525,8 @@ export async function openSession(
     ...(platform === 'ios' && installed
       ? {
           appProcess: {},
-          ...(resolveKeyboardGuard(process.env)
+          // Closing a keyboard is input too; a phone's walk has none to close.
+          ...(resolveKeyboardGuard(process.env) && !physical
             ? {
                 dismissKeyboard: (qaContext: QaDispatchContext) =>
                   stop.track(() => dismissKeyboardForQa(getClient, qaContext)),
@@ -1301,7 +1536,8 @@ export async function openSession(
       : {}),
     ...(platform === 'ios' && !installed
       ? {
-          appProcess: {},
+          // A continued walk must stay on the kept process from its first screen.
+          appProcess: continued ? { expected: continued.pid } : {},
           reactFocused: (testID: string) => reactFocused(cdpClientOrNull(getClient), testID),
           fillAlreadySet: (testID, text, privateValue, onPrivateInput) =>
             inputAlreadyHolds(
@@ -1376,6 +1612,7 @@ export async function openSession(
     deps,
     close,
     admittedAtMs,
+    ...(requestFaults ? { requestFaults } : {}),
   };
 }
 
@@ -1423,8 +1660,8 @@ async function main(): Promise<void> {
   privateRun = parsed.inputs.hasInputs;
   guardCoreLog(parsed.inputs);
   parsed.inputs.onRefusal((reason) => stop.begin(reason));
-  return withInputs(parsed.inputs, () =>
-    mainRequest(parsed.request, parsed.privacy, cliParent, apiKey),
+  return withFixture(parsed.request, () =>
+    withInputs(parsed.inputs, () => mainRequest(parsed.request, parsed.privacy, cliParent, apiKey)),
   );
 }
 
@@ -1436,6 +1673,11 @@ export async function mainRequest(
   open: typeof openSession = openSession,
   readFailureFront = readAndroidFailureFront,
 ): Promise<void> {
+  if (request.platform === 'android')
+    configurePlayProtectRun({
+      autoDecline: request.playProtectAutoDecline ?? true,
+      phase: 'install',
+    });
   let pinnedLogin = readLoginBlock(request);
   if (request.loginSnapshot) {
     const actual = ownedLogin(
@@ -1458,16 +1700,39 @@ export async function mainRequest(
   // clock start and receipt of a progress row, respectively.
   const walkDeadline =
     performance.now() + request.walkBudgetMs - Math.max(0, Date.now() - request.t0);
+  const history = sendLedger();
+  history?.deadline('walk', walkDeadline, {
+    walkMs: request.walkBudgetMs,
+    stepMs: request.stepBudgetMs ?? null,
+  });
   let lastProgressAt: number | undefined;
   const emitRow = (row: LedgerRow): void => {
-    if (row.line > 0) lastProgressAt = performance.now();
+    if (row.line > 0) {
+      lastProgressAt = performance.now();
+      history?.deadline('row', lastProgressAt, { line: row.line });
+    }
     rows.push(row);
     writer.row(row);
   };
   // The one exit owner; once stopping, no verdict other than the cancellation is reported.
   let written: 0 | 1 | 4 | undefined;
   let pressReadback: PressEvidence | undefined;
+  let requestFaults: RequestFaultSession | undefined;
+  // Ends shaping while the debugger connection still stands: before close() and before the result line.
+  const settleRequestFaults = (): Promise<RequestFaultSummary | undefined> =>
+    withCancellation(undefined, () => requestFaults?.settle() ?? Promise.resolve(undefined)).catch(
+      () => undefined,
+    );
   const finish = async (payload: ResultPayload, close?: () => Promise<void>): Promise<never> => {
+    const faults = await settleRequestFaults();
+    if (faults) payload = { ...payload, requestFaults: faults };
+    // A stop found after the walker's last check, at the final read included, still leaves the verdict
+    // unknown. The log names which read found it first.
+    if (requestFaults?.stoppedBy)
+      log(
+        `request faults: ${requestFaults.stoppedBy === 'end' ? 'the final read' : 'a read during the walk'} found ${requestFaults.stopped instanceof RequestFaultLapsed ? 'that the rules had lapsed in the app' : requestFaults.stopped instanceof RequestFaultFetchUnknown ? (requestFaults.stopped.cause === 'options' ? "a request whose URL, method or signal React Native's fetch got as a field that is not plain data" : 'a request through a fetch it cannot identify') : "a next rule's count unknown"}`,
+      );
+    payload = refuseOnRequestFaultStop(payload, requestFaults?.stopped, request.lease);
     if (currentInputs()?.hasInputs && close) {
       try {
         await close();
@@ -1479,29 +1744,40 @@ export async function mainRequest(
           videoPublication: 'unknown',
           lease: request.lease,
           jev: payload.jev,
+          ...(faults ? { requestFaults: faults } : {}),
         };
       }
       close = undefined;
     }
+    const serial = request.target?.deviceId;
+    const playProtect =
+      request.platform === 'android' && serial !== undefined
+        ? summarizePlayProtect(serial)
+        : undefined;
+    // A refusal that stopped the walk from inside names the run's end instead of a cancellation.
+    const reason: unknown = stop.signal.reason;
+    const stopRefusal =
+      reason instanceof InputPrivacyRefusal || reason instanceof OwnerPromptStop
+        ? reason
+        : undefined;
     const code = (written = writer.result(
       stop.stopping
         ? {
             verdict: 'REFUSED',
-            code:
-              stop.signal.reason instanceof InputPrivacyRefusal ? 'CORE_REFUSED' : 'RUN_CANCELLED',
-            message:
-              stop.signal.reason instanceof InputPrivacyRefusal
-                ? stop.signal.reason.message
-                : 'the run was cancelled',
+            code: stopRefusal?.code ?? 'RUN_CANCELLED',
+            message: stopRefusal?.message ?? 'the run was cancelled',
             lease: request.lease,
             videoPublication: 'unknown',
             ...(pressReadback && !(stop.signal.reason instanceof InputPrivacyRefusal)
               ? { pressEvidence: pressReadback }
               : {}),
             jev: payload.jev,
+            ...(playProtect ? { playProtect } : {}),
+            ...(faults ? { requestFaults: faults } : {}),
           }
-        : payload,
+        : { ...payload, ...(playProtect ? { playProtect } : {}) },
     ));
+    history?.mark('result', { code });
     if (close) await close();
     return exitAfterDrain(code);
   };
@@ -1533,6 +1809,7 @@ export async function mainRequest(
     setTimeout(() => {
       void stop
         .drained(1000)
+        .then(() => settleRequestFaults())
         .then(() => release?.())
         .finally(() => process.exit(written ?? 1));
     }, 8000);
@@ -1558,6 +1835,15 @@ export async function mainRequest(
     () => process.ppid,
     () => halt('the qaren CLI exited'),
   );
+  if (planHasKeyboardEnter(blocks)) {
+    const { code, message } = keyboardEnterRefusal(request.platform);
+    return refuse(code, message);
+  }
+  // Refused before the session opens, so the phone's runner is never started for a plan that acts.
+  const physicalRefusal = request.target?.iosPhysical ? physicalPlanRefusal(blocks) : undefined;
+  if (physicalRefusal) return refuse(physicalRefusal.code, physicalRefusal.message);
+  const faultRefusal = requestFaultRefusal(blocks, request.platform, request.appSource);
+  if (faultRefusal) return refuse(faultRefusal.code, faultRefusal.message);
   let opened: Session;
   let inFlight: number | undefined;
   const failureFront = async (itemRemainingMs = Infinity) => {
@@ -1576,6 +1862,18 @@ export async function mainRequest(
         if (isAbort(error) && !stop.stopping) throw error;
         return undefined;
       });
+  };
+  const recoverFront: NonNullable<WalkerDeps['recoverFront']> = async (recovery) => {
+    if (stop.stopping) return { kind: 'not-applicable' };
+    const stepDeadline =
+      lastProgressAt === undefined ? Infinity : lastProgressAt + (request.stepBudgetMs ?? 0);
+    const budgetMs = Math.max(
+      0,
+      Math.min(recovery.budgetMs, Math.min(walkDeadline, stepDeadline) - performance.now() - 1_000),
+    );
+    return stop.track(() =>
+      recoverAndroidFront(request.target.deviceId, request.appId, { ...recovery, budgetMs }),
+    );
   };
   try {
     opened = await stop.track(() =>
@@ -1599,9 +1897,17 @@ export async function mainRequest(
     const { code, message } = describeError(error);
     if (error instanceof HandlerError && error.meta?.androidUiReadRefused === true) {
       const front = await failureFront();
-      if (front) return refuse(front.refusal.code, front.refusal.message, release);
+      const hold = error.meta.androidFrontHold;
+      if (front)
+        return refuse(
+          front.refusal.code,
+          typeof hold === 'string'
+            ? `${front.refusal.message}; hold: ${hold}`
+            : front.refusal.message,
+          release,
+        );
     }
-    return refuse(code, message, undefined, error instanceof HandlerError ? error.meta : undefined);
+    return refuse(code, message, release, error instanceof HandlerError ? error.meta : undefined);
   }
   if (stop.stopping)
     return refuse('RUN_CANCELLED', 'the run was cancelled before the walk started', () =>
@@ -1635,10 +1941,15 @@ export async function mainRequest(
         : refuse('LANE_NOT_WARM', refusal, () => opened.close());
     }
   }
-  if (request.platform === 'android') opened.deps.failureFront = failureFront;
+  requestFaults = opened.requestFaults;
+  if (request.platform === 'android') {
+    opened.deps.failureFront = failureFront;
+    opened.deps.recoverFront = recoverFront;
+  }
   opened.deps.pressReadback = (evidence) => {
     pressReadback = evidence;
   };
+  if (request.platform === 'android') setPlayProtectPhase('mid_walk');
   writer.admitted();
   try {
     const ledger = await stop.track(() =>

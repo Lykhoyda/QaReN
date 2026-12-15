@@ -13,6 +13,9 @@ pub const PAIRED_ARG: &str = "--stderr-fd3";
 const KEY_CONTROL_ARG: &str = "--redaction-key-control";
 const BUNDLE_REQUESTS_ARG: &str = "--bundle-requests";
 pub const LINE_COUNT_ARG: &str = "--line-count";
+const RECORDING_STARTED_ARG: &str = "--recording-started";
+// What `xcrun simctl io <udid> recordVideo` prints once frames are being captured.
+pub const RECORDING_STARTED: &str = "Recording started";
 const LINE_COUNT_INTERVAL: Duration = Duration::from_secs(1);
 // A command whose DEBUG names this namespace gets its bundle requests counted.
 pub const METRO_REQUEST_LOG: &str = "Metro:Server";
@@ -34,7 +37,7 @@ impl LogDrain {
         line_count: Option<&Path>,
     ) -> io::Result<(Self, UnixStream)> {
         let (drain, output, _) = Self::start(
-            executable, path, false, withhold, false, core_log, line_count,
+            executable, path, false, withhold, false, core_log, line_count, None,
         )?;
         Ok((drain, output))
     }
@@ -46,6 +49,7 @@ impl LogDrain {
         withhold: bool,
         count_bundle_requests: bool,
         line_count: Option<&Path>,
+        recording_started: Option<&Path>,
     ) -> io::Result<(Self, UnixStream, UnixStream)> {
         let (drain, output, error) = Self::start(
             executable,
@@ -55,6 +59,7 @@ impl LogDrain {
             count_bundle_requests,
             false,
             line_count,
+            recording_started,
         )?;
         Ok((
             drain,
@@ -71,6 +76,7 @@ impl LogDrain {
         count_bundle_requests: bool,
         core_log: bool,
         line_count: Option<&Path>,
+        recording_started: Option<&Path>,
     ) -> io::Result<(Self, UnixStream, Option<UnixStream>)> {
         let mut options = std::fs::OpenOptions::new();
         options.create(true).append(true);
@@ -151,6 +157,9 @@ impl LogDrain {
         }
         if let Some(count) = line_count {
             command.arg(LINE_COUNT_ARG).arg(count);
+        }
+        if let Some(marker) = recording_started {
+            command.arg(RECORDING_STARTED_ARG).arg(marker);
         }
         crate::redact::scrub_secret_env(&mut command, "", &[]);
         let child = command.spawn()?;
@@ -363,6 +372,8 @@ struct Sink {
     withheld: bool,
     bundles: Option<BundleRequests>,
     lines: Option<LineCount>,
+    // A value-free fact kept through withholding: the marker is created once, holding no output.
+    recording_started: Option<PathBuf>,
 }
 
 impl Sink {
@@ -390,7 +401,20 @@ impl Sink {
         self.file.write_all(b"\n")
     }
 
+    fn observe_recording_started(&mut self, bytes: &[u8]) {
+        let Some(marker) = &self.recording_started else {
+            return;
+        };
+        if !String::from_utf8_lossy(bytes).contains(RECORDING_STARTED) {
+            return;
+        }
+        // A failed write leaves no marker, which reads as not started rather than as a false start.
+        let _ = BundleRequests::write(marker, "1\n".to_string());
+        self.recording_started = None;
+    }
+
     fn line(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.observe_recording_started(bytes);
         if let Some(bundles) = &mut self.bundles {
             // A count that may lag reads as no request, so a failed write retires the signal instead.
             if bundles.observe(bytes).is_err() {
@@ -417,7 +441,11 @@ impl Lines {
     // Checked per byte, so a mention still waiting for its newline withholds before any checkpoint.
     fn write(&mut self, bytes: &[u8], sink: &mut Sink) -> io::Result<()> {
         for &byte in bytes {
-            if sink.withheld && sink.bundles.is_none() && sink.lines.is_none() {
+            if sink.withheld
+                && sink.bundles.is_none()
+                && sink.lines.is_none()
+                && sink.recording_started.is_none()
+            {
                 return Ok(());
             }
             self.pending.push(byte);
@@ -522,12 +550,18 @@ fn drain(paired: bool, mut control: UnixStream, key: Option<String>) -> io::Resu
             count: 0,
             written: None,
         });
+    let recording_started = args
+        .iter()
+        .position(|arg| arg == RECORDING_STARTED_ARG)
+        .and_then(|at| args.get(at + 1))
+        .map(PathBuf::from);
     let mut log = Sink {
         start: file.metadata()?.len(),
         file,
         withheld: false,
         bundles,
         lines,
+        recording_started,
     };
     if std::env::args().any(|arg| arg == WITHHOLD_ARG) {
         log.withheld = true;

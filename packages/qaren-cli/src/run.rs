@@ -11,8 +11,12 @@ use crate::config::CheckConfig;
 use crate::core::{self, Budgets, CoreRequest, CoreTarget, Verdict};
 use crate::events::{self, StageState};
 use crate::exec::{CmdSpec, Runner};
-use crate::failure::{Failure, FailureCode, RecoveryReason, Repeat};
+use crate::failure::{
+    Failure, FailureCode, RecoveryReason, Repeat, DOUBLE_TAP_ANDROID_NEXT,
+    DOUBLE_TAP_ANDROID_REFUSAL,
+};
 use crate::github::{self, PrInfo};
+use crate::ios_target::IosTarget;
 use crate::lease;
 use crate::publish::PrRunRecord;
 use crate::receipt::{Receipt, ReceiptResult};
@@ -23,8 +27,8 @@ use crate::redact::OutputText;
 use crate::report::{self, ReportInput};
 use crate::runrecord::{
     capture_pid_identity, BorrowedAndroid, BorrowedDeviceResource, BorrowedEmulatorResource,
-    FinalVerification, IosSimResource, Phase, PrWorktreeResource, Resources, RunRecord,
-    TerminalResult, RUN_SCHEMA,
+    FinalVerification, IosSimResource, Phase, PlayProtectSummary, PrWorktreeResource, Resources,
+    RunRecord, TerminalResult, RUN_SCHEMA,
 };
 use crate::scenario::{
     is_emulator_serial, is_usb_serial, is_wireless_serial, AndroidDeviceSpec, AndroidEmulatorSpec,
@@ -35,6 +39,8 @@ use crate::worktree;
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+
+mod iphone;
 
 pub const DEFAULT_WALK_SECONDS: u64 = 1200;
 // Seven 150s judgment schedules during scroll-until, plus 150s for screen work.
@@ -70,6 +76,10 @@ pub struct RunRequest {
     pub hold: Option<bool>,
     // qaren check --record: record this walk under the same rules as qaren pr.
     pub record: bool,
+    // qaren check --continue-from <run-id>: walk on the app process that run left running.
+    pub continuation: Option<crate::continuation::Request>,
+    // --team: the Apple development team that signs QaReN's runner on a physical iPhone.
+    pub team: Option<String>,
 }
 
 const HOLD_REASON: &str = "retained for inspection";
@@ -156,12 +166,12 @@ struct PrState {
     app_rel: String,
 }
 
-struct Device {
-    id: String,
+pub(crate) struct Device {
+    pub(crate) id: String,
     // The AVD name of an emulator, the sanitized model of a phone, the simulator name on iOS.
-    name: String,
-    ios: Option<(String, String)>,
-    android: Option<BorrowedAndroid>,
+    pub(crate) name: String,
+    ios: Option<IosTarget>,
+    pub(crate) android: Option<BorrowedAndroid>,
     needs_boot: bool,
     // Wall-clock time the inventory showed the simulator Booted.
     booted_at_ms: Option<u64>,
@@ -250,6 +260,7 @@ fn run_scoped(runner: &mut dyn Runner, req: &RunRequest) -> Receipt {
     let host_start = crate::host_capacity::sample(runner, os);
     let helpers = crate::device_helpers::stop_orphans(runner, os, true);
     let mut preflight_jev = None;
+    let mut preflight_play_protect = None;
     // A PR worktree created before the run record owns it; removed here if the run never got that far.
     let mut unowned_worktree = None;
     // The port of an adb server this run started; every receipt says so, refusals included.
@@ -259,6 +270,7 @@ fn run_scoped(runner: &mut dyn Runner, req: &RunRequest) -> Receipt {
         req,
         started_ms,
         &mut preflight_jev,
+        &mut preflight_play_protect,
         &mut unowned_worktree,
         &mut adb_server_started,
     ) {
@@ -282,6 +294,7 @@ fn run_scoped(runner: &mut dyn Runner, req: &RunRequest) -> Receipt {
             );
             receipt.next_action = failure.next_action.to_string();
             receipt.failure = Some(failure);
+            receipt.play_protect = preflight_play_protect;
             receipt.commands_executed = runner.commands_executed();
             receipt
         }
@@ -336,12 +349,6 @@ fn installed_app_unsupported(detail: &str, next: &str) -> Failure {
 
 // Returned before a run record exists, so each next step reaches the receipt as written.
 fn refuse_installed_app_pairs(req: &RunRequest) -> Result<(), Failure> {
-    if req.platform != Platform::Ios {
-        return Err(installed_app_unsupported(
-            "installed-app mode supports the iOS simulator only in this version",
-            "run without --installed-app, or use --platform ios with a simulator",
-        ));
-    }
     if req.fresh_install {
         return Err(installed_app_unsupported(
             "--fresh-install uninstalls the app, and installed-app mode never removes the app it tests",
@@ -369,10 +376,19 @@ fn run_inner(
     req: &RunRequest,
     started_ms: u64,
     preflight_jev: &mut Option<core::JevRollup>,
+    preflight_play_protect: &mut Option<PlayProtectSummary>,
     unowned_worktree: &mut Option<(PathBuf, PathBuf)>,
     adb_server_started: &mut Option<u16>,
 ) -> Result<Receipt, Failure> {
     events::stage("preflight", StageState::Running, None, None);
+    let physical_udid = req
+        .device
+        .as_deref()
+        .filter(|_| req.platform == Platform::Ios)
+        .and_then(crate::ios_target::canonical_physical_udid);
+    if physical_udid.is_some() {
+        iphone::refuse_pairs(req)?;
+    }
     validate_boot_device(
         req.platform,
         req.device.as_deref(),
@@ -384,6 +400,19 @@ fn run_inner(
         refuse_installed_app_pairs(req)?;
     }
     let (mut config, config_raw) = CheckConfig::load(&req.config_path)?;
+    if config.app_id != "com.rndevagent.testapp"
+        && runner.env_var_os(crate::redact::RECOVERY_FIXTURE).is_some()
+    {
+        return Err(Failure::new(
+            "preflight",
+            FailureCode::FixtureEnvOutsideTestApp,
+            "The recovery fixture is restricted to the Test App. No device was selected.",
+            "unset QAREN_RECOVERY_FIXTURE and run the check again",
+        ));
+    }
+    let play_protect_auto_decline =
+        (req.platform == Platform::Android).then(|| config.play_protect_auto_decline());
+    *preflight_play_protect = play_protect_auto_decline.map(PlayProtectSummary::not_reached);
     let mut video_policy_source =
         match req
             .config_path
@@ -417,8 +446,12 @@ fn run_inner(
             login_block_dropped = true;
         }
     }
+    let physical_team = match physical_udid {
+        Some(_) => Some(iphone::resolve_team(req.team.as_deref(), &config)?),
+        None => None,
+    };
     config.validate_for_platform(req.platform)?;
-    if req.platform == Platform::Ios {
+    if req.platform == Platform::Ios && physical_udid.is_none() {
         if let Some(workspace) = config.ios.as_ref().and_then(|ios| ios.build.as_ref()) {
             ios::validate_workspace(&req.project_root, workspace)?;
         }
@@ -501,8 +534,69 @@ fn run_inner(
         }
     }
     let input_owner = crate::redact::capture_input_scope().expect("run input scope");
-    let resolved_inputs = input_owner.admit(&names)?;
-    resolved_inputs.declare_test_pii(&non_secret_names(&inventory, &names)?);
+    let mut resolved_inputs = input_owner.admit(&names)?;
+    let test_pii = non_secret_names(&inventory, &names)?;
+    // Before any device work: the source run must be readable, and every input it typed must be known here so its
+    // values stay masked on the screens this walk inherits. A relaunch never waives the inputs.
+    let continued_from = match &req.continuation {
+        None => None,
+        Some(request) => Some(
+            match crate::continuation::source_process(&req.runs_root, &request.from_run) {
+                Ok(source) => {
+                    let missing = crate::continuation::missing_inputs(&source.inputs, |name| {
+                        input_owner.exported(name)
+                    });
+                    if !missing.is_empty() {
+                        return Err(crate::continuation::inputs_missing_failure(
+                            &request.from_run,
+                            &missing,
+                        ));
+                    }
+                    if !source.inputs.names.is_empty() {
+                        let key = crate::continuation::verifier_key(&req.runs_root);
+                        let changed = crate::continuation::changed_inputs(
+                            &source.inputs,
+                            key.as_ref(),
+                            |name| input_owner.value_of(name),
+                        );
+                        if !changed.is_empty() {
+                            return Err(crate::continuation::inputs_changed_failure(
+                                &request.from_run,
+                                &changed,
+                            ));
+                        }
+                    }
+                    resolved_inputs.inherit(&source.inputs.names, source.inputs.strict)?;
+                    Ok(source)
+                }
+                Err(unproven) if request.relaunch_if_unproven => Err(unproven.reason),
+                Err(unproven) => return Err(unproven.failure),
+            },
+        ),
+    };
+    resolved_inputs.declare_test_pii(&test_pii);
+    // Like its inputs, the source run's private text reaches this run however it opens the app. A relaunch from a
+    // source with no readable app record cannot know what that run typed or saw, and the relaunched app keeps its
+    // data, so it counts as private history.
+    let inherited_history = match &continued_from {
+        Some(Ok(source)) => source.private_history,
+        Some(Err(_)) => true,
+        None => false,
+    };
+    // A run continued from this one inherits every name this run masked, its own and the ones it inherited.
+    let input_record = crate::continuation::InputRecord {
+        strict: names.iter().any(|name| !test_pii.contains(name))
+            || resolved_inputs.inherited_strict(),
+        names: resolved_inputs
+            .names()
+            .iter()
+            .chain(resolved_inputs.inherited())
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect(),
+        verifiers: Default::default(),
+    };
     // Installed-app mode set the policy to strict above, so it prints no notice.
     if let Some(notice) = video_policy_notice(config.video, &req.config_path) {
         eprintln!("{notice}");
@@ -520,6 +614,7 @@ fn run_inner(
         &resolved_inputs,
         preflight_jev,
         req.installed_app,
+        physical_udid.is_some(),
     )?;
     // The parser read the file by path; the walk must use the bytes that passed.
     if read_plan(&req.plan_file)? != plan {
@@ -548,16 +643,62 @@ fn run_inner(
     {
         return Err(input_refused());
     }
-    let mut device = resolve_device(
-        runner,
-        req.platform,
-        req.device.as_deref(),
-        req.boot_device || req.restart_device,
-        req.shutdown_device_on_exit,
-        req.android_home.as_deref(),
-        config.deadlines.device_boot_seconds,
-        adb_server_started,
-    )?;
+    // A continued check runs on the source run's simulator unless --device names another, which decides as other_device.
+    let source_device = continued_from
+        .as_ref()
+        .and_then(|source| source.as_ref().ok())
+        .map(|source| source.device.as_str());
+    let physical = match (&physical_udid, physical_team) {
+        (Some(udid), Some((team, products))) => Some(iphone::admit(
+            runner,
+            udid,
+            team,
+            products,
+            &config.app_id,
+        )?),
+        _ => None,
+    };
+    let mut device = match &physical {
+        // The model names the phone in output; its name is the owner's own text and is never read.
+        Some(admitted) => Device {
+            id: admitted.iphone.hardware_udid.clone(),
+            name: admitted.iphone.product_type.clone(),
+            ios: Some(IosTarget::Physical(admitted.iphone.clone())),
+            android: None,
+            needs_boot: false,
+            booted_at_ms: None,
+            lock_note: None,
+        },
+        None => resolve_device(
+            runner,
+            req.platform,
+            req.device.as_deref().or(source_device),
+            req.boot_device || req.restart_device,
+            req.shutdown_device_on_exit,
+            req.android_home.as_deref(),
+            config.deadlines.device_boot_seconds,
+            adb_server_started,
+        )?,
+    };
+    if let Some(android) = device.android.as_ref().filter(|_| req.installed_app) {
+        // Proven on emulators only; a phone adds a USB claim and its own install protection to the start.
+        if android.physical {
+            return Err(installed_app_unsupported(
+                "installed-app mode on Android supports emulators only in this version",
+                "install the release APK on an Android emulator and pass its serial with --device; or drop --installed-app",
+            ));
+        }
+        // The APK is read in place with the device's own unzip, which Android ships from 9 (API 28).
+        if android.api_level < 28 {
+            return Err(installed_app_unsupported(
+                &format!(
+                    "installed-app mode on Android needs Android 9 (API 28) or later; {} runs API {}",
+                    android.serial, android.api_level
+                ),
+                "install the release APK on an emulator running Android 9 or later and pass its serial with --device; or drop --installed-app",
+            ));
+        }
+    }
     let android_env = device.android.as_ref().map(|borrowed| core::AndroidEnv {
         serial: borrowed.serial.clone(),
         server_port: borrowed.server_port,
@@ -623,6 +764,21 @@ fn run_inner(
     let scenario = build_scenario(&config, req.platform, &device, &repo_root, &project_rel);
     scenario.validate()?;
     let cand = candidate::resolve(runner, &scenario, &project_root)?;
+    let continuation = match (continued_from, &req.continuation) {
+        (Some(source), Some(request)) => Some(crate::continuation::Pending {
+            from_run: request.from_run.clone(),
+            relaunch_if_unproven: request.relaunch_if_unproven,
+            source,
+            here: crate::continuation::Here {
+                device: device.id.clone(),
+                app_id: config.app_id.clone(),
+                metro_port: config.metro_port,
+                app_root: app_root_for(&req.config_path, &project_root)?,
+                source: crate::continuation::SourceFingerprint::of(&cand),
+            },
+        }),
+        _ => None,
+    };
     if let Some(pr) = &pr_state {
         if cand.git_sha != pr.info.head_ref_oid || cand.git_dirty {
             return Err(pr_failure(format!(
@@ -632,7 +788,7 @@ fn run_inner(
         }
     }
     let probe = if req.installed_app {
-        prepare::check_installed_prereqs(runner)?;
+        prepare::check_installed_prereqs(runner, req.platform, req.android_home.as_deref())?;
         ensure_running(runner, "prereqs")?;
         None
     } else {
@@ -711,6 +867,11 @@ fn run_inner(
         identity.clone(),
     ) {
         Ok(lease) => lease,
+        Err(busy) if busy.failure.code == FailureCode::DeviceBusy && physical.is_some() => {
+            return Err(iphone::lease_busy(
+                busy.holder.as_ref().map(|holder| holder.run_id.as_str()),
+            ));
+        }
         Err(busy) if busy.failure.code == FailureCode::DeviceBusy => {
             if req.installed_app {
                 if let Some(holder) =
@@ -754,10 +915,11 @@ fn run_inner(
     let mut resources = Resources::default();
     resources.lease = Some(lease.clone());
     resources.device_borrowed = true;
-    resources.ios_simulator = device
-        .ios
-        .as_ref()
-        .map(|(device_type, runtime)| IosSimResource {
+    resources.ios_simulator = match &device.ios {
+        Some(IosTarget::Simulator {
+            device_type,
+            runtime,
+        }) => Some(IosSimResource {
             udid: device.id.clone(),
             name: device.name.clone(),
             device_type: device_type.clone(),
@@ -765,7 +927,10 @@ fn run_inner(
             boot_authorized: req.boot_device || req.restart_device,
             owned_by_run: false,
             booted_proven_at: device.booted_at_ms.map(timefmt::iso8601_utc),
-        });
+        }),
+        _ => None,
+    };
+    resources.ios_physical = physical.as_ref().map(iphone::Admitted::resource);
     if let Some(borrowed) = &device.android {
         let home = req
             .android_home
@@ -828,6 +993,9 @@ fn run_inner(
         build_lock_waits: Vec::new(),
         runtime_version: None,
         metro_bind: None,
+        play_protect: preflight_play_protect.clone(),
+        app_process: None,
+        continuation: None,
     };
     if let Err(f) = record.save(&req.runs_root) {
         return Err(lease::release_or_annotate(&lease, f));
@@ -874,7 +1042,10 @@ fn run_inner(
         build_deadline_ms: None,
         build_limit: None,
         host_wait_ms: 0,
+        continuation,
     };
+    // resolved_inputs borrows the scope, so the move closure takes a reference, never the scope itself.
+    let input_values: &crate::redact::InputValues = &input_owner;
     // Returning a receipt prevents ? from escaping this resource-owning scope.
     let held = move |mut ctx: Ctx<'_>| -> Receipt {
         let finish_failed = |ctx: Ctx, failure: Failure| {
@@ -901,10 +1072,12 @@ fn run_inner(
                 .push(("recovered_run".to_string(), earlier.clone()));
         }
         if let Some(run_id) = &lease.released_orphan {
-            ctx.notes.push((
-                "device_lease".to_string(),
-                lease::orphan_note(&lease.lock_dir, run_id),
-            ));
+            let note = if physical.is_some() {
+                format!("released this iPhone's device lease left by run {run_id}: its process and work group are gone and it has no run record")
+            } else {
+                lease::orphan_note(&lease.lock_dir, run_id)
+            };
+            ctx.notes.push(("device_lease".to_string(), note));
         }
         // The `usb-<serial>` claim `prepare android_usb` and handoff take, so the two routes exclude each other.
         if let Some(phone) = device.android.as_ref().filter(|a| a.physical) {
@@ -929,10 +1102,11 @@ fn run_inner(
         };
         // A UI driver already on the device is found here, before dependencies, the build and the launch. A run
         // that removes the app or changes the device makes its own strict admission before dependencies below.
-        if !(req.fresh_install
-            || req.boot_device
-            || req.restart_device
-            || req.shutdown_device_on_exit)
+        if physical.is_none()
+            && !(req.fresh_install
+                || req.boot_device
+                || req.restart_device
+                || req.shutdown_device_on_exit)
         {
             let checked = match req.platform {
                 Platform::Ios => reclaim::check_and_reclaim(
@@ -1090,14 +1264,14 @@ fn run_inner(
             }
         }
 
-        if req.platform == Platform::Android {
+        if req.platform == Platform::Android && !req.installed_app {
             if let Err(f) = install_run_deps(&mut ctx, &config, pr_state.as_ref()) {
                 return finish_failed(ctx, f);
             }
         }
         let t = ctx.mark("deps", t);
         events::stage("deps", StageState::Passed, None, None);
-        let (t, installed_js) = if req.installed_app {
+        let (t, installed_identity) = if req.installed_app {
             events::stage(
                 "build_decision",
                 StageState::Passed,
@@ -1105,15 +1279,31 @@ fn run_inner(
                 None,
             );
             events::stage("prebuild", StageState::Skipped, None, None);
-            events::stage("native_build", StageState::Skipped, None, None);
+            // The phone's runner is built before the app is launched, so a signing refusal leaves the
+            // phone as admission found it.
+            if let Some(admitted) = &physical {
+                events::stage("native_build", StageState::Running, None, None);
+                if let Err(f) = iphone::build_runner(&mut ctx, &node, &req.runtime_dir, admitted) {
+                    return finish_failed(ctx, f);
+                }
+                events::stage("native_build", StageState::Passed, None, None);
+            } else {
+                events::stage("native_build", StageState::Skipped, None, None);
+            }
             events::stage("install_launch_ready", StageState::Running, None, None);
-            let js = match prepare::launch_installed_app(&mut ctx) {
-                Ok(js) => js,
-                Err(f) => return finish_failed(ctx, f),
+            let js = match &physical {
+                Some(admitted) => match iphone::launch(&mut ctx, admitted, &config.app_id) {
+                    Ok(()) => None,
+                    Err(f) => return finish_failed(ctx, f),
+                },
+                None => match prepare::launch_installed_app(&mut ctx) {
+                    Ok(js) => Some(js),
+                    Err(f) => return finish_failed(ctx, f),
+                },
             };
             events::stage("install_launch_ready", StageState::Passed, None, None);
             events::stage("verify", StageState::Skipped, None, None);
-            (ctx.mark("install_launch_ready", t), Some(js))
+            (ctx.mark("install_launch_ready", t), js)
         } else {
             if let Err(f) = ensure_running(&*ctx.runner, "build") {
                 return finish_failed(ctx, f);
@@ -1125,6 +1315,12 @@ fn run_inner(
                 Err(f) => return finish_failed(ctx, f),
             };
             ctx.record.build = Some(plan_decision.clone());
+            if plan_decision.decision != BuildDecision::Reuse {
+                // A native build installs a new bundle, which ends the kept process: decide before building.
+                if let Err(f) = prepare::decide_continuation(&mut ctx, &plan_decision, None) {
+                    return finish_failed(ctx, f);
+                }
+            }
             if plan_decision.decision == BuildDecision::Clean && req.platform == Platform::Ios {
                 let shortfall = match tightest_volume(ctx.runner, &[&req.runs_root, &project_root])
                 {
@@ -1240,8 +1436,9 @@ fn run_inner(
         }
         // AI-468: a driver can arrive during the minutes of dependencies, build and launch, as in the field run.
         // Checked once more on the leased simulator after the launch and before the walk begins, with the run's
-        // remaining reclaim budget.
-        if req.platform == Platform::Ios {
+        // remaining reclaim budget. A phone's check runs right before the core spawn instead: nothing touches
+        // the phone between here and there.
+        if req.platform == Platform::Ios && physical.is_none() {
             match reclaim::check_and_reclaim(
                 ctx.runner,
                 reclaim::Stage::Attach,
@@ -1276,7 +1473,14 @@ fn run_inner(
         // Taken before the spawn, so the trim offset can only cut later than the true admission frame.
         let recording_from = ctx.runner.now_epoch_ms();
         let recording_requested = pr_state.is_some() || req.record;
-        if !recording_requested {
+        if inherited_history {
+            // A recording cannot mask private text the source run learned; no capture is made to keep locally. The
+            // receipt names that reason even without --record, since --record cannot enable it.
+            events::stage("recording", StageState::Skipped, None, None);
+            video = Some(VideoStatus::unavailable(
+                "inherited private history withholds recording".to_string(),
+            ));
+        } else if !recording_requested {
             events::stage("recording", StageState::Skipped, None, None);
         } else if resolved_inputs.has_inputs()
             && (config.video.rules() != record::VideoPolicy::NonStrict
@@ -1318,6 +1522,11 @@ fn run_inner(
                 _ if req.installed_app => {
                     "not recorded: installed-app mode makes no recording".to_string()
                 }
+                Some(status)
+                    if status.reason() == Some(record::VideoReason::PrivateHistoryWithheld) =>
+                {
+                    status.to_string()
+                }
                 _ if !req.record => {
                     "not recorded; pass --record to qaren check to record this walk".to_string()
                 }
@@ -1325,9 +1534,12 @@ fn run_inner(
                 None => "unavailable(recording started; the run ended before it was finalized; the raw capture is kept in media/)".to_string(),
             };
             ctx.notes.push(("video".to_string(), provisional));
+            if let Some(status) = video.as_ref().filter(|_| !req.installed_app) {
+                video_reason_notes(&mut ctx.notes, status);
+            }
         }
         let recording_ready = ctx.runner.now_epoch_ms();
-        if req.platform == Platform::Ios && resolved_inputs.has_inputs() {
+        if req.platform == Platform::Ios && physical.is_none() && resolved_inputs.has_inputs() {
             ctx.notes.push((
                 "platform_log".to_string(),
                 "typed and displayed field text is recorded in the simulator system log; the simulator_log cleanup leg says whether QaReN removed it; a simulator QaReN did not create keeps its log unless the run was started with --shutdown-device-on-exit, which removes it after the shutdown; qaren doctor --device <udid> prints the command that clears it"
@@ -1368,6 +1580,15 @@ fn run_inner(
             video_policy: config.video.rules(),
             login_marker: config.login_marker.clone(),
             app_source: req.installed_app.then_some("installed"),
+            play_protect_auto_decline,
+            continued: ctx
+                .record
+                .continuation
+                .as_ref()
+                .filter(|decided| decided.state == crate::continuation::State::Continued)
+                .and_then(|_| ctx.continuation.as_ref()?.kept())
+                .map(|kept| core::ContinuedApp { pid: kept.pid }),
+            private_history: inherited_history,
             target: CoreTarget {
                 device_id: device.id.clone(),
                 device_name: device.name.clone(),
@@ -1389,6 +1610,10 @@ fn run_inner(
                 manifest_warm: ctx.manifest_warm.clone(),
                 warm_lane: ctx.record.resources.lane.is_some(),
                 android_launch_url: ctx.android_launch_url.clone(),
+                ios_physical: physical.as_ref().and_then(|admitted| {
+                    let pid = ctx.record.resources.ios_physical.as_ref()?.app_pid?;
+                    Some(admitted.core_target(pid))
+                }),
             },
         };
         let spec = core::spawn_spec(
@@ -1399,7 +1624,7 @@ fn run_inner(
             android_env.as_ref(),
         );
         // Ownership needs proven absence first: a host already up on this simulator is never the run's.
-        let presence = (req.platform == Platform::Ios)
+        let presence = (req.platform == Platform::Ios && physical.is_none())
             .then(|| ios::probe_runner_hosts(ctx.runner, &device.id));
         if presence == Some(ios::RunnerHostPresence::Unknown) {
             ctx.notes
@@ -1421,6 +1646,29 @@ fn run_inner(
             core_request.attach_budget_ms,
         );
         events::stage("attach", StageState::Running, None, None);
+        // The last look before the core deploys QaReN's runner onto the phone, persisted before it starts.
+        if let Some(admitted) = &physical {
+            if !lease_held() {
+                let f = Failure::new(
+                    "attach",
+                    FailureCode::DeviceBusy,
+                    "this run no longer holds the iPhone's device lease",
+                    "wait for the run that holds it to finish, then re-run",
+                );
+                return finish_failed(ctx, f);
+            }
+            match iphone::pre_deploy(ctx.runner, admitted) {
+                Ok(seen) => {
+                    if let Some(phone) = ctx.record.resources.ios_physical.as_mut() {
+                        phone.pre_deploy = seen;
+                    }
+                    if let Err(f) = ctx.save() {
+                        return finish_failed(ctx, f);
+                    }
+                }
+                Err(f) => return finish_failed(ctx, f),
+            }
+        }
         let runner_started_at = ctx.runner.now_epoch_ms();
         let mut core_child = match core::spawn_private(
             ctx.runner,
@@ -1431,7 +1679,16 @@ fn run_inner(
             login_snapshot.as_ref(),
         ) {
             Ok(child) => child,
-            Err(f) => return finish_failed(ctx, f),
+            Err(f) => {
+                ctx.record.play_protect = play_protect_auto_decline.map(|auto_decline| {
+                    if f.code == FailureCode::RunCancelled {
+                        PlayProtectSummary::unresolved_interrupted(auto_decline)
+                    } else {
+                        PlayProtectSummary::unresolved_missing_core(auto_decline)
+                    }
+                });
+                return finish_failed(ctx, f);
+            }
         };
         ctx.record.resources.runner_host_absent = false;
         ctx.record.resources.core = Some(crate::runrecord::CoreResource {
@@ -1441,6 +1698,8 @@ fn run_inner(
         ctx.record.resources.runner_host = runner_host;
         if let Err(f) = ctx.save() {
             core::abort(core_child);
+            ctx.record.play_protect =
+                play_protect_auto_decline.map(PlayProtectSummary::unresolved_interrupted);
             return finish_failed(ctx, f);
         }
         let mut driver_notes = Vec::new();
@@ -1472,6 +1731,23 @@ fn run_inner(
                 }
             })
         };
+        // Only a PASS or FAIL ledger the core wrote reports whether it promoted an input to secret: core::wait sets
+        // failure on a ledger it synthesized, and a refusal can end the walk before its ledger. Read before later
+        // checks replace the failure or verdict.
+        let tier_unreported =
+            outcome.failure.is_some() || matches!(outcome.verdict, Verdict::Refused { .. });
+        ctx.record.play_protect = play_protect_auto_decline.map(|auto_decline| {
+            outcome.ledger.play_protect.clone().unwrap_or_else(|| {
+                if outcome.failure.as_ref().is_some_and(|failure| matches!(
+                    failure.code,
+                    FailureCode::RunCancelled | FailureCode::WalkDeadlineExceeded | FailureCode::CoreRefused
+                )) || matches!(&outcome.verdict, Verdict::Refused { code, .. } if code == "RUN_CANCELLED") {
+                    PlayProtectSummary::unresolved_interrupted(auto_decline)
+                } else {
+                    PlayProtectSummary::unresolved_missing_core(auto_decline)
+                }
+            })
+        });
         for note in driver_notes {
             ctx.notes.push(("runner_driver".to_string(), note));
         }
@@ -1531,24 +1807,54 @@ fn run_inner(
         }
 
         // Captured before teardown removes the candidate worktree.
-        let verified = match &installed_js {
-            Some(before) => {
+        let verified = match (&installed_identity, ctx.record.resources.ios_physical.clone()) {
+            // An installed build on a phone is compared by its install identity, never by the checkout.
+            (_, Some(mut phone)) => {
                 let app_id = ctx.record.candidate.app_id.clone();
-                match prepare::installed_js_sha256(ctx.runner, &device.id, &app_id) {
-                    Some(now) if &now == before => Ok(()),
-                    Some(_) => Err(candidate::CandidateCheck::Drifted(
-                        "the installed app's JavaScript changed during the run".to_string(),
-                    )),
-                    None => Err(candidate::CandidateCheck::Unreadable(
-                        "the installed app could not be read after the walk".to_string(),
-                    )),
+                let reread = iphone::reread_identity(ctx.runner, &phone, &app_id);
+                phone.app_identity = Some(reread);
+                ctx.record.resources.ios_physical = Some(phone);
+                match reread {
+                    crate::ios_target::IdentityReread::Unchanged => Ok(()),
+                    crate::ios_target::IdentityReread::Changed => {
+                        Err(candidate::CandidateCheck::Drifted(
+                            "the installed app on the iPhone changed during the run".to_string(),
+                        ))
+                    }
+                    crate::ios_target::IdentityReread::Unreadable => {
+                        Err(candidate::CandidateCheck::Unreadable(
+                            "the installed app on the iPhone could not be read after the walk"
+                                .to_string(),
+                        ))
+                    }
                 }
             }
-            None => candidate::verify_unchanged(ctx.runner, &ctx.record.candidate),
+            (Some(before), None) => match prepare::installed_app_identity(&mut ctx) {
+                Some(now) if &now == before => Ok(()),
+                Some(_) => Err(candidate::CandidateCheck::Drifted(
+                    if req.platform == Platform::Android {
+                        "the installed app's APK changed during the run"
+                    } else {
+                        "the installed app's JavaScript changed during the run"
+                    }
+                    .to_string(),
+                )),
+                None => Err(candidate::CandidateCheck::Unreadable(
+                    "the installed app could not be read after the walk".to_string(),
+                )),
+            },
+            (None, None) => candidate::verify_unchanged(ctx.runner, &ctx.record.candidate),
         };
         let final_verification = FinalVerification {
-            tested: installed_js
+            tested: installed_identity
                 .clone()
+                .or_else(|| {
+                    ctx.record
+                        .resources
+                        .ios_physical
+                        .as_ref()
+                        .map(|phone| phone.app_identity_sha256.clone())
+                })
                 .unwrap_or_else(|| ctx.record.candidate.git_sha.clone()),
             matched: verified.is_ok(),
             detail: verified
@@ -1571,12 +1877,19 @@ fn run_inner(
                     .push(("candidate_drift".to_string(), check.detail().to_string()));
             }
             Err(candidate::CandidateCheck::Unreadable(detail)) => {
-                let unavailable = if installed_js.is_some() {
+                let unavailable = if physical.is_some() {
+                    Failure::new(
+                        "verify",
+                        FailureCode::CandidateUnavailable,
+                        "the installed app on the iPhone could not be read after the walk",
+                        "check that the iPhone is still connected and unlocked and the app is still installed, then re-run",
+                    )
+                } else if installed_identity.is_some() {
                     Failure::new(
                         "verify",
                         FailureCode::CandidateUnavailable,
                         "the installed app could not be read after the walk",
-                        "check that the app is still installed on the simulator, then re-run",
+                        "check that the app is still installed on the device, then re-run",
                     )
                 } else {
                     Failure::candidate_unavailable("verify")
@@ -1586,6 +1899,9 @@ fn run_inner(
                     message: unavailable.detail.to_string(),
                 };
                 outcome.ledger.verdict = "REFUSED".to_string();
+                outcome.ledger.failure = None;
+                outcome.ledger.refused_plan_line = None;
+                outcome.ledger.refused_line_sent = false;
                 outcome.failure = Some(unavailable);
                 ctx.notes
                     .push(("candidate_unavailable".to_string(), detail));
@@ -1683,6 +1999,40 @@ fn run_inner(
             }
         }
 
+        // Read before teardown stops the runner hosts, so a later check --continue-from can prove it walks on this
+        // same process. A cancelled run ends as RUN_CANCELLED and is never continued from.
+        if req.platform == Platform::Ios
+            && pr_state.is_none()
+            && !req.installed_app
+            && ctx.runner.cancellation().is_none()
+        {
+            let source = crate::continuation::SourceFingerprint::of(&ctx.record.candidate);
+            let identity = ios::observe_app_process(ctx.runner, &device.id, &config.app_id);
+            let mut inputs = input_record.clone();
+            // The declarations miss a test-pii input the core promoted to secret at a private fill target; where the
+            // result cannot rule one out, the secret tier is recorded.
+            inputs.strict |=
+                outcome.ledger.strict_inputs || (tier_unreported && !inputs.names.is_empty());
+            if !inputs.names.is_empty() {
+                inputs.verify_values(
+                    crate::continuation::verifier_key(&req.runs_root).as_ref(),
+                    |name| input_values.value_of(name),
+                );
+            }
+            ctx.record.app_process = Some(crate::continuation::AppProcessRecord {
+                device: device.id.clone(),
+                app_id: config.app_id.clone(),
+                identity,
+                metro_port: config.metro_port,
+                app_root: app_root.clone(),
+                source,
+                inputs,
+                // A result that cannot report what the walk saw keeps the next check from trusting it.
+                private_history: inherited_history
+                    || outcome.ledger.private_history
+                    || tier_unreported,
+            });
+        }
         let runner_simulator = ctx
             .record
             .resources
@@ -1690,7 +2040,8 @@ fn run_inner(
             .as_ref()
             .filter(|_| !ctx.record.resources.runner_drivers.is_empty())
             .map(|sim| sim.udid.clone());
-        let hold = hold_after_walk(&mut ctx, req, &plan, &outcome);
+        // A phone is the owner's: QaReN's runner never stays on it for inspection.
+        let hold = physical.is_none() && hold_after_walk(&mut ctx, req, &plan, &outcome);
         let (mut cleanup, mut all_clean, mut ownership_proven) = teardown(
             &mut ctx,
             &node,
@@ -1698,6 +2049,7 @@ fn run_inner(
             outcome.group_survived,
             false,
             hold,
+            matches!(outcome.verdict, Verdict::Pass),
         );
         cleanup.splice(..0, early_cleanup);
         let t = ctx.mark("teardown", t);
@@ -1724,6 +2076,14 @@ fn run_inner(
             ctx.notes
                 .push(("media_withheld".to_string(), entry.receipt_note()));
         }
+        if let Some(hint) = outcome
+            .ledger
+            .request_faults
+            .as_ref()
+            .and_then(request_fault_hint)
+        {
+            hints.push(hint);
+        }
         // The ledger already carries the run's policy and its source (set above, before the ledger was written).
         if let Some(hint) = report::generic_value_hint(&outcome.ledger, req.installed_app) {
             hints.push(hint);
@@ -1749,11 +2109,31 @@ fn run_inner(
             Verdict::Refused { code, message } => (
                 ReceiptResult::Refused,
                 Some(boundary(&|| {
+                    let hide_line = outcome.ledger.failure.as_ref().and_then(|seen| seen.cause)
+                        == Some(core::StepCause::KeyboardHide);
+                    let subreason = outcome
+                        .ledger
+                        .failure
+                        .as_ref()
+                        .and_then(|seen| seen.subreason.as_deref());
                     let failure = Failure::new(
                         "prove",
                         refusal_code(code),
                         format!("{code}: {message}"),
-                        Failure::core_refusal_next_action_for(code, message),
+                        if hide_line {
+                            Failure::keyboard_hide_refusal_next_action(code, message)
+                        } else {
+                            let manual = if play_protect_auto_decline == Some(false) {
+                                Failure::play_protect_opt_out_next_action(code)
+                            } else {
+                                None
+                            };
+                            manual
+                                .or_else(|| Failure::draw_refusal_next_action(code, subreason))
+                                .unwrap_or_else(|| {
+                                    Failure::core_refusal_next_action_for(code, message)
+                                })
+                        },
                     );
                     Failure {
                         subreason: Failure::core_refusal_subreason(code),
@@ -1765,6 +2145,50 @@ fn run_inner(
                 })),
             ),
         };
+        // A continued walk that left the kept process says at which line, whatever its verdict: a field or press
+        // step reports the change as an ordinary failure, and a later refusal can supersede it. One that never
+        // started on the kept process is unproven.
+        if let (Some(pending), Some(decided)) =
+            (ctx.continuation.as_ref(), ctx.record.continuation.as_mut())
+        {
+            let refused = match &outcome.verdict {
+                Verdict::Refused { code, .. } => Some(code.as_str()),
+                _ => None,
+            };
+            let never_on_it = refused == Some("CONTINUATION_UNPROVEN");
+            let changed_refusal = refused == Some("APP_PROCESS_CHANGED");
+            // A capture snapshot or runner recovery can count a change without a line before the step that names
+            // one; the loss is still mid-walk, at the earliest line any event or the refused step names.
+            let app_events = || {
+                outcome
+                    .ledger
+                    .continuity_events
+                    .iter()
+                    .filter(|event| event.counted && event.owner() == "app")
+            };
+            let process_left = changed_refusal || app_events().next().is_some();
+            let left_at = app_events()
+                .filter_map(|event| event.line.map(|line| (event.at_ms, u64::from(line))))
+                .min()
+                .map(|(_, line)| line)
+                .or_else(|| {
+                    changed_refusal
+                        .then(|| outcome.ledger.failure.as_ref().map(|seen| seen.step))
+                        .flatten()
+                });
+            if decided.state == crate::continuation::State::Continued {
+                if never_on_it {
+                    decided.lose(false, None);
+                    if let Some(failure) = failure.as_mut() {
+                        let seen = failure.detail.clone();
+                        *failure = pending.changed_after_continue("attach");
+                        failure.evidence.push(seen);
+                    }
+                } else if process_left {
+                    decided.lose(true, left_at);
+                }
+            }
+        }
         if let (Some(failure), Verdict::Refused { code, .. }) = (&mut failure, &outcome.verdict) {
             // Only an admission-caused refusal takes the admission overlay; a CLI-owned verification refusal keeps its own phase and next step.
             let cause = if matches!(
@@ -1809,6 +2233,25 @@ fn run_inner(
                 }
             }
         }
+        let lost_sent_read = |code: FailureCode, progress: &core::WalkProgress| {
+            progress.refused_line_sent
+                && code == FailureCode::CoreRefused
+                && matches!(&outcome.verdict, Verdict::Refused { code, .. } if code == "NATIVE_CAPTURE_UNAVAILABLE")
+        };
+        let project_refusal = |mut failure: Failure, line: Option<u64>| {
+            failure.step = line;
+            if let Some(progress) = outcome.ledger.walk_progress(line) {
+                if lost_sent_read(failure.code, &progress) {
+                    // A fresh run could repeat the sent action, even with a press recovery ladder.
+                    failure.recovery = None;
+                    failure.next_action = OutputText::from_output(&format!(
+                        "{} {}", crate::failure::UNCERTAIN_REVIEW, crate::failure::UNCERTAIN_STOP
+                    ));
+                }
+                failure = failure.with_walk_progress(progress);
+            }
+            failure
+        };
         let mut tested_older_commit = None;
         let mut published_video = None;
         let mut video_continuity = Vec::new();
@@ -1855,74 +2298,66 @@ fn run_inner(
                 .map(|(_, value)| value.clone())
         };
         let installed_app = note("installed_app_version").zip(note("installed_app_build"));
-        let report_path = match report::write(
-            &run_dir,
-            &ReportInput {
-                video: published_video.as_ref(),
-                installed_app: installed_app.as_ref().map(|(version, build)| {
-                    (version.as_str(), build.as_str(), final_verification.matched)
-                }),
-                run_id: &run_id,
-                platform: platform_str(req.platform),
-                app_id: &config.app_id,
-                device: &device.name,
-                ledger: &outcome.ledger,
-            },
-        ) {
-            Ok(path) => path,
-            Err(f) => return ctx.fail(f),
+        let report_input = ReportInput {
+            video: published_video.as_ref(),
+            installed_app: installed_app.as_ref().map(|(version, build)| {
+                (version.as_str(), build.as_str(), final_verification.matched)
+            }),
+            run_id: &run_id,
+            platform: platform_str(req.platform),
+            app_id: &config.app_id,
+            device: &device.name,
+            ledger: &outcome.ledger,
         };
-
-        let cancelled = match ensure_running(ctx.runner, "finalize") {
-            Err(late) => {
-                if failure.as_ref().map(|f| f.code) != Some(FailureCode::RunCancelled) {
-                    result = ReceiptResult::Refused;
-                    failure = Some(late);
-                }
+        let choose_cancel = |late, result: &mut ReceiptResult, failure: &mut Option<Failure>| {
+            *result = ReceiptResult::Refused;
+            if failure.as_ref().is_none_or(|f| f.code != FailureCode::RunCancelled) {
+                *failure = Some(project_refusal(late, None));
                 true
+            } else {
+                false
             }
-            Ok(()) => failure.as_ref().map(|f| f.code) == Some(FailureCode::RunCancelled),
         };
-        if cancelled && ctx.record.held.take().is_some() {
-            let (released, clean, proven) =
-                teardown(&mut ctx, &node, &req.runtime_dir, false, false, false);
-            cleanup.extend(released);
-            all_clean = clean;
-            ownership_proven = proven;
+        if result == ReceiptResult::Refused {
+            failure = failure.map(|failure| {
+                let line = if outcome.failure.is_none() && failure.code != FailureCode::RunCancelled {
+                    outcome.ledger.refused_step()
+                } else {
+                    None
+                };
+                project_refusal(failure, line)
+            });
+        }
+        if let Err(late) = ensure_running(ctx.runner, "finalize") {
+            choose_cancel(late, &mut result, &mut failure);
         }
         ctx.record.terminal = Some(TerminalResult {
             verdict: outcome.ledger.verdict.clone(),
-            cancelled,
-            final_verification,
+            cancelled: false,
+            final_verification: final_verification.clone(),
             ownership_proven,
         });
-        ctx.record.failure = failure.clone();
-        ctx.record.phase = if all_clean {
-            Phase::Cleaned
-        } else {
-            Phase::Walking
-        };
         let at = timefmt::iso8601_utc(ctx.runner.now_epoch_ms());
         let note: Vec<String> = cleanup.iter().map(|(n, o)| format!("{n}={o}")).collect();
         ctx.record
             .push_history(at, &format!("check finished: {}", note.join(" ")));
-        if let Err(f) = ctx.save() {
-            return ctx.fail(f);
-        }
-        if let Err(late) = ensure_running(ctx.runner, "publish") {
-            if failure.as_ref().map(|f| f.code) != Some(FailureCode::RunCancelled) {
-                result = ReceiptResult::Refused;
-                failure = Some(late);
-            }
-            if ctx.record.held.take().is_some() {
+        let mut persist = |ctx: &mut Ctx<'_>, failure: &Option<Failure>| {
+            let cancelled = failure
+                .as_ref()
+                .is_some_and(|f| f.code == FailureCode::RunCancelled);
+            if cancelled && ctx.record.held.take().is_some() {
                 let (released, clean, proven) =
-                    teardown(&mut ctx, &node, &req.runtime_dir, false, false, false);
+                    teardown(ctx, &node, &req.runtime_dir, false, false, false, false);
                 cleanup.extend(released);
                 all_clean = clean;
                 ownership_proven = proven;
             }
+            // A cancelled check is never continued from, also when the cancellation lands after the app process was read.
+            if cancelled {
+                ctx.record.app_process = None;
+            }
             let terminal = ctx.record.terminal.as_mut().unwrap();
-            terminal.cancelled = true;
+            terminal.cancelled = cancelled;
             terminal.ownership_proven = ownership_proven;
             ctx.record.phase = if all_clean {
                 Phase::Cleaned
@@ -1930,11 +2365,27 @@ fn run_inner(
                 Phase::Walking
             };
             ctx.record.failure = failure.clone();
-            if let Err(f) = ctx.save() {
-                return ctx.fail(f);
+            ctx.save()
+        };
+        let mut record_error = persist(&mut ctx, &failure).err();
+        if record_error.is_none() {
+            if let Err(late) = ensure_running(ctx.runner, "publish") {
+                if choose_cancel(late, &mut result, &mut failure) {
+                    record_error = persist(&mut ctx, &failure).err();
+                }
             }
         }
-        if let (Some(pr), Some(video)) = (&pr_state, published_video) {
+        let mut report_path = None;
+        let mut report_error = None;
+        if record_error.is_none() {
+            (report_path, report_error) = write_final_report(
+                &run_dir,
+                &report_input,
+                failure.as_ref(),
+                ctx.record.resources.ios_physical.as_ref(),
+            );
+        }
+        let pr_bytes = if let (Some(pr), Some(video)) = (&pr_state, &published_video) {
             let video_publication = outcome.ledger.video_publication.clone().unwrap_or_default();
             let pr_record = PrRunRecord {
                 number: pr.info.number,
@@ -1950,11 +2401,11 @@ fn run_inner(
                 plan_sha256: sha256_hex(plan.as_bytes()),
                 video_reason: video.reason(),
                 video_interruption: crate::publish::VideoInterruption::from_ledger(
-                    &video,
+                    video,
                     &outcome.ledger,
                     recording_from,
                 ),
-                video,
+                video: video.clone(),
                 video_continuity,
                 video_withholding_reason: config
                     .video
@@ -1974,14 +2425,10 @@ fn run_inner(
                 identity_values: identity_values(&device, config.metro_port, &ctx.record.resources),
                 proof_in_description: config.proof_in_description == Some(true),
             };
-            let bytes = serde_json::to_vec_pretty(&pr_record).unwrap_or_default();
-            if !ctx.record.terminal.as_ref().unwrap().cancelled {
-                if let Err(e) = std::fs::write(run_dir.join("pr.json"), bytes) {
-                    ctx.notes
-                        .push(("pr_record".to_string(), format!("could not persist: {e}")));
-                }
-            }
-        }
+            Some(serde_json::to_vec_pretty(&pr_record).unwrap_or_default())
+        } else {
+            None
+        };
         let terminal = ctx.record.terminal.as_ref();
         let walk = match result {
             _ if terminal.is_none_or(|t| t.cancelled) => recipes::Walk::Other,
@@ -2008,9 +2455,71 @@ fn run_inner(
         };
         let candidate = ctx.record.candidate.clone();
         let platform = platform_str(req.platform);
-        let recipe = match recipes::decide(&facts, || {
-            recipes::base_identity(&mut *ctx.runner, &candidate)
-        }) {
+        let prepared_recipe = if record_error.is_none() && report_error.is_none() {
+            recipes::decide(&facts, || recipes::base_identity(&mut *ctx.runner, &candidate))
+        } else {
+            recipes::Decision::Nothing
+        };
+
+        // The last cancellation sample follows the report and all handoff preparation.
+        let late = ensure_running(ctx.runner, "publish").err();
+        let handoff_ready = late.is_none()
+            && record_error.is_none()
+            && report_error.is_none()
+            && !ctx.record.terminal.as_ref().unwrap().cancelled;
+        if let Some(late) = late {
+            if choose_cancel(late, &mut result, &mut failure) && record_error.is_none() {
+                record_error = persist(&mut ctx, &failure).err();
+                if record_error.is_none() && report_error.is_none() {
+                    let (path, error) = write_final_report(
+                        &run_dir,
+                        &report_input,
+                        failure.as_ref(),
+                        ctx.record.resources.ios_physical.as_ref(),
+                    );
+                    report_path = path.or(report_path);
+                    report_error = error;
+                }
+            }
+        }
+        let report_failed = report_error.is_some();
+        if let Some(error) = report_error {
+            ctx.notes.push(("report_write_error".into(), error.detail.to_string()));
+            if record_error.is_none() && !ctx.record.terminal.as_ref().unwrap().cancelled {
+                result = ReceiptResult::Failed;
+                failure = Some(error);
+                record_error = persist(&mut ctx, &failure).err();
+            }
+        }
+        let record_failed = record_error.is_some();
+        if let Some(mut error) = record_error {
+            result = ReceiptResult::Failed;
+            error.next_action = OutputText::from_output(
+                "the persisted run may have stale ownership; check storage, then inspect status before running cleanup",
+            );
+            failure = Some(error);
+        }
+        if report_failed || record_failed {
+            report_path = None;
+            let stale = match std::fs::remove_file(run_dir.join("report.md")) {
+                Ok(()) => "terminal report is unavailable".to_string(),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => "terminal report is unavailable".to_string(),
+                Err(error) => format!("terminal report is stale and was not advertised; could not remove it: {error}"),
+            };
+            ctx.notes.push(("report_unavailable".into(), stale));
+        }
+        if handoff_ready {
+            if let Some(bytes) = pr_bytes {
+                if let Err(e) = std::fs::write(run_dir.join("pr.json"), bytes) {
+                    ctx.notes.push(("pr_record".to_string(), format!("could not persist: {e}")));
+                }
+            }
+        }
+        let recipe = match if handoff_ready {
+            prepared_recipe
+        } else {
+            recipes::Decision::Nothing
+        } {
             recipes::Decision::Nothing => None,
             recipes::Decision::Report(outcome) => Some(outcome),
             recipes::Decision::Save { slug, markdown } => {
@@ -2027,7 +2536,7 @@ fn run_inner(
         let mut receipt = finish_receipt(ctx, result, failure);
         receipt.recipe = recipe;
         receipt.tested_older_commit = tested_older_commit;
-        receipt.ledger = Some(report::summarize(&outcome.ledger));
+        receipt.ledger = Some(report::summarize_final(&outcome.ledger, receipt.failure.as_ref()));
         receipt.blocks_written = outcome.ledger.blocks_written.clone().unwrap_or_default();
         receipt.hints = hints;
         receipt.blocks_not_saved = outcome
@@ -2041,17 +2550,16 @@ fn run_inner(
             })
             .collect();
         receipt.worktree_drift = drift;
-        receipt.artifacts.insert("report".to_string(), report_path);
+        if let Some(path) = report_path {
+            receipt.artifacts.insert("report".to_string(), path);
+        }
         receipt.artifacts.insert("ledger".to_string(), ledger_path);
         for (name, rendered) in cleanup {
             receipt.cleanup.insert(name, rendered);
         }
-        if !all_clean
-            && receipt
-                .recovery
-                .as_ref()
-                .is_none_or(|r| r.key.as_deref() != Some("ios_runner_cleanup"))
-        {
+        let runner_cleanup = receipt.recovery.as_ref()
+            .filter(|r| r.key.as_deref() == Some("ios_runner_cleanup"));
+        if !all_clean && runner_cleanup.is_none() {
             let mut next = format!("qaren cleanup {run_id} --json");
             // A held run's failure already names the inspection steps and this cleanup command.
             if let Some(failure) = receipt.failure.as_mut().filter(|_| receipt.held.is_none()) {
@@ -2059,6 +2567,20 @@ fn run_inner(
                 failure.next_action = crate::redact::OutputText::from_output(&next);
             }
             receipt.next_action = next;
+        }
+        // Both normal teardown and iOS runner cleanup can replace the original inspection advice.
+        if let Some(failure) = receipt.failure.as_mut().filter(|f| {
+            (!all_clean || runner_cleanup.is_some())
+                && f.progress.as_ref().is_some_and(|p| lost_sent_read(f.code, p))
+        }) {
+            let step = match runner_cleanup {
+                Some(r) if r.next_rung.is_none() => r.runner_next_action(&run_id),
+                _ => cleanup_step(&run_id, &owed, runner_cleanup.map(|r| r.action)),
+            };
+            receipt.next_action = format!(
+                "{} {step} {}", crate::failure::UNCERTAIN_REVIEW, crate::failure::UNCERTAIN_STOP
+            );
+            failure.next_action = OutputText::from_output(&receipt.next_action);
         }
         settle_uncertain(&mut receipt, &owed);
         receipt
@@ -2141,7 +2663,16 @@ fn finish_video(
         }
     }
     // The copy skips setup while preserving admission and pre-plan login boundaries.
-    let video = if video == VideoStatus::Available || outcome.ledger.publication_interrupted {
+    // A privacy-withheld status made no capture, so an interrupted walk cannot replace its reason.
+    let withheld = matches!(
+        video.reason(),
+        Some(
+            record::VideoReason::RuntimeInputWithheld | record::VideoReason::PrivateHistoryWithheld
+        )
+    );
+    let video = if video == VideoStatus::Available
+        || (outcome.ledger.publication_interrupted && !withheld)
+    {
         let offset = outcome.ledger.admitted_at_ms.map(|admitted| {
             admitted
                 .max(outcome.ledger.publish_from_ms.unwrap_or(admitted))
@@ -2259,6 +2790,7 @@ fn check_video_notes(
 ) {
     notes.retain(|(key, _)| key != "video");
     notes.push(("video".to_string(), video.to_string()));
+    video_reason_notes(notes, video);
     let published = record::published_video_path(run_dir);
     if let (VideoStatus::Available, Ok(file)) = (video, published.strip_prefix(run_dir)) {
         if published.is_file() {
@@ -2277,6 +2809,14 @@ fn check_video_notes(
             };
             notes.push(("video_policy_verdict".to_string(), verdict));
         }
+    }
+}
+
+// The typed no-recording reason and its next step, replacing any earlier statement.
+fn video_reason_notes(notes: &mut Vec<(String, String)>, video: &VideoStatus) {
+    notes.retain(|(key, _)| key != "videoReason" && key != "video_next_step");
+    if let Some(code) = video.reason() {
+        notes.push(("videoReason".into(), code.as_str().into()));
     }
     if let Some(step) = record::video_next_step(video) {
         notes.push(("video_next_step".to_string(), step.to_string()));
@@ -2422,6 +2962,22 @@ pub fn worktree_drift(before: &BTreeSet<String>, after: &BTreeSet<String>) -> Ve
         .collect()
 }
 
+// Every write of report.md replaces the file, so each one appends the phone section again.
+fn write_final_report(
+    run_dir: &Path,
+    input: &ReportInput<'_>,
+    failure: Option<&Failure>,
+    phone: Option<&crate::runrecord::IosPhysicalResource>,
+) -> (Option<PathBuf>, Option<Failure>) {
+    match report::write_final(run_dir, input, failure) {
+        Ok(path) => {
+            let error = phone.and_then(|phone| report::write_physical_iphone(&path, phone).err());
+            (Some(path), error)
+        }
+        Err(error) => (None, Some(error)),
+    }
+}
+
 fn refusal_code(code: &str) -> FailureCode {
     match code {
         "DEV_TARGET_MISSING" => FailureCode::DevTargetMissing,
@@ -2434,8 +2990,16 @@ fn refusal_code(code: &str) -> FailureCode {
         "JEV_REQUEST_INVALID" => FailureCode::JevRequestInvalid,
         "JEV_UNREACHABLE" => FailureCode::JevUnreachable,
         "RUN_CANCELLED" => FailureCode::RunCancelled,
+        "REQUEST_FAULT_COUNT_UNKNOWN" => FailureCode::RequestFaultCountUnknown,
+        "REQUEST_FAULT_LAPSED" => FailureCode::RequestFaultLapsed,
+        "REQUEST_FAULT_FETCH_UNKNOWN" => FailureCode::RequestFaultFetchUnknown,
+        "CONTINUATION_UNPROVEN" => FailureCode::ContinuationUnproven,
+        "IOS_RUNNER_SIGNING_FAILED" => FailureCode::IosRunnerSigningFailed,
+        "IOS_OWNER_PROMPT_PRESENT" => FailureCode::IosOwnerPromptPresent,
         "RUNNER_INSTALL_BLOCKED"
+        | "ANDROID_RUNNER_ARTIFACT_UNAVAILABLE"
         | "ANDROID_PLAY_PROTECT_PROMPT"
+        | "ANDROID_DEVICE_LOW_MEMORY"
         | "ANDROID_WALK_PLAY_PROTECT_IN_FRONT"
         | "ANDROID_WALK_SYSTEM_DIALOG_IN_FRONT"
         | "ANDROID_WALK_OTHER_APP_IN_FRONT"
@@ -2574,6 +3138,23 @@ mod block_start_tests {
     }
 
     #[test]
+    fn request_fault_walk_stops_keep_their_own_codes() {
+        for code in [
+            "REQUEST_FAULT_COUNT_UNKNOWN",
+            "REQUEST_FAULT_LAPSED",
+            "REQUEST_FAULT_FETCH_UNKNOWN",
+        ] {
+            let mapped = refusal_code(code);
+            assert_eq!(serde_json::to_value(mapped).unwrap(), code);
+            assert!(mapped.is_refusal(), "{code}");
+        }
+        assert_eq!(
+            refusal_code("REQUEST_FAULT_UNAVAILABLE"),
+            FailureCode::CoreRefused
+        );
+    }
+
+    #[test]
     fn native_snapshot_incomplete_next_action_claims_no_rerun() {
         assert_eq!(
             refusal_code("NATIVE_SNAPSHOT_INCOMPLETE"),
@@ -2599,6 +3180,18 @@ mod block_start_tests {
             Failure::core_refusal_next_action("ANDROID_PLAY_PROTECT_PROMPT"),
             "QaReN answers the Google Play Protect prompt that holds its runner install with \"Don't send\" only, and the detail says why it did not this time; re-run once; if it refuses again, report the code with the run id. QaReN never sends the app, presses no other control and changes no Play Protect setting"
         );
+    }
+
+    #[test]
+    fn keyboard_hide_refusals_stay_core_refusals() {
+        for code in [
+            "KEYBOARD_PLATFORM_UNSUPPORTED",
+            "KEYBOARD_RUNNER_PAIR_REQUIRED",
+            "KEYBOARD_HIDE_UNAVAILABLE",
+            "ACTION_CONTEXT_CHANGED",
+        ] {
+            assert_eq!(refusal_code(code), FailureCode::CoreRefused, "{code}");
+        }
     }
 
     #[test]
@@ -2888,7 +3481,11 @@ fn boot_selected_device(
             "check the selected simulator's health and inventory, then re-run",
         )
     };
-    let Some((device_type, runtime)) = device.ios.as_ref() else {
+    let Some(IosTarget::Simulator {
+        device_type,
+        runtime,
+    }) = device.ios.as_ref()
+    else {
         return Err(failed(
             "selected simulator lacks recorded runtime and device type",
         ));
@@ -2985,6 +3582,7 @@ fn finish_failed(
         false,
         retain_device_lease,
         false,
+        false,
     );
     let mut receipt = ctx.fail(failure);
     for (name, rendered) in cleanup {
@@ -3051,6 +3649,7 @@ fn teardown(
     wait_unresolved: bool,
     retain_device_lease: bool,
     hold: bool,
+    keep_runner: bool,
 ) -> (Vec<(String, String)>, bool, bool) {
     events::stage("cleanup", StageState::Running, None, None);
     let held = Outcome::Held(format!(
@@ -3108,6 +3707,14 @@ fn teardown(
         let outcome = record::stop(ctx.runner, &mut ctx.record, &ctx.runs_root);
         outcomes.push(("recorder".to_string(), outcome));
     }
+    let producers_gone = crate::commands::cleanup::producers_quiescent(&outcomes);
+    if let Some(outcome) = crate::commands::cleanup::retire_iphone_runner(
+        ctx.runner,
+        &mut ctx.record,
+        producers_gone,
+    ) {
+        outcomes.push(("iphone_runner".to_string(), outcome));
+    }
     prepare::release_build_lock(ctx);
     if ctx.record.resources.ios_simulator.is_some() {
         // check and pr borrow the simulator; its log store goes only after --shutdown-device-on-exit's stop.
@@ -3142,10 +3749,13 @@ fn teardown(
         ctx.runner,
         &ctx.record,
     ));
+    let keep_runner = keep_runner && !hold && !retain_device_lease && ctx.runner.cancellation().is_none();
     outcomes.extend(crate::commands::cleanup::release_runner_packages(
         ctx.runner,
-        &ctx.record,
+        &mut ctx.record,
+        &ctx.runs_root,
         &outcomes,
+        keep_runner,
     ));
     // A held or retained lease keeps the phone's claim with it; `qaren cleanup` releases both.
     if !hold && !retain_device_lease {
@@ -3450,7 +4060,10 @@ fn resolve_device(
             let borrow = |sim: &ios::Simulator| Device {
                 id: sim.udid.clone(),
                 name: sim.name.clone(),
-                ios: Some((sim.device_type.clone(), sim.runtime.clone())),
+                ios: Some(IosTarget::Simulator {
+                    device_type: sim.device_type.clone(),
+                    runtime: sim.runtime.clone(),
+                }),
                 android: None,
                 needs_boot: sim.state == ios::SimState::Shutdown,
                 booted_at_ms: (sim.state == ios::SimState::Booted).then_some(observed_ms),
@@ -3519,7 +4132,7 @@ pub(crate) fn device_refusal((subreason, detail, next): android::DeviceProblem) 
     failure
 }
 
-fn adb_server_note(port: u16) -> (String, String) {
+pub(crate) fn adb_server_note(port: u16) -> (String, String) {
     (
         "adb_server".to_string(),
         format!(
@@ -3529,7 +4142,7 @@ fn adb_server_note(port: u16) -> (String, String) {
 }
 
 // Borrowing never stops or restarts a server; it starts one, once, only when none answers.
-fn borrow_android(
+pub(crate) fn borrow_android(
     runner: &mut dyn Runner,
     device: Option<&str>,
     android_home: Option<&str>,
@@ -4013,10 +4626,22 @@ fn build_scenario(
         metro: Some(MetroSpec {
             port: config.metro_port,
         }),
-        ios: device.ios.as_ref().map(|(device_type, runtime)| IosSpec {
-            device_type: device_type.clone(),
-            runtime: runtime.clone(),
-            max_devices: None,
+        ios: device.ios.as_ref().map(|target| match target {
+            IosTarget::Simulator {
+                device_type,
+                runtime,
+            } => IosSpec {
+                device_type: device_type.clone(),
+                runtime: runtime.clone(),
+                max_devices: None,
+                physical: false,
+            },
+            IosTarget::Physical(_) => IosSpec {
+                device_type: String::new(),
+                runtime: String::new(),
+                max_devices: None,
+                physical: true,
+            },
         }),
         android: None,
         android_usb: None,
@@ -4041,6 +4666,7 @@ fn build_scenario(
                 .ios
                 .as_ref()
                 .filter(|_| platform == Platform::Ios)
+                .filter(|_| !matches!(device.ios, Some(IosTarget::Physical(_))))
                 .and_then(|ios| ios.build.clone()),
             jobs: config.build.jobs,
             priority: config.build.priority,
@@ -4079,10 +4705,10 @@ fn start_events(runner: &dyn Runner, req: &RunRequest, run_id: &str, run_dir: &P
     crate::progress::watch_hint(run_id);
 }
 
-struct RunDirClaim {
-    run_id: String,
+pub(crate) struct RunDirClaim {
+    pub(crate) run_id: String,
     path: PathBuf,
-    record_owned: bool,
+    pub(crate) record_owned: bool,
 }
 
 impl Drop for RunDirClaim {
@@ -4135,6 +4761,8 @@ fn walk_failure(
     }) {
         failure.step = Some(seen.step);
         failure.subreason = seen.subreason.clone();
+        failure.app_alert = seen.app_alert.clone();
+        failure.step_cause = seen.cause.filter(|cause| *cause == core::StepCause::KeyboardHide);
         failure.screen = seen.screen.clone();
         if let Some(suggestion) = &seen.suggestion {
             failure.next_action = suggestion.clone();
@@ -4156,7 +4784,7 @@ fn walk_failure(
         failure
             .subreason
             .as_deref()
-            .and_then(crate::failure::uncertain_words)
+            .and_then(|subreason| crate::failure::uncertain_words_for(subreason, failure.step_cause))
     } else {
         None
     };
@@ -4283,7 +4911,11 @@ fn settle_uncertain(receipt: &mut Receipt, owed: &Owed) {
     else {
         return;
     };
-    let Some(words) = failure.subreason.as_deref().and_then(crate::failure::uncertain_words) else {
+    let Some(words) = failure
+        .subreason
+        .as_deref()
+        .and_then(|subreason| crate::failure::uncertain_words_for(subreason, failure.step_cause))
+    else {
         return;
     };
     let run_id = receipt.run_id.as_str();
@@ -4346,7 +4978,7 @@ fn settle_uncertain(receipt: &mut Receipt, owed: &Owed) {
 
 const PREVIOUS_PLAN_PRESS: &str = "previous-plan-press";
 
-const INSTALLED_APP_STEP: &str = "This run used --installed-app: QaReN read the native screen only. A target must carry an accessibility identifier (testID) or an exact visible label; a control known only to React is not found, a name shared by a wrapper and its inner control is ambiguous, and an unplanned app screen or login wall is not handled (add those steps to the plan). Quote the control's own testID, or run without --installed-app.";
+const INSTALLED_APP_STEP: &str = "This run used --installed-app: QaReN read the native screen only. A target must carry an accessibility identifier (testID) or an exact visible label; a control known only to React is not found, a name shared by a labelled container of unproven role and a control inside it is ambiguous, and an unplanned app screen or login wall is not handled (add those steps to the plan). Quote the control's own testID, or run without --installed-app.";
 
 const REPEAT_SCAN: usize = 20;
 
@@ -4375,7 +5007,8 @@ fn plan_identity(plan: &str) -> (String, u64) {
     (sha256_hex(unmarked.as_bytes()), markers as u64)
 }
 
-// Informational: the newest of the last REPEAT_SCAN check runs that failed this plan step the same way on the same recorded revision.
+// Informational: the newest of the last REPEAT_SCAN check runs that failed this plan step the same way on the same recorded revision,
+// and the newest same-subject run in that window that passed after the oldest such failure: a re-run can meet that run's screen.
 fn repeat_of(runs_root: &Path, record: &RunRecord, failure: &Failure) -> Option<Repeat> {
     failure.subreason.as_ref()?;
     let plan = record.plan_sha256.as_deref()?;
@@ -4389,7 +5022,7 @@ fn repeat_of(runs_root: &Path, record: &RunRecord, failure: &Failure) -> Option<
         .filter(|id| id.starts_with("check-") && *id != record.run_id)
         .collect();
     ids.sort_unstable_by(|a, b| b.cmp(a));
-    let same: Vec<String> = ids
+    let same_subject: Vec<RunRecord> = ids
         .into_iter()
         .take(REPEAT_SCAN)
         .filter_map(|id| RunRecord::load(runs_root, &id).ok())
@@ -4399,18 +5032,34 @@ fn repeat_of(runs_root: &Path, record: &RunRecord, failure: &Failure) -> Option<
                 && previous.candidate.git_sha == record.candidate.git_sha
                 && previous.candidate.worktree_fingerprint == record.candidate.worktree_fingerprint
                 && previous.plan_sha256.as_deref() == Some(plan)
-                && previous.failure.as_ref().is_some_and(|earlier| {
-                    earlier.code == failure.code
-                        && earlier.step.map(|line| unmarked_step(line, previous)) == Some(step)
-                        && earlier.subreason == failure.subreason
-                })
         })
-        .map(|previous| previous.run_id)
         .collect();
+    let same_failure = |previous: &RunRecord| {
+        previous.failure.as_ref().is_some_and(|earlier| {
+            earlier.code == failure.code
+                && earlier.step.map(|line| unmarked_step(line, previous)) == Some(step)
+                && earlier.subreason == failure.subreason
+        })
+    };
+    let same: Vec<&RunRecord> = same_subject.iter().filter(|r| same_failure(r)).collect();
+    let newest = same.first()?;
+    let oldest = same.last()?;
+    let passed_since = same_subject
+        .iter()
+        .take_while(|previous| previous.run_id != oldest.run_id)
+        .find(|previous| {
+            previous.failure.is_none()
+                && previous
+                    .terminal
+                    .as_ref()
+                    .is_some_and(|terminal| terminal.verdict == "PASS" && !terminal.cancelled)
+        })
+        .map(|passed| passed.run_id.clone());
     Some(Repeat {
-        previous_run_id: same.first()?.clone(),
+        previous_run_id: newest.run_id.clone(),
         count: same.len() as u64,
         same_recorded_revision: true,
+        passed_since,
     })
 }
 
@@ -4428,13 +5077,19 @@ fn repeat_note(failure: &Failure, repeat: &Repeat) -> String {
             repeat.previous_run_id
         );
     }
+    if let Some(passed) = &repeat.passed_since {
+        return format!(
+            "same failure, plan unchanged: run {} failed the same step the same way on this plan and recorded revision, but run {passed} passed this plan and revision since, so the app can show this step a different screen on a re-run, such as a prompt it shows only once; {next}",
+            repeat.previous_run_id
+        );
+    }
     format!(
         "same failure, plan unchanged: run {} failed the same step the same way on this plan and recorded revision, so a re-run without a plan edit or a changed build is unlikely to differ; {next}",
         repeat.previous_run_id
     )
 }
 
-fn claim_run_dir(runs_root: &Path, base_id: &str) -> Result<RunDirClaim, Failure> {
+pub(crate) fn claim_run_dir(runs_root: &Path, base_id: &str) -> Result<RunDirClaim, Failure> {
     let cannot = |what: &Path, e: std::io::Error| {
         Failure::new(
             "record",
@@ -4622,6 +5277,135 @@ fn input_inventory(
     Ok(value)
 }
 
+const KEYBOARD_REFUSAL: &str =
+    "Keyboard Enter and Keyboard Done are unavailable. Tap the app's own submit control.";
+const KEYBOARD_HIDE_IOS_REFUSAL: &str =
+    "Hide the keyboard is not available on iOS; nothing was sent.";
+
+// A rule that shaped nothing usually names text the app's request URL does not contain. After the app's lease
+// ran out, whatever verdict the run keeps, a total of 0 says nothing about the URL text: a matching request may
+// have gone out unshaped in the gap, so this advice would point at the wrong cause.
+fn request_fault_hint(summary: &core::RequestFaultSummary) -> Option<crate::receipt::Hint> {
+    let lines = summary.unmatched_lines();
+    if lines.is_empty() || summary.lease_expired {
+        return None;
+    }
+    let lines: Vec<String> = lines.iter().map(u64::to_string).collect();
+    Some(crate::receipt::Hint {
+        code: "REQUEST_FAULT_UNMATCHED".into(),
+        text: format!(
+            "▸ request faults: no request matched the rule at line {}; the quoted text must appear in the request URL exactly (case-sensitive), the request must start after that step, and an earlier rule matching the same request takes it first",
+            lines.join(", ")
+        ),
+    })
+}
+
+// The core's prose is never echoed: the code alone selects the fixed copy.
+fn request_fault_refusal(value: &Value) -> Option<Failure> {
+    let fields = value.as_object()?;
+    let code = fields.get("code").and_then(Value::as_str)?;
+    let copy = request_fault_refusal_copy(code)?;
+    if fields.get("ok") != Some(&Value::Bool(false))
+        || !fields.get("message").is_some_and(Value::is_string)
+        || !fields
+            .keys()
+            .all(|key| ["ok", "code", "message", "jev"].contains(&key.as_str()))
+    {
+        return None;
+    }
+    Some(Failure::new(
+        "preflight",
+        FailureCode::CoreRefused,
+        format!("{code}: {copy}"),
+        Failure::core_refusal_next_action(code),
+    ))
+}
+
+fn request_fault_refusal_copy(code: &str) -> Option<&'static str> {
+    match code {
+        "REQUEST_FAULT_PLATFORM_UNSUPPORTED" => {
+            Some("request fault steps run on the iOS simulator only; nothing was started.")
+        }
+        "REQUEST_FAULT_UNAVAILABLE" => Some(
+            "request fault steps need the debugger connection of a development build; nothing was started.",
+        ),
+        _ => None,
+    }
+}
+
+// The core's prose is never echoed: only its fixed iOS Hide reply selects the Hide copy and advice.
+fn keyboard_refusal(value: &Value, platform: Platform) -> Option<Failure> {
+    let code = match platform {
+        Platform::Ios => "KEYBOARD_PLATFORM_UNSUPPORTED",
+        Platform::Android => "KEYBOARD_ENTER_UNAVAILABLE",
+    };
+    let fields = value.as_object()?;
+    let message = fields.get("message").and_then(Value::as_str)?;
+    if fields.get("ok") != Some(&Value::Bool(false))
+        || fields.get("code").and_then(Value::as_str) != Some(code)
+        || !fields
+            .keys()
+            .all(|key| ["ok", "code", "message", "jev"].contains(&key.as_str()))
+    {
+        return None;
+    }
+    let (copy, next_action) = if platform == Platform::Ios && message == KEYBOARD_HIDE_IOS_REFUSAL {
+        (
+            KEYBOARD_HIDE_IOS_REFUSAL,
+            Failure::keyboard_hide_refusal_next_action(code, KEYBOARD_HIDE_IOS_REFUSAL),
+        )
+    } else {
+        (KEYBOARD_REFUSAL, Failure::core_refusal_next_action(code))
+    };
+    Some(Failure::new(
+        "preflight",
+        FailureCode::CoreRefused,
+        format!("{code}: {copy}"),
+        next_action,
+    ))
+}
+
+// An Android plan with a Double tap line: only the core's fixed reply is accepted, never other prose.
+fn double_tap_refusal(value: &Value, platform: Platform) -> Option<Failure> {
+    let code = "DOUBLE_TAP_UNSUPPORTED";
+    let fields = value.as_object()?;
+    if platform != Platform::Android
+        || fields.get("ok") != Some(&Value::Bool(false))
+        || fields.get("code").and_then(Value::as_str) != Some(code)
+        || fields.get("message").and_then(Value::as_str) != Some(DOUBLE_TAP_ANDROID_REFUSAL)
+        || !fields
+            .keys()
+            .all(|key| ["ok", "code", "message", "jev"].contains(&key.as_str()))
+    {
+        return None;
+    }
+    Some(Failure::new(
+        "preflight",
+        FailureCode::CoreRefused,
+        format!("{code}: {DOUBLE_TAP_ANDROID_REFUSAL}"),
+        DOUBLE_TAP_ANDROID_NEXT,
+    ))
+}
+
+// The core's message names the plan line by number only, never its text, so it is shown as written.
+fn physical_plan_refusal(value: &Value) -> Option<Failure> {
+    let fields = value.as_object()?;
+    let message = fields.get("message").and_then(Value::as_str)?;
+    if fields.get("ok") != Some(&Value::Bool(false))
+        || !message.starts_with("plan line ")
+        || message.len() > 400
+        || !fields
+            .keys()
+            .all(|key| ["ok", "code", "message", "jev"].contains(&key.as_str()))
+    {
+        return None;
+    }
+    Some(installed_app_unsupported(
+        message,
+        "on a physical iPhone keep only quoted checks and waits in the plan, then re-run",
+    ))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn preflight_inputs(
     runner: &mut dyn Runner,
@@ -4635,6 +5419,7 @@ fn preflight_inputs(
     inputs: &crate::redact::ResolvedInputs<'_>,
     accounting: &mut Option<core::JevRollup>,
     quoted_only: bool,
+    physical_iphone: bool,
 ) -> Result<Value, Failure> {
     let unavailable = || {
         Failure::new(
@@ -4650,6 +5435,10 @@ fn preflight_inputs(
     }
     if quoted_only {
         request["quotedOnly"] = Value::Bool(true);
+    }
+    // The core refuses a phone plan that acts here, before admission reads the phone.
+    if physical_iphone {
+        request["physicalIphone"] = Value::Bool(true);
     }
     let mut bytes = Vec::new();
     inputs
@@ -4734,6 +5523,13 @@ fn preflight_inputs(
                 )
             },
         ),
+        (Some(4), Some("INSTALLED_APP_UNSUPPORTED")) if physical_iphone && !output.timed_out() => {
+            Err(physical_plan_refusal(&value).unwrap_or_else(unavailable))
+        }
+        (Some(4), _) if !output.timed_out() => Err(keyboard_refusal(&value, platform)
+            .or_else(|| double_tap_refusal(&value, platform))
+            .or_else(|| request_fault_refusal(&value))
+            .unwrap_or_else(unavailable)),
         _ => Err(unavailable()),
     }
 }
@@ -4866,12 +5662,102 @@ mod last_screen_tests {
     }
 
     #[test]
+    fn a_pass_after_the_repeated_failure_drops_the_unlikely_to_differ_claim() {
+        let root = crate::test_tmp::TestDir::new("qaren-repeat-passed");
+        let passed = |run_id: &str, verdict: &str| {
+            let mut run = record(run_id, "abc");
+            run.terminal = Some(
+                serde_json::from_value(json!({
+                    "verdict": verdict, "cancelled": false, "ownershipProven": true,
+                    "finalVerification": {"tested": "candidate", "match": true},
+                }))
+                .unwrap(),
+            );
+            run.save(&root).unwrap();
+        };
+        // A prompt shown once per user: each new user's first run fails, its unchanged re-run passes.
+        save_failed(&root, "check-20261208T100000Z", "abc");
+        passed("check-20261208T101000Z", "PASS");
+        let current = record("check-20261208T110000Z", "abc");
+        let failure = step_failure(&ledger_failure(screen()));
+        let repeat = repeat_of(&root, &current, &failure).unwrap();
+        assert_eq!(repeat.previous_run_id, "check-20261208T100000Z");
+        assert_eq!(
+            repeat.passed_since.as_deref(),
+            Some("check-20261208T101000Z")
+        );
+        let note = repeat_note(&failure, &repeat);
+        assert!(note.starts_with("same failure, plan unchanged: run check-20261208T100000Z"));
+        assert!(note.contains("run check-20261208T101000Z passed this plan and revision since"));
+        assert!(!note.contains("unlikely to differ"));
+        assert!(note.ends_with(failure.next_action.as_str()));
+        let wire = serde_json::to_value(&repeat).unwrap();
+        assert_eq!(wire["passed_since"], "check-20261208T101000Z");
+
+        // The next new user's first run fails too: the pass still stands between the failures.
+        save_failed(&root, "check-20261208T102000Z", "abc");
+        let repeat = repeat_of(&root, &current, &failure).unwrap();
+        assert_eq!(repeat.previous_run_id, "check-20261208T102000Z");
+        assert_eq!(repeat.count, 2);
+        assert_eq!(
+            repeat.passed_since.as_deref(),
+            Some("check-20261208T101000Z")
+        );
+        assert!(!repeat_note(&failure, &repeat).contains("unlikely to differ"));
+
+        // A pass older than every same failure in the window says nothing about the next re-run.
+        let older = crate::test_tmp::TestDir::new("qaren-repeat-passed-before");
+        let mut early = record("check-20261208T090000Z", "abc");
+        early.terminal = Some(
+            serde_json::from_value(json!({
+                "verdict": "PASS", "cancelled": false, "ownershipProven": true,
+                "finalVerification": {"tested": "candidate", "match": true},
+            }))
+            .unwrap(),
+        );
+        early.save(&older).unwrap();
+        save_failed(&older, "check-20261208T100000Z", "abc");
+        let repeat = repeat_of(&older, &current, &failure).unwrap();
+        assert_eq!(repeat.passed_since, None);
+        assert!(repeat_note(&failure, &repeat).contains("unlikely to differ"));
+        assert!(serde_json::to_value(&repeat)
+            .unwrap()
+            .get("passed_since")
+            .is_none());
+
+        // A pass on another revision or a failed verdict is no pass of this plan.
+        let mut other = record("check-20261208T103000Z", "def");
+        other.terminal = Some(
+            serde_json::from_value(json!({
+                "verdict": "PASS", "cancelled": false, "ownershipProven": true,
+                "finalVerification": {"tested": "candidate", "match": true},
+            }))
+            .unwrap(),
+        );
+        other.save(&older).unwrap();
+        let mut failed = record("check-20261208T104000Z", "abc");
+        failed.terminal = Some(
+            serde_json::from_value(json!({
+                "verdict": "FAIL", "cancelled": false, "ownershipProven": true,
+                "finalVerification": {"tested": "candidate", "match": true},
+            }))
+            .unwrap(),
+        );
+        failed.save(&older).unwrap();
+        assert_eq!(
+            repeat_of(&older, &current, &failure).unwrap().passed_since,
+            None
+        );
+    }
+
+    #[test]
     fn scroll_causes_round_trip_and_unknown_causes_are_dropped() {
         for cause in [
             "scroll_dispatch_failed",
             "scroll_context_changed",
             "scroll_target_absent",
             "scroll_container_unreachable",
+            "keyboard_hide",
         ] {
             let wire = json!({ "step": 3, "seen": "scroll failed", "cause": cause });
             let failure: core::LedgerFailure = serde_json::from_value(wire.clone()).unwrap();
@@ -5317,6 +6203,7 @@ mod last_screen_tests {
                     previous_run_id: "check-0".into(),
                     count: 2,
                     same_recorded_revision: true,
+                    passed_since: None,
                 });
             }
             let mut receipt = Receipt::new(
@@ -5389,7 +6276,7 @@ mod last_screen_tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    const MODE: &str = "This run used --installed-app: QaReN read the native screen only. A target must carry an accessibility identifier (testID) or an exact visible label; a control known only to React is not found, a name shared by a wrapper and its inner control is ambiguous, and an unplanned app screen or login wall is not handled (add those steps to the plan). Quote the control's own testID, or run without --installed-app.";
+    const MODE: &str = "This run used --installed-app: QaReN read the native screen only. A target must carry an accessibility identifier (testID) or an exact visible label; a control known only to React is not found, a name shared by a labelled container of unproven role and a control inside it is ambiguous, and an unplanned app screen or login wall is not handled (add those steps to the plan). Quote the control's own testID, or run without --installed-app.";
     const GENERAL: &str = "read the report, fix the app or the plan, then re-run";
 
     fn installed_failure(seen: &core::LedgerFailure, root: &Path, run_id: &str) -> Failure {
@@ -5434,6 +6321,7 @@ mod last_screen_tests {
             previous_run_id: "check-20261030T080000Z".into(),
             count: 1,
             same_recorded_revision: true,
+            passed_since: None,
         };
         assert_eq!(
             repeat_note(&failure, &repeat),
@@ -5442,6 +6330,34 @@ mod last_screen_tests {
                 repeat.previous_run_id
             )
         );
+    }
+
+    #[test]
+    fn an_unanswered_app_alert_carries_its_value_free_facts_into_the_receipt() {
+        let seen: core::LedgerFailure = serde_json::from_value(json!({
+            "step": 4,
+            "seen": "APP_ALERT_UNANSWERED: the app's own alert is in front",
+            "subreason": "app-alert-unanswered",
+            "suggestion": "Tap the alert button you intend by its quoted label.",
+            "appAlert": {"kind": "alert", "actions": 2, "missing": ["single-action", "a-newer-gap"]},
+        }))
+        .unwrap();
+        let failure = step_failure(&seen);
+        assert_eq!(failure.subreason.as_deref(), Some("app-alert-unanswered"));
+        let wire = serde_json::to_value(&failure).unwrap();
+        assert_eq!(
+            wire["app_alert"],
+            json!({"kind": "alert", "actions": 2, "missing": ["single-action"]})
+        );
+        let malformed: core::LedgerFailure = serde_json::from_value(json!({
+            "step": 4,
+            "seen": "APP_ALERT_UNANSWERED",
+            "subreason": "app-alert-unanswered",
+            "appAlert": {"kind": "a-window"},
+        }))
+        .unwrap();
+        assert!(malformed.app_alert.is_none());
+        assert!(step_failure(&malformed).app_alert.is_none());
     }
 
     #[test]
@@ -5703,6 +6619,56 @@ mod uncertain_reason_tests {
         assert_eq!(
             failure.next_action.as_str(),
             format!("QaReN could not confirm the outcome of the action; {suggestion}")
+        );
+    }
+
+    #[test]
+    fn keyboard_hide_uncertain_words_name_hide_not_a_tap() {
+        let none = Path::new("/nonexistent-qaren-runs");
+        let hide = |subreason: &str| -> core::LedgerFailure {
+            serde_json::from_value(json!({
+                "step": 7,
+                "seen": "ACTION_OUTCOME_UNCERTAIN: Hide the keyboard may have acted, and the keyboard was not proven hidden afterwards",
+                "subreason": subreason,
+                "cause": "keyboard_hide",
+            }))
+            .unwrap()
+        };
+        for (subreason, words) in [
+            ("keyboard-visible", "Hide the keyboard may have acted, and the keyboard was still shown afterwards"),
+            ("deadline-expired", "Hide the keyboard may have acted, and the time allowed ran out before the keyboard was proven hidden"),
+            ("context-unverified", "Hide the keyboard may have acted, and QaReN could no longer prove the same app in front afterwards"),
+        ] {
+            let record = record("check-1", "android");
+            let failure = walk(&hide(subreason), none, &record, false);
+            assert_eq!(failure.code, FailureCode::PlanStepFailed);
+            assert_eq!(failure.step_cause, Some(core::StepCause::KeyboardHide));
+            assert_eq!(failure.next_action.as_str(), format!("{words}; {GENERIC}"));
+            let mut receipt = Receipt::new(
+                "check",
+                &record.run_id,
+                ReceiptResult::Fail,
+                "cleaned",
+                "2026-10-30T08:15:00Z".into(),
+            );
+            let stored: Failure =
+                serde_json::from_value(serde_json::to_value(&failure).unwrap()).unwrap();
+            receipt.failure = Some(stored);
+            settle_uncertain(&mut receipt, &Owed::read(&record, true));
+            assert!(receipt.next_action.starts_with(&format!("{words}; ")), "{subreason}");
+            assert!(!receipt.next_action.contains("tap"), "{subreason}");
+        }
+        // A scroll cause keeps the receipt exactly as before: no step cause, the shared words.
+        let scroll: core::LedgerFailure = serde_json::from_value(json!({
+            "step": 7, "seen": "x", "subreason": "keyboard-visible", "cause": "scroll_dispatch_failed",
+        }))
+        .unwrap();
+        let failure = walk(&scroll, none, &record("check-1", "android"), false);
+        assert_eq!(failure.step_cause, None);
+        assert!(serde_json::to_value(&failure).unwrap().get("step_cause").is_none());
+        assert_eq!(
+            failure.next_action.as_str(),
+            format!("The device runner refused the tap because of the on-screen keyboard; {GENERIC}")
         );
     }
 
@@ -6114,6 +7080,7 @@ mod uncertain_ladder_tests {
             build_deadline_ms: None,
             build_limit: None,
             host_wait_ms: 0,
+            continuation: None,
         };
         let mut receipt = finish_receipt(ctx, ReceiptResult::Fail, Some(failure(suggestion)));
         assert_eq!(receipt.recovery.as_ref().unwrap().key.as_deref(), Some("ios_runner_cleanup"));
@@ -6483,5 +7450,38 @@ mod uncertain_ladder_tests {
         let mut empty = Receipt::new("check", "check-1", ReceiptResult::Pass, "cleaned", "2026-11-24T08:15:00Z".into());
         settle_uncertain(&mut empty, &owed);
         assert!(empty.failure.is_none() && empty.recovery.is_none());
+    }
+}
+
+#[cfg(test)]
+mod request_fault_tests {
+    use super::*;
+
+    fn summary(matched: &[Option<u32>]) -> core::RequestFaultSummary {
+        let rules: Vec<Value> = matched
+            .iter()
+            .enumerate()
+            .map(|(i, matched)| {
+                let mut rule = serde_json::json!({
+                    "line": i as u64 + 2, "action": "network-error", "scope": "next", "count": 1
+                });
+                if let Some(matched) = matched {
+                    rule["matched"] = (*matched).into();
+                }
+                rule
+            })
+            .collect();
+        serde_json::from_value(serde_json::json!({"rules": rules, "cleanup": "cleared"})).unwrap()
+    }
+
+    #[test]
+    fn a_rule_that_shaped_nothing_names_its_line_and_the_matching_rule() {
+        let hint = request_fault_hint(&summary(&[Some(1), Some(0), None, Some(0)])).unwrap();
+        assert_eq!(hint.code, "REQUEST_FAULT_UNMATCHED");
+        assert_eq!(
+            hint.text,
+            "▸ request faults: no request matched the rule at line 3, 5; the quoted text must appear in the request URL exactly (case-sensitive), the request must start after that step, and an earlier rule matching the same request takes it first"
+        );
+        assert!(request_fault_hint(&summary(&[Some(1), None])).is_none());
     }
 }

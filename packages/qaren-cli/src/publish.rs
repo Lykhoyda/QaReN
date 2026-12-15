@@ -1052,7 +1052,10 @@ fn publish_inner(
         }
         let ledger: Option<Ledger> = read_json(&run_dir.join("ledger.json")).ok();
         let mut screenshot = None;
-        if let Some(shot) = ledger.as_ref().and_then(report::failing_screenshot) {
+        if let Some(shot) = ledger
+            .as_ref()
+            .and_then(|ledger| report::final_failing_screenshot(ledger, run.failure.as_ref()))
+        {
             if run_dir.join(&shot).is_file() {
                 attachments.push((
                     PathBuf::from(format!("./{shot}")),

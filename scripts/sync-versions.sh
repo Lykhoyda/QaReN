@@ -16,6 +16,7 @@ MANIFESTS=(
   "$PLUGIN_ROOT/.claude-plugin/plugin.json"
   "$PLUGIN_ROOT/.cursor-plugin/plugin.json"
   "$PLUGIN_ROOT/.codex-plugin/plugin.json"
+  "$REPO_ROOT/plugins/qaren-directory/.claude-plugin/plugin.json"
   "$REPO_ROOT/.claude-plugin/marketplace.json"
   "$REPO_ROOT/.cursor-plugin/marketplace.json"
 )

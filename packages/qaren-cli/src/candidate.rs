@@ -213,7 +213,9 @@ pub fn porcelain_without_qaren_state(
         .ok()
         .map(|relative| relative.join(".qaren"));
     let actions = app_qaren.as_ref().map(|qaren| qaren.join("actions"));
-    let plans = app_qaren.map(|qaren| qaren.join("plans"));
+    let plans = app_qaren.as_ref().map(|qaren| qaren.join("plans"));
+    let playbooks = app_qaren.as_ref().map(|qaren| qaren.join("playbooks"));
+    let profile = app_qaren.map(|qaren| qaren.join("QA.md"));
     let Some(entries) = parse_porcelain_z(porcelain_stdout) else {
         return porcelain_stdout.to_string();
     };
@@ -229,12 +231,16 @@ pub fn porcelain_without_qaren_state(
                                     extension == "yaml" || extension == "yml"
                                 })
                     })
-                    || plans.as_deref().is_some_and(|plans| {
-                        path_ref.parent() == Some(plans)
-                            && path_ref
-                                .extension()
-                                .is_some_and(|extension| extension == "md")
-                    })
+                    || profile.as_deref() == Some(path_ref)
+                    || [plans.as_deref(), playbooks.as_deref()]
+                        .into_iter()
+                        .flatten()
+                        .any(|folder| {
+                            path_ref.parent() == Some(folder)
+                                && path_ref
+                                    .extension()
+                                    .is_some_and(|extension| extension == "md")
+                        })
             })
     }))
 }
@@ -903,6 +909,45 @@ mod tests {
                     std::path::Path::new("repo/test-app"),
                 ),
                 expected,
+            );
+        }
+    }
+
+    #[test]
+    fn project_profile_of_a_nested_app_is_state() {
+        for (porcelain, expected) in [
+            ("?? test-app/.qaren/QA.md\0", ""),
+            (" M test-app/.qaren/QA.md\0", ""),
+            (" D test-app/.qaren/QA.md\0", ""),
+            ("?? test-app/.qaren/playbooks/login.md\0", ""),
+            (" M test-app/.qaren/playbooks/login.md\0", ""),
+            (
+                "R  test-app/.qaren/playbooks/sign-in.md\0test-app/.qaren/playbooks/login.md\0",
+                "",
+            ),
+            ("?? test-app/.qaren/qa.md\0", "?? test-app/.qaren/qa.md\0"),
+            (
+                "?? test-app/.qaren/playbooks/notes.txt\0",
+                "?? test-app/.qaren/playbooks/notes.txt\0",
+            ),
+            (
+                "?? test-app/.qaren/playbooks/deeper/x.md\0",
+                "?? test-app/.qaren/playbooks/deeper/x.md\0",
+            ),
+            ("?? other-app/.qaren/QA.md\0", "?? other-app/.qaren/QA.md\0"),
+            (
+                "R  test-app/.qaren/QA.md\0test-app/README.md\0",
+                "R  test-app/.qaren/QA.md\0test-app/README.md\0",
+            ),
+        ] {
+            assert_eq!(
+                super::porcelain_without_qaren_state(
+                    porcelain,
+                    std::path::Path::new("repo"),
+                    std::path::Path::new("repo/test-app"),
+                ),
+                expected,
+                "{porcelain:?}",
             );
         }
     }

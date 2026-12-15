@@ -44,6 +44,9 @@ pub fn scenario_identity(record: &RunRecord) -> ScenarioIdentity {
 
 pub fn device_identity(record: &RunRecord) -> DeviceIdentity {
     let mut identity = DeviceIdentity {
+        kind: None,
+        model: None,
+        ios: None,
         ios_udid: None,
         ios_name: None,
         ios_device_type: None,
@@ -67,6 +70,12 @@ pub fn device_identity(record: &RunRecord) -> DeviceIdentity {
         identity.ios_name = Some(sim.name.clone());
         identity.ios_device_type = Some(sim.device_type.clone());
         identity.ios_runtime = Some(sim.runtime.clone());
+    }
+    if let Some(phone) = &record.resources.ios_physical {
+        let projection = phone.device_projection();
+        identity.kind = Some(projection.kind);
+        identity.model = Some(projection.model);
+        identity.ios = Some(projection.ios);
     }
     if let Some(farm) = &record.resources.farm {
         identity.farm_ssh_host = Some(farm.ssh_host.clone());
@@ -123,10 +132,14 @@ pub(crate) fn finish_host(
     let os = runner.host_os();
     let end = crate::host_capacity::sample(runner, os);
     attach_device_helpers(receipt, helpers);
-    if end.constrained() {
-        // A memory refusal already names the host numbers it waited on.
+    if end.constrained() && receipt.ledger.is_none() {
+        // A walked run already saved its final failure. Host load remains separate in its host summary.
+        // A memory refusal already names the host numbers it waited on, and a device that ran out of
+        // its own memory is not explained by the host's load.
         if let Some(failure) = receipt.failure.as_mut().filter(|f| {
-            f.code.is_refusal() && f.code != crate::failure::FailureCode::HostUnderPressure
+            f.code.is_refusal()
+                && f.code != crate::failure::FailureCode::HostUnderPressure
+                && f.subreason.as_deref() != Some(crate::failure::Failure::DEVICE_LOW_MEMORY)
         }) {
             failure.detail = crate::redact::OutputText::from_output(&format!(
                 "{}; the host was under load: {}",
@@ -136,14 +149,40 @@ pub(crate) fn finish_host(
         }
     }
     receipt.host = Some(crate::host_capacity::RunSamples { start, end });
+    let ending = match receipt.cleanup.get("metro").map(String::as_str) {
+        Some("removed" | "absent") => " and has been stopped",
+        None if receipt.failure.is_none() && receipt.metro.is_some() => "",
+        _ => " and could not be confirmed stopped",
+    };
     if let Some(notice) = receipt.outcomes.get_mut("metro_bind_recovery") {
-        let ending = match receipt.cleanup.get("metro").map(String::as_str) {
-            Some("removed" | "absent") => " and has been stopped",
-            None if receipt.failure.is_none() && receipt.metro.is_some() => "",
-            _ => " and could not be confirmed stopped",
-        };
         *notice =
             format!("Metro was restarted once on all network interfaces during this run{ending}.");
+    }
+    if let Some(notice) = receipt.outcomes.get_mut("metro_bind_exposure") {
+        // A listener QaReN cannot place in its Metro's process group is named as the port's
+        // exposure, never as Metro's own bind.
+        let listener = match notice.as_str() {
+            "other-process" => Some("another process's listener"),
+            "unattributed" => Some("a listener QaReN could not attribute to its Metro"),
+            _ => None,
+        };
+        if let Some(listener) = listener {
+            *notice = format!(
+                "QaReN's Metro port was open beyond loopback during this run through {listener}."
+            );
+        }
+        let cause = match notice.as_str() {
+            "pin-loaded" => {
+                "the dev server opened a listener that QaReN's 127.0.0.1 bind did not cover."
+            }
+            "pin-not-loaded" => "QaReN's 127.0.0.1 bind did not take effect in the dev server.",
+            _ => "",
+        };
+        if !cause.is_empty() {
+            *notice = format!(
+                "Metro listened on all network interfaces during this run{ending}; {cause}"
+            );
+        }
     }
     if let Err(error) =
         crate::report::write_host(receipt, crate::device_helpers::report_line(helpers))

@@ -1,0 +1,26 @@
+{
+ "result": {
+  "apps": [
+   {
+    "appClip": false,
+    "builtByDeveloper": true,
+    "bundleIdentifier": "com.example.installed",
+    "bundleVersion": "272",
+    "containerAccessible": true,
+    "defaultApp": false,
+    "hidden": false,
+    "internalApp": false,
+    "name": "Example",
+    "removable": true,
+    "url": "file:///private/var/containers/Bundle/Application/AAAAAAAA-0000-0000-0000-000000000001/Example.app/",
+    "version": "19.9.0"
+   }
+  ],
+  "defaultAppsIncluded": false,
+  "deviceIdentifier": "11111111-2222-3333-4444-555555555555",
+  "hiddenAppsIncluded": false,
+  "internalAppsIncluded": false,
+  "matchingBundleIdentifier": "com.example.installed",
+  "removableAppsIncluded": true
+ }
+}

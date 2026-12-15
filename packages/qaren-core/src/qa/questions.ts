@@ -34,7 +34,8 @@ export type JevErrorCode =
   | 'JEV_DEADLINE_EXCEEDED'
   | 'JEV_AUTH_FAILED'
   | 'JEV_REQUEST_INVALID'
-  | 'JEV_RESPONSE_INVALID';
+  | 'JEV_RESPONSE_INVALID'
+  | 'JEV_WITHHELD';
 
 export class JevError extends Error {
   constructor(readonly code: JevErrorCode) {
@@ -43,7 +44,11 @@ export class JevError extends Error {
   }
 
   get isRefusal(): boolean {
-    return this.code === 'JEV_AUTH_FAILED' || this.code === 'JEV_REQUEST_INVALID';
+    return (
+      this.code === 'JEV_AUTH_FAILED' ||
+      this.code === 'JEV_REQUEST_INVALID' ||
+      this.code === 'JEV_WITHHELD'
+    );
   }
 }
 
@@ -53,6 +58,8 @@ const JEV_MESSAGES: Record<JevErrorCode, string> = {
   JEV_AUTH_FAILED: 'TYPESAFE_API_KEY is missing or rejected',
   JEV_REQUEST_INVALID: 'the judgment request is invalid or exceeds its budget',
   JEV_RESPONSE_INVALID: 'the judgment response is incomplete or invalid',
+  JEV_WITHHELD:
+    'the check this run continues saw private text, so no screen is sent to the judgment service; use literal steps',
 };
 
 export const ACT = { min: 0.55, margin: 0.2 } as const;
@@ -126,5 +133,13 @@ export const unavailableJudge: Judge = {
   calls: [],
   async ask() {
     throw new JevError('JEV_UNAVAILABLE');
+  },
+};
+
+// Refuses before any request: a continued check's screens may hold private text it cannot mask.
+export const withheldJudge: Judge = {
+  calls: [],
+  async ask() {
+    throw new JevError('JEV_WITHHELD');
   },
 };

@@ -112,3 +112,26 @@ test('C8 a process change before admission is recorded without interrupting the 
   assert.equal(changed?.counted, false);
   assert.equal(changed?.beforeAdmission, true);
 });
+
+test('C-line a change a snapshot or runner recovery observes carries the running step line', async () => {
+  const observations = [iosSnapshot(41), iosSnapshot(41), iosSnapshot(77)];
+  const snapshots = postAdmissionSnapshots(async () => observations.shift()!, 'com.test');
+  await snapshots.snapshot({});
+  snapshots.admit();
+  snapshots.runnerRelaunched(41, 41);
+  snapshots.line(3);
+  await snapshots.snapshot({});
+  await snapshots.snapshot({});
+  snapshots.line(5);
+  snapshots.runnerRelaunched(77, 90);
+
+  const events = snapshots.events();
+  assert.deepEqual(
+    events.map((event) => [event.signal, event.counted, event.line]),
+    [
+      ['runner-recovery', false, undefined],
+      ['app-process-changed', true, 3],
+      ['runner-recovery', true, 5],
+    ],
+  );
+});

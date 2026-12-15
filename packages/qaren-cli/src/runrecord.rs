@@ -165,6 +165,63 @@ pub struct IosSimResource {
     pub booted_proven_at: Option<String>,
 }
 
+// A physical iPhone borrowed for an installed-app check. Digests stand in for install URLs, which
+// name the owner's app container; the record never holds the device name.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct IosPhysicalResource {
+    pub hardware_udid: String,
+    pub coredevice_id: String,
+    pub team: String,
+    pub runner_bundle_ids: [String; 2],
+    pub model: String,
+    pub os_version: String,
+    // Each runner product as the phone held it before this run could install anything; only one
+    // absent here may be uninstalled.
+    pub pre_deploy: Vec<RunnerProductObservation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_pid: Option<u32>,
+    pub app_identity_sha256: String,
+    pub app_version: String,
+    pub app_build: String,
+    pub app_developer_install: crate::ios_target::DeveloperInstall,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_identity: Option<crate::ios_target::IdentityReread>,
+    // Set once no runner process remains and every product this run installed is proven gone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub retired: bool,
+}
+
+impl IosPhysicalResource {
+    pub fn device_projection(&self) -> crate::ios_target::DeviceProjection {
+        crate::ios_target::DeviceProjection::physical_iphone(&self.model, &self.os_version)
+    }
+
+    // The identity was digested at admission; only a completed re-read compares it.
+    pub fn app_projection(&self) -> crate::ios_target::AppProjection {
+        use crate::ios_target::{IdentityComparison, IdentityReread};
+        crate::ios_target::AppProjection {
+            version: self.app_version.clone(),
+            build: self.app_build.clone(),
+            developer_install: self.app_developer_install,
+            identity_comparison: match self.app_identity {
+                Some(IdentityReread::Unchanged | IdentityReread::Changed) => {
+                    IdentityComparison::InstallIdentity
+                }
+                Some(IdentityReread::Unreadable) | None => IdentityComparison::Unavailable,
+            },
+            identity: self.app_identity,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunnerProductObservation {
+    pub bundle_id: String,
+    pub present: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url_sha256: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MetroResource {
     pub port: u16,
@@ -359,10 +416,18 @@ impl BorrowedIosStop {
 pub struct Resources {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub android_cleanup_complete: bool,
+    // A passing run left its complete, stopped runner pair installed on the borrowed phone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub android_runner_packages_kept: bool,
+    // `qaren cleanup --remove-runner` holds the phone's claim to stop and uninstall the runner pair.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub android_runner_removal: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     build_process: Option<BuildProcess>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ios_simulator: Option<IosSimResource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ios_physical: Option<IosPhysicalResource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metro: Option<MetroResource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -609,6 +674,7 @@ impl Resources {
     pub fn any_owned(&self) -> bool {
         self.build_process.is_some()
             || self.ios_simulator.is_some()
+            || self.ios_physical.as_ref().is_some_and(|phone| !phone.retired)
             || self.metro.is_some()
             || self.farm.is_some()
             || self.tunnel.is_some()
@@ -635,6 +701,261 @@ pub struct HistoryEntry {
     pub at: String,
     pub phase: String,
     pub note: OutputText,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlayProtectPhase {
+    Install,
+    Open,
+    MidWalk,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlayProtectOutcomeKind {
+    Declined,
+    LeftToOperator,
+    Cleared,
+    Unresolved,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlayProtectReason {
+    AutoDeclineDisabled,
+    ClearedDuringInstall,
+    Unproven,
+    PressRefused,
+    NotClosed,
+    Repeated,
+    RunnerStale,
+    BudgetExhausted,
+    AppNotRestored,
+    Moved,
+    NotRecovered,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlayProtectStatus {
+    NotReached,
+    None,
+    Declined,
+    LeftToOperator,
+    Cleared,
+    Unresolved,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlayProtectSummaryReason {
+    CoreInterrupted,
+    CoreResultMissing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlayProtectOutcome {
+    pub phase: PlayProtectPhase,
+    pub pressed: bool,
+    pub declined: bool,
+    pub outcome: PlayProtectOutcomeKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<PlayProtectReason>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlayProtectSummary {
+    pub auto_decline: bool,
+    pub status: PlayProtectStatus,
+    pub prompt_shown: bool,
+    pub shown: u32,
+    pub pressed: u32,
+    pub declined: u32,
+    pub left_to_operator: u32,
+    pub unresolved: u32,
+    pub outcomes: Vec<PlayProtectOutcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<PlayProtectSummaryReason>,
+}
+
+impl PlayProtectSummary {
+    pub fn not_reached(auto_decline: bool) -> Self {
+        Self {
+            auto_decline,
+            status: PlayProtectStatus::NotReached,
+            prompt_shown: false,
+            shown: 0,
+            pressed: 0,
+            declined: 0,
+            left_to_operator: 0,
+            unresolved: 0,
+            outcomes: Vec::new(),
+            reason: None,
+        }
+    }
+
+    pub fn unresolved_interrupted(auto_decline: bool) -> Self {
+        Self::unresolved_core(auto_decline, PlayProtectSummaryReason::CoreInterrupted)
+    }
+
+    pub fn unresolved_missing_core(auto_decline: bool) -> Self {
+        Self::unresolved_core(auto_decline, PlayProtectSummaryReason::CoreResultMissing)
+    }
+
+    fn unresolved_core(auto_decline: bool, reason: PlayProtectSummaryReason) -> Self {
+        Self {
+            status: PlayProtectStatus::Unresolved,
+            reason: Some(reason),
+            ..Self::not_reached(auto_decline)
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), &'static str> {
+        use PlayProtectOutcomeKind as Kind;
+        use PlayProtectStatus as Status;
+        if self.outcomes.len() > 8
+            || u32::try_from(self.outcomes.len()) != Ok(self.shown)
+            || self.prompt_shown != (self.shown > 0)
+        {
+            return Err("inconsistent Play Protect prompt count");
+        }
+        let (mut pressed, mut declined, mut left, mut unresolved) = (0, 0, 0, 0);
+        for entry in &self.outcomes {
+            pressed += u32::from(entry.pressed);
+            let valid = match entry.outcome {
+                Kind::Declined => {
+                    declined += 1;
+                    self.auto_decline && entry.pressed && entry.declined && entry.reason.is_none()
+                }
+                Kind::LeftToOperator => {
+                    left += 1;
+                    !self.auto_decline
+                        && !entry.pressed
+                        && !entry.declined
+                        && matches!(
+                            entry.reason,
+                            Some(
+                                PlayProtectReason::AutoDeclineDisabled
+                                    | PlayProtectReason::ClearedDuringInstall
+                            )
+                        )
+                }
+                Kind::Cleared => {
+                    self.auto_decline
+                        && !entry.pressed
+                        && !entry.declined
+                        && entry.reason == Some(PlayProtectReason::Moved)
+                }
+                Kind::Unresolved => {
+                    unresolved += 1;
+                    !entry.declined
+                        && (!entry.pressed || self.auto_decline)
+                        && entry.reason.is_some()
+                }
+            };
+            if !valid {
+                return Err("inconsistent Play Protect outcome");
+            }
+        }
+        if (
+            self.pressed,
+            self.declined,
+            self.left_to_operator,
+            self.unresolved,
+        ) != (pressed, declined, left, unresolved)
+        {
+            return Err("inconsistent Play Protect outcome counts");
+        }
+        if self.reason.is_some() && self.shown != 0 {
+            return Err("Core interruption cannot accompany Play Protect outcomes");
+        }
+        let expected = if self.reason.is_some() || unresolved > 0 {
+            Status::Unresolved
+        } else if left > 0 {
+            Status::LeftToOperator
+        } else if declined > 0 {
+            Status::Declined
+        } else if self.shown > 0 {
+            Status::Cleared
+        } else if self.status == Status::NotReached {
+            Status::NotReached
+        } else {
+            Status::None
+        };
+        if self.status != expected {
+            return Err("inconsistent Play Protect status");
+        }
+        Ok(())
+    }
+
+    pub fn summary_line(&self) -> String {
+        use PlayProtectStatus as Status;
+        let opt_out = if self.auto_decline {
+            ""
+        } else {
+            " (auto-decline disabled)"
+        };
+        let Self {
+            status,
+            shown,
+            pressed,
+            declined,
+            left_to_operator,
+            unresolved,
+            ..
+        } = self;
+        let phases = self.phase_summary();
+        match status {
+            Status::NotReached => format!("not reached{opt_out}"),
+            Status::None => format!("0 shown{opt_out}"),
+            Status::Declined if shown == declined => format!("{shown} shown, {declined} declined ({phases})"),
+            Status::Declined | Status::Cleared => {
+                let cleared = shown.saturating_sub(*declined);
+                format!("{shown} shown, {declined} declined, {cleared} cleared without press ({phases})")
+            }
+            Status::LeftToOperator => format!("{shown} shown, 0 declined, {left_to_operator} left to operator ({phases}; auto-decline disabled)"),
+            Status::Unresolved => match self.reason {
+                Some(PlayProtectSummaryReason::CoreInterrupted) => "unresolved (core_interrupted)".into(),
+                Some(PlayProtectSummaryReason::CoreResultMissing) => "unresolved (core_result_missing)".into(),
+                None => format!("{shown} shown, {pressed} pressed, {declined} declined, {unresolved} unresolved ({phases})"),
+            },
+        }
+    }
+
+    fn phase_summary(&self) -> String {
+        use PlayProtectOutcomeKind as Kind;
+        use PlayProtectPhase as Phase;
+        [
+            (Phase::Install, "install"),
+            (Phase::Open, "open"),
+            (Phase::MidWalk, "mid_walk"),
+        ]
+        .into_iter()
+        .filter_map(|(phase, label)| {
+            let counts: Vec<_> = [
+                (Kind::Declined, "declined"),
+                (Kind::LeftToOperator, "left to operator"),
+                (Kind::Cleared, "cleared without press"),
+                (Kind::Unresolved, "unresolved"),
+            ]
+            .into_iter()
+            .filter_map(|(kind, name)| {
+                let count = self
+                    .outcomes
+                    .iter()
+                    .filter(|entry| entry.phase == phase && entry.outcome == kind)
+                    .count();
+                (count > 0).then(|| format!("{count} {name}"))
+            })
+            .collect();
+            (!counts.is_empty()).then(|| format!("{label}: {}", counts.join(", ")))
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -679,9 +1000,17 @@ pub struct RunRecord {
     // The runtime version the installed artifact embeds and whether the resolver returned the pin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_version: Option<crate::expo_updates::RuntimeVersion>,
-    // Where QaReN's iOS Metro answered; kept when resources.metro is cleared.
+    // Where QaReN's Metro answered and listened; kept when resources.metro is cleared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metro_bind: Option<MetroBind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play_protect: Option<PlayProtectSummary>,
+    // The iOS app process the walk ended on, for a later check --continue-from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_process: Option<crate::continuation::AppProcessRecord>,
+    // Set when this run was given --continue-from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuation: Option<crate::continuation::Continuation>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -694,6 +1023,10 @@ pub enum MetroBind {
     Inconclusive,
     #[serde(rename = "127.0.0.1 after restart on all interfaces")]
     V4AfterRestart,
+    #[serde(rename = "127.0.0.1 on all interfaces")]
+    V4Wide,
+    #[serde(rename = "127.0.0.1, listeners unread")]
+    V4Unread,
 }
 
 // A failed walk's resources kept in the reached state until qaren cleanup or a reclaim by the next run on the device.
@@ -959,6 +1292,14 @@ impl RunRecord {
                 ),
                 "the record is inconsistent; resolve ownership manually before touching resources",
             ));
+        }
+        if let Some(summary) = &record.play_protect {
+            if let Err(detail) = summary.validate() {
+                return Err(Failure::new(
+                    "load", FailureCode::RunRecordInvalid, detail,
+                    "the record is inconsistent; resolve ownership manually before touching resources",
+                ));
+            }
         }
         if !record.resources.borrowed_ios_stop.is_not_armed()
             && (record.scenario.platform != Platform::Ios

@@ -533,6 +533,26 @@ test('a wait whose first capture never completes reports the capture deadline', 
   assert.deepEqual(f.actions, []);
 });
 
+test('a wait whose own short limit ends before its first capture names that limit as the cause', async () => {
+  const f = walker(
+    [],
+    scriptedJudge(() => assert.fail('model-free')),
+  );
+  f.deps.captureScreen = async (options) => {
+    await f.deps.sleep(options!.budgetMs!);
+    throw new CaptureDeadline();
+  };
+  const r = await runPlan(
+    parsePlan('1. Wait for "name-field" to appear within 1 s').blocks!,
+    f.deps,
+  );
+  assert.equal(r.verdict, 'FAIL');
+  assert.match(
+    r.failure?.seen ?? '',
+    /^TARGET_WAIT_TIMEOUT: target was not observed within 1000ms; .*next_action=inspect_capture_health; the 1 s within limit on line 1 ended before a screen read finished; raise or remove that limit if the screen needs longer/,
+  );
+});
+
 for (const accessible of [false, true]) {
   test(`a React-only wait on a form with Cancel never dismisses it (accessible wrapper: ${accessible})`, async () => {
     const f = walker(

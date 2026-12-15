@@ -45,6 +45,14 @@ enum RunnerEnv {
   static func deviceId() -> String? { value("RN_RUNNER_DEVICE_ID") }
   static func appId() -> String? { value("RN_RUNNER_APP_ID") }
   static func attachOnly() -> Bool { isTruthy("RN_RUNNER_ATTACH_ONLY") }
+  // xcodebuild hands TEST_RUNNER_<name> to the test process as <name>, so these read the bare names.
+  static func isPhysical() -> Bool { isTruthy("RN_RUNNER_PHYSICAL") }
+  static func bindAddress() -> String? { value("RN_FAST_RUNNER_BIND_ADDRESS") }
+  static func appPid() -> Int? {
+    value("RN_RUNNER_APP_PID")
+      .flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+      .flatMap { $0 > 0 ? $0 : nil }
+  }
 
   static func isTruthy(_ name: String) -> Bool {
     guard let raw = ProcessInfo.processInfo.environment[name] else {

@@ -246,6 +246,35 @@ extension QarenIosRunnerTests {
     ), app: app)
   }
 
+  // The number of open app alerts when every one reads the same, node for node; nil when there are
+  // fewer than two, they differ, a read fails or a subtree passes the node bound.
+  func liveAppAlertTwins(app: XCUIApplication) -> Int? {
+    var subtrees: [[PresenceDescriptor?]?] = []
+    let exception = RunnerObjCExceptionCatcher.catchException({
+      subtrees = app.alerts.allElementsBoundByIndex.map { alert in
+        guard let root = try? alert.snapshot() else { return nil }
+        var nodes: [PresenceDescriptor?] = []
+        var pending = [root]
+        while let node = pending.popLast() {
+          guard nodes.count < 256 else { return nil }
+          nodes.append(PresenceDescriptor(node))
+          pending.append(contentsOf: node.children.reversed())
+        }
+        return nodes
+      }
+    })
+    guard exception == nil, subtrees.allSatisfy({ $0 != nil }) else { return nil }
+    return AppAlertFront.twinCount(subtrees.compactMap { $0 })
+  }
+
+  func retainedInsideAppAlert(_ index: Int) -> Bool {
+    AppAlertFront.insideAlert(
+      index,
+      parentOf: { self.retainedSnapshotTargets[$0]?.parentIndex },
+      typeOf: { self.retainedSnapshotTargets[$0]?.type }
+    )
+  }
+
   private struct PresenceDescriptor: Equatable {
     enum Value: Equatable {
       case absent
@@ -526,8 +555,17 @@ extension QarenIosRunnerTests {
         // An anonymous unlabelled descriptor matches every such wrapper; the baseline-checked samples identify it instead.
         let queryable = !entry.descriptor.identifier.isEmpty || !entry.descriptor.label.isEmpty
         var unknown: PlatformPresenceObservation.UnknownReason?
-        guard !queryable || observePresence(entry.descriptor, count: 1, app: app, deadline: deadline, timing: timing,
-          unknownReason: { unknown = $0 }) != nil else {
+        var observed = !queryable || observePresence(entry.descriptor, count: 1, app: app, deadline: deadline, timing: timing,
+          unknownReason: { unknown = $0 }) != nil
+        // Identical stacked alerts answer the query once each; the front twin carries the label.
+        if !observed, unknown == .matchCountMismatch, retainedInsideAppAlert(index),
+           let twins = liveAppAlertTwins(app: app) {
+          unknown = nil
+          observed = observePresence(entry.descriptor, count: twins, app: app, deadline: deadline, timing: timing,
+            backTwins: true, unknownReason: { unknown = $0 }) != nil
+          if observed { diagnostic.appAlertTwins = twins }
+        }
+        guard observed else {
           diagnostic.nodeIndex = index
           return finish(unknown?.rawValue ?? "observation-unavailable")
         }
@@ -816,6 +854,7 @@ extension QarenIosRunnerTests {
   private func observePresence(
     _ descriptor: PresenceDescriptor, count: Int,
     app: XCUIApplication, deadline: Double, timing: PresenceCaptureTiming,
+    backTwins: Bool = false,
     unknownReason: ((PlatformPresenceObservation.UnknownReason) -> Void)? = nil
   ) -> Double? {
     // Callers never pass application or window descriptors, so the app root cannot be a match.
@@ -845,7 +884,8 @@ extension QarenIosRunnerTests {
     for element in matches {
       let hittable = presenceRead(deadline: deadline, timing: timing, read: .candidateHit, {
         let hittable = element.isHittable
-        if !hittable { timing.fail(.readUnavailable) }
+        // A twin behind the front alert is expected to read not hittable; that is no failed read.
+        if !hittable && !backTwins { timing.fail(.readUnavailable) }
         return hittable
       })
       if hittable == nil { readUnavailable = true }

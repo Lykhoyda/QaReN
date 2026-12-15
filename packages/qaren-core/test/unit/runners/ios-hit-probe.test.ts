@@ -28,6 +28,8 @@ test('the read-only Swift hit probe binds the retained generation and restores d
 import Foundation
 import CoreGraphics
 ${read('DispatchGuard.swift')}
+${read('AppAlertFront.swift')}
+${section(read('RecoveryGate.swift'), 'enum ReaderPrimitive:', 'struct ReaderReceipt:')}
 ${section(models, 'enum CommandType:', 'struct Response:')}
 ${section(models, 'struct SnapshotRect:', 'struct SnapshotNode:')}
 ${section(models, 'struct RetainedSnapshotTarget', 'struct RecordedExactTypeTarget')}
@@ -43,6 +45,10 @@ struct DataPayload: Codable {
   var snapshotGeneration: Int? = nil; var hitProbe: String? = nil
   var occlusionCheck: String? = nil
   var liveCheckReason: String? = nil
+  var taps: Int? = nil
+  var appAlertTwins: Int? = nil
+  var appAlertsBeforeDispatch: Int? = nil
+  var appAlertsAfterDispatch: Int? = nil
 }
 struct Response { let ok: Bool; var data: DataPayload? = nil; var error: ErrorPayload? = nil }
 struct QuiescenceStatus { var capabilities: [String] = []; static func current() -> Self { Self() } }
@@ -63,6 +69,7 @@ final class XCUIElement {
 }
 struct FakeQuery {
   var allElementsBoundByIndex: [XCUIElement]
+  var count: Int { allElementsBoundByIndex.count }
   func matching(_ predicate: NSPredicate) -> FakeQuery {
     FakeQuery(allElementsBoundByIndex: allElementsBoundByIndex.filter {
       predicate.evaluate(with: ["identifier": $0.identifier, "label": $0.label])
@@ -75,6 +82,7 @@ final class XCUIApplication {
   var state: AppState = .runningForeground
   var exists = true
   var nodes: [XCUIElement] = []
+  var alerts = FakeQuery(allElementsBoundByIndex: [])
   func descendants(matching: FakeType) -> FakeQuery { FakeQuery(allElementsBoundByIndex: nodes) }
 }
 enum RunnerObjCExceptionCatcher {
@@ -99,6 +107,8 @@ final class Harness {
   var resolutionDelay = 0.0
   var typed = 0
   var coordinateTaps = 0
+  var coordinateDoubleTaps = 0
+  var tapAnchors: [XCUIElement?] = []
   var forbidCoordinates = false
   func withTemporaryScrollIdleTimeoutIfSupported(_ app: XCUIApplication, _ operation: () -> Void) { operation() }
   func resolveTypeCommandTarget(app: XCUIApplication, command: Command) -> TypeTargetOutcome {
@@ -111,6 +121,11 @@ final class Harness {
   func tapAt(app: XCUIApplication, x: Double, y: Double, anchor: XCUIElement? = nil) -> RunnerInteractionOutcome {
     precondition(!forbidCoordinates, "strict focus must never use coordinates")
     coordinateTaps += 1
+    tapAnchors.append(anchor)
+    return .performed
+  }
+  func doubleTapAt(app: XCUIApplication, x: Double, y: Double) -> RunnerInteractionOutcome {
+    coordinateDoubleTaps += 1
     return .performed
   }
   func findElement(app: XCUIApplication, text: String) -> XCUIElement? { app.nodes.first }
@@ -126,7 +141,7 @@ ${section(execution, '  private func currentUptimeMs()', '  private func execute
 ${section(execution, '    let handlingStart = currentUptimeMs()', '    if command.command == .hitProbe')}
 ${section(execution, '    case .tap:', '    case .mouseClick:').slice('    case .tap:'.length)}
   }
-  func gesture(_ operation: () -> Void) { operation() }
+  func gesture(_ kind: ReaderPrimitive, _ operation: () -> Void) { operation() }
   func movedDispatchResponse() -> Response {
     Response(ok: false, error: ErrorPayload(code: "TARGET_MOVED_BEFORE_DISPATCH", message: "moved", mutation: "none"))
   }
@@ -150,6 +165,11 @@ ${section(execution, '  private func executeHitProbe(', '  private func executeO
   var retainedSnapshotTargets: [Int: RetainedSnapshotTarget] = [:]
   var lastLiveTarget: XCUIElement?
   var lastLiveCheckUnavailable: String?
+  var lastAppAlertTwins: Int?
+  var lastAppAlertsBeforeDispatch: Int?
+  func liveAppAlertTwins(app: XCUIApplication) -> Int? { nil }
+  func retainedInsideAppAlert(_ index: Int) -> Bool { false }
+  func appAlertsAfterDispatch(app: XCUIApplication, before: Int) -> Int? { nil }
   var lastMovedFrames: (retained: CGRect, live: CGRect, retainedIdentity: DispatchGuard.NodeIdentity?, liveIdentity: DispatchGuard.NodeIdentity?)?
   func elementTypeName(_ type: String) -> String { type }
 ${section(interaction, '  func boundedHittable(', '  func movedDispatchResponse()')}
@@ -173,11 +193,13 @@ func retain(_ identifier: String? = "row", _ label: String? = "Row", _ generatio
 h.lastLiveTarget = old
 h.lastLiveCheckUnavailable = "original"
 h.lastMovedFrames = (CGRect.zero, CGRect.zero, nil, nil)
+h.lastAppAlertTwins = 3
 func probe(_ expected: String, _ generation: Int = 7) {
   precondition(h.readHitProbe(app: app, command: command(generation)) == expected)
   precondition(h.lastLiveTarget === old)
   precondition(h.lastLiveCheckUnavailable == "original")
   precondition(h.lastMovedFrames?.retained == CGRect.zero)
+  precondition(h.lastAppAlertTwins == 3)
 }
 retain(); probe("hittable")
 precondition(h.execute(command()).data?.hitProbe == "hittable")
@@ -240,6 +262,16 @@ reset(); RunnerObjCExceptionCatcher.fail = true; sent("search threw", word: "exc
 reset(); RunnerObjCExceptionCatcher.failOn = 2; sent("frame read threw", word: "read-failed", check: "unavailable")
 reset(); RunnerObjCExceptionCatcher.failOn = 3; sent("hit read threw", word: "read-failed", check: "unavailable")
 reset(); target.delay = 0.32; sent("deadline", word: "deadline", check: "unavailable")
+reset(); h.coordinateTaps = 0; h.coordinateDoubleTaps = 0; h.tapAnchors = []; target.taps = 0
+let double = h.tap(try! decoder.decode(Command.self, from: Data(#"{"command":"tap","x":40,"y":40,"doubleTap":true,"snapshotGeneration":7,"snapshotNodeIndex":6}"#.utf8)))
+precondition(double.ok && double.data?.taps == 2, "a double tap must read back two taps")
+precondition(h.coordinateTaps == 2 && h.coordinateDoubleTaps == 0 && target.taps == 0, "a double tap is two taps, never XCTest's own double-tap gesture")
+precondition(h.tapAnchors.count == 2 && h.tapAnchors[0] === target && h.tapAnchors[1] == nil, "the second tap must not reuse an anchor the first tap may have removed")
+reset(); h.coordinateTaps = 0; h.coordinateDoubleTaps = 0; h.tapAnchors = []; target.taps = 0
+let strictDouble = h.tap(try! decoder.decode(Command.self, from: Data(#"{"command":"tap","x":40,"y":40,"doubleTap":true,"requireLiveHit":true,"snapshotGeneration":7,"snapshotNodeIndex":6}"#.utf8)))
+precondition(strictDouble.ok && strictDouble.data?.taps == 2, "a live-hit double tap must read back two taps")
+precondition(target.taps == 1 && h.coordinateTaps == 1 && h.coordinateDoubleTaps == 0, "a live-hit double tap activates the target once, then taps its point")
+precondition(h.tapAnchors.count == 1 && h.tapAnchors[0] == nil, "a live-hit double tap's second tap must not re-resolve the target")
 reset(); target.hit = false
 let occluded = ordinaryTap()
 precondition(!occluded.ok && occluded.error?.code == "FOCUS_TARGET_OCCLUDED" && h.coordinateTaps == 0 && target.taps == 0)

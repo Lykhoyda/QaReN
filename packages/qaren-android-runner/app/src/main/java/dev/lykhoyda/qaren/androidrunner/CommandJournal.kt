@@ -33,5 +33,17 @@ class CommandJournal(
         }
     }
 
+    fun statusData(commandId: String, decode: (String) -> Any): Map<String, Any> {
+        val entry = lookup(commandId)
+        return buildMap {
+            put("commandId", commandId)
+            put("state", entry?.state ?: "unknown")
+            entry?.body?.let {
+                put("result", decode(it))
+                put("fromJournal", true)
+            }
+        }
+    }
+
     fun lookup(commandId: String): Entry? = synchronized(lock) { entries[commandId] }
 }

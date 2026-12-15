@@ -9,6 +9,9 @@
 //     --xcode-build-version 15.4 \
 //     --qaren-darwin-arm64 path/to/qaren-0.62.3-darwin-arm64.tar.gz \
 //     --out runner-manifest.json
+//
+// An Android-only candidate (runner-artifacts.yml with include-ios false) passes
+// --android-only-candidate --android <zip> and gets an empty iOS list.
 
 import { createHash } from 'node:crypto';
 import { readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -45,11 +48,28 @@ export function assembleManifest({
   return manifest;
 }
 
+// Runner zips come as the release pair; only an explicit Android-only candidate (a <release>-dev.<commit>
+// version, which keeps building its iOS runner from source) lists Android without iOS.
+export function checkRunnerInputs({ version, iosZip, androidZip, androidOnlyCandidate }) {
+  if (androidOnlyCandidate) {
+    if (iosZip || !androidZip || !/^\d+\.\d+\.\d+-dev\.[0-9a-f]+$/.test(version)) {
+      throw new Error(
+        '--android-only-candidate takes one Android zip, no iOS zip, and a <release>-dev.<commit> version',
+      );
+    }
+  } else if (Boolean(iosZip) !== Boolean(androidZip)) {
+    throw new Error(
+      'runner zips come as the iOS and Android pair; an Android-only candidate says --android-only-candidate',
+    );
+  }
+}
+
 function parseArgs(argv) {
   const args = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a.startsWith('--')) args[a.slice(2)] = argv[++i];
+    if (a === '--android-only-candidate') args['android-only-candidate'] = true;
+    else if (a.startsWith('--')) args[a.slice(2)] = argv[++i];
   }
   return args;
 }
@@ -58,12 +78,18 @@ function main() {
   const args = parseArgs(process.argv.slice(2));
   if (!args.version) {
     console.error(
-      'usage: build-runner-manifest.mts --version <v> [--ios <zip>] [--android <zip>] ' +
+      'usage: build-runner-manifest.mts --version <v> [--ios <zip> --android <zip> | --android-only-candidate --android <zip>] ' +
         '[--xcode-build-version <v>] [--qaren-darwin-arm64 <tgz>] ' +
         '[--out <path>]',
     );
     process.exit(1);
   }
+  checkRunnerInputs({
+    version: args.version,
+    iosZip: args.ios,
+    androidZip: args.android,
+    androidOnlyCandidate: args['android-only-candidate'] === true,
+  });
   const manifest = assembleManifest({
     version: args.version,
     xcodeBuildVersion: args['xcode-build-version'],

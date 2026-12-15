@@ -65,6 +65,7 @@ pub enum FailureCode {
     AppPresenceUnknown,
     AppResetFailed,
     PlanUnparseable,
+    FixtureEnvOutsideTestApp,
     PlanInputMissing,
     NodeUnsupported,
     DiskBudgetExceeded,
@@ -80,6 +81,9 @@ pub enum FailureCode {
     PressNotRegistered,
     BlockStartMissing,
     DevRedbox,
+    RequestFaultCountUnknown,
+    RequestFaultLapsed,
+    RequestFaultFetchUnknown,
     JevUnreachable,
     JevAuthFailed,
     JevRequestInvalid,
@@ -90,7 +94,40 @@ pub enum FailureCode {
     InstalledAppUnsupported,
     InstalledAppMissing,
     InstalledAppNotStandalone,
+    ContinuationUnproven,
+    ContinuationInputsMissing,
+    ContinuationInputsChanged,
+    IosDeviceNotFound,
+    IosDeviceStateUnknown,
+    IosDeviceUnpaired,
+    IosDeviceUnavailable,
+    IosDeveloperModeOff,
+    IosDeviceLocked,
+    IosRunnerSigningFailed,
+    IosAppProcessUnproven,
+    IosOwnerPromptPresent,
 }
+
+// An Android plan's Double tap line: the core's fixed reply, matched exactly, and its advice.
+pub const DOUBLE_TAP_ANDROID_REFUSAL: &str =
+    "Double tap is available on iOS only; nothing was sent.";
+pub const DOUBLE_TAP_ANDROID_NEXT: &str =
+    "Double tap runs on iOS only. On Android, remove the Double tap line or run the plan on an iOS simulator.";
+// A drawing in the saved login block that no later step of that block proved.
+pub const LOGIN_DRAW_NOT_PROVEN_NEXT: &str =
+    "Screenshots are withheld in this run, and the drawing is in the saved login block, so only a later step of that block can prove it. The reason gives that block's own line numbers: the line that refused, then the drawing's line when a later step refused. Follow the drawing in the login block with a step that only works once it is drawn, such as Tap \"Continue\", then re-run.";
+// A request fault walk stop because React Native's fetch got a call whose URL, method or abort signal is not
+// plain data: the part of the core's reason that names it, and its advice. The code is shared with an unknown
+// fetch wrapper, whose advice stays as it is.
+pub const REQUEST_FAULT_OPTIONS_REASON: &str =
+    "through a getter or another field that is not plain data";
+pub const REQUEST_FAULT_OPTIONS_NEXT: &str =
+    "a request that a request fault rule matched, or may have matched, gave React Native's fetch its URL, method or abort signal as a field that is not plain data, such as a getter, went out without its fault and may have taken effect (a save may have been stored); check the app's data for such a change before you re-run, then give that request its URL, method and signal as plain values in the development build, send it with XMLHttpRequest, or remove the step; QaReN cannot read such a field without running the app's code and stops rather than shape the request by a guess";
+// An iOS Double tap aimed at an app alert's button: the core's fixed reply, matched exactly, and its advice.
+pub const DOUBLE_TAP_APP_ALERT_REFUSAL: &str =
+    "an app alert's buttons take a single press; nothing was sent.";
+pub const DOUBLE_TAP_APP_ALERT_NEXT: &str =
+    "Nothing was tapped. An app alert's button can close the alert on the first tap, so a second tap would land on whatever it uncovers. Write Tap with the button's label instead, then re-run.";
 
 impl FailureCode {
     // Refusals exit 4 rather than claiming an app failure.
@@ -123,6 +160,7 @@ impl FailureCode {
                 | FailureCode::FreshInstallAdmissionUnknown
                 | FailureCode::AppPresenceUnknown
                 | FailureCode::PlanInputMissing
+                | FailureCode::FixtureEnvOutsideTestApp
                 | FailureCode::PlanUnparseable
                 | FailureCode::NodeUnsupported
                 | FailureCode::DiskBudgetExceeded
@@ -134,6 +172,9 @@ impl FailureCode {
                 | FailureCode::CoreRefused
                 | FailureCode::BlockStartMissing
                 | FailureCode::DevRedbox
+                | FailureCode::RequestFaultCountUnknown
+                | FailureCode::RequestFaultLapsed
+                | FailureCode::RequestFaultFetchUnknown
                 | FailureCode::JevUnreachable
                 | FailureCode::JevAuthFailed
                 | FailureCode::JevRequestInvalid
@@ -141,6 +182,18 @@ impl FailureCode {
                 | FailureCode::InstalledAppUnsupported
                 | FailureCode::InstalledAppMissing
                 | FailureCode::InstalledAppNotStandalone
+                | FailureCode::ContinuationUnproven
+                | FailureCode::ContinuationInputsMissing
+                | FailureCode::ContinuationInputsChanged
+                | FailureCode::IosDeviceNotFound
+                | FailureCode::IosDeviceStateUnknown
+                | FailureCode::IosDeviceUnpaired
+                | FailureCode::IosDeviceUnavailable
+                | FailureCode::IosDeveloperModeOff
+                | FailureCode::IosDeviceLocked
+                | FailureCode::IosRunnerSigningFailed
+                | FailureCode::IosAppProcessUnproven
+                | FailureCode::IosOwnerPromptPresent
         )
     }
 }
@@ -184,6 +237,9 @@ pub struct Repeat {
     pub previous_run_id: String,
     pub count: u64,
     pub same_recorded_revision: bool,
+    // A same-subject run that passed after the repeated failure: a re-run can meet a different screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passed_since: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -219,6 +275,54 @@ pub struct Failure {
     // What ran out when a native build step was stopped for time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<Box<LimitFacts>>,
+    // The walker's typed cause of a failed step; it selects the words of an uncertain outcome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_cause: Option<crate::core::StepCause>,
+    // A refusal after the walk reached the app: how far it got, so the verdict never hides a changed app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<crate::core::WalkProgress>,
+    // Value-free facts of the app alert a step could not answer or close.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_alert: Option<AppAlertFacts>,
+}
+
+// Kinds, counts and gap words only, never a label, message or frame.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppAlertFacts {
+    pub kind: AppAlertKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actions: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack: Option<u64>,
+    #[serde(default, deserialize_with = "known_alert_gaps")]
+    pub missing: Vec<AppAlertGap>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AppAlertKind {
+    Alert,
+    ActionSheet,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AppAlertGap {
+    Front,
+    SingleAction,
+    Acknowledgement,
+    Outcome,
+}
+
+// A newer core's gap word is dropped, never a reason to refuse the ledger.
+fn known_alert_gaps<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<AppAlertGap>, D::Error> {
+    let words: Vec<serde_json::Value> = serde::Deserialize::deserialize(d)?;
+    Ok(words
+        .into_iter()
+        .filter_map(|word| serde_json::from_value(word).ok())
+        .collect())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -417,6 +521,22 @@ pub(crate) fn uncertain_words(subreason: &str) -> Option<&'static str> {
         "unknown" => "QaReN recorded no classified reason for the uncertain outcome",
         _ => return None,
     })
+}
+
+// The words for an uncertain step, in Hide the keyboard's own terms when the walker typed it so.
+pub(crate) fn uncertain_words_for(
+    subreason: &str,
+    cause: Option<crate::core::StepCause>,
+) -> Option<&'static str> {
+    if cause == Some(crate::core::StepCause::KeyboardHide) {
+        return Some(match subreason {
+            "keyboard-visible" => "Hide the keyboard may have acted, and the keyboard was still shown afterwards",
+            "deadline-expired" => "Hide the keyboard may have acted, and the time allowed ran out before the keyboard was proven hidden",
+            "context-unverified" => "Hide the keyboard may have acted, and QaReN could no longer prove the same app in front afterwards",
+            _ => return uncertain_words(subreason),
+        });
+    }
+    uncertain_words(subreason)
 }
 
 impl From<RecoveryReason> for Recovery {
@@ -780,7 +900,24 @@ impl Failure {
             repeat: None,
             recovery: None,
             limit: None,
+            step_cause: None,
+            progress: None,
+            app_alert: None,
         }
+    }
+
+    // The progress sentence closes the detail, so a reader of the detail alone still learns it.
+    pub fn with_walk_progress(mut self, progress: crate::core::WalkProgress) -> Self {
+        let detail = self.detail.as_str().trim_end();
+        let stop = if detail.ends_with(['.', '!', '?']) {
+            ""
+        } else {
+            "."
+        };
+        self.detail =
+            OutputText::from_output(&format!("{detail}{stop} {}", progress.sentence()));
+        self.progress = Some(progress);
+        self
     }
 
     // A cut for time: its facts and the re-run recovery travel together.
@@ -818,6 +955,19 @@ impl Failure {
 
     pub fn core_refusal_next_action(code: &str) -> &'static str {
         match code {
+            "KEYBOARD_ENTER_UNAVAILABLE" | "KEYBOARD_PLATFORM_UNSUPPORTED" => {
+                "Tap the app's own submit control."
+            }
+            "REQUEST_FAULT_PLATFORM_UNSUPPORTED" =>
+                "run the plan on an iOS simulator, or remove its request fault steps",
+            "REQUEST_FAULT_UNAVAILABLE" =>
+                "run the plan against a development build with Metro (not --installed-app), or remove its request fault steps; if a development build refused, re-run once and report the code with the run id if it repeats",
+            "REQUEST_FAULT_COUNT_UNKNOWN" =>
+                "re-run the plan and keep the app from reloading during the walk (saving its source or reloading Metro restarts its JavaScript) and its debugger connection open until the walk ends; QaReN stops rather than guess how many requests a next request fault rule shaped",
+            "REQUEST_FAULT_FETCH_UNKNOWN" =>
+                "a request that a request fault rule matched, or may have matched, went through the app's own fetch wrapper (such as a mock or monitoring layer in place of the global fetch) without its fault and may have taken effect (a save may have been stored); check the app's data for such a change before you re-run, then turn that wrapper off in the development build, send the request with XMLHttpRequest, or remove the step; QaReN cannot tell which fetch the wrapper forwards to and stops rather than shape the request by a guess",
+            "REQUEST_FAULT_LAPSED" =>
+                "QaReN could not renew its request fault rules for over 8 seconds, so any request the app made then went out without its fault and may have taken effect (a save may have been stored); check the app's data for such a change before you re-run, then re-run with the app in the foreground, Metro running and its debugger connection steady until the walk ends",
             "DEV_MENU_HIDE_UNVERIFIED_READ_FAILED" | "DEV_MENU_HIDE_UNVERIFIED_EVALUATE_TIMEOUT" =>
                 "re-run once without --fresh-install or --restart-device; if build work is active, wait for it to finish first",
             "DEV_MENU_HIDE_UNVERIFIED_NOT_HIDDEN" | "DEV_MENU_HIDE_UNVERIFIED_EVALUATE_FAILED" =>
@@ -833,11 +983,17 @@ impl Failure {
             // Replacement could not complete; manual removal requires the user's device coordination.
             "RUNNER_INSTALL_BLOCKED" =>
                 "QaReN could not replace its own runner apps on the device (adb's reason is in the detail); only if nothing else is using the device, remove them with `adb -s <serial> uninstall dev.lykhoyda.qaren.androidrunner` and the same for `dev.lykhoyda.qaren.androidrunner.test`, then re-run",
+            // The packaged runner pair is the only one an installed runtime may install.
+            "ANDROID_RUNNER_ARTIFACT_UNAVAILABLE" =>
+                "this QaReN runtime's packaged Android runner apps are missing or changed, and QaReN does not rebuild them; reinstall this QaReN release, or extract the verified tarball again into a new directory, then re-run. Do not edit or replace the APK files or their recorded hashes",
+            // The device's own memory, never the host's: the emulator's size is the user's to change.
+            "ANDROID_DEVICE_LOW_MEMORY" =>
+                "give the Android device more memory, then re-run: start the emulator with -memory 8192, or set hw.ramSize=8192 in its AVD's config.ini and cold boot it (a large development build can need 8 GB); on a phone, close other apps first. More memory on the machine running QaReN does not help",
             // The device's own prompt: QaReN answers "Don't send" only; the detail says why it did not.
             "ANDROID_PLAY_PROTECT_PROMPT" =>
                 "QaReN answers the Google Play Protect prompt that holds its runner install with \"Don't send\" only, and the detail says why it did not this time; re-run once; if it refuses again, report the code with the run id. QaReN never sends the app, presses no other control and changes no Play Protect setting",
             "ANDROID_WALK_PLAY_PROTECT_IN_FRONT" =>
-                "Google Play Protect asked about an app while the run was in progress. Answer it with 'Don't send' on the device, then run again.",
+                "Run qaren check again once the app can stay in front and repeating earlier steps is safe. If it recurs, report the code and run id.",
             "ANDROID_WALK_SYSTEM_DIALOG_IN_FRONT" =>
                 "Resolve the system dialog on the device. Run again when the app is in front.",
             "ANDROID_WALK_OTHER_APP_IN_FRONT" =>
@@ -848,20 +1004,117 @@ impl Failure {
             "RN_FAST_RUNNER_START_TIMEOUT" =>
                 "QaReN's own iOS runner did not finish starting in this run, after one restart when the attach budget had room for it; the app and the plan are not the cause. Next rungs, in order: re-run once (the new run starts the runner fresh; if the interrupted start is still exiting, the new run finishes this run's cleanup first or reports DEVICE_BUSY until it has exited); if it repeats on a busy machine, raise deadlines.attach_seconds in .qaren/config.yaml (the user's setting) so a slow start keeps more time; if it repeats on an idle machine or after that, restart the simulator (this ends the app's session and any unsaved app state, so ask the user first); rebuilding the app does not help a slow runner start; then run qaren cleanup with this run's id and a fresh qaren prepare (this also restarts the app; ask the user first)",
             "INSTALLED_APP_OPEN_TIMEOUT" =>
-                "re-run once: a first start on a simulator builds or downloads QaReN's runner, and a later start is faster; if it repeats, report the code with the run id",
+                "re-run once: a first start on a device builds or downloads QaReN's runner, and a later start is faster; if it repeats, report the code with the run id",
             "INSTALLED_APP_PROCESS_UNPROVEN" =>
-                "start the app by hand on the simulator and check that it stays open, then re-run: installed-app mode needs the launched app to keep running",
+                "start the app by hand on the device and check that it stays open, then re-run: installed-app mode needs the launched app to keep running",
             "INSTALLED_APP_BIND_FAILED" | "INSTALLED_APP_READ_FAILED" =>
                 "re-run once; if it repeats, report the code with the run id: QaReN's runner could not read the installed app",
+            "IOS_RUNNER_SIGNING_FAILED" =>
+                "check that Xcode is signed in to an account in the team passed with --team or ios.device.team, and that the team may provision this iPhone, then re-run",
+            "IOS_OWNER_PROMPT_PRESENT" =>
+                "a system prompt is open on the iPhone and QaReN never answers one; answer it on the phone yourself, then re-run",
             "NATIVE_SNAPSHOT_INCOMPLETE" =>
                 "QaReN could not prove it read the whole screen. Report the run id with the available snapshot detail.",
+            // Authored Hide the keyboard: each refusal is decided before anything was sent.
+            "KEYBOARD_RUNNER_PAIR_REQUIRED" =>
+                "Hide the keyboard needs the QaReN Android runner apps that ship with this QaReN version; an older or different runner pair is never used for it. Install this QaReN release's own runner apps on the device, then re-run.",
+            // A Double tap line: nothing was sent when it is unsupported; one tap may have landed when unconfirmed.
+            // Android's own refusal is chosen by its fixed message in core_refusal_next_action_for.
+            "DOUBLE_TAP_UNSUPPORTED" =>
+                "Nothing was tapped. Double tap needs an app control QaReN can locate on screen by its testID or label; a keyboard key or a text-only target cannot be double-tapped. Point the line at the app's own control, then re-run.",
+            "DOUBLE_TAP_UNCONFIRMED" =>
+                "QaReN's runner did not confirm both taps of the double tap, so the app may have received one tap. Re-run once the app is back in its starting state; if it repeats, report the code with the run id.",
+            "KEYBOARD_HIDE_UNAVAILABLE" =>
+                "Nothing was sent. Make sure the app under test is in front with its keyboard open and nothing above it, then re-run. If it repeats, tap a control in the app that closes the keyboard.",
+            // A Sign or Draw on line: strokes already sent are never sent again.
+            "DRAW_NOT_REGISTERED" =>
+                "Every stroke reached the drawing area but no ink appeared. Check that the area accepts drawing by touch, then re-run.",
+            "DRAW_SURFACE_CHANGED" =>
+                "The drawing area changed while QaReN drew, so it sent no more strokes. Make sure the area is open and settled before the line, then re-run.",
+            "DRAW_AREA_TOO_SMALL" =>
+                "Nothing was sent. Name a drawing area with at least 40x20 points free of controls and the screen edges, then re-run.",
+            "DRAW_PROOF_UNAVAILABLE" =>
+                "QaReN could not picture the drawing area, so the ink is unproven; the app is not the cause. Re-run once; if it repeats, report the code with the run id.",
+            "DRAW_NOT_PROVEN" =>
+                "Screenshots are withheld in this run, so the drawing needs a later step to prove it. Follow the line with a step that only works once it is drawn, such as Tap \"Continue\" or a check, then re-run.",
             _ => "resolve the refusal, then re-run",
+        }
+    }
+
+    // A Sign or Draw on refusal whose value-free subreason names a more exact next step.
+    pub fn draw_refusal_next_action(code: &str, subreason: Option<&str>) -> Option<&'static str> {
+        match (code, subreason?) {
+            ("DRAW_SURFACE_CHANGED", "front-changed") => Some(
+                "Another view came in front of the drawing area while QaReN drew, so it sent no more strokes. Add a step that opens the drawing area and waits for it before the line, then re-run.",
+            ),
+            ("DRAW_SURFACE_CHANGED", "surface-moved") => Some(
+                "The drawing area moved while QaReN drew, so it sent no more strokes. Add a step that waits for the screen to settle before the line, then re-run.",
+            ),
+            ("DRAW_SURFACE_CHANGED", "blocker-on-path") => Some(
+                "A control, a prompt or the keyboard came over the remaining strokes while QaReN drew, so it sent no more strokes. Add a step that waits for the area's prompt to settle or clears what covers the area before the line, or name a drawing area without controls inside it, then re-run.",
+            ),
+            ("DRAW_PROOF_UNAVAILABLE", "contents-moved") => Some(
+                "A prompt or other contents of the drawing area moved or came into view over the drawn part after the strokes, so its pictures cannot prove ink. Add a step that waits for the area to settle before the line, then re-run.",
+            ),
+            ("DRAW_AREA_TOO_SMALL", "keyboard") => Some(
+                "Nothing was sent: the keyboard covers too much of the drawing area. Add a step that hides the keyboard before the line, then re-run.",
+            ),
+            _ => None,
+        }
+    }
+
+    // A Hide the keyboard line's refusal, chosen by the walker's typed step cause: these codes are
+    // shared with other steps, whose own advice stays as it is.
+    pub fn keyboard_hide_refusal_next_action(code: &str, message: &str) -> &'static str {
+        match code {
+            "KEYBOARD_PLATFORM_UNSUPPORTED" =>
+                "Hide the keyboard runs on Android only. On iOS, tap a control in the app that closes the keyboard.",
+            "ACTION_CONTEXT_CHANGED" =>
+                "Nothing was sent. Bring the app under test to the front on the same device, then re-run.",
+            _ => Self::core_refusal_next_action_for(code, message),
+        }
+    }
+
+    pub fn play_protect_opt_out_next_action(code: &str) -> Option<&'static str> {
+        match code {
+            "ANDROID_PLAY_PROTECT_PROMPT" => Some("Auto-decline is disabled. Resolve the Google Play Protect prompt on the device, then run qaren check again."),
+            "ANDROID_WALK_PLAY_PROTECT_IN_FRONT" => Some("Auto-decline is disabled. Resolve the Google Play Protect prompt on the device. Run qaren check again only when the app can stay in front and repeating earlier steps is safe."),
+            _ => None,
         }
     }
 
     // QaReN's own runner, never the app or the plan: the next rung after a run's own walk-time
     // restart, without overriding open-time runner-start refusals that share these codes.
     pub fn core_refusal_next_action_for(code: &str, message: &str) -> &'static str {
+        // The core's LOGIN_DRAW_NOT_PROVEN prefix: the drawing is in the saved login block.
+        if code == "DRAW_NOT_PROVEN" && message.starts_with("in the saved login block, line ") {
+            return LOGIN_DRAW_NOT_PROVEN_NEXT;
+        }
+        if code == "REQUEST_FAULT_FETCH_UNKNOWN" && message.contains(REQUEST_FAULT_OPTIONS_REASON) {
+            return REQUEST_FAULT_OPTIONS_NEXT;
+        }
+        if code == "DOUBLE_TAP_UNSUPPORTED" && message == DOUBLE_TAP_ANDROID_REFUSAL {
+            return DOUBLE_TAP_ANDROID_NEXT;
+        }
+        if code == "DOUBLE_TAP_UNSUPPORTED" && message == DOUBLE_TAP_APP_ALERT_REFUSAL {
+            return DOUBLE_TAP_APP_ALERT_NEXT;
+        }
+        if let Some(next) = message
+            .contains("auto-decline: disabled")
+            .then(|| Self::play_protect_opt_out_next_action(code))
+            .flatten()
+        {
+            return next;
+        }
+        // The runner on the device predates the in-front check at its input, so nothing was sent.
+        if (code == "RUNNER_COMMANDS_STALE"
+            && message.starts_with(
+                "RUNNER_COMMANDS_STALE: the active Android runner cannot check that the app is in front",
+            ))
+            || message.ends_with("; hold: runner-stale")
+        {
+            return "QaReN's own Android runner on the device cannot check that the app is in front before it acts, so this step sent nothing; update QaReN so the device gets its matching runner, then run again";
+        }
         if message.starts_with(
             "QaReN's own device runner stopped answering before this step sent anything",
         ) {
@@ -877,11 +1130,16 @@ impl Failure {
         }
     }
 
+    // The subreason of a runner the device's low-memory killer stopped; host load does not explain it.
+    pub const DEVICE_LOW_MEMORY: &'static str = "device-low-memory";
+
     // A core refusal that is a device cause carries it as a machine-readable subreason.
     pub fn core_refusal_subreason(code: &str) -> Option<String> {
         match code {
             "RUNNER_INSTALL_BLOCKED" => Some("runner-install-blocked".to_string()),
+            "ANDROID_RUNNER_ARTIFACT_UNAVAILABLE" => Some("runner-artifact-unavailable".to_string()),
             "ANDROID_PLAY_PROTECT_PROMPT" => Some("play-protect-prompt".to_string()),
+            "ANDROID_DEVICE_LOW_MEMORY" => Some(Self::DEVICE_LOW_MEMORY.to_string()),
             "ANDROID_WALK_PLAY_PROTECT_IN_FRONT" => Some("play-protect-prompt".to_string()),
             "ANDROID_WALK_SYSTEM_DIALOG_IN_FRONT" => Some("system-dialog".to_string()),
             "ANDROID_WALK_OTHER_APP_IN_FRONT" => Some("other-app".to_string()),
@@ -1064,8 +1322,198 @@ mod log_pointer_tests {
 }
 
 #[cfg(test)]
+mod keyboard_hide_next_action_tests {
+    use super::*;
+
+    #[test]
+    fn a_login_draw_refusal_points_at_the_login_block() {
+        let plain = Failure::core_refusal_next_action_for("DRAW_NOT_PROVEN", "any detail");
+        let login = Failure::core_refusal_next_action_for(
+            "DRAW_NOT_PROVEN",
+            "in the saved login block, line 2: the block ended before a step of its own proved the unverified draw on this line",
+        );
+        assert_eq!(login, LOGIN_DRAW_NOT_PROVEN_NEXT);
+        assert_ne!(login, plain);
+        assert!(login.contains("login block"));
+        // A later step of the block refused: its line leads, and the reason names the drawing's.
+        let later = Failure::core_refusal_next_action_for(
+            "DRAW_NOT_PROVEN",
+            "in the saved login block, line 2: this step passed without its own proof, so it cannot prove the unverified draw on line 1",
+        );
+        assert_eq!(later, LOGIN_DRAW_NOT_PROVEN_NEXT);
+        assert!(later.contains("the drawing's line when a later step refused"));
+        assert_eq!(
+            Failure::core_refusal_next_action_for(
+                "DRAW_NOT_REGISTERED",
+                "in the saved login block, line 2: anything"
+            ),
+            Failure::core_refusal_next_action("DRAW_NOT_REGISTERED")
+        );
+    }
+
+    #[test]
+    fn draw_refusals_name_their_own_next_action() {
+        let generic = Failure::core_refusal_next_action("UNLISTED_CODE");
+        for code in [
+            "DRAW_NOT_REGISTERED",
+            "DRAW_SURFACE_CHANGED",
+            "DRAW_AREA_TOO_SMALL",
+            "DRAW_PROOF_UNAVAILABLE",
+            "DRAW_NOT_PROVEN",
+        ] {
+            let next = Failure::core_refusal_next_action(code);
+            assert_ne!(next, generic, "{code}");
+            assert_eq!(
+                Failure::core_refusal_next_action_for(code, "any detail"),
+                next
+            );
+            assert_eq!(
+                Failure::draw_refusal_next_action(code, None),
+                None,
+                "{code}"
+            );
+            assert_eq!(Failure::core_refusal_subreason(code), None);
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for (code, subreason, words) in [
+            (
+                "DRAW_SURFACE_CHANGED",
+                "front-changed",
+                "opens the drawing area",
+            ),
+            ("DRAW_SURFACE_CHANGED", "surface-moved", "settle"),
+            (
+                "DRAW_SURFACE_CHANGED",
+                "blocker-on-path",
+                "without controls",
+            ),
+            ("DRAW_AREA_TOO_SMALL", "keyboard", "hides the keyboard"),
+            (
+                "DRAW_PROOF_UNAVAILABLE",
+                "contents-moved",
+                "area to settle before the line",
+            ),
+        ] {
+            let next = Failure::draw_refusal_next_action(code, Some(subreason)).unwrap();
+            assert!(next.contains(words), "{code} {subreason}: {next}");
+            assert!(seen.insert(next), "{code} {subreason}");
+        }
+        assert_eq!(
+            Failure::draw_refusal_next_action("DRAW_NOT_REGISTERED", Some("keyboard")),
+            None
+        );
+        assert_eq!(
+            Failure::draw_refusal_next_action("PRESS_NOT_REGISTERED", Some("keyboard")),
+            None
+        );
+        assert!(Failure::core_refusal_next_action("DRAW_PROOF_UNAVAILABLE")
+            .contains("the app is not the cause"));
+    }
+
+    #[test]
+    fn keyboard_hide_refusals_name_their_own_next_action() {
+        for code in ["KEYBOARD_RUNNER_PAIR_REQUIRED", "KEYBOARD_HIDE_UNAVAILABLE"] {
+            let next = Failure::core_refusal_next_action(code);
+            assert_ne!(next, Failure::core_refusal_next_action("UNLISTED_CODE"), "{code}");
+            assert_eq!(Failure::core_refusal_next_action_for(code, "any detail"), next);
+            assert_eq!(Failure::keyboard_hide_refusal_next_action(code, "any detail"), next);
+            assert_eq!(Failure::core_refusal_subreason(code), None);
+        }
+        assert!(Failure::core_refusal_next_action("KEYBOARD_RUNNER_PAIR_REQUIRED")
+            .contains("runner apps that ship with this QaReN version"));
+        // Shared codes keep their own advice everywhere else; only a typed Hide line names Hide.
+        assert_eq!(
+            Failure::core_refusal_next_action("KEYBOARD_PLATFORM_UNSUPPORTED"),
+            "Tap the app's own submit control."
+        );
+        assert_eq!(
+            Failure::core_refusal_next_action("ACTION_CONTEXT_CHANGED"),
+            Failure::core_refusal_next_action("UNLISTED_CODE")
+        );
+        assert!(
+            Failure::keyboard_hide_refusal_next_action("KEYBOARD_PLATFORM_UNSUPPORTED", "x")
+                .contains("Android only")
+        );
+        assert!(Failure::keyboard_hide_refusal_next_action("ACTION_CONTEXT_CHANGED", "x")
+            .starts_with("Nothing was sent."));
+        assert_eq!(
+            Failure::keyboard_hide_refusal_next_action("DEV_REDBOX_NO_SAFE_DISMISS", "x"),
+            Failure::core_refusal_next_action("DEV_REDBOX_NO_SAFE_DISMISS")
+        );
+    }
+}
+
+#[cfg(test)]
+mod double_tap_next_action_tests {
+    use super::*;
+
+    #[test]
+    fn an_ios_double_tap_refusal_never_gets_the_android_advice() {
+        let android = Failure::core_refusal_next_action_for(
+            "DOUBLE_TAP_UNSUPPORTED",
+            DOUBLE_TAP_ANDROID_REFUSAL,
+        );
+        assert_eq!(android, DOUBLE_TAP_ANDROID_NEXT);
+        let ios = Failure::core_refusal_next_action_for(
+            "DOUBLE_TAP_UNSUPPORTED",
+            "a keyboard key cannot be double-tapped; no gesture was performed.",
+        );
+        assert_eq!(
+            ios,
+            Failure::core_refusal_next_action("DOUBLE_TAP_UNSUPPORTED")
+        );
+        assert!(!ios.contains("Android"), "{ios}");
+        let alert = Failure::core_refusal_next_action_for(
+            "DOUBLE_TAP_UNSUPPORTED",
+            DOUBLE_TAP_APP_ALERT_REFUSAL,
+        );
+        assert_eq!(alert, DOUBLE_TAP_APP_ALERT_NEXT);
+        let unconfirmed = Failure::core_refusal_next_action_for(
+            "DOUBLE_TAP_UNCONFIRMED",
+            DOUBLE_TAP_ANDROID_REFUSAL,
+        );
+        assert!(
+            unconfirmed.contains("may have received one tap"),
+            "{unconfirmed}"
+        );
+    }
+}
+
+#[cfg(test)]
 mod runner_down_next_action_tests {
     use super::*;
+
+    #[test]
+    fn android_play_protect_decline_resume_held_by_a_stale_runner_names_the_runner_update() {
+        let stale = Failure::core_refusal_next_action_for(
+            "ANDROID_WALK_PLAY_PROTECT_IN_FRONT",
+            "front: system-dialog (com.android.vending); reason: play-protect-prompt; hold: runner-stale",
+        );
+        assert!(stale.contains("update QaReN"), "{stale}");
+        assert_eq!(
+            Failure::core_refusal_next_action_for(
+                "RUNNER_COMMANDS_STALE",
+                "RUNNER_COMMANDS_STALE: the active Android runner cannot check that the app is in front at its input; re-run, and if it repeats, update or reinstall the plugin.",
+            ),
+            stale
+        );
+        for start_refusal in [
+            "RUNNER_COMMANDS_STALE: qaren-ios-runner artifact lacks required commands",
+            "RUNNER_COMMANDS_STALE: the active Android runner cannot tap a system dialog button by its label; re-run, and if it repeats, update or reinstall the plugin.",
+        ] {
+            assert_eq!(
+                Failure::core_refusal_next_action_for("RUNNER_COMMANDS_STALE", start_refusal),
+                "resolve the refusal, then re-run"
+            );
+        }
+        assert_eq!(
+            Failure::core_refusal_next_action_for(
+                "ANDROID_WALK_PLAY_PROTECT_IN_FRONT",
+                "front: system-dialog (com.android.vending); reason: play-protect-prompt; hold: not-closed",
+            ),
+            "Run qaren check again once the app can stay in front and repeating earlier steps is safe. If it recurs, report the code and run id."
+        );
+    }
 
     #[test]
     fn runner_down_refusals_name_qarens_runner_and_the_next_rung() {
@@ -1181,5 +1629,60 @@ mod runner_rung_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod request_fault_next_action_tests {
+    use super::*;
+
+    #[test]
+    fn a_lost_request_fault_count_names_its_own_next_action() {
+        let code = "REQUEST_FAULT_COUNT_UNKNOWN";
+        let next = Failure::core_refusal_next_action(code);
+        assert_ne!(next, Failure::core_refusal_next_action("UNLISTED_CODE"));
+        assert_ne!(next, Failure::core_refusal_next_action("REQUEST_FAULT_UNAVAILABLE"));
+        assert_eq!(Failure::core_refusal_next_action_for(code, "any detail"), next);
+        assert!(next.contains("reloading"));
+    }
+
+    #[test]
+    fn lapsed_request_fault_rules_name_their_own_next_action() {
+        let code = "REQUEST_FAULT_LAPSED";
+        let next = Failure::core_refusal_next_action(code);
+        assert_ne!(next, Failure::core_refusal_next_action("UNLISTED_CODE"));
+        assert_ne!(next, Failure::core_refusal_next_action("REQUEST_FAULT_COUNT_UNKNOWN"));
+        assert_eq!(Failure::core_refusal_next_action_for(code, "any detail"), next);
+        assert!(next.contains("8 seconds"));
+    }
+
+    #[test]
+    fn a_request_through_an_unknown_fetch_wrapper_names_its_own_next_action() {
+        let code = "REQUEST_FAULT_FETCH_UNKNOWN";
+        let next = Failure::core_refusal_next_action(code);
+        assert_ne!(next, Failure::core_refusal_next_action("UNLISTED_CODE"));
+        assert_ne!(next, Failure::core_refusal_next_action("REQUEST_FAULT_LAPSED"));
+        assert_eq!(Failure::core_refusal_next_action_for(code, "any detail"), next);
+        assert!(next.contains("wrapper"));
+    }
+
+    #[test]
+    fn a_request_with_options_that_are_not_plain_data_names_its_own_next_action() {
+        let code = "REQUEST_FAULT_FETCH_UNKNOWN";
+        let wrapper = Failure::core_refusal_next_action(code);
+        let reason = format!(
+            "a request that the rule at line 4 matched, or may have matched, gave React Native's fetch its URL, method or abort signal {REQUEST_FAULT_OPTIONS_REASON}; QaReN cannot read it"
+        );
+        let next = Failure::core_refusal_next_action_for(code, &reason);
+        assert_eq!(next, REQUEST_FAULT_OPTIONS_NEXT);
+        assert_ne!(next, wrapper);
+        assert!(next.contains("plain values"));
+        assert_eq!(
+            Failure::core_refusal_next_action_for(
+                code,
+                "went through a fetch function QaReN cannot identify"
+            ),
+            wrapper
+        );
     }
 }

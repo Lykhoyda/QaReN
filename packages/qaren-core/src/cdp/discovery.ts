@@ -4,7 +4,7 @@ import {
   interruptible,
   sleep,
 } from '../domain/cancellation.js';
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from '../device-exec.js';
 import { getActiveSession } from '../agent-device-wrapper.js';
 import { logger } from '../logger.js';
 import { isValidBundleId } from '../domain/maestro-validator.js';

@@ -3,7 +3,9 @@
 // It states facts about keys (which key, and where this build reads that name) and never how to
 // edit the file, never judges a value, and judges keys only in a file where a second read cannot
 // disagree with the loader: one without `!`, the mark of a YAML tag.
-use super::{AndroidConfig, BuildConfig, CheckConfig, IosConfig, LoginMarker, Named};
+use super::{
+    AndroidConfig, BuildConfig, CheckConfig, IosConfig, IosDeviceConfig, LoginMarker, Named,
+};
 use crate::scenario::{Deadlines, IosWorkspaceBuild};
 use serde::de::IgnoredAny;
 use serde::Deserialize;
@@ -45,11 +47,12 @@ fn fields_of<'de, T: Deserialize<'de>>() -> &'static [&'static str] {
 }
 
 // Every block of the file by its path; "" is the top level. Each denies unknown keys.
-fn blocks() -> [Block; 7] {
+fn blocks() -> [Block; 8] {
     [
         ("", fields_of::<CheckConfig>()),
         ("ios", fields_of::<IosConfig>()),
         ("ios.build", fields_of::<IosWorkspaceBuild>()),
+        ("ios.device", fields_of::<IosDeviceConfig>()),
         ("android", fields_of::<AndroidConfig>()),
         ("loginMarker", fields_of::<LoginMarker>()),
         ("build", fields_of::<BuildConfig>()),
@@ -70,6 +73,7 @@ enum Finding {
         block: &'static str,
         name: &'static str,
     },
+    PlayProtectNotBoolean,
     Unknown {
         block: &'static str,
         index: usize,
@@ -105,6 +109,9 @@ fn walk(block: &'static str, map: &Mapping, blocks: &[Block], found: &mut Vec<Fi
             } else {
                 format!("{block}.{name}")
             };
+            if path == "android.playProtectAutoDecline" && !matches!(value, Value::Bool(_)) {
+                found.push(Finding::PlayProtectNotBoolean);
+            }
             if let (Some((child, _)), Value::Mapping(inner)) =
                 (blocks.iter().find(|(child, _)| *child == path), value)
             {
@@ -179,6 +186,9 @@ fn state(finding: &Finding) -> String {
                 label(block)
             )
         }
+        Finding::PlayProtectNotBoolean => {
+            "`playProtectAutoDecline` under `android:` must be true or false".to_string()
+        }
         Finding::Unknown {
             block,
             index,
@@ -229,7 +239,7 @@ fn audit(raw: &str, blocks: &[Block]) -> Vec<Finding> {
     found
 }
 
-// None when no parse fault can be stated: the fault is then a value, a missing key, a key written
+// None when no parse fault can be stated: the fault is then an unnamed value, a missing key, a key written
 // twice, or a key fault in a file that contains `!`.
 pub(super) fn name_faults(raw: &str) -> Option<Named> {
     let blocks = blocks();
@@ -304,7 +314,7 @@ mod tests {
             assert!(parent.contains(&key), "{path}");
         }
         assert_eq!(
-            blocks[6].1,
+            blocks[7].1,
             [
                 "install_deps_seconds",
                 "build_seconds",
@@ -315,7 +325,7 @@ mod tests {
         );
         assert_eq!(
             key_map(&blocks),
-            "at the top level: appId, video, packageManager, registryAuthEnv, metroPort, ios, android, nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, depsCache, build, deadlines; under `ios:`: deviceType, runtime, build; under `ios:` then `build:`: workspace, scheme; under `android:`: avd; under `loginMarker:`: id, text; under `build:`: jobs, priority, arch; under `deadlines:`: install_deps_seconds, build_seconds, device_boot_seconds, manifest_warmup_seconds, attach_seconds"
+            "at the top level: appId, video, packageManager, registryAuthEnv, metroPort, ios, android, nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, depsCache, build, deadlines; under `ios:`: deviceType, runtime, build, device; under `ios:` then `build:`: workspace, scheme; under `ios:` then `device:`: team; under `android:`: avd, playProtectAutoDecline; under `loginMarker:`: id, text; under `build:`: jobs, priority, arch; under `deadlines:`: install_deps_seconds, build_seconds, device_boot_seconds, manifest_warmup_seconds, attach_seconds"
         );
     }
 

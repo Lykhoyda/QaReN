@@ -1,6 +1,7 @@
 use crate::exec::{CmdOutput, CmdSpec, Runner};
 use crate::failure::{AdmissionCause, AdmissionFacts, Failure, FailureCode};
 use crate::redact::redact_secrets;
+use crate::runrecord::{PlayProtectOutcome, PlayProtectStatus, PlayProtectSummary};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -11,6 +12,7 @@ use std::time::Duration;
 
 mod diagnostics;
 mod metro_exit;
+mod recovery;
 pub use metro_exit::{name_metro_exit, MetroLook, RecordedMetro};
 
 pub const WIRE_VERSION: u64 = 1;
@@ -46,7 +48,20 @@ pub struct CoreRequest {
     pub login_marker: Option<crate::config::LoginMarker>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app_source: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub play_protect_auto_decline: Option<bool>,
+    // check --continue-from: the kept iOS process the walk must start and stay on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub continued: Option<ContinuedApp>,
+    // The source run saw private text the core cannot mask: no screen leaves for Jev, media or reports.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub private_history: bool,
     pub target: CoreTarget,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ContinuedApp {
+    pub pid: i32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -67,6 +82,20 @@ pub struct CoreTarget {
     // Android: the dev-client deep link of this run's own launch, for the core's one restart.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub android_launch_url: Option<String>,
+    // A physical iPhone: device_id stays its hardware UDID, which xcodebuild names it by.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ios_physical: Option<CorePhysical>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CorePhysical {
+    pub hardware_udid: String,
+    pub coredevice_id: String,
+    pub tunnel_address: String,
+    pub team_id: String,
+    pub runner_bundle_id: String,
+    pub app_pid: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -102,6 +131,8 @@ pub enum WithholdCause {
     GenericValue,
     CodeRow,
     Echo,
+    ContinuedPrivate,
+    PhysicalDevice,
 }
 
 impl WithholdCause {
@@ -114,6 +145,8 @@ impl WithholdCause {
             Self::GenericValue => "generic-value",
             Self::CodeRow => "code-row",
             Self::Echo => "echo",
+            Self::ContinuedPrivate => "continued-private",
+            Self::PhysicalDevice => "physical-device",
         }
     }
 
@@ -126,6 +159,8 @@ impl WithholdCause {
             Self::GenericValue => "a non-input element exposes an accessibility value",
             Self::CodeRow => "one-character boxes showed a typed value",
             Self::Echo => "a value already treated as private reappeared as text",
+            Self::ContinuedPrivate => "the check this run continues saw private text",
+            Self::PhysicalDevice => "this build takes no screenshots on a physical iPhone",
         }
     }
 }
@@ -230,6 +265,28 @@ pub struct Ledger {
     pub admission: Option<AdmissionFacts>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub press_evidence: Option<PressEvidence>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "passive"
+    )]
+    pub refused_plan_line: Option<u64>,
+    // A refusal whose plan line had already sent an action to the app: its state may have changed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refused_line_sent: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "WirePlayProtect::serialize_optional",
+        deserialize_with = "WirePlayProtect::deserialize_optional"
+    )]
+    pub play_protect: Option<PlayProtectSummary>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "passive"
+    )]
+    pub request_faults: Option<RequestFaultSummary>,
     pub verdict: String,
     #[serde(
         default,
@@ -247,6 +304,12 @@ pub struct Ledger {
         deserialize_with = "passive"
     )]
     pub non_strict_publication: Option<crate::record::NonStrictPublication>,
+    // The core ended the walk holding a secret input, including one a private fill target promoted at runtime.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub strict_inputs: bool,
+    // The walk saw or typed private text other than runtime inputs, or continued a run that did.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private_history: bool,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -311,6 +374,215 @@ pub struct PressEvidence {
     pub held_press: HeldPress,
     pub outside_target_change: bool,
     pub captures: u8,
+}
+
+// The walk's request fault rules, each named by its plan line instead of its URL text.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RequestFaultSummary {
+    pub rules: Vec<RequestFaultRule>,
+    pub cleanup: RequestFaultCleanup,
+    // Times the rules were set again after the app's JavaScript restarted during the walk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rearmed: Option<u32>,
+    // The app's lease ran out while a rule could still shape a request, so a total of 0 does not show that the
+    // rule's URL text matched nothing: a matching request may have gone out unshaped.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lease_expired: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RequestFaultRule {
+    pub line: u64,
+    pub action: RequestFaultAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<RequestFaultMethod>,
+    pub scope: RequestFaultScope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u8>,
+    // Requests the rule shaped; absent when the walk ended without reading the app's count, or when the
+    // app lost its count of a next rule, so a missing value never reads as zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matched: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum RequestFaultAction {
+    Status,
+    NetworkError,
+    Delay,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum RequestFaultMethod {
+    Get,
+    Post,
+    Put,
+    Patch,
+    Delete,
+    Head,
+    Options,
+}
+
+impl RequestFaultMethod {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Get => "GET",
+            Self::Post => "POST",
+            Self::Put => "PUT",
+            Self::Patch => "PATCH",
+            Self::Delete => "DELETE",
+            Self::Head => "HEAD",
+            Self::Options => "OPTIONS",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum RequestFaultScope {
+    Next,
+    Every,
+}
+
+// cleared: the app acknowledged the end of shaping. lapsed: the end got no answer it could trust (a read that ran
+// may have lost its answer), so any rules still in the app stop when the in-app lease (8 s) runs out. reloaded:
+// the app's JavaScript had restarted and held none.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum RequestFaultCleanup {
+    Cleared,
+    Lapsed,
+    Reloaded,
+}
+
+const REQUEST_FAULT_MAX_COUNT: u8 = 20;
+const REQUEST_FAULT_MAX_DELAY_MS: u32 = 60_000;
+
+impl RequestFaultRule {
+    fn valid(&self) -> bool {
+        let action = match self.action {
+            RequestFaultAction::Status => {
+                self.status
+                    .is_some_and(|status| (400..=599).contains(&status))
+                    && self.delay_ms.is_none()
+            }
+            RequestFaultAction::Delay => {
+                self.delay_ms
+                    .is_some_and(|ms| (1..=REQUEST_FAULT_MAX_DELAY_MS).contains(&ms))
+                    && self.status.is_none()
+            }
+            RequestFaultAction::NetworkError => self.status.is_none() && self.delay_ms.is_none(),
+        };
+        let scope = match self.scope {
+            RequestFaultScope::Next => self
+                .count
+                .is_some_and(|count| (1..=REQUEST_FAULT_MAX_COUNT).contains(&count)),
+            RequestFaultScope::Every => self.count.is_none(),
+        };
+        self.line >= 1 && action && scope
+    }
+}
+
+impl RequestFaultSummary {
+    // The rules a walk armed, read from its rows when no settled count came back.
+    fn from_rows(rows: &[Row]) -> Option<Self> {
+        let mut rules: Vec<RequestFaultRule> = Vec::new();
+        for row in rows {
+            let Some(rule) = row.request_fault.as_ref().filter(|rule| rule.valid()) else {
+                continue;
+            };
+            if !rules.iter().any(|known| known.line == rule.line) {
+                rules.push(RequestFaultRule {
+                    matched: None,
+                    ..rule.clone()
+                });
+            }
+        }
+        rules.sort_by_key(|rule| rule.line);
+        (!rules.is_empty()).then_some(Self {
+            rules,
+            cleanup: RequestFaultCleanup::Lapsed,
+            rearmed: None,
+            lease_expired: false,
+        })
+    }
+}
+
+impl RequestFaultSummary {
+    // One value-free line: each rule by its plan line, what it did, how often, and how shaping ended.
+    pub fn summary_line(&self) -> String {
+        let rules: Vec<String> = self.rules.iter().map(RequestFaultRule::summary).collect();
+        let cleanup = match self.cleanup {
+            RequestFaultCleanup::Cleared => "rules cleared in the app",
+            RequestFaultCleanup::Lapsed => {
+                "the end got no answer it could trust; any rules still in the app stop on their own within 8 s"
+            }
+            RequestFaultCleanup::Reloaded => "the app's JavaScript had restarted and held no rules",
+        };
+        let rearmed = match self.rearmed {
+            Some(times) if times > 0 => format!(
+                "; set again {times} time{} after the app's JavaScript restarted",
+                if times == 1 { "" } else { "s" }
+            ),
+            _ => String::new(),
+        };
+        let expired = if self.lease_expired {
+            "; the app stopped applying the rules after 8 s without renewal"
+        } else {
+            ""
+        };
+        format!("{}; {cleanup}{rearmed}{expired}", rules.join("; "))
+    }
+
+    pub fn unmatched_lines(&self) -> Vec<u64> {
+        self.rules
+            .iter()
+            .filter(|rule| rule.matched == Some(0))
+            .map(|rule| rule.line)
+            .collect()
+    }
+}
+
+impl RequestFaultRule {
+    fn summary(&self) -> String {
+        let method = self
+            .method
+            .map_or(String::new(), |method| format!("{} ", method.as_str()));
+        let effect = match self.action {
+            RequestFaultAction::Status => format!("failed with {}", self.status.unwrap_or(0)),
+            RequestFaultAction::NetworkError => "failed with a network error".to_string(),
+            RequestFaultAction::Delay => format!("delayed by {} ms", self.delay_ms.unwrap_or(0)),
+        };
+        let (counted, plural) = match (self.matched, self.scope) {
+            (Some(matched), RequestFaultScope::Next) => {
+                let count = self.count.unwrap_or(1);
+                (format!("{matched} of {count}"), count != 1)
+            }
+            (Some(matched), RequestFaultScope::Every) => (matched.to_string(), matched != 1),
+            (None, _) => ("an unknown number of".to_string(), true),
+        };
+        format!(
+            "line {}: {counted} {method}request{} {effect}",
+            self.line,
+            if plural { "s" } else { "" }
+        )
+    }
+}
+
+pub(crate) fn parse_request_faults(value: &Value) -> Option<RequestFaultSummary> {
+    let summary = RequestFaultSummary::deserialize(value).ok()?;
+    (!summary.rules.is_empty()
+        && summary.rules.len() <= MAX_ROWS
+        && summary.rules.iter().all(RequestFaultRule::valid))
+    .then_some(summary)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -414,10 +686,23 @@ pub struct StepStart {
     pub t: u64,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RowOrigin {
+    Plan,
+    Support,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Row {
     pub block: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "passive"
+    )]
+    pub origin: Option<RowOrigin>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub operation_id: u64,
     pub line: u64,
@@ -442,6 +727,8 @@ pub struct Row {
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unverified_press: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unverified_draw: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub react_coverage: Option<ReactCoverage>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -484,6 +771,12 @@ pub struct Row {
         deserialize_with = "passive"
     )]
     pub retry_cause: Option<RetryCause>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "passive"
+    )]
+    pub request_fault: Option<RequestFaultRule>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -556,6 +849,13 @@ pub struct Row {
         deserialize_with = "press_outcome_unknown"
     )]
     pub press_outcome_unknown: Option<u32>,
+    // A Double tap row: the runner's read-back of the taps it sent back to back; only 2 is kept.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "double_tap_count"
+    )]
+    pub taps: Option<u8>,
 }
 
 // Why an iOS tap was sent although its live check gave no answer; `unreported` when the runner named no listed word.
@@ -598,6 +898,12 @@ fn inconclusive_presses<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<BTreeMap<LiveCheckReason, u32>>, D::Error> {
     Ok(inconclusive_counts(Value::deserialize(deserializer)?))
+}
+
+fn double_tap_count<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<u8>, D::Error> {
+    Ok(passive(deserializer)?.filter(|&count: &u8| count == 2))
 }
 
 fn press_outcome_unknown<'de, D: serde::Deserializer<'de>>(
@@ -722,7 +1028,7 @@ impl InterruptionReceipt {
     }
 }
 
-// A same-label wrapper counted as the control it wraps.
+// A same-label match counted as the innermost same-label control inside it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct CollapsedCandidate {
@@ -1289,7 +1595,87 @@ fn passive_continuity<'de, D: serde::Deserializer<'de>>(
     Ok(passive(d)?.unwrap_or_default())
 }
 
+// How far a refused walk got: fixed words and numbers only, never the app's or the plan's text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WalkProgress {
+    pub steps_passed: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_passed_line: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused_line: Option<u64>,
+    pub refused_line_sent: bool,
+}
+
+impl WalkProgress {
+    pub fn sentence(&self) -> String {
+        let changed = "the app may no longer be in the state the plan started from.";
+        let sent = self
+            .refused_line
+            .filter(|_| self.refused_line_sent)
+            .map(|line| format!("line {line} had already sent its action to the app"));
+        let passed = self.last_passed_line.map(|last| {
+            format!(
+                "the walk passed {}, the last at line {last}",
+                steps(self.steps_passed)
+            )
+        });
+        let clauses: Vec<String> = [passed, sent].into_iter().flatten().collect();
+        format!("Before this refusal {}; {changed}", clauses.join(", and "))
+    }
+}
+
+fn steps(count: u64) -> String {
+    if count == 1 {
+        "1 step".to_string()
+    } else {
+        format!("{count} steps")
+    }
+}
+
 impl Ledger {
+    pub fn refused_step(&self) -> Option<u64> {
+        let line = self.refused_plan_line.filter(|&line| line > 0)?;
+        if self
+            .failure
+            .as_ref()
+            .is_some_and(|failure| failure.step != line)
+            || !self.steps.iter().any(|row| {
+                row.line == line && row.origin == Some(RowOrigin::Plan) && row.outcome == "fail"
+            })
+        {
+            return None;
+        }
+        Some(line)
+    }
+
+    pub fn walk_progress(&self, refused_line: Option<u64>) -> Option<WalkProgress> {
+        let mut passed = std::collections::BTreeSet::new();
+        let mut last_passed_line = None;
+        for row in self
+            .steps
+            .iter()
+            .filter(|row| row.line > 0 && row.outcome == "pass")
+        {
+            match row.origin? {
+                RowOrigin::Plan => {
+                    last_passed_line = Some(row.line);
+                    passed.insert(row.line);
+                }
+                RowOrigin::Support => {}
+            }
+        }
+        let refused_line_sent = self.refused_line_sent && refused_line.is_some();
+        if passed.is_empty() && !refused_line_sent {
+            return None;
+        }
+        Some(WalkProgress {
+            steps_passed: passed.len() as u64,
+            last_passed_line,
+            refused_line,
+            refused_line_sent,
+        })
+    }
+
     pub fn first_counted(&self) -> Option<&ContinuityEvent> {
         let first = self
             .continuity_events
@@ -1465,9 +1851,15 @@ pub struct LedgerFailure {
         deserialize_with = "passive"
     )]
     pub cause: Option<StepCause>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "passive"
+    )]
+    pub app_alert: Option<crate::failure::AppAlertFacts>,
 }
 
-// Why a scroll step failed, as the walker typed it; an unknown cause is dropped.
+// Why a scroll step failed, or that a Hide the keyboard line ended, as the walker typed it; an unknown cause is dropped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StepCause {
@@ -1475,6 +1867,7 @@ pub enum StepCause {
     ScrollContextChanged,
     ScrollTargetAbsent,
     ScrollContainerUnreachable,
+    KeyboardHide,
 }
 
 // Only a plan step's own judgment is a step failure; anything else, or an older core, has no kind.
@@ -1549,6 +1942,33 @@ fn with_android_env(spec: CmdSpec, android: &AndroidEnv) -> CmdSpec {
             &crate::adapters::android::server_socket(android.server_port),
         )
         .env("PATH", &path.to_string_lossy())
+}
+
+// The phone runner's signed build, through the core's own entry so the xcodebuild command and its
+// signing classification keep one owner. It runs as its own stage under the build deadline: inside
+// the session it ran under the start deadline, which a cold signed build can outlast.
+pub fn iphone_runner_build_spec(
+    node: &Path,
+    runtime_dir: &Path,
+    team: &str,
+    runner_bundle_id: &str,
+    timeout_seconds: u64,
+) -> CmdSpec {
+    CmdSpec::new(
+        "iphone-runner-build",
+        &node.to_string_lossy(),
+        &[
+            &runtime_dir
+                .join("runners")
+                .join("ios-physical-build.js")
+                .to_string_lossy(),
+            "--team",
+            team,
+            "--runner-bundle-id",
+            runner_bundle_id,
+        ],
+        timeout_seconds,
+    )
 }
 
 pub fn preflight_spec(node: &Path, runtime_dir: &Path, plan_file: &Path) -> CmdSpec {
@@ -2470,6 +2890,7 @@ pub struct CoreChild {
     rx: mpsc::Receiver<Msg>,
     diagnostics: diagnostics::Sink,
     build_completion: Option<crate::native_build_slot::GradleCompletion>,
+    watchdog: Option<recovery::Watchdog>,
 }
 
 impl CoreChild {
@@ -2504,6 +2925,7 @@ pub fn spawn_private(
     crate::cancel::ensure_running(runner, "core")?;
     let mut core_spec = spec.clone();
     core_spec.core_log = true;
+    let watchdog = recovery::Watchdog::prepare(runner, &mut core_spec, &request.run_dir);
     let mut child = runner.spawn_piped(&core_spec, stderr_log).map_err(|e| {
         Failure::new(
             "core",
@@ -2573,6 +2995,7 @@ pub fn spawn_private(
         }
     });
     Ok(CoreChild {
+        watchdog,
         build_completion: None,
         pid: child.pid,
         run_id: request.run_id.clone(),
@@ -2751,8 +3174,15 @@ pub fn wait(
         rx,
         diagnostics,
         mut build_completion,
+        mut watchdog,
     } = core;
     let started = runner.monotonic_ms();
+    let mut stamp = |kind, at| {
+        if let Some(record) = &mut watchdog {
+            record.mark(kind, at);
+        }
+    };
+    stamp("wait", started);
     let mut last_progress = started;
     let mut last_slot_poll = None;
     let mut inbox = Inbox {
@@ -2790,13 +3220,26 @@ pub fn wait(
             if let Some(reason) = runner.cancellation() {
                 deadline_failure = Some(Failure::cancelled("walk", &reason));
                 child.handle.terminate();
-                cancel_deadline = Some(runner.monotonic_ms() + CANCEL_GRACE_MS);
+                let at = runner.monotonic_ms();
+                stamp("terminate", at);
+                cancel_deadline = Some(at + CANCEL_GRACE_MS);
             }
         }
         match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(Msg::Line(line)) => {
+                let admitted = inbox.admitted;
                 if inbox.accept(&line) {
                     last_progress = runner.monotonic_ms();
+                    stamp(
+                        if !inbox.drivers.is_empty() {
+                            "driver"
+                        } else if !admitted && inbox.admitted {
+                            "admitted"
+                        } else {
+                            "row"
+                        },
+                        last_progress,
+                    );
                 }
                 for pid in std::mem::take(&mut inbox.drivers) {
                     on_driver(runner, pid);
@@ -2812,7 +3255,9 @@ pub fn wait(
             Err(mpsc::RecvTimeoutError::Timeout) => runner.sleep(Duration::from_millis(50)),
         }
         if result_at.is_none() && inbox.result.is_some() {
-            result_at = Some(runner.monotonic_ms());
+            let at = runner.monotonic_ms();
+            stamp("result", at);
+            result_at = Some(at);
         }
         let now = runner.monotonic_ms();
         if let Some(at) = killed_at {
@@ -2830,6 +3275,7 @@ pub fn wait(
             continue;
         }
         if eof {
+            stamp("eof", now);
             killed_after_result = inbox.result.is_some();
             child.handle.kill_group();
             killed_at = Some(now);
@@ -2837,6 +3283,7 @@ pub fn wait(
         }
         if let Some(deadline) = cancel_deadline {
             if now >= deadline {
+                stamp("cancel-kill", now);
                 child.handle.kill_group();
                 killed_at = Some(now);
             }
@@ -2895,12 +3342,21 @@ pub fn wait(
             if code == FailureCode::CoreRefused {
                 failure = failure.with_admission_recovery(AdmissionCause::AdmissionBudget, None);
             }
+            stamp(
+                if inbox.violation.is_some() {
+                    "wire-kill"
+                } else {
+                    "watchdog-kill"
+                },
+                now,
+            );
             deadline_failure = Some(failure);
             child.handle.kill_group();
             killed_at = Some(now);
         } else if let Some(at) = result_at {
             // The verdict is in hand; a child that overstays its exit is taken down without losing it.
             if now.saturating_sub(at) > budgets.step_seconds.saturating_mul(1000) {
+                stamp("overstay-kill", now);
                 killed_after_result = true;
                 child.handle.kill_group();
                 killed_at = Some(now);
@@ -2911,6 +3367,10 @@ pub fn wait(
     let first_step_start_ms = inbox.first_step_start_ms;
     let announcements_complete = inbox.violation.is_none() && inbox.result.is_some();
     let (ledger, verdict, failure) = interpret(inbox, exit, deadline_failure, killed_after_result);
+    if let Some(record) = watchdog {
+        // A missing or unreadable clock record invalidates fixture evidence, not the app verdict.
+        let _ = record.save(budgets, &verdict, exit);
+    }
     CoreOutcome {
         pid,
         ledger,
@@ -2958,12 +3418,26 @@ fn interpret(
         );
     }
     if let Some(failure) = deadline_failure {
+        let play_protect = inbox
+            .result
+            .as_ref()
+            .and_then(|result| result.get("playProtect"))
+            .and_then(parse_play_protect);
+        let request_faults = inbox
+            .result
+            .as_ref()
+            .and_then(|result| result.get("requestFaults"))
+            .and_then(parse_request_faults);
         let seen = failure.detail.to_string();
         if matches!(
             failure.code,
             FailureCode::RunCancelled | FailureCode::CoreRefused
         ) {
             let mut ledger = synthesized_ledger(&inbox.rows, "REFUSED", &seen);
+            ledger.play_protect = play_protect;
+            if request_faults.is_some() {
+                ledger.request_faults = request_faults;
+            }
             if failure.code == FailureCode::RunCancelled {
                 ledger.press_evidence = inbox
                     .result
@@ -2985,11 +3459,12 @@ fn interpret(
                 Some(failure),
             );
         }
-        return (
-            synthesized_ledger(&inbox.rows, "FAIL", &seen),
-            Verdict::Fail,
-            Some(failure),
-        );
+        let mut ledger = synthesized_ledger(&inbox.rows, "FAIL", &seen);
+        ledger.play_protect = play_protect;
+        if request_faults.is_some() {
+            ledger.request_faults = request_faults;
+        }
+        return (ledger, Verdict::Fail, Some(failure));
     }
     let exit_text = exit.map_or("unknown".to_string(), |c| c.to_string());
     let Some(result) = inbox.result else {
@@ -3037,6 +3512,26 @@ fn interpret(
             );
         }
     }
+    if result
+        .get("playProtect")
+        .is_some_and(|raw| parse_play_protect(raw).is_none())
+    {
+        return missing(
+            &inbox.rows,
+            "invalid play protect accounting".into(),
+            FailureCode::CoreResultMissing,
+        );
+    }
+    if result
+        .get("requestFaults")
+        .is_some_and(|raw| parse_request_faults(raw).is_none())
+    {
+        return missing(
+            &inbox.rows,
+            "invalid request fault accounting".into(),
+            FailureCode::CoreResultMissing,
+        );
+    }
     if verdict == "REFUSED" {
         let code = (result
             .get("code")
@@ -3066,6 +3561,9 @@ fn interpret(
         ),
         Ok(mut ledger) => {
             ledger.redact_evidence();
+            if ledger.request_faults.is_none() {
+                ledger.request_faults = RequestFaultSummary::from_rows(&ledger.steps);
+            }
             let verdict = if verdict == "PASS" {
                 Verdict::Pass
             } else {
@@ -3079,6 +3577,79 @@ fn interpret(
             FailureCode::CoreResultMissing,
         ),
     }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WirePlayProtect {
+    auto_decline: bool,
+    status: PlayProtectStatus,
+    prompt_shown: bool,
+    shown: u32,
+    pressed: u32,
+    declined: u32,
+    left_to_operator: u32,
+    unresolved: u32,
+    outcomes: Vec<PlayProtectOutcome>,
+}
+
+impl WirePlayProtect {
+    fn into_summary(self) -> Result<PlayProtectSummary, &'static str> {
+        if self.status == PlayProtectStatus::NotReached {
+            return Err("Core cannot report Play Protect as not reached");
+        }
+        let summary = PlayProtectSummary {
+            auto_decline: self.auto_decline,
+            status: self.status,
+            prompt_shown: self.prompt_shown,
+            shown: self.shown,
+            pressed: self.pressed,
+            declined: self.declined,
+            left_to_operator: self.left_to_operator,
+            unresolved: self.unresolved,
+            outcomes: self.outcomes,
+            reason: None,
+        };
+        summary.validate()?;
+        Ok(summary)
+    }
+
+    fn deserialize_optional<'de, D: serde::Deserializer<'de>>(
+        d: D,
+    ) -> Result<Option<PlayProtectSummary>, D::Error> {
+        Self::deserialize(d)?
+            .into_summary()
+            .map(Some)
+            .map_err(serde::de::Error::custom)
+    }
+
+    fn serialize_optional<S: serde::Serializer>(
+        summary: &Option<PlayProtectSummary>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        match summary {
+            None => s.serialize_none(),
+            Some(summary) => Self {
+                auto_decline: summary.auto_decline,
+                status: summary.status,
+                prompt_shown: summary.prompt_shown,
+                shown: summary.shown,
+                pressed: summary.pressed,
+                declined: summary.declined,
+                left_to_operator: summary.left_to_operator,
+                unresolved: summary.unresolved,
+                outcomes: summary.outcomes.clone(),
+            }
+            .serialize(s),
+        }
+    }
+}
+
+pub(crate) fn parse_play_protect(value: &Value) -> Option<PlayProtectSummary> {
+    WirePlayProtect::deserialize(value)
+        .ok()?
+        .into_summary()
+        .ok()
 }
 
 fn parse_press_evidence(value: &Value) -> Option<PressEvidence> {
@@ -3114,6 +3685,9 @@ fn refusal_ledger(result: &Value, rows: &[Row], seen: &str) -> Result<Ledger, St
         "failure",
         "blocksWritten",
         "pressEvidence",
+        "refusedLineSent",
+        "playProtect",
+        "requestFaults",
         "admission",
     ] {
         if let Some(value) = result.get(field) {
@@ -3122,6 +3696,9 @@ fn refusal_ledger(result: &Value, rows: &[Row], seen: &str) -> Result<Ledger, St
             }
             normalized[field] = value.clone();
         }
+    }
+    if let Some(line) = result.get("refusedPlanLine") {
+        normalized["refusedPlanLine"] = line.clone();
     }
     // Speed is passive: copied as-is, and a malformed or null value is dropped on decode.
     if let Some(speed) = result.get("speed") {
@@ -3133,6 +3710,8 @@ fn refusal_ledger(result: &Value, rows: &[Row], seen: &str) -> Result<Ledger, St
     for key in [
         "videoPolicy",
         "nonStrictPublication",
+        "strictInputs",
+        "privateHistory",
         "continuityEvents",
         "continuityEventsDropped",
     ] {
@@ -3155,7 +3734,7 @@ fn refusal_ledger(result: &Value, rows: &[Row], seen: &str) -> Result<Ledger, St
         || ledger.steps.iter().any(|row| {
             !matches!(row.kind.as_str(), "step" | "check")
                 || !matches!(row.resolved_by.as_str(), "exact" | "jev")
-                || !matches!(row.outcome.as_str(), "pass" | "fail" | "retry")
+                || !matches!(row.outcome.as_str(), "pass" | "fail" | "retry" | "declared")
         })
     {
         return Err("invalid ledger steps".into());
@@ -3172,8 +3751,14 @@ fn refusal_ledger(result: &Value, rows: &[Row], seen: &str) -> Result<Ledger, St
     }) {
         return Err("invalid Jev call details".into());
     }
-    if result.get("failure").is_none() {
-        ledger.failure = Some(synthesized_failure(&ledger.steps, seen));
+    let cause = result.get("code").and_then(Value::as_str);
+    ledger.refused_plan_line = match cause {
+        Some("RUN_CANCELLED" | "REACT_COVERAGE_LOST") => None,
+        _ => ledger.refused_step(),
+    };
+    ledger.refused_line_sent &= ledger.refused_plan_line.is_some();
+    if ledger.refused_plan_line.is_none() && cause != Some("REACT_COVERAGE_LOST") {
+        ledger.failure = None;
     }
     ledger.redact_evidence();
     Ok(ledger)
@@ -3190,6 +3775,7 @@ fn synthesized_failure(rows: &[Row], seen: &str) -> LedgerFailure {
         suggestion: None,
         subreason: None,
         cause: None,
+        app_alert: None,
     }
 }
 
@@ -3198,11 +3784,17 @@ pub fn synthesized_ledger(rows: &[Row], verdict: &str, seen: &str) -> Ledger {
     Ledger {
         admission: None,
         press_evidence: None,
+        refused_plan_line: None,
+        refused_line_sent: false,
+        play_protect: None,
+        request_faults: RequestFaultSummary::from_rows(&steps),
         verdict: verdict.to_string(),
         video_publication: None,
         video_policy: Default::default(),
         video_policy_source: None,
         non_strict_publication: None,
+        strict_inputs: false,
+        private_history: false,
         media_withheld: None,
         admitted_at_ms: None,
         publish_from_ms: None,
@@ -3212,7 +3804,7 @@ pub fn synthesized_ledger(rows: &[Row], verdict: &str, seen: &str) -> Ledger {
         path: "walk".to_string(),
         blocks: Vec::new(),
         blocks_written: None,
-        failure: Some(synthesized_failure(&steps, seen)),
+        failure: (verdict != "REFUSED").then(|| synthesized_failure(&steps, seen)),
         steps,
         jev: JevRollup::default(),
         llm_turns: 0,

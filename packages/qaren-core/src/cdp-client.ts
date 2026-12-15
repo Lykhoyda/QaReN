@@ -1,3 +1,4 @@
+import type { Evaluation } from './cdp/send.js';
 import { withDeadline, throwIfCancelled, sleep } from './domain/cancellation.js';
 import WebSocket from 'ws';
 import { RingBuffer, DeviceBufferManager, makeDeviceKey } from './ring-buffer.js';
@@ -7,7 +8,7 @@ import type { MultiplexerOptions } from './cdp/multiplexer.js';
 import { detectBridge } from './bridge-detector.js';
 import { logger } from './logger.js';
 import { performSetup, waitForReact } from './cdp/setup.js';
-import { HELPERS_VERSION, INJECTED_HELPERS } from './injected-helpers.js';
+import { CONTINUED_HELPER_RESET, HELPERS_VERSION, INJECTED_HELPERS } from './injected-helpers.js';
 import { resetState, setActiveFlag, clearActiveFlag } from './cdp/state.js';
 import type { ResettableState } from './cdp/state.js';
 import { defaultTimeout, timeoutForMethod } from './cdp/timeout-config.js';
@@ -105,6 +106,31 @@ export async function discoverAuthoritativeTarget(
     );
   }
   return { ...result, targets: [target] };
+}
+
+// An authored blur: the send is witnessed, and only a primitive typed Boolean is a reply.
+export interface AuthoredEvaluation {
+  onDispatched(): void;
+}
+
+const ownValue = (record: object, key: string): unknown =>
+  Object.getOwnPropertyDescriptor(record, key)?.value;
+
+// The RemoteObject is validated before its value is read: own type 'boolean', own Boolean value,
+// an optional matching description, and nothing else.
+export function typedBoolean(reply: unknown): boolean | undefined {
+  if (!reply || typeof reply !== 'object' || Array.isArray(reply)) return undefined;
+  if (Object.keys(reply).some((key) => key !== 'result')) return undefined;
+  const remote = ownValue(reply, 'result');
+  if (!remote || typeof remote !== 'object' || Array.isArray(remote)) return undefined;
+  const keys = Object.keys(remote);
+  if (keys.some((key) => key !== 'type' && key !== 'value' && key !== 'description'))
+    return undefined;
+  const value = ownValue(remote, 'value');
+  if (ownValue(remote, 'type') !== 'boolean' || typeof value !== 'boolean') return undefined;
+  if (Object.hasOwn(remote, 'description') && ownValue(remote, 'description') !== String(value))
+    return undefined;
+  return value;
 }
 
 export class CDPClient {
@@ -317,6 +343,16 @@ export class CDPClient {
     return bridgeWithFallbackFn(helperCall(call), this._bridgeDetected);
   }
 
+  // A continued run starts on the earlier run's app process, so it rebuilds QaReN's helpers there.
+  async resetHelpersForContinuedRun(waitTimeoutMs: number): Promise<boolean> {
+    const token = this._helperToken;
+    if (!this.isHelperTokenCurrent(token) || !this.isConnected) return false;
+    const reset = await this.evaluateForHelperToken(token, CONTINUED_HELPER_RESET, waitTimeoutMs);
+    this.markHelpersUnready(token, 'continued_reset');
+    if (reset.value !== true) return false;
+    return this.reinjectHelpers(waitTimeoutMs, true);
+  }
+
   async reinjectHelpers(waitTimeout?: number, reportReadinessTimeout = false): Promise<boolean> {
     if (!this.isConnected) {
       if (reportReadinessTimeout)
@@ -343,7 +379,13 @@ export class CDPClient {
     }
     const expression = `(function(){try{var d=Object.getOwnPropertyDescriptor(globalThis,'__QAREN');if(!d)return 'missing';if(!('value' in d)||typeof d.value!=='object'||d.value===null)return 'invalid';var v=Object.getOwnPropertyDescriptor(d.value,'__v');if(!v||!('value' in v)||typeof v.value!=='number')return 'invalid';return v.value===${HELPERS_VERSION}?'current':'version-mismatch';}catch(_){return 'invalid';}})()`;
     try {
-      const result = await this.evaluateForHelperToken(token, expression, probeBudgetMs);
+      const result = await this.evaluateForHelperToken(
+        token,
+        expression,
+        probeBudgetMs,
+        undefined,
+        'read',
+      );
       if (!this.isHelperTokenCurrent(token)) {
         return { jsWorld: 'superseded', helper: 'unknown', probeBudgetMs };
       }
@@ -381,6 +423,8 @@ export class CDPClient {
         token,
         `typeof globalThis.__QAREN === 'object' && globalThis.__QAREN !== null ? globalThis.__QAREN.__v : null`,
         timeoutMs,
+        undefined,
+        'read',
       );
       if (!this.isHelperTokenCurrent(token)) return { fresh: false, version: null, probed: true };
       const version = typeof result.value === 'number' ? result.value : null;
@@ -400,7 +444,12 @@ export class CDPClient {
 
   async withPrivateHelperWorld<T>(
     operation: (
-      evaluate: (expression: string, timeoutMs: number) => Promise<unknown>,
+      evaluate: (
+        expression: string,
+        timeoutMs: number,
+        authored?: AuthoredEvaluation,
+        evaluation?: Evaluation,
+      ) => Promise<unknown>,
     ) => Promise<T>,
   ): Promise<T> {
     const token = this._helperToken;
@@ -415,13 +464,24 @@ export class CDPClient {
         throw new Error('Private helper world unavailable');
       }
     };
-    const evaluate = async (expression: string, timeoutMs: number): Promise<unknown> => {
+    const evaluate = async (
+      expression: string,
+      timeoutMs: number,
+      authored?: AuthoredEvaluation,
+      evaluation?: Evaluation,
+    ): Promise<unknown> => {
       try {
         assertCurrent();
         if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
           throw new Error('Private helper world unavailable');
         }
-        const result = await this.evaluateForHelperToken(token, expression, timeoutMs);
+        const result = await this.evaluateForHelperToken(
+          token,
+          expression,
+          timeoutMs,
+          authored,
+          evaluation,
+        );
         assertCurrent();
         if (Object.hasOwn(result, 'error')) throw new Error('Private helper world unavailable');
         return result.value;
@@ -435,6 +495,8 @@ export class CDPClient {
       const version = await evaluate(
         `typeof globalThis.__QAREN === 'object' && globalThis.__QAREN !== null ? globalThis.__QAREN.__v : null`,
         1500,
+        undefined,
+        'read',
       );
       if (version !== HELPERS_VERSION) throw new Error('Private helper world unavailable');
       assertCurrent();
@@ -511,6 +573,8 @@ export class CDPClient {
     token: CDPClient['_helperToken'],
     expression: string,
     timeoutMs: number,
+    authored?: AuthoredEvaluation,
+    evaluation?: Evaluation,
   ): Promise<EvaluateResult> {
     if (!this.isHelperTokenCurrent(token)) throw new Error('helper world superseded');
     const params: { expression: string; returnByValue: true; contextId?: number } = {
@@ -518,11 +582,21 @@ export class CDPClient {
       returnByValue: true,
     };
     if (token.contextId !== null) params.contextId = token.contextId;
-    const result = (await this.sendWithTimeout('Runtime.evaluate', params, timeoutMs)) as {
+    const result = (await this.sendWithTimeout(
+      'Runtime.evaluate',
+      params,
+      timeoutMs,
+      authored?.onDispatched,
+      authored ? 'blur' : evaluation,
+    )) as {
       result?: { value?: unknown };
       exceptionDetails?: unknown;
     };
     if (!this.isHelperTokenCurrent(token)) throw new Error('helper world superseded');
+    if (authored) {
+      const value = typedBoolean(result);
+      return value === undefined ? { error: 'helper-world expression failed' } : { value };
+    }
     if (
       !result ||
       typeof result !== 'object' ||
@@ -575,7 +649,8 @@ export class CDPClient {
       | 'reinject_failed'
       | 'freshness_missing'
       | 'freshness_version_mismatch'
-      | 'freshness_probe_failed',
+      | 'freshness_probe_failed'
+      | 'continued_reset',
   ): false {
     if (!this.isHelperTokenCurrent(token)) return false;
     this._helpersInjected = false;
@@ -602,6 +677,8 @@ export class CDPClient {
         token,
         INJECTED_HELPERS,
         this.attachRequestTimeout(),
+        undefined,
+        'inject',
       );
       if (injected.error) {
         return this.markHelpersUnready(
@@ -613,6 +690,8 @@ export class CDPClient {
         token,
         `typeof globalThis.__QAREN === 'object' && globalThis.__QAREN !== null && globalThis.__QAREN.__v === ${HELPERS_VERSION}`,
         this.attachRequestTimeout(),
+        undefined,
+        'read',
       );
       if (verified.value !== true || !this.isHelperTokenCurrent(token)) {
         return this.markHelpersUnready(
@@ -1162,6 +1241,7 @@ export class CDPClient {
     expression: string,
     awaitPromise = false,
     timeoutMs?: number,
+    evaluation?: Evaluation,
   ): Promise<EvaluateResult> {
     if (awaitPromise) {
       return this.evaluateAsync(expression, timeoutMs);
@@ -1175,6 +1255,8 @@ export class CDPClient {
         returnByValue: true,
       },
       timeout,
+      undefined,
+      evaluation,
     )) as {
       result?: { value?: unknown };
       exceptionDetails?: { text?: string; exception?: { description?: string } };
@@ -1239,6 +1321,7 @@ export class CDPClient {
         () => {
           requestDispatched = true;
         },
+        'asyncSlot',
       )) as typeof initResult;
     } catch (error) {
       throwIfCancelled();
@@ -1276,6 +1359,8 @@ export class CDPClient {
           'Runtime.evaluate',
           { expression: `delete globalThis['${slot}']`, returnByValue: true },
           Math.min(1000, remaining),
+          undefined,
+          'asyncSlot',
         );
       } catch {
         throwIfCancelled();
@@ -1297,6 +1382,8 @@ export class CDPClient {
             returnByValue: true,
           },
           pollTimeout,
+          undefined,
+          'read',
         )) as { result?: { value?: unknown } };
       } catch (error) {
         throwIfCancelled();
@@ -1632,7 +1719,17 @@ export class CDPClient {
     params: unknown,
     ms: number,
     onDispatched?: () => void,
+    evaluation?: Evaluation,
   ): Promise<unknown> {
-    return sendMsg(this.ws, this.pending, () => ++this.msgId, method, params, ms, onDispatched);
+    return sendMsg(
+      this.ws,
+      this.pending,
+      () => ++this.msgId,
+      method,
+      params,
+      ms,
+      onDispatched,
+      evaluation,
+    );
   }
 }
