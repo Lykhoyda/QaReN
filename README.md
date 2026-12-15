@@ -33,6 +33,8 @@ it writes a short plan of what to check, and QaReN runs that plan in the real ap
 Read the [docs](https://qaren-agent.vercel.app/), or [set it up](#set-up-qaren) in your
 agent. Follow updates on [X](https://x.com/qaren_agent).
 
+If QaReN saves you time, a star helps other React Native developers find it.
+
 ## How it works
 
 Under the hood, QaReN is the `qaren` command-line tool and a plugin that teaches Claude
