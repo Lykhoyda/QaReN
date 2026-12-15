@@ -588,16 +588,22 @@ impl Runner for CleanupRunner<'_> {
 pub(crate) fn exited_unreaped(pid: i32) -> std::io::Result<bool> {
     // A wait that neither blocks nor collects: the kernel's own answer for this one child.
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-    let answered = unsafe {
-        libc::waitid(
-            libc::P_PID,
-            pid as libc::id_t,
-            &mut info,
-            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-        )
-    };
-    if answered != 0 {
-        return Err(std::io::Error::last_os_error());
+    loop {
+        let answered = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        if answered == 0 {
+            break;
+        }
+        let error = std::io::Error::last_os_error();
+        if error.kind() != std::io::ErrorKind::Interrupted {
+            return Err(error);
+        }
     }
     // A zeroed answer means "no change yet"; only this child's own exit counts.
     Ok(info.si_signo == libc::SIGCHLD && unsafe { info.si_pid() } == pid)
@@ -1752,5 +1758,33 @@ mod deadline_tests {
         assert_eq!(inner.calls.len(), 2);
         assert!(inner.calls.iter().all(|spec| spec.timeout_seconds == 10));
         assert_eq!(inner.remaining(), 0);
+    }
+}
+
+#[cfg(test)]
+mod exited_unreaped_tests {
+    use super::exited_unreaped;
+
+    #[test]
+    fn a_running_child_an_exited_child_and_a_stranger_are_told_apart() {
+        let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let pid = child.id() as i32;
+        assert!(!exited_unreaped(pid).unwrap());
+        child.kill().unwrap();
+        let began = std::time::Instant::now();
+        while !exited_unreaped(pid).unwrap() {
+            assert!(began.elapsed() < std::time::Duration::from_secs(10));
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        // Observing the exit did not collect it: the wait still finds the child.
+        assert!(child.wait().is_ok());
+        // A reaped child, like any process that is not this one's child, has no answer: the
+        // caller must not treat its group id as its own.
+        let error = exited_unreaped(pid).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(libc::ECHILD));
+        assert_eq!(
+            exited_unreaped(1).unwrap_err().raw_os_error(),
+            Some(libc::ECHILD)
+        );
     }
 }

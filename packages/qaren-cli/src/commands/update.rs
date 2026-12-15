@@ -1070,6 +1070,9 @@ impl Run<'_> {
         let mut exited_at: Option<Instant> = None;
         let mut stop: Option<(String, Instant)> = None;
         let mut lingering = false;
+        // Set when the kernel will not say whether the installer exited, for example because it
+        // is no longer this process's child: its group id is then no longer proven to be ours.
+        let mut unobservable: Option<std::io::Error> = None;
         loop {
             if let Ok(event) = events.recv_timeout(Duration::from_millis(50)) {
                 take!(event);
@@ -1083,10 +1086,13 @@ impl Run<'_> {
                 }
             }
             if exited_at.is_none() {
-                // An exit the kernel cannot report is treated as one, so the loop stays bounded;
-                // the wait below then names the failure.
-                if crate::exec::exited_unreaped(pid).unwrap_or(true) {
-                    exited_at = Some(Instant::now());
+                match crate::exec::exited_unreaped(pid) {
+                    Ok(true) => exited_at = Some(Instant::now()),
+                    Ok(false) => {}
+                    Err(e) => {
+                        unobservable = Some(e);
+                        break;
+                    }
                 }
             }
             if closed == 2 && exited_at.is_some() {
@@ -1104,9 +1110,16 @@ impl Run<'_> {
                 break;
             }
         }
-        // The installer is not yet reaped, so its group id still names only its own processes.
-        unsafe { libc::kill(-pid, libc::SIGKILL) };
-        let status = child.wait();
+        let status = if unobservable.is_none() {
+            // The installer is not yet reaped, so its group id still names only its own processes.
+            unsafe { libc::kill(-pid, libc::SIGKILL) };
+            child.wait()
+        } else {
+            // Never signal a group this process no longer holds, and never block on it.
+            child
+                .try_wait()
+                .and_then(|s| s.ok_or_else(|| std::io::Error::other("still running")))
+        };
         // What the readers already took from the pipes is still queued; it belongs in the log.
         let settle = Instant::now() + Duration::from_secs(1);
         while closed < 2 {
@@ -1159,6 +1172,27 @@ impl Run<'_> {
                 "a process the installer started still held its output {} s after it exited, so its group was stopped",
                 DRAIN_AFTER_EXIT.as_secs()
             ));
+        }
+        if let Some(e) = unobservable {
+            self.stage(
+                phase,
+                StageStatus::Failed,
+                format!("{INSTALLER} could not be observed: {e}"),
+                log_note.clone(),
+                Some(marks.since_phase_start(phase, total)),
+            );
+            return Err(UpdateError {
+                tail: output.tail(),
+                log: kept_log,
+                ..UpdateError::new(
+                    ErrorKind::BuildFailed,
+                    format!(
+                        "qaren update lost track of {INSTALLER} (process {pid}: {}) during {phase}, so it did not stop its process group; it may still be running",
+                        shown(&e.to_string(), MAX_LINE)
+                    ),
+                    format!("check with `ps -g {pid}` that it has ended, then rerun qaren update"),
+                )
+            });
         }
         if let Some((reason, _)) = stop {
             self.stage(

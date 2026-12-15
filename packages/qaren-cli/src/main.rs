@@ -113,8 +113,8 @@ fn deliver(verb: &str, text: &str, code: ExitCode) -> ExitCode {
 fn run_update(options: update::domain::UpdateOptions) -> ExitCode {
     use update::present;
     // A stop signal is caught, so the update can stop and reap the git or installer group it owns
-    // and remove its own files before it exits.
-    qaren::cancel::install();
+    // and remove its own files before it exits; a repeated signal cannot cut that teardown short.
+    qaren::cancel::install_latch();
     update::process::watch_caller();
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let home = match qaren_home() {

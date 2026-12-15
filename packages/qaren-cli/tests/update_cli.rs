@@ -130,13 +130,14 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-/// Runs `qaren update --json` in `cwd`, with `bin` first on PATH when given, sends qaren SIGINT
-/// once a stand-in has written `ready`, and answers its output and how long it took to stop.
+/// Runs `qaren update --json` in `cwd`, with `bin` first on PATH when given, sends qaren one
+/// SIGINT as each `ready` file in turn is written, and answers its output and how long it took
+/// to stop after the first.
 fn interrupt_once_started(
     c: &Checkout,
     cwd: &Path,
     bin: Option<&Path>,
-    ready: &Path,
+    ready: &[&Path],
 ) -> (Output, std::time::Duration) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_qaren"));
     if let Some(bin) = bin {
@@ -152,20 +153,26 @@ fn interrupt_once_started(
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env_remove("QAREN_INSTALL_REPORT")
+        .env_remove("QAREN_OFFLINE")
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    let began = std::time::Instant::now();
-    while !ready.exists() || std::fs::read_to_string(ready).unwrap().trim().is_empty() {
-        assert!(
-            began.elapsed() < std::time::Duration::from_secs(30),
-            "the installer never started"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(20));
+    let mut stopped = None;
+    for ready in ready {
+        let began = std::time::Instant::now();
+        while !ready.exists() || std::fs::read_to_string(ready).unwrap().trim().is_empty() {
+            assert!(
+                began.elapsed() < std::time::Duration::from_secs(30),
+                "{} was never written",
+                ready.display()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
+        stopped.get_or_insert_with(std::time::Instant::now);
     }
-    unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
-    let stopped = std::time::Instant::now();
+    let stopped = stopped.expect("no signal was sent");
     let done = child.wait_with_output().unwrap();
     (done, stopped.elapsed())
 }
@@ -241,7 +248,7 @@ fn sigint_stops_the_installer_group_and_answers_cancelled() {
     .unwrap();
     git(&c.work, &["commit", "-qam", "slow installer"]);
     git(&c.work, &["push", "-q", "origin", "HEAD"]);
-    let (done, stopped) = interrupt_once_started(&c, &c.work, None, &pid_file);
+    let (done, stopped) = interrupt_once_started(&c, &c.work, None, &[&pid_file]);
     assert!(stopped < std::time::Duration::from_secs(5), "{stopped:?}");
     assert_eq!(done.status.code(), Some(1), "{}", text(&done.stderr));
     let value: serde_json::Value = serde_json::from_slice(&done.stdout)
@@ -299,7 +306,7 @@ fn sigint_lets_the_installer_put_the_previous_runtime_back() {
     .unwrap();
     git(&c.work, &["commit", "-qam", "slow installer"]);
     git(&c.work, &["push", "-q", "origin", "HEAD"]);
-    let (done, stopped) = interrupt_once_started(&c, &c.work, None, &ready);
+    let (done, stopped) = interrupt_once_started(&c, &c.work, None, &[&ready]);
     assert!(stopped < std::time::Duration::from_secs(5), "{stopped:?}");
     assert_eq!(done.status.code(), Some(1), "{}", text(&done.stderr));
     assert!(
@@ -326,10 +333,45 @@ fn sigint_during_the_release_check_answers_cancelled() {
     .unwrap();
     std::fs::set_permissions(&curl, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     // Outside a checkout, the update only reads the latest release.
-    let (done, stopped) = interrupt_once_started(&c, &c.user, Some(&bin), &ready);
+    let (done, stopped) = interrupt_once_started(&c, &c.user, Some(&bin), &[&ready]);
     assert!(stopped < std::time::Duration::from_secs(5), "{stopped:?}");
     assert_eq!(done.status.code(), Some(1), "{}", text(&done.stdout));
     let value: serde_json::Value = serde_json::from_slice(&done.stdout)
         .unwrap_or_else(|e| panic!("{e}: {}", text(&done.stdout)));
     assert_eq!(value["error"]["kind"], "cancelled", "{value}");
+}
+
+#[test]
+fn a_second_sigint_does_not_cut_the_installers_rollback_short() {
+    let c = checkout();
+    let runtime = c.user.join("runtime");
+    std::fs::create_dir_all(runtime.join("current")).unwrap();
+    let moved = c.user.join("moved");
+    let restoring = c.user.join("restoring");
+    // The EXIT trap takes a second to put the previous runtime back; the second SIGINT arrives
+    // while it runs.
+    std::fs::write(
+        c.work.join("scripts/install-qaren-from-source.sh"),
+        format!(
+            "r='{runtime}'\nmv \"$r/current\" \"$r/previous\"\n\
+             trap 'echo yes > \"{restoring}\"; sleep 1; mv \"$r/previous\" \"$r/current\"' EXIT\n\
+             trap 'exit 130' INT TERM HUP\necho moved > '{moved}'\nsleep 60 & wait\n",
+            runtime = runtime.display(),
+            restoring = restoring.display(),
+            moved = moved.display()
+        ),
+    )
+    .unwrap();
+    git(&c.work, &["commit", "-qam", "slow rollback"]);
+    git(&c.work, &["push", "-q", "origin", "HEAD"]);
+    let (done, stopped) = interrupt_once_started(&c, &c.work, None, &[&moved, &restoring]);
+    assert!(stopped < std::time::Duration::from_secs(10), "{stopped:?}");
+    assert_eq!(done.status.code(), Some(1), "{}", text(&done.stderr));
+    let value: serde_json::Value = serde_json::from_slice(&done.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", text(&done.stdout)));
+    assert_eq!(value["error"]["kind"], "cancelled", "{value}");
+    assert!(
+        runtime.join("current").is_dir(),
+        "qaren update exited before the previous runtime was put back"
+    );
 }

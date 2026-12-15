@@ -209,7 +209,7 @@ pub fn observe_link(
         } else {
             run_it
         }
-    } else if home_link_runs(home_dir, binary) {
+    } else if installed && home_link_runs(home_dir, binary) {
         format!("it comes before ~/.local/bin on PATH; put ~/.local/bin first, or {run_it}")
     } else if linkable {
         format!("{run_it}, or `qaren update --link` and put ~/.local/bin first on PATH")
@@ -231,13 +231,14 @@ pub fn link_replaceable(link: &Path) -> bool {
     match std::fs::symlink_metadata(link) {
         Err(e) => e.kind() == std::io::ErrorKind::NotFound,
         Ok(m) if !m.file_type().is_symlink() => false,
-        // The script's case pattern: `*` may be empty and may span directories.
+        // The script's pattern `/*/runtime/*/bin/qaren`: `*` may be empty and may span
+        // directories, so what lies between the outer `/` and `/bin/qaren` holds `/runtime/`.
         Ok(_) => std::fs::read_link(link).is_ok_and(|target| {
             target
                 .to_string_lossy()
                 .strip_prefix('/')
                 .and_then(|t| t.strip_suffix("/bin/qaren"))
-                .is_some_and(|middle| format!("/{middle}/").contains("/runtime/"))
+                .is_some_and(|middle| middle.contains("/runtime/"))
         }),
     }
 }
@@ -522,6 +523,9 @@ mod tests {
         for (target, replaceable) in [
             ("/home/u/.qaren/runtime/2.6.0/bin/qaren", true),
             ("//runtime//bin/qaren", true),
+            ("/a/runtime//bin/qaren", true),
+            ("/runtime/dev/bin/qaren", false),
+            ("/opt/runtime/bin/qaren", false),
             ("/bin/qaren", false),
             ("/usr/local/bin/qaren", false),
             ("runtime/2.6.0/bin/qaren", false),
@@ -547,6 +551,33 @@ mod tests {
         assert!(
             hint.contains("incomplete") && !hint.contains("run this build as"),
             "{hint}"
+        );
+    }
+
+    #[test]
+    fn a_shadowed_home_link_to_an_incomplete_build_is_not_offered() {
+        let root = crate::test_tmp::TestDir::new("qaren-update-link-shadowed-incomplete");
+        let v = "2.6.0";
+        complete_runtime(&root, v);
+        std::fs::remove_file(runtime_dir(&root, v).join("runtime/qa/walk.js")).unwrap();
+        let home_bin = root.join(".local/bin");
+        std::fs::create_dir_all(&home_bin).unwrap();
+        std::os::unix::fs::symlink(binary(&root, v), home_bin.join("qaren")).unwrap();
+        let earlier = root.join("earlier");
+        std::fs::create_dir_all(&earlier).unwrap();
+        std::fs::write(earlier.join("qaren"), "#!/bin/sh\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(earlier.join("qaren"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        let path = std::env::join_paths([earlier.clone(), home_bin.clone()]).unwrap();
+        let usable = incomplete(&root, v).is_none();
+        assert!(!usable);
+        let link = observe_link(Some(&path), &binary(&root, v), usable, Some(&root));
+        assert_eq!(link.status, LinkStatus::Kept);
+        assert_eq!(link.path.as_deref(), Some(earlier.join("qaren").as_path()));
+        assert_eq!(
+            link.hint.as_deref(),
+            Some("run qaren update to build and install this commit")
         );
     }
 

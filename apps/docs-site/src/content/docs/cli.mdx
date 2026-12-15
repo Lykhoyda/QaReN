@@ -115,6 +115,7 @@ this commit's build is installed. `--json` prints one `qaren/update/1` document.
 signal or the exit of the calling process stops the running step with its whole process group,
 and `qaren update` exits 1 with error kind `cancelled`. The installer is asked to stop first, so
 it can put back a runtime it was replacing; it is killed if it is still running 10 seconds later.
+A second Ctrl-C does not cut this short.
 
 Outside a checkout it compares the binary with the latest GitHub release, lists its notes (also
 when the binary is current) and
