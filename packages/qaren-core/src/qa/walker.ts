@@ -461,6 +461,8 @@ export interface WalkerDeps {
     timing?: TimingObserver;
     // A wait's remaining time: the capture rejects with CaptureDeadline once it is spent.
     budgetMs?: number;
+    // Only a Tap or Fill target poll sets it: its budgeted read re-reads a dropped-node snapshot.
+    droppedReread?: true;
     pressGuardRead?: true;
     hideGuardRead?: true;
   }): Promise<Screen>;
@@ -1387,6 +1389,7 @@ async function walkBlockScoped(
     purpose: 'resolve' | 'provenance' | 'modal' = 'resolve',
     until?: number,
     startPressGuardRead?: () => void,
+    droppedReread = false,
   ): Promise<Observation> => {
     assertActive();
     literalReportRead = undefined;
@@ -1450,6 +1453,7 @@ async function walkBlockScoped(
                 ...(purpose === 'modal' ? { typography: true } : {}),
                 ...(timingObserver ? { timing: timingObserver } : {}),
                 ...(until === undefined ? {} : { budgetMs: Math.max(0, until - readStartedAt) }),
+                ...(droppedReread ? { droppedReread: true } : {}),
               });
             latest = await (history && reads === 1
               ? history.reads.capture('after-press', read)
@@ -4619,7 +4623,15 @@ async function walkBlockScoped(
       // The poll count bounds the wait too, so a clock that does not advance cannot hold it open.
       for (let polls = 0; polls <= WAIT_BUDGET_MS / WAIT_POLL_MS; polls += 1) {
         // captureOnce refuses to start at or after the deadline.
-        const observation = await captureOnce(item, false, false, 'resolve', deadline);
+        const observation = await captureOnce(
+          item,
+          false,
+          false,
+          'resolve',
+          deadline,
+          undefined,
+          true,
+        );
         if (tap && observation.screen.front !== 'app') return 'left-app';
         if (
           exactIdentities(observation.screen, item.target, item.kind).some(
