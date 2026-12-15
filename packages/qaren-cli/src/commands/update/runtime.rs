@@ -133,9 +133,12 @@ pub fn incomplete(home: &Path, version: &str) -> Option<String> {
 /// The first executable `qaren` on PATH, found the way `qaren doctor` finds it, compared with
 /// `binary`. Only reads. `--link` writes `$HOME/.local/bin/qaren`, which may not be the one found,
 /// and replaces it only when it is absent or another install's link.
+/// `usable` is whether this build's runtime passed `incomplete`; advice never offers a build
+/// that cannot run.
 pub fn observe_link(
     path_env: Option<&OsStr>,
     binary: &Path,
+    usable: bool,
     home_dir: Option<&Path>,
 ) -> LinkSummary {
     // A relative PATH entry names whatever directory qaren runs in, never an install.
@@ -145,10 +148,11 @@ pub fn observe_link(
         .flatten()
         .filter(|dir| dir.is_absolute())
         .collect();
+    // The shell passes over a file it may not execute, so the first one it may is the one found.
     let found = crate::commands::doctor::find_on_path(&dirs, "qaren")
         .into_iter()
-        .next();
-    let installed = binary.is_file();
+        .find(|candidate| runnable(candidate));
+    let installed = usable;
     let run_it = if installed {
         format!("run this build as {}", binary.display())
     } else {
@@ -177,6 +181,17 @@ pub fn observe_link(
         (Ok(a), Ok(b)) => a == b,
         _ => false,
     };
+    if same && !installed {
+        return LinkSummary {
+            status: LinkStatus::Kept,
+            path: Some(found),
+            target,
+            written: None,
+            hint: Some(format!(
+                "it runs this build, whose runtime is incomplete; {run_it}"
+            )),
+        };
+    }
     if same {
         return LinkSummary {
             status: LinkStatus::Current,
@@ -216,11 +231,13 @@ pub fn link_replaceable(link: &Path) -> bool {
     match std::fs::symlink_metadata(link) {
         Err(e) => e.kind() == std::io::ErrorKind::NotFound,
         Ok(m) if !m.file_type().is_symlink() => false,
+        // The script's case pattern: `*` may be empty and may span directories.
         Ok(_) => std::fs::read_link(link).is_ok_and(|target| {
-            let t = target.to_string_lossy();
-            t.starts_with('/')
-                && t.ends_with("/bin/qaren")
-                && t[1..t.len() - "/bin/qaren".len()].contains("/runtime/")
+            target
+                .to_string_lossy()
+                .strip_prefix('/')
+                .and_then(|t| t.strip_suffix("/bin/qaren"))
+                .is_some_and(|middle| format!("/{middle}/").contains("/runtime/"))
         }),
     }
 }
@@ -445,10 +462,20 @@ mod tests {
         let path =
             std::env::join_paths([relative, decoys.join("a"), decoys.join("b"), bin.clone()])
                 .unwrap();
-        let none = observe_link(Some(&path), &binary(&root, v), Some(&root));
+        let none = observe_link(
+            Some(&path),
+            &binary(&root, v),
+            binary(&root, v).is_file(),
+            Some(&root),
+        );
         assert_eq!(none.status, LinkStatus::Absent);
         std::os::unix::fs::symlink(binary(&root, "2.6.0"), bin.join("qaren")).unwrap();
-        let kept = observe_link(Some(&path), &binary(&root, v), Some(&root));
+        let kept = observe_link(
+            Some(&path),
+            &binary(&root, v),
+            binary(&root, v).is_file(),
+            Some(&root),
+        );
         assert_eq!(kept.status, LinkStatus::Kept);
         assert_eq!(kept.path.as_deref(), Some(bin.join("qaren").as_path()));
         assert_eq!(
@@ -456,7 +483,7 @@ mod tests {
             Some("run `qaren update --link` to point it at this build")
         );
         assert!(!home_link_runs(Some(&root), &binary(&root, v)));
-        let current = observe_link(Some(&path), &binary(&root, "2.6.0"), Some(&root));
+        let current = observe_link(Some(&path), &binary(&root, "2.6.0"), true, Some(&root));
         assert_eq!(current.status, LinkStatus::Current);
         assert!(home_link_runs(Some(&root), &binary(&root, "2.6.0")));
     }
@@ -473,11 +500,52 @@ mod tests {
         std::fs::set_permissions(bin.join("qaren"), std::fs::Permissions::from_mode(0o755))
             .unwrap();
         let path = std::env::join_paths([bin.clone()]).unwrap();
-        let kept = observe_link(Some(&path), &binary(&root, v), Some(&root));
+        let kept = observe_link(
+            Some(&path),
+            &binary(&root, v),
+            binary(&root, v).is_file(),
+            Some(&root),
+        );
         assert_eq!(kept.status, LinkStatus::Kept);
         let hint = kept.hint.unwrap();
         assert!(
             hint.contains("never replaced") && !hint.contains("--link"),
+            "{hint}"
+        );
+    }
+
+    #[test]
+    fn only_a_link_into_some_runtime_is_replaceable() {
+        let root = crate::test_tmp::TestDir::new("qaren-update-link-shapes");
+        let link = root.join("qaren");
+        assert!(link_replaceable(&link), "an absent link");
+        for (target, replaceable) in [
+            ("/home/u/.qaren/runtime/2.6.0/bin/qaren", true),
+            ("//runtime//bin/qaren", true),
+            ("/bin/qaren", false),
+            ("/usr/local/bin/qaren", false),
+            ("runtime/2.6.0/bin/qaren", false),
+        ] {
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(target, &link).unwrap();
+            assert_eq!(link_replaceable(&link), replaceable, "{target}");
+        }
+    }
+
+    #[test]
+    fn an_incomplete_build_on_path_is_not_called_current() {
+        let root = crate::test_tmp::TestDir::new("qaren-update-link-incomplete");
+        let v = "2.6.0";
+        complete_runtime(&root, v);
+        let bin = root.join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::os::unix::fs::symlink(binary(&root, v), bin.join("qaren")).unwrap();
+        let path = std::env::join_paths([bin.clone()]).unwrap();
+        let link = observe_link(Some(&path), &binary(&root, v), false, Some(&root));
+        assert_eq!(link.status, LinkStatus::Kept);
+        let hint = link.hint.unwrap();
+        assert!(
+            hint.contains("incomplete") && !hint.contains("run this build as"),
             "{hint}"
         );
     }

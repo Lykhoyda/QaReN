@@ -678,8 +678,8 @@ fn drain(paired: bool, mut control: UnixStream, key: Option<String>) -> io::Resu
 mod command_log_tests {
     use super::CommandLog;
 
-    // Review finding: a log withheld after earlier lines kept the marker behind a gap of zero
-    // bytes, because truncation does not move a non-append write offset.
+    // Truncation does not move a non-append write offset, so a log withheld after earlier
+    // lines would keep the marker behind a gap of zero bytes.
     #[test]
     fn a_withheld_log_holds_only_the_marker() {
         let dir = crate::test_tmp::TestDir::new("command-log-withheld");

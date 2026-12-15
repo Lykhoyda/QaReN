@@ -34,6 +34,12 @@ const TAIL_LINES: usize = 5;
 const MAX_SHOWN_LINE: usize = 4096;
 // After the installer exits, a helper still holding its stderr gets this long before its group is killed.
 const DRAIN_AFTER_EXIT: Duration = Duration::from_secs(2);
+// After a stop's SIGTERM, how long the installer's traps get to restore and clean up before SIGKILL.
+const STOP_GRACE: Duration = Duration::from_secs(10);
+// Chunks of up to 8 KiB the pipe readers may queue ahead of the log.
+const READ_QUEUE: usize = 16;
+// Installer stdout names the binary; more than this is not kept.
+const STDOUT_KEPT: usize = 64 * 1024;
 const LINK_DEADLINE: Duration = Duration::from_secs(60);
 
 pub(crate) fn dev_version(release: &str, commit: &str) -> String {
@@ -92,10 +98,7 @@ pub fn update(
     };
     let result = match mode {
         UpdateMode::Source => run.source(),
-        UpdateMode::Release => {
-            run.release();
-            Ok(())
-        }
+        UpdateMode::Release => run.release(),
     };
     if let Err(error) = result {
         run.report.outcome = if error.kind.exit_code() == 1 {
@@ -172,21 +175,6 @@ fn cancelled(what: &str, reason: &str) -> UpdateError {
     )
 }
 
-/// Whether the child `pid` has exited, asked without collecting it: until it is reaped its process
-/// group cannot be reused, so killing that group stays safe.
-fn has_exited(pid: i32) -> bool {
-    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-    let answered = unsafe {
-        libc::waitid(
-            libc::P_PID,
-            pid as libc::id_t,
-            &mut info,
-            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-        )
-    };
-    answered == 0 && info.si_signo == libc::SIGCHLD && unsafe { info.si_pid() } == pid
-}
-
 impl Run<'_> {
     fn say(&mut self, text: &str) {
         let _ = self.out.write_all(text.as_bytes());
@@ -213,7 +201,7 @@ impl Run<'_> {
         self.report.stages.push(record);
     }
 
-    fn release(&mut self) {
+    fn release(&mut self) -> Result<(), UpdateError> {
         self.report.before = Some(Snapshot {
             version: self.env.current_version.to_string(),
             commit: None,
@@ -225,6 +213,7 @@ impl Run<'_> {
         self.say(&header);
         let began = Instant::now();
         let check = release::check(self.env.current_version, self.env.offline, self.env.release);
+        self.running("the release check")?;
         let (status, summary) = match (&check.latest, check.update_available) {
             (Some(latest), true) => (
                 StageStatus::Passed,
@@ -257,6 +246,16 @@ impl Run<'_> {
             (true, Some(_), false) => UpdateOutcome::UpToDate,
         };
         self.report.release = Some(check);
+        Ok(())
+    }
+
+    /// A stop that arrived while a read-only step ran ends the update here, so a read it cut
+    /// short is never taken as that step's answer.
+    fn running(&self, what: &str) -> Result<(), UpdateError> {
+        match process::stop_reason() {
+            Some(reason) => Err(cancelled(what, &reason)),
+            None => Ok(()),
+        }
     }
 
     fn git_failed(&self, what: &str, error: RunError) -> UpdateError {
@@ -312,9 +311,10 @@ impl Run<'_> {
                 "check that the checkout has a commit (git log -1), then rerun qaren update",
             )
         };
-        let short = git_value(self.cwd, &DEV_COMMIT).ok_or_else(refuse)?;
-        let full = git_value(self.cwd, &["rev-parse", "HEAD"]).ok_or_else(refuse)?;
-        Ok((short, full))
+        let short = git_value(self.cwd, &DEV_COMMIT);
+        let full = git_value(self.cwd, &["rev-parse", "HEAD"]);
+        self.running("git rev-parse HEAD")?;
+        Ok((short.ok_or_else(refuse)?, full.ok_or_else(refuse)?))
     }
 
     fn source(&mut self) -> Result<(), UpdateError> {
@@ -464,6 +464,7 @@ impl Run<'_> {
         let version = dev_version(&release_after, &head_after);
         if moved {
             let changes = changes(self.cwd, &full_before, &full_after);
+            self.running("reading the pulled commits")?;
             let mut details = Vec::new();
             if version != version_before {
                 details.push(format!("version {version_before} → {version}"));
@@ -534,6 +535,7 @@ impl Run<'_> {
                 let link = runtime::observe_link(
                     self.env.path_env.as_deref(),
                     &binary,
+                    true,
                     self.env.home_dir.as_deref(),
                 );
                 self.link_stage(&link, ms(began));
@@ -552,6 +554,7 @@ impl Run<'_> {
         } else {
             incomplete.unwrap_or_else(|| "no build record".to_string())
         };
+        self.running("the build's start")?;
         let built = self.build(&why, &version)?;
         if let Some(path) = built.binary.filter(|p| *p != binary) {
             after.binary = Some(path);
@@ -615,10 +618,12 @@ impl Run<'_> {
         };
         // ls-remote reads the remote without writing a ref or an object here.
         let tip = if remote == "." {
-            git_value(
+            let tip = git_value(
                 self.cwd,
                 &["rev-parse", "--verify", "--end-of-options", &merge],
-            )
+            );
+            self.running("reading the upstream branch")?;
+            tip
         } else {
             match git(
                 self.cwd,
@@ -704,6 +709,7 @@ impl Run<'_> {
             self.report.outcome = UpdateOutcome::UpdateAvailable;
         } else if self.is_ancestor(full_head, &tip)? {
             let changes = changes(self.cwd, full_head, &tip);
+            self.running("counting the upstream commits")?;
             self.stage(
                 "check",
                 StageStatus::Passed,
@@ -721,6 +727,7 @@ impl Run<'_> {
             self.report.outcome = UpdateOutcome::UpdateAvailable;
         } else if self.is_ancestor(&tip, full_head)? {
             let ahead = changes(self.cwd, &tip, full_head).commits;
+            self.running("counting the branch's commits")?;
             self.stage(
                 "check",
                 StageStatus::Passed,
@@ -776,6 +783,7 @@ impl Run<'_> {
         let link = runtime::observe_link(
             self.env.path_env.as_deref(),
             &runtime::binary(self.home, version),
+            self.report.installed == Some(true),
             self.env.home_dir.as_deref(),
         );
         self.link_stage(&link, ms(began));
@@ -791,9 +799,11 @@ impl Run<'_> {
     /// The link result after the installer ran: what the installer did, read against the qaren
     /// PATH finds now. A link it wrote that PATH does not reach is kept as `written` beside it.
     fn settle_link(&self, installer: Option<LinkSummary>, binary: &Path) -> LinkSummary {
+        // Only a build whose runtime passed the completeness check reaches here.
         let observed = runtime::observe_link(
             self.env.path_env.as_deref(),
             binary,
+            true,
             self.env.home_dir.as_deref(),
         );
         match installer {
@@ -801,10 +811,13 @@ impl Run<'_> {
                 hint: failed.hint.or(observed.hint),
                 ..failed
             },
+            // The written link is the result only when it is the qaren PATH finds first; another
+            // entry that runs the same binary is not the link this run wrote.
             Some(linked) if linked.status == LinkStatus::Linked => {
-                if observed.status == LinkStatus::Current {
+                if observed.status == LinkStatus::Current && observed.path == linked.path {
                     LinkSummary {
                         status: LinkStatus::Linked,
+                        target: linked.target.or(observed.target),
                         ..observed
                     }
                 } else {
@@ -997,77 +1010,111 @@ impl Run<'_> {
             }
         };
         let pid = child.id() as i32;
-        let (sender, events) = std::sync::mpsc::channel::<Stream>();
-        // Both pipes are read to their end on their own threads; only the first 64 KiB of stdout,
-        // which names the binary, is kept. Neither thread is joined: a helper left holding a pipe
-        // keeps its reader waiting only until the group is killed below.
-        if let Some(mut pipe) = child.stdout.take() {
+        let mut closed_early = 0;
+        // A bounded queue: a reader blocks, and so does the installer behind its pipe, until the
+        // loop below has logged what came before, so memory stays bounded however fast it writes.
+        let (sender, events) = std::sync::mpsc::sync_channel::<Stream>(READ_QUEUE);
+        // Both pipes are read to their end on their own threads. Neither thread is joined: a
+        // helper left holding a pipe keeps its reader waiting only until the group is killed.
+        let pipes: [(Option<Box<dyn Read + Send>>, bool); 2] = [
+            (child.stdout.take().map(|p| Box::new(p) as _), true),
+            (child.stderr.take().map(|p| Box::new(p) as _), false),
+        ];
+        for (pipe, out) in pipes {
+            let Some(mut pipe) = pipe else {
+                closed_early += 1;
+                continue;
+            };
             let sender = sender.clone();
             std::thread::spawn(move || {
                 let mut buf = [0u8; 8192];
                 while let Ok(n) = pipe.read(&mut buf) {
-                    if n == 0 || sender.send(Stream::Out(buf[..n].to_vec())).is_err() {
+                    let chunk = buf[..n].to_vec();
+                    let event = if out {
+                        Stream::Out(chunk)
+                    } else {
+                        Stream::Err(chunk)
+                    };
+                    if n == 0 || sender.send(event).is_err() {
                         break;
                     }
                 }
                 let _ = sender.send(Stream::Closed);
             });
         }
-        if let Some(mut pipe) = child.stderr.take() {
-            let sender = sender.clone();
-            std::thread::spawn(move || {
-                let mut buf = [0u8; 8192];
-                while let Ok(n) = pipe.read(&mut buf) {
-                    if n == 0 || sender.send(Stream::Err(buf[..n].to_vec())).is_err() {
-                        break;
-                    }
-                }
-                let _ = sender.send(Stream::Closed);
-            });
-        }
+        drop(sender);
         let mut output = BuildOutput::default();
         let mut printed: Vec<u8> = Vec::new();
         let mut log_error: Option<std::io::Error> = None;
-        let mut closed = 0;
+        let mut closed = closed_early;
+        macro_rules! take {
+            ($event:expr) => {
+                match $event {
+                    Stream::Err(chunk) => {
+                        if log_error.is_none() {
+                            log_error = log.write(&chunk).err();
+                        }
+                        for line in output.lines(&chunk) {
+                            let hidden = hidden(&log, &log_error);
+                            self.build_line(&line, &mut output, hidden, began);
+                        }
+                    }
+                    Stream::Out(chunk) => {
+                        let room = STDOUT_KEPT.saturating_sub(printed.len());
+                        printed.extend_from_slice(&chunk[..chunk.len().min(room)]);
+                    }
+                    Stream::Closed => closed += 1,
+                }
+            };
+        }
         let mut exited_at: Option<Instant> = None;
-        let mut stop: Option<String> = None;
+        let mut stop: Option<(String, Instant)> = None;
+        let mut lingering = false;
         loop {
-            match events.recv_timeout(Duration::from_millis(50)) {
-                Ok(Stream::Err(chunk)) => {
-                    if log_error.is_none() {
-                        log_error = log.write(&chunk).err();
-                    }
-                    for line in output.lines(&chunk) {
-                        let hidden = hidden(&log, &log_error);
-                        self.build_line(&line, &mut output, hidden, began);
-                    }
+            if let Ok(event) = events.recv_timeout(Duration::from_millis(50)) {
+                take!(event);
+            }
+            // A stop asks the whole group to end with SIGTERM first, so the installers' own traps
+            // can put a replaced runtime back and remove their temporary folders.
+            if stop.is_none() {
+                if let Some(reason) = process::stop_reason() {
+                    unsafe { libc::kill(-pid, libc::SIGTERM) };
+                    stop = Some((reason, Instant::now()));
                 }
-                Ok(Stream::Out(chunk)) => {
-                    let room = (64 * 1024usize).saturating_sub(printed.len());
-                    printed.extend_from_slice(&chunk[..chunk.len().min(room)]);
+            }
+            if exited_at.is_none() {
+                // An exit the kernel cannot report is treated as one, so the loop stays bounded;
+                // the wait below then names the failure.
+                if crate::exec::exited_unreaped(pid).unwrap_or(true) {
+                    exited_at = Some(Instant::now());
                 }
-                Ok(Stream::Closed) => closed += 1,
-                Err(_) => {}
             }
-            if let Some(reason) = process::stop_reason() {
-                stop = Some(reason);
-                break;
-            }
-            if exited_at.is_none() && has_exited(pid) {
-                exited_at = Some(Instant::now());
-            }
-            // Both pipes ended and the installer exited: all of its output is in.
             if closed == 2 && exited_at.is_some() {
                 break;
             }
             // A helper the installer left behind still holds a pipe: it gets this long, then its group ends.
             if exited_at.is_some_and(|at| at.elapsed() >= DRAIN_AFTER_EXIT) {
+                lingering = closed < 2;
+                break;
+            }
+            if stop
+                .as_ref()
+                .is_some_and(|(_, at)| at.elapsed() >= STOP_GRACE)
+            {
                 break;
             }
         }
         // The installer is not yet reaped, so its group id still names only its own processes.
         unsafe { libc::kill(-pid, libc::SIGKILL) };
         let status = child.wait();
+        // What the readers already took from the pipes is still queued; it belongs in the log.
+        let settle = Instant::now() + Duration::from_secs(1);
+        while closed < 2 {
+            match events.recv_timeout(settle.saturating_duration_since(Instant::now())) {
+                Ok(event) => take!(event),
+                Err(_) => break,
+            }
+        }
         if let Some(line) = output.rest() {
             let hidden = hidden(&log, &log_error);
             self.build_line(&line, &mut output, hidden, began);
@@ -1101,12 +1148,19 @@ impl Run<'_> {
         let phase = marks.failed_phase();
         // ensure-qaren.sh changes nothing before its install phase, apart from healing an earlier
         // interrupted install, which puts the previous runtime back.
-        let state = if phase == "install" {
-            "the installer stopped while replacing the runtime; qaren update --force repairs it"
-        } else {
-            "nothing was installed"
+        let state = match phase {
+            "install" => "the installer stopped while replacing the runtime; qaren update --force repairs it",
+            "link" => "the runtime was installed, but linking did not finish; qaren update --link retries it",
+            _ => "nothing was installed",
         };
-        if let Some(reason) = stop {
+        let mut log_note = log_note;
+        if lingering {
+            log_note.push(format!(
+                "a process the installer started still held its output {} s after it exited, so its group was stopped",
+                DRAIN_AFTER_EXIT.as_secs()
+            ));
+        }
+        if let Some((reason, _)) = stop {
             self.stage(
                 phase,
                 StageStatus::Failed,
@@ -1233,7 +1287,7 @@ impl Run<'_> {
                 StageStatus::Failed,
                 summary,
                 log_note,
-                Some(total),
+                Some(marks.since_phase_start("install", total)),
             );
             return Err(UpdateError {
                 tail: output.tail(),
@@ -1462,18 +1516,25 @@ impl Marks {
     /// How long the failed `phase` ran: from its start mark to `total`.
     fn since_phase_start(&self, phase: &str, total: u64) -> u64 {
         let start = match phase {
-            "install" => self.verify_end,
+            "link" => self.install_end.or(self.build_end),
+            "install" => self.verify_end.or(self.build_end),
             "verify" => self.build_end,
             _ => None,
         };
         total.saturating_sub(start.unwrap_or(0))
     }
 
+    /// The phase the installer was in when it stopped, from its last progress line. After its
+    /// install line, or its line reusing an installed build, only linking is left.
     fn failed_phase(&self) -> &'static str {
-        match (self.build_end, self.verify_end) {
-            (_, Some(_)) => "install",
-            (Some(_), None) => "verify",
-            (None, None) => "build",
+        if self.install_end.is_some() || self.reused {
+            "link"
+        } else if self.verify_end.is_some() {
+            "install"
+        } else if self.build_end.is_some() {
+            "verify"
+        } else {
+            "build"
         }
     }
 }

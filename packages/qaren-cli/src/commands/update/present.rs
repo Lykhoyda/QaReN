@@ -121,6 +121,9 @@ pub fn link_stage(link: &LinkSummary) -> (StageStatus, String, Vec<String>) {
     }
     hint.extend(link.hint.iter().cloned());
     match link.status {
+        LinkStatus::Linked if target.is_empty() => {
+            (StageStatus::Passed, format!("{path} runs this build"), hint)
+        }
         LinkStatus::Linked => (StageStatus::Passed, format!("{path} → {target}"), hint),
         LinkStatus::Current => (StageStatus::Passed, format!("{path} runs this build"), hint),
         LinkStatus::Kept if target.is_empty() => {

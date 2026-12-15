@@ -442,7 +442,7 @@ once private key material appears, on the terminal too. It is deleted after a su
 and kept, with its last lines and path printed, when the build or the runtime check fails;
 a log that could not be written is reported as unavailable. `--verbose` also streams it on
 stderr and keeps it. A helper the installer leaves holding its output gets 2 s after the
-installer exits before its process group is stopped. When the log cannot be written, the output is not shown either. SIGINT, SIGTERM, SIGHUP or the exit of the calling process stops the running git command, release read or installer with its whole process group, removes the install report and keeps the log, and `qaren update` exits 1 with error kind `cancelled`.
+installer exits before its process group is stopped. When the log cannot be written, the output is not shown either. SIGINT, SIGTERM, SIGHUP or the exit of the calling process stops the running git command or release read with its whole process group, and no later step starts. The installer's process group gets SIGTERM first, so the installer can put back a runtime it was replacing and remove its staging folder; any of it still running 10 seconds later is killed. The install report is removed, the log is kept and names the phase that stopped, and `qaren update` exits 1 with error kind `cancelled`.
 
 stdout carries the result: `updated qaren <old> → <new>`, `rebuilt`, `installed` or
 `already current`, the build's short SHA-256, the elapsed time and the binary path.

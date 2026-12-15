@@ -113,7 +113,8 @@ prints its path. `--check` only reports: whether the upstream has commits to pul
 the branch is ahead of it or has diverged, using `git ls-remote` without fetching, and whether
 this commit's build is installed. `--json` prints one `qaren/update/1` document. Ctrl-C, a stop
 signal or the exit of the calling process stops the running step with its whole process group,
-and `qaren update` exits 1 with error kind `cancelled`.
+and `qaren update` exits 1 with error kind `cancelled`. The installer is asked to stop first, so
+it can put back a runtime it was replacing; it is killed if it is still running 10 seconds later.
 
 Outside a checkout it compares the binary with the latest GitHub release, lists its notes (also
 when the binary is current) and

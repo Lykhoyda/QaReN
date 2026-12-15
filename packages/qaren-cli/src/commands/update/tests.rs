@@ -437,7 +437,6 @@ fn check_reads_the_remote_without_changing_the_checkout() {
             ..Default::default()
         },
     );
-    // Review finding: --check said "up to date" without saying this commit was not installed.
     assert_eq!(report.installed, Some(false));
     assert!(
         present::summary(&report).contains("is not installed"),
@@ -570,8 +569,6 @@ fn link_on_a_new_build_is_passed_to_the_installer() {
     assert!(stage(&report, "link").ms.is_some());
 }
 
-// Review finding: a link the installer wrote was reported as current although PATH found
-// another qaren first.
 #[test]
 fn a_written_link_path_does_not_reach_first_is_named_beside_the_one_it_finds() {
     let f = Fixture::new("link-shadowed");
@@ -614,6 +611,45 @@ fn a_written_link_path_does_not_reach_first_is_named_beside_the_one_it_finds() {
         "{:?}",
         link.hint
     );
+}
+
+#[test]
+fn an_earlier_path_entry_running_this_build_keeps_the_written_link_apart() {
+    let f = Fixture::new("link-same-binary");
+    let work = checkout(&f, "2.6.0", NEW);
+    let earlier = f.root.join("earlier-bin");
+    std::fs::create_dir_all(&earlier).unwrap();
+    let other = earlier.join("qaren");
+    // The earlier entry reaches the build only through the link the installer writes.
+    std::os::unix::fs::symlink(f.path_dir.join("qaren"), &other).unwrap();
+    let env = Environment {
+        release: &Releases(Ok(release_json("v2.6.0"))),
+        current_version: "2.5.1",
+        current_binary: None,
+        offline: false,
+        path_env: Some(std::env::join_paths([earlier.clone(), f.path_dir.clone()]).unwrap()),
+        home_dir: Some(f.user_home.clone()),
+    };
+    let options = UpdateOptions {
+        link: true,
+        ..Default::default()
+    };
+    let mut out = Vec::new();
+    let report = update(&work, &f.home, options, &env, &mut out);
+    assert_eq!(
+        report.outcome,
+        UpdateOutcome::Installed,
+        "{:?}",
+        report.error
+    );
+    let link = report.link.as_ref().unwrap();
+    assert_eq!(link.status, LinkStatus::Current, "{link:?}");
+    assert_eq!(link.path.as_deref(), Some(other.as_path()));
+    let written = f.path_dir.join("qaren");
+    assert_eq!(link.written.as_deref(), Some(written.as_path()));
+    let shown = String::from_utf8(out).unwrap();
+    assert!(shown.contains(&other.display().to_string()), "{shown}");
+    assert!(shown.contains(&written.display().to_string()), "{shown}");
 }
 
 #[test]
@@ -1085,6 +1121,7 @@ fn a_helper_left_holding_stderr_does_not_hold_the_update() {
     let began = std::time::Instant::now();
     let (report, progress) = f.run(&work, UpdateOptions::default());
     assert_eq!(report.outcome, UpdateOutcome::Installed, "{progress}");
+    assert!(progress.contains("still held its output"), "{progress}");
     assert!(
         began.elapsed() < std::time::Duration::from_secs(20),
         "{:?}",
@@ -1152,8 +1189,6 @@ fn edit_installer(work: &Path, edit: impl Fn(String) -> String, subject: &str) {
     git(work, &["push", "-q", "origin", "HEAD"]);
 }
 
-// Review finding: the install report's version, binary and digest were trusted without being
-// compared with the runtime read from disk.
 #[test]
 fn an_install_report_naming_another_build_fails_the_install() {
     let f = Fixture::new("report-disagrees");
@@ -1187,7 +1222,51 @@ fn an_install_report_naming_another_build_fails_the_install() {
     assert!(error.detail.contains("/usr/bin/true"), "{error:?}");
 }
 
-// Review finding: a reused runtime showed verify and install as passed with no time.
+#[test]
+fn a_disagreeing_report_times_install_from_the_install_start() {
+    let f = Fixture::new("report-disagrees-timed");
+    let work = checkout(&f, "2.6.0", NEW);
+    edit_installer(
+        &work,
+        |t| {
+            t.replace(
+                "echo \"qaren: installing",
+                "sleep 2\necho \"qaren: installing",
+            )
+            .replace(
+                "\"$v\" \"$v\" > \"$QAREN_INSTALL_REPORT\"",
+                "\"$v\" 9.9.9 > \"$QAREN_INSTALL_REPORT\"",
+            )
+        },
+        "a slow build, then a report naming another version",
+    );
+    let (report, progress) = f.run(&work, UpdateOptions::default());
+    let install = stage(&report, "install");
+    assert_eq!(install.status, StageStatus::Failed, "{progress}");
+    // The two seconds belong to the build; install starts at the installer's verified line.
+    assert!(install.ms.is_some_and(|ms| ms < 1500), "{:?}", install.ms);
+}
+
+#[test]
+fn a_failure_after_the_install_line_is_a_link_failure() {
+    let f = Fixture::new("link-fails");
+    let work = checkout(&f, "2.6.0", NEW);
+    edit_installer(
+        &work,
+        |t| t.replace("status=kept\n", "exit 3\n"),
+        "installer fails while linking",
+    );
+    let (report, progress) = f.run(&work, UpdateOptions::default());
+    let error = report.error.as_ref().unwrap();
+    assert_eq!(error.kind, ErrorKind::BuildFailed, "{progress}");
+    assert!(error.detail.contains("during link"), "{error:?}");
+    assert!(
+        error.detail.contains("qaren update --link retries it"),
+        "{error:?}"
+    );
+    assert_eq!(stage(&report, "link").status, StageStatus::Failed);
+}
+
 #[test]
 fn a_build_the_installer_reused_shows_verify_and_install_as_skipped() {
     let f = Fixture::new("reused");
@@ -1223,8 +1302,6 @@ fn a_build_the_installer_reused_shows_verify_and_install_as_skipped() {
     );
 }
 
-// Review finding: stdout was read only to 64 KiB, so an installer writing more blocked on a full
-// pipe and held the update.
 #[test]
 fn an_installer_flooding_stdout_neither_hangs_nor_passes_as_a_binary() {
     let f = Fixture::new("stdout-flood");
@@ -1253,8 +1330,6 @@ fn an_installer_flooding_stdout_neither_hangs_nor_passes_as_a_binary() {
     );
 }
 
-// Review finding: the logs directory was created with every missing ancestor, a home whose
-// parent did not exist included.
 #[test]
 fn a_home_whose_parent_is_missing_is_refused_without_creating_it() {
     let mut f = Fixture::new("home-parent");

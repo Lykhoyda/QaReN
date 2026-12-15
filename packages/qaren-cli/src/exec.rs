@@ -582,6 +582,27 @@ impl Runner for CleanupRunner<'_> {
     }
 }
 
+/// Whether this process's child `pid` has exited, asked without collecting it, so its pid and
+/// process group stay reserved until the caller reaps it. An error means the kernel could not
+/// answer, for example because `pid` is no longer a child of this process.
+pub(crate) fn exited_unreaped(pid: i32) -> std::io::Result<bool> {
+    // A wait that neither blocks nor collects: the kernel's own answer for this one child.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let answered = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            pid as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    if answered != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // A zeroed answer means "no change yet"; only this child's own exit counts.
+    Ok(info.si_signo == libc::SIGCHLD && unsafe { info.si_pid() } == pid)
+}
+
 pub struct RealRunner {
     executed: u64,
     started: Instant,
@@ -641,18 +662,7 @@ impl Runner for RealRunner {
         if !self.children.contains_key(&pid) {
             return false;
         }
-        // A wait that neither blocks nor collects: the kernel's own answer for this one child.
-        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-        let answered = unsafe {
-            libc::waitid(
-                libc::P_PID,
-                pid as libc::id_t,
-                &mut info,
-                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-            )
-        };
-        // A zeroed answer means "no change yet"; only this child's own exit counts.
-        answered == 0 && info.si_signo == libc::SIGCHLD && unsafe { info.si_pid() } == pid
+        exited_unreaped(pid).unwrap_or(false)
     }
     fn execute(&mut self, spec: &CmdSpec, interruptible: bool) -> CmdOutput {
         self.executed += 1;
