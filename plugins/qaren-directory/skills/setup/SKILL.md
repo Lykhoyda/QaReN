@@ -15,7 +15,7 @@ for p in .qaren .qaren/config.yaml .qaren/plans .qaren/plans/smoke.md .qaren/pla
 
 `.qaren` and `.qaren/plans` must be `directory` or `missing`, and `.qaren/config.yaml`, `.qaren/plans/smoke.md` and `.qaren/plans/sign-in.md` must be `regular file` or `missing`. For anything else, stop and tell the user which path it is and what it is instead, such as a symbolic link or a file. Never look up or print where a link leads: run no `ls -l`, `readlink` or other command that shows it. Setup writes inside these folders, and a link there can send what it writes outside the app.
 
-QaReN 2.0 needs an Apple silicon Mac with Xcode, Node 24 or newer, pnpm, and an Expo app that uses `expo-dev-client`. This setup prepares an iOS simulator; for Android (a booted emulator or one USB-connected phone), see the CLI README's [Check a plan](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#check-a-plan).
+QaReN 2.0 needs an Apple silicon Mac with Xcode, Node 24 or newer, pnpm, and an Expo app that uses `expo-dev-client`. This setup prepares an iOS simulator; for Android (a booted emulator or one USB-connected phone), see the CLI README's [Check a plan](https://github.com/Lykhoyda/QaReN/blob/main/packages/qaren-cli/README.md#check-a-plan).
 
 ## 1. CLI
 
@@ -36,7 +36,7 @@ effect at pod installation; changing an export does not change existing Pods.
 Follow the returned action and obtain approval before regenerating native files.
 Present `host-memory`, `host-devices`, `device-helpers`, `simulator-service` and `host-load` warnings
 with their next steps before the smoke run; use the conservative lane recommendation
-in the [host budget](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#host-budget).
+in the [host budget](https://github.com/Lykhoyda/QaReN/blob/main/packages/qaren-cli/README.md#host-budget).
 If memory or CPU is constrained, recommend fewer concurrent lanes and closing
 unneeded apps. Ask the owner to shut down an affected borrowed device; restarting
 CoreSimulatorService stops every simulator on the machine. Setup never performs
@@ -58,9 +58,9 @@ appId: <bundle identifier>
 devClientScheme: exp+<slug>
 ```
 
-Read the linked [screenshot and video privacy policy](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#video-publication) and explain its limits. Ask which media policy applies to this checkout. Dev mode uses non-strict rules and is the default when video is absent. Choose `video: strict` when the app can show real private data. Write a declaration only after an explicit answer. With no answer, preserve the existing configuration. If the key is absent, say 'No video policy is declared. Dev-mode media rules apply. Set video: strict for strict media withholding.'
+Read the linked [screenshot and video privacy policy](https://github.com/Lykhoyda/QaReN/blob/main/packages/qaren-cli/README.md#video-publication) and explain its limits. Ask which media policy applies to this checkout. Dev mode uses non-strict rules and is the default when video is absent. Choose `video: strict` when the app can show real private data. Write a declaration only after an explicit answer. With no answer, preserve the existing configuration. If the key is absent, say 'No video policy is declared. Dev-mode media rules apply. Set video: strict for strict media withholding.'
 
-The keys and their validation are owned by the CLI's [`config.rs`](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/src/config.rs). Keep `.qaren/config.yaml` minimal and never read local credential stores or write secrets into the file.
+The keys and their validation are owned by the CLI's [`config.rs`](https://github.com/Lykhoyda/QaReN/blob/main/packages/qaren-cli/src/config.rs). Keep `.qaren/config.yaml` minimal and never read local credential stores or write secrets into the file.
 
 ## 4. Device
 
@@ -122,15 +122,15 @@ If the launch path read in step 5 has no auth gate, continue to step 8. Otherwis
 ✓ "<signed-in text>"
 ```
 
-For input echoes and optional echo declarations, follow the [runtime-input hash protections](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#runtime-inputs). Ask the user to supply non-production test account values for `QAREN_INPUT_USERNAME` and `QAREN_INPUT_PASSWORD` in their own shell; never read local credential files, ask for, print or write any value in plans, messages or tool output. Ensure the check inherits that shell's inputs by asking the user to run this command from that same terminal (with step 4's device flags):
+For input echoes and optional echo declarations, follow the [runtime-input hash protections](https://github.com/Lykhoyda/QaReN/blob/main/packages/qaren-cli/README.md#runtime-inputs). Ask the user to supply non-production test account values for `QAREN_INPUT_USERNAME` and `QAREN_INPUT_PASSWORD` in their own shell; never read local credential files, ask for, print or write any value in plans, messages or tool output. Ensure the check inherits that shell's inputs by asking the user to run this command from that same terminal (with step 4's device flags):
 
 ```sh
 qaren check --plan-file .qaren/plans/sign-in.md --json
 ```
 
-For a label-only app, follow the README's [runtime-input prerequisites](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#runtime-inputs). Read the receipt's `hints` and stderr (or inspect via `qaren status '<run-id>' --json`): when `LOGIN_BLOCK_CANDIDATE` names a likely login block and prints `loginBlock` and `loginMarker`, ask the user to confirm that block signs in, then show those lines and paste them into `.qaren/config.yaml` only with the user's consent, as in step 3. When `LOGIN_MARKER_MISMATCH` appears, confirm with the user that the configured marker is visible only on the sign-in screen, or switch to the printed first selector. When `LOGIN_BLOCK_NO_INPUTS` appears, re-save the block as it says. When `LOGIN_BLOCK_RUN_ONLY` appears, the block exists only in that run's evidence: save it with `qaren check` in the main copy before configuring login. If `LOGIN_BLOCK_SIGNS_OUT` appears, split out the sign-out steps and re-save the sign-in block before configuring it. Follow `CORPUS_NOT_SHARED` when working in a linked worktree. If no block was saved, read `blocks_not_saved` and resolve its reason; do not invent a marker or login configuration.
+For a label-only app, follow the README's [runtime-input prerequisites](https://github.com/Lykhoyda/QaReN/blob/main/packages/qaren-cli/README.md#runtime-inputs). Read the receipt's `hints` and stderr (or inspect via `qaren status '<run-id>' --json`): when `LOGIN_BLOCK_CANDIDATE` names a likely login block and prints `loginBlock` and `loginMarker`, ask the user to confirm that block signs in, then show those lines and paste them into `.qaren/config.yaml` only with the user's consent, as in step 3. When `LOGIN_MARKER_MISMATCH` appears, confirm with the user that the configured marker is visible only on the sign-in screen, or switch to the printed first selector. When `LOGIN_BLOCK_NO_INPUTS` appears, re-save the block as it says. When `LOGIN_BLOCK_RUN_ONLY` appears, the block exists only in that run's evidence: save it with `qaren check` in the main copy before configuring login. If `LOGIN_BLOCK_SIGNS_OUT` appears, split out the sign-out steps and re-save the sign-in block before configuring it. Follow `CORPUS_NOT_SHARED` when working in a linked worktree. If no block was saved, read `blocks_not_saved` and resolve its reason; do not invent a marker or login configuration.
 
-Confirm `qaren doctor` reports the saved login for the selected platform. Every later run needs the configured login block's `QAREN_INPUT_<NAME>` test values in the user's shell. The [worked example](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#reusable-sign-in-example) covers setup, replay and worktrees. Continue to step 8.
+Confirm `qaren doctor` reports the saved login for the selected platform. Every later run needs the configured login block's `QAREN_INPUT_<NAME>` test values in the user's shell. The [worked example](https://github.com/Lykhoyda/QaReN/blob/main/packages/qaren-cli/README.md#reusable-sign-in-example) covers setup, replay and worktrees. Continue to step 8.
 
 ## 8. Project profile (optional)
 
