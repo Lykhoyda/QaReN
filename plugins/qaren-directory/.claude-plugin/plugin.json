@@ -1,6 +1,6 @@
 {
   "name": "qaren",
-  "version": "2.5.1",
+  "version": "2.6.0",
   "description": "A QA engineer for your coding agent. It runs literal React Native QA plans on a simulator or Android device and reports PASS or FAIL with step evidence.",
   "author": {
     "name": "Anton Lykhoyda",
