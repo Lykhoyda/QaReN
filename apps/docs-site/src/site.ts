@@ -15,7 +15,7 @@ export type Group = { label: string; pages: Page[]; links?: { label: string; hre
 
 export const SITE_NAME = 'QaReN';
 export const SITE_DESCRIPTION =
-  'QaReN is a QA engineer for your coding agent. It tries your React Native change on an iOS simulator and reports PASS or FAIL with the evidence.';
+  'QaReN is a QA engineer for your coding agent. It tries your React Native change on an iOS simulator, an Android emulator, or a USB-connected Android phone and reports PASS or FAIL with the evidence. Guided setup prepares the iOS simulator.';
 export const GITHUB_URL = 'https://github.com/Lykhoyda/QaReN';
 export const X_URL = 'https://x.com/qaren_agent';
 

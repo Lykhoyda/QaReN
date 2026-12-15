@@ -81,3 +81,41 @@ for (const { label, url } of pluginRoots) {
     }
   });
 }
+
+const devices = /iOS simulator, an Android emulator, or a USB-connected Android phone/;
+
+test('marketplace listings keep the name qaren and name the devices a check runs on', () => {
+  for (const rel of ['.claude-plugin/marketplace.json', '.cursor-plugin/marketplace.json']) {
+    const manifest = JSON.parse(readFileSync(new URL(`../../${rel}`, import.meta.url), 'utf8')) as {
+      name?: string;
+      description?: string;
+      metadata?: { description?: string };
+      plugins?: { name?: string; description?: string }[];
+    };
+    assert.equal(manifest.name, 'qaren');
+    const texts = [
+      manifest.description,
+      manifest.metadata?.description,
+      ...(manifest.plugins ?? []).map((plugin) => plugin.description),
+    ].filter((text): text is string => typeof text === 'string');
+    assert.ok(texts.length > 0, `${rel} must describe the plugin`);
+    for (const text of texts) assert.match(text, devices, rel);
+    for (const plugin of manifest.plugins ?? []) assert.equal(plugin.name, 'qaren');
+  }
+
+  const agents = JSON.parse(
+    readFileSync(new URL('../../.agents/plugins/marketplace.json', import.meta.url), 'utf8'),
+  ) as { name?: string; plugins?: { name?: string }[] };
+  assert.equal(agents.name, 'qaren');
+  for (const plugin of agents.plugins ?? []) assert.equal(plugin.name, 'qaren');
+
+  for (const root of ['packages/qaren-plugin', 'plugins/qaren-directory']) {
+    const skill = readFileSync(
+      new URL(`../../${root}/skills/using-qaren/SKILL.md`, import.meta.url),
+      'utf8',
+    );
+    const description =
+      /^description:[ \t]*(.*)$/m.exec(skill)?.[1]?.replace(/^"|"$/g, '').trim() ?? '';
+    assert.match(description, devices, `${root} using-qaren description`);
+  }
+});

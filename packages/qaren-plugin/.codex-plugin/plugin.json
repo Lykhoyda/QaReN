@@ -1,7 +1,7 @@
 {
   "name": "qaren",
   "version": "2.6.0",
-  "description": "A QA engineer for your coding agent. It tests each React Native change on a simulator and tells you PASS or FAIL, with video proof.",
+  "description": "A QA engineer for your coding agent. It tests each React Native change on an iOS simulator, an Android emulator, or a USB-connected Android phone and reports PASS or FAIL with video evidence.",
   "author": {
     "name": "Anton Lykhoyda",
     "url": "https://github.com/Lykhoyda"
@@ -23,7 +23,7 @@
   "interface": {
     "displayName": "QaReN",
     "shortDescription": "QA a React Native app on a device with evidence",
-    "longDescription": "A QA engineer for your coding agent. It tests each React Native change on a simulator and tells you PASS or FAIL, with video proof. Run the qaren CLI from Codex on an iOS simulator or Android emulator and read the receipt back; guided setup covers iOS.",
+    "longDescription": "A QA engineer for your coding agent. It tests each React Native change on an iOS simulator, an Android emulator, or a USB-connected Android phone and reports PASS or FAIL with video evidence. Run the qaren CLI from Codex on an iOS simulator, an Android emulator, or a USB-connected Android phone and read the receipt back; guided setup prepares the iOS simulator.",
     "developerName": "Anton Lykhoyda",
     "category": "Developer Tools",
     "capabilities": [

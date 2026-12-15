@@ -1,6 +1,6 @@
 ---
 name: using-qaren
-description: "Entry point for QaReN: run literal local React Native QA plans on a simulator or Android device with the qaren CLI. Use when the user wants to test a feature, write a literal QA plan, or check the working tree."
+description: "Entry point for QaReN: run literal local React Native QA plans on an iOS simulator, an Android emulator, or a USB-connected Android phone with the qaren CLI. Use when the user wants to test a feature, write a literal QA plan, or check the working tree."
 ---
 
 # Using QaReN

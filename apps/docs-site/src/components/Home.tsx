@@ -66,12 +66,15 @@ export function Home() {
         <section className="home-hero">
           <div className="home-hero__text">
             <p className="docs-label">
-              React Native · iOS simulator · Claude Code, Codex and Cursor
+              React Native · iOS simulator, Android emulator, USB Android phone · Claude Code, Codex
+              and Cursor
             </p>
             <h1 className="home-display">A QA engineer for your coding agent</h1>
             <p className="home-lead">
               Claude Code, Codex or Cursor writes the React Native change. QaReN tries it in your
-              app on an iOS simulator and comes back with PASS or FAIL, and the evidence behind it.
+              app on an iOS simulator, an Android emulator, or a USB-connected Android phone and
+              comes back with PASS or FAIL, and the evidence behind it. Guided setup prepares the
+              iOS simulator.
             </p>
             <div className="home-actions">
               <a href="#get-started" className="plain home-btn home-btn--primary">
@@ -155,8 +158,9 @@ export function Home() {
             <li>
               <span className="home-num">3</span>
               <p>
-                QaReN borrows a simulator, builds and installs the app from your working tree,
-                starts Metro, walks the plan step by step and tears down what it started.
+                QaReN borrows an iOS simulator, an Android emulator, or a USB-connected Android
+                phone, builds and installs the app from your working tree, starts Metro, walks the
+                plan step by step and tears down what it started.
               </p>
             </li>
             <li>
@@ -229,8 +233,8 @@ export function Home() {
                   <td>
                     <code className="docs-ic">qaren check --platform android</code> runs your plan
                     on a booted Android emulator or one Android phone connected by USB. The phone
-                    must be unlocked. A locked phone is refused. Guided setup prepares iOS only.
-                    Android guided setup is later. The{' '}
+                    must be unlocked. A locked phone is refused. Guided setup prepares the iOS
+                    simulator. The{' '}
                     <a href="https://github.com/Lykhoyda/QaReN/blob/main/packages/qaren-cli/README.md#check-a-plan">
                       Android run contract
                     </a>{' '}
