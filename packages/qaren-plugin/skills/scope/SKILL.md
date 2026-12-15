@@ -91,6 +91,8 @@ Use this boundary for every QA stage that searches or reads app source. Use name
 git grep -n -I -e '<pattern>' -- . ':(exclude,glob)**/.qaren' ':(exclude,glob)**/.qaren/**'
 ```
 
+For a pull request or branch whose head is not what this checkout holds, search and read the tested commits instead of the checkout, so rules, locales, the retry policy and tests come from the code under test: `git grep -n -I -e '<pattern>' '<head>' -- . ':(exclude,glob)**/.qaren' ':(exclude,glob)**/.qaren/**'` to search, and `git show '<head>:<path>'` only for a named path outside `.qaren/`.
+
 For untracked source, limit the search to known feature files or directories with `.qaren` excluded at every depth and without following symlinks. If the search tool cannot enforce those limits, read named source files instead. Apply this to host Grep/Glob, shell searches and delegated searches alike. Read profiles and playbooks only by the trust protocol above and plans by [Plan](../plan/SKILL.md#saved-plans). Never read or search saved-action files indirectly through a broad content search; use only the CLI's value-free metadata.
 
 ## Build the charter
@@ -108,7 +110,7 @@ Build the case list from what the change does, not from memory. Check the change
 
 | Diff item | Class | Case |
 |---|---|---|
-| a request the diff adds or changes | `request-status` | it fails with a status the code branches on |
+| a request the diff adds or changes | `request-status` | it fails with each status the code branches on, or with one representative server error such as 500 when it has a single error branch |
 | | `request-network` | it fails with a network error |
 | | `request-slow` | it answers only after the screen transition has finished |
 | | `write-and-read-fail` | the write and its follow-up read both fail |
@@ -116,7 +118,9 @@ Build the case list from what the change does, not from memory. Check the change
 | | `tap-again` | the same control is tapped again while it is pending |
 | | `tap-other` | another control is tapped while it is pending |
 | | `retry-after-failure` | the app's own retry after the failure, through to success |
-| | `reenter-after-failure` | after the failure the user leaves and comes back, or reaches the same result another way, and the old error is gone |
+| | `reenter-after-failure` | after the failure the user leaves and comes back, and the old error is gone |
+| | `other-path-after-failure` | when another path reaches the same result, the request fails on this path, then the user succeeds through the other path, and the old error is gone from both |
+| a screen or sheet whose opening the diff adds or changes | `tap-during-opening` | another control, or close, is tapped while it opens, even when no request is pending |
 | a shared state flag or ref the diff adds | `state-cross-path` | set it on one path and observe it on each other path that reads it, including pending, error and counter flags |
 | an eligibility or ranking rule the diff adds | `rule-combinations` | each data combination the rule filters, both sides of each condition |
 | | `rule-agreement` | every other rule in source that decides the same fact, one case per combination where the two could disagree |

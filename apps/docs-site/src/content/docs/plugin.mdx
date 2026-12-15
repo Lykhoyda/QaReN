@@ -19,7 +19,8 @@ skills tell it what to run; none of them drives a device directly.
 For feature QA, your agent derives a case charter from the change and returns one QA report.
 For each request the change adds or changes, the charter fails it with a status and with a
 network error, slows it, fails the save and its follow-up read together, leaves and taps
-again while it is pending, and retries or comes back after a failure. It sizes each failure
+again while it is pending, and retries, comes back or succeeds another way after a failure.
+It also taps another control while a changed screen opens. It sizes each failure
 against the app's own retries, so one retry means failing the next 2 requests. It also sets
 each new shared flag on one path and reads it on another, checks each new eligibility or
 ranking rule against its data and any existing rule for the same fact, and lists every

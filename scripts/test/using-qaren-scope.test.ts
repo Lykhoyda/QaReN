@@ -147,15 +147,24 @@ test('every taught Fail and Delay line parses as a request fault', async () => {
   const { parseRequestFault } = (await import(parser.href)) as {
     parseRequestFault: (line: string) => { refuse: string } | { count?: number } | null;
   };
-  const lines = [entry, plan, scope, directoryEntry].flatMap((file) => {
+  const taught = (file: URL) => {
     const text = readFileSync(file, 'utf8');
     return [
       ...Array.from(text.matchAll(/`((?:Fail|Delay) (?:the next|every)[^`\n]*)`/g), (m) => m[1]),
       ...Array.from(text.matchAll(/^\s*\d+\. ((?:Fail|Delay) [^\n]*)$/gm), (m) => m[1]),
     ];
-  });
-  assert.ok(lines.some((line) => line.startsWith('Fail the next 2 POST requests')));
-  for (const line of lines) {
+  };
+  // Each bundle that teaches retry sizing must show the one-retry write and read examples itself.
+  for (const file of [plan, directoryEntry]) {
+    const lines = taught(file);
+    for (const method of ['POST', 'GET']) {
+      assert.ok(
+        lines.some((line) => line.startsWith(`Fail the next 2 ${method} requests`)),
+        `${file.pathname} lacks the one-retry ${method} example`,
+      );
+    }
+  }
+  for (const line of [entry, plan, scope, directoryEntry].flatMap(taught)) {
     const parsed = parseRequestFault(line);
     assert.ok(parsed && !('refuse' in parsed), `refused or unparsed: ${line}`);
   }
