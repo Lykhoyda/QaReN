@@ -152,6 +152,7 @@ export class HideStop extends Error {
     readonly cause:
       | 'admission'
       | 'pid'
+      | 'process-changed'
       | 'capture'
       | 'state'
       | 'front'

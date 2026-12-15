@@ -82,7 +82,13 @@ export interface HideLinePort<A = unknown> {
 export type HideLineResult =
   | { kind: 'pass'; already: boolean; screenChanged: boolean; route?: HideRoute }
   | { kind: 'refused'; code: string; message: string; captureError?: Error }
-  | { kind: 'uncertain'; reason: UncertainReason; route: HideRoute; captureError?: Error };
+  | {
+      kind: 'uncertain';
+      reason: UncertainReason;
+      route: HideRoute;
+      processChanged?: true;
+      captureError?: Error;
+    };
 
 // Every sample on this line: complete native capture of the admitted app, its own raw overlay
 // observation clear, no development error, no React error and no proven app alert.
@@ -174,11 +180,13 @@ export async function runKeyboardHideLine<A>(port: HideLinePort<A>): Promise<Hid
       throw new HideStop(KEYBOARD_HIDE_UNAVAILABLE, 'pid');
     }
     settle(until);
-    if (!Number.isSafeInteger(sampled) || (sampled as number) <= 0)
+    // The Android adapter returns undefined only after two clean absence samples.
+    if (sampled === undefined) throw new HideStop(HIDE_CONTEXT_CHANGED, 'process-changed');
+    if (!Number.isSafeInteger(sampled) || sampled <= 0)
       throw new HideStop(HIDE_CONTEXT_CHANGED, 'pid');
     if (baseline !== undefined && sampled !== baseline)
-      throw new HideStop(HIDE_CONTEXT_CHANGED, 'pid');
-    return sampled as number;
+      throw new HideStop(HIDE_CONTEXT_CHANGED, 'process-changed');
+    return sampled;
   };
   // One pair: admission, PID A, one complete screen, one fresh focused state read, PID B.
   const bracket = async (until: number): Promise<Paired> => {
@@ -352,6 +360,7 @@ export async function runKeyboardHideLine<A>(port: HideLinePort<A>): Promise<Hid
         kind: 'uncertain',
         reason: 'context-unverified',
         route,
+        ...(error.cause === 'process-changed' ? { processChanged: true } : {}),
         ...(error.captureError ? { captureError: error.captureError } : {}),
       };
     }

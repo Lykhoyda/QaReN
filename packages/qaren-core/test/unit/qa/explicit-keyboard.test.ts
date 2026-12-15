@@ -77,6 +77,7 @@ interface Device {
   focusedWindow?: number;
   focusMoves?: 'first-read' | 'after-blur';
   pids: number[];
+  afterBlurPid?: () => number | undefined;
   blur: Blur;
   hide: HideReply;
   world: boolean;
@@ -323,6 +324,7 @@ function raw(keyboard: boolean, title: string, overlay?: 'fab' | 'alert', done?:
 }
 
 interface Run {
+  changedLines: (number | undefined)[];
   verdict: string;
   code?: string;
   seen?: string;
@@ -341,6 +343,7 @@ interface Run {
 async function run(
   d: DeviceWithCancel,
   options: {
+    videoPolicy?: 'non-strict' | 'strict';
     platform?: 'ios' | 'android';
     title?: () => string;
     plan?: string;
@@ -354,6 +357,7 @@ async function run(
     scriptedJudge(() => assert.fail('a literal plan never asks Jev')),
   );
   fixture.deps.platform = platform;
+  fixture.deps.videoPolicy = options.videoPolicy;
   fixture.deps.presenceUnavailable = true;
   fixture.deps.cancelled = () => d.cancelled === true;
   fixture.deps.hideDevMenu = async () => assert.fail('unexpected overlay action');
@@ -495,6 +499,7 @@ async function run(
         assert.equal(appId, APP);
         assert.equal(deviceId, DEVICE);
         d.log.push('pid');
+        if (d.afterBlurPid && d.log.includes('blur')) return d.afterBlurPid();
         return d.pids.length > 1 ? d.pids.shift() : (d.pids[0] ?? 4242);
       },
       track: <T>(operation: () => Promise<T>) => operation(),
@@ -514,6 +519,9 @@ async function run(
   sends = d.log.filter((entry) => entry === 'blur' || entry === 'hide').length;
   const row = result.steps.at(-1);
   return {
+    changedLines: (result.continuityEvents ?? [])
+      .filter((e) => e.signal === 'app-process-changed')
+      .map((e) => e.line),
     verdict: result.verdict,
     ...('code' in result ? { code: result.code } : {}),
     ...(result.failure
@@ -868,20 +876,58 @@ test('a lost native reply is read once from the journal and never resent', async
   assert.equal(outcome.log.filter((entry) => entry === 'status').length, 1);
 });
 
-test('a read lost to the runner after the blur reads again once the runner restarts, never resent', async () => {
-  const outcome = await run(device({ runnerDiesAfterBlur: true, recover: 'relaunched' }));
-  assert.equal(outcome.verdict, 'PASS', JSON.stringify(outcome));
-  assert.equal(outcome.reason, 'Keyboard hidden');
-  assert.equal(outcome.sends, 1);
-  assert.equal(outcome.log.filter((entry) => entry === 'recover').length, 1);
-  const recovered = outcome.log.indexOf('recover');
-  assert.ok(recovered > outcome.log.indexOf('blur'));
-  assert.deepEqual(outcome.log.slice(recovered - 1, recovered + 2), [
-    'capture',
-    'recover',
-    'capture',
-  ]);
-});
+for (const videoPolicy of ['non-strict', 'strict'] as const) {
+  test(`${videoPolicy} reader loss after blur stops before a second PID or restart`, async () => {
+    const outcome = await run(device({ runnerDiesAfterBlur: true, recover: 'relaunched' }), {
+      videoPolicy,
+    });
+    assert.equal(outcome.verdict, 'FAIL');
+    assert.equal(outcome.subreason, 'context-unverified');
+    assert.equal(outcome.sends, 1);
+    assert.deepEqual(outcome.log.slice(outcome.log.indexOf('blur') + 1), [
+      'health',
+      'pid',
+      'capture',
+    ]);
+    assert.deepEqual(outcome.changedLines, []);
+    assert.doesNotMatch(outcome.seen ?? '', /APP_PROCESS_CHANGED/);
+  });
+  test(`${videoPolicy} only timely process proof adds a cause to an uncertain Hide`, async () => {
+    for (const sample of ['replacement', 'absent', 'invalid', 'fault', 'late', 'cancel'] as const) {
+      const d: DeviceWithCancel = device({ recover: 'relaunched' });
+      d.afterBlurPid = () => {
+        if (sample === 'absent') return undefined;
+        if (sample === 'fault') throw new Error('PRIVATE-PID');
+        if (sample === 'invalid') return 0;
+        if (sample === 'late') d.shift = 6000;
+        if (sample === 'cancel') d.cancelled = true;
+        return 9999;
+      };
+      if (sample === 'cancel') {
+        await assert.rejects(
+          run(d, { videoPolicy }),
+          (error: unknown) => error instanceof QaDispatchError && error.code === 'RUN_CANCELLED',
+        );
+        continue;
+      }
+      const outcome = await run(d, { videoPolicy });
+      assert.equal(outcome.verdict, 'FAIL', sample);
+      assert.equal(outcome.cause, 'keyboard_hide');
+      assert.equal(
+        outcome.subreason,
+        sample === 'late' ? 'deadline-expired' : 'context-unverified',
+      );
+      assert.equal(outcome.sends, 1);
+      assert.ok(!outcome.log.includes('recover'));
+      assert.match(outcome.seen ?? '', /^ACTION_OUTCOME_UNCERTAIN:/);
+      assert.doesNotMatch(outcome.seen ?? '', /9999|PRIVATE-PID/);
+      const changed = sample === 'replacement' || sample === 'absent';
+      assert.equal(outcome.seen?.includes('APP_PROCESS_CHANGED'), changed, sample);
+      assert.equal(outcome.reason, outcome.seen);
+      assert.deepEqual(outcome.changedLines, changed ? [1] : []);
+    }
+  });
+}
 
 test('a read lost after the blur stays uncertain when the runner does not come back', async () => {
   for (const d of [
@@ -892,7 +938,7 @@ test('a read lost after the blur stays uncertain when the runner does not come b
     assert.equal(outcome.verdict, 'FAIL', JSON.stringify(outcome));
     assert.match(outcome.seen ?? '', /^ACTION_OUTCOME_UNCERTAIN: /);
     assert.equal(outcome.sends, 1);
-    assert.equal(outcome.log.filter((entry) => entry === 'recover').length, d.recover ? 1 : 0);
+    assert.equal(outcome.log.filter((entry) => entry === 'recover').length, 0);
   }
 });
 
@@ -943,6 +989,7 @@ test('an app process change before any send refuses; after a send it is uncertai
   const after = await run(device({ pids: [...pids, 4242, 9999], blur: 'ignored' }));
   assert.equal(after.verdict, 'FAIL', JSON.stringify(after));
   assert.equal(after.subreason, 'context-unverified');
+  assert.match(after.seen ?? '', /APP_PROCESS_CHANGED/);
   assert.equal(after.sends, 1);
 });
 

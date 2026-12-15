@@ -17577,11 +17577,64 @@ fn unverified_selection_receipts_keep_evidence_guidance_and_ordered_recovery() {
     }
 }
 
+fn set_walk_privacy(app: &Path, strict: bool) {
+    if strict {
+        let config = app.join(".qaren/config.yaml");
+        let text = std::fs::read_to_string(&config).unwrap();
+        std::fs::write(config, format!("{text}video: strict\n")).unwrap();
+    }
+}
+
+#[test]
+fn changed_process_after_hide_keeps_the_outcome_uncertain() {
+    let seen = "ACTION_OUTCOME_UNCERTAIN: Hide the keyboard may have acted, and the keyboard was not proven hidden afterwards; APP_PROCESS_CHANGED";
+    for strict in [false, true] {
+        let (req, mut mock, repo) = android_reuse_check();
+        set_walk_privacy(&repo.join("test-app"), strict);
+        script_android_reuse_launch(&mut mock, 0);
+        script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
+        let ledger = serde_json::json!({
+            "verdict":"FAIL", "path":"walk", "blocks":[{"key":"plan","outcome":"fail","source":"discovered"}],
+            "steps":[{"block":"plan","origin":"plan","line":1,"attempt":1,"kind":"step","resolvedBy":"exact","t":40,"outcome":"fail","text":"Hide the keyboard","reason":seen}],
+            "jev":{"calls":0,"medianMs":0}, "llmTurns":0,"escapes":0,"recoveries":0,
+            "continuityEvents":[{"signal":"app-process-changed","line":1,"atMs":40,"counted":true}],
+            "failure":{"step":1,"seen":seen,"cause":"keyboard_hide","subreason":"context-unverified"}
+        });
+        let stdout = format!("{}\n{}\n", envelope(2, "admitted", "{}"), envelope(3, "result", &ledger.to_string()));
+        script_android_walk_result(&mut mock, &stdout, 1);
+        script_borrowed_release(&mut mock, false);
+        let receipt = run(&mut mock, &req);
+        assert_eq!(receipt.result, ReceiptResult::Fail, "{:?}", receipt.failure);
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(failure.code, FailureCode::PlanStepFailed);
+        assert_eq!(failure.subreason.as_deref(), Some("context-unverified"));
+        assert!(failure.detail.as_str().contains(seen));
+        assert_eq!(receipt.next_action, failure.next_action.as_str());
+        assert!(receipt.next_action.contains("Hide the keyboard may have acted"));
+        assert!(receipt.next_action.contains("without repeating the action"));
+        assert!(!receipt.next_action.contains("re-run"));
+        let saved = RunRecord::load(&repo.join("runs"), &run_id()).unwrap().failure.unwrap();
+        assert_eq!(saved.detail, failure.detail);
+        assert_eq!(saved.subreason, failure.subreason);
+        let durable: serde_json::Value = serde_json::from_slice(&std::fs::read(&receipt.artifacts["ledger"]).unwrap()).unwrap();
+        assert_eq!(durable["failure"]["cause"], "keyboard_hide");
+        assert_eq!(durable["failure"]["seen"], seen);
+        assert_eq!(durable["continuityEvents"], ledger["continuityEvents"]);
+        let report = std::fs::read_to_string(&receipt.artifacts["report"]).unwrap();
+        assert!(report.contains(r"APP\_PROCESS\_CHANGED"), "{report}");
+        assert_eq!(mock.remaining(), 0);
+    }
+}
+
 #[test]
 fn a_refusal_after_steps_ran_says_how_far_the_walk_got() {
     let sentence = "Before this refusal the walk passed 2 steps, the last at line 2, and line 3 had already sent its action to the app; the app may no longer be in the state the plan started from.";
-    for (sent, passed) in [(true, true), (false, true), (true, false), (false, false)] {
+    for (strict, sent, passed) in [false, true].into_iter().flat_map(|strict| {
+        [(true, true), (false, true), (true, false), (false, false)]
+            .map(move |(sent, passed)| (strict, sent, passed))
+    }) {
         let (repo, app) = app_repo();
+        set_walk_privacy(&app, strict);
         let mut mock = MockRunner::new();
         let steps = if passed {
             serde_json::json!([
@@ -17605,11 +17658,27 @@ fn a_refusal_after_steps_ran_says_how_far_the_walk_got() {
         });
         if sent {
             ledger["refusedLineSent"] = serde_json::json!(true);
+            if passed {
+                ledger["pressEvidence"] = serde_json::json!({"subreason":"selection_unverified", "heldPress":"not_tried_unsafe", "outsideTargetChange":true, "captures":2});
+            }
         }
         script_recipe_walk(&mut mock, &repo, &ledger.to_string(), 4);
         let receipt = run(&mut mock, &request(&repo, &app, 30));
         assert_eq!(receipt.result, ReceiptResult::Refused);
         let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(failure.code, FailureCode::CoreRefused);
+        assert_eq!(receipt.next_action, failure.next_action.as_str());
+        let saved = RunRecord::load(&repo.join("runs"), &run_id()).unwrap().failure.unwrap();
+        assert_eq!(saved.detail, failure.detail);
+        assert_eq!(saved.progress, failure.progress);
+        assert_eq!(saved.next_action, failure.next_action);
+        if sent {
+            assert!(receipt.next_action.contains("without repeating the action"), "{}", receipt.next_action);
+            assert!(receipt.next_action.contains("unresolved and stop"));
+            assert!(!receipt.next_action.contains("re-run"));
+        } else {
+            assert!(receipt.next_action.contains("re-run"));
+        }
         let progress = serde_json::to_value(failure).unwrap()["progress"].clone();
         let report = std::fs::read_to_string(&receipt.artifacts["report"]).unwrap();
         let durable: serde_json::Value =
@@ -19944,11 +20013,9 @@ mod uncertain_ladder {
         assert_recovery(&receipt, &recovery(Some(&run_id())));
     }
 
-    #[test]
-    fn u_an_unclean_unheld_run_reviews_then_owes_its_cleanup() {
-        let (repo, app) = app_repo();
+    fn with_unresolved_metro(repo: &Path, app: &Path, wire: &str, exit: i32) -> qaren::receipt::Receipt {
         let mut mock = MockRunner::new();
-        script_preflight(&mut mock, &repo);
+        script_preflight(&mut mock, repo);
         script_admission(&mut mock);
         common::script_ios_deps(&mut mock);
         script_admission(&mut mock);
@@ -19960,9 +20027,9 @@ mod uncertain_ladder {
         let stdout = format!(
             "{}\n{}\n",
             envelope(2, "admitted", "{}"),
-            envelope(3, "result", &result("dispatch-unconfirmed", None))
+            envelope(3, "result", wire)
         );
-        mock.expect_spawn_piped("walk.js", 9000, &stdout, Some(1));
+        mock.expect_spawn_piped("walk.js", 9000, &stdout, Some(exit));
         script_core_identity(&mut mock);
         script_drift_status(&mut mock);
         mock.expect_run("git", CmdOutput::success(&format!("{}\n", "b".repeat(40))));
@@ -19986,16 +20053,41 @@ mod uncertain_ladder {
         mock.expect_run("ps", CmdOutput::success(&format!("{LSTART}\n")));
         mock.expect_run("ps", CmdOutput::success("S\n"));
         script_host_probe(&mut mock, UDID, hosts_absent());
-        let mut req = request(&repo, &app, 30);
+        let mut req = request(repo, app, 30);
         req.fresh_install = true;
         req.hold = Some(false);
 
         let receipt = run(&mut mock, &req);
 
-        assert_eq!(receipt.result, ReceiptResult::Fail, "{:?}", receipt.failure);
         assert_eq!(mock.remaining(), 0, "{:?}", labels(&mock));
         assert!(receipt.held.is_none());
         assert!(receipt.cleanup["metro"].starts_with("unresolved"));
+        receipt
+    }
+
+    #[test]
+    fn sent_capture_refusal_keeps_review_before_owed_cleanup() {
+        let (repo, app) = app_repo();
+        let wire = serde_json::json!({
+            "verdict":"REFUSED", "code":"NATIVE_CAPTURE_UNAVAILABLE", "message":"Native capture is unavailable.",
+            "path":"walk", "blocks":[{"key":"native-capture","outcome":"fail","source":"discovered"}],
+            "steps":[{"block":"plan","origin":"plan","line":1,"attempt":1,"kind":"step","resolvedBy":"exact","t":40,"outcome":"fail","text":"Native capture is unavailable.","reason":"NATIVE_CAPTURE_UNAVAILABLE"}],
+            "jev":{"calls":0,"medianMs":0},"llmTurns":0,"escapes":0,"recoveries":0,
+            "refusedPlanLine":1,"refusedLineSent":true,"failure":{"step":1,"seen":"Native capture is unavailable."}
+        });
+        let receipt = with_unresolved_metro(&repo, &app, &wire.to_string(), 4);
+        assert_eq!(receipt.result, ReceiptResult::Refused);
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(failure.code, FailureCode::CoreRefused);
+        assert_eq!(receipt.next_action, failure.next_action.as_str());
+        assert_eq!(receipt.next_action, format!("{REVIEW}{}{STOP}", cleanup(false, "")));
+    }
+
+    #[test]
+    fn u_an_unclean_unheld_run_reviews_then_owes_its_cleanup() {
+        let (repo, app) = app_repo();
+        let receipt = with_unresolved_metro(&repo, &app, &result("dispatch-unconfirmed", None), 1);
+        assert_eq!(receipt.result, ReceiptResult::Fail, "{:?}", receipt.failure);
         let failure = receipt.failure.as_ref().unwrap();
         assert_eq!(
             failure.next_action.as_str(),
