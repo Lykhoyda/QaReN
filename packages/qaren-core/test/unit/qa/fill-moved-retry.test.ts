@@ -387,6 +387,23 @@ for (const [name, error] of [
   });
 }
 
+// Removal of PR #1635's settled-retry branch: only iOS refuses a moved Fill, so another platform
+// takes the ordinary one-retry path and never waits for the field's frame to hold still.
+test('a moved Fill on a non-iOS platform retries once through the ordinary path', async () => {
+  const f = fake([form(400), form(300), form(300)], [moved, { ok: true, proven: true }], 'android');
+  const outcome = await walkBlock(fill, f.deps);
+  assert.equal(outcome.block.outcome, 'pass', seen(outcome));
+  assert.equal(fills(f), 2);
+  const retry = outcome.rows.find((row) => row.outcome === 'retry');
+  assert.ok(retry);
+  assert.doesNotMatch(
+    renderReason(retry.reason ?? '', (text) => text),
+    /holds still|nothing was typed/,
+  );
+  const pass = outcome.rows.find((row) => row.outcome === 'pass');
+  assert.equal(pass?.reason, undefined);
+});
+
 test('an iOS Tap refused as moved keeps its own path', async () => {
   const f = fake([form(400), form(400), form(400)], []);
   let presses = 0;

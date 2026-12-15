@@ -6754,12 +6754,10 @@ async function walkBlockScoped(
         let scrollDirection: 'up' | 'down' | null = null;
         // The hidden-text fallback's button with a test id is pressed through the refused-identity binding.
         let refusedIdentity: Element | undefined = unnamedArmed() ? undefined : hiddenTap?.element;
-        let moved: { target: Element; error: string; keyboard: KeyboardState } | undefined;
         // Plain-scroll attempts that dispatched cleanly onto complete, unchanged app captures.
         let stillScrolls = 0;
         let overflowScrolls = 0;
         let scrollRefused = false;
-        let settledFrame: string | undefined;
         let keyboardAttempted = false;
         const centreChanged = (current: Element | undefined): boolean | null => {
           const originalFrame = refusedIdentity && elementFrame(refusedIdentity);
@@ -6803,32 +6801,9 @@ async function walkBlockScoped(
           const settling = (item.kind === 'press' || item.kind === 'fill') && sequence.momentum;
           // An armed unnamed press is proven on a read of its own, never on a held one.
           const held = cached?.item === item && !settling && !unnamedArmed() ? cached : undefined;
-          let before: Observation;
-          if (moved && item.kind !== 'scroll' && item.kind !== 'back' && item.kind !== 'dialog') {
-            const settled = await settledTarget(item, moved.target);
-            if ('frames' in settled) {
-              outcome = failed(
-                item,
-                attempt,
-                [
-                  `${moved.error}; the target (`,
-                  {
-                    app: identityText(moved.target),
-                    ...(concealsScreen(latest) ? { withheld: MASK } : {}),
-                  },
-                  `) did not settle across ${settled.frames.length} captures (${settled.frames.join(' | ')}); it was not dispatched again`,
-                ],
-                latest,
-                await shoot(item),
-              );
-              break;
-            }
-            before = settled.observation;
-            settledFrame = settled.frame;
-          } else {
-            before = held?.observation ?? (await captureBeforeDispatch());
-            if (held?.needsLabelProvenance) before = await enrichLabelProvenance(before, item);
-          }
+          let before: Observation = held?.needsLabelProvenance
+            ? await enrichLabelProvenance(held.observation, item)
+            : (held?.observation ?? (await captureBeforeDispatch()));
           cached = undefined;
           const next = block.items[block.items.indexOf(item) + 1];
           if (
@@ -7520,42 +7495,6 @@ async function walkBlockScoped(
                 }
                 ref = resolution.ref;
                 element = resolution.element;
-              }
-              // A clearance scroll moves the settled target; its identity and settling are then re-proven by refusedIdentity and settledCapture.
-              if (
-                moved !== undefined &&
-                settledFrame !== undefined &&
-                !scrolled &&
-                (element === undefined ||
-                  !sameIdentity(element, moved.target) ||
-                  frameKey(element) !== settledFrame)
-              ) {
-                outcome = failed(
-                  item,
-                  attempt,
-                  [
-                    `${moved.error}; the retry resolved `,
-                    ...(element
-                      ? [
-                          {
-                            app: identityText(element),
-                            ...(concealsScreen(before.screen) ? { withheld: MASK } : {}),
-                          },
-                          ` at ${frameKey(element) ?? 'no frame'}`,
-                        ]
-                      : ['no element']),
-                    ', not the target that settled (',
-                    {
-                      app: identityText(moved.target),
-                      ...(concealsScreen(before.screen) ? { withheld: MASK } : {}),
-                    },
-                    ` at ${settledFrame}); it was not dispatched`,
-                  ],
-                  before.screen,
-                  await shoot(item),
-                  ref,
-                );
-                break;
               }
               if (
                 keyboardBound &&
@@ -8786,17 +8725,6 @@ async function walkBlockScoped(
               }
             }
           }
-          // A Fill that passes on the settled retry says so beside any reason of its own.
-          const withSettledRetry = (row: WalkRow): WalkRow => {
-            if (item.kind !== 'fill' || !moved || settledFrame === undefined) return row;
-            const note = redact(
-              `the target moved before the first dispatch${movedKeyboard(moved)} and nothing was typed then; on the retry the same target held still at ${settledFrame} and was filled once`,
-            );
-            return {
-              ...row,
-              reason: row.reason === undefined ? note : [...segments(row.reason), `; ${note}`],
-            };
-          };
           if (
             !noMutationRefusal &&
             !dialogRefused &&
@@ -8813,60 +8741,58 @@ async function walkBlockScoped(
               deps.note?.(
                 `dialog-tap ${JSON.stringify({ v: 1, line: item.line, label: act!.dialog.label, rect: act!.dialog.rect })}`,
               );
-            emit(
-              withSettledRetry({
-                ...base(item, attempt),
-                ...(ref ? { ref } : {}),
-                ...(shot ? { screenshot: shot } : {}),
-                // A pass through hidden text stores the button actually pressed, never the hidden text;
-                // an unnamed button has nothing to store.
-                ...stored(
-                  hiddenPass
-                    ? hiddenPass.id !== undefined
-                      ? { id: hiddenPass.id }
-                      : undefined
-                    : ((target && exactSelector(target)) ??
-                        (element ? elementSelector(element) : undefined)),
-                ),
-                outcome: 'pass',
-                ...(act!.dialog ? { dialog: act!.dialog } : {}),
-                ...(fillReason
-                  ? { reason: redact(fillReason) }
-                  : unverified && recased
+            emit({
+              ...base(item, attempt),
+              ...(ref ? { ref } : {}),
+              ...(shot ? { screenshot: shot } : {}),
+              // A pass through hidden text stores the button actually pressed, never the hidden text;
+              // an unnamed button has nothing to store.
+              ...stored(
+                hiddenPass
+                  ? hiddenPass.id !== undefined
+                    ? { id: hiddenPass.id }
+                    : undefined
+                  : ((target && exactSelector(target)) ??
+                      (element ? elementSelector(element) : undefined)),
+              ),
+              outcome: 'pass',
+              ...(act!.dialog ? { dialog: act!.dialog } : {}),
+              ...(fillReason
+                ? { reason: redact(fillReason) }
+                : unverified && recased
+                  ? {
+                      reason: redact(
+                        'UNVERIFIED_FILL: the field changed only the letter case, so the fill was not verified',
+                      ),
+                      ...(!currentInputs()?.hasStrictInputs
+                        ? { caseNormalized: { chars: [...fillText(item)].length } }
+                        : {}),
+                    }
+                  : unverified
                     ? {
                         reason: redact(
-                          'UNVERIFIED_FILL: the field changed only the letter case, so the fill was not verified',
+                          `UNVERIFIED_FILL: the field's final value ${act!.evidence === 'masked' ? 'reads back masked' : 'could not be read back'}, so the fill was not verified`,
                         ),
-                        ...(!currentInputs()?.hasStrictInputs
-                          ? { caseNormalized: { chars: [...fillText(item)].length } }
-                          : {}),
                       }
-                    : unverified
-                      ? {
-                          reason: redact(
-                            `UNVERIFIED_FILL: the field's final value ${act!.evidence === 'masked' ? 'reads back masked' : 'could not be read back'}, so the fill was not verified`,
-                          ),
-                        }
-                      : alreadySelected
-                        ? { reason: redact('already selected, no change') }
-                        : alertOnly
+                    : alreadySelected
+                      ? { reason: redact('already selected, no change') }
+                      : alertOnly
+                        ? {
+                            unverifiedPress: true,
+                            reason: redact(
+                              alertEffect === 'uncaptured'
+                                ? 'UNVERIFIED_PRESS: nothing behind the alert or sheet was captured while it was open; any of its buttons closes it, so the press was not verified'
+                                : 'UNVERIFIED_PRESS: the alert or sheet closed and nothing behind it changed; any of its buttons closes it, so the press was not verified',
+                            ),
+                          }
+                        : hiddenPass
                           ? {
-                              unverifiedPress: true,
                               reason: redact(
-                                alertEffect === 'uncaptured'
-                                  ? 'UNVERIFIED_PRESS: nothing behind the alert or sheet was captured while it was open; any of its buttons closes it, so the press was not verified'
-                                  : 'UNVERIFIED_PRESS: the alert or sheet closed and nothing behind it changed; any of its buttons closes it, so the press was not verified',
+                                `resolved through text hidden from accessibility; tapped ${hiddenPass.id !== undefined ? 'its' : 'the'} ${hiddenButton(hiddenPass)}`,
                               ),
                             }
-                          : hiddenPass
-                            ? {
-                                reason: redact(
-                                  `resolved through text hidden from accessibility; tapped ${hiddenPass.id !== undefined ? 'its' : 'the'} ${hiddenButton(hiddenPass)}`,
-                                ),
-                              }
-                            : {}),
-              }),
-            );
+                          : {}),
+            });
             break;
           }
           if (dialogRefused && act!.mutation !== 'none') {
@@ -8915,17 +8841,6 @@ async function walkBlockScoped(
             continue items;
           }
           if (item.kind !== 'press' && attempt < maxAttempts) {
-            if (
-              item.kind === 'fill' &&
-              element !== undefined &&
-              act!.mutation === 'none' &&
-              act!.error?.startsWith('TARGET_MOVED_BEFORE_DISPATCH')
-            )
-              moved = {
-                target: element,
-                error: act!.error,
-                keyboard: keyboardState(before.screen, after.screen),
-              };
             metric('replay', after);
             emit({
               ...base(item, attempt),
@@ -8933,9 +8848,7 @@ async function walkBlockScoped(
               ...(shot ? { screenshot: shot } : {}),
               outcome: 'retry',
               reason: redact(
-                moved
-                  ? `${moved.error}; nothing was typed${movedKeyboard(moved)}; retrying once on the same target after its frame holds still`
-                  : `${act!.error ? `${act!.error}; ` : ''}${noKeyboard}${item.kind === 'scroll' && changed ? 'the scroll was not dispatched' : 'the screen did not change'}; retrying once`,
+                `${act!.error ? `${act!.error}; ` : ''}${noKeyboard}${item.kind === 'scroll' && changed ? 'the scroll was not dispatched' : 'the screen did not change'}; retrying once`,
               ),
             });
             continue;
@@ -8963,12 +8876,9 @@ async function walkBlockScoped(
             maxAttempts === 1
               ? 'the screen did not change after recovery'
               : 'the screen did not change after two attempts';
-          const stillness = settledFrame
-            ? `; the target's frame held still at ${settledFrame} before this dispatch`
-            : '';
           const unchanged = act!.error
-            ? `${act!.error}; ${noKeyboard}${unchangedScreen}${stillness}`
-            : `${noKeyboard}${unchangedScreen}${stillness}`;
+            ? `${act!.error}; ${noKeyboard}${unchangedScreen}`
+            : `${noKeyboard}${unchangedScreen}`;
           const recovering =
             item.kind === 'press' ? undefined : await recovery(item, attempt, unchanged);
           if (recovering === 'accepted') continue items;
