@@ -1841,7 +1841,6 @@ async function walkBlockScoped(
   const settledTarget = async (
     item: Exclude<Item, { kind: 'check' }>,
     target: Element,
-    options: { nativeOnly?: true } = {},
   ): Promise<{ observation: Observation; frame: string } | { frames: string[] }> => {
     const quoted = target.testID ?? target.label;
     const frameOf = (screen: Screen): { frame?: string; reason: string } => {
@@ -1851,11 +1850,7 @@ async function walkBlockScoped(
         screen,
         { quoted, phrase: quoted, exact: target.testID !== undefined ? 'id' : 'text' },
         item.kind,
-      ).filter(
-        ({ element }) =>
-          sameIdentity(element, target) &&
-          (!options.nativeOnly || !element.ref.startsWith('react:')),
-      );
+      ).filter(({ element }) => sameIdentity(element, target) && !element.ref.startsWith('react:'));
       if (matches.length === 0) return { reason: 'absent' };
       if (matches.length > 1) return { reason: `ambiguous:${matches.length}` };
       const frame = frameKey(matches[0].element);
@@ -6873,7 +6868,7 @@ async function walkBlockScoped(
             // An unnamed button has no identity to settle on: the screen settles, then its last read proves it.
             const settled = unnamedArmed()
               ? { observation: await settledCapture(item) }
-              : await settledTarget(item, target, { nativeOnly: true });
+              : await settledTarget(item, target);
             if ('frames' in settled) {
               outcome = failed(
                 item,

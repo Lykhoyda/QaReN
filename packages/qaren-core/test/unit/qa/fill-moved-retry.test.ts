@@ -387,21 +387,17 @@ for (const [name, error] of [
   });
 }
 
-// Removal of PR #1635's settled-retry branch: only iOS refuses a moved Fill, so another platform
-// takes the ordinary one-retry path and never waits for the field's frame to hold still.
-test('a moved Fill on a non-iOS platform retries once through the ordinary path', async () => {
-  const f = fake([form(400), form(300), form(300)], [moved, { ok: true, proven: true }], 'android');
+// A synthetic ActResult carrying the moved code on a non-iOS walker. Real Android input-edge
+// refusals leave through the dispatch context and fail at once (see the Android test above); this
+// pins only that the walker adds no iOS-style settle reads around such a result. The field keeps
+// moving across every capture, so any settle loop would exhaust its reads and fail the step.
+test('a synthetic moved Fill result on a non-iOS walker is retried once without settle reads', async () => {
+  const moving = Array.from({ length: 40 }, (_, i) => form(400 - i * 7));
+  const f = fake(moving, [moved, { ok: true, proven: true }], 'android');
   const outcome = await walkBlock(fill, f.deps);
   assert.equal(outcome.block.outcome, 'pass', seen(outcome));
   assert.equal(fills(f), 2);
-  const retry = outcome.rows.find((row) => row.outcome === 'retry');
-  assert.ok(retry);
-  assert.doesNotMatch(
-    renderReason(retry.reason ?? '', (text) => text),
-    /holds still|nothing was typed/,
-  );
-  const pass = outcome.rows.find((row) => row.outcome === 'pass');
-  assert.equal(pass?.reason, undefined);
+  assert.equal(outcome.rows.filter((row) => row.outcome === 'retry').length, 1);
 });
 
 test('an iOS Tap refused as moved keeps its own path', async () => {
