@@ -653,6 +653,54 @@ fn an_earlier_path_entry_running_this_build_keeps_the_written_link_apart() {
 }
 
 #[test]
+fn a_home_file_the_installer_keeps_is_named_beside_the_qaren_path_finds() {
+    let f = Fixture::new("link-kept-file");
+    let work = checkout(&f, "2.6.0", NEW);
+    edit_installer(
+        &work,
+        |t| {
+            t.replace(
+                "  ln -sfn \"$rd/bin/qaren\" \"{link}\"\n  status=linked\n"
+                    .replace("{link}", &f.path_dir.join("qaren").display().to_string())
+                    .as_str(),
+                "  status=kept\n",
+            )
+            .replace(
+                "\"link_notice\":null",
+                "\"link_notice\":\"the home file is not a qaren install link\"",
+            )
+        },
+        "installer keeps a home file",
+    );
+    std::fs::write(f.path_dir.join("qaren"), "not a link\n").unwrap();
+    let earlier = f.root.join("earlier-bin");
+    std::fs::create_dir_all(&earlier).unwrap();
+    let other = earlier.join("qaren");
+    std::fs::write(&other, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&other, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let env = Environment {
+        release: &Releases(Ok(release_json("v2.6.0"))),
+        current_version: "2.5.1",
+        current_binary: None,
+        offline: false,
+        path_env: Some(std::env::join_paths([earlier.clone()]).unwrap()),
+        home_dir: Some(f.user_home.clone()),
+    };
+    let options = UpdateOptions {
+        link: true,
+        ..Default::default()
+    };
+    let report = update(&work, &f.home, options, &env, &mut Vec::new());
+    assert_eq!(report.outcome, UpdateOutcome::Installed, "{:?}", report.error);
+    let link = report.link.as_ref().unwrap();
+    assert_eq!(link.status, LinkStatus::Kept);
+    assert_eq!(link.path.as_deref(), Some(other.as_path()));
+    let hint = link.hint.as_deref().unwrap_or_default();
+    assert!(hint.contains("is not a qaren install link"), "{hint}");
+    assert!(hint.contains("run this build as"), "{hint}");
+}
+
+#[test]
 fn a_failed_build_keeps_a_private_redacted_log_and_names_it() {
     let f = Fixture::new("build-fails");
     let work = checkout(&f, "2.6.0", NEW);
@@ -765,7 +813,7 @@ fn a_branch_without_an_upstream_is_refused() {
     let error = report.error.as_ref().unwrap();
     assert_eq!(error.kind, ErrorKind::NoUpstream);
     assert!(
-        error.next.contains("--set-upstream-to=origin/develop"),
+        error.next.contains("--set-upstream-to=<remote>/<branch>"),
         "{error:?}"
     );
     assert_eq!(head(&work), before);
@@ -786,7 +834,7 @@ fn a_diverged_branch_is_refused_with_gits_reason() {
     let error = report.error.as_ref().unwrap();
     assert_eq!(error.kind, ErrorKind::Diverged, "{error:?}");
     assert!(
-        error.next.contains("git rebase origin/develop"),
+        error.next.contains("git rebase '@{upstream}'"),
         "{error:?}"
     );
     assert!(
@@ -1021,7 +1069,7 @@ fn check_tells_a_branch_ahead_of_its_upstream_from_a_diverged_one() {
     assert_eq!(error.kind, ErrorKind::Diverged, "{progress}");
     assert_eq!(diverged.exit_code(), 2);
     assert!(
-        error.next.contains("git rebase origin/develop"),
+        error.next.contains("git rebase '@{upstream}'"),
         "{error:?}"
     );
     assert_eq!(head(&work), before);
@@ -1045,6 +1093,16 @@ fn a_branch_name_longer_than_a_shown_line_is_still_read_whole() {
     );
     assert_eq!(report.outcome, UpdateOutcome::UpToDate, "{progress}");
     assert!(report.error.is_none(), "{:?}", report.error);
+
+    // Refused, its next step is a command that works as typed: no clipped name inside it.
+    let g = Fixture::new("long-branch-untracked");
+    let work = checkout(&g, "2.6.0", NEW);
+    git(&work, &["checkout", "-q", "-b", &branch]);
+    let (report, progress) = g.run(&work, UpdateOptions::default());
+    let error = report.error.as_ref().unwrap();
+    assert_eq!(error.kind, ErrorKind::NoUpstream, "{progress}");
+    assert!(error.detail.contains('…'), "{error:?}");
+    assert!(!error.next.contains('…'), "{error:?}");
 }
 
 #[test]

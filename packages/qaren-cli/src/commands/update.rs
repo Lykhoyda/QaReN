@@ -401,7 +401,7 @@ impl Run<'_> {
             return Err(UpdateError::new(
                 ErrorKind::NoUpstream,
                 format!("{branch} has no upstream to pull from; nothing was pulled or installed"),
-                format!("set one with git branch --set-upstream-to=origin/{branch}, then rerun qaren update"),
+                "pick the remote branch to follow from `git branch -r`, set it with `git branch --set-upstream-to=<remote>/<branch>`, then rerun qaren update",
             ));
         };
         self.report.upstream = Some(upstream.clone());
@@ -613,7 +613,7 @@ impl Run<'_> {
             return Err(UpdateError::new(
                 ErrorKind::NoUpstream,
                 format!("{branch} names no remote branch to compare with"),
-                format!("set one with git branch --set-upstream-to=origin/{branch}, then rerun"),
+                "pick the remote branch to follow from `git branch -r`, set it with `git branch --set-upstream-to=<remote>/<branch>`, then rerun",
             ));
         };
         // ls-remote reads the remote without writing a ref or an object here.
@@ -754,7 +754,7 @@ impl Run<'_> {
             return Err(UpdateError::new(
                 ErrorKind::Diverged,
                 format!("{branch} and {upstream} have diverged, so qaren update would refuse to pull; nothing was changed"),
-                format!("rebase or reset {branch} onto {upstream} (git rebase {upstream}), then rerun qaren update"),
+                format!("rebase or reset {branch} onto {upstream} (git rebase '@{{upstream}}'), then rerun qaren update"),
             ));
         }
         let began = Instant::now();
@@ -826,6 +826,19 @@ impl Run<'_> {
                         ..observed
                     }
                 }
+            }
+            // The installer left the path it would write alone, and PATH finds another qaren:
+            // both facts are named.
+            Some(kept)
+                if kept.status == LinkStatus::Kept
+                    && kept.path.is_some()
+                    && kept.path != observed.path =>
+            {
+                let hint = match (kept.hint, observed.hint.clone()) {
+                    (Some(k), Some(o)) => Some(format!("{k}; {o}")),
+                    (k, o) => k.or(o),
+                };
+                LinkSummary { hint, ..observed }
             }
             _ => observed,
         }
@@ -1077,14 +1090,8 @@ impl Run<'_> {
             if let Ok(event) = events.recv_timeout(Duration::from_millis(50)) {
                 take!(event);
             }
-            // A stop asks the whole group to end with SIGTERM first, so the installers' own traps
-            // can put a replaced runtime back and remove their temporary folders.
-            if stop.is_none() {
-                if let Some(reason) = process::stop_reason() {
-                    unsafe { libc::kill(-pid, libc::SIGTERM) };
-                    stop = Some((reason, Instant::now()));
-                }
-            }
+            // Observed before any signal: a group whose leader cannot be observed is no longer
+            // proven to be ours and gets none.
             if exited_at.is_none() {
                 match crate::exec::exited_unreaped(pid) {
                     Ok(true) => exited_at = Some(Instant::now()),
@@ -1093,6 +1100,14 @@ impl Run<'_> {
                         unobservable = Some(e);
                         break;
                     }
+                }
+            }
+            // A stop asks the whole group to end with SIGTERM first, so the installers' own traps
+            // can put a replaced runtime back and remove their temporary folders.
+            if stop.is_none() {
+                if let Some(reason) = process::stop_reason() {
+                    unsafe { libc::kill(-pid, libc::SIGTERM) };
+                    stop = Some((reason, Instant::now()));
                 }
             }
             if closed == 2 && exited_at.is_some() {
@@ -1190,7 +1205,7 @@ impl Run<'_> {
                         "qaren update lost track of {INSTALLER} (process {pid}: {}) during {phase}, so it did not stop its process group; it may still be running",
                         shown(&e.to_string(), MAX_LINE)
                     ),
-                    format!("check with `ps -g {pid}` that it has ended, then rerun qaren update"),
+                    format!("check that no process shows {pid} in the PGID column of `ps -A -o pid= -o pgid= -o stat=`, then rerun qaren update"),
                 )
             });
         }
@@ -1688,7 +1703,7 @@ fn pull_error(stderr: &str, branch: &str, upstream: &str) -> UpdateError {
         UpdateError::new(
             ErrorKind::Diverged,
             format!("{branch} and {upstream} have diverged, so git pull --ff-only stopped; nothing was installed"),
-            format!("rebase or reset {branch} onto {upstream} (git fetch && git rebase {upstream}), then rerun qaren update"),
+            format!("rebase or reset {branch} onto {upstream} (git fetch && git rebase '@{{upstream}}'), then rerun qaren update"),
         )
     } else if lower.contains("could not resolve host")
         || lower.contains("unable to access")
