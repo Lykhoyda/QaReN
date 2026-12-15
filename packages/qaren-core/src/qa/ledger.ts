@@ -157,6 +157,7 @@ export interface LedgerFailure {
     | 'duplicate-id'
     | 'keyboard-covered'
     | 'back-left-app'
+    | 'app-process-changed'
     | 'app-alert-in-front'
     | 'app-alert-unanswered'
     | 'app-alert-not-closed'

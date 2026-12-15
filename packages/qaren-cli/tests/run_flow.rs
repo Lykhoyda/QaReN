@@ -17587,6 +17587,79 @@ fn set_walk_privacy(app: &Path, strict: bool) {
 
 #[test]
 fn changed_process_after_hide_keeps_the_outcome_uncertain() {
+    let ledger: serde_json::Value = serde_json::from_str(include_str!(
+        "../../qaren-core/test/fixtures/hide-process-changed.json"
+    ))
+    .unwrap();
+    for strict in [false, true] {
+        let (repo, app) = app_repo();
+        // Preflight must attest the same plan bytes that the walk will read.
+        std::fs::write(app.join("plan.md"), "1. Hide the keyboard\n").unwrap();
+        seed_cached_apk(&repo, &app);
+        let req = android_request(&repo, &app);
+        let mut mock = android_mock();
+        script_android_preflight(&mut mock, &repo, ONE_EMULATOR, EMULATOR);
+        mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
+        mock.expect_run("ls-files", CmdOutput::success(""));
+        set_walk_privacy(&app, strict);
+        script_android_reuse_launch(&mut mock, 0);
+        script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
+        let stdout = format!("{}\n{}\n", envelope(2, "admitted", "{}"), envelope(3, "result", &ledger.to_string()));
+        script_android_walk_result(&mut mock, &stdout, 1);
+        script_borrowed_release(&mut mock, false);
+        let receipt = run(&mut mock, &req);
+        assert_eq!(receipt.result, ReceiptResult::Fail, "{:?}", receipt.failure);
+        assert_eq!(mock.remaining(), 0);
+        let printed: serde_json::Value = serde_json::from_str(&receipt.to_json()).unwrap();
+        assert_eq!(printed["result"], "fail");
+        assert_eq!(printed["ledger"]["steps"], 1);
+        assert_eq!(printed["ledger"]["failed_step"], 1);
+        let failure = &printed["failure"];
+        assert_eq!(failure["code"], "PLAN_STEP_FAILED");
+        assert_eq!(failure["step"], 1);
+        assert_eq!(failure["step_cause"], "keyboard_hide");
+        assert_eq!(failure["subreason"], "app-process-changed");
+        assert_eq!(failure["detail"], format!("line 1: {}", ledger["failure"]["seen"].as_str().unwrap()));
+        assert!(failure.get("repeat").is_none());
+        assert_eq!(printed["next_action"], failure["next_action"]);
+        let advice = printed["next_action"].as_str().unwrap();
+        assert!(advice.starts_with("Hide the keyboard may have acted, and the original app process changed or stopped; "), "{advice}");
+        assert!(advice.contains("review any available evidence without repeating the action"));
+        assert!(advice.ends_with("leave the outcome unresolved and stop."));
+        assert!(!advice.contains("re-run"));
+        assert_eq!(printed["recovery"], failure["recovery"]);
+        assert_eq!(printed["recovery"]["reason"], "action_outcome_uncertain");
+        assert_eq!(printed["recovery"]["action"], "check_action_effect");
+        assert_eq!(printed["recovery"]["automatic"], false);
+
+        let record = RunRecord::load(&repo.join("runs"), &run_id()).unwrap();
+        let saved = serde_json::to_value(record.failure.unwrap()).unwrap();
+        for field in ["code", "step", "step_cause", "subreason", "detail"] {
+            assert_eq!(saved[field], failure[field], "{field}");
+        }
+        let durable: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(&receipt.artifacts["ledger"]).unwrap(),
+        ).unwrap();
+        assert_eq!(durable["verdict"], ledger["verdict"]);
+        assert_eq!(durable["failure"], ledger["failure"]);
+        for (key, fields) in [
+            ("steps", &["origin", "line", "text", "attempt", "kind", "outcome", "reason"][..]),
+            ("continuityEvents", &["signal", "line", "counted"][..]),
+        ] {
+            assert_eq!(ledger[key].as_array().unwrap().len(), 1);
+            assert_eq!(durable[key].as_array().unwrap().len(), 1);
+            for &field in fields {
+                assert_eq!(durable[key][0][field], ledger[key][0][field], "{key}.{field}");
+            }
+        }
+        let report = std::fs::read_to_string(&receipt.artifacts["report"]).unwrap();
+        assert!(report.contains(r"ACTION\_OUTCOME\_UNCERTAIN: Hide the keyboard may have acted"), "{report}");
+        assert!(report.contains(r"APP\_PROCESS\_CHANGED"), "{report}");
+    }
+}
+
+#[test]
+fn legacy_hide_uncertainty_is_not_reclassified_from_its_text_or_event() {
     let seen = "ACTION_OUTCOME_UNCERTAIN: Hide the keyboard may have acted, and the keyboard was not proven hidden afterwards; APP_PROCESS_CHANGED";
     for strict in [false, true] {
         let (req, mut mock, repo) = android_reuse_check();
@@ -17610,7 +17683,7 @@ fn changed_process_after_hide_keeps_the_outcome_uncertain() {
         assert_eq!(failure.subreason.as_deref(), Some("context-unverified"));
         assert!(failure.detail.as_str().contains(seen));
         assert_eq!(receipt.next_action, failure.next_action.as_str());
-        assert!(receipt.next_action.contains("Hide the keyboard may have acted"));
+        assert!(receipt.next_action.starts_with("Hide the keyboard may have acted, and QaReN could no longer prove the same app in front afterwards; "));
         assert!(receipt.next_action.contains("without repeating the action"));
         assert!(!receipt.next_action.contains("re-run"));
         let saved = RunRecord::load(&repo.join("runs"), &run_id()).unwrap().failure.unwrap();
