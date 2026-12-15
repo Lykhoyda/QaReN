@@ -2236,6 +2236,16 @@ fn run_inner(
         let project_refusal = |mut failure: Failure, line: Option<u64>| {
             failure.step = line;
             if let Some(progress) = outcome.ledger.walk_progress(line) {
+                if progress.refused_line_sent
+                    && failure.code == FailureCode::CoreRefused
+                    && matches!(&outcome.verdict, Verdict::Refused { code, .. } if code == "NATIVE_CAPTURE_UNAVAILABLE")
+                {
+                    // A fresh run could repeat the sent action, even with a press recovery ladder.
+                    failure.recovery = None;
+                    failure.next_action = OutputText::from_output(&format!(
+                        "{} {}", crate::failure::UNCERTAIN_REVIEW, crate::failure::UNCERTAIN_STOP
+                    ));
+                }
                 failure = failure.with_walk_progress(progress);
             }
             failure
