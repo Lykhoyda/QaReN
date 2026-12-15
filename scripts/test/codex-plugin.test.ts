@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { lstatSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
@@ -252,13 +253,32 @@ test('codex package is a portable skills-only desktop plugin and discloses the p
     relative(directorySkills, full),
   );
   assert.deepEqual(codexSkillFiles, directorySkillFiles);
+  // Byte copy of plugins/qaren-directory/skills at f85d1077 (PR #1656).
+  // This branch's directory tree does not contain that commit yet. Once its
+  // setup skill includes the same trust gate, the two trees must match again.
+  const skillSha256AtF85d1077: Record<string, string> = {
+    'discover/SKILL.md': '7e5dd1dc3ab9fce694ac3eb0db392daaa7ff5519a26bd02f85df12c0797bfa89',
+    'feedback/SKILL.md': '6217382f7a87dab871cf23899cc7684cb39641b9eeffe098075b8a9c7403a075',
+    'setup/SKILL.md': 'dd1df85763d706c9b3267d7b69c3d62fd91393546672899e57c97fe309464b4f',
+    'using-qaren/SKILL.md': '9c73c7bdfd4c12695415859fb24bd666ddc968db1208006d806d31dff6793e17',
+  };
+  const trustGate = 'only after the user explicitly confirms they trust this project';
+  const directoryHasTrustGate = readFileSync(
+    join(directorySkills, 'setup', 'SKILL.md'),
+    'utf8',
+  ).includes(trustGate);
   for (const rel of codexSkillFiles) {
-    assert.equal(
-      readFileSync(join(pluginRoot, 'skills', rel), 'utf8'),
-      readFileSync(join(directorySkills, rel), 'utf8'),
-      rel,
-    );
-    const skill = frontMatter(readFileSync(join(pluginRoot, 'skills', rel), 'utf8'));
+    const bytes = readFileSync(join(pluginRoot, 'skills', rel));
+    assert.equal(createHash('sha256').update(bytes).digest('hex'), skillSha256AtF85d1077[rel], rel);
+    if (directoryHasTrustGate) {
+      assert.ok(bytes.equals(readFileSync(join(directorySkills, rel))), rel);
+    }
+    const text = bytes.toString('utf8');
+    if (rel === 'setup/SKILL.md') {
+      assert.match(text, /only after the user explicitly confirms they trust this project/);
+      assert.doesNotMatch(text, /^- Run `pnpm exec expo config/m);
+    }
+    const skill = frontMatter(text);
     const folder = rel.split('/')[0];
     assert.equal(skill.name, folder);
     assert.ok(skill.description.length > 0 && skill.description.length <= 1024);
