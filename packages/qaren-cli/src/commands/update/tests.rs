@@ -289,6 +289,13 @@ fn a_pull_reports_the_version_and_commit_diff_and_the_verified_build() {
     let changes = report.changes.as_ref().unwrap();
     assert_eq!(changes.commits, Some(1));
     assert!(
+        stage(&report, "pull")
+            .details
+            .iter()
+            .any(|d| d.starts_with("· ") && d.ends_with(" feat: tap twice")),
+        "{progress}"
+    );
+    assert!(
         changes.subjects[0].ends_with(" feat: tap twice"),
         "{changes:?}"
     );
@@ -395,12 +402,14 @@ fn a_rebuild_that_changes_the_tarball_reports_both_builds() {
 fn an_incomplete_runtime_is_built_even_without_new_commits() {
     let f = Fixture::new("incomplete");
     let work = checkout(&f, "2.6.0", NEW);
-    let (report, _) = f.run(&work, UpdateOptions::default());
-    assert!(f.installer_ran());
-    assert_eq!(report.outcome, UpdateOutcome::Installed);
-    let version = dev_version("2.6.0", &head(&work));
-    assert!(present::summary(&report)
-        .starts_with(&format!("installed qaren {version} (build 7f3a2c1e)")));
+    let installed = dev_version("2.6.0", &head(&work));
+    install_runtime(&f, &installed, OLD);
+    std::fs::remove_file(runtime::runtime_dir(&f.home, &installed).join("runtime/qa/walk.js"))
+        .unwrap();
+    let (report, progress) = f.run(&work, UpdateOptions::default());
+    assert!(f.installer_ran(), "{progress}");
+    assert_eq!(report.outcome, UpdateOutcome::Rebuilt, "{progress}");
+    assert!(runtime::incomplete(&f.home, &installed).is_none());
 }
 
 #[test]

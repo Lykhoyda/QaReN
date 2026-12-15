@@ -494,6 +494,10 @@ mod tests {
         assert_eq!(artifact.entries, Some(148));
         assert!(artifact.verified);
         assert_eq!(report.link.unwrap().status, LinkStatus::Linked);
+        // On its reuse path the installer verified nothing in this run.
+        let reused =
+            read_install_report(&text.replace("\"installed\"", "\"already-installed\"")).unwrap();
+        assert!(!reused.artifact.unwrap().verified);
         assert_eq!(read_install_report("not json"), None);
     }
 }
