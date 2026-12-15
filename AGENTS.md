@@ -27,6 +27,7 @@ The package cut, literal `qaren check`, Jev seam, Phase 4 blocks, and PR run/pub
   `report`; `discover` and `feedback` are separate routes. Its `package.json`
   is the version source for changesets and `qaren` is the only released package.
 - `plugins/qaren-directory/`: slim skills-only Claude Plugin Directory bundle for literal-only local checks (no hooks, no scripts, no `userConfig`, `.claude-plugin/icon.png`), kept in version sync with `packages/qaren-plugin/package.json` by `scripts/sync-versions.sh` and `scripts/sync-plugin-manifest.mjs`, and pinned by `scripts/test/plugin-skills.test.ts` and `scripts/test/directory-plugin.test.ts`.
+- `plugins/qaren-codex/`: skills-only desktop package for the OpenAI plugin directory shared by ChatGPT and Codex. Root `plugin.json` uses the Agent Plugins schema and sets `extensions.com.openai.requires_local_executor`. No MCP server and no hooks. `skills/` is a byte copy of `plugins/qaren-directory/skills/` and stays unedited. Version follows `packages/qaren-plugin/package.json` through the same sync scripts. Pinned by `scripts/test/codex-plugin.test.ts`.
 - `packages/qaren-ios-runner/` (package `qaren-ios-runner`) and
   `packages/qaren-android-runner/` (package `qaren-android-runner`): native
   runner sources.
@@ -158,7 +159,7 @@ corepack yarn workspace qaren-core test:contract
 node scripts/test-tmp-guard.mts -- cargo test --manifest-path packages/qaren-cli/Cargo.toml --locked
 bash scripts/check-public-runner-assets.sh
 for t in scripts/test/*.test.sh; do bash "$t"; done
-node --test scripts/test/check-document-ownership.test.ts scripts/test/assert-qaren-check.test.ts scripts/test/gate-qaren-check.test.ts scripts/test/native-ios-command.test.ts scripts/test/test-tmp-guard.test.ts scripts/test/plugin-skills.test.ts scripts/test/directory-plugin.test.ts
+node --test scripts/test/check-document-ownership.test.ts scripts/test/assert-qaren-check.test.ts scripts/test/gate-qaren-check.test.ts scripts/test/native-ios-command.test.ts scripts/test/test-tmp-guard.test.ts scripts/test/plugin-skills.test.ts scripts/test/directory-plugin.test.ts scripts/test/codex-plugin.test.ts
 corepack yarn build:docs
 ```
 

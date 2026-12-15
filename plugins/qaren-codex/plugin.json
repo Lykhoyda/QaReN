@@ -1,0 +1,54 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "qaren",
+  "version": "2.6.0",
+  "description": "A QA engineer for your coding agent. It runs React Native QA plans with the local qaren CLI on an iOS simulator, an Android emulator, or a USB Android phone, and reports PASS or FAIL with local evidence. Desktop only. Phrase steps, and step recovery when TYPESAFE_API_KEY is set, send screen evidence to https://api.typesafe.ai/v1/systemone.",
+  "author": {
+    "name": "Anton Lykhoyda",
+    "url": "https://github.com/Lykhoyda"
+  },
+  "homepage": "https://qaren-agent.vercel.app/",
+  "repository": "https://github.com/Lykhoyda/QaReN",
+  "license": "MIT",
+  "keywords": [
+    "react-native",
+    "expo",
+    "qa",
+    "testing",
+    "simulator",
+    "emulator",
+    "desktop"
+  ],
+  "extensions": {
+    "com.openai": {
+      "requires_local_executor": true,
+      "onboardingSkill": "./skills/setup/SKILL.md",
+      "interface": {
+        "displayName": "QaReN",
+        "shortDescription": "Desktop QA for React Native",
+        "longDescription": "QaReN runs React Native QA plans on the developer's computer through the local qaren CLI. It walks the plan on an iOS simulator, a booted Android emulator, or one USB-connected Android phone, then reports PASS, FAIL, or a typed refusal with step evidence stored on that machine. A physical iPhone check is read-only. Guided setup prepares an iOS simulator on an Apple silicon Mac.\n\nUse it from the ChatGPT desktop app or from Codex in a thread that runs on that computer. A browser tab or the ChatGPT mobile app cannot drive the local simulator. Install the matching qaren release before the first check. This package is skills, a manifest, and an icon.\n\nThe CLI sends captured screen evidence and plan phrases to https://api.typesafe.ai/v1/systemone with the user's own TYPESAFE_API_KEY when a plan uses phrase steps. When that key is set, step recovery may send screen evidence to the same endpoint even for a plan with only quoted targets and literal checks. Known test values are masked before the request; other text on screen can still be included.",
+        "developerName": "Anton Lykhoyda",
+        "category": "Developer Tools",
+        "capabilities": [
+          "Run local QA plans",
+          "Read app screens",
+          "Write local plans"
+        ],
+        "websiteURL": "https://qaren-agent.vercel.app/",
+        "supportURL": "https://github.com/Lykhoyda/QaReN/issues",
+        "defaultPrompt": [
+          "QA this React Native change on the iOS simulator.",
+          "Set up QaReN and run the first smoke check.",
+          "Check the working tree with a literal QA plan."
+        ],
+        "brandColor": "#2563EB",
+        "brandColorDark": "#2563EB",
+        "composerIcon": "./assets/icon.png",
+        "logo": "./assets/logo.png"
+      },
+      "publication": {
+        "release_notes": "Initial desktop-only skills package. The local qaren CLI sends screen evidence to https://api.typesafe.ai/v1/systemone when phrase steps run, and step recovery may send screen evidence there when TYPESAFE_API_KEY is set."
+      }
+    }
+  }
+}
