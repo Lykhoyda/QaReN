@@ -190,6 +190,15 @@ test('directory plugin text files enforce path, credential, literal-only, instal
   );
   assert.match(setupSkill, /do not start the cold first build in a host tool command/i);
   assert.match(setupSkill, /in their own terminal/i);
+  assert.match(
+    setupSkill,
+    /Read `app\.json` \(or `app\.config\.json` when that is the static config\) as JSON/,
+  );
+  assert.match(
+    setupSkill,
+    /Run `pnpm exec expo config --type public --json` only after the user explicitly confirms they trust this project/,
+  );
+  assert.doesNotMatch(setupSkill, /^- Run `pnpm exec expo config/m);
 
   const discoverSkill = readFileSync(join(pluginRoot, 'skills', 'discover', 'SKILL.md'), 'utf8');
   assert.ok(

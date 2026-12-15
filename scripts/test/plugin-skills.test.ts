@@ -119,3 +119,17 @@ test('marketplace listings keep the name qaren and name the devices a check runs
     assert.match(description, devices, `${root} using-qaren description`);
   }
 });
+
+test('setup reads static app json and evaluates a dynamic Expo config only after an explicit trust confirmation', () => {
+  const trust =
+    /Run `pnpm exec expo config --type public --json` only after the user explicitly confirms they trust this project/;
+  for (const root of ['packages/qaren-plugin', 'plugins/qaren-directory']) {
+    const skill = readFileSync(
+      new URL(`../../${root}/skills/setup/SKILL.md`, import.meta.url),
+      'utf8',
+    );
+    assert.match(skill, /Read `app\.json`/, root);
+    assert.match(skill, trust, root);
+    assert.doesNotMatch(skill, /^- Run `pnpm exec expo config/m, root);
+  }
+});

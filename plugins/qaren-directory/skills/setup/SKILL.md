@@ -46,8 +46,8 @@ either action. A warning permits setup to continue; an unknown probe is not a he
 
 - `package.json` must list `expo` and `expo-dev-client`, and `pnpm-lock.yaml` must exist. Otherwise stop: "QaReN supports pnpm Expo dev-client apps."
 - If `node_modules` is absent, ask before running `pnpm install`.
-- Run `pnpm exec expo config --type public --json`. Take `appId` from `ios.bundleIdentifier` and set `devClientScheme` to `exp+<slug>`, where `<slug>` is the config's `slug`; `expo-dev-client` registers that scheme unless its config plugin sets `addGeneratedScheme: false`, in which case ask. Expo may print status lines before the JSON document; parse that document.
-- If the command fails (for example it needs environment variables) or either value is missing, ask the user for the bundle identifier and the dev-client scheme. Never invent environment variables or values.
+- Read `app.json` (or `app.config.json` when that is the static config) as JSON. Do not execute it, and stop if that path is a symbolic link. Take the bundle identifier from `expo.ios.bundleIdentifier`, the Android package from `expo.android.package`, and the scheme from `expo.scheme`. `appId` is the bundle identifier. `devClientScheme` is that scheme, or `exp+` plus `expo.slug` when the scheme is absent. `expo-dev-client` registers the `exp+` scheme unless its plugin sets `addGeneratedScheme` to false; then ask.
+- `app.config.js`, `app.config.ts`, `app.config.mjs`, and `app.config.cjs` are dynamic, and a static file is not the resolved config while one of them is present. Run `pnpm exec expo config --type public --json` only after the user explicitly confirms they trust this project. Parse the JSON document (status lines may precede it) and take the same fields. Without that confirmation, or when a needed value is missing, ask the user for the bundle identifier, the Android package, and the dev-client scheme. Do not invent values.
 
 ## 3. Config
 
