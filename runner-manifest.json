@@ -1,25 +1,25 @@
 {
-  "version": "2.5.1",
+  "version": "2.6.0",
   "assets": {
     "ios": [
       {
-        "name": "qaren-ios-runner-2.5.1-sim.zip",
-        "sha256": "c8fbe071bcfad03f3ed773fcf747bce7bb15320d8d4e6339aa69b25d103a3204",
-        "bytes": 8181082
+        "name": "qaren-ios-runner-2.6.0-sim.zip",
+        "sha256": "e44f430e599259e3bc284ea3ab0177cd0823e2c1b9c88446ce9c45bc62589bc1",
+        "bytes": 8665613
       }
     ],
     "android": [
       {
-        "name": "qaren-android-runner-2.5.1.zip",
-        "sha256": "e42aab422ab9cd7d790039f8fedb0882e189421967c3d3b79c48b6fde74acc05",
-        "bytes": 1948085
+        "name": "qaren-android-runner-2.6.0.zip",
+        "sha256": "0a922d4a8b4d9233ae8d875be7480ef40f008251f49efed897ff0e3d3bcc7ff2",
+        "bytes": 2051357
       }
     ],
     "qaren": {
       "darwin-arm64": {
-        "name": "qaren-2.5.1-darwin-arm64.tar.gz",
-        "sha256": "8e46628c2ea1a673dcdc4a5c25557762f4fcd6993a0ba79c986c8ae7224cd6b2",
-        "bytes": 3931886
+        "name": "qaren-2.6.0-darwin-arm64.tar.gz",
+        "sha256": "553ebf8808f02593d7827a36e1d2d1ec79842090541dcdd9b3576e43a0f16a9e",
+        "bytes": 6529429
       }
     }
   }
