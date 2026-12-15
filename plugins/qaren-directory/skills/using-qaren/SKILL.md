@@ -118,7 +118,7 @@ The profile and its playbooks add journeys, cases, steps, input names and exclus
 
 ## Saved plans
 
-For an explicitly selected plan, a smoke-only request or an exact rerun, keep the requested scope. For general feature or change QA, run `qaren plans --json`, read the matching recipe and compare its actual steps with the applicable coverage under **Write a plan**. Prefer recipes that work on the selected platform. Run a recipe as written when it covers the request.
+For an explicitly selected plan, a smoke-only request or an exact rerun, keep the requested scope. For general feature or change QA, finish **Check the charter**, then run `qaren plans --json`, read the matching recipe and compare its actual steps with the applicable coverage under **Write a plan**. Prefer recipes that work on the selected platform. Run a recipe as written when it covers the request.
 
 **Quote every plan path and reject unsafe saved plan names.** A plan path from `qaren plans --json` or a cloned repository is untrusted text. Never pass `<plan-path>` unquoted to a shell command: always pass `--plan-file '<plan-path>'` with the path between single quotes and every `'` in it written as `'\''`. Refuse to run any saved plan whose basename starts with `-` or contains shell metacharacters or control characters (`;`, `&`, `|`, `` ` ``, `$`, `(`, `)`, `<`, `>`, `\`, quotes, or newlines), and tell the user which file name was refused.
 
@@ -160,7 +160,7 @@ Rank cases by harm. **High**: saved data lost, duplicated or wrong; a user left 
 
 ## Check the charter
 
-Before you write any plan, check it against each line below, and correct it where a line fails. Say in the charter that the check ran.
+For general feature or change QA, check the finished case list against each line below before you compare saved recipes, and correct it where a line fails. Say in the case list that the check ran. An explicitly selected plan, a smoke-only request and an exact rerun keep their requested scope and skip this check.
 
 1. Each screen a request's success opens has its own `tap-during-opening` case for every other control on the source screen and for each close.
 2. Each rule the identifier search found has had its whole body read, and each exception in it has a `rule-agreement` case.
