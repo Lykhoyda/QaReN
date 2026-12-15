@@ -1,0 +1,756 @@
+// Hermetic `qaren update` journeys: real git on fixture checkouts, a stand-in source installer that
+// builds nothing but answers like ensure-qaren.sh, and a stand-in for GitHub's releases API.
+
+use super::domain::*;
+use super::*;
+use std::path::PathBuf;
+
+const OLD: &str = "1d9e04aa1d9e04aa1d9e04aa1d9e04aa1d9e04aa1d9e04aa1d9e04aa1d9e04aa";
+const NEW: &str = "7f3a2c1e7f3a2c1e7f3a2c1e7f3a2c1e7f3a2c1e7f3a2c1e7f3a2c1e7f3a2c1e";
+// A GitHub token shape the build log must never keep.
+const TOKEN: &str = "ghp_0123456789abcdefghijABCDEFGHIJ012345";
+
+struct Fixture {
+    root: crate::test_tmp::TestDir,
+    home: PathBuf,
+    user_home: PathBuf,
+    path_dir: PathBuf,
+}
+
+impl Fixture {
+    fn new(name: &str) -> Self {
+        let root = crate::test_tmp::TestDir::new(&format!("qaren-update-{name}"));
+        let home = root.join("home");
+        let user_home = root.join("user");
+        let path_dir = user_home.join(".local/bin");
+        std::fs::create_dir_all(&path_dir).unwrap();
+        Fixture {
+            root,
+            home,
+            user_home,
+            path_dir,
+        }
+    }
+
+    fn run(&self, cwd: &Path, options: UpdateOptions) -> (UpdateReport, String) {
+        self.run_with(cwd, options, &Releases(Ok(release_json("v2.6.0"))), false)
+    }
+
+    fn run_with(
+        &self,
+        cwd: &Path,
+        options: UpdateOptions,
+        port: &dyn ReleasePort,
+        offline: bool,
+    ) -> (UpdateReport, String) {
+        let env = Environment {
+            release: port,
+            current_version: "2.5.1",
+            current_binary: Some(PathBuf::from("/opt/qaren/runtime/2.5.1/bin/qaren")),
+            offline,
+            path_env: Some(std::env::join_paths([self.path_dir.clone()]).unwrap()),
+            home_dir: Some(self.user_home.clone()),
+        };
+        let mut out = Vec::new();
+        let report = update(cwd, &self.home, options, &env, &mut out);
+        (report, String::from_utf8(out).unwrap())
+    }
+
+    fn installer_ran(&self) -> bool {
+        self.home.join("installer-ran").exists()
+    }
+}
+
+struct Releases(Result<String, String>);
+
+impl ReleasePort for Releases {
+    fn latest(&self) -> Result<String, String> {
+        self.0.clone()
+    }
+}
+
+fn release_json(tag: &str) -> String {
+    serde_json::json!({
+        "tag_name": tag,
+        "html_url": format!("https://github.com/Lykhoyda/QaReN/releases/tag/{tag}"),
+        "published_at": "2026-12-15T10:02:11Z",
+        "body": "### Minor Changes\n\n- Add `Double tap`\n- Add Android `--installed-app`\n",
+    })
+    .to_string()
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "init.defaultBranch=develop",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_string()
+}
+
+// A checkout whose stand-in installer installs a complete runtime recording `sha`, says what
+// ensure-qaren.sh says on stderr and fills QAREN_INSTALL_REPORT the way its write_report does.
+fn checkout(f: &Fixture, version: &str, sha: &str) -> PathBuf {
+    let upstream = f.root.join("upstream.git");
+    let seed = f.root.join("seed");
+    std::fs::create_dir_all(&seed).unwrap();
+    git(&seed, &["init", "-q"]);
+    write_checkout_files(&seed, f, version, sha);
+    git(&seed, &["add", "-A"]);
+    git(&seed, &["commit", "-qm", "seed"]);
+    git(
+        &f.root,
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            seed.to_str().unwrap(),
+            upstream.to_str().unwrap(),
+        ],
+    );
+    let work = f.root.join("checkout");
+    git(
+        &f.root,
+        &[
+            "clone",
+            "-q",
+            upstream.to_str().unwrap(),
+            work.to_str().unwrap(),
+        ],
+    );
+    work
+}
+
+fn write_checkout_files(dir: &Path, f: &Fixture, version: &str, sha: &str) {
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    std::fs::create_dir_all(dir.join("packages/qaren-plugin/.claude-plugin")).unwrap();
+    std::fs::write(
+        dir.join("packages/qaren-plugin/.claude-plugin/plugin.json"),
+        format!("{{\"name\":\"qaren\",\"version\":\"{version}\"}}\n"),
+    )
+    .unwrap();
+    let script = format!(
+        r#"set -eu
+touch "{marker}"
+printf '%s\n' "$@" > "{args}"
+echo "yarn install noise {TOKEN}" >&2
+v="{version}-dev.$(git rev-parse --short=12 HEAD)"
+rd="{runtime}/$v"
+echo "qaren: installing v$v (darwin-arm64) into $rd" >&2
+echo "qaren: verified bytes (6529429), sha256 (7f3a2c1e7f3a…), archive (148 entries, 18.4 MiB unpacked)" >&2
+mkdir -p "$rd/bin" "$rd/runtime/qa"
+printf '#!/bin/sh\n' > "$rd/bin/qaren"; chmod 755 "$rd/bin/qaren"
+printf '// walk\n' > "$rd/runtime/qa/walk.js"
+printf '%s\n' "$v" > "$rd/VERSION"
+printf '%s\n' {sha} > "$rd/.tarball-sha256"
+echo "qaren: installed $rd/bin/qaren" >&2
+if [ -n "${{QAREN_INSTALL_REPORT:-}}" ]; then
+  printf '{{"binary":"%s","bytes":6529429,"entries":148,"link_notice":null,"link_path":"%s","link_status":"linked","link_target":"%s","name":"qaren-%s-darwin-arm64.tar.gz","sha256":"{sha}","status":"installed","unpacked_bytes":19293798,"version":"%s"}}\n' \
+    "$rd/bin/qaren" "{link}" "$rd/bin/qaren" "$v" "$v" > "$QAREN_INSTALL_REPORT"
+fi
+echo "$rd/bin/qaren"
+"#,
+        marker = f.home.join("installer-ran").display(),
+        args = f.home.join("installer-args").display(),
+        runtime = f.home.join("runtime").display(),
+        link = f.path_dir.join("qaren").display(),
+    );
+    std::fs::write(dir.join("scripts/install-qaren-from-source.sh"), script).unwrap();
+}
+
+fn push_upstream_commit(f: &Fixture, version: &str, sha: &str, subject: &str) -> String {
+    let other = f.root.join("other");
+    if !other.exists() {
+        git(
+            &f.root,
+            &[
+                "clone",
+                "-q",
+                f.root.join("upstream.git").to_str().unwrap(),
+                other.to_str().unwrap(),
+            ],
+        );
+    }
+    write_checkout_files(&other, f, version, sha);
+    std::fs::write(other.join("change.txt"), subject).unwrap();
+    git(&other, &["add", "-A"]);
+    git(&other, &["commit", "-qm", subject]);
+    git(&other, &["push", "-q", "origin", "HEAD"]);
+    git(&other, &["rev-parse", "--short=12", "HEAD"])
+}
+
+fn head(work: &Path) -> String {
+    git(work, &["rev-parse", "--short=12", "HEAD"])
+}
+
+fn install_runtime(f: &Fixture, version: &str, sha: &str) {
+    let dir = runtime::runtime_dir(&f.home, version);
+    std::fs::create_dir_all(dir.join("bin")).unwrap();
+    std::fs::create_dir_all(dir.join("runtime/qa")).unwrap();
+    std::fs::write(dir.join("bin/qaren"), "#!/bin/sh\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(
+        dir.join("bin/qaren"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    std::fs::write(dir.join("runtime/qa/walk.js"), "// walk\n").unwrap();
+    std::fs::write(dir.join("VERSION"), format!("{version}\n")).unwrap();
+    std::fs::write(dir.join(runtime::RECORD), format!("{sha}\n")).unwrap();
+}
+
+fn stage<'r>(report: &'r UpdateReport, name: &str) -> &'r StageRecord {
+    report
+        .stages
+        .iter()
+        .find(|s| s.name == name)
+        .unwrap_or_else(|| panic!("no {name} stage: {:#?}", report.stages))
+}
+
+fn logs(f: &Fixture) -> Vec<String> {
+    std::fs::read_dir(f.home.join("logs"))
+        .map(|dir| {
+            dir.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_pull_reports_the_version_and_commit_diff_and_the_verified_build() {
+    let f = Fixture::new("updated");
+    let work = checkout(&f, "2.5.1", OLD);
+    let old_head = head(&work);
+    let old_version = dev_version("2.5.1", &old_head);
+    install_runtime(&f, &old_version, OLD);
+    let new_head = push_upstream_commit(&f, "2.6.0", NEW, "feat: tap twice");
+    let new_version = dev_version("2.6.0", &new_head);
+
+    let (report, progress) = f.run(&work, UpdateOptions::default());
+
+    assert_eq!(report.outcome, UpdateOutcome::Updated, "{progress}");
+    assert_eq!(report.exit_code(), 0);
+    assert_eq!(report.before.as_ref().unwrap().version, old_version);
+    assert_eq!(
+        report.before.as_ref().unwrap().branch.as_deref(),
+        Some("develop")
+    );
+    assert_eq!(report.after.as_ref().unwrap().version, new_version);
+    assert_eq!(
+        report.after.as_ref().unwrap().build_sha256.as_deref(),
+        Some(NEW)
+    );
+    let changes = report.changes.as_ref().unwrap();
+    assert_eq!(changes.commits, 1);
+    assert!(
+        changes.subjects[0].ends_with(" feat: tap twice"),
+        "{changes:?}"
+    );
+    let names: Vec<_> = report.stages.iter().map(|s| s.name).collect();
+    assert_eq!(
+        names,
+        ["preflight", "pull", "build", "verify", "install", "link"]
+    );
+    assert!(stage(&report, "pull")
+        .details
+        .contains(&format!("version {old_version} → {new_version}")));
+    let artifact = report.artifact.as_ref().unwrap();
+    assert_eq!((artifact.bytes, artifact.entries), (6529429, Some(148)));
+    assert_eq!(
+        stage(&report, "verify").details,
+        ["bytes 6,529,429 · sha256 7f3a2c1e7f3a… · ustar 148 entries (18.4 MiB unpacked)"]
+    );
+    assert_eq!(report.link.as_ref().unwrap().status, LinkStatus::Linked);
+    assert!(
+        progress.contains(&format!("current  {old_version}  (develop @ {old_head})")),
+        "{progress}"
+    );
+    assert!(
+        progress.contains("✓ pull        fast-forwarded"),
+        "{progress}"
+    );
+    assert!(
+        !progress.contains("yarn install noise"),
+        "phased output hides raw build lines: {progress}"
+    );
+    let summary = present::summary(&report);
+    assert!(
+        summary.starts_with(&format!(
+            "updated qaren {old_version} → {new_version} (build 7f3a2c1e) in "
+        )),
+        "{summary}"
+    );
+    // The previous build stays installed beside the new one; nothing is left in logs.
+    assert_eq!(
+        runtime::build_record(&f.home, &old_version).as_deref(),
+        Some(OLD)
+    );
+    assert!(logs(&f).is_empty(), "{:?}", logs(&f));
+}
+
+#[test]
+fn an_installed_commit_skips_the_build_until_forced() {
+    let f = Fixture::new("current");
+    let work = checkout(&f, "2.6.0", NEW);
+    let version = dev_version("2.6.0", &head(&work));
+    install_runtime(&f, &version, NEW);
+
+    let (report, progress) = f.run(&work, UpdateOptions::default());
+    assert_eq!(report.outcome, UpdateOutcome::AlreadyCurrent, "{progress}");
+    assert!(
+        !f.installer_ran(),
+        "the installer ran for an installed commit"
+    );
+    assert_eq!(stage(&report, "build").status, StageStatus::Skipped);
+    assert!(stage(&report, "build").summary.contains("--force"));
+    assert_eq!(report.link.as_ref().unwrap().status, LinkStatus::Absent);
+    assert!(present::summary(&report).starts_with(&format!(
+        "already current: qaren {version} (build 7f3a2c1e)"
+    )));
+
+    let (forced, _) = f.run(
+        &work,
+        UpdateOptions {
+            force: true,
+            ..Default::default()
+        },
+    );
+    assert!(f.installer_ran(), "--force did not rebuild");
+    assert_eq!(
+        forced.outcome,
+        UpdateOutcome::AlreadyCurrent,
+        "same tarball bytes"
+    );
+}
+
+#[test]
+fn a_rebuild_that_changes_the_tarball_reports_both_builds() {
+    let f = Fixture::new("rebuilt");
+    let work = checkout(&f, "2.6.0", NEW);
+    let version = dev_version("2.6.0", &head(&work));
+    install_runtime(&f, &version, OLD);
+    let (report, _) = f.run(
+        &work,
+        UpdateOptions {
+            force: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(report.outcome, UpdateOutcome::Rebuilt);
+    assert!(present::summary(&report).starts_with(&format!(
+        "rebuilt qaren {version} (build 1d9e04aa → 7f3a2c1e)"
+    )));
+}
+
+#[test]
+fn an_incomplete_runtime_is_built_even_without_new_commits() {
+    let f = Fixture::new("incomplete");
+    let work = checkout(&f, "2.6.0", NEW);
+    let (report, _) = f.run(&work, UpdateOptions::default());
+    assert!(f.installer_ran());
+    assert_eq!(report.outcome, UpdateOutcome::Installed);
+    let version = dev_version("2.6.0", &head(&work));
+    assert!(present::summary(&report)
+        .starts_with(&format!("installed qaren {version} (build 7f3a2c1e)")));
+}
+
+#[test]
+fn check_reads_the_remote_without_changing_the_checkout() {
+    let f = Fixture::new("check");
+    let work = checkout(&f, "2.6.0", OLD);
+    let version = dev_version("2.6.0", &head(&work));
+    install_runtime(&f, &version, OLD);
+    let (report, _) = f.run(
+        &work,
+        UpdateOptions {
+            check: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(report.outcome, UpdateOutcome::UpToDate);
+
+    push_upstream_commit(&f, "2.6.0", NEW, "fix: one");
+    let refs = git(&work, &["for-each-ref"]);
+    let objects = git(&work, &["count-objects", "-v"]);
+    let before = head(&work);
+    let (report, progress) = f.run(
+        &work,
+        UpdateOptions {
+            check: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(report.outcome, UpdateOutcome::UpdateAvailable, "{progress}");
+    assert_eq!(report.exit_code(), 0);
+    assert!(
+        stage(&report, "check").summary.contains("not fetched"),
+        "{progress}"
+    );
+    assert_eq!(head(&work), before);
+    assert_eq!(git(&work, &["for-each-ref"]), refs);
+    assert_eq!(git(&work, &["count-objects", "-v"]), objects);
+    assert!(!f.installer_ran());
+
+    // Once fetched, the check counts the commits it would pull.
+    git(&work, &["fetch", "-q"]);
+    let (report, _) = f.run(
+        &work,
+        UpdateOptions {
+            check: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(report.changes.as_ref().unwrap().commits, 1);
+    assert!(
+        present::summary(&report).starts_with("update available: 1 new commit on origin/develop")
+    );
+}
+
+#[test]
+fn link_is_passed_to_the_installer() {
+    let f = Fixture::new("link");
+    let work = checkout(&f, "2.6.0", NEW);
+    let version = dev_version("2.6.0", &head(&work));
+    install_runtime(&f, &version, NEW);
+    let (report, _) = f.run(
+        &work,
+        UpdateOptions {
+            link: true,
+            ..Default::default()
+        },
+    );
+    assert!(
+        f.installer_ran(),
+        "--link with the HOME link elsewhere must reach the installer"
+    );
+    assert_eq!(
+        std::fs::read_to_string(f.home.join("installer-args")).unwrap(),
+        "--link\n"
+    );
+    assert_eq!(report.link.as_ref().unwrap().status, LinkStatus::Linked);
+}
+
+#[test]
+fn a_failed_build_keeps_a_private_redacted_log_and_names_it() {
+    let f = Fixture::new("build-fails");
+    let work = checkout(&f, "2.6.0", NEW);
+    std::fs::write(
+        work.join("scripts/install-qaren-from-source.sh"),
+        format!("echo 'Compiling qaren' >&2\necho 'token {TOKEN}' >&2\necho 'error[E0433]: failed to resolve' >&2\nexit 3\n"),
+    )
+    .unwrap();
+    git(&work, &["commit", "-qam", "broken installer"]);
+    git(&work, &["push", "-q", "origin", "HEAD"]);
+
+    let (report, progress) = f.run(&work, UpdateOptions::default());
+
+    assert_eq!(report.outcome, UpdateOutcome::Failed);
+    assert_eq!(report.exit_code(), 1);
+    let error = report.error.as_ref().unwrap();
+    assert_eq!(error.kind, ErrorKind::BuildFailed);
+    assert_eq!(
+        error.tail.last().map(String::as_str),
+        Some("error[E0433]: failed to resolve")
+    );
+    assert!(
+        error.tail.iter().all(|line| !line.contains(TOKEN)),
+        "{:?}",
+        error.tail
+    );
+    assert_eq!(stage(&report, "build").status, StageStatus::Failed);
+    assert!(
+        stage(&report, "build")
+            .summary
+            .ends_with("exited with code 3"),
+        "{progress}"
+    );
+    let log = error.log.as_ref().unwrap();
+    let text = std::fs::read_to_string(log).unwrap();
+    assert!(
+        text.contains("error[E0433]") && !text.contains(TOKEN),
+        "{text}"
+    );
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        std::fs::metadata(log).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(logs(&f).len(), 1, "only the log stays: {:?}", logs(&f));
+    let block = present::error_block(error);
+    assert!(block.contains("log:") && block.contains("next:"), "{block}");
+}
+
+#[test]
+fn verbose_streams_the_build_and_keeps_its_log() {
+    let f = Fixture::new("verbose");
+    let work = checkout(&f, "2.6.0", NEW);
+    let (report, progress) = f.run(
+        &work,
+        UpdateOptions {
+            verbose: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(report.outcome, UpdateOutcome::Installed);
+    assert!(progress.contains("    │ yarn install noise"), "{progress}");
+    assert!(!progress.contains(TOKEN), "{progress}");
+    assert_eq!(logs(&f).len(), 1);
+}
+
+#[test]
+fn a_dirty_checkout_is_refused_with_its_counts() {
+    let f = Fixture::new("dirty");
+    let work = checkout(&f, "2.6.0", NEW);
+    git(&work, &["config", "status.showUntrackedFiles", "no"]);
+    std::fs::write(work.join("scratch.txt"), "local").unwrap();
+    std::fs::write(work.join("scripts/install-qaren-from-source.sh"), "edited").unwrap();
+    let before = head(&work);
+    let (report, _) = f.run(&work, UpdateOptions::default());
+    let error = report.error.as_ref().unwrap();
+    assert_eq!(error.kind, ErrorKind::DirtyCheckout);
+    assert_eq!(report.exit_code(), 2);
+    assert_eq!(
+        stage(&report, "preflight").summary,
+        "checkout has local changes (1 modified, 1 untracked)"
+    );
+    assert!(error.next.contains("commit or stash"));
+    assert_eq!(head(&work), before);
+    assert!(!f.installer_ran());
+}
+
+#[test]
+fn a_detached_head_is_refused() {
+    let f = Fixture::new("detached");
+    let work = checkout(&f, "2.6.0", NEW);
+    git(&work, &["checkout", "-q", "--detach"]);
+    let (report, _) = f.run(&work, UpdateOptions::default());
+    assert_eq!(report.error.as_ref().unwrap().kind, ErrorKind::DetachedHead);
+    assert!(stage(&report, "preflight")
+        .summary
+        .starts_with("HEAD is detached at "));
+    assert!(!f.installer_ran());
+}
+
+#[test]
+fn a_branch_without_an_upstream_is_refused() {
+    let f = Fixture::new("no-upstream");
+    let work = checkout(&f, "2.6.0", NEW);
+    git(&work, &["branch", "--unset-upstream"]);
+    let (report, _) = f.run(&work, UpdateOptions::default());
+    let error = report.error.as_ref().unwrap();
+    assert_eq!(error.kind, ErrorKind::NoUpstream);
+    assert!(
+        error.next.contains("--set-upstream-to=origin/develop"),
+        "{error:?}"
+    );
+    assert!(!f.installer_ran());
+}
+
+#[test]
+fn a_diverged_branch_is_refused_with_gits_reason() {
+    let f = Fixture::new("diverged");
+    let work = checkout(&f, "2.6.0", NEW);
+    push_upstream_commit(&f, "2.6.0", NEW, "theirs");
+    std::fs::write(work.join("b.txt"), "ours").unwrap();
+    git(&work, &["add", "-A"]);
+    git(&work, &["commit", "-qm", "ours"]);
+    let before = head(&work);
+    let (report, _) = f.run(&work, UpdateOptions::default());
+    let error = report.error.as_ref().unwrap();
+    assert_eq!(error.kind, ErrorKind::Diverged, "{error:?}");
+    assert!(
+        error.next.contains("git rebase origin/develop"),
+        "{error:?}"
+    );
+    assert!(
+        error
+            .tail
+            .iter()
+            .any(|l| l.to_lowercase().contains("fast-forward")),
+        "git's own message is passed on: {error:?}"
+    );
+    assert_eq!(head(&work), before);
+    assert!(!f.installer_ran());
+}
+
+#[test]
+fn the_version_is_read_after_the_pull() {
+    let f = Fixture::new("version-bump");
+    let work = checkout(&f, "1.0.13", OLD);
+    push_upstream_commit(&f, "2.0.0", NEW, "version bump");
+    let (report, _) = f.run(&work, UpdateOptions::default());
+    assert!(report
+        .after
+        .as_ref()
+        .unwrap()
+        .version
+        .starts_with("2.0.0-dev."));
+    assert!(
+        !f.home.join("runtime/2.0.0").exists(),
+        "a release folder was written"
+    );
+}
+
+#[test]
+fn json_carries_the_same_facts_as_one_document() {
+    let f = Fixture::new("json");
+    let work = checkout(&f, "2.6.0", NEW);
+    let (report, _) = f.run(
+        &work,
+        UpdateOptions {
+            json: true,
+            ..Default::default()
+        },
+    );
+    let text = present::json(&report);
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(value["schema"], "qaren/update/1");
+    assert_eq!(value["mode"], "source");
+    assert_eq!(value["outcome"], "installed");
+    assert_eq!(value["artifact"]["bytes"], 6529429);
+    assert_eq!(value["link"]["status"], "linked");
+    assert_eq!(value["stages"][0]["name"], "preflight");
+    assert_eq!(value["stages"][0]["status"], "passed");
+    assert!(value["elapsed_ms"].is_u64());
+    assert_eq!(text.matches("\"schema\"").count(), 1);
+}
+
+#[test]
+fn outside_a_checkout_it_compares_with_the_latest_release() {
+    let f = Fixture::new("outside");
+    let (report, progress) = f.run(&f.root, UpdateOptions::default());
+    assert_eq!(report.mode, UpdateMode::Release);
+    assert_eq!(report.outcome, UpdateOutcome::Guidance);
+    assert_eq!(report.exit_code(), 2);
+    let release = report.release.as_ref().unwrap();
+    assert!(release.update_available);
+    assert!(
+        progress.contains("✓ check       v2.6.0 available (published 2026-12-15)"),
+        "{progress}"
+    );
+    let summary = present::summary(&report);
+    assert!(
+        summary.starts_with("update available: qaren 2.5.1 → 2.6.0\n"),
+        "{summary}"
+    );
+    assert!(summary.contains("  · Add `Double tap`\n"), "{summary}");
+    assert!(
+        summary.contains("--branch v2.6.0 https://github.com/Lykhoyda/QaReN.git"),
+        "{summary}"
+    );
+    assert!(
+        !f.home.exists(),
+        "the release check wrote to the QaReN home"
+    );
+
+    let (checked, _) = f.run(
+        &f.root,
+        UpdateOptions {
+            check: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(checked.outcome, UpdateOutcome::UpdateAvailable);
+    assert_eq!(checked.exit_code(), 0);
+
+    let (latest, _) = f.run_with(
+        &f.root,
+        UpdateOptions {
+            check: true,
+            ..Default::default()
+        },
+        &Releases(Ok(release_json("v2.5.1"))),
+        false,
+    );
+    assert_eq!(latest.outcome, UpdateOutcome::UpToDate);
+    assert!(present::summary(&latest).starts_with("up to date: qaren 2.5.1 (latest release 2.5.1)"));
+}
+
+#[test]
+fn outside_a_checkout_offline_and_failed_reads_degrade_to_guidance() {
+    let f = Fixture::new("outside-offline");
+    let (offline, _) = f.run_with(
+        &f.root,
+        UpdateOptions::default(),
+        &Releases(Err("unused".into())),
+        true,
+    );
+    assert_eq!(stage(&offline, "check").status, StageStatus::Notice);
+    assert!(present::summary(&offline)
+        .starts_with("latest release unknown (QAREN_OFFLINE=1 is set); this is qaren 2.5.1"));
+    assert!(present::summary(&offline).contains("how to update"));
+    let (failed, _) = f.run_with(
+        &f.root,
+        UpdateOptions::default(),
+        &Releases(Err("GitHub could not be reached".into())),
+        false,
+    );
+    assert_eq!(
+        failed.release.as_ref().unwrap().unavailable.as_deref(),
+        Some("GitHub could not be reached")
+    );
+}
+
+#[test]
+fn outside_a_checkout_release_text_cannot_drive_the_terminal() {
+    let f = Fixture::new("outside-hostile");
+    let body = serde_json::json!({
+        "tag_name": "v9.0.0",
+        "html_url": "https://evil.example/",
+        "body": "- clear\u{1b}[2J screen\n",
+    })
+    .to_string();
+    let (report, _) = f.run_with(
+        &f.root,
+        UpdateOptions::default(),
+        &Releases(Ok(body)),
+        false,
+    );
+    let summary = present::summary(&report);
+    assert!(!summary.contains('\u{1b}'), "{summary:?}");
+    assert!(!summary.contains("evil.example"), "{summary}");
+}
+
+#[test]
+fn dirty_counts_read_porcelain_status() {
+    let counts = DirtyCounts::read("M  a\n M b\nMM c\n?? d\n");
+    assert_eq!(
+        counts,
+        DirtyCounts {
+            staged: 2,
+            modified: 2,
+            untracked: 1
+        }
+    );
+    assert_eq!(counts.describe(), "2 staged, 2 modified, 1 untracked");
+    assert!(DirtyCounts::read("").is_clean());
+}
+
+#[test]
+fn pull_errors_are_told_apart() {
+    let unreachable = pull_error(
+        "fatal: unable to access 'https://github.com/o/r/': Could not resolve host: github.com\n",
+        "develop",
+        "origin/develop",
+    );
+    assert_eq!(unreachable.kind, ErrorKind::RemoteUnreachable);
+    let other = pull_error("error: cannot lock ref\n", "develop", "origin/develop");
+    assert_eq!(other.kind, ErrorKind::GitFailed);
+    assert_eq!(other.tail, ["error: cannot lock ref"]);
+}

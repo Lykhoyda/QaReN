@@ -98,14 +98,23 @@ See the [Android runner provisioning contract](https://github.com/Lykhoyda/QaReN
 ## qaren update
 
 ```sh
-qaren update
+qaren update [--check] [--force] [--link] [--verbose] [--json]
 ```
 
-Run from the QaReN checkout root. Fast-forwards the checkout with `git pull --ff-only`
-from its tracked upstream, then rebuilds and reinstalls qaren through the source installer. It
-refuses outside a checkout, with local changes, or when the pull fails, leaving your working
-tree, branch and installed qaren unchanged.
-Prints one line saying whether the build is already current, updated or newly installed.
+Run from the QaReN checkout root. It refuses a checkout with local changes, a detached HEAD
+or no upstream, fast-forwards with `git pull --ff-only`, then rebuilds and reinstalls qaren
+through the source installer. It prints a timed line for each phase (preflight, pull, build,
+verify, install, link), the versions and commits before and after, the pulled commits, and
+the verified tarball's bytes, SHA-256 and archive entries. When the commit is already
+installed and complete, it skips the build; `--force` rebuilds. `--link` links
+`~/.local/bin/qaren` at the new build, `--verbose` streams the build output, and a failed
+build keeps a private, redacted log and prints its path. `--check` only reports what an
+update would pull, using `git ls-remote`. `--json` prints one `qaren/update/1` document.
+
+Outside a checkout it compares the binary with the latest GitHub release, lists its notes and
+says how to update, then exits 2 (0 with `--check`); `QAREN_OFFLINE=1` skips that read. See
+[Update](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#update)
+for the phases, the skip conditions and the JSON fields.
 
 ## qaren doctor
 

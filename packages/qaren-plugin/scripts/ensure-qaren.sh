@@ -11,7 +11,10 @@
 #                                                 and links qaren onto PATH; --link writes only $HOME/.local/bin/qaren,
 #                                                 replacing install links to another QAREN_HOME or release/dev line;
 #                                                 link details and PATH shadow warnings go to stderr;
-#                                                 stdout is exactly the binary path; rerun --install after interruption
+#                                                 stdout is exactly the binary path; rerun --install after interruption;
+#                                                 progress (download, verification, install) goes to stderr as qaren: lines;
+#                                                 with QAREN_INSTALL_REPORT naming an existing regular file you own, the
+#                                                 install also overwrites it with one JSON object (see write_report)
 set -euo pipefail
 
 MODE=""
@@ -211,6 +214,31 @@ print_bin() {
 
 refuse() { echo "ensure-qaren: $*" >&2; exit 1; }
 
+# Progress for a person reading --install; stdout stays the binary path alone.
+say() { echo "qaren: $*" >&2; }
+
+# Bytes as KiB below 1 MiB, otherwise MiB with one decimal, without a subprocess while the
+# install lock is held.
+mib() {
+  local tenths
+  [ "$1" -ge 1048576 ] || { echo "$(( ($1 + 1023) / 1024 )) KiB"; return; }
+  tenths=$(( ($1 * 10 + 524288) / 1048576 ))
+  echo "$((tenths / 10)).$((tenths % 10)) MiB"
+}
+
+# Facts the install report carries; write_report reads them after linking.
+REPORT_STATUS=""
+REPORT_VERSION=""
+REPORT_NAME=""
+REPORT_BYTES=""
+REPORT_SHA=""
+REPORT_ENTRIES=""
+REPORT_UNPACKED=""
+LINK_STATUS=none
+LINK_PATH=""
+LINK_TARGET=""
+LINK_NOTICE=""
+
 # Read-only children run with fd 9 closed, so a reader outliving a killed installer never keeps
 # the lock. Children that change staging or the runtime keep it until they finish: nobody heals
 # while a killed installer's last write is still landing.
@@ -274,13 +302,25 @@ install() {
   esac
   dest="$RUNTIME_ROOT/$version"
   INSTALLED_BIN="$dest/bin/qaren"
+  REPORT_VERSION="$version"
+  REPORT_NAME="$name"
+  REPORT_BYTES="$bytes"
+  REPORT_SHA="$sha"
+  REPORT_STATUS=already-installed
   # Leftover staging means a killed install to heal, even when the runtime itself is complete.
-  has_staging "$version" || ! installed_bin "$version" "$sha" || return 0
+  if ! has_staging "$version" && installed_bin "$version" "$sha" > /dev/null; then
+    say "v$version is already installed and verified at $dest"
+    return 0
+  fi
 
   take_lock "$version"
   [ -L "$dest" ] && refuse "$dest is a symbolic link; inspect it and remove it before installing"
   heal "$version"
-  installed_bin "$version" "$sha" && return 0
+  if installed_bin "$version" "$sha" > /dev/null; then
+    say "v$version is already installed and verified at $dest"
+    return 0
+  fi
+  say "installing v$version (darwin-arm64) into $dest"
 
   STAGING=""
   DEST="$dest"
@@ -292,9 +332,11 @@ install() {
 
   pause_at download
   if [ -n "$FROM_FILE" ]; then
+    say "reading $name ($(mib "$bytes")) from $FROM_FILE"
     cp "$FROM_FILE" "$tarball" || refuse "cannot read $FROM_FILE"
   else
     command -v curl >/dev/null 2>&1 || refuse "curl is required to download $name"
+    say "downloading $name ($(mib "$bytes")) from $RELEASES/v$version/"
     # The shell opens the file, so a download stalled after its installer died can never create
     # anything later; only curl drops the lock, because only a network read can stall unbounded.
     # Each attempt reopens and truncates the file, so a retry never appends to a partial transfer.
@@ -369,6 +411,9 @@ install() {
   frame=$((frame + 1024))
   [ "$got" = "$frame" ] || [ "$got" = $(((frame + 10239) / 10240 * 10240)) ] \
     || refuse "$name has an unsupported tar framing size; nothing installed"
+  REPORT_ENTRIES="$entries"
+  REPORT_UNPACKED="$logical"
+  say "verified bytes ($bytes), sha256 (${sha:0:12}…), archive ($entries entries, $(mib "$logical") unpacked)"
 
   pause_at extract
   mkdir "$STAGING/x"
@@ -389,7 +434,14 @@ install() {
   pause_at move2-before
   mv "$STAGING/x/$top" "$dest"
   pause_at move2-after
-  echo "$dest/bin/qaren"
+  REPORT_STATUS=installed
+  say "installed $dest/bin/qaren"
+}
+
+# A link notice goes to stderr and into the install report.
+notice() {
+  echo "qaren: $1" >&2
+  LINK_NOTICE="${LINK_NOTICE:+$LINK_NOTICE; }$1"
 }
 
 # Automatic linking preserves working links across release and source-build lines.
@@ -432,11 +484,14 @@ link_on_path() {
     dir="${dir:-$HOME/.local/bin}"
   fi
   target="$dir/qaren"
-  mkdir -p "$dir" 2>/dev/null || { echo "qaren: cannot create $dir; run qaren as $bin" >&2; return 0; }
+  LINK_PATH="$target"
+  mkdir -p "$dir" 2>/dev/null || { LINK_STATUS=failed; notice "cannot create $dir; run qaren as $bin"; return 0; }
   if [ -e "$target" ] || [ -L "$target" ]; then
     current=$(readlink "$target" 2>/dev/null || true)
     if [ ! -L "$target" ] || [[ "$current" != /*/runtime/*/bin/qaren ]]; then
-      echo "qaren: $target already exists and is not a qaren install link; run qaren as $bin or replace that file yourself" >&2
+      LINK_STATUS=kept
+      LINK_TARGET="$current"
+      notice "$target already exists and is not a qaren install link; run qaren as $bin or replace that file yourself"
       return 0
     fi
     linked="${current%/bin/qaren}"
@@ -447,12 +502,16 @@ link_on_path() {
       link_hint="rerun --install --link to link $HOME/.local/bin/qaren and put that directory first on PATH"
       [ "$target" != "$HOME/.local/bin/qaren" ] || link_hint="rerun --install with --link to replace it"
       if [[ "$current" != "$RUNTIME_ROOT"/* ]]; then
-        echo "qaren: $target links qaren $linked from another QAREN_HOME; run qaren as $bin, or $link_hint" >&2
+        LINK_STATUS=kept
+        LINK_TARGET="$current"
+        notice "$target links qaren $linked from another QAREN_HOME; run qaren as $bin, or $link_hint"
         return 0
       fi
       # A link whose runtime here is gone serves nobody, so only a working one keeps its line.
       if [ -e "$target" ] && [ "$(line_of "$linked")" != "$(line_of "$version")" ]; then
-        echo "qaren: $target runs qaren $linked, not this $(line_of "$version") build; run qaren as $bin, or $link_hint" >&2
+        LINK_STATUS=kept
+        LINK_TARGET="$current"
+        notice "$target runs qaren $linked, not this $(line_of "$version") build; run qaren as $bin, or $link_hint"
         return 0
       fi
     fi
@@ -461,26 +520,57 @@ link_on_path() {
   # rename(2) swaps the link itself, even when the old one points at a directory.
   if ! { ln -s "$bin" "$tmp" && perl -e "rename(\$ARGV[0], \$ARGV[1]) or exit 1" "$tmp" "$target"; }; then
     rm -f "$tmp"
-    echo "qaren: cannot link $target; run qaren as $bin" >&2
+    LINK_STATUS=failed
+    notice "cannot link $target; run qaren as $bin"
     return 0
   fi
+  LINK_STATUS=linked
+  LINK_TARGET="$bin"
   echo "qaren: linked $target -> $bin" >&2
   if [ "$LINK" = 1 ]; then
     shadow=$(command -v qaren || true)
   fi
   if [ -n "$shadow" ] && ! [ "$shadow" -ef "$target" ]; then
-    echo "qaren: $shadow may shadow $target on PATH; run this build as $bin, or put $dir first on PATH" >&2
+    notice "$shadow may shadow $target on PATH; run this build as $bin, or put $dir first on PATH"
   fi
   if [ "$on_path" = false ]; then
     if [ "$LINK" = 1 ]; then
-      echo "qaren: $dir is not on PATH; add it: export PATH=\"\$HOME/.local/bin:\$PATH\"" >&2
+      notice "$dir is not on PATH; add it: export PATH=\"\$HOME/.local/bin:\$PATH\""
     else
-      echo "qaren: no writable directory is on PATH; add ~/.local/bin to PATH: export PATH=\"\$HOME/.local/bin:\$PATH\"" >&2
+      notice "no writable directory is on PATH; add ~/.local/bin to PATH: export PATH=\"\$HOME/.local/bin:\$PATH\""
     fi
   fi
 }
 
+# QAREN_INSTALL_REPORT lets a caller such as qaren update read the verified figures without parsing
+# prose. The caller creates the file; a path that is missing, a link or someone else's is left alone.
+# Fields: status (installed | already-installed), version, name, bytes, sha256, entries and
+# unpacked_bytes (null when nothing was unpacked), binary, link_status (linked | kept | failed |
+# none), link_path, link_target, link_notice.
+write_report() {
+  local report="${QAREN_INSTALL_REPORT:-}"
+  [ -n "$report" ] || return 0
+  if [ -L "$report" ] || [ ! -f "$report" ] || [ ! -O "$report" ]; then
+    echo "qaren: QAREN_INSTALL_REPORT is not a regular file you own; no install report written" >&2
+    return 0
+  fi
+  nolock perl -MJSON::PP -e '
+    my %r;
+    @r{qw(status version name bytes sha256 entries unpacked_bytes binary link_status link_path link_target link_notice)} = @ARGV;
+    for my $k (qw(bytes entries unpacked_bytes)) { $r{$k} = $r{$k} =~ /^[0-9]+$/ ? 0 + $r{$k} : undef }
+    for my $k (qw(link_path link_target link_notice)) { $r{$k} = undef if $r{$k} eq "" }
+    print JSON::PP->new->canonical->encode(\%r), "\n";
+  ' "$REPORT_STATUS" "$REPORT_VERSION" "$REPORT_NAME" "$REPORT_BYTES" "$REPORT_SHA" "$REPORT_ENTRIES" \
+    "$REPORT_UNPACKED" "$INSTALLED_BIN" "$LINK_STATUS" "$LINK_PATH" "$LINK_TARGET" "$LINK_NOTICE" > "$report" \
+    || echo "qaren: could not write the install report" >&2
+}
+
 case "$MODE" in
   --print-bin) print_bin || true ;;
-  --install) install; link_on_path "$INSTALLED_BIN" ;;
+  --install)
+    install
+    link_on_path "$INSTALLED_BIN"
+    write_report
+    echo "$INSTALLED_BIN"
+    ;;
 esac
