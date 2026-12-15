@@ -915,7 +915,7 @@ fn capture_stream(stream: &mut UnixStream, output: &mut Vec<u8>) -> std::io::Res
     Ok(())
 }
 
-fn run_captured(
+pub(crate) fn run_captured(
     spec: &CmdSpec,
     started: &Instant,
     input: Option<&[u8]>,

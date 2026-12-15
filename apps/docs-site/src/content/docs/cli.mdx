@@ -107,12 +107,16 @@ through the source installer. It prints a timed line for each phase (preflight, 
 verify, install, link), the versions and commits before and after, the pulled commits, and
 the verified tarball's bytes, SHA-256 and archive entries. When the commit is already
 installed and complete, it skips the build; `--force` rebuilds. `--link` links
-`~/.local/bin/qaren` at the new build, `--verbose` streams the build output, and a failed
-build keeps a private, redacted log and prints its path. `--check` only reports what an
-update would pull, using `git ls-remote`. `--json` prints one `qaren/update/1` document.
+`~/.local/bin/qaren` at this build, without rebuilding when it is already installed;
+`--verbose` streams the build output, and a failed build keeps a private, redacted log and
+prints its path. `--check` only reports: whether the upstream has commits to pull, whether
+the branch is ahead of it or has diverged, using `git ls-remote` without fetching. `--json`
+prints one `qaren/update/1` document.
 
 Outside a checkout it compares the binary with the latest GitHub release, lists its notes and
-says how to update, then exits 2 (0 with `--check`); `QAREN_OFFLINE=1` skips that read. See
+the commands that update the plugin in Claude Code, Codex and Cursor, then exits 2 (0 with
+`--check`, outcome `unknown` when the release could not be read); `QAREN_OFFLINE=1` skips
+that read. See
 [Update](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#update)
 for the phases, the skip conditions and the JSON fields.
 

@@ -485,6 +485,44 @@ impl Lines {
     }
 }
 
+/// A command log written in this process with the drain helper's policy: each line redacted, a
+/// line longer than 64 KiB dropped, and the command's whole output withheld from the first mention
+/// of private key material. For a caller that also reads the same output itself.
+pub(crate) struct CommandLog {
+    sink: Sink,
+    lines: Lines,
+}
+
+impl CommandLog {
+    pub(crate) fn new(file: std::fs::File) -> io::Result<Self> {
+        Ok(CommandLog {
+            sink: Sink {
+                start: file.metadata()?.len(),
+                file,
+                withheld: false,
+                bundles: None,
+                lines: None,
+                recording_started: None,
+            },
+            lines: Lines::default(),
+        })
+    }
+
+    pub(crate) fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.lines.write(bytes, &mut self.sink)
+    }
+
+    pub(crate) fn finish(&mut self) -> io::Result<()> {
+        self.lines.end(&mut self.sink)?;
+        self.sink.file.flush()
+    }
+
+    /// The output named private key material, so nothing of it may be shown either.
+    pub(crate) fn withheld(&self) -> bool {
+        self.sink.withheld
+    }
+}
+
 fn read_framed(control: &mut UnixStream) -> io::Result<Vec<u8>> {
     let mut length = [0; 4];
     control.read_exact(&mut length)?;

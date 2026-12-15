@@ -58,7 +58,7 @@ chmod +x "$tmp/stubs/uname" "$tmp/stubs/sleep"
 export PATH="$tmp/stubs:$tmp/home/bin:$tmp/tools"
 mkdir -p "$tmp/home/bin"
 
-# make_tarball <out> <kind>: good | dotdot | absolute | symlink | stray | bomb | manyfiles | large | flood | rodir | zerodir
+# make_tarball <out> <kind>: good | noversion | dotdot | absolute | symlink | stray | bomb | manyfiles | large | flood | rodir | zerodir
 make_tarball() {
   python3 - "$1" "$2" "$TOP" "$tmp" <<'PY'
 import io, sys, tarfile
@@ -78,6 +78,9 @@ with tarfile.open(out, "w:gz", format=tarfile.USTAR_FORMAT, compresslevel=1) as 
     else:
         add(tar, f"{top}/bin/qaren", b"#!/bin/sh\necho qaren\n", 0o755)
     add(tar, f"{top}/runtime/qa/walk.js", b"// walk\n" * 4096)
+    # A qaren build names its version in VERSION, as scripts/build-qaren-tarball.ts writes it.
+    if kind != "noversion":
+        add(tar, f"{top}/VERSION", (top[len("qaren-"):-len("-darwin-arm64")] + "\n").encode())
     if kind == "dotdot":
         add(tar, f"{top}/../escaped", b"x")
     elif kind == "absolute":
@@ -208,6 +211,25 @@ mkdir "$DEST/bin/qaren"
 out=$(run_install "$tmp/good.tgz"); rc=$?
 check "directory binary is replaced" 0 "$rc"
 check "replacement binary runs" qaren "$("$DEST/bin/qaren")"
+
+# A runtime that lost a file the build ships is reinstalled, though its binary and digest still match.
+for lost in VERSION runtime/qa/walk.js; do
+  rm "$DEST/$lost"
+  out=$(run_install "$tmp/good.tgz"); rc=$?
+  check "lost $lost: reinstalled" "0 $REAL_DEST/bin/qaren" "$rc $out"
+  check "lost $lost: installs again" yes "$(grep -q "qaren: installing v$VERSION" "$tmp/stderr" && echo yes || echo no)"
+  check "lost $lost: restored" yes "$([ -f "$DEST/$lost" ] && echo yes || echo no)"
+  check "lost $lost: no staging left behind" 0 "$(leftovers)"
+done
+
+reset_home
+make_tarball "$tmp/noversion.tgz" noversion
+write_manifest "$tmp/noversion.tgz"
+run_install "$tmp/noversion.tgz" >/dev/null; rc=$?
+check "tarball without VERSION is refused" 1 "$rc"
+check "no VERSION: named" yes "$(grep -q 'carries no VERSION naming' "$tmp/stderr" && echo yes || echo no)"
+check "no VERSION: nothing installed" no "$([ -e "$DEST" ] && echo yes || echo no)"
+check "no VERSION: no staging left behind" 0 "$(leftovers)"
 
 reset_home
 make_tarball "$tmp/binary-directory.tgz" binary-directory

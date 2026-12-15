@@ -112,14 +112,19 @@ fn deliver(verb: &str, text: &str, code: ExitCode) -> ExitCode {
 
 fn run_update(options: update::domain::UpdateOptions) -> ExitCode {
     use update::present;
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let home = match qaren_home() {
         Ok(home) => home,
         Err(e) => {
+            if options.json {
+                let named = std::env::var_os("QAREN_HOME").map(PathBuf::from).unwrap_or_default();
+                let report = update::home_refusal(&cwd, named, &e);
+                return deliver("update", &present::json(&report), ExitCode::from(report.exit_code()));
+            }
             eprintln!("qaren update: {e}");
             return ExitCode::from(2);
         }
     };
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let env = update::Environment {
         release: &update::release::GithubReleases,
         current_version: qaren::VERSION,

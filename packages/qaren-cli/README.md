@@ -428,16 +428,21 @@ In a QaReN source checkout (a directory holding `scripts/install-qaren-from-sour
 
 | Phase | What it does |
 | --- | --- |
-| preflight | Reads the checkout's version, commit, branch and upstream. Refuses, changing nothing, when the working tree has local changes (with staged, modified and untracked counts), HEAD is detached or the branch tracks no upstream. |
+| preflight | Reads the checkout's version, commit, branch and upstream with read-only git (no index refresh, no on-demand object fetch). Refuses, changing nothing, when the working tree has local changes (with staged, modified and untracked counts), HEAD is detached or unreadable, or the branch tracks no upstream. |
 | pull | `git pull --ff-only`, stopped after 120 s with credential prompts off. Shows the commits before and after, the new version and up to five pulled subjects. A diverged branch, an unreachable remote or another git failure refuses with git's last lines and a next step. |
-| build | Runs `scripts/install-qaren-from-source.sh`. Skipped when HEAD did not move and that commit's runtime is complete: an owned executable `bin/qaren`, a 64-character `.tarball-sha256`, a matching `VERSION`, `runtime/qa/walk.js` and no leftover `.staging-<version>.*` directory. `--force` rebuilds anyway. |
-| verify | The tarball's name, bytes, SHA-256 and archive entries, read from the installer's install report. |
+| build | Runs `scripts/install-qaren-from-source.sh` in its own process group. Skipped when HEAD did not move and that commit's runtime is complete: a runtime root and version directory owned by you and not links, an owned executable `bin/qaren` in a real `bin` directory, a `.tarball-sha256` of exactly 64 hex characters, a matching `VERSION`, a regular `runtime/qa/walk.js` and no leftover `.staging-<version>.*` directory. `--force` rebuilds anyway. |
+| verify | The tarball's name, bytes, SHA-256 and archive entries, read from the installer's install report. After the installer exits 0, `qaren update` checks the build record and the same completeness rules before it reports any phase as passed; an incomplete runtime fails with `install-incomplete` and keeps the log. When the build is skipped, this phase checks the installed runtime instead. |
 | install | The installed binary path. |
-| link | Whether the first `qaren` on PATH runs this build. `--link` passes `--link` to the installer, so `$HOME/.local/bin/qaren` points at this build; without it a release link is kept, as in [Plugin runtime installation](#plugin-runtime-installation). |
+| link | Whether the first `qaren` on PATH runs this build. `--link` passes `--link` to the installer, so `$HOME/.local/bin/qaren` points at this build; without it a release link is kept, as in [Plugin runtime installation](#plugin-runtime-installation). When the commit is already installed, `--link` links it without rebuilding, through the checkout's own `ensure-qaren.sh --install --link` on that build. A regular file at `$HOME/.local/bin/qaren` is never replaced. |
 
-The build's output goes to a log under `$QAREN_HOME/logs/update-<time>-<pid>.log` (mode 0600,
-redacted). It is deleted after a successful build and kept, with its last lines and path
-printed, when the build fails. `--verbose` also streams it on stderr and keeps it.
+The build's output goes to a log under `$QAREN_HOME/logs/update-<time>-<pid>.log` (mode 0600;
+`logs` is created 0700 and an existing one keeps its mode) under the project's subprocess log
+policy: each line is redacted, a line over 64 KiB is dropped, and the whole output is withheld
+once private key material appears, on the terminal too. It is deleted after a successful build
+and kept, with its last lines and path printed, when the build or the runtime check fails;
+a log that could not be written is reported as unavailable. `--verbose` also streams it on
+stderr and keeps it. A helper the installer leaves holding its output gets 2 s after the
+installer exits before its process group is stopped.
 
 stdout carries the result: `updated qaren <old> → <new>`, `rebuilt`, `installed` or
 `already current`, the build's short SHA-256, the elapsed time and the binary path.
@@ -447,17 +452,23 @@ document on stdout with `mode`, `outcome`, `before`, `after`, `upstream`, `chang
 and `elapsed_ms`.
 
 `--check` changes nothing. In a checkout it compares HEAD with the upstream branch through
-`git ls-remote`, without fetching, and says whether the commit's runtime is installed.
+`git ls-remote`, without fetching, and says whether the commit's runtime is installed. A tip
+already fetched is compared both ways: `up-to-date`, `update-available` with the commits it
+would pull, `ahead` when the branch has commits its upstream lacks, or a `diverged` refusal. A
+tip not fetched here is reported as `update-available`; `qaren update` fetches it and pulls
+only if it fast-forwards.
 
 Outside a checkout, `qaren update` compares its own version with the latest published
-release, read once from GitHub's releases API (or, when that API's rate limit is used up,
-from the release page's redirect) over HTTPS with a 5 s limit per request. It prints up to
-five release notes and how to update a plugin install, a Claude Plugin Directory install and a
-source checkout. It installs nothing there and exits 2; with `--check` it exits 0.
-`QAREN_OFFLINE=1` skips the network read.
+release, read from GitHub's releases API (or, when that API's rate limit is used up, from the
+release page's redirect) over HTTPS within 5 s in total. It prints up to five release notes and
+the commands that update the plugin in Claude Code, Codex and Cursor, a Claude Plugin Directory
+install and a source checkout. It installs nothing there and exits 2; with `--check` it exits 0,
+with outcome `unknown` when the latest release could not be read. `QAREN_OFFLINE=1` skips the
+network read. With `--json`, a QaReN home that cannot be used is answered with one document
+whose error kind is `home-unavailable`.
 
 Exit codes: 0 for a finished update or check, 1 when the build or install failed after work
-began, 2 for a refusal or usage error.
+began (`build-failed`, `no-build-record`, `install-incomplete`), 2 for a refusal or usage error.
 
 ### Plugin runtime installation
 

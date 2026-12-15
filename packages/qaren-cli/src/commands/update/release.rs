@@ -1,15 +1,16 @@
 //! The latest published QaReN release, read once from GitHub and compared with this binary.
 
-use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::domain::{shown, ReleaseCheck, MAX_LINE, MAX_NOTES};
 use super::process::{run_bounded, RunError};
 
 pub const LATEST_URL: &str = "https://api.github.com/repos/Lykhoyda/QaReN/releases/latest";
 pub const RELEASES_PAGE: &str = "https://github.com/Lykhoyda/QaReN/releases/";
-// curl's own --max-time is 5 s; this catches a curl that ignores it.
-const CURL_DEADLINE: Duration = Duration::from_secs(8);
+/// The whole release read, the API request and its fallback together.
+pub const RELEASE_READ_BUDGET: Duration = Duration::from_secs(5);
+// Below this a second request could not finish; the read ends as unknown instead.
+const LEAST_REQUEST: Duration = Duration::from_millis(500);
 
 /// Where the latest release document comes from; tests answer without a network.
 pub trait ReleasePort {
@@ -22,29 +23,36 @@ pub struct GithubReleases;
 // The release page's redirect names the latest tag without the API's per-address rate limit.
 const LATEST_PAGE: &str = "https://github.com/Lykhoyda/QaReN/releases/latest";
 
-fn curl(extra: &[&str], url: &str) -> Result<super::process::Finished, String> {
-    let mut curl = Command::new("curl");
-    curl.args([
+/// One curl request that ends by `end`: curl's own --max-time is the time left, and the process
+/// group is killed at that time rounded up to a whole second if curl ignores it.
+fn curl(extra: &[&str], url: &str, end: Instant) -> Result<super::process::Finished, String> {
+    let left = end.saturating_duration_since(Instant::now());
+    if left < LEAST_REQUEST {
+        return Err("the 5 s release check ran out of time".to_string());
+    }
+    let max_time = format!("{:.1}", left.as_secs_f64());
+    let connect = format!("{:.1}", left.as_secs_f64().min(3.0));
+    let mut args = vec![
         "--proto",
         "=https",
         "--proto-redir",
         "=https",
         "--tlsv1.2",
         "--connect-timeout",
-        "3",
+        &connect,
         "--max-time",
-        "5",
+        &max_time,
         "-sS",
         "-H",
         "User-Agent: qaren-update",
-    ])
-    .args(extra)
-    .arg(url);
-    match run_bounded(curl, CURL_DEADLINE) {
+    ];
+    args.extend_from_slice(extra);
+    args.push(url);
+    match run_bounded("curl", &args, None, &[], left) {
         Ok(done) if done.success => Ok(done),
         Ok(done) => Err(match done.code {
             Some(6) | Some(7) => "GitHub could not be reached".to_string(),
-            Some(28) => "GitHub did not answer within 5 s".to_string(),
+            Some(28) => "GitHub did not answer within the 5 s release check".to_string(),
             Some(code) => format!("curl exited with code {code}"),
             None => "curl was stopped by a signal".to_string(),
         }),
@@ -55,10 +63,11 @@ fn curl(extra: &[&str], url: &str) -> Result<super::process::Finished, String> {
 
 impl GithubReleases {
     /// The tag the release page redirects to, as a release document without notes.
-    fn from_page(api_reason: &str) -> Result<String, String> {
+    fn from_page(api_reason: &str, end: Instant) -> Result<String, String> {
         let done = curl(
             &["-o", "/dev/null", "-w", "%{http_code} %{redirect_url}"],
             LATEST_PAGE,
+            end,
         )
         .map_err(|e| format!("{api_reason}; {e}"))?;
         let (status, location) = done.stdout.trim().split_once(' ').unwrap_or(("", ""));
@@ -73,6 +82,7 @@ impl GithubReleases {
 
 impl ReleasePort for GithubReleases {
     fn latest(&self) -> Result<String, String> {
+        let end = Instant::now() + RELEASE_READ_BUDGET;
         let done = curl(
             &[
                 "-L",
@@ -82,13 +92,16 @@ impl ReleasePort for GithubReleases {
                 "\n%{http_code}",
             ],
             LATEST_URL,
+            end,
         )?;
         let (body, status) = done.stdout.rsplit_once('\n').unwrap_or(("", ""));
         match status.trim() {
             "200" => Ok(body.to_string()),
-            "403" | "429" => Self::from_page("GitHub's API rate limit for this network is used up"),
+            "403" | "429" => {
+                Self::from_page("GitHub's API rate limit for this network is used up", end)
+            }
             "404" => Err("no published release was found".to_string()),
-            other => Self::from_page(&format!("GitHub's API answered {other}")),
+            other => Self::from_page(&format!("GitHub's API answered {other}"), end),
         }
     }
 }
@@ -119,20 +132,24 @@ impl Version {
         if parts.next().is_some() {
             return None;
         }
-        let pre = match pre {
-            None => None,
-            // A source build is its release plus commits; it is not older than that release.
-            Some(pre) if pre.starts_with("dev.") => None,
-            Some(pre)
-                if !pre.is_empty()
-                    && pre
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') =>
-            {
-                Some(pre.to_string())
+        // The whole prerelease is checked before any reading of it.
+        if let Some(pre) = pre {
+            let valid = !pre.is_empty()
+                && pre
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
+            if !valid {
+                return None;
             }
-            Some(_) => return None,
-        };
+        }
+        // A source build, <release>-dev.<commit>, is its release plus commits: not older than it.
+        let source_build = pre
+            .and_then(|pre| pre.strip_prefix("dev."))
+            .is_some_and(|commit| {
+                (7..=40).contains(&commit.len())
+                    && commit.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            });
+        let pre = pre.filter(|_| !source_build).map(str::to_string);
         Some(Version { core: numbers, pre })
     }
 
@@ -281,6 +298,23 @@ mod tests {
     }
 
     #[test]
+    fn a_tag_is_validated_whole_before_a_source_build_suffix_is_read() {
+        assert_eq!(Version::parse("v2.6.0-dev.x;rm -rf ~"), None);
+        assert_eq!(Version::parse("v2.6.0-dev.\u{1b}[2J"), None);
+        let port = release("v2.6.0-dev.`id`", "", "");
+        let result = check("2.5.1", false, &port);
+        assert_eq!(result.latest, None);
+        assert_eq!(
+            result.unavailable.as_deref(),
+            Some("GitHub's latest release has no version tag")
+        );
+        // Only a commit suffix makes a source build; any other dev. suffix is an ordinary prerelease.
+        let release_build = Version::parse("2.6.0").unwrap();
+        assert!(!release_build.is_newer_than(&Version::parse("2.6.0-dev.6b1dbb17467d").unwrap()));
+        assert!(release_build.is_newer_than(&Version::parse("2.6.0-dev.nightly").unwrap()));
+    }
+
+    #[test]
     fn offline_never_asks() {
         struct Tripwire;
         impl ReleasePort for Tripwire {
@@ -321,6 +355,14 @@ mod tests {
             result.unavailable.as_deref(),
             Some("GitHub's latest release has no version tag")
         );
+    }
+
+    #[test]
+    fn a_spent_budget_skips_the_request() {
+        let began = Instant::now();
+        let error = curl(&[], LATEST_URL, Instant::now() + Duration::from_millis(100)).unwrap_err();
+        assert_eq!(error, "the 5 s release check ran out of time");
+        assert!(began.elapsed() < Duration::from_millis(100));
     }
 
     #[test]

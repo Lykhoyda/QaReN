@@ -170,6 +170,14 @@ pub fn summary(report: &UpdateReport) -> String {
                 _ => format!("update available: {upstream} has new commits; run qaren update\n"),
             }
         }
+        (UpdateMode::Source, UpdateOutcome::Ahead) => format!(
+            "nothing to pull: {} has {} commit{} that {} lacks; qaren {} is built from this checkout\n",
+            before.and_then(|b| b.branch.as_deref()).unwrap_or("this branch"),
+            report.ahead.unwrap_or(0),
+            if report.ahead == Some(1) { "" } else { "s" },
+            report.upstream.as_deref().unwrap_or("its upstream"),
+            before.map(|b| b.version.as_str()).unwrap_or("")
+        ),
         (UpdateMode::Source, _) => format!(
             "up to date: qaren {} matches {}\n",
             before.map(|b| b.version.as_str()).unwrap_or(""),
@@ -220,13 +228,17 @@ fn release_block(release: &ReleaseCheck) -> String {
     }
     if release.update_available || release.latest.is_none() {
         out.push_str("\nhow to update (the plugin's runner manifest verifies the download):\n");
-        out.push_str("  plugin in Claude Code, Codex or Cursor\n");
-        out.push_str(
-            "    update the qaren plugin in your host, then run bash <plugin>/scripts/ensure-qaren.sh --install\n",
-        );
+        out.push_str("  Claude Code plugin\n");
+        out.push_str("    claude plugin marketplace update qaren\n    claude plugin update qaren@qaren, then restart Claude Code\n");
+        out.push_str("  Codex plugin\n");
+        out.push_str("    codex plugin marketplace upgrade qaren\n    codex plugin add qaren@qaren\n");
+        out.push_str("  Cursor plugin\n");
+        out.push_str("    cursor-agent plugin marketplace update https://github.com/Lykhoyda/QaReN\n    reinstall qaren from /plugin > Marketplace\n");
+        out.push_str("  then, in any host, install the runtime the updated plugin names\n");
+        out.push_str("    bash <plugin>/scripts/ensure-qaren.sh --install\n");
         out.push_str("  Claude Plugin Directory bundle or no plugin\n");
         out.push_str(&format!(
-            "    git clone --depth 1 --branch {tag} https://github.com/Lykhoyda/QaReN.git <dir>\n    bash <dir>/packages/qaren-plugin/scripts/ensure-qaren.sh --install\n"
+            "    update the bundle in Claude Code, then install the CLI from the tag matching its version\n    git clone --depth 1 --branch {tag} https://github.com/Lykhoyda/QaReN.git <dir>\n    bash <dir>/packages/qaren-plugin/scripts/ensure-qaren.sh --install\n"
         ));
         out.push_str("  QaReN source checkout\n    run qaren update from the checkout root\n");
     }

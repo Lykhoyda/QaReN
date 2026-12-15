@@ -113,6 +113,18 @@ installed_bin() {
     && (exec 9>&-; perl -e 'open(my $f, "<", $ARGV[0]) or exit 1; read($f, my $record, 66); exit($record eq $ARGV[1] || $record eq "$ARGV[1]\n" ? 0 : 1)' "$dest/$RECORD" "$sha") && echo "$dest/bin/qaren"
 }
 
+# runtime_complete <dir> <version>: the tree holds what a qaren build ships besides its binary, a
+# VERSION naming this version and the screen child's entry, none of them links. Reuse needs it too,
+# so a runtime with a lost file is reinstalled even when its digest still matches.
+runtime_complete() {
+  local dir="$1" version="$2" named
+  [ ! -L "$dir/VERSION" ] && [ -f "$dir/VERSION" ] || return 1
+  named=$(exec 9>&-; head -c 256 "$dir/VERSION")
+  [ "$named" = "$version" ] || return 1
+  [ ! -L "$dir/runtime" ] && [ ! -L "$dir/runtime/qa" ] && [ ! -L "$dir/runtime/qa/walk.js" ] \
+    && [ -f "$dir/runtime/qa/walk.js" ]
+}
+
 # Staging names are .staging-<version>.<six mktemp characters>; matching exactly six keeps
 # 2.0.0-alpha from claiming .staging-2.0.0-alpha.1.XXXXXX.
 has_staging() {
@@ -308,7 +320,8 @@ install() {
   REPORT_SHA="$sha"
   REPORT_STATUS=already-installed
   # Leftover staging means a killed install to heal, even when the runtime itself is complete.
-  if ! has_staging "$version" && installed_bin "$version" "$sha" > /dev/null; then
+  if ! has_staging "$version" && installed_bin "$version" "$sha" > /dev/null \
+    && runtime_complete "$dest" "$version"; then
     say "v$version is already installed and verified at $dest"
     return 0
   fi
@@ -316,7 +329,7 @@ install() {
   take_lock "$version"
   [ -L "$dest" ] && refuse "$dest is a symbolic link; inspect it and remove it before installing"
   heal "$version"
-  if installed_bin "$version" "$sha" > /dev/null; then
+  if installed_bin "$version" "$sha" > /dev/null && runtime_complete "$dest" "$version"; then
     say "v$version is already installed and verified at $dest"
     return 0
   fi
@@ -425,6 +438,8 @@ install() {
     || refuse "$name carries a link or special file; the runtime ships only files and directories"
   [ "$(exec 9>&-; ls -A "$STAGING/x")" = "$top" ] || refuse "$name does not unpack to exactly $top/"
   [ -f "$STAGING/x/$top/bin/qaren" ] && [ -x "$STAGING/x/$top/bin/qaren" ] || refuse "$name carries no executable bin/qaren"
+  runtime_complete "$STAGING/x/$top" "$version" \
+    || refuse "$name carries no VERSION naming v$version or no runtime/qa/walk.js; nothing installed"
   printf '%s\n' "$sha" > "$STAGING/x/$top/$RECORD"
 
   pause_at move1

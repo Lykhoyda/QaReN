@@ -48,6 +48,10 @@ pub enum UpdateOutcome {
     UpdateAvailable,
     /// `--check`: nothing newer upstream or released.
     UpToDate,
+    /// `--check`: the branch has commits its upstream lacks and nothing to pull.
+    Ahead,
+    /// `--check` outside a checkout: the latest release could not be read, so nothing was compared.
+    Unknown,
     /// Outside a checkout without `--check`: facts and how to update, nothing changed.
     Guidance,
     Refused,
@@ -167,14 +171,16 @@ pub enum ErrorKind {
     NoVersion,
     BuildFailed,
     NoBuildRecord,
+    InstallIncomplete,
     HomeUnavailable,
 }
 
 impl ErrorKind {
-    /// 2 refuses before anything changed; 1 failed after work began.
+    /// 1: the build or install failed. 2: refused before building, so nothing was installed,
+    /// though a refusal found after `git pull` (no version, an unreadable HEAD) follows the pull.
     pub fn exit_code(self) -> u8 {
         match self {
-            ErrorKind::BuildFailed | ErrorKind::NoBuildRecord => 1,
+            ErrorKind::BuildFailed | ErrorKind::NoBuildRecord | ErrorKind::InstallIncomplete => 1,
             _ => 2,
         }
     }
@@ -217,6 +223,9 @@ pub struct UpdateReport {
     pub upstream: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changes: Option<ChangeSummary>,
+    /// `--check`: commits on the branch that its upstream lacks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ahead: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub artifact: Option<ArtifactVerification>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -240,6 +249,7 @@ impl UpdateReport {
             after: None,
             upstream: None,
             changes: None,
+            ahead: None,
             artifact: None,
             link: None,
             release: None,
@@ -288,6 +298,10 @@ mod tests {
         assert_eq!(report.exit_code(), 0);
         report.outcome = UpdateOutcome::Guidance;
         assert_eq!(report.exit_code(), 2);
+        report.outcome = UpdateOutcome::Unknown;
+        assert_eq!(report.exit_code(), 0);
+        report.error = Some(UpdateError::new(ErrorKind::InstallIncomplete, "x", "y"));
+        assert_eq!(report.exit_code(), 1);
         report.error = Some(UpdateError::new(ErrorKind::BuildFailed, "x", "y"));
         assert_eq!(report.exit_code(), 1);
         report.error = Some(UpdateError::new(ErrorKind::DirtyCheckout, "x", "y"));

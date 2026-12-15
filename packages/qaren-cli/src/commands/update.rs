@@ -8,24 +8,33 @@ pub mod release;
 pub mod runtime;
 
 use std::ffi::OsString;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use domain::{
     shown, ChangeSummary, ErrorKind, LinkStatus, LinkSummary, Snapshot, StageRecord, StageStatus,
     UpdateError, UpdateMode, UpdateOptions, UpdateOutcome, UpdateReport, MAX_LINE, MAX_SUBJECTS,
 };
-use process::{git, git_value, RunError, LOCAL_GIT_DEADLINE, PULL_DEADLINE, REMOTE_READ_DEADLINE};
+use process::{
+    git, git_value, git_write, run_bounded, RunError, LOCAL_GIT_DEADLINE, PULL_DEADLINE,
+    REMOTE_READ_DEADLINE,
+};
 use release::ReleasePort;
 
 pub(crate) const INSTALLER: &str = "scripts/install-qaren-from-source.sh";
 pub(crate) const PLUGIN_MANIFEST: &str = "packages/qaren-plugin/.claude-plugin/plugin.json";
+const PLUGIN_INSTALLER: &str = "packages/qaren-plugin/scripts/ensure-qaren.sh";
 // The installer names a source build with the same command: <release>-dev.<commit>.
 pub(crate) const DEV_COMMIT: [&str; 3] = ["rev-parse", "--short=12", "HEAD"];
 // Build output lines kept for a failure's tail.
 const TAIL_LINES: usize = 5;
+// A longer build output line is cut for display; the log applies its own 64 KiB rule.
+const MAX_SHOWN_LINE: usize = 4096;
+// After the installer exits, a helper still holding its stderr gets this long before its group is killed.
+const DRAIN_AFTER_EXIT: Duration = Duration::from_secs(2);
+const LINK_DEADLINE: Duration = Duration::from_secs(60);
 
 pub(crate) fn dev_version(release: &str, commit: &str) -> String {
     format!("{release}-dev.{commit}")
@@ -37,10 +46,30 @@ pub struct Environment<'a> {
     /// This binary's version, compared with the latest release outside a checkout.
     pub current_version: &'a str,
     pub current_binary: Option<PathBuf>,
-    /// QAREN_OFFLINE=1: no network read at all.
+    /// QAREN_OFFLINE=1: the latest release is not read.
     pub offline: bool,
     pub path_env: Option<OsString>,
     pub home_dir: Option<PathBuf>,
+}
+
+fn mode_of(cwd: &Path) -> UpdateMode {
+    if cwd.join(INSTALLER).is_file() {
+        UpdateMode::Source
+    } else {
+        UpdateMode::Release
+    }
+}
+
+/// The report for a QaReN home that cannot be used, so `--json` still answers with one document.
+pub fn home_refusal(cwd: &Path, home: PathBuf, detail: &str) -> UpdateReport {
+    let mut report = UpdateReport::new(mode_of(cwd), home);
+    report.outcome = UpdateOutcome::Refused;
+    report.error = Some(UpdateError::new(
+        ErrorKind::HomeUnavailable,
+        shown(detail, 300),
+        "set QAREN_HOME to an absolute path, or unset it to use ~/.qaren, then rerun qaren update",
+    ));
+    report
 }
 
 /// Runs one update, writing phase lines to `out` as they finish; the caller prints the result.
@@ -52,12 +81,7 @@ pub fn update(
     out: &mut dyn Write,
 ) -> UpdateReport {
     let began = Instant::now();
-    let source = cwd.join(INSTALLER).is_file();
-    let mode = if source {
-        UpdateMode::Source
-    } else {
-        UpdateMode::Release
-    };
+    let mode = mode_of(cwd);
     let mut run = Run {
         report: UpdateReport::new(mode, home.to_path_buf()),
         out,
@@ -66,11 +90,12 @@ pub fn update(
         home,
         env,
     };
-    let result = if source {
-        run.source()
-    } else {
-        run.release();
-        Ok(())
+    let result = match mode {
+        UpdateMode::Source => run.source(),
+        UpdateMode::Release => {
+            run.release();
+            Ok(())
+        }
     };
     if let Err(error) = result {
         run.report.outcome = if error.kind.exit_code() == 1 {
@@ -95,6 +120,42 @@ struct Run<'a> {
 
 fn ms(since: Instant) -> Option<u64> {
     Some(since.elapsed().as_millis() as u64)
+}
+
+fn stamp() -> String {
+    format!(
+        "{}-{}",
+        crate::timefmt::compact_utc(crate::timefmt::epoch_ms()),
+        std::process::id()
+    )
+}
+
+/// `<QaReN home>/logs`, created private when missing; an existing directory keeps its permissions.
+fn logs_dir(home: &Path) -> Result<PathBuf, UpdateError> {
+    use std::os::unix::fs::DirBuilderExt;
+    let logs = home.join("logs");
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&logs)
+        .map_err(|e| {
+            UpdateError::new(
+                ErrorKind::HomeUnavailable,
+                format!("cannot use {}: {e}; nothing was built", logs.display()),
+                "make the QaReN home's parent directory exist and writable, then rerun qaren update",
+            )
+        })?;
+    Ok(logs)
+}
+
+/// A new file only this user can read; fails rather than reuse a path that already exists.
+fn private_file(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
 }
 
 impl Run<'_> {
@@ -160,10 +221,11 @@ impl Run<'_> {
             ),
         };
         self.stage("check", status, summary, Vec::new(), ms(began));
-        self.report.outcome = match (self.options.check, check.update_available) {
-            (false, _) => UpdateOutcome::Guidance,
-            (true, true) => UpdateOutcome::UpdateAvailable,
-            (true, false) => UpdateOutcome::UpToDate,
+        self.report.outcome = match (self.options.check, &check.latest, check.update_available) {
+            (false, _, _) => UpdateOutcome::Guidance,
+            (true, None, _) => UpdateOutcome::Unknown,
+            (true, Some(_), true) => UpdateOutcome::UpdateAvailable,
+            (true, Some(_), false) => UpdateOutcome::UpToDate,
         };
         self.report.release = Some(check);
     }
@@ -178,6 +240,20 @@ impl Run<'_> {
             detail,
             "check that git works in this checkout (git status), then rerun qaren update",
         )
+    }
+
+    /// The full commit HEAD names, or a refusal: no later step may run on a guessed identity.
+    fn head(&self, when: &str) -> Result<(String, String), UpdateError> {
+        let refuse = || {
+            UpdateError::new(
+                ErrorKind::GitFailed,
+                format!("git rev-parse HEAD failed {when}; nothing was installed"),
+                "check that the checkout has a commit (git log -1), then rerun qaren update",
+            )
+        };
+        let short = git_value(self.cwd, &DEV_COMMIT).ok_or_else(refuse)?;
+        let full = git_value(self.cwd, &["rev-parse", "HEAD"]).ok_or_else(refuse)?;
+        Ok((short, full))
     }
 
     fn source(&mut self) -> Result<(), UpdateError> {
@@ -200,22 +276,16 @@ impl Run<'_> {
             });
         }
         let release_before = plugin_version(self.cwd)?;
-        let head_before = git_value(self.cwd, &DEV_COMMIT).ok_or_else(|| {
-            UpdateError::new(
-                ErrorKind::GitFailed,
-                "git rev-parse HEAD failed; nothing was pulled or installed",
-                "check that the checkout has a commit (git log -1), then rerun qaren update",
-            )
-        })?;
-        let full_before = git_value(self.cwd, &["rev-parse", "HEAD"]).unwrap_or_default();
-        let branch = git_value(self.cwd, &["symbolic-ref", "--quiet", "--short", "HEAD"])
-            .map(|b| shown(&b, MAX_LINE));
+        let (head_before, full_before) = self.head("before the pull")?;
+        // The exact branch name addresses git; only its shown form goes to the terminal.
+        let branch_ref = git_value(self.cwd, &["symbolic-ref", "--quiet", "--short", "HEAD"]);
+        let branch_shown = branch_ref.as_deref().map(|b| shown(b, MAX_LINE));
         let version_before = dev_version(&release_before, &head_before);
         let installed = runtime::binary(self.home, &version_before);
         self.report.before = Some(Snapshot {
             version: version_before.clone(),
             commit: Some(head_before.clone()),
-            branch: branch.clone(),
+            branch: branch_shown.clone(),
             binary: installed.is_file().then_some(installed),
             build_sha256: runtime::build_record(self.home, &version_before),
         });
@@ -237,7 +307,7 @@ impl Run<'_> {
                 "commit or stash your changes (git status), then rerun qaren update",
             ));
         }
-        let Some(branch) = branch else {
+        let (Some(branch_ref), Some(branch)) = (branch_ref, branch_shown) else {
             self.stage(
                 "preflight",
                 StageStatus::Failed,
@@ -279,16 +349,15 @@ impl Run<'_> {
         );
 
         if self.options.check {
-            return self.check_source(&branch, &upstream, &full_before, &version_before);
+            return self.check_source(&branch_ref, &branch, &upstream, &full_before, &version_before);
         }
 
-        // Pull.
         let began = Instant::now();
         self.say(&present::started(
             "pull",
             &format!("git pull --ff-only from {upstream}"),
         ));
-        let pull = match git(self.cwd, &["pull", "--ff-only"], PULL_DEADLINE) {
+        let pull = match git_write(self.cwd, &["pull", "--ff-only"], PULL_DEADLINE) {
             Ok(pull) => pull,
             Err(RunError::TimedOut) => {
                 self.stage(
@@ -318,9 +387,8 @@ impl Run<'_> {
             self.stage("pull", StageStatus::Failed, line, Vec::new(), ms(began));
             return Err(error);
         }
-        let head_after = git_value(self.cwd, &DEV_COMMIT).unwrap_or_else(|| head_before.clone());
-        let full_after = git_value(self.cwd, &["rev-parse", "HEAD"]).unwrap_or_default();
-        let moved = head_after != head_before;
+        let (head_after, full_after) = self.head("after the pull")?;
+        let moved = full_after != full_before;
         let release_after = plugin_version(self.cwd)?;
         let version = dev_version(&release_after, &head_after);
         if moved {
@@ -346,17 +414,13 @@ impl Run<'_> {
             self.stage(
                 "pull",
                 StageStatus::Passed,
-                format!("already up to date with {upstream} (0 new commits)"),
+                format!("nothing to pull from {upstream}"),
                 Vec::new(),
                 ms(began),
             );
         }
 
-        // Build only what is not already installed whole.
         let binary = runtime::binary(self.home, &version);
-        let incomplete = runtime::incomplete(self.home, &version);
-        let relink =
-            self.options.link && !runtime::home_link_runs(self.env.home_dir.as_deref(), &binary);
         let mut after = Snapshot {
             version: version.clone(),
             commit: Some(head_after.clone()),
@@ -364,8 +428,10 @@ impl Run<'_> {
             binary: Some(binary.clone()),
             build_sha256: None,
         };
-        if !moved && !self.options.force && incomplete.is_none() && !relink {
-            let sha = runtime::build_record(self.home, &version).unwrap_or_default();
+        let began = Instant::now();
+        let incomplete = runtime::incomplete(self.home, &version);
+        let record = runtime::build_record(self.home, &version);
+        if let (false, false, None, Some(sha)) = (moved, self.options.force, &incomplete, record) {
             self.stage(
                 "verify",
                 StageStatus::Passed,
@@ -374,10 +440,10 @@ impl Run<'_> {
                     runtime::runtime_dir(self.home, &version).display()
                 ),
                 vec![format!(
-                    "build sha256 {}… · bin/qaren and runtime/qa/walk.js present",
+                    "build sha256 {}… · bin/qaren, VERSION and runtime/qa/walk.js present",
                     sha.chars().take(12).collect::<String>()
                 )],
-                Some(0),
+                ms(began),
             );
             self.stage(
                 "build",
@@ -386,12 +452,20 @@ impl Run<'_> {
                 Vec::new(),
                 None,
             );
-            let link = runtime::observe_link(
-                self.env.path_env.as_deref(),
-                &binary,
-                self.env.home_dir.as_deref(),
-            );
-            self.link_stage(&link);
+            let link = if self.options.link
+                && !runtime::home_link_runs(self.env.home_dir.as_deref(), &binary)
+            {
+                self.link_only(&version, &sha)
+            } else {
+                let began = Instant::now();
+                let link = runtime::observe_link(
+                    self.env.path_env.as_deref(),
+                    &binary,
+                    self.env.home_dir.as_deref(),
+                );
+                self.link_stage(&link, ms(began));
+                link
+            };
             self.report.link = Some(link);
             after.build_sha256 = Some(sha);
             self.report.after = Some(after);
@@ -402,28 +476,14 @@ impl Run<'_> {
             "new commits".to_string()
         } else if self.options.force {
             "--force".to_string()
-        } else if let Some(why) = incomplete {
-            why
         } else {
-            "--link".to_string()
+            incomplete.unwrap_or_else(|| "no build record".to_string())
         };
-        let built = self.build(&why)?;
-        let record = runtime::build_record(self.home, &version).ok_or_else(|| {
-            UpdateError::new(
-                ErrorKind::NoBuildRecord,
-                format!(
-                    "the installer finished but left no build record at {}",
-                    runtime::runtime_dir(self.home, &version)
-                        .join(runtime::RECORD)
-                        .display()
-                ),
-                "rerun qaren update --force; if it repeats, report it with this output",
-            )
-        })?;
+        let built = self.build(&why, &version)?;
         if let Some(path) = built.binary.filter(|p| *p != binary) {
             after.binary = Some(path);
         }
-        after.build_sha256 = Some(record.clone());
+        after.build_sha256 = Some(built.record.clone());
         let previous = self
             .report
             .before
@@ -432,23 +492,46 @@ impl Run<'_> {
         self.report.outcome = match (moved, previous) {
             (true, _) => UpdateOutcome::Updated,
             (false, None) => UpdateOutcome::Installed,
-            (false, Some(old)) if old == record => UpdateOutcome::AlreadyCurrent,
+            (false, Some(old)) if old == built.record => UpdateOutcome::AlreadyCurrent,
             (false, Some(_)) => UpdateOutcome::Rebuilt,
         };
         self.report.after = Some(after);
         Ok(())
     }
 
+    /// Whether `ancestor` is an ancestor of `of`: git's exit 0 or 1; anything else is an error.
+    fn is_ancestor(&self, ancestor: &str, of: &str) -> Result<bool, UpdateError> {
+        let done = git(
+            self.cwd,
+            &["merge-base", "--is-ancestor", ancestor, of],
+            LOCAL_GIT_DEADLINE,
+        )
+        .map_err(|e| self.git_failed("merge-base", e))?;
+        match done.code {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(UpdateError {
+                tail: tail(&done.stderr, 3),
+                ..UpdateError::new(
+                    ErrorKind::GitFailed,
+                    "git merge-base could not compare HEAD with its upstream; nothing was changed",
+                    "check the checkout with git status and git log, then rerun",
+                )
+            }),
+        }
+    }
+
     fn check_source(
         &mut self,
+        branch_ref: &str,
         branch: &str,
         upstream: &str,
         full_head: &str,
         version: &str,
     ) -> Result<(), UpdateError> {
         let began = Instant::now();
-        let remote = git_value(self.cwd, &["config", &format!("branch.{branch}.remote")]);
-        let merge = git_value(self.cwd, &["config", &format!("branch.{branch}.merge")]);
+        let remote = git_value(self.cwd, &["config", &format!("branch.{branch_ref}.remote")]);
+        let merge = git_value(self.cwd, &["config", &format!("branch.{branch_ref}.merge")]);
         let (Some(remote), Some(merge)) = (remote, merge) else {
             return Err(UpdateError::new(
                 ErrorKind::NoUpstream,
@@ -458,7 +541,7 @@ impl Run<'_> {
         };
         // ls-remote reads the remote without writing a ref or an object here.
         let tip = if remote == "." {
-            git_value(self.cwd, &["rev-parse", &merge])
+            git_value(self.cwd, &["rev-parse", "--verify", "--end-of-options", &merge])
         } else {
             match git(
                 self.cwd,
@@ -505,10 +588,11 @@ impl Run<'_> {
                 Err(e) => return Err(self.git_failed("ls-remote", e)),
             }
         };
-        let Some(tip) = tip.filter(|t| t.len() >= 40) else {
+        let Some(tip) = tip.filter(|t| t.len() >= 40 && t.bytes().all(|b| b.is_ascii_hexdigit()))
+        else {
             return Err(UpdateError::new(
                 ErrorKind::NoUpstream,
-                format!("the remote has no {merge}"),
+                format!("the remote has no {}", shown(&merge, MAX_LINE)),
                 format!("check the upstream of {branch} (git branch -vv), then rerun"),
             ));
         };
@@ -518,59 +602,73 @@ impl Run<'_> {
             &["cat-file", "-e", &format!("{tip}^{{commit}}")],
             LOCAL_GIT_DEADLINE,
         )
-        .is_ok_and(|done| done.success);
-        let behind = if tip == full_head {
-            Some(false)
-        } else if known {
-            let contained = git(
-                self.cwd,
-                &["merge-base", "--is-ancestor", &tip, full_head],
-                LOCAL_GIT_DEADLINE,
-            )
-            .is_ok_and(|done| done.success);
-            Some(!contained)
+        .map_err(|e| self.git_failed("cat-file", e))?
+        .success;
+        let pluralize = |n: usize| if n == 1 { "" } else { "s" };
+        if tip == full_head {
+            self.stage(
+                "check",
+                StageStatus::Passed,
+                format!("{upstream} is at {short_tip}; nothing new to pull"),
+                Vec::new(),
+                ms(began),
+            );
+            self.report.outcome = UpdateOutcome::UpToDate;
+        } else if !known {
+            // The tip is not here, so whether it is ahead of HEAD or diverged from it is known only
+            // after a fetch, which --check never makes; qaren update's pull fetches and decides.
+            self.stage(
+                "check",
+                StageStatus::Passed,
+                format!("{upstream} is at {short_tip}, a commit not fetched here"),
+                vec!["qaren update pulls it if it fast-forwards".to_string()],
+                ms(began),
+            );
+            self.report.outcome = UpdateOutcome::UpdateAvailable;
+        } else if self.is_ancestor(full_head, &tip)? {
+            let changes = changes(self.cwd, full_head, &tip);
+            self.stage(
+                "check",
+                StageStatus::Passed,
+                format!(
+                    "{upstream} is {} commit{} ahead (at {short_tip})",
+                    changes.commits,
+                    pluralize(changes.commits)
+                ),
+                subject_lines(&changes),
+                ms(began),
+            );
+            self.report.changes = Some(changes);
+            self.report.outcome = UpdateOutcome::UpdateAvailable;
+        } else if self.is_ancestor(&tip, full_head)? {
+            let ahead = changes(self.cwd, &tip, full_head).commits;
+            self.stage(
+                "check",
+                StageStatus::Passed,
+                format!(
+                    "{branch} is {ahead} commit{} ahead of {upstream}; nothing to pull",
+                    pluralize(ahead)
+                ),
+                Vec::new(),
+                ms(began),
+            );
+            self.report.ahead = Some(ahead);
+            self.report.outcome = UpdateOutcome::Ahead;
         } else {
-            // An unknown tip is a commit this checkout has not fetched, so it is ahead.
-            None
-        };
-        match behind {
-            Some(false) => {
-                self.stage(
-                    "check",
-                    StageStatus::Passed,
-                    format!("{upstream} is at {short_tip}; nothing new to pull"),
-                    Vec::new(),
-                    ms(began),
-                );
-                self.report.outcome = UpdateOutcome::UpToDate;
-            }
-            Some(true) => {
-                let changes = changes(self.cwd, full_head, &tip);
-                self.stage(
-                    "check",
-                    StageStatus::Passed,
-                    format!(
-                        "{upstream} is {} commit{} ahead (at {short_tip})",
-                        changes.commits,
-                        if changes.commits == 1 { "" } else { "s" }
-                    ),
-                    subject_lines(&changes),
-                    ms(began),
-                );
-                self.report.changes = Some(changes);
-                self.report.outcome = UpdateOutcome::UpdateAvailable;
-            }
-            None => {
-                self.stage(
-                    "check",
-                    StageStatus::Passed,
-                    format!("{upstream} has new commits (at {short_tip}, not fetched)"),
-                    Vec::new(),
-                    ms(began),
-                );
-                self.report.outcome = UpdateOutcome::UpdateAvailable;
-            }
+            self.stage(
+                "check",
+                StageStatus::Failed,
+                format!("{branch} and {upstream} have diverged"),
+                Vec::new(),
+                ms(began),
+            );
+            return Err(UpdateError::new(
+                ErrorKind::Diverged,
+                format!("{branch} and {upstream} have diverged, so qaren update would refuse to pull; nothing was changed"),
+                format!("rebase or reset {branch} onto {upstream} (git rebase {upstream}), then rerun qaren update"),
+            ));
         }
+        let began = Instant::now();
         match runtime::incomplete(self.home, version) {
             None => self.stage(
                 "verify",
@@ -580,61 +678,122 @@ impl Run<'_> {
                     runtime::runtime_dir(self.home, version).display()
                 ),
                 Vec::new(),
-                None,
+                ms(began),
             ),
             Some(why) => self.stage(
                 "verify",
                 StageStatus::Notice,
                 format!("this commit's build is not installed: {why}"),
                 vec!["qaren update builds and installs it".to_string()],
-                None,
+                ms(began),
             ),
         }
+        let began = Instant::now();
         let link = runtime::observe_link(
             self.env.path_env.as_deref(),
             &runtime::binary(self.home, version),
             self.env.home_dir.as_deref(),
         );
-        self.link_stage(&link);
+        self.link_stage(&link, ms(began));
         self.report.link = Some(link);
         Ok(())
     }
 
-    fn link_stage(&mut self, link: &LinkSummary) {
+    fn link_stage(&mut self, link: &LinkSummary, took: Option<u64>) {
         let (status, summary, details) = present::link_stage(link);
-        self.stage("link", status, summary, details, None);
+        self.stage("link", status, summary, details, took);
     }
 
-    /// Runs the checkout's source installer, logging its redacted output and timing its phases.
-    fn build(&mut self, why: &str) -> Result<runtime::InstallReport, UpdateError> {
-        let logs = self.home.join("logs");
-        let prepared = std::fs::create_dir_all(&logs).and_then(|()| {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&logs, std::fs::Permissions::from_mode(0o700))
-        });
-        if let Err(e) = prepared {
-            return Err(UpdateError::new(
-                ErrorKind::HomeUnavailable,
-                format!("cannot use {}: {e}; nothing was built", logs.display()),
-                "make the QaReN home's parent directory exist and writable, then rerun qaren update",
-            ));
-        }
-        let stamp = format!(
-            "{}-{}",
-            crate::timefmt::compact_utc(crate::timefmt::epoch_ms()),
-            std::process::id()
-        );
+    /// `--link` on an installed build: the checkout's own ensure-qaren.sh links it, with the same
+    /// protections as an install, through a manifest naming that build. It finds the runtime
+    /// complete and reuses it; a missing tarball path keeps it from building or downloading.
+    fn link_only(&mut self, version: &str, sha: &str) -> LinkSummary {
+        let began = Instant::now();
+        self.say(&present::started(
+            "link",
+            "ensure-qaren.sh --install --link on the installed build",
+        ));
+        let failed = |hint: String| LinkSummary {
+            status: LinkStatus::Failed,
+            path: self
+                .env
+                .home_dir
+                .as_ref()
+                .map(|h| h.join(".local").join("bin").join("qaren")),
+            target: None,
+            hint: Some(hint),
+        };
+        let outcome = (|| -> Result<LinkSummary, String> {
+            let logs = logs_dir(self.home).map_err(|e| e.detail)?;
+            let work = logs.join(format!("update-{}-link", stamp()));
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                std::fs::DirBuilder::new()
+                    .mode(0o700)
+                    .create(&work)
+                    .map_err(|e| format!("cannot create {}: {e}", work.display()))?;
+            }
+            let result = (|| {
+                let scripts = work.join("plugin").join("scripts");
+                std::fs::create_dir_all(&scripts).map_err(|e| e.to_string())?;
+                std::fs::copy(self.cwd.join(PLUGIN_INSTALLER), scripts.join("ensure-qaren.sh"))
+                    .map_err(|e| format!("cannot read {PLUGIN_INSTALLER}: {e}"))?;
+                let manifest = serde_json::json!({
+                    "version": version,
+                    "assets": { "qaren": { "darwin-arm64": {
+                        "name": format!("qaren-{version}-darwin-arm64.tar.gz"),
+                        "sha256": sha,
+                        "bytes": 1,
+                    }}},
+                });
+                std::fs::write(work.join("plugin/runner-manifest.json"), manifest.to_string())
+                    .map_err(|e| e.to_string())?;
+                let report = work.join("install-report.json");
+                private_file(&report).map_err(|e| e.to_string())?;
+                let script = scripts.join("ensure-qaren.sh");
+                let absent = work.join("no-tarball");
+                let done = run_bounded(
+                    "bash",
+                    &[
+                        &script.to_string_lossy(),
+                        "--install",
+                        "--link",
+                        "--from-file",
+                        &absent.to_string_lossy(),
+                    ],
+                    Some(self.cwd),
+                    &[("QAREN_INSTALL_REPORT", &report.to_string_lossy())],
+                    LINK_DEADLINE,
+                )
+                .map_err(|e| match e {
+                    RunError::TimedOut => "ensure-qaren.sh did not finish in time".to_string(),
+                    RunError::Spawn(e) => format!("bash could not run: {e}"),
+                })?;
+                if !done.success {
+                    let last = tail(&done.stderr, 1).pop().unwrap_or_default();
+                    return Err(format!("ensure-qaren.sh refused: {last}"));
+                }
+                let text = std::fs::read_to_string(&report).unwrap_or_default();
+                runtime::read_install_report(&text)
+                    .and_then(|r| r.link)
+                    .ok_or_else(|| "ensure-qaren.sh reported no link".to_string())
+            })();
+            let _ = std::fs::remove_dir_all(&work);
+            result
+        })();
+        let link = outcome.unwrap_or_else(|why| failed(shown(&why, 300)));
+        self.link_stage(&link, ms(began));
+        link
+    }
+
+    /// Runs the checkout's source installer, logging its output under the project's log policy and
+    /// timing its phases; success is reported only once the installed runtime checks out.
+    fn build(&mut self, why: &str, version: &str) -> Result<Built, UpdateError> {
+        let logs = logs_dir(self.home)?;
+        let stamp = stamp();
         let log_path = logs.join(format!("update-{stamp}.log"));
         let report_path = logs.join(format!("update-{stamp}.install-report.json"));
-        let private = |path: &Path| {
-            use std::os::unix::fs::OpenOptionsExt;
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(path)
-        };
-        let mut log = private(&log_path).map_err(|e| {
+        let log_file = private_file(&log_path).map_err(|e| {
             UpdateError::new(
                 ErrorKind::HomeUnavailable,
                 format!(
@@ -644,7 +803,16 @@ impl Run<'_> {
                 "check the QaReN home's logs directory, then rerun qaren update",
             )
         })?;
-        let report_file = private(&report_path).ok();
+        let mut log = crate::exec::log::CommandLog::new(log_file).map_err(|e| {
+            let _ = std::fs::remove_file(&log_path);
+            UpdateError::new(
+                ErrorKind::HomeUnavailable,
+                format!("cannot use {}: {e}; nothing was built", log_path.display()),
+                "check the QaReN home's logs directory, then rerun qaren update",
+            )
+        })?;
+        // Only a report file this run created is handed out, read or removed.
+        let report_owned = private_file(&report_path).is_ok().then_some(report_path);
 
         let began = Instant::now();
         self.say(&present::started(
@@ -652,24 +820,32 @@ impl Run<'_> {
             &format!("{INSTALLER} ({why}); log {}", log_path.display()),
         ));
         let mut installer = Command::new("bash");
-        crate::redact::scrub_secret_env(&mut installer, "", &[]);
         installer.arg(INSTALLER);
         if self.options.link {
             installer.arg("--link");
         }
-        if report_file.is_some() {
-            installer.env("QAREN_INSTALL_REPORT", &report_path);
-        }
-        let spawned = installer
-            .current_dir(self.cwd)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn();
+        match &report_owned {
+            Some(path) => installer.env("QAREN_INSTALL_REPORT", path),
+            None => installer.env_remove("QAREN_INSTALL_REPORT"),
+        };
+        crate::redact::scrub_secret_env(&mut installer, "", &[]);
+        let spawned = {
+            use std::os::unix::process::CommandExt;
+            installer
+                .current_dir(self.cwd)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .process_group(0)
+                .spawn()
+        };
         let mut child = match spawned {
             Ok(child) => child,
             Err(e) => {
-                let _ = std::fs::remove_file(&report_path);
+                if let Some(path) = &report_owned {
+                    let _ = std::fs::remove_file(path);
+                }
+                drop(log);
                 let _ = std::fs::remove_file(&log_path);
                 self.stage(
                     "build",
@@ -681,46 +857,94 @@ impl Run<'_> {
                 return Err(UpdateError::new(
                     ErrorKind::BuildFailed,
                     format!(
-                        "bash could not start {INSTALLER}: {}",
+                        "bash could not start {INSTALLER}: {}; nothing was installed",
                         shown(&e.to_string(), MAX_LINE)
                     ),
                     "check that bash is installed, then rerun qaren update",
                 ));
             }
         };
-        let stdout = child.stdout.take().map(|mut pipe| {
+        let group = child.id() as i32;
+        let stdout = child.stdout.take().map(|pipe| {
             std::thread::spawn(move || {
                 let mut text = String::new();
-                let _ = pipe.read_to_string(&mut text);
+                let _ = pipe.take(64 * 1024).read_to_string(&mut text);
                 text
             })
         });
-        let mut marks = Marks::default();
-        let mut last: std::collections::VecDeque<String> = Default::default();
-        if let Some(stderr) = child.stderr.take() {
-            for line in BufReader::new(stderr).split(b'\n').map_while(Result::ok) {
-                let line = String::from_utf8_lossy(&line);
-                let clean = crate::redact::redact_secrets(line.trim_end_matches('\r'));
-                let _ = writeln!(log, "{clean}");
-                if self.options.verbose {
-                    let shown_line = crate::report::term_safe(&clean);
-                    self.say(&format!("    │ {shown_line}\n"));
-                }
-                marks.see(&clean, began);
-                if !clean.trim().is_empty() {
-                    last.push_back(clean);
-                    if last.len() > TAIL_LINES {
-                        last.pop_front();
+        let (sender, chunks) = std::sync::mpsc::channel::<Vec<u8>>();
+        if let Some(mut pipe) = child.stderr.take() {
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 8192];
+                while let Ok(n) = pipe.read(&mut buf) {
+                    if n == 0 || sender.send(buf[..n].to_vec()).is_err() {
+                        break;
                     }
                 }
+            });
+        }
+        let mut output = BuildOutput::default();
+        let mut log_error: Option<std::io::Error> = None;
+        let mut exited: Option<(std::io::Result<std::process::ExitStatus>, Instant)> = None;
+        loop {
+            match chunks.recv_timeout(Duration::from_millis(50)) {
+                Ok(chunk) => {
+                    if log_error.is_none() {
+                        log_error = log.write(&chunk).err();
+                    }
+                    for line in output.lines(&chunk) {
+                        self.build_line(&line, &mut output, log.withheld(), began);
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            if exited.is_none() {
+                match child.try_wait() {
+                    Ok(Some(status)) => exited = Some((Ok(status), Instant::now())),
+                    Ok(None) => {}
+                    Err(e) => exited = Some((Err(e), Instant::now())),
+                }
+            }
+            // A helper the installer left behind still holds stderr: end its group, not the wait.
+            if exited.as_ref().is_some_and(|(_, at)| at.elapsed() >= DRAIN_AFTER_EXIT) {
+                unsafe { libc::kill(-group, libc::SIGKILL) };
+                break;
             }
         }
-        let status = child.wait();
+        if let Some(line) = output.rest() {
+            self.build_line(&line, &mut output, log.withheld(), began);
+        }
+        if log_error.is_none() {
+            log_error = log.finish().err();
+        }
+        let status = match exited {
+            Some((status, _)) => status,
+            None => child.wait(),
+        };
         let printed = stdout.and_then(|t| t.join().ok()).unwrap_or_default();
-        let report_text = std::fs::read_to_string(&report_path).unwrap_or_default();
-        let _ = std::fs::remove_file(&report_path);
+        let report_text = match &report_owned {
+            Some(path) => {
+                let text = std::fs::read_to_string(path).unwrap_or_default();
+                let _ = std::fs::remove_file(path);
+                text
+            }
+            None => String::new(),
+        };
         drop(log);
+        // A log that could not be written whole is not offered as the record of this build.
+        let kept_log = match &log_error {
+            None => Some(log_path.clone()),
+            Some(_) => {
+                let _ = std::fs::remove_file(&log_path);
+                None
+            }
+        };
+        let log_note = log_error
+            .as_ref()
+            .map(|e| format!("the build log could not be written ({e})"));
         let total = began.elapsed().as_millis() as u64;
+        let marks = &output.marks;
         let succeeded = status.as_ref().is_ok_and(|s| s.success());
         if !succeeded {
             let code = match &status {
@@ -734,27 +958,78 @@ impl Run<'_> {
                 phase,
                 StageStatus::Failed,
                 format!("{INSTALLER} {code}"),
-                Vec::new(),
+                log_note.iter().cloned().collect(),
                 Some(total),
             );
+            // ensure-qaren.sh refuses before it moves anything until its install phase begins.
+            let state = if phase == "install" {
+                "the installer stopped while replacing the runtime; qaren update --force repairs it"
+            } else {
+                "nothing was installed"
+            };
             return Err(UpdateError {
-                tail: last.iter().map(|l| shown(l, MAX_LINE)).collect(),
-                log: Some(log_path),
+                tail: output.tail(),
+                log: kept_log,
                 ..UpdateError::new(
                     ErrorKind::BuildFailed,
-                    format!(
-                        "the source build failed during {phase}; the previous runtime is untouched"
-                    ),
+                    format!("the source build failed during {phase}; {state}"),
                     "read the log, or rerun qaren update --verbose to watch the build",
                 )
             });
         }
-        let keep_log = self.options.verbose;
+        let incomplete_after = |kind: ErrorKind, detail: String, output: &BuildOutput| UpdateError {
+            tail: output.tail(),
+            log: kept_log.clone(),
+            ..UpdateError::new(
+                kind,
+                detail,
+                "rerun qaren update --force; if it repeats, report it with this output",
+            )
+        };
+        let Some(record) = runtime::build_record(self.home, version) else {
+            self.stage(
+                "install",
+                StageStatus::Failed,
+                "the installer exited 0 without a build record".into(),
+                Vec::new(),
+                Some(total),
+            );
+            return Err(incomplete_after(
+                ErrorKind::NoBuildRecord,
+                format!(
+                    "the installer finished but left no build record at {}",
+                    runtime::runtime_dir(self.home, version)
+                        .join(runtime::RECORD)
+                        .display()
+                ),
+                &output,
+            ));
+        };
+        if let Some(why) = runtime::incomplete(self.home, version) {
+            self.stage(
+                "install",
+                StageStatus::Failed,
+                format!("the installed runtime is incomplete: {why}"),
+                Vec::new(),
+                Some(total),
+            );
+            return Err(incomplete_after(
+                ErrorKind::InstallIncomplete,
+                format!(
+                    "the installer finished but {} is incomplete: {why}",
+                    runtime::runtime_dir(self.home, version).display()
+                ),
+                &output,
+            ));
+        }
+        let keep_log = self.options.verbose && kept_log.is_some();
         if !keep_log {
-            let _ = std::fs::remove_file(&log_path);
+            if let Some(path) = &kept_log {
+                let _ = std::fs::remove_file(path);
+            }
         }
         let installed = runtime::read_install_report(&report_text).unwrap_or_default();
-        let mut build_details = Vec::new();
+        let mut build_details: Vec<String> = log_note.into_iter().collect();
         if keep_log {
             build_details.push(format!("log: {}", log_path.display()));
         }
@@ -799,16 +1074,15 @@ impl Run<'_> {
         }
         let link = match installed.link.clone() {
             Some(mut link) => {
-                if link.status != LinkStatus::Linked && !self.options.link {
+                // --link can replace only another install's link, never a regular file.
+                let linkable = link.target.is_some();
+                if link.status == LinkStatus::Kept && linkable && !self.options.link {
                     let notice = link.hint.take();
-                    link.hint = Some(
-                        notice
-                            .map(|n| format!("{}; or run `qaren update --link`", shown(&n, 300)))
-                            .unwrap_or_else(|| {
-                                "run `qaren update --link` to link ~/.local/bin/qaren at this build"
-                                    .into()
-                            }),
-                    );
+                    link.hint = Some(match notice {
+                        Some(n) => format!("{}; or run `qaren update --link`", shown(&n, 300)),
+                        None => "run `qaren update --link` to link ~/.local/bin/qaren at this build"
+                            .into(),
+                    });
                 }
                 link
             }
@@ -818,13 +1092,73 @@ impl Run<'_> {
                 self.env.home_dir.as_deref(),
             ),
         };
-        self.link_stage(&link);
+        self.link_stage(&link, marks.link_ms(total));
         self.report.link = Some(link);
         self.report.artifact = installed.artifact.clone();
-        Ok(runtime::InstallReport {
-            binary,
-            ..installed
-        })
+        Ok(Built { binary, record })
+    }
+
+    /// One line of installer stderr: phase marks, the failure tail and, with --verbose, the terminal.
+    /// Once the log withholds the output for private key material, none of it is shown either.
+    fn build_line(&mut self, raw: &str, output: &mut BuildOutput, withheld: bool, began: Instant) {
+        let clean = crate::redact::redact_secrets(raw.trim_end_matches('\r'));
+        output.marks.see(&clean, began);
+        if withheld {
+            output.withheld = true;
+            return;
+        }
+        if self.options.verbose {
+            let line = crate::report::term_safe(&clean);
+            self.say(&format!("    │ {line}\n"));
+        }
+        if !clean.trim().is_empty() {
+            output.last.push_back(clean);
+            if output.last.len() > TAIL_LINES {
+                output.last.pop_front();
+            }
+        }
+    }
+}
+
+/// What a successful build left: the binary the installer named and its verified build record.
+struct Built {
+    binary: Option<PathBuf>,
+    record: String,
+}
+
+/// Installer stderr split into lines, with the phase marks and the last lines kept for a failure.
+#[derive(Default)]
+struct BuildOutput {
+    pending: Vec<u8>,
+    marks: Marks,
+    last: std::collections::VecDeque<String>,
+    withheld: bool,
+}
+
+impl BuildOutput {
+    /// The complete lines in `chunk`; a line longer than MAX_SHOWN_LINE keeps only its start.
+    fn lines(&mut self, chunk: &[u8]) -> Vec<String> {
+        let mut lines = Vec::new();
+        for &byte in chunk {
+            if byte == b'\n' {
+                lines.push(String::from_utf8_lossy(&std::mem::take(&mut self.pending)).into_owned());
+            } else if self.pending.len() < MAX_SHOWN_LINE {
+                self.pending.push(byte);
+            }
+        }
+        lines
+    }
+
+    fn rest(&mut self) -> Option<String> {
+        (!self.pending.is_empty())
+            .then(|| String::from_utf8_lossy(&std::mem::take(&mut self.pending)).into_owned())
+    }
+
+    fn tail(&self) -> Vec<String> {
+        if self.withheld {
+            return vec![crate::redact::PRIVATE_KEY_WITHHELD.to_string()];
+        }
+        self.last.iter().map(|l| shown(l, MAX_LINE)).collect()
     }
 }
 
@@ -861,6 +1195,12 @@ impl Marks {
 
     fn install_ms(&self) -> Option<u64> {
         Some(self.install_end?.saturating_sub(self.verify_end?))
+    }
+
+    /// Linking is the installer's last step: from its install line, or from its reuse line when
+    /// it found this build already installed, to its exit.
+    fn link_ms(&self, total: u64) -> Option<u64> {
+        Some(total.saturating_sub(self.install_end.or(self.build_end)?))
     }
 
     fn failed_phase(&self) -> &'static str {
