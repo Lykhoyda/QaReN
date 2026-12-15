@@ -139,6 +139,7 @@ pub fn observe_link(
     path_env: Option<&OsStr>,
     binary: &Path,
     usable: bool,
+    behind: bool,
     home_dir: Option<&Path>,
 ) -> LinkSummary {
     // A relative PATH entry names whatever directory qaren runs in, never an install.
@@ -155,6 +156,9 @@ pub fn observe_link(
     let installed = usable;
     let run_it = if installed {
         format!("run this build as {}", binary.display())
+    } else if behind {
+        "run qaren update to pull the upstream commits, then build and install the result"
+            .to_string()
     } else {
         "run qaren update to build and install this commit".to_string()
     };
@@ -467,6 +471,7 @@ mod tests {
             Some(&path),
             &binary(&root, v),
             binary(&root, v).is_file(),
+            false,
             Some(&root),
         );
         assert_eq!(none.status, LinkStatus::Absent);
@@ -475,6 +480,7 @@ mod tests {
             Some(&path),
             &binary(&root, v),
             binary(&root, v).is_file(),
+            false,
             Some(&root),
         );
         assert_eq!(kept.status, LinkStatus::Kept);
@@ -484,7 +490,13 @@ mod tests {
             Some("run `qaren update --link` to point it at this build")
         );
         assert!(!home_link_runs(Some(&root), &binary(&root, v)));
-        let current = observe_link(Some(&path), &binary(&root, "2.6.0"), true, Some(&root));
+        let current = observe_link(
+            Some(&path),
+            &binary(&root, "2.6.0"),
+            true,
+            false,
+            Some(&root),
+        );
         assert_eq!(current.status, LinkStatus::Current);
         assert!(home_link_runs(Some(&root), &binary(&root, "2.6.0")));
     }
@@ -505,6 +517,7 @@ mod tests {
             Some(&path),
             &binary(&root, v),
             binary(&root, v).is_file(),
+            false,
             Some(&root),
         );
         assert_eq!(kept.status, LinkStatus::Kept);
@@ -545,7 +558,7 @@ mod tests {
         std::fs::create_dir_all(&bin).unwrap();
         std::os::unix::fs::symlink(binary(&root, v), bin.join("qaren")).unwrap();
         let path = std::env::join_paths([bin.clone()]).unwrap();
-        let link = observe_link(Some(&path), &binary(&root, v), false, Some(&root));
+        let link = observe_link(Some(&path), &binary(&root, v), false, false, Some(&root));
         assert_eq!(link.status, LinkStatus::Kept);
         let hint = link.hint.unwrap();
         assert!(
@@ -572,7 +585,7 @@ mod tests {
         let path = std::env::join_paths([earlier.clone(), home_bin.clone()]).unwrap();
         let usable = incomplete(&root, v).is_none();
         assert!(!usable);
-        let link = observe_link(Some(&path), &binary(&root, v), usable, Some(&root));
+        let link = observe_link(Some(&path), &binary(&root, v), usable, false, Some(&root));
         assert_eq!(link.status, LinkStatus::Kept);
         assert_eq!(link.path.as_deref(), Some(earlier.join("qaren").as_path()));
         assert_eq!(

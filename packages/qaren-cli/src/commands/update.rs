@@ -536,6 +536,7 @@ impl Run<'_> {
                     self.env.path_env.as_deref(),
                     &binary,
                     true,
+                    false,
                     self.env.home_dir.as_deref(),
                 );
                 self.link_stage(&link, ms(began));
@@ -754,9 +755,11 @@ impl Run<'_> {
             return Err(UpdateError::new(
                 ErrorKind::Diverged,
                 format!("{branch} and {upstream} have diverged, so qaren update would refuse to pull; nothing was changed"),
-                format!("rebase or reset {branch} onto {upstream} (git rebase '@{{upstream}}'), then rerun qaren update"),
+                format!("rebase or reset {branch} onto {upstream} (git fetch && git rebase '@{{upstream}}'), then rerun qaren update"),
             ));
         }
+        // update pulls before it builds, so when behind the build it would install is the new HEAD.
+        let behind = self.report.outcome == UpdateOutcome::UpdateAvailable;
         let began = Instant::now();
         let incomplete = runtime::incomplete(self.home, version);
         self.report.installed = Some(incomplete.is_none());
@@ -775,7 +778,12 @@ impl Run<'_> {
                 "verify",
                 StageStatus::Notice,
                 format!("this commit's build is not installed: {why}"),
-                vec!["qaren update builds and installs it".to_string()],
+                vec![if behind {
+                    "qaren update pulls the upstream commits, then builds and installs the result"
+                } else {
+                    "qaren update builds and installs it"
+                }
+                .to_string()],
                 ms(began),
             ),
         }
@@ -784,6 +792,7 @@ impl Run<'_> {
             self.env.path_env.as_deref(),
             &runtime::binary(self.home, version),
             self.report.installed == Some(true),
+            behind,
             self.env.home_dir.as_deref(),
         );
         self.link_stage(&link, ms(began));
@@ -804,6 +813,7 @@ impl Run<'_> {
             self.env.path_env.as_deref(),
             binary,
             true,
+            false,
             self.env.home_dir.as_deref(),
         );
         match installer {
@@ -1251,7 +1261,13 @@ impl Run<'_> {
                 ..UpdateError::new(
                     ErrorKind::BuildFailed,
                     format!("the source build failed during {phase}; {state}"),
-                    "read the log, or rerun qaren update --verbose to watch the build",
+                    match &log_error {
+                        None => "read the log, or rerun qaren update --verbose to watch the build".to_string(),
+                        Some(_) => format!(
+                            "check free disk space and that {} is writable, then rerun qaren update",
+                            logs.display()
+                        ),
+                    },
                 )
             });
         }

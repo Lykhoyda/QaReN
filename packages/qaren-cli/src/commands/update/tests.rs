@@ -500,6 +500,30 @@ fn check_reads_the_remote_without_changing_the_checkout() {
     assert!(
         present::summary(&report).starts_with("update available: 1 new commit on origin/develop")
     );
+
+    // Behind with no runtime, the build the advice promises is the one made after the pull.
+    std::fs::remove_dir_all(runtime::runtime_dir(&f.home, &version)).unwrap();
+    let (report, progress) = f.run(
+        &work,
+        UpdateOptions {
+            check: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(report.outcome, UpdateOutcome::UpdateAvailable, "{progress}");
+    assert_eq!(
+        stage(&report, "verify").details,
+        ["qaren update pulls the upstream commits, then builds and installs the result"],
+        "{progress}"
+    );
+    let hint = report.link.as_ref().unwrap().hint.clone().unwrap();
+    assert!(
+        hint.contains(
+            "run qaren update to pull the upstream commits, then build and install the result"
+        ),
+        "{hint}"
+    );
+    assert!(!hint.contains("this commit"), "{hint}");
 }
 
 #[test]
@@ -1069,7 +1093,7 @@ fn check_tells_a_branch_ahead_of_its_upstream_from_a_diverged_one() {
     assert_eq!(error.kind, ErrorKind::Diverged, "{progress}");
     assert_eq!(diverged.exit_code(), 2);
     assert!(
-        error.next.contains("git rebase '@{upstream}'"),
+        error.next.contains("git fetch && git rebase '@{upstream}'"),
         "{error:?}"
     );
     assert_eq!(head(&work), before);
@@ -1094,7 +1118,7 @@ fn a_branch_name_longer_than_a_shown_line_is_still_read_whole() {
     assert_eq!(report.outcome, UpdateOutcome::UpToDate, "{progress}");
     assert!(report.error.is_none(), "{:?}", report.error);
 
-    // Refused, its next step is a command that works as typed: no clipped name inside it.
+    // Refused, the clipped display name stays out of its next step.
     let g = Fixture::new("long-branch-untracked");
     let work = checkout(&g, "2.6.0", NEW);
     git(&work, &["checkout", "-q", "-b", &branch]);
