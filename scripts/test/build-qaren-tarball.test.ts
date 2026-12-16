@@ -166,7 +166,12 @@ test('the Apple silicon archive contains only Darwin helpers and passes offline 
     for (const platform of ['darwin-arm64'] as const) {
       const top = `qaren-${version}-${platform}`;
       const stage = tree(
-        { [`${top}/bin/qaren`]: { body: '#!/bin/sh\necho qaren\n', mode: 0o755 } },
+        {
+          [`${top}/bin/qaren`]: { body: '#!/bin/sh\necho qaren\n', mode: 0o755 },
+          // The installer refuses an archive without these, as scripts/build-qaren-tarball.ts writes them.
+          [`${top}/VERSION`]: { body: `${version}\n`, mode: 0o644 },
+          [`${top}/runtime/qa/walk.js`]: { body: '// walk\n', mode: 0o644 },
+        },
         5,
       );
       try {
