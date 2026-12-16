@@ -164,9 +164,15 @@ pub fn observe_link(
     };
     let home_link = home_dir.map(|h| h.join(".local").join("bin").join("qaren"));
     let linkable = installed && home_link.as_deref().is_some_and(link_replaceable);
+    // update --link pulls before it links, so when behind it links the next build, not this one.
+    let link_it = if behind {
+        "`qaren update --link` (it pulls the upstream commits first and links the build made from them)"
+    } else {
+        "`qaren update --link`"
+    };
     let Some(found) = found else {
         let hint = if linkable {
-            format!("no qaren is on PATH; {run_it}, or `qaren update --link` and add ~/.local/bin to PATH")
+            format!("no qaren is on PATH; {run_it}, or {link_it} and add ~/.local/bin to PATH")
         } else {
             format!("no qaren is on PATH; {run_it}")
         };
@@ -206,7 +212,9 @@ pub fn observe_link(
         };
     }
     let hint = if home_link.as_deref() == Some(found.as_path()) {
-        if linkable {
+        if linkable && behind {
+            format!("{run_it}, or run `qaren update --link` to pull the upstream commits and point it at the build made from them")
+        } else if linkable {
             "run `qaren update --link` to point it at this build".to_string()
         } else if installed {
             format!("~/.local/bin/qaren is not an install link, so it is never replaced; {run_it}, or replace it yourself")
@@ -216,7 +224,7 @@ pub fn observe_link(
     } else if installed && home_link_runs(home_dir, binary) {
         format!("it comes before ~/.local/bin on PATH; put ~/.local/bin first, or {run_it}")
     } else if linkable {
-        format!("{run_it}, or `qaren update --link` and put ~/.local/bin first on PATH")
+        format!("{run_it}, or {link_it} and put ~/.local/bin first on PATH")
     } else {
         run_it
     };

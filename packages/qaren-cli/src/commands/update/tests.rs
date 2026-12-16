@@ -501,6 +501,34 @@ fn check_reads_the_remote_without_changing_the_checkout() {
         present::summary(&report).starts_with("update available: 1 new commit on origin/develop")
     );
 
+    // Behind with this commit installed and the home link on a release, --link would link the
+    // build made after the pull, so the advice keeps running this build apart from linking.
+    let release = "2.5.1";
+    install_runtime(&f, release, OLD);
+    std::os::unix::fs::symlink(
+        runtime::binary(&f.home, release),
+        f.path_dir.join("qaren"),
+    )
+    .unwrap();
+    let (report, progress) = f.run(
+        &work,
+        UpdateOptions {
+            check: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(report.outcome, UpdateOutcome::UpdateAvailable, "{progress}");
+    assert_eq!(report.installed, Some(true), "{progress}");
+    let hint = report.link.as_ref().unwrap().hint.clone().unwrap();
+    assert_eq!(
+        hint,
+        format!(
+            "run this build as {}, or run `qaren update --link` to pull the upstream commits and point it at the build made from them",
+            runtime::binary(&f.home, &version).display()
+        )
+    );
+    std::fs::remove_file(f.path_dir.join("qaren")).unwrap();
+
     // Behind with no runtime, the build the advice promises is the one made after the pull.
     std::fs::remove_dir_all(runtime::runtime_dir(&f.home, &version)).unwrap();
     let (report, progress) = f.run(
