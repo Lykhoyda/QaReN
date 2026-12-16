@@ -84,6 +84,7 @@ import { isAbort, cancellationSignal, withDeadline } from '../domain/cancellatio
 import { MIN_SCROLL_BAND_HEIGHT } from '../domain/scroll-gesture.js';
 import {
   absenceAnchorOf,
+  authoredWaitTarget,
   fillLabels,
   parseStep,
   waitAllowanceMs,
@@ -9749,13 +9750,16 @@ export function loginBlock(slug: string, stored: StoredBlock): Block {
           ...(step.double ? { double: true as const } : {}),
           ...at,
         };
-      case 'wait':
+      case 'wait': {
+        const declared = authoredWaitTarget(planLineBody(step.raw));
         return {
           kind: 'wait',
           target: exact(step.selector!),
           ...(step.timeoutMs !== undefined ? { timeoutMs: step.timeoutMs } : {}),
+          ...(declared ? { declared } : {}),
           ...at,
         };
+      }
       case 'fill':
         return {
           kind: 'fill',

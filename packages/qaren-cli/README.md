@@ -3371,8 +3371,9 @@ The intended screen must be named earlier in the same block: the nearest quoted
 absent target. A block without one refuses `PLAN_UNPARSEABLE` with "an absence
 check needs the intended screen named before it in its block". That screen stays
 mounted in the native tree on every passing read; a scrolled-out anchor counts.
-A [saved block](#saved-blocks) picks the same line from the plan's own words, then
-checks that screen by the identity its Wait stored.
+A [saved block](#saved-blocks), a saved login block included, picks the same line
+from the plan's own words; when that line is a Wait replayed by its stored
+identity, the screen is checked by that identity.
 
 The check reads the screen for up to 15 s, sending nothing and running no
 [step recovery](#step-recovery), so no dismissal can close the very card it

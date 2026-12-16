@@ -14,11 +14,13 @@ import { NativeSnapshotIncomplete } from '../../../dist/qa/private-input.js';
 import { CaptureDeadline } from '../../../dist/qa/capture.js';
 import { absenceEvidence } from '../../../dist/qa/evidence.js';
 import { recoveredPressProven } from '../../../dist/qa/press-retry.js';
-import { readBlock, serializeBlock, storedMatches } from '../../../dist/qa/blocks.js';
+import { loadBlock, readBlock, serializeBlock, storedMatches } from '../../../dist/qa/blocks.js';
 import {
   ABSENCE_SETTLE_MS,
   WAIT_BUDGET_MS,
+  absenceAnchor,
   loginBlock,
+  replayBlock,
   runPlan,
   walkBlock,
   type WalkerDeps,
@@ -744,11 +746,11 @@ test('a card taller than its visible area is on screen once it fills half of tha
   });
 });
 
-// QARE-825: a saved block replays its Wait by the stored testID, but the absence check is scoped by the line the
-// plan wrote. Real iOS Test App reads: the banner, where Wait for "Quick add" saves testID quick-add-fab, and the
-// notification reminder, read when the check runs after the Wait. A stored ID that contains the absent target must
-// not drop that Wait as the anchor, leaving an older line or none.
-test('a saved block scopes an absence check by the Wait the plan wrote, not the testID it stored', async () => {
+// A saved block replays its Wait by the stored testID, but the absence check is scoped by the line the plan wrote.
+// Real iOS Test App reads: the banner, where Wait for "Quick add" saves testID quick-add-fab, and the notification
+// reminder, read when the check runs after the Wait. Whether that Wait overlaps the absent target is decided by the
+// plan's words, so a stored ID cannot drop it (leaving an older line or none) or make an overlapping Wait eligible.
+const quickAdd = (() => {
   const { joinArgs: a } = JSON.parse(
     readFileSync(
       new URL('../../fixtures/ios-card-close/wait-timeout.json', import.meta.url),
@@ -768,33 +770,87 @@ test('a saved block scopes an absence check by the Wait the plan wrote, not the 
   const reminder = replayCapture(
     new URL('../../fixtures/ios-optin-modal/launch-presence.json', import.meta.url),
   );
+  return { banner, reminder };
+})();
+
+// One plan through a fresh walk, a save on the banner, then the stored block as a replay and as a login block.
+async function savedRounds(plan: string, waitLine: number, afterWait: Screen) {
+  const { banner } = quickAdd;
+  const store = {
+    appRoot: mkdtempSync(joinPath(tmpdir(), 'absence-anchor-')),
+    appId: 'com.rndevagent.testapp',
+    platform: 'ios' as const,
+  };
+  const deps = (line: number, after: Screen) => {
+    const fixture = walker(
+      [],
+      scriptedJudge(() => assert.fail('no model request')),
+    );
+    fixture.deps.platform = 'ios';
+    fixture.deps.captureScreen = async () => (fixture.rows.at(-1)?.line === line ? after : banner);
+    return fixture.deps;
+  };
+  const run = async (after: Screen) =>
+    (await runPlan(blocks(plan), deps(waitLine, after), [], store)) as Ledger;
+  const fresh = await run(afterWait);
+  const saved = await run(banner);
+  assert.equal(fresh.blocks?.[0].source, 'discovered');
+  assert.equal(saved.verdict, 'PASS', JSON.stringify(saved.failure));
+  assert.deepEqual(rowOf(saved, waitLine)?.selector, { id: 'quick-add-fab' });
+  const [block] = blocks(plan);
+  const text = loadBlock(store.appRoot, block.slug);
+  assert.ok(text);
+  const stored = readBlock(text);
+  assert.ok(!('invalid' in stored), JSON.stringify(stored));
+  const login = loginBlock(block.slug, stored);
+  const loginWaitLine = block.items.findIndex((item) => item.line === waitLine) + 1;
+  const walkLogin = (after: Screen) =>
+    walkBlock(login, deps(loginWaitLine, after), 0, [], undefined, undefined, { recover: false });
+  const anchorLine = (b: Block) => absenceAnchor(b.items, b.items.at(-1) as never)?.line;
+  return {
+    fresh,
+    replay: await run(afterWait),
+    replayBanner: await run(banner),
+    login: await walkLogin(afterWait),
+    loginBanner: await walkLogin(banner),
+    anchors: {
+      fresh: anchorLine(block),
+      replay: anchorLine(replayBlock(block, stored)),
+      login: anchorLine(login),
+    },
+    loginLine: (line: number) => block.items.findIndex((item) => item.line === line) + 1,
+  };
+}
+
+test('a saved block scopes an absence check by the Wait the plan wrote, not the testID it stored', async () => {
   for (const earlier of ['', '1. Wait for "Maybe later"\n', '✓ "Maybe later"\n']) {
     const plan =
       `### Anchor case\n${earlier}${earlier.startsWith('1.') ? 2 : 1}. Wait for "Quick add" to appear\n` +
       '✓ "quick-add" is not on screen\n';
     const waitLine = earlier ? 3 : 2;
-    const store = {
-      appRoot: mkdtempSync(joinPath(tmpdir(), 'absence-anchor-')),
-      appId: 'com.rndevagent.testapp',
-      platform: 'ios' as const,
-    };
-    const run = async (afterWait: Screen) => {
-      const { deps, rows } = walker([], scriptedJudge(() => assert.fail('no model request')));
-      deps.platform = 'ios';
-      deps.captureScreen = async () => (rows.at(-1)?.line === waitLine ? afterWait : banner);
-      return (await runPlan(blocks(plan), deps, [], store)) as Ledger;
-    };
-    const fresh = await run(reminder);
-    const saved = await run(banner);
-    const replay = await run(reminder);
-    assert.equal(fresh.blocks?.[0].source, 'discovered');
-    assert.equal(saved.verdict, 'PASS', JSON.stringify(saved.failure));
-    assert.deepEqual(rowOf(saved, waitLine)?.selector, { id: 'quick-add-fab' });
-    assert.equal(replay.blocks?.[0].source, 'replayed');
-    const reason = new RegExp(`" from line ${waitLine}, the screen it is checked on`);
-    assert.equal(fresh.verdict, 'FAIL');
-    assert.match(String(rowOf(fresh, waitLine + 1)?.reason), reason);
-    assert.equal(replay.verdict, 'FAIL', `${JSON.stringify(earlier)} replay passed`);
-    assert.match(String(rowOf(replay, waitLine + 1)?.reason), reason);
+    const r = await savedRounds(plan, waitLine, quickAdd.reminder);
+    const cites = (line: number) => new RegExp(`" from line ${line}, the screen it is checked on`);
+    const variant = JSON.stringify(earlier);
+    assert.equal(r.replay.blocks?.[0].source, 'replayed');
+    assert.equal(r.fresh.verdict, 'FAIL');
+    assert.match(String(rowOf(r.fresh, waitLine + 1)?.reason), cites(waitLine));
+    assert.equal(r.replay.verdict, 'FAIL', `${variant} replay passed`);
+    assert.match(String(rowOf(r.replay, waitLine + 1)?.reason), cites(waitLine));
+    assert.ok(r.login.failure, `${variant} login block passed`);
+    assert.match(JSON.stringify(r.login.failure), cites(r.loginLine(waitLine)));
+    assert.equal(r.replayBanner.blocks?.[0].source, 'replayed');
+    assert.equal(r.replayBanner.verdict, 'PASS', JSON.stringify(r.replayBanner.failure));
+    assert.equal(r.loginBanner.failure, undefined, JSON.stringify(r.loginBanner.failure));
   }
+});
+
+test('a Wait whose words overlap the absent target stays skipped on replay though its testID does not', async () => {
+  const plan =
+    '### Anchor case\n1. Wait for "Maybe later"\n2. Wait for "Quick add" to appear\n' +
+    '✓ "Quick add details" is not on screen\n';
+  const r = await savedRounds(plan, 3, quickAdd.banner);
+  assert.deepEqual(r.anchors, { fresh: 2, replay: 2, login: 1 });
+  assert.equal(r.replay.blocks?.[0].source, 'replayed');
+  assert.equal(r.replay.verdict, 'PASS', JSON.stringify(r.replay.failure));
+  assert.equal(r.login.failure, undefined, JSON.stringify(r.login.failure));
 });

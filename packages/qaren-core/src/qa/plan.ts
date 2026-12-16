@@ -450,6 +450,21 @@ const NUMBERED = /^(\d+)[.)]\s+(.+)$/;
 const HEADING = /^###\s+(.+)$/;
 const STARTS_ON = /^starts?\s+on:\s*(.+)$/i;
 
+function startsOnTarget(value: string): Target {
+  const trimmed = value.trim();
+  const quoted = /^(?:"([^"]+)"|“([^”]+)”)$/.exec(trimmed);
+  return targetFrom(`"${quoted ? (quoted[1] ?? quoted[2]) : trimmed}"`);
+}
+
+// The target a stored Wait line names in the plan's own words: a numbered Wait or a block's starts on: line.
+export function authoredWaitTarget(body: string): Target | undefined {
+  const text = body.trim();
+  const startsOn = STARTS_ON.exec(text);
+  if (startsOn) return startsOnTarget(startsOn[1]);
+  const step = parseStep(text);
+  return step && !('refuse' in step) && step.kind === 'wait' ? step.target : undefined;
+}
+
 // Carry an open HTML comment across lines.
 function uncomment(raw: string, comment: { open: boolean }): string {
   let rest = raw;
@@ -662,11 +677,9 @@ function scanPlan(
         refused.push({ line, text, reason: "starts on must come before the block's steps" });
         continue;
       }
-      const value = startsOn[1].trim();
-      const quoted = /^(?:"([^"]+)"|“([^”]+)”)$/.exec(value);
       block.items.push({
         kind: 'wait',
-        target: targetFrom(`"${quoted ? (quoted[1] ?? quoted[2]) : value}"`),
+        target: startsOnTarget(startsOn[1]),
         precondition: true,
         line,
         raw: text,
