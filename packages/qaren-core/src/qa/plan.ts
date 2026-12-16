@@ -427,17 +427,20 @@ const ABSENCE_CHECK = /^(?:"([^"]+)"|“([^”]+)”)\s+is\s+not\s+(?:on\s+(?:th
 // The line an absence check of `text` is scoped by: the nearest earlier quoted Wait (a block start included),
 // else the nearest earlier literal ✓ check. A line naming the target itself is passed over, since it cannot be on
 // screen while the target is gone. Without one, absence could be read on any screen and prove nothing.
-export function absenceAnchorOf<T extends Step | Check>(
+// Eligibility reads the plan's own words (`declared` on a replayed Wait), so a saved block whose stored testID
+// overlaps the target keeps the line a fresh walk chose rather than falling back to an older one or none.
+export function absenceAnchorOf<T extends (Step | Check) & { declared?: Target }>(
   items: readonly T[],
   text: string,
 ): T | undefined {
   const overlaps = (other: string) => other.includes(text) || text.includes(other);
   const earlier = [...items].reverse();
   return (
-    earlier.find(
-      (item) =>
-        item.kind === 'wait' && item.target.quoted !== undefined && !overlaps(item.target.quoted),
-    ) ??
+    earlier.find((item) => {
+      if (item.kind !== 'wait') return false;
+      const quoted = (item.declared ?? item.target).quoted;
+      return quoted !== undefined && !overlaps(quoted);
+    }) ??
     earlier.find(
       (item) => item.kind === 'check' && item.literal && !item.absent && !overlaps(item.text),
     )
