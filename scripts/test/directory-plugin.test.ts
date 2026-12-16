@@ -196,6 +196,10 @@ test('directory plugin text files enforce path, credential, literal-only, instal
   );
   assert.match(
     setupSkill,
+    /When it is a list, use `exp\+` plus `expo\.slug` if that entry is present; otherwise ask which entry to use/,
+  );
+  assert.match(
+    setupSkill,
     /Run `pnpm exec expo config --type public --json` only after the user explicitly confirms they trust this project/,
   );
   assert.doesNotMatch(setupSkill, /^- Run `pnpm exec expo config/m);

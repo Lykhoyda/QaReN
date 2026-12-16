@@ -129,6 +129,11 @@ test('setup reads static app json and evaluates a dynamic Expo config only after
       'utf8',
     );
     assert.match(skill, /Read `app\.json`/, root);
+    assert.match(
+      skill,
+      /When it is a list, use `exp\+` plus `expo\.slug` if that entry is present; otherwise ask which entry to use/,
+      root,
+    );
     assert.match(skill, trust, root);
     assert.doesNotMatch(skill, /^- Run `pnpm exec expo config/m, root);
   }
