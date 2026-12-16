@@ -37,7 +37,7 @@ if command -v bsdtar >/dev/null 2>&1; then
   ln -s "$(command -v bsdtar)" "$tmp/tools/bsdtar"
 fi
 export HOME="$tmp/home" PATH="$tmp/tools"
-unset QAREN_HOME
+unset QAREN_HOME QAREN_INSTALL_REPORT
 cp "$SCRIPT" "$tmp/plugin/scripts/ensure-qaren.sh"
 if [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then
   out=$(HOME="$tmp/home" PATH="$tmp/minimal-tools" /bin/bash "$tmp/plugin/scripts/ensure-qaren.sh" --print-bin 2>"$tmp/stderr")

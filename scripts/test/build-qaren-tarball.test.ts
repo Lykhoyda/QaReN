@@ -214,6 +214,8 @@ test('the Apple silicon archive contains only Darwin helpers and passes offline 
           ...process.env,
           HOME: join(dir, platform),
           PATH: `${stubs}:${process.env.PATH}`,
+          // An inherited report path would let this fixture install overwrite the caller's report.
+          QAREN_INSTALL_REPORT: undefined,
         };
         mkdirSync(env.HOME);
         // The installer resolves the runtime root to its real path (/var is /private/var on macOS).
