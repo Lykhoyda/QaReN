@@ -228,9 +228,10 @@ the draft before anything is written.
 
 Ask your agent to run QaReN's doctor and to update QaReN; the commands are in the reference below.
 
-To update a released install, update the plugin in your host. Claude Code's next session
-prints the command that installs the matching `qaren`; running setup again installs it
-too.
+To update a released install, update the plugin in your host (in Claude Code,
+`claude plugin marketplace update qaren` then `claude plugin update qaren@qaren`). Claude
+Code's next session prints the command that installs the matching `qaren`; running setup
+again installs it too. Outside a checkout, `qaren update` lists the commands for each host.
 
 <a id="prebuilt-runners"></a>
 
@@ -271,7 +272,8 @@ private material safe to post.
 Run `qaren doctor` to diagnose the host, the install and rn-dev-agent 1.x leftovers; see
 [Doctor](packages/qaren-cli/README.md#doctor). A source
 install updates with `qaren update` from the checkout root, which fast-forwards,
-rebuilds and reinstalls, and refuses a checkout with local changes.
+rebuilds and reinstalls, and refuses a checkout with local changes. When the commit is
+already installed it skips the build; `qaren update --force` rebuilds it.
 
 The [CLI guide](packages/qaren-cli/README.md) covers
 [plans and receipts](packages/qaren-cli/README.md#check-a-plan),

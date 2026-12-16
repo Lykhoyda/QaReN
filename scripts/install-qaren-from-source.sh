@@ -4,6 +4,8 @@
 # ensure-qaren.sh --install, so it never replaces a release runtime.
 # --link writes only $HOME/.local/bin/qaren; link details and shadow warnings go to stderr.
 # stdout is the installed binary path; PATH linking follows packages/qaren-cli/README.md.
+# stderr carries the build tools' output, then ensure-qaren.sh's verification and install lines;
+# QAREN_INSTALL_REPORT passes through to ensure-qaren.sh unchanged.
 #
 # Run: bash scripts/install-qaren-from-source.sh [--link]
 set -euo pipefail
@@ -30,9 +32,10 @@ command -v node >/dev/null 2>&1 || need "Node 24 or newer is required: install i
 command -v corepack >/dev/null 2>&1 || need "corepack is required; it ships with Node 24"
 command -v cargo >/dev/null 2>&1 || need "Rust is required: install it from https://rustup.rs"
 
-corepack yarn install --immutable >&2
 # qaren update (packages/qaren-cli/src/commands/update.rs) derives the same version.
 V="$(node -p "require('./packages/qaren-plugin/.claude-plugin/plugin.json').version")-dev.$(git rev-parse --short=12 HEAD)"
+echo "qaren: building $V from this checkout: dependencies, qaren-core, release CLI and tarball" >&2
+corepack yarn install --immutable >&2
 OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
 TARBALL="$OUT/qaren-$V-darwin-arm64.tar.gz"

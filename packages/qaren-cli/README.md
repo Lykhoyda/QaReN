@@ -397,7 +397,8 @@ Interactive controls, lanes and timed replay remain later slices.
 
 For the supported source installation, follow [Install from source](../../README.md#install-from-source);
 `qaren update`, run from the checkout root, repeats it after a `git pull --ff-only`
-and refuses a checkout with local changes or a pull that cannot fast-forward.
+and refuses a checkout with local changes or a pull that cannot fast-forward
+(see [Update](#update)).
 
 For development builds:
 
@@ -415,6 +416,59 @@ available. The binary is
 of the working directory. `QAREN_RUNTIME` overrides that runtime directory.
 See [Check a plan](#check-a-plan) for when
 `TYPESAFE_API_KEY` is required.
+
+### Update
+
+```sh
+qaren update [--check] [--force] [--link] [--verbose] [--json]
+```
+
+In a QaReN source checkout (a directory holding `scripts/install-qaren-from-source.sh`),
+`qaren update` runs these phases and prints one line per phase on stderr, with its time:
+
+| Phase | What it does |
+| --- | --- |
+| preflight | Reads the checkout's version, commit, branch and upstream with read-only git (no index refresh, no on-demand object fetch). Refuses, changing nothing, when the working tree has local changes (with staged, modified and untracked counts), HEAD is detached or unreadable, or the branch tracks no upstream. |
+| pull | `git pull --ff-only`, stopped after 120 s with credential prompts off. Shows the commits before and after, the new version and up to five pulled subjects. A diverged branch, an unreachable remote or another git failure refuses with git's last lines and a next step. |
+| build | Runs `scripts/install-qaren-from-source.sh` in its own process group. Skipped when HEAD did not move and that commit's runtime is complete: a runtime root (which may be a link) that resolves to a directory you own in a parent you own, a version directory you own that is not a link, an owned executable `bin/qaren` in a real `bin` directory, a `.tarball-sha256` of exactly 64 hex characters, a matching `VERSION` and a regular `runtime/qa/walk.js`, both yours, and no leftover `.staging-<version>.*` directory. `--force` rebuilds anyway. |
+| verify | The tarball's name, bytes, SHA-256 and archive entries, read from the installer's install report. After the installer exits 0, `qaren update` checks the build record and the same completeness rules, and that the report's version, binary and SHA-256 and the path printed on stdout name this commit's runtime, before it reports any phase as passed; a disagreement fails with `install-incomplete` and keeps the log. When the installer reused an installed build, verify and install read `skipped`. When the build is skipped, this phase checks the installed runtime instead. |
+| install | The installed binary path. |
+| link | Whether the first `qaren` on PATH runs this build, read after the installer finishes; a link the installer wrote that PATH does not reach first is named beside it. `--link` passes `--link` to the installer, so `$HOME/.local/bin/qaren` points at this build; without it a release link is kept, as in [Plugin runtime installation](#plugin-runtime-installation). When the commit is already installed, `--link` links it without rebuilding, through the checkout's own `ensure-qaren.sh --install --link` on that build. Only an absent `$HOME/.local/bin/qaren` or a link into some install's `runtime/` is replaced, so `--link` is suggested only then; a regular file is never replaced. |
+
+The build's output goes to a log under `$QAREN_HOME/logs/update-<time>-<pid>.log` (mode 0600;
+`logs` is created 0700 and an existing one keeps its mode) under the project's subprocess log
+policy: each line is redacted, a line over 64 KiB is dropped, and the whole output is withheld
+once private key material appears, on the terminal too. It is deleted after a successful build
+and kept, with its last lines and path printed, when the build or the runtime check fails;
+a log that could not be written is reported as unavailable. `--verbose` also streams it on
+stderr and keeps it. A helper the installer leaves holding its output gets 2 s after the
+installer exits before its process group is stopped. When the log cannot be written, the output is not shown either. SIGINT, SIGTERM, SIGHUP or the exit of the calling process stops the running git command or release read with its whole process group, and no later step starts. The installer's process group gets SIGTERM first, so the installer can put back a runtime it was replacing and remove its staging folder; any of it still running 10 seconds later is killed. A second signal does not cut this short. The install report is removed and the log keeps the installer's output; `qaren update` exits 1 with error kind `cancelled`, and its error (the last lines on stderr, or `error.detail` with `--json`) names the phase that stopped and what it left installed.
+
+stdout carries the result: `updated qaren <old> → <new>`, `rebuilt`, `installed` or
+`already current`, the build's short SHA-256, the elapsed time and the binary path.
+`QAREN_PROGRESS=off` drops the phase lines. `--json` prints only one `qaren/update/1`
+document on stdout with `mode`, `outcome`, `before`, `after`, `upstream`, `changes`,
+`artifact`, `link`, `release`, `stages`, `error` (`kind`, `detail`, `tail`, `log`, `next`)
+and `elapsed_ms`.
+
+`--check` changes nothing. In a checkout it compares HEAD with the upstream branch through
+`git ls-remote`, without fetching, and says whether the commit's runtime is installed (`installed` in `--json`). A tip
+already fetched is compared both ways: `up-to-date`, `update-available` with the commits it
+would pull, `ahead` when the branch has commits its upstream lacks, or a `diverged` refusal. A
+tip not fetched here is reported as `update-available`; `qaren update` fetches it and pulls
+only if it fast-forwards.
+
+Outside a checkout, `qaren update` compares its own version with the latest published
+release, read from GitHub's releases API (or, when that API's rate limit is used up, from the
+release page's redirect) over HTTPS within 5 s in total. It prints up to five notes of the latest release, also when this binary is already current, and
+the commands that update the plugin in Claude Code, Codex and Cursor, a Claude Plugin Directory
+install and a source checkout. It installs nothing there and exits 2; with `--check` it exits 0,
+with outcome `unknown` when the latest release could not be read. `QAREN_OFFLINE=1` skips the
+network read. With `--json`, a QaReN home that cannot be used is answered with one document
+whose error kind is `home-unavailable`.
+
+Exit codes: 0 for a finished update or check, 1 when the build or install failed after work
+began (`build-failed`, `no-build-record`, `install-incomplete`) or the update was stopped (`cancelled`), 2 for a refusal or usage error.
 
 ### Plugin runtime installation
 
@@ -462,6 +516,14 @@ absolute command; put `$HOME/.local/bin` first on PATH to use this build by name
 accepts the same `--link` option, so it can switch this HOME's link between a release
 and a development build.
 Every successful link step reports the written link and its target on stderr.
+`--install` also reports on stderr, as `qaren:` lines, the runtime directory it installs
+into, the download (or the local file), the verified byte count, SHA-256 prefix, archive
+entries and unpacked size, and the installed binary, or that the version is already
+installed and verified. When `QAREN_INSTALL_REPORT` names an existing regular file you own,
+`--install` overwrites it with one JSON object: `status` (`installed` or
+`already-installed`), `version`, `name`, `bytes`, `sha256`, `entries` and `unpacked_bytes`
+(null when nothing was unpacked), `binary`, `link_status` (`linked`, `kept`, `failed` or
+`none`), `link_path`, `link_target` and `link_notice`. `qaren update` reads it.
 It never edits shell rc files. Link problems are stderr notices and do not fail
 installation; stdout remains exactly the installed binary path, which you can
 use directly if linking fails.
@@ -5027,7 +5089,7 @@ walking, readiness persistence and saved-action writes. Ownership-gated teardown
 still runs.
 See the [CLI cancellation boundary](src/cancel.rs) and
 [core cancellation mechanism](../qaren-core/src/domain/cancellation.ts).
-A second signal exits immediately after one line on stderr; the next run must recover retained resources through their recorded ownership proofs. Every other command, `watch` included, and `check` or `pr` before their cancellation handler, still stops on SIGTERM, SIGINT or SIGHUP, ended by that signal, after one line on stderr naming it. A signal the caller started qaren with ignored stays ignored, except that `check` and `pr` take over all three for cancellation. Nothing can be printed on SIGKILL, before qaren has installed these handlers at the start of the program, or when stderr is unusable, and a blocked stderr delays the exit. If qaren cannot install these handlers, it stops before doing anything, after one line. Plain output, `--version` and a receipt that cannot be written are reported on stderr with a next step.
+A second signal exits immediately after one line on stderr; the next run must recover retained resources through their recorded ownership proofs. `update` keeps the first signal and ignores later ones until its own teardown ends (see `qaren update`). Every other command, `watch` included, and `check`, `pr` or `update` before their handler, still stops on SIGTERM, SIGINT or SIGHUP, ended by that signal, after one line on stderr naming it. A signal the caller started qaren with ignored stays ignored, except that `check`, `pr` and `update` take over all three for cancellation. Nothing can be printed on SIGKILL, before qaren has installed these handlers at the start of the program, or when stderr is unusable, and a blocked stderr delays the exit. If qaren cannot install these handlers, it stops before doing anything, after one line. Plain output, `--version` and a receipt that cannot be written are reported on stderr with a next step.
 
 Before each iOS launch, `prepare` writes the app's Expo dev-menu preferences with
 `simctl spawn <udid> defaults write <app-id>`: no floating action button, no menu

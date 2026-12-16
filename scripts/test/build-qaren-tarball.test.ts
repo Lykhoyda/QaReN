@@ -166,7 +166,12 @@ test('the Apple silicon archive contains only Darwin helpers and passes offline 
     for (const platform of ['darwin-arm64'] as const) {
       const top = `qaren-${version}-${platform}`;
       const stage = tree(
-        { [`${top}/bin/qaren`]: { body: '#!/bin/sh\necho qaren\n', mode: 0o755 } },
+        {
+          [`${top}/bin/qaren`]: { body: '#!/bin/sh\necho qaren\n', mode: 0o755 },
+          // The installer refuses an archive without these, as scripts/build-qaren-tarball.ts writes them.
+          [`${top}/VERSION`]: { body: `${version}\n`, mode: 0o644 },
+          [`${top}/runtime/qa/walk.js`]: { body: '// walk\n', mode: 0o644 },
+        },
         5,
       );
       try {
@@ -209,6 +214,8 @@ test('the Apple silicon archive contains only Darwin helpers and passes offline 
           ...process.env,
           HOME: join(dir, platform),
           PATH: `${stubs}:${process.env.PATH}`,
+          // An inherited report path would let this fixture install overwrite the caller's report.
+          QAREN_INSTALL_REPORT: undefined,
         };
         mkdirSync(env.HOME);
         // The installer resolves the runtime root to its real path (/var is /private/var on macOS).

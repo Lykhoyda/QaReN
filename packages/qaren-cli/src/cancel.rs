@@ -62,6 +62,7 @@ fn claim_line() -> bool {
 }
 
 // A second signal ends check or pr at once, after one line; the next run reclaims whatever this one held.
+// update uses on_stop_latch instead.
 extern "C" fn on_signal(signal: libc::c_int) {
     if CAUGHT.swap(signal, Ordering::SeqCst) != 0 && claim_line() {
         write_all_stderr(SECOND_SIGNAL_LINE);
@@ -69,8 +70,8 @@ extern "C" fn on_signal(signal: libc::c_int) {
     }
 }
 
-// Every other command still stops on TERM, INT or HUP exactly as the default action would, after one line
-// that names the signal that ends it.
+// Every other command except update still stops on TERM, INT or HUP exactly as the default action would,
+// after one line that names the signal that ends it.
 extern "C" fn on_stop_signal(signal: libc::c_int) {
     if !claim_line() {
         return;
@@ -207,6 +208,12 @@ pub fn restore_stop_defaults() {
     }
 }
 
+// update: the first signal is kept and every later one is ignored, so update's own bounded teardown, which
+// gives the installer's traps time to put back a runtime it was replacing, always runs to its end.
+extern "C" fn on_stop_latch(signal: libc::c_int) {
+    let _ = CAUGHT.compare_exchange(0, signal, Ordering::SeqCst, Ordering::SeqCst);
+}
+
 // check and pr: run cancellation takes over all three signals, ignored ones included, as at the pin.
 pub fn install() {
     install_all(
@@ -214,6 +221,16 @@ pub fn install() {
         false,
         false,
         b"qaren: could not install its cancellation handler, so it stopped before starting the run; run it again\n",
+    );
+}
+
+// update: like `install`, but repeated signals never end the process; see on_stop_latch.
+pub fn install_latch() {
+    install_all(
+        on_stop_latch as extern "C" fn(libc::c_int) as libc::sighandler_t,
+        false,
+        false,
+        b"qaren: could not install its stop handler, so it stopped before starting the update; run it again\n",
     );
 }
 

@@ -485,6 +485,53 @@ impl Lines {
     }
 }
 
+/// A command log written in this process with the drain helper's policy: each line redacted, a
+/// line longer than 64 KiB dropped, and the command's whole output withheld from the first mention
+/// of private key material. For a caller that also reads the same output itself.
+pub(crate) struct CommandLog {
+    sink: Sink,
+    lines: Lines,
+}
+
+impl CommandLog {
+    /// Creates `path` for this log only: a new file this user alone can read, opened for append so
+    /// withholding, which truncates the file, leaves the marker at its start rather than after a
+    /// gap of zero bytes.
+    pub(crate) fn create(path: &Path) -> io::Result<Self> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let file = std::fs::OpenOptions::new()
+            .append(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)?;
+        Ok(CommandLog {
+            sink: Sink {
+                start: 0,
+                file,
+                withheld: false,
+                bundles: None,
+                lines: None,
+                recording_started: None,
+            },
+            lines: Lines::default(),
+        })
+    }
+
+    pub(crate) fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.lines.write(bytes, &mut self.sink)
+    }
+
+    pub(crate) fn finish(&mut self) -> io::Result<()> {
+        self.lines.end(&mut self.sink)?;
+        self.sink.file.flush()
+    }
+
+    /// The output named private key material, so nothing of it may be shown either.
+    pub(crate) fn withheld(&self) -> bool {
+        self.sink.withheld
+    }
+}
+
 fn read_framed(control: &mut UnixStream) -> io::Result<Vec<u8>> {
     let mut length = [0; 4];
     control.read_exact(&mut length)?;
@@ -624,5 +671,36 @@ fn drain(paired: bool, mut control: UnixStream, key: Option<String>) -> io::Resu
         } else {
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+}
+
+#[cfg(test)]
+mod command_log_tests {
+    use super::CommandLog;
+
+    // Truncation does not move a non-append write offset, so a log withheld after earlier
+    // lines would keep the marker behind a gap of zero bytes.
+    #[test]
+    fn a_withheld_log_holds_only_the_marker() {
+        let dir = crate::test_tmp::TestDir::new("command-log-withheld");
+        let path = dir.join("build.log");
+        let mut log = CommandLog::create(&path).unwrap();
+        log.write(b"yarn install\nbuilding qaren-core\n").unwrap();
+        log.write(b"-----BEGIN PRIVATE KEY-----\nbody\n").unwrap();
+        log.finish().unwrap();
+        assert!(log.withheld());
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            format!("{}\n", crate::redact::PRIVATE_KEY_WITHHELD).into_bytes()
+        );
+    }
+
+    #[test]
+    fn a_log_never_reuses_an_existing_path() {
+        let dir = crate::test_tmp::TestDir::new("command-log-exists");
+        let path = dir.join("build.log");
+        std::fs::write(&path, "someone else's\n").unwrap();
+        assert!(CommandLog::create(&path).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "someone else's\n");
     }
 }
