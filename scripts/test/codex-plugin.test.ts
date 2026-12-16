@@ -253,9 +253,8 @@ test('codex package is a portable skills-only desktop plugin and discloses the p
     relative(directorySkills, full),
   );
   assert.deepEqual(codexSkillFiles, directorySkillFiles);
-  // Byte copy of plugins/qaren-directory/skills at f85d1077 (PR #1656).
-  // This branch's directory tree does not contain that commit yet. Once its
-  // setup skill includes the same trust gate, the two trees must match again.
+  // Until the directory setup skill carries the trust gate, the Codex copy stays
+  // the f85d1077 snapshot. Once that gate is present, the two skill trees match.
   const skillSha256AtF85d1077: Record<string, string> = {
     'discover/SKILL.md': '7e5dd1dc3ab9fce694ac3eb0db392daaa7ff5519a26bd02f85df12c0797bfa89',
     'feedback/SKILL.md': '6217382f7a87dab871cf23899cc7684cb39641b9eeffe098075b8a9c7403a075',
@@ -269,9 +268,14 @@ test('codex package is a portable skills-only desktop plugin and discloses the p
   ).includes(trustGate);
   for (const rel of codexSkillFiles) {
     const bytes = readFileSync(join(pluginRoot, 'skills', rel));
-    assert.equal(createHash('sha256').update(bytes).digest('hex'), skillSha256AtF85d1077[rel], rel);
     if (directoryHasTrustGate) {
       assert.ok(bytes.equals(readFileSync(join(directorySkills, rel))), rel);
+    } else {
+      assert.equal(
+        createHash('sha256').update(bytes).digest('hex'),
+        skillSha256AtF85d1077[rel],
+        rel,
+      );
     }
     const text = bytes.toString('utf8');
     if (rel === 'setup/SKILL.md') {
