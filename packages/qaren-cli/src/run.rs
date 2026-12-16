@@ -6638,6 +6638,7 @@ mod uncertain_reason_tests {
             ("keyboard-visible", "Hide the keyboard may have acted, and the keyboard was still shown afterwards"),
             ("deadline-expired", "Hide the keyboard may have acted, and the time allowed ran out before the keyboard was proven hidden"),
             ("context-unverified", "Hide the keyboard may have acted, and QaReN could no longer prove the same app in front afterwards"),
+            ("app-process-changed", "Hide the keyboard may have acted, and the original app process changed or stopped"),
         ] {
             let record = record("check-1", "android");
             let failure = walk(&hide(subreason), none, &record, false);
@@ -6657,6 +6658,29 @@ mod uncertain_reason_tests {
             settle_uncertain(&mut receipt, &Owed::read(&record, true));
             assert!(receipt.next_action.starts_with(&format!("{words}; ")), "{subreason}");
             assert!(!receipt.next_action.contains("tap"), "{subreason}");
+        }
+        // The same diagnostic on an earlier run must not turn uncertainty into repeat advice.
+        let root = crate::test_tmp::TestDir::new("hide-repeat");
+        let changed = hide("app-process-changed");
+        let mut first = record("check-1", "android");
+        first.failure = Some(walk(&changed, &root, &first, false));
+        first.save(&root).unwrap();
+        let next = record("check-2", "android");
+        let failure = walk(&changed, &root, &next, false);
+        assert!(failure.repeat.is_none());
+        let mut receipt = Receipt::new("check", &next.run_id, ReceiptResult::Fail, "walking", next.created_at.clone());
+        receipt.failure = Some(failure);
+        settle_uncertain(&mut receipt, &Owed::read(&next, false));
+        let advice = &receipt.next_action;
+        let (before, after) = advice.split_once("qaren cleanup check-2 --json").unwrap();
+        assert!(before.contains(crate::failure::UNCERTAIN_REVIEW));
+        assert!(after.ends_with(crate::failure::UNCERTAIN_STOP));
+        assert_eq!(receipt.failure.unwrap().next_action.as_str(), advice);
+        assert!(receipt.recovery.unwrap().own_cleanup_required);
+        for cause in [None, Some(core::StepCause::ScrollDispatchFailed)] {
+            let mut other = hide("app-process-changed");
+            other.cause = cause;
+            assert_eq!(walk(&other, none, &next, false).next_action.as_str(), GENERIC);
         }
         // A scroll cause keeps the receipt exactly as before: no step cause, the shared words.
         let scroll: core::LedgerFailure = serde_json::from_value(json!({

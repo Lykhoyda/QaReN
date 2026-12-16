@@ -2292,7 +2292,10 @@ async function walkBlockScoped(
         ? captureCode
         : undefined;
     if (result.captureError) sequence.captureUnknown = true;
-    const ended = (seen: string, extra: Partial<WalkOutcome> & { subreason?: UncertainReason }) => {
+    const ended = (
+      seen: string,
+      extra: Partial<WalkOutcome> & { subreason?: UncertainReason | 'app-process-changed' },
+    ) => {
       const { subreason, ...rest } = extra;
       emit({ ...base(item, 1), outcome: 'fail', reason: seen });
       return {
@@ -2305,12 +2308,13 @@ async function walkBlockScoped(
       } satisfies WalkOutcome;
     };
     if (result.kind === 'uncertain') {
-      if (result.processChanged)
+      const processChanged = result.processChanged === true;
+      if (processChanged)
         markContinuity(sequence, { signal: 'app-process-changed', line: lossLine() });
-      const seen = result.processChanged
-        ? `${HIDE_UNCERTAIN}; APP_PROCESS_CHANGED`
-        : HIDE_UNCERTAIN;
-      const outcome = ended(seen, { subreason: result.reason });
+      const seen = processChanged ? `${HIDE_UNCERTAIN}; APP_PROCESS_CHANGED` : HIDE_UNCERTAIN;
+      const outcome = ended(seen, {
+        subreason: processChanged ? 'app-process-changed' : result.reason,
+      });
       return { ...outcome, failure: { ...outcome.failure, cause: 'keyboard_hide' } };
     }
     const code = captureRefusal ?? result.code;

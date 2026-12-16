@@ -1175,12 +1175,15 @@ Before anything is sent, a problem refuses with a typed code and exit 4:
 proven in front in the same process, the usual screen-read codes, or the
 development-overlay refusal. After an action may have been sent, a failure is
 `PLAN_STEP_FAILED` with `ACTION_OUTCOME_UNCERTAIN` and one of the subreasons
-`keyboard-visible`, `deadline-expired` or `context-unverified`. If a timely
-process check after the send proves a different process or confirms absence,
-`context-unverified` stays the subreason. The failure also names
-`APP_PROCESS_CHANGED` and the ledger records `app-process-changed`. Losing the
-reader alone proves neither a process change nor a hidden keyboard. A run that is
-cancelled still ends as `RUN_CANCELLED`. A saved block stores the line with
+`keyboard-visible`, `deadline-expired`, `context-unverified` or
+`app-process-changed`. The last applies only when a timely check after the
+possible send confirms that the original app process changed or stopped.
+The failure also names `APP_PROCESS_CHANGED` and the ledger records an
+`app-process-changed` event on that line. Losing the reader alone proves
+neither a process change nor a hidden keyboard. In either case, inspect the
+evidence without repeating Hide. Older receipts can still say
+`context-unverified` alongside `APP_PROCESS_CHANGED`; QaReN does not rewrite
+them. A cancelled run still ends as `RUN_CANCELLED`. A saved block stores the line with
 the comment `# qaren: keyboard-hide` and replays it only on Android. A
 [login block](#saved-blocks) never holds it.
 
@@ -2544,6 +2547,7 @@ one of the fixed reasons below.
 | `alert-blocked` | the iOS runner refused a drag with `APP_ALERT_INTERRUPTION` and mutation `none` | An app alert was open over the gesture point and the device runner did not perform the drag |
 | `dispatch-unconfirmed` | any other send whose outcome was not confirmed: a runner timeout or transport error, an unconfirmed drag or alert tap, a Maestro flow that threw | QaReN could not confirm the outcome of the action |
 | `context-unverified` | the dispatch context could no longer be validated after the action was authorized | QaReN could no longer validate the dispatch context after the action was authorized |
+| `app-process-changed` | only Android Hide: a timely check after a possible send confirmed a different app process or its absence | Hide the keyboard may have acted, and the original app process changed or stopped |
 | `deadline-expired` | the action's deadline passed after it was authorized | The time allowed for the action ran out after it was authorized |
 | `scroll-unverified` | a scroll towards the target was not confirmed and the capture after it was unusable | A scroll towards the target was not confirmed and the capture after it could not be used |
 | `press-retry-screen-changed` | the surface changed without forward proof | The screen changed without proving the planned transition |
@@ -2555,9 +2559,10 @@ one of the fixed reasons below.
 The first refusal of an action decides the reason; a cancellation keeps
 `RUN_CANCELLED`. On Android, `alert-blocked` does not occur, and
 `keyboard-visible` occurs only for [Hide the keyboard](#hide-the-keyboard-on-android).
-For that step the failure also carries `step_cause: keyboard_hide`, and
-`keyboard-visible`, `deadline-expired` and `context-unverified` use their own
-explanations: “Hide the keyboard may have acted, and the keyboard was still
+For that step the failure also carries `step_cause: keyboard_hide`. Only this
+cause selects the `app-process-changed` explanation above. The three shared
+reasons `keyboard-visible`, `deadline-expired` and `context-unverified` use
+Hide-specific explanations: “Hide the keyboard may have acted, and the keyboard was still
 shown afterwards”, “Hide the keyboard may have acted, and the time allowed ran
 out before the keyboard was proven hidden” and “Hide the keyboard may have
 acted, and QaReN could no longer prove the same app in front afterwards”.
