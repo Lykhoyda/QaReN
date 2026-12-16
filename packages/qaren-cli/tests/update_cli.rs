@@ -1,0 +1,377 @@
+// `qaren update` through the real binary: what reaches stdout and stderr, compact and --verbose,
+// and the --json answer when the QaReN home cannot be used. A stand-in source installer builds
+// nothing but writes like the real one.
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+// A GitHub token shape that must reach neither the terminal nor the kept log.
+const TOKEN: &str = "ghp_0123456789abcdefghijABCDEFGHIJ012345";
+const SHA: &str = "7f3a2c1e7f3a2c1e7f3a2c1e7f3a2c1e7f3a2c1e7f3a2c1e7f3a2c1e7f3a2c1e";
+
+fn git(dir: &Path, args: &[&str]) {
+    let done = Command::new("git")
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "init.defaultBranch=develop",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(
+        done.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+}
+
+struct Checkout {
+    _root: common::TempRepo,
+    work: PathBuf,
+    home: PathBuf,
+    user: PathBuf,
+}
+
+fn checkout() -> Checkout {
+    let root = common::temp_dir("qaren-update-cli");
+    let seed = root.join("seed");
+    let home = root.join("qaren-home");
+    let user = root.join("user");
+    std::fs::create_dir_all(seed.join("scripts")).unwrap();
+    std::fs::create_dir_all(seed.join("packages/qaren-plugin/.claude-plugin")).unwrap();
+    std::fs::create_dir_all(&user).unwrap();
+    std::fs::write(
+        seed.join("packages/qaren-plugin/.claude-plugin/plugin.json"),
+        "{\"name\":\"qaren\",\"version\":\"2.6.0\"}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        seed.join("scripts/install-qaren-from-source.sh"),
+        format!(
+            r#"set -eu
+echo "yarn install noise {TOKEN}" >&2
+v="2.6.0-dev.$(git rev-parse --short=12 HEAD)"
+rd="$QAREN_HOME/runtime/$v"
+echo "qaren: installing v$v (darwin-arm64) into $rd" >&2
+echo "qaren: verified bytes (6529429), sha256 (7f3a2c1e7f3a…), archive (148 entries, 18.4 MiB unpacked)" >&2
+mkdir -p "$rd/bin" "$rd/runtime/qa"
+printf '#!/bin/sh\n' > "$rd/bin/qaren"; chmod 755 "$rd/bin/qaren"
+printf '// walk\n' > "$rd/runtime/qa/walk.js"
+printf '%s\n' "$v" > "$rd/VERSION"
+printf '%s\n' {SHA} > "$rd/.tarball-sha256"
+echo "qaren: installed $rd/bin/qaren" >&2
+echo "$rd/bin/qaren"
+"#
+        ),
+    )
+    .unwrap();
+    git(&seed, &["init", "-q"]);
+    git(&seed, &["add", "-A"]);
+    git(&seed, &["commit", "-qm", "seed"]);
+    let upstream = root.join("upstream.git");
+    git(
+        &root,
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            seed.to_str().unwrap(),
+            upstream.to_str().unwrap(),
+        ],
+    );
+    let work = root.join("checkout");
+    git(
+        &root,
+        &[
+            "clone",
+            "-q",
+            upstream.to_str().unwrap(),
+            work.to_str().unwrap(),
+        ],
+    );
+    Checkout {
+        _root: root,
+        work,
+        home,
+        user,
+    }
+}
+
+fn update(c: &Checkout, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_qaren"))
+        .arg("update")
+        .args(args)
+        .current_dir(&c.work)
+        .env("QAREN_HOME", &c.home)
+        .env("HOME", &c.user)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("QAREN_PROGRESS")
+        .env_remove("QAREN_INSTALL_REPORT")
+        .output()
+        .unwrap()
+}
+
+fn logs(c: &Checkout) -> usize {
+    std::fs::read_dir(c.home.join("logs"))
+        .map(|d| d.count())
+        .unwrap_or(0)
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// Runs `qaren update --json` in `cwd`, with `bin` first on PATH when given, sends qaren one
+/// SIGINT as each `ready` file in turn is written, and answers its output and how long it took
+/// to stop after the first.
+fn interrupt_once_started(
+    c: &Checkout,
+    cwd: &Path,
+    bin: Option<&Path>,
+    ready: &[&Path],
+) -> (Output, std::time::Duration) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_qaren"));
+    if let Some(bin) = bin {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let dirs = std::iter::once(bin.to_path_buf()).chain(std::env::split_paths(&path));
+        command.env("PATH", std::env::join_paths(dirs).unwrap());
+    }
+    let child = command
+        .args(["update", "--json"])
+        .current_dir(cwd)
+        .env("QAREN_HOME", &c.home)
+        .env("HOME", &c.user)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("QAREN_INSTALL_REPORT")
+        .env_remove("QAREN_OFFLINE")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stopped = None;
+    for ready in ready {
+        let began = std::time::Instant::now();
+        while !ready.exists() || std::fs::read_to_string(ready).unwrap().trim().is_empty() {
+            assert!(
+                began.elapsed() < std::time::Duration::from_secs(30),
+                "{} was never written",
+                ready.display()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
+        stopped.get_or_insert_with(std::time::Instant::now);
+    }
+    let stopped = stopped.expect("no signal was sent");
+    let done = child.wait_with_output().unwrap();
+    (done, stopped.elapsed())
+}
+
+#[test]
+fn verbose_adds_the_build_output_to_stderr_and_keeps_its_log() {
+    let c = checkout();
+    let compact = update(&c, &[]);
+    let (out, err) = (text(&compact.stdout), text(&compact.stderr));
+    assert_eq!(compact.status.code(), Some(0), "{err}");
+    assert!(out.starts_with("installed qaren 2.6.0-dev."), "{out}");
+    assert!(
+        !out.contains("preflight"),
+        "phase lines reached stdout: {out}"
+    );
+    assert!(err.contains("preflight"), "{err}");
+    assert!(!err.contains("yarn install noise"), "{err}");
+    assert_eq!(logs(&c), 0, "a passing compact build kept its log");
+
+    let verbose = update(&c, &["--force", "--verbose"]);
+    let (out, err) = (text(&verbose.stdout), text(&verbose.stderr));
+    assert_eq!(verbose.status.code(), Some(0), "{err}");
+    assert!(
+        out.starts_with("already current: qaren 2.6.0-dev."),
+        "{out}"
+    );
+    assert!(!out.contains("yarn install noise"), "{out}");
+    assert!(err.contains("    │ yarn install noise"), "{err}");
+    assert!(!err.contains(TOKEN) && !out.contains(TOKEN), "{err}");
+    assert_eq!(logs(&c), 1, "--verbose did not keep its log");
+    let log = std::fs::read_dir(c.home.join("logs"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let kept = std::fs::read_to_string(&log).unwrap();
+    assert!(kept.contains("yarn install noise"), "{kept}");
+    assert!(!kept.contains(TOKEN), "{kept}");
+    assert!(err.contains(&log.display().to_string()), "{err}");
+}
+
+#[test]
+fn json_answers_with_one_document_when_the_home_cannot_be_used() {
+    let c = checkout();
+    let done = Command::new(env!("CARGO_BIN_EXE_qaren"))
+        .args(["update", "--json"])
+        .current_dir(&c.work)
+        .env("QAREN_HOME", "relative/home")
+        .env("HOME", &c.user)
+        .output()
+        .unwrap();
+    assert_eq!(done.status.code(), Some(2));
+    let value: serde_json::Value = serde_json::from_slice(&done.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", text(&done.stdout)));
+    assert_eq!(value["schema"], "qaren/update/1");
+    assert_eq!(value["outcome"], "refused");
+    assert_eq!(value["error"]["kind"], "home-unavailable");
+    assert!(!c.work.join("relative").exists());
+}
+
+#[test]
+fn sigint_stops_the_installer_group_and_answers_cancelled() {
+    let c = checkout();
+    let pid_file = c.user.join("helper.pid");
+    std::fs::write(
+        c.work.join("scripts/install-qaren-from-source.sh"),
+        format!(
+            "echo building >&2\nsleep 60 & echo $! > '{}'\nwait\n",
+            pid_file.display()
+        ),
+    )
+    .unwrap();
+    git(&c.work, &["commit", "-qam", "slow installer"]);
+    git(&c.work, &["push", "-q", "origin", "HEAD"]);
+    let (done, stopped) = interrupt_once_started(&c, &c.work, None, &[&pid_file]);
+    assert!(stopped < std::time::Duration::from_secs(5), "{stopped:?}");
+    assert_eq!(done.status.code(), Some(1), "{}", text(&done.stderr));
+    let value: serde_json::Value = serde_json::from_slice(&done.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", text(&done.stdout)));
+    assert_eq!(value["error"]["kind"], "cancelled");
+    assert!(
+        value["error"]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("SIGINT"),
+        "{value}"
+    );
+    let helper = std::fs::read_to_string(&pid_file).unwrap();
+    let state = Command::new("ps")
+        .args(["-o", "stat=", "-p", helper.trim()])
+        .output()
+        .unwrap();
+    let state = text(&state.stdout).trim().to_string();
+    assert!(
+        state.is_empty() || state.starts_with('Z'),
+        "helper still {state}"
+    );
+    let left: Vec<String> = std::fs::read_dir(c.home.join("logs"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        left.iter().all(|n| !n.ends_with(".install-report.json")),
+        "{left:?}"
+    );
+    assert!(
+        left.iter().any(|n| n.ends_with(".log")),
+        "the log was not kept: {left:?}"
+    );
+}
+
+#[test]
+fn sigint_lets_the_installer_put_the_previous_runtime_back() {
+    let c = checkout();
+    let runtime = c.user.join("runtime");
+    std::fs::create_dir_all(runtime.join("current")).unwrap();
+    let ready = c.user.join("moved");
+    // Like ensure-qaren.sh: the previous runtime is moved aside, and an EXIT trap moves it back
+    // when the install ends early on INT, TERM or HUP.
+    std::fs::write(
+        c.work.join("scripts/install-qaren-from-source.sh"),
+        format!(
+            "r='{runtime}'\nmv \"$r/current\" \"$r/previous\"\n\
+             trap 'mv \"$r/previous\" \"$r/current\"' EXIT\ntrap 'exit 130' INT TERM HUP\n\
+             echo moved > '{ready}'\nsleep 60 & wait\n",
+            runtime = runtime.display(),
+            ready = ready.display()
+        ),
+    )
+    .unwrap();
+    git(&c.work, &["commit", "-qam", "slow installer"]);
+    git(&c.work, &["push", "-q", "origin", "HEAD"]);
+    let (done, stopped) = interrupt_once_started(&c, &c.work, None, &[&ready]);
+    assert!(stopped < std::time::Duration::from_secs(5), "{stopped:?}");
+    assert_eq!(done.status.code(), Some(1), "{}", text(&done.stderr));
+    assert!(
+        runtime.join("current").is_dir(),
+        "the previous runtime was not put back"
+    );
+    assert!(!runtime.join("previous").exists());
+}
+
+#[test]
+fn sigint_during_the_release_check_answers_cancelled() {
+    let c = checkout();
+    let bin = c.user.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let ready = c.user.join("asked");
+    let curl = bin.join("curl");
+    std::fs::write(
+        &curl,
+        format!(
+            "#!/bin/sh\necho asked > '{}'\nsleep 60 & wait\n",
+            ready.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&curl, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    // Outside a checkout, the update only reads the latest release.
+    let (done, stopped) = interrupt_once_started(&c, &c.user, Some(&bin), &[&ready]);
+    assert!(stopped < std::time::Duration::from_secs(5), "{stopped:?}");
+    assert_eq!(done.status.code(), Some(1), "{}", text(&done.stdout));
+    let value: serde_json::Value = serde_json::from_slice(&done.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", text(&done.stdout)));
+    assert_eq!(value["error"]["kind"], "cancelled", "{value}");
+}
+
+#[test]
+fn a_second_sigint_does_not_cut_the_installers_rollback_short() {
+    let c = checkout();
+    let runtime = c.user.join("runtime");
+    std::fs::create_dir_all(runtime.join("current")).unwrap();
+    let moved = c.user.join("moved");
+    let restoring = c.user.join("restoring");
+    // The EXIT trap takes a second to put the previous runtime back; the second SIGINT arrives
+    // while it runs.
+    std::fs::write(
+        c.work.join("scripts/install-qaren-from-source.sh"),
+        format!(
+            "r='{runtime}'\nmv \"$r/current\" \"$r/previous\"\n\
+             trap 'echo yes > \"{restoring}\"; sleep 1; mv \"$r/previous\" \"$r/current\"' EXIT\n\
+             trap 'exit 130' INT TERM HUP\necho moved > '{moved}'\nsleep 60 & wait\n",
+            runtime = runtime.display(),
+            restoring = restoring.display(),
+            moved = moved.display()
+        ),
+    )
+    .unwrap();
+    git(&c.work, &["commit", "-qam", "slow rollback"]);
+    git(&c.work, &["push", "-q", "origin", "HEAD"]);
+    let (done, stopped) = interrupt_once_started(&c, &c.work, None, &[&moved, &restoring]);
+    assert!(stopped < std::time::Duration::from_secs(10), "{stopped:?}");
+    assert_eq!(done.status.code(), Some(1), "{}", text(&done.stderr));
+    let value: serde_json::Value = serde_json::from_slice(&done.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", text(&done.stdout)));
+    assert_eq!(value["error"]["kind"], "cancelled", "{value}");
+    assert!(
+        runtime.join("current").is_dir(),
+        "qaren update exited before the previous runtime was put back"
+    );
+}

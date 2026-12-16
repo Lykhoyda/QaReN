@@ -1361,6 +1361,7 @@ export async function openSession(
               observation: options?.observation,
               platformPresence: options?.platformPresence,
               budgetMs: options?.budgetMs,
+              ...(options?.droppedReread ? { droppedReread: true } : {}),
               now,
               timing: options?.timing,
               ...(options?.pressGuardRead

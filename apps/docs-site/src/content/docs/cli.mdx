@@ -98,14 +98,32 @@ See the [Android runner provisioning contract](https://github.com/Lykhoyda/QaReN
 ## qaren update
 
 ```sh
-qaren update
+qaren update [--check] [--force] [--link] [--verbose] [--json]
 ```
 
-Run from the QaReN checkout root. Fast-forwards the checkout with `git pull --ff-only`
-from its tracked upstream, then rebuilds and reinstalls qaren through the source installer. It
-refuses outside a checkout, with local changes, or when the pull fails, leaving your working
-tree, branch and installed qaren unchanged.
-Prints one line saying whether the build is already current, updated or newly installed.
+Run from the QaReN checkout root. It refuses a checkout with local changes, a detached HEAD
+or no upstream, fast-forwards with `git pull --ff-only`, then rebuilds and reinstalls qaren
+through the source installer. It prints a timed line for each phase (preflight, pull, build,
+verify, install, link), the versions and commits before and after, the pulled commits, and
+the verified tarball's bytes, SHA-256 and archive entries. When the commit is already
+installed and complete, it skips the build; `--force` rebuilds. `--link` links
+`~/.local/bin/qaren` at this build, without rebuilding when it is already installed;
+`--verbose` streams the build output, and a failed build keeps a private, redacted log and
+prints its path. `--check` only reports: whether the upstream has commits to pull, whether
+the branch is ahead of it or has diverged, using `git ls-remote` without fetching, and whether
+this commit's build is installed. `--json` prints one `qaren/update/1` document. Ctrl-C, a stop
+signal or the exit of the calling process stops the running step with its whole process group,
+and `qaren update` exits 1 with error kind `cancelled`. The installer is asked to stop first, so
+it can put back a runtime it was replacing; it is killed if it is still running 10 seconds later.
+A second Ctrl-C does not cut this short.
+
+Outside a checkout it compares the binary with the latest GitHub release, lists its notes (also
+when the binary is current) and
+the commands that update the plugin in Claude Code, Codex and Cursor, then exits 2 (0 with
+`--check`, outcome `unknown` when the release could not be read); `QAREN_OFFLINE=1` skips
+that read. See
+[Update](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#update)
+for the phases, the skip conditions and the JSON fields.
 
 ## qaren doctor
 

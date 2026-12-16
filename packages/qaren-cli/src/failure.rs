@@ -533,6 +533,7 @@ pub(crate) fn uncertain_words_for(
             "keyboard-visible" => "Hide the keyboard may have acted, and the keyboard was still shown afterwards",
             "deadline-expired" => "Hide the keyboard may have acted, and the time allowed ran out before the keyboard was proven hidden",
             "context-unverified" => "Hide the keyboard may have acted, and QaReN could no longer prove the same app in front afterwards",
+            "app-process-changed" => "Hide the keyboard may have acted, and the original app process changed or stopped",
             _ => return uncertain_words(subreason),
         });
     }

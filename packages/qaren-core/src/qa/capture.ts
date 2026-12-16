@@ -292,6 +292,8 @@ export interface CaptureDeps {
   releaseApp?: boolean;
   // A wait's remaining time: it caps the presence budget and allows one presence read.
   budgetMs?: number;
+  // A target poll's budgeted read re-reads dropped nodes, ending WAIT_POLL_MS before its budget.
+  droppedReread?: true;
   now?(): number;
   native(presenceBudgetMs: number): Promise<NativeObservation>;
   react(): Promise<ReactObservation>;
@@ -759,6 +761,7 @@ async function capture(deps: CaptureDeps): Promise<Screen> {
   const mode = deps.platformPresence === true ? 'platform-presence' : 'ordinary';
   const now = deps.now ?? (() => performance.now());
   const started = now();
+  const budgetEnd = deps.budgetMs === undefined ? undefined : started + deps.budgetMs;
   let presenceBudgetMs =
     deps.budgetMs === undefined
       ? NATIVE_PRESENCE_BUDGET_MS
@@ -822,7 +825,7 @@ async function capture(deps: CaptureDeps): Promise<Screen> {
     const retryDropped =
       !runnerDown &&
       deps.requirePrivateInputs &&
-      deps.budgetMs === undefined &&
+      (deps.budgetMs === undefined || deps.droppedReread === true) &&
       deps.platformPresence !== true &&
       retryableDroppedCapture(native);
     if (retryDropped)
@@ -841,6 +844,9 @@ async function capture(deps: CaptureDeps): Promise<Screen> {
       break;
     const at = now();
     retryDeadline ??= Math.min(at + SETTLE_DEFAULT_BUDGET_MS, started + CAPTURE_BUDGET_MS);
+    // The margin leaves the caller's deadline time to report this refusal, not a missing target.
+    if (retryDropped && budgetEnd !== undefined)
+      retryDeadline = Math.min(retryDeadline, budgetEnd - WAIT_POLL_MS);
     const remaining = retryDeadline - at;
     if (!(remaining > 0)) {
       if (runnerDown) throw new NativeCaptureError();
@@ -874,6 +880,14 @@ async function capture(deps: CaptureDeps): Promise<Screen> {
     }
   }
   reportPresenceDiagnostics(deps, native);
+  // The join would refuse the same snapshot; a React read first could outlast the caller's deadline.
+  if (deps.droppedReread === true && retryExpired && retryableDroppedCapture(native))
+    throw new NativeSnapshotIncomplete(
+      native.nodes!.length,
+      [read, ...nativeIncompleteCauses(native), 'retry-deadline'],
+      nativeReads,
+      Math.round(now() - started),
+    );
   let react: ReactObservation = {};
   let reactWarning: string | undefined;
   let reactConnection: Screen['reactConnection'];

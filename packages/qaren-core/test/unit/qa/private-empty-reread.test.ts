@@ -3,7 +3,9 @@ import { syncBuiltinESMExports } from 'node:module';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { test, type TestContext } from 'node:test';
 import {
+  boundedCapture,
   captureScreen,
+  CaptureDeadline,
   NativeCaptureError,
   AppProcessGoneError,
   type NativeObservation,
@@ -280,6 +282,144 @@ test('dropped private captures with another cause, a wait budget or presence mod
       false,
     );
   }
+});
+
+// Intent: a Tap or Fill target poll's budgeted read re-reads a dropped-node snapshot inside its wait,
+// and drops that outlast the window refuse before the wait's own deadline can report a missing target.
+function targetPollCapture(
+  time: ReturnType<typeof clock>,
+  budgetMs: number,
+  native: () => Promise<NativeObservation>,
+  react: () => Promise<object> = async () => ({}),
+  events: TimingEvent[] = [],
+) {
+  let settled: unknown = 'pending';
+  const result = boundedCapture(budgetMs, () =>
+    captureScreen({
+      requirePrivateInputs: true,
+      budgetMs,
+      droppedReread: true,
+      now: time.now,
+      timing: (event) => events.push(event),
+      native,
+      react,
+    }),
+  ).then(
+    (screen) => (settled = screen),
+    (error: unknown) => (settled = error),
+  );
+  return { result, settled: () => settled };
+}
+
+test("a target poll's budgeted dropped read re-reads to a complete screen", async (t) => {
+  const time = clock(t);
+  const events: TimingEvent[] = [];
+  const reads: number[] = [];
+  const poll = targetPollCapture(
+    time,
+    3_000,
+    async () => {
+      reads.push(time.now());
+      return reads.length === 1
+        ? droppedCapture()
+        : {
+            ...droppedCapture(0),
+            nodes: [{ ref: '@complete', type: 'Button', label: 'Complete screen' }],
+          };
+    },
+    undefined,
+    events,
+  );
+  await nextTurn();
+  await time.advance(500);
+  await poll.result;
+  const screen = poll.settled();
+  assert.ok(!(screen instanceof Error), String(screen));
+  assert.deepEqual(
+    (screen as { elements: { ref: string }[] }).elements.map((element) => element.ref),
+    ['@complete'],
+  );
+  assert.deepEqual(reads, [0, 500]);
+  assert.deepEqual(
+    events.filter((event) => event.stage === 'native-reread'),
+    [{ stage: 'native-reread', edge: 'point', outcome: 'ok', at: 500 }],
+  );
+});
+
+for (const hang of [false, true]) {
+  test(`persistent drops in a target poll's 3 s read refuse at 2.5 s${hang ? ' while a re-read hangs' : ''}`, async (t) => {
+    const time = clock(t);
+    const reads: number[] = [];
+    const poll = targetPollCapture(time, 3_000, async () => {
+      reads.push(time.now());
+      if (hang && reads.length === 4) return new Promise<NativeObservation>(() => {});
+      return droppedCapture();
+    });
+    await nextTurn();
+    while (poll.settled() === 'pending' && time.now() < 3_000) await time.advance(100);
+    const error = poll.settled();
+    assert.ok(!(error instanceof CaptureDeadline), String(error));
+    assert.ok(error instanceof NativeSnapshotIncomplete, String(error));
+    assert.deepEqual(error.causes, ['read=ordinary', 'dropped=5', 'retry-deadline']);
+    assert.equal(error.reads, hang ? 4 : 5);
+    assert.equal(error.elapsedMs, 2_500);
+    assert.equal(time.now(), 2_500);
+  });
+}
+
+test("a target poll's read with less time than the margin refuses its dropped read at once", async (t) => {
+  const time = clock(t);
+  const events: TimingEvent[] = [];
+  let reads = 0;
+  let reactReads = 0;
+  const poll = targetPollCapture(
+    time,
+    400,
+    async () => {
+      reads++;
+      return droppedCapture();
+    },
+    async () => {
+      reactReads++;
+      return {};
+    },
+    events,
+  );
+  await nextTurn();
+  while (poll.settled() === 'pending' && time.now() < 400) await time.advance(100);
+  const error = poll.settled();
+  assert.ok(error instanceof NativeSnapshotIncomplete, String(error));
+  assert.deepEqual(error.causes, ['read=ordinary', 'dropped=5', 'retry-deadline']);
+  assert.equal(error.elapsedMs, 0);
+  assert.equal(reads, 1);
+  assert.equal(reactReads, 0);
+  assert.equal(
+    events.some((event) => event.stage === 'native-reread'),
+    false,
+  );
+});
+
+test("a slow React read cannot carry a target poll's dropped-read refusal past its deadline", async (t) => {
+  const time = clock(t);
+  let reactReads = 0;
+  const poll = targetPollCapture(
+    time,
+    3_000,
+    async () => droppedCapture(),
+    async () => {
+      reactReads++;
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      return {};
+    },
+  );
+  await nextTurn();
+  while (poll.settled() === 'pending' && time.now() < 4_500) await time.advance(100);
+  const error = poll.settled();
+  assert.ok(!(error instanceof CaptureDeadline), String(error));
+  assert.ok(error instanceof NativeSnapshotIncomplete, String(error));
+  assert.deepEqual(error.causes, ['read=ordinary', 'dropped=5', 'retry-deadline']);
+  assert.equal(time.now(), 2_500);
+  assert.equal(reactReads, 0);
 });
 
 test('a native failure on a dropped re-read remains a native capture failure', async (t) => {

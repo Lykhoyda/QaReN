@@ -402,7 +402,7 @@ fn executable(path: &Path) -> bool {
         .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
 }
 
-fn find_on_path(dirs: &[PathBuf], name: &str) -> Vec<PathBuf> {
+pub(crate) fn find_on_path(dirs: &[PathBuf], name: &str) -> Vec<PathBuf> {
     dirs.iter()
         .map(|dir| dir.join(name))
         .filter(|candidate| executable(candidate))
