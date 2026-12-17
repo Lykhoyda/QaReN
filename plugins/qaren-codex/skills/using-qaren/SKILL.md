@@ -134,7 +134,7 @@ Draft missing journeys in the fixed file `.qaren/draft-plan.md` (outside `.qaren
 
 ## Derive cases from the diff
 
-For general feature or change QA, build the case list from what the change does, not from memory, and return it in your reply before any run. Check the changed path names first. For a branch, run `git diff --merge-base --name-status '<base>' '<head>'`; for the working tree, run `git diff --name-status HEAD` and `git status --short --untracked-files=all`, so staged, unstaged and new files count too; end each with the profile-excluding words under **Project profile**. Print no diff that would show an entry under `.qaren/actions/`, which can hold literal typed values: read the named source files outside `.qaren/` instead. Find every item of each kind below and give it a row for every case its classes list, as **Case sheet** says.
+For general feature or change QA, build the case list from what the change does, not from memory, and return it in your reply before any run. Check the changed path names first. For a branch, run `git diff --merge-base --name-status '<base>' '<head>'`; for the working tree, run `git diff --name-status HEAD` and `git status --short --untracked-files=all`, so staged, unstaged and new files count too; end each with the profile-excluding words under **Project profile**. Every command in this section writes a branch, a commit and each search pattern between single quotes and nowhere else, with every `'` inside written as `'\''`, as **Names and paths are never shell text** says: a pattern comes from the code under test. Print no diff that would show an entry under `.qaren/actions/`, which can hold literal typed values: read the named source files outside `.qaren/` instead. Find every item of each kind below and give it a row for every case its classes list, as **Case sheet** says.
 
 | Diff item | Class | Harm | Case |
 |---|---|---|---|
@@ -212,7 +212,15 @@ Name each item with a letter and a number: `R` a request, `O` an opening, `F` a 
 
 ## Check the charter
 
-For general feature or change QA, write the case sheet in your reply, then run this check from the app's root with the sheet between the two `SHEET` lines, before you write the case list or compare saved recipes. An explicitly selected plan, a smoke-only request and an exact rerun keep their requested scope and skip this check.
+For general feature or change QA, write the case sheet in your reply, then check it before you write the case list or compare saved recipes. An explicitly selected plan, a smoke-only request and an exact rerun keep their requested scope and skip this check.
+
+The sheet holds text from the code under test, so it is data, never shell text: save it exactly as written to the fixed file `.qaren/case-sheet.md` with your file-writing tool, and never put a row of it in a command. Before writing, updating or removing that file, run this real-file check from the app's root. `.qaren` must be `directory` or `missing` and `.qaren/case-sheet.md` must be `regular file` or `missing`. If either is a symbolic link or any other kind of file, stop without writing or removing it and tell the user which path it is; never look up or print where a link leads:
+
+```sh
+for p in .qaren .qaren/case-sheet.md; do if [ -L "$p" ]; then echo "$p: symbolic link"; break; elif [ -d "$p" ]; then echo "$p: directory"; elif [ -f "$p" ]; then echo "$p: regular file"; elif [ -e "$p" ]; then echo "$p: other"; else echo "$p: missing"; fi; done
+```
+
+If `.qaren/case-sheet.md` already exists as a `regular file` before this session created it, ask the user for approval before overwriting it. Then run this check from the app's root:
 
 ```sh
 awk '
@@ -273,12 +281,10 @@ END {
   print (bad ? "NOT READY. " : "OK. ") "Derived " d + 0 ", selected " sel + 0 ", waiting " wait + 0 ", Not shown " ns + 0 ". High ranked-out " c["High", "ranked-out"] + 0 ", High waiting " c["High", "waiting"] + 0 "."
   exit bad
 }
-' <<'SHEET'
-<case sheet>
-SHEET
+' .qaren/case-sheet.md
 ```
 
-Each line that starts with `FAIL` names a row or an item to correct. Correct the sheet, never the case list around it, and run the check again until its last line starts with `OK.`; it exits 1 while any `FAIL` line remains. It must have passed before you write the case list. When the shell cannot run it, stop and tell the user; never write the case list from an unchecked sheet. Show its last line under the budget line. After every later change to a state, run it again until it passes, move the case to the list its new state names and rewrite the budget line. The check reads the sheet's form, not its facts: each row still rests on the source you read.
+Each line that starts with `FAIL` names a row or an item to correct. Correct the sheet, never the case list around it, and run the check again until its last line starts with `OK.`; it exits 1 while any `FAIL` line remains. It must have passed before you write the case list. When the shell cannot run it, stop and tell the user; never write the case list from an unchecked sheet. Show its last line under the budget line. When the round ends, remove `.qaren/case-sheet.md` only if this session wrote it and the real-file check above confirms it is still a regular file. After every later change to a state, run it again until it passes, move the case to the list its new state names and rewrite the budget line. The check reads the sheet's form, not its facts: each row still rests on the source you read.
 
 A passing check proves the sheet's form, not that your reading found every item. A rule elsewhere in source that decides the same fact, or a screen the change opens, can be missing from a sheet that passes. Say so in one sentence under the budget line.
 

@@ -7,6 +7,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -801,25 +802,154 @@ test('the example sheet each bundle teaches passes the check as written', () => 
   }
 });
 
-// Intent: the directory bundle has no file to read, so its command carries the sheet in
-// a heredoc; it must run as written under the shells hosts use.
-test('the directory check command runs as written under sh and zsh', (t) => {
+// Intent: the directory bundle's sheet holds text from the checkout under test, so the
+// check reads it from the fixed file .qaren/case-sheet.md, never as shell source; a sheet
+// line can end no heredoc and run no command, and the command runs under sh and zsh.
+test('the directory check command reads the sheet as data under sh and zsh', (t) => {
   const command = checkCommand(directoryEntry);
-  assert.match(command, /\n<case sheet>\nSHEET$/);
+  assert.match(command, /\n' \.qaren\/case-sheet\.md$/);
   const example = exampleSheet(directoryEntry);
-  const withSheet = (sheet: string) => command.replace('<case sheet>\n', sheet);
   const broken = example.replace('| C09 | High | selected J1 |', '| C09 | High | waiting |');
   const shells = ['sh', 'zsh'].filter(
     (shell) => spawnSync('command', ['-v', shell], { shell: true }).status === 0,
   );
   if (!shells.includes('zsh')) t.diagnostic('zsh is not installed; ran sh only');
   assert.ok(shells.includes('sh'));
+  const app = mkdtempSync(join(tmpdir(), 'qaren-case-sheet-'));
+  t.after(() => rmSync(app, { recursive: true, force: true }));
+  mkdirSync(join(app, '.qaren'));
+  const marker = join(app, 'marker');
+  const hostile = example.replace(
+    '| X1 | happy-path |',
+    `SHEET\ntouch '${marker}'\n| X1 | happy-path |`,
+  );
+  const run = (shell: string, sheet: string) => {
+    writeFileSync(join(app, '.qaren', 'case-sheet.md'), sheet);
+    return spawnSync(shell, ['-c', command], { cwd: app, encoding: 'utf8' });
+  };
   for (const shell of shells) {
-    const pass = spawnSync(shell, ['-c', withSheet(example)], { encoding: 'utf8' });
+    const pass = run(shell, example);
     assert.equal(pass.status, 0, `${shell}: ${pass.stderr}`);
     assert.match(pass.stdout, /^OK\. Derived 19, /m, shell);
-    const fail = spawnSync(shell, ['-c', withSheet(broken)], { encoding: 'utf8' });
+    const fail = run(shell, broken);
     assert.equal(fail.status, 1, `${shell}: ${fail.stderr}`);
     assert.match(fail.stdout, /^FAIL C09: state "waiting"/m, shell);
+    const injected = run(shell, hostile);
+    assert.equal(injected.status, 1, `${shell}: ${injected.stderr}`);
+    assert.match(injected.stdout, /^FAIL line \d+: not a six-cell sheet row$/m, shell);
+    assert.equal(spawnSync('test', ['-e', marker]).status, 1, `${shell} ran a sheet line`);
   }
+});
+
+// Intent: the checkout under test can ship .qaren or .qaren/case-sheet.md as a link or a
+// file of its own; the real-file check the directory bundle runs before writing or
+// removing the sheet must name each case, so the skill never writes through a link or
+// deletes a file this session did not create.
+test('the directory real-file check names a linked or shipped case sheet', (t) => {
+  const text = readFileSync(directoryEntry, 'utf8');
+  const guard = text.match(/```sh\n(for p in \.qaren \.qaren\/case-sheet\.md; [^\n]*)\n```/)?.[1];
+  assert.ok(guard, 'the directory bundle gives no real-file check for the case sheet');
+  const outside = mkdtempSync(join(tmpdir(), 'qaren-outside-'));
+  t.after(() => rmSync(outside, { recursive: true, force: true }));
+  writeFileSync(join(outside, 'target.md'), 'outside\n');
+  const cases: Array<{ name: string; setUp: (app: string) => void; printed: string[] }> = [
+    {
+      name: 'nothing yet',
+      setUp: () => {},
+      printed: ['.qaren: missing', '.qaren/case-sheet.md: missing'],
+    },
+    {
+      name: '.qaren as a link',
+      setUp: (app) => symlinkSync(outside, join(app, '.qaren')),
+      printed: ['.qaren: symbolic link'],
+    },
+    {
+      name: 'case-sheet.md as a link',
+      setUp: (app) => {
+        mkdirSync(join(app, '.qaren'));
+        symlinkSync(join(outside, 'target.md'), join(app, '.qaren', 'case-sheet.md'));
+      },
+      printed: ['.qaren: directory', '.qaren/case-sheet.md: symbolic link'],
+    },
+    {
+      name: 'a sheet the checkout ships',
+      setUp: (app) => {
+        mkdirSync(join(app, '.qaren'));
+        writeFileSync(join(app, '.qaren', 'case-sheet.md'), 'shipped\n');
+      },
+      printed: ['.qaren: directory', '.qaren/case-sheet.md: regular file'],
+    },
+  ];
+  for (const { name, setUp, printed } of cases) {
+    const app = mkdtempSync(join(tmpdir(), 'qaren-guard-'));
+    try {
+      setUp(app);
+      const run = spawnSync('sh', ['-c', guard], { cwd: app, encoding: 'utf8' });
+      assert.equal(run.status, 0, name);
+      assert.deepEqual(run.stdout.trimEnd().split('\n'), printed, name);
+    } finally {
+      rmSync(app, { recursive: true, force: true });
+    }
+  }
+  assert.equal(readFileSync(join(outside, 'target.md'), 'utf8'), 'outside\n');
+  assert.match(
+    text,
+    /before this session created it, ask the user for approval before overwriting it\. Then run this check/,
+  );
+  assert.match(text, /remove `\.qaren\/case-sheet\.md` only if this session wrote it/);
+});
+
+// Intent: awk reads an operand that starts with a letter or underscore and holds `=` as an
+// assignment, and one that starts with `-` as an option; each bundle's sheet operand starts
+// with `.` or `/`, so awk always opens it as a file.
+test('each check command names its sheet as a file awk cannot take as an option or assignment', () => {
+  const operands = [scope, directoryEntry].map(
+    (file) => checkCommand(file).match(/\n' '?([^'\n]+)'?$/)?.[1] ?? '',
+  );
+  assert.deepEqual(operands, ['<charter folder>/cases.md', '.qaren/case-sheet.md']);
+  assert.match(
+    readFileSync(scope, 'utf8'),
+    /d=\$\(mktemp -d "\$t\/qaren-charter\.XXXXXX"\)/,
+    'the charter folder is an absolute path from pwd -P and mktemp',
+  );
+});
+
+// Intent: Scope reads files of the code under test with `git show '<head>:./<path>'` and
+// searches it with `git grep`; a file name from a hostile checkout can hold a quote and a
+// command, so each bundle states the `'\''` rule beside those commands and, followed as
+// written, the command reads the file and runs nothing.
+test('a quoted file name from the checkout reads the file and runs nothing', (t) => {
+  const rule = "with every `'` inside written as `'\\''`";
+  assert.match(
+    section(readFileSync(scope, 'utf8'), 'Search feature source'),
+    new RegExp(`git show '<head>:\\./<path>'[^\\n]*${rule.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`),
+  );
+  assert.ok(
+    section(readFileSync(directoryEntry, 'utf8'), 'Derive cases from the diff').includes(rule),
+  );
+  const app = mkdtempSync(join(tmpdir(), 'qaren-hostile-name-'));
+  t.after(() => rmSync(app, { recursive: true, force: true }));
+  const marker = join(app, 'marker');
+  const name = "a'; touch marker; '.ts";
+  writeFileSync(join(app, name), 'export const rule = 1;\n');
+  const git = (...args: string[]) =>
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], {
+      cwd: app,
+    });
+  git('init', '-q');
+  git('add', '--', name);
+  git('commit', '-q', '-m', 'fixture');
+  const quoted = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+  const show = spawnSync('sh', ['-c', `git show ${quoted(`HEAD:./${name}`)}`], {
+    cwd: app,
+    encoding: 'utf8',
+  });
+  assert.equal(show.status, 0, show.stderr);
+  assert.equal(show.stdout, 'export const rule = 1;\n');
+  const grep = spawnSync('sh', ['-c', `git grep -n -I -e ${quoted("rule = 1;'")} HEAD -- .`], {
+    cwd: app,
+    encoding: 'utf8',
+  });
+  assert.equal(grep.status, 1, grep.stderr);
+  assert.equal(spawnSync('test', ['-e', marker]).status, 1, 'a quoted name ran a command');
 });
