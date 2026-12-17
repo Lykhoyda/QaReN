@@ -16,7 +16,33 @@ skills tell it what to run; none of them drives a device directly.
 
 ## What comes back
 
-For feature QA, your agent writes a case charter and returns one QA report. Each row
+For feature QA, your agent derives a case charter from the change and returns one QA report.
+For each request the change adds or changes, the charter fails it with a status and with a
+network error, slows it, fails the save and its follow-up read together, leaves and taps
+again while it is pending, and retries, comes back or succeeds another way after a failure.
+It also taps another control while a changed screen opens. It sizes each failure
+against the app's own retries, so one retry means failing the next 2 requests. It also sets
+each new shared flag on one path and reads it on another, checks each new eligibility or
+ranking rule against its data and any existing rule for the same fact, and lists every
+changed layout at each phone width (including 420 pt), at the default, XXXL and AX-M text
+sizes, and in each shipped locale. Before the charter, the agent fills a case sheet with
+one row per item and case class and runs a check shipped in the skill, which names each
+missing or mistyped row; the charter is written only once the sheet passes. Each class has
+a fixed harm level, and cases are ranked by harm under a budget the charter states, lower
+levels cut first. A case that waits on a device setting, an input, an authorization or an
+unsettled retry policy is listed as waiting. Any other case that will not run is listed under Not shown with one of
+seven reasons:
+`android-request-fault`, `native-request`, `needs-fixture`, `needs-burst-tap`,
+`needs-deep-link`, `ranked-out` or `outside-qaren`. A unit test counts as cover only when
+the charter names it and the exact combination it asserts. Text or pictures cut off,
+covered or overlapping in a capture are reported as findings until you accept them.
+
+The check proves the case sheet's form, not that the agent's reading found every item. A
+rule elsewhere in the source that decides the same fact, or a screen the change opens, can
+be missing from a sheet that passes, so review the charter's rule and opening rows against
+the change.
+
+The report has one row per case. Each row
 shows the expected and actual result, the CLI verdict and run ID when available, and
 what evidence supports it. The CLI alone returns PASS, FAIL, or a typed refusal.
 For example, a receipt can show that Tasks reopened from Home while leaving app relaunch
@@ -47,7 +73,7 @@ in the same session. Only the CLI drives the device.
 | ------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | `setup`       | `/qaren:setup`      | install `qaren` onto PATH, write `.qaren/config.yaml`, pick the simulator and run a first smoke check. See [Getting started](../getting-started/). |
 | `using-qaren` | `/qaren:using-qaren` | run the QA stages using [`qaren check`](../cli/#qaren-check) on the working tree or [`qaren pr`](../cli/#qaren-pr) on a pull request. |
-| `scope` | `/qaren:scope` | rank cases and record how to reach them, or why they cannot be reached. |
+| `scope` | `/qaren:scope` | derive cases from the change, rank them by harm under a stated budget, and record how to reach them or why they are not shown. |
 | `plan` | `/qaren:plan` | match saved plans and blocks to cases, then draft missing journeys. |
 | `triage` | `/qaren:triage` | explain a non-pass from the receipt and evidence without retrying an unclear failure. |
 | `report` | `/qaren:report` | produce one coverage report and draft a local report for each evidenced app defect. |

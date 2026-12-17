@@ -207,6 +207,7 @@ test('directory plugin text files enforce path, credential, literal-only, instal
 
   const fixedWriteGuards: Array<{ skill: string; fixedPath: string }> = [
     { skill: 'using-qaren', fixedPath: '.qaren/draft-plan.md' },
+    { skill: 'using-qaren', fixedPath: '.qaren/case-sheet.md' },
     { skill: 'discover', fixedPath: '.qaren/discover-tour.md' },
     { skill: 'feedback', fixedPath: '.qaren/feedback-draft.md' },
     { skill: 'setup', fixedPath: '.qaren/config.yaml' },
@@ -226,6 +227,7 @@ test('directory plugin text files enforce path, credential, literal-only, instal
   const sessionOwnedTempFiles: Array<{ skill: string; fixedPath: string }> = [
     { skill: 'discover', fixedPath: '.qaren/discover-tour.md' },
     { skill: 'using-qaren', fixedPath: '.qaren/draft-plan.md' },
+    { skill: 'using-qaren', fixedPath: '.qaren/case-sheet.md' },
     { skill: 'feedback', fixedPath: '.qaren/feedback-draft.md' },
   ];
   for (const { skill, fixedPath } of sessionOwnedTempFiles) {
