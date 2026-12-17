@@ -168,7 +168,7 @@ Name each item with a letter and a number: `R` a request, `O` an opening, `F` a 
 | X1 | happy-path | C19 | High | selected J3 | src/screens/Note.tsx:60 |
 ```
 
-`State` is `selected J<n>` with its journey, `waiting: <prerequisite>`, `none`, or one value from **Not shown reasons** with no other text. Name a prerequisite as `input <NAME>`, `write <what>`, or the device setting it needs: `text size <size>`, `language <locale>` or `<width> pt device`. Only `write-and-read-fail`, `retry-after-failure`, `other-path-after-failure`, `tap-other` and `rule-agreement` may be `none`. `Evidence` is value-free and names a `path:line` you read at the code under test, for `none` the line that shows why.
+`State` is `selected J<n>` with its journey, `waiting: <prerequisite>`, `none`, or one value from **Not shown reasons** with no other text. Name a prerequisite as `input <NAME>`, `write <what>`, or the device setting it needs: `text size <size>`, `language <locale>` or `<width> pt device`; or, for a journey that needs a later success while source does not settle the retry count, `retry policy <method and failure kind>`. Only `write-and-read-fail`, `retry-after-failure`, `other-path-after-failure`, `tap-other` and `rule-agreement` may be `none`. `Evidence` is value-free and names a `path:line` you read at the code under test, for `none` the line that shows why.
 
 - A request has one `entries` row: its state is the number of distinct user entries that send it, its Evidence one `path:line` per entry. Each entry other than the changed control needs an `other-path-after-failure` case whose Evidence names that entry, a different one per case. A `write-and-read-fail` case names a `path:line` for the write and one for its follow-up read. A `request-status` row names its status, a number from 400 to 599, and each status gets a `write-and-read-fail` row of the same status beside `write-and-read-fail network`.
 - A rule has one `reads` row naming each value the rule reads and each function opened as `path:start-end`, the deciding body last.
@@ -233,7 +233,7 @@ class == "request-status" { status[item, variant] = 1 }
 class != "layout-cell" && $7 !~ /:[0-9]/ { fail(item " " $3 ": evidence names no path:line") }
 st == "none" { if (!(class in maybe)) fail(item " " $3 ": cannot be none"); next }
 harm !~ /^(High|Medium|Low)$/ || (class in high && harm != "High") || (k != "X" && harm == "Low") { fail(id ": " class " cannot be " harm) }
-{ word = st ~ /^selected J[0-9]+$/ ? "selected" : st ~ /^waiting: (input [^ \t]|write [^ \t]|text size [^ \t]|language [^ \t]|[0-9]+ pt device)/ ? "waiting" : (st in reason) ? st : "" }
+{ word = st ~ /^selected J[0-9]+$/ ? "selected" : st ~ /^waiting: (input [^ \t]|write [^ \t]|text size [^ \t]|language [^ \t]|retry policy [^ \t]|[0-9]+ pt device)/ ? "waiting" : (st in reason) ? st : "" }
 word == "" { fail(id ": state \"" st "\" is not selected J<n>, waiting: <prerequisite>, none or a Not shown reason"); next }
 class == "layout-cell" { m = split($7, a, ", "); free = 1; for (i = 1; i <= 3; i++) { if (!((item, i, a[i]) in dim)) fail(id ": " a[i] " is not in the grid"); if (!(a[i] in set)) free = 0 }
   if (m != 3 || (item, $7) in cell) fail(id ": cell " $7 " is malformed or repeated"); cell[item, $7] = 1; cells[item]++

@@ -244,6 +244,16 @@ test('the complete Test App sheet passes with its counts', () => {
   });
 });
 
+// Intent: Plan sends a journey that needs a later success to Waiting while source does
+// not settle the retry count, so the check must accept a wait on the retry policy.
+test('a case waiting on an unsettled retry policy passes', () => {
+  const sheet = edit(complete, [
+    '| C09 | High | waiting: write authorization for a second save |',
+    '| C09 | High | waiting: retry policy for POST 5xx |',
+  ]);
+  assert.deepEqual([check(sheet).status, check(sheet).fails], [0, []]);
+});
+
 // Intent: each sheet below is the complete one with one defect seen in a live charter;
 // the check must exit 1 and name exactly that defect. Sorted, because awk walks arrays
 // in no fixed order.
@@ -491,6 +501,16 @@ const structuralDefects: Array<{ name: string; sheet: string; fails: string[] }>
     ],
   },
   {
+    name: 'a prerequisite outside the named forms',
+    sheet: edit(complete, [
+      '| C09 | High | waiting: write authorization for a second save |',
+      '| C09 | High | waiting: someone to look later |',
+    ]),
+    fails: [
+      'FAIL C09: state "waiting: someone to look later" is not selected J<n>, waiting: <prerequisite>, none or a Not shown reason',
+    ],
+  },
+  {
     name: 'a blank prerequisite',
     sheet: edit(complete, ['| C06 | High | selected J3 |', '| C06 | High | waiting: \t |']),
     fails: [
@@ -610,9 +630,7 @@ test('the check holds the derivation table harm levels and the seven reasons', (
         ? [' 503']
         : name === 'write-and-read-fail'
           ? [' 503', ' network']
-          : name === 'layout-cell'
-            ? ['']
-            : [''];
+          : [''];
     for (const variant of variants) {
       id += 1;
       const evidence =
