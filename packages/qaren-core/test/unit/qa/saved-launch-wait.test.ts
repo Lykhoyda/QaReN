@@ -25,7 +25,8 @@ import {
 } from '../../../dist/qa/private-input.js';
 import { AppProcessGoneError } from '../../../dist/domain/app-process.js';
 import { dismissCandidate, soleDecline } from '../../../dist/qa/recover.js';
-import { join as joinScreen, type NativeNode } from '../../../dist/qa/screen.js';
+import { join as joinScreen, semanticDisabled, type NativeNode } from '../../../dist/qa/screen.js';
+import { QaDispatchError } from '../../../dist/domain/qa-dispatch.js';
 import { RunInputs, withInputs } from '../../../dist/qa/inputs.js';
 import { ObservedPrivacy } from '../../../dist/qa/privacy.js';
 import { element, scriptedJudge } from './judgment-fixtures.ts';
@@ -1197,57 +1198,454 @@ test('AI-867 F4 (expired before the Tap): evidence that expires before authoriza
   assert.equal(app.w.captures.at(-1)?.end, 2_000);
 });
 
-// F5: a pre-send movement after the wait enters the catch as a front candidate; neither front port is asked.
-const nativeProfile = (y: number): Screen => {
-  const nodes: NativeNode[] = [
-    {
-      ref: '@a2',
-      index: 0,
-      type: 'Button',
-      label: 'Profile',
-      identifier: 'profile-a',
-      hittable: true,
-      rect: { x: 0, y, width: 120, height: 44 },
-    },
-  ];
-  return {
-    ...joinScreen(nodes, []),
-    front: 'app',
-    pointScale: 3,
-    coverage: COMPLETE,
-  };
+// G23 and F5: the pre-send bracket around the one Tap. The matched read opens it, the comparison screenshot is
+// taken, and one closing read follows; `closing` is that read, from the native Button at y=100 the wait matched.
+interface ButtonNode {
+  ref?: string;
+  y?: number;
+  identifier?: string;
+  type?: string;
+  label?: string;
+  // The React host's disabled fact, associated by its unique test id; omitted: no React host.
+  reactDisabled?: boolean;
+}
+const nativeScreen = (buttons: ButtonNode[], front: Screen['front'] = 'app'): Screen => {
+  const nodes: NativeNode[] = buttons.map((button, index) => ({
+    ref: button.ref ?? '@a2',
+    index,
+    type: button.type ?? 'Button',
+    label: button.label ?? 'Profile',
+    identifier: button.identifier ?? 'profile-a',
+    enabled: true,
+    hittable: true,
+    rect: { x: 0, y: button.y ?? 100, width: 120, height: 44 },
+  }));
+  const digest = buttons.flatMap((button) =>
+    button.reactDisabled === undefined
+      ? []
+      : [
+          {
+            role: 'button',
+            testID: button.identifier ?? 'profile-a',
+            disabled: button.reactDisabled,
+          },
+        ],
+  );
+  return { ...joinScreen(nodes, digest, front, COMPLETE), pointScale: 3 };
 };
+const nativeProfile = (y: number): Screen => nativeScreen([{ y }]);
 
-for (const fault of ['moved', 'native capture'] as const) {
-  test(`AI-867 F5 (${fault} before the Tap): a consumed item's pre-send fault asks neither front port`, async () => {
-    let shots = 0;
-    const app = device((t, w) => {
-      if (pressed(w)) return view([settings]);
-      if (t < 1_500) return view([home]);
-      return nativeProfile(shots >= 1 ? 400 : 100);
-    });
-    const capture = app.deps.captureScreen;
-    app.deps.captureScreen = async (options) => {
-      const screen = await capture(options);
-      if (fault === 'native capture' && shots >= 1) throw new NativeCaptureError();
-      return screen;
-    };
-    app.deps.comparisonScreenshot = async () => {
-      shots += 1;
-      return undefined;
-    };
-    const trap = runnerTrap(app);
-    const ports = frontTrap(app);
-    const { ledger, yaml, after } = await consume(ID_ARM, app);
-    assert.notEqual(ledger.verdict, 'PASS');
+interface Bracket {
+  app: Device;
+  // Captures started before the comparison screenshot was taken; undefined: never taken.
+  shotAfter?: number;
+  shots: number;
+}
+// The matched read (A from 1,500) opens the bracket; every read after the screenshot is `closing`. A closing
+// Error is thrown by that read instead.
+function bracket(
+  closing: () => Screen | Error,
+  opening: () => Screen = () => nativeProfile(100),
+  options: { cancelInShot?: boolean; cancelWithClosing?: boolean } = {},
+): Bracket {
+  const state: Bracket = { app: undefined as unknown as Device, shots: 0 };
+  let cancelled = false;
+  state.app = device((t, w) => {
+    if (pressed(w)) return view([settings]);
+    if (t < 1_500) return view([home]);
+    if (state.shots === 0) return opening();
+    const screen = closing();
+    return screen instanceof Error ? view([home]) : screen;
+  });
+  const capture = state.app.deps.captureScreen;
+  state.app.deps.captureScreen = async (captureOptions) => {
+    const screen = await capture(captureOptions);
+    if (state.shots > 0) {
+      const fault = closing();
+      if (options.cancelWithClosing) cancelled = true;
+      if (fault instanceof Error) throw fault;
+    }
+    return screen;
+  };
+  state.app.deps.comparisonScreenshot = async () => {
+    state.shots += 1;
+    state.shotAfter = state.app.w.captures.length;
+    if (options.cancelInShot) cancelled = true;
+    return undefined;
+  };
+  state.app.deps.cancelled = () => cancelled;
+  return state;
+}
+const closingReads = (b: Bracket) =>
+  b.shotAfter === undefined ? undefined : b.app.w.captures.length - b.shotAfter;
+
+for (const [name, closing] of [
+  ['moved', () => nativeProfile(400)],
+  ['another id', () => nativeScreen([{ identifier: 'profile-c' }])],
+] as const) {
+  test(`AI-867 G23a/F5 (${name} before the Tap): pre-send movement refuses with no Tap and asks no port`, async () => {
+    const b = bracket(closing);
+    const trap = runnerTrap(b.app);
+    const ports = frontTrap(b.app);
+    const { ledger, yaml, after } = await consume(ID_ARM, b.app);
+    assert.equal(ledger.verdict, 'FAIL');
     replayedOnly(ledger, yaml, after);
-    assert.ok(shots >= 1, 'the pre-send bracket ran');
-    if (fault === 'moved') assert.match(ledger.failure!.seen, /^TARGET_MOVED_BEFORE_DISPATCH/);
+    assert.match(ledger.failure!.seen, /^TARGET_MOVED_BEFORE_DISPATCH/);
+    // The screenshot came first, then exactly one closing read.
+    assert.equal(b.shots, 1);
+    assert.equal(closingReads(b), 1);
     assert.deepEqual(ports, { recoverFront: 0, failureFront: 0 });
     assert.deepEqual(trap.calls, []);
-    assert.deepEqual(app.w.sends, []);
+    assert.deepEqual(b.app.w.sends, []);
   });
 }
+
+test('AI-867 G23c stable: a stable bracket taps once on the closing read, by its own ref', async () => {
+  const b = bracket(() => nativeScreen([{ ref: '@a3' }]));
+  const { ledger, yaml, after } = await consume(ID_ARM, b.app);
+  assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger.failure));
+  replayedOnly(ledger, yaml, after);
+  // The closing read ended at 2,100; its ref, not the opening read's, is the one tapped, with no read between.
+  assert.deepEqual(
+    presses(b.app.w).map((s) => [s.ref, s.at]),
+    [['@a3', 2_100]],
+  );
+  assert.deepEqual(b.app.w.captures.slice(b.shotAfter).filter((c) => c.end! <= 2_100).length, 1);
+});
+
+test('AI-867 G23b: a stored target disabled on the closing read refuses with no Tap', async () => {
+  const opening = nativeScreen([{ reactDisabled: false }]);
+  const closing = nativeScreen([{ reactDisabled: true }]);
+  // Same native control, same frame and hit fact; only the associated React host turned disabled.
+  assert.deepEqual(
+    [opening, closing].map((s) => semanticDisabled(s.elements[0])),
+    [false, true],
+  );
+  const b = bracket(
+    () => closing,
+    () => opening,
+  );
+  const trap = runnerTrap(b.app);
+  const ports = frontTrap(b.app);
+  const { ledger, yaml, after } = await consume(ID_ARM, b.app);
+  assert.equal(ledger.verdict, 'FAIL');
+  replayedOnly(ledger, yaml, after);
+  assert.match(ledger.failure!.seen, /^REPLAY_SELECTOR: /);
+  assert.equal(closingReads(b), 1);
+  assert.deepEqual(b.app.w.sends, []);
+  assert.deepEqual(trap.calls, []);
+  assert.deepEqual(ports, { recoverFront: 0, failureFront: 0 });
+});
+
+test('AI-867 G23c: a second control with the stored id on the closing read refuses as ambiguous', async () => {
+  const b = bracket(() =>
+    nativeScreen([{}, { ref: '@s1', type: 'Switch', label: 'Profile alerts', y: 200 }]),
+  );
+  const trap = runnerTrap(b.app);
+  const ports = frontTrap(b.app);
+  const { ledger, yaml, after } = await consume(ID_ARM, b.app);
+  assert.equal(ledger.verdict, 'FAIL');
+  replayedOnly(ledger, yaml, after);
+  assert.match(ledger.failure!.seen, /^TARGET_AMBIGUOUS/);
+  assert.equal(closingReads(b), 1);
+  assert.deepEqual(b.app.w.sends, []);
+  assert.deepEqual(trap.calls, []);
+  assert.deepEqual(ports, { recoverFront: 0, failureFront: 0 });
+});
+
+// G23d: the closing read's own fault ends the item as itself.
+const closingFaults = {
+  'native capture': () => new NativeCaptureError(),
+  'native drops': () => new NativeSnapshotIncomplete(42, ['dropped=3'], 3, 900),
+  'private input': () => new PrivateInputCaptureError(),
+  'app process gone': () => new AppProcessGoneError(),
+} as const;
+const closingCode: Record<keyof typeof closingFaults, string> = {
+  'native capture': 'NATIVE_CAPTURE_UNAVAILABLE',
+  'native drops': 'NATIVE_SNAPSHOT_INCOMPLETE',
+  'private input': 'PRIVATE_INPUT_CAPTURE_UNKNOWN',
+  'app process gone': 'APP_PROCESS_CHANGED',
+};
+for (const [name, fault] of Object.entries(closingFaults) as [
+  keyof typeof closingFaults,
+  () => Error,
+][]) {
+  test(`AI-867 G23d/F5 (${name} on the closing read): the read's own fault ends the item with no Tap`, async () => {
+    const b = bracket(fault);
+    const trap = runnerTrap(b.app);
+    const ports = frontTrap(b.app);
+    const { ledger, yaml, after } = await consume(ID_ARM, b.app);
+    unrepaired(ledger, yaml, after);
+    const refused = ledger as unknown as RefusedLedger;
+    if (refused.verdict === 'REFUSED') assert.equal(refused.code, closingCode[name]);
+    else assert.match(ledger.failure!.seen, new RegExp(`^${closingCode[name]}`));
+    if (name === 'native drops')
+      assert.match(refused.message ?? '', /nodes=42.*read 3 times over 900 ms/);
+    assert.equal(closingReads(b), 1);
+    assert.deepEqual(b.app.w.sends, []);
+    assert.deepEqual(trap.calls, []);
+    assert.deepEqual(ports, { recoverFront: 0, failureFront: 0 });
+  });
+}
+
+for (const [name, closing, seen] of [
+  [
+    'incomplete native coverage',
+    () => ({ ...nativeProfile(100), coverage: { native: 'incomplete', react: 'complete' } }),
+    /^SCREEN_EVIDENCE_INCOMPLETE: /,
+  ],
+  [
+    'render error',
+    () => ({ ...nativeProfile(100), renderError: true }),
+    /React Native error screen/,
+  ],
+  [
+    'dialog',
+    () => nativeScreen([{ ref: '@d1' }], 'dialog'),
+    /^TARGET_NOT_FOUND: another surface was in front of the app on the saved step's last read before its Tap/,
+  ],
+] as const) {
+  test(`AI-867 G23d (${name} on the closing read): the closing read's own failure ends the item with no Tap`, async () => {
+    const b = bracket(closing as () => Screen);
+    const trap = runnerTrap(b.app);
+    const ports = frontTrap(b.app);
+    const { ledger, yaml, after } = await consume(ID_ARM, b.app);
+    assert.equal(ledger.verdict, 'FAIL');
+    replayedOnly(ledger, yaml, after);
+    assert.match(ledger.failure!.seen, seen);
+    assert.equal(closingReads(b), 1);
+    assert.deepEqual(b.app.w.sends, []);
+    assert.deepEqual(trap.calls, []);
+    assert.deepEqual(ports, { recoverFront: 0, failureFront: 0 });
+  });
+}
+
+test('AI-867 G23d (development error on the closing read): the overlay keeps its own refusal', async () => {
+  const b = bracket(redbox);
+  const trap = runnerTrap(b.app);
+  const { ledger, yaml, after } = await consume(ID_ARM, b.app);
+  const refused = ledger as unknown as RefusedLedger;
+  assert.equal(refused.verdict, 'REFUSED', JSON.stringify(ledger.failure));
+  replayedOnly(ledger, yaml, after);
+  assert.equal(refused.code, 'DEV_REDBOX_NO_SAFE_DISMISS');
+  assert.deepEqual(b.app.w.sends, []);
+  assert.deepEqual(trap.calls, []);
+});
+
+// A stop during the bracket ends the run as cancelled: the flag set during the screenshot stops it before the
+// closing read, and set with a failing closing read the stop still wins over that fault. RUN_CANCELLED thrown by
+// the read itself while the flag stays false is the same stop (not a concurrent flag flip), and a signal abort
+// escapes unchanged.
+const stops = {
+  'flag in screenshot': {
+    closing: () => nativeProfile(100),
+    options: { cancelInShot: true },
+    reads: 0,
+    name: 'QaDispatchError',
+  },
+  'flag with a failing read': {
+    closing: () => new NativeCaptureError(),
+    options: { cancelWithClosing: true },
+    reads: 1,
+    name: 'QaDispatchError',
+  },
+  'thrown with the flag false': {
+    closing: () => new QaDispatchError('RUN_CANCELLED'),
+    options: {},
+    reads: 1,
+    name: 'QaDispatchError',
+  },
+  'signal abort': {
+    closing: () => new DOMException('stopped', 'AbortError'),
+    options: {},
+    reads: 1,
+    name: 'AbortError',
+  },
+} as const;
+for (const [name, stop] of Object.entries(stops)) {
+  test(`AI-867 G23d (stop: ${name}): a stop in the pre-send bracket ends the run with no Tap`, async () => {
+    const b = bracket(stop.closing, undefined, stop.options);
+    const trap = runnerTrap(b.app);
+    const ports = frontTrap(b.app);
+    await assert.rejects(
+      consume(ID_ARM, b.app),
+      stop.name === 'AbortError' ? { name: 'AbortError' } : { code: 'RUN_CANCELLED' },
+    );
+    assert.equal(b.shots, 1);
+    assert.equal(closingReads(b), stop.reads);
+    assert.deepEqual(b.app.w.sends, []);
+    assert.deepEqual(trap.calls, []);
+    assert.deepEqual(ports, { recoverFront: 0, failureFront: 0 });
+  });
+}
+
+// G20: an authorization spends the item's one Tap, whether or not input then landed.
+test('AI-867 G20a (result lost): a Tap whose delivery cannot be confirmed is never sent again', async () => {
+  let authorized = 0;
+  // The Tap did land: the app moved on, so only the lost read-back keeps the item from passing.
+  const app = device((t) =>
+    authorized > 0 ? view([settings]) : view(t >= 1_500 ? [home, profileA('@a2')] : [home]),
+  );
+  app.deps.press = async (_ref, context) => {
+    context.authorize();
+    authorized += 1;
+    // The runner's read-back was lost after the input edge.
+    context.refuse('ACTION_OUTCOME_UNCERTAIN', 'dispatch-unconfirmed');
+  };
+  const trap = runnerTrap(app);
+  const ports = frontTrap(app);
+  const { ledger, yaml, after } = await consume(ID_ARM, app);
+  unrepaired(ledger, yaml, after);
+  assert.notEqual(ledger.verdict, 'PASS');
+  assert.match(ledger.failure!.seen, /^ACTION_OUTCOME_UNCERTAIN/);
+  assert.equal(ledger.failure!.subreason, 'dispatch-unconfirmed');
+  assert.equal(authorized, 1);
+  assert.deepEqual(trap.calls, []);
+  assert.deepEqual(ports, { recoverFront: 0, failureFront: 0 });
+});
+
+test('AI-867 G20a (second authorization): one dispatch context cannot authorize the Tap twice', async () => {
+  const app = device((t, w) =>
+    pressed(w) ? view([settings]) : view(t >= 1_500 ? [home, profileA('@a2')] : [home]),
+  );
+  const counts: number[] = [];
+  let second: unknown;
+  const press = app.deps.press;
+  app.deps.press = async (ref, context, options) => {
+    const result = await press(ref, context, options);
+    try {
+      context.authorize();
+    } catch (error) {
+      second = error;
+    }
+    counts.push(context.authorizations);
+    return result;
+  };
+  const { ledger, yaml, after } = await consume(ID_ARM, app);
+  unrepaired(ledger, yaml, after);
+  assert.equal((second as { code?: string } | undefined)?.code, 'ACTION_OUTCOME_UNCERTAIN');
+  assert.deepEqual(counts, [1]);
+  assert.equal(presses(app.w).length, 1);
+});
+
+// G20b: the runner refuses the one authorized Tap unsent because its centre is covered. A later scroll would
+// succeed and A stays eligible, so a second Tap would pass: the item still ends on the first refusal.
+const OCCLUDED = 'FOCUS_TARGET_OCCLUDED: covered';
+function occludedOnce(app: Device): { authorizations: number; delivered: number } {
+  const seen = { authorizations: 0, delivered: 0 };
+  app.deps.press = async (ref, context) => {
+    context.authorize();
+    seen.authorizations += 1;
+    if (seen.authorizations === 1) {
+      context.settleSend('none');
+      return { ok: false, proven: false, mutation: 'none', error: OCCLUDED };
+    }
+    seen.delivered += 1;
+    app.w.sends.push({ kind: 'press', ref, at: app.deps.now(), line: context.line, context: 0 });
+    return { ok: true, proven: false };
+  };
+  return seen;
+}
+
+test('AI-867 G20b stock: an unsaved first Tap refused as covered scrolls and taps again', async () => {
+  const app = device((_t, w) => (pressed(w) ? view([settings]) : view([home, profileA('@a1')])));
+  const seen = occludedOnce(app);
+  const ledger = (await runPlan(blocks(ID_ARM.plan), app.deps, [])) as Ledger;
+  assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger.failure));
+  assert.deepEqual(seen, { authorizations: 2, delivered: 1 });
+  assert.deepEqual(
+    app.w.sends.map((s) => s.kind),
+    ['scroll', 'press'],
+  );
+});
+
+test('AI-867 G20b: a consumed saved Tap refused unsent ends on that refusal with no second gesture', async () => {
+  const app = device((t, w) =>
+    pressed(w) ? view([settings]) : view(t >= 1_500 ? [home, profileA('@a2')] : [home]),
+  );
+  const seen = occludedOnce(app);
+  const trap = runnerTrap(app);
+  const ports = frontTrap(app);
+  const { ledger, yaml, after } = await consume(ID_ARM, app);
+  assert.equal(ledger.verdict, 'FAIL');
+  replayedOnly(ledger, yaml, after);
+  assert.match(ledger.failure!.seen, /^FOCUS_TARGET_OCCLUDED: covered/);
+  assert.deepEqual(seen, { authorizations: 1, delivered: 0 });
+  // No clearance scroll, no keyboard dismissal and no second Tap followed.
+  assert.deepEqual(app.w.sends, []);
+  assert.deepEqual(trap.calls, []);
+  assert.deepEqual(ports, { recoverFront: 0, failureFront: 0 });
+});
+
+// G22: positioning before the one Tap stays ordinary. A late A below the fold is scrolled into view once and
+// tapped once; a same-label B that the scroll brings instead is never tapped.
+const offscreenA = (ref: string) =>
+  element(ref, 'Profile', { testID: 'profile-a', offscreen: true, hittable: false });
+for (const after of ['A', 'B'] as const) {
+  test(`AI-867 G22 (${after} after the scroll): a late offscreen stored target is scrolled to before its one Tap`, async () => {
+    const app = device((t, w) => {
+      if (pressed(w)) return view([settings]);
+      if (w.sends.some((s) => s.kind === 'scroll'))
+        return view([home, after === 'A' ? profileA('@a3') : profileB('@b3')]);
+      return view(t >= 1_500 ? [home, offscreenA('@a2')] : [home]);
+    });
+    const trap = runnerTrap(app);
+    const ports = frontTrap(app);
+    const result = await consume(ID_ARM, app);
+    replayedOnly(result.ledger, result.yaml, result.after);
+    assert.deepEqual(trap.calls, []);
+    assert.deepEqual(ports, { recoverFront: 0, failureFront: 0 });
+    if (after === 'A') {
+      assert.equal(result.ledger.verdict, 'PASS', JSON.stringify(result.ledger.failure));
+      assert.deepEqual(
+        app.w.sends.map((s) => `${s.kind} ${s.ref ?? ''}`.trim()),
+        ['scroll', 'press @a3'],
+      );
+    } else {
+      assert.equal(result.ledger.verdict, 'FAIL');
+      assert.deepEqual(
+        app.w.sends.map((s) => s.kind),
+        ['scroll'],
+      );
+    }
+  });
+}
+
+// G12: a declared protected value on the waited screens never reaches the ledger, its hint or its rows.
+const SECRET = 'reader@example.test';
+const PRIVATE_ID: Arm = {
+  ...ID_ARM,
+  name: 'id with a protected input',
+  around: (deps, walk) => {
+    const privacy = new ObservedPrivacy();
+    deps.privacy = privacy;
+    return withInputs(new RunInputs({ EMAIL: SECRET }, ['EMAIL'], privacy), walk);
+  },
+};
+test('AI-867 G12: a protected value on the waited screens stays out of the result, rows and hint', async () => {
+  const mail = element('@mail', SECRET, { kind: 'text' });
+  const app = device((t) => view(t >= 1_500 ? [home, mail, profileB('@b2')] : [home, mail]));
+  const { ledger, yaml, after } = await consume(PRIVATE_ID, app);
+  assert.equal(ledger.verdict, 'FAIL');
+  replayedOnly(ledger, yaml, after);
+  assert.match(ledger.failure!.seen, new RegExp(`^${LAUNCH_MISS}: `));
+  assert.match(ledger.failure!.suggestion ?? '', /re-record the block/);
+  assert.equal(JSON.stringify(ledger).includes(SECRET), false);
+  assert.equal(JSON.stringify(app.w.rows).includes(SECRET), false);
+  assert.deepEqual(app.w.sends, []);
+  // Media stays withheld exactly as for an unsaved first Tap that never finds its target on the same screen.
+  const fresh = device(() => view([home, mail]));
+  const control = (await PRIVATE_ID.around!(fresh.deps, () =>
+    runPlan(blocks(ID_ARM.plan), fresh.deps, []),
+  )) as Ledger;
+  assert.match(control.failure!.seen, /screen text withheld/);
+  assert.equal(ledger.videoPublication, control.videoPublication);
+  assert.equal(ledger.failure!.screenshot, control.failure!.screenshot);
+  assert.deepEqual(
+    ledger.steps.map((row) => row.screenshot),
+    control.steps.map((row) => row.screenshot),
+  );
+});
 
 // F6: the consumed state belongs to its item; a later stale saved Tap still repairs once.
 const edit = (id: string, ref = '@e1') => element(ref, 'Edit', { testID: id });
@@ -1284,4 +1682,59 @@ test('AI-867 F6: after a waited saved Tap, a later stale saved Tap still repairs
       ['@e2', presses(app.w)[1]?.at],
     ],
   );
+});
+
+// G22 interruption: real Android captures of a full-screen promo presented over a mounted Home. Android lists only
+// the modal's window, so the stored target is React-only; the presence read proves it behind the modal. The
+// acquisition itself was complete (`nativeAcquisition`), as a device capture records in captureCoverage.
+function promo(name: string): Screen {
+  const a = JSON.parse(
+    readFileSync(
+      new URL(`../../fixtures/android-promo-modal/${name}.json`, import.meta.url),
+      'utf8',
+    ),
+  ).joinArgs;
+  return {
+    ...joinScreen(
+      a.nodes,
+      a.digest,
+      a.front,
+      a.coverage,
+      a.reactHostEvidence,
+      a.nativePresence,
+      a.nativeAcquisition,
+    ),
+    captureCoverage: { native: 'complete', react: 'complete' },
+  };
+}
+const PROMO: Arm = {
+  name: 'promo',
+  plan: planFor('qa-promo-home-target'),
+  fresh: () => element('@t', 'Target', { testID: 'qa-promo-home-target' }),
+  late: (ref) => element(ref, 'Target', { testID: 'qa-promo-home-target' }),
+  yaml: /- tapOn: \{ id: "qa-promo-home-target" \}/,
+};
+
+test('AI-867 G22 (behind a modal): a late stored target proven behind a presented modal fails without dismissal', async () => {
+  const app = device((t, w) => {
+    if (t < 1_500) return view([home]);
+    return w.captures.at(-1)!.presence ? promo('wait-first-presence') : promo('tap-first-press');
+  });
+  const trap = runnerTrap(app);
+  const ports = frontTrap(app);
+  const { ledger, yaml, after } = await consume(PROMO, app);
+  assert.equal(ledger.verdict, 'FAIL');
+  replayedOnly(ledger, yaml, after);
+  assert.match(
+    ledger.failure!.seen,
+    /^"qa-promo-home-target" is mounted behind a presented modal; it was not scrolled/,
+  );
+  // The matched read at 2,000 and its one presence read; the Close is never pressed.
+  assert.deepEqual(
+    app.w.captures.slice(-2).map((c) => `${c.start}${c.presence ? 'p' : ''}`),
+    ['1900', '2000p'],
+  );
+  assert.deepEqual(app.w.sends, []);
+  assert.deepEqual(trap.calls, []);
+  assert.deepEqual(ports, { recoverFront: 0, failureFront: 0 });
 });

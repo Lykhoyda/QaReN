@@ -181,6 +181,7 @@ import {
   reactOnlyViewport,
   visibleSelector,
   contend,
+  prepareTarget,
   coverOwner,
   type CoverGap,
   excludedCandidate,
@@ -876,6 +877,8 @@ const storedLaunchMiss = (target: Target): string =>
   `the saved step's stored ${target.exact === 'id' ? 'test id' : 'label'} was not found within its ${WAIT_BUDGET_MS / 1000} s allowance after launch`;
 const STORED_LAUNCH_OTHER_SURFACE =
   'another surface was in front of the app while the saved step waited for its stored target after launch';
+const STORED_PRESEND_OTHER_SURFACE =
+  "another surface was in front of the app on the saved step's last read before its Tap";
 export const STORED_TARGET_ELSEWHERE =
   "the step's quoted text is on another element than the one this saved block stores; if that element is the step's target now, re-record the block";
 
@@ -1364,9 +1367,18 @@ async function walkBlockScoped(
   // selector alone (AI-867). Absent means stock behavior. Only a change of item clears it: from then on the item
   // keeps the original deadline, waits only for its stored target, and every exit of the item is final (no
   // re-walk, repair, recovery or runner restart). lastAdmitted is this item's newest admitted read, evidence only.
+  // pressAuthorized latches at the item's one planned Tap authorization, whether or not input then landed: no
+  // dispatch context of the item may authorize another gesture after it.
   let consumed:
-    | { item: Item; phase: 'waiting' | 'matched'; deadline: number; lastAdmitted: Observation }
+    | {
+        item: Item;
+        phase: 'waiting' | 'matched';
+        deadline: number;
+        lastAdmitted: Observation;
+        pressAuthorized: boolean;
+      }
     | undefined;
+  const consumedBy = (item: Item) => (consumed?.item === item ? consumed : undefined);
   let implicitWaitMs: number | undefined;
   let preparationResets: number | undefined;
   // A quoted wait's one layout read and one scroll, which a recovery retry does not refund.
@@ -1875,6 +1887,9 @@ async function walkBlockScoped(
         ? currentInputs()?.hasStrictInputs
         : currentInputs()?.hasInputs);
     if (!allowed() || !deps.comparisonScreenshot) return { stable: true };
+    // A consumed saved first Tap's closing read is its last evidence before the one Tap: its own fault, a stop or
+    // another surface ends the item as itself, never as movement.
+    const presend = opened && consumedBy(item) !== undefined;
     try {
       if (!opened) {
         const before = await captureOnce(item);
@@ -1891,6 +1906,15 @@ async function walkBlockScoped(
       }
       assertActive();
       const observation = await captureOnce(item);
+      if (presend) {
+        assertActive();
+        if (observation.screen.front !== 'app')
+          throw new ResolutionError({
+            refuse: 'TARGET_NOT_FOUND',
+            reason: STORED_PRESEND_OTHER_SURFACE,
+            missing: true,
+          });
+      }
       if (!samePixelTarget(pixelTarget(observation.screen, target.target), target))
         return { stable: false };
       return {
@@ -1899,14 +1923,57 @@ async function walkBlockScoped(
         crop: bytes && allowed() ? cropPng(bytes, target.frame, target.scale) : undefined,
       };
     } catch (error) {
+      if (isAbort(error)) throw error;
+      if (presend) {
+        assertActive();
+        throw error;
+      }
       if (
-        isAbort(error) ||
         postActionTried ||
         (error instanceof ResolutionError && error.code.startsWith('DEV_REDBOX_'))
       )
         throw error;
       return { stable: false };
     }
+  };
+  // A consumed saved first Tap sends only on the read it holds at the send: that whole read, resolved again by the
+  // ordinary replay decision, still selects the selected element by its stored selector, or the step refuses with
+  // the resolver's own reason. Nothing earlier, no candidate subset and no new read decides it.
+  const storedDispatchTarget = async (
+    item: Item & { kind: 'press' },
+    observation: Observation,
+    selected: Element | undefined,
+  ): Promise<{ element: Element; ref: string }> => {
+    usable(observation, item);
+    if (observation.screen.front !== 'app')
+      throw new ResolutionError({
+        refuse: 'TARGET_NOT_FOUND',
+        reason: STORED_PRESEND_OTHER_SURFACE,
+        missing: true,
+      });
+    const prepared = prepareTarget(item, observation.screen);
+    if ('question' in prepared) throw new QaDispatchError('TARGET_MOVED_BEFORE_DISPATCH');
+    const decided = await probeDuplicates(item, observation, prepared);
+    usable(observation, item);
+    if ('refuse' in decided) {
+      targetRows.set(item.line, {
+        ...targetRows.get(item.line),
+        ...(decided.collapsed ? { collapsed: decided.collapsed } : {}),
+        ...(decided.candidateExclusions
+          ? { candidateExclusions: decided.candidateExclusions }
+          : {}),
+      });
+      throw new ResolutionError(decided);
+    }
+    if (
+      !('ref' in decided) ||
+      !selected ||
+      decided.ref !== selected.ref ||
+      decided.element !== selected ||
+      !storedIdentity(decided.element, item.target)
+    )
+      throw new QaDispatchError('TARGET_MOVED_BEFORE_DISPATCH');
+    return { element: decided.element, ref: decided.ref };
   };
   const identityText = (target: Element): string =>
     `${target.kind} ${target.label === undefined ? 'unlabelled' : `"${target.label}"`}, ${target.testID === undefined ? 'no testID' : `testID "${target.testID}"`}`;
@@ -2067,6 +2134,10 @@ async function walkBlockScoped(
     const plannedPress = item.kind === 'press' && kind === 'press' && owner === 'step';
     if (plannedPress && pressMayHaveActed)
       throw new QaDispatchError('ACTION_OUTCOME_UNCERTAIN', 'dispatch-unconfirmed');
+    // A consumed saved first Tap spent its gesture at authorization: no later dispatch of the item, of any kind.
+    const spent = consumedBy(item);
+    if (spent?.pressAuthorized)
+      throw new QaDispatchError('ACTION_OUTCOME_UNCERTAIN', 'dispatch-unconfirmed');
     const preparedAt = deps.timing ? deps.now() : 0;
     dispatchStarted = deps.timing ? preparedAt : undefined;
     metric('mutation', observation, { edge: 'start' });
@@ -2079,7 +2150,9 @@ async function walkBlockScoped(
     };
     const context = new (class extends QaDispatchContext {
       override authorize(): void {
+        if (spent?.pressAuthorized) this.refuse('ACTION_OUTCOME_UNCERTAIN', 'dispatch-unconfirmed');
         super.authorize();
+        if (spent && plannedPress) spent.pressAuthorized = true;
         history?.mark('dispatch', {
           stage: 'accepted',
           action: kind,
@@ -8089,6 +8162,8 @@ async function walkBlockScoped(
                   ref = answer.action.ref;
                 }
               }
+              if (item.kind === 'press' && consumedBy(item))
+                ({ element, ref } = await storedDispatchTarget(item, before, element));
               act = await mutate(item, before, item.kind, async (context) => {
                 if (item.kind === 'dialog' && alertAction)
                   return deps.press(alertAction.ref, context, { requireLiveHit: true });
@@ -8265,6 +8340,24 @@ async function walkBlockScoped(
                   ref,
                   false,
                   'TARGET_AMBIGUOUS',
+                );
+                break;
+              }
+              // A consumed saved first Tap whose one authorized Tap the runner refused unsent ends on that refusal:
+              // no clearance, scroll or second Tap follows, and no later screen change makes it a pass.
+              if (
+                item.kind === 'press' &&
+                consumedBy(item)?.pressAuthorized &&
+                !act.ok &&
+                (act.executed === false || act.mutation === 'none')
+              ) {
+                outcome = failed(
+                  item,
+                  attempt,
+                  `${act.error ?? 'the runner refused the Tap'}; the saved step's one Tap was refused before it was sent, so it was not tried again`,
+                  before.screen,
+                  await shoot(item),
+                  ref,
                 );
                 break;
               }
@@ -8991,6 +9084,11 @@ async function walkBlockScoped(
         continue items;
       } catch (caught) {
         if (isAbort(caught)) throw caught;
+        if (consumed) {
+          // A stop ends a consumed item through cancellation, never through its runner, front or movement handling.
+          assertActive();
+          if (caught instanceof QaDispatchError && caught.code === 'RUN_CANCELLED') throw caught;
+        }
         let error = caught instanceof CaptureDeadline ? new EvidenceExpired(true) : caught;
         const frontRefusal = (refusal: { code: string; message: string }): WalkOutcome => {
           targetRows.delete(item.line);
@@ -9233,7 +9331,13 @@ async function walkBlockScoped(
         ) {
           // Consumed before any await: the allowance is never restored, renewed or extended from here.
           const deadline = launchWait.startedAt + WAIT_BUDGET_MS;
-          consumed = { item, phase: 'waiting', deadline, lastAdmitted: storedRefusal.before };
+          consumed = {
+            item,
+            phase: 'waiting',
+            deadline,
+            lastAdmitted: storedRefusal.before,
+            pressAuthorized: false,
+          };
           launchWait = undefined;
           try {
             const observation = await launchTarget(item, deadline, 'stored');
