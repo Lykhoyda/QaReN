@@ -52,6 +52,22 @@ for (const entry of cases) {
   });
 }
 
+test('standalone refusals keep secondary problems without echoing a link from any line', () => {
+  const parsed = parsePlan(`### Visit myapp://home?x=1
+1. Open "myapp://home?x=1"
+### Continue
+1. Tap "Settings"
+starts on: "myapp://home?x=1"
+2. Wait for "myapp://home?x=1" within 300 s`);
+  assert.ok(parsed.refused);
+  const reasons = new Map(parsed.refused.map(({ line, reason }) => [line, reason]));
+  assert.match(reasons.get(1) ?? '', /this block has no steps/);
+  assert.match(reasons.get(2) ?? '', /no step that opens a link/);
+  assert.match(reasons.get(5) ?? '', /starts on must come before/);
+  assert.match(reasons.get(6) ?? '', /Wait time limit must lie between/);
+  assert.ok(!JSON.stringify(parsed.refused).includes('://'));
+});
+
 test('private stdin returns safe plan diagnostics without literal values or source text', () => {
   const result = spawnSync(
     process.execPath,

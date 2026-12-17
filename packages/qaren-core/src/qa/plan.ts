@@ -353,7 +353,8 @@ export function parseDrawStep(
   };
 }
 
-function notOnLink(step: Grammar): Grammar {
+export function parseStep(rest: string): Grammar {
+  const step = parseStepDeclaration(rest);
   return step &&
     'kind' in step &&
     (step.kind === 'press' || step.kind === 'wait') &&
@@ -362,7 +363,8 @@ function notOnLink(step: Grammar): Grammar {
     : step;
 }
 
-export function parseStep(rest: string): Grammar {
+// Stored selectors still need their original gesture and timeout, even for labels a new plan refuses.
+export function parseStepDeclaration(rest: string): Grammar {
   const keyboard = parseKeyboardStep(rest);
   if (keyboard) return keyboard;
   const field = FIELD.exec(rest);
@@ -397,13 +399,13 @@ export function parseStep(rest: string): Grammar {
   const swipe = SWIPE.exec(rest);
   if (swipe) return scrollStep(swipe[1].toLowerCase() === 'left' ? 'right' : 'left', swipe[2]);
   const wait = parseWait(rest);
-  if (wait) return notOnLink(wait);
+  if (wait) return wait;
   const fill = FILL.exec(rest);
   if (fill) return parseFill(fill[1]);
   const double = DOUBLE_TAP.exec(rest);
-  if (double) return notOnLink({ kind: 'press', target: targetFrom(double[1]), double: true });
+  if (double) return { kind: 'press', target: targetFrom(double[1]), double: true };
   const press = PRESS.exec(rest);
-  if (press) return notOnLink({ kind: 'press', target: targetFrom(press[1]) });
+  if (press) return { kind: 'press', target: targetFrom(press[1]) };
   return null;
 }
 
@@ -479,7 +481,7 @@ export function authoredWaitTarget(body: string): Target | undefined {
   const text = body.trim();
   const startsOn = STARTS_ON.exec(text);
   if (startsOn) return startsOnTarget(startsOn[1]);
-  const step = parseStep(text);
+  const step = parseStepDeclaration(text);
   return step && !('refuse' in step) && step.kind === 'wait' ? step.target : undefined;
 }
 
@@ -590,6 +592,9 @@ export function planNeedsJev(markdown: string): boolean {
   return planJevLines(markdown).length > 0;
 }
 
+// A second problem (such as an empty block) can repeat a private link outside a quoted target.
+const refusalSource = (text: string): string => (text.includes('://') ? '' : text);
+
 function projectRefusals(
   refused: RefusedLine[],
   values: string[],
@@ -603,7 +608,7 @@ function projectRefusals(
     const problem = knownProblem(entry.reason) ?? '';
     return {
       ...entry,
-      text: projectPlanLine(entry.text, set).text,
+      text: projectPlanLine(refusalSource(entry.text), set).text,
       reason:
         problem +
         matchPrivate(
@@ -697,7 +702,7 @@ function scanPlan(
       }
       const target = startsOnTarget(startsOn[1]);
       if (isLinkTarget(target.quoted)) {
-        refused.push({ line, text: '', reason: LINK_TARGET });
+        refused.push({ line, text, reason: LINK_TARGET });
         continue;
       }
       block.items.push({
@@ -757,8 +762,7 @@ function scanPlan(
           'no verb the grammar knows (tap, type, scroll, wait, back, accept or dismiss the dialog)',
       });
     } else if ('refuse' in step) {
-      // The standalone parser emits refused source lines, and links may carry private values.
-      refused.push({ line, text: step.refuse === LINK_TARGET ? '' : text, reason: step.refuse });
+      refused.push({ line, text, reason: step.refuse });
     } else {
       if (step.kind === 'fill' && step.text !== undefined) fillValues?.push(step.text);
       block.items.push({ ...step, line, raw: text, source: fallback ? 'jev' : 'grammar' });
@@ -790,7 +794,7 @@ function scanPlan(
   if (refused.length > 0)
     return {
       refused: inventory
-        ? refused
+        ? refused.map((entry) => ({ ...entry, text: refusalSource(entry.text) }))
         : projectRefusals(
             refused,
             blocks.flatMap((block) =>

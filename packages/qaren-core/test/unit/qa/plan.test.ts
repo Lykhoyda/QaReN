@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import {
   parsePlan,
   parseStep,
@@ -10,25 +9,17 @@ import {
   readPreparedPlan,
   slugify,
 } from '../../../dist/qa/plan.js';
-import { ACTION_ID_MAX_LEN, isValidActionId } from '../../../dist/domain/path-safety.js';
+import { isValidActionId } from '../../../dist/domain/path-safety.js';
 
 test('generated IDs preserve valid slugs and bound overflowing headings deterministically', () => {
-  for (const title of [
-    '  Hello, World!  ',
-    '!!!',
-    'a'.repeat(64),
-    'a'.repeat(65),
-    'a'.repeat(4000),
+  // Saved blocks rely on the same ID even when a long title needs a digest suffix.
+  for (const [title, expected] of [
+    ['  Hello, World!  ', 'hello-world'],
+    ['!!!', 'plan'],
+    ['a'.repeat(64), 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'],
+    ['a'.repeat(65), 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-635361c48bb9eab1'],
+    ['a'.repeat(4000), 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-82396ec9191a2292'],
   ]) {
-    const full =
-      title
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-+|-+$/g, '') || 'plan';
-    const expected =
-      full.length <= ACTION_ID_MAX_LEN
-        ? full
-        : `${full.slice(0, 47)}-${createHash('sha256').update(full).digest('hex').slice(0, 16)}`;
     assert.equal(slugify(title), expected);
     assert.ok(isValidActionId(expected));
     for (const heading of ['#', '###']) {
@@ -283,6 +274,12 @@ test('starts on is a leading literal wait for a testID or visible text', () => {
       source: 'grammar',
     });
   }
+});
+
+test('punctuation after a quoted starts on link cannot turn it into a runnable wait', () => {
+  const parsed = parsePlan('starts on: "myapp://home".\n1. Tap "Settings"');
+  assert.equal(parsed.refused?.[0].line, 1);
+  assert.match(parsed.refused[0].reason, /no step that opens a link/);
 });
 
 test('starts on cannot replace the steps or appear after them', () => {
