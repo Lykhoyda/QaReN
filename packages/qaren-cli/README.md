@@ -4197,7 +4197,11 @@ untracked runner's packages on the device—when reaped, `forceReinstall` reinst
 the runner APKs without touching the app), reads the app's process again, and
 starts the step again on fresh reads, with its time budgets, including a first
 step's launch allowance or the wait a passed Tap armed, resumed where they
-stood. A Wait whose first read outlasted its deadline asks before it reports the timeout (if the runner answers,
+stood. A saved Android first Tap that waits for its stored selector after launch
+(see [Step recovery](#step-recovery)) is the exception: from the start of that
+wait the port is not asked, so a runner that stops answering ends that step with
+the read's own refusal, such as `NATIVE_CAPTURE_UNAVAILABLE`, and the wait is
+not resumed. A Wait whose first read outlasted its deadline asks before it reports the timeout (if the runner answers,
 `TARGET_WAIT_TIMEOUT` keeps its fields and `elapsed_ms` may include the probe).
 The ledger shows a `retry` row naming the restart. At most two restarts are made
 or adopted by this port per run. When the restart fails, or the limit is reached,
@@ -5947,7 +5951,10 @@ targets or literal checks, including [absence checks](#absence-checks) stored as
 `assertNotVisible`; phrase checks still ask Jev. An ambiguous stored
 identity refuses `TARGET_AMBIGUOUS` without re-walking. A stored identity that no
 longer resolves before that step authorizes any mutation re-walks
-the block from that line; earlier completed steps are kept. A stored wait or
+the block from that line; earlier completed steps are kept. The exception is the
+run's first Tap on Android when its stored identity is absent from a launch screen
+that shows neither it nor the authored text: that step waits for its stored
+identity, as [Step recovery](#step-recovery) describes, and never re-walks. A stored wait or
 scroll-until first polls its full budget; the re-walk follows only if the identity
 never appears and the step has not authorized a mutation. Once that step authorizes
 a mutation, its selector failure is terminal; recovered selector misses follow
@@ -6223,7 +6230,8 @@ captures every 500 ms for up to 15 s from the step's start and acts from that fr
 capture. Tap requires a full label or testID match (never a segment of a merged
 label); Fill keeps its ordinary exact identities, including input placeholders.
 Disabled, ambiguous, off-screen, stored-selector and described targets keep their
-existing resolution and recovery behavior without this wait. Polling is never
+existing resolution and recovery behavior without this wait, apart from the saved
+Android first Tap below. Polling is never
 repeated by an ordinary retry, and recovery does not renew its deadline.
 A read whose only gap is dropped nodes is read again inside the wait; drops that
 last longer than the retry window end the step with
@@ -6234,6 +6242,45 @@ read when it saw any, and a suggestion to insert a `Wait for` the target before
 that line, or move an earlier wait to an element that renders with it. A link-shaped
 target, such as a Fill placeholder of `https://`, gets the ordinary not-found suggestion
 instead. See [row timing](#row-timing) for the measured wait duration.
+
+A saved block's first Tap on Android waits for its own stored identity. When the
+stored test id or label is missing from the step's first read, and that read shows
+the app with neither the stored identity nor the line's quoted text anywhere on
+it, no login screen and nothing recovery would dismiss, the step does not re-walk
+its plan line. It takes the launch allowance for the stored identity alone: a
+capture every 500 ms until 15 s after the step started, at most 31 polls, ending
+early only on a read where the stored identity matches whole (test id to test id,
+label to whole label). For a block that stored a test id, a control with the same
+label and another test id neither ends the wait nor receives the Tap.
+
+- The matching read is decided with every ordinary check, and an ordinary scroll
+  into view still happens before the Tap. Any refusal from then on is final.
+  Immediately before the Tap the stored identity is resolved again on the read the
+  Tap is sent from; when that read no longer selects the same control, the step
+  refuses with `TARGET_MOVED_BEFORE_DISPATCH`, `REPLAY_SELECTOR` or
+  `TARGET_AMBIGUOUS`.
+- The step sends at most one Tap. Once that Tap is authorized, a runner refusal
+  before any input, such as `FOCUS_TARGET_OCCLUDED`, ends the step with no
+  clearance scroll, dismissal or second Tap, and a Tap whose delivery cannot be
+  confirmed fails `ACTION_OUTCOME_UNCERTAIN` and is not sent again.
+- Every end of the step is final: the plan line is not re-walked, the saved block
+  is not rewritten, nothing is dismissed, the app is not brought back to the front
+  and the runner is not restarted. A deadline without a match fails
+  `TARGET_NOT_FOUND_AFTER_LAUNCH`; a read with anything but the app in front fails
+  `TARGET_NOT_FOUND` with a reason saying another surface was in front; a refused
+  read, screen evidence, an error screen, a changed app process or a development
+  overlay keep their own result and code, for example `NATIVE_SNAPSHOT_INCOMPLETE`
+  with its counts.
+- On the deadline, when the last read the step accepted shows the line's quoted
+  text whole on another control and the stored identity nowhere, the suggestion is
+  to re-record the block if that control is the step's target now. Otherwise the
+  ordinary not-found advice applies; no screen value enters the suggestion.
+
+The cost of this wait: a saved block on a screen that stays blank or out of date
+now fails after up to 15 s instead of re-walking at once, a control the app
+renamed or replaced fails on this line instead of being repaired (re-record the
+block), and another surface in front or a stopped runner ends the step instead of
+being recovered.
 
 Every top-level Tap that passes arms the same wait for the next top-level Tap,
 because the screen a Tap opens can still be loading when that Tap looks for its

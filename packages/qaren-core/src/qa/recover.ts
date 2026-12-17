@@ -886,7 +886,7 @@ function matchesTarget(
   );
 }
 
-function loginWall(screen: Screen, marker: LoginMarker): boolean {
+export function loginWall(screen: Screen, marker: LoginMarker): boolean {
   return screen.elements.some(
     (e) =>
       !e.offscreen &&
