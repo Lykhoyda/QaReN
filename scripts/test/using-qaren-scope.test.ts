@@ -259,7 +259,7 @@ test('a case waiting on an unsettled retry policy passes', () => {
 // in no fixed order.
 const liveDefects: Record<string, string[]> = {
   'missing-other-path.md': [
-    'FAIL R1: 2 entries, so other-path-after-failure needs 1 case rows',
+    'FAIL R1: entry src/screens/Home.tsx:40 has no other-path-after-failure case',
     'FAIL R1: no row for other-path-after-failure',
   ],
   'high-ranked-out.md': ['FAIL order: 1 High ranked-out while 1 lower cases are selected'],
@@ -408,14 +408,15 @@ const structuralDefects: Array<{ name: string; sheet: string; fails: string[] }>
   {
     name: 'entries that are not a count',
     sheet: edit(complete, ['| - | - | 2 | Save button', '| - | - | - | Save button']),
-    fails: ['FAIL R1: entries is a count of user entries with one path:line each'],
+    fails: [
+      'FAIL R1: entries is a count of user entries with one path:line each, the changed control first',
+    ],
   },
   {
     name: 'more entries than path:line evidence',
     sheet: edit(complete, ['| - | - | 2 | Save button', '| - | - | 3 | Save button']),
     fails: [
-      'FAIL R1: 3 entries, so other-path-after-failure needs 2 case rows',
-      'FAIL R1: entries is a count of user entries with one path:line each',
+      'FAIL R1: entries is a count of user entries with one path:line each, the changed control first',
     ],
   },
   {
@@ -424,7 +425,7 @@ const structuralDefects: Array<{ name: string; sheet: string; fails: string[] }>
       '| C11 | High | selected J1 | Save tile src/screens/Home.tsx:40 |',
       '| - | - | none | src/screens/Home.tsx:40 |',
     ]),
-    fails: ['FAIL R1: 2 entries, so other-path-after-failure needs 1 case rows'],
+    fails: ['FAIL R1: entry src/screens/Home.tsx:40 has no other-path-after-failure case'],
   },
   {
     name: 'a status outside 400 to 599',
@@ -468,7 +469,10 @@ const structuralDefects: Array<{ name: string; sheet: string; fails: string[] }>
         '| R1 | other-path-after-failure | - | - | none | only entry src/screens/QuickNote.tsx:66 |',
       ],
     ),
-    fails: ['FAIL R1: more than one entries row'],
+    fails: [
+      'FAIL R1: entry src/screens/Home.tsx:40 has no other-path-after-failure case',
+      'FAIL R1: more than one entries row',
+    ],
   },
   {
     name: 'one other path counted twice',
@@ -486,7 +490,7 @@ const structuralDefects: Array<{ name: string; sheet: string; fails: string[] }>
     ),
     fails: [
       'FAIL C24: repeats another other-path case entry src/screens/Home.tsx:40',
-      'FAIL R1: 3 entries, so other-path-after-failure needs 2 case rows',
+      'FAIL R1: entry src/screens/Menu.tsx:12 has no other-path-after-failure case',
     ],
   },
   {
@@ -546,6 +550,55 @@ const structuralDefects: Array<{ name: string; sheet: string; fails: string[] }>
     sheet: edit(complete, [
       '| C05 | High | selected J2 | POST src/screens/QuickNote.tsx:95, GET src/screens/QuickNote.tsx:99 |',
       '| C05 | High | selected J2 | POST src/screens/QuickNote.tsx:95:12 |',
+    ]),
+    fails: [
+      'FAIL C05: write-and-read-fail names the write and its follow-up read, a path:line each',
+    ],
+  },
+  {
+    name: 'an other path repeated in backticks',
+    sheet: edit(complete, [
+      '| R1 | other-path-after-failure | C11 | High | selected J1 | Save tile src/screens/Home.tsx:40 |',
+      '| R1 | other-path-after-failure | C11 | High | selected J1 | Save tile src/screens/Home.tsx:40 |' +
+        '\n| R1 | other-path-after-failure | C24 | High | selected J1 | Save tile `src/screens/Home.tsx:40` |',
+    ]),
+    fails: ['FAIL C24: repeats another other-path case entry src/screens/Home.tsx:40'],
+  },
+  {
+    name: 'an other path naming the changed control',
+    sheet: edit(
+      complete,
+      [
+        '| R1 | entries | - | - | 2 | Save button src/screens/QuickNote.tsx:66, Save tile src/screens/Home.tsx:40 |',
+        '| R1 | entries | - | - | 3 | Save button src/screens/QuickNote.tsx:66, Save tile src/screens/Home.tsx:40, Menu src/screens/Menu.tsx:12 |',
+      ],
+      [
+        '| R1 | other-path-after-failure | C11 | High | selected J1 | Save tile src/screens/Home.tsx:40 |',
+        '| R1 | other-path-after-failure | C11 | High | selected J1 | Save tile src/screens/Home.tsx:40 |' +
+          '\n| R1 | other-path-after-failure | C24 | High | selected J1 | Save button src/screens/QuickNote.tsx:66 |',
+      ],
+    ),
+    fails: [
+      'FAIL C24: names no other entry from the entries row first',
+      'FAIL R1: entry src/screens/Menu.tsx:12 has no other-path-after-failure case',
+    ],
+  },
+  {
+    name: 'an entries count below its listed entries',
+    sheet: edit(complete, [
+      '| R1 | entries | - | - | 2 | Save button src/screens/QuickNote.tsx:66, Save tile src/screens/Home.tsx:40 |',
+      '| R1 | entries | - | - | 2 | Save button src/screens/QuickNote.tsx:66, Save tile src/screens/Home.tsx:40, Menu src/screens/Menu.tsx:12 |',
+    ]),
+    fails: [
+      'FAIL R1: entries is a count of user entries with one path:line each, the changed control first',
+      'FAIL R1: entry src/screens/Menu.tsx:12 has no other-path-after-failure case',
+    ],
+  },
+  {
+    name: 'a combined failure naming one line twice',
+    sheet: edit(complete, [
+      '| C05 | High | selected J2 | POST src/screens/QuickNote.tsx:95, GET src/screens/QuickNote.tsx:99 |',
+      '| C05 | High | selected J2 | POST src/screens/QuickNote.tsx:95, GET `src/screens/QuickNote.tsx:95` |',
     ]),
     fails: [
       'FAIL C05: write-and-read-fail names the write and its follow-up read, a path:line each',
@@ -636,9 +689,11 @@ test('the check holds the derivation table harm levels and the seven reasons', (
       const evidence =
         name === 'layout-cell'
           ? '420 pt, default, en'
-          : name === 'write-and-read-fail'
-            ? 'POST src/screens/QuickNote.tsx:9, GET src/screens/QuickNote.tsx:12'
-            : 'src/screens/QuickNote.tsx:9';
+          : name === 'other-path-after-failure'
+            ? 'src/screens/Home.tsx:40'
+            : name === 'write-and-read-fail'
+              ? 'POST src/screens/QuickNote.tsx:9, GET src/screens/QuickNote.tsx:12'
+              : 'src/screens/QuickNote.tsx:9';
       const state = name === 'layout-cell' ? 'waiting: 420 pt device' : 'selected J1';
       rows.push(`| ${item} | ${name}${variant} | C${id} | ${harms[at]} | ${state} | ${evidence} |`);
     }
@@ -647,7 +702,7 @@ test('the check holds the derivation table harm levels and the seven reasons', (
     [
       '| sheet | items | - | - | R1 O1 F1 E1 L1 | main to HEAD |',
       '| sheet | set | - | - | 393 pt, default, en | booted simulator |',
-      '| R1 | entries | - | - | 1 | src/screens/QuickNote.tsx:66 |',
+      '| R1 | entries | - | - | 2 | src/screens/QuickNote.tsx:66, src/screens/Home.tsx:40 |',
       '| E1 | reads | - | - | - | src/rules/pinned.ts:10-44 |',
       '| L1 | grid | - | - | 420 pt x default, XXXL, AX-M x en | app.json:14 |',
       ...body,
