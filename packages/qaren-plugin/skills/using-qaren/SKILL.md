@@ -1,6 +1,6 @@
 ---
 name: using-qaren
-description: "Load this skill before running a selected QaReN plan once with qaren check or qaren pr, even if the request is exact. Also use for feature QA, writing a QA plan, checking a working tree or pull request, interpreting a receipt, diagnosing a refusal, or reporting QA coverage for a React Native app."
+description: "Load this skill before running a selected QaReN plan once with qaren check or qaren pr, even if the request is exact. Also use for feature QA, writing a QA plan, checking a working tree or pull request, interpreting a receipt, diagnosing a refusal, or reporting QA coverage for a React Native app on an iOS simulator, an Android emulator, or a USB-connected Android phone."
 ---
 
 # Using QaReN

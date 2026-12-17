@@ -44,6 +44,7 @@ interface DirectoryPluginManifest {
   hooks?: unknown;
   mcpServers?: unknown;
   userConfig?: unknown;
+  supportUrl?: string;
 }
 
 // Intent: plugins/qaren-directory is a slim, skills-only literal-local Claude
@@ -60,6 +61,12 @@ test('directory plugin manifest declares literal-only metadata with no hooks, MC
   assert.equal(manifest.hooks, undefined);
   assert.equal(manifest.mcpServers, undefined);
   assert.equal(manifest.userConfig, undefined);
+  assert.match(
+    manifest.description ?? '',
+    /iOS simulator, an Android emulator, or a USB-connected Android phone/,
+  );
+  assert.doesNotMatch(manifest.description ?? '', /iPhone/);
+  assert.equal(manifest.supportUrl, 'https://github.com/Lykhoyda/QaReN/blob/main/README.md');
 
   const keywords = manifest.keywords ?? [];
   assert.ok(keywords.length > 0, 'manifest must declare keywords');
@@ -109,6 +116,8 @@ test('directory plugin ships skills and metadata only, with no hooks, scripts, p
 // only to symlink-checked fixed file names, promise literal-only local checks
 // without reading local credentials, document a user-run CLI install route, and
 // ask users up front to run cold setup/tour checks in their own terminal.
+// Braced parameter expansions are the directory validator's credential-env read,
+// and GitHub doc links stay on main so a later directory update is not refused.
 test('directory plugin text files enforce path, credential, literal-only, install-route, cold-run, and symlink-guard contracts', () => {
   const forbiddenPatterns: Array<{ label: string; pattern: RegExp }> = [
     { label: 'parent path traversal (..)', pattern: /\.\./ },
@@ -137,6 +146,11 @@ test('directory plugin text files enforce path, credential, literal-only, instal
       pattern: /\bqaren (?:status|cleanup)\s+<[^>]+>/,
     },
     { label: 'unquoted --device placeholder', pattern: /--device\s+<[^>]+>/ },
+    {
+      label: 'braced parameter expansion the directory validator reads as a credential',
+      pattern: /\$\{/,
+    },
+    { label: 'GitHub doc link pinned to the develop branch', pattern: /blob\/develop\// },
   ];
 
   const textFiles = listAllFiles(pluginRoot).filter(
@@ -176,6 +190,8 @@ test('directory plugin text files enforce path, credential, literal-only, instal
   );
   assert.match(setupSkill, /do not start the cold first build in a host tool command/i);
   assert.match(setupSkill, /in their own terminal/i);
+  assert.doesNotMatch(setupSkill, /ask the user for [^.\n]*the Android package/i);
+  assert.match(setupSkill, /stop if [^.\n]* is a symbolic link/i);
 
   const discoverSkill = readFileSync(join(pluginRoot, 'skills', 'discover', 'SKILL.md'), 'utf8');
   assert.ok(

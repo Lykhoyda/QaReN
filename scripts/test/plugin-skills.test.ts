@@ -81,3 +81,97 @@ for (const { label, url } of pluginRoots) {
     }
   });
 }
+
+const devices = /iOS simulator, an Android emulator, or a USB-connected Android phone/;
+
+test('marketplace listings keep the name qaren and describe recording as optional on supported devices', () => {
+  // A check returns step evidence even when recording is off or unavailable.
+  function checkDescription(text: string, source: string) {
+    assert.match(text, devices, source);
+    assert.match(text, /step evidence and video when available/, source);
+  }
+
+  for (const rel of ['.claude-plugin/marketplace.json', '.cursor-plugin/marketplace.json']) {
+    const manifest = JSON.parse(readFileSync(new URL(`../../${rel}`, import.meta.url), 'utf8')) as {
+      name?: string;
+      description?: string;
+      metadata?: { description?: string };
+      plugins?: { name?: string; description?: string }[];
+    };
+    assert.equal(manifest.name, 'qaren');
+    const texts = [
+      manifest.description,
+      manifest.metadata?.description,
+      ...(manifest.plugins ?? []).map((plugin) => plugin.description),
+    ].filter((text): text is string => typeof text === 'string');
+    assert.ok(texts.length > 0, `${rel} must describe the plugin`);
+    for (const text of texts) checkDescription(text, rel);
+    for (const plugin of manifest.plugins ?? []) assert.equal(plugin.name, 'qaren');
+  }
+
+  for (const host of ['claude', 'cursor', 'codex']) {
+    const file = new URL(
+      `../../packages/qaren-plugin/.${host}-plugin/plugin.json`,
+      import.meta.url,
+    );
+    const manifest = JSON.parse(readFileSync(file, 'utf8'));
+    checkDescription(manifest.description, host);
+    if (host === 'codex') checkDescription(manifest.interface.longDescription, host);
+  }
+
+  const agents = JSON.parse(
+    readFileSync(new URL('../../.agents/plugins/marketplace.json', import.meta.url), 'utf8'),
+  ) as { name?: string; plugins?: { name?: string }[] };
+  assert.equal(agents.name, 'qaren');
+  for (const plugin of agents.plugins ?? []) assert.equal(plugin.name, 'qaren');
+
+  for (const root of ['packages/qaren-plugin', 'plugins/qaren-directory']) {
+    const skill = readFileSync(
+      new URL(`../../${root}/skills/using-qaren/SKILL.md`, import.meta.url),
+      'utf8',
+    );
+    const description =
+      /^description:[ \t]*(.*)$/m.exec(skill)?.[1]?.replace(/^"|"$/g, '').trim() ?? '';
+    assert.match(description, devices, `${root} using-qaren description`);
+  }
+});
+
+test('setup resolves static Expo config in order and requires trust before Expo or a smoke build', () => {
+  for (const { label, url } of pluginRoots) {
+    const skill = readFileSync(new URL('skills/setup/SKILL.md', url), 'utf8');
+    const app = skill.split('## 2. App\n')[1]?.split('\n## ')[0] ?? '';
+    assert.match(app, /`app\.config\.json` first.*`app\.json` only if/, label);
+    assert.match(app, /`expo` object when present, otherwise the root object/, label);
+    assert.match(
+      app,
+      /When it is a list, use `exp\+` plus `slug` if that entry is present; otherwise ask which entry to use/,
+      label,
+    );
+    assert.match(
+      app,
+      /Run `pnpm exec expo config --type public --json` only after the user explicitly confirms they trust this project/,
+      label,
+    );
+    assert.doesNotMatch(app, /^- Run `pnpm exec expo config/m, label);
+    const run = skill.split('## 6. Run\n')[1]?.trimStart() ?? '';
+    assert.match(
+      run,
+      /^Stop here unless the user has explicitly confirmed they trust this project/,
+      label,
+    );
+  }
+});
+
+// With addGeneratedScheme disabled the app may register only the Configuration guide's custom scheme.
+test('setup writes the selected iOS scheme into its config template', () => {
+  for (const { label, url } of pluginRoots) {
+    const skill = readFileSync(new URL('skills/setup/SKILL.md', url), 'utf8');
+    const config = skill.split('## 3. Config\n')[1]?.split('\n## ')[0] ?? '';
+    const template = /```yaml\n([\s\S]*?)\n```/.exec(config)?.[1];
+    assert.ok(template, label);
+    const yaml = template
+      .replace('<bundle identifier>', 'com.example.testapp')
+      .replace('<selected scheme>', 'testapp');
+    assert.equal(yaml, 'appId: com.example.testapp\ndevClientScheme: "testapp"', label);
+  }
+});
