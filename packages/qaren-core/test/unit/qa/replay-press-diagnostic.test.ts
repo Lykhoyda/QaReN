@@ -530,6 +530,8 @@ test('duplicate native IDs stay ambiguous with zero sends and no miss note', asy
     { ids: { 2: ID } },
   );
   assert.equal(replay.result.verdict, 'FAIL');
+  assert.equal(replay.result.path, 'replay');
+  assert.match(replay.result.failure?.seen ?? '', /^TARGET_AMBIGUOUS:/);
   assert.equal(replay.clock.sends, 0);
   assert.deepEqual(ours(replay.notes), []);
 });
@@ -551,15 +553,22 @@ test('an ordinary success adds no read and no note', async () => {
 
 test('a throwing note callback leaves rows, sends and saved bytes unchanged', async () => {
   const quiet = await run(HOME, experimentC, { ids: { 2: ID }, extra: recovery });
+  const attempted: string[] = [];
   const loud = await run(HOME, experimentC, {
     ids: { 2: ID },
     extra: {
       ...recovery,
       note: (line) => {
-        if (line.startsWith('press-selector')) throw new Error('note sink failed');
+        if (!line.startsWith('press-selector')) return;
+        attempted.push(line);
+        throw new Error('note sink failed');
       },
     },
   });
+  assert.deepEqual(
+    misses(attempted).map((note) => note.pass),
+    ['stored', 'repair'],
+  );
   assert.equal(loud.result.verdict, quiet.result.verdict);
   assert.equal(loud.result.path, quiet.result.path);
   assert.deepEqual(
@@ -734,29 +743,47 @@ test('two fully clipped matches report zero identities left, not unknown', async
 
 test('a saved ID under an unquoted plan line leaves no note', async () => {
   const plan = '### Keys\n1. Tap the Done button\n';
-  const saved = seeded(plan, { 2: 'qa-key-done' });
-  try {
-    const h = harness(() => ({ nodes: [button('qa-other', 'Other')] }));
-    await runPlan(blocks(plan), h.deps, [], saved.store).catch(() => undefined);
-    assert.equal(h.clock.sends, 0);
-    assert.deepEqual(ours(h.notes), []);
-  } finally {
-    saved.done();
-  }
+  const out = await run(plan, () => ({ nodes: [button('qa-other', 'Other')] }), {
+    ids: { 2: 'qa-key-done' },
+  });
+  assert.equal(out.result.verdict, 'FAIL');
+  assert.equal(out.result.path, 'replay→walk@2');
+  assert.deepEqual(
+    out.result.steps.map(({ line, outcome, resolvedBy, reason }) => [
+      line,
+      outcome,
+      resolvedBy,
+      reason?.split(':', 1)[0],
+    ]),
+    [
+      [2, 'retry', 'exact', 'REPLAY_SELECTOR'],
+      [2, 'fail', 'jev', 'SCREEN_EVIDENCE_INCOMPLETE'],
+    ],
+  );
+  assert.equal(out.clock.sends, 0);
+  assert.deepEqual(ours(out.notes), []);
 });
 
 test('a miss note that fails to write leaves no report', async () => {
+  const attempted: string[] = [];
   const written: string[] = [];
   const out = await run(HOME, experimentC, {
     ids: { 2: ID },
     extra: {
       ...recovery,
       note: (line) => {
-        if (line.startsWith(MISS)) throw new Error('miss sink failed');
+        if (line.startsWith(MISS)) {
+          attempted.push(line);
+          throw new Error('miss sink failed');
+        }
         written.push(line);
       },
     },
   });
+  assert.deepEqual(
+    misses(attempted).map((note) => note.pass),
+    ['stored', 'repair'],
+  );
   assert.equal(out.result.verdict, 'FAIL');
   assert.equal(out.clock.sends, 0);
   assert.deepEqual(ours(written), []);

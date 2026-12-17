@@ -2,4 +2,4 @@
 "qaren": patch
 ---
 
-On Android, the first missed quoted Tap of each operation and pass now writes a value-free `press-selector-miss` note to `logs/core.log`, from the read that decided it: counts, disabled and reach bits, and for a stored testID the authored quote's same-read decision. A `press-selector-report` note pairs that read with the one the failure receipt summarises. Runs with runtime inputs write neither note. Tap eligibility, retries and saved blocks are unchanged.
+On Android, the first missed quoted Tap of each operation and pass now emits a value-free `press-selector-miss` note about the deciding read. A `press-selector-report` note pairs that read with the failure summary for that pass, even if a later repair succeeds. Runs with runtime inputs emit neither note. Privacy filtering can mask prefixes or fields in `logs/core.log` even without runtime inputs, so a missing note does not rule out a miss. Tap eligibility, retries and saved blocks are unchanged.

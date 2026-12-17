@@ -6036,7 +6036,7 @@ diagnostic is separate from the
 
 On Android, the first time a top-level Tap whose plan line quotes its target is
 refused as `TARGET_NOT_FOUND` or `REPLAY_SELECTOR` before it authorizes anything,
-`logs/core.log` records one value-free `press-selector-miss` note for that line's
+QaReN emits one value-free `press-selector-miss` note for that line's
 operation in that pass (`walk`, `stored` replay, or the `repair` re-walk at the
 missed line), even when a later read in the step passes. It names the deciding
 observation, its front, presence mode, native and React acquisition coverage (as
@@ -6048,12 +6048,17 @@ and the identity count left after twin, wrapper and reach exclusions, each as `0
 membership, both disabled bits, hittability and offscreen state. For a stored testID
 with an authored quote it adds the quote's same-read decision in memory
 (`selected`, `scroll`, `absent`, `unavailable`, `ambiguous`, `needs-provenance` or
-`unassessed`); that decision is never used to tap. When that pass's failure receipt
-summarises the step, a `press-selector-report` note pairs the deciding observation
-with the one `failure.screen` describes; they can differ. Neither note carries a ref,
-selector, label, value, frame or count of characters, and neither changes the
-verdict, retries or saved bytes. A run with any [runtime input](#runtime-inputs)
-writes neither note.
+`unassessed`); that decision is never used to tap. When a pass builds a failure
+summary, `press-selector-report` pairs the deciding observation with the one
+`failure.screen` describes. They can differ. A `stored` report describes that
+failed replay pass even if the repair succeeds and the run passes.
+
+Neither note carries a ref, selector, label, value, frame or count of characters.
+Neither changes the verdict, retries or saved bytes. Runs with any
+[runtime input](#runtime-inputs) emit neither note. Even without runtime inputs,
+privacy filtering can mask a note's prefix or fields in `logs/core.log`, for
+example when a later Fill uses the literal `press` or `false`. A missing prefix
+or masked field does not prove that the Tap never missed.
 
 The receipt's `ledger.blocks` counts `replayed`, `patched` and `discovered` blocks.
 For blocks reached by the run, the local report prints, for example,
