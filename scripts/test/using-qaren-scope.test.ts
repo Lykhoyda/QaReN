@@ -283,7 +283,7 @@ test('the check refuses each live charter defect with exit 1', () => {
 });
 
 const structuralDefects: Array<{ name: string; sheet: string; fails: string[] }> = [
-  { name: 'empty input', sheet: '', fails: ['FAIL no case rows'] },
+  { name: 'empty input', sheet: '', fails: ['FAIL no case rows', 'FAIL no set row'] },
   {
     name: 'a row without a leading pipe',
     sheet: edit(complete, ['| X1 | empty-draft', 'X1 | empty-draft']),
@@ -373,7 +373,7 @@ const structuralDefects: Array<{ name: string; sheet: string; fails: string[] }>
       '| sheet | set | - | - | 393 pt, default, en | booted simulator; no other setting agreed |\n',
       '',
     ]),
-    fails: ['FAIL L1: no set row'],
+    fails: ['FAIL no set row'],
   },
   {
     name: 'a second grid row',
@@ -444,7 +444,113 @@ const structuralDefects: Array<{ name: string; sheet: string; fails: string[] }>
     ]),
     fails: ['FAIL O1: no rows'],
   },
+  {
+    name: 'a second entries row',
+    sheet: edit(
+      complete,
+      [
+        '| R1 | entries | - | - | 2 | Save button src/screens/QuickNote.tsx:66, Save tile src/screens/Home.tsx:40 |',
+        '| R1 | entries | - | - | 2 | Save button src/screens/QuickNote.tsx:66, Save tile src/screens/Home.tsx:40 |' +
+          '\n| R1 | entries | - | - | 1 | Save src/screens/QuickNote.tsx:66 |',
+      ],
+      [
+        '| R1 | other-path-after-failure | C11 | High | selected J1 | Save tile src/screens/Home.tsx:40 |',
+        '| R1 | other-path-after-failure | - | - | none | only entry src/screens/QuickNote.tsx:66 |',
+      ],
+    ),
+    fails: ['FAIL R1: more than one entries row'],
+  },
+  {
+    name: 'one other path counted twice',
+    sheet: edit(
+      complete,
+      [
+        '| R1 | entries | - | - | 2 | Save button src/screens/QuickNote.tsx:66, Save tile src/screens/Home.tsx:40 |',
+        '| R1 | entries | - | - | 3 | Save button src/screens/QuickNote.tsx:66, Save tile src/screens/Home.tsx:40, Menu src/screens/Menu.tsx:12 |',
+      ],
+      [
+        '| R1 | other-path-after-failure | C11 | High | selected J1 | Save tile src/screens/Home.tsx:40 |',
+        '| R1 | other-path-after-failure | C11 | High | selected J1 | Save tile src/screens/Home.tsx:40 |' +
+          '\n| R1 | other-path-after-failure | C24 | High | selected J1 | Save tile src/screens/Home.tsx:40 |',
+      ],
+    ),
+    fails: [
+      'FAIL C24: repeats another other-path case evidence',
+      'FAIL R1: 3 entries, so other-path-after-failure needs 2 case rows',
+    ],
+  },
+  {
+    name: 'a High case waiting on the budget while a Medium case is selected',
+    sheet: edit(
+      complete,
+      ['| C03 | Medium | ranked-out |', '| C03 | Medium | selected J1 |'],
+      ['| C06 | High | selected J3 |', '| C06 | High | waiting: ranked-out |'],
+    ),
+    fails: [
+      'FAIL C06: state "waiting: ranked-out" is not selected J<n>, waiting: <prerequisite>, none or a Not shown reason',
+    ],
+  },
+  {
+    name: 'a blank prerequisite',
+    sheet: edit(complete, ['| C06 | High | selected J3 |', '| C06 | High | waiting: \t |']),
+    fails: [
+      'FAIL C06: state "waiting: \t" is not selected J<n>, waiting: <prerequisite>, none or a Not shown reason',
+    ],
+  },
+  {
+    name: 'a case row whose item is a dash',
+    sheet: edit(
+      complete,
+      ['| C03 | Medium | ranked-out |', '| C03 | Medium | selected J1 |'],
+      [
+        '| X1 | empty-draft',
+        '| - | leave-during tab | C24 | High | ranked-out | src/screens/QuickNote.tsx:30 |\n| X1 | empty-draft',
+      ],
+    ),
+    fails: ['FAIL -: not in the items row'],
+  },
+  {
+    name: 'a combined failure naming only the write',
+    sheet: edit(complete, [
+      '| C05 | High | selected J2 | POST src/screens/QuickNote.tsx:95, GET src/screens/QuickNote.tsx:99 |',
+      '| C05 | High | selected J2 | POST src/screens/QuickNote.tsx:95 |',
+    ]),
+    fails: [
+      'FAIL C05: write-and-read-fail names the write and its follow-up read, a path:line each',
+    ],
+  },
+  {
+    name: 'no layout and no set row',
+    sheet: edit(complete, ['E1 L1 X1', 'E1 X1'])
+      .split('\n')
+      .filter((line) => !/^[|] (L1|sheet [|] set) /.test(line))
+      .join('\n'),
+    fails: ['FAIL no set row'],
+  },
 ];
+
+// Intent: a request item needs every class the derivation table lists; dropping any one
+// of them, each in turn, must fail by name.
+test('the check names each request class a sheet leaves out', () => {
+  const classes = [
+    ...new Set(
+      complete
+        .split('\n')
+        .filter((line) => line.startsWith('| R1 |') && !line.startsWith('| R1 | entries |'))
+        .map((line) => line.split('|')[2].trim().split(' ')[0]),
+    ),
+  ];
+  assert.equal(classes.length, 10);
+  for (const name of classes) {
+    const sheet = complete
+      .split('\n')
+      .filter((line) => !line.startsWith(`| R1 | ${name}`))
+      .join('\n');
+    const result = check(sheet);
+    assert.equal(result.status, 1, name);
+    assert.ok(result.fails.includes(`FAIL R1: no row for ${name}`), name);
+  }
+});
 
 test('the check refuses each structural defect with exit 1', () => {
   for (const { name, sheet, fails } of structuralDefects) {
@@ -488,7 +594,11 @@ test('the check holds the derivation table harm levels and the seven reasons', (
     for (const variant of variants) {
       id += 1;
       const evidence =
-        name === 'layout-cell' ? '420 pt, default, en' : 'src/screens/QuickNote.tsx:9';
+        name === 'layout-cell'
+          ? '420 pt, default, en'
+          : name === 'write-and-read-fail'
+            ? 'POST src/screens/QuickNote.tsx:9, GET src/screens/QuickNote.tsx:12'
+            : 'src/screens/QuickNote.tsx:9';
       const state = name === 'layout-cell' ? 'waiting: 420 pt device' : 'selected J1';
       rows.push(`| ${item} | ${name}${variant} | C${id} | ${harms[at]} | ${state} | ${evidence} |`);
     }

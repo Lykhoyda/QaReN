@@ -168,9 +168,9 @@ Name each item with a letter and a number: `R` a request, `O` an opening, `F` a 
 | X1 | happy-path | C19 | High | selected J3 | src/screens/Note.tsx:60 |
 ```
 
-`State` is `selected J<n>` with its journey, `waiting: <prerequisite>`, `none`, or one value from **Not shown reasons** with no other text. Name a prerequisite as `input <NAME>`, `write <what>` or the device setting it needs. Only `write-and-read-fail`, `retry-after-failure`, `other-path-after-failure`, `tap-other` and `rule-agreement` may be `none`. `Evidence` is value-free and names a `path:line` you read at the code under test, for `none` the line that shows why.
+`State` is `selected J<n>` with its journey, `waiting: <prerequisite>`, `none`, or one value from **Not shown reasons** with no other text. Name a prerequisite as `input <NAME>`, `write <what>`, or the device setting it needs: `text size <size>`, `language <locale>` or `<width> pt device`. Only `write-and-read-fail`, `retry-after-failure`, `other-path-after-failure`, `tap-other` and `rule-agreement` may be `none`. `Evidence` is value-free and names a `path:line` you read at the code under test, for `none` the line that shows why.
 
-- A request has one `entries` row: its state is the number of distinct user entries that send it, its Evidence one `path:line` per entry. Each entry other than the changed control needs an `other-path-after-failure` case. A `request-status` row names its status, a number from 400 to 599, and each status gets a `write-and-read-fail` row of the same status beside `write-and-read-fail network`.
+- A request has one `entries` row: its state is the number of distinct user entries that send it, its Evidence one `path:line` per entry. Each entry other than the changed control needs an `other-path-after-failure` case whose Evidence names that entry, a different one per case. A `write-and-read-fail` case names a `path:line` for the write and one for its follow-up read. A `request-status` row names its status, a number from 400 to 599, and each status gets a `write-and-read-fail` row of the same status beside `write-and-read-fail network`.
 - A rule has one `reads` row naming each value the rule reads and each function opened as `path:start-end`, the deciding body last.
 - A layout has one `grid` row, `<widths> x default, XXXL, AX-M x <locales>`, and one `layout-cell` row per cell whose Evidence is exactly `<width>, <size>, <locale>`. A cell with a coordinate missing from the `set` row is `waiting:` on that setting. A cell inside the set waits only on an input or a write.
 
@@ -214,14 +214,14 @@ BEGIN {
   split("android-request-fault native-request needs-fixture needs-burst-tap needs-deep-link ranked-out outside-qaren", a, " "); for (i in a) reason[a[i]] = 1
   split("write-and-read-fail retry-after-failure other-path-after-failure tap-other rule-agreement", a, " "); for (i in a) maybe[a[i]] = 1
 }
-/^[ \t]*$/ || $2 == "Item" || $2 ~ /^-+$/ { next }
+/^[ \t]*$/ || $2 == "Item" && $3 == "Class" || /^[|]([ \t]*:?-+:?[ \t]*[|])+[ \t]*$/ { next }
 !/^[|].*[|][ \t]*$/ || NF != 8 { fail("line " NR ": not a six-cell sheet row"); next }
 $2 == "sheet" { if ($3 == "items") { m = split($6, a, " "); for (i = 1; i <= m; i++) want[a[i]] = 1 }
   else if ($3 == "set") { if (sets++) fail("more than one set row"); m = split($6, a, ", "); for (i = 1; i <= m; i++) set[a[i]] = 1 }
   else fail("line " NR ": a sheet row is items or set"); next }
 { item = $2; split($3, a, " "); class = a[1]; variant = a[2]; id = $4; harm = $5; st = $6; k = substr(item, 1, 1); rows[item]++; has[item, class] = 1; has[item, class, variant] = 1 }
 !(item in want) { fail(item ": not in the items row"); next }
-class == "entries" { entries[item] = st; if (st !~ /^[1-9][0-9]*$/ || gsub(/:[0-9]+/, "&", $7) < st + 0) fail(item ": entries is a count of user entries with one path:line each"); next }
+class == "entries" { if (item in entries) fail(item ": more than one entries row"); entries[item] = st; if (st !~ /^[1-9][0-9]*$/ || gsub(/:[0-9]+/, "&", $7) < st + 0) fail(item ": entries is a count of user entries with one path:line each"); next }
 class == "reads" { if ($7 !~ /:[0-9]+-[0-9]+/) fail(item ": reads names no function as path:start-end"); next }
 class == "grid" { if (item in grid) fail(item ": more than one grid row"); m = split(st, a, " x "); gw = split(a[1], w, ", "); gl = split(a[3], l, ", "); grid[item] = gw * 3 * gl
   for (i in w) dim[item, 1, w[i]] = 1; split("default XXXL AX-M", z, " "); for (i in z) dim[item, 2, z[i]] = 1; for (i in l) dim[item, 3, l[i]] = 1
@@ -232,13 +232,14 @@ class == "request-status" { status[item, variant] = 1 }
 class != "layout-cell" && $7 !~ /:[0-9]/ { fail(item " " $3 ": evidence names no path:line") }
 st == "none" { if (!(class in maybe)) fail(item " " $3 ": cannot be none"); next }
 harm !~ /^(High|Medium|Low)$/ || (class in high && harm != "High") || (k != "X" && harm == "Low") { fail(id ": " class " cannot be " harm) }
-{ word = st ~ /^selected J[0-9]+$/ ? "selected" : st ~ /^waiting: [^ ]/ ? "waiting" : (st in reason) ? st : "" }
+{ word = st ~ /^selected J[0-9]+$/ ? "selected" : st ~ /^waiting: (input [^ \t]|write [^ \t]|text size [^ \t]|language [^ \t]|[0-9]+ pt device)/ ? "waiting" : (st in reason) ? st : "" }
 word == "" { fail(id ": state \"" st "\" is not selected J<n>, waiting: <prerequisite>, none or a Not shown reason"); next }
 class == "layout-cell" { m = split($7, a, ", "); free = 1; for (i = 1; i <= 3; i++) { if (!((item, i, a[i]) in dim)) fail(id ": " a[i] " is not in the grid"); if (!(a[i] in set)) free = 0 }
   if (m != 3 || (item, $7) in cell) fail(id ": cell " $7 " is malformed or repeated"); cell[item, $7] = 1; cells[item]++
   if (!free && word != "waiting") fail(id ": cell " $7 " needs a setting the set row lacks, so it is waiting")
   if (free && st ~ /^waiting: / && st !~ /^waiting: (input|write) /) fail(id ": cell " $7 " needs no device setting, so it waits only on an input or a write") }
-class == "other-path-after-failure" { paths[item]++ }
+class == "other-path-after-failure" { if ((item, $7) in path) fail(id ": repeats another other-path case evidence"); else paths[item]++; path[item, $7] = 1 }
+class == "write-and-read-fail" && gsub(/:[0-9]+/, "&", $7) < 2 { fail(id ": write-and-read-fail names the write and its follow-up read, a path:line each") }
 { c[harm, word]++; d++; if (word == "selected") sel++; else if (word == "waiting") wait++; else ns++ }
 END {
   for (item in want) { k = substr(item, 1, 1)
@@ -250,9 +251,10 @@ END {
     else if (k == "O") { if (!((item, "tap-during-opening") in has)) fail(item ": no row for tap-during-opening") }
     else if (k == "F") { if (!((item, "state-cross-path") in has)) fail(item ": no row for state-cross-path") }
     else if (k == "E") { if (!((item, "reads") in has) || !((item, "rule-combinations") in has) || !((item, "rule-agreement") in has)) fail(item ": needs reads, rule-combinations and rule-agreement rows") }
-    else if (k == "L") { if (!sets) fail(item ": no set row"); if (cells[item] != grid[item] || !grid[item]) fail(item ": " cells[item] + 0 " layout cells, grid says " grid[item] + 0) }
+    else if (k == "L") { if (cells[item] != grid[item] || !grid[item]) fail(item ": " cells[item] + 0 " layout cells, grid says " grid[item] + 0) }
     else if (k != "X") fail(item ": unknown item kind") }
   if (!d) fail("no case rows")
+  if (!sets) fail("no set row")
   if (c["High", "ranked-out"] && c["Medium", "selected"] + c["Low", "selected"]) fail("order: " c["High", "ranked-out"] " High ranked-out while " c["Medium", "selected"] + c["Low", "selected"] " lower cases are selected")
   if (c["Medium", "ranked-out"] && c["Low", "selected"]) fail("order: " c["Medium", "ranked-out"] " Medium ranked-out while " c["Low", "selected"] " Low are selected")
   print (bad ? "NOT READY. " : "OK. ") "Derived " d + 0 ", selected " sel + 0 ", waiting " wait + 0 ", Not shown " ns + 0 ". High ranked-out " c["High", "ranked-out"] + 0 ", High waiting " c["High", "waiting"] + 0 "."
