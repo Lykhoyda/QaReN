@@ -217,6 +217,7 @@ For general feature or change QA, write the case sheet in your reply, then run t
 ```sh
 awk '
 function fail(m) { print "FAIL " m; bad = 1 }
+function refs(s,   n) { n = 0; first = ""; while (match(s, /[^ ,;]+:[0-9]+/)) { if (!n) first = substr(s, RSTART, RLENGTH); n++; s = substr(s, RSTART + RLENGTH) } return n }
 BEGIN {
   FS = " *[|] *"
   n = split("request-status request-network request-slow write-and-read-fail leave-during tap-again tap-other retry-after-failure reenter-after-failure other-path-after-failure", req, " ")
@@ -224,14 +225,14 @@ BEGIN {
   split("android-request-fault native-request needs-fixture needs-burst-tap needs-deep-link ranked-out outside-qaren", a, " "); for (i in a) reason[a[i]] = 1
   split("write-and-read-fail retry-after-failure other-path-after-failure tap-other rule-agreement", a, " "); for (i in a) maybe[a[i]] = 1
 }
-/^[ \t]*$/ || $2 == "Item" && $3 == "Class" || /^[|]([ \t]*:?-+:?[ \t]*[|])+[ \t]*$/ { next }
+/^[ \t]*$/ || $2 == "Item" && $3 == "Class" && $4 == "Case" && $5 == "Harm" && $6 == "State" && $7 == "Evidence" || /^[|]([ \t]*:?-+:?[ \t]*[|])+[ \t]*$/ { next }
 !/^[|].*[|][ \t]*$/ || NF != 8 { fail("line " NR ": not a six-cell sheet row"); next }
 $2 == "sheet" { if ($3 == "items") { m = split($6, a, " "); for (i = 1; i <= m; i++) want[a[i]] = 1 }
   else if ($3 == "set") { if (sets++) fail("more than one set row"); m = split($6, a, ", "); for (i = 1; i <= m; i++) set[a[i]] = 1 }
   else fail("line " NR ": a sheet row is items or set"); next }
 { item = $2; split($3, a, " "); class = a[1]; variant = a[2]; id = $4; harm = $5; st = $6; k = substr(item, 1, 1); rows[item]++; has[item, class] = 1; has[item, class, variant] = 1 }
 !(item in want) { fail(item ": not in the items row"); next }
-class == "entries" { if (item in entries) fail(item ": more than one entries row"); entries[item] = st; if (st !~ /^[1-9][0-9]*$/ || gsub(/:[0-9]+/, "&", $7) < st + 0) fail(item ": entries is a count of user entries with one path:line each"); next }
+class == "entries" { if (item in entries) fail(item ": more than one entries row"); entries[item] = st; if (st !~ /^[1-9][0-9]*$/ || refs($7) < st + 0) fail(item ": entries is a count of user entries with one path:line each"); next }
 class == "reads" { if ($7 !~ /:[0-9]+-[0-9]+/) fail(item ": reads names no function as path:start-end"); next }
 class == "grid" { if (item in grid) fail(item ": more than one grid row"); m = split(st, a, " x "); gw = split(a[1], w, ", "); gl = split(a[3], l, ", "); grid[item] = gw * 3 * gl
   for (i in w) dim[item, 1, w[i]] = 1; split("default XXXL AX-M", z, " "); for (i in z) dim[item, 2, z[i]] = 1; for (i in l) dim[item, 3, l[i]] = 1
@@ -248,8 +249,8 @@ class == "layout-cell" { m = split($7, a, ", "); free = 1; for (i = 1; i <= 3; i
   if (m != 3 || (item, $7) in cell) fail(id ": cell " $7 " is malformed or repeated"); cell[item, $7] = 1; cells[item]++
   if (!free && word != "waiting") fail(id ": cell " $7 " needs a setting the set row lacks, so it is waiting")
   if (free && st ~ /^waiting: / && st !~ /^waiting: (input|write) /) fail(id ": cell " $7 " needs no device setting, so it waits only on an input or a write") }
-class == "other-path-after-failure" { if ((item, $7) in path) fail(id ": repeats another other-path case evidence"); else paths[item]++; path[item, $7] = 1 }
-class == "write-and-read-fail" && gsub(/:[0-9]+/, "&", $7) < 2 { fail(id ": write-and-read-fail names the write and its follow-up read, a path:line each") }
+class == "other-path-after-failure" { refs($7); if ((item, first) in path) fail(id ": repeats another other-path case entry " first); else paths[item]++; path[item, first] = 1 }
+class == "write-and-read-fail" && refs($7) < 2 { fail(id ": write-and-read-fail names the write and its follow-up read, a path:line each") }
 { c[harm, word]++; d++; if (word == "selected") sel++; else if (word == "waiting") wait++; else ns++ }
 END {
   for (item in want) { k = substr(item, 1, 1)

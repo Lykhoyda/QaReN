@@ -471,11 +471,11 @@ const structuralDefects: Array<{ name: string; sheet: string; fails: string[] }>
       [
         '| R1 | other-path-after-failure | C11 | High | selected J1 | Save tile src/screens/Home.tsx:40 |',
         '| R1 | other-path-after-failure | C11 | High | selected J1 | Save tile src/screens/Home.tsx:40 |' +
-          '\n| R1 | other-path-after-failure | C24 | High | selected J1 | Save tile src/screens/Home.tsx:40 |',
+          '\n| R1 | other-path-after-failure | C24 | High | selected J1 | Home  tile src/screens/Home.tsx:40 |',
       ],
     ),
     fails: [
-      'FAIL C24: repeats another other-path case evidence',
+      'FAIL C24: repeats another other-path case entry src/screens/Home.tsx:40',
       'FAIL R1: 3 entries, so other-path-after-failure needs 2 case rows',
     ],
   },
@@ -508,6 +508,28 @@ const structuralDefects: Array<{ name: string; sheet: string; fails: string[] }>
       ],
     ),
     fails: ['FAIL -: not in the items row'],
+  },
+  {
+    name: 'a case row named like the header',
+    sheet: edit(
+      complete,
+      ['| C03 | Medium | ranked-out |', '| C03 | Medium | selected J1 |'],
+      [
+        '| X1 | empty-draft',
+        '| Item | Class | C24 | High | ranked-out | src/screens/QuickNote.tsx:30 |\n| X1 | empty-draft',
+      ],
+    ),
+    fails: ['FAIL Item: not in the items row'],
+  },
+  {
+    name: 'a combined failure naming the write with a column number',
+    sheet: edit(complete, [
+      '| C05 | High | selected J2 | POST src/screens/QuickNote.tsx:95, GET src/screens/QuickNote.tsx:99 |',
+      '| C05 | High | selected J2 | POST src/screens/QuickNote.tsx:95:12 |',
+    ]),
+    fails: [
+      'FAIL C05: write-and-read-fail names the write and its follow-up read, a path:line each',
+    ],
   },
   {
     name: 'a combined failure naming only the write',
