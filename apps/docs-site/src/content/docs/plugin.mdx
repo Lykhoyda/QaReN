@@ -25,8 +25,13 @@ against the app's own retries, so one retry means failing the next 2 requests. I
 each new shared flag on one path and reads it on another, checks each new eligibility or
 ranking rule against its data and any existing rule for the same fact, and lists every
 changed layout at each phone width (including 420 pt), at the default, XXXL and AX-M text
-sizes, and in each shipped locale. Cases are ranked by harm under a budget the charter
-states. A case that will not run is listed under Not shown with one of seven reasons:
+sizes, and in each shipped locale. Before the charter, the agent fills a case sheet with
+one row per item and case class and runs a check shipped in the skill, which names each
+missing or mistyped row; the charter is written only once the sheet passes. Each class has
+a fixed harm level, and cases are ranked by harm under a budget the charter states, lower
+levels cut first. A case that waits on a device setting, an input or an authorization is
+listed as waiting. Any other case that will not run is listed under Not shown with one of
+seven reasons:
 `android-request-fault`, `native-request`, `needs-fixture`, `needs-burst-tap`,
 `needs-deep-link`, `ranked-out` or `outside-qaren`. A unit test counts as cover only when
 the charter names it and the exact combination it asserts. Text or pictures cut off,

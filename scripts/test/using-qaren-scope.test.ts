@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -95,8 +103,13 @@ function section(text: string, heading: string): string {
   return text.split(`\n## ${heading}\n`)[1]?.split('\n## ')[0] ?? '';
 }
 
+// Reads only the first contiguous table, so a later table or fenced example in the
+// same section cannot leak into the column.
 function column(table: string, name: string): string[] {
-  const rows = table.split('\n').filter((line) => line.startsWith('|'));
+  const lines = table.split('\n');
+  const start = lines.findIndex((line) => line.startsWith('|'));
+  const end = lines.findIndex((line, at) => at > start && !line.startsWith('|'));
+  const rows = start < 0 ? [] : lines.slice(start, end < 0 ? undefined : end);
   const header = rows[0]?.split('|').map((cell) => cell.trim()) ?? [];
   const at = header.indexOf(name);
   assert.ok(at > 0, `table has no ${name} column`);
@@ -167,5 +180,385 @@ test('every taught Fail and Delay line parses as a request fault', async () => {
   for (const line of [entry, plan, scope, directoryEntry].flatMap(taught)) {
     const parsed = parseRequestFault(line);
     assert.ok(parsed && !('refuse' in parsed), `refused or unparsed: ${line}`);
+  }
+});
+
+// The case sheet check: one awk program both bundles ship inside `## Check the charter`.
+const fixtures = new URL('./fixtures/charter/', import.meta.url);
+const complete = readFileSync(new URL('complete.md', fixtures), 'utf8');
+
+function checkCommand(file: URL): string {
+  const command = section(readFileSync(file, 'utf8'), 'Check the charter').match(
+    /```sh\n(awk '\n[\s\S]*?)\n```/,
+  )?.[1];
+  assert.ok(command, `${file.pathname} gives no check command`);
+  return command;
+}
+
+function program(file: URL): string {
+  const body = checkCommand(file).match(/^awk '\n([\s\S]*?)\n' /)?.[1];
+  assert.ok(body, `${file.pathname} check command holds no program`);
+  return body;
+}
+
+function exampleSheet(file: URL): string {
+  const sheet = section(readFileSync(file, 'utf8'), 'Case sheet').match(
+    /```markdown\n([\s\S]*?)```/,
+  )?.[1];
+  assert.ok(sheet, `${file.pathname} shows no example sheet`);
+  return sheet;
+}
+
+type Checked = { status: number | null; fails: string[]; last: string };
+
+function check(sheet: string): Checked {
+  const run = spawnSync('awk', [program(scope), '-'], { input: sheet, encoding: 'utf8' });
+  assert.equal(run.error, undefined, 'awk must run');
+  const lines = run.stdout.trimEnd().split('\n');
+  return {
+    status: run.status,
+    fails: lines.filter((line) => line.startsWith('FAIL ')).sort(),
+    last: lines.at(-1) ?? '',
+  };
+}
+
+function edit(sheet: string, ...pairs: Array<[string, string]>): string {
+  return pairs.reduce((text, [from, to]) => {
+    assert.ok(text.includes(from), `fixture lacks: ${from}`);
+    return text.replace(from, to);
+  }, sheet);
+}
+
+test('both bundles ship one check program, free of quotes and parent paths', () => {
+  const shipped = program(scope);
+  assert.equal(program(directoryEntry), shipped);
+  assert.doesNotMatch(shipped, /'|\.\./);
+  assert.equal(exampleSheet(directoryEntry), exampleSheet(scope));
+});
+
+test('the complete Test App sheet passes with its counts', () => {
+  assert.deepEqual(check(complete), {
+    status: 0,
+    fails: [],
+    last: 'OK. Derived 23, selected 10, waiting 7, Not shown 6. High ranked-out 0, High waiting 1.',
+  });
+});
+
+// Intent: each sheet below is the complete one with one defect seen in a live charter;
+// the check must exit 1 and name exactly that defect. Sorted, because awk walks arrays
+// in no fixed order.
+const liveDefects: Record<string, string[]> = {
+  'missing-other-path.md': [
+    'FAIL R1: 2 entries, so other-path-after-failure needs 1 case rows',
+    'FAIL R1: no row for other-path-after-failure',
+  ],
+  'high-ranked-out.md': ['FAIL order: 1 High ranked-out while 1 lower cases are selected'],
+  'text-size-ranked-out.md': [
+    'FAIL C17: cell 393 pt, XXXL, en needs a setting the set row lacks, so it is waiting',
+    'FAIL C18: cell 393 pt, AX-M, en needs a setting the set row lacks, so it is waiting',
+    'FAIL C19: cell 420 pt, default, en needs a setting the set row lacks, so it is waiting',
+    'FAIL C20: cell 420 pt, XXXL, en needs a setting the set row lacks, so it is waiting',
+    'FAIL C21: cell 420 pt, AX-M, en needs a setting the set row lacks, so it is waiting',
+  ],
+  'grid-without-420.md': [
+    'FAIL L1: 2 layout cells, grid says 3',
+    'FAIL L1: the grid has no 420 pt width',
+  ],
+  'reads-without-range.md': ['FAIL E1: reads names no function as path:start-end'],
+  'no-network-pair.md': ['FAIL R1: no row for write-and-read-fail network'],
+  'bare-waiting.md': [
+    'FAIL C09: state "waiting" is not selected J<n>, waiting: <prerequisite>, none or a Not shown reason',
+  ],
+};
+
+test('the check refuses each live charter defect with exit 1', () => {
+  const files = readdirSync(fixtures).filter((name) => name !== 'complete.md');
+  assert.deepEqual(files.sort(), Object.keys(liveDefects).sort());
+  for (const [name, fails] of Object.entries(liveDefects)) {
+    const result = check(readFileSync(new URL(name, fixtures), 'utf8'));
+    assert.equal(result.status, 1, name);
+    assert.deepEqual(result.fails, [...fails].sort(), name);
+    assert.match(result.last, /^NOT READY\. Derived \d+/, name);
+  }
+});
+
+const structuralDefects: Array<{ name: string; sheet: string; fails: string[] }> = [
+  { name: 'empty input', sheet: '', fails: ['FAIL no case rows'] },
+  {
+    name: 'a row without a leading pipe',
+    sheet: edit(complete, ['| X1 | empty-draft', 'X1 | empty-draft']),
+    fails: ['FAIL line 30: not a six-cell sheet row'],
+  },
+  {
+    name: 'text after the last pipe',
+    sheet: edit(complete, ['QuickNote.tsx:52 |', 'QuickNote.tsx:52 | note']),
+    fails: ['FAIL line 30: not a six-cell sheet row'],
+  },
+  {
+    name: 'an item missing from the inventory',
+    sheet: edit(complete, ['L1 X1 |', 'L1 |']),
+    fails: ['FAIL X1: not in the items row', 'FAIL X1: not in the items row'],
+  },
+  {
+    name: 'a declared item with no rows',
+    sheet: edit(complete, ['L1 X1 |', 'L1 X1 X2 |']),
+    fails: ['FAIL X2: no rows'],
+  },
+  {
+    name: 'an unknown item kind',
+    sheet: edit(complete, ['L1 X1 |', 'L1 X1 Z1 |'], ['| X1 | empty', '| Z1 | empty']),
+    fails: ['FAIL C23: empty-draft cannot be Low', 'FAIL Z1: unknown item kind'],
+  },
+  {
+    name: 'request rows all none',
+    sheet: edit(
+      complete,
+      ['| C01 | High | selected J1 |', '| - | - | none |'],
+      ['| C02 | High | selected J2 |', '| - | - | none |'],
+      ['| C03 | Medium | ranked-out |', '| - | - | none |'],
+    ),
+    fails: [
+      'FAIL R1 request-network: cannot be none',
+      'FAIL R1 request-slow: cannot be none',
+      'FAIL R1 request-status 503: cannot be none',
+    ],
+  },
+  {
+    name: 'a High class at Medium',
+    sheet: edit(complete, ['| C02 | High |', '| C02 | Medium |']),
+    fails: ['FAIL C02: request-network cannot be Medium'],
+  },
+  {
+    name: 'Low outside an X item',
+    sheet: edit(complete, ['| C03 | Medium |', '| C03 | Low |']),
+    fails: ['FAIL C03: request-slow cannot be Low'],
+  },
+  {
+    name: 'waiting with no prerequisite',
+    sheet: edit(complete, ['waiting: write authorization for a second save', 'waiting:']),
+    fails: [
+      'FAIL C09: state "waiting:" is not selected J<n>, waiting: <prerequisite>, none or a Not shown reason',
+    ],
+  },
+  {
+    name: 'a state with text after its journey',
+    sheet: edit(complete, ['| C01 | High | selected J1 |', '| C01 | High | selected J1 J9 |']),
+    fails: [
+      'FAIL C01: state "selected J1 J9" is not selected J<n>, waiting: <prerequisite>, none or a Not shown reason',
+    ],
+  },
+  {
+    name: 'a Low case selected while a Medium one is ranked-out',
+    sheet: edit(complete, ['| C23 | Low | ranked-out |', '| C23 | Low | selected J3 |']),
+    fails: ['FAIL order: 3 Medium ranked-out while 1 Low are selected'],
+  },
+  {
+    name: 'a second set row that frees the waiting cells',
+    sheet: edit(complete, [
+      '| R1 | entries',
+      '| sheet | set | - | - | 420 pt, XXXL, AX-M | none |\n| R1 | entries',
+    ]),
+    fails: [
+      'FAIL C17: cell 393 pt, XXXL, en needs no device setting, so it waits only on an input or a write',
+      'FAIL C18: cell 393 pt, AX-M, en needs no device setting, so it waits only on an input or a write',
+      'FAIL C19: cell 420 pt, default, en needs no device setting, so it waits only on an input or a write',
+      'FAIL C20: cell 420 pt, XXXL, en needs no device setting, so it waits only on an input or a write',
+      'FAIL C21: cell 420 pt, AX-M, en needs no device setting, so it waits only on an input or a write',
+      'FAIL more than one set row',
+    ],
+  },
+  {
+    name: 'no set row',
+    sheet: edit(complete, [
+      '| sheet | set | - | - | 393 pt, default, en | booted simulator; no other setting agreed |\n',
+      '',
+    ]),
+    fails: ['FAIL L1: no set row'],
+  },
+  {
+    name: 'a second grid row',
+    sheet: edit(complete, [
+      '| L1 | layout-cell | C16',
+      '| L1 | grid | - | - | 393 pt, 420 pt x default, XXXL, AX-M x en | app.json:14 |\n| L1 | layout-cell | C16',
+    ]),
+    fails: ['FAIL L1: more than one grid row'],
+  },
+  {
+    name: 'a repeated cell in a grid of the right size',
+    sheet: edit(complete, ['| 420 pt, AX-M, en |', '| 420 pt, XXXL, en |']),
+    fails: ['FAIL C21: cell 420 pt, XXXL, en is malformed or repeated'],
+  },
+  {
+    name: 'a free cell waiting on a device setting',
+    sheet: edit(complete, ['waiting: input NOTE_TEXT', 'waiting: text size default']),
+    fails: [
+      'FAIL C16: cell 393 pt, default, en needs no device setting, so it waits only on an input or a write',
+    ],
+  },
+  {
+    name: 'entries that are not a count',
+    sheet: edit(complete, ['| - | - | 2 | Save button', '| - | - | - | Save button']),
+    fails: ['FAIL R1: entries is a count of user entries with one path:line each'],
+  },
+  {
+    name: 'more entries than path:line evidence',
+    sheet: edit(complete, ['| - | - | 2 | Save button', '| - | - | 3 | Save button']),
+    fails: [
+      'FAIL R1: 3 entries, so other-path-after-failure needs 2 case rows',
+      'FAIL R1: entries is a count of user entries with one path:line each',
+    ],
+  },
+  {
+    name: 'two entries and other-path none',
+    sheet: edit(complete, [
+      '| C11 | High | selected J1 | Save tile src/screens/Home.tsx:40 |',
+      '| - | - | none | src/screens/Home.tsx:40 |',
+    ]),
+    fails: ['FAIL R1: 2 entries, so other-path-after-failure needs 1 case rows'],
+  },
+  {
+    name: 'a status outside 400 to 599',
+    sheet: edit(
+      complete,
+      ['request-status 503', 'request-status 302'],
+      ['write-and-read-fail 503', 'write-and-read-fail 302'],
+    ),
+    fails: [
+      'FAIL R1 request-status 302: name a status from 400 to 599',
+      'FAIL R1 write-and-read-fail 302: name a status from 400 to 599 or network',
+    ],
+  },
+  {
+    name: 'a combined failure with no kind',
+    sheet: edit(complete, ['write-and-read-fail 503', 'write-and-read-fail']),
+    fails: [
+      'FAIL R1 write-and-read-fail: name a status from 400 to 599 or network',
+      'FAIL R1: no row for write-and-read-fail 503',
+    ],
+  },
+  {
+    name: 'an opening with no case row',
+    sheet: edit(complete, [
+      '| O1 | tap-during-opening clear | C12 | Medium | needs-burst-tap | src/screens/QuickNote.tsx:101 |\n',
+      '',
+    ]),
+    fails: ['FAIL O1: no rows'],
+  },
+];
+
+test('the check refuses each structural defect with exit 1', () => {
+  for (const { name, sheet, fails } of structuralDefects) {
+    const result = check(sheet);
+    assert.equal(result.status, 1, name);
+    assert.deepEqual(result.fails, [...fails].sort(), name);
+    assert.match(result.last, /^NOT READY\. /, name);
+  }
+});
+
+// Intent: the program's class lists are the derivation and reason tables the skills
+// teach, so a class or level changed in one place fails here.
+test('the check holds the derivation table harm levels and the seven reasons', () => {
+  const text = readFileSync(scope, 'utf8');
+  const derive = section(text, 'Derive cases from the diff');
+  const items = column(derive, 'Diff item');
+  const classes = column(derive, 'Class');
+  const harms = column(derive, 'Harm');
+  assert.equal(harms.length, classes.length);
+  // The table's item rows run request, opening, flag, rule, layout; a blank item cell continues the row above.
+  const kinds = derive
+    .split('\n')
+    .filter((line) => /^\| [^|]*\| `/.test(line))
+    .map((line) => line.split('|')[1].trim());
+  assert.equal(kinds.filter(Boolean).length, 5);
+  assert.equal(items.length, 5);
+  let kind = -1;
+  const rows: string[] = [];
+  let id = 0;
+  for (const [at, name] of classes.entries()) {
+    if (kinds[at]) kind += 1;
+    const item = `${'ROFEL'[kind]}1`;
+    const variants =
+      name === 'request-status'
+        ? [' 503']
+        : name === 'write-and-read-fail'
+          ? [' 503', ' network']
+          : name === 'layout-cell'
+            ? ['']
+            : [''];
+    for (const variant of variants) {
+      id += 1;
+      const evidence =
+        name === 'layout-cell' ? '420 pt, default, en' : 'src/screens/QuickNote.tsx:9';
+      const state = name === 'layout-cell' ? 'waiting: 420 pt device' : 'selected J1';
+      rows.push(`| ${item} | ${name}${variant} | C${id} | ${harms[at]} | ${state} | ${evidence} |`);
+    }
+  }
+  const sheet = (body: string[]) =>
+    [
+      '| sheet | items | - | - | R1 O1 F1 E1 L1 | main to HEAD |',
+      '| sheet | set | - | - | 393 pt, default, en | booted simulator |',
+      '| R1 | entries | - | - | 1 | src/screens/QuickNote.tsx:66 |',
+      '| E1 | reads | - | - | - | src/rules/pinned.ts:10-44 |',
+      '| L1 | grid | - | - | 420 pt x default, XXXL, AX-M x en | app.json:14 |',
+      ...body,
+      '| L1 | layout-cell | C98 | Medium | waiting: text size XXXL | 420 pt, XXXL, en |',
+      '| L1 | layout-cell | C99 | Medium | waiting: text size AX-M | 420 pt, AX-M, en |',
+    ].join('\n') + '\n';
+  const taught = check(sheet(rows));
+  assert.deepEqual([taught.status, taught.fails], [0, []]);
+  for (const [at, row] of rows.entries()) {
+    if (!row.includes('| High |')) continue;
+    const lowered = rows.map((line, other) =>
+      other === at ? line.replace('| High |', '| Medium |') : line,
+    );
+    const result = check(sheet(lowered));
+    assert.equal(result.status, 1, `lowered ${row}`);
+    assert.match(result.fails.join('\n'), /cannot be Medium/, `lowered ${row}`);
+  }
+  const slow = rows.findIndex((line) => line.includes('| request-slow |'));
+  const reasons = column(section(text, 'Not shown reasons'), 'Reason');
+  for (const state of [...reasons, 'ranked out', 'skipped']) {
+    const result = check(
+      sheet(rows.map((line, at) => (at === slow ? line.replace('selected J1', state) : line))),
+    );
+    assert.equal(result.status, reasons.includes(state) ? 0 : 1, state);
+  }
+});
+
+test('the example sheet each bundle teaches passes the check as written', () => {
+  for (const file of [scope, directoryEntry]) {
+    const result = check(exampleSheet(file));
+    assert.deepEqual(
+      result,
+      {
+        status: 0,
+        fails: [],
+        last: 'OK. Derived 19, selected 9, waiting 5, Not shown 5. High ranked-out 0, High waiting 0.',
+      },
+      file.pathname,
+    );
+  }
+});
+
+// Intent: the directory bundle has no file to read, so its command carries the sheet in
+// a heredoc; it must run as written under the shells hosts use.
+test('the directory check command runs as written under sh and zsh', (t) => {
+  const command = checkCommand(directoryEntry);
+  assert.match(command, /\n<case sheet>\nSHEET$/);
+  const example = exampleSheet(directoryEntry);
+  const withSheet = (sheet: string) => command.replace('<case sheet>\n', sheet);
+  const broken = example.replace('| C09 | High | selected J1 |', '| C09 | High | waiting |');
+  const shells = ['sh', 'zsh'].filter(
+    (shell) => spawnSync('command', ['-v', shell], { shell: true }).status === 0,
+  );
+  if (!shells.includes('zsh')) t.diagnostic('zsh is not installed; ran sh only');
+  assert.ok(shells.includes('sh'));
+  for (const shell of shells) {
+    const pass = spawnSync(shell, ['-c', withSheet(example)], { encoding: 'utf8' });
+    assert.equal(pass.status, 0, `${shell}: ${pass.stderr}`);
+    assert.match(pass.stdout, /^OK\. Derived 19, /m, shell);
+    const fail = spawnSync(shell, ['-c', withSheet(broken)], { encoding: 'utf8' });
+    assert.equal(fail.status, 1, `${shell}: ${fail.stderr}`);
+    assert.match(fail.stdout, /^FAIL C09: state "waiting"/m, shell);
   }
 });

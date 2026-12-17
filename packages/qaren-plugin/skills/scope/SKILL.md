@@ -99,40 +99,88 @@ For untracked source, limit the search to known feature files or directories wit
 
 1. Read the relevant feature handlers, navigation and scoped diff through the source and diff boundaries above. Establish real user actions and possible evidence. Classify writes using **Recognize writes** below.
 2. Before planning, retain the trusted constraints: which copies apply, applicable playbook **Needs from the user** and **Never do** lines, authorized writes, vetoes and required input names, never their values. State any changed playbook and its active requirements as the trust protocol directs. Do not dispatch while a prerequisite is missing. For a bounded request, the playbook's procedure cannot add steps or cases.
-3. For general feature/change QA, write the charter as a local session artifact outside the app's saved plans before loading Plan. Make its folder outside the checkout, never at a fixed path, from the app's root with `t=$(cd "${TMPDIR:-/tmp}" && pwd -P) && r=$(cd "$(git rev-parse --show-toplevel)" && pwd -P) && case "$t/" in "$r"/*) echo 'temporary folder is inside the checkout'; false;; esac && d=$(mktemp -d "$t/qaren-charter.XXXXXX")`; when it fails, stop and tell the user rather than write in the app, and keep the plan drafts and case mapping of this round in the same folder. Take its cases from **Derive cases from the diff**, rank them under **Rank and budget** and write them in **Charter format**. Then add the cases the diff does not name but the feature still needs: happy path, leave and reopen (distinct exits), relaunch mid-flow, spelling variants, request count, new and returning user, double tap, error, empty and revoked states, and re-entry after completion. Include each applicable case and account for inapplicable routes, missing witnesses and unsafe or trimmed behavior. Run **Check the charter** last.
+3. For general feature/change QA, write the charter as a local session artifact outside the app's saved plans before loading Plan. Make its folder outside the checkout, never at a fixed path, from the app's root with `t=$(cd "${TMPDIR:-/tmp}" && pwd -P) && r=$(cd "$(git rev-parse --show-toplevel)" && pwd -P) && case "$t/" in "$r"/*) echo 'temporary folder is inside the checkout'; false;; esac && d=$(mktemp -d "$t/qaren-charter.XXXXXX") && echo "$d"`; when it fails, stop and tell the user rather than write in the app. A later command starts a new shell, so write the printed path out in every later command. Keep the plan drafts and case mapping of this round in the same folder. Besides the cases from the diff, add as `X` items the cases the diff does not name but the feature still needs: happy path, leave and reopen (distinct exits), relaunch mid-flow, spelling variants, request count, new and returning user, double tap, error, empty and revoked states, and re-entry after completion. Include each applicable case and account for inapplicable routes, missing witnesses and unsafe or trimmed behavior. Then, in that folder and in this order: (a) write `cases.md` as **Case sheet** says, from **Derive cases from the diff** and these `X` items; (b) set each row's state under **Rank and budget**; (c) run **Check the charter** on it and correct the sheet until its last line starts with `OK.`; (d) only then write `charter.md` in **Charter format** from the sheet's rows. Write no charter row before (c) has passed.
 4. For a narrow request, keep only the requested cases and their coverage limit. For a selected plan, smoke-only request or exact rerun, carry the exact bounded request without expanding it or inventing a feature charter. The same trust checks, vetoes and prerequisites still apply.
 
 Hand [Plan](../plan/SKILL.md) the charter path or bounded request and its trusted, value-free constraints. A private note to yourself is not a charter artifact. If a required comparison cannot be completed, stop with the actual failure rather than planning from unchecked files.
 
 ## Derive cases from the diff
 
-Build the case list from what the change does, not from memory. Check the changed path names without content first, then read the diff and the named source files through the diff and source boundaries above, including the saved-action limit. Find every item of each kind below and give it every case its row lists. An item that gets fewer cases states why in the charter, for example that the request has no follow-up read.
+Build the case list from what the change does, not from memory. Check the changed path names without content first, then read the diff and the named source files through the diff and source boundaries above, including the saved-action limit. Find every item of each kind below and give it a row for every case its classes list, as **Case sheet** says.
 
-| Diff item | Class | Case |
-|---|---|---|
-| a request the diff adds or changes | `request-status` | it fails with each status the code branches on, or with one representative server error such as 500 when it has a single error branch |
-| | `request-network` | it fails with a network error |
-| | `request-slow` | it answers only after the screen transition has finished |
-| | `write-and-read-fail` | the write and its follow-up read both fail |
-| | `leave-during` | the user leaves while it is pending, one case per exit (Back, close, tab switch), then where its late answer lands |
-| | `tap-again` | the same control is tapped again while it is pending |
-| | `tap-other` | another control is tapped while it is pending |
-| | `retry-after-failure` | the app's own retry after the failure, through to success |
-| | `reenter-after-failure` | after the failure the user leaves and comes back, and the old error is gone |
-| | `other-path-after-failure` | when another path reaches the same result, the request fails on this path, then the user succeeds through the other path, and the old error is gone from both |
-| a screen or sheet the diff opens, or whose opening it changes, from a control or from a request's success, while the source screen still shows other controls | `tap-during-opening` | one case per other control on the source screen and one per close: it is tapped while the new screen opens, even when no request is pending. These are separate from `tap-again` |
-| a shared state flag or ref the diff adds | `state-cross-path` | set it on one path and observe it on each other path that reads it, including pending, error and counter flags |
-| an eligibility or ranking rule the diff adds | `rule-combinations` | each data combination the rule filters, both sides of each condition |
-| | `rule-agreement` | every other rule in source that decides the same fact, found by searching the code under test for the identifiers the new rule reads, one case per combination where the two could disagree, naming each key-specific exception |
-| a layout the diff changes | `layout-cell` | each supported phone width class, plus a cell named 420 pt, times the default, XXXL and AX-M text sizes, times each shipped locale |
+| Diff item | Class | Harm | Case |
+|---|---|---|---|
+| a request the diff adds or changes | `request-status` | High | it fails with each status the code branches on, or with one representative server error such as 500 when it has a single error branch |
+| | `request-network` | High | it fails with a network error |
+| | `request-slow` | Medium | it answers only after the screen transition has finished |
+| | `write-and-read-fail` | High | the write and its follow-up read both fail, once per failure kind |
+| | `leave-during` | High | the user leaves while it is pending, one case per exit (Back, close, tab switch), then where its late answer lands |
+| | `tap-again` | High | the same control is tapped again while it is pending |
+| | `tap-other` | Medium | another control is tapped while it is pending |
+| | `retry-after-failure` | High | the app's own retry after the failure, through to success |
+| | `reenter-after-failure` | Medium | after the failure the user leaves and comes back, and the old error is gone |
+| | `other-path-after-failure` | High | when another path reaches the same result, the request fails on this path, then the user succeeds through the other path, and the old error is gone from both |
+| a screen or sheet the diff opens, or whose opening it changes, from a control or from a request's success, while the source screen still shows other controls | `tap-during-opening` | Medium | one case per other control on the source screen and one per close: it is tapped while the new screen opens, even when no request is pending. These are separate from `tap-again` |
+| a shared state flag or ref the diff adds | `state-cross-path` | High | set it on one path and observe it on each other path that reads it, including pending, error and counter flags |
+| an eligibility or ranking rule the diff adds | `rule-combinations` | High | each data combination the rule filters, both sides of each condition |
+| | `rule-agreement` | High | every other rule in source that decides the same fact, one case per combination where the two could disagree, naming each key-specific exception |
+| a layout the diff changes | `layout-cell` | Medium | each supported phone width class, plus a cell named 420 pt, times the default, XXXL and AX-M text sizes, times each shipped locale |
 
-Read the supported devices and shipped locales from the app's source and configuration, such as its device family, breakpoints and translation files; never assume them. Always name a 420 pt cell by that width, also when a supported phone is close to it. For `rule-agreement`, search the code under test through **Search feature source**, the verified commit for a branch or pull request and the working tree for working-tree QA, for each identifier the new rule reads, such as held-product keys, product constants and the flags it checks, then open each match and read the whole body of every function, selector or condition that decides the same fact, never only the matching line. Each exception in that body is an agreement case; a rule that treats one key differently from the rest is a key-specific exception and gets its own case, Not shown as `needs-fixture` when the test account cannot hold that data. For `tap-during-opening`, follow each request the diff adds or changes from its success handler into navigation: every screen it opens there is an opening item. When the new screen opens only after its request has answered, no request is left to delay, so the case is Not shown as `needs-burst-tap`. A follow-up read belongs in `write-and-read-fail` only when source shows the app starts it on the failure path too. Changing a simulator's text size or language is a device setting: ask the user before changing it, and until it is set the cell waits as a missing prerequisite, not a Not shown case.
+**Request.** Search the code under test for the request's function or hook name. Where a caller is itself a function or hook, search its callers too, until you reach the controls and screens a user acts on; search the endpoint as well for another function that reaches the same result. Each distinct entry other than the changed control is another path and gets an `other-path-after-failure` case. Name the status in each `request-status` row. Write one `write-and-read-fail` row per failure kind, the network error and each status: a case naming both requests when source starts the follow-up read after that failure, `none` with the line that shows it does not.
+
+**Rule.** Read the whole file that holds the new rule at the code under test, not only the changed lines. Find every other rule in source that decides the same fact: search the code under test through **Search feature source**, the verified commit for a branch or pull request and the working tree for working-tree QA, for each value the new rule reads, its parameters, sets, constants and flags. For each value, open the function that returns or assigns it, and when that function only passes on what another app function returns, open that one too, until you reach the body that decides the value from data. Read each body whole, never only the matching line. Each exception in a deciding body is a `rule-agreement` case; one that treats a single key differently from the rest gets its own case, `needs-fixture` when the test account cannot hold that data.
+
+**Opening.** For `tap-during-opening`, follow each request the diff adds or changes from its success handler into navigation: every screen it opens there is an opening item. When the new screen opens only after its request has answered, no request is left to delay, so the case is `needs-burst-tap`.
+
+**Layout.** Read the supported widths and shipped locales from the app's source and configuration, such as its device family, breakpoints and translation files; never assume them. Always add a 420 pt width, also when a supported phone is close to it. Changing a simulator's text size or language is a device setting: ask the user before changing it.
+
+## Case sheet
+
+Name each item with a letter and a number: `R` a request, `O` an opening, `F` a flag, `E` a rule, `L` a layout, `X` a feature case the diff does not name. The sheet is one table, `Item | Class | Case | Harm | State | Evidence`, each row starting and ending with `|`. Its first two rows say what it covers: `items` lists every item, and `set` the widths, text sizes and locales you can use now, which are the booted device's and any the user has agreed to. Then give each item one row per case its kind lists in **Derive cases from the diff**, a request all ten. A row that is not a case has `-` as its case ID and harm. This sheet passes **Check the charter**:
+
+```markdown
+| Item | Class | Case | Harm | State | Evidence |
+|---|---|---|---|---|---|
+| sheet | items | - | - | R1 E1 L1 X1 | main to HEAD |
+| sheet | set | - | - | 393 pt, default, en | booted simulator; no other setting agreed |
+| R1 | entries | - | - | 1 | Save button src/screens/Note.tsx:66 |
+| R1 | request-status 503 | C01 | High | selected J1 | src/api/notes.ts:41 |
+| R1 | request-network | C02 | High | selected J2 | src/api/notes.ts:47 |
+| R1 | request-slow | C03 | Medium | ranked-out | src/screens/Note.tsx:80 |
+| R1 | write-and-read-fail 503 | C04 | High | selected J1 | POST src/screens/Note.tsx:95, GET src/screens/Note.tsx:99 |
+| R1 | write-and-read-fail network | C05 | High | selected J2 | POST src/screens/Note.tsx:95, GET src/screens/Note.tsx:99 |
+| R1 | leave-during back | C06 | High | selected J3 | src/screens/Note.tsx:30 |
+| R1 | tap-again | C07 | High | selected J3 | src/screens/Note.tsx:60 |
+| R1 | tap-other clear | C08 | Medium | ranked-out | src/screens/Note.tsx:120 |
+| R1 | retry-after-failure | C09 | High | selected J1 | src/screens/Note.tsx:130 |
+| R1 | reenter-after-failure | C10 | Medium | ranked-out | src/screens/Note.tsx:22 |
+| R1 | other-path-after-failure | - | - | none | only entry src/screens/Note.tsx:66 |
+| E1 | reads | - | - | - | held set: src/hooks/useHeld.ts:8-30, src/rules/held.ts:10-44 |
+| E1 | rule-combinations | C11 | High | selected J2 | src/rules/pick.ts:12-30 |
+| E1 | rule-agreement | C12 | High | needs-fixture | src/rules/held.ts:31-36 |
+| L1 | grid | - | - | 393 pt, 420 pt x default, XXXL, AX-M x en | app.json:14; src/i18n/index.ts:3 |
+| L1 | layout-cell | C13 | Medium | ranked-out | 393 pt, default, en |
+| L1 | layout-cell | C14 | Medium | waiting: text size XXXL | 393 pt, XXXL, en |
+| L1 | layout-cell | C15 | Medium | waiting: text size AX-M | 393 pt, AX-M, en |
+| L1 | layout-cell | C16 | Medium | waiting: 420 pt device | 420 pt, default, en |
+| L1 | layout-cell | C17 | Medium | waiting: 420 pt device, text size XXXL | 420 pt, XXXL, en |
+| L1 | layout-cell | C18 | Medium | waiting: 420 pt device, text size AX-M | 420 pt, AX-M, en |
+| X1 | happy-path | C19 | High | selected J3 | src/screens/Note.tsx:60 |
+```
+
+`State` is `selected J<n>` with its journey, `waiting: <prerequisite>`, `none`, or one value from **Not shown reasons** with no other text. Name a prerequisite as `input <NAME>`, `write <what>` or the device setting it needs. Only `write-and-read-fail`, `retry-after-failure`, `other-path-after-failure`, `tap-other` and `rule-agreement` may be `none`. `Evidence` is value-free and names a `path:line` you read at the code under test, for `none` the line that shows why.
+
+- A request has one `entries` row: its state is the number of distinct user entries that send it, its Evidence one `path:line` per entry. Each entry other than the changed control needs an `other-path-after-failure` case. A `request-status` row names its status, a number from 400 to 599, and each status gets a `write-and-read-fail` row of the same status beside `write-and-read-fail network`.
+- A rule has one `reads` row naming each value the rule reads and each function opened as `path:start-end`, the deciding body last.
+- A layout has one `grid` row, `<widths> x default, XXXL, AX-M x <locales>`, and one `layout-cell` row per cell whose Evidence is exactly `<width>, <size>, <locale>`. A cell with a coordinate missing from the `set` row is `waiting:` on that setting. A cell inside the set waits only on an input or a write.
 
 ## Rank and budget
 
-Give each case a harm level. **High**: saved data lost, duplicated or wrong; a user left with no way out; a card, content or a retry message that disappears; a wrong offer or eligibility. **Medium**: a stale or missing message, no feedback while a request is pending, a control or content hidden by layout. **Low**: cosmetic. Within a level, changed behavior comes first, then the likelier condition.
+Harm comes from the table. Raise a Medium case to High when a card, content or a retry message disappears or the user is left with no way out, and say so in its risk; never lower a case. Give an `X` case its level from: **High**, saved data lost, duplicated or wrong, no way out, a wrong offer or eligibility; **Medium**, a stale or missing message, no feedback while a request is pending, content hidden; **Low**, cosmetic.
 
-State the budget above the charter in one line: `Budget: <N> device journeys (<source>). Derived <D>, selected <S>, Not shown <X>.` with S + X = D. The source is the user's number, the profile's, or your own with the reason you chose it. One journey may carry several cases. Cut from the bottom of the ranking. Before any run, show every High case that does not fit to the user by name and ask whether to raise the budget. A case the budget cuts goes to Not shown as `ranked-out`; never move a reachable case there to save effort.
+The budget is a number of device journeys: the user's, the profile's, or your own with its reason, which is at least what the High cases need. Leave out rows that are `none`, `waiting` or Not shown for a reason other than budget. Order the rest High, Medium, Low, and inside a level as the table lists them. Take them in that order: a case joins an open journey when it can start where that journey stands; otherwise it opens a journey while fewer than the budget are open; otherwise it is `ranked-out`. Write the journey in the state, `selected J2`. Once a case of one level is `ranked-out`, select no case of a lower level, even one that would share a journey. Never write `waiting` for a case the budget cut, and never move a reachable case to Not shown to save effort. When a High case is `ranked-out`, name each one first in your reply with the journeys it needs, and ask before any run whether to raise the budget.
+
+Above the charter write `Budget: <N> device journeys (<source>). Derived <D>, selected <S>, waiting <W>, Not shown <X>.` with the numbers the check printed.
 
 ## Charter format
 
@@ -140,24 +188,80 @@ Write selected cases in one table:
 
 `Case ID | Class | Diff source | Risk and reason | Harm | Expected | Entry and journey | Evidence | Reachability or reason`
 
-`Diff source` names the file and symbol, value-free. Then write every case that will not run in a `Not shown` table:
+`Diff source` names the file and symbol, value-free. Then write every case with a Not shown reason in a `Not shown` table:
 
 `Case ID | Class | Diff source | Harm | Reason | Detail | Unit test cover`
 
 `Reason` is one value from **Not shown reasons**, with no other text. `Detail` names, value-free, what would show the case. `Unit test cover` is empty unless a unit test asserts the case: then name its file, its test name and the exact combination it asserts, such as which request outcome, which user action and which expected screen, or which data combination and which result. Read the test's assertion through the source boundary before you fill the cell: a test title or `describe` block alone leaves the cell empty, and so does an assertion that checks another combination. Report reads the assertion again before it counts it.
 
-A case that waits on a missing write authorization, input, policy or device setting is not Not shown: it is a prerequisite, named to the user before any run as **Build the charter** step 2 says.
+Then write every `waiting` case in a `Waiting` table, value-free:
+
+`Case ID | Class | Diff source | Harm | Waits on`
+
+Name these to the user before any run, as **Build the charter** step 2 says. A `waiting` case is never written under Not shown.
 
 ## Check the charter
 
-Before you hand the charter to Plan, check it against each line below, and correct it where a line fails. Say in the charter that the check ran.
+Run this from the app's root, with the charter folder's path written out:
 
-1. Each screen a request's success opens has its own `tap-during-opening` case for every other control on the source screen and for each close.
-2. Each rule the identifier search found has had its whole body read, and each exception in it has a `rule-agreement` case.
-3. Each case where a card, content or a retry message disappears is High.
-4. No High case is `ranked-out` while a Medium or Low case is selected, and no Medium case while a Low one is.
-5. Each `write-and-read-fail` case names both the write and its follow-up read, so Plan fails both.
-6. The layout cells, selected and Not shown together, are every supported width, 420 pt included, times default, XXXL and AX-M, times every shipped locale. Add each missing cell.
+```sh
+awk '
+function fail(m) { print "FAIL " m; bad = 1 }
+BEGIN {
+  FS = " *[|] *"
+  n = split("request-status request-network request-slow write-and-read-fail leave-during tap-again tap-other retry-after-failure reenter-after-failure other-path-after-failure", req, " ")
+  split("request-status request-network write-and-read-fail leave-during tap-again retry-after-failure other-path-after-failure state-cross-path rule-combinations rule-agreement", a, " "); for (i in a) high[a[i]] = 1
+  split("android-request-fault native-request needs-fixture needs-burst-tap needs-deep-link ranked-out outside-qaren", a, " "); for (i in a) reason[a[i]] = 1
+  split("write-and-read-fail retry-after-failure other-path-after-failure tap-other rule-agreement", a, " "); for (i in a) maybe[a[i]] = 1
+}
+/^[ \t]*$/ || $2 == "Item" || $2 ~ /^-+$/ { next }
+!/^[|].*[|][ \t]*$/ || NF != 8 { fail("line " NR ": not a six-cell sheet row"); next }
+$2 == "sheet" { if ($3 == "items") { m = split($6, a, " "); for (i = 1; i <= m; i++) want[a[i]] = 1 }
+  else if ($3 == "set") { if (sets++) fail("more than one set row"); m = split($6, a, ", "); for (i = 1; i <= m; i++) set[a[i]] = 1 }
+  else fail("line " NR ": a sheet row is items or set"); next }
+{ item = $2; split($3, a, " "); class = a[1]; variant = a[2]; id = $4; harm = $5; st = $6; k = substr(item, 1, 1); rows[item]++; has[item, class] = 1; has[item, class, variant] = 1 }
+!(item in want) { fail(item ": not in the items row"); next }
+class == "entries" { entries[item] = st; if (st !~ /^[1-9][0-9]*$/ || gsub(/:[0-9]+/, "&", $7) < st + 0) fail(item ": entries is a count of user entries with one path:line each"); next }
+class == "reads" { if ($7 !~ /:[0-9]+-[0-9]+/) fail(item ": reads names no function as path:start-end"); next }
+class == "grid" { if (item in grid) fail(item ": more than one grid row"); m = split(st, a, " x "); gw = split(a[1], w, ", "); gl = split(a[3], l, ", "); grid[item] = gw * 3 * gl
+  for (i in w) dim[item, 1, w[i]] = 1; split("default XXXL AX-M", z, " "); for (i in z) dim[item, 2, z[i]] = 1; for (i in l) dim[item, 3, l[i]] = 1
+  if (m != 3 || a[2] != "default, XXXL, AX-M") fail(item ": the grid is widths x default, XXXL, AX-M x locales")
+  if (!((item, 1, "420 pt") in dim)) fail(item ": the grid has no 420 pt width"); next }
+class == "request-status" { status[item, variant] = 1 }
+(class == "request-status" || class == "write-and-read-fail" && variant != "network") && variant !~ /^[45][0-9][0-9]$/ { fail(item " " $3 ": name a status from 400 to 599" (class == "request-status" ? "" : " or network")) }
+class != "layout-cell" && $7 !~ /:[0-9]/ { fail(item " " $3 ": evidence names no path:line") }
+st == "none" { if (!(class in maybe)) fail(item " " $3 ": cannot be none"); next }
+harm !~ /^(High|Medium|Low)$/ || (class in high && harm != "High") || (k != "X" && harm == "Low") { fail(id ": " class " cannot be " harm) }
+{ word = st ~ /^selected J[0-9]+$/ ? "selected" : st ~ /^waiting: [^ ]/ ? "waiting" : (st in reason) ? st : "" }
+word == "" { fail(id ": state \"" st "\" is not selected J<n>, waiting: <prerequisite>, none or a Not shown reason"); next }
+class == "layout-cell" { m = split($7, a, ", "); free = 1; for (i = 1; i <= 3; i++) { if (!((item, i, a[i]) in dim)) fail(id ": " a[i] " is not in the grid"); if (!(a[i] in set)) free = 0 }
+  if (m != 3 || (item, $7) in cell) fail(id ": cell " $7 " is malformed or repeated"); cell[item, $7] = 1; cells[item]++
+  if (!free && word != "waiting") fail(id ": cell " $7 " needs a setting the set row lacks, so it is waiting")
+  if (free && st ~ /^waiting: / && st !~ /^waiting: (input|write) /) fail(id ": cell " $7 " needs no device setting, so it waits only on an input or a write") }
+class == "other-path-after-failure" { paths[item]++ }
+{ c[harm, word]++; d++; if (word == "selected") sel++; else if (word == "waiting") wait++; else ns++ }
+END {
+  for (item in want) { k = substr(item, 1, 1)
+    if (!rows[item]) fail(item ": no rows")
+    else if (k == "R") { for (i = 1; i <= n; i++) if (!((item, req[i]) in has)) fail(item ": no row for " req[i])
+      if (!(item in entries)) fail(item ": no entries row"); else if (paths[item] + 1 < entries[item]) fail(item ": " entries[item] " entries, so other-path-after-failure needs " entries[item] - 1 " case rows")
+      if (!((item, "write-and-read-fail", "network") in has)) fail(item ": no row for write-and-read-fail network")
+      for (v in status) { split(v, a, SUBSEP); if (a[1] == item && !((item, "write-and-read-fail", a[2]) in has)) fail(item ": no row for write-and-read-fail " a[2]) } }
+    else if (k == "O") { if (!((item, "tap-during-opening") in has)) fail(item ": no row for tap-during-opening") }
+    else if (k == "F") { if (!((item, "state-cross-path") in has)) fail(item ": no row for state-cross-path") }
+    else if (k == "E") { if (!((item, "reads") in has) || !((item, "rule-combinations") in has) || !((item, "rule-agreement") in has)) fail(item ": needs reads, rule-combinations and rule-agreement rows") }
+    else if (k == "L") { if (!sets) fail(item ": no set row"); if (cells[item] != grid[item] || !grid[item]) fail(item ": " cells[item] + 0 " layout cells, grid says " grid[item] + 0) }
+    else if (k != "X") fail(item ": unknown item kind") }
+  if (!d) fail("no case rows")
+  if (c["High", "ranked-out"] && c["Medium", "selected"] + c["Low", "selected"]) fail("order: " c["High", "ranked-out"] " High ranked-out while " c["Medium", "selected"] + c["Low", "selected"] " lower cases are selected")
+  if (c["Medium", "ranked-out"] && c["Low", "selected"]) fail("order: " c["Medium", "ranked-out"] " Medium ranked-out while " c["Low", "selected"] " Low are selected")
+  print (bad ? "NOT READY. " : "OK. ") "Derived " d + 0 ", selected " sel + 0 ", waiting " wait + 0 ", Not shown " ns + 0 ". High ranked-out " c["High", "ranked-out"] + 0 ", High waiting " c["High", "waiting"] + 0 "."
+  exit bad
+}
+' '<charter folder>/cases.md'
+```
+
+Each line that starts with `FAIL` names a row or an item to correct. Correct the sheet, never the charter around it, and run the check again until its last line starts with `OK.`; it exits 1 while any `FAIL` line remains. It must have passed before `charter.md` is first written. When the command itself fails to run, stop and tell the user; never write the charter from an unchecked sheet. Copy its last line under the charter's budget line. After every later change to a state, in Scope or in Plan, run it again until it passes, move the row to the table its new state names and rewrite the budget line. The check reads the sheet's form, not its facts: each row still rests on the source you read.
 
 ## Not shown reasons
 
@@ -173,7 +277,7 @@ These seven values are the whole list; write them exactly as shown.
 | `ranked-out` | reachable, but cut by the stated budget |
 | `outside-qaren` | nothing on screen shows it or no plan step reaches it, such as an analytics payload, a screen reader, speed, or a request fault on an installed build |
 
-Move only the cases that need the missing capability. A retry or re-entry that the app can reach without it stays selected.
+Move only the cases that need the missing capability. A retry or re-entry that the app can reach without it stays selected. A case that waits on a prerequisite is `waiting`, not one of these.
 
 ## Recognize writes
 
