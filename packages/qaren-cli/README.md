@@ -6250,8 +6250,8 @@ it, no login screen and nothing recovery would dismiss, the step does not re-wal
 its plan line. It takes the launch allowance for the stored identity alone: a
 capture every 500 ms until 15 s after the step started, at most 31 polls, ending
 early only on a read where the stored identity matches whole (test id to test id,
-label to whole label). A control with the same label and another test id neither
-ends the wait nor receives the Tap.
+label to whole label). For a block that stored a test id, a control with the same
+label and another test id neither ends the wait nor receives the Tap.
 
 - The matching read is decided with every ordinary check, and an ordinary scroll
   into view still happens before the Tap. Any refusal from then on is final.

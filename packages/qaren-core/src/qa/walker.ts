@@ -1372,8 +1372,6 @@ async function walkBlockScoped(
   let consumed:
     | {
         item: Item;
-        phase: 'waiting' | 'matched';
-        deadline: number;
         lastAdmitted: Observation;
         pressAuthorized: boolean;
       }
@@ -9333,8 +9331,6 @@ async function walkBlockScoped(
           const deadline = launchWait.startedAt + WAIT_BUDGET_MS;
           consumed = {
             item,
-            phase: 'waiting',
-            deadline,
             lastAdmitted: storedRefusal.before,
             pressAuthorized: false,
           };
@@ -9343,7 +9339,6 @@ async function walkBlockScoped(
             const observation = await launchTarget(item, deadline, 'stored');
             assertActive();
             if (observation && observation !== 'left-app') {
-              consumed.phase = 'matched';
               cached = { item, observation };
               continue attempts;
             }
