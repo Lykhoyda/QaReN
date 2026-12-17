@@ -7354,13 +7354,10 @@ async function walkBlockScoped(
                     targetBehindInterruption(before.screen, item.target)
                   ) {
                     const covered = `"${item.target.phrase}" is mounted behind a presented modal; it was not scrolled`;
-                    const recovering = await recovery(
-                      item,
-                      attempt,
-                      covered,
-                      undefined,
-                      'covered-target',
-                    );
+                    // A consumed saved first Tap keeps this failure: nothing is dismissed for it.
+                    const recovering = consumed
+                      ? undefined
+                      : await recovery(item, attempt, covered, undefined, 'covered-target');
                     if (recovering === 'accepted') continue items;
                     if (recovering === 'retry') again = true;
                     else
@@ -8461,7 +8458,9 @@ async function walkBlockScoped(
               if (isAbort(error)) throw error;
               if (error instanceof EvidenceExpired && scrollNeedsReadback)
                 throw new QaDispatchError('ACTION_OUTCOME_UNCERTAIN', 'scroll-unverified');
+              // A consumed saved first Tap decides on the read it held; expired evidence ends it.
               if (
+                consumed ||
                 androidClearance ||
                 pressMayHaveActed ||
                 !(error instanceof EvidenceExpired) ||
@@ -9171,6 +9170,7 @@ async function walkBlockScoped(
         }
         // Recovery found nothing to dismiss: the same read may prove the hidden text's own button.
         if (
+          !consumed &&
           recoveryIdle &&
           !pressTerminal &&
           !hiddenTried &&
@@ -9277,6 +9277,7 @@ async function walkBlockScoped(
             recoveryRecord.outcome === 'dismissed' ||
             (recoveryRecord.outcome === 'vetoed' && recoveryRecord.veto === 'no-candidate'));
         if (
+          !consumed &&
           allowance &&
           // The allowance a Tap armed observes the app only: a refusal decided on another surface keeps its result.
           (allowance.afterTap === undefined || (refusedOnApp && recoveryLeavesWait)) &&
@@ -9339,6 +9340,7 @@ async function walkBlockScoped(
         // An authored quoted Android Fill whose target was refused on the app before the item sent any
         // action of its own decides once more, on a fresh ordinary read after the launch poll's cadence.
         if (
+          !consumed &&
           redecide === 'unused' &&
           item.kind === 'fill' &&
           deps.platform === 'android' &&
