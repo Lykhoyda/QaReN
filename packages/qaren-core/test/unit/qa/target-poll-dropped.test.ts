@@ -2,7 +2,7 @@
 // that wait instead of refusing NATIVE_SNAPSHOT_INCOMPLETE after one read, and drops that outlast
 // the re-read window still refuse with their counts, never as a missing target.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { syncBuiltinESMExports } from 'node:module';
@@ -193,6 +193,7 @@ const SAVED = `## QA\n\n### Close sheet\n\n1. Tap "${TARGET}"\n`;
 const SAVED_LINE = 5;
 async function savedStore(t: TestContext): Promise<{ store: BlockStore; yaml: string }> {
   const appRoot = mkdtempSync(join(tmpdir(), 'qaren-ai867-g8-'));
+  t.after(() => rmSync(appRoot, { recursive: true, force: true }));
   mkdirSync(join(appRoot, '.qaren'));
   const store: BlockStore = { appRoot, platform: 'android', appId: 'com.test' };
   const seed = await walk(t, SAVED, { appearAt: 0, drops: undefined, store });
