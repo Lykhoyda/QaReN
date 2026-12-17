@@ -661,6 +661,16 @@ const structuralDefects: Array<{ name: string; sheet: string; fails: string[] }>
     ],
   },
   {
+    name: 'a case ID used twice',
+    sheet: edit(complete, ['| C02 | High | selected J2 |', '| C01 | High | selected J2 |']),
+    fails: ['FAIL R1 request-network: a case needs an ID no other row uses'],
+  },
+  {
+    name: 'a case without an ID',
+    sheet: edit(complete, ['| C22 | High | selected J3 |', '| - | High | selected J3 |']),
+    fails: ['FAIL X1 happy-path: a case needs an ID no other row uses'],
+  },
+  {
     name: 'no layout and no set row',
     sheet: edit(complete, ['E1 L1 X1', 'E1 X1'])
       .split('\n')

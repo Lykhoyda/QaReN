@@ -172,7 +172,7 @@ Above the case list write `Budget: <N> device journeys (<source>). Derived <D>, 
 
 ## Case sheet
 
-Name each item with a letter and a number: `R` a request, `O` an opening, `F` a flag, `E` a rule, `L` a layout, `X` a feature case the diff does not name. The sheet is one table, `Item | Class | Case | Harm | State | Evidence`, each row starting and ending with `|`. Its first two rows say what it covers: `items` lists every item, and `set` the widths, text sizes and locales you can use now, which are the booted device's and any the user has agreed to. Then give each item one row per case its kind lists in **Derive cases from the diff**, a request all ten. A row that is not a case has `-` as its case ID and harm. This sheet passes **Check the charter**:
+Name each item with a letter and a number: `R` a request, `O` an opening, `F` a flag, `E` a rule, `L` a layout, `X` a feature case the diff does not name. The sheet is one table, `Item | Class | Case | Harm | State | Evidence`, each row starting and ending with `|`. Its first two rows say what it covers: `items` lists every item, and `set` the widths, text sizes and locales you can use now, which are the booted device's and any the user has agreed to. Then give each item one row per case its kind lists in **Derive cases from the diff**, a request all ten. Give every case an ID no other row uses, such as `C01`; a row that is not a case has `-` as its case ID and harm. This sheet passes **Check the charter**:
 
 ```markdown
 | Item | Class | Case | Harm | State | Evidence |
@@ -242,6 +242,7 @@ class == "request-status" { status[item, variant] = 1 }
 (class == "request-status" || class == "write-and-read-fail" && variant != "network") && variant !~ /^[45][0-9][0-9]$/ { fail(item " " $(3) ": name a status from 400 to 599" (class == "request-status" ? "" : " or network")) }
 class != "layout-cell" && $(7) !~ /:[0-9]/ { fail(item " " $(3) ": evidence names no path:line") }
 st == "none" { if (!(class in maybe)) fail(item " " $(3) ": cannot be none"); next }
+id == "" || id == "-" || id in ids { fail(item " " $(3) ": a case needs an ID no other row uses") } { ids[id] = 1 }
 harm !~ /^(High|Medium|Low)$/ || (class in high && harm != "High") || (k != "X" && harm == "Low") { fail(id ": " class " cannot be " harm) }
 { word = st ~ /^selected J[0-9]+$/ ? "selected" : st ~ /^waiting: (input [^ \t]|write [^ \t]|text size [^ \t]|language [^ \t]|retry policy [^ \t]|[0-9]+ pt device)/ ? "waiting" : (st in reason) ? st : "" }
 word == "" { fail(id ": state \"" st "\" is not selected J<n>, waiting: <prerequisite>, none or a Not shown reason"); next }
