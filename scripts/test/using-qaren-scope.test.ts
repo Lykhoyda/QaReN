@@ -244,6 +244,28 @@ test('the complete Test App sheet passes with its counts', () => {
   });
 });
 
+// Intent: route groups and dynamic segments are part of a file path, so two entries that
+// differ only there stay two entries, while backticks and link marks around a path do not count.
+test('references keep route folders and drop Markdown marks', () => {
+  const routes = edit(
+    complete,
+    [
+      '| R1 | entries | - | - | 2 | Save button src/screens/QuickNote.tsx:66, Save tile src/screens/Home.tsx:40 |',
+      '| R1 | entries | - | - | 2 | Save tab app/(tabs)/index.tsx:40, Save sheet [sheet](app/(modal)/index.tsx:40) |',
+    ],
+    [
+      '| C11 | High | selected J1 | Save tile src/screens/Home.tsx:40 |',
+      '| C11 | High | selected J1 | Save sheet `app/(modal)/index.tsx:40` |',
+    ],
+  );
+  assert.deepEqual([check(routes).status, check(routes).fails], [0, []]);
+  const dynamic = edit(routes, [
+    'Save tab app/(tabs)/index.tsx:40',
+    'Save note app/notes/[id].tsx:66',
+  ]);
+  assert.deepEqual([check(dynamic).status, check(dynamic).fails], [0, []]);
+});
+
 // Intent: Plan sends a journey that needs a later success to Waiting while source does
 // not settle the retry count, so the check must accept a wait on the retry policy.
 test('a case waiting on an unsettled retry policy passes', () => {

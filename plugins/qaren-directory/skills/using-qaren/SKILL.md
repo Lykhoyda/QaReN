@@ -217,7 +217,7 @@ For general feature or change QA, write the case sheet in your reply, then run t
 ```sh
 awk '
 function fail(m) { print "FAIL " m; bad = 1 }
-function refs(s,   n, t, seen) { n = 0; split("", ref); gsub(/[`*()<>"]|\[|\]/, " ", s); while (match(s, /[^ ,;]+:[0-9]+/)) { t = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH); if (!(t in seen)) { seen[t] = 1; ref[++n] = t } } first = ref[1]; return n }
+function refs(s,   n, t, seen) { n = 0; split("", ref); s = " " s; gsub(/[`*<>"]/, " ", s); gsub(/\]\(/, " ", s); gsub(/[ ,;][[(]+/, " ", s); while (match(s, /[^ ,;]+:[0-9]+/)) { t = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH); if (!(t in seen)) { seen[t] = 1; ref[++n] = t } } first = ref[1]; return n }
 BEGIN {
   FS = " *[|] *"
   n = split("request-status request-network request-slow write-and-read-fail leave-during tap-again tap-other retry-after-failure reenter-after-failure other-path-after-failure", req, " ")
