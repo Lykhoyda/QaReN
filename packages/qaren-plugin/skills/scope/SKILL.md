@@ -215,32 +215,32 @@ BEGIN {
   split("android-request-fault native-request needs-fixture needs-burst-tap needs-deep-link ranked-out outside-qaren", a, " "); for (i in a) reason[a[i]] = 1
   split("write-and-read-fail retry-after-failure other-path-after-failure tap-other rule-agreement", a, " "); for (i in a) maybe[a[i]] = 1
 }
-/^[ \t]*$/ || $2 == "Item" && $3 == "Class" && $4 == "Case" && $5 == "Harm" && $6 == "State" && $7 == "Evidence" || /^[|]([ \t]*:?-+:?[ \t]*[|])+[ \t]*$/ { next }
+/^[ \t]*$/ || $(2) == "Item" && $(3) == "Class" && $(4) == "Case" && $(5) == "Harm" && $(6) == "State" && $(7) == "Evidence" || /^[|]([ \t]*:?-+:?[ \t]*[|])+[ \t]*$/ { next }
 !/^[|].*[|][ \t]*$/ || NF != 8 { fail("line " NR ": not a six-cell sheet row"); next }
-$2 == "sheet" { if ($3 == "items") { m = split($6, a, " "); for (i = 1; i <= m; i++) want[a[i]] = 1 }
-  else if ($3 == "set") { if (sets++) fail("more than one set row"); m = split($6, a, ", "); for (i = 1; i <= m; i++) set[a[i]] = 1 }
+$(2) == "sheet" { if ($(3) == "items") { m = split($(6), a, " "); for (i = 1; i <= m; i++) want[a[i]] = 1 }
+  else if ($(3) == "set") { if (sets++) fail("more than one set row"); m = split($(6), a, ", "); for (i = 1; i <= m; i++) set[a[i]] = 1 }
   else fail("line " NR ": a sheet row is items or set"); next }
-{ item = $2; split($3, a, " "); class = a[1]; variant = a[2]; id = $4; harm = $5; st = $6; k = substr(item, 1, 1); rows[item]++; has[item, class] = 1; has[item, class, variant] = 1 }
+{ item = $(2); split($(3), a, " "); class = a[1]; variant = a[2]; id = $(4); harm = $(5); st = $(6); k = substr(item, 1, 1); rows[item]++; has[item, class] = 1; has[item, class, variant] = 1 }
 !(item in want) { fail(item ": not in the items row"); next }
-class == "entries" { if (item in entries) fail(item ": more than one entries row"); entries[item] = st; m = refs($7); if (st !~ /^[1-9][0-9]*$/ || m != st + 0) fail(item ": entries is a count of user entries with one path:line each, the changed control first"); control[item] = first; for (i = 1; i <= m; i++) entry[item, ref[i]] = 1; next }
-class == "reads" { if ($7 !~ /:[0-9]+-[0-9]+/) fail(item ": reads names no function as path:start-end"); next }
+class == "entries" { if (item in entries) fail(item ": more than one entries row"); entries[item] = st; m = refs($(7)); if (st !~ /^[1-9][0-9]*$/ || m != st + 0) fail(item ": entries is a count of user entries with one path:line each, the changed control first"); control[item] = first; for (i = 1; i <= m; i++) entry[item, ref[i]] = 1; next }
+class == "reads" { if ($(7) !~ /:[0-9]+-[0-9]+/) fail(item ": reads names no function as path:start-end"); next }
 class == "grid" { if (item in grid) fail(item ": more than one grid row"); m = split(st, a, " x "); gw = split(a[1], w, ", "); gl = split(a[3], l, ", "); grid[item] = gw * 3 * gl
   for (i in w) dim[item, 1, w[i]] = 1; split("default XXXL AX-M", z, " "); for (i in z) dim[item, 2, z[i]] = 1; for (i in l) dim[item, 3, l[i]] = 1
   if (m != 3 || a[2] != "default, XXXL, AX-M") fail(item ": the grid is widths x default, XXXL, AX-M x locales")
   if (!((item, 1, "420 pt") in dim)) fail(item ": the grid has no 420 pt width"); next }
 class == "request-status" { status[item, variant] = 1 }
-(class == "request-status" || class == "write-and-read-fail" && variant != "network") && variant !~ /^[45][0-9][0-9]$/ { fail(item " " $3 ": name a status from 400 to 599" (class == "request-status" ? "" : " or network")) }
-class != "layout-cell" && $7 !~ /:[0-9]/ { fail(item " " $3 ": evidence names no path:line") }
-st == "none" { if (!(class in maybe)) fail(item " " $3 ": cannot be none"); next }
+(class == "request-status" || class == "write-and-read-fail" && variant != "network") && variant !~ /^[45][0-9][0-9]$/ { fail(item " " $(3) ": name a status from 400 to 599" (class == "request-status" ? "" : " or network")) }
+class != "layout-cell" && $(7) !~ /:[0-9]/ { fail(item " " $(3) ": evidence names no path:line") }
+st == "none" { if (!(class in maybe)) fail(item " " $(3) ": cannot be none"); next }
 harm !~ /^(High|Medium|Low)$/ || (class in high && harm != "High") || (k != "X" && harm == "Low") { fail(id ": " class " cannot be " harm) }
 { word = st ~ /^selected J[0-9]+$/ ? "selected" : st ~ /^waiting: (input [^ \t]|write [^ \t]|text size [^ \t]|language [^ \t]|retry policy [^ \t]|[0-9]+ pt device)/ ? "waiting" : (st in reason) ? st : "" }
 word == "" { fail(id ": state \"" st "\" is not selected J<n>, waiting: <prerequisite>, none or a Not shown reason"); next }
-class == "layout-cell" { m = split($7, a, ", "); free = 1; for (i = 1; i <= 3; i++) { if (!((item, i, a[i]) in dim)) fail(id ": " a[i] " is not in the grid"); if (!(a[i] in set)) free = 0 }
-  if (m != 3 || (item, $7) in cell) fail(id ": cell " $7 " is malformed or repeated"); cell[item, $7] = 1; cells[item]++
-  if (!free && word != "waiting") fail(id ": cell " $7 " needs a setting the set row lacks, so it is waiting")
-  if (free && st ~ /^waiting: / && st !~ /^waiting: (input|write) /) fail(id ": cell " $7 " needs no device setting, so it waits only on an input or a write") }
-class == "other-path-after-failure" { refs($7); if ((item, first) in path) fail(id ": repeats another other-path case entry " first); path[item, first] = 1; op[item, ++opn[item]] = first; opid[item, opn[item]] = id }
-class == "write-and-read-fail" && refs($7) < 2 { fail(id ": write-and-read-fail names the write and its follow-up read, a path:line each") }
+class == "layout-cell" { m = split($(7), a, ", "); free = 1; for (i = 1; i <= 3; i++) { if (!((item, i, a[i]) in dim)) fail(id ": " a[i] " is not in the grid"); if (!(a[i] in set)) free = 0 }
+  if (m != 3 || (item, $(7)) in cell) fail(id ": cell " $(7) " is malformed or repeated"); cell[item, $(7)] = 1; cells[item]++
+  if (!free && word != "waiting") fail(id ": cell " $(7) " needs a setting the set row lacks, so it is waiting")
+  if (free && st ~ /^waiting: / && st !~ /^waiting: (input|write) /) fail(id ": cell " $(7) " needs no device setting, so it waits only on an input or a write") }
+class == "other-path-after-failure" { refs($(7)); if ((item, first) in path) fail(id ": repeats another other-path case entry " first); path[item, first] = 1; op[item, ++opn[item]] = first; opid[item, opn[item]] = id }
+class == "write-and-read-fail" && refs($(7)) < 2 { fail(id ": write-and-read-fail names the write and its follow-up read, a path:line each") }
 { c[harm, word]++; d++; if (word == "selected") sel++; else if (word == "waiting") wait++; else ns++ }
 END {
   for (item in want) { k = substr(item, 1, 1)
@@ -266,6 +266,8 @@ END {
 ```
 
 Each line that starts with `FAIL` names a row or an item to correct. Correct the sheet, never the charter around it, and run the check again until its last line starts with `OK.`; it exits 1 while any `FAIL` line remains. It must have passed before `charter.md` is first written. When the command itself fails to run, stop and tell the user; never write the charter from an unchecked sheet. Copy its last line under the charter's budget line. After every later change to a state, in Scope or in Plan, run it again until it passes, move the row to the table its new state names and rewrite the budget line. The check reads the sheet's form, not its facts: each row still rests on the source you read.
+
+A passing check proves the sheet's form, not that your reading found every item. A rule elsewhere in source that decides the same fact, or a screen the change opens, can be missing from a sheet that passes. Say so in one sentence under the budget line.
 
 ## Not shown reasons
 

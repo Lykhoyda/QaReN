@@ -187,16 +187,14 @@ test('every taught Fail and Delay line parses as a request fault', async () => {
 const fixtures = new URL('./fixtures/charter/', import.meta.url);
 const complete = readFileSync(new URL('complete.md', fixtures), 'utf8');
 
-function checkCommand(file: URL): string {
-  const command = section(readFileSync(file, 'utf8'), 'Check the charter').match(
-    /```sh\n(awk '\n[\s\S]*?)\n```/,
-  )?.[1];
+function checkCommand(file: URL, text = readFileSync(file, 'utf8')): string {
+  const command = section(text, 'Check the charter').match(/```sh\n(awk '\n[\s\S]*?)\n```/)?.[1];
   assert.ok(command, `${file.pathname} gives no check command`);
   return command;
 }
 
-function program(file: URL): string {
-  const body = checkCommand(file).match(/^awk '\n([\s\S]*?)\n' /)?.[1];
+function program(file: URL, text?: string): string {
+  const body = checkCommand(file, text).match(/^awk '\n([\s\S]*?)\n' /)?.[1];
   assert.ok(body, `${file.pathname} check command holds no program`);
   return body;
 }
@@ -211,8 +209,8 @@ function exampleSheet(file: URL): string {
 
 type Checked = { status: number | null; fails: string[]; last: string };
 
-function check(sheet: string): Checked {
-  const run = spawnSync('awk', [program(scope), '-'], { input: sheet, encoding: 'utf8' });
+function check(sheet: string, shipped = program(scope)): Checked {
+  const run = spawnSync('awk', [shipped, '-'], { input: sheet, encoding: 'utf8' });
   assert.equal(run.error, undefined, 'awk must run');
   const lines = run.stdout.trimEnd().split('\n');
   return {
@@ -234,6 +232,32 @@ test('both bundles ship one check program, free of quotes and parent paths', () 
   assert.equal(program(directoryEntry), shipped);
   assert.doesNotMatch(shipped, /'|\.\./);
   assert.equal(exampleSheet(directoryEntry), exampleSheet(scope));
+});
+
+// Intent: a charter replay found that Claude Code, loading a skill with arguments, replaces
+// $ARGUMENTS, $ARGUMENTS[n] and $n with argument words, so a program that wrote awk fields
+// as $n never passed. The program must run the same after that substitution.
+test('the check program runs the same after a host substitutes skill arguments', () => {
+  const words = 'plan-only branch round of the review commit against its base'.split(' ');
+  const loaded = (file: URL) =>
+    readFileSync(file, 'utf8').replace(
+      /\$ARGUMENTS\[(\d+)\]|\$(\d+)|\$ARGUMENTS/g,
+      (whole, indexed?: string, short?: string) => {
+        const index = indexed ?? short;
+        return index === undefined ? words.join(' ') : (words[Number(index)] ?? whole);
+      },
+    );
+  for (const file of [scope, directoryEntry]) {
+    assert.deepEqual(
+      check(complete, program(file, loaded(file))),
+      {
+        status: 0,
+        fails: [],
+        last: 'OK. Derived 23, selected 10, waiting 7, Not shown 6. High ranked-out 0, High waiting 1.',
+      },
+      file.pathname,
+    );
+  }
 });
 
 test('the complete Test App sheet passes with its counts', () => {
