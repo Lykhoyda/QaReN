@@ -234,9 +234,9 @@ test('both bundles ship one check program, free of quotes and parent paths', () 
   assert.equal(exampleSheet(directoryEntry), exampleSheet(scope));
 });
 
-// Intent: a charter replay found that Claude Code, loading a skill with arguments, replaces
-// $ARGUMENTS, $ARGUMENTS[n] and $n with argument words, so a program that wrote awk fields
-// as $n never passed. The program must run the same after that substitution.
+// Intent: Claude Code replaces $ARGUMENTS, $ARGUMENTS[n] and $n in a skill loaded with
+// arguments, so the check program names awk fields as $(n) and must run the same after
+// that substitution.
 test('the check program runs the same after a host substitutes skill arguments', () => {
   const words = 'plan-only branch round of the review commit against its base'.split(' ');
   const loaded = (file: URL) =>
