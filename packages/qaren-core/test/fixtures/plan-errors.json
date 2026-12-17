@@ -155,5 +155,45 @@
     "line": 1,
     "reason": "invalid runtime input declaration",
     "nextAction": "remove the invalid annotation; declare runtime inputs with Fill \"field\" with input NAME, optionally followed by (test-pii) or (secret)"
+  },
+  {
+    "name": "Open on a web link instead of a control at launch",
+    "plan": "### Open a web link first\n1. Open \"https://example.com/qaren-open-repro\"",
+    "line": 2,
+    "reason": "QaReN has no step that opens a link yet; a Tap or Wait on a quoted link only looks for that text on screen",
+    "nextAction": "remove the link line and reach that screen with the taps a user makes in the app; to tap a control that shows the link, quote its testID",
+    "notInDiagnostic": "://"
+  },
+  {
+    "name": "Open link is not a supported step",
+    "plan": "1. Open link \"myapp://open?x=1\"",
+    "line": 1,
+    "reason": "QaReN has no step that opens a link yet; a Tap or Wait on a quoted link only looks for that text on screen",
+    "nextAction": "remove the link line and reach that screen with the taps a user makes in the app; to tap a control that shows the link, quote its testID",
+    "notInDiagnostic": "://"
+  },
+  {
+    "name": "Double tap on a link",
+    "plan": "1. Double tap \"myapp://home\"",
+    "line": 1,
+    "reason": "QaReN has no step that opens a link yet; a Tap or Wait on a quoted link only looks for that text on screen",
+    "nextAction": "remove the link line and reach that screen with the taps a user makes in the app; to tap a control that shows the link, quote its testID",
+    "notInDiagnostic": "://"
+  },
+  {
+    "name": "Wait for the link suggested after a launch miss",
+    "plan": "1. Wait for \"https://example.com/qaren-open-repro\" to appear",
+    "line": 1,
+    "reason": "QaReN has no step that opens a link yet; a Tap or Wait on a quoted link only looks for that text on screen",
+    "nextAction": "remove the link line and reach that screen with the taps a user makes in the app; to tap a control that shows the link, quote its testID",
+    "notInDiagnostic": "://"
+  },
+  {
+    "name": "starts on with a custom scheme link",
+    "plan": "### Return from the reminder\nstarts on: \"exp+my-app://home\"\n1. Tap \"A\"",
+    "line": 2,
+    "reason": "QaReN has no step that opens a link yet; a Tap or Wait on a quoted link only looks for that text on screen",
+    "nextAction": "remove the link line and reach that screen with the taps a user makes in the app; to tap a control that shows the link, quote its testID",
+    "notInDiagnostic": "://"
   }
 ]

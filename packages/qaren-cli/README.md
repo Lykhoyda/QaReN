@@ -652,6 +652,10 @@ names the plan file, source line and problem, then gives the edit needed before
 re-running `qaren check` or `qaren pr`; an empty plan points to line 1. Diagnostics omit source
 text and user-supplied block names.
 
+Even saved plans now refuse a Tap (including `Open`), Double tap or Wait on a whole
+quoted `scheme://` link, or a `starts on:` link with or without quotes; use in-app taps
+or quote the control's testID instead of its displayed link.
+
 From the app's directory, supply `.qaren/config.yaml` and a Markdown plan:
 
 ```sh
@@ -6227,8 +6231,9 @@ last longer than the retry window end the step with
 A target that never appears fails
 `TARGET_NOT_FOUND_AFTER_LAUNCH`, with the screen-change count from the presence
 read when it saw any, and a suggestion to insert a `Wait for` the target before
-that line, or move an earlier wait to an element that renders with it. See
-[row timing](#row-timing) for the measured wait duration.
+that line, or move an earlier wait to an element that renders with it. A link-shaped
+target, such as a Fill placeholder of `https://`, gets the ordinary not-found suggestion
+instead. See [row timing](#row-timing) for the measured wait duration.
 
 Every top-level Tap that passes arms the same wait for the next top-level Tap,
 because the screen a Tap opens can still be loading when that Tap looks for its

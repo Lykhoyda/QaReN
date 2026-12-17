@@ -92,8 +92,17 @@ const INSTALLED_HIDE =
 const ABSENCE_ANCHOR = 'an absence check needs the intended screen named before it in its block';
 const HORIZONTAL_NEEDS_UNTIL = 'horizontal scroll needs an until target';
 const KEYBOARD_REPAIR = 'keyboard action needs one explicit Enter or Done';
+const LINK_TARGET =
+  'QaReN has no step that opens a link yet; a Tap or Wait on a quoted link only looks for that text on screen';
+const LINK = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/\S*$/;
+
+// A label can mention a link. Only a whole quoted target counts, including a bare scheme prefix.
+export const isLinkTarget = (quoted: string | undefined): boolean =>
+  quoted !== undefined && LINK.test(quoted.trim());
 
 const PLAN_REPAIRS: Record<string, string> = {
+  [LINK_TARGET]:
+    'remove the link line and reach that screen with the taps a user makes in the app; to tap a control that shows the link, quote its testID',
   [KEYBOARD_REPAIR]: 'use Keyboard Enter or Keyboard Done',
   'another block is already named': 'give each block a distinct heading',
   'distinct block titles produce the same action ID':
@@ -345,6 +354,17 @@ export function parseDrawStep(
 }
 
 export function parseStep(rest: string): Grammar {
+  const step = parseStepDeclaration(rest);
+  return step &&
+    'kind' in step &&
+    (step.kind === 'press' || step.kind === 'wait') &&
+    isLinkTarget(step.target.quoted)
+    ? { refuse: LINK_TARGET }
+    : step;
+}
+
+// Stored selectors still need their original gesture and timeout, even for labels a new plan refuses.
+export function parseStepDeclaration(rest: string): Grammar {
   const keyboard = parseKeyboardStep(rest);
   if (keyboard) return keyboard;
   const field = FIELD.exec(rest);
@@ -461,7 +481,7 @@ export function authoredWaitTarget(body: string): Target | undefined {
   const text = body.trim();
   const startsOn = STARTS_ON.exec(text);
   if (startsOn) return startsOnTarget(startsOn[1]);
-  const step = parseStep(text);
+  const step = parseStepDeclaration(text);
   return step && !('refuse' in step) && step.kind === 'wait' ? step.target : undefined;
 }
 
@@ -572,6 +592,9 @@ export function planNeedsJev(markdown: string): boolean {
   return planJevLines(markdown).length > 0;
 }
 
+// A second problem (such as an empty block) can repeat a private link outside a quoted target.
+const refusalSource = (text: string): string => (text.includes('://') ? '' : text);
+
 function projectRefusals(
   refused: RefusedLine[],
   values: string[],
@@ -585,7 +608,7 @@ function projectRefusals(
     const problem = knownProblem(entry.reason) ?? '';
     return {
       ...entry,
-      text: projectPlanLine(entry.text, set).text,
+      text: projectPlanLine(refusalSource(entry.text), set).text,
       reason:
         problem +
         matchPrivate(
@@ -677,9 +700,14 @@ function scanPlan(
         refused.push({ line, text, reason: "starts on must come before the block's steps" });
         continue;
       }
+      const target = startsOnTarget(startsOn[1]);
+      if (isLinkTarget(target.quoted)) {
+        refused.push({ line, text, reason: LINK_TARGET });
+        continue;
+      }
       block.items.push({
         kind: 'wait',
-        target: startsOnTarget(startsOn[1]),
+        target,
         precondition: true,
         line,
         raw: text,
@@ -766,7 +794,7 @@ function scanPlan(
   if (refused.length > 0)
     return {
       refused: inventory
-        ? refused
+        ? refused.map((entry) => ({ ...entry, text: refusalSource(entry.text) }))
         : projectRefusals(
             refused,
             blocks.flatMap((block) =>

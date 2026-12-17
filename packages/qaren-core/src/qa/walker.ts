@@ -86,6 +86,7 @@ import {
   absenceAnchorOf,
   authoredWaitTarget,
   fillLabels,
+  isLinkTarget,
   parseStep,
   waitAllowanceMs,
   withoutWaitLimit,
@@ -3251,7 +3252,8 @@ async function walkBlockScoped(
                   : // A more specific diagnosis, such as a placeholder coverage gap, keeps its own advice.
                     targetCode === LAUNCH_MISS &&
                       subreason === 'absent' &&
-                      target.quoted !== undefined
+                      target.quoted !== undefined &&
+                      !isLinkTarget(target.quoted)
                     ? launchMissSuggestion(
                         privacy.redact(target.quoted),
                         item.line,

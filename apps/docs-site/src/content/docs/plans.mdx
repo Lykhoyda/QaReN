@@ -274,6 +274,14 @@ An unparseable line refuses the plan with `PLAN_UNPARSEABLE` before a device is 
 The refusal lists each line and its reason. A screen target that does not resolve refuses
 during the walk instead.
 
+QaReN cannot open a link from a plan. `Open "Settings"` taps a control, but
+`Open "https://example.com"` refuses before the walk. The same rule applies to every
+Tap verb, Double tap and Wait when the whole quoted target is a `scheme://` link,
+and to `starts on:` with or without quotes. Even `Tap the "https://example.com/terms" link`
+refuses if the screen shows that exact text. Saved plans in `.qaren/plans/` with these lines
+refuse on their next run. Quote the control's testID instead, or reach the screen with
+in-app taps. A longer label such as `Tap "Visit https://example.com"` still works.
+
 ## Saved plans
 
 After a fully passing `qaren check`, QaReN saves the plan into the app's `.qaren/plans/` as a

@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fork } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
-import { parsePlan, planTitle, slugify } from '../../../dist/qa/plan.js';
+import { absenceAnchorOf, parsePlan, planTitle, slugify } from '../../../dist/qa/plan.js';
 import type { Block } from '../../../dist/qa/plan.js';
 import type { LedgerRow, Selector } from '../../../dist/qa/ledger.js';
 import {
@@ -570,6 +570,37 @@ test('a Double tap saves as doubleTapOn, replays as a double press, and never sw
   );
   const single = blockOf('### Save\n1. Tap "Save once"\n2. Tap "Close"');
   assert.ok(!storedMatches(single, read));
+});
+
+test('a login saved before link refusals still enforces its double tap and shortened wait', () => {
+  const yaml = `appId: com.example.app
+---
+# id: login
+# intent: Login
+# status: active
+# appId: com.example.app
+# plan: login
+# planHash: ce1adb631756d1dc7cae77f43fc63678bc591d5fbf0b50363927cb56bbb1fa09
+# platform: ios
+
+# 1. Double tap "https://example.com"
+- doubleTapOn: { id: "terms" }
+# 2. Wait for "https://example.com" within 8s
+- extendedWaitUntil: { visible: { id: "terms-header" }, timeout: 8000 }
+`;
+  const stored = readBlock(yaml);
+  assert.ok(!('invalid' in stored), JSON.stringify(stored));
+  const [tap, wait] = loginBlock('login', stored).items;
+  assert.ok(tap.kind === 'press' && tap.double);
+  assert.equal(tap.target.quoted, 'terms');
+  assert.ok(wait.kind === 'wait');
+  assert.equal(wait.target.quoted, 'terms-header');
+  assert.equal(wait.timeoutMs, 8_000);
+  // The original Wait words still decide eligibility, not the selector used to find the screen.
+  assert.equal(absenceAnchorOf([wait], 'terms'), wait);
+  assert.equal(absenceAnchorOf([wait], 'example.com'), undefined);
+  assert.ok('invalid' in readBlock(yaml.replace('doubleTapOn', 'tapOn')));
+  assert.ok('invalid' in readBlock(yaml.replace('8000', '15000')));
 });
 
 test('a stored block whose lines differ from the plan does not match it', () => {
