@@ -108,19 +108,23 @@ writes inside these folders, and a link there can send what it writes outside yo
    [installation contract](https://github.com/Lykhoyda/QaReN/blob/main/packages/qaren-cli/README.md#plugin-runtime-installation)
    for verification, PATH linking and the source fallback.
 2. **App.** It checks that `package.json` lists `expo` and `expo-dev-client` and that
-   `pnpm-lock.yaml` exists. It asks before running `pnpm install`. It reads the bundle
-   identifier and the app's `slug` from `pnpm exec expo config`; when that fails, it asks
-   you for both values rather than guessing.
-3. **Config.** It writes `.qaren/config.yaml`:
+   `pnpm-lock.yaml` exists. It asks before running `pnpm install`. Setup reads
+   `app.config.json` first, falling back to `app.json` only if the first file is absent.
+   It uses the `expo` object if present, or the root object otherwise. A dynamic config
+   can override those values. Setup runs `pnpm exec expo config` only after you confirm
+   you trust the project. Otherwise you can supply the iOS bundle identifier and
+   registered scheme yourself.
+3. **Config.** Setup writes the bundle identifier and one selected scheme to `.qaren/config.yaml`:
 
    ```yaml
    appId: <bundle identifier>
-   devClientScheme: exp+<slug>
+   devClientScheme: "<selected scheme>"
    ```
 
-   `exp+<slug>` is the scheme `expo-dev-client` generates. When the app's config turns that
-   scheme off, setup asks you for the scheme the app registers instead. An existing config
-   is shown next to the detected values and changed only with your consent. See [Configuration](../configuration/) for every key.
+   Setup keeps a single `scheme` as given. From a list it uses `exp+<slug>` if listed,
+   or asks you to choose. If `scheme` is absent, setup uses `exp+<slug>` only when it
+   knows the slug and `expo-dev-client` generates that scheme. It asks only for missing
+   values and changes an existing config only with your consent. See [Configuration](../configuration/) for every key.
 4. **Device.** It reads the simulator inventory and never boots, shuts down or erases a
    simulator itself. With one booted simulator it passes no device flag. With none, it
    picks the newest available iPhone and passes `--boot-device --device <udid>`, so
@@ -128,8 +132,9 @@ writes inside these folders, and a link there can send what it writes outside yo
 5. **Smoke plan.** It reads the app's launch path in source, picks a text shown on the
    first screen, and writes `.qaren/plans/smoke.md`. This plan needs no
    `TYPESAFE_API_KEY`.
-6. **Run.** It starts the first `qaren check` detached, because a cold native build can
-   take longer than the host's command limit, and follows the run until it ends. Within a
+6. **Run.** Setup pauses until you confirm you trust the project. Even with manual values,
+   the build and Metro can evaluate Expo config. Once trusted, setup starts the first
+   `qaren check` detached because a cold build can outlast the host's command limit. Within a
    minute the progress log names the run, and you can watch it in your own terminal with
    `qaren watch <run-id>`. It then reports the receipt's `result`, `run_id` and
    `next_action`.

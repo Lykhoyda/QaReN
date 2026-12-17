@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { lstatSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
@@ -253,30 +252,9 @@ test('codex package is a portable skills-only desktop plugin and discloses the p
     relative(directorySkills, full),
   );
   assert.deepEqual(codexSkillFiles, directorySkillFiles);
-  // Until the directory setup skill carries the trust gate, the Codex copy stays
-  // the f85d1077 snapshot. Once that gate is present, the two skill trees match.
-  const skillSha256AtF85d1077: Record<string, string> = {
-    'discover/SKILL.md': '7e5dd1dc3ab9fce694ac3eb0db392daaa7ff5519a26bd02f85df12c0797bfa89',
-    'feedback/SKILL.md': '6217382f7a87dab871cf23899cc7684cb39641b9eeffe098075b8a9c7403a075',
-    'setup/SKILL.md': 'dd1df85763d706c9b3267d7b69c3d62fd91393546672899e57c97fe309464b4f',
-    'using-qaren/SKILL.md': '9c73c7bdfd4c12695415859fb24bd666ddc968db1208006d806d31dff6793e17',
-  };
-  const trustGate = 'only after the user explicitly confirms they trust this project';
-  const directoryHasTrustGate = readFileSync(
-    join(directorySkills, 'setup', 'SKILL.md'),
-    'utf8',
-  ).includes(trustGate);
   for (const rel of codexSkillFiles) {
     const bytes = readFileSync(join(pluginRoot, 'skills', rel));
-    if (directoryHasTrustGate) {
-      assert.ok(bytes.equals(readFileSync(join(directorySkills, rel))), rel);
-    } else {
-      assert.equal(
-        createHash('sha256').update(bytes).digest('hex'),
-        skillSha256AtF85d1077[rel],
-        rel,
-      );
-    }
+    assert.ok(bytes.equals(readFileSync(join(directorySkills, rel))), rel);
     const text = bytes.toString('utf8');
     if (rel === 'setup/SKILL.md') {
       assert.match(text, /only after the user explicitly confirms they trust this project/);

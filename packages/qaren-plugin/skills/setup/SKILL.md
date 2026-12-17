@@ -44,17 +44,21 @@ either action. A warning permits setup to continue; an unknown probe is not a he
 ## 2. App
 
 - `package.json` must list `expo` and `expo-dev-client`, and `pnpm-lock.yaml` must exist. Otherwise stop: "QaReN supports pnpm Expo dev-client apps."
-- If `node_modules` is absent, ask before running `pnpm install`.
-- Read `app.json` (or `app.config.json` when that is the static config) as JSON. Do not execute it, and stop if that path is a symbolic link. Take the bundle identifier from `expo.ios.bundleIdentifier` and the Android package from `expo.android.package`. `appId` is the bundle identifier. `devClientScheme` is one string. Use `expo.scheme` when it is a string. When it is a list, use `exp+` plus `expo.slug` if that entry is present; otherwise ask which entry to use. When `expo.scheme` is absent, use `exp+` plus `expo.slug`. `expo-dev-client` registers that `exp+` scheme unless its plugin sets `addGeneratedScheme` to false; then ask.
-- `app.config.js`, `app.config.ts`, `app.config.mjs`, and `app.config.cjs` are dynamic, and a static file is not the resolved config while one of them is present. Run `pnpm exec expo config --type public --json` only after the user explicitly confirms they trust this project. Parse the JSON document (status lines may precede it) and take the same fields. Without that confirmation, or when a needed value is missing, ask the user for the bundle identifier, the Android package, and the dev-client scheme. Do not invent values.
+- If `node_modules` is absent, ask before running `pnpm install`. Defer installation until the user confirms they trust the project.
+- For static config, read `app.config.json` first. Use `app.json` only if `app.config.json` is absent. Stop if the selected file is a symbolic link. Parse it as JSON; never execute it.
+- If `app.config.ts`, `app.config.js`, `app.config.mjs`, or `app.config.cjs` exists, the static values are not final. Run `pnpm exec expo config --type public --json` only after the user explicitly confirms they trust this project. Parse the resolved JSON (status lines may precede it). Without trust or if resolution fails, use manual input instead of the static values.
+- In either JSON document, use the `expo` object when present, otherwise the root object. Set `appId` from `ios.bundleIdentifier`. Select one registered string for `devClientScheme`:
+  - Use `scheme` when it is a string. When it is a list, use `exp+` plus `slug` if that entry is present; otherwise ask which entry to use.
+  - If `scheme` is absent, use `exp+` plus `slug` only when `slug` is known and `expo-dev-client` has not disabled scheme generation with `addGeneratedScheme: false`.
+- For manual input or missing values, ask only for the iOS bundle identifier or registered dev-client scheme you still need. Do not invent values. Supplying them does not grant project trust.
 
 ## 3. Config
 
-If `.qaren/config.yaml` exists, show it next to the detected values and change nothing without the user's consent; if its `appId` or `devClientScheme` differs from the detected values, stop until the user resolves it. Otherwise write exactly:
+Use the bundle identifier and the single scheme selected in step 2. If `.qaren/config.yaml` exists, show it next to the detected values and change nothing without the user's consent; if its `appId` or `devClientScheme` differs from the detected values, stop until the user resolves it. Otherwise write exactly:
 
 ```yaml
 appId: <bundle identifier>
-devClientScheme: exp+<slug>
+devClientScheme: "<selected scheme>"
 ```
 
 Read the linked [screenshot and video privacy policy](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#video-publication) and explain its limits. Ask which media policy applies to this checkout. Dev mode uses non-strict rules and is the default when video is absent. Choose video: strict when the app can show real private data. Write a declaration only after an explicit answer. With no answer, preserve the existing configuration. If the key is absent, say 'No video policy is declared. Dev-mode media rules apply. Set video: strict for strict media withholding.'
@@ -96,6 +100,8 @@ Read the app's launch path in source (its root navigator and any auth gate) and 
 This plan needs no `TYPESAFE_API_KEY`.
 
 ## 6. Run
+
+Stop here unless the user has explicitly confirmed they trust this project. The build and Metro can evaluate Expo config even with manual values. If trust is undecided, ask. Without confirmation, do not start the check or ask the user to run it.
 
 The first run builds and installs the app; a cold iOS build needs about 10 GiB free on the home and app volumes (`check` refuses `DISK_BUDGET_EXCEEDED` with less) and can take longer than 10 minutes, and Claude Code stops both foreground and background commands at that limit. Start the check detached from the host, with `sh` staying resident as its parent: qaren cancels a run whose calling process exits, so never background `qaren` itself with `&` or `nohup`.
 
