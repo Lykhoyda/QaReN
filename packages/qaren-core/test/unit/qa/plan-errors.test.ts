@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { parseInputPreflight } from '../../../dist/qa/input-preflight.js';
+import { parsePlan } from '../../../dist/qa/plan.js';
 import { choice, scriptedJudge } from './judgment-fixtures.ts';
 
 const cases = JSON.parse(
@@ -42,6 +43,11 @@ for (const entry of cases) {
       ),
       JSON.stringify(result),
     );
+    // The standalone parser reports refused source text as well as the reason.
+    if (entry.notInDiagnostic) {
+      assert.ok(!JSON.stringify(result).includes(entry.notInDiagnostic));
+      assert.ok(!JSON.stringify(parsePlan(entry.plan).refused).includes(entry.notInDiagnostic));
+    }
     if (!entry.choice) assert.equal(judge.calls.length, 0);
   });
 }

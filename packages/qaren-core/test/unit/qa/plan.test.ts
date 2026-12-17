@@ -83,6 +83,14 @@ test('every grammar shape parses to its step kind', () => {
     ],
     ['Open Settings', { kind: 'press', target: { quoted: undefined, phrase: 'Settings' } }],
     ['Go to "tab-tasks"', { kind: 'press', target: { quoted: 'tab-tasks', phrase: 'tab-tasks' } }],
+    // The link refusal must leave a longer control label intact.
+    [
+      'Tap "Visit https://example.com"',
+      {
+        kind: 'press',
+        target: { quoted: 'Visit https://example.com', phrase: 'Visit https://example.com' },
+      },
+    ],
     [
       'Type "Anton" into the name field',
       { kind: 'fill', target: { quoted: undefined, phrase: 'name field' }, text: 'Anton' },

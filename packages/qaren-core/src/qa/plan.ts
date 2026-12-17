@@ -92,8 +92,17 @@ const INSTALLED_HIDE =
 const ABSENCE_ANCHOR = 'an absence check needs the intended screen named before it in its block';
 const HORIZONTAL_NEEDS_UNTIL = 'horizontal scroll needs an until target';
 const KEYBOARD_REPAIR = 'keyboard action needs one explicit Enter or Done';
+const LINK_TARGET =
+  'QaReN has no step that opens a link yet; a Tap or Wait on a quoted link only looks for that text on screen';
+const LINK = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/\S*$/;
+
+// A label can mention a link. Only a whole quoted target counts, including a bare scheme prefix.
+export const isLinkTarget = (quoted: string | undefined): boolean =>
+  quoted !== undefined && LINK.test(quoted.trim());
 
 const PLAN_REPAIRS: Record<string, string> = {
+  [LINK_TARGET]:
+    'remove the link line and reach that screen with the taps a user makes in the app; to tap a control that shows the link, quote its testID',
   [KEYBOARD_REPAIR]: 'use Keyboard Enter or Keyboard Done',
   'another block is already named': 'give each block a distinct heading',
   'distinct block titles produce the same action ID':
@@ -344,6 +353,15 @@ export function parseDrawStep(
   };
 }
 
+function notOnLink(step: Grammar): Grammar {
+  return step &&
+    'kind' in step &&
+    (step.kind === 'press' || step.kind === 'wait') &&
+    isLinkTarget(step.target.quoted)
+    ? { refuse: LINK_TARGET }
+    : step;
+}
+
 export function parseStep(rest: string): Grammar {
   const keyboard = parseKeyboardStep(rest);
   if (keyboard) return keyboard;
@@ -379,13 +397,13 @@ export function parseStep(rest: string): Grammar {
   const swipe = SWIPE.exec(rest);
   if (swipe) return scrollStep(swipe[1].toLowerCase() === 'left' ? 'right' : 'left', swipe[2]);
   const wait = parseWait(rest);
-  if (wait) return wait;
+  if (wait) return notOnLink(wait);
   const fill = FILL.exec(rest);
   if (fill) return parseFill(fill[1]);
   const double = DOUBLE_TAP.exec(rest);
-  if (double) return { kind: 'press', target: targetFrom(double[1]), double: true };
+  if (double) return notOnLink({ kind: 'press', target: targetFrom(double[1]), double: true });
   const press = PRESS.exec(rest);
-  if (press) return { kind: 'press', target: targetFrom(press[1]) };
+  if (press) return notOnLink({ kind: 'press', target: targetFrom(press[1]) });
   return null;
 }
 
@@ -677,9 +695,14 @@ function scanPlan(
         refused.push({ line, text, reason: "starts on must come before the block's steps" });
         continue;
       }
+      const target = startsOnTarget(startsOn[1]);
+      if (isLinkTarget(target.quoted)) {
+        refused.push({ line, text: '', reason: LINK_TARGET });
+        continue;
+      }
       block.items.push({
         kind: 'wait',
-        target: startsOnTarget(startsOn[1]),
+        target,
         precondition: true,
         line,
         raw: text,
@@ -734,7 +757,8 @@ function scanPlan(
           'no verb the grammar knows (tap, type, scroll, wait, back, accept or dismiss the dialog)',
       });
     } else if ('refuse' in step) {
-      refused.push({ line, text, reason: step.refuse });
+      // The standalone parser emits refused source lines, and links may carry private values.
+      refused.push({ line, text: step.refuse === LINK_TARGET ? '' : text, reason: step.refuse });
     } else {
       if (step.kind === 'fill' && step.text !== undefined) fillValues?.push(step.text);
       block.items.push({ ...step, line, raw: text, source: fallback ? 'jev' : 'grammar' });
