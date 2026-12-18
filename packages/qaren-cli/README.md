@@ -1206,12 +1206,17 @@ The area binds when one native element carrying the quote contains every other
 one: its own children, or plain text, views or images carrying the same quote
 that QaReN has not proven pressable, such as a "Sign here" prompt. Strokes may
 cross the area's own children, such as the inner view a bordered pad repeats its
-label on, but stay clear of those prompts. Two areas side by side, a control
+label on, but stay clear of those prompts. A prompt counts as a control by its
+native type or a press handler QaReN ties to it; a React role alone, such as the
+button role of the area's own wrapper that shares its label, does not make it
+one, and strokes stay clear of it either way. Two areas side by side, a control
 carrying the same quote, or a backdrop covering almost the whole screen refuse
 `TARGET_AMBIGUOUS`. The strokes stay inside the part of the area shown on
 screen and in any scroll view around it, with a margin of 8% (at least 6
 points), clear of controls inside it, the keyboard and the system gesture
-edges. Each stroke is one touch sent by QaReN's own runner (a drag of
+edges. A child that covers everything inside that margin, such as a pressable
+wrapper around the canvas, is the drawing layer itself: strokes go onto it even
+when it is a control, while smaller controls are still avoided. Each stroke is one touch sent by QaReN's own runner (a drag of
 300 ms on Android), drawn right to left or straight up or down, so it never
 starts the iOS back gesture a rightward drag can start anywhere on a pushed
 screen. Before each one a fresh read proves the area is still
@@ -1241,7 +1246,11 @@ its contents changing; anything else drawn inside it is judged as such a move. A
 withheld, as Android does for a secure window, so pictures never prove ink on
 an area that is fully black before the strokes: unless its native contents
 changed, its line refuses `DRAW_PROOF_UNAVAILABLE`. Its row says
-how many strokes were sent. When screenshots are withheld for privacy, such as
+how many strokes were sent. Drawing stops as soon as a read between strokes
+shows that the area's contents changed: the strokes so far are proven, and the
+rest are not sent to an area that is no longer the one QaReN read. A pad that
+swaps its prompt for a Clear button at the first ink therefore passes with
+`1 of 8 strokes sent` and holds one stroke, not the letters QA. When screenshots are withheld for privacy, such as
 in a plan with runtime inputs, the line passes with reason `UNVERIFIED_DRAW`
 and the row flag `unverifiedDraw`; the receipt's `ledger.unverified_draws`
 lists it beside `unverified_presses`. The next step must then be a Tap, Fill,
@@ -1259,7 +1268,7 @@ is a later step, the reason then names the drawing's line.
 | --- | --- | --- |
 | `DRAW_NOT_REGISTERED` | Every stroke reached the area, the pictures were available, and neither ink nor the area's contents changed | Check that the area accepts drawing by touch, then re-run |
 | `DRAW_SURFACE_CHANGED` | Before a stroke or after the last one, another view came in front (`front-changed`), the area moved (`surface-moved`), or a control, a prompt or the keyboard came onto the remaining strokes (`blocker-on-path`); no more strokes are sent | Per subreason: open and wait for the area before the line, wait for the screen to settle, or wait for the prompt to settle, clear what covers the area or name an area without controls |
-| `DRAW_AREA_TOO_SMALL` | No free part of the area of at least 40x20 points is left; subreason `keyboard` when the keyboard alone causes it; nothing is sent | Hide the keyboard first, or name a larger area |
+| `DRAW_AREA_TOO_SMALL` | No free part of the area of at least 40x20 points is left; subreason `keyboard` when the keyboard alone causes it; nothing is sent. Otherwise the reason ends with `blocked by` and up to three elements that leave no room, each with its kind, testID or `no-id`, frame and why it blocks: a control inside or overlapping the area, a view drawn after the area and over it, or an element carrying the area's name drawn over it. An area too small by itself names none | Hide the keyboard first, remove what the reason names, or name a larger area |
 | `DRAW_PROOF_UNAVAILABLE` | QaReN could not take a stable picture for a reason privacy did not cause (a failed or unstable screenshot, or an all-black picture, from a secure window or an area that is fully black), the area kept changing before the first stroke and nothing was sent, or a prompt or other contents of the area moved or came into view inside the pictured part after the strokes (`contents-moved`) | Wait for the area to settle before the line (`contents-moved`); otherwise re-run once, and if it repeats, report the code with the run id |
 | `DRAW_NOT_PROVEN` | Screenshots are withheld and the next step after any `Expect input` declaration is not a Tap, Fill, Wait or check (refused before any stroke, or after the strokes when screenshots became withheld during the line), or that step passed only unverified, or it is an absence check whose text was already gone before the strokes | Follow the line with a step that only works once the area is signed, such as `Tap "Continue"` |
 

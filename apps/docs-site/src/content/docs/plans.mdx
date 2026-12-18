@@ -100,7 +100,8 @@ it sent two; it never becomes a single tap or repeats. For its refusals and save
 [Double tap contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#double-tap).
 
 `Sign "area"` draws the letters QA and `Draw "area"` a short line, each stroke sent once inside
-the named area. The step passes when ink appears or the area changes. For binding, proof and
+the named area. The step passes when ink appears or the area changes. Drawing stops once the area
+changes, so a pad that shows a Clear button at the first ink may hold one stroke. For binding, proof and
 refusal codes, see the
 [Draw and sign contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#draw-and-sign).
 
