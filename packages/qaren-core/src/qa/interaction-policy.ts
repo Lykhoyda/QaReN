@@ -35,6 +35,7 @@ export const NO_TYPING = 'navigation-only mode types nothing';
 export const NO_DIALOG_ANSWER = 'navigation-only mode answers no dialog';
 export const NO_KEYBOARD_ACTION = 'navigation-only mode runs no keyboard step';
 export const NO_DOUBLE_TAP = 'navigation-only mode sends no double tap';
+export const NO_PERSON_STEP = 'navigation-only mode asks no person to act';
 export const UNLISTED_TARGET = 'this Tap target is not a listed navigation target';
 export const NOT_NAVIGATION = 'navigation-only mode does not run this kind of step';
 
@@ -45,6 +46,7 @@ export const NAVIGATION_ONLY_REPAIRS: Readonly<Record<string, string>> = {
   [NO_DIALOG_ANSWER]: 'remove the step and answer the dialog on the device by hand before the run',
   [NO_KEYBOARD_ACTION]: 'remove the step',
   [NO_DOUBLE_TAP]: 'use a single Tap on a listed navigation target, or remove the step',
+  [NO_PERSON_STEP]: 'remove the step and have the person act before the run',
   [UNLISTED_TARGET]:
     "ask the app's owner whether this control only navigates; if it does, they add its testID to installedApp.navigationTargets in the config",
   [NOT_NAVIGATION]: 'remove the step',
@@ -53,8 +55,10 @@ export const NAVIGATION_ONLY_REPAIRS: Readonly<Record<string, string>> = {
 export function admitItem(policy: InteractionPolicy, item: Item): { refuse: string } | undefined {
   if (policy.mode === 'full') return undefined;
   switch (item.kind) {
-    case 'check':
     case 'wait':
+      // QaReN cannot limit what a person taps while the run waits for them.
+      return item.person === undefined ? undefined : { refuse: NO_PERSON_STEP };
+    case 'check':
     case 'field':
     case 'scroll':
     case 'back':

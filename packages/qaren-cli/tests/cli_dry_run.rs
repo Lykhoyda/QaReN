@@ -1047,6 +1047,12 @@ fn a_check_dry_run_refuses_what_the_run_refuses() {
             "line 2",
         ),
         (
+            "1. Wait for \"Claims\"\n2. Ask the person to \"open Claims\" and wait for \"Claim list\"\n",
+            &["--navigation-only"],
+            "PLAN_NOT_NAVIGATION_ONLY",
+            "line 2: navigation-only mode asks no person to act",
+        ),
+        (
             READ_ONLY_PLAN,
             &["--fresh-install"],
             "INSTALLED_APP_UNSUPPORTED",

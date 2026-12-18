@@ -352,6 +352,18 @@ test('the walk judges the plan again before it opens a session', () => {
   assert.equal(walkEntry('1. Tap "tab-home"', ['tab-home']).status, 98);
 });
 
+// Intent: handing a tap to a person stays available outside the mode, on a phone that is only read.
+test('a person step opens a phone in full mode and is refused in navigation-only mode', () => {
+  const plan =
+    '1. Ask the person to "open the Orders tab" and wait for "Order history"\n✓ "Order history"';
+  assert.equal(walkEntry(plan, [], { interaction: undefined }, true).status, 98);
+  for (const targets of [[], ['tab-home']]) {
+    const refused = walkEntry(plan, targets, {}, true);
+    assert.equal(refused.status, 4);
+    assert.equal(refused.result?.code, 'PLAN_NOT_NAVIGATION_ONLY');
+  }
+});
+
 test('a phone opens only for a navigation-only plan with a listed testID', () => {
   const listed = walkEntry('1. Tap "tab-home"\n2. Scroll down', ['tab-home'], {}, true);
   assert.equal(listed.status, 98);

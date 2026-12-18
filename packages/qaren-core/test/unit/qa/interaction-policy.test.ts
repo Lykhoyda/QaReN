@@ -73,6 +73,10 @@ for (const [line, reason] of [
   ['Hide the keyboard', 'navigation-only mode runs no keyboard step'],
   ['Accept the dialog', 'navigation-only mode answers no dialog'],
   ['Sign "tab-home"', 'navigation-only mode does not run this kind of step'],
+  [
+    'Ask the person to "open the Orders tab" and wait for "Order history"',
+    'navigation-only mode asks no person to act',
+  ],
   ['Tap "Continue"', 'this Tap target is not a listed navigation target'],
 ] as const)
   test(`navigation-only mode refuses ${line}`, async () => {

@@ -13,6 +13,7 @@ import {
   serializeBlock,
   writeBlock,
 } from '../../../dist/qa/blocks.js';
+import { FULL_INTERACTION } from '../../../dist/qa/interaction-policy.js';
 import { NativeCaptureError } from '../../../dist/qa/capture.js';
 import { preflightPlan } from '../../../dist/qa/preflight.js';
 import { replayBlock, runPlan } from '../../../dist/qa/walker.js';
@@ -39,6 +40,7 @@ function phone(tapAt: number) {
   const f = walker([home], noModel());
   const starts: StepStart[] = [];
   f.deps.platform = 'ios';
+  f.deps.interaction = FULL_INTERACTION;
   f.deps.captureScreen = async () => (f.deps.now() >= tapAt ? overview : home);
   f.deps.start = (start) => {
     starts.push(start);

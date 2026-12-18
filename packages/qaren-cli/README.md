@@ -1466,7 +1466,7 @@ simulator or emulator target and `--boot-device`, `--restart-device` or
 | QaReN's runner build for the iPhone does not finish within `deadlines.build_seconds`, or fails for a reason other than signing | `BUILD_FAILED`, before the app is launched | Raise `deadlines.build_seconds`, or check that Xcode can build for iOS devices, then rerun. |
 | The plan taps, types, scrolls or goes back on a physical iPhone, outside navigation-only mode or with no listed testID | `INSTALLED_APP_UNSUPPORTED` before any device work | Keep only quoted checks, waits and person steps in the plan, or use [navigation-only mode](#navigation-only-mode) with the testIDs the app's owner lists. |
 | `--navigation-only` without `--installed-app` | Usage error (exit 2) | Add `--installed-app`, or omit `--navigation-only`. |
-| In navigation-only mode, a plan line types, answers a dialog, uses the keyboard, double-taps or taps a target that is not listed, or the plan declares an input | `PLAN_NOT_NAVIGATION_ONLY` before any device work, with an entry per refused line; a declared input is refused first, without naming a line | Remove the line, or every line that uses an input. Only the app's owner adds a testID to `installedApp.navigationTargets`. |
+| In navigation-only mode, a plan line types, asks a person to act, answers a dialog, uses the keyboard, double-taps or taps a target that is not listed, or the plan declares an input | `PLAN_NOT_NAVIGATION_ONLY` before any device work, with an entry per refused line; a declared input is refused first, without naming a line | Remove the line, or every line that uses an input. Only the app's owner adds a testID to `installedApp.navigationTargets`. |
 | Navigation-only mode with `--platform android`, or a runtime that does not confirm the mode | `CORE_REFUSED` | Run on iOS, with the runtime that ships with this `qaren`. |
 | In navigation-only mode, a system dialog is in front of the app on a simulator | `NAVIGATION_ONLY_DIALOG` | Answer the dialog by hand, then rerun. |
 | In navigation-only mode, a step tried to send an input the mode does not allow | `INTERACTION_POLICY_VIOLATION`; nothing was sent | Report the code and run ID; this is a QaReN defect. |
@@ -1533,6 +1533,7 @@ deadline, apart from time QaReN spends restarting its own runner, and a
 - Without `--installed-app` the plan is refused with `PLAN_UNPARSEABLE` before any device
   work, because QaReN can act itself there. For the same reason a saved block that holds a
   person step is not used as a login block.
+- [Navigation-only mode](#navigation-only-mode) refuses a person step.
 - A person step does not prove an unverified [Sign or Draw](#draw-and-sign) before it.
 
 #### Screen text of an installed app
@@ -1599,6 +1600,10 @@ hittable. When that check fails or gives no answer within a second, QaReN sends
 no tap and the step fails with the reason. It types nothing, answers no dialog
 and double-taps nothing.
 Quoted `✓` checks and waits work as usual.
+
+A plan with a [person step](#ask-a-person-to-act) is refused with
+`PLAN_NOT_NAVIGATION_ONLY` before any device work, because QaReN cannot limit what
+the person taps. Have the person act before the run instead.
 
 The app's owner lists the controls in `.qaren/config.yaml`:
 
