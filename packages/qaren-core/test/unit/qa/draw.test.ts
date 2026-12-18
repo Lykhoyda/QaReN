@@ -10,7 +10,7 @@ import { DRAW_REPAIR, parseDrawStep, parsePlan } from '../../../dist/qa/plan.js'
 import { readBlock, serializeBlock, storedFits, writeBlock } from '../../../dist/qa/blocks.js';
 import { bindSurface } from '../../../dist/qa/resolve.js';
 import { elementFrame, join } from '../../../dist/qa/screen.js';
-import type { NativeNode, Screen } from '../../../dist/qa/screen.js';
+import type { DigestEntry, NativeNode, Screen } from '../../../dist/qa/screen.js';
 import { segmentCrosses, type Segment } from '../../../dist/domain/stroke-path.js';
 import { blankCrop, drawPixelChange, type PixelCrop } from '../../../dist/qa/tap-pixels.js';
 import { DRAW_DRAG_MS, drawCliArgs } from '../../../dist/handlers/device-interact.js';
@@ -27,7 +27,11 @@ const full: Rect = { x: 0, y: 0, width: 402, height: 874 };
 const PAD: Rect = { x: 21, y: 335, width: 360, height: 198 };
 const PROMPT: Rect = { x: 37, y: 500, width: 328, height: 21 };
 
-function capture(children: ProjectedNode[], extra: Partial<Screen> = {}): Screen {
+function capture(
+  children: ProjectedNode[],
+  extra: Partial<Screen> = {},
+  digest: DigestEntry[] = [],
+): Screen {
   const nodes: ProjectedNode[] = [
     { type: 'Application', rect: full, depth: 0 },
     { type: 'Window', rect: full, depth: 1, parentIndex: 0 },
@@ -35,7 +39,7 @@ function capture(children: ProjectedNode[], extra: Partial<Screen> = {}): Screen
   ];
   const screen = join(
     nodes.map((node, index) => ({ hittable: true, ...node, index, ref: `@${index}` })),
-    [],
+    digest,
   );
   screen.coverage = { native: 'complete', react: 'complete' };
   screen.keyboardVisible = false;
@@ -721,6 +725,131 @@ test('a pad that keeps changing before the first stroke refuses DRAW_PROOF_UNAVA
   assert.equal(result.kind === 'refuse' && result.code, 'DRAW_PROOF_UNAVAILABLE');
   assert.equal(result.kind === 'refuse' && result.sent, 0);
   assert.equal(f.sent.length, 0);
+});
+
+// The inline pad of check-20261218T200822Z and check-20261218T192144Z, as iOS 26.5 reported it: a
+// bordered container, a wrapper one point inside its border, a corner Expand button, and the prompt's
+// view with its text. iOS reports every one of them as Other, except the prompt's own text.
+const INLINE: Rect = { x: 21, y: 421, width: 360, height: 134 };
+const WRAPPER: Rect = { x: 22, y: 422, width: 358, height: 132 };
+const EXPAND: Rect = { x: 30, y: 430, width: 32, height: 32 };
+const INLINE_PROMPT: Rect = { x: 170.33, y: 526, width: 61.33, height: 20 };
+const inlinePad = (wrapper: Partial<ProjectedNode> = {}, over: ProjectedNode[] = []) => [
+  node(INLINE, { identifier: 'pad', label: 'Sign here' }),
+  node(WRAPPER, { label: 'Sign here', depth: 3, parentIndex: 2, ...wrapper }),
+  node(EXPAND, { identifier: 'expand', label: 'Expand', depth: 3, parentIndex: 2 }),
+  node(INLINE_PROMPT, { label: 'Sign here', depth: 3, parentIndex: 2 }),
+  node(INLINE_PROMPT, { type: 'StaticText', label: 'Sign here', depth: 4, parentIndex: 5 }),
+  ...over,
+];
+const press = (testID: string, label: string): DigestEntry => ({
+  role: 'button',
+  testID,
+  label,
+  capabilities: { press: true, fill: false },
+});
+// A View with the button role and no testID: React reports each of its layers by label alone.
+const roleLayers: DigestEntry[] = Array.from({ length: 3 }, () => ({
+  role: 'button',
+  label: 'Sign here',
+  handlerless: true,
+  capabilities: { press: false, fill: false },
+}));
+const padded = (r: Rect): Rect => ({
+  x: r.x - 8,
+  y: r.y - 8,
+  width: r.width + 16,
+  height: r.height + 16,
+});
+
+// Intent: Sign refused an inline signature pad whose wrapper fills it and is a control.
+test('a pressable child that fills the pad takes the strokes, which still avoid Expand', async () => {
+  const screen = capture(inlinePad({ identifier: 'wrapper' }), {}, [
+    press('wrapper', 'Sign here'),
+    press('expand', 'Expand'),
+  ]);
+  // Named by its testID, the pad has no same-label prompt over it: the prompt is a plain child.
+  for (const [text, avoided] of [
+    ['Sign "pad"', [EXPAND]],
+    ['Sign "Sign here"', [EXPAND, INLINE_PROMPT]],
+  ] as const) {
+    const f = fake([screen], { pixels: ink(), text });
+    const result = await runDrawLine(f.port);
+    assert.equal(result.kind, 'pass', `${text}: ${JSON.stringify(result.kind)}`);
+    assert.equal(f.sent.length, 8, text);
+    for (const s of f.sent)
+      for (const r of avoided)
+        assert.equal(segmentCrosses(s, padded(r)), false, `${text}: ${JSON.stringify(s)}`);
+  }
+});
+
+test('a control that leaves part of the pad free is still avoided, however large', async () => {
+  const half: Rect = { ...WRAPPER, height: 70 };
+  const f = fake(
+    [
+      capture(inlinePad({ identifier: 'half', label: 'Use a photo', rect: half }), {}, [
+        press('half', 'Use a photo'),
+      ]),
+    ],
+    { pixels: ink(), text: 'Sign "pad"' },
+  );
+  await runDrawLine(f.port);
+  for (const s of f.sent) assert.equal(segmentCrosses(s, half), false, JSON.stringify(s));
+});
+
+// Intent: Sign by label refused TARGET_AMBIGUOUS on that pad, as the plain prompt took the wrapper's
+// button role from a React entry that names its element only by label.
+test('a prompt that is a button only by a shared label is drawn around, not ambiguous', async () => {
+  const f = fake([capture(inlinePad(), {}, [...roleLayers, press('expand', 'Expand')])], {
+    pixels: ink(),
+  });
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind, 'pass', JSON.stringify(result.kind === 'target' && result.reason));
+  assert.equal(f.sent.length, 8);
+  for (const s of f.sent)
+    for (const r of [EXPAND, INLINE_PROMPT])
+      assert.equal(segmentCrosses(s, padded(r)), false, JSON.stringify(s));
+
+  // A React entry that names the prompt by its own testID proves it a control.
+  const own = inlinePad();
+  own[3] = { ...own[3]!, identifier: 'start' };
+  const pressable = bindSurface(
+    capture(own, {}, [press('start', 'Sign here'), ...roleLayers]),
+    target().target,
+  );
+  assert.equal('code' in pressable && pressable.code, 'TARGET_AMBIGUOUS');
+});
+
+// Intent: the refusal did not say which element blocked the pad.
+test('DRAW_AREA_TOO_SMALL names the element that leaves no room, its kind, frame and reason', async () => {
+  const refusal = async (screen: Screen) => {
+    const f = fake([screen], { text: 'Sign "pad"' });
+    const result = await runDrawLine(f.port);
+    assert.equal(f.sent.length, 0);
+    assert.equal(result.kind === 'refuse' && result.code, 'DRAW_AREA_TOO_SMALL');
+    return result.kind === 'refuse' ? result.message : '';
+  };
+  const over = await refusal(
+    capture(inlinePad({}, [node(full, { identifier: 'toast-host', label: 'Saved as draft' })])),
+  );
+  assert.match(
+    over,
+    /; blocked by other id=toast-host frame=0,0,402,874 native \(drawn after the area and over it\)$/,
+  );
+  // Two controls that only together leave no room are both named, the larger first.
+  const left = node(
+    { x: 22, y: 422, width: 190, height: 132 },
+    { type: 'Button', depth: 3, parentIndex: 2 },
+  );
+  const right = node(
+    { x: 212, y: 422, width: 168, height: 132 },
+    { type: 'Button', depth: 3, parentIndex: 2 },
+  );
+  const both = await refusal(capture([node(INLINE, { identifier: 'pad' }), left, right]));
+  assert.match(
+    both,
+    /; blocked by button no-id frame=22,422,190,132 native \(a control inside the area\); button no-id frame=212,422,168,132 native \(a control inside the area\)$/,
+  );
 });
 
 test('the keyboard over the pad refuses DRAW_AREA_TOO_SMALL with the keyboard subreason', async () => {

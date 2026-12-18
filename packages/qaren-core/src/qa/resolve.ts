@@ -31,6 +31,7 @@ import {
   isScrollContainer,
   reportsNotScrollable,
   isWindow,
+  kindReadByLabel,
   behindAppAlert,
   insideAlert,
   hasNativeSheet,
@@ -176,7 +177,7 @@ export interface TargetQuestion {
 }
 
 // Value-free: kind, testID or its absence, and the rounded native frame; never a label or value.
-function describeCandidate(e: Element): string {
+export function describeCandidate(e: Element): string {
   const frame = elementFrame(e);
   const id = shownIdentifier(e);
   return `${e.kind} ${id ? `id=${id}` : 'no-id'} frame=${
@@ -3056,11 +3057,13 @@ export type SurfaceBinding =
 // the pad's window. iOS reports such a view as hittable whatever its pointer events, and a screen
 // often holds React press handlers the capture cannot tie to native views, which leaves every plain
 // view's press unknown; so neither fact decides. The label stays a stroke blocker (drawBlockers),
-// so even a handler QaReN cannot see on it is never touched.
+// so even a handler QaReN cannot see on it is never touched. Nor does a kind read from a React entry
+// that shares only the label: the pad's own wrapper carries that label too, so the entry may be its.
 function labelOver(other: Element, surface: Element): boolean {
+  const kind = kindReadByLabel(other) ? other.nativeKind : other.kind;
   return (
     !ancestorsOf(surface).includes(other) &&
-    (other.kind === 'text' || other.kind === 'other' || other.kind === 'image') &&
+    (kind === 'text' || kind === 'other' || kind === 'image') &&
     other.semantic?.press !== 'supported' &&
     ancestorsOf(other).find(isWindow) === ancestorsOf(surface).find(isWindow)
   );
