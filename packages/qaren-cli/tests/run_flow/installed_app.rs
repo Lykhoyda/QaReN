@@ -1055,3 +1055,50 @@ fn android_installed_app_refuses_a_phone_before_the_lease() {
     );
     assert!(android_app_changing(&mock).is_empty());
 }
+
+// The offline plan check promises no process cleanup; a real check stops this same helper.
+#[test]
+fn a_dry_run_lists_an_orphaned_device_helper_and_leaves_it_running() {
+    for (dry_run, outcome) in [
+        (true, qaren::device_helpers::Outcome::Listed),
+        (false, qaren::device_helpers::Outcome::StoppedTerm),
+    ] {
+        let (repo, app) = app_repo();
+        let mut mock = MockRunner::new();
+        mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
+        script_plan(&mut mock, &repo);
+        if !dry_run {
+            mock.expect_run(
+                "simctl list devices -j",
+                CmdOutput::success(r#"{"devices":{}}"#),
+            );
+        }
+        let mut runner = common::host::HostRunner::new(mock);
+        runner.processes = Some(format!(
+            "4242 1 {} 960.0 S Sun Nov 15 12:34:56 2026 netsimd /sdk/emulator/netsimd\n",
+            unsafe { libc::geteuid() }
+        ));
+        let mut req = installed_request(&repo, &app);
+        req.dry_run = dry_run;
+
+        let receipt = run(&mut runner, &req);
+
+        assert_eq!(
+            receipt.result == ReceiptResult::Planned,
+            dry_run,
+            "{:?}",
+            receipt.failure
+        );
+        assert_eq!(receipt.device_helpers[0].outcome, Some(outcome));
+        assert_eq!(
+            runner
+                .calls
+                .iter()
+                .any(|c| c.label == "device-helper-signal"),
+            !dry_run
+        );
+        assert_eq!(runner.inner.remaining(), 0);
+        assert!(!req.runs_root.exists());
+        assert!(!req.lock_root.exists());
+    }
+}

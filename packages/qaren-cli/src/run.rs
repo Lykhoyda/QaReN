@@ -80,6 +80,8 @@ pub struct RunRequest {
     pub continuation: Option<crate::continuation::Request>,
     // --team: the Apple development team that signs QaReN's runner on a physical iPhone.
     pub team: Option<String>,
+    // qaren check --installed-app --dry-run: stop before the first device read.
+    pub dry_run: bool,
 }
 
 const HOLD_REASON: &str = "retained for inspection";
@@ -258,7 +260,7 @@ fn run_scoped(runner: &mut dyn Runner, req: &RunRequest) -> Receipt {
     let started_ms = runner.now_epoch_ms();
     let os = runner.host_os();
     let host_start = crate::host_capacity::sample(runner, os);
-    let helpers = crate::device_helpers::stop_orphans(runner, os, true);
+    let helpers = crate::device_helpers::stop_orphans(runner, os, !req.dry_run);
     let mut preflight_jev = None;
     let mut preflight_play_protect = None;
     // A PR worktree created before the run record owns it; removed here if the run never got that far.
@@ -345,6 +347,28 @@ fn installed_app_unsupported(detail: &str, next: &str) -> Failure {
         detail,
         next,
     )
+}
+
+// Returned before any device read, lease or run folder, so it names what only the run itself can check.
+fn dry_run_receipt(runner: &dyn Runner, req: &RunRequest, physical: bool) -> Receipt {
+    let not_checked = match req.platform {
+        Platform::Ios if physical => "the iPhone, the installed app, its version, the Git worktree, the Xcode tools, signing",
+        Platform::Ios => "the simulator, the installed app, its version, the Git worktree, the Xcode tools",
+        Platform::Android => "the emulator, the installed app, its version, the Git worktree, the Android tools",
+    };
+    let mut receipt = Receipt::new(
+        verb(req),
+        "none",
+        ReceiptResult::Planned,
+        "planned",
+        timefmt::iso8601_utc(runner.now_epoch_ms()),
+    );
+    receipt
+        .outcomes
+        .insert("not_checked".to_string(), not_checked.to_string());
+    receipt.next_action = "re-run without --dry-run to test the app".to_string();
+    events::stage("preflight", StageState::Passed, None, None);
+    receipt
 }
 
 // Returned before a run record exists, so each next step reaches the receipt as written.
@@ -642,6 +666,9 @@ fn run_inner(
         )? != inventory
     {
         return Err(input_refused());
+    }
+    if req.dry_run {
+        return Ok(dry_run_receipt(runner, req, physical_udid.is_some()));
     }
     // A continued check runs on the source run's simulator unless --device names another, which decides as other_device.
     let source_device = continued_from
