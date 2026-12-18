@@ -1284,7 +1284,7 @@ export async function openSession(
   if (!installed) admittedSnapshots.admit();
   cancellationSignal();
 
-  // A phone is read-only: whatever the walker asks to send, nothing leaves the host.
+  // Text, strokes, the runner's back gesture and prompt answers never reach a phone, in any mode.
   const send: typeof act = physical ? () => Promise.resolve(physicalReadOnlyAct()) : act;
   // Taps and scrolls alone reach a phone, and only when the walk carries listed testIDs.
   const navigate: typeof act = !physical

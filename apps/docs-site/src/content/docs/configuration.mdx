@@ -98,7 +98,7 @@ Only `check --installed-app` reads this block.
 | Key             | Type                             | Default     | Meaning                                                  |
 | --------------- | -------------------------------- | ----------- | -------------------------------------------------------- |
 | `screenContent` | `show`, `hide-text` or `hide-all` | `hide-text` | What the run keeps of the app's screen. |
-| `interaction` | `navigation-only` or `full` | `full` | `navigation-only` limits QaReN to taps on the listed testIDs, scrolls and `Go back`. |
+| `interaction` | `navigation-only` or `full` | `full` | `navigation-only` limits QaReN to taps on the listed testIDs, scrolls and `Go back`; on a simulator it may also close an open keyboard. |
 | `navigationTargets` | list of strings | `[]` | The exact testIDs navigation-only mode may tap. The app's owner decides what belongs here. |
 
 `hide-text` keeps the app's screen text, labels and testIDs out of the run's output, and

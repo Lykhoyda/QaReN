@@ -469,7 +469,7 @@ export interface WalkerDeps {
   videoPolicy?: 'strict' | 'non-strict' | 'undeclared';
   // The device gives this run no screenshots: every one is withheld with this cause from the start.
   mediaUnavailable?: MediaLatch;
-  // A physical iPhone: QaReN only reads its screen, so recovery never taps, types or replays a login.
+  // A physical iPhone, in any mode: recovery only reads, so it never taps, types or replays a login.
   readOnly?: true;
   // Absent means full: every step and recovery the walker knows may act.
   interaction?: InteractionPolicy;

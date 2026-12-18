@@ -5124,7 +5124,7 @@ const PREVIOUS_PLAN_PRESS: &str = "previous-plan-press";
 
 const INSTALLED_APP_STEP: &str = "This run used --installed-app: QaReN read the native screen only. A target must carry an accessibility identifier (testID) or an exact visible label; a control known only to React is not found, a name shared by a labelled container of unproven role and a control inside it is ambiguous, and an unplanned app screen or login wall is not handled (add those steps to the plan). Quote the control's own testID, or run without --installed-app.";
 
-const NAVIGATION_ONLY_STEP: &str = "This run used navigation-only mode: QaReN typed nothing and dismissed nothing. If a prompt or another screen is in front, answer or close it on the device by hand, then re-run.";
+const NAVIGATION_ONLY_STEP: &str = "This run used navigation-only mode: QaReN typed nothing, answered no prompt and closed no screen. If a prompt or another screen is in front, answer or close it on the device by hand, then re-run.";
 
 const REPEAT_SCAN: usize = 20;
 

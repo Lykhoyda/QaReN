@@ -1594,8 +1594,8 @@ something or change a customer's data. QaReN then sends three kinds of input:
 - `Go back`, as a tap on the one back button in the iOS navigation bar.
 
 On a simulator, QaReN may also close an open keyboard that covers a listed
-control. Before each tap QaReN checks that the listed control itself would
-receive the touch. It types nothing, answers no dialog and double-taps nothing.
+control. Before each tap QaReN checks that iOS reports the listed control as
+hittable. It types nothing, answers no dialog and double-taps nothing.
 Quoted `✓` checks and waits work as usual.
 
 The app's owner lists the controls in `.qaren/config.yaml`:
@@ -1631,6 +1631,9 @@ Know the limits before you run it on a real account:
 - A listed `testID` is tapped on every screen that has it. List only controls that
   navigate, and never reuse such a `testID` for a control that buys, sends or
   confirms.
+- A button inside a listed card or row can receive the tap, because the check does
+  not prove which view takes the touch. List the control that navigates, never a
+  container that holds another control.
 - Sign in by hand before the run, and answer system prompts by hand. The sentence
   above about handling system dialogs does not apply in this mode.
 - A scroll is a real drag and is not hit-checked. It can refresh a list, move a

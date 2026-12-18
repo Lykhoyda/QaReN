@@ -185,7 +185,7 @@ test('every Tap asks the runner to prove its target hittable, and an unproven on
   const failed = await runPlan(blocks('1. Tap "tab-tasks"'), covered.deps);
   assert.equal(failed.verdict, 'FAIL');
   assert.ok(covered.presses.every(([, options]) => options?.requireLiveHit === true));
-  assert.ok(covered.actions.every((action) => action === 'press @tasks'));
+  assert.deepEqual(covered.actions, ['press @tasks']);
 });
 
 test('a prompt the last Tap raises is left open and the plan still passes', async () => {

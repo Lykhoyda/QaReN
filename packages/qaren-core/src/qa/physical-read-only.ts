@@ -62,7 +62,7 @@ export function isOwnerPromptReply(error: unknown): boolean {
   return error instanceof Error && error.message.startsWith(`${IOS_OWNER_PROMPT_REFUSAL.code}:`);
 }
 
-// What a phone's walk gets for any tap, fill, scroll, Go back or prompt answer: nothing was sent.
+// What a phone's walk gets for any input its policy keeps closed: nothing was sent.
 export function physicalReadOnlyAct(): ActResult {
   return {
     ok: false,

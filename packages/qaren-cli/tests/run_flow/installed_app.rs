@@ -1584,7 +1584,7 @@ fn a_walk_whose_core_does_not_confirm_navigation_only_mode_is_refused() {
     }
 }
 
-const NAVIGATION_STEP: &str = "This run used navigation-only mode: QaReN typed nothing and dismissed nothing. If a prompt or another screen is in front, answer or close it on the device by hand, then re-run.";
+const NAVIGATION_STEP: &str = "This run used navigation-only mode: QaReN typed nothing, answered no prompt and closed no screen. If a prompt or another screen is in front, answer or close it on the device by hand, then re-run.";
 
 #[test]
 fn navigation_only_failures_name_the_mode_and_never_the_full_mode_advice() {
