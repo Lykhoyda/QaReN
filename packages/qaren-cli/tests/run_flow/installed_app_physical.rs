@@ -183,6 +183,7 @@ fn script_reread(mock: &mut MockRunner, output: CmdOutput) {
 // The core is proven gone; the log it removed itself on a normal stop is read back as absent.
 fn script_teardown_core(mock: &mut MockRunner) {
     mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+    mock.expect_run("ps -ww -axo", host_clean());
     mock.expect_run("--remove-results", build_line("absent"));
 }
 
@@ -893,6 +894,7 @@ fn an_uninstall_that_is_not_read_back_as_gone_keeps_the_lease_for_cleanup() {
         // qaren cleanup retires the runner once the phone answers, then releases the lease.
         let mut cleanup = MockRunner::new();
         cleanup.expect_run("ps -p", CmdOutput::success(""));
+        cleanup.expect_run("ps -ww -axo", host_clean());
         cleanup.expect_run("--remove-results", build_line("absent"));
         cleanup.expect_run(&format!("--bundle-id {HOST_PRODUCT}"), absent());
         cleanup.expect_run(&format!("--bundle-id {XCTRUNNER}"), absent());

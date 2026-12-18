@@ -152,6 +152,7 @@ fn owner_gone(mock: &mut MockRunner) {
 }
 
 const IPHONE_TEAM: &str = "ABCDE12345";
+const IPHONE_UDID: &str = "00008130-0000000000000001";
 const IPHONE_PRODUCTS: [&str; 2] = [
     "dev.qaren.runner.abcde12345",
     "dev.qaren.runner.abcde12345.uitests.xctrunner",
@@ -165,6 +166,7 @@ fn killed_iphone_record(repo: &std::path::Path) -> RunRecord {
     std::fs::write(runtime.join("runners/ios-physical-build.js"), "").unwrap();
     let mut record = core_record(repo);
     record.resources.ios_physical = Some(IosPhysicalResource {
+        hardware_udid: IPHONE_UDID.into(),
         coredevice_id: "11111111-2222-3333-4444-555555555555".into(),
         team: IPHONE_TEAM.into(),
         runner_bundle_ids: IPHONE_PRODUCTS.map(str::to_string),
@@ -180,6 +182,10 @@ fn killed_iphone_record(repo: &std::path::Path) -> RunRecord {
         ..Default::default()
     });
     record
+}
+
+fn no_driver_on_this_mac(mock: &mut MockRunner) {
+    mock.expect_run("ps -ww -axo", CmdOutput::success("    1 /sbin/launchd\n"));
 }
 
 fn iphone_holds_no_runner(mock: &mut MockRunner) {
@@ -203,6 +209,7 @@ fn cleanup_after_a_killed_iphone_core_removes_the_leftover_xctest_log() {
         let mut mock = MockRunner::new();
         owner_gone(&mut mock);
         mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+        no_driver_on_this_mac(&mut mock);
         mock.expect_run("--remove-results", CmdOutput::success(line));
         iphone_holds_no_runner(&mut mock);
 
@@ -250,13 +257,28 @@ fn an_xctest_log_that_stays_is_named_keeps_the_lease_and_is_retried() {
             "Logs is a symlink",
         ),
         (
-            CmdOutput::failed(1, "boom"),
-            "its removal ended without a result",
+            CmdOutput::failed(9, "/Users/someone/private/path: boom"),
+            "its removal in Node exited with code 9",
+        ),
+        (
+            CmdOutput {
+                exit_code: None,
+                ..CmdOutput::failed(1, "cannot spawn /Users/someone/bin/node")
+            },
+            "Node could not start or was stopped",
+        ),
+        (
+            CmdOutput {
+                exit_code: None,
+                timed_out: true,
+                ..CmdOutput::success("")
+            },
+            "its removal did not finish within 60 s",
         ),
         // A success that does not say what happened to the log is no proof.
         (
             CmdOutput::success(r#"{"v":1,"status":"built"}"#),
-            "its removal ended without a result",
+            "its removal in Node gave no usable result",
         ),
     ] {
         let repo = common::temp_repo();
@@ -266,6 +288,7 @@ fn an_xctest_log_that_stays_is_named_keeps_the_lease_and_is_retried() {
         let mut mock = MockRunner::new();
         owner_gone(&mut mock);
         mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+        no_driver_on_this_mac(&mut mock);
         mock.expect_run("--remove-results", output);
         iphone_holds_no_runner(&mut mock);
 
@@ -275,6 +298,7 @@ fn an_xctest_log_that_stays_is_named_keeps_the_lease_and_is_retried() {
         assert!(leg.starts_with("unresolved"), "{leg}");
         assert!(leg.contains(why), "{leg}");
         assert!(leg.contains("qaren cleanup core-run"), "{leg}");
+        assert!(!leg.contains("/Users/"), "{leg}");
         assert_eq!(receipt.cleanup["iphone_runner"], "absent");
         assert_ne!(receipt.result, ReceiptResult::Cleaned);
         assert!(lock.exists());
@@ -282,6 +306,7 @@ fn an_xctest_log_that_stays_is_named_keeps_the_lease_and_is_retried() {
         // The phone's products are already retired, so the retry is for the log alone.
         let mut retry = MockRunner::new();
         owner_gone(&mut retry);
+        no_driver_on_this_mac(&mut retry);
         retry.expect_run(
             "--remove-results",
             CmdOutput::success(r#"{"v":1,"status":"removed"}"#),
@@ -311,6 +336,75 @@ fn an_xctest_log_stays_while_the_core_is_not_proven_gone() {
         receipt.cleanup
     );
     assert!(!mock.calls.iter().any(|c| c.label == "iphone-runner-log"));
+}
+
+// A core and qaren killed together leave no record of the xcodebuild the core started.
+#[test]
+fn an_xctest_log_stays_while_an_unrecorded_driver_still_drives_the_iphone() {
+    let driver = format!(
+        "  4242 /usr/bin/xcodebuild test-without-building -destination id={IPHONE_UDID}\n"
+    );
+    for (processes, reads, why) in [
+        (
+            CmdOutput::success(&driver),
+            10,
+            "an xcodebuild on this Mac still drives the iPhone",
+        ),
+        (
+            CmdOutput::failed(1, "denied"),
+            1,
+            "this Mac's processes could not be read",
+        ),
+    ] {
+        let repo = common::temp_repo();
+        let record = killed_iphone_record(&repo);
+        let lock = record.resources.lease.as_ref().unwrap().lock_dir.clone();
+        record.save(&repo).unwrap();
+        let mut mock = MockRunner::new();
+        owner_gone(&mut mock);
+        mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+        for _ in 0..reads {
+            mock.expect_run("ps -ww -axo", processes.clone());
+        }
+        iphone_holds_no_runner(&mut mock);
+
+        let receipt = cleanup(&mut mock, &repo, "core-run");
+
+        let leg = &receipt.cleanup["iphone_runner_log"];
+        assert!(leg.starts_with("unresolved"), "{leg}");
+        assert!(leg.contains(why), "{leg}");
+        assert_eq!(mock.remaining(), 0);
+        assert!(!mock.calls.iter().any(|c| c.label == "iphone-runner-log"));
+        assert!(lock.exists());
+    }
+}
+
+// A driver that is just ending is waited for, so an ordinary stop does not keep the lease.
+#[test]
+fn an_xctest_log_is_removed_once_the_ending_driver_is_gone() {
+    let repo = common::temp_repo();
+    killed_iphone_record(&repo).save(&repo).unwrap();
+    let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+    mock.expect_run(
+        "ps -ww -axo",
+        CmdOutput::success(&format!(
+            "  4242 /usr/bin/xcodebuild test-without-building -destination id={IPHONE_UDID}\n"
+        )),
+    );
+    no_driver_on_this_mac(&mut mock);
+    mock.expect_run(
+        "--remove-results",
+        CmdOutput::success(r#"{"v":1,"status":"removed"}"#),
+    );
+    iphone_holds_no_runner(&mut mock);
+
+    let receipt = cleanup(&mut mock, &repo, "core-run");
+
+    assert_eq!(receipt.cleanup["iphone_runner_log"], "removed");
+    assert_eq!(receipt.cleanup["device_lease"], "removed");
+    assert_eq!(mock.remaining(), 0);
 }
 
 fn write_original_core_record(repo: &std::path::Path, core: serde_json::Value) -> RunRecord {

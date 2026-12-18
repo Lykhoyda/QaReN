@@ -5885,10 +5885,11 @@ activity log records the text of fields it queries, including typed values.
 simulator run, bundles can remain on disk until the next runner launch performs
 this cleanup.
 
-After a [physical iPhone run](#on-a-physical-iphone), normal teardown,
-`qaren cleanup <run-id>` and the next run that reclaims a dead holder's lease
-also check the team's `Logs/Test` folder, once the run's core and runner driver
-are proven gone. The receipt's `iphone_runner_log` cleanup leg says what
+After a [physical iPhone run](#on-a-physical-iphone), normal teardown and
+`qaren cleanup <run-id>` also check the team's `Logs/Test` folder, once the
+run's core is proven gone and no `xcodebuild` on this Mac drives that iPhone.
+After a killed run, the next check on that iPhone is refused with `DEVICE_BUSY`
+and names the `qaren cleanup` command that deletes the log. The receipt's `iphone_runner_log` cleanup leg says what
 happened. `removed` means a leftover log was deleted, `absent` that none was
 left, and `unresolved` that it may still be there, with the reason. QaReN
 deletes only that folder in its own runner folder, and refuses when the folder

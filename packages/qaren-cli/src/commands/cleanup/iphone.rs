@@ -5,7 +5,8 @@ use super::*;
 use crate::adapters::ios_device::{self, AppRead};
 use crate::runrecord::IosPhysicalResource;
 
-// After the driver's exit the runner app on the phone stops within seconds; longer is not QaReN's to end.
+// After the driver's exit the runner app on the phone stops within seconds, and an ending driver goes
+// as fast; longer is not QaReN's to end.
 const RUNNER_EXIT_READS: usize = 10;
 
 fn unresolved(reason: &str, run_id: &str) -> Outcome {
@@ -42,7 +43,8 @@ pub(crate) fn remove_runner_log(
     }
     let removed = if producers_gone {
         let mut cleanup_runner = crate::exec::CleanupRunner(runner);
-        run_log_removal(&mut cleanup_runner, &phone, node, runtime_dir)
+        driver_gone(&mut cleanup_runner, &phone)
+            .and_then(|()| run_log_removal(&mut cleanup_runner, &phone, node, runtime_dir))
     } else {
         Err("QaReN's runner driver is not proven gone, so XCTest's log stays on this Mac".into())
     };
@@ -57,32 +59,61 @@ pub(crate) fn remove_runner_log(
     }))
 }
 
+// A core that was killed may have started an xcodebuild that no record names, and that one would go
+// on writing the log, so the recorded processes alone do not prove the driver gone.
+fn driver_gone(runner: &mut dyn Runner, phone: &IosPhysicalResource) -> Result<(), String> {
+    for read in 1..=RUNNER_EXIT_READS {
+        let host = runner.run(&ios_device::host_processes_spec());
+        if !host.ok() {
+            return Err(
+                "this Mac's processes could not be read, so XCTest's log stays on this Mac".into(),
+            );
+        }
+        if !ios_device::host_drives(&host.stdout, &phone.hardware_udid) {
+            return Ok(());
+        }
+        if read < RUNNER_EXIT_READS {
+            runner.sleep(Duration::from_secs(1));
+        }
+    }
+    Err("an xcodebuild on this Mac still drives the iPhone, so XCTest's log stays on this Mac until it ends".into())
+}
+
 fn run_log_removal(
     runner: &mut dyn Runner,
     phone: &IosPhysicalResource,
     node: &Path,
     runtime_dir: &Path,
 ) -> Result<Outcome, String> {
-    let out = runner.run(&crate::core::iphone_runner_log_spec(
+    let spec = crate::core::iphone_runner_log_spec(
         node,
         phone.runner_runtime.as_deref(),
         runtime_dir,
         &phone.team,
-    ));
+    );
+    let out = runner.run(&spec);
     let line = serde_json::from_str::<LogRemovalLine>(out.stdout.trim()).ok();
-    match line {
-        Some(line) if out.ok() && line.status == "removed" => Ok(Outcome::Removed),
-        Some(line) if out.ok() && line.status == "absent" => Ok(Outcome::Absent),
+    let cause = match line {
+        Some(line) if out.ok() && line.status == "removed" => return Ok(Outcome::Removed),
+        Some(line) if out.ok() && line.status == "absent" => return Ok(Outcome::Absent),
         Some(LogRemovalLine {
             detail: Some(detail),
             ..
-        }) => Err(format!(
-            "XCTest's log in QaReN's iPhone runner folder stays on this Mac: {detail}"
-        )),
-        _ => Err(
-            "XCTest's log may still be on this Mac: its removal ended without a result".to_string(),
+        }) => detail,
+        _ if out.timed_out => format!(
+            "its removal did not finish within {} s",
+            spec.timeout_seconds
         ),
-    }
+        // stderr can quote paths of this Mac, so it stays out of the receipt.
+        _ => match out.exit_code {
+            None => "Node could not start or was stopped before it removed the log".into(),
+            Some(0) => "its removal in Node gave no usable result".into(),
+            Some(code) => format!("its removal in Node exited with code {code}"),
+        },
+    };
+    Err(format!(
+        "XCTest's log in QaReN's iPhone runner folder may still be on this Mac: {cause}"
+    ))
 }
 
 // `producers_gone`: the core and the runner driver are proven gone, so nothing of this run can
