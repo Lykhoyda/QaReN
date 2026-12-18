@@ -5,6 +5,7 @@ import {
   HORIZONTAL_EDGE_INSET,
   MIN_SCROLL_BAND_HEIGHT,
 } from '../domain/scroll-gesture.js';
+import { pointInside } from '../domain/stroke-path.js';
 import type { OverlayHits } from './live-hit.js';
 import { fillText } from './inputs.js';
 import type { Check, Step, Target } from './plan.js';
@@ -1072,6 +1073,18 @@ export function tapCoverOf(cover: TapCover, screen: Screen): Element | undefined
     sameRect(elementFrame(e), cover.frame),
   );
   return placed.length === 1 ? placed[0] : undefined;
+}
+
+// Whether that control is still over the target there: a closed sheet can stay listed, off screen or moved away.
+export function stillCovers(owner: Element, target: Element): boolean {
+  const over = elementFrame(owner);
+  const frame = elementFrame(target);
+  return (
+    !owner.offscreen &&
+    over !== undefined &&
+    frame !== undefined &&
+    pointInside(frame.x + frame.width / 2, frame.y + frame.height / 2, over)
+  );
 }
 
 // The runner's live hit read finds a node by its unique testID, or else by its unique label and kind.

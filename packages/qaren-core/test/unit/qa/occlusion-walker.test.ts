@@ -2539,7 +2539,7 @@ test('Android: occluded twice stays off screen after one scroll, never an uncert
 function tabScreen(
   options: {
     tab?: boolean;
-    sheet?: boolean;
+    sheet?: boolean | 'moved' | 'off-screen';
     list?: boolean;
     row?: boolean;
   } = {},
@@ -2579,7 +2579,8 @@ function tabScreen(
     add(1, 2, {
       type: 'android.view.ViewGroup',
       identifier: 'campaign-sheet',
-      rect: { x: 0, y: 1298, width: 1080, height: 1102 },
+      rect: { x: 0, y: options.sheet === 'moved' ? 1000 : 1298, width: 1080, height: 1102 },
+      visibleToUser: options.sheet !== 'off-screen',
     });
     add(sheet, 3, {
       type: 'android.widget.Button',
@@ -2619,8 +2620,8 @@ const seenOf = (outcome: Awaited<ReturnType<typeof walkBlock>>) =>
   renderReason(outcome.failure?.seen ?? '', (text) => text);
 const gestures = (calls: string[]) => calls.filter((call) => call !== 'capture');
 
-// The reported run: the sheet is already in the read the Tap is sent on, the tab sits in the app's scroll view,
-// and the runner refuses the clearance scroll too.
+// The sheet is already in the read the Tap is sent on, the tab sits in the app's scroll view, and the runner
+// refuses the clearance scroll too.
 test('Android: a sheet already up when the Tap is sent is named as its cover', async () => {
   const f = androidTap([tabScreen({ list: true, sheet: true })], [SHEET_OCCLUDED]);
   f.deps.scroll = async (_direction, context) => {
@@ -2673,6 +2674,18 @@ test('Android: a sheet that closed by the fresh read gets the target its scroll 
   assert.equal(outcome.block.outcome, 'pass', seenOf(outcome));
   assert.deepEqual(gestures(f.calls), ['press @e3', 'scroll down', 'press @e3']);
 });
+
+for (const sheet of ['moved', 'off-screen'] as const)
+  test(`Android: a sheet still listed but ${sheet} on the fresh read does not end the step; the second Tap passes`, async () => {
+    const f = androidTap(
+      [tabScreen(), ...Array.from({ length: 3 }, () => tabScreen({ sheet })), done()],
+      [SHEET_OCCLUDED],
+    );
+    const outcome = await walkBlock(block('1. Tap "tab-notifications"\n'), f.deps);
+    assert.equal(outcome.block.outcome, 'pass', seenOf(outcome));
+    assert.equal(f.calls.filter((call) => call.startsWith('press')).length, 2);
+    assert.equal(outcome.rows.at(-1)?.coveredBy, undefined);
+  });
 
 test('Android: a row already under the tab does not end the step; the second Tap passes', async () => {
   const f = androidTap(

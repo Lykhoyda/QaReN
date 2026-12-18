@@ -184,6 +184,7 @@ import {
   prepareTarget,
   coverOwner,
   sameRect,
+  stillCovers,
   tapCoverOf,
   type TapCover,
   type CoverGap,
@@ -8567,12 +8568,19 @@ async function walkBlockScoped(
                   if (first && before.screen.front !== 'app') continue;
                   const owner = act.cover && tapCoverOf(act.cover, before.screen);
                   occlusion.owner = owner;
-                  recordCover(item.line, owner && { owner, frame: elementFrame(owner)! });
                   const target = element;
                   const shown = before.screen.elements.filter((e) => sameIdentity(e, target));
+                  // Android can drop a covered target from the read, which leaves the frame the Tap was sent at.
+                  const covering =
+                    owner && stillCovers(owner, shown[0] ?? target) ? owner : undefined;
+                  const frame = covering && elementFrame(covering);
+                  recordCover(item.line, frame && { owner: covering, frame });
                   // Without its own scroll area a covered target cannot be moved out from under the cover.
                   const fixed = !shown.some((e) => ancestorsOf(e).some(isScrollContainer));
-                  if (!keyboardClearedOnStep && (scrolled || !shown.length || (owner && fixed))) {
+                  if (
+                    !keyboardClearedOnStep &&
+                    (scrolled || !shown.length || (covering && fixed))
+                  ) {
                     outcome = failed(
                       item,
                       attempt,
