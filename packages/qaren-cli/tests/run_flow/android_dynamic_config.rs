@@ -362,6 +362,42 @@ fn dynamic_android_install_failure_without_a_complete_fingerprint_promises_no_re
     );
 }
 
+#[test]
+fn dynamic_android_rejected_apk_that_was_never_stored_is_not_called_cached() {
+    let (repo, app) = dynamic_app();
+    let req = android_request(&repo, &app);
+    let mut mock = android_mock();
+    script_android_preflight(&mut mock, &repo, ONE_EMULATOR, EMULATOR);
+    mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
+    script_fingerprint(&mut mock, STABLE);
+    mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
+    script_android_finite_build(&mut mock, PREBUILD, 5000, 0);
+    script_android_finite_build(&mut mock, GRADLE, 5001, 0);
+    script_fingerprint(&mut mock, Evaluation::Unavailable);
+    script_fingerprint(&mut mock, Evaluation::Unavailable);
+    script_lock_read(&mut mock, POWER, WINDOW_POLICY);
+    mock.expect_run(
+        "install -r -d",
+        CmdOutput::failed(1, "Failure [INSTALL_PARSE_FAILED_NOT_APK]"),
+    );
+
+    let receipt = run(&mut mock, &req);
+
+    assert_eq!(mock.remaining(), 0);
+    let failure = receipt.failure.unwrap();
+    assert!(
+        failure.detail.starts_with("built dev client"),
+        "{failure:?}"
+    );
+    assert_eq!(
+        failure.next_action.to_string(),
+        format!(
+            "qaren cleanup {} --json; the next run builds the app again; if that build is rejected too, check the app's signing and ABI settings",
+            receipt.run_id
+        )
+    );
+}
+
 // A phone run that builds for arm64-v8a, up to the recheck.
 fn script_phone_prepare(mock: &mut MockRunner, repo: &Path, app: &Path) {
     android_until_borrow(repo, mock);

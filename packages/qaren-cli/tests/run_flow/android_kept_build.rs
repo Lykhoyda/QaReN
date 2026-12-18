@@ -140,6 +140,10 @@ fn refusal(receipt: &Receipt) -> &qaren::failure::Failure {
     failure
 }
 
+fn removed_next(run_id: &str) -> String {
+    format!("qaren cleanup {run_id} --json; QaReN removed this APK from its native cache, so the next run builds the app again; if that build is rejected too, check the app's signing and ABI settings")
+}
+
 fn no_install_is_recorded(req: &RunRequest, receipt: &Receipt) {
     let record = RunRecord::load(&req.runs_root, &receipt.run_id).unwrap();
     assert!(record.resources.app_install.is_none());
@@ -277,7 +281,7 @@ fn an_emulator_that_comes_back_within_thirty_seconds_gets_its_second_install() {
 
 #[test]
 fn a_failure_after_the_install_keeps_the_build() {
-    for case in ["reverse", "mapped-port", "metro", "cancelled"] {
+    for case in ["reverse", "mapped-port", "metro", "launch", "cancelled"] {
         let mut check = Check::new();
         let mut mock = check.until_install();
         let expected = match case {
@@ -302,6 +306,12 @@ fn a_failure_after_the_install_keeps_the_build() {
                     CmdOutput::failed(1, "adb: error: cannot rebind existing socket"),
                 );
                 FailureCode::DeviceBusy
+            }
+            "launch" => {
+                script_android_install_launch(&mut mock, 13);
+                script_metro_teardown(&mut mock, EMULATOR, None);
+                script_mapping_removal(&mut mock);
+                FailureCode::AppExitedAtLaunch
             }
             _ => {
                 mock.expect_run("install -r -d", installed());
@@ -353,11 +363,9 @@ fn an_apk_rejected_as_a_file_is_withdrawn_and_built_again() {
         assert_eq!(failure.code, FailureCode::ArtifactInstallFailed, "{code}");
         assert!(failure.detail.contains(&format!("({code})")), "{failure:?}");
         assert!(!receipt.to_json().contains("sentinel"), "{code}");
-        assert!(
-            failure.next_action.starts_with(
-                "QaReN removed this APK from its native cache, so the next run builds"
-            ),
-            "{failure:?}"
+        assert_eq!(
+            failure.next_action.to_string(),
+            removed_next(&receipt.run_id)
         );
         check.assert_withdrawn(&receipt);
         check.assert_next_run_builds();
@@ -397,10 +405,7 @@ fn a_reused_apk_rejected_as_a_file_is_withdrawn_and_built_again() {
         let next_action = &second.failure.as_ref().unwrap().next_action;
         common::set_native_cache_writable(&check.repo, true);
         if writable {
-            assert!(
-                next_action.starts_with("QaReN removed this APK"),
-                "{next_action}"
-            );
+            assert_eq!(next_action.to_string(), removed_next(&second.run_id));
             check.assert_withdrawn(&second);
             check.assert_next_run_builds();
         } else {

@@ -5082,12 +5082,12 @@ cleanup ownership proof before honoring cancellation.
 
 Cached dev-client verification and installation failures on either platform
 use `ARTIFACT_INSTALL_FAILED`. `failure.detail` carries `artifact-invalid`,
-`install-timeout`, or `install-failed`: only `artifact-invalid` advises
-deleting the cached build to force a rebuild, while `install-timeout` and
-`install-failed` keep the cached artifact, clean up the run, and direct
-inspection of the target device, package service, and transport state.
-Follow `next_action` for the scoped recovery steps; an unsuccessful or timed-out
-install does not advise deletion, rebuilding, or an automatic rerun.
+`install-timeout`, or `install-failed`. `artifact-invalid` advises deleting the
+cached build to force a rebuild. `install-timeout` and `install-failed` keep the
+cached artifact, name the run's cleanup, and direct inspection of the target
+device, package service, and transport state. The next two paragraphs say when an
+Android install failure differs. Follow `next_action` for the scoped recovery
+steps; no failed install starts an automatic rerun.
 
 On a borrowed Android device, `next_action` says that the build is stored and the
 next run reuses it only when that holds: a `check`, a stored APK and a complete
@@ -5097,10 +5097,11 @@ always says so, because its cache goes with the run's worktree.
 An APK the package manager rejects as a file (`INSTALL_PARSE_FAILED_*`,
 `INSTALL_FAILED_INVALID_APK` or `INSTALL_FAILED_NO_MATCHING_ABIS`) is removed
 from `.qaren/native-cache` with its cache state and every other copy for the same
-fingerprint, whether this run stored it or reused it. The detail names the code and
-the next run builds. If another run has stored a different APK for that
-fingerprint since, that one stays. Every other verdict, such as another signer, no
-space or a newer version, is about the device and keeps the stored APK.
+fingerprint, whether this run stored it or reused it. The detail names the code,
+`next_action` starts with the run's cleanup, and the next run builds. If another
+run has stored a different APK for that fingerprint since, that one stays. Every
+other verdict, such as another signer, no space or a newer version, is about the
+device and keeps the stored APK.
 
 iOS artifact verification requires an Expo Dev Launcher image supporting
 `--initialUrl` and refuses bundles containing `main.jsbundle`. Symbol and string

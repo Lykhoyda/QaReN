@@ -10326,6 +10326,49 @@ fn l6_a_learned_limit_leaves_the_lock_wait_on_the_configured_limit() {
         .contains("waited 150 s of the budget"));
 }
 
+// Prepare does not tear down before failing, so only the receipt says how to release the emulator.
+#[test]
+fn android_prepare_names_cleanup_when_the_cached_apk_is_rejected_as_a_file() {
+    let repo = common::temp_repo();
+    let yaml = common::android_scenario_yaml(8792).replace(
+        "  revision: HEAD\n",
+        "  revision: HEAD\n  dev_client_scheme: rndatest\n",
+    );
+    let scenario = write_scenario(&repo, &yaml);
+    let sdk = android_sdk(&repo);
+    common::seed_cached_apk_for(&repo, &repo.join("test-app"), None);
+    let mut mock = MockRunner::new();
+    script_android_through_farm_allocation(&mut mock, &repo);
+    mock.expect_run(
+        "install -r -d",
+        CmdOutput::failed(1, "Failure [INSTALL_PARSE_FAILED_NO_CERTIFICATES]"),
+    );
+
+    let receipt = prepare(
+        &mut mock,
+        &prepare_args(&scenario, false, Some(sdk.to_string_lossy().into_owned())),
+    );
+
+    assert_eq!(mock.remaining(), 0, "{}", receipt.to_json());
+    let failure = receipt.failure.unwrap();
+    assert_eq!(failure.code, FailureCode::ArtifactInstallFailed);
+    assert!(
+        failure
+            .detail
+            .contains("(INSTALL_PARSE_FAILED_NO_CERTIFICATES)"),
+        "{failure:?}"
+    );
+    let next = format!(
+        "qaren cleanup {} --json; QaReN removed this APK from its native cache, so the next run builds the app again; if that build is rejected too, check the app's signing and ABI settings",
+        receipt.run_id
+    );
+    assert_eq!(failure.next_action.as_str(), next);
+    assert_eq!(receipt.next_action, next);
+    let record = RunRecord::load(&repo, &receipt.run_id).unwrap();
+    assert!(record.resources.any_owned());
+    assert!(!qaren::buildplan::state_path(&repo, "android", "com.rndevagent.testapp").exists());
+}
+
 #[test]
 fn android_reuse_dry_run_plans_the_request_probe_before_the_manifest() {
     use qaren::adapters::metro;

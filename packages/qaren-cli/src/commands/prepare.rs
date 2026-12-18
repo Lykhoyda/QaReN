@@ -5298,8 +5298,8 @@ fn reject_apk_file(
     artifact: &CachedArtifact,
     code: &str,
 ) -> Failure {
-    let mut failure = artifact_install_failure(
-        &ctx.record.run_id,
+    let mut failure = apk_install_failure(
+        ctx,
         artifact,
         format!("the device's package manager rejected the APK itself ({code})"),
         ArtifactInstallFailure::InstallFailed,
@@ -5325,7 +5325,8 @@ fn reject_apk_file(
         }
     };
     failure.next_action = OutputText::from_output(&format!(
-        "{advice}; if that build is rejected too, check the app's signing and ABI settings"
+        "qaren cleanup {} --json; {advice}; if that build is rejected too, check the app's signing and ABI settings",
+        ctx.record.run_id
     ));
     failure
 }
