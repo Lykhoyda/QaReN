@@ -1307,6 +1307,32 @@ the result with a subsequent step or check. QaReN can handle system dialogs,
 but an unplanned app screen or login wall stops the step and leaves the app in
 place. Add those screens to the plan, including any sign-in steps.
 
+#### Check a plan without a device
+
+```sh
+qaren check --installed-app --dry-run --plan-file <plan.md> [--device <iPhone UDID> --team <TEAMID>]
+```
+
+`--dry-run` makes every check the run makes before it reads a device, then
+stops: the flags, `.qaren/config.yaml`, the signing team's format and the plan,
+including the rules for a physical iPhone when `--device` names one. The phone
+does not need to be connected. The dry run starts no device command, takes no
+lease, calls no model, creates no run folder and lists a leftover device helper
+without stopping it.
+
+A plan that passes gives result `planned` and exit 0. A refusal is the one the
+run itself gives, with the same code and plan line numbers, and exit 4.
+`outcomes.not_checked` in the receipt, and a `not checked:` line on stderr, name
+what only the run can check: the device, the installed app, its version, the Git
+worktree (with its `package.json` and `pnpm-lock.yaml`), the Xcode or Android
+tools and, on a physical iPhone, signing.
+
+`--dry-run` on `check` needs `--installed-app`. With `--hold`, `--no-hold`, or a
+simulator or emulator target and `--boot-device`, `--restart-device` or
+`--shutdown-device-on-exit`, it is a usage error (exit 2).
+
+#### Installed-app refusals
+
 | Case | Result | Next step |
 | --- | --- | --- |
 | `--installed-app` on a verb other than `check`, including `pr` | Usage error (exit 2) | Use `qaren check`. |
