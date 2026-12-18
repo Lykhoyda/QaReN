@@ -845,8 +845,9 @@ struct OfflineApp {
 }
 
 impl OfflineApp {
-    // Every program a check finds through PATH is a recorder here, so a device, Git, Xcode or adb
-    // command shows up in the list and reaches nothing. Only node goes on to the real core.
+    // Every program a check starts is a recorder here, so a device, Git, Xcode or adb command shows
+    // up in the list and reaches nothing. Only node goes on to the real core. adb sits apart because
+    // QaReN starts it from ANDROID_HOME, never through PATH.
     fn new(plan: &str) -> Self {
         use std::os::unix::fs::PermissionsExt;
         let repo = common::temp_repo();
@@ -868,7 +869,9 @@ impl OfflineApp {
         );
         let commands = repo.join("commands.log");
         let bin = repo.join("bin");
+        let platform_tools = repo.join("android-sdk/platform-tools");
         std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&platform_tools).unwrap();
         for tool in [
             "node", "ps", "cat", "sysctl", "vm_stat", "git", "xcrun", "adb", "lsof", "which", "df",
             "pnpm",
@@ -878,7 +881,7 @@ impl OfflineApp {
                 "ps" => "echo '1 0 0 0.0 S Sun Nov 15 12:34:56 2026 init /sbin/init'",
                 _ => "",
             };
-            let path = bin.join(tool);
+            let path = if tool == "adb" { &platform_tools } else { &bin }.join(tool);
             std::fs::write(
                 &path,
                 format!(
@@ -901,7 +904,8 @@ impl OfflineApp {
             .env("QAREN_LOCK_ROOT", self.repo.join("locks"))
             .env("QAREN_NATIVE_CACHE_ROOT", self.repo.join("store"))
             .env_remove("QAREN_NODE")
-            .env_remove("QAREN_RUNTIME_DIR")
+            .env("ANDROID_HOME", self.repo.join("android-sdk"))
+            .env_remove("QAREN_RUNTIME")
             .env_remove("TYPESAFE_API_KEY")
             .args(["check", "--installed-app", "--plan-file", "plan.md"])
             .args(args)
