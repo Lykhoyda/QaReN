@@ -4,12 +4,14 @@ import { join, posix, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import vm from 'node:vm';
 import { buildSync } from 'esbuild';
+// TypeScript 7's main export holds only version numbers, so the root keeps version 6 for this import.
 import ts from 'typescript';
 
 const repositoryRoot = resolve(import.meta.dirname, '..');
 const sourceRoot = 'packages/qaren-core/src/';
 const bundlePath = join(repositoryRoot, sourceRoot, 'injected-helpers.bundle.ts');
 const programPath = join(repositoryRoot, sourceRoot, 'runtime/legacy.program.txt');
+const runtimeConfigPath = join(repositoryRoot, 'packages/qaren-core/tsconfig.runtime.json');
 
 // The typed fragment stands alone on this line; `var __rt;` precedes it and
 // one alias line per runtime export follows it.
@@ -33,12 +35,14 @@ export const INTERPOLATIONS = [
   { token: '@@QAREN_MAX_HOSTS@@', expression: 'PRIVATE_INPUT_LIMITS.maxHosts', count: 3 },
 ] as const;
 
-// es2015, unminified, settings from tsconfig.runtime.json, so no strict directive.
+// tsconfig.runtime.json cannot hold alwaysStrict: false because TypeScript 6 and later refuse it.
+// Without it, esbuild reads "strict": true as a request for a "use strict" directive.
 export function buildRuntimeFragment(): string {
+  const { compilerOptions } = JSON.parse(readFileSync(runtimeConfigPath, 'utf8'));
   const { outputFiles } = buildSync({
     absWorkingDir: repositoryRoot,
     entryPoints: [sourceRoot + 'runtime/index.ts'],
-    tsconfig: 'packages/qaren-core/tsconfig.runtime.json',
+    tsconfigRaw: { compilerOptions: { ...compilerOptions, alwaysStrict: false } },
     bundle: true,
     format: 'iife',
     platform: 'neutral',
