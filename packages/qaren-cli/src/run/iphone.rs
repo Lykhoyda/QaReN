@@ -103,7 +103,7 @@ impl Admitted {
         runtime_dir: &std::path::Path,
         core_dir: &std::path::Path,
     ) -> IosPhysicalResource {
-        // The core resolves a relative override from its own working folder.
+        // The core resolves a relative runtime or override from its own working folder.
         let override_root = |name| {
             runner
                 .env_var_os(name)
@@ -126,7 +126,7 @@ impl Admitted {
             app_developer_install: DeveloperInstall::from(self.identity.built_by_developer),
             app_identity: None,
             retired: false,
-            runner_runtime: Some(runtime_dir.to_path_buf()),
+            runner_runtime: Some(core_dir.join(runtime_dir)),
             native_runner_root: override_root(NATIVE_RUNNER_ROOT_ENV),
             qaren_root: override_root(QAREN_ROOT_ENV),
             runner_log_owed: false,
