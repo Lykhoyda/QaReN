@@ -31,7 +31,6 @@ import {
   isScrollContainer,
   reportsNotScrollable,
   isWindow,
-  kindReadByLabel,
   behindAppAlert,
   insideAlert,
   hasNativeSheet,
@@ -3057,10 +3056,10 @@ export type SurfaceBinding =
 // the pad's window. iOS reports such a view as hittable whatever its pointer events, and a screen
 // often holds React press handlers the capture cannot tie to native views, which leaves every plain
 // view's press unknown; so neither fact decides. The label stays a stroke blocker (drawBlockers),
-// so even a handler QaReN cannot see on it is never touched. Nor does a kind read from a React entry
-// that shares only the label: the pad's own wrapper carries that label too, so the entry may be its.
+// so even a handler QaReN cannot see on it is never touched. Nor does a kind read from a React role:
+// the pad's own wrapper can carry the same label, so a role matched by label may be the wrapper's.
 function labelOver(other: Element, surface: Element): boolean {
-  const kind = kindReadByLabel(other) ? other.nativeKind : other.kind;
+  const kind = other.nativeKind ?? other.kind;
   return (
     !ancestorsOf(surface).includes(other) &&
     (kind === 'text' || kind === 'other' || kind === 'image') &&

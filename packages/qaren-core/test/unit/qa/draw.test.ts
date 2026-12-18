@@ -793,7 +793,9 @@ test('a control that leaves part of the pad free is still avoided, however large
     ],
     { pixels: ink(), text: 'Sign "pad"' },
   );
-  await runDrawLine(f.port);
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind, 'pass');
+  assert.equal(f.sent.length, 8);
   for (const s of f.sent) assert.equal(segmentCrosses(s, half), false, JSON.stringify(s));
 });
 
@@ -810,7 +812,7 @@ test('a prompt that is a button only by a shared label is drawn around, not ambi
     for (const r of [EXPAND, INLINE_PROMPT])
       assert.equal(segmentCrosses(s, padded(r)), false, JSON.stringify(s));
 
-  // A React entry that names the prompt by its own testID proves it a control.
+  // A press handler tied to the prompt by its own testID proves it a control.
   const own = inlinePad();
   own[3] = { ...own[3]!, identifier: 'start' };
   const pressable = bindSurface(

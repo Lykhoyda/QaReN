@@ -1206,10 +1206,10 @@ The area binds when one native element carrying the quote contains every other
 one: its own children, or plain text, views or images carrying the same quote
 that QaReN has not proven pressable, such as a "Sign here" prompt. Strokes may
 cross the area's own children, such as the inner view a bordered pad repeats its
-label on, but stay clear of those prompts. A prompt counts as a control only by
-its native type or its own testID; a React role QaReN can match to it by the
-shared label alone, such as the button role of the area's own wrapper, does not
-make it one. Two areas side by side, a control
+label on, but stay clear of those prompts. A prompt counts as a control by its
+native type or a press handler QaReN ties to it; a React role alone, such as the
+button role of the area's own wrapper that shares its label, does not make it
+one, and strokes stay clear of it either way. Two areas side by side, a control
 carrying the same quote, or a backdrop covering almost the whole screen refuse
 `TARGET_AMBIGUOUS`. The strokes stay inside the part of the area shown on
 screen and in any scroll view around it, with a margin of 8% (at least 6

@@ -125,13 +125,6 @@ export interface Screen {
 }
 
 const forwardedInputs = new WeakMap<Element, string>();
-const labelKinds = new WeakSet<Element>();
-
-// The element's kind is the role of a React entry joined by label alone. Several native elements can
-// carry that label, so the role may belong to another of them.
-export function kindReadByLabel(element: Element): boolean {
-  return labelKinds.has(element);
-}
 
 export function forwardedInputOf(element: Element): string | undefined {
   return forwardedInputs.get(element);
@@ -1212,8 +1205,6 @@ export function join(
       if (!presenceMode && match?.capabilities?.press === true) capabilities.press = 'supported';
       if (!presenceMode && match?.capabilities?.fill === true) capabilities.fill = 'supported';
     }
-    const roleByLabel =
-      !presenceMode && kind === 'other' && match !== undefined && match.testID === undefined;
     if (!presenceMode && kind === 'other' && match) kind = kindOfRole(match.role);
     const element: Element = {
       ref: n.ref,
@@ -1268,7 +1259,6 @@ export function join(
     };
     if (label) element.label = label;
     if (testID) element.testID = testID;
-    if (roleByLabel) labelKinds.add(element);
     if (n.visibleToUser === false) reportedNotVisible.add(element);
     if (uniqueMatch && match?.hostIndex !== undefined && match.inputHostIndices)
       reactEntryHosts.set(element, { host: match.hostIndex, inputs: match.inputHostIndices });
