@@ -25,6 +25,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const ANDROID_CACHE_WITHDRAWAL_FAILED: &str = "android-cache-withdrawal-failed";
+// recheck_fingerprint could not compare the inputs: no proof that they changed.
+const EXPO_CONFIG_UNAVAILABLE: &str = "expo-config-unavailable";
 
 pub struct PrepareArgs {
     pub scenario_path: PathBuf,
@@ -171,7 +173,8 @@ impl<'a> Ctx<'a> {
                     | FailureCode::InstalledAppMissing
                     | FailureCode::InstalledAppNotStandalone
                     | FailureCode::ContinuationUnproven
-            ) {
+            ) || failure.subreason.as_deref() == Some(android::DEVICE_GONE)
+            {
                 format!("{cleanup}; then {}", failure.next_action)
             } else {
                 let limit = failure.limit.as_deref().map(LimitFacts::remedy);
@@ -890,7 +893,7 @@ fn prepare_validated(
     if let Err(f) = recheck_candidate(&mut ctx) {
         return Ok(ctx.fail(f));
     }
-    let fp = match recheck_fingerprint(&mut ctx, &plan) {
+    let fp = match recheck_fingerprint(&mut ctx, &plan, "verify") {
         Ok(fp) => fp,
         Err(f) => return Ok(ctx.fail(f)),
     };
@@ -4083,6 +4086,7 @@ pub(crate) fn run_reuse_path(ctx: &mut Ctx, plan: &BuildPlan, t: u64) -> Result<
             }
             let via = install_cached_android_apk(
                 ctx,
+                &plan.fingerprint,
                 &artifact,
                 &adb,
                 server_port,
@@ -4948,6 +4952,8 @@ fn install_cached_ios_app(
 }
 
 const ANDROID_REUSE_CHECK_BUDGET_MS: u64 = 20_000;
+// A restarting device leaves `adb devices` for a few seconds; one that stays away longer is gone.
+const ANDROID_DEVICE_GONE_AFTER_MS: u64 = 30_000;
 
 fn installed_apk_reuse(
     ctx: &mut Ctx,
@@ -5074,6 +5080,7 @@ fn installed_apk_reuse(
 // package manager answers steadily. A package-manager verdict is terminal.
 fn install_cached_android_apk(
     ctx: &mut Ctx,
+    fingerprint: &str,
     artifact: &CachedArtifact,
     adb: &Path,
     server_port: u16,
@@ -5101,12 +5108,12 @@ fn install_cached_android_apk(
         return Ok("adb-install");
     }
     ensure_running(ctx.runner, "build")?;
-    if [&first.stdout, &first.stderr]
-        .iter()
-        .any(|text| text.contains("INSTALL_FAILED_") || text.contains("INSTALL_PARSE_FAILED_"))
-    {
-        let failure = artifact_install_failure(
-            &ctx.record.run_id,
+    if android::install_verdict(&first) {
+        if let Some(code) = android::apk_file_rejection(&first) {
+            return Err(reject_apk_file(ctx, fingerprint, artifact, code));
+        }
+        let failure = apk_install_failure(
+            ctx,
             artifact,
             "the device's package manager refused the install".into(),
             ArtifactInstallFailure::InstallFailed,
@@ -5114,8 +5121,10 @@ fn install_cached_android_apk(
         return Err(other_signer_hint(ctx, failure, &first));
     }
 
+    let borrowed = ctx.record.resources.borrowed_android();
     let wait_deadline = wait_started.saturating_add(180_000);
     let mut consecutive = 0;
+    let mut missing_since = None;
     loop {
         ensure_running(ctx.runner, "build")?;
         let left = wait_deadline.saturating_sub(ctx.runner.monotonic_ms());
@@ -5127,8 +5136,8 @@ fn install_cached_android_apk(
                 ctx.runner.sleep(Duration::from_millis(left));
                 ensure_running(ctx.runner, "build")?;
             }
-            return Err(artifact_install_failure(
-                &ctx.record.run_id,
+            return Err(apk_install_failure(
+                ctx,
                 artifact,
                 "the first install failed; the device's package manager did not answer for 180 s; no second install was tried".into(),
                 ArtifactInstallFailure::InstallFailed,
@@ -5155,20 +5164,38 @@ fn install_cached_android_apk(
         if consecutive == 3 {
             break;
         }
+        let left = wait_deadline.saturating_sub(ctx.runner.monotonic_ms());
+        if consecutive > 0 || left < 1000 {
+            missing_since = None;
+        } else if let Some(device) = &borrowed {
+            let listed =
+                android::serial_listed(ctx.runner, adb, server_port, serial, 20.min(left / 1000));
+            ensure_running(ctx.runner, "build")?;
+            let now = ctx.runner.monotonic_ms();
+            if listed == Some(false) {
+                if now.saturating_sub(*missing_since.get_or_insert(now))
+                    >= ANDROID_DEVICE_GONE_AFTER_MS
+                {
+                    return Err(device_gone(ctx, device));
+                }
+            } else {
+                missing_since = None;
+            }
+        }
         ensure_running(ctx.runner, "build")?;
         let pause = 5_000.min(wait_deadline.saturating_sub(ctx.runner.monotonic_ms()));
         ctx.runner.sleep(Duration::from_millis(pause));
     }
 
     // The device stopped answering between the attempts and may have restarted: read its lock again.
-    if ctx.record.resources.borrowed_android().is_some() {
+    if borrowed.is_some() {
         wake_and_unlock(ctx, adb, server_port, serial)?;
     }
     ensure_running(ctx.runner, "build")?;
     let left = deadline.saturating_sub(ctx.runner.monotonic_ms());
     if left < 1000 {
-        return Err(artifact_install_failure(
-            &ctx.record.run_id,
+        return Err(apk_install_failure(
+            ctx,
             artifact,
             "the first install failed; the package manager answered, but the preparation budget was spent; no second install was tried".into(),
             ArtifactInstallFailure::InstallTimeout,
@@ -5180,8 +5207,18 @@ fn install_cached_android_apk(
     let second = ctx.runner.run(&retry);
     if !second.ok() || !second.stdout.contains("Success") {
         ensure_running(ctx.runner, "build")?;
-        let failure = artifact_install_failure(
-            &ctx.record.run_id,
+        if let Some(code) = android::apk_file_rejection(&second) {
+            return Err(reject_apk_file(ctx, fingerprint, artifact, code));
+        }
+        if let Some(device) = borrowed.filter(|_| !android::install_verdict(&second)) {
+            let listed = android::serial_listed(ctx.runner, adb, server_port, serial, 20);
+            ensure_running(ctx.runner, "build")?;
+            if listed == Some(false) {
+                return Err(device_gone(ctx, &device));
+            }
+        }
+        let failure = apk_install_failure(
+            ctx,
             artifact,
             "the install failed twice; the package manager answered between the attempts".into(),
             if second.timed_out {
@@ -5198,6 +5235,99 @@ fn install_cached_android_apk(
         recovery_wait_ms.to_string(),
     ));
     Ok("adb-install")
+}
+
+// The APK to install is the one the native cache names, not Gradle's own output.
+pub(crate) fn apk_is_stored(ctx: &Ctx) -> bool {
+    ctx.record.build.as_ref().is_some_and(|plan| {
+        plan.decision == BuildDecision::Reuse
+            || plan.artifact.as_ref().is_some_and(|apk| {
+                apk.path
+                    .starts_with(buildplan::cache_dir(&ctx.record.candidate.repo_root))
+            })
+    })
+}
+
+// buildplan::decide reuses only a complete fingerprint, and a pull request's cache goes with the run's worktree.
+fn next_run_words(ctx: &Ctx) -> &'static str {
+    if ctx.verb == "check"
+        && apk_is_stored(ctx)
+        && ctx.plan_fingerprint.as_ref().is_some_and(|fp| fp.complete)
+    {
+        "the build is stored and the next run reuses it"
+    } else {
+        "the next run builds the app again"
+    }
+}
+
+fn apk_install_failure(
+    ctx: &Ctx,
+    artifact: &CachedArtifact,
+    summary: String,
+    cause: ArtifactInstallFailure,
+) -> Failure {
+    if ctx.record.resources.borrowed_android().is_none() {
+        return artifact_install_failure(&ctx.record.run_id, artifact, summary, cause);
+    }
+    let client = if apk_is_stored(ctx) {
+        "cached"
+    } else {
+        "built"
+    };
+    let next_run = format!("{};", next_run_words(ctx));
+    install_failure(
+        &ctx.record.run_id,
+        artifact,
+        client,
+        &next_run,
+        summary,
+        cause,
+    )
+}
+
+fn device_gone(ctx: &Ctx, device: &crate::runrecord::BorrowedAndroid) -> Failure {
+    let mut problem = android::device_gone(&device.serial, device.physical);
+    problem.2 = format!("{}; {}", problem.2, next_run_words(ctx));
+    crate::run::device_refusal(problem)
+}
+
+// No device takes this file, so a stored copy would be reused and refused on every later run.
+fn reject_apk_file(
+    ctx: &mut Ctx,
+    fingerprint: &str,
+    artifact: &CachedArtifact,
+    code: &str,
+) -> Failure {
+    let mut failure = artifact_install_failure(
+        &ctx.record.run_id,
+        artifact,
+        format!("the device's package manager rejected the APK itself ({code})"),
+        ArtifactInstallFailure::InstallFailed,
+    );
+    let repo_root = &ctx.record.candidate.repo_root;
+    let app_id = &ctx.record.candidate.app_id;
+    let advice = if !apk_is_stored(ctx) {
+        next_run_words(ctx).to_string()
+    } else {
+        match buildplan::withdraw_android_apk(repo_root, app_id, fingerprint, &artifact.sha256) {
+            Ok(true) => {
+                "QaReN removed this APK from its native cache, so the next run builds the app again"
+                    .to_string()
+            }
+            Ok(false) => {
+                "another run has stored a newer build since, which the next run uses".to_string()
+            }
+            Err(e) => format!(
+                "QaReN could not remove this APK from its native cache ({:?}); make {} writable for this user, or remove it, before the next run",
+                e.kind(),
+                buildplan::cache_dir(repo_root).display()
+            ),
+        }
+    };
+    failure.next_action = OutputText::from_output(&format!(
+        "{advice}; if that build is rejected too, check the app's signing and ABI settings"
+    ));
+    failure
 }
 
 // check and pr only: prepare rejects --fresh-install, so its text stays.
@@ -5247,11 +5377,23 @@ fn artifact_install_failure(
     summary: String,
     cause: ArtifactInstallFailure,
 ) -> Failure {
+    let keep = "keep the cached artifact,";
+    install_failure(run_id, artifact, "cached", keep, summary, cause)
+}
+
+fn install_failure(
+    run_id: &str,
+    artifact: &CachedArtifact,
+    client: &str,
+    artifact_words: &str,
+    summary: String,
+    cause: ArtifactInstallFailure,
+) -> Failure {
     Failure::new(
         "build",
         FailureCode::ArtifactInstallFailed,
         format!(
-            "cached dev client {} failed to install ({}): {summary}",
+            "{client} dev client {} failed to install ({}): {summary}",
             artifact.path.display(),
             cause.as_str()
         ),
@@ -5264,10 +5406,10 @@ fn artifact_install_failure(
                 "delete the cached artifact to force a rebuild, then qaren cleanup {run_id} --json and re-run prepare"
             ),
             (ArtifactInstallFailure::InstallTimeout, _) => format!(
-                "the install timed out; keep the cached artifact, run qaren cleanup {run_id} --json, and inspect the target device, package service, and transport state"
+                "the install timed out; {artifact_words} run qaren cleanup {run_id} --json, and inspect the target device, package service, and transport state"
             ),
             (ArtifactInstallFailure::InstallFailed, _) => format!(
-                "the install failed after artifact verification; keep the cached artifact, run qaren cleanup {run_id} --json, and inspect the target device, package service, and transport state"
+                "the install failed after artifact verification; {artifact_words} run qaren cleanup {run_id} --json, and inspect the target device, package service, and transport state"
             ),
         },
     )
@@ -5325,6 +5467,7 @@ fn device_abi(ctx: &Ctx) -> Option<String> {
 pub(crate) fn recheck_fingerprint(
     ctx: &mut Ctx,
     plan: &BuildPlan,
+    timing_prefix: &str,
 ) -> Result<NativeFingerprint, Failure> {
     let platform = platform_dir(ctx.record.scenario.platform);
     let repo_root = ctx.record.candidate.repo_root.clone();
@@ -5333,7 +5476,7 @@ pub(crate) fn recheck_fingerprint(
     let mut fp = fingerprint::compute(ctx.runner, &repo_root, &project_root, platform)?
         .with_ios_workspace(ctx.record.scenario.build.ios_workspace.as_ref())
         .with_android_abi(abi.as_deref());
-    record_fingerprint_timings(ctx, "verify", &fp);
+    record_fingerprint_timings(ctx, timing_prefix, &fp);
     if platform == "android" {
         let planned = ctx.plan_fingerprint.clone().expect("fingerprint planned");
         if !planned.parts.contains_key("expo") {
@@ -5351,14 +5494,16 @@ pub(crate) fn recheck_fingerprint(
             fp = fingerprint::compute(ctx.runner, &repo_root, &project_root, platform)?
                 .with_ios_workspace(ctx.record.scenario.build.ios_workspace.as_ref())
                 .with_android_abi(abi.as_deref());
-            record_fingerprint_timings(ctx, "verify", &fp);
+            record_fingerprint_timings(ctx, timing_prefix, &fp);
             if let Some(cause) = &fp.expo_unavailable {
-                return Err(Failure::new(
+                let mut failure = Failure::new(
                     "verify",
                     FailureCode::BuildFailed,
                     format!("the app config could not be evaluated again after the build: {cause}"),
                     "re-run prepare when the app's Expo config can be evaluated",
-                ));
+                );
+                failure.subreason = Some(EXPO_CONFIG_UNAVAILABLE.to_string());
+                return Err(failure);
             }
         }
         if fp.value != plan.fingerprint {
@@ -5614,8 +5759,10 @@ pub(crate) fn record_build_result(
     if let Some(copy) = private_copy.take() {
         copy.retain();
     }
-    // A run that installed by serial already recorded that install; only an expo install is recorded here.
-    if let (ArtifactKind::Apk, Some((_, serial, server_port)), None) = (
+    // Only expo run:android installs during the build. A borrowed device's install is recorded when it succeeds,
+    // which can be after this.
+    if let (None, ArtifactKind::Apk, Some((_, serial, server_port)), None) = (
+        ctx.record.resources.borrowed_android(),
         kind,
         ctx.record.resources.adb_endpoint(),
         &ctx.record.resources.app_install,
@@ -5684,6 +5831,9 @@ pub(crate) fn record_build_result(
                     if pruned == 1 { "y" } else { "ies" }
                 ),
             ));
+        }
+        if let Some(plan) = ctx.record.build.as_mut().filter(|p| p.artifact.is_some()) {
+            plan.artifact = Some(artifact);
         }
         return Ok(None);
     }
@@ -6484,7 +6634,7 @@ pub(crate) fn build_ios_locked(
         crate::events::stage("native_build", StageState::Passed, None, None);
         ensure_build_budget(ctx)?;
         recheck_candidate(ctx)?;
-        let fp = recheck_fingerprint(ctx, plan)?;
+        let fp = recheck_fingerprint(ctx, plan, "verify")?;
         ensure_build_budget(ctx)?;
         let retirement = record_build_result(ctx, &fp)?;
         // Publication refuses to commit after expiry; spending the budget inside it still fails the build.
@@ -6714,6 +6864,25 @@ fn ensure_build_budget(ctx: &mut Ctx) -> Result<(), Failure> {
     Ok(())
 }
 
+// Stored before the first device command, so no failed install, port mapping, Metro start or launch costs a second build.
+fn store_built_apk(ctx: &mut Ctx, plan: &BuildPlan) -> Result<(), Failure> {
+    match recheck_fingerprint(ctx, plan, "store") {
+        Ok(fp) => {
+            record_build_result(ctx, &fp)?;
+            ctx.save()
+        }
+        // The config may be readable again after the launch, when the run checks once more and stores then.
+        Err(f) if f.subreason.as_deref() == Some(EXPO_CONFIG_UNAVAILABLE) => {
+            ctx.notes.push((
+                "artifact_cache".into(),
+                format!("not stored before the install: {}", f.detail),
+            ));
+            Ok(())
+        }
+        Err(f) => Err(f),
+    }
+}
+
 pub(crate) fn build_and_ready(ctx: &mut Ctx) -> Result<(), Failure> {
     ensure_running(ctx.runner, "build")?;
     if let Some(plan) = revalidate_generated_dir_plan(ctx)? {
@@ -6806,6 +6975,8 @@ pub(crate) fn build_and_ready(ctx: &mut Ctx) -> Result<(), Failure> {
                 ctx.record.build = Some(plan.clone());
                 ctx.save()?;
                 crate::events::stage("native_build", StageState::Passed, None, None);
+                store_built_apk(ctx, &plan)?;
+                let plan = ctx.record.build.clone().expect("build planned");
                 crate::events::stage("install_launch_ready", StageState::Running, None, None);
                 run_reuse_path(ctx, &plan, ctx.runner.now_epoch_ms())?;
                 return Ok(());
