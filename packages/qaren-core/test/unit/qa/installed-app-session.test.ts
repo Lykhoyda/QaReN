@@ -16,6 +16,21 @@ import { JevError } from '../../../dist/qa/questions.js';
 import { parsePlan, preparePlan } from '../../../dist/qa/plan.js';
 import { failResult, okResult } from '../../../dist/utils.js';
 import type { WireRequest } from '../../../dist/qa/wire.js';
+import { QaDispatchContext } from '../../../dist/domain/qa-dispatch.js';
+import {
+  resetActiveSessionInMemoryForTest,
+  setActiveSessionInMemoryForTest,
+} from '../../../dist/agent-device-wrapper.js';
+import {
+  _setFastRunnerStateForTest,
+  _setFetchForTest,
+} from '../../../dist/runners/qaren-ios-runner-client.js';
+import {
+  REQUIRED_IOS_COMMANDS,
+  REQUIRED_IOS_FEATURES,
+  RUNNER_PROTOCOL_VERSION,
+  getPluginVersion,
+} from '../../../dist/runners/protocol.js';
 import type { createDeviceSnapshotHandler } from '../../../dist/handlers/device-session.js';
 
 const root = fileURLToPath(new URL('../../../../../', import.meta.url));
@@ -898,6 +913,65 @@ test('a phone with listed testIDs hands them to the runner and opens only press 
     } finally {
       await session.close();
     }
+  }
+});
+
+// Intent: a system prompt on a phone stops the run; the next gesture must not be sent.
+test('a prompt that answers a phone gesture stops the walk with its own refusal', async () => {
+  const session = await startPhysical(
+    physicalHandler([], [], iosPhysical.appPid),
+    'com.example.synthetic',
+    { policy: 'navigation-only', targets: ['tab-home'] },
+  );
+  const sends: string[] = [];
+  setActiveSessionInMemoryForTest({
+    name: 'synthetic-installed-physical',
+    platform: 'ios',
+    deviceId: iosPhysical.hardwareUdid,
+    appId: 'com.example.synthetic',
+    openedAt: new Date().toISOString(),
+  });
+  _setFastRunnerStateForTest({
+    pid: process.pid,
+    port: 12345,
+    deviceId: iosPhysical.hardwareUdid,
+    bundleId: 'com.example.synthetic',
+    capability: 'test-capability',
+    protocolVersion: RUNNER_PROTOCOL_VERSION,
+  });
+  _setFetchForTest(async (url, init) => {
+    if (String(url).endsWith('/health'))
+      return Response.json({
+        ok: true,
+        protocolVersion: RUNNER_PROTOCOL_VERSION,
+        runnerVersion: getPluginVersion(),
+        commands: REQUIRED_IOS_COMMANDS,
+        capabilities: [...REQUIRED_IOS_FEATURES, 'QA_READ_ONLY_V1'],
+      });
+    sends.push(JSON.parse(String(init?.body)).command);
+    return Response.json({
+      ok: false,
+      error: {
+        code: 'IOS_OWNER_PROMPT_PRESENT',
+        message: 'IOS_OWNER_PROMPT_PRESENT: a system prompt is open on the device.',
+        mutation: 'none',
+      },
+    });
+  });
+  try {
+    const scroll = () => session.deps.scroll('down', new QaDispatchContext(10, () => 1));
+    await assert.rejects(scroll(), (error: { code?: string }) => {
+      assert.equal(error.code, 'IOS_OWNER_PROMPT_PRESENT');
+      return true;
+    });
+    assert.deepEqual(sends, ['drag']);
+    assert.equal((await scroll()).ok, false);
+    assert.deepEqual(sends, ['drag'], 'nothing was sent after the prompt');
+  } finally {
+    _setFastRunnerStateForTest(null);
+    _setFetchForTest(fetch);
+    resetActiveSessionInMemoryForTest();
+    await session.close();
   }
 });
 

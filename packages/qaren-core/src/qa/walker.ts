@@ -6558,8 +6558,6 @@ async function walkBlockScoped(
             }
             if (
               waitAttempt === 'none' &&
-              // A Wait only reads in navigation-only mode; the plan scrolls with a Scroll step.
-              admitDispatch(policy, item, 'scroll', 'step', deps.platform) &&
               view?.container &&
               (view.where === 'below' || view.where === 'above') &&
               // The swipe band must lie in the field's own scroll container.
