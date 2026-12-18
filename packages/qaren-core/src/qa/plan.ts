@@ -992,9 +992,7 @@ function scanPlan(
         .sort();
     for (const block of filled) block.planHash = planHash(block.items, nonSecretInputs);
   }
-  return {
-    blocks: filled,
-  };
+  return { blocks: filled };
 }
 
 const VERBS = {
