@@ -1041,6 +1041,12 @@ fn a_check_dry_run_refuses_what_the_run_refuses() {
             "--boot-device is not available on a physical iPhone",
         ),
         (
+            "1. Wait for \"Claims\"\n2. Tap \"Claims\"\n",
+            &["--navigation-only"],
+            "PLAN_NOT_NAVIGATION_ONLY",
+            "line 2",
+        ),
+        (
             READ_ONLY_PLAN,
             &["--fresh-install"],
             "INSTALLED_APP_UNSUPPORTED",
