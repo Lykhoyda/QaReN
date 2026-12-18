@@ -1577,7 +1577,7 @@ export async function openSession(
     ...(platform === 'ios' && installed
       ? {
           appProcess: {},
-          // Closing a keyboard is input too; a phone's walk has none to close.
+          // Closing a keyboard is input too, and a phone's walk never sends it.
           ...(resolveKeyboardGuard(process.env) && !physical
             ? {
                 dismissKeyboard: (qaContext: QaDispatchContext) =>

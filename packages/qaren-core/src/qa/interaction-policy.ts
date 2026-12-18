@@ -33,7 +33,7 @@ export const INTERACTION_POLICY_VIOLATION = 'INTERACTION_POLICY_VIOLATION';
 
 export const NO_TYPING = 'navigation-only mode types nothing';
 export const NO_DIALOG_ANSWER = 'navigation-only mode answers no dialog';
-export const NO_KEYBOARD_ACTION = 'navigation-only mode sends no keyboard action';
+export const NO_KEYBOARD_ACTION = 'navigation-only mode runs no keyboard step';
 export const NO_DOUBLE_TAP = 'navigation-only mode sends no double tap';
 export const UNLISTED_TARGET = 'this Tap target is not a listed navigation target';
 export const NOT_NAVIGATION = 'navigation-only mode does not run this kind of step';

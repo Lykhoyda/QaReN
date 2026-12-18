@@ -69,8 +69,8 @@ test('a tour runs when every Tap is listed, and refuses each Tap that is not', a
 
 for (const [line, reason] of [
   ['Double tap "tab-home"', 'navigation-only mode sends no double tap'],
-  ['Keyboard Enter', 'navigation-only mode sends no keyboard action'],
-  ['Hide the keyboard', 'navigation-only mode sends no keyboard action'],
+  ['Keyboard Enter', 'navigation-only mode runs no keyboard step'],
+  ['Hide the keyboard', 'navigation-only mode runs no keyboard step'],
   ['Accept the dialog', 'navigation-only mode answers no dialog'],
   ['Sign "tab-home"', 'navigation-only mode does not run this kind of step'],
   ['Tap "Continue"', 'this Tap target is not a listed navigation target'],
