@@ -32,6 +32,7 @@ fn request() -> CoreRequest {
         login_marker: None,
         app_source: None,
         screen_content: None,
+        interaction: None,
         play_protect_auto_decline: None,
         continued: None,
         private_history: false,

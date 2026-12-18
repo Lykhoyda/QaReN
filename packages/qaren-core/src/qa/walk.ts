@@ -3,9 +3,19 @@ import { keyboardEnterRefusal, planHasKeyboardEnter } from './keyboard-enter.js'
 import {
   OwnerPromptStop,
   isOwnerPromptReply,
+  physicalNavigation,
   physicalPlanRefusal,
   physicalReadOnlyAct,
 } from './physical-read-only.js';
+import {
+  FULL_INTERACTION,
+  NAVIGATION_ONLY_ANDROID,
+  PLAN_NOT_NAVIGATION_ONLY,
+  PLAN_NOT_NAVIGATION_ONLY_MESSAGE,
+  navigationOnly,
+  navigationOnlyRefusals,
+  type InteractionPolicy,
+} from './interaction-policy.js';
 import {
   admitPlannedKeyboardHide,
   androidKeyboardHideAdapter,
@@ -863,7 +873,13 @@ export async function openSession(
   if (screenContent !== 'show')
     privacy.withholdScreens({ cause: 'run-policy', pictures: screenContent === 'hide-all' });
   // The wire admits a phone only for an installed iOS app; nothing below runs simctl for it.
-  const physical = installed && platform === 'ios' ? target.iosPhysical : undefined;
+  const interaction = interactionPolicy(request);
+  const phone = installed && platform === 'ios' ? target.iosPhysical : undefined;
+  // The runner holds its own copy of the list and refuses any other tap; without one it only reads.
+  const physical =
+    phone && interaction.mode === 'navigation-only' && physicalNavigation(interaction)
+      ? { ...phone, navigationTargets: [...interaction.targets] }
+      : phone;
   // Run-relative ms on a monotonic clock, anchored once to the CLI's t0.
   const runOffset = Date.now() - request.t0;
   const perfStart = performance.now();
@@ -1268,8 +1284,19 @@ export async function openSession(
   if (!installed) admittedSnapshots.admit();
   cancellationSignal();
 
-  // A phone is read-only in this slice: whatever the walker asks to send, nothing leaves the host.
+  // A phone is read-only: whatever the walker asks to send, nothing leaves the host.
   const send: typeof act = physical ? () => Promise.resolve(physicalReadOnlyAct()) : act;
+  // Taps and scrolls alone reach a phone, and only when the walk carries listed testIDs.
+  const navigate: typeof act = !physical
+    ? act
+    : physicalNavigation(interaction)
+      ? async (...args) => {
+          const result = await act(...args);
+          if (isOwnerPromptReply(new Error(result.error)))
+            throw ownerPromptStop(new Error(result.error));
+          return result;
+        }
+      : send;
   const press = createDevicePressHandler(getClient);
   const fill = createDeviceFillHandler(getClient);
   const scroll = createDeviceScrollHandler();
@@ -1344,6 +1371,7 @@ export async function openSession(
     mediaWithheld: diagnostic,
     pressRetry: diagnostic,
     walkDeadlineMs,
+    interaction,
     videoPolicy: request.videoPolicy ?? 'undeclared',
     privacy,
     // An empty key refuses every question before any request; undefined would read the environment.
@@ -1425,10 +1453,14 @@ export async function openSession(
         }
       : {}),
     press: (ref, qaContext, options) =>
-      send(() => press({ ref, qaContext, ...options, qaTiming: { now, observe: timing } }), false, {
-        now,
-        observe: timing,
-      }),
+      navigate(
+        () => press({ ref, qaContext, ...options, qaTiming: { now, observe: timing } }),
+        false,
+        {
+          now,
+          observe: timing,
+        },
+      ),
     fill: (ref, text, qaContext, privateValue, onPrivateInput, alwaysRetype, options) =>
       send(
         () =>
@@ -1450,7 +1482,7 @@ export async function openSession(
         },
       ),
     scroll: (direction, qaContext, clearance, within, endAtRest) =>
-      send(
+      navigate(
         () => scroll({ ...scrollArgs(direction, clearance, within, endAtRest), qaContext }),
         false,
       ),
@@ -1636,6 +1668,9 @@ export async function openSession(
   };
 }
 
+const interactionPolicy = (request: Pick<WireRequest, 'interaction'>): InteractionPolicy =>
+  request.interaction ? navigationOnly(request.interaction.targets) : FULL_INTERACTION;
+
 let privateRun = false;
 
 async function main(): Promise<void> {
@@ -1795,7 +1830,11 @@ export async function mainRequest(
             ...(playProtect ? { playProtect } : {}),
             ...(faults ? { requestFaults: faults } : {}),
           }
-        : { ...payload, ...(playProtect ? { playProtect } : {}) },
+        : {
+            ...payload,
+            ...(playProtect ? { playProtect } : {}),
+            ...(request.interaction ? { interaction: request.interaction.policy } : {}),
+          },
     ));
     history?.mark('result', { code });
     if (close) await close();
@@ -1855,12 +1894,20 @@ export async function mainRequest(
     () => process.ppid,
     () => halt('the qaren CLI exited'),
   );
+  // The CLI's preflight judged the same plan; the walk does not rely on it.
+  if (request.interaction) {
+    if (request.platform === 'android') return refuse('CORE_REFUSED', NAVIGATION_ONLY_ANDROID);
+    if (navigationOnlyRefusals(blocks, interactionPolicy(request)).length > 0)
+      return refuse(PLAN_NOT_NAVIGATION_ONLY, PLAN_NOT_NAVIGATION_ONLY_MESSAGE);
+  }
   if (planHasKeyboardEnter(blocks)) {
     const { code, message } = keyboardEnterRefusal(request.platform);
     return refuse(code, message);
   }
   // Refused before the session opens, so the phone's runner is never started for a plan that acts.
-  const physicalRefusal = request.target?.iosPhysical ? physicalPlanRefusal(blocks) : undefined;
+  const physicalRefusal = request.target?.iosPhysical
+    ? physicalPlanRefusal(blocks, interactionPolicy(request))
+    : undefined;
   if (physicalRefusal) return refuse(physicalRefusal.code, physicalRefusal.message);
   const faultRefusal = requestFaultRefusal(blocks, request.platform, request.appSource);
   if (faultRefusal) return refuse(faultRefusal.code, faultRefusal.message);

@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { ACTION_ID_MAX_LEN } from '../domain/path-safety.js';
 import { type Judge, type Questions, confidentChoice, isRecord } from './questions.js';
 import { MASK, maskValues, matchPrivate, modelMask, projectPlanLine } from './privacy.js';
+import { NAVIGATION_ONLY_REPAIRS } from './interaction-policy.js';
 import {
   PERSON_WAIT_BUDGET_MS,
   PERSON_WAIT_MAX_MS,
@@ -205,6 +206,7 @@ const PLAN_REPAIRS: Record<string, string> = {
     'quote the target (its testID or exact label) or make the ✓ line a quoted literal; or run without --installed-app',
   [INSTALLED_HIDE]:
     'tap a control in the app that closes the keyboard instead; or run without --installed-app',
+  ...NAVIGATION_ONLY_REPAIRS,
 };
 
 const knownProblem = (reason: string): string | undefined =>

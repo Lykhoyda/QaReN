@@ -1354,3 +1354,274 @@ fn withheld_pictures_name_the_setting_in_the_receipt() {
         receipt.outcomes["media_withheld"]
     );
 }
+
+// Navigation-only mode: an installed production or TestFlight build may be navigated and never changed, so the
+// CLI hands the rule to the core, proves the core took it and says which rule ran.
+const TARGETS: [&str; 2] = ["tab-tasks", "tab-home"];
+
+fn declare_navigation(app: &Path, interaction: &str) {
+    let config = app.join(".qaren/config.yaml");
+    let mut yaml = std::fs::read_to_string(&config).unwrap();
+    yaml.push_str(&format!(
+        "installedApp:\n{interaction}  navigationTargets:\n    - tab-tasks\n    - tab-home\n"
+    ));
+    std::fs::write(&config, yaml).unwrap();
+}
+
+fn script_inventory_with(mock: &mut MockRunner, required: &[&str]) {
+    mock.environment
+        .insert("TYPESAFE_API_KEY".into(), TEST_KEY.into());
+    mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
+    mock.expect_run(
+        "walk.js --preflight-stdin",
+        CmdOutput::success(
+            &serde_json::json!({"ok":true,"inputProtocol":1,"requiredInputs":required}).to_string(),
+        ),
+    );
+}
+
+fn script_navigation_preflight(mock: &mut MockRunner, repo: &Path, confirmed: bool) {
+    script_inventory_with(mock, &[]);
+    let plan = std::fs::read(repo.join("test-app/plan.md")).unwrap();
+    let mut output = private_preflight(serde_json::json!({"ok":true,"prepared":{
+        "hash":qaren::candidate::sha256_hex(&plan),"blocks":[]
+    },"jev":probe_json()}));
+    output["requiredApp"] = serde_json::Value::Null;
+    output["screenContent"] = "hide-text".into();
+    if confirmed {
+        output["navigationOnly"] = true.into();
+    }
+    mock.expect_run("walk.js --preflight-stdin", CmdOutput::success(&output.to_string()));
+}
+
+// One scripted navigation-only walk. `stdout` is the core's whole stream.
+fn navigation_run(
+    stdout: &str,
+    exit: i32,
+    declared: &str,
+    edit: impl Fn(&mut RunRequest),
+) -> (qaren::receipt::Receipt, MockRunner, common::TempRepo) {
+    let (repo, app) = app_repo();
+    declare_navigation(&app, declared);
+    let bundle = installed_bundle(&repo, Some("release javascript"));
+    let mut mock = MockRunner::new();
+    script_navigation_preflight(&mut mock, &repo, true);
+    script_installed_device(&mut mock, &repo);
+    script_installed_launch(&mut mock, &bundle);
+    script_installed_walk(&mut mock, stdout, exit, container(&bundle));
+    let mut req = installed_request(&repo, &app);
+    edit(&mut req);
+    let receipt = run(&mut mock, &req);
+    (receipt, mock, repo)
+}
+
+fn confirmed(stdout: &str) -> String {
+    stdout.replace(r#""verdict":"#, r#""interaction":"navigation-only","verdict":"#)
+}
+
+fn no_device_command(mock: &MockRunner) -> bool {
+    !mock
+        .calls
+        .iter()
+        .any(|c| c.program == "xcrun" || c.program.ends_with("adb") || c.rendered().contains("simctl"))
+}
+
+#[test]
+fn a_plan_outside_navigation_only_mode_refuses_before_any_device_command() {
+    let (repo, app) = app_repo();
+    declare_navigation(&app, "  interaction: navigation-only\n");
+    let req = installed_request(&repo, &app);
+    let plan = req.plan_file.display().to_string();
+    let mut mock = MockRunner::new();
+    script_inventory_with(&mut mock, &[]);
+    mock.expect_run(
+        "walk.js --preflight-stdin",
+        CmdOutput {
+            exit_code: Some(4),
+            stdout: serde_json::json!({
+                "ok": false, "code": "PLAN_NOT_NAVIGATION_ONLY", "message": "fixed",
+                "refused": [{"line": 4, "reason": "navigation-only mode types nothing", "nextAction": "remove the line"}],
+                "jev": probe_json()
+            })
+            .to_string(),
+            ..Default::default()
+        },
+    );
+
+    let receipt = run(&mut mock, &req);
+
+    assert_eq!(receipt.result, ReceiptResult::Refused, "{:?}", receipt.failure);
+    assert_eq!(receipt.run_id, "none");
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(failure.code, FailureCode::PlanNotNavigationOnly);
+    assert_eq!(failure.phase, "preflight");
+    assert_eq!(
+        failure.detail.as_str(),
+        format!("{plan}: line 4: navigation-only mode types nothing")
+    );
+    assert_eq!(
+        failure.next_action.as_str(),
+        format!("edit {plan} at line 4: remove the line; then re-run")
+    );
+    assert_eq!(receipt.outcomes["interaction_policy"], "navigation-only");
+    assert_eq!(receipt.outcomes["interaction_policy_source"], ".qaren/config.yaml");
+    let sent: serde_json::Value = serde_json::from_slice(&mock.private_inputs[1]).unwrap();
+    assert_eq!(sent["quotedOnly"], true);
+    assert_eq!(sent["navigationOnly"], serde_json::json!({ "targets": TARGETS }));
+    assert!(no_device_command(&mock), "{:?}", labels(&mock));
+    assert_eq!(mock.remaining(), 0);
+}
+
+#[test]
+fn a_plan_input_refuses_navigation_only_mode_without_being_asked_for() {
+    let (repo, app) = app_repo();
+    let mut req = installed_request(&repo, &app);
+    req.navigation_only = true;
+    let mut mock = MockRunner::new();
+    script_inventory_with(&mut mock, &["PASSWORD"]);
+
+    let receipt = run(&mut mock, &req);
+
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(failure.code, FailureCode::PlanNotNavigationOnly);
+    assert_eq!(
+        failure.detail.as_str(),
+        "the plan declares inputs; navigation-only mode types nothing"
+    );
+    assert!(no_device_command(&mock), "{:?}", labels(&mock));
+    assert_eq!(mock.remaining(), 0);
+}
+
+#[test]
+fn a_runtime_that_does_not_confirm_navigation_only_mode_never_reaches_the_device() {
+    let (repo, app) = app_repo();
+    let mut req = installed_request(&repo, &app);
+    req.navigation_only = true;
+    let mut mock = MockRunner::new();
+    script_navigation_preflight(&mut mock, &repo, false);
+
+    let receipt = run(&mut mock, &req);
+
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(failure.code, FailureCode::CoreRefused);
+    assert_eq!(
+        failure.detail.as_str(),
+        "this QaReN runtime did not confirm navigation-only mode"
+    );
+    assert!(no_device_command(&mock), "{:?}", labels(&mock));
+    assert_eq!(mock.remaining(), 0);
+}
+
+#[test]
+fn the_receipt_the_report_and_the_core_state_the_interaction_policy_of_the_run() {
+    let moved = |req: &mut RunRequest| {
+        let outside = req.runs_root.parent().unwrap().join("staging.yaml");
+        std::fs::copy(&req.config_path, &outside).unwrap();
+        req.config_path = outside;
+    };
+    let cases: [(&str, &str, &dyn Fn(&mut RunRequest)); 3] = [
+        ("--navigation-only", "  interaction: full\n", &|req| req.navigation_only = true),
+        (".qaren/config.yaml", "  interaction: navigation-only\n", &|_| {}),
+        ("external config (staging.yaml)", "  interaction: navigation-only\n", &moved),
+    ];
+    for (source, declared, edit) in cases {
+        let (receipt, mock, _repo) = navigation_run(&confirmed(&pass_stdout()), 0, declared, edit);
+        assert_eq!(receipt.result, ReceiptResult::Pass, "{source}: {:?}", receipt.failure);
+        assert_eq!(receipt.outcomes["interaction_policy"], "navigation-only", "{source}");
+        assert_eq!(receipt.outcomes["interaction_policy_source"], source);
+        assert_eq!(
+            core_request_payload(&mock)["interaction"],
+            serde_json::json!({ "policy": "navigation-only", "targets": TARGETS }),
+            "{source}"
+        );
+        let report = std::fs::read_to_string(&receipt.artifacts["report"]).unwrap();
+        assert!(report.contains("Interaction policy: navigation-only (source: "), "{report}");
+        assert_eq!(mock.remaining(), 0, "{source}");
+    }
+
+    // Full stays available on staging, stated or not, and the core is not told of a limit.
+    for (declared, source) in [(None, "default"), (Some("  interaction: full\n"), ".qaren/config.yaml")] {
+        let (repo, app) = app_repo();
+        if let Some(declared) = declared {
+            declare_navigation(&app, declared);
+        }
+        let bundle = installed_bundle(&repo, Some("release javascript"));
+        let mut mock = MockRunner::new();
+        script_installed_preflight(&mut mock, &repo);
+        script_installed_launch(&mut mock, &bundle);
+        script_installed_walk(&mut mock, &pass_stdout(), 0, container(&bundle));
+
+        let receipt = run(&mut mock, &installed_request(&repo, &app));
+
+        assert_eq!(receipt.result, ReceiptResult::Pass, "{source}: {:?}", receipt.failure);
+        assert_eq!(receipt.outcomes["interaction_policy"], "full", "{source}");
+        assert_eq!(receipt.outcomes["interaction_policy_source"], source);
+        assert!(core_request_payload(&mock).get("interaction").is_none(), "{source}");
+        let sent: serde_json::Value = serde_json::from_slice(&mock.private_inputs[1]).unwrap();
+        assert!(sent.get("navigationOnly").is_none(), "{source}");
+    }
+}
+
+#[test]
+fn a_walk_whose_core_does_not_confirm_navigation_only_mode_is_refused() {
+    for stdout in [
+        pass_stdout(),
+        pass_stdout().replace(r#""verdict":"#, r#""interaction":"full","verdict":"#),
+    ] {
+        let (receipt, mock, _repo) = navigation_run(&stdout, 0, "", |req| req.navigation_only = true);
+        assert_eq!(receipt.result, ReceiptResult::Refused);
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(failure.code, FailureCode::CoreRefused);
+        assert!(
+            failure
+                .detail
+                .contains("the core did not confirm navigation-only mode for this walk"),
+            "{}",
+            failure.detail
+        );
+        assert_eq!(mock.remaining(), 0);
+    }
+}
+
+const NAVIGATION_STEP: &str = "This run used navigation-only mode: QaReN typed nothing and dismissed nothing. If a prompt or another screen is in front, answer or close it on the device by hand, then re-run.";
+
+#[test]
+fn navigation_only_failures_name_the_mode_and_never_the_full_mode_advice() {
+    let fail = r#"{"verdict":"FAIL","path":"walk","blocks":[{"key":"plan","outcome":"fail","source":"discovered"}],"steps":[],"jev":{"calls":0,"medianMs":0},"llmTurns":0,"escapes":0,"recoveries":0,"failure":{"step":2,"seen":"no Tasks","kind":"step"}}"#;
+    let stream = |result: &str| {
+        format!("{}\n{}\n", envelope(2, "admitted", "{}"), envelope(3, "result", result))
+    };
+    let (receipt, _, _repo) = navigation_run(&confirmed(&stream(fail)), 1, "", |req| {
+        req.navigation_only = true;
+        req.hold = Some(false);
+    });
+    assert_eq!(receipt.result, ReceiptResult::Fail, "{:?}", receipt.failure);
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(failure.code, FailureCode::PlanStepFailed);
+    assert!(failure.next_action.ends_with(NAVIGATION_STEP), "{}", failure.next_action);
+    assert!(!failure.next_action.contains(MODE_STEP), "{}", failure.next_action);
+
+    for (code, mapped, next) in [
+        (
+            "NAVIGATION_ONLY_DIALOG",
+            FailureCode::NavigationOnlyDialog,
+            "answer the dialog on the device by hand, then re-run",
+        ),
+        (
+            "INTERACTION_POLICY_VIOLATION",
+            FailureCode::InteractionPolicyViolation,
+            "report the code and run ID; this is a QaReN defect",
+        ),
+    ] {
+        let refusal = serde_json::json!({ "verdict": "REFUSED", "code": code, "message": "nothing was sent" });
+        let (receipt, _, _repo) = navigation_run(&stream(&refusal.to_string()), 4, "", |req| {
+            req.navigation_only = true
+        });
+        assert_eq!(receipt.result, ReceiptResult::Refused, "{code}");
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(failure.code, mapped, "{code}");
+        assert_eq!(failure.next_action.as_str(), next, "{code}");
+        assert!(failure.detail.matches(code).count() <= 1, "{}", failure.detail);
+    }
+}

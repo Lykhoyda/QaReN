@@ -502,7 +502,7 @@ fn manifest_deadline_defaults_to_420_seconds_and_validates_overrides() {
 const AGAIN: &str = "; then run the same command again";
 
 // The one next step for every stated parse fault: no edit of its own, and where each key is read.
-const KEY_FAULT_NEXT: &str = "in the config file, correct what the detail identifies; this qaren reads, at the top level: appId, video, packageManager, registryAuthEnv, metroPort, ios, android, installedApp, nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, depsCache, build, deadlines; under `ios:`: deviceType, runtime, build, device; under `ios:` then `build:`: workspace, scheme; under `ios:` then `device:`: team; under `android:`: avd, playProtectAutoDecline; under `installedApp:`: screenContent; under `loginMarker:`: id, text; under `build:`: jobs, priority, arch; under `deadlines:`: install_deps_seconds, build_seconds, device_boot_seconds, manifest_warmup_seconds, attach_seconds; then run the same command again";
+const KEY_FAULT_NEXT: &str = "in the config file, correct what the detail identifies; this qaren reads, at the top level: appId, video, packageManager, registryAuthEnv, metroPort, ios, android, installedApp, nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, depsCache, build, deadlines; under `ios:`: deviceType, runtime, build, device; under `ios:` then `build:`: workspace, scheme; under `ios:` then `device:`: team; under `android:`: avd, playProtectAutoDecline; under `installedApp:`: screenContent, interaction, navigationTargets; under `loginMarker:`: id, text; under `build:`: jobs, priority, arch; under `deadlines:`: install_deps_seconds, build_seconds, device_boot_seconds, manifest_warmup_seconds, attach_seconds; then run the same command again";
 
 #[test]
 fn the_documented_attach_limit_shape_loads_as_every_2_x_release_read_it() {
@@ -789,4 +789,58 @@ fn android_play_protect_auto_decline_accepts_only_boolean_values() {
     let failure = load("appId: a\nplayProtectAutoDecline: false\n").unwrap_err();
     assert_eq!(failure.code, FailureCode::ScenarioInvalid);
     assert!(failure.detail.contains("playProtectAutoDecline"));
+}
+
+// Intent: the owner of an app decides what a run may tap, so a mistyped rule must refuse rather than fall back.
+#[test]
+fn installed_app_interaction_and_navigation_targets_load_or_refuse() {
+    use qaren::interaction::InteractionPolicy;
+    let yaml = |block: &str| format!("appId: com.test.app\ninstalledApp:\n{block}");
+    let config = load(&yaml(
+        "  interaction: navigation-only\n  navigationTargets:\n    - tab-home\n    - tab-profile\n",
+    ))
+    .unwrap();
+    assert_eq!(
+        config.declared_interaction(),
+        Some(InteractionPolicy::NavigationOnly)
+    );
+    assert_eq!(config.navigation_targets(), ["tab-home", "tab-profile"]);
+    let full = load(&yaml("  interaction: full\n")).unwrap();
+    assert_eq!(full.declared_interaction(), Some(InteractionPolicy::Full));
+    let absent = load("appId: com.test.app\n").unwrap();
+    assert_eq!(absent.declared_interaction(), None);
+    assert!(absent.navigation_targets().is_empty());
+
+    let many: String = (0..201).map(|n| format!("    - tab-{n}\n")).collect();
+    let long = "x".repeat(257);
+    for (block, words) in [
+        ("  interaction: readonly\n".to_string(), ["navigation-only", "full"]),
+        (
+            "  navigationTargets: [tab-home, tab-home]\n".to_string(),
+            ["once", "navigationTargets"],
+        ),
+        (
+            "  navigationTargets: [\" \"]\n".to_string(),
+            ["testID", "navigationTargets"],
+        ),
+        (
+            format!("  navigationTargets:\n{many}"),
+            ["200", "navigationTargets"],
+        ),
+        (
+            format!("  navigationTargets: [{long}]\n"),
+            ["256", "navigationTargets"],
+        ),
+        (
+            "  navigationTarget: [tab-home]\n".to_string(),
+            ["navigationTarget", "installedApp"],
+        ),
+    ] {
+        let (_, failure) = refused(&yaml(&block));
+        assert_eq!(failure.code, FailureCode::ScenarioInvalid, "{block}");
+        let text = format!("{} {}", failure.detail, failure.next_action);
+        for word in words {
+            assert!(text.contains(word), "{word}: {text}");
+        }
+    }
 }

@@ -1132,3 +1132,24 @@ fn no_build_pairings_are_usage_errors_before_any_run() {
         assert!(!home.join("home").join("runs").exists(), "{args:?}");
     }
 }
+
+// Intent: the mode limits a walk of an installed app; on any other run the flag would promise a limit that is not there.
+#[test]
+fn navigation_only_needs_installed_app() {
+    for args in [
+        vec!["check", "--plan-file", "p.md", "--navigation-only"],
+        vec!["pr", "1", "--plan-file", "p.md", "--navigation-only"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_qaren"))
+            .args(&args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("--navigation-only is only valid for check --installed-app"),
+            "{stderr}"
+        );
+    }
+}

@@ -1,5 +1,17 @@
 import { ledger as sendLedger } from './fixture/send-ledger.js';
 import { DISPATCH_ACTIONS, DISPATCH_RESULT_CODES } from './diagnostics.js';
+import { IOS_OWNER_PROMPT_REFUSAL } from './physical-read-only.js';
+import {
+  FULL_INTERACTION,
+  INTERACTION_POLICY_VIOLATION,
+  NAVIGATION_ONLY_DIALOG,
+  NO_BACK_CONTROL,
+  TARGET_NOT_TEST_ID,
+  admitDispatch,
+  iosBackControl,
+  listedTestID,
+  type InteractionPolicy,
+} from './interaction-policy.js';
 import {
   appAlertAnswer,
   appAlertPressOutcome,
@@ -459,6 +471,8 @@ export interface WalkerDeps {
   mediaUnavailable?: MediaLatch;
   // A physical iPhone: QaReN only reads its screen, so recovery never taps, types or replays a login.
   readOnly?: true;
+  // Absent means full: every step and recovery the walker knows may act.
+  interaction?: InteractionPolicy;
   mediaWithheld?(event: MediaWithheldDiagnostic): void;
   pressRetry?(event: PressRetryDiagnostic): void;
   walkDeadlineMs?: number;
@@ -1117,6 +1131,16 @@ const UNRECOVERABLE = new Set([
   'SCREEN_EVIDENCE_INCOMPLETE',
   'APP_PROCESS_CHANGED',
   'APP_PROCESS_UNKNOWN',
+  INTERACTION_POLICY_VIOLATION,
+  NAVIGATION_ONLY_DIALOG.refuse,
+  IOS_OWNER_PROMPT_REFUSAL.code,
+]);
+
+// Refusals of the input policy: the run ends refused, not as a failed step of the app.
+const SENT_NOTHING_REFUSALS: ReadonlySet<string> = new Set([
+  INTERACTION_POLICY_VIOLATION,
+  NAVIGATION_ONLY_DIALOG.refuse,
+  IOS_OWNER_PROMPT_REFUSAL.code,
 ]);
 
 // Fixed text only: a literal failure repeats the plan's own literal and no app text.
@@ -1279,6 +1303,8 @@ async function walkBlockScoped(
 ): Promise<WalkOutcome> {
   const history = sendLedger();
   const replay = opts.mode === 'replay';
+  const policy = deps.interaction ?? FULL_INTERACTION;
+  const navigating = policy.mode === 'navigation-only';
   // A loss of the app's process during a support walk belongs to the plan item that triggered it, not to the
   // support row: a saved login's rows restart at 1. Before the plan's first item there is no such line.
   const lossLine = (): number | undefined =>
@@ -2177,6 +2203,12 @@ async function walkBlockScoped(
     deadline = Infinity,
     owner: 'step' | 'recovery' = 'step',
   ): Promise<ActResult> => {
+    // Every device input passes here, so this is the mode's one enforcement point.
+    if (!admitDispatch(policy, item, kind, owner, deps.platform))
+      throw new ResolutionError({
+        refuse: INTERACTION_POLICY_VIOLATION,
+        reason: `navigation-only mode refused a ${kind} dispatch; nothing was sent`,
+      });
     const plannedPress = item.kind === 'press' && kind === 'press' && owner === 'step';
     if (plannedPress && pressMayHaveActed)
       throw new QaDispatchError('ACTION_OUTCOME_UNCERTAIN', 'dispatch-unconfirmed');
@@ -4965,6 +4997,12 @@ async function walkBlockScoped(
         : undefined;
     // A system alert the plan's next step answers is the author's, not recovery's.
     const next = block.items[block.items.indexOf(item) + 1];
+    if (navigating && fresh.screen.front === 'dialog')
+      throw new ResolutionError(
+        deps.readOnly
+          ? { refuse: IOS_OWNER_PROMPT_REFUSAL.code, reason: IOS_OWNER_PROMPT_REFUSAL.message }
+          : NAVIGATION_ONLY_DIALOG,
+      );
     if (fresh.screen.front === 'dialog' && next?.kind === 'dialog') return undefined;
     const declinedPrompts = (sequence.declinedPrompts ??= new Set());
     // A dialog step answers with its own action, so only other steps decline by default.
@@ -5111,7 +5149,8 @@ async function walkBlockScoped(
     const result = await recover(
       fresh.screen,
       {
-        readOnly: deps.readOnly === true,
+        // Navigation-only mode recovers like a phone: it reads, and sends no answer, decline or sign-in.
+        readOnly: deps.readOnly === true || navigating,
         hideDevMenu: deps.hideDevMenu,
         interruptionDiagnostic: (record) => interruptionRejected(record, fresh.id),
         dialog: async () => {
@@ -6519,6 +6558,8 @@ async function walkBlockScoped(
             }
             if (
               waitAttempt === 'none' &&
+              // A Wait only reads in navigation-only mode; the plan scrolls with a Scroll step.
+              admitDispatch(policy, item, 'scroll', 'step', deps.platform) &&
               view?.container &&
               (view.where === 'below' || view.where === 'above') &&
               // The swipe band must lie in the field's own scroll container.
@@ -8321,60 +8362,99 @@ async function walkBlockScoped(
               }
               if (item.kind === 'press' && consumedBy(item))
                 ({ element, ref } = await storedDispatchTarget(item, before, element));
-              act = await mutate(item, before, item.kind, async (context) => {
-                if (item.kind === 'dialog' && alertAction)
-                  return deps.press(alertAction.ref, context, { requireLiveHit: true });
-                if (item.kind === 'press') {
-                  pressBase = before.screen;
-                  pressSelector =
-                    exactSelector(item.target) ?? (element ? elementSelector(element) : undefined);
-                  pressDispatch = pressRecord(before.screen, element);
-                  const gesture = item.double ? { doubleTap: true as const } : {};
-                  if (androidClearance) {
-                    if (androidClearance !== before)
-                      throw new QaDispatchError('ACTION_CONTEXT_CHANGED');
-                    return deps.press(ref!, context, {
-                      deferKeyboardDismissal: true,
-                      requireExactAndroid: true,
-                      ...gesture,
-                    });
+              if (item.kind === 'press' && !listedTestID(policy, item, element)) {
+                outcome = withSuggestion(
+                  failed(
+                    item,
+                    attempt,
+                    TARGET_NOT_TEST_ID.reason,
+                    before.screen,
+                    await shoot(item),
+                  ),
+                  TARGET_NOT_TEST_ID.suggestion,
+                );
+                break;
+              }
+              const backControl =
+                navigating && item.kind === 'back' && deps.platform === 'ios'
+                  ? iosBackControl(before.screen)
+                  : undefined;
+              if (navigating && item.kind === 'back' && deps.platform === 'ios' && !backControl) {
+                outcome = withSuggestion(
+                  failed(item, attempt, NO_BACK_CONTROL.reason, before.screen, await shoot(item)),
+                  NO_BACK_CONTROL.suggestion,
+                );
+                break;
+              }
+              act = await mutate(
+                item,
+                before,
+                backControl ? 'press' : item.kind,
+                async (context) => {
+                  if (backControl)
+                    return deps.press(backControl.ref, context, { requireLiveHit: true });
+                  if (item.kind === 'dialog' && alertAction)
+                    return deps.press(alertAction.ref, context, { requireLiveHit: true });
+                  if (item.kind === 'press') {
+                    pressBase = before.screen;
+                    pressSelector =
+                      exactSelector(item.target) ??
+                      (element ? elementSelector(element) : undefined);
+                    pressDispatch = pressRecord(before.screen, element);
+                    const gesture = item.double ? { doubleTap: true as const } : {};
+                    if (androidClearance) {
+                      if (androidClearance !== before)
+                        throw new QaDispatchError('ACTION_CONTEXT_CHANGED');
+                      return deps.press(ref!, context, {
+                        deferKeyboardDismissal: true,
+                        requireExactAndroid: true,
+                        ...gesture,
+                      });
+                    }
+                    if (navigating)
+                      return deps.press(ref!, context, {
+                        requireLiveHit: true,
+                        ...(deps.platform === 'ios' && deps.dismissKeyboard
+                          ? { deferKeyboardDismissal: true as const }
+                          : {}),
+                      });
+                    return liveHit || alertAction
+                      ? deps.press(ref!, context, { requireLiveHit: true, ...gesture })
+                      : item.target.quoted !== undefined &&
+                          deps.platform === 'ios' &&
+                          deps.dismissKeyboard
+                        ? deps.press(ref!, context, { deferKeyboardDismissal: true, ...gesture })
+                        : item.double
+                          ? deps.press(ref!, context, gesture)
+                          : deps.press(ref!, context);
                   }
-                  return liveHit || alertAction
-                    ? deps.press(ref!, context, { requireLiveHit: true, ...gesture })
-                    : item.target.quoted !== undefined &&
-                        deps.platform === 'ios' &&
-                        deps.dismissKeyboard
-                      ? deps.press(ref!, context, { deferKeyboardDismissal: true, ...gesture })
-                      : item.double
-                        ? deps.press(ref!, context, gesture)
-                        : deps.press(ref!, context);
-                }
-                return item.kind === 'fill'
-                  ? deps.fill(
-                      ref!,
-                      fillText(item),
-                      context,
-                      secretFill(item),
-                      () => promoteFill(item, element?.testID),
-                      item.alwaysRetype,
-                      fillOptions(
-                        strictFillFocus,
-                        element && !element.testID && !element.label
-                          ? element.placeholder
-                          : undefined,
-                      ),
-                    )
-                  : item.kind === 'scroll'
-                    ? deps.scroll(
-                        item.direction,
+                  return item.kind === 'fill'
+                    ? deps.fill(
+                        ref!,
+                        fillText(item),
                         context,
-                        plainBand?.distance,
-                        plainBand?.container ? plainBand.band : undefined,
+                        secretFill(item),
+                        () => promoteFill(item, element?.testID),
+                        item.alwaysRetype,
+                        fillOptions(
+                          strictFillFocus,
+                          element && !element.testID && !element.label
+                            ? element.placeholder
+                            : undefined,
+                        ),
                       )
-                    : item.kind === 'back'
-                      ? deps.back(context)
-                      : deps.dialog(item.action, context);
-              });
+                    : item.kind === 'scroll'
+                      ? deps.scroll(
+                          item.direction,
+                          context,
+                          plainBand?.distance,
+                          plainBand?.container ? plainBand.band : undefined,
+                        )
+                      : item.kind === 'back'
+                        ? deps.back(context)
+                        : deps.dialog(item.action, context);
+                },
+              );
               if (item.kind === 'press') {
                 pressAct = act;
                 pressNeedsReadback =
@@ -9890,13 +9970,15 @@ async function walkBlockScoped(
           error instanceof ResolutionError &&
           (error.code === 'APP_PROCESS_UNKNOWN' ||
             error.code === 'SCROLL_NAVIGATED' ||
+            SENT_NOTHING_REFUSALS.has(error.code) ||
             error.code.startsWith('DEV_REDBOX_'))
             ? {
                 code: error.code,
                 // The receipt adds the code itself; an overlay refusal's message must not repeat it.
-                message: error.code.startsWith('DEV_REDBOX_')
-                  ? error.message.slice(error.code.length + 2)
-                  : error.message,
+                message:
+                  error.code.startsWith('DEV_REDBOX_') || SENT_NOTHING_REFUSALS.has(error.code)
+                    ? error.message.slice(error.code.length + 2)
+                    : error.message,
               }
             : undefined;
         // Android: a planned Back whose dispatch context was lost afterwards is judged from one
@@ -10312,10 +10394,12 @@ export async function runPlan(
   blocks: Block[],
   deps: WalkerDeps,
   preflightCalls: readonly JevCall[] = [],
-  store?: BlockStore,
+  savedBlocks?: BlockStore,
   title?: string,
   requiredApp?: RequiredApp,
 ): Promise<WalkResult> {
+  // A saved block presses its stored selector, which the plan's listed testID did not name.
+  const store = deps.interaction?.mode === 'navigation-only' ? undefined : savedBlocks;
   return measureTiming(deps.timing, deps.now, 'walk', async () => {
     const walking = withRowTiming(deps);
     const results: BlockResult[] = [];

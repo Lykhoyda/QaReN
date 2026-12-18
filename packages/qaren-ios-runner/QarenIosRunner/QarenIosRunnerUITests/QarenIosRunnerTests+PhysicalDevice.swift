@@ -9,9 +9,16 @@ extension QarenIosRunnerTests {
     mutation: "none"
   ))
 
+  // A prompt that arrives with a gesture leaves open whether the gesture reached the app first.
+  static let ownerPromptDuringGestureResponse = Response(ok: false, error: ErrorPayload(
+    code: "IOS_OWNER_PROMPT_PRESENT",
+    message: "IOS_OWNER_PROMPT_PRESENT: a system prompt opened on the device during the gesture, which may have been performed; the prompt was left for the owner.",
+    mutation: "possible"
+  ))
+
   static let physicalReadOnlyResponse = Response(ok: false, error: ErrorPayload(
     code: "IOS_PHYSICAL_READ_ONLY",
-    message: "IOS_PHYSICAL_READ_ONLY: QaReN only reads a physical iPhone's screen; the command was not performed.",
+    message: "IOS_PHYSICAL_READ_ONLY: on a physical iPhone QaReN only reads the screen, scrolls, and taps the testIDs this run listed; the command was not performed.",
     mutation: "none"
   ))
 
@@ -19,6 +26,12 @@ extension QarenIosRunnerTests {
     code: "RUNNER_OWNERSHIP_MISMATCH",
     message: "RUNNER_OWNERSHIP_MISMATCH: the app process is not the one this run attached to; no command was performed.",
     mutation: "none"
+  ))
+
+  static let ownershipLostDuringGestureResponse = Response(ok: false, error: ErrorPayload(
+    code: "RUNNER_OWNERSHIP_MISMATCH",
+    message: "RUNNER_OWNERSHIP_MISMATCH: the app process changed during the gesture, which may have been performed.",
+    mutation: "possible"
   ))
 
   static func attachOnlyOwnershipError(_ detail: String) -> NSError {
@@ -54,10 +67,20 @@ extension QarenIosRunnerTests {
     return processIdentifier
   }
 
-  func physicalCommandRefusal(_ command: Command) -> Response? {
+  // `attempted` is true after a failed attempt: the gesture was admitted then, and its refusal may no
+  // longer claim that nothing was sent.
+  func physicalCommandRefusal(_ command: Command, attempted: Bool = false) -> Response? {
     let appId = RunnerEnv.appId()
+    let gesture = !PhysicalDeviceGuard.isReadOnly(command.command)
+    let navigates = gesture && (attempted || PhysicalDeviceGuard.admitsNavigation(
+      command,
+      targets: RunnerEnv.navigationTargets(),
+      generation: currentSnapshotGeneration,
+      node: { self.retainedSnapshotTargets[$0] }
+    ))
     let decision = PhysicalDeviceGuard.commandDecision(
       command: command.command,
+      navigates: navigates,
       requestedBundleId: command.appBundleId,
       appId: appId,
       promptLatched: ownerPromptLatch.isLatched,
@@ -71,10 +94,10 @@ extension QarenIosRunnerTests {
       NSLog("RN_FAST_RUNNER_PHYSICAL_READ_ONLY command=%@", command.command.rawValue)
       return Self.physicalReadOnlyResponse
     case .ownerPromptPresent:
-      return Self.ownerPromptPresentResponse
+      return gesture && attempted ? Self.ownerPromptDuringGestureResponse : Self.ownerPromptPresentResponse
     case .ownershipMismatch:
       NSLog("RN_FAST_RUNNER_OWNERSHIP_MISMATCH command=%@", command.command.rawValue)
-      return Self.physicalOwnershipMismatchResponse
+      return gesture && attempted ? Self.ownershipLostDuringGestureResponse : Self.physicalOwnershipMismatchResponse
     }
   }
 }

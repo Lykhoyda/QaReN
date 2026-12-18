@@ -1,3 +1,9 @@
+import {
+  PLAN_NOT_NAVIGATION_ONLY,
+  PLAN_NOT_NAVIGATION_ONLY_MESSAGE,
+  navigationOnly,
+  navigationOnlyRefusals,
+} from './interaction-policy.js';
 import { type Judge, JevError, validateAnswer } from './questions.js';
 import { type JevRollup, summarizeJev } from './ledger.js';
 import {
@@ -18,7 +24,7 @@ export type PreflightResult =
   | { ok: true; prepared: PreparedPlan; jev: JevRollup; jevRequired: boolean }
   | {
       ok: false;
-      code: 'JEV_UNREACHABLE' | 'PLAN_UNPARSEABLE';
+      code: 'JEV_UNREACHABLE' | 'PLAN_UNPARSEABLE' | typeof PLAN_NOT_NAVIGATION_ONLY;
       message: string;
       refused?: PlanDiagnostic[];
       jev: JevRollup;
@@ -36,8 +42,14 @@ const unparseable = (refused: RefusedLine[], judge: Judge): PreflightResult => (
 export async function preflightPlan(
   markdown: string,
   judge: Judge,
-  options: { quotedOnly?: boolean; comparesRequiredApp?: boolean } = {},
+  options: {
+    quotedOnly?: boolean;
+    comparesRequiredApp?: boolean;
+    navigationOnly?: { targets: readonly string[] };
+  } = {},
 ): Promise<PreflightResult> {
+  if (options.navigationOnly && !options.quotedOnly)
+    throw new Error('navigation-only preflight needs quoted lines only');
   const appLineFaults = planAppLineFaults(markdown, {
     installedApp: options.quotedOnly === true,
     compares: options.comparesRequiredApp === true,
@@ -60,6 +72,17 @@ export async function preflightPlan(
   if (!planNeedsJev(markdown)) {
     const parsed = parsePlan(markdown);
     if (parsed.refused) return unparseable(parsed.refused, judge);
+    const outside = options.navigationOnly
+      ? navigationOnlyRefusals(parsed.blocks, navigationOnly(options.navigationOnly.targets))
+      : [];
+    if (outside.length > 0)
+      return {
+        ok: false,
+        code: PLAN_NOT_NAVIGATION_ONLY,
+        message: PLAN_NOT_NAVIGATION_ONLY_MESSAGE,
+        refused: planDiagnostics(outside),
+        jev: summarizeJev(judge.calls),
+      };
     return {
       ok: true,
       prepared: preparePlan(markdown, parsed.blocks),

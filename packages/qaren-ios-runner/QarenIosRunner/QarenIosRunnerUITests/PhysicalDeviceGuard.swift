@@ -1,7 +1,8 @@
 import Foundation
 
 // Pure decisions for a runner on someone's own iPhone: it serves only the attached app process,
-// listens only on the address the host proved, only reads, and stops while the owner has a prompt open.
+// listens only on the address the host proved, only reads unless the run listed navigation targets, and
+// stops while the owner has a prompt open.
 enum PhysicalDeviceGuard {
   // Canonical text of an IPv4 or IPv6 literal. Brackets and a scope suffix are dropped, so
   // "[FD00:0::1%utun3]" and "fd00::1" compare equal; a host name is not a literal and gives nil.
@@ -80,7 +81,7 @@ enum PhysicalDeviceGuard {
     }
   }
 
-  // Commands that only read the app or the runner. On a phone QaReN sends nothing else in this slice:
+  // Commands that only read the app or the runner. On a phone everything else needs admitsNavigation:
   // the host's mutating-command list (transport-recovery.ts) names every other CommandType, and
   // shutdown, which it lists for resend safety, retires the runner without touching the app.
   static func isReadOnly(_ command: CommandType) -> Bool {
@@ -93,6 +94,59 @@ enum PhysicalDeviceGuard {
     }
   }
 
+  // A shorter drag lands as a tap; the host sends none (MIN_DRAG_TRAVEL in scroll-gesture.ts).
+  static let minimumScrollTravel = 48.0
+  // iOS starts a long press at 500 ms; the host presses for 300 ms before it drags.
+  static let maximumScrollPressMs = 400.0
+
+  // The two gestures navigation-only mode sends: a scroll, and a tap on a control whose testID the run
+  // listed, or on the navigation bar's own back button. The control is judged by what this runner read
+  // in its current snapshot, never by the name the host sends, and an empty list admits nothing.
+  static func admitsNavigation(
+    _ command: Command,
+    targets: Set<String>,
+    generation: Int,
+    node: (Int) -> RetainedSnapshotTarget?
+  ) -> Bool {
+    guard !targets.isEmpty, command.text == nil, command.doubleTap != true else { return false }
+    switch command.command {
+    case .drag:
+      return isScroll(command)
+    case .tap:
+      guard command.requireLiveHit == true, command.x != nil, command.y != nil,
+            command.snapshotGeneration == generation,
+            let target = command.snapshotNodeIndex.flatMap(node),
+            target.generation == generation,
+            target.type != "Key", target.type != "Keyboard", !target.keyboardOwned,
+            let identifier = target.identifier
+      else { return false }
+      return targets.contains(identifier) || isBackControl(target, node: node)
+    default:
+      return false
+    }
+  }
+
+  private static func isScroll(_ command: Command) -> Bool {
+    guard let x = command.x, let y = command.y, let x2 = command.x2, let y2 = command.y2 else { return false }
+    let across = abs(x2 - x)
+    let along = abs(y2 - y)
+    return min(across, along) == 0
+      && max(across, along) >= minimumScrollTravel
+      && (command.durationMs ?? 0) <= maximumScrollPressMs
+  }
+
+  private static func isBackControl(_ target: RetainedSnapshotTarget, node: (Int) -> RetainedSnapshotTarget?) -> Bool {
+    guard target.identifier == "BackButton", target.type == "Button" else { return false }
+    var child = target.index
+    var parent = target.parentIndex
+    while let index = parent, index < child, let ancestor = node(index) {
+      if ancestor.type == "NavigationBar" { return true }
+      child = index
+      parent = ancestor.parentIndex
+    }
+    return false
+  }
+
   enum CommandDecision: Equatable {
     case proceed
     case readOnly
@@ -100,9 +154,10 @@ enum PhysicalDeviceGuard {
     case ownershipMismatch
   }
 
-  // observedPid is read only when the command would act on the app.
+  // observedPid is read only when the command would reach the app. `navigates` is admitsNavigation's answer.
   static func commandDecision(
     command: CommandType,
+    navigates: Bool = false,
     requestedBundleId: String?,
     appId: String?,
     promptLatched: Bool,
@@ -110,11 +165,16 @@ enum PhysicalDeviceGuard {
     observedPid: () -> Int?
   ) -> CommandDecision {
     if isAlwaysAdmitted(command) { return .proceed }
-    // Before the latch and the pid read: a gesture or text is refused whatever the app's state.
-    if !isReadOnly(command) { return .readOnly }
+    // Before the latch and the pid read: an unlisted gesture or text is refused whatever the app's state.
+    if !isReadOnly(command), !navigates { return .readOnly }
     if promptLatched { return .ownerPromptPresent }
     let requested = requestedBundleId?.trimmingCharacters(in: .whitespacesAndNewlines)
-    if let requested, !requested.isEmpty, requested != appId { return .ownershipMismatch }
+    if let requested, !requested.isEmpty {
+      if requested != appId { return .ownershipMismatch }
+    } else if navigates {
+      // Without a bundle the gesture would land on the runner's own app.
+      return .ownershipMismatch
+    }
     return ownsTarget(expectedPid: expectedPid, observedPid: observedPid())
       ? .proceed
       : .ownershipMismatch

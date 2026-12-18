@@ -1,10 +1,12 @@
 import type { Block, Item } from './plan.js';
 import type { ActResult } from './walker.js';
+import type { InteractionPolicy } from './interaction-policy.js';
 
 /**
  * On a physical iPhone QaReN only reads the screen: it sends no gesture or text, answers no system
- * prompt and taps no in-app decline. This module names that policy once for the plan, the walk's
- * device adapters and recovery. Pure.
+ * prompt and taps no in-app decline. The one opening is navigation-only mode with at least one listed
+ * testID, which adds taps on those testIDs, scrolls and Go back; text and prompts stay closed. This
+ * module names that policy once for the plan, the walk's device adapters and recovery. Pure.
  */
 
 // Lines that only read the screen; an echo declares where an input is expected and sends nothing.
@@ -13,10 +15,16 @@ const READ_KINDS: ReadonlySet<Item['kind']> = new Set(['check', 'wait', 'echo'])
 export const PHYSICAL_PLAN_NEXT_STEP =
   'on a physical iPhone keep only quoted checks, waits and person steps in the plan';
 
+export const physicalNavigation = (policy: InteractionPolicy | undefined): boolean =>
+  policy?.mode === 'navigation-only' && policy.targets.size > 0;
+
 // The line number alone names the line: its text can hold a value the run must not print.
 export function physicalPlanRefusal(
   blocks: readonly Block[],
+  policy?: InteractionPolicy,
 ): { code: 'INSTALLED_APP_UNSUPPORTED'; message: string } | undefined {
+  // The plan was already held to the mode's own closed set.
+  if (physicalNavigation(policy)) return undefined;
   const acting = blocks.flatMap((block) => block.items).find((item) => !READ_KINDS.has(item.kind));
   return acting
     ? {

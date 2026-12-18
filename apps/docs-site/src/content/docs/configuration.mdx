@@ -34,6 +34,7 @@ loginMarker:
 | `savePlans`       | boolean          | `true`  | Whether `check` saves fully passing plans into `.qaren/plans/` and flags or clears saved plans; see [saved plans](../plans/#saved-plans). |
 | `proofInDescription` | boolean       | `false` | Opt in to the [description publication contract](../pull-requests/#the-description). |
 | `depsCache` | boolean | `true` | Dependency reuse for `pr`; see the [cache contract and cold-run switch](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#test-a-pull-request). |
+| `installedApp`    | object           | —       | What `check --installed-app` may send to the app; see [installedApp](#installedapp).           |
 | `ios`             | object           | —       | iOS settings, below.                                                                          |
 | `android`         | object           | —       | Android settings, below.                                                                      |
 | `installedApp`    | object           | —       | Settings for `check --installed-app`; see [installedApp](#installedapp).                       |
@@ -92,14 +93,29 @@ For `check` and `pr` device selection, follow the
 
 ## `installedApp`
 
+Only `check --installed-app` reads this block.
+
 | Key             | Type                             | Default     | Meaning                                                  |
 | --------------- | -------------------------------- | ----------- | -------------------------------------------------------- |
-| `screenContent` | `show`, `hide-text` or `hide-all` | `hide-text` | What a `check --installed-app` run keeps of the app's screen. |
+| `screenContent` | `show`, `hide-text` or `hide-all` | `hide-text` | What the run keeps of the app's screen. |
+| `interaction` | `navigation-only` or `full` | `full` | `navigation-only` limits QaReN to taps on the listed testIDs, scrolls and `Go back`. |
+| `navigationTargets` | list of strings | `[]` | The exact testIDs navigation-only mode may tap. The app's owner decides what belongs here. |
 
 `hide-text` keeps the app's screen text, labels and testIDs out of the run's output, and
 screenshots stay. `hide-all` withholds screenshots too. `show` reports both. See
 [screen text of an installed app](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#screen-text-of-an-installed-app)
 for the side effects.
+
+```yaml
+installedApp:
+  interaction: navigation-only
+  navigationTargets:
+    - tab-home
+    - tab-profile
+```
+
+See the [navigation-only contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#navigation-only-mode)
+for its limits and the staging example.
 
 ## build
 

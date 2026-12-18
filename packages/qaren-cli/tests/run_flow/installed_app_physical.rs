@@ -1286,7 +1286,7 @@ fn a_phone_plan_that_acts_is_refused_by_the_plan_preflight_before_any_phone_read
     assert_eq!(failure.detail, message);
     assert_eq!(
         failure.next_action,
-        "on a physical iPhone keep only quoted checks, waits and person steps in the plan, then re-run"
+        "on a physical iPhone keep only quoted checks, waits and person steps in the plan, or run it with --navigation-only once the app's owner lists its navigation testIDs in installedApp.navigationTargets, then re-run"
     );
     assert_eq!(mock.remaining(), 0);
     assert!(
@@ -1348,4 +1348,27 @@ fn a_core_that_does_not_repeat_the_screen_setting_is_refused_before_any_phone_re
         assert_eq!(mock.remaining(), 0);
         assert_eq!(mock.calls.len(), 3, "{repeated:?}: {:?}", labels(&mock));
     }
+}
+
+// Intent: a phone stays read-only unless its owner opted in, and then the plan check gets that owner's testIDs.
+#[test]
+fn a_phone_run_in_navigation_only_mode_hands_the_listed_test_ids_to_the_plan_check() {
+    let (repo, app) = app_repo();
+    let config = app.join(".qaren/config.yaml");
+    let mut yaml = std::fs::read_to_string(&config).unwrap();
+    yaml.push_str("installedApp:\n  interaction: navigation-only\n  navigationTargets: [tab-tasks]\n");
+    std::fs::write(&config, yaml).unwrap();
+    let req = physical_request(&repo, &app, HARDWARE);
+    let mut mock = MockRunner::new();
+    script_keyboard_preflight(
+        &mut mock,
+        &[],
+        keyboard_preflight_refusal("CORE_REFUSED", "stop after the request"),
+    );
+
+    run(&mut mock, &req);
+
+    let sent: serde_json::Value = serde_json::from_slice(&mock.private_inputs[1]).unwrap();
+    assert_eq!(sent["physicalIphone"], true);
+    assert_eq!(sent["navigationOnly"], serde_json::json!({ "targets": ["tab-tasks"] }));
 }
