@@ -1595,7 +1595,9 @@ something or change a customer's data. QaReN then sends three kinds of input:
 
 On a simulator, QaReN may also close an open keyboard that covers a listed
 control. Before each tap QaReN checks that iOS reports the listed control as
-hittable. It types nothing, answers no dialog and double-taps nothing.
+hittable. When that check fails or gives no answer within a second, QaReN sends
+no tap and the step fails with the reason. It types nothing, answers no dialog
+and double-taps nothing.
 Quoted `✓` checks and waits work as usual.
 
 The app's owner lists the controls in `.qaren/config.yaml`:
@@ -2659,7 +2661,8 @@ failure says which check stopped the action: `moved`, `missing` (not found as th
 only match), `covered`, `front blocked` (another window was in front or over the
 touched area),
 `not hittable`, or `unproven` when the check itself could not be completed.
-Resolution, frame comparison and hit testing share one 300 ms deadline.
+Resolution, frame comparison and hit testing share one 300 ms deadline, or one
+second for a strict Tap, which is refused when its check gives no answer.
 Missing retained identity, a generation mismatch, zero or ambiguous live
 matches, and failed or over-budget checks leave the check unavailable and
 permit ordinary dispatch as before; the [strict overlay path](#covered-target-recovery)
@@ -7487,7 +7490,7 @@ and does not refuse, delay or change the press. The runner's tap reply carries
 `liveCheckReason`, one of `expired` (the captured target belongs to an older
 snapshot), `no-identity` (the target has neither identifier nor label),
 `absent` (no live match), `ambiguous` (more than one live match), `exception`
-(the live search threw), `deadline` (the 300 ms deadline passed) or
+(the live search threw), `deadline` (the check's deadline passed) or
 `read-failed` (the frame or hittability read threw). The core records
 `unreported` when a reply says the check was unavailable without a listed word,
 for example from a runner without this field. The strict path keeps its

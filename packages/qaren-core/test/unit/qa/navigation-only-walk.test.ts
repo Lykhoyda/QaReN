@@ -180,13 +180,40 @@ test('every Tap asks the runner to prove its target hittable, and an unproven on
     ok: false,
     executed: false,
     mutation: 'none',
-    error: 'LIVE_HIT_UNPROVEN: not hittable; no tap was performed.',
+    error: 'LIVE_HIT_UNPROVEN: not-hittable; no tap was performed.',
   });
   const failed = await runPlan(blocks('1. Tap "tab-tasks"'), covered.deps);
   assert.equal(failed.verdict, 'FAIL');
   assert.ok(covered.presses.every(([, options]) => options?.requireLiveHit === true));
   assert.deepEqual(covered.actions, ['press @tasks']);
 });
+
+// A phone's live check once ran out of time and the report blamed a Tap with no effect.
+for (const [plan, name, start] of [
+  ['1. Tap "tab-tasks"', '"tab-tasks"', homeScreen()],
+  ['1. Go back', 'the back button', hiddenCard('p1-obs21-ordinary')],
+] as const)
+  test(`${plan} that the runner could not prove names the live check and sends nothing more`, async () => {
+    const f = walk([start]);
+    const press = f.deps.press;
+    f.deps.press = async (...args) => ({
+      ...(await press(...args)),
+      ok: false,
+      executed: false,
+      mutation: 'none',
+      error: 'LIVE_HIT_UNPROVEN: unavailable; no tap was performed.',
+    });
+    const result = await runPlan(blocks(plan), f.deps);
+    assert.equal(result.verdict, 'FAIL');
+    if (result.verdict === 'REFUSED') return;
+    assert.ok(
+      renderReason(result.failure!.seen, (text) => text).startsWith(
+        `the live hit read did not prove ${name} hittable (unavailable); no tap was performed;`,
+      ),
+      renderReason(result.failure!.seen, (text) => text),
+    );
+    assert.equal(f.presses.length, 1);
+  });
 
 test('a prompt the last Tap raises is left open and the plan still passes', async () => {
   const f = walk([]);

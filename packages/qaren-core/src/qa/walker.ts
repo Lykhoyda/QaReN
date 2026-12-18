@@ -8565,6 +8565,23 @@ async function walkBlockScoped(
                 );
                 break;
               }
+              if (
+                navigating &&
+                !act.ok &&
+                act.mutation === 'none' &&
+                act.error?.includes('LIVE_HIT_UNPROVEN')
+              ) {
+                const aimed = item.kind === 'press' ? `"${item.target.phrase}"` : 'the back button';
+                outcome = failed(
+                  item,
+                  attempt,
+                  `the live hit read did not prove ${aimed} hittable (${liveHitRefusal(act.error)}); no tap was performed`,
+                  before.screen,
+                  await shoot(item),
+                  ref,
+                );
+                break;
+              }
               if (!act.ok && act.ambiguous) {
                 outcome = failed(
                   item,

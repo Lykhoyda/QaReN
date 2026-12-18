@@ -549,8 +549,9 @@ extension QarenIosRunnerTests {
         case .proceed(let status):
           keyboardGuardStatus = status
         }
+        let checkSeconds = DispatchGuard.tapCheckSeconds(requireLiveHit: command.requireLiveHit == true)
         let liveCheck = measureLiveCheck {
-          liveTargetCheck(app: activeApp, command: command, deadline: ProcessInfo.processInfo.systemUptime + 0.3)
+          liveTargetCheck(app: activeApp, command: command, deadline: ProcessInfo.processInfo.systemUptime + checkSeconds)
         }
         if command.requireLiveHit == true,
            let reason = DispatchGuard.strictRefusal(liveCheck, unavailableReason: lastLiveCheckUnavailable) {
