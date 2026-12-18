@@ -20,7 +20,7 @@ import {
 } from '../domain/action-store.js';
 import { parseM7Header, serializeM7Header } from '../domain/reusable-action.js';
 import { atomicWriter } from '../domain/atomic-writer.js';
-import type { Block, Item } from './plan.js';
+import type { Block, Item, RequiredApp } from './plan.js';
 import type { DrawStyle } from '../domain/stroke-path.js';
 import {
   isPersonStep,
@@ -176,16 +176,18 @@ export function persistedItemHit(
   );
 }
 
-// The canonical saved plan holds only the # title, block titles and raw plan lines, each checked like a block file.
+// The canonical saved plan holds only the # title, the requires app line, block titles and raw plan lines, each checked like a block file.
 export function recipeMarkdown(
   title: string | undefined,
   blocks: readonly Block[],
   privateSet: PrivateSet,
+  requiredApp?: RequiredApp,
 ): { slug: string; markdown: string } | { unsavable: string } {
   const withheld = { unsavable: 'contains a protected plan-typed value' };
   const hit = (text: string): boolean => matchPrivate(text, privateSet, 'persisted').hit;
   if (
     (title !== undefined && hit(title)) ||
+    (requiredApp !== undefined && hit(requiredApp.raw)) ||
     blocks.some(
       (block) =>
         hit(block.title) ||
@@ -202,10 +204,12 @@ export function recipeMarkdown(
   }
   if (hit(slug)) return withheld;
   const lines = title !== undefined ? [`# ${title}`, '', '## QA'] : ['## QA'];
+  if (requiredApp) lines.push('', requiredApp.raw);
   for (const block of blocks)
     lines.push('', `### ${block.title}`, ...block.items.map((i) => i.raw));
   const admission = [
     title ?? '',
+    requiredApp?.raw ?? '',
     ...blocks.flatMap((block) => [block.title, ...block.items.map((i) => planLineBody(i.raw))]),
   ].join('\n');
   return matchPrivate(admission, { values: privateSet.values }, 'persisted').hit

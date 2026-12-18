@@ -25,6 +25,7 @@ use crate::recipes;
 use crate::record::{self, VideoStatus};
 use crate::redact::OutputText;
 use crate::report::{self, ReportInput};
+use crate::required_app::RequiredApp;
 use crate::runrecord::{
     capture_pid_identity, BorrowedAndroid, BorrowedDeviceResource, BorrowedEmulatorResource,
     FinalVerification, IosSimResource, Phase, PlayProtectSummary, PrWorktreeResource, Resources,
@@ -626,7 +627,7 @@ fn run_inner(
         eprintln!("{notice}");
     }
     let login_snapshot = inventory.get("loginSnapshot").cloned();
-    let prepared = preflight_inputs(
+    let (prepared, required_app) = preflight_inputs(
         runner,
         &node,
         &req.runtime_dir,
@@ -682,6 +683,7 @@ fn run_inner(
             team,
             products,
             &config.app_id,
+            required_app.as_ref(),
         )?),
         _ => None,
     };
@@ -1323,11 +1325,17 @@ fn run_inner(
                     Ok(()) => None,
                     Err(f) => return finish_failed(ctx, f),
                 },
-                None => match prepare::launch_installed_app(&mut ctx) {
+                None => match prepare::launch_installed_app(&mut ctx, required_app.as_ref()) {
                     Ok(js) => Some(js),
                     Err(f) => return finish_failed(ctx, f),
                 },
             };
+            if let Some(required) = &required_app {
+                ctx.notes.push((
+                    "required_app".to_string(),
+                    format!("matched: {}", required.describe()),
+                ));
+            }
             events::stage("install_launch_ready", StageState::Passed, None, None);
             events::stage("verify", StageState::Skipped, None, None);
             (ctx.mark("install_launch_ready", t), js)
@@ -5433,6 +5441,15 @@ fn physical_plan_refusal(value: &Value) -> Option<Failure> {
     ))
 }
 
+fn core_without_required_app() -> Failure {
+    Failure::new(
+        "preflight",
+        FailureCode::CoreRefused,
+        "QaReN's core is older than this command: it did not say whether the plan names an app version, so a wrong build could pass",
+        "run qaren update so the command and its core match; with QAREN_RUNTIME set, build that core again; then re-run",
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn preflight_inputs(
     runner: &mut dyn Runner,
@@ -5447,7 +5464,7 @@ fn preflight_inputs(
     accounting: &mut Option<core::JevRollup>,
     quoted_only: bool,
     physical_iphone: bool,
-) -> Result<Value, Failure> {
+) -> Result<(Value, Option<RequiredApp>), Failure> {
     let unavailable = || {
         Failure::new(
             "preflight",
@@ -5462,6 +5479,7 @@ fn preflight_inputs(
     }
     if quoted_only {
         request["quotedOnly"] = Value::Bool(true);
+        request["requiredApp"] = Value::Bool(true);
     }
     // The core refuses a phone plan that acts here, before admission reads the phone.
     if physical_iphone {
@@ -5502,11 +5520,18 @@ fn preflight_inputs(
                         "jevRequired",
                     ]
                     .contains(&key.as_str())
+                        && !(quoted_only && key == "requiredApp")
                 })
             })
         {
             return Err(input_refused());
         }
+        // A core older than the requires app line skips one above ## QA, so its silence never means there is none.
+        let required_app = match value.get("requiredApp") {
+            Some(reply) => RequiredApp::from_reply(reply).ok_or_else(input_refused)?,
+            None if quoted_only => return Err(core_without_required_app()),
+            None => None,
+        };
         let prepared = value
             .get("prepared")
             .filter(|p| p.get("blocks").is_some_and(Value::is_array));
@@ -5520,7 +5545,7 @@ fn preflight_inputs(
                         .iter()
                         .any(|c| c.scope == "preflight" && c.outcome == "ok"))
             {
-                return Ok(prepared.clone());
+                return Ok((prepared.clone(), required_app));
             }
         }
         return Err(unavailable());

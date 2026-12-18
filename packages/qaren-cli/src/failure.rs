@@ -94,6 +94,7 @@ pub enum FailureCode {
     InstalledAppUnsupported,
     InstalledAppMissing,
     InstalledAppNotStandalone,
+    InstalledAppVersionMismatch,
     ContinuationUnproven,
     ContinuationInputsMissing,
     ContinuationInputsChanged,
@@ -182,6 +183,7 @@ impl FailureCode {
                 | FailureCode::InstalledAppUnsupported
                 | FailureCode::InstalledAppMissing
                 | FailureCode::InstalledAppNotStandalone
+                | FailureCode::InstalledAppVersionMismatch
                 | FailureCode::ContinuationUnproven
                 | FailureCode::ContinuationInputsMissing
                 | FailureCode::ContinuationInputsChanged

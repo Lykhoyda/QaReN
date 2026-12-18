@@ -52,6 +52,54 @@ for (const entry of cases) {
   });
 }
 
+const preflight = (plan: string, asked: object) =>
+  parseInputPreflight(
+    {
+      v: 1,
+      phase: 'plan-preflight',
+      plan,
+      platform: 'ios',
+      appId: 'com.test',
+      inputProtocol: 1,
+      inputs: {},
+      ...asked,
+    },
+    scriptedJudge(() => assert.fail('a requires app line never needs Jev')),
+  ) as Promise<Record<string, unknown>>;
+
+const BUILD_PLAN = '## QA\nrequires app version "7.42.0" build "1234"\n1. Tap "Pay"\n';
+
+// The command compares the build only when it asks for the line, and reads a reply without the key as an older core.
+test('the preflight reply names the required app only to a command that asks', async () => {
+  const asks = { quotedOnly: true, requiredApp: true };
+  const named = await preflight(BUILD_PLAN, asks);
+  assert.equal(named.ok, true, JSON.stringify(named));
+  assert.deepEqual(named.requiredApp, { version: '7.42.0', build: '1234' });
+  const buildOnly = await preflight('## QA\nrequires app build "1"\n1. Tap "Pay"\n', asks);
+  assert.equal(JSON.stringify(buildOnly.requiredApp), '{"build":"1"}');
+  const none = await preflight('## QA\n1. Tap "Pay"\n', asks);
+  assert.equal(none.requiredApp, null);
+  const silent = await preflight('## QA\n1. Tap "Pay"\n', { quotedOnly: true });
+  assert.equal(silent.ok, true);
+  assert.equal('requiredApp' in silent, false);
+});
+
+test('a run that would not compare the required app refuses its line before Jev', async () => {
+  for (const [asked, reason] of [
+    [{}, 'the requires app line works only with --installed-app'],
+    [
+      { quotedOnly: true },
+      'this version of the qaren command does not compare the installed app with the requires app line',
+    ],
+  ] as const) {
+    const refused = await preflight(BUILD_PLAN, asked);
+    assert.equal(refused.ok, false);
+    assert.equal(refused.code, 'PLAN_UNPARSEABLE');
+    const [first] = refused.refused as { line: number; reason: string }[];
+    assert.deepEqual([first.line, first.reason], [2, reason]);
+  }
+});
+
 test('standalone refusals keep secondary problems without echoing a link from any line', () => {
   const parsed = parsePlan(`### Visit myapp://home?x=1
 1. Open "myapp://home?x=1"

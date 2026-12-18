@@ -22,7 +22,7 @@ fn installed_request(repo: &Path, app: &Path) -> RunRequest {
 // Preflight of an installed-app check: no pnpm, no Metro port; the tool check names only git, node, ps and xcrun.
 fn script_installed_preflight(mock: &mut MockRunner, repo: &Path) {
     mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
-    script_plan(mock, repo);
+    script_installed_plan(mock, repo, serde_json::Value::Null);
     script_installed_device(mock, repo);
 }
 
@@ -51,12 +51,7 @@ fn container(bundle: &Path) -> CmdOutput {
 fn script_installed_launch(mock: &mut MockRunner, bundle: &Path) {
     script_app_presence(mock, true);
     mock.expect_run("simctl get_app_container", container(bundle));
-    mock.expect_run(
-        "Info.plist",
-        CmdOutput::success(
-            r#"{"CFBundleShortVersionString":"1.4.0","CFBundleVersion":"42","CFBundleExecutable":"rndevagenttest"}"#,
-        ),
-    );
+    mock.expect_run("Info.plist", CmdOutput::success(INSTALLED_PLIST));
     mock.expect_run("simctl launch --terminate-running-process", CmdOutput::success(""));
 }
 
@@ -154,6 +149,128 @@ fn installed_app_walks_the_installed_release_build_and_leaves_it_in_place() {
     let line = "Tested the installed app (version 1.4.0, build 42): no React evidence, no model, strict media rules, no recording.";
     assert_eq!(report.matches(line).count(), 1, "{report}");
 }
+
+// A plan can name the release build it was written for; another installed build is refused, not started.
+#[test]
+fn installed_app_refuses_a_version_or_build_the_plan_does_not_name_before_any_launch() {
+    for (required, named, case) in [
+        (
+            serde_json::json!({"version":"1.4.0","build":"43"}),
+            "version \"1.4.0\" build \"43\"",
+            "wrong build",
+        ),
+        (
+            serde_json::json!({"version":"1.4"}),
+            "version \"1.4\"",
+            "a shorter version",
+        ),
+        (
+            serde_json::json!({"build":"042"}),
+            "build \"042\"",
+            "the same number in other text",
+        ),
+    ] {
+        let (repo, app) = app_repo();
+        let bundle = installed_bundle(&repo, Some("release javascript"));
+        let mut mock = MockRunner::new();
+        mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
+        script_installed_plan(&mut mock, &repo, required);
+        script_installed_device(&mut mock, &repo);
+        script_app_presence(&mut mock, true);
+        mock.expect_run("simctl get_app_container", container(&bundle));
+        mock.expect_run("Info.plist", CmdOutput::success(INSTALLED_PLIST));
+
+        let receipt = run(&mut mock, &installed_request(&repo, &app));
+
+        assert_eq!(receipt.result, ReceiptResult::Refused, "{case}");
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(
+            failure.code,
+            FailureCode::InstalledAppVersionMismatch,
+            "{failure:?}"
+        );
+        assert_eq!(
+            failure.detail.as_str(),
+            format!("the plan requires {APP_ID} {named}; the installed app is version \"1.4.0\" build \"42\"; QaReN launched nothing")
+        );
+        let next = format!("install {APP_ID} {named} and re-run; or, if the installed build is the one to test, edit the plan's requires app line");
+        assert_eq!(
+            failure.next_action.as_str(),
+            format!("qaren cleanup {} --json; then {next}", run_id())
+        );
+        assert_eq!(mock.remaining(), 0, "{case}");
+        assert!(
+            device_changing(&mock).is_empty(),
+            "{:?}",
+            device_changing(&mock)
+        );
+        assert!(!labels(&mock).iter().any(|l| l == "core-walk"), "{case}");
+    }
+}
+
+#[test]
+fn installed_app_walks_the_build_the_plan_names_and_says_it_matched() {
+    let (repo, app) = app_repo();
+    let bundle = installed_bundle(&repo, Some("release javascript"));
+    let mut mock = MockRunner::new();
+    mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
+    script_installed_plan(
+        &mut mock,
+        &repo,
+        serde_json::json!({"version":"1.4.0","build":"42"}),
+    );
+    script_installed_device(&mut mock, &repo);
+    script_installed_launch(&mut mock, &bundle);
+    script_installed_walk(&mut mock, &pass_stdout(), 0, container(&bundle));
+
+    let receipt = run(&mut mock, &installed_request(&repo, &app));
+
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    assert_eq!(mock.remaining(), 0);
+    assert_eq!(
+        receipt.outcomes["required_app"],
+        "matched: version \"1.4.0\" build \"42\""
+    );
+    let sent: serde_json::Value = serde_json::from_slice(&mock.private_inputs[1]).unwrap();
+    assert_eq!(sent["phase"], "plan-preflight");
+    assert_eq!(sent["requiredApp"], true);
+}
+
+// An older core skips a requires app line above ## QA, so its silence must stop the run.
+#[test]
+fn installed_app_refuses_a_core_that_does_not_say_whether_the_plan_names_a_build() {
+    for (reply, says) in [
+        (None, "QaReN's core is older than this command"),
+        (
+            Some(serde_json::json!({})),
+            "runtime input admission refused",
+        ),
+        (
+            Some(serde_json::json!({"version":""})),
+            "runtime input admission refused",
+        ),
+        (
+            Some(serde_json::json!({"version":"1.4.0","minimum":"1"})),
+            "runtime input admission refused",
+        ),
+    ] {
+        let (repo, app) = app_repo();
+        let mut mock = MockRunner::new();
+        mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
+        script_plan_replies(&mut mock, &repo, &[], &[], reply.clone());
+
+        let receipt = run(&mut mock, &installed_request(&repo, &app));
+
+        assert_eq!(receipt.result, ReceiptResult::Refused, "{reply:?}");
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(failure.code, FailureCode::CoreRefused, "{reply:?}");
+        assert!(failure.detail.as_str().starts_with(says), "{failure:?}");
+        assert_eq!(receipt.run_id, "none", "{reply:?}");
+        assert_eq!(mock.remaining(), 0, "{reply:?}");
+    }
+}
+
+const INSTALLED_PLIST: &str = r#"{"CFBundleShortVersionString":"1.4.0","CFBundleVersion":"42","CFBundleExecutable":"rndevagenttest"}"#;
 
 const MODE_STEP: &str = "This run used --installed-app: QaReN read the native screen only. A target must carry an accessibility identifier (testID) or an exact visible label; a control known only to React is not found, a name shared by a labelled container of unproven role and a control inside it is ambiguous, and an unplanned app screen or login wall is not handled (add those steps to the plan). Quote the control's own testID, or run without --installed-app.";
 
@@ -631,7 +748,7 @@ fn installed_app_reclaims_a_dead_run_that_borrowed_its_simulator() {
 }
 
 // The two preflight replies of a plan with no inputs; the inventory carries no login snapshot.
-fn script_plan_without_login(mock: &mut MockRunner, repo: &Path) {
+fn script_plan_without_login(mock: &mut MockRunner, repo: &Path, installed: bool) {
     mock.environment
         .insert("TYPESAFE_API_KEY".into(), TEST_KEY.into());
     mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
@@ -640,9 +757,12 @@ fn script_plan_without_login(mock: &mut MockRunner, repo: &Path) {
         CmdOutput::success(r#"{"ok":true,"inputProtocol":1,"requiredInputs":[]}"#),
     );
     let plan = std::fs::read(repo.join("test-app/plan.md")).unwrap();
-    let output = private_preflight(serde_json::json!({"ok":true,"prepared":{
+    let mut output = private_preflight(serde_json::json!({"ok":true,"prepared":{
         "hash":qaren::candidate::sha256_hex(&plan),"blocks":[]
     },"jev":probe_json()}));
+    if installed {
+        output["requiredApp"] = serde_json::Value::Null;
+    }
     mock.expect_run(
         "walk.js --preflight-stdin",
         CmdOutput::success(&output.to_string()),
@@ -662,7 +782,7 @@ fn installed_app_drops_a_configured_login_block_before_its_inputs_are_read() {
     configure_login_block(&app);
     let bundle = installed_bundle(&repo, Some("release javascript"));
     let mut mock = MockRunner::new();
-    script_plan_without_login(&mut mock, &repo);
+    script_plan_without_login(&mut mock, &repo, true);
     script_installed_device(&mut mock, &repo);
     script_installed_launch(&mut mock, &bundle);
     script_installed_walk(&mut mock, &pass_stdout(), 0, container(&bundle));
@@ -689,7 +809,7 @@ fn without_the_flag_a_login_block_needs_its_snapshot_in_the_inventory() {
     let (repo, app) = app_repo();
     configure_login_block(&app);
     let mut mock = MockRunner::new();
-    script_plan_without_login(&mut mock, &repo);
+    script_plan_without_login(&mut mock, &repo, false);
 
     let receipt = run(&mut mock, &request(&repo, &app, 30));
 
@@ -735,7 +855,7 @@ fn apk_sha(sha: &str) -> CmdOutput {
 // pnpm probe and no Metro port.
 fn script_android_installed_preflight(mock: &mut MockRunner, repo: &Path) {
     mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
-    script_plan(mock, repo);
+    script_installed_plan(mock, repo, serde_json::Value::Null);
     script_borrow(mock, ONE_EMULATOR, EMULATOR);
     script_android_installed_after_borrow(mock, repo);
 }
@@ -920,6 +1040,55 @@ fn android_installed_app_refuses_a_missing_split_or_development_apk_before_any_l
 }
 
 #[test]
+fn android_installed_app_refuses_a_version_or_build_the_plan_does_not_name_before_any_stop() {
+    for (required, named) in [
+        (
+            serde_json::json!({"version":"19.9.0","build":"1991"}),
+            "version \"19.9.0\" build \"1991\"",
+        ),
+        (
+            serde_json::json!({"version":"19.9.1"}),
+            "version \"19.9.1\"",
+        ),
+    ] {
+        let (repo, app) = app_repo();
+        let mut mock = android_mock();
+        mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
+        script_installed_plan(&mut mock, &repo, required);
+        script_borrow(&mut mock, ONE_EMULATOR, EMULATOR);
+        script_android_installed_after_borrow(&mut mock, &repo);
+        mock.expect_run("pm path com.rndevagent.testapp", pm_path_single());
+        mock.expect_run("unzip -l", apk_listing(true));
+        mock.expect_run(
+            "dumpsys package com.rndevagent.testapp",
+            CmdOutput::success(DUMPSYS_PACKAGE),
+        );
+
+        let receipt = run(&mut mock, &android_installed_request(&repo, &app));
+
+        assert_eq!(receipt.result, ReceiptResult::Refused, "{named}");
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(
+            failure.code,
+            FailureCode::InstalledAppVersionMismatch,
+            "{failure:?}"
+        );
+        assert_eq!(
+            failure.detail.as_str(),
+            format!("the plan requires {APP_ID} {named}; the installed app is version \"19.9.0\" build \"1990\"; QaReN launched nothing")
+        );
+        assert_eq!(mock.remaining(), 0, "{named}");
+        assert!(
+            !adb_calls(&mock)
+                .iter()
+                .any(|c| c.contains("monkey") || c.contains("force-stop")),
+            "{:?}",
+            adb_calls(&mock)
+        );
+    }
+}
+
+#[test]
 fn android_installed_app_refuses_an_unreadable_apk_a_failed_stop_or_no_process_before_the_walk() {
     let admitted = |mock: &mut MockRunner| {
         mock.expect_run("pm path com.rndevagent.testapp", pm_path_single());
@@ -994,7 +1163,8 @@ fn android_installed_app_refuses_an_unreadable_apk_a_failed_stop_or_no_process_b
 fn android_installed_app_refuses_an_emulator_below_android_9_before_any_app_read() {
     let (repo, app) = app_repo();
     let mut mock = android_mock();
-    android_until_borrow(&repo, &mut mock);
+    mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
+    script_installed_plan(&mut mock, &repo, serde_json::Value::Null);
     script_borrow_api(&mut mock, ONE_EMULATOR, EMULATOR, 27);
 
     let receipt = run(&mut mock, &android_installed_request(&repo, &app));
@@ -1036,7 +1206,8 @@ fn android_installed_app_refuses_a_phone_before_the_lease() {
     let mut req = android_installed_request(&repo, &app);
     req.device = Some(PHONE.into());
     let mut mock = android_mock();
-    android_until_borrow(&repo, &mut mock);
+    mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
+    script_installed_plan(&mut mock, &repo, serde_json::Value::Null);
     script_phone_borrow(&mut mock, PHONE_BESIDE_OFFLINE_EMULATOR);
 
     let receipt = run(&mut mock, &req);

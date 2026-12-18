@@ -966,7 +966,7 @@ const recipeSource = [
 function recipeOf(markdown: string, set: PrivateSet = { values: [] }) {
   const parsed = parsePlan(markdown);
   assert.ok(parsed.blocks, JSON.stringify(parsed.refused));
-  return recipeMarkdown(planTitle(markdown), parsed.blocks, set);
+  return recipeMarkdown(planTitle(markdown), parsed.blocks, set, parsed.requiredApp);
 }
 
 test('a recipe keeps only the title, block titles and raw plan lines', () => {
@@ -1014,6 +1014,8 @@ test('a recipe with a protected value anywhere is withheld', () => {
     assert.deepEqual(recipeOf(recipeSource, secrets(value)), withheld, value);
   }
   assert.ok('markdown' in recipeOf(recipeSource, secrets('Hunter2')));
+  const named = '## QA\nrequires app version "7.42.0" build "1234"\n1. Tap "Tasks"\n';
+  assert.deepEqual(recipeOf(named, secrets('7.42.0')), withheld);
 });
 
 for (const body of ['"value"', 'input NAME (secret)', 'input NAME (test-pii)']) {

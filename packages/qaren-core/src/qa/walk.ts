@@ -130,7 +130,7 @@ import {
 import { createQaReactCapture } from './react-capture.js';
 import { createRunnerRecovery } from './runner-recovery.js';
 import type { LedgerRow, StepStart } from './ledger.js';
-import { parsePlanWithJev, planTitle, readPreparedPlan } from './plan.js';
+import { parsePlanWithJev, planRequiredApp, planTitle, readPreparedPlan } from './plan.js';
 import { createJev } from './jev.js';
 import { isRecord, withheldJudge } from './questions.js';
 import {
@@ -1964,6 +1964,7 @@ export async function mainRequest(
           appId: request.appId,
         },
         planTitle(request.plan),
+        planRequiredApp(request.plan),
       ),
     );
     return finish(

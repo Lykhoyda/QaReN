@@ -286,6 +286,25 @@ test('a passing literal plan has no app text frames in its ledger', async () => 
   assert.doesNotMatch(JSON.stringify(ledger), /[\uE0F0\uE0F1]/u);
 });
 
+// The saved plan is what a later run replays, so it must refuse the same wrong build the first run would.
+test('a passing walk keeps the requires app line in the plan it saves', async () => {
+  const line = 'requires app version "7.42.0" build "1234"';
+  const source = parsePlan(`# Greet\n## QA\n### Greet\n${line}\n✓ "Welcome"\n`);
+  assert.ok(source.blocks, JSON.stringify(source.refused));
+  const f = fake([screen(['Welcome'])]);
+  const ledger = await runPlan(source.blocks, f.deps, [], undefined, 'Greet', source.requiredApp);
+  assert.equal(ledger.verdict, 'PASS');
+  assert.deepEqual(ledger.recipe, {
+    slug: 'greet',
+    markdown: `# Greet\n\n## QA\n\n${line}\n\n### Greet\n✓ "Welcome"\n`,
+  });
+  assert.deepEqual(parsePlan(ledger.recipe.markdown).requiredApp, {
+    version: '7.42.0',
+    build: '1234',
+    raw: line,
+  });
+});
+
 test('a proven fill is done even when the screen looks the same', async () => {
   const same: Screen = {
     ...screen([]),

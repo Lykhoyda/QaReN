@@ -92,6 +92,7 @@ import {
   withoutWaitLimit,
   type Block,
   type Item,
+  type RequiredApp,
   type Target,
 } from './plan.js';
 import { fieldPresence, type FieldView } from './field-presence.js';
@@ -10187,6 +10188,7 @@ export async function runPlan(
   preflightCalls: readonly JevCall[] = [],
   store?: BlockStore,
   title?: string,
+  requiredApp?: RequiredApp,
 ): Promise<WalkResult> {
   return measureTiming(deps.timing, deps.now, 'walk', async () => {
     const walking = withRowTiming(deps);
@@ -10398,7 +10400,7 @@ export async function runPlan(
       if (ledger.verdict === 'PASS' && !outcome?.refusal && !deps.cancelled?.())
         ledger.recipe = privateFills.length
           ? { unsavable: `line ${Math.min(...privateFills)}: fills a private input` }
-          : recipeMarkdown(title, blocks, privacy.privateSet('persisted'));
+          : recipeMarkdown(title, blocks, privacy.privateSet('persisted'), requiredApp);
       const refusal = outcome?.refusal ?? (ledger.verdict === 'REFUSED' ? ledger : undefined);
       const captureUnknown =
         sequence.captureUnknown ||

@@ -13,6 +13,7 @@ use crate::handoff::{self, ExpectedReceipt, HandoffDocument, HandoffState, HANDO
 use crate::pool::{self, PoolMember};
 use crate::receipt::{Receipt, ReceiptResult};
 use crate::redact::{redact_secrets, OutputText};
+use crate::required_app::RequiredApp;
 use crate::runrecord::{
     capture_pid_identity, probe_pid_identity, AppInstallResource, BuildLockObservation,
     BuildLockResource, BuildSlotResource, BuildSlotWork, Cleanup, FarmResource, IosSimResource,
@@ -170,6 +171,7 @@ impl<'a> Ctx<'a> {
                     | FailureCode::DeviceNotBooted
                     | FailureCode::InstalledAppMissing
                     | FailureCode::InstalledAppNotStandalone
+                    | FailureCode::InstalledAppVersionMismatch
                     | FailureCode::ContinuationUnproven
             ) {
                 format!("{cleanup}; then {}", failure.next_action)
@@ -4393,10 +4395,13 @@ fn lose_kept_process(ctx: &mut Ctx) -> Result<Failure, Failure> {
 // Installed-app mode: admit the build already on the device and launch it as installed.
 // Returns the identity the post-walk read compares against: the sha256 of the iOS main.jsbundle,
 // or of the Android base APK. Nothing here installs, removes or reconfigures the app.
-pub(crate) fn launch_installed_app(ctx: &mut Ctx) -> Result<String, Failure> {
+pub(crate) fn launch_installed_app(
+    ctx: &mut Ctx,
+    required: Option<&RequiredApp>,
+) -> Result<String, Failure> {
     ensure_running(ctx.runner, "launch")?;
     if ctx.record.resources.borrowed_android().is_some() {
-        return launch_installed_android(ctx);
+        return launch_installed_android(ctx, required);
     }
     let udid = ctx
         .record
@@ -4474,6 +4479,9 @@ pub(crate) fn launch_installed_app(ctx: &mut Ctx) -> Result<String, Failure> {
             "Info.plist has no version, build or executable name",
         ));
     };
+    if let Some(required) = required {
+        required.admit("launch", &app_id, &version, &build)?;
+    }
     let js_sha256 = file_sha256(&js).ok_or_else(|| unreadable("main.jsbundle"))?;
     let executable_sha256 =
         file_sha256(&bundle.join(&executable)).ok_or_else(|| unreadable("the executable"))?;
@@ -4590,7 +4598,10 @@ fn android_app_running(
 // The process can appear a moment after monkey returns; the read repeats within this window.
 const ANDROID_INSTALLED_START_PROOF_MS: u64 = 10_000;
 
-fn launch_installed_android(ctx: &mut Ctx) -> Result<String, Failure> {
+fn launch_installed_android(
+    ctx: &mut Ctx,
+    required: Option<&RequiredApp>,
+) -> Result<String, Failure> {
     let (adb, serial, server_port) = ctx
         .record
         .resources
@@ -4639,6 +4650,9 @@ fn launch_installed_android(ctx: &mut Ctx) -> Result<String, Failure> {
             "dumpsys package names no versionName or versionCode",
         ));
     };
+    if let Some(required) = required {
+        required.admit("launch", &app_id, &version, &build)?;
+    }
     let apk_sha256 = android_apk_sha256(ctx.runner, &adb, server_port, &serial, &apk)
         .ok_or_else(|| installed_app_unreadable(&app_id, "the base APK"))?;
     ctx.notes.extend([

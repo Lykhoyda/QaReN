@@ -32,6 +32,11 @@ A plan is a Markdown file. `qaren check` and `qaren pr` take it with `--plan-fil
 - Other headings are skipped. Every other non-empty line is a numbered step (`1.` or `1)`),
   a check that starts with `✓` or `✔` (optionally after a `-` or `*` bullet), or a
   `Starts on:` line. Any other line refuses the plan with "not a numbered step or a ✓ line".
+- One `requires app version "7.42.0" build "1234"` line may come before the first step of a
+  plan for `--installed-app`; version or build may stand alone. QaReN refuses to test an
+  installed app with another version or build. The line is refused outside `## QA`, after a
+  step and without `--installed-app`. It cannot see an over-the-air JavaScript update. See
+  [Test an installed release build](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#test-an-installed-release-build).
 - HTML comments are ignored.
 - A block with no steps, two blocks with the same title, or two titles that produce the
   same block ID refuse the plan.

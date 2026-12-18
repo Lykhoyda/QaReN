@@ -1321,6 +1321,36 @@ the result with a subsequent step or check. QaReN can handle system dialogs,
 but an unplanned app screen or login wall stops the step and leaves the app in
 place. Add those screens to the plan, including any sign-in steps.
 
+To test one exact build, name it in the plan on a line of its own, before the
+first step:
+
+```md
+## QA
+
+requires app version "7.42.0" build "1234"
+
+### Pay an invoice
+1. Tap "Pay"
+```
+
+Either part can stand alone: `requires app build "1234"`. Both are compared as
+exact text with the installed app's version (`CFBundleShortVersionString` or
+`versionName`) and build (`CFBundleVersion` or `versionCode`), so `7.42` does not
+match `7.42.0`. QaReN compares them as soon as it has read the installed app,
+before it starts or stops the app and, on a physical iPhone, before it builds its
+runner. Another version or build ends the run with
+`INSTALLED_APP_VERSION_MISMATCH` (exit 4), which names both. A match is recorded
+in the receipt as `outcomes.required_app`.
+
+When the plan has a `## QA` section the line belongs inside it; anywhere else in
+the plan it is refused instead of being skipped. That covers any line of text
+that starts with `requires app version` or `requires app build`, also in a list.
+An HTML comment is ignored.
+
+The line names the installed release, not its JavaScript: an app that loaded an
+over-the-air JavaScript update keeps its version and build, so QaReN cannot see
+the update and the line still matches.
+
 #### Check a plan without a device
 
 ```sh
@@ -1360,6 +1390,10 @@ simulator or emulator target and `--boot-device`, `--restart-device` or
 | A plan line needs model interpretation or does not match the grammar | `PLAN_UNPARSEABLE`, with an entry per invalid line before device access | Quote each target and `✓` literal, use supported plan syntax, or omit `--installed-app`. |
 | A dead run holds the lease for a simulator it created | `DEVICE_BUSY` | Use a simulator QaReN did not create, or clean up the earlier run if its simulator can be deleted. |
 | The app is missing | `INSTALLED_APP_MISSING` | Install the build to test or omit `--installed-app`. |
+| The installed app's version or build is not the one the plan's `requires app` line names | `INSTALLED_APP_VERSION_MISMATCH`, before the app is started or stopped | Install the build the plan names, or edit the line if the installed build is the one to test. |
+| The `requires app` line is outside `## QA`, after a step, repeated or not in the form above | `PLAN_UNPARSEABLE`, with an entry for that line before device access | Follow the entry's `nextAction`. |
+| A plan with a `requires app` line runs without `--installed-app`, including with `pr` | `PLAN_UNPARSEABLE`, with an entry for that line before device access | Add `--installed-app`, or remove the line. |
+| QaReN's core is older than the command and does not say whether the plan names a build | `CORE_REFUSED` before device access | Run `qaren update`; with `QAREN_RUNTIME` set, build that core again. |
 | The bundle has no `main.jsbundle` (iOS), or the APK has no `assets/index.android.bundle` (Android) | `INSTALLED_APP_NOT_STANDALONE` | Install a release build or omit `--installed-app` to test a development build with Metro. |
 | The Android APK, its version or its listing cannot be read | `APP_PRESENCE_UNKNOWN` | Check that the emulator answers `adb` and the app is still installed, then rerun. |
 | The selected app is one of QaReN's own runner apps | `CORE_REFUSED` | Choose another app. |
@@ -1471,9 +1505,10 @@ never installs, replaces or terminates the app under test: it uses the app's
 running process, or launches it once.
 
 Before it changes anything, QaReN reads the iPhone's state and the installed
-app's version, build and install location. It then builds and signs its runner
-for the team, before it launches the app, within `deadlines.build_seconds`
-rather than the session's start deadline. The signed build is kept per team and
+app's version, build and install location. A plan's `requires app` line is
+compared here, so a wrong build is refused before the runner is built. QaReN
+then builds and signs its runner for the team, before it launches the app,
+within `deadlines.build_seconds` rather than the session's start deadline. The signed build is kept per team and
 reused while the Xcode version, the team, the runner's version and IDs are
 unchanged and its provisioning profiles have not expired; otherwise it is
 rebuilt. One runner build runs at a time on this Mac: a run that finds another
@@ -6282,7 +6317,8 @@ else `plan`. Listing skips symlinked and unreadable or non-UTF-8 files, refuses 
 `.qaren` or `.qaren/plans`, and masks `QAREN_INPUT_*` values. With nothing to list, the plain output is one line saying so; `--json` prints `[]`.
 
 The saved file is a canonical copy built by the core, not the draft's bytes: the `#` title if any,
-`## QA`, then each block's `###` title and raw plan lines in order. Prose, comments and other
+`## QA`, the [`requires app` line](#test-an-installed-release-build) if any, then each block's
+`###` title and raw plan lines in order. Prose, comments and other
 sections are dropped; the kept lines are unchanged, so block slugs and plan hashes match and saved
 blocks keep replaying. The name is the slug of the `#` title, else of the first block title. Every
 saved line passes the same privacy check as a [saved block](#saved-blocks); a hit, or a literal

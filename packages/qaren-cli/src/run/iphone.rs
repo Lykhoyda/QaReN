@@ -9,6 +9,7 @@ use crate::failure::{Failure, FailureCode};
 use crate::ios_target::{
     DeveloperInstall, IdentityReread, InstallIdentity, PhysicalIphone, RunnerProducts, TeamId,
 };
+use crate::required_app::RequiredApp;
 use crate::runrecord::{IosPhysicalResource, RunnerProductObservation};
 
 fn unsupported(detail: &str, next: &str) -> Failure {
@@ -148,6 +149,7 @@ pub(super) fn admit(
     team: TeamId,
     products: RunnerProducts,
     app_id: &str,
+    required: Option<&RequiredApp>,
 ) -> Result<Admitted, Failure> {
     let iphone = ios_device::admit(runner, hardware_udid)?;
     let identity = match ios_device::read_app(runner, &iphone.coredevice_id, app_id) {
@@ -166,6 +168,9 @@ pub(super) fn admit(
             ))
         }
     };
+    if let Some(required) = required {
+        required.admit("preflight", app_id, &identity.version, &identity.build)?;
+    }
     foreign_driver(runner, &iphone)?;
     Ok(Admitted {
         iphone,
