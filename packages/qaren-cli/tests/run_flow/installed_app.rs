@@ -1288,9 +1288,9 @@ fn a_dry_run_lists_an_orphaned_device_helper_and_leaves_it_running() {
 fn an_installed_run_hides_screen_text_unless_the_config_says_otherwise() {
     for (line, policy, source) in [
         ("", "hide-text", "installed-app default"),
-        ("hide-text", "hide-text", "test-app/.qaren/config.yaml"),
-        ("hide-all", "hide-all", "test-app/.qaren/config.yaml"),
-        ("show", "show", "test-app/.qaren/config.yaml"),
+        ("hide-text", "hide-text", ".qaren/config.yaml"),
+        ("hide-all", "hide-all", ".qaren/config.yaml"),
+        ("show", "show", ".qaren/config.yaml"),
     ] {
         let (repo, app) = app_repo();
         if !line.is_empty() {
