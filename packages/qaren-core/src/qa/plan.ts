@@ -108,10 +108,12 @@ const PERSON_INSTALLED = 'a person step needs --installed-app';
 const INSTALLED_HIDE =
   'Hide the keyboard needs the debugger connection, which installed-app mode on Android never opens';
 const ABSENCE_ANCHOR = 'an absence check needs the intended screen named before it in its block';
-const APP_LINE_FORM = 'the requires app line needs a quoted version, a quoted build or both';
+const APP_LINE_FORM =
+  'the requires app line must be plain text with a quoted version, a quoted build or both';
 const APP_LINE_PLACE =
   'the requires app line is outside the ## QA section, so it would not be checked';
-const APP_LINE_LATE = 'the requires app line must come before the first step';
+const APP_LINE_LATE =
+  'the requires app line must come before the first step and any starts on: line';
 const APP_LINE_TWICE = 'the plan already has a requires app line';
 const APP_LINE_INSTALLED_ONLY = 'the requires app line works only with --installed-app';
 const APP_LINE_UNCOMPARED =
@@ -177,12 +179,12 @@ const PLAN_REPAIRS: Record<string, string> = {
   [ABSENCE_ANCHOR]:
     'add Wait for "<testID or text of the intended screen>", starts on: or a ✓ "<text>" check before the absence check in the same block',
   [APP_LINE_FORM]:
-    'write requires app version "7.42.0" build "1234" on a line of its own with no number; version or build may stand alone',
-  [APP_LINE_PLACE]: 'move the line under ## QA, before the first step, or remove it',
-  [APP_LINE_LATE]: 'move the line above the first step',
+    'write requires app version "7.42.0" build "1234" on a line of its own with no number or heading mark; version or build may stand alone',
+  [APP_LINE_PLACE]: 'move the line to the top of the ## QA section, or remove or reword it',
+  [APP_LINE_LATE]: 'move the line to the top of the ## QA section, or of the plan when it has none',
   [APP_LINE_TWICE]: 'keep one requires app line; it can name both the version and the build',
   [APP_LINE_INSTALLED_ONLY]:
-    'add --installed-app to test the release build already installed, or remove the line',
+    'run qaren check --installed-app to test the release build already installed, or remove the line',
   [APP_LINE_UNCOMPARED]: 'update qaren, or remove the line',
   [HORIZONTAL_NEEDS_UNTIL]: 'use Scroll right until "target" or Swipe left until "target"',
   [REQUEST_FAULT_FORM]: REQUEST_FAULT_REPAIR,
@@ -210,7 +212,7 @@ export function planDiagnostics(refused: RefusedLine[]): PlanDiagnostic[] {
 }
 
 export type ParsedPlan =
-  | { blocks: Block[]; requiredApp?: RequiredApp; refused?: undefined }
+  | { blocks: Block[]; refused?: undefined }
   | { blocks?: undefined; refused: RefusedLine[] };
 
 const QUOTED = /"([^"]+)"|“([^”]+)”/;
@@ -556,7 +558,12 @@ function parseRequiredApp(text: string): RequiredApp | undefined {
   };
 }
 
+// The exact line written as a heading, which the plan would otherwise read as a title and never compare.
+const isHeadedAppLine = (text: string): boolean =>
+  text.startsWith('#') && parseRequiredApp(text.replace(/^#+\s*/, '')) !== undefined;
+
 // Reads every visible line, not only the ## QA section: a line the section skips would let a wrong build pass.
+// Outside the section only the exact line counts; planAppLineFaults adds near misses for a run that compares.
 function scanRequiredApp(visible: string[]): {
   requiredApp?: RequiredApp;
   refused: RefusedLine[];
@@ -568,12 +575,13 @@ function scanRequiredApp(visible: string[]): {
   let stepSeen = false;
   visible.forEach((text, index) => {
     const inside = index >= start && index < end;
-    if (!text || text.startsWith('#')) return;
-    if (!REQUIRES_APP.test(text)) {
-      stepSeen ||= inside;
+    if (!text) return;
+    const parsed = parseRequiredApp(text);
+    const isAppLine = isHeadedAppLine(text) || (inside ? REQUIRES_APP.test(text) : parsed);
+    if (!isAppLine) {
+      stepSeen ||= inside && !text.startsWith('#');
       return;
     }
-    const parsed = parseRequiredApp(text);
     const reason = !inside
       ? APP_LINE_PLACE
       : stepSeen
@@ -593,14 +601,23 @@ function scanRequiredApp(visible: string[]): {
 export const planRequiredApp = (markdown: string): RequiredApp | undefined =>
   scanRequiredApp(visibleLines(markdown.split(/\r?\n/))).requiredApp;
 
-// The plan's requires app line when this run would not compare it with the installed app.
-export function planUncomparedAppLines(
+// The requires app faults that depend on the run: a line it would not compare, and in an installed-app run text
+// outside ## QA that only resembles the line, since a misspelt one skipped there would let a wrong build pass.
+export function planAppLineFaults(
   markdown: string,
   run: { installedApp: boolean; compares: boolean },
 ): RefusedLine[] {
   const visible = visibleLines(markdown.split(/\r?\n/));
+  if (run.installedApp && run.compares) {
+    const { start, end } = qaSection(visible);
+    return visible.flatMap((text, index) =>
+      (index < start || index >= end) && REQUIRES_APP.test(text)
+        ? [{ line: index + 1, text, reason: APP_LINE_PLACE }]
+        : [],
+    );
+  }
   const { requiredApp } = scanRequiredApp(visible);
-  if (!requiredApp || (run.installedApp && run.compares)) return [];
+  if (!requiredApp) return [];
   return [
     {
       line: visible.indexOf(requiredApp.raw) + 1,
@@ -791,11 +808,10 @@ function scanPlan(
 ): ParsedPlan {
   const visible = visibleLines(markdown.split(/\r?\n/));
   const { start, end } = qaSection(visible);
-  const required = scanRequiredApp(visible);
   const title = titleOf(visible) ?? 'plan';
 
   const blocks: Block[] = [];
-  const refused: RefusedLine[] = [...required.refused];
+  const refused: RefusedLine[] = [...scanRequiredApp(visible).refused];
   let current: Block | null = null;
   let declaredAt: number | null = null;
   const fullSlugs = new Set<string>();
@@ -834,6 +850,7 @@ function scanPlan(
     const line = i + 1;
     const text = visible[i];
     if (!text) continue;
+    if (isHeadedAppLine(text)) continue;
     const heading = HEADING.exec(text);
     if (heading) {
       closeDeclared();
@@ -977,7 +994,6 @@ function scanPlan(
   }
   return {
     blocks: filled,
-    ...(required.requiredApp ? { requiredApp: required.requiredApp } : {}),
   };
 }
 

@@ -1343,9 +1343,11 @@ runner. Another version or build ends the run with
 in the receipt as `outcomes.required_app`.
 
 When the plan has a `## QA` section the line belongs inside it; anywhere else in
-the plan it is refused instead of being skipped. That covers any line of text
-that starts with `requires app version` or `requires app build`, also in a list.
-An HTML comment is ignored.
+the plan, or written as a heading, it is refused instead of being skipped. An
+`--installed-app` run also refuses other text outside `## QA` that starts with
+`requires app version` or `requires app build`, also in a list, because a
+misspelt line there would let a wrong build pass. Without `--installed-app`, such
+text is skipped like any other note. An HTML comment is ignored.
 
 The line names the installed release, not its JavaScript: an app that loaded an
 over-the-air JavaScript update keeps its version and build, so QaReN cannot see
@@ -1391,8 +1393,8 @@ simulator or emulator target and `--boot-device`, `--restart-device` or
 | A dead run holds the lease for a simulator it created | `DEVICE_BUSY` | Use a simulator QaReN did not create, or clean up the earlier run if its simulator can be deleted. |
 | The app is missing | `INSTALLED_APP_MISSING` | Install the build to test or omit `--installed-app`. |
 | The installed app's version or build is not the one the plan's `requires app` line names | `INSTALLED_APP_VERSION_MISMATCH`, before the app is started or stopped | Install the build the plan names, or edit the line if the installed build is the one to test. |
-| The `requires app` line is outside `## QA`, after a step, repeated or not in the form above | `PLAN_UNPARSEABLE`, with an entry for that line before device access | Follow the entry's `nextAction`. |
-| A plan with a `requires app` line runs without `--installed-app`, including with `pr` | `PLAN_UNPARSEABLE`, with an entry for that line before device access | Add `--installed-app`, or remove the line. |
+| The `requires app` line is outside `## QA`, after a step or a `starts on:` line, repeated or not in the form above | `PLAN_UNPARSEABLE`, with an entry for that line before device access | Follow the entry's `nextAction`. |
+| A plan with a `requires app` line runs without `--installed-app`, including with `pr` | `PLAN_UNPARSEABLE`, with an entry for that line before device access | Run `qaren check --installed-app`, or remove the line. |
 | QaReN's core is older than the command and does not say whether the plan names a build | `CORE_REFUSED` before device access | Run `qaren update`; with `QAREN_RUNTIME` set, build that core again. |
 | The bundle has no `main.jsbundle` (iOS), or the APK has no `assets/index.android.bundle` (Android) | `INSTALLED_APP_NOT_STANDALONE` | Install a release build or omit `--installed-app` to test a development build with Metro. |
 | The Android APK, its version or its listing cannot be read | `APP_PRESENCE_UNKNOWN` | Check that the emulator answers `adb` and the app is still installed, then rerun. |

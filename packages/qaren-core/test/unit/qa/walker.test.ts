@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { parsePlan } from '../../../dist/qa/plan.js';
+import { parsePlan, planRequiredApp } from '../../../dist/qa/plan.js';
 import { join as joinScreen, type Screen } from '../../../dist/qa/screen.js';
 import { replayBlock, runPlan, WAIT_BUDGET_MS, walkBlock } from '../../../dist/qa/walker.js';
 import { readBlock, serializeBlock, writeBlock } from '../../../dist/qa/blocks.js';
@@ -289,16 +289,24 @@ test('a passing literal plan has no app text frames in its ledger', async () => 
 // The saved plan is what a later run replays, so it must refuse the same wrong build the first run would.
 test('a passing walk keeps the requires app line in the plan it saves', async () => {
   const line = 'requires app version "7.42.0" build "1234"';
-  const source = parsePlan(`# Greet\n## QA\n### Greet\n${line}\n✓ "Welcome"\n`);
+  const plan = `# Greet\n## QA\n### Greet\n${line}\n✓ "Welcome"\n`;
+  const source = parsePlan(plan);
   assert.ok(source.blocks, JSON.stringify(source.refused));
   const f = fake([screen(['Welcome'])]);
-  const ledger = await runPlan(source.blocks, f.deps, [], undefined, 'Greet', source.requiredApp);
+  const ledger = await runPlan(
+    source.blocks,
+    f.deps,
+    [],
+    undefined,
+    'Greet',
+    planRequiredApp(plan),
+  );
   assert.equal(ledger.verdict, 'PASS');
   assert.deepEqual(ledger.recipe, {
     slug: 'greet',
     markdown: `# Greet\n\n## QA\n\n${line}\n\n### Greet\n✓ "Welcome"\n`,
   });
-  assert.deepEqual(parsePlan(ledger.recipe.markdown).requiredApp, {
+  assert.deepEqual(planRequiredApp(ledger.recipe.markdown), {
     version: '7.42.0',
     build: '1234',
     raw: line,

@@ -13,7 +13,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fork } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
-import { absenceAnchorOf, parsePlan, planTitle, slugify } from '../../../dist/qa/plan.js';
+import {
+  absenceAnchorOf,
+  parsePlan,
+  planRequiredApp,
+  planTitle,
+  slugify,
+} from '../../../dist/qa/plan.js';
 import type { Block } from '../../../dist/qa/plan.js';
 import type { LedgerRow, Selector } from '../../../dist/qa/ledger.js';
 import {
@@ -966,7 +972,7 @@ const recipeSource = [
 function recipeOf(markdown: string, set: PrivateSet = { values: [] }) {
   const parsed = parsePlan(markdown);
   assert.ok(parsed.blocks, JSON.stringify(parsed.refused));
-  return recipeMarkdown(planTitle(markdown), parsed.blocks, set, parsed.requiredApp);
+  return recipeMarkdown(planTitle(markdown), parsed.blocks, set, planRequiredApp(markdown));
 }
 
 test('a recipe keeps only the title, block titles and raw plan lines', () => {

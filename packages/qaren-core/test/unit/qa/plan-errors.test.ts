@@ -100,6 +100,31 @@ test('a run that would not compare the required app refuses its line before Jev'
   }
 });
 
+// Only an installed-app run compares the build, so only there can a misspelt line outside ## QA hide a wrong one.
+test('text outside ## QA that resembles the requires app line stops only an installed-app run', async () => {
+  for (const prose of [
+    'Requires app version 7.40 or later',
+    '- requires app version "7.42.0" build "1234"',
+    'requires app build 1234',
+  ]) {
+    const plan = `# Pay\n${prose}\n## QA\n1. Tap "Pay"\n`;
+    const development = await preflight(plan, {});
+    assert.equal(development.ok, true, JSON.stringify(development));
+    const installed = await preflight(plan, { quotedOnly: true, requiredApp: true });
+    assert.equal(installed.code, 'PLAN_UNPARSEABLE', prose);
+    assert.deepEqual(installed.refused, [
+      {
+        line: 2,
+        reason: 'the requires app line is outside the ## QA section, so it would not be checked',
+        nextAction: 'move the line to the top of the ## QA section, or remove or reword it',
+      },
+    ]);
+  }
+  const titled = '## QA\n### Requires app version banner\n1. Tap "Pay"\n';
+  for (const asked of [{}, { quotedOnly: true, requiredApp: true }])
+    assert.equal((await preflight(titled, asked)).ok, true);
+});
+
 test('standalone refusals keep secondary problems without echoing a link from any line', () => {
   const parsed = parsePlan(`### Visit myapp://home?x=1
 1. Open "myapp://home?x=1"
