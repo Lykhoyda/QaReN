@@ -834,3 +834,262 @@ fn installed_app_is_a_check_only_flag() {
     let receipt: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_only_host_probes(&receipt);
 }
+
+const PHONE: &str = "00008130-0000000000000001";
+const PHONE_TARGET: &[&str] = &["--device", PHONE, "--team", "ABCDE12345"];
+const READ_ONLY_PLAN: &str = "1. Wait for \"Claims\" within 10 s\n✓ \"Claims overview\"\n";
+
+struct OfflineApp {
+    repo: common::TempRepo,
+    commands: std::path::PathBuf,
+}
+
+impl OfflineApp {
+    // Every program a check finds through PATH is a recorder here, so a device, Git, Xcode or adb
+    // command shows up in the list and reaches nothing. Only node goes on to the real core.
+    fn new(plan: &str) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let repo = common::temp_repo();
+        let app = repo.join("test-app");
+        std::fs::create_dir_all(app.join(".qaren")).unwrap();
+        std::fs::write(
+            app.join(".qaren/config.yaml"),
+            "appId: com.rndevagent.testapp\nmetroPort: 8791\ndevClientScheme: rndatest\n",
+        )
+        .unwrap();
+        std::fs::write(app.join("plan.md"), plan).unwrap();
+        let node = Command::new("node")
+            .args(["-p", "process.execPath"])
+            .output()
+            .unwrap();
+        let node = format!(
+            "exec '{}' \"$@\"",
+            String::from_utf8(node.stdout).unwrap().trim()
+        );
+        let commands = repo.join("commands.log");
+        let bin = repo.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for tool in [
+            "node", "ps", "cat", "sysctl", "vm_stat", "git", "xcrun", "adb", "lsof", "which", "df",
+            "pnpm",
+        ] {
+            let then = match tool {
+                "node" => node.as_str(),
+                "ps" => "echo '1 0 0 0.0 S Sun Nov 15 12:34:56 2026 init /sbin/init'",
+                _ => "",
+            };
+            let path = bin.join(tool);
+            std::fs::write(
+                &path,
+                format!(
+                    "#!/bin/sh\nprintf '%s\\n' \"{tool} $*\" >> '{}'\n{then}\n",
+                    commands.display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        Self { repo, commands }
+    }
+
+    fn check(&self, args: &[&str]) -> std::process::Output {
+        Command::new(env!("CARGO_BIN_EXE_qaren"))
+            .current_dir(self.repo.join("test-app"))
+            .env("PATH", self.repo.join("bin"))
+            .env("HOME", &*self.repo)
+            .env("QAREN_HOME", self.repo.join("qaren-home"))
+            .env("QAREN_LOCK_ROOT", self.repo.join("locks"))
+            .env("QAREN_NATIVE_CACHE_ROOT", self.repo.join("store"))
+            .env_remove("QAREN_NODE")
+            .env_remove("QAREN_RUNTIME_DIR")
+            .env_remove("TYPESAFE_API_KEY")
+            .args(["check", "--installed-app", "--plan-file", "plan.md"])
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    fn commands(&self) -> Vec<String> {
+        std::fs::read_to_string(&self.commands)
+            .unwrap_or_default()
+            .lines()
+            .map(|line| match line.split_once("/qa/walk.js") {
+                Some((_, args)) => format!("node <core>/qa/walk.js{args}"),
+                None => line.to_string(),
+            })
+            .collect()
+    }
+
+    fn files(&self) -> Vec<std::path::PathBuf> {
+        fn list(dir: &Path, found: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    list(&path, found);
+                }
+                found.push(path);
+            }
+        }
+        let mut found = Vec::new();
+        list(&self.repo, &mut found);
+        found.retain(|path| *path != self.commands);
+        found.sort();
+        found
+    }
+}
+
+fn receipt_of(output: &std::process::Output) -> serde_json::Value {
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|e| {
+        panic!(
+            "{e}: exit {:?}, stderr {}",
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    })
+}
+
+// The offline plan check promises no device command, lease, run folder or model call.
+#[test]
+fn a_check_dry_run_runs_only_host_readings_and_the_plan_checks() {
+    #[cfg(target_os = "macos")]
+    const HOST_SAMPLE: [&str; 2] = [
+        "vm_stat ",
+        "sysctl hw.logicalcpu vm.loadavg kern.memorystatus_vm_pressure_level hw.memsize vm.swapusage",
+    ];
+    #[cfg(not(target_os = "macos"))]
+    const HOST_SAMPLE: [&str; 2] = ["cat /proc/meminfo", "cat /proc/loadavg /proc/stat"];
+    for (target, unchecked) in [
+        (
+            PHONE_TARGET,
+            "the iPhone, the installed app, its version, the Git worktree, the Xcode tools, signing",
+        ),
+        (
+            &[][..],
+            "the simulator, the installed app, its version, the Git worktree, the Xcode tools",
+        ),
+        (
+            &["--platform", "android"][..],
+            "the emulator, the installed app, its version, the Git worktree, the Android tools",
+        ),
+    ] {
+        let app = OfflineApp::new(READ_ONLY_PLAN);
+        let before = app.files();
+        let output = app.check(&[target, &["--dry-run", "--json"]].concat());
+        let receipt = receipt_of(&output);
+        assert_eq!(output.status.code(), Some(0), "{receipt}");
+        assert_eq!(receipt["verb"], "check");
+        assert_eq!(receipt["result"], "planned");
+        assert_eq!(receipt["run_id"], "none");
+        assert_eq!(receipt["outcomes"]["not_checked"], unchecked);
+        assert_eq!(receipt["preflight_jev"]["calls"], 0);
+        assert!(String::from_utf8_lossy(&output.stderr)
+            .contains(&format!("not checked: {unchecked}")));
+        assert_eq!(
+            app.commands(),
+            [
+                HOST_SAMPLE[0],
+                HOST_SAMPLE[1],
+                "ps -axww -o pid=,ppid=,uid=,pcpu=,stat=,lstart=,ucomm=,args=",
+                "node --version",
+                "node <core>/qa/walk.js --preflight-stdin",
+                "node <core>/qa/walk.js --preflight-stdin",
+                HOST_SAMPLE[0],
+                HOST_SAMPLE[1],
+            ],
+            "{target:?}"
+        );
+        assert_eq!(app.files(), before, "{target:?}");
+    }
+}
+
+// The offline plan check gives the refusal, code and line numbers the run itself gives.
+#[test]
+fn a_check_dry_run_refuses_what_the_run_refuses() {
+    for (plan, target, code, says) in [
+        (
+            "1. Wait for \"Claims\"\n2. Tap \"Claims\"\n",
+            PHONE_TARGET,
+            "INSTALLED_APP_UNSUPPORTED",
+            "plan line 2 would act on the app",
+        ),
+        (
+            "1. Wait for \"Claims\"\n✓ the claims look right\n",
+            PHONE_TARGET,
+            "PLAN_UNPARSEABLE",
+            "line 2: this line needs the model",
+        ),
+        (
+            "1. Wait for \"Home\"\n2. Wait for \"Claims\" within 60 s\n",
+            PHONE_TARGET,
+            "PLAN_UNPARSEABLE",
+            "line 2: a Wait time limit must lie between 1 s and the default allowance",
+        ),
+        (
+            READ_ONLY_PLAN,
+            &["--device", PHONE],
+            "IOS_RUNNER_SIGNING_FAILED",
+            "needs the Apple development team",
+        ),
+        (
+            READ_ONLY_PLAN,
+            &["--device", PHONE, "--team", "ABCDE12345", "--boot-device"],
+            "INSTALLED_APP_UNSUPPORTED",
+            "--boot-device is not available on a physical iPhone",
+        ),
+        (
+            READ_ONLY_PLAN,
+            &["--fresh-install"],
+            "INSTALLED_APP_UNSUPPORTED",
+            "--fresh-install uninstalls the app",
+        ),
+    ] {
+        let app = OfflineApp::new(plan);
+        let outputs = [&["--json"][..], &["--json", "--dry-run"]]
+            .map(|mode| app.check(&[target, mode].concat()));
+        for output in &outputs {
+            let receipt = receipt_of(output);
+            assert_eq!(output.status.code(), Some(4), "{receipt}");
+            assert_eq!(receipt["result"], "refused");
+            assert_eq!(receipt["failure"]["code"], code);
+            let detail = receipt["failure"]["detail"].as_str().unwrap();
+            assert!(detail.contains(says), "{detail}");
+        }
+        let [real, dry] = outputs.map(|output| receipt_of(&output)["next_action"].clone());
+        assert_eq!(real, dry);
+    }
+}
+
+#[test]
+fn a_check_dry_run_needs_installed_app_and_rejects_flags_it_cannot_honor() {
+    let only = "--dry-run is only valid for prepare and for check --installed-app";
+    let conflict = "check --dry-run reads no device, so it cannot be combined with";
+    let simulator = "1DC408C4-51DA-4C4F-ACA1-39881C916FDD";
+    for (args, says) in [
+        (&["check"][..], only),
+        (&["pr", "12"], only),
+        (&["check", "--installed-app", "--hold"], conflict),
+        (&["check", "--installed-app", "--no-hold"], conflict),
+        (
+            &["check", "--installed-app", "--device", simulator, "--boot-device"],
+            conflict,
+        ),
+        (
+            &["check", "--installed-app", "--device", simulator, "--restart-device"],
+            conflict,
+        ),
+        (
+            &["check", "--installed-app", "--device", simulator, "--shutdown-device-on-exit"],
+            conflict,
+        ),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_qaren"))
+            .args(args)
+            .args(["--plan-file", "plan.md", "--dry-run"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.starts_with(says), "{args:?}: {stderr}");
+    }
+}

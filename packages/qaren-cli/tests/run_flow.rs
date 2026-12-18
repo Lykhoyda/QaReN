@@ -242,6 +242,7 @@ fn request(repo: &Path, app: &Path, step_seconds: u64) -> RunRequest {
         record: false,
         continuation: None,
         team: None,
+        dry_run: false,
     }
 }
 
