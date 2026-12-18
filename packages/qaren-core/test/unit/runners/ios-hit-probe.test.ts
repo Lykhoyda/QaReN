@@ -317,7 +317,10 @@ RunnerEnv.physical = false
 precondition(payload.handledMs! >= payload.gestureEndUptimeMs! - payload.gestureStartUptimeMs!)
 let encoded = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(payload)) as! [String: Any]
 precondition(encoded["liveCheckMs"] != nil && encoded["handledMs"] != nil)
+// A phone's read passed 0.3 s and its tap was refused; only a strict tap waits longer.
 target.taps = 0; target.delay = 0.32
+precondition(h.tap(tap).ok && target.taps == 1, "a strict tap proven after 0.32 s must be sent")
+target.taps = 0; target.delay = 1.1
 let late = h.tap(tap)
 precondition(!late.ok && late.error?.code == "LIVE_HIT_UNPROVEN" && target.taps == 0)
 precondition(late.error!.message.hasPrefix("LIVE_HIT_UNPROVEN: unavailable;"), late.error!.message)
