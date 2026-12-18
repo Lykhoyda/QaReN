@@ -11,7 +11,7 @@ export type QaDispatchRefusal =
 // Which check stopped an action before it was sent; value-free.
 const MOVED_CHECKS = {
   moved: 'moved: the target had another frame on the last check',
-  missing: 'missing: the target was not found on the last check',
+  missing: 'missing: the target was not found as the only match on the last check',
   covered: 'covered: something lay over the target',
   'front-blocked': 'front blocked: another window was in front or over the touched area',
   'not-hittable': 'not hittable: the target was disabled, hidden or away from the touched point',

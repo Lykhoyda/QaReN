@@ -1900,7 +1900,7 @@ async function walkBlockScoped(
     if (!frame) return 'missing';
     if (!sameRect(frame, target.frame)) return 'moved';
     if (insideAlert(matches[0]) || centreCovered(matches[0], screen)) return 'covered';
-    return matches[0].hittable ? 'moved' : 'not-hittable';
+    return matches[0].hittable ? 'unproven' : 'not-hittable';
   };
   // opened: the caller found the target on the read it holds, so that read opens the bracket around the
   // screenshot and only the closing read is taken here.
@@ -3068,18 +3068,28 @@ async function walkBlockScoped(
     return gap ? `; no cover named (${gap})` : '';
   };
   const nameTapCover = (occlusion: TapOcclusion, screen: Screen): void => {
-    if (screen.front === 'app')
-      occlusion.cover = tapCoverOf(occlusion.target, occlusion.sentOn, screen) ?? occlusion.cover;
+    const found =
+      screen.front === 'app' ? tapCoverOf(occlusion.target, occlusion.sentOn, screen) : undefined;
+    if (!found) return;
+    // A second Tap's own read already shows a cover that appeared after the first.
+    const known = occlusion.cover;
+    const appeared =
+      found.appeared || (known?.appeared === true && sameIdentity(known.owner, found.owner));
+    occlusion.cover = { ...found, appeared };
   };
-  // An Android Tap the runner refused as occluded, with the control found over it on a later read.
+  // An Android Tap the runner refused as occluded, with the control found at its point on a later read.
   const occlusionReason = (
     item: Item,
     { refusal, cover }: TapOcclusion,
   ): Exclude<Reason, string> => {
-    recordCover(item.line, cover);
-    if (!cover) return [refusal, '; no clickable control was found over it on a fresh read'];
-    const { owner, frame } = cover;
-    const at = `; covered by ${owner.kind} at ${[frame.x, frame.y, frame.width, frame.height].join(',')}`;
+    recordCover(item.line, cover?.appeared ? cover : undefined);
+    if (!cover)
+      return [
+        refusal,
+        '; a fresh read could not name one control as the cover, and another window may have covered the point',
+      ];
+    const { owner, frame, appeared } = cover;
+    const at = `; ${appeared ? 'covered by' : 'the cover is not proven, but already at that point was'} ${owner.kind} at ${[frame.x, frame.y, frame.width, frame.height].join(',')}`;
     if (owner.testID !== undefined)
       return [refusal, `${at}, testID ${buttonId(owner.testID, privacy)}`];
     if (owner.label === undefined) return [refusal, at];
@@ -8574,22 +8584,20 @@ async function walkBlockScoped(
                   usable(before, item);
                   if (first && before.screen.front !== 'app') continue;
                   nameTapCover(occlusion, before.screen);
-                  recordCover(item.line, occlusion.cover);
+                  const named = occlusion.cover?.appeared === true;
+                  recordCover(item.line, named ? occlusion.cover : undefined);
                   const target = element;
                   const shown = before.screen.elements.filter((e) => sameIdentity(e, target));
                   // Without its own scroll area a covered target cannot be moved out from under the cover.
                   const fixed = !shown.some((e) => ancestorsOf(e).some(isScrollContainer));
-                  if (
-                    !keyboardClearedOnStep &&
-                    (scrolled || !shown.length || (occlusion.cover && fixed))
-                  ) {
+                  if (!keyboardClearedOnStep && (scrolled || !shown.length || (named && fixed))) {
                     outcome = failed(
                       item,
                       attempt,
                       [
                         ...occlusionReason(item, occlusion),
                         scrolled
-                          ? `; "${item.target.phrase}" stayed ${occlusion.cover ? 'covered' : 'off screen'} after one scroll`
+                          ? `; "${item.target.phrase}" stayed ${named ? 'covered' : 'off screen'} after one scroll`
                           : '; nothing was scrolled',
                       ],
                       before.screen,

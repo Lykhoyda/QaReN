@@ -1057,16 +1057,17 @@ export function coverOwner(
 }
 
 // The control over a tap point the Android runner refused as occluded, read from a later capture: the innermost
-// clickable element holding the refused target's centre. The runner refuses only for a clickable control drawn
-// above the target. A capture carries no draw order, and Android lists siblings by position, so list order proves
-// nothing. When unrelated controls are stacked there, the one that appeared since the tap's own read is the cover;
-// otherwise none is named. Android may drop a covered control from the capture, so the target's frame comes from
-// the read the tap was sent on.
+// clickable element holding the refused target's centre. The runner refuses for a clickable control drawn above
+// the target, and for a higher window over the point, which this capture may not show. A capture carries no draw
+// order, and Android lists siblings by position, so only a control that appeared or changed frame since the tap's
+// own read is taken for the cover. One that was already there may lie under the target, so it comes back with
+// appeared false. Android may drop a covered control from the capture, so the target's frame comes from the read
+// the tap was sent on.
 export function tapCoverOf(
   target: Element,
   sentOn: Screen,
   screen: Screen,
-): { owner: Element; frame: Rect } | undefined {
+): { owner: Element; frame: Rect; appeared: boolean } | undefined {
   const frame = elementFrame(target);
   if (!frame) return undefined;
   const x = frame.x + frame.width / 2;
@@ -1098,8 +1099,8 @@ export function tapCoverOf(
           sameIdentity(earlier, element) && sameRect(elementFrame(earlier), elementFrame(element)),
       ),
   );
-  const owner = innermost(over) ?? innermost(appeared);
-  return owner && { owner, frame: elementFrame(owner)! };
+  const owner = innermost(appeared.length ? appeared : over);
+  return owner && { owner, frame: elementFrame(owner)!, appeared: appeared.length > 0 };
 }
 
 // The runner's live hit read finds a node by its unique testID, or else by its unique label and kind.

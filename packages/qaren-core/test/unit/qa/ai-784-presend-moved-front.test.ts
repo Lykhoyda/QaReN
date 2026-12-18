@@ -250,7 +250,21 @@ for (const [name, closing, words] of [
   [
     'missing',
     () => screen([element('@other', 'Other', { testID: 'other' })]),
-    /: missing: the target was not found on the last check/,
+    /: missing: the target was not found as the only match on the last check/,
+  ],
+  [
+    'matched more than once',
+    () =>
+      screen([
+        element('@save', 'Save', { testID: 'save' }),
+        element('@again', 'Save', { testID: 'save' }),
+      ]),
+    /: missing: the target was not found as the only match on the last check/,
+  ],
+  [
+    'unproven: the same frame at an unknown scale',
+    () => ({ ...native(100), pointScale: Number.NaN }),
+    /: unproven: the check before the action could not be completed/,
   ],
   ['covered', () => underKeyboard(), /: covered: something lay over the target/],
   [
