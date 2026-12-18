@@ -1056,6 +1056,52 @@ export function coverOwner(
   return ownerFrame ? { owner, frame: ownerFrame } : { gap: 'owner-without-frame' };
 }
 
+// The control over a tap point the Android runner refused as occluded, read from a later capture: the innermost
+// clickable element holding the refused target's centre. The runner refuses only for a clickable control drawn
+// above the target. A capture carries no draw order, and Android lists siblings by position, so list order proves
+// nothing. When unrelated controls are stacked there, the one that appeared since the tap's own read is the cover;
+// otherwise none is named. Android may drop a covered control from the capture, so the target's frame comes from
+// the read the tap was sent on.
+export function tapCoverOf(
+  target: Element,
+  sentOn: Screen,
+  screen: Screen,
+): { owner: Element; frame: Rect } | undefined {
+  const frame = elementFrame(target);
+  if (!frame) return undefined;
+  const x = frame.x + frame.width / 2;
+  const y = frame.y + frame.height / 2;
+  const lineage = [target, ...ancestorsOf(target).filter((e) => nativeClickability(e) === true)];
+  const over = screen.elements.filter((element) => {
+    const rect = elementFrame(element);
+    return (
+      nativeClickability(element) === true &&
+      !element.offscreen &&
+      !element.disabled &&
+      rect !== undefined &&
+      x >= rect.x &&
+      x < rect.x + rect.width &&
+      y >= rect.y &&
+      y < rect.y + rect.height &&
+      !lineage.some((member) => sameIdentity(element, member)) &&
+      !ancestorsOf(element).some((ancestor) => sameIdentity(ancestor, target))
+    );
+  });
+  const innermost = (among: readonly Element[]) =>
+    among.find((element) =>
+      among.every((other) => other === element || ancestorsOf(element).includes(other)),
+    );
+  const appeared = over.filter(
+    (element) =>
+      !sentOn.elements.some(
+        (earlier) =>
+          sameIdentity(earlier, element) && sameRect(elementFrame(earlier), elementFrame(element)),
+      ),
+  );
+  const owner = innermost(over) ?? innermost(appeared);
+  return owner && { owner, frame: elementFrame(owner)! };
+}
+
 // The runner's live hit read finds a node by its unique testID, or else by its unique label and kind.
 export function probeIdentifiable(element: Element, screen: Screen): boolean {
   if (element.ref.startsWith('react:') || (!element.testID && !element.label)) return false;
@@ -1173,7 +1219,7 @@ export function keyboardClearance(element: Element, screen: Screen): number | un
   return distance > 0 && (centre < band.y || centre >= band.y + band.height) ? distance : undefined;
 }
 
-const sameRect = (a: NativeNode['rect'], b: NativeNode['rect']): boolean =>
+export const sameRect = (a: NativeNode['rect'], b: NativeNode['rect']): boolean =>
   !!a && !!b && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 
 // shortcut: 48 clears the ~17 pt measured on iOS between the keyboard's visible top and its reported frame, so a drag never starts on the keyboard; read the keyboard window frame from the runner if a cut band still misses.

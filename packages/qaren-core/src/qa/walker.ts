@@ -183,6 +183,8 @@ import {
   contend,
   prepareTarget,
   coverOwner,
+  sameRect,
+  tapCoverOf,
   type CoverGap,
   excludedCandidate,
   nestedCandidate,
@@ -327,6 +329,7 @@ import {
   fillRetryRefused,
   pressDisposition,
   type BindingLost,
+  type MovedCheck,
   type PressRetryReason,
   uncertainReason,
   uncertainReasonOf,
@@ -647,6 +650,14 @@ const OFF_SCREEN_AFTER_SCROLL =
 const REACT_ONLY_UNSEEN = 'is known to React but has no element on the visible screen';
 // A witness's hit read starts only with this much of its observation's life left.
 const WITNESS_READ_RESERVE_MS = 300;
+// An Android Tap the runner refused as occluded, so nothing was sent.
+interface TapOcclusion {
+  refusal: string;
+  target: Element;
+  // The read the Tap was sent on; it predates the cover and never names it.
+  sentOn: Screen;
+  cover?: ReturnType<typeof tapCoverOf>;
+}
 // Why the one clearance drag after a covered iOS refusal was withheld.
 type WithheldDrag = 'no-scroll-area' | 'no-free-part' | 'read-late';
 const WITHHELD_DRAG: Record<WithheldDrag, string> = {
@@ -1878,13 +1889,31 @@ async function walkBlockScoped(
     current.frame.y === target.frame.y &&
     current.frame.width === target.frame.width &&
     current.frame.height === target.frame.height;
+  // Why a read no longer holds the target the step chose.
+  const movedCheckOf = (
+    screen: Screen,
+    target: NonNullable<ReturnType<typeof pixelTarget>>,
+  ): MovedCheck => {
+    if (screen.front !== 'app') return 'front-blocked';
+    const matches = screen.elements.filter((element) => sameIdentity(element, target.target));
+    const frame = matches.length === 1 ? elementFrame(matches[0]) : undefined;
+    if (!frame) return 'missing';
+    if (!sameRect(frame, target.frame)) return 'moved';
+    if (insideAlert(matches[0]) || centreCovered(matches[0], screen)) return 'covered';
+    return matches[0].hittable ? 'moved' : 'not-hittable';
+  };
   // opened: the caller found the target on the read it holds, so that read opens the bracket around the
   // screenshot and only the closing read is taken here.
   const pixelShot = async (
     item: Exclude<Item, { kind: 'check' }>,
     target: NonNullable<ReturnType<typeof pixelTarget>>,
     opened = false,
-  ): Promise<{ stable: boolean; crop?: PixelCrop; observation?: Observation }> => {
+  ): Promise<{
+    stable: boolean;
+    check?: MovedCheck;
+    crop?: PixelCrop;
+    observation?: Observation;
+  }> => {
     assertActive();
     const allowed = () =>
       !sequence.captureUnknown &&
@@ -1901,7 +1930,7 @@ async function walkBlockScoped(
       if (!opened) {
         const before = await captureOnce(item);
         if (!samePixelTarget(pixelTarget(before.screen, target.target), target))
-          return { stable: false };
+          return { stable: false, check: movedCheckOf(before.screen, target) };
       }
       let bytes: Uint8Array | undefined;
       if (allowed()) {
@@ -1923,7 +1952,7 @@ async function walkBlockScoped(
           });
       }
       if (!samePixelTarget(pixelTarget(observation.screen, target.target), target))
-        return { stable: false };
+        return { stable: false, check: movedCheckOf(observation.screen, target) };
       return {
         stable: true,
         observation,
@@ -1940,7 +1969,7 @@ async function walkBlockScoped(
         (error instanceof ResolutionError && error.code.startsWith('DEV_REDBOX_'))
       )
         throw error;
-      return { stable: false };
+      return { stable: false, check: 'unproven' };
     }
   };
   // A consumed saved first Tap sends only on the read it holds at the send: that whole read, resolved again by the
@@ -1959,7 +1988,8 @@ async function walkBlockScoped(
         missing: true,
       });
     const prepared = prepareTarget(item, observation.screen);
-    if ('question' in prepared) throw new QaDispatchError('TARGET_MOVED_BEFORE_DISPATCH');
+    if ('question' in prepared)
+      throw new QaDispatchError('TARGET_MOVED_BEFORE_DISPATCH', 'missing');
     const decided = await probeDuplicates(item, observation, prepared);
     usable(observation, item);
     if ('refuse' in decided) {
@@ -1979,7 +2009,7 @@ async function walkBlockScoped(
       decided.element !== selected ||
       !storedIdentity(decided.element, item.target)
     )
-      throw new QaDispatchError('TARGET_MOVED_BEFORE_DISPATCH');
+      throw new QaDispatchError('TARGET_MOVED_BEFORE_DISPATCH', 'missing');
     return { element: decided.element, ref: decided.ref };
   };
   const identityText = (target: Element): string =>
@@ -2333,7 +2363,9 @@ async function walkBlockScoped(
           };
         throw new QaDispatchError(
           code,
-          code === 'ACTION_OUTCOME_UNCERTAIN' ? uncertainReasonOf(refusal) : undefined,
+          code === 'ACTION_OUTCOME_UNCERTAIN'
+            ? uncertainReasonOf(refusal)
+            : (context.movedCheck ?? refusal.movedCheck),
         );
       }
       throw error;
@@ -3034,6 +3066,28 @@ async function walkBlockScoped(
       return `; covered by ${cover.kind} at ${[cover.frame.x, cover.frame.y, cover.frame.width, cover.frame.height].join(',')}`;
     const gap = coverGaps.get(line);
     return gap ? `; no cover named (${gap})` : '';
+  };
+  const nameTapCover = (occlusion: TapOcclusion, screen: Screen): void => {
+    if (screen.front === 'app')
+      occlusion.cover = tapCoverOf(occlusion.target, occlusion.sentOn, screen) ?? occlusion.cover;
+  };
+  // An Android Tap the runner refused as occluded, with the control found over it on a later read.
+  const occlusionReason = (
+    item: Item,
+    { refusal, cover }: TapOcclusion,
+  ): Exclude<Reason, string> => {
+    recordCover(item.line, cover);
+    if (!cover) return [refusal, '; no clickable control was found over it on a fresh read'];
+    const { owner, frame } = cover;
+    const at = `; covered by ${owner.kind} at ${[frame.x, frame.y, frame.width, frame.height].join(',')}`;
+    if (owner.testID !== undefined)
+      return [refusal, `${at}, testID ${buttonId(owner.testID, privacy)}`];
+    if (owner.label === undefined) return [refusal, at];
+    return [
+      refusal,
+      `${at}, labelled `,
+      { app: owner.label, ...(concealsScreen(latest) ? { withheld: MASK } : {}) },
+    ];
   };
   const withheldRows = new Map<number, NonNullable<LedgerRow['screenshotWithheld']>>();
   // Per line, what interruption recovery last decided; a dismissal stays on this line's later rows.
@@ -5875,6 +5929,8 @@ async function walkBlockScoped(
       | undefined;
     // The pre-send baseline's own refusal: the planned press never left, so only a front check may follow.
     let pixelMoved: QaDispatchError | undefined;
+    // This Tap's latest occlusion refusal: it sent nothing, and what stops the step after it never replaces it.
+    let tapOcclusion: TapOcclusion | undefined;
     attempts: for (;;) {
       interruptionWithheld = undefined;
       overlayRows.delete(item.line);
@@ -8130,7 +8186,10 @@ async function walkBlockScoped(
                 if (target) {
                   const shot = await pixelShot(item, target, true);
                   if (!shot.stable)
-                    throw (pixelMoved = new QaDispatchError('TARGET_MOVED_BEFORE_DISPATCH'));
+                    throw (pixelMoved = new QaDispatchError(
+                      'TARGET_MOVED_BEFORE_DISPATCH',
+                      shot.check,
+                    ));
                   if (shot.observation) {
                     before = shot.observation;
                     element = pixelTarget(before.screen, target.target)!.target;
@@ -8501,6 +8560,54 @@ async function walkBlockScoped(
                 act.mutation === 'none' &&
                 act.error?.startsWith('FOCUS_TARGET_OCCLUDED:')
               ) {
+                // The read the Tap was sent on predates the cover, so it can neither name it nor place a scroll.
+                if (item.kind === 'press' && deps.platform === 'android') {
+                  const first = tapOcclusion === undefined;
+                  const occlusion: TapOcclusion = {
+                    refusal: act.error,
+                    target: element,
+                    sentOn: before.screen,
+                    cover: tapOcclusion?.cover,
+                  };
+                  tapOcclusion = occlusion;
+                  before = await captureBeforeDispatch();
+                  usable(before, item);
+                  if (first && before.screen.front !== 'app') continue;
+                  nameTapCover(occlusion, before.screen);
+                  recordCover(item.line, occlusion.cover);
+                  const target = element;
+                  const shown = before.screen.elements.filter((e) => sameIdentity(e, target));
+                  // Without its own scroll area a covered target cannot be moved out from under the cover.
+                  const fixed = !shown.some((e) => ancestorsOf(e).some(isScrollContainer));
+                  if (
+                    !keyboardClearedOnStep &&
+                    (scrolled || !shown.length || (occlusion.cover && fixed))
+                  ) {
+                    outcome = failed(
+                      item,
+                      attempt,
+                      [
+                        ...occlusionReason(item, occlusion),
+                        scrolled
+                          ? `; "${item.target.phrase}" stayed ${occlusion.cover ? 'covered' : 'off screen'} after one scroll`
+                          : '; nothing was scrolled',
+                      ],
+                      before.screen,
+                      await shoot(item),
+                      ref,
+                      false,
+                      'TARGET_NOT_FOUND',
+                    );
+                    coverDecision(item, before, {
+                      predicate: null,
+                      scrollOrigin,
+                      requestedDirection: scrollDirection,
+                      targetCentreChanged: centreChanged(element),
+                    });
+                    break;
+                  }
+                  if (shown.length === 1) element = shown[0];
+                }
                 if (keyboardClearedOnStep) {
                   outcome = await marginScrollRefusal();
                   break;
@@ -9709,6 +9816,30 @@ async function walkBlockScoped(
           error instanceof JevError && error.isRefusal
             ? { code: error.code, message: error.message }
             : undefined;
+        if (
+          tapOcclusion &&
+          !pressMayHaveActed &&
+          (error instanceof EvidenceExpired ||
+            (error instanceof QaDispatchError && error.code === 'TARGET_MOVED_BEFORE_DISPATCH'))
+        ) {
+          if (!tapOcclusion.cover && latest !== tapOcclusion.sentOn)
+            nameTapCover(tapOcclusion, latest);
+          return failed(
+            item,
+            currentAttempt,
+            [
+              ...occlusionReason(item, tapOcclusion),
+              error instanceof EvidenceExpired
+                ? '; the step ran out of time before it could try again'
+                : '; the next action was stopped before it was sent',
+            ],
+            reported,
+            undefined,
+            undefined,
+            false,
+            'TARGET_NOT_FOUND',
+          );
+        }
         const shot = front
           ? undefined
           : postActionTried

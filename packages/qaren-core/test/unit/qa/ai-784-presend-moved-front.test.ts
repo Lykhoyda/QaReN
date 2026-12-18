@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { recoverAndroidFront } from '../../../dist/qa/android-front.js';
 import { QaDispatchError } from '../../../dist/domain/qa-dispatch.js';
+import { checkQaNativeOutcome } from '../../../dist/runners/qa-native-policy.js';
 import { parsePlan } from '../../../dist/qa/plan.js';
 import { join } from '../../../dist/qa/screen.js';
 import type { Screen } from '../../../dist/qa/screen.js';
@@ -220,3 +221,90 @@ test('P8: a target move reported by the press itself is not offered to the front
     { presses: 1, declines: 0, focusReads: 0 },
   );
 });
+
+// native(100) once a keyboard opened over it.
+function underKeyboard(): Screen {
+  const nodes = [
+    {
+      ref: '@save',
+      index: 0,
+      type: 'Button',
+      label: 'Save',
+      identifier: 'save',
+      hittable: true,
+      rect: { x: 0, y: 100, width: 120, height: 44 },
+    },
+    {
+      ref: '@keyboard',
+      index: 1,
+      type: 'Keyboard',
+      rect: { x: 0, y: 90, width: 400, height: 300 },
+    },
+  ];
+  return { ...native(100), ...join(nodes, []), front: 'app', pointScale: 3 };
+}
+
+// A refused Tap says which check stopped it, so the reader knows what to look at.
+for (const [name, closing, words] of [
+  ['moved', () => native(400), /: moved: the target had another frame on the last check/],
+  [
+    'missing',
+    () => screen([element('@other', 'Other', { testID: 'other' })]),
+    /: missing: the target was not found on the last check/,
+  ],
+  ['covered', () => underKeyboard(), /: covered: something lay over the target/],
+  [
+    'front blocked',
+    () => ({ ...native(100), front: 'dialog' as const }),
+    /: front blocked: another window was in front/,
+  ],
+] as const) {
+  test(`a Tap stopped before it is sent names the failed check (${name})`, async () => {
+    const f = walker(
+      [native(100)],
+      scriptedJudge(() => ({})),
+    );
+    f.deps.platform = 'android';
+    let shot = false;
+    let presses = 0;
+    f.deps.captureScreen = async () => (shot ? closing() : native(100));
+    f.deps.comparisonScreenshot = async () => {
+      shot = true;
+      return undefined;
+    };
+    f.deps.press = async () => {
+      presses++;
+      return { ok: true, proven: true };
+    };
+    const result = await runPlan(parsePlan('1. Tap "Save"').blocks!, f.deps);
+    assert.equal(result.verdict, 'FAIL', JSON.stringify(result));
+    assert.match(result.failure!.seen, /^TARGET_MOVED_BEFORE_DISPATCH: /);
+    assert.match(result.failure!.seen, words);
+    assert.equal(presses, 0);
+  });
+}
+
+for (const [code, reason, words] of [
+  ['QA_FRONT_BLOCKED', undefined, /: front blocked: /],
+  ['INTERACTION_NOT_ACTUATED', 'exact-target-missing', /: missing: /],
+  ['INTERACTION_NOT_ACTUATED', 'exact-target-not-hittable', /: not hittable: /],
+  ['INTERACTION_NOT_ACTUATED', 'exact-target-unresolved', /: unproven: /],
+] as const) {
+  test(`a Tap the runner refuses unsent names the failed check (${reason ?? code})`, async () => {
+    const f = walker(
+      [native(100)],
+      scriptedJudge(() => ({})),
+    );
+    f.deps.platform = 'android';
+    f.deps.press = async (_ref, context) => {
+      context.authorize();
+      if (code === 'QA_FRONT_BLOCKED') context.refuseFrontEdge('none');
+      checkQaNativeOutcome(context, code, {}, reason, 'none');
+      return { ok: true, proven: true };
+    };
+    const result = await runPlan(parsePlan('1. Tap "Save"').blocks!, f.deps);
+    assert.equal(result.verdict, 'FAIL', JSON.stringify(result));
+    assert.match(result.failure!.seen, /^TARGET_MOVED_BEFORE_DISPATCH: /);
+    assert.match(result.failure!.seen, words);
+  });
+}

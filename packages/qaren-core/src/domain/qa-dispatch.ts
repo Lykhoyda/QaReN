@@ -8,6 +8,17 @@ export type QaDispatchRefusal =
   | 'ACTION_OUTCOME_UNCERTAIN'
   | 'TARGET_MOVED_BEFORE_DISPATCH';
 
+// Which check stopped an action before it was sent; value-free.
+const MOVED_CHECKS = {
+  moved: 'moved: the target had another frame on the last check',
+  missing: 'missing: the target was not found on the last check',
+  covered: 'covered: something lay over the target',
+  'front-blocked': 'front blocked: another window was in front or over the touched area',
+  'not-hittable': 'not hittable: the target was disabled, hidden or away from the touched point',
+  unproven: 'unproven: the check before the action could not be completed',
+} as const;
+export type MovedCheck = keyof typeof MOVED_CHECKS;
+
 // How a Fill lost the input it bound before typing; value-free.
 export type BindingLost = 'moved' | 'no-input-at-edge' | 'bind-lost' | 'dispatch-context';
 
@@ -183,6 +194,7 @@ export function uncertainReasonOf(first: QaDispatchError): UncertainReason {
 export class QaDispatchError extends Error {
   private measuredSettle?: ReturnType<typeof measuredSettle>;
   readonly uncertainReason: UncertainReason | undefined;
+  readonly movedCheck: MovedCheck | undefined;
 
   get settleMeta() {
     return this.measuredSettle;
@@ -196,7 +208,12 @@ export class QaDispatchError extends Error {
     readonly code: QaDispatchRefusal,
     reason?: unknown,
   ) {
-    super(code);
+    const check =
+      code === 'TARGET_MOVED_BEFORE_DISPATCH'
+        ? allowed(reason, Object.keys(MOVED_CHECKS) as MovedCheck[])
+        : null;
+    super(check ? `${code}: ${MOVED_CHECKS[check]}; the action was not sent` : code);
+    this.movedCheck = check ?? undefined;
     this.name = 'QaDispatchError';
     this.uncertainReason =
       code === 'ACTION_OUTCOME_UNCERTAIN' ? uncertainReason(reason) : undefined;
@@ -216,6 +233,7 @@ export class QaDispatchContext {
   private attested = false;
   private lostBeforeSend: 'bind-lost' | 'no-input-at-edge' | undefined;
   private diagnostic?: QaDispatchDiagnostic;
+  private failedCheck?: MovedCheck;
   private admission?: ReturnType<AndroidFrontOperation['admit']>;
   private readonly handles: NonNullable<ReturnType<AndroidFrontOperation['beginSend']>>[] = [];
 
@@ -260,6 +278,11 @@ export class QaDispatchContext {
   // The runner attested that the only authorized send changed nothing before refusing it.
   get refusedBeforeMutation(): boolean {
     return this.attested && this.sends === 1;
+  }
+
+  // The check behind an attested refusal, when the runner named one.
+  get movedCheck(): MovedCheck | undefined {
+    return this.failedCheck;
   }
 
   // Probes the time budget without recording a refusal; cancellation stays with check().
@@ -317,7 +340,7 @@ export class QaDispatchContext {
   refuseFrontEdge(mutation: 'none' | 'possible'): never {
     this.settleSend(mutation);
     if (this.frontGate) this.frontGate.operation.markFrontStop(this.frontGate.generation);
-    return this.invalidate(mutation === 'none');
+    return this.invalidate(mutation === 'none', 'front-blocked');
   }
 
   // A Fill's bound input could not be proven again before any send; the step ends it as moved.
@@ -330,8 +353,11 @@ export class QaDispatchContext {
     return this.invalidate();
   }
 
-  invalidate(attestedNoMutation = false): never {
-    if (!this.failure) this.attested = attestedNoMutation;
+  invalidate(attestedNoMutation = false, check?: MovedCheck): never {
+    if (!this.failure) {
+      this.attested = attestedNoMutation;
+      this.failedCheck = check;
+    }
     return this.refuse('ACTION_CONTEXT_CHANGED');
   }
 

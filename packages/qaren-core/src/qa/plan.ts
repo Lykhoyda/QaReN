@@ -94,6 +94,11 @@ const HORIZONTAL_NEEDS_UNTIL = 'horizontal scroll needs an until target';
 const KEYBOARD_REPAIR = 'keyboard action needs one explicit Enter or Done';
 const LINK_TARGET =
   'QaReN has no step that opens a link yet; a Tap or Wait on a quoted link only looks for that text on screen';
+const OPTIONAL_STEP = 'QaReN has no optional or conditional steps; every plan line runs';
+// "if it appears", "if visible" and the like, wherever they stand outside quotes.
+const CONDITION =
+  /\bif\s+(?:(?:it|they|this|that)(?:'s|’s|\s+is|\s+are)?\s+|(?:is|are)\s+)?(?:appears?|visible|present|shown|shows)\b/i;
+const OPTIONAL_NOTE = /\(\s*optional\s*\)/i;
 const LINK = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/\S*$/;
 
 // A label can mention a link. Only a whole quoted target counts, including a bare scheme prefix.
@@ -103,6 +108,8 @@ export const isLinkTarget = (quoted: string | undefined): boolean =>
 const PLAN_REPAIRS: Record<string, string> = {
   [LINK_TARGET]:
     'remove the link line and reach that screen with the taps a user makes in the app; to tap a control that shows the link, quote its testID',
+  [OPTIONAL_STEP]:
+    'remove the condition; if the control shows on every run, keep the step as a plain line, otherwise leave it out or start the app in a state where it never shows',
   [KEYBOARD_REPAIR]: 'use Keyboard Enter or Keyboard Done',
   'another block is already named': 'give each block a distinct heading',
   'distinct block titles produce the same action ID':
@@ -353,8 +360,20 @@ export function parseDrawStep(
   };
 }
 
+// A dropped condition would make the step run unconditionally. "(optional)" also ends real field labels, so it
+// counts only beside a target the line quotes.
+function conditional(rest: string, step: Step | null): boolean {
+  const unquoted = rest.replace(/"[^"]*"|“[^”]*”/g, '""');
+  if (CONDITION.test(unquoted)) return true;
+  if (!OPTIONAL_NOTE.test(unquoted)) return false;
+  const target =
+    step && ('target' in step ? step.target : 'until' in step ? step.until : undefined);
+  return target?.quoted !== undefined;
+}
+
 export function parseStep(rest: string): Grammar {
   const step = parseStepDeclaration(rest);
+  if ((!step || 'kind' in step) && conditional(rest, step)) return { refuse: OPTIONAL_STEP };
   return step &&
     'kind' in step &&
     (step.kind === 'press' || step.kind === 'wait') &&
