@@ -686,6 +686,7 @@ fn clean(value: &Value) -> Option<Value> {
                 "code-row",
                 "echo",
                 "continued-private",
+                "run-policy",
                 "physical-device",
             ]),
             "source" => Some(&["typed", "observed", "concealed", "secret", "code", "input"]),

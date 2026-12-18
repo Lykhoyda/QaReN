@@ -15,6 +15,7 @@ import {
   type ProvenanceReporter,
 } from '../qa/label-provenance.js';
 import { currentInputs } from '../qa/inputs.js';
+import { runnerMessage } from './runner-text.js';
 /*
  * Copyright (c) 2026 Anton Lykhoyda
  * SPDX-License-Identifier: MIT
@@ -3316,16 +3317,15 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
       ...(reason !== undefined ? { reason } : {}),
       ...(code === 'FOCUS_TARGET_OCCLUDED' ? { cover: resp.error?.cover } : {}),
     };
+    const shown = runnerMessage(message, code, args);
     if (code) {
       return failResult(
-        message,
+        shown,
         code as Parameters<typeof failResult>[1],
         Object.keys(failExtras).length > 0 ? failExtras : undefined,
       );
     }
-    return Object.keys(failExtras).length > 0
-      ? failResult(message, failExtras)
-      : failResult(message);
+    return Object.keys(failExtras).length > 0 ? failResult(shown, failExtras) : failResult(shown);
   }
 
   if (args.command === 'tap') {

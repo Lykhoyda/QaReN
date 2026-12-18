@@ -48,6 +48,9 @@ pub struct CoreRequest {
     pub login_marker: Option<crate::config::LoginMarker>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app_source: Option<&'static str>,
+    // What an installed app's run keeps of its screen; the core hides the text when this is missing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub screen_content: Option<crate::config::ScreenContent>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub play_protect_auto_decline: Option<bool>,
     // check --continue-from: the kept iOS process the walk must start and stay on.
@@ -132,6 +135,7 @@ pub enum WithholdCause {
     CodeRow,
     Echo,
     ContinuedPrivate,
+    RunPolicy,
     PhysicalDevice,
 }
 
@@ -146,6 +150,7 @@ impl WithholdCause {
             Self::CodeRow => "code-row",
             Self::Echo => "echo",
             Self::ContinuedPrivate => "continued-private",
+            Self::RunPolicy => "run-policy",
             Self::PhysicalDevice => "physical-device",
         }
     }
@@ -160,6 +165,7 @@ impl WithholdCause {
             Self::CodeRow => "one-character boxes showed a typed value",
             Self::Echo => "a value already treated as private reappeared as text",
             Self::ContinuedPrivate => "the check this run continues saw private text",
+            Self::RunPolicy => "this run's setting keeps no pictures of the app",
             Self::PhysicalDevice => "this build takes no screenshots on a physical iPhone",
         }
     }

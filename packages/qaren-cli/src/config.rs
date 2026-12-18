@@ -56,6 +56,8 @@ pub struct CheckConfig {
     #[serde(default)]
     pub android: Option<AndroidConfig>,
     #[serde(default)]
+    pub installed_app: InstalledAppConfig,
+    #[serde(default)]
     pub node_path: Option<String>,
     #[serde(default)]
     pub dev_client_scheme: Option<String>,
@@ -139,6 +141,47 @@ pub struct IosDeviceConfig {
     pub team: Option<String>,
 }
 
+// Only `check --installed-app` reads this block.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct InstalledAppConfig {
+    #[serde(default, deserialize_with = "declared_screen_content")]
+    pub screen_content: Option<ScreenContent>,
+}
+
+// What a run keeps of the app's screen: everything, pictures only, or neither text nor pictures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ScreenContent {
+    Show,
+    HideText,
+    HideAll,
+}
+
+impl ScreenContent {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Show => "show",
+            Self::HideText => "hide-text",
+            Self::HideAll => "hide-all",
+        }
+    }
+}
+
+// A key left empty refuses too: read as absent, it would pick a policy the file does not name.
+fn declared_screen_content<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ScreenContent>, D::Error> {
+    match String::deserialize(deserializer)?.as_str() {
+        "show" => Ok(Some(ScreenContent::Show)),
+        "hide-text" => Ok(Some(ScreenContent::HideText)),
+        "hide-all" => Ok(Some(ScreenContent::HideAll)),
+        _ => Err(serde::de::Error::custom(
+            "installedApp.screenContent must be show, hide-text or hide-all",
+        )),
+    }
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct AndroidConfig {
@@ -218,7 +261,7 @@ impl CheckConfig {
                 ),
                 None => (
                     format!("{} does not parse as check configuration", path.display()),
-                    "fix the config file (video must be strict or non-strict; keys: video, appId, packageManager, metroPort, ios, android, nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, depsCache, registryAuthEnv, build (jobs: a positive number, priority: low or normal, arch: all), deadlines)".to_string(),
+                    "fix the config file (video must be strict or non-strict; installedApp.screenContent must be show, hide-text or hide-all; keys: video, appId, packageManager, metroPort, ios, android, installedApp, nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, depsCache, registryAuthEnv, build (jobs: a positive number, priority: low or normal, arch: all), deadlines)".to_string(),
                 ),
             };
             ConfigRefusal {

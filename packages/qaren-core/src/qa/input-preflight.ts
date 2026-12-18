@@ -10,6 +10,7 @@ import {
 } from './plan.js';
 import { RunInputs, withInputs } from './inputs.js';
 import { ObservedPrivacy } from './privacy.js';
+import { isScreenContent } from './screen-content.js';
 import { isRecord, type Judge } from './questions.js';
 import { preflightPlan } from './preflight.js';
 import { keyboardEnterRefusal, planHasKeyboardEnter } from './keyboard-enter.js';
@@ -171,6 +172,11 @@ async function inputPreflight(value: unknown, judge: Judge): Promise<object> {
     };
   }
   if (value.phase !== 'plan-preflight' || value.inputProtocol !== 1) throw invalid();
+  if (
+    value.screenContent !== undefined &&
+    (value.quotedOnly !== true || !isScreenContent(value.screenContent))
+  )
+    throw invalid();
   let loginSnapshot: LoginSnapshot | undefined;
   if (value.loginSnapshot !== undefined) {
     const snap = value.loginSnapshot;
@@ -250,6 +256,15 @@ async function inputPreflight(value: unknown, judge: Judge): Promise<object> {
     // Sent only on request: an older CLI refuses a reply key it does not know, and null tells a newer one that
     // this core looked for the line and found none.
     const required = result.ok && value.requiredApp === true ? requiredAppReply(value.plan) : {};
-    return { ...result, inputProtocol: 1, ...inventory, ...required };
+    return {
+      ...result,
+      inputProtocol: 1,
+      ...inventory,
+      ...required,
+      // The CLI starts no device work until this core has shown it knows the setting.
+      ...(result.ok && value.screenContent !== undefined
+        ? { screenContent: value.screenContent }
+        : {}),
+    };
   });
 }

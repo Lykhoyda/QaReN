@@ -3,6 +3,7 @@ import { RunInputs, withInputs, currentInputs, type InheritedInput } from './inp
 import { cleanDiagnostic } from './diagnostics.js';
 import { INPUT_FREE_DIAGNOSTIC_STAGES } from './timing.js';
 import { ObservedPrivacy } from './privacy.js';
+import { isScreenContent, type ScreenContent } from './screen-content.js';
 import { assertLoginPolicy, inputInventory } from './input-preflight.js';
 import { readBlock } from './blocks.js';
 import { isAbsolute } from 'node:path';
@@ -88,6 +89,8 @@ export interface WireRequest {
   continued?: { pid: number };
   // The run this one continues from may have shown private text this process never learned: no screen leaves.
   privateHistory?: true;
+  // What a run of an installed app keeps of the app's screen. Missing means hide-text: an older CLI sends no key.
+  screenContent?: ScreenContent;
 }
 
 // Exactly one of id or text, never empty.
@@ -296,6 +299,8 @@ export function parsePublicRequest(line: string): WireRequest {
         !Number.isSafeInteger(p.continued.pid) ||
         p.continued.pid < 1)) ||
     (p.privateHistory !== undefined && (p.privateHistory !== true || p.platform !== 'ios')) ||
+    (p.screenContent !== undefined &&
+      (p.appSource !== 'installed' || !isScreenContent(p.screenContent))) ||
     (target.iosPhysical !== undefined &&
       (p.platform !== 'ios' ||
         p.appSource !== 'installed' ||
@@ -330,6 +335,7 @@ export function parsePublicRequest(line: string): WireRequest {
     'appSource',
     'continued',
     'privateHistory',
+    'screenContent',
   ];
   return Object.fromEntries(
     Object.entries(publicRequest).filter(([key]) => keys.includes(key)),

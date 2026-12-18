@@ -12,8 +12,11 @@ export const WITHHOLD_CAUSES = [
   'continued-private',
   // Not a privacy latch: the run's device gives no screenshots in this build.
   'physical-device',
+  // Not a privacy latch either: the run's own setting withholds pictures of the app.
+  'run-policy',
 ] as const;
 export type WithholdCause = (typeof WITHHOLD_CAUSES)[number];
+export type ScreenWithholdCause = Extract<WithholdCause, 'continued-private' | 'run-policy'>;
 export const MEDIA_KINDS = [
   'input',
   'other',
@@ -44,6 +47,9 @@ export const INPUT_SCREEN_TEXT_WITHHELD =
   '[screen text withheld: the run holds secret runtime inputs]';
 export const CONTINUED_SCREEN_TEXT_WITHHELD =
   '[screen text withheld: the check this run continues saw private text]';
+
+export const POLICY_SCREEN_TEXT_WITHHELD =
+  "[screen text withheld: this run does not keep text from the app's screen]";
 
 export const devErrorWithheld = (lines: number): string =>
   `A development error overlay was in front; ${lines} lines withheld.`;
@@ -84,7 +90,7 @@ const privateScreens = new WeakMap<
   }
 >();
 const uncertainPrivateInputs = new WeakSet<Element>();
-// Elements of a screen observed under inherited history: a diagnostic names their identifiers only masked.
+// Elements of a screen observed while the run withholds its screens: a diagnostic names their identifiers only masked.
 const withheldIdentifiers = new WeakSet<Element>();
 
 export function shownIdentifier(element: Element): string | undefined {
@@ -859,33 +865,50 @@ export class ObservedPrivacy {
     protectedValue: boolean;
   }>();
   private shown: Element[] = [];
-  // The kept app may show private text an earlier check learned; this process never saw those values.
-  private inherited = false;
+  // Why no screen of this run leaves: the kept app may show private text an earlier check learned and this process
+  // never saw, or the run's own setting says so.
+  private withheldFor?: ScreenWithholdCause;
+  private withholdsPictures = false;
+  private policyApplied = false;
   private readonly storedIdentities = new Set<string>();
 
   constructor(private readonly typed: readonly string[] = []) {}
 
   // A continued check cannot mask what it never learned, so every screen counts as private for media and text.
   inheritHistory(): void {
-    this.inherited = true;
-    // Runtime inputs are classified before the session opens; the inherited history covers more, so it names the cause.
-    const latch: MediaLatch = { reason: 'continued-private' };
+    this.withholdScreens({ cause: 'continued-private', pictures: true });
+  }
+
+  // Every screen counts as private: its text, labels and testIDs stay in this process, and with `pictures` so does
+  // all media. An inherited history names the cause ahead of the run's setting, whichever is applied first.
+  withholdScreens({ cause, pictures }: { cause: ScreenWithholdCause; pictures: boolean }): void {
+    if (cause === 'run-policy') this.policyApplied = true;
+    if (this.withheldFor !== 'continued-private') this.withheldFor = cause;
+    if (!pictures) return;
+    this.withholdsPictures = true;
+    // Runtime inputs are classified before the session opens; this covers more, so it names the cause.
+    const latch: MediaLatch = { reason: this.withheldFor };
     if (this.firstLatch?.reason === 'runtime-input') this.firstLatch = latch;
     if (this.windowLatch?.reason === 'runtime-input') this.windowLatch = latch;
     if (this.latestLatch?.reason === 'runtime-input') this.latestLatch = latch;
     this.mark(latch, true);
   }
 
-  // Under inherited history a replay or a saved login block acts on identities an earlier walk saved. Output masks
+  // While screens are withheld a replay or a saved login block acts on identities an earlier walk saved. Output masks
   // them like any app identifier. They stay out of the private set, which also drives resolution and the persisted
   // check, so the step still resolves and a patched save can write them back to the file they came from.
   maskStoredIdentities(values: Iterable<string>): void {
-    if (!this.inherited) return;
+    if (!this.withheldFor) return;
     for (const value of values) if (value) this.storedIdentities.add(value);
   }
 
-  get inheritedHistory(): boolean {
-    return this.inherited;
+  get screensWithheld(): boolean {
+    return this.withheldFor !== undefined;
+  }
+
+  // The run's own setting withholds text: errors built outside this class then keep none from the screen.
+  get policyWithheld(): boolean {
+    return this.policyApplied;
   }
 
   // Value-free: whether a check continuing from this one could meet private text it cannot mask. Runtime input
@@ -903,7 +926,7 @@ export class ObservedPrivacy {
     const read = (values: Iterable<string>): boolean =>
       own([...values].filter((value) => !this.fieldNames.has(value) || this.reads.has(value)));
     return (
-      this.inherited ||
+      this.withheldFor === 'continued-private' ||
       read(this.secret) ||
       read(this.observed) ||
       read(this.concealed) ||
@@ -945,8 +968,8 @@ export class ObservedPrivacy {
     this.latestLatch = undefined;
     this.secretLatestLatch = undefined;
     this.shown = screen.elements.filter((element) => !element.offscreen);
-    if (this.inherited) {
-      this.mark({ reason: 'continued-private' }, true);
+    if (this.withheldFor) {
+      if (this.withholdsPictures) this.mark({ reason: this.withheldFor }, true);
       for (const element of screen.elements) withheldIdentifiers.add(element);
     }
     for (const field of this.concealedFields)
@@ -1175,9 +1198,10 @@ export class ObservedPrivacy {
     return modelMask(values, source, this.privateSet(), this.codeElements);
   }
 
-  // A continued check inherits no values, so any identifier may hold private text the earlier check learned.
+  // A continued check inherits no values and a run that withholds its screens learns none to mask, so any identifier
+  // may hold private text.
   redactIdentifier(text: string): string {
-    return this.inherited ? MASK : matchPrivate(text, this.privateSet(), 'identifier').text;
+    return this.withheldFor ? MASK : matchPrivate(text, this.privateSet(), 'identifier').text;
   }
 
   redactElementLabel(element: Element): string {
@@ -1205,9 +1229,15 @@ export class ObservedPrivacy {
     // An error overlay shows stack frames, paths and interpolated values: only its line count leaves.
     if (screen.devError) return devErrorWithheld(screen.visibleText.length);
     if (concealsScreen(screen)) return SCREEN_TEXT_WITHHELD;
-    // Inherited history covers more than runtime inputs, so it names the cause when both apply.
-    if (this.inherited) return CONTINUED_SCREEN_TEXT_WITHHELD;
+    return this.runTextWithheld();
+  }
+
+  // The sentence for every screen of this run. Inherited history covers more than runtime inputs, so it names the
+  // cause when both apply; the run's setting is named only when nothing else withholds the text.
+  runTextWithheld(): string | undefined {
+    if (this.withheldFor === 'continued-private') return CONTINUED_SCREEN_TEXT_WITHHELD;
     if (this.strictInputValues.size) return INPUT_SCREEN_TEXT_WITHHELD;
+    if (this.withheldFor === 'run-policy') return POLICY_SCREEN_TEXT_WITHHELD;
   }
 
   screenText(screen: Screen): string[] {

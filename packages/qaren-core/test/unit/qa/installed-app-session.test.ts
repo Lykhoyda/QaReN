@@ -209,7 +209,7 @@ test('a session carrying private history inherits it and refuses every Jev quest
     async () => ({ active: false, warning: null, fromCache: false, scanMs: 0 }),
     async () => 41,
   );
-  assert.equal(privacy.inheritedHistory, true);
+  assert.equal(privacy.screensWithheld, true);
   assert.equal(privacy.canScreenshot(), false);
   await assert.rejects(
     deps.judge.ask(

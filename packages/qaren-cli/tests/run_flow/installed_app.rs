@@ -257,7 +257,14 @@ fn installed_app_refuses_a_core_that_does_not_say_whether_the_plan_names_a_build
         let (repo, app) = app_repo();
         let mut mock = MockRunner::new();
         mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
-        script_plan_replies(&mut mock, &repo, &[], &[], reply.clone());
+        script_plan_replies(
+            &mut mock,
+            &repo,
+            &[],
+            &[],
+            reply.clone(),
+            Some("hide-text"),
+        );
 
         let receipt = run(&mut mock, &installed_request(&repo, &app));
 
@@ -762,6 +769,7 @@ fn script_plan_without_login(mock: &mut MockRunner, repo: &Path, installed: bool
     },"jev":probe_json()}));
     if installed {
         output["requiredApp"] = serde_json::Value::Null;
+        output["screenContent"] = "hide-text".into();
     }
     mock.expect_run(
         "walk.js --preflight-stdin",
@@ -1272,4 +1280,77 @@ fn a_dry_run_lists_an_orphaned_device_helper_and_leaves_it_running() {
         assert!(!req.runs_root.exists());
         assert!(!req.lock_root.exists());
     }
+}
+
+// Source: the report that a failed check of an installed production app put on-screen text in the terminal, the
+// receipt and the run folder.
+#[test]
+fn an_installed_run_hides_screen_text_unless_the_config_says_otherwise() {
+    for (line, policy, source) in [
+        ("", "hide-text", "installed-app default"),
+        ("hide-text", "hide-text", "test-app/.qaren/config.yaml"),
+        ("hide-all", "hide-all", "test-app/.qaren/config.yaml"),
+        ("show", "show", "test-app/.qaren/config.yaml"),
+    ] {
+        let (repo, app) = app_repo();
+        if !line.is_empty() {
+            let config = app.join(".qaren/config.yaml");
+            let mut yaml = std::fs::read_to_string(&config).unwrap();
+            yaml.push_str(&format!("installedApp:\n  screenContent: {line}\n"));
+            std::fs::write(&config, yaml).unwrap();
+        }
+        let bundle = installed_bundle(&repo, Some("release javascript"));
+        let mut mock = MockRunner::new();
+        mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
+        // `show` hides nothing, so the core is not asked to repeat it.
+        let repeated = (policy != "show").then_some(policy);
+        script_plan_replies(
+            &mut mock,
+            &repo,
+            &[],
+            &[],
+            Some(serde_json::Value::Null),
+            repeated,
+        );
+        script_installed_device(&mut mock, &repo);
+        script_installed_launch(&mut mock, &bundle);
+        script_installed_walk(&mut mock, &pass_stdout(), 0, container(&bundle));
+
+        let receipt = run(&mut mock, &installed_request(&repo, &app));
+
+        assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+        let asked: serde_json::Value = serde_json::from_slice(&mock.private_inputs[1]).unwrap();
+        assert_eq!(
+            asked.get("screenContent").and_then(|v| v.as_str()),
+            repeated
+        );
+        assert_eq!(core_request_payload(&mock)["screenContent"], policy);
+        assert_eq!(receipt.outcomes["screen_content_policy"], policy);
+        assert_eq!(receipt.outcomes["screen_content_policy_source"], source);
+    }
+}
+
+#[test]
+fn withheld_pictures_name_the_setting_in_the_receipt() {
+    let (repo, app) = app_repo();
+    let bundle = installed_bundle(&repo, Some("release javascript"));
+    let mut mock = MockRunner::new();
+    script_installed_preflight(&mut mock, &repo);
+    script_installed_launch(&mut mock, &bundle);
+    let media = r#"{"screenshots":{"reason":"run-policy","line":0,"count":1},"video":{"reason":"run-policy","line":0}}"#;
+    script_installed_walk(
+        &mut mock,
+        &generic_value_stdout(media, Some("eligible")),
+        0,
+        container(&bundle),
+    );
+
+    let receipt = run(&mut mock, &installed_request(&repo, &app));
+
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    assert!(
+        receipt.outcomes["media_withheld"].starts_with("run-policy"),
+        "{}",
+        receipt.outcomes["media_withheld"]
+    );
 }
