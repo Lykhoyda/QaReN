@@ -2619,7 +2619,7 @@ const seenOf = (outcome: Awaited<ReturnType<typeof walkBlock>>) =>
   renderReason(outcome.failure?.seen ?? '', (text) => text);
 const gestures = (calls: string[]) => calls.filter((call) => call !== 'capture');
 
-// Reported failure: a campaign sheet opens over the tab bar between the read and the Tap.
+// A campaign sheet opens over the tab bar between the read and the Tap.
 test('Android: an occluded Tap names the sheet a fresh read shows over it and scrolls nothing', async () => {
   const f = androidTap([tabScreen(), tabScreen({ tab: false, sheet: true })], [ANDROID_OCCLUDED]);
   const outcome = await walkBlock(block('1. Tap "tab-notifications"\n'), f.deps);
@@ -2647,7 +2647,6 @@ test('Android: a target still listed under its cover, outside any scroll area, i
   assert.match(seenOf(outcome), /testID "campaign-sheet"; nothing was scrolled/);
 });
 
-// Review finding: a control under the target was named as its cover and ended the step.
 test('Android: a row already under the tab does not end the step; the second Tap passes', async () => {
   const f = androidTap(
     [...Array.from({ length: 4 }, () => tabScreen({ row: true })), done()],
@@ -2669,6 +2668,45 @@ test('Android: a row present before both refused Taps is reported at the point, 
   );
   assert.doesNotMatch(seenOf(outcome), /covered by \w+ at/);
   assert.equal(outcome.rows.at(-1)?.coveredBy, undefined);
+});
+
+// Refuses the first Tap as occluded and stops the second before it is sent.
+function stopSecondTap(f: ReturnType<typeof androidTap>) {
+  const press = f.deps.press!;
+  let taps = 0;
+  f.deps.press = async (ref, context, ...rest) => {
+    if (++taps === 1) return press(ref, context, ...rest);
+    f.calls.push(`stopped ${ref}`);
+    context.authorize();
+    return context.refuseFrontEdge('none');
+  };
+}
+
+test('Android: a row the scroll moved under the tab is not called the cover when the second Tap is stopped', async () => {
+  const f = androidTap([tabScreen(), tabScreen(), tabScreen({ row: true })], [ANDROID_OCCLUDED]);
+  stopSecondTap(f);
+  const outcome = await walkBlock(block('1. Tap "tab-notifications"\n'), f.deps);
+  assert.deepEqual(gestures(f.calls), ['press @e3', 'scroll down', 'stopped @e4']);
+  assert.match(seenOf(outcome), /^FOCUS_TARGET_OCCLUDED: .*stopped before it was sent/);
+  assert.doesNotMatch(seenOf(outcome), /covered by \w+ at/);
+  assert.equal(outcome.rows.at(-1)?.coveredBy, undefined);
+});
+
+test('Android: a sheet that opens after a row was recorded at the point is named when the second Tap is stopped', async () => {
+  const row = () => tabScreen({ row: true });
+  // More unassociated React nodes than before the scroll make the walker read once more.
+  const settled = () => ({ ...row(), semanticUnassociatedReact: 1 });
+  const f = androidTap(
+    [row(), row(), settled(), settled(), tabScreen({ row: true, sheet: true })],
+    [ANDROID_OCCLUDED],
+  );
+  stopSecondTap(f);
+  const outcome = await walkBlock(block('1. Tap "tab-notifications"\n'), f.deps);
+  assert.deepEqual(gestures(f.calls), ['press @e4', 'scroll down', 'stopped @e6']);
+  assert.match(
+    seenOf(outcome),
+    /covered by \w+ at 0,1298,1080,1102, testID "campaign-sheet"; the next action was stopped/,
+  );
 });
 
 test('Android: several controls opened at the point leave the cover unnamed, and the failure says so', async () => {

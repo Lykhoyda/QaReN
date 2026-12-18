@@ -654,8 +654,9 @@ const WITNESS_READ_RESERVE_MS = 300;
 interface TapOcclusion {
   refusal: string;
   target: Element;
-  // The read the Tap was sent on; it predates the cover and never names it.
-  sentOn: Screen;
+  // The read the Tap was sent on; it predates the cover and never names it. A scroll moves controls, so the read
+  // settled after it takes over, and until that read exists nothing can be proven to have appeared.
+  sentOn: Screen | undefined;
   cover?: ReturnType<typeof tapCoverOf>;
 }
 // Why the one clearance drag after a covered iOS refusal was withheld.
@@ -3069,7 +3070,9 @@ async function walkBlockScoped(
   };
   const nameTapCover = (occlusion: TapOcclusion, screen: Screen): void => {
     const found =
-      screen.front === 'app' ? tapCoverOf(occlusion.target, occlusion.sentOn, screen) : undefined;
+      screen.front === 'app'
+        ? tapCoverOf(occlusion.target, occlusion.sentOn ?? screen, screen)
+        : undefined;
     if (!found) return;
     // A second Tap's own read already shows a cover that appeared after the first.
     const known = occlusion.cover;
@@ -7690,6 +7693,7 @@ async function walkBlockScoped(
                     deps.scroll(direction, context, distance, band, distance !== undefined),
                   );
                   scrolled += 1;
+                  if (tapOcclusion) tapOcclusion.sentOn = undefined;
                   // An unnamed press gets one scroll per step, whatever pass sends it.
                   if (unnamedArmed() && hiddenTap) hiddenTap.scrolled = true;
                   scrollNeedsReadback = !result.ok && !result.proven;
@@ -7698,6 +7702,7 @@ async function walkBlockScoped(
                     : (result.error ?? 'scroll was not dispatched');
                   const signature = screenSignature(before.screen);
                   before = await settledCapture(item);
+                  if (tapOcclusion) tapOcclusion.sentOn = before.screen;
                   usable(before, item);
                   const landed = resolution.element
                     ? before.screen.elements.find((e) => sameIdentity(e, resolution.element!))
@@ -9830,7 +9835,7 @@ async function walkBlockScoped(
           (error instanceof EvidenceExpired ||
             (error instanceof QaDispatchError && error.code === 'TARGET_MOVED_BEFORE_DISPATCH'))
         ) {
-          if (!tapOcclusion.cover && latest !== tapOcclusion.sentOn)
+          if (!tapOcclusion.cover?.appeared && latest !== tapOcclusion.sentOn)
             nameTapCover(tapOcclusion, latest);
           return failed(
             item,
