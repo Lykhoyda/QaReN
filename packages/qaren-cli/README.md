@@ -2877,15 +2877,14 @@ the target toward the admitted band's centre.
 
 After an Android Tap returns `FOCUS_TARGET_OCCLUDED` with mutation `none`, the
 walker reads the screen again before it does anything else. The cover is the
-innermost clickable control that holds the target's centre and that appeared, or
-changed frame, since the Tap's own read. A target that is gone from the fresh
-read, or that has a named cover and no scroll area of its own, ends the step with
-nothing scrolled. Otherwise the target gets the one clearance scroll, placed on
-the fresh read, and a second Tap. The failure reports the occlusion with the
-cover's kind, frame and testID or label. A control that was already at the point
-before the Tap may lie under the target, so the failure reports it as being there
-and not as the cover. When no single control can be named, the failure says so and
-that another window may have covered the point. A scroll or Tap stopped before it
+clickable control the runner found drawn above the target; the runner sends its
+frame and testID with the refusal, because a screen read carries no draw order. A
+target that is gone from the fresh read, or that still has its cover over it and
+no scroll area of its own, ends the step with nothing scrolled. Otherwise the
+target gets the one clearance scroll, placed on the fresh read, and a second Tap.
+The failure reports the occlusion with the cover's kind, frame and testID or
+label. When the runner names no control, the failure says so and that another
+window may have covered the point. A scroll or Tap stopped before it
 was sent, or a step that runs out of time, keeps that refusal instead of `TARGET_MOVED_BEFORE_DISPATCH`.
 
 <a id="free-ground-proof"></a>

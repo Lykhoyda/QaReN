@@ -185,6 +185,7 @@ import {
   coverOwner,
   sameRect,
   tapCoverOf,
+  type TapCover,
   type CoverGap,
   excludedCandidate,
   nestedCandidate,
@@ -400,6 +401,8 @@ export interface ActResult {
   entryMismatch?: EntryMismatch;
   // A no-mutation Fill that lost the input it bound before typing, and how.
   bindingLost?: BindingLost;
+  // The control drawn over the target, as the Android runner that refused the tap read it.
+  cover?: TapCover;
   // The system dialog button the runner proved it tapped, with its frame; value-free.
   dialog?: { label: string; rect: { x: number; y: number; width: number; height: number } };
   // Android exact tap on an editable field: whether its keyboard was shown within the tap's settle budget.
@@ -653,11 +656,9 @@ const WITNESS_READ_RESERVE_MS = 300;
 // An Android Tap the runner refused as occluded, so nothing was sent.
 interface TapOcclusion {
   refusal: string;
-  target: Element;
-  // The read the Tap was sent on; it predates the cover and never names it. A scroll moves controls, so the read
-  // settled after it takes over, and until that read exists nothing can be proven to have appeared.
-  sentOn: Screen | undefined;
-  cover?: ReturnType<typeof tapCoverOf>;
+  cover?: TapCover;
+  // The cover as the read after the refusal shows it.
+  owner?: Element;
 }
 // Why the one clearance drag after a covered iOS refusal was withheld.
 type WithheldDrag = 'no-scroll-area' | 'no-free-part' | 'read-late';
@@ -3068,34 +3069,17 @@ async function walkBlockScoped(
     const gap = coverGaps.get(line);
     return gap ? `; no cover named (${gap})` : '';
   };
-  const nameTapCover = (occlusion: TapOcclusion, screen: Screen): void => {
-    const found =
-      screen.front === 'app'
-        ? tapCoverOf(occlusion.target, occlusion.sentOn ?? screen, screen)
-        : undefined;
-    if (!found) return;
-    // A second Tap's own read already shows a cover that appeared after the first.
-    const known = occlusion.cover;
-    const appeared =
-      found.appeared || (known?.appeared === true && sameIdentity(known.owner, found.owner));
-    occlusion.cover = { ...found, appeared };
-  };
-  // An Android Tap the runner refused as occluded, with the control found at its point on a later read.
-  const occlusionReason = (
-    item: Item,
-    { refusal, cover }: TapOcclusion,
-  ): Exclude<Reason, string> => {
-    recordCover(item.line, cover?.appeared ? cover : undefined);
+  const occlusionReason = ({ refusal, cover, owner }: TapOcclusion): Exclude<Reason, string> => {
     if (!cover)
       return [
         refusal,
-        '; a fresh read could not name one control as the cover, and another window may have covered the point',
+        '; the runner named no control as the cover, and another window may have covered the point',
       ];
-    const { owner, frame, appeared } = cover;
-    const at = `; ${appeared ? 'covered by' : 'the cover is not proven, but already at that point was'} ${owner.kind} at ${[frame.x, frame.y, frame.width, frame.height].join(',')}`;
-    if (owner.testID !== undefined)
-      return [refusal, `${at}, testID ${buttonId(owner.testID, privacy)}`];
-    if (owner.label === undefined) return [refusal, at];
+    const { x, y, width, height } = cover.frame;
+    const at = `; covered by ${owner?.kind ?? 'a control'} at ${[x, y, width, height].join(',')}`;
+    const testID = cover.identifier ?? owner?.testID;
+    if (testID !== undefined) return [refusal, `${at}, testID ${buttonId(testID, privacy)}`];
+    if (owner?.label === undefined) return [refusal, at];
     return [
       refusal,
       `${at}, labelled `,
@@ -7693,7 +7677,6 @@ async function walkBlockScoped(
                     deps.scroll(direction, context, distance, band, distance !== undefined),
                   );
                   scrolled += 1;
-                  if (tapOcclusion) tapOcclusion.sentOn = undefined;
                   // An unnamed press gets one scroll per step, whatever pass sends it.
                   if (unnamedArmed() && hiddenTap) hiddenTap.scrolled = true;
                   scrollNeedsReadback = !result.ok && !result.proven;
@@ -7702,7 +7685,6 @@ async function walkBlockScoped(
                     : (result.error ?? 'scroll was not dispatched');
                   const signature = screenSignature(before.screen);
                   before = await settledCapture(item);
-                  if (tapOcclusion) tapOcclusion.sentOn = before.screen;
                   usable(before, item);
                   const landed = resolution.element
                     ? before.screen.elements.find((e) => sameIdentity(e, resolution.element!))
@@ -8575,34 +8557,29 @@ async function walkBlockScoped(
                 act.mutation === 'none' &&
                 act.error?.startsWith('FOCUS_TARGET_OCCLUDED:')
               ) {
-                // The read the Tap was sent on predates the cover, so it can neither name it nor place a scroll.
+                // The read the Tap was sent on may predate the cover, so a fresh one places any scroll.
                 if (item.kind === 'press' && deps.platform === 'android') {
                   const first = tapOcclusion === undefined;
-                  const occlusion: TapOcclusion = {
-                    refusal: act.error,
-                    target: element,
-                    sentOn: before.screen,
-                    cover: tapOcclusion?.cover,
-                  };
+                  const occlusion: TapOcclusion = { refusal: act.error, cover: act.cover };
                   tapOcclusion = occlusion;
                   before = await captureBeforeDispatch();
                   usable(before, item);
                   if (first && before.screen.front !== 'app') continue;
-                  nameTapCover(occlusion, before.screen);
-                  const named = occlusion.cover?.appeared === true;
-                  recordCover(item.line, named ? occlusion.cover : undefined);
+                  const owner = act.cover && tapCoverOf(act.cover, before.screen);
+                  occlusion.owner = owner;
+                  recordCover(item.line, owner && { owner, frame: elementFrame(owner)! });
                   const target = element;
                   const shown = before.screen.elements.filter((e) => sameIdentity(e, target));
                   // Without its own scroll area a covered target cannot be moved out from under the cover.
                   const fixed = !shown.some((e) => ancestorsOf(e).some(isScrollContainer));
-                  if (!keyboardClearedOnStep && (scrolled || !shown.length || (named && fixed))) {
+                  if (!keyboardClearedOnStep && (scrolled || !shown.length || (owner && fixed))) {
                     outcome = failed(
                       item,
                       attempt,
                       [
-                        ...occlusionReason(item, occlusion),
+                        ...occlusionReason(occlusion),
                         scrolled
-                          ? `; "${item.target.phrase}" stayed ${named ? 'covered' : 'off screen'} after one scroll`
+                          ? `; "${item.target.phrase}" stayed ${act.cover ? 'covered' : 'off screen'} after one scroll`
                           : '; nothing was scrolled',
                       ],
                       before.screen,
@@ -9835,13 +9812,11 @@ async function walkBlockScoped(
           (error instanceof EvidenceExpired ||
             (error instanceof QaDispatchError && error.code === 'TARGET_MOVED_BEFORE_DISPATCH'))
         ) {
-          if (!tapOcclusion.cover?.appeared && latest !== tapOcclusion.sentOn)
-            nameTapCover(tapOcclusion, latest);
           return failed(
             item,
             currentAttempt,
             [
-              ...occlusionReason(item, tapOcclusion),
+              ...occlusionReason(tapOcclusion),
               error instanceof EvidenceExpired
                 ? '; the step ran out of time before it could try again'
                 : '; the next action was stopped before it was sent',

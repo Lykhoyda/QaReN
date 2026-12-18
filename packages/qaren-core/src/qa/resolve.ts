@@ -1056,51 +1056,22 @@ export function coverOwner(
   return ownerFrame ? { owner, frame: ownerFrame } : { gap: 'owner-without-frame' };
 }
 
-// The control over a tap point the Android runner refused as occluded, read from a later capture: the innermost
-// clickable element holding the refused target's centre. The runner refuses for a clickable control drawn above
-// the target, and for a higher window over the point, which this capture may not show. A capture carries no draw
-// order, and Android lists siblings by position, so only a control that appeared or changed frame since the tap's
-// own read is taken for the cover. One that was already there may lie under the target, so it comes back with
-// appeared false. Android may drop a covered control from the capture, so the target's frame comes from the read
-// the tap was sent on.
-export function tapCoverOf(
-  target: Element,
-  sentOn: Screen,
-  screen: Screen,
-): { owner: Element; frame: Rect; appeared: boolean } | undefined {
-  const frame = elementFrame(target);
-  if (!frame) return undefined;
-  const x = frame.x + frame.width / 2;
-  const y = frame.y + frame.height / 2;
-  const lineage = [target, ...ancestorsOf(target).filter((e) => nativeClickability(e) === true)];
-  const over = screen.elements.filter((element) => {
-    const rect = elementFrame(element);
-    return (
-      nativeClickability(element) === true &&
-      !element.offscreen &&
-      !element.disabled &&
-      rect !== undefined &&
-      x >= rect.x &&
-      x < rect.x + rect.width &&
-      y >= rect.y &&
-      y < rect.y + rect.height &&
-      !lineage.some((member) => sameIdentity(element, member)) &&
-      !ancestorsOf(element).some((ancestor) => sameIdentity(ancestor, target))
-    );
-  });
-  const innermost = (among: readonly Element[]) =>
-    among.find((element) =>
-      among.every((other) => other === element || ancestorsOf(element).includes(other)),
-    );
-  const appeared = over.filter(
-    (element) =>
-      !sentOn.elements.some(
-        (earlier) =>
-          sameIdentity(earlier, element) && sameRect(elementFrame(earlier), elementFrame(element)),
-      ),
+// The control the Android runner refused a tap for. Only the runner reads draw order: a capture has none, and
+// Android lists siblings by position, so a control at the tap point proves nothing without this.
+export interface TapCover {
+  frame: Rect;
+  identifier?: string;
+}
+
+// That control in a later capture, by testID where it has one, since an opening sheet still changes frame.
+export function tapCoverOf(cover: TapCover, screen: Screen): Element | undefined {
+  const clickable = screen.elements.filter((e) => nativeClickability(e) === true);
+  const named = clickable.filter((e) => e.testID === cover.identifier);
+  if (cover.identifier !== undefined && named.length === 1) return named[0];
+  const placed = (cover.identifier !== undefined ? named : clickable).filter((e) =>
+    sameRect(elementFrame(e), cover.frame),
   );
-  const owner = innermost(appeared.length ? appeared : over);
-  return owner && { owner, frame: elementFrame(owner)!, appeared: appeared.length > 0 };
+  return placed.length === 1 ? placed[0] : undefined;
 }
 
 // The runner's live hit read finds a node by its unique testID, or else by its unique label and kind.

@@ -261,7 +261,7 @@ export interface RunAndroidArgs {
 interface RunnerResponse {
   ok: boolean;
   data?: unknown;
-  error?: { message: string; code?: string; mutation?: string; reason?: string };
+  error?: { message: string; code?: string; mutation?: string; reason?: string; cover?: unknown };
   v?: number;
 }
 
@@ -3314,6 +3314,7 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
       ...(recovery ? { transportRecovery: recovery } : {}),
       ...(mutation !== undefined ? { mutation } : {}),
       ...(reason !== undefined ? { reason } : {}),
+      ...(code === 'FOCUS_TARGET_OCCLUDED' ? { cover: resp.error?.cover } : {}),
     };
     if (code) {
       return failResult(

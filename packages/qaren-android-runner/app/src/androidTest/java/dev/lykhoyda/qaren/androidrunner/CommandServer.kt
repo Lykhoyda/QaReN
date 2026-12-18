@@ -130,6 +130,7 @@ class CommandServer(
                 Response.Status.OK,
                 e.mutation.wire,
                 backGuard = (e as? BackGuardRefusal)?.guard,
+                cover = (e as? FocusTargetOccludedException)?.cover,
             )
         } catch (e: ExactPressException) {
             errorResponse(
@@ -195,11 +196,13 @@ class CommandServer(
         mutation: String? = null,
         reason: String? = null,
         backGuard: JSONObject? = null,
+        cover: JSONObject? = null,
     ): Response {
         val error = JSONObject().put("code", code).put("message", message)
         if (mutation != null) error.put("mutation", mutation)
         if (reason != null) error.put("reason", reason)
         if (backGuard != null) error.put("backGuard", backGuard)
+        if (cover != null) error.put("cover", cover)
         val body = JSONObject()
             .put("ok", false)
             .put("error", error)

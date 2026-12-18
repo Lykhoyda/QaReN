@@ -85,6 +85,9 @@ class QaHierarchyInstrumentedTest {
         } catch (refusal: FocusTargetOccludedException) {
             assertTrue(refusal.message!!, refusal.message!!.startsWith("FOCUS_TARGET_OCCLUDED:"))
             assertEquals(MutationDisposition.NONE, refusal.mutation)
+            // The fixture's cover has no resource id, so only its frame names it.
+            val drawnAbove = node(qaSnapshot(), QaHierarchyFixtureActivity.COVER_IDENTIFIER).getJSONObject("rect")
+            assertEquals(drawnAbove.toString(), refusal.cover.toString())
         }
 
         val clear = node(qaSnapshot(), QaHierarchyFixtureActivity.CLEAR_IDENTIFIER)

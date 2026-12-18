@@ -2532,7 +2532,7 @@ test('Android: occluded twice stays off screen after one scroll, never an uncert
   assert.doesNotMatch(JSON.stringify(outcome), /ACTION_OUTCOME_UNCERTAIN/);
 });
 
-// A tab-bar button the runner refuses because a campaign sheet opened after the read the Tap was sent on. The
+// A tab-bar button under a campaign sheet the runner refuses the Tap for. The
 // nodes carry the order and frames an Android 17 emulator reported: the sheet is listed before the tab bar it is
 // drawn over. Android can also drop the covered tab from the next read.
 // row: a list row that scrolled under the tab bar, so it holds the tab's centre without covering it.
@@ -2540,7 +2540,6 @@ function tabScreen(
   options: {
     tab?: boolean;
     sheet?: boolean;
-    second?: boolean;
     list?: boolean;
     row?: boolean;
   } = {},
@@ -2574,12 +2573,6 @@ function tabScreen(
       type: 'android.view.ViewGroup',
       identifier: 'section-row',
       rect: { x: 42, y: 2180, width: 996, height: 160 },
-    });
-  if (options.second)
-    add(1, 2, {
-      type: 'android.view.ViewGroup',
-      identifier: 'cookie-banner',
-      rect: { x: 0, y: 2000, width: 1080, height: 400 },
     });
   if (options.sheet) {
     const sheet = nodes.length;
@@ -2615,13 +2608,40 @@ function androidTap(screens: Screen[], press: ActResult[]) {
   f.deps.platform = 'android';
   return f;
 }
+const SHEET_OCCLUDED: ActResult = {
+  ...ANDROID_OCCLUDED,
+  cover: {
+    frame: { x: 0, y: 1298, width: 1080, height: 1102 },
+    identifier: 'campaign-sheet',
+  },
+};
 const seenOf = (outcome: Awaited<ReturnType<typeof walkBlock>>) =>
   renderReason(outcome.failure?.seen ?? '', (text) => text);
 const gestures = (calls: string[]) => calls.filter((call) => call !== 'capture');
 
-// A campaign sheet opens over the tab bar between the read and the Tap.
+// The reported run: the sheet is already in the read the Tap is sent on, the tab sits in the app's scroll view,
+// and the runner refuses the clearance scroll too.
+test('Android: a sheet already up when the Tap is sent is named as its cover', async () => {
+  const f = androidTap([tabScreen({ list: true, sheet: true })], [SHEET_OCCLUDED]);
+  f.deps.scroll = async (_direction, context) => {
+    f.calls.push('scroll');
+    context!.authorize();
+    return context!.refuseFrontEdge('none');
+  };
+  const outcome = await walkBlock(block('1. Tap "tab-notifications"\n'), f.deps);
+  assert.equal(outcome.block.outcome, 'fail');
+  assert.deepEqual(f.calls.slice(-3), ['press @e5', 'capture', 'scroll']);
+  assert.match(
+    seenOf(outcome),
+    /^FOCUS_TARGET_OCCLUDED: .*; covered by \w+ at 0,1298,1080,1102, testID "campaign-sheet"; the next action was stopped before it was sent/,
+  );
+  assert.doesNotMatch(seenOf(outcome), /TARGET_MOVED_BEFORE_DISPATCH/);
+  assert.equal(outcome.rows.at(-1)?.coveredBy?.ref, '@e3');
+});
+
+// The sheet opens over the tab bar between the read and the Tap.
 test('Android: an occluded Tap names the sheet a fresh read shows over it and scrolls nothing', async () => {
-  const f = androidTap([tabScreen(), tabScreen({ tab: false, sheet: true })], [ANDROID_OCCLUDED]);
+  const f = androidTap([tabScreen(), tabScreen({ tab: false, sheet: true })], [SHEET_OCCLUDED]);
   const outcome = await walkBlock(block('1. Tap "tab-notifications"\n'), f.deps);
   assert.equal(outcome.block.outcome, 'fail');
   assert.deepEqual(gestures(f.calls), ['press @e3']);
@@ -2640,11 +2660,18 @@ test('Android: an occluded Tap names the sheet a fresh read shows over it and sc
 });
 
 test('Android: a target still listed under its cover, outside any scroll area, is not scrolled', async () => {
-  const f = androidTap([tabScreen(), tabScreen({ sheet: true })], [ANDROID_OCCLUDED]);
+  const f = androidTap([tabScreen(), tabScreen({ sheet: true })], [SHEET_OCCLUDED]);
   const outcome = await walkBlock(block('1. Tap "tab-notifications"\n'), f.deps);
   assert.equal(outcome.block.outcome, 'fail');
   assert.deepEqual(gestures(f.calls), ['press @e3']);
   assert.match(seenOf(outcome), /testID "campaign-sheet"; nothing was scrolled/);
+});
+
+test('Android: a sheet that closed by the fresh read gets the target its scroll and second Tap', async () => {
+  const f = androidTap([...Array.from({ length: 4 }, () => tabScreen()), done()], [SHEET_OCCLUDED]);
+  const outcome = await walkBlock(block('1. Tap "tab-notifications"\n'), f.deps);
+  assert.equal(outcome.block.outcome, 'pass', seenOf(outcome));
+  assert.deepEqual(gestures(f.calls), ['press @e3', 'scroll down', 'press @e3']);
 });
 
 test('Android: a row already under the tab does not end the step; the second Tap passes', async () => {
@@ -2657,75 +2684,23 @@ test('Android: a row already under the tab does not end the step; the second Tap
   assert.deepEqual(gestures(f.calls), ['press @e4', 'scroll down', 'press @e4']);
 });
 
-test('Android: a row present before both refused Taps is reported at the point, not as the cover', async () => {
+test('Android: a row present before both refused Taps is not named as the cover when the runner names none', async () => {
   const f = androidTap([tabScreen({ row: true })], [ANDROID_OCCLUDED, ANDROID_OCCLUDED]);
   const outcome = await walkBlock(block('1. Tap "tab-notifications"\n'), f.deps);
   assert.equal(outcome.block.outcome, 'fail');
   assert.deepEqual(gestures(f.calls), ['press @e4', 'scroll down', 'press @e4']);
   assert.match(
     seenOf(outcome),
-    /the cover is not proven, but already at that point was \w+ at 42,2180,996,160, testID "section-row"/,
+    /the runner named no control as the cover, and another window may have covered the point/,
   );
-  assert.doesNotMatch(seenOf(outcome), /covered by \w+ at/);
+  assert.doesNotMatch(seenOf(outcome), /section-row/);
   assert.equal(outcome.rows.at(-1)?.coveredBy, undefined);
-});
-
-// Refuses the first Tap as occluded and stops the second before it is sent.
-function stopSecondTap(f: ReturnType<typeof androidTap>) {
-  const press = f.deps.press!;
-  let taps = 0;
-  f.deps.press = async (ref, context, ...rest) => {
-    if (++taps === 1) return press(ref, context, ...rest);
-    f.calls.push(`stopped ${ref}`);
-    context.authorize();
-    return context.refuseFrontEdge('none');
-  };
-}
-
-test('Android: a row the scroll moved under the tab is not called the cover when the second Tap is stopped', async () => {
-  const f = androidTap([tabScreen(), tabScreen(), tabScreen({ row: true })], [ANDROID_OCCLUDED]);
-  stopSecondTap(f);
-  const outcome = await walkBlock(block('1. Tap "tab-notifications"\n'), f.deps);
-  assert.deepEqual(gestures(f.calls), ['press @e3', 'scroll down', 'stopped @e4']);
-  assert.match(seenOf(outcome), /^FOCUS_TARGET_OCCLUDED: .*stopped before it was sent/);
-  assert.doesNotMatch(seenOf(outcome), /covered by \w+ at/);
-  assert.equal(outcome.rows.at(-1)?.coveredBy, undefined);
-});
-
-test('Android: a sheet that opens after a row was recorded at the point is named when the second Tap is stopped', async () => {
-  const row = () => tabScreen({ row: true });
-  // More unassociated React nodes than before the scroll make the walker read once more.
-  const settled = () => ({ ...row(), semanticUnassociatedReact: 1 });
-  const f = androidTap(
-    [row(), row(), settled(), settled(), tabScreen({ row: true, sheet: true })],
-    [ANDROID_OCCLUDED],
-  );
-  stopSecondTap(f);
-  const outcome = await walkBlock(block('1. Tap "tab-notifications"\n'), f.deps);
-  assert.deepEqual(gestures(f.calls), ['press @e4', 'scroll down', 'stopped @e6']);
-  assert.match(
-    seenOf(outcome),
-    /covered by \w+ at 0,1298,1080,1102, testID "campaign-sheet"; the next action was stopped/,
-  );
-});
-
-test('Android: several controls opened at the point leave the cover unnamed, and the failure says so', async () => {
-  const f = androidTap(
-    [tabScreen(), tabScreen({ sheet: true, second: true })],
-    [ANDROID_OCCLUDED, ANDROID_OCCLUDED],
-  );
-  const outcome = await walkBlock(block('1. Tap "tab-notifications"\n'), f.deps);
-  assert.equal(outcome.block.outcome, 'fail');
-  assert.match(
-    seenOf(outcome),
-    /could not name one control as the cover, and another window may have covered the point/,
-  );
 });
 
 test('Android: a covered row of a list still gets its one scroll, placed on the fresh read', async () => {
   const f = androidTap(
     [tabScreen({ list: true }), tabScreen({ list: true, sheet: true }), tabScreen({ list: true })],
-    [ANDROID_OCCLUDED, ANDROID_OCCLUDED],
+    [SHEET_OCCLUDED, SHEET_OCCLUDED],
   );
   const outcome = await walkBlock(block('1. Tap "tab-notifications"\n'), f.deps);
   assert.equal(outcome.block.outcome, 'fail');
@@ -2748,12 +2723,12 @@ test('Android: a scroll the runner refuses after an occluded Tap keeps the Tap r
   assert.deepEqual(gestures(f.calls), ['press @e3', 'scroll']);
   assert.match(
     seenOf(outcome),
-    /^FOCUS_TARGET_OCCLUDED: .*a fresh read could not name one control as the cover, and another window may have covered the point; the next action was stopped before it was sent/,
+    /^FOCUS_TARGET_OCCLUDED: .*the runner named no control as the cover, and another window may have covered the point; the next action was stopped before it was sent/,
   );
   assert.doesNotMatch(seenOf(outcome), /TARGET_MOVED_BEFORE_DISPATCH/);
 });
 
-test('Android: of unrelated controls stacked at the target, only the one that appeared is the cover', () => {
+test('Android: the cover the runner named is found by testID, or by frame when it has none, and never guessed', () => {
   const at = (index: number, identifier: string): NativeNode => ({
     ref: `@e${index}`,
     index,
@@ -2781,16 +2756,17 @@ test('Android: of unrelated controls stacked at the target, only the one that ap
       ],
       [],
     );
-  const sentOn = read(at(1, 'row'), at(2, 'go'));
-  const target = sentOn.elements.find((e) => e.testID === 'go')!;
-  const found = (...nodes: NativeNode[]) => tapCoverOf(target, sentOn, read(...nodes));
-  const cover = (...nodes: NativeNode[]) =>
-    found(...nodes)?.appeared ? found(...nodes)!.owner.testID : undefined;
-  assert.equal(cover(at(1, 'sheet'), at(2, 'row'), at(3, 'go')), 'sheet');
-  assert.equal(cover(at(1, 'row'), at(2, 'go')), undefined);
-  assert.equal(found(at(1, 'row'), at(2, 'go'))?.owner.testID, 'row');
-  assert.equal(cover(at(1, 'sheet'), at(2, 'banner'), at(3, 'go')), undefined);
-  assert.equal(cover(at(1, 'go')), undefined);
+  const point = { x: 0, y: 0, width: 400, height: 400 };
+  const moved = { ...point, y: 900 };
+  const cover = (identifier: string | undefined, frame: typeof point, ...nodes: NativeNode[]) =>
+    tapCoverOf({ frame, ...(identifier ? { identifier } : {}) }, read(...nodes))?.ref;
+  const stacked = [at(1, 'row'), at(2, 'sheet'), at(3, 'go')];
+  assert.equal(cover('sheet', point, ...stacked), '@e2');
+  assert.equal(cover('sheet', moved, ...stacked), '@e2');
+  assert.equal(cover('gone', point, ...stacked), undefined);
+  assert.equal(cover(undefined, point, ...stacked), undefined);
+  assert.equal(cover(undefined, point, at(1, 'row')), '@e1');
+  assert.equal(cover('sheet', moved, at(1, 'sheet'), at(2, 'sheet')), undefined);
 });
 
 // A list pulled up under a transparent header: its clip starts at y 20, its rows start at the
