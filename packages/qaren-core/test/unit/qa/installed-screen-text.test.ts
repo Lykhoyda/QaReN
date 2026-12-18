@@ -132,6 +132,16 @@ const failingShapes: Shape[] = [
     plan: '1. Wait for "Claims"\n✓ "Policy" is not on screen',
   },
   {
+    name: 'a person step whose target never comes',
+    plan: '1. Ask the person to "open the documents" and wait for "Documents" within 5 s',
+  },
+  {
+    name: 'a person step that ends behind an alert',
+    plan: '1. Ask the person to "open the documents" and wait for "Documents" within 5 s',
+    front: ALERT,
+    only: 'ios',
+  },
+  {
     name: 'a Type whose field keeps another value',
     plan: '1. Type "a@b.test" into "email"',
     entries: FORM,
@@ -227,6 +237,28 @@ test('the withheld sentence stands where the screen text was', async () => {
   assert.equal(result.verdict, 'FAIL');
   assert.ok(result.failure);
   assert.ok(result.failure.seen.includes(WITHHELD), result.failure.seen);
+});
+
+// A refused drawing names the element in its way, so its testID must go like any other.
+test('a drawing area with no room names its blocker without its testID', async () => {
+  const blocked = {
+    plan: '1. Sign "pad"',
+    entries: [
+      ['text', 'Sign here', 'pad', { rect: { x: 20, y: 300, width: 340, height: 300 } }],
+      [
+        'button',
+        'Policy HV-4471-9920',
+        'toast-HV-4471',
+        { rect: { x: 0, y: 0, width: 400, height: 900 } },
+      ],
+    ] satisfies Entry[],
+  };
+  const shown = await check('ios', blocked, 'show');
+  assert.match(shown.output, /blocked by button id=toast-HV-4471 /);
+
+  const { output } = await check('ios', blocked, 'hide-text');
+  assert.ok(output.includes(`blocked by button id=${MASK} `), output);
+  assert.deepEqual(leaks(output, ''), []);
 });
 
 test("screenContent show keeps today's failure text, labels and testIDs", async () => {
