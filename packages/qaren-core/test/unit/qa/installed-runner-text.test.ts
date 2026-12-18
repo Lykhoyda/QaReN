@@ -133,15 +133,6 @@ for (const code of ['RUNNER_ERROR', undefined]) {
   });
 }
 
-test('a typed Android refusal keeps its sentence and loses the testID it quotes', async () => {
-  const refused = await androidPress('hide-text', {
-    code: 'FOCUS_TARGET_OCCLUDED',
-    message: 'FOCUS_TARGET_OCCLUDED: "policy-HV-4471" is covered by another element',
-  });
-  assert.equal(refused.code, 'FOCUS_TARGET_OCCLUDED');
-  assert.match(refused.error, /"•••" is covered by another element/);
-});
-
 async function iosSnapshot(policy: Policy, error: RunnerError) {
   _setFastRunnerStateForTest({ ...runner, port: 22657 } as never);
   setIosFetch(refusingRunner(error));

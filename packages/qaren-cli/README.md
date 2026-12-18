@@ -3499,7 +3499,9 @@ action followed by a fixed sentence naming the mode's native-screen-only limits;
 a repeat notice below wraps that `next_action` rather than replacing it. Labels follow the
 [input value masking contract](#input-value-masking), including its fixed-control-word
 exception when screen text is withheld; testIDs remain unless they hold a
-protected value, in which case they are masked whole. `suggestion` is one plan edit
+protected value, in which case they are masked whole. An installed-app run masks
+every testID unless its config says `show`; see
+[Screen text of an installed app](#screen-text-of-an-installed-app). `suggestion` is one plan edit
 for the miss reason; target-miss suggestions carry no app text and point to
 `failure.screen`. The suggestion supplies
 the walk's `next_action`, subject to the [cleanup precedence](#ios-admission-and-cleanup).

@@ -36,6 +36,7 @@ loginMarker:
 | `depsCache` | boolean | `true` | Dependency reuse for `pr`; see the [cache contract and cold-run switch](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#test-a-pull-request). |
 | `ios`             | object           | —       | iOS settings, below.                                                                          |
 | `android`         | object           | —       | Android settings, below.                                                                      |
+| `installedApp`    | object           | —       | Settings for `check --installed-app`; see [installedApp](#installedapp).                       |
 | `build`           | object           | See below | Native build priority and worker cap; see [build](#build).                                  |
 | `deadlines`       | object           | See below | Preparation budgets; see [deadlines](#deadlines).                                           |
 
@@ -88,6 +89,17 @@ for the Android wait and refusal behavior.
 
 For `check` and `pr` device selection, follow the
 [Android run contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#check-a-plan).
+
+## `installedApp`
+
+| Key             | Type                             | Default     | Meaning                                                  |
+| --------------- | -------------------------------- | ----------- | -------------------------------------------------------- |
+| `screenContent` | `show`, `hide-text` or `hide-all` | `hide-text` | What a `check --installed-app` run keeps of the app's screen. |
+
+`hide-text` keeps the app's screen text, labels and testIDs out of the run's output, and
+screenshots stay. `hide-all` withholds screenshots too. `show` reports both. See
+[screen text of an installed app](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#screen-text-of-an-installed-app)
+for the side effects.
 
 ## build
 
