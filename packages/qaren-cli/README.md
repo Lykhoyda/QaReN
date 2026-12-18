@@ -1434,11 +1434,12 @@ deadline, apart from time QaReN spends restarting its own runner, and a
 
 - Quote a target that only the next screen shows. If it is already there when the step
   begins, the step passes and its row says that the target was already on screen.
-- The request is shown as written, except that a value of three or more characters that the plan types appears as `•••`.
-  Do not put personal data in it.
+- The request is shown as written, except that a value of three or more characters that the plan types appears as `•••`,
+  also with other digit spacing. Do not put personal data in it.
 - Keep a phone unlocked while it waits, and have the person stay in the app. If the tap
   opens a system prompt on a physical iPhone, the run still ends with
-  `IOS_OWNER_PROMPT_PRESENT`.
+  `IOS_OWNER_PROMPT_PRESENT`. On a simulator or an emulator QaReN leaves a prompt to the
+  person: it dismisses nothing during this step, and the step fails if the time runs out first.
 - Without `--installed-app` the plan is refused with `PLAN_UNPARSEABLE` before any device
   work, because QaReN can act itself there. For the same reason a saved block that holds a
   person step is not used as a login block.

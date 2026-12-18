@@ -4899,6 +4899,18 @@ async function walkBlockScoped(
       else recovered.set(item, first);
       return devErrorRecovery(item, attempt, fresh, itemDeadline);
     }
+    // The person has the app until the limit ends: a prompt may be their tap's own, and a recovery would
+    // start a second full limit. A phone's read-only recovery only names the prompt.
+    if (item.kind === 'wait' && item.person !== undefined && !deps.readOnly)
+      return fresh.screen.front === 'dialog' && deps.now() >= itemDeadline!
+        ? failed(
+            item,
+            attempt,
+            `${reason}; a system prompt was in front when the time ran out, and QaReN left it for the person`,
+            fresh.screen,
+            await shoot(item),
+          )
+        : undefined;
     // A system alert the plan's next step answers is the author's, not recovery's.
     const next = block.items[block.items.indexOf(item) + 1];
     if (fresh.screen.front === 'dialog' && next?.kind === 'dialog') return undefined;

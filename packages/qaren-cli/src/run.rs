@@ -5429,7 +5429,7 @@ fn physical_plan_refusal(value: &Value) -> Option<Failure> {
     }
     Some(installed_app_unsupported(
         message,
-        "on a physical iPhone keep only quoted checks and waits in the plan, then re-run",
+        "on a physical iPhone keep only quoted checks, waits and person steps in the plan, then re-run",
     ))
 }
 

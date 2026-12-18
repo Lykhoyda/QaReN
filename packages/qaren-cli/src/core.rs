@@ -2913,37 +2913,20 @@ pub struct PersonCue {
     pub limit_ms: u64,
 }
 
-// The same length from which the screen child masks a typed value wherever it appears.
-const TYPED_MASK_MIN_CHARS: usize = 3;
-
-// Read from the prepared plan, so the cue's words never cross the child's wire. The words are the plan author's
-// own, yet they may repeat a value the plan types, which live output and the event stream never show.
+// Read from the prepared plan, so the cue's words never cross the child's wire. The child's parser already
+// masked the values the plan types.
 fn person_cues(prepared: &Value) -> BTreeMap<u64, PersonCue> {
-    let items = || {
-        prepared["blocks"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|block| block["items"].as_array())
-            .flatten()
-    };
-    let mut typed: Vec<&str> = items()
-        .filter(|item| item["kind"] == "fill")
-        .filter_map(|item| item["text"].as_str().map(str::trim))
-        .filter(|text| text.chars().count() >= TYPED_MASK_MIN_CHARS)
-        .collect();
-    // Longest first, so a value inside another never leaves the longer one's remainder in view.
-    typed.sort_by_key(|text| std::cmp::Reverse(text.len()));
-    items()
+    prepared["blocks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|block| block["items"].as_array())
+        .flatten()
         .filter_map(|item| {
-            let words = item["person"].as_str()?;
-            let words = typed
-                .iter()
-                .fold(words.to_string(), |words, text| words.replace(text, "•••"));
             Some((
                 item["line"].as_u64()?,
                 PersonCue {
-                    words: crate::report::term_safe(&redact_secrets(&words)),
+                    words: crate::report::term_safe(&redact_secrets(item["person"].as_str()?)),
                     limit_ms: item["timeoutMs"].as_u64()?,
                 },
             ))

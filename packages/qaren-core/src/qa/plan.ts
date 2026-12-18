@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { ACTION_ID_MAX_LEN } from '../domain/path-safety.js';
 import { type Judge, type Questions, confidentChoice, isRecord } from './questions.js';
-import { MASK, matchPrivate, modelMask, projectPlanLine } from './privacy.js';
+import { MASK, maskValues, matchPrivate, modelMask, projectPlanLine } from './privacy.js';
 import {
   PERSON_WAIT_BUDGET_MS,
   PERSON_WAIT_MAX_MS,
@@ -819,7 +819,15 @@ function scanPlan(
     }
   }
   closeDeclared();
-  encountered?.push(...blocks.flatMap((block) => block.items));
+  const items = blocks.flatMap((block) => block.items);
+  const typed = items.flatMap((item) =>
+    item.kind === 'fill' && item.text !== undefined ? [item.text] : [],
+  );
+  // The request is shown live and kept in the event stream, so it never repeats a value the plan types.
+  for (const item of items)
+    if (item.kind === 'wait' && item.person !== undefined)
+      item.person = maskValues(item.person, typed);
+  encountered?.push(...items);
   const declarations = new Map<string, string | undefined>();
   for (const item of blocks.flatMap((b) => b.items)) {
     if (item.kind !== 'fill' || item.input === undefined) continue;
@@ -847,11 +855,7 @@ function scanPlan(
         ? refused.map((entry) => ({ ...entry, text: refusalSource(entry.text) }))
         : projectRefusals(
             refused,
-            blocks.flatMap((block) =>
-              block.items.flatMap((item) =>
-                item.kind === 'fill' && item.text !== undefined ? [item.text] : [],
-              ),
-            ),
+            typed,
             blocks.map((block) => block.title),
           ),
     };

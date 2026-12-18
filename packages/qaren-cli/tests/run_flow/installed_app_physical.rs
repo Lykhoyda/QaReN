@@ -1199,7 +1199,7 @@ fn a_runner_build_past_its_deadline_or_without_a_result_is_a_build_failure() {
 
 #[test]
 fn a_phone_plan_that_acts_is_refused_by_the_plan_preflight_before_any_phone_read() {
-    let message = "plan line 2 would act on the app, and QaReN only reads a physical iPhone's screen; on a physical iPhone keep only quoted checks and waits in the plan";
+    let message = "plan line 2 would act on the app, and QaReN only reads a physical iPhone's screen; on a physical iPhone keep only quoted checks, waits and person steps in the plan";
     let (repo, app) = app_repo();
     let req = physical_request(&repo, &app, HARDWARE);
     let mut mock = MockRunner::new();
@@ -1218,7 +1218,7 @@ fn a_phone_plan_that_acts_is_refused_by_the_plan_preflight_before_any_phone_read
     assert_eq!(failure.detail, message);
     assert_eq!(
         failure.next_action,
-        "on a physical iPhone keep only quoted checks and waits in the plan, then re-run"
+        "on a physical iPhone keep only quoted checks, waits and person steps in the plan, then re-run"
     );
     assert_eq!(mock.remaining(), 0);
     assert!(

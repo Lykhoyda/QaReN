@@ -131,6 +131,49 @@ test('nobody tapping fails the step at its own limit', async () => {
   assert.ok(f.deps.now() >= 90_000 && f.deps.now() < 95_000, `${f.deps.now()}`);
 });
 
+for (const opens of [20_000, 89_000])
+  test(`a system prompt opened ${opens / 1000} s in is left to the person and adds no time`, async () => {
+    const f = phone(Infinity);
+    const prompt = {
+      ...screen([element('@allow', 'Allow'), element('@deny', "Don't Allow")]),
+      front: 'dialog' as const,
+    };
+    f.deps.captureScreen = async () => (f.deps.now() >= opens ? prompt : home);
+    f.deps.hideDevMenu = async () => {
+      throw new Error('no dev menu is open');
+    };
+    const ledger = await runPlan(plan(`${LINE} within 90 s`), f.deps);
+    assert.equal(ledger.verdict, 'FAIL', JSON.stringify(ledger.steps));
+    assert.match(
+      ledger.steps.at(-1)!.reason ?? '',
+      /the 90 s limit on line 2 ended.*; a system prompt was in front when the time ran out, and QaReN left it for the person/,
+    );
+    assert.deepEqual(f.actions, []);
+    assert.equal(f.starts.length, 1);
+    assert.ok(f.deps.now() >= 90_000 && f.deps.now() < 95_000, `${f.deps.now()}`);
+  });
+
+test("a system prompt the person's tap opens on a phone ends the run and stays for its owner", async () => {
+  const f = phone(Infinity);
+  const prompt = { ...screen([element('@allow', 'Allow')]), front: 'dialog' as const };
+  f.deps.captureScreen = async () => (f.deps.now() >= 20_000 ? prompt : home);
+  f.deps.hideDevMenu = async () => ({ ok: true, proven: true });
+  f.deps.readOnly = true;
+  const ledger = await runPlan(plan(`${LINE} within 90 s`), f.deps);
+  assert.equal(ledger.verdict, 'REFUSED', JSON.stringify(ledger));
+  if (ledger.verdict === 'REFUSED') assert.equal(ledger.code, 'IOS_OWNER_PROMPT_PRESENT');
+  assert.deepEqual(f.actions, []);
+});
+
+test('a request never repeats a value the plan types, in any digit spacing', () => {
+  const parsed = parsePlan(
+    '1. Ask the person to "call 415 555 0100 for Ada Example" and wait for "Order history"\n' +
+      '2. Type "4155550100" into "Phone"\n3. Type "Ada Example" into "Name"\n',
+  );
+  const [item] = parsed.blocks![0].items;
+  assert.equal(item.kind === 'wait' && item.person, 'call ••• for •••');
+});
+
 test('a target already on screen at the first read passes and the row says so', async () => {
   const f = phone(0);
   const ledger = await runPlan(plan(LINE), f.deps);
