@@ -519,6 +519,30 @@ fn dynamic_android_recheck_names_changed_native_parts() {
     }
 }
 
+// A Gradle build takes minutes, so an edit of the evaluated config during it is likely.
+#[test]
+fn dynamic_android_config_changed_during_the_build_is_neither_stored_nor_installed() {
+    let (repo, app) = dynamic_app();
+    let req = android_request(&repo, &app);
+    let mut mock = android_mock();
+    script_android_preflight(&mut mock, &repo, ONE_EMULATOR, EMULATOR);
+    mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
+    script_fingerprint(&mut mock, STABLE);
+    mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
+    script_android_finite_build(&mut mock, PREBUILD, 5000, 0);
+    script_android_finite_build(&mut mock, GRADLE, 5001, 0);
+    script_fingerprint(&mut mock, Evaluation::Hashes("cccc", "bbbb"));
+
+    let receipt = run(&mut mock, &req);
+
+    assert_eq!(mock.remaining(), 0, "{}", receipt.to_json());
+    let failure = receipt.failure.unwrap();
+    assert_eq!(failure.code, FailureCode::CandidateDrifted);
+    assert!(failure.detail.contains("expo"), "{}", failure.detail);
+    assert!(!labels(&mock).iter().any(|label| label == "adb-install"));
+    assert!(!buildplan::state_path(&repo, "android", "com.rndevagent.testapp").exists());
+}
+
 #[test]
 fn android_manifest_drift_during_preparation_still_refuses() {
     let (repo, app) = app_repo();
