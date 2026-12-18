@@ -1321,7 +1321,9 @@ lease, calls no model, creates no run folder and lists a leftover device helper
 without stopping it.
 
 A plan that passes gives result `planned` and exit 0. A refusal is the one the
-run itself gives, with the same code and plan line numbers, and exit 4.
+run itself gives, with the same code and plan line numbers, and exit 4. A
+missing or unreadable config file gives result `failed` and exit 1, as in a real
+run ([configuration faults](#check-a-plan)).
 `outcomes.not_checked` in the receipt, and a `not checked:` line on stderr, name
 what only the run can check: the device, the installed app, its version, the Git
 worktree (with its `package.json` and `pnpm-lock.yaml`), the Xcode or Android
