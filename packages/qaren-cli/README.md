@@ -378,7 +378,11 @@ all dynamic terminal prose has control characters removed.
 The final ledger projection also applies to completion rows arriving after the
 terminal record. Live events exclude plan and screen text, reasons, selectors,
 refs, block names and screenshots; cleanup exposes only allowlisted resource
-names and status kinds.
+names and status kinds. The one exception is a
+[person step](#ask-a-person-to-act): its start carries the quoted request and the
+time limit, with any value of three or more characters that the plan types shown as `•••`. The view shows them under
+`YOUR TURN` while the step waits, `--plain` prints them once, and `--json` adds them
+to the step as `cue`.
 
 | State | Meaning |
 | --- | --- |
@@ -667,7 +671,8 @@ qaren check --platform android --plan-file plan.md --device emulator-5554 --json
 `✓ metro_ready` or `✗ metro_ready` with its duration; `▸ expo-start` only
 announces the server launch. Stopping that process during cleanup does not
 change a passed readiness mark. Set `QAREN_PROGRESS=plain` to force line output
-or `QAREN_PROGRESS=off` to disable progress.
+or `QAREN_PROGRESS=off` to disable progress. The request of a
+[person step](#ask-a-person-to-act) prints in every mode.
 
 The configuration keys, defaults and validation are owned by
 [`src/config.rs`](src/config.rs). Both platforms require `appId` and
@@ -1342,6 +1347,7 @@ simulator or emulator target and `--boot-device`, `--restart-device` or
 | `--fresh-install` | `INSTALLED_APP_UNSUPPORTED` | Omit `--fresh-install` to keep the installed app, or omit `--installed-app`. |
 | `--record` | `INSTALLED_APP_UNSUPPORTED` | Omit `--record`. |
 | A missing `devClientScheme`, `package.json` or `pnpm-lock.yaml` | Standard configuration or checkout refusal | Supply the required configuration and checkout files. |
+| A plan line starts with `Ask the person` in another form, or states a limit below 5 s or above 120 s | `PLAN_UNPARSEABLE`, with an entry for that line before device access | Follow `next_action`; see [Ask a person to act](#ask-a-person-to-act). |
 | A plan line needs model interpretation or does not match the grammar | `PLAN_UNPARSEABLE`, with an entry per invalid line before device access | Quote each target and `✓` literal, use supported plan syntax, or omit `--installed-app`. |
 | A dead run holds the lease for a simulator it created | `DEVICE_BUSY` | Use a simulator QaReN did not create, or clean up the earlier run if its simulator can be deleted. |
 | The app is missing | `INSTALLED_APP_MISSING` | Install the build to test or omit `--installed-app`. |
@@ -1373,7 +1379,7 @@ simulator or emulator target and `--boot-device`, `--restart-device` or
 | The app's process cannot be found running from the installed app | `IOS_APP_PROCESS_UNPROVEN` | Open the app on the iPhone by hand, check that it stays open, then rerun. |
 | Xcode cannot sign QaReN's runner for the team | `IOS_RUNNER_SIGNING_FAILED`, before the app is launched | Follow `next_action`: it names the missing account, the unregistered iPhone or the profile problem. |
 | QaReN's runner build for the iPhone does not finish within `deadlines.build_seconds`, or fails for a reason other than signing | `BUILD_FAILED`, before the app is launched | Raise `deadlines.build_seconds`, or check that Xcode can build for iOS devices, then rerun. |
-| The plan taps, types, scrolls or goes back on a physical iPhone | `INSTALLED_APP_UNSUPPORTED` before any device work | Keep only quoted checks and waits in the plan. |
+| The plan taps, types, scrolls or goes back on a physical iPhone | `INSTALLED_APP_UNSUPPORTED` before any device work | Keep only quoted checks, waits and person steps in the plan. |
 | A system prompt is in front of the app on the iPhone | `IOS_OWNER_PROMPT_PRESENT` | Answer the prompt on the iPhone yourself, then rerun. |
 | The app on the iPhone is replaced, updated or removed during the run | `CANDIDATE_DRIFTED` | Rerun against an unchanged install. |
 | The app on the iPhone cannot be read after the walk | `CANDIDATE_UNAVAILABLE` | Keep the iPhone connected and unlocked, then rerun. |
@@ -1398,6 +1404,45 @@ When QaReN taps a system dialog button, its label is written to the run log.
 
 This mode skips Metro, the app build, and all pnpm commands. The checkout can
 omit `node_modules`.
+
+#### Ask a person to act
+
+A plan for `--installed-app` can hand one action to a person, for example a tap on a
+physical iPhone, where QaReN only reads the screen:
+
+```md
+1. Ask the person to "open the Orders tab" and wait for "Order history" within 90 s
+```
+
+Both parts are quoted. The first is the request shown to the person; the second is
+the text or `testID` that proves the screen arrived. The step waits 60 s, or the time
+the line states, from 5 s to 120 s. An ordinary quoted Wait keeps its
+[15 s limit](#plan-checks-and-screen-evidence).
+
+When the step starts, QaReN prints the request on stderr and rings the bell if stderr
+is a terminal, also with `QAREN_PROGRESS=off`:
+
+```text
+▸ line 3 · your turn: open the Orders tab (up to 90 s)
+```
+
+[`qaren watch`](#watch-a-run) shows the same request, so the person can follow the run from
+another terminal. The step passes on the first read that shows the target and fails when
+the time runs out. QaReN asks once: a recovery that starts the step again keeps its
+deadline, apart from time QaReN spends restarting its own runner, and a
+[saved block](#saved-blocks) waits for the plan's own quoted target rather than the stored one.
+
+- Quote a target that only the next screen shows. If it is already there when the step
+  begins, the step passes and its row says that the target was already on screen.
+- The request is shown as written, except that a value of three or more characters that the plan types appears as `•••`.
+  Do not put personal data in it.
+- Keep a phone unlocked while it waits, and have the person stay in the app. If the tap
+  opens a system prompt on a physical iPhone, the run still ends with
+  `IOS_OWNER_PROMPT_PRESENT`.
+- Without `--installed-app` the plan is refused with `PLAN_UNPARSEABLE` before any device
+  work, because QaReN can act itself there. For the same reason a saved block that holds a
+  person step is not used as a login block.
+- A person step does not prove an unverified [Sign or Draw](#draw-and-sign) before it.
 
 #### On a physical iPhone
 
@@ -1441,7 +1486,7 @@ ad hoc one, so read the build number to know which build was tested.
 No screenshots or recordings are taken on a physical iPhone.
 
 On a physical iPhone QaReN only reads the screen: a plan may hold quoted `✓`
-checks and waits, and a line that taps, types, scrolls or goes back is refused
+checks, waits and [person steps](#ask-a-person-to-act), and a line that taps, types, scrolls or goes back is refused
 before any device work. QaReN never answers a system prompt on the phone; a
 prompt in front of the app ends the run with `IOS_OWNER_PROMPT_PRESENT`.
 

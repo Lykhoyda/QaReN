@@ -4,7 +4,7 @@ use crate::redact::redact_secrets;
 use crate::runrecord::{PlayProtectOutcome, PlayProtectStatus, PlayProtectSummary};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -2889,6 +2889,7 @@ pub struct CoreChild {
     child: crate::exec::PipedChild,
     rx: mpsc::Receiver<Msg>,
     diagnostics: diagnostics::Sink,
+    cues: BTreeMap<u64, PersonCue>,
     build_completion: Option<crate::native_build_slot::GradleCompletion>,
     watchdog: Option<recovery::Watchdog>,
 }
@@ -2902,6 +2903,52 @@ impl CoreChild {
 // The caller could not persist the pid, so nothing else will ever find this child: kill its group now.
 pub fn abort(mut core: CoreChild) {
     core.child.handle.kill_group();
+}
+
+// What a person is asked to do while a plan line waits for them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonCue {
+    pub words: String,
+    pub limit_ms: u64,
+}
+
+// The same length from which the screen child masks a typed value wherever it appears.
+const TYPED_MASK_MIN_CHARS: usize = 3;
+
+// Read from the prepared plan, so the cue's words never cross the child's wire. The words are the plan author's
+// own, yet they may repeat a value the plan types, which live output and the event stream never show.
+fn person_cues(prepared: &Value) -> BTreeMap<u64, PersonCue> {
+    let items = || {
+        prepared["blocks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|block| block["items"].as_array())
+            .flatten()
+    };
+    let mut typed: Vec<&str> = items()
+        .filter(|item| item["kind"] == "fill")
+        .filter_map(|item| item["text"].as_str().map(str::trim))
+        .filter(|text| text.chars().count() >= TYPED_MASK_MIN_CHARS)
+        .collect();
+    // Longest first, so a value inside another never leaves the longer one's remainder in view.
+    typed.sort_by_key(|text| std::cmp::Reverse(text.len()));
+    items()
+        .filter_map(|item| {
+            let words = item["person"].as_str()?;
+            let words = typed
+                .iter()
+                .fold(words.to_string(), |words, text| words.replace(text, "•••"));
+            Some((
+                item["line"].as_u64()?,
+                PersonCue {
+                    words: crate::report::term_safe(&redact_secrets(&words)),
+                    limit_ms: item["timeoutMs"].as_u64()?,
+                },
+            ))
+        })
+        .collect()
 }
 
 // Spawns the child and writes the request; the caller persists the pid, then waits.
@@ -3002,6 +3049,7 @@ pub fn spawn_private(
         child,
         rx,
         diagnostics: diagnostics::Sink::new(stderr_log),
+        cues: person_cues(&request.prepared),
     })
 }
 
@@ -3017,6 +3065,8 @@ struct Inbox {
     result: Option<Value>,
     violation: Option<String>,
     diagnostics: diagnostics::Sink,
+    cues: BTreeMap<u64, PersonCue>,
+    cued: BTreeSet<u64>,
 }
 
 const MAX_RUNNER_DRIVERS: usize = 8;
@@ -3102,7 +3152,13 @@ impl Inbox {
                     {
                         self.starts += 1;
                         self.first_step_start_ms.get_or_insert(start.t);
-                        crate::events::step(&start);
+                        let cue = self.cues.get(&start.line);
+                        crate::events::step(&start, cue);
+                        // A step that starts again after a recovery keeps its operation: the person
+                        // was already asked, and the limit they were told still runs.
+                        if let Some(cue) = cue.filter(|_| self.cued.insert(start.operation_id)) {
+                            crate::progress::cue(start.line, cue);
+                        }
                         false
                     }
                     _ => {
@@ -3173,6 +3229,7 @@ pub fn wait(
         mut child,
         rx,
         diagnostics,
+        cues,
         mut build_completion,
         mut watchdog,
     } = core;
@@ -3197,6 +3254,8 @@ pub fn wait(
         result: None,
         violation: None,
         diagnostics,
+        cues,
+        cued: BTreeSet::new(),
     };
     let mut exit: Option<i32> = None;
     let mut eof = false;

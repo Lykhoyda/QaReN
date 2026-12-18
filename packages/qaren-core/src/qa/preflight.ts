@@ -9,6 +9,7 @@ import {
   parsePlanWithJev,
   planJevLines,
   planNeedsJev,
+  planPersonLines,
   preparePlan,
 } from './plan.js';
 
@@ -46,6 +47,9 @@ export async function preflightPlan(
         refused: planDiagnostics(lines),
         jev: summarizeJev(judge.calls),
       };
+  } else {
+    const lines = planPersonLines(markdown);
+    if (lines.length > 0) return unparseable(lines, judge);
   }
   if (!planNeedsJev(markdown)) {
     const parsed = parsePlan(markdown);

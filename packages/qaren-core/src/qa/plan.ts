@@ -4,7 +4,13 @@ import { isDeepStrictEqual } from 'node:util';
 import { ACTION_ID_MAX_LEN } from '../domain/path-safety.js';
 import { type Judge, type Questions, confidentChoice, isRecord } from './questions.js';
 import { MASK, matchPrivate, modelMask, projectPlanLine } from './privacy.js';
-import { PHRASE_WAIT_BUDGET_MS, WAIT_BUDGET_MS } from './timing.js';
+import {
+  PERSON_WAIT_BUDGET_MS,
+  PERSON_WAIT_MAX_MS,
+  PERSON_WAIT_MIN_MS,
+  PHRASE_WAIT_BUDGET_MS,
+  WAIT_BUDGET_MS,
+} from './timing.js';
 import type { DrawStyle } from '../domain/stroke-path.js';
 import {
   type RequestFault,
@@ -37,8 +43,9 @@ export type Step =
   | { kind: 'scroll'; direction: 'down' | 'up'; until?: Target }
   // A horizontal scroll moves the target's own row, so it always names the target.
   | { kind: 'scroll'; direction: 'left' | 'right'; until: Target }
-  // timeoutMs: the line's own `within` limit, never above the default allowance.
-  | { kind: 'wait'; target: Target; precondition?: true; timeoutMs?: number }
+  // timeoutMs: the line's own `within` limit, never above the default allowance for a Wait line.
+  // person: the words shown to a person who makes the target appear; timeoutMs is then always set.
+  | { kind: 'wait'; target: Target; precondition?: true; timeoutMs?: number; person?: string }
   | { kind: 'back' }
   | { kind: 'keyboard-enter' }
   | { kind: 'keyboard-hide' }
@@ -87,6 +94,10 @@ const NEEDS_MODEL = 'this line needs the model, and installed-app mode runs quot
 const WAIT_LIMIT_FORM = 'a Wait time limit must be written as Wait for <target> within N s';
 const WAIT_LIMIT_RANGE = 'a Wait time limit must lie between 1 s and the default allowance';
 const WAIT_LIMIT_MIN_MS = 1_000;
+const PERSON_FORM =
+  'a person step must be written as Ask the person to "<action>" and wait for "<text>" within N s';
+const PERSON_RANGE = `a person step needs a time limit from ${PERSON_WAIT_MIN_MS / 1000} s to ${PERSON_WAIT_MAX_MS / 1000} s`;
+const PERSON_INSTALLED = 'a person step needs --installed-app';
 const INSTALLED_HIDE =
   'Hide the keyboard needs the debugger connection, which installed-app mode on Android never opens';
 const ABSENCE_ANCHOR = 'an absence check needs the intended screen named before it in its block';
@@ -143,6 +154,11 @@ const PLAN_REPAIRS: Record<string, string> = {
     'end the Wait with within and a time in seconds or milliseconds, such as Wait for "Welcome" to appear within 8 s',
   [WAIT_LIMIT_RANGE]:
     'state a time from 1 s to 15 s for a quoted target or to 65 s for a described target, or remove within to use the default',
+  [PERSON_FORM]:
+    'quote both parts, such as Ask the person to "open the Orders tab" and wait for "Order history" within 90 s',
+  [PERSON_RANGE]: `state a time from ${PERSON_WAIT_MIN_MS / 1000} s to ${PERSON_WAIT_MAX_MS / 1000} s, or remove within to use ${PERSON_WAIT_BUDGET_MS / 1000} s`,
+  [PERSON_INSTALLED]:
+    'run with --installed-app, or let QaReN act itself: write Tap "<control>" and then Wait for "<text>"',
   [ABSENCE_ANCHOR]:
     'add Wait for "<testID or text of the intended screen>", starts on: or a ✓ "<text>" check before the absence check in the same block',
   [HORIZONTAL_NEEDS_UNTIL]: 'use Scroll right until "target" or Swipe left until "target"',
@@ -205,6 +221,9 @@ const WAIT_WITHIN = /\s+within\s+(\d+(?:\.\d{1,3})?)\s*(ms|milliseconds?|s|secs?
 // A time limit written any other way would otherwise be read as part of the target and ignored.
 const STATED_LIMIT =
   /\b(?:within|in|after|timeout|time\s*out|up\s+to|at\s+most)\s+\d+(?:\.\d+)?\s*(?:ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?)\b/i;
+const PERSON_WORD = /^ask\s+(?:the|a)\s+person\b/i;
+const PERSON =
+  /^ask\s+the\s+person\s+to\s+("[^"]+"|“[^”]+”)\s+and\s+wait\s+for\s+("[^"]+"|“[^”]+”)\.?$/i;
 const FILL = /^(?:type|enter|input|write|fill(?:\s+in)?)\b\s*(.*)$/i;
 const FILL_WITH = /^(.*?)\s+with\s+("[^"]+"|“[^”]+”)\s*$/i;
 const DOUBLE_TAP = /^double[\s-]?tap\b\s*(?:on\s+)?(?:the\s+)?(.+)$/i;
@@ -309,6 +328,27 @@ export function withoutWaitLimit(text: string): string {
   return limit ? text.slice(0, limit.index) : text;
 }
 
+// At most three decimals: rounding only removes binary floating-point error, such as 8.05 * 1000.
+function limitMs(limit: RegExpExecArray): number {
+  const amount = Number(limit[1]);
+  return Math.round(/^m/i.test(limit[2]) ? amount : amount * 1000);
+}
+
+export const isPersonStep = (body: string): boolean => PERSON_WORD.test(body.trim());
+
+function parsePersonStep(text: string): Grammar {
+  if (!isPersonStep(text)) return null;
+  const limit = WAIT_WITHIN.exec(text);
+  const step = PERSON.exec(withoutWaitLimit(text));
+  const person = step && firstQuoted(step[1])!.trim();
+  const target = step && targetFrom(step[2]);
+  if (!person || !target?.phrase) return { refuse: PERSON_FORM };
+  const timeoutMs = limit ? limitMs(limit) : PERSON_WAIT_BUDGET_MS;
+  if (timeoutMs < PERSON_WAIT_MIN_MS || timeoutMs > PERSON_WAIT_MAX_MS)
+    return { refuse: PERSON_RANGE };
+  return { kind: 'wait', target, person, timeoutMs };
+}
+
 function parseWait(rest: string): Grammar {
   const limit = WAIT_WITHIN.exec(rest);
   const wait = WAIT.exec(withoutWaitLimit(rest));
@@ -316,9 +356,7 @@ function parseWait(rest: string): Grammar {
   const target = targetFrom(wait[1]);
   if (statesLimit(wait[1])) return { refuse: WAIT_LIMIT_FORM };
   if (!limit) return { kind: 'wait', target };
-  const amount = Number(limit[1]);
-  // At most three decimals: rounding only removes binary floating-point error, such as 8.05 * 1000.
-  const timeoutMs = Math.round(/^m/i.test(limit[2]) ? amount : amount * 1000);
+  const timeoutMs = limitMs(limit);
   const most = waitAllowanceMs({ target });
   if (timeoutMs < WAIT_LIMIT_MIN_MS || timeoutMs > most)
     return {
@@ -365,6 +403,9 @@ export function parseStep(rest: string): Grammar {
 
 // Stored selectors still need their original gesture and timeout, even for labels a new plan refuses.
 export function parseStepDeclaration(rest: string): Grammar {
+  // First, because the quoted words may name any other step.
+  const person = parsePersonStep(rest.trim());
+  if (person) return person;
   const keyboard = parseKeyboardStep(rest);
   if (keyboard) return keyboard;
   const field = FIELD.exec(rest);
@@ -586,6 +627,15 @@ export function planInstalledHideLines(markdown: string): RefusedLine[] {
   return items
     .filter((item) => item.kind === 'keyboard-hide')
     .map(({ line, raw }) => ({ line, text: raw, reason: INSTALLED_HIDE }));
+}
+
+// A grammar-valid person step: only an installed-app run shows its cue and leaves the app to the person.
+export function planPersonLines(markdown: string): RefusedLine[] {
+  const items: Item[] = [];
+  scanPlan(markdown, new Map(), [], undefined, items);
+  return items
+    .filter((item) => item.kind === 'wait' && item.person !== undefined)
+    .map(({ line, raw }) => ({ line, text: raw, reason: PERSON_INSTALLED }));
 }
 
 export function planNeedsJev(markdown: string): boolean {

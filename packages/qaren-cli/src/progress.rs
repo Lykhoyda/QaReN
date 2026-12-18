@@ -2,7 +2,7 @@ use std::io::{IsTerminal, Write};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use crate::core::Row;
+use crate::core::{PersonCue, Row};
 use crate::events::StageState;
 
 const QUICK: Duration = Duration::from_secs(1);
@@ -121,6 +121,13 @@ impl Progress {
         self.redraw(now);
     }
 
+    // `bell` is separate from `live`: plain or disabled progress can still be on a terminal someone watches.
+    pub fn cue(&mut self, line: u64, cue: &PersonCue, bell: bool, now: Instant) {
+        let ring = if bell { "\x07" } else { "" };
+        self.commit(&format!("▸ {}{ring}", cue_text(line, cue)));
+        self.redraw(now);
+    }
+
     pub fn close(&mut self) {
         if self.live && !self.closed {
             let _ = write!(self.out, "\r\x1b[2K");
@@ -150,6 +157,14 @@ impl Progress {
         let _ = write!(self.out, "\r\x1b[2K{line}");
         let _ = self.out.flush();
     }
+}
+
+pub fn cue_text(line: u64, cue: &PersonCue) -> String {
+    format!(
+        "line {line} · your turn: {} (up to {} s)",
+        cue.words,
+        cue.limit_ms as f64 / 1000.
+    )
 }
 
 fn elapsed(d: Duration) -> String {
@@ -215,6 +230,17 @@ pub fn close_stages(state: StageState, except: &[&str]) {
 
 pub fn row(row: &Row) {
     with(|p| p.row(row, Instant::now()));
+}
+
+// A run that waits for a person must reach them, so this one line ignores QAREN_PROGRESS=off.
+pub fn cue(line: u64, cue: &PersonCue) {
+    let bell = std::io::stderr().is_terminal();
+    let now = Instant::now();
+    if PROGRESS.get().is_some() {
+        with(|p| p.cue(line, cue, bell, now));
+    } else {
+        Progress::new(false, Box::new(std::io::stderr())).cue(line, cue, bell, now);
+    }
 }
 
 pub fn watch_hint(run_id: &str) {
