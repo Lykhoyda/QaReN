@@ -1237,7 +1237,7 @@ fn a_dry_run_lists_an_orphaned_device_helper_and_leaves_it_running() {
         let (repo, app) = app_repo();
         let mut mock = MockRunner::new();
         mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
-        script_plan(&mut mock, &repo);
+        script_installed_plan(&mut mock, &repo, serde_json::Value::Null);
         if !dry_run {
             mock.expect_run(
                 "simctl list devices -j",
