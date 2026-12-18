@@ -244,6 +244,43 @@ fn cleanup_after_a_killed_iphone_core_removes_the_leftover_xctest_log() {
     }
 }
 
+// A cleanup with other overrides than the killed run would look in another folder, find no log there
+// and release the iPhone while the log stays.
+#[test]
+fn cleanup_looks_for_the_xctest_log_in_the_folder_the_run_used() {
+    let repo = common::temp_repo();
+    let mut record = killed_iphone_record(&repo);
+    let phone = record.resources.ios_physical.as_mut().unwrap();
+    phone.native_runner_root = Some("/runs/own-runners".into());
+    record.save(&repo).unwrap();
+    let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+    no_driver_on_this_mac(&mut mock);
+    mock.expect_run(
+        "--remove-results",
+        CmdOutput::success(r#"{"v":1,"status":"removed"}"#),
+    );
+    iphone_holds_no_runner(&mut mock);
+
+    cleanup(&mut mock, &repo, "core-run");
+
+    let removal = mock
+        .calls
+        .iter()
+        .find(|call| call.label == "iphone-runner-log")
+        .unwrap();
+    assert_eq!(
+        removal.env,
+        [(
+            "QAREN_NATIVE_RUNNER_ROOT".to_string(),
+            "/runs/own-runners".to_string()
+        )]
+    );
+    // The run had no QAREN_ROOT, so the cleaning shell's own must not reach the removal.
+    assert_eq!(removal.unset, ["QAREN_ROOT"]);
+}
+
 #[test]
 fn an_xctest_log_that_stays_is_named_keeps_the_lease_and_is_retried() {
     for (output, why) in [

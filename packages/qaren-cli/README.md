@@ -5896,6 +5896,8 @@ deletes only that folder in its own runner folder, and refuses when the folder
 or one above it, up to the runner folder, is a symlink. An unresolved log keeps
 the device lease; fix the named cause, then `qaren cleanup <run-id>` retries.
 The folder is shared by all runs signed by the same team.
+Cleanup looks in the runner folder the check used, including one set with
+`QAREN_NATIVE_RUNNER_ROOT` or `QAREN_ROOT`, whatever the cleaning shell has set.
 
 Apple's test automation logs the value of a field it reads or types into,
 including a private `Fill` value, and the simulator's own system log records it

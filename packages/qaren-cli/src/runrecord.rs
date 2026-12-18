@@ -193,6 +193,12 @@ pub struct IosPhysicalResource {
     // cleanup by another QaReN version would not find through its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner_runtime: Option<PathBuf>,
+    // The overrides that chose that runner folder, absolute; the cleaning process may have others, or
+    // none. Absent here while `runner_runtime` is present means the run had no override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_runner_root: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qaren_root: Option<PathBuf>,
     // XCTest's log on this Mac could not be proven gone, which outlives the phone's retirement.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub runner_log_owed: bool,

@@ -333,6 +333,33 @@ fn a_physical_iphone_walks_the_running_installed_app_and_leaves_it_in_place() {
     assert_private(&report, HARDWARE);
 }
 
+// A killed check's XCTest log lies in the runner folder that check used, so its record keeps what
+// chose the folder: an override as the core resolved it, and none where the check had none.
+#[test]
+fn an_iphone_check_records_the_overrides_that_chose_its_runner_folder() {
+    let (repo, app) = app_repo();
+    let mut mock = MockRunner::new();
+    for (name, value) in [
+        ("QAREN_NATIVE_RUNNER_ROOT", "my-runners"),
+        ("QAREN_ROOT", ""),
+    ] {
+        mock.environment.insert(name.into(), value.into());
+    }
+    script_full(&mut mock, &repo);
+
+    run(&mut mock, &physical_request(&repo, &app, HARDWARE));
+
+    let phone = RunRecord::load(&repo.join("runs"), &run_id())
+        .unwrap()
+        .resources
+        .ios_physical
+        .unwrap();
+    assert_eq!(phone.native_runner_root, Some(app.join("my-runners")));
+    assert_eq!(phone.qaren_root, None);
+    let core = mock.calls.iter().find(|c| c.label == "core-walk").unwrap();
+    assert_eq!(core.cwd.as_deref(), Some(app.as_path()));
+}
+
 #[test]
 fn a_physical_iphone_launches_the_app_once_when_it_is_not_running() {
     let (repo, app) = app_repo();

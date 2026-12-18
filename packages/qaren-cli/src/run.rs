@@ -932,7 +932,7 @@ fn run_inner(
     };
     resources.ios_physical = physical
         .as_ref()
-        .map(|admitted| admitted.resource(&req.runtime_dir));
+        .map(|admitted| admitted.resource(&*runner, &req.runtime_dir, &project_root));
     if let Some(borrowed) = &device.android {
         let home = req
             .android_home

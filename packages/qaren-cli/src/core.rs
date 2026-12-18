@@ -1972,24 +1972,47 @@ fn iphone_runner_entry(runtime_dir: &Path) -> PathBuf {
     runtime_dir.join("runners").join("ios-physical-build.js")
 }
 
+// The overrides the core resolves its native runner folder from (runtime-paths.ts).
+pub const NATIVE_RUNNER_ROOT_ENV: &str = "QAREN_NATIVE_RUNNER_ROOT";
+pub const QAREN_ROOT_ENV: &str = "QAREN_ROOT";
+
 // XCTest's leftover log on this Mac, removed by the entry that knows the team's runner folder.
 pub fn iphone_runner_log_spec(
     node: &Path,
-    recorded_runtime: Option<&Path>,
+    phone: &crate::runrecord::IosPhysicalResource,
     runtime_dir: &Path,
-    team: &str,
 ) -> CmdSpec {
     // An uninstalled runtime took its runner folder and the log with it.
-    let entry = recorded_runtime
+    let entry = phone
+        .runner_runtime
+        .as_deref()
         .map(iphone_runner_entry)
         .filter(|entry| entry.is_file())
         .unwrap_or_else(|| iphone_runner_entry(runtime_dir));
-    CmdSpec::new(
+    let spec = CmdSpec::new(
         "iphone-runner-log",
         &node.to_string_lossy(),
-        &[&entry.to_string_lossy(), "--remove-results", "--team", team],
+        &[
+            &entry.to_string_lossy(),
+            "--remove-results",
+            "--team",
+            &phone.team,
+        ],
         60,
-    )
+    );
+    // A record from before these were kept says nothing about the run's overrides.
+    if phone.runner_runtime.is_none() {
+        return spec;
+    }
+    [
+        (NATIVE_RUNNER_ROOT_ENV, &phone.native_runner_root),
+        (QAREN_ROOT_ENV, &phone.qaren_root),
+    ]
+    .into_iter()
+    .fold(spec, |spec, (name, root)| match root {
+        Some(root) => spec.env(name, &root.to_string_lossy()),
+        None => spec.env_remove(name),
+    })
 }
 
 pub fn preflight_spec(node: &Path, runtime_dir: &Path, plan_file: &Path) -> CmdSpec {

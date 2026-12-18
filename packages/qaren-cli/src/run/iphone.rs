@@ -3,7 +3,7 @@
 use super::RunRequest;
 use crate::adapters::ios_device::{self, AppRead};
 use crate::config::CheckConfig;
-use crate::core::CorePhysical;
+use crate::core::{CorePhysical, NATIVE_RUNNER_ROOT_ENV, QAREN_ROOT_ENV};
 use crate::exec::Runner;
 use crate::failure::{Failure, FailureCode};
 use crate::ios_target::{
@@ -97,7 +97,19 @@ pub(crate) struct Admitted {
 }
 
 impl Admitted {
-    pub(crate) fn resource(&self, runtime_dir: &std::path::Path) -> IosPhysicalResource {
+    pub(crate) fn resource(
+        &self,
+        runner: &dyn Runner,
+        runtime_dir: &std::path::Path,
+        core_dir: &std::path::Path,
+    ) -> IosPhysicalResource {
+        // The core resolves a relative override from its own working folder.
+        let override_root = |name| {
+            runner
+                .env_var_os(name)
+                .filter(|value| !value.is_empty())
+                .map(|value| core_dir.join(value))
+        };
         IosPhysicalResource {
             hardware_udid: self.iphone.hardware_udid.clone(),
             coredevice_id: self.iphone.coredevice_id.clone(),
@@ -115,6 +127,8 @@ impl Admitted {
             app_identity: None,
             retired: false,
             runner_runtime: Some(runtime_dir.to_path_buf()),
+            native_runner_root: override_root(NATIVE_RUNNER_ROOT_ENV),
+            qaren_root: override_root(QAREN_ROOT_ENV),
             runner_log_owed: false,
         }
     }

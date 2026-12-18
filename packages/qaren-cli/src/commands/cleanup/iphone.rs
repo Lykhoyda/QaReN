@@ -85,12 +85,7 @@ fn run_log_removal(
     node: &Path,
     runtime_dir: &Path,
 ) -> Result<Outcome, String> {
-    let spec = crate::core::iphone_runner_log_spec(
-        node,
-        phone.runner_runtime.as_deref(),
-        runtime_dir,
-        &phone.team,
-    );
+    let spec = crate::core::iphone_runner_log_spec(node, phone, runtime_dir);
     let out = runner.run(&spec);
     let line = serde_json::from_str::<LogRemovalLine>(out.stdout.trim()).ok();
     let cause = match line {
