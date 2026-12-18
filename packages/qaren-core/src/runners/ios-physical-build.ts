@@ -5,8 +5,9 @@ import {
   IOS_RUNNER_SIGNING_FAILED,
   IosRunnerSigningError,
   type PhysicalRunnerBuildStatus,
+  type RunnerResultsRemoval,
 } from './ios-physical-runner.js';
-import { preparePhysicalRunner } from './qaren-ios-runner-client.js';
+import { preparePhysicalRunner, removeTeamRunnerResults } from './qaren-ios-runner-client.js';
 
 /**
  * The CLI's runner build stage for a physical iPhone:
@@ -74,6 +75,26 @@ export async function physicalRunnerBuild(
   }
 }
 
+const REMOVE_RESULTS = '--remove-results';
+
+/**
+ * The CLI's cleanup stage after a run on a physical iPhone, once the core and its driver are gone:
+ * `node <runtime>/runners/ios-physical-build.js --remove-results --team <TEAM>`.
+ * It prints one JSON result line; exit 0 removed or absent, 1 unresolved.
+ */
+function physicalRunnerResultsRemoval(args: string[]): {
+  line: { v: 1 } & RunnerResultsRemoval;
+  exitCode: 0 | 1;
+} {
+  const [mode, flag, teamId] = args;
+  const valid =
+    args.length === 3 && mode === REMOVE_RESULTS && flag === '--team' && isIosTeamId(teamId);
+  const removal: RunnerResultsRemoval = valid
+    ? removeTeamRunnerResults(teamId)
+    : { status: 'unresolved', detail: 'invalid result removal arguments' };
+  return { line: { v: 1, ...removal }, exitCode: removal.status === 'unresolved' ? 1 : 0 };
+}
+
 function invokedDirectly(): boolean {
   try {
     return (
@@ -86,7 +107,10 @@ function invokedDirectly(): boolean {
 }
 
 if (invokedDirectly()) {
-  const { line, exitCode } = await physicalRunnerBuild(process.argv.slice(2));
+  const args = process.argv.slice(2);
+  const { line, exitCode } = args.includes(REMOVE_RESULTS)
+    ? physicalRunnerResultsRemoval(args)
+    : await physicalRunnerBuild(args);
   process.stdout.write(`${JSON.stringify(line)}\n`);
   process.exitCode = exitCode;
 }

@@ -18,7 +18,7 @@ const QUEUE: usize = 1024;
 const BEFORE_ATTACH: usize = 256;
 const DRAIN: Duration = Duration::from_millis(500);
 // Every cleanup leg a check or pr run can report. The end event keeps only these names and qaren watch reads only these.
-pub(crate) const CLEANUP_KEYS: [&str; 17] = [
+pub(crate) const CLEANUP_KEYS: [&str; 18] = [
     "build_process",
     "core",
     "metro",
@@ -36,6 +36,7 @@ pub(crate) const CLEANUP_KEYS: [&str; 17] = [
     "build_slot",
     "deps_cache",
     "iphone_runner",
+    "iphone_runner_log",
 ];
 pub(crate) const CLEANUP_KINDS: [&str; 8] = [
     "removed",

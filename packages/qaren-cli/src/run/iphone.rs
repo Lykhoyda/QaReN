@@ -97,7 +97,7 @@ pub(crate) struct Admitted {
 }
 
 impl Admitted {
-    pub(crate) fn resource(&self) -> IosPhysicalResource {
+    pub(crate) fn resource(&self, runtime_dir: &std::path::Path) -> IosPhysicalResource {
         IosPhysicalResource {
             hardware_udid: self.iphone.hardware_udid.clone(),
             coredevice_id: self.iphone.coredevice_id.clone(),
@@ -114,6 +114,8 @@ impl Admitted {
             app_developer_install: DeveloperInstall::from(self.identity.built_by_developer),
             app_identity: None,
             retired: false,
+            runner_runtime: Some(runtime_dir.to_path_buf()),
+            runner_log_owed: false,
         }
     }
 

@@ -1958,16 +1958,37 @@ pub fn iphone_runner_build_spec(
         "iphone-runner-build",
         &node.to_string_lossy(),
         &[
-            &runtime_dir
-                .join("runners")
-                .join("ios-physical-build.js")
-                .to_string_lossy(),
+            &iphone_runner_entry(runtime_dir).to_string_lossy(),
             "--team",
             team,
             "--runner-bundle-id",
             runner_bundle_id,
         ],
         timeout_seconds,
+    )
+}
+
+fn iphone_runner_entry(runtime_dir: &Path) -> PathBuf {
+    runtime_dir.join("runners").join("ios-physical-build.js")
+}
+
+// XCTest's leftover log on this Mac, removed by the entry that knows the team's runner folder.
+pub fn iphone_runner_log_spec(
+    node: &Path,
+    recorded_runtime: Option<&Path>,
+    runtime_dir: &Path,
+    team: &str,
+) -> CmdSpec {
+    // An uninstalled runtime took its runner folder and the log with it.
+    let entry = recorded_runtime
+        .map(iphone_runner_entry)
+        .filter(|entry| entry.is_file())
+        .unwrap_or_else(|| iphone_runner_entry(runtime_dir));
+    CmdSpec::new(
+        "iphone-runner-log",
+        &node.to_string_lossy(),
+        &[&entry.to_string_lossy(), "--remove-results", "--team", team],
+        60,
     )
 }
 

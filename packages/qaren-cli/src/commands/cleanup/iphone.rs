@@ -1,5 +1,6 @@
-// Retires QaReN's runner products from a borrowed physical iPhone. The app under test is never
-// touched here, and a product the phone already held before the run is never uninstalled.
+// Retires QaReN's runner products from a borrowed physical iPhone, and XCTest's log of the run from
+// this Mac. The app under test is never touched here, and a product the phone already held before
+// the run is never uninstalled.
 use super::*;
 use crate::adapters::ios_device::{self, AppRead};
 use crate::runrecord::IosPhysicalResource;
@@ -11,6 +12,77 @@ fn unresolved(reason: &str, run_id: &str) -> Outcome {
     Outcome::Unresolved(format!(
         "{reason}; qaren cleanup {run_id} retries once the iPhone is connected and unlocked"
     ))
+}
+
+#[derive(serde::Deserialize)]
+struct LogRemovalLine {
+    status: String,
+    #[serde(default)]
+    detail: Option<String>,
+}
+
+// XCTest writes a session log holding the text of the fields it queried. The core removes it when it
+// stops the runner; a core that was killed hard could not. Call it before `retire`, whose outcome
+// decides whether the run still owes this.
+pub(crate) fn remove_runner_log(
+    runner: &mut dyn Runner,
+    record: &mut RunRecord,
+    producers_gone: bool,
+    node: &Path,
+    runtime_dir: &Path,
+) -> Option<Outcome> {
+    let phone = record
+        .resources
+        .ios_physical
+        .clone()
+        .filter(IosPhysicalResource::cleanup_owed)?;
+    // Without the pre-deploy reading the core never started, so XCTest logged nothing for this run.
+    if phone.pre_deploy.is_empty() {
+        return Some(Outcome::Absent);
+    }
+    let removed = if producers_gone {
+        let mut cleanup_runner = crate::exec::CleanupRunner(runner);
+        run_log_removal(&mut cleanup_runner, &phone, node, runtime_dir)
+    } else {
+        Err("QaReN's runner driver is not proven gone, so XCTest's log stays on this Mac".into())
+    };
+    if let Some(phone) = record.resources.ios_physical.as_mut() {
+        phone.runner_log_owed = removed.is_err();
+    }
+    Some(removed.unwrap_or_else(|reason| {
+        Outcome::Unresolved(format!(
+            "{reason}; qaren cleanup {} retries the removal",
+            record.run_id
+        ))
+    }))
+}
+
+fn run_log_removal(
+    runner: &mut dyn Runner,
+    phone: &IosPhysicalResource,
+    node: &Path,
+    runtime_dir: &Path,
+) -> Result<Outcome, String> {
+    let out = runner.run(&crate::core::iphone_runner_log_spec(
+        node,
+        phone.runner_runtime.as_deref(),
+        runtime_dir,
+        &phone.team,
+    ));
+    let line = serde_json::from_str::<LogRemovalLine>(out.stdout.trim()).ok();
+    match line {
+        Some(line) if out.ok() && line.status == "removed" => Ok(Outcome::Removed),
+        Some(line) if out.ok() && line.status == "absent" => Ok(Outcome::Absent),
+        Some(LogRemovalLine {
+            detail: Some(detail),
+            ..
+        }) => Err(format!(
+            "XCTest's log in QaReN's iPhone runner folder stays on this Mac: {detail}"
+        )),
+        _ => Err(
+            "XCTest's log may still be on this Mac: its removal ended without a result".to_string(),
+        ),
+    }
 }
 
 // `producers_gone`: the core and the runner driver are proven gone, so nothing of this run can

@@ -1,7 +1,9 @@
 mod iphone;
 mod remove_runner;
 mod runner;
-pub(crate) use iphone::retire as retire_iphone_runner;
+pub(crate) use iphone::{
+    remove_runner_log as remove_iphone_runner_log, retire as retire_iphone_runner,
+};
 pub use remove_runner::remove_runner;
 pub use runner::RunnerCleanupPolicy;
 
@@ -487,7 +489,7 @@ fn cleanup_with_authority(
         .resources
         .ios_physical
         .as_ref()
-        .is_some_and(|phone| !phone.retired);
+        .is_some_and(crate::runrecord::IosPhysicalResource::cleanup_owed);
     let cache_owned = record
         .resources
         .deps_cache
@@ -665,6 +667,18 @@ fn cleanup_with_authority(
             let producers_gone = producers_quiescent(&outcomes)
                 && record.resources.core.is_none()
                 && record.resources.runner_drivers.is_empty();
+            let (node, runtime_dir) = match runtime_context {
+                Some((node, runtime_dir)) => (node.to_path_buf(), runtime_dir.to_path_buf()),
+                None => (
+                    crate::run::resolve_node_for_record(&record),
+                    crate::run::default_runtime_dir(),
+                ),
+            };
+            if let Some(outcome) =
+                remove_iphone_runner_log(runner, &mut record, producers_gone, &node, &runtime_dir)
+            {
+                outcomes.push(("iphone_runner_log".to_string(), outcome));
+            }
             if let Some(outcome) = retire_iphone_runner(runner, &mut record, producers_gone) {
                 outcomes.push(("iphone_runner".to_string(), outcome));
             }

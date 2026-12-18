@@ -6,8 +6,8 @@ use qaren::exec::{CmdOutput, MockRunner, RealRunner, Runner};
 use qaren::failure::FailureCode;
 use qaren::receipt::ReceiptResult;
 use qaren::runrecord::{
-    AdbServerResource, FarmResource, IosSimResource, MetroResource, Phase, RunRecord,
-    TunnelResource,
+    AdbServerResource, FarmResource, IosPhysicalResource, IosSimResource, MetroResource, Phase,
+    RunRecord, RunnerProductObservation, TunnelResource,
 };
 
 const LSTART: &str = "Wed Aug 12 16:01:00 2026";
@@ -149,6 +149,168 @@ fn core_record(repo: &std::path::Path) -> RunRecord {
 
 fn owner_gone(mock: &mut MockRunner) {
     mock.expect_run("ps -p 999 -o lstart=", CmdOutput::success(""));
+}
+
+const IPHONE_TEAM: &str = "ABCDE12345";
+const IPHONE_PRODUCTS: [&str; 2] = [
+    "dev.qaren.runner.abcde12345",
+    "dev.qaren.runner.abcde12345.uitests.xctrunner",
+];
+
+// A run on a physical iPhone whose core was killed hard after it put the runner on the phone, and
+// the runtime whose Node entry removes the log.
+fn killed_iphone_record(repo: &std::path::Path) -> RunRecord {
+    let runtime = repo.join("run-runtime");
+    std::fs::create_dir_all(runtime.join("runners")).unwrap();
+    std::fs::write(runtime.join("runners/ios-physical-build.js"), "").unwrap();
+    let mut record = core_record(repo);
+    record.resources.ios_physical = Some(IosPhysicalResource {
+        coredevice_id: "11111111-2222-3333-4444-555555555555".into(),
+        team: IPHONE_TEAM.into(),
+        runner_bundle_ids: IPHONE_PRODUCTS.map(str::to_string),
+        runner_runtime: Some(runtime),
+        pre_deploy: IPHONE_PRODUCTS
+            .iter()
+            .map(|bundle_id| RunnerProductObservation {
+                bundle_id: bundle_id.to_string(),
+                present: false,
+                url_sha256: None,
+            })
+            .collect(),
+        ..Default::default()
+    });
+    record
+}
+
+fn iphone_holds_no_runner(mock: &mut MockRunner) {
+    for bundle_id in IPHONE_PRODUCTS {
+        mock.expect_run(
+            &format!("--bundle-id {bundle_id}"),
+            CmdOutput::success(r#"{"result":{"apps":[]}}"#),
+        );
+    }
+}
+
+// Approved plan row R7: a hard-killed core leaves XCTest's session log, which holds screen text.
+#[test]
+fn cleanup_after_a_killed_iphone_core_removes_the_leftover_xctest_log() {
+    for (line, leg) in [
+        (r#"{"v":1,"status":"removed"}"#, "removed"),
+        (r#"{"v":1,"status":"absent"}"#, "absent"),
+    ] {
+        let repo = common::temp_repo();
+        killed_iphone_record(&repo).save(&repo).unwrap();
+        let mut mock = MockRunner::new();
+        owner_gone(&mut mock);
+        mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+        mock.expect_run("--remove-results", CmdOutput::success(line));
+        iphone_holds_no_runner(&mut mock);
+
+        let receipt = cleanup(&mut mock, &repo, "core-run");
+
+        assert_eq!(
+            receipt.result,
+            ReceiptResult::Cleaned,
+            "{:?}",
+            receipt.cleanup
+        );
+        assert_eq!(receipt.cleanup["iphone_runner_log"], leg);
+        assert_eq!(receipt.cleanup["device_lease"], "removed");
+        assert_eq!(mock.remaining(), 0);
+        let removal = mock
+            .calls
+            .iter()
+            .find(|call| call.label == "iphone-runner-log")
+            .unwrap();
+        // The runtime that ran the check owns the folder; a later QaReN version has another one.
+        assert_eq!(
+            removal.args,
+            [
+                repo.join("run-runtime/runners/ios-physical-build.js")
+                    .to_string_lossy()
+                    .as_ref(),
+                "--remove-results",
+                "--team",
+                IPHONE_TEAM,
+            ]
+        );
+    }
+}
+
+#[test]
+fn an_xctest_log_that_stays_is_named_keeps_the_lease_and_is_retried() {
+    for (output, why) in [
+        (
+            CmdOutput {
+                exit_code: Some(1),
+                ..CmdOutput::success(
+                    r#"{"v":1,"status":"unresolved","detail":"Logs is a symlink"}"#,
+                )
+            },
+            "Logs is a symlink",
+        ),
+        (
+            CmdOutput::failed(1, "boom"),
+            "its removal ended without a result",
+        ),
+        // A success that does not say what happened to the log is no proof.
+        (
+            CmdOutput::success(r#"{"v":1,"status":"built"}"#),
+            "its removal ended without a result",
+        ),
+    ] {
+        let repo = common::temp_repo();
+        let record = killed_iphone_record(&repo);
+        let lock = record.resources.lease.as_ref().unwrap().lock_dir.clone();
+        record.save(&repo).unwrap();
+        let mut mock = MockRunner::new();
+        owner_gone(&mut mock);
+        mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+        mock.expect_run("--remove-results", output);
+        iphone_holds_no_runner(&mut mock);
+
+        let receipt = cleanup(&mut mock, &repo, "core-run");
+
+        let leg = &receipt.cleanup["iphone_runner_log"];
+        assert!(leg.starts_with("unresolved"), "{leg}");
+        assert!(leg.contains(why), "{leg}");
+        assert!(leg.contains("qaren cleanup core-run"), "{leg}");
+        assert_eq!(receipt.cleanup["iphone_runner"], "absent");
+        assert_ne!(receipt.result, ReceiptResult::Cleaned);
+        assert!(lock.exists());
+
+        // The phone's products are already retired, so the retry is for the log alone.
+        let mut retry = MockRunner::new();
+        owner_gone(&mut retry);
+        retry.expect_run(
+            "--remove-results",
+            CmdOutput::success(r#"{"v":1,"status":"removed"}"#),
+        );
+        let receipt = cleanup(&mut retry, &repo, "core-run");
+        assert_eq!(receipt.cleanup["iphone_runner_log"], "removed");
+        assert_eq!(receipt.result, ReceiptResult::Cleaned);
+        assert_eq!(retry.remaining(), 0);
+        assert!(!lock.exists());
+    }
+}
+
+#[test]
+fn an_xctest_log_stays_while_the_core_is_not_proven_gone() {
+    let repo = common::temp_repo();
+    killed_iphone_record(&repo).save(&repo).unwrap();
+    let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
+    mock.expect_run("ps -A", CmdOutput::failed(1, "denied"));
+
+    let receipt = cleanup(&mut mock, &repo, "core-run");
+
+    assert!(receipt.cleanup["core"].starts_with("unresolved"));
+    assert!(
+        receipt.cleanup["iphone_runner_log"].starts_with("unresolved"),
+        "{:?}",
+        receipt.cleanup
+    );
+    assert!(!mock.calls.iter().any(|c| c.label == "iphone-runner-log"));
 }
 
 fn write_original_core_record(repo: &std::path::Path, core: serde_json::Value) -> RunRecord {
