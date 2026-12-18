@@ -3581,6 +3581,134 @@ fn the_first_step_start_is_retained_without_becoming_a_ledger_row() {
     assert_eq!(outcome.first_step_start_ms, Some(50));
 }
 
+// Intent: while a plan line waits for a person, the run tells them what to do, once, even with progress off,
+// and rings a terminal they may have stepped away from.
+#[test]
+fn a_person_step_is_announced_once_on_stderr_and_in_the_event_stream() {
+    const CUE: &str = "▸ line 3 · your turn: open the Orders tab for ••• (up to 90 s)";
+    for (progress, terminal, bell) in [
+        ("off", false, false),
+        ("plain", false, false),
+        ("off", true, true),
+        ("plain", true, true),
+        ("", true, true),
+    ] {
+        let dir = common::temp_dir("person-cue");
+        let mut worker = std::process::Command::new(std::env::current_exe().unwrap());
+        worker
+            .args(["--exact", "person_cue_worker", "--nocapture"])
+            .env("QAREN_PERSON_CUE_DIR", &dir)
+            .env("QAREN_PROGRESS", progress);
+        let shown = if terminal {
+            stderr_on_a_terminal(worker)
+        } else {
+            let output = worker.output().unwrap();
+            assert!(output.status.success());
+            String::from_utf8(output.stderr).unwrap()
+        };
+        let case = format!("{progress:?} terminal={terminal}: {shown:?}");
+        assert_eq!(shown.matches("your turn").count(), 1, "{case}");
+        assert!(shown.contains(CUE), "{case}");
+        assert_eq!(shown.contains('\u{7}'), bell, "{case}");
+
+        let events = std::fs::read_to_string(dir.join("events.jsonl")).unwrap();
+        let cues: Vec<(u64, serde_json::Value)> = events
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|event| event["event"] == "step")
+            .map(|event| {
+                let payload = &event["payload"];
+                (payload["line"].as_u64().unwrap(), payload["cue"].clone())
+            })
+            .collect();
+        let asked = serde_json::json!({"words": "open the Orders tab for •••", "limitMs": 90_000});
+        assert_eq!(
+            cues,
+            [(3, asked.clone()), (3, asked), (4, serde_json::Value::Null)]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+fn stderr_on_a_terminal(mut worker: std::process::Command) -> String {
+    use std::io::Read;
+    use std::os::fd::FromRawFd;
+    let (mut master, mut slave) = (0, 0);
+    let (mut main, terminal) = unsafe {
+        assert_eq!(
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ),
+            0
+        );
+        (
+            std::fs::File::from_raw_fd(master),
+            std::fs::File::from_raw_fd(slave),
+        )
+    };
+    let mut child = worker
+        .stdout(std::process::Stdio::null())
+        .stderr(terminal)
+        .spawn()
+        .unwrap();
+    // The command keeps its own copy of the terminal; the read below ends only once every copy closes.
+    drop(worker);
+    let mut shown = Vec::new();
+    let mut chunk = [0; 4096];
+    // Linux answers EIO, not end of file, when the last writer closes.
+    while let Ok(read) = main.read(&mut chunk) {
+        if read == 0 {
+            break;
+        }
+        shown.extend_from_slice(&chunk[..read]);
+    }
+    assert!(child.wait().unwrap().success());
+    String::from_utf8(shown).unwrap()
+}
+
+#[test]
+fn person_cue_worker() {
+    let Some(dir) = std::env::var_os("QAREN_PERSON_CUE_DIR").map(PathBuf::from) else {
+        return;
+    };
+    let mut request = request();
+    request.prepared = serde_json::json!({"hash": "test", "blocks": [{"items": [
+        {"kind": "wait", "line": 3, "timeoutMs": 90_000,
+         "person": "open the Orders tab\u{1b}\u{7} for •••"},
+        {"kind": "wait", "line": 4, "timeoutMs": 8_000},
+    ]}]});
+    let start = |seq, operation, line| {
+        envelope(
+            seq,
+            "start",
+            &format!(r#"{{"operationId":{operation},"line":{line},"kind":"step","t":50}}"#),
+        )
+    };
+    let rows = [row(3, 1, "pass")];
+    let stdout = format!(
+        "{}\n{}\n{}\n{}\n{}\n",
+        start(2, 1, 3),
+        start(3, 1, 3),
+        start(4, 2, 4),
+        envelope(5, "row", &rows[0]),
+        envelope(6, "result", &pass_ledger(&rows))
+    );
+    qaren::progress::enable();
+    qaren::events::init();
+    qaren::events::attach(&dir.join("events.jsonl"));
+    let mut mock = MockRunner::new();
+    mock.expect_spawn_piped("walk.js", 9000, &stdout, Some(0));
+    let child = core::spawn(&mut mock, &spec(), &dir.join("core.log"), &request).unwrap();
+    let outcome = core::wait(&mut mock, child, budgets(), &mut |_, _| {});
+    qaren::progress::close();
+    qaren::events::finish();
+    assert_eq!(outcome.verdict, Verdict::Pass);
+}
+
 #[test]
 fn a_step_start_carrying_anything_but_its_identity_is_a_protocol_violation() {
     for payload in [

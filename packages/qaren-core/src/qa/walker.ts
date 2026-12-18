@@ -345,6 +345,7 @@ import {
   observationDeadline,
   observationUsable,
   NATIVE_PRESENCE_BUDGET_MS,
+  PERSON_WAIT_MAX_MS,
   PHRASE_WAIT_BUDGET_MS,
   WAIT_BUDGET_MS,
   type ObservationTiming,
@@ -785,6 +786,8 @@ export { WAIT_BUDGET_MS };
 // A Wait's own within limit can be shorter than one screen read or judgment: a deadline failure that would
 // otherwise blame capture health or uncertainty names that limit as the cause.
 function lineLimitNote(item: Item, unfinished: string): string {
+  if (item.kind === 'wait' && item.person !== undefined)
+    return `; the ${item.timeoutMs! / 1000} s limit on line ${item.line} ended before ${unfinished}; a person step can wait up to ${PERSON_WAIT_MAX_MS / 1000} s`;
   return item.kind === 'wait' && item.timeoutMs !== undefined
     ? `; the ${item.timeoutMs / 1000} s within limit on line ${item.line} ended before ${unfinished}; raise or remove that limit if the screen needs longer`
     : '';
@@ -973,7 +976,10 @@ export interface WalkSequence {
   };
   screenshots?: { cause: MediaLatch; line: number; count: number };
   operation?: number;
-  stepBudgets?: Map<number, { startedAt: number; deadline?: number; devErrorDismissals: number }>;
+  stepBudgets?: Map<
+    number,
+    { startedAt: number; deadline?: number; devErrorDismissals: number; looked?: true }
+  >;
   publicationInterrupted?: boolean;
   continuity?: ContinuityEvent[];
   continuityEventsDropped?: number;
@@ -2492,7 +2498,8 @@ async function walkBlockScoped(
         !!next &&
         (next.kind === 'press' ||
           next.kind === 'fill' ||
-          next.kind === 'wait' ||
+          // What a person did after the strokes says nothing about the strokes.
+          (next.kind === 'wait' && next.person === undefined) ||
           next.kind === 'check'),
       pause,
       capture: async (): Promise<DrawObservation> => {
@@ -4892,6 +4899,18 @@ async function walkBlockScoped(
       else recovered.set(item, first);
       return devErrorRecovery(item, attempt, fresh, itemDeadline);
     }
+    // The person has the app until the limit ends: a prompt may be their tap's own, and a recovery would
+    // start a second full limit. A phone's read-only recovery only names the prompt.
+    if (item.kind === 'wait' && item.person !== undefined && !deps.readOnly)
+      return fresh.screen.front === 'dialog' && deps.now() >= itemDeadline!
+        ? failed(
+            item,
+            attempt,
+            `${reason}; a system prompt was in front when the time ran out, and QaReN left it for the person`,
+            fresh.screen,
+            await shoot(item),
+          )
+        : undefined;
     // A system alert the plan's next step answers is the author's, not recovery's.
     const next = block.items[block.items.indexOf(item) + 1];
     if (fresh.screen.front === 'dialog' && next?.kind === 'dialog') return undefined;
@@ -6312,6 +6331,11 @@ async function walkBlockScoped(
           const waitStarted = itemStartedAt;
           const deadline = itemDeadline!;
           const held = cached?.item === item ? cached : undefined;
+          // Only the step's first look can find a target the person did not bring up: a later attempt of the
+          // same step reads after the cue was shown.
+          const stepBudget = stepBudgets.get(operationFor(item.line))!;
+          const firstLook = item.person !== undefined && !stepBudget.looked;
+          stepBudget.looked = true;
           // Only a walk that can ask its runner measures the read it may refund.
           const readFrom = deps.recoverRunner ? deps.now() : 0;
           let observation: Observation;
@@ -6398,6 +6422,7 @@ async function walkBlockScoped(
             expired = true;
             rejectedWaitPoll = true;
           }
+          const alreadyThere = firstLook && found;
           while (!found && deps.now() < deadline) {
             const lone = fresh ? reactOnlyTarget(item.target, observation.screen) : undefined;
             fresh = false;
@@ -6660,6 +6685,7 @@ async function walkBlockScoped(
           emit({
             ...base(item, 1),
             ...(shot ? { screenshot: shot } : {}),
+            ...(alreadyThere ? { reason: ALREADY_ON_SCREEN_REASON } : {}),
             // A hidden pass stores the testID it counted, so a saved block replays under the same rule.
             ...(hiddenPresent
               ? { ...stored({ id: item.target.quoted! }), reason: redact(HIDDEN_PRESENT_REASON) }
@@ -9998,7 +10024,9 @@ export function replayBlock(block: Block, stored: StoredBlock): Block {
     ...block,
     items: block.items.map((item, i): Item => {
       const step = stored.steps[i];
-      if (item.kind === 'wait' && item.precondition) return item;
+      // A person waits for the words they were shown: the cue and the target stay the plan's own, and a stored
+      // selector that missed would ask them again with a second full limit.
+      if (item.kind === 'wait' && (item.precondition || item.person !== undefined)) return item;
       if (
         item.kind === 'press' ||
         item.kind === 'fill' ||
@@ -10036,6 +10064,10 @@ export const HIDDEN_PRESENT_REASON =
 export const WRAPPER_PRESENT_REASON =
   'present: iOS exposes this field only through its one native wrapper, whose React view holds no other input';
 
+// The fixed, value-free words of a person step whose target needed nobody.
+export const ALREADY_ON_SCREEN_REASON =
+  'the target was already on screen when this step began, so this run does not show that the person acted';
+
 // The quote of a plan line written in a presence form, or undefined for every other form.
 function presenceQuote(raw: string): string | undefined {
   const match = PRESENCE_WAIT.exec(withoutWaitLimit(planLineBody(raw).trim()));
@@ -10071,7 +10103,8 @@ function hiddenInPlaceNeed(item: Item, element: Element, screen: Screen): Hidden
 // A saved block replayed on its own, as the login recovery does: every target is its stored identity.
 export function loginBlock(slug: string, stored: StoredBlock): Block {
   const { steps } = stored;
-  if (!loginStepsAllowed(steps)) throw new Error('a login block cannot contain a keyboard action');
+  if (!loginStepsAllowed(steps))
+    throw new Error('a login block cannot contain a keyboard action or a person step');
   const items = steps.map((step, i): Item => {
     const at = { line: i + 1, raw: step.raw, source: 'grammar' as const };
     switch (step.kind) {

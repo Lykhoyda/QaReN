@@ -1292,6 +1292,17 @@ test('walker: with screenshots withheld, Sign followed by nothing that proves it
   assert.equal(w.actions.length, 0);
 });
 
+// Intent: a person step reports what a person did, so it never vouches for strokes QaReN could not verify.
+test('walker: with screenshots withheld, Sign followed by a person step refuses before drawing', async () => {
+  const w = walker();
+  const plan = parsePlan(
+    '1. Sign "Sign here"\n2. Ask the person to "press Continue" and wait for "Done"\n',
+  );
+  const outcome = await withPrivateInput(w.deps, () => walkBlock(plan.blocks![0]!, w.deps));
+  assert.equal(outcome.refusal?.code, 'DRAW_NOT_PROVEN');
+  assert.equal(w.actions.length, 0);
+});
+
 test('walker: a step that fails after an unverified draw names the draw', async () => {
   const w = walker({ press: { ok: true, proven: false } });
   const plan = parsePlan(SIGN_THEN_CONTINUE);

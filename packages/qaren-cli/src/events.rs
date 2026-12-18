@@ -1,5 +1,5 @@
 use crate::client::Client;
-use crate::core::{Row, RowTiming, StepStart};
+use crate::core::{PersonCue, Row, RowTiming, StepStart};
 use crate::receipt::Receipt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -306,11 +306,13 @@ impl Events {
         );
     }
 
-    pub fn step(&mut self, start: &StepStart) {
-        self.submit(
-            "step",
-            json!({"operationId": start.operation_id, "line": start.line, "kind": token(&start.kind), "t": start.t}),
-        );
+    pub fn step(&mut self, start: &StepStart, cue: Option<&PersonCue>) {
+        let mut payload = json!({"operationId": start.operation_id, "line": start.line, "kind": token(&start.kind), "t": start.t});
+        // Every start carries it, so a watcher still shows the request after a retry row.
+        if let Some(cue) = cue {
+            payload["cue"] = json!(cue);
+        }
+        self.submit("step", payload);
     }
 
     pub fn row(&mut self, row: &Row) {
@@ -570,8 +572,8 @@ pub fn core_t0(t0: u64, walk_budget_ms: u64, attach_budget_ms: u64) {
     with(|e| e.core_t0(t0, walk_budget_ms, attach_budget_ms));
 }
 
-pub fn step(start: &StepStart) {
-    with(|e| e.step(start));
+pub fn step(start: &StepStart, cue: Option<&PersonCue>) {
+    with(|e| e.step(start, cue));
 }
 
 pub fn row(row: &Row) {

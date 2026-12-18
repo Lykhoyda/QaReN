@@ -22,7 +22,13 @@ import { parseM7Header, serializeM7Header } from '../domain/reusable-action.js';
 import { atomicWriter } from '../domain/atomic-writer.js';
 import type { Block, Item } from './plan.js';
 import type { DrawStyle } from '../domain/stroke-path.js';
-import { normalizedSlug, parseKeyboardStep, parseStepDeclaration, slugify } from './plan.js';
+import {
+  isPersonStep,
+  normalizedSlug,
+  parseKeyboardStep,
+  parseStepDeclaration,
+  slugify,
+} from './plan.js';
 import type { LedgerRow, Selector } from './ledger.js';
 import { WAIT_BUDGET_MS } from './timing.js';
 import { type PrivateSet, matchPrivate, planLineBody, projectPlanLine } from './privacy.js';
@@ -58,7 +64,12 @@ export interface StoredBlock {
 export function loginStepsAllowed(steps: StoredStep[]): steps is (StoredStep & {
   kind: Exclude<StoredStep['kind'], 'keyboard-enter' | 'keyboard-hide'>;
 })[] {
-  return steps.every((step) => step.kind !== 'keyboard-enter' && step.kind !== 'keyboard-hide');
+  return steps.every(
+    (step) =>
+      step.kind !== 'keyboard-enter' &&
+      step.kind !== 'keyboard-hide' &&
+      !(step.kind === 'wait' && isPersonStep(planLineBody(step.raw))),
+  );
 }
 
 export class BlockWriteError extends Error {

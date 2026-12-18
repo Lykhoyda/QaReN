@@ -11,7 +11,7 @@ import type { ActResult } from './walker.js';
 const READ_KINDS: ReadonlySet<Item['kind']> = new Set(['check', 'wait', 'echo']);
 
 export const PHYSICAL_PLAN_NEXT_STEP =
-  'on a physical iPhone keep only quoted checks and waits in the plan';
+  'on a physical iPhone keep only quoted checks, waits and person steps in the plan';
 
 // The line number alone names the line: its text can hold a value the run must not print.
 export function physicalPlanRefusal(

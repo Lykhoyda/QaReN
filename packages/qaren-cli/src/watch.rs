@@ -145,6 +145,9 @@ struct Step {
     timing: Option<crate::core::RowTiming>,
     #[serde(skip_serializing_if = "Option::is_none")]
     text: Option<String>,
+    // What a person is asked to do, while the step runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cue: Option<crate::core::PersonCue>,
 }
 
 #[derive(Default)]
@@ -178,6 +181,14 @@ fn string(p: &Value, key: &str) -> String {
         .chars()
         .take(128)
         .collect()
+}
+
+fn cue(p: &Value) -> Option<crate::core::PersonCue> {
+    let cue: crate::core::PersonCue = serde_json::from_value(p["cue"].clone()).ok()?;
+    Some(crate::core::PersonCue {
+        words: term_safe(&cue.words),
+        ..cue
+    })
 }
 
 impl State {
@@ -274,6 +285,7 @@ impl State {
                         t: p["t"].as_u64().unwrap_or(0),
                         timing: None,
                         text: None,
+                        cue: cue(p),
                     },
                 );
             }
@@ -300,6 +312,7 @@ impl State {
                         t: p["t"].as_u64().unwrap_or(0),
                         timing: serde_json::from_value(p["timing"].clone()).ok(),
                         text: None,
+                        cue: None,
                     },
                 );
             }
@@ -354,6 +367,7 @@ impl State {
     fn settle(&mut self) {
         for step in self.rows.values_mut().filter(|s| s.outcome == "running") {
             step.outcome = "unfinished".into();
+            step.cue = None;
         }
     }
 
@@ -585,6 +599,17 @@ fn frame(s: &State, width: u16, height: u16) -> Vec<String> {
         lines.push("   line  kind      result                  act  capture      jev".into());
     }
     let mut footer = Vec::new();
+    // Words first on a line of their own: a narrow terminal cuts the end of a line, never the request's start.
+    for step in s.rows.values() {
+        if let Some(cue) = &step.cue {
+            footer.push(format!(
+                "YOUR TURN  line {}, up to {} s",
+                step.line,
+                cue.limit_ms as f64 / 1000.
+            ));
+            footer.push(format!("  {}", cue.words));
+        }
+    }
     if s.status() == Status::Live && !compact {
         footer.push("Step text appears when the run ends.".into());
     }
@@ -757,6 +782,13 @@ fn plain(s: &State, printed: &mut PlainState) -> Vec<String> {
     }
     if let Some(wait) = s.host_wait_events.last() {
         printed.host_wait_seq = wait.seq;
+    }
+    for step in s.rows.values() {
+        if let Some(cue) = &step.cue {
+            if printed.seen.insert(format!("cue:{}", step.operation_id)) {
+                out.push(format!("  ▸ {}", crate::progress::cue_text(step.line, cue)));
+            }
+        }
     }
     for (name, label) in STAGES {
         if matches!(name, "build_lock_wait" | "host_wait") {
@@ -1963,6 +1995,59 @@ mod tests {
             "{rendered:#?}"
         );
         assert!(!rendered.iter().any(|l| l.contains("action    running")));
+    }
+
+    // Intent: someone following the run elsewhere reads the same request as the run's own terminal, while it waits.
+    #[test]
+    fn a_waiting_person_step_shows_its_request_until_the_step_reports() {
+        let mut lines = reuse_check_live();
+        lines.truncate(26);
+        let start = |seq| {
+            line(
+                seq,
+                97_000,
+                "step",
+                json!({"operationId": 7, "line": 7, "kind": "step", "t": 0,
+                       "cue": {"words": "open the Orders tab\u{1b}[2J", "limitMs": 90_000}}),
+            )
+        };
+        lines.push(start(27));
+        let waiting = folded(&lines);
+        for (width, height) in [(100, 40), (40, 18)] {
+            let rendered = frame(&waiting, width, height);
+            let at = rendered
+                .iter()
+                .position(|l| l == "YOUR TURN  line 7, up to 90 s")
+                .unwrap_or_else(|| panic!("{rendered:#?}"));
+            assert_eq!(rendered[at + 1], "  open the Orders tab[2J");
+        }
+        assert_eq!(
+            snapshot(&waiting)["steps"]
+                .as_array()
+                .unwrap()
+                .last()
+                .unwrap()["cue"],
+            json!({"words": "open the Orders tab[2J", "limitMs": 90_000})
+        );
+        let mut printed = PlainState::default();
+        let cue = "  ▸ line 7 · your turn: open the Orders tab[2J (up to 90 s)";
+        assert!(plain(&waiting, &mut printed).iter().any(|l| l == cue));
+
+        // A recovery starts the step again: still shown, never printed a second time.
+        lines.push(row(28, 7, 1, "retry", "exact", [0, 0, 0]));
+        lines.push(start(29));
+        let again = folded(&lines);
+        assert!(frame(&again, 100, 40)
+            .iter()
+            .any(|l| l.starts_with("YOUR TURN")));
+        assert!(!plain(&again, &mut printed)
+            .iter()
+            .any(|l| l.contains("your turn")));
+
+        lines.push(row(30, 7, 1, "pass", "exact", [0, 400, 0]));
+        assert!(!frame(&folded(&lines), 100, 40)
+            .iter()
+            .any(|l| l.contains("YOUR TURN")));
     }
 
     #[test]

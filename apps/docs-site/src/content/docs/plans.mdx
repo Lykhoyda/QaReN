@@ -58,6 +58,7 @@ copy; see the [saved-block contract](https://github.com/Lykhoyda/QaReN/blob/deve
 | Scroll   | scroll, scroll down, scroll up, optionally `until` a target             | `Scroll down until "Settings"`       |
 | Scroll   | scroll left, scroll right, swipe left, swipe right, always `until` a target | `Scroll right until "chip-e"`    |
 | Wait     | wait for, wait until, optionally ending `to appear` or `is visible`, then optionally `within N s` | `Wait for "Welcome" to appear within 8 s` |
+| Person   | `Ask the person to` with the request in quotes, `and wait for` the target in quotes, then optionally `within N s`; `--installed-app` only | `Ask the person to "open the Orders tab" and wait for "Order history" within 90 s` |
 | Back     | back, go back, navigate back, press back, tap back button               | `Go back`                            |
 | Dialog   | accept, allow, dismiss, deny, decline, cancel with dialog, prompt, alert or permission | `Accept the permission dialog` |
 | Echo     | expect input NAME on screen, expect input NAME on this screen          | `Expect input USERNAME on screen`   |
@@ -83,6 +84,10 @@ A Wait waits up to 15 s for a quoted target and up to 65 s for a described one.
 longer time, a time below 1 s, or a limit written another way (`in 8s`, `(timeout 8s)`)
 refuses the plan at that line. See the
 [Wait deadline contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#plan-checks-and-screen-evidence).
+
+In a `--installed-app` run, a person step shows its request in the terminal and waits for a person to
+act, up to 60 s by default and 5 to 120 s when the line states a limit. See
+[Ask a person to act](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#ask-a-person-to-act).
 
 A fill needs its text in quotes, or a [runtime input](#runtime-inputs). For iOS entry methods, already-set skipping, handler recovery,
 verification and the `(any method)` and `(always retype)` labels, see the authoritative
