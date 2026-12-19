@@ -966,7 +966,9 @@ fn run_inner(
         }),
         _ => None,
     };
-    resources.ios_physical = physical.as_ref().map(iphone::Admitted::resource);
+    resources.ios_physical = physical
+        .as_ref()
+        .map(|admitted| admitted.resource(&*runner, &req.runtime_dir, &project_root));
     if let Some(borrowed) = &device.android {
         let home = req
             .android_home
@@ -3759,6 +3761,15 @@ fn teardown(
         outcomes.push(("recorder".to_string(), outcome));
     }
     let producers_gone = crate::commands::cleanup::producers_quiescent(&outcomes);
+    if let Some(outcome) = crate::commands::cleanup::remove_iphone_runner_log(
+        ctx.runner,
+        &mut ctx.record,
+        producers_gone,
+        node,
+        runtime_dir,
+    ) {
+        outcomes.push(("iphone_runner_log".to_string(), outcome));
+    }
     if let Some(outcome) = crate::commands::cleanup::retire_iphone_runner(
         ctx.runner,
         &mut ctx.record,

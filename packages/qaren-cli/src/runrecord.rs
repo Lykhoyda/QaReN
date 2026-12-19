@@ -189,9 +189,26 @@ pub struct IosPhysicalResource {
     // Set once no runner process remains and every product this run installed is proven gone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub retired: bool,
+    // The core runtime this run used. XCTest's log lies in that runtime's runner folder, which a
+    // cleanup by another QaReN version would not find through its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner_runtime: Option<PathBuf>,
+    // The overrides that chose that runner folder, absolute; the cleaning process may have others, or
+    // none. Absent here while `runner_runtime` is present means the run had no override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_runner_root: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qaren_root: Option<PathBuf>,
+    // XCTest's log on this Mac could not be proven gone, which outlives the phone's retirement.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub runner_log_owed: bool,
 }
 
 impl IosPhysicalResource {
+    pub fn cleanup_owed(&self) -> bool {
+        !self.retired || self.runner_log_owed
+    }
+
     pub fn device_projection(&self) -> crate::ios_target::DeviceProjection {
         crate::ios_target::DeviceProjection::physical_iphone(&self.model, &self.os_version)
     }
@@ -674,7 +691,7 @@ impl Resources {
     pub fn any_owned(&self) -> bool {
         self.build_process.is_some()
             || self.ios_simulator.is_some()
-            || self.ios_physical.as_ref().is_some_and(|phone| !phone.retired)
+            || self.ios_physical.as_ref().is_some_and(IosPhysicalResource::cleanup_owed)
             || self.metro.is_some()
             || self.farm.is_some()
             || self.tunnel.is_some()

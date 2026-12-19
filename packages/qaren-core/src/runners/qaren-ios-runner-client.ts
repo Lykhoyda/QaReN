@@ -138,10 +138,12 @@ import {
   physicalDerivedDataPath,
   physicalRunnerLaunchArgs,
   physicalRunnerNotBuiltMessage,
+  removePhysicalRunnerResults,
   runXcodebuildCapturing,
   runnerHttpHost,
   signingFailureCause,
   type PhysicalRunnerBuildStatus,
+  type RunnerResultsRemoval,
 } from './ios-physical-runner.js';
 
 // Warm-launch ready gate. Overridable via RN_FAST_RUNNER_READY_TIMEOUT_MS
@@ -1027,6 +1029,11 @@ export async function preparePhysicalRunner(
   }
 }
 
+/** The CLI's cleanup after a run whose core could not remove its own XCTest results. */
+export function removeTeamRunnerResults(teamId: string): RunnerResultsRemoval {
+  return removePhysicalRunnerResults(FAST_RUNNER_PROJECT, teamId);
+}
+
 const PHYSICAL_BUILD_LOCK_POLL_MS = 500;
 
 async function ensureTeamRunner(
@@ -1127,7 +1134,8 @@ export async function startFastRunner(
   const fixture = preparation ? await preparation : undefined;
   const runnerTestFaultEnv = runnerTestFaultForwarded ? {} : buildRunnerTestFaultEnv(process.env);
 
-  // shortcut: a hard-killed core leaves its bundle until the next launch here; move to CLI cleanup if that gap matters
+  // A hard-killed core leaves its bundle: the CLI's cleanup removes an iPhone's
+  // (runners/ios-physical-build.ts), a simulator's stays until this next launch.
   removeRunnerResultBundles(runnerResultBundleDirs(physical));
   const signal = cancellationSignal();
   const hardDeadline = opts.readyDeadline ?? Infinity;

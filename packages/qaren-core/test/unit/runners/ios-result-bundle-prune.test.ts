@@ -1,9 +1,20 @@
+import '../../helpers/private-tmp.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { iosRunnerResultBundleDirs } from '../../../dist/runners/runner-artifacts.js';
 import {
   hasBuiltTestProduct,
@@ -140,4 +151,104 @@ test('the runner launch passes no -resultBundlePath', () => {
     hasBuiltTestProduct: false,
   });
   for (const step of plan) assert.ok(!step.args.includes('-resultBundlePath'));
+});
+
+const BUILD_ENTRY = fileURLToPath(
+  new URL('../../../dist/runners/ios-physical-build.js', import.meta.url),
+);
+
+// A scratch runner folder as a killed iPhone run of team ABCDE12345 leaves it.
+function killedPhoneRun() {
+  const root = mkdtempSync(join(tmpdir(), 'qaren-phone-log-'));
+  const build = join(root, 'qaren-ios-runner', 'build');
+  const derivedData = join(build, 'DerivedData-device-abcde12345');
+  const testLogs = join(derivedData, 'Logs', 'Test');
+  const sessionLog = join(testLogs, 'Test-QarenIosRunner-x.xcresult', 'Staging', 'Session.log');
+  const product = join(derivedData, 'Build', 'Products', 'QarenIosRunner.xctestrun');
+  const buildLog = join(derivedData, 'Logs', 'Build', 'build.xcactivitylog');
+  const otherTeamLog = join(build, 'DerivedData-device-zzzzz99999', 'Logs', 'Test', 'Session.log');
+  for (const file of [sessionLog, product, buildLog, otherTeamLog]) {
+    mkdirSync(join(file, '..'), { recursive: true });
+    writeFileSync(file, 'value: Policy HV-0000');
+  }
+  const removeResults = (args = ['--remove-results', '--team', 'ABCDE12345']) => {
+    const run = spawnSync(process.execPath, [BUILD_ENTRY, ...args], {
+      encoding: 'utf8',
+      env: { ...process.env, QAREN_NATIVE_RUNNER_ROOT: root },
+    });
+    return { exit: run.status, line: JSON.parse(run.stdout) };
+  };
+  return { root, build, derivedData, testLogs, product, buildLog, otherTeamLog, removeResults };
+}
+
+// Approved plan row R7: XCTest's session log holds screen text and a hard-killed core leaves it.
+test("--remove-results removes the team's leftover XCTest log and nothing else", () => {
+  const run = killedPhoneRun();
+
+  assert.deepEqual(run.removeResults(), { exit: 0, line: { v: 1, status: 'removed' } });
+
+  assert.equal(existsSync(run.testLogs), false);
+  for (const kept of [run.product, run.buildLog, run.otherTeamLog])
+    assert.equal(existsSync(kept), true, kept);
+  assert.deepEqual(run.removeResults(), { exit: 0, line: { v: 1, status: 'absent' } });
+});
+
+test('--remove-results refuses a log folder reached through a symlink', () => {
+  for (const [link, name] of [
+    ['testLogs', 'DerivedData-device-abcde12345/Logs/Test'],
+    ['derivedData', 'DerivedData-device-abcde12345'],
+    ['build', 'build'],
+  ] as const) {
+    const run = killedPhoneRun();
+    const outside = join(run.root, 'outside');
+    renameSync(run[link], outside);
+    symlinkSync(outside, run[link]);
+
+    const result = run.removeResults();
+
+    assert.equal(result.exit, 1, link);
+    assert.equal(result.line.status, 'unresolved', link);
+    assert.ok(result.line.detail.includes(`${name} is a symlink`), result.line.detail);
+    assert.equal(existsSync(join(run.testLogs, 'Test-QarenIosRunner-x.xcresult')), true, link);
+  }
+});
+
+test('--remove-results does not follow a symlink inside the log folder', () => {
+  const run = killedPhoneRun();
+  const outside = join(run.root, 'outside');
+  mkdirSync(outside);
+  writeFileSync(join(outside, 'kept.txt'), 'kept');
+  symlinkSync(outside, join(run.testLogs, 'link'));
+
+  assert.equal(run.removeResults().line.status, 'removed');
+  assert.equal(existsSync(join(outside, 'kept.txt')), true);
+});
+
+test('--remove-results says a log it cannot delete or that is no folder stays', () => {
+  const locked = killedPhoneRun();
+  chmodSync(locked.testLogs, 0o500);
+  const denied = locked.removeResults();
+  assert.equal(denied.exit, 1);
+  assert.equal(denied.line.status, 'unresolved');
+  assert.match(denied.line.detail, /^Logs\/Test could not be removed \(E[A-Z]+\)$/);
+
+  const file = killedPhoneRun();
+  rmSync(file.testLogs, { recursive: true });
+  writeFileSync(file.testLogs, 'not a log folder');
+  assert.equal(file.removeResults().line.status, 'unresolved');
+  assert.equal(existsSync(file.testLogs), true);
+});
+
+test('--remove-results removes nothing without one valid team', () => {
+  const run = killedPhoneRun();
+  for (const args of [
+    ['--remove-results'],
+    ['--remove-results', '--team', '../x'],
+    ['--remove-results', '--team', 'ABCDE12345', '--team'],
+  ]) {
+    const result = run.removeResults(args);
+    assert.equal(result.exit, 1, args.join(' '));
+    assert.equal(result.line.status, 'unresolved', args.join(' '));
+  }
+  assert.equal(existsSync(run.testLogs), true);
 });

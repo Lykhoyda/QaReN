@@ -180,8 +180,11 @@ fn script_reread(mock: &mut MockRunner, output: CmdOutput) {
     mock.expect_run(&format!("--bundle-id {APP_ID}"), output);
 }
 
+// The core is proven gone; the log it removed itself on a normal stop is read back as absent.
 fn script_teardown_core(mock: &mut MockRunner) {
     mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+    mock.expect_run("ps -ww -axo", host_clean());
+    mock.expect_run("--remove-results", build_line("absent"));
 }
 
 // Neither runner product is on the phone after the walk.
@@ -277,6 +280,7 @@ fn a_physical_iphone_walks_the_running_installed_app_and_leaves_it_in_place() {
     assert_eq!(receipt.outcomes["installed_app_build"], "272");
     assert_eq!(receipt.outcomes["candidate_drift"], "none");
     assert_eq!(receipt.cleanup["iphone_runner"], "absent");
+    assert_eq!(receipt.cleanup["iphone_runner_log"], "absent");
     assert_eq!(receipt.cleanup["device_lease"], "removed");
 
     // The core reaches the phone by both ids and the reused process; xcodebuild's destination is the hardware UDID.
@@ -327,6 +331,36 @@ fn a_physical_iphone_walks_the_running_installed_app_and_leaves_it_in_place() {
         "{report}"
     );
     assert_private(&report, HARDWARE);
+}
+
+// A killed check's XCTest log lies in the runner folder that check used, so its record keeps what
+// chose the folder: an override as the core resolved it, and none where the check had none.
+#[test]
+fn an_iphone_check_records_the_folders_that_lead_to_its_runner() {
+    let (repo, app) = app_repo();
+    let mut mock = MockRunner::new();
+    for (name, value) in [
+        ("QAREN_NATIVE_RUNNER_ROOT", "my-runners"),
+        ("QAREN_ROOT", ""),
+    ] {
+        mock.environment.insert(name.into(), value.into());
+    }
+    script_full(&mut mock, &repo);
+
+    let mut req = physical_request(&repo, &app, HARDWARE);
+    req.runtime_dir = "my-runtime".into();
+    run(&mut mock, &req);
+
+    let phone = RunRecord::load(&repo.join("runs"), &run_id())
+        .unwrap()
+        .resources
+        .ios_physical
+        .unwrap();
+    assert_eq!(phone.runner_runtime, Some(app.join("my-runtime")));
+    assert_eq!(phone.native_runner_root, Some(app.join("my-runners")));
+    assert_eq!(phone.qaren_root, None);
+    let core = mock.calls.iter().find(|c| c.label == "core-walk").unwrap();
+    assert_eq!(core.cwd.as_deref(), Some(app.as_path()));
 }
 
 #[test]
@@ -958,6 +992,8 @@ fn an_uninstall_that_is_not_read_back_as_gone_keeps_the_lease_for_cleanup() {
         // qaren cleanup retires the runner once the phone answers, then releases the lease.
         let mut cleanup = MockRunner::new();
         cleanup.expect_run("ps -p", CmdOutput::success(""));
+        cleanup.expect_run("ps -ww -axo", host_clean());
+        cleanup.expect_run("--remove-results", build_line("absent"));
         cleanup.expect_run(&format!("--bundle-id {HOST_PRODUCT}"), absent());
         cleanup.expect_run(&format!("--bundle-id {XCTRUNNER}"), absent());
         let receipt =
