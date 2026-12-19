@@ -992,6 +992,48 @@ pub fn reconstruct_android_state(
     }
 }
 
+// False when the state names another APK of the same inputs: the reuse route holds no build lock, so another run
+// may have stored that one since. The bucket goes whole and first: reconstruct_android_state would bring an older
+// copy back, while a state left behind names a missing file, which never allows reuse.
+pub fn withdraw_android_apk(
+    worktree_root: &Path,
+    app_id: &str,
+    fingerprint: &str,
+    sha256: &str,
+) -> std::io::Result<bool> {
+    let state = match load_state(worktree_root, "android", app_id) {
+        StateStatus::Loaded(state) => Some(state),
+        StateStatus::Missing | StateStatus::Invalid(_) => None,
+    };
+    let of_these_inputs = state
+        .as_ref()
+        .is_none_or(|state| state.fingerprint == fingerprint);
+    if of_these_inputs
+        && state
+            .and_then(|state| state.artifact)
+            .is_some_and(|apk| apk.sha256 != sha256)
+    {
+        return Ok(false);
+    }
+    let absent_is_done = |removed: std::io::Result<()>| match removed {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    };
+    absent_is_done(std::fs::remove_dir_all(android_artifact_bucket(
+        worktree_root,
+        app_id,
+        fingerprint,
+    )))?;
+    if of_these_inputs {
+        absent_is_done(std::fs::remove_file(state_path(
+            worktree_root,
+            "android",
+            app_id,
+        )))?;
+    }
+    Ok(true)
+}
+
 fn read_android_artifact_record(path: &Path) -> Option<Vec<u8>> {
     use std::fs::{self, OpenOptions};
     use std::io::Read;

@@ -2,6 +2,8 @@
 mod android_cache_state;
 #[path = "run_flow/android_dynamic_config.rs"]
 mod android_dynamic_config;
+#[path = "run_flow/android_kept_build.rs"]
+mod android_kept_build;
 mod common;
 #[path = "run_flow/host_memory_wait.rs"]
 mod host_memory_wait;
@@ -6587,6 +6589,8 @@ const ADB_CLIENT_41: &str = "Android Debug Bridge version 1.0.41\nVersion 36.0.0
 const EMULATOR: &str = "emulator-5554";
 const ANDROID_TOOLS: &[&str] = &["git", "pnpm", "node", "lsof", "curl", "ps", "java"];
 const ONE_EMULATOR: &str = "List of devices attached\nemulator-5554\tdevice\n\n";
+const EMULATOR_OFFLINE: &str = "List of devices attached\nemulator-5554\toffline\n\n";
+const NO_DEVICES: &str = "List of devices attached\n\n";
 
 // A real platform-tools/adb file: the borrow and the prereq check both require it on disk.
 fn android_request(repo: &Path, app: &Path) -> RunRequest {
@@ -6993,6 +6997,12 @@ fn script_android_finite_build(mock: &mut MockRunner, command: &str, pid: i32, e
     mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
 }
 
+// A passing Gradle build, then the read that proves the native inputs unchanged before the APK is stored.
+fn script_android_gradle_build(mock: &mut MockRunner, command: &str) {
+    script_android_finite_build(mock, command, 5001, 0);
+    mock.expect_run("ls-files", CmdOutput::success(""));
+}
+
 const PREBUILD: &str = "expo prebuild --platform android --clean";
 const GRADLE: &str =
     "./gradlew :app:assembleDebug -PreactNativeArchitectures=x86_64 --no-daemon --console=plain";
@@ -7030,6 +7040,7 @@ fn android_finite_build_host_peak_samples_each_command_in_process() {
     mock.expect_run("ps", CmdOutput::success(LSTART));
     mock.expect_run("ps", CmdOutput::success("qaren-build"));
     mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+    mock.expect_run("ls-files", CmdOutput::success(""));
     script_android_launch_walk_teardown(&mut mock);
 
     let receipt = run(&mut mock, &req);
@@ -7087,17 +7098,23 @@ fn ios_finite_build_host_peak_reaches_the_receipt_through_the_deadline() {
 }
 
 #[test]
-fn android_check_does_not_cache_an_apk_replaced_after_install() {
+fn android_check_installs_and_keeps_the_verified_apk_when_the_build_output_is_replaced() {
     let (repo, app) = app_repo();
     let req = android_request(&repo, &app);
     let mut mock = android_mock();
-    mock.apk_replacement_after_install = Some(b"replacement apk".to_vec());
+    let build_output = app.join("android/app/build/outputs/apk/debug/app-debug.apk");
+    let replaced = build_output.clone();
+    mock.observe = Some(Box::new(move |spec| {
+        if spec.label == "adb-install" {
+            std::fs::write(&replaced, b"replacement apk").unwrap();
+        }
+    }));
     script_android_preflight(&mut mock, &repo, ONE_EMULATOR, EMULATOR);
     mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
     mock.expect_run("ls-files", CmdOutput::success(""));
     mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
     script_android_finite_build(&mut mock, PREBUILD, 5000, 0);
-    script_android_finite_build(&mut mock, GRADLE, 5001, 0);
+    script_android_gradle_build(&mut mock, GRADLE);
     script_android_launch_walk_teardown(&mut mock);
 
     let receipt = run(&mut mock, &req);
@@ -7108,7 +7125,7 @@ fn android_check_does_not_cache_an_apk_replaced_after_install() {
         .keys()
         .any(|key| key.starts_with("build_host_peak:")));
     assert_eq!(mock.host_read_times.len(), 4);
-    assert!(mock.apk_replacement_after_install.is_none());
+    assert_eq!(std::fs::read(&build_output).unwrap(), b"replacement apk");
     // CLI README, Android cache hits: a fresh build installs without reading the installed APK.
     assert_eq!(
         receipt.outcomes.get("install_reuse").map(String::as_str),
@@ -7122,8 +7139,17 @@ fn android_check_does_not_cache_an_apk_replaced_after_install() {
     let record = RunRecord::load(&req.runs_root, &receipt.run_id).unwrap();
     let installed = record.resources.app_install.unwrap().artifact;
     assert_eq!(installed.sha256, qaren::candidate::sha256_hex(b"built apk"));
-    assert_eq!(std::fs::read(&installed.path).unwrap(), b"replacement apk");
-    assert!(receipt.outcomes["artifact_cache"].contains("differs from the verified build"));
+    assert_eq!(std::fs::read(&installed.path).unwrap(), b"built apk");
+    assert!(adb_calls(&mock).contains(&format!(
+        "-s {EMULATOR} install -r -d {}",
+        installed.path.display()
+    )));
+    let state = common::native_cache_state(&qaren::buildplan::state_path(
+        &repo,
+        "android",
+        "com.rndevagent.testapp",
+    ));
+    assert_eq!(state.artifact.as_ref(), Some(&installed));
     // An emulator run's record keeps today's shape: no phone key, and no lock note on an awake emulator.
     let raw = std::fs::read_to_string(
         RunRecord::run_dir(&req.runs_root, &receipt.run_id).join("run.json"),
@@ -7131,14 +7157,6 @@ fn android_check_does_not_cache_an_apk_replaced_after_install() {
     .unwrap();
     assert!(raw.contains("android_emulator") && !raw.contains("android_device"));
     assert!(!receipt.outcomes.contains_key("device_lock"));
-    assert!(!qaren::buildplan::state_path(&repo, "android", "com.rndevagent.testapp").exists());
-    let artifacts = qaren::buildplan::cache_dir(&repo).join("artifacts/android");
-    for bucket in std::fs::read_dir(artifacts).unwrap() {
-        assert_eq!(
-            std::fs::read_dir(bucket.unwrap().path()).unwrap().count(),
-            0
-        );
-    }
 }
 
 #[test]
@@ -7165,7 +7183,7 @@ fn android_check_prebuilds_an_absent_android_dir_before_gradle() {
     mock.expect_run("ls-files", CmdOutput::success(""));
     mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
     script_android_finite_build(&mut mock, PREBUILD, 5000, 0);
-    script_android_finite_build(&mut mock, GRADLE, 5001, 0);
+    script_android_gradle_build(&mut mock, GRADLE);
     script_android_launch_walk_teardown(&mut mock);
 
     let (receipt, events) = run_with_events(&mut mock, &req);
@@ -7266,7 +7284,7 @@ fn only_ios_runs_with_runtime_inputs_disclose_the_simulator_log() {
         mock.expect_run("ls-files", CmdOutput::success(""));
         mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
         script_android_finite_build(&mut mock, PREBUILD, 5000, 0);
-        script_android_finite_build(&mut mock, GRADLE, 5001, 0);
+        script_android_gradle_build(&mut mock, GRADLE);
         script_android_launch_walk_teardown(&mut mock);
         let inputs = std::sync::Arc::new(qaren::redact::InputValues::from_entries([(
             "QAREN_INPUT_PASSWORD".into(),
@@ -7399,7 +7417,7 @@ fn android_check_present_android_dir_skips_prebuild() {
     script_android_preflight(&mut mock, &repo, ONE_EMULATOR, EMULATOR);
     mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
     mock.expect_run("ls-files", CmdOutput::success(""));
-    script_android_finite_build(&mut mock, GRADLE, 5001, 0);
+    script_android_gradle_build(&mut mock, GRADLE);
     script_android_launch_walk_teardown(&mut mock);
 
     let receipt = run(&mut mock, &req);
@@ -7423,7 +7441,7 @@ fn android_check_records_generated_android_dir_then_reuses() {
     mock.expect_run("ls-files", CmdOutput::success(""));
     mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
     script_android_finite_build(&mut mock, PREBUILD, 5000, 0);
-    script_android_finite_build(&mut mock, GRADLE, 5001, 0);
+    script_android_gradle_build(&mut mock, GRADLE);
     script_android_launch_walk_teardown(&mut mock);
     let first = run(&mut mock, &req);
     assert_eq!(first.result, ReceiptResult::Pass, "{:?}", first.failure);
@@ -7508,7 +7526,7 @@ fn android_never_reads_or_writes_the_machine_store() {
     mock.expect_run("ls-files", CmdOutput::success(""));
     mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
     script_android_finite_build(&mut mock, PREBUILD, 5000, 0);
-    script_android_finite_build(&mut mock, GRADLE, 5001, 0);
+    script_android_gradle_build(&mut mock, GRADLE);
     script_android_launch_walk_teardown(&mut mock);
 
     let receipt = run(&mut mock, &req);
@@ -7538,7 +7556,7 @@ fn android_check_does_not_require_the_shared_configs_ios_workspace() {
     mock.expect_run("ls-files", CmdOutput::success(""));
     mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
     script_android_finite_build(&mut mock, PREBUILD, 5000, 0);
-    script_android_finite_build(&mut mock, GRADLE, 5001, 0);
+    script_android_gradle_build(&mut mock, GRADLE);
     script_android_launch_walk_teardown(&mut mock);
 
     let receipt = run(&mut mock, &req);
@@ -7765,7 +7783,7 @@ fn android_check_borrows_the_named_emulator_among_two() {
     mock.expect_run("ls-files", CmdOutput::success(""));
     mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
     script_android_finite_build(&mut mock, PREBUILD, 5000, 0);
-    script_android_finite_build(&mut mock, GRADLE, 5001, 0);
+    script_android_gradle_build(&mut mock, GRADLE);
     script_android_launch_walk_teardown(&mut mock);
     let receipt = run(&mut mock, &req);
     assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
@@ -8050,7 +8068,7 @@ fn phone_check_until_walk(repo: &Path, app: &Path) -> MockRunner {
     mock.expect_run("ls-files", CmdOutput::success(""));
     mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
     script_android_finite_build(&mut mock, PREBUILD, 5000, 0);
-    script_android_finite_build(&mut mock, GRADLE_ARM64, 5001, 0);
+    script_android_gradle_build(&mut mock, GRADLE_ARM64);
     script_android_launch(&mut mock, 0);
     script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
     mock
@@ -15515,7 +15533,7 @@ fn android_phone_failed_readiness_repeat_cleanup_is_clean_and_silent() {
     mock.expect_run("ls-files", CmdOutput::success(""));
     mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
     script_android_finite_build(&mut mock, PREBUILD, 5000, 0);
-    script_android_finite_build(&mut mock, GRADLE_ARM64, 5001, 0);
+    script_android_gradle_build(&mut mock, GRADLE_ARM64);
     script_android_launch(&mut mock, 13);
     script_metro_teardown(&mut mock, PHONE, None);
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
@@ -15588,7 +15606,7 @@ fn android_phone_pr_cleanup_keeps_device_proof_when_worktree_removal_fails() {
         mock.expect_run("ls-files", CmdOutput::success(""));
         mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
         script_android_finite_build(mock, PREBUILD, 5000, 0);
-        script_android_finite_build(mock, GRADLE_ARM64, 5001, 0);
+        script_android_gradle_build(mock, GRADLE_ARM64);
         script_android_launch(mock, 13);
         script_metro_teardown(mock, PHONE, None);
         mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
@@ -16189,6 +16207,10 @@ fn android_install_recovery_i4_cuts_a_blocked_probe_at_the_wait_deadline() {
     mock.timeouts = [30_000, 30_000, 30_000, 30_000, 30_000, 5_000]
         .map(|ms| ("adb-pm-path".into(), ms))
         .into();
+    // A rebooting device can be listed offline for minutes: only one that is not listed is gone.
+    for _ in 0..5 {
+        mock.expect_run("adb devices", CmdOutput::success(EMULATOR_OFFLINE));
+    }
     let before = mock.now_epoch_ms();
     let receipt = run(&mut mock, &req);
     assert_eq!(mock.now_epoch_ms() - before, 180_000);
@@ -16229,6 +16251,7 @@ fn android_install_recovery_i5_second_failure_names_both_attempts() {
                 ..CmdOutput::failed(1, "second sentinel")
             },
         );
+        mock.expect_run("adb devices", CmdOutput::success(ONE_EMULATOR));
         let receipt = run(&mut mock, &req);
         let failure = receipt.failure.unwrap();
         assert_eq!(failure.code, FailureCode::ArtifactInstallFailed);
@@ -16283,7 +16306,11 @@ fn android_install_recovery_requires_three_consecutive_successful_package_lines(
         CmdOutput::success("package:/system/framework/framework-res.apk\n"),
         CmdOutput::success("no package line\n"),
     ] {
+        let answered = output.ok() && output.stdout.starts_with("package:");
         mock.expect_run("shell pm path android", output);
+        if !answered {
+            mock.expect_run("adb devices", CmdOutput::success(ONE_EMULATOR));
+        }
     }
     script_package_manager_recovery(&mut mock);
     script_lock_read(&mut mock, POWER, WINDOW_POLICY);
@@ -16313,6 +16340,7 @@ fn android_install_recovery_caps_or_skips_the_retry_at_the_entry_window() {
         script_lock_read(&mut mock, POWER, WINDOW_POLICY);
         if first_ms == 16_000 {
             mock.expect_run("install -r -d", CmdOutput::failed(1, "second failure"));
+            mock.expect_run("adb devices", CmdOutput::success(ONE_EMULATOR));
         }
         let receipt = run(&mut mock, &req);
         assert_eq!(
@@ -16419,6 +16447,7 @@ fn android_check_install_failure_and_timeout_keep_verified_apk_and_release_only_
         script_package_manager_recovery(&mut mock);
         script_lock_read(&mut mock, POWER, WINDOW_POLICY);
         mock.expect_run("install -r -d", installed);
+        mock.expect_run("adb devices", CmdOutput::success(ONE_EMULATOR));
 
         let receipt = run(&mut mock, &req);
 
@@ -16431,7 +16460,9 @@ fn android_check_install_failure_and_timeout_keep_verified_apk_and_release_only_
             failure.detail
         );
         assert!(
-            failure.next_action.contains("keep the cached artifact"),
+            failure
+                .next_action
+                .contains("the build is stored and the next run reuses it"),
             "{label}: {}",
             failure.next_action
         );
@@ -16706,7 +16737,7 @@ fn android_pr_video_flow(api: u16, encodes: bool) {
     mock.expect_run("ls-files", CmdOutput::success(""));
     mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
     script_android_finite_build(mock, PREBUILD, 5000, 0);
-    script_android_finite_build(mock, GRADLE, 5001, 0);
+    script_android_gradle_build(mock, GRADLE);
     script_android_pr_ready(mock);
     if api >= 34 {
         mock.expect_run("shell rm -f", CmdOutput::success(""));
@@ -17174,7 +17205,7 @@ fn android_check_uses_configured_deadlines_for_dependency_install_and_build() {
     mock.expect_run("ls-files", CmdOutput::success(""));
     mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
     script_android_finite_build(&mut mock, PREBUILD, 5000, 0);
-    script_android_finite_build(&mut mock, GRADLE, 5001, 0);
+    script_android_gradle_build(&mut mock, GRADLE);
     script_android_launch_walk_teardown(&mut mock);
     let receipt = run(&mut mock, &req);
     assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
@@ -18912,7 +18943,7 @@ fn a_recorded_android_check_records_on_api_34_and_says_why_not_below() {
         mock.expect_run("ls-files", CmdOutput::success(""));
         mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
         script_android_finite_build(mock, PREBUILD, 5000, 0);
-        script_android_finite_build(mock, GRADLE, 5001, 0);
+        script_android_gradle_build(mock, GRADLE);
         script_android_launch(mock, 0);
         script_android_app_tick(mock, CmdOutput::success("4242\n"));
         mock.expect_run("ls-files", CmdOutput::success(""));
@@ -20617,7 +20648,7 @@ fn an_android_check_makes_no_driver_check_before_the_walk() {
     mock.expect_run("ls-files", CmdOutput::success(""));
     mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
     script_android_finite_build(&mut mock, PREBUILD, 5000, 0);
-    script_android_finite_build(&mut mock, GRADLE, 5001, 0);
+    script_android_gradle_build(&mut mock, GRADLE);
     script_android_launch_walk_teardown(&mut mock);
     let mut runner = Dispatches {
         mock,

@@ -60,6 +60,7 @@ fn script_prepare(
         }
         script_android_finite_build(mock, PREBUILD, 5000, 0);
         script_android_finite_build(mock, GRADLE, 5001, 0);
+        script_fingerprint(mock, evaluation);
         script_android_launch(mock, 0);
     } else {
         script_android_reuse_launch(mock, 0);
@@ -265,9 +266,136 @@ fn dynamic_android_recheck_recovers_one_unavailable_evaluation() {
             .iter()
             .filter(|c| c.label == "expo-fingerprint" || c.label == "expo-fingerprint-ci")
             .count(),
-        6
+        8
     );
     assert_eq!(state(&repo).fingerprint_parts["expo"], "expo:aaaa");
+}
+
+// An app config that cannot be read right after Gradle must not cost the build: it is stored after the launch, unless
+// something has replaced Gradle's output by then.
+#[test]
+fn dynamic_android_build_is_stored_after_the_launch_when_the_first_recheck_is_unavailable() {
+    for replaced in [false, true] {
+        let (repo, app) = dynamic_app();
+        let mut req = android_request(&repo, &app);
+        let mut mock = android_mock();
+        script_android_preflight(&mut mock, &repo, ONE_EMULATOR, EMULATOR);
+        mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
+        script_fingerprint(&mut mock, STABLE);
+        mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
+        script_android_finite_build(&mut mock, PREBUILD, 5000, 0);
+        script_android_finite_build(&mut mock, GRADLE, 5001, 0);
+        script_fingerprint(&mut mock, Evaluation::Unavailable);
+        script_fingerprint(&mut mock, Evaluation::Unavailable);
+        script_android_launch(&mut mock, 0);
+        script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
+        script_fingerprint(&mut mock, STABLE);
+        script_walk(&mut mock);
+        let path = cache_record(&repo);
+        let state_file = path.clone();
+        let build_output = app.join("android/app/build/outputs/apk/debug/app-debug.apk");
+        mock.observe = Some(Box::new(move |spec| {
+            if spec.label == "adb-install" {
+                assert!(!state_file.exists());
+                if replaced {
+                    std::fs::write(&build_output, b"replacement apk").unwrap();
+                }
+            }
+        }));
+
+        let receipt = run(&mut mock, &req);
+
+        assert_eq!(receipt.result, ReceiptResult::Pass, "{}", receipt.to_json());
+        assert_eq!(mock.remaining(), 0);
+        assert!(!receipt.to_json().contains(CANARY));
+        let stored = &receipt.outcomes["artifact_cache"];
+        if replaced {
+            assert!(
+                stored.contains("differs from the verified build"),
+                "{stored}"
+            );
+            assert!(!path.exists());
+            continue;
+        }
+        assert!(
+            stored.starts_with("cached the built dev client"),
+            "{stored}"
+        );
+
+        req.runs_root = repo.join("runs-next");
+        let mut mock = android_mock();
+        script_prepare(&mut mock, &repo, &app, STABLE, false);
+        script_fingerprint(&mut mock, STABLE);
+        script_walk(&mut mock);
+        let next = run(&mut mock, &req);
+        assert_eq!(next.build.unwrap().decision, BuildDecision::Reuse);
+        assert_eq!(mock.remaining(), 0);
+    }
+}
+
+// The plan could not read the app config, so the stored build can never be reused and the text must not promise it.
+#[test]
+fn dynamic_android_install_failure_without_a_complete_fingerprint_promises_no_reuse() {
+    let (repo, app) = dynamic_app();
+    let req = android_request(&repo, &app);
+    let mut mock = android_mock();
+    script_android_preflight(&mut mock, &repo, ONE_EMULATOR, EMULATOR);
+    mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
+    script_fingerprint(&mut mock, Evaluation::Unavailable);
+    mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
+    script_android_finite_build(&mut mock, PREBUILD, 5000, 0);
+    script_android_finite_build(&mut mock, GRADLE, 5001, 0);
+    script_fingerprint(&mut mock, STABLE);
+    script_lock_read(&mut mock, POWER, WINDOW_POLICY);
+    mock.expect_run(
+        "install -r -d",
+        CmdOutput::failed(1, "Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]"),
+    );
+
+    let receipt = run(&mut mock, &req);
+
+    assert_eq!(mock.remaining(), 0);
+    let next_action = receipt.failure.unwrap().next_action.to_string();
+    assert!(
+        next_action.contains("the next run builds the app again"),
+        "{next_action}"
+    );
+}
+
+#[test]
+fn dynamic_android_rejected_apk_that_was_never_stored_is_not_called_cached() {
+    let (repo, app) = dynamic_app();
+    let req = android_request(&repo, &app);
+    let mut mock = android_mock();
+    script_android_preflight(&mut mock, &repo, ONE_EMULATOR, EMULATOR);
+    mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
+    script_fingerprint(&mut mock, STABLE);
+    mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
+    script_android_finite_build(&mut mock, PREBUILD, 5000, 0);
+    script_android_finite_build(&mut mock, GRADLE, 5001, 0);
+    script_fingerprint(&mut mock, Evaluation::Unavailable);
+    script_fingerprint(&mut mock, Evaluation::Unavailable);
+    script_lock_read(&mut mock, POWER, WINDOW_POLICY);
+    mock.expect_run(
+        "install -r -d",
+        CmdOutput::failed(1, "Failure [INSTALL_PARSE_FAILED_NOT_APK]"),
+    );
+
+    let receipt = run(&mut mock, &req);
+
+    assert_eq!(mock.remaining(), 0);
+    let failure = receipt.failure.unwrap();
+    assert!(
+        failure.detail.starts_with("built dev client"),
+        "{failure:?}"
+    );
+    assert_eq!(
+        failure.next_action.to_string(),
+        format!(
+            "qaren cleanup {} --json; the next run builds the app again; if that build is rejected too, check the app's signing and ABI settings",
+            receipt.run_id
+        )
+    );
 }
 
 // A phone run that builds for arm64-v8a, up to the recheck.
@@ -283,6 +411,7 @@ fn script_phone_prepare(mock: &mut MockRunner, repo: &Path, app: &Path) {
         script_android_finite_build(mock, PREBUILD, 5000, 0);
     }
     script_android_finite_build(mock, GRADLE_ARM64, 5001, 0);
+    script_fingerprint(mock, STABLE);
     script_android_launch(mock, 0);
     script_android_app_tick(mock, CmdOutput::success("4242\n"));
 }
@@ -382,8 +511,36 @@ fn dynamic_android_recheck_names_changed_native_parts() {
         assert!(failure.detail.contains("native inputs changed"));
         assert!(failure.detail.contains(part), "{}", failure.detail);
         assert_eq!(mock.remaining(), 0);
-        assert!(!buildplan::state_path(&repo, "android", "com.rndevagent.testapp").exists());
+        // The build that was stored before the change keeps the inputs it was made from.
+        assert_eq!(
+            state(&repo).fingerprint,
+            receipt.build.as_ref().unwrap().fingerprint
+        );
     }
+}
+
+// A Gradle build takes minutes, so an edit of the evaluated config during it is likely.
+#[test]
+fn dynamic_android_config_changed_during_the_build_is_neither_stored_nor_installed() {
+    let (repo, app) = dynamic_app();
+    let req = android_request(&repo, &app);
+    let mut mock = android_mock();
+    script_android_preflight(&mut mock, &repo, ONE_EMULATOR, EMULATOR);
+    mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
+    script_fingerprint(&mut mock, STABLE);
+    mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
+    script_android_finite_build(&mut mock, PREBUILD, 5000, 0);
+    script_android_finite_build(&mut mock, GRADLE, 5001, 0);
+    script_fingerprint(&mut mock, Evaluation::Hashes("cccc", "bbbb"));
+
+    let receipt = run(&mut mock, &req);
+
+    assert_eq!(mock.remaining(), 0, "{}", receipt.to_json());
+    let failure = receipt.failure.unwrap();
+    assert_eq!(failure.code, FailureCode::CandidateDrifted);
+    assert!(failure.detail.contains("expo"), "{}", failure.detail);
+    assert!(!labels(&mock).iter().any(|label| label == "adb-install"));
+    assert!(!buildplan::state_path(&repo, "android", "com.rndevagent.testapp").exists());
 }
 
 #[test]
@@ -391,7 +548,7 @@ fn android_manifest_drift_during_preparation_still_refuses() {
     let (repo, app) = app_repo();
     let path = app.join("app.json");
     std::fs::write(&path, "{}").unwrap();
-    let req = android_request(&repo, &app);
+    let mut req = android_request(&repo, &app);
     let mut mock = android_mock();
     script_android_preflight(&mut mock, &repo, ONE_EMULATOR, EMULATOR);
     mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
@@ -399,6 +556,7 @@ fn android_manifest_drift_during_preparation_still_refuses() {
     mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
     script_android_finite_build(&mut mock, PREBUILD, 5000, 0);
     script_android_finite_build(&mut mock, GRADLE, 5001, 0);
+    mock.expect_run("ls-files", CmdOutput::success("test-app/app.json\0"));
     script_android_launch(&mut mock, 0);
     script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
     mock.expect_run("ls-files", CmdOutput::success("test-app/app.json\0"));
@@ -411,7 +569,18 @@ fn android_manifest_drift_during_preparation_still_refuses() {
     let receipt = run(&mut mock, &req);
     assert_eq!(receipt.failure.unwrap().code, FailureCode::CandidateDrifted);
     assert_eq!(mock.remaining(), 0);
-    assert!(!buildplan::state_path(&repo, "android", "com.rndevagent.testapp").exists());
+    assert_eq!(state(&repo).fingerprint, receipt.build.unwrap().fingerprint);
+
+    // The stored build is of the inputs before the edit, so the next run builds.
+    req.runs_root = repo.join("runs-after-edit");
+    let mut mock = android_mock();
+    script_android_preflight(&mut mock, &repo, ONE_EMULATOR, EMULATOR);
+    mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
+    mock.expect_run("ls-files", CmdOutput::success("test-app/app.json\0"));
+    script_android_finite_build(&mut mock, PREBUILD, 5000, 1);
+    let next = run(&mut mock, &req);
+    assert_eq!(next.build.unwrap().decision, BuildDecision::Clean);
+    assert_eq!(mock.remaining(), 0);
 }
 
 // Same app, same Expo config: the x86_64 emulator's build is never reused on the arm64 phone (each

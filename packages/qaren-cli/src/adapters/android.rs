@@ -379,6 +379,24 @@ pub fn parse_devices(stdout: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+// None when the list could not be read, which says nothing about the device.
+pub fn serial_listed(
+    runner: &mut dyn crate::exec::Runner,
+    adb: &Path,
+    server_port: u16,
+    serial: &str,
+    timeout_seconds: u64,
+) -> Option<bool> {
+    let mut spec = devices_spec(adb, server_port);
+    spec.timeout_seconds = timeout_seconds;
+    let listed = runner.run(&spec);
+    listed.ok().then(|| {
+        parse_devices(&listed.stdout)
+            .iter()
+            .any(|(row, _)| row == serial)
+    })
+}
+
 // A listed row that is not an emulator, a host:port endpoint or a wireless connection; an unreadable serial still counts.
 pub fn is_physical_serial(serial: &str) -> bool {
     !crate::scenario::is_emulator_serial(serial)
@@ -459,6 +477,20 @@ pub fn not_attached(serial: &str, port: u16) -> DeviceProblem {
             "no Android device with serial {serial} is attached to the adb server on port {port}"
         ),
         "attach the phone over USB with USB debugging enabled, then re-run".to_string(),
+    )
+}
+
+pub const DEVICE_GONE: &str = "device-gone";
+
+pub fn device_gone(serial: &str, physical: bool) -> DeviceProblem {
+    (
+        DEVICE_GONE,
+        format!("{serial} is no longer connected to adb: the install failed and `adb devices` does not list it"),
+        if physical {
+            format!("reconnect {serial} over USB and wake it, then re-run")
+        } else {
+            format!("start {serial} again, then re-run")
+        },
     )
 }
 
@@ -894,6 +926,36 @@ pub fn adb_install_spec(adb: &Path, server_port: u16, serial: &str, apk: &Path) 
         &["-s", serial, "install", "-r", "-d", &apk.to_string_lossy()],
         300,
     )
+}
+
+// The package manager answered: its codes are a closed vocabulary, so nothing else in the output is needed.
+pub fn install_verdict(install: &CmdOutput) -> bool {
+    install_code(install, &["INSTALL_FAILED_", "INSTALL_PARSE_FAILED_"]).is_some()
+}
+
+// The verdicts about the file itself, which every device of this ABI would repeat. The rest are about the device.
+pub fn apk_file_rejection(install: &CmdOutput) -> Option<&str> {
+    install_code(
+        install,
+        &[
+            "INSTALL_PARSE_FAILED_",
+            "INSTALL_FAILED_INVALID_APK",
+            "INSTALL_FAILED_NO_MATCHING_ABIS",
+        ],
+    )
+}
+
+fn install_code<'a>(install: &'a CmdOutput, prefixes: &[&str]) -> Option<&'a str> {
+    [&install.stdout, &install.stderr]
+        .into_iter()
+        .find_map(|text| {
+            let start = prefixes.iter().find_map(|prefix| text.find(prefix))?;
+            let code = &text[start..];
+            let end = code
+                .find(|c: char| !c.is_ascii_uppercase() && !c.is_ascii_digit() && c != '_')
+                .unwrap_or(code.len());
+            Some(&code[..end])
+        })
 }
 
 // The dev client reaches this host's Metro through adb reverse, identically on
@@ -1839,6 +1901,50 @@ mod tests {
     use super::*;
     use std::io::Write;
     use std::process::{Command, Stdio};
+
+    // CLI README, Android installs: only a verdict about the file takes the APK out of the cache.
+    #[test]
+    fn only_a_verdict_about_the_file_rejects_the_apk() {
+        let rows = [
+            (
+                "Failure [INSTALL_PARSE_FAILED_NO_CERTIFICATES: no signature]",
+                true,
+                Some("INSTALL_PARSE_FAILED_NO_CERTIFICATES"),
+            ),
+            (
+                "Failure [INSTALL_FAILED_INVALID_APK]",
+                true,
+                Some("INSTALL_FAILED_INVALID_APK"),
+            ),
+            (
+                "Failure [INSTALL_FAILED_NO_MATCHING_ABIS: res=-113]",
+                true,
+                Some("INSTALL_FAILED_NO_MATCHING_ABIS"),
+            ),
+            (
+                "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: signatures do not match]",
+                true,
+                None,
+            ),
+            ("Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]", true, None),
+            ("Failure [INSTALL_FAILED_VERSION_DOWNGRADE]", true, None),
+            ("adb: device 'emulator-5554' not found", false, None),
+            ("", false, None),
+        ];
+        for (answer, verdict, rejection) in rows {
+            for output in [
+                CmdOutput::failed(1, answer),
+                CmdOutput {
+                    exit_code: Some(1),
+                    stdout: answer.to_string(),
+                    ..Default::default()
+                },
+            ] {
+                assert_eq!(install_verdict(&output), verdict, "{answer}");
+                assert_eq!(apk_file_rejection(&output), rejection, "{answer}");
+            }
+        }
+    }
 
     // CLI README, Android cache hits: only an unambiguous user base APK is eligible for a hash read.
     #[test]

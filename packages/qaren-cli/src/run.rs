@@ -1421,13 +1421,15 @@ fn run_inner(
             }
             let t = ctx.mark("build_and_ready", t);
             events::stage("verify", StageState::Running, None, None);
-            let fp = match prepare::recheck_fingerprint(&mut ctx, &plan_decision) {
+            let fp = match prepare::recheck_fingerprint(&mut ctx, &plan_decision, "verify") {
                 Ok(fp) => fp,
                 Err(f) => return finish_failed(ctx, f),
             };
             if plan_decision.decision != BuildDecision::Reuse && !ios_build {
-                if let Err(f) = prepare::record_build_result(&mut ctx, &fp) {
-                    return finish_failed(ctx, f);
+                if !prepare::apk_is_stored(&ctx) {
+                    if let Err(f) = prepare::record_build_result(&mut ctx, &fp) {
+                        return finish_failed(ctx, f);
+                    }
                 }
                 prepare::release_build_lock(&mut ctx);
             }

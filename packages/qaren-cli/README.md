@@ -5143,6 +5143,10 @@ seconds. It requires three consecutive successful `pm path android` probes with
 a `package:` line. Each probe gets at most 30 seconds, capped to the wait's
 remaining whole seconds; five-second pauses are also capped to the remaining
 wait. Cancellation is checked before each probe and pause and after each probe.
+On a borrowed device, each unanswered probe is followed by one `adb devices`
+read. A serial that list omits for 30 seconds in a row ends the wait; a listed
+serial in any state, such as `offline`, or an unreadable list starts those
+30 seconds again.
 The second install gets at most 300 seconds, capped to the whole seconds left in
 the install/launch/readiness `build_seconds` window opened at reuse-path entry.
 For a fresh borrowed-device build, that is a new window after Gradle, independent of
@@ -5159,8 +5163,14 @@ never restarts, reboots or wipes the device. Success after retry records
 `install_attempts=2` and `install_recovery_wait_ms`; the runner records both
 `adb-install` command events.
 
-Android recovery failures use `ARTIFACT_INSTALL_FAILED` with fixed detail text
-and no device output. A first-attempt verdict is `install-failed`. An exhausted
+A borrowed device that stayed out of `adb devices` for those 30 seconds, or that
+the list omits right after a failed second install without a verdict, refuses
+`DEVICE_UNAVAILABLE` (exit 4) with `subreason: device-gone`. The detail names the
+serial; `next_action` says to start the emulator or reconnect the phone and
+re-run, and whether the next run reuses the build.
+
+Other Android recovery failures use `ARTIFACT_INSTALL_FAILED` with fixed detail
+text and no device output. A first-attempt verdict is `install-failed`. An exhausted
 recovery wait is also `install-failed`, stating that the first install failed,
 the package manager did not answer for 180 seconds, and no second install was
 tried. If the package manager answers but the preparation window is spent,
@@ -5172,12 +5182,26 @@ cleanup ownership proof before honoring cancellation.
 
 Cached dev-client verification and installation failures on either platform
 use `ARTIFACT_INSTALL_FAILED`. `failure.detail` carries `artifact-invalid`,
-`install-timeout`, or `install-failed`: only `artifact-invalid` advises
-deleting the cached build to force a rebuild, while `install-timeout` and
-`install-failed` keep the cached artifact, clean up the run, and direct
-inspection of the target device, package service, and transport state.
-Follow `next_action` for the scoped recovery steps; an unsuccessful or timed-out
-install does not advise deletion, rebuilding, or an automatic rerun.
+`install-timeout`, or `install-failed`. `artifact-invalid` advises deleting the
+cached build to force a rebuild. `install-timeout` and `install-failed` keep the
+cached artifact, name the run's cleanup, and direct inspection of the target
+device, package service, and transport state. The next two paragraphs say when an
+Android install failure differs. Follow `next_action` for the scoped recovery
+steps; no failed install starts an automatic rerun.
+
+On a borrowed Android device, `next_action` says that the build is stored and the
+next run reuses it only when that holds: a `check`, a stored APK and a complete
+fingerprint. Otherwise it says that the next run builds the app again. `qaren pr`
+always says so, because its cache goes with the run's worktree.
+
+An APK the package manager rejects as a file (`INSTALL_PARSE_FAILED_*`,
+`INSTALL_FAILED_INVALID_APK` or `INSTALL_FAILED_NO_MATCHING_ABIS`) is removed
+from `.qaren/native-cache` with its cache state and every other copy for the same
+fingerprint, whether this run stored it or reused it. The detail names the code,
+`next_action` starts with the run's cleanup, and the next run builds. If another
+run has stored a different APK for that fingerprint since, that one stays. Every
+other verdict, such as another signer, no space or a newer version, is about the
+device and keeps the stored APK.
 
 iOS artifact verification requires an Expo Dev Launcher image supporting
 `--initialUrl` and refuses bundles containing `main.jsbundle`. Symbol and string
@@ -8482,7 +8506,9 @@ and observed Expo module linkage. Unknown evidence remains unknown.
 
 **Fingerprint timings.** Successful build-decision and pre-walk re-check
 computations report durations in receipt `timings_ms` and the `end` event's
-`timingsMs`, with prefixes `plan_fp_` and `verify_fp_`, respectively. Each prefix
+`timingsMs`, with prefixes `plan_fp_` and `verify_fp_`, respectively. A fresh
+build for a borrowed Android device is re-checked once more before it is stored,
+with prefix `store_fp_`. Each prefix
 has `total` (the whole fingerprint call), `list` (candidate input listing),
 `toolchain` (compiler identity collection) and `hash` (input reading, tracing and
 hashing). The `expo` suffix measures Expo resolution and evaluation and appears
@@ -8692,9 +8718,19 @@ rename. If the record write fails, the APK can still be cached and the receipt
 reports `artifact_cache_record`. Copying checks cancellation between entries
 and file chunks. A final cancellation check precedes moving the staged bundle
 into an exclusively created run-specific generation and atomically saving cache
-state with the readiness-rechecked fingerprint. Android retains the plan-time
+state with a fingerprint re-checked after the build. Android retains the plan-time
 fingerprint when plan-time Expo evaluation was unavailable. Native-input drift
 during the build fails the run as `CANDIDATE_DRIFTED`.
+
+iOS builds and builds for a borrowed Android device are stored before the first
+install, and the run installs the stored copy. A failed install, `adb reverse`,
+Metro start or launch therefore does not cost the build. On Android the build lock
+stays held until the run is ready or torn down, and native inputs are checked again
+then: a change made in between still fails as `CANDIDATE_DRIFTED`, while the stored
+APK keeps the fingerprint it was built from. If the Expo config cannot be evaluated
+right after a borrowed Android build, the install goes on and the build is stored
+after that later check. `expo run:android` installs while it builds, so
+scenario-based `prepare` stores after readiness.
 Cancellation before publication removes staging without changing cache state or
 installation ownership. A failed state save removes the new generation and its
 recovery record, leaving cache state as it stood after any earlier provenance
