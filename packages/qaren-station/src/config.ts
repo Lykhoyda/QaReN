@@ -27,7 +27,8 @@ const PATHS = ['app', 'qarenConfig', 'qaren', 'qarenHome', 'state', 'defaultPlan
 const DEFAULTS = {
   signIn: { kind: 'gh' },
   webhook: null,
-  pollSeconds: 30,
+  // A label is noticed within 30 seconds: this, plus the time the look itself takes.
+  pollSeconds: 25,
   minimumFreeGiB: 20,
   // Above the sum of the CLI's own default deadlines (about 1 h 35 min) with room for a build queue.
   lastResortSeconds: 14_400,

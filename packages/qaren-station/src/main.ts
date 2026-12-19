@@ -35,8 +35,12 @@ async function main(): Promise<number> {
     case 'run': {
       const unlock = lockFolder(config.state);
       const station = new Station(config, ghAccount, log);
-      process.once('SIGTERM', () => station.stop());
-      process.once('SIGINT', () => station.stop());
+      const stop = () => {
+        log('stopping');
+        station.stop();
+      };
+      process.once('SIGTERM', stop);
+      process.once('SIGINT', stop);
       log(`watching ${config.repository}`);
       await station.run();
       unlock();
@@ -68,5 +72,6 @@ try {
   process.exitCode = await main();
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
-  process.exitCode = error instanceof ConfigError || error instanceof TypeError ? 2 : 1;
+  // Ends the parts of the station that still run, so that launchd starts a whole one.
+  process.exit(error instanceof ConfigError || error instanceof TypeError ? 2 : 1);
 }

@@ -12,7 +12,7 @@ It is not part of the released `qaren` package. Run it from a checkout.
 ## What it does
 
 1. GitHub's [webhook](#let-github-call-the-station) tells it about a new label, and it
-   asks GitHub for the open pull requests that carry the label. It also asks every 30
+   asks GitHub for the open pull requests that carry the label. It also asks every 25
    seconds without a call, so a missed call costs no request. A request is a pull request, its head commit and the label event, so adding the
    label again asks for another run.
 2. One job runs at a time, oldest label first. A commit pushed during a run is
@@ -22,8 +22,9 @@ It is not part of the released `qaren` package. Run it from a checkout.
 3. The plan is `plans/<number>.md` in the state folder when it exists, otherwise the
    default plan.
    Every run starts from a [fresh install](../qaren-cli/README.md#fresh-install), so
-   a plan begins at the app's first launch and nothing an earlier pull request left
-   behind changes its verdict.
+   app data that an earlier pull request's run left is gone and a plan begins at the
+   app's first launch. The simulator's keychain is not cleared: an app that keeps its
+   sign-in there can start signed in.
 4. A walked run is published, pass or fail. A run that ended before the walk, or that
    was interrupted twice, ends in one short note with the refusal code, and the label
    is removed. The note never repeats text from a receipt.
@@ -76,7 +77,7 @@ Then write `station.json`. Every path is absolute:
 | `defaultPlan` | required | The plan for pull requests without one of their own. Its title must say `default`, so the report shows which plan ran. |
 | `signIn` | `{"kind": "gh"}` | The account `gh auth login` stored for this user. |
 | `webhook` | `null` | Where [GitHub's calls](#let-github-call-the-station) arrive: `port`, `path` and `secretFile`. Without it the station only polls. |
-| `pollSeconds` | `30` | The time between two looks at GitHub. |
+| `pollSeconds` | `25` | The time from the start of one look at GitHub to the next. With the look itself, a label is noticed within 30 seconds. |
 | `minimumFreeGiB` | `20` | Free disk below this holds the queue. |
 | `lastResortSeconds` | `14400` | Ends a `qaren` command that outlived all its own deadlines. Keep it above their sum. |
 | `stopGraceSeconds` | `900` | How long a run may take to tear itself down. |
@@ -89,8 +90,35 @@ node packages/qaren-station/src/main.ts run --config /station/station.json
 ```
 
 `check` runs the checks that come before each job and prints `ready` or the first
-problem. `run` watches until it gets SIGINT or SIGTERM. Keep it alive with launchd in
-a logged-in session: the simulator needs one.
+problem. `run` watches until it gets SIGINT or SIGTERM.
+
+Keep it alive with a launchd agent of a logged-in user, because the simulator needs a
+session. Two launchd defaults do not fit the station, so set both keys:
+
+```xml
+<key>ProgramArguments</key>
+<array>
+  <string>/opt/homebrew/bin/node</string>
+  <string>/station/qaren/packages/qaren-station/src/main.ts</string>
+  <string>run</string>
+  <string>--config</string>
+  <string>/station/station.json</string>
+</array>
+<key>KeepAlive</key>
+<true/>
+<!-- launchd's own PATH misses gh, node and the app's package manager. -->
+<key>EnvironmentVariables</key>
+<dict>
+  <key>PATH</key>
+  <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+</dict>
+<!-- Seconds from SIGTERM to SIGKILL; launchd's default is about 20. A killed station
+     counts the run as a used attempt, so leave room for stopGraceSeconds. -->
+<key>ExitTimeOut</key>
+<integer>1200</integer>
+```
+
+Run `check` with that same `PATH` first.
 
 ## Let GitHub call the station
 
@@ -131,8 +159,9 @@ disk before it starts it, and a restart continues there:
   `qaren cleanup <run-id>`) and tried once more. Two attempts are the limit.
 - Before it posts, it waits for uploads of its predecessor to end and reads the pull
   request again, so nothing is posted twice.
-- A publish that failed in transport is tried three more times. One that the CLI
-  refused is not tried again and ends in a note.
+- A publish that failed in transport is tried three more times, and one that ran into
+  `lastResortSeconds` once more. One that the CLI refused is not tried again. Each ends
+  in a note when its tries are used up; the app is not tested again.
 
 It pauses, and takes no new job, when the Mac is not safe to use:
 
@@ -143,8 +172,8 @@ It pauses, and takes no new job, when the Mac is not safe to use:
 | `device-busy` | Find what holds the simulator, then `resume`. Reached after ten polls. |
 | `process-still-running` | Nothing to do: lifts when the earlier process ends. |
 
-Except for `preflight`, each waiting request gets one comment saying that the station is
-paused. The station never deletes a lock and never signals a process it did not start.
+Each waiting request gets one comment saying that the station is paused and why. For
+`preflight` it comes once the pause has lasted five minutes. The station never deletes a lock and never signals a process it did not start.
 
 ```sh
 node packages/qaren-station/src/main.ts status --config /station/station.json

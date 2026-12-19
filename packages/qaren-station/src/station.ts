@@ -5,6 +5,7 @@ import type { Config } from './config.ts';
 import {
   afterAttempt,
   enter,
+  MAX_ATTEMPTS,
   isActive,
   nextQueued,
   noteBody,
@@ -17,6 +18,7 @@ import {
   type Attempt,
   type Job,
   type NoticedBy,
+  type Pause,
   type PauseCause,
   type Request,
 } from './domain.ts';
@@ -76,8 +78,8 @@ export class Station {
       requests: (all: Request[], by: NoticedBy) => this.#receive(all, by),
       failed: (error: unknown) => {
         this.#store.state.lastPollError = messageOf(error);
-        this.#store.save();
-        this.#log(`reading requests failed: ${messageOf(error)}`);
+        this.#log(`looking for requests failed: ${messageOf(error)}`);
+        this.#saveIfPossible();
       },
     };
     await Promise.all([
@@ -200,20 +202,34 @@ export class Station {
   async #announcePause(): Promise<void> {
     const { state } = this.#store;
     const pause = state.pause;
-    if (!pause || !pauseIsAnnounced(pause)) return;
-    // A pause that lifts this soon is not worth a comment.
-    if (Date.now() - Date.parse(pause.since) < this.#config.pollSeconds * 1000) return;
+    if (!pause || !pauseIsAnnounced(pause, Date.now(), this.#config.pollSeconds * 1000)) return;
     for (const job of state.jobs.filter((j) => j.stage === 'queued' && !j.pauseNoted)) {
-      const found = await this.#github.read(job.pr);
-      const posted = found.ownComments.some((c) => c.body.startsWith(pauseMarker(job)));
-      if (!posted && (found.eventId === null || state.pause !== pause)) continue;
-      if (!posted) {
-        const file = join(this.#folder(job), 'pause.md');
-        await this.#github.comment(job.pr, file, pauseBody(job, pause));
-        this.#say(job, 'pause note posted');
+      try {
+        const found = await this.#github.read(job.pr);
+        const posted = found.ownComments.some((c) => c.body.startsWith(pauseMarker(job)));
+        if (!posted && (found.eventId === null || state.pause !== pause)) continue;
+        if (posted) job.pauseNoted = true;
+        else await this.#postPauseNote(job, pause);
+      } catch (error) {
+        // One pull request that cannot be read must not keep the others from hearing.
+        this.#say(job, `pause note failed: ${messageOf(error)}`);
+        continue;
       }
-      job.pauseNoted = true;
       this.#store.save();
+    }
+  }
+
+  // Like the note that ends a job: a refused comment is tried a few times, then given up.
+  async #postPauseNote(job: Job, pause: Pause): Promise<void> {
+    const file = join(this.#folder(job), 'pause.md');
+    try {
+      await this.#github.comment(job.pr, file, pauseBody(job, pause));
+      job.pauseNoted = true;
+      this.#say(job, 'pause note posted');
+    } catch (error) {
+      job.pauseTries += 1;
+      job.pauseNoted = job.pauseTries > this.#config.publishRetrySeconds.length;
+      this.#say(job, `pause note refused: ${messageOf(error)}`);
     }
   }
 
@@ -282,6 +298,7 @@ export class Station {
       outcome: 'running',
       refusal: null,
       cleanup: 'unknown',
+      publishTimeouts: 0,
     };
     const folder = this.#attemptFolder(job, attempt);
     mkdirSync(folder, { recursive: true, mode: 0o700 });
@@ -292,18 +309,31 @@ export class Station {
       join(folder, 'plan.md'),
     );
     job.signInBlock = await this.#signInBlock(job);
+    if (this.#stopping) {
+      this.#enter(job, 'queued');
+      return 'again';
+    }
     job.attempts.push(attempt);
     this.#enter(job, 'running');
 
     const watch = setInterval(() => {
-      attempt.runId ??= this.#qaren.findRun(folder, attempt.startedAt);
-      if (!attempt.runId) return;
+      try {
+        attempt.runId ??= this.#qaren.findRun(folder, attempt.startedAt);
+        if (!attempt.runId) return;
+        this.#say(job, `run ${attempt.runId}`);
+        this.#store.save();
+      } catch (error) {
+        // Only `status` misses it: the run is looked up again when it ends.
+        this.#say(job, `run id not recorded yet: ${messageOf(error)}`);
+      }
       clearInterval(watch);
-      this.#store.save();
-      this.#say(job, `run ${attempt.runId}`);
     }, RUN_ID_POLL_MS);
     try {
-      const { timedOut } = await this.#qaren.pr(job.pr, folder, (child) => (this.#walk = child));
+      const { timedOut } = await this.#qaren.pr(job.pr, folder, (child) => {
+        this.#walk = child;
+        // A stop that came after the check above found no child to end.
+        if (this.#stopping) child.kill('SIGTERM');
+      });
       return await this.#settle(job, attempt, timedOut);
     } finally {
       clearInterval(watch);
@@ -397,16 +427,22 @@ export class Station {
       if (!(await this.#gone(['publish', runId])) || !(await this.#commentsGone(job))) {
         return 'later';
       }
-      await this.#qaren.publish(runId, folder, () => {});
+      const { timedOut } = await this.#qaren.publish(runId, folder, () => {});
       const receipt = this.#qaren.receipt(folder, 'publish');
       if (receipt?.result === 'published') {
         job.reportUrl = this.#qaren.reportUrl(runId);
         this.#enter(job, 'done');
         return 'again';
       }
-      const code = receipt?.failure?.code ?? 'PUBLISH_INTERRUPTED';
+      const code = timedOut
+        ? 'STATION_TIME_LIMIT'
+        : (receipt?.failure?.code ?? 'PUBLISH_INTERRUPTED');
       this.#say(job, `publish ${receipt?.result ?? 'gave no answer'}: ${code}`);
-      if (wait === null || publishIsFinal(receipt?.result ?? 'failed', code)) {
+      // Saved, because waiting for what the ended publish left running can leave this loop.
+      if (timedOut) attempt.publishTimeouts += 1;
+      this.#store.save();
+      const spent = attempt.publishTimeouts >= MAX_ATTEMPTS;
+      if (wait === null || spent || publishIsFinal(receipt?.result ?? 'failed', code)) {
         attempt.outcome = 'refused';
         attempt.refusal = { code, phase: 'publish' };
         job.refusal = attempt.refusal;
@@ -553,6 +589,15 @@ export class Station {
     enter(job, stage, now());
     this.#store.save();
     this.#say(job, stage);
+  }
+
+  // For what is only told to people. The next save that matters writes it too.
+  #saveIfPossible(): void {
+    try {
+      this.#store.save();
+    } catch (error) {
+      this.#log(`the state file cannot be written: ${messageOf(error)}`);
+    }
   }
 
   #say(job: Job, what: string): void {

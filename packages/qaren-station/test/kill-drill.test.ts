@@ -171,3 +171,18 @@ test('a second station on the same state folder is refused', async (t) => {
   second.start();
   await second.until('the refusal', () => second.output.includes('another station is running'));
 });
+
+test('stopped while planning, it starts no run and uses no attempt', async (t) => {
+  const mac = new Mac(t);
+  mac.flag('hold-planning');
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.untilEvent('planning 12');
+  const stopped = mac.kill('SIGTERM');
+  await mac.until('the stop', () => mac.output.includes('stopping'));
+  mac.flag('release');
+  await stopped;
+  assert.deepEqual(mac.events('start '), []);
+  assert.deepEqual([mac.jobs(12)[0]!.stage, mac.jobs(12)[0]!.attempts.length], ['queued', 0]);
+  await oneReportAfterRestart(mac);
+});

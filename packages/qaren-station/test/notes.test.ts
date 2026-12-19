@@ -138,12 +138,11 @@ test('a comment someone else wrote does not pass for the note', async (t) => {
 
 test('a pull request that refuses comments does not hold up the next request', async (t) => {
   const mac = new Mac(t);
-  mac.flag('comments-refused');
+  mac.flag('comments-refused-10');
   mac.behave(10, { refuse: { code: 'BUILD_FAILED', phase: 'build' } });
   mac.label(10, head('a'), '2026-12-19T10:00:00Z');
   mac.start();
   await mac.untilStage(10, 'abandoned');
-  mac.flag('comments-refused', false);
   mac.label(20, head('b'));
   await mac.untilStage(20, 'done');
 });
@@ -156,4 +155,31 @@ test('a run past the station time limit is stopped and counts as an attempt', as
   await mac.untilStage(12, 'noted');
   assert.equal(mac.events('start 12').length, 2);
   assert.match(mac.pr(12).comments[0]!.body, /`STATION_TIME_LIMIT`/);
+});
+
+test('a publish past the station time limit is tried once more, then ends in one note', async (t) => {
+  const mac = new Mac(t, { lastResortSeconds: 3, stopGraceSeconds: 5 });
+  mac.flag('hold-before-comment');
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.untilStage(12, 'noted');
+  assert.equal(mac.events('publishing 12').length, 2);
+  assert.equal(mac.events('start 12').length, 1);
+  assert.equal(mac.comments(12).length, 1);
+  assert.match(
+    mac.pr(12).comments[0]!.body,
+    /ended while posting the report[^]*`STATION_TIME_LIMIT`/,
+  );
+});
+
+test('a killed station does not forget that a publish ran into the time limit', async (t) => {
+  const mac = new Mac(t, { lastResortSeconds: 3, stopGraceSeconds: 5, publishRetrySeconds: [60] });
+  mac.flag('hold-before-comment');
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.until('the first limit', () => mac.jobs(12)[0]?.attempts[0]?.publishTimeouts === 1);
+  await mac.kill();
+  mac.start();
+  await mac.untilStage(12, 'noted');
+  assert.equal(mac.events('publishing 12').length, 2);
 });

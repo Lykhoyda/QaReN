@@ -1,8 +1,8 @@
 // Intent: when the Mac cannot run safely the station stops taking work, names the cause, tells each
 // waiting request once, and goes on by itself when the cause is gone.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -129,6 +129,64 @@ for (const [name, detail, set] of preflights) {
     assert.equal(mac.comments(12).length, 1);
   });
 }
+
+// How long a pause has lasted is on disk, so the test ages it there instead of waiting.
+async function pausedSince(mac: Mac, secondsAgo: number): Promise<void> {
+  await mac.kill();
+  const path = join(mac.root, 'state/station.json');
+  const state = JSON.parse(readFileSync(path, 'utf8'));
+  state.pause.since = new Date(Date.now() - secondsAgo * 1000).toISOString();
+  writeFileSync(path, JSON.stringify(state));
+  mac.start();
+}
+
+test('a failed check is explained on each waiting request once it has lasted five minutes', async (t) => {
+  const mac = new Mac(t);
+  mac.flag('doctor-fails');
+  mac.label(12, head('a'));
+  mac.label(13, head('b'));
+  mac.start();
+  await mac.until('the pause', () => mac.state()?.pause?.cause === 'preflight');
+  await pausedSince(mac, 240);
+  await mac.settled();
+  assert.deepEqual([mac.comments(12), mac.comments(13)], [[], []]);
+
+  await pausedSince(mac, 301);
+  await mac.until('both notes', () => mac.jobs().every((job) => job.pauseNoted));
+  await mac.settled();
+  for (const number of [12, 13]) {
+    assert.deepEqual(mac.comments(number).map(isPauseNote), [true]);
+    assert.match(mac.pr(number).comments[0]!.body, /did not pass its own check/);
+    assert.equal(mac.pr(number).label, true);
+  }
+});
+
+test('a pull request that refuses the pause note does not keep the next one from hearing', async (t) => {
+  const mac = new Mac(t);
+  const refuse = { code: 'BUILD_FAILED', phase: 'build' };
+  mac.behave(10, { refuse, cleanupStuck: true });
+  mac.flag('comments-refused-20');
+  mac.label(10, head('a'), '2026-12-19T10:00:00Z');
+  mac.label(20, head('b'), '2026-12-19T10:00:10Z');
+  mac.label(30, head('c'), '2026-12-19T10:00:20Z');
+  mac.start();
+  await mac.until('the note on #30', () => mac.comments(30).length > 0);
+  await mac.until('the end of the tries on #20', () => mac.jobs(20)[0]!.pauseNoted);
+  assert.equal(mac.jobs(20)[0]!.pauseTries, 4);
+  assert.equal(mac.jobs(20)[0]!.stage, 'queued');
+});
+
+// launchd starts a service with a PATH that holds no tool installed by hand.
+test('a gh that cannot be found is not called signed out', (t) => {
+  const mac = new Mac(t);
+  rmSync(join(mac.root, 'bin/gh'));
+  const check = spawnSync(process.execPath, [MAIN, 'check', '--config', mac.config], {
+    env: { PATH: join(mac.root, 'bin'), HOME: mac.root, STATION_TEST_WORLD: mac.root },
+    encoding: 'utf8',
+  });
+  assert.match(check.stdout, /gh did not run; is it on the PATH/);
+  assert.equal(check.status, 1);
+});
 
 test('GitHub being away is recorded and passes', async (t) => {
   const mac = new Mac(t);

@@ -17,6 +17,7 @@ export const ghAccount: SignIn = {
     const status = await run('gh', ['auth', 'status', '--active', '--hostname', 'github.com'], {
       env,
     });
+    if (status.code === null) return 'gh did not run; is it on the PATH the station started with?';
     return status.code === 0 ? null : 'gh is not signed in to github.com';
   },
 };

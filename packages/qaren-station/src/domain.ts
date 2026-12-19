@@ -3,6 +3,8 @@
 export const LABEL = 'needs-qa';
 export const MAX_ATTEMPTS = 2;
 export const MAX_BUSY_POLLS = 10;
+// A network fault or a short disk squeeze passes sooner, and is not worth a comment.
+const PREFLIGHT_NOTE_MS = 5 * 60 * 1000;
 
 // An open pull request that carries the label, as one poll saw it.
 export interface Request {
@@ -42,6 +44,8 @@ export interface Attempt {
   outcome: 'running' | 'walked' | 'interrupted' | 'stopped' | 'busy' | 'refused';
   refusal: Refusal | null;
   cleanup: 'unknown' | 'cleaned' | 'unproven';
+  // `qaren publish` calls for this run that the station's time limit ended.
+  publishTimeouts: number;
 }
 
 export interface Job {
@@ -67,8 +71,9 @@ export interface Job {
   verdict: string | null;
   reportUrl: string | null;
   noteUrl: string | null;
-  // A pause is explained once per request.
+  // A pause is explained once per request, or given up on when GitHub keeps refusing the comment.
   pauseNoted: boolean;
+  pauseTries: number;
 }
 
 export type PauseCause = 'preflight' | 'cleanup-unproven' | 'device-busy' | 'process-still-running';
@@ -116,6 +121,7 @@ function newJob(request: Request, queuedAt: string, now: string, noticedBy: Noti
     reportUrl: null,
     noteUrl: null,
     pauseNoted: false,
+    pauseTries: 0,
   };
 }
 
@@ -258,6 +264,6 @@ export const pauseBody = (job: Job, pause: Pause): string =>
     '',
   ].join('\n');
 
-// These need a person at the station, so each waiting request is told. A failed preflight is checked
-// again at every poll and lifts by itself.
-export const pauseIsAnnounced = (pause: Pause): boolean => pause.cause !== 'preflight';
+// Each waiting request is told, once the pause has outlived a problem that passes by itself.
+export const pauseIsAnnounced = (pause: Pause, now: number, pollMs: number): boolean =>
+  now - Date.parse(pause.since) >= (pause.cause === 'preflight' ? PREFLIGHT_NOTE_MS : pollMs);

@@ -54,7 +54,7 @@ export class Qaren {
         qarenConfig,
         '--device',
         device,
-        // What the previous pull request's run left in the app must not decide this one's verdict.
+        // App data that the previous pull request's run left must not decide this one's verdict.
         '--fresh-install',
         '--boot-device',
         '--json',
@@ -107,7 +107,7 @@ export class Qaren {
   findRun(folder: string, startedAt: string): string | null {
     const runs = join(this.#config.qarenHome, 'runs');
     const plan = join(folder, 'plan.md');
-    for (const name of listOrEmpty(runs)) {
+    for (const name of foldersIn(runs)) {
       const path = join(runs, name);
       // A second of slack: file times can be coarser than the clock.
       if ((statOrNull(path)?.mtimeMs ?? 0) < Date.parse(startedAt) - 1000) continue;
@@ -183,9 +183,11 @@ function readOrNull(path: string): string | null {
   }
 }
 
-function listOrEmpty(path: string): string[] {
+// Finder leaves files of its own between the run folders.
+function foldersIn(path: string): string[] {
   try {
-    return readdirSync(path);
+    const entries = readdirSync(path, { withFileTypes: true });
+    return entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
     throw error;

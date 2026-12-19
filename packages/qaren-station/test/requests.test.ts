@@ -1,6 +1,6 @@
 // Intent: the needs-qa label alone turns a pull request into one report, with nobody at the Mac.
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { head, Mac } from './harness.ts';
@@ -63,6 +63,90 @@ test('three requests run one after another in label order', async (t) => {
     ],
   );
   for (const number of [10, 20, 30]) assert.equal(mac.comments(number).length, 1);
+});
+
+test('a request that arrives while another job runs waits for it and then runs', async (t) => {
+  const mac = new Mac(t);
+  mac.behave(10, { hold: 'build' });
+  mac.label(10, head('a'));
+  mac.start();
+  await mac.untilEvent('build 10');
+  mac.label(20, head('b'));
+  await mac.untilStage(20, 'queued');
+  await mac.settled();
+  assert.deepEqual(mac.events('start '), [`start 10 ${head('a')}`]);
+
+  mac.flag('release');
+  await mac.untilStage(20, 'done');
+  const order = mac.events().filter((line) => /^(start|publish|end) /.test(line));
+  assert.deepEqual(
+    order.map((line) => line.split(' ').slice(0, 2).join(' ')),
+    ['start 10', 'end 10', 'publish 10', 'start 20', 'end 20', 'publish 20'],
+  );
+});
+
+test('a commit pushed between the look and the run is the one tested and reported', async (t) => {
+  const mac = new Mac(t);
+  // The answer that names the first commit is still on its way when the second is pushed.
+  mac.change((world) => (world.lookMs = 600));
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.untilEvent('look');
+  mac.change(({ pullRequests }) => (pullRequests[0]!.head = head('b')));
+  await mac.untilStage(12, 'done');
+  await mac.settled();
+  assert.match(mac.output, /#12 aaaaaaa: queued/);
+  assert.deepEqual(mac.events('start 12'), [`start 12 ${head('b')}`]);
+  assert.deepEqual(
+    mac.jobs(12).map((job) => job.head),
+    [head('b')],
+  );
+  assert.equal(mac.comments(12).length, 1);
+  assert.equal(mac.pr(12).label, false);
+});
+
+// A label must be noticed within 30 seconds, however long GitHub takes to answer.
+test('a slow answer from GitHub does not delay the next look', async (t) => {
+  const mac = new Mac(t, { pollSeconds: 1 });
+  mac.change((world) => (world.lookMs = 800));
+  mac.start();
+  const looks = new Set<string>();
+  await mac.until('five looks', () => {
+    const at = mac.state()?.lastPollAt;
+    return looks.add(at ?? '').size > 5;
+  });
+  const times = [...looks].filter(Boolean).map((at) => Date.parse(at));
+  const apart = (times.at(-1)! - times[0]!) / (times.length - 1);
+  assert.ok(apart < 1500, `${apart} ms apart`);
+});
+
+test('a state file that cannot be written for a while loses no request', async (t) => {
+  const mac = new Mac(t);
+  mac.start();
+  await mac.settled();
+  // The station writes this name first, so a folder there refuses every save like a full disk.
+  const blocked = join(mac.root, 'state/station.json.next');
+  mkdirSync(blocked);
+  mac.label(12, head('a'));
+  await mac.until('the refused save', () => mac.output.includes('cannot be written'));
+  rmSync(blocked, { recursive: true });
+  await mac.untilStage(12, 'done');
+  assert.equal(mac.comments(12).length, 1);
+});
+
+test('a file that Finder left between the run folders does not stop the station', async (t) => {
+  const mac = new Mac(t);
+  const stray = join(mac.root, 'home/runs/.DS_Store');
+  mkdirSync(join(mac.root, 'home/runs'));
+  writeFileSync(stray, '');
+  const later = new Date(Date.now() + 3_600_000);
+  utimesSync(stray, later, later);
+  mac.behave(12, { hold: 'build' });
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.until('the run id', () => Boolean(mac.jobs(12)[0]?.attempts[0]?.runId));
+  mac.flag('release');
+  await mac.untilStage(12, 'done');
 });
 
 test('a commit pushed during the run keeps the label and is tested next', async (t) => {

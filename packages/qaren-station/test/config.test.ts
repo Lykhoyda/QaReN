@@ -16,7 +16,7 @@ const valid = {
 
 test('the documented defaults apply', () => {
   const config = parseConfig(valid);
-  assert.equal(config.pollSeconds, 30);
+  assert.equal(config.pollSeconds, 25);
   assert.equal(config.lastResortSeconds, 14_400);
   assert.deepEqual(config.signIn, { kind: 'gh' });
 });

@@ -78,7 +78,8 @@ export class Mac {
         // As for a service that launchd starts.
         LANG: undefined,
         LC_ALL: undefined,
-        PATH: `${join(this.root, 'bin')}:${process.env.PATH}`,
+        // Nothing else: a tool missing here must not be found among the real ones.
+        PATH: join(this.root, 'bin'),
         STATION_TEST_WORLD: this.root,
         UNRELATED_TOKEN: 'private',
       },

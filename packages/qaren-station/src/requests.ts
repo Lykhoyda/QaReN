@@ -11,7 +11,9 @@ export interface RequestSource {
 }
 
 export interface Receive {
+  // May throw, for example on a full disk. The source then reports it and keeps looking.
   requests(all: Request[], noticedBy: NoticedBy): void;
+  // Must not throw.
   failed(error: unknown): void;
 }
 
@@ -28,18 +30,19 @@ export class Polling implements RequestSource {
 
   async watch(receive: Receive, signal: AbortSignal): Promise<void> {
     while (!signal.aborted) {
+      const started = Date.now();
       const noticedBy = this.#hinted ? 'webhook' : 'poll';
       // Set anew before the look: a hint that comes during it needs another one.
       this.#hinted = false;
       this.#wake = new AbortController();
-      let all: Request[] | null = null;
       try {
-        all = await this.#github.labelled();
+        receive.requests(await this.#github.labelled(), noticedBy);
       } catch (error) {
         receive.failed(error);
       }
-      if (all) receive.requests(all, noticedBy);
-      await pause(this.#seconds * 1000, AbortSignal.any([signal, this.#wake.signal]));
+      // Counted from the start of the look, so a slow answer does not delay the next one.
+      const rest = this.#seconds * 1000 - (Date.now() - started);
+      await pause(Math.max(0, rest), AbortSignal.any([signal, this.#wake.signal]));
     }
   }
 

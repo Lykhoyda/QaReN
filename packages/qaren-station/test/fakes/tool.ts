@@ -13,9 +13,17 @@ const fixture = (name: string) =>
   JSON.parse(readFileSync(new URL(`../fixtures/${name}`, import.meta.url), 'utf8'));
 const option = (name: string) => args[args.indexOf(name) + 1]!;
 const runs = () => join(process.env.QAREN_HOME!, 'runs');
-// Never answers, and ends with its test: the folder goes when the test does.
+// Answers only once the test raises `release`, and ends with its test: the folder goes when the
+// test does.
 const hold = () =>
-  new Promise<never>(() => setInterval(() => existsSync(root) || process.exit(1), 200));
+  new Promise<void>((resolve) => {
+    const look = setInterval(() => {
+      if (!existsSync(root)) process.exit(1);
+      if (!existsSync(at('release'))) return;
+      clearInterval(look);
+      resolve();
+    }, 50);
+  });
 
 function receipt(verb: string, runId: string, result: string, failure?: Behavior['refuse']): void {
   const answer = { ...fixture('receipt.json'), verb, run_id: runId, result };
@@ -84,7 +92,7 @@ async function gh(): Promise<number> {
   }
   if (args[1] === 'comment') {
     const body = readFileSync(option('--body-file'), 'utf8');
-    if (existsSync(at('comments-refused'))) {
+    if (existsSync(at(`comments-refused-${args[2]}`))) {
       console.error('GraphQL: Unable to create comment because issue is locked');
       return 1;
     }
