@@ -1100,6 +1100,8 @@ pub enum MockResult {
         hold: HoldStdout,
         // (code, ms after the spawn): the child exits once the scripted clock gets there.
         exit_after: Option<(i32, u64)>,
+        // Appended to the child's stderr log when it spawns, as a build's own output would be.
+        log: String,
     },
 }
 
@@ -1296,6 +1298,7 @@ impl MockRunner {
                 exit: None,
                 hold: HoldStdout::Close,
                 exit_after: Some((code, after_ms)),
+                log: String::new(),
             },
         });
     }
@@ -1332,6 +1335,28 @@ impl MockRunner {
                 exit,
                 hold,
                 exit_after: None,
+                log: String::new(),
+            },
+        });
+    }
+
+    // A child that writes `log` to its stderr log, then exits with `exit`.
+    pub fn expect_spawn_piped_logging(
+        &mut self,
+        program_hint: &str,
+        pid: i32,
+        log: &str,
+        exit: i32,
+    ) {
+        self.script.push_back(MockExpectation {
+            program_hint: program_hint.to_string(),
+            result: MockResult::SpawnPiped {
+                pid,
+                stdout: String::new(),
+                exit: Some(exit),
+                hold: HoldStdout::Close,
+                exit_after: None,
+                log: log.to_string(),
             },
         });
     }
@@ -1497,7 +1522,16 @@ impl Runner for MockRunner {
                 exit,
                 hold,
                 exit_after,
+                log,
             } => {
+                if !log.is_empty() {
+                    use std::io::Write;
+                    std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(stderr_log)?
+                        .write_all(log.as_bytes())?;
+                }
                 let spawned_at = self.now_ms.load(Ordering::SeqCst);
                 let exit_at = exit_after.map(|(code, after)| (code, spawned_at + after));
                 let stdin = Arc::new(Mutex::new(Vec::new()));
