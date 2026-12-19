@@ -1303,6 +1303,10 @@ decision is `reuse`, the run goes on exactly as without the flag. When it is
 install and the [continuation](#continue-a-check-on-the-kept-app) decision; the
 app on the device is left as it was and the device lease is released.
 
+A run that reuses the stored build keeps the app and its data from earlier runs,
+so the plan must also work on an app that has already been used, such as one
+past onboarding.
+
 `failure.detail` names the decision and its reason, and `failure.evidence`
 carries the decision's evidence, such as the recorded and current worktree.
 `next_action` says to run the same check once without `--no-build`: that run
