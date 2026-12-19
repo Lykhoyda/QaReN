@@ -6096,9 +6096,22 @@ enum BuildWork {
 }
 
 fn run_finite_build(ctx: &mut Ctx, spec: &CmdSpec, work: BuildWork) -> Result<(), Failure> {
-    claim_build_slot(ctx)?;
+    run_finite_build_exit(ctx, spec, work).0
+}
+
+// True beside a failure only when the command exited non-zero by itself and its process group is gone:
+// never after a cancel, the deadline or the no-progress limit.
+fn run_finite_build_exit(
+    ctx: &mut Ctx,
+    spec: &CmdSpec,
+    work: BuildWork,
+) -> (Result<(), Failure>, bool) {
+    if let Err(failure) = claim_build_slot(ctx) {
+        return (Err(failure), false);
+    }
     let mut cleanup_attempted = false;
-    let result = run_finite_build_command(ctx, spec, work, &mut cleanup_attempted);
+    let mut own_exit = false;
+    let result = run_finite_build_command(ctx, spec, work, &mut cleanup_attempted, &mut own_exit);
     if result.is_err() && !cleanup_attempted {
         let _ = super::cleanup::cleanup_build(ctx.runner, &mut ctx.record, &ctx.runs_root);
     }
@@ -6107,7 +6120,8 @@ fn run_finite_build(ctx: &mut Ctx, spec: &CmdSpec, work: BuildWork) -> Result<()
         ctx.notes
             .push(("build_slot_release".into(), failure.detail.to_string()));
     }
-    result.and(released)
+    let own_exit = own_exit && result.is_err() && released.is_ok();
+    (result.and(released), own_exit)
 }
 
 // The worker cap of a build whose command line QaReN controls, and how the receipt names it.
@@ -6129,7 +6143,11 @@ fn build_jobs(ctx: &mut Ctx) -> (Option<std::num::NonZeroU32>, String) {
     }
 }
 
-fn gradle_build_opts(ctx: &mut Ctx, no_daemon: bool) -> (Option<String>, String) {
+// The job number comes back too, so the host is probed once for Gradle's workers and the native compile cap.
+fn gradle_build_opts(
+    ctx: &mut Ctx,
+    no_daemon: bool,
+) -> (Option<String>, String, Option<std::num::NonZeroU32>) {
     let user = ctx.runner.env_var("GRADLE_OPTS");
     let (jobs, mut applied) = build_jobs(ctx);
     if jobs.is_some() {
@@ -6140,7 +6158,98 @@ fn gradle_build_opts(ctx: &mut Ctx, no_daemon: bool) -> (Option<String>, String)
     (
         android::gradle_opts(user.as_deref(), jobs, no_daemon),
         applied,
+        jobs,
     )
+}
+
+// The last bytes of a failed attempt's Gradle log: enough for Gradle's failure summary, bounded for a huge log.
+fn gradle_log_tail(log: &Path) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    const TAIL_BYTES: u64 = 256 * 1024;
+    let Ok(mut file) = std::fs::File::open(log) else {
+        return String::new();
+    };
+    let start = file
+        .metadata()
+        .map_or(0, |meta| meta.len().saturating_sub(TAIL_BYTES));
+    let mut bytes = Vec::new();
+    if file.seek(SeekFrom::Start(start)).is_err()
+        || file.take(TAIL_BYTES).read_to_end(&mut bytes).is_err()
+    {
+        return String::new();
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+// The direct Gradle build with the native compile cap, and its one retry when the cap itself broke the build.
+fn run_capped_gradle(
+    ctx: &mut Ctx,
+    project_root: &Path,
+    abi: &str,
+    gradle_opts: Option<&str>,
+    applied: &str,
+    jobs: Option<std::num::NonZeroU32>,
+) -> Result<(), Failure> {
+    let run_dir = RunRecord::run_dir(&ctx.runs_root, &ctx.record.run_id);
+    let cap_dir = run_dir.join(android::NATIVE_CAP_DIR);
+    let mut retry = None;
+    loop {
+        let mut gradle = android::gradle_assemble_spec(
+            project_root,
+            abi,
+            build_work_seconds_left(ctx),
+            gradle_opts,
+        );
+        let capped = match (jobs, retry) {
+            (None, _) => Err("uncapped (machine size unknown)".to_string()),
+            (Some(jobs), Some(android::CapFailure::Script)) => {
+                Err(android::native_cap_applied(&run_dir, jobs, retry))
+            }
+            (Some(jobs), _) => {
+                let pool = retry != Some(android::CapFailure::PoolRejected);
+                android::cap_native_compile(&mut gradle, &run_dir, jobs, pool)
+                    .map(|()| jobs)
+                    .map_err(|e| format!("uncapped (the cap script could not be written: {e})"))
+            }
+        };
+        let (built, own_exit) = run_finite_build_exit(ctx, &gradle, BuildWork::Compile);
+        let words = match capped {
+            Ok(jobs) => android::native_cap_applied(&run_dir, jobs, retry),
+            Err(ref words) => words.clone(),
+        };
+        // Read before anything else appends to the log; decided from how the build ended, never from the log alone.
+        let cause = (built.is_err()
+            && own_exit
+            && capped.is_ok()
+            && retry.is_none()
+            && build_work_seconds_left(ctx) > 0)
+            .then(|| {
+                let log = run_dir.join("logs").join(format!("{}.log", gradle.label));
+                android::cap_failure(&gradle_log_tail(&log))
+            })
+            .flatten();
+        // Removed after each attempt, so a retry writes a new script and starts an empty marker.
+        if capped.is_ok() {
+            match std::fs::remove_dir_all(&cap_dir) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => ctx
+                    .notes
+                    .push(("gradle_native_cap".into(), format!("not removed: {error}"))),
+                _ => {}
+            }
+        }
+        if let Some(cause) = cause {
+            ctx.notes
+                .push(("gradle_native_cap_retry".into(), cause.as_str().into()));
+            retry = Some(cause);
+            continue;
+        }
+        note_build_policy(
+            ctx,
+            &gradle.label,
+            &format!("{applied}; native compile {words}"),
+        );
+        return built;
+    }
 }
 
 fn note_build_policy(ctx: &mut Ctx, label: &str, jobs: &str) {
@@ -6160,6 +6269,7 @@ fn run_finite_build_command(
     spec: &CmdSpec,
     work: BuildWork,
     cleanup_attempted: &mut bool,
+    own_exit: &mut bool,
 ) -> Result<(), Failure> {
     ensure_running(ctx.runner, "build")?;
     use crate::runrecord::BuildCompletionEvidence;
@@ -6366,6 +6476,10 @@ fn run_finite_build_command(
         });
     }
     if !started || exit != Some(0) || !matches!(outcome, super::cleanup::Outcome::Absent) {
+        *own_exit = started
+            && exit.is_some()
+            && ended_by.is_none()
+            && matches!(outcome, super::cleanup::Outcome::Absent);
         let budget_spent = ctx
             .build_deadline_ms
             .is_some_and(|deadline| ctx.runner.monotonic_ms() >= deadline);
@@ -6958,16 +7072,15 @@ pub(crate) fn build_and_ready(ctx: &mut Ctx) -> Result<(), Failure> {
                     ));
                 }
                 learn_build_limit(ctx);
-                let compile = build_work_seconds_left(ctx);
-                let (gradle_opts, applied) = gradle_build_opts(ctx, false);
-                let gradle = android::gradle_assemble_spec(
+                let (gradle_opts, applied, jobs) = gradle_build_opts(ctx, false);
+                run_capped_gradle(
+                    ctx,
                     &project_root,
                     &emulator.abi,
-                    compile,
                     gradle_opts.as_deref(),
-                );
-                note_build_policy(ctx, &gradle.label, &applied);
-                run_finite_build(ctx, &gradle, BuildWork::Compile)?;
+                    &applied,
+                    jobs,
+                )?;
                 let (path, kind) =
                     locate_built_apk(&project_root).map_err(|e| build_failure(ctx, e))?;
                 let sha256 = buildplan::hash_artifact(&path).map_err(|e| build_failure(ctx, e))?;
@@ -6987,7 +7100,7 @@ pub(crate) fn build_and_ready(ctx: &mut Ctx) -> Result<(), Failure> {
                 .resources
                 .adb_endpoint()
                 .expect("android allocated");
-            let (gradle_opts, applied) = gradle_build_opts(ctx, true);
+            let (gradle_opts, applied, _) = gradle_build_opts(ctx, true);
             let spec = android::build_spec(
                 &project_root,
                 &serial,
@@ -6997,7 +7110,13 @@ pub(crate) fn build_and_ready(ctx: &mut Ctx) -> Result<(), Failure> {
                 ctx.record.scenario.build.niced(),
                 gradle_opts.as_deref(),
             );
-            note_build_policy(ctx, &spec.label, &applied);
+            note_build_policy(
+                ctx,
+                &spec.label,
+                &format!(
+                    "{applied}; native compile uncapped (expo run:android takes no init script)"
+                ),
+            );
             spec
         }
     };

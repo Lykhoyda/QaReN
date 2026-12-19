@@ -846,6 +846,193 @@ pub fn gradle_assemble_spec(
     with_gradle_opts(spec, gradle_opts)
 }
 
+// Inside the run's own folder; removed after every Gradle attempt.
+pub const NATIVE_CAP_DIR: &str = ".qaren-gradle";
+const NATIVE_CAP_FILE: &str = "qaren-native-cap.gradle";
+const NATIVE_CAP_MARKER: &str = "marker";
+// Only N and the free-space floor are filled in: every other byte is the script the builds were measured with.
+pub const NATIVE_CAP_SCRIPT: &str = include_str!("native_cap.gradle.in");
+// Below this much free space, a module with a native folder of the developer's keeps its own arguments.
+pub const NATIVE_SET_FREE_BYTES: u64 = 5 << 30;
+const NATIVE_CAP_MARKER_MAX_BYTES: u64 = 64 * 1024;
+const NATIVE_CAP_MARKER_MAX_LINES: usize = 2_000;
+const NATIVE_CAP_LINE_MAX_BYTES: usize = 512;
+const NATIVE_CAP_SHAPES: [&str; 7] = [
+    "agp", "pool", "kept", "ndkbuild", "slot", "unbound", "error",
+];
+const NATIVE_KEEP_WORDS: &str = "keep this checkout's own native build folders";
+
+pub fn native_cap_script(jobs: std::num::NonZeroU32) -> String {
+    NATIVE_CAP_SCRIPT
+        .replace("@N@", &jobs.to_string())
+        .replace("@FLOOR@", &NATIVE_SET_FREE_BYTES.to_string())
+}
+
+// The CMake arguments are part of AGP's native folder hash, so N and the floor are the only per-build values and
+// the run's paths reach the script as properties. On error `spec` is unchanged and nothing is left behind.
+pub fn cap_native_compile(
+    spec: &mut CmdSpec,
+    run_dir: &Path,
+    jobs: std::num::NonZeroU32,
+    pool: bool,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let dir = run_dir.join(NATIVE_CAP_DIR);
+    let script = dir.join(NATIVE_CAP_FILE);
+    let marker = dir.join(NATIVE_CAP_MARKER);
+    let (Some(script_text), Some(marker_text)) = (script.to_str(), marker.to_str()) else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the run folder's path is not UTF-8",
+        ));
+    };
+    std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&script)
+        .and_then(|mut file| file.write_all(native_cap_script(jobs).as_bytes()));
+    if let Err(error) = written {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(error);
+    }
+    spec.args.extend([
+        "--init-script".to_string(),
+        script_text.to_string(),
+        format!("-Dqaren.nativeCap.marker={marker_text}"),
+    ]);
+    if !pool {
+        spec.args.push("-Dqaren.nativeCap.pool=off".into());
+    }
+    Ok(())
+}
+
+// Which one retry a capped Gradle build that failed gets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CapFailure {
+    // Gradle blames the init script itself: retry without it.
+    Script,
+    // ninja does not know QaReN's job pool (an app's own JOB_POOLS, or CMake older than 3.11): retry slot only.
+    PoolRejected,
+}
+
+impl CapFailure {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CapFailure::Script => "the Gradle cap script failed the build",
+            CapFailure::PoolRejected => "ninja did not accept QaReN's job pool",
+        }
+    }
+}
+
+// Read from the tail of the failed attempt's Gradle log; any other failure is the app's and is not retried.
+pub fn cap_failure(log_tail: &str) -> Option<CapFailure> {
+    let names_script = log_tail.lines().any(|line| {
+        line.trim()
+            .strip_prefix("Initialization script '")
+            .and_then(|rest| rest.split_once('\''))
+            // Gradle may print a canonical path, so only the file name is compared.
+            .is_some_and(|(path, _)| path.ends_with(NATIVE_CAP_FILE))
+    });
+    if names_script {
+        return Some(CapFailure::Script);
+    }
+    log_tail
+        .contains("unknown pool name 'qaren_native'")
+        .then_some(CapFailure::PoolRejected)
+}
+
+// What the receipt may claim, from the marker the script wrote; `retry` is the retry that ran before this attempt.
+pub fn native_cap_applied(
+    run_dir: &Path,
+    jobs: std::num::NonZeroU32,
+    retry: Option<CapFailure>,
+) -> String {
+    use std::io::Read;
+    if retry == Some(CapFailure::Script) {
+        return "uncapped (the cap script failed the build; retried once without it)".into();
+    }
+    let path = run_dir.join(NATIVE_CAP_DIR).join(NATIVE_CAP_MARKER);
+    let Ok(file) = std::fs::File::open(&path) else {
+        return "uncapped (the Gradle cap script did not run)".into();
+    };
+    let mut bytes = Vec::new();
+    let unreadable = || "uncapped (unreadable cap marker)".to_string();
+    if file
+        .take(NATIVE_CAP_MARKER_MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+        || bytes.len() as u64 > NATIVE_CAP_MARKER_MAX_BYTES
+    {
+        return unreadable();
+    }
+    let Ok(text) = String::from_utf8(bytes) else {
+        return unreadable();
+    };
+    let lines: Vec<(&str, &str)> = match text
+        .lines()
+        .map(|line| {
+            line.split_once(' ')
+                .filter(|(shape, _)| {
+                    line.len() <= NATIVE_CAP_LINE_MAX_BYTES && NATIVE_CAP_SHAPES.contains(shape)
+                })
+                .ok_or(())
+        })
+        .collect::<Result<Vec<_>, ()>>()
+    {
+        Ok(lines) if lines.len() <= NATIVE_CAP_MARKER_MAX_LINES => lines,
+        _ => return unreadable(),
+    };
+    if let Some((shape, rest)) = lines
+        .iter()
+        .find(|(shape, _)| matches!(*shape, "unbound" | "error"))
+    {
+        return format!("uncapped ({shape} {rest})");
+    }
+    // A variant line names `<project>:<variant>`; a module counts once however many variants it has.
+    let projects = |wanted: &str| {
+        lines
+            .iter()
+            .filter(|(shape, _)| *shape == wanted)
+            .map(|(_, rest)| rest.rsplit_once(':').map_or(*rest, |(project, _)| project))
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+    };
+    let (pooled, kept, ndk_build) = (projects("pool"), projects("kept"), projects("ndkbuild"));
+    let slot = lines.iter().any(|(shape, _)| *shape == "slot");
+    let tail = if ndk_build > 0 {
+        format!("; ndk-build modules uncapped: {ndk_build}")
+    } else {
+        String::new()
+    };
+    let words = if retry == Some(CapFailure::PoolRejected) {
+        if slot {
+            "one CMake module at a time, jobs uncapped (ninja did not accept QaReN's job pool; retried once without the pool)".to_string()
+        } else {
+            "uncapped (ninja did not accept QaReN's job pool; the retry bound no native task)"
+                .to_string()
+        }
+    } else if pooled == 0 && kept == 0 {
+        "none (no CMake build)".to_string()
+    } else if !slot {
+        // The build stopped while Gradle was configuring, or its task graph held no CMake task.
+        "none (no CMake task ran)".to_string()
+    } else if kept == 0 {
+        format!("at most {jobs} CMake jobs at once ({pooled} modules)")
+    } else if pooled == 0 {
+        format!(
+            "one CMake module at a time, jobs uncapped (under 5 GiB free: {kept} modules {NATIVE_KEEP_WORDS})"
+        )
+    } else {
+        format!(
+            "at most {jobs} CMake jobs at once in {pooled} modules; {kept} modules {NATIVE_KEEP_WORDS}, jobs uncapped (under 5 GiB free)"
+        )
+    };
+    format!("{words}{tail}")
+}
+
 pub fn server_socket(server_port: u16) -> String {
     format!("tcp:127.0.0.1:{server_port}")
 }
