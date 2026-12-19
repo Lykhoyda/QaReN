@@ -35,6 +35,7 @@ pub mod recipes;
 pub mod record;
 pub mod redact;
 pub mod report;
+pub mod required_app;
 pub mod run;
 pub mod runrecord;
 pub mod scenario;

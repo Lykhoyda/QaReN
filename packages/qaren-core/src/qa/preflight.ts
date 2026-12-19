@@ -9,6 +9,7 @@ import {
   parsePlanWithJev,
   planJevLines,
   planNeedsJev,
+  planAppLineFaults,
   planPersonLines,
   preparePlan,
 } from './plan.js';
@@ -35,8 +36,13 @@ const unparseable = (refused: RefusedLine[], judge: Judge): PreflightResult => (
 export async function preflightPlan(
   markdown: string,
   judge: Judge,
-  options: { quotedOnly?: boolean } = {},
+  options: { quotedOnly?: boolean; comparesRequiredApp?: boolean } = {},
 ): Promise<PreflightResult> {
+  const appLineFaults = planAppLineFaults(markdown, {
+    installedApp: options.quotedOnly === true,
+    compares: options.comparesRequiredApp === true,
+  });
+  if (appLineFaults.length > 0) return unparseable(appLineFaults, judge);
   if (options.quotedOnly) {
     const lines = planJevLines(markdown);
     if (lines.length > 0)

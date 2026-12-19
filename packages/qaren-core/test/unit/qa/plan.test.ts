@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   parsePlan,
+  planRequiredApp,
   parseStep,
   planDiagnostics,
   planNeedsJev,
@@ -198,6 +199,72 @@ test('a fill without quoted text refuses with its line number', () => {
   assert.deepEqual(parsed.refused, [
     { line: 3, text: '2. Type your name into the field', reason: 'fill needs the text in quotes' },
   ]);
+});
+
+// A plan can name the release build it was written for. A line the run would not read must be refused, because a
+// skipped one lets a wrong build pass.
+test('a requires app line names a version, a build or both as exact text', () => {
+  for (const [line, expected] of [
+    ['requires app version "7.42.0" build "1234"', { version: '7.42.0', build: '1234' }],
+    ['Requires app version "7.42.0"', { version: '7.42.0' }],
+    ['requires app build “0042”', { build: '0042' }],
+  ] as const) {
+    for (const plan of [
+      `# Pay\n\n## QA\n${line}\n### Pay\n1. Tap "Pay"\n`,
+      `## QA\n### Pay\n${line}\n1. Tap "Pay"\n`,
+      `${line}\n1. Tap "Pay"\n`,
+    ]) {
+      const parsed = parsePlan(plan);
+      assert.ok(parsed.blocks, JSON.stringify(parsed.refused));
+      assert.deepEqual(planRequiredApp(plan), { ...expected, raw: line }, plan);
+      assert.deepEqual(
+        parsed.blocks.map((b) => b.items.map((i) => i.raw)),
+        [['1. Tap "Pay"']],
+        plan,
+      );
+    }
+  }
+  assert.equal(planRequiredApp('## QA\n1. Tap "Pay"\n'), undefined);
+  const commented =
+    '<!-- requires app build "1" -->\n## QA\n<!--\nrequires app build "2"\n-->\n1. Tap "Pay"\n';
+  assert.ok(parsePlan(commented).blocks);
+  assert.equal(planRequiredApp(commented), undefined);
+});
+
+test('a requires app line the run would not check is refused with its line number', () => {
+  const outside = 'the requires app line is outside the ## QA section, so it would not be checked';
+  const late = 'the requires app line must come before the first step and any starts on: line';
+  const form =
+    'the requires app line must be plain text with a quoted version, a quoted build or both';
+  const line = 'requires app version "7.42.0" build "1234"';
+  for (const [plan, at, reason] of [
+    [`${line}\n\n## QA\n1. Tap "Pay"\n`, 1, outside],
+    [`# ${line}\n## QA\n1. Tap "Pay"\n`, 1, outside],
+    [`## QA\n## ${line}\n1. Tap "Pay"\n`, 2, outside],
+    [`## QA\n1. Tap "Pay"\n## Notes\n${line}\n`, 4, outside],
+    [`## QA\n1. Tap "Pay"\n${line}\n`, 3, late],
+    [`## QA\nstarts on: "Home"\n${line}\n1. Tap "Pay"\n`, 3, late],
+    [
+      `## QA\n${line}\nrequires app build "1235"\n1. Tap "Pay"\n`,
+      3,
+      'the plan already has a requires app line',
+    ],
+    ['## QA\nrequires app version 7.42.0\n1. Tap "Pay"\n', 2, form],
+    ['## QA\nrequires app\n1. Tap "Pay"\n', 2, form],
+    ['## QA\nrequires app build "1234" version "7.42.0"\n1. Tap "Pay"\n', 2, form],
+    ['## QA\nrequires app build "1234 "\n1. Tap "Pay"\n', 2, form],
+    [`## QA\n### ${line}\n1. Tap "Pay"\n`, 2, form],
+    [`## QA\n#### ${line}\n1. Tap "Pay"\n`, 2, form],
+    ['## QA\n1. requires app build "1234"\n2. Tap "Pay"\n', 2, form],
+  ] as const) {
+    const { refused } = parsePlan(plan);
+    assert.deepEqual(
+      refused?.map((r) => [r.line, r.reason]),
+      [[at, reason]],
+      plan,
+    );
+    assert.ok(planDiagnostics(refused!)[0].nextAction, plan);
+  }
 });
 
 test('a plan splits into blocks by ### heading and hashes its item lines', () => {

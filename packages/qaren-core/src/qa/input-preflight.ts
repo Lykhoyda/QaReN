@@ -5,6 +5,7 @@ import {
   planDiagnostics,
   planHash,
   planInstalledHideLines,
+  planRequiredApp,
   type RefusedLine,
 } from './plan.js';
 import { RunInputs, withInputs } from './inputs.js';
@@ -121,6 +122,13 @@ export async function parseInputPreflight(value: unknown, judge: Judge): Promise
   }
 }
 
+function requiredAppReply(plan: unknown): { requiredApp: object | null } {
+  const { version, build } = planRequiredApp(plan as string) ?? {};
+  return version === undefined && build === undefined
+    ? { requiredApp: null }
+    : { requiredApp: { version, build } };
+}
+
 async function inputPreflight(value: unknown, judge: Judge): Promise<object> {
   const invalid = () => new Error('CORE_REFUSED: runtime input preflight refused');
   if (
@@ -190,6 +198,7 @@ async function inputPreflight(value: unknown, judge: Judge): Promise<object> {
     if (loginSnapshot?.content) inputs.assertHashSafe(loginSnapshot.content);
     const result = await preflightPlan(value.plan as string, judge, {
       quotedOnly: value.quotedOnly === true,
+      comparesRequiredApp: value.requiredApp === true,
     });
     // Decided here, before admission reads the phone, so a plan that acts never reaches the device.
     const physical =
@@ -238,6 +247,9 @@ async function inputPreflight(value: unknown, judge: Judge): Promise<object> {
         )
       : undefined;
     if (fault) return { ok: false, ...fault, jev: result.jev };
-    return { ...result, inputProtocol: 1, ...inventory };
+    // Sent only on request: an older CLI refuses a reply key it does not know, and null tells a newer one that
+    // this core looked for the line and found none.
+    const required = result.ok && value.requiredApp === true ? requiredAppReply(value.plan) : {};
+    return { ...result, inputProtocol: 1, ...inventory, ...required };
   });
 }

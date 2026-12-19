@@ -101,6 +101,21 @@ fn script_plan_requiring(
     required: &[&str],
     non_secret: &[&str],
 ) {
+    script_plan_replies(mock, repo, required, non_secret, None);
+}
+
+// The plan replies of an installed-app run, the only run that asks for the plan's requires app line.
+fn script_installed_plan(mock: &mut MockRunner, repo: &Path, required_app: serde_json::Value) {
+    script_plan_replies(mock, repo, &[], &[], Some(required_app));
+}
+
+fn script_plan_replies(
+    mock: &mut MockRunner,
+    repo: &Path,
+    required: &[&str],
+    non_secret: &[&str],
+    required_app: Option<serde_json::Value>,
+) {
     mock.environment
         .insert("TYPESAFE_API_KEY".into(), TEST_KEY.into());
     let plan = std::fs::read(repo.join("test-app/plan.md")).unwrap();
@@ -123,6 +138,9 @@ fn script_plan_requiring(
     mock.expect_run("walk.js --preflight-stdin", CmdOutput::success(&inventory));
     let mut output = private_preflight(output);
     output["requiredInputs"] = serde_json::json!(required);
+    if let Some(required_app) = required_app {
+        output["requiredApp"] = required_app;
+    }
     if !non_secret.is_empty() {
         output["nonSecretInputs"] = serde_json::json!(non_secret);
     }

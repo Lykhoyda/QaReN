@@ -84,6 +84,13 @@ export interface RefusedLine {
   reason: string;
 }
 
+// The release build a plan is written for, as its requires app line names it.
+export interface RequiredApp {
+  version?: string;
+  build?: string;
+  raw: string;
+}
+
 export interface PlanDiagnostic {
   line: number;
   reason: string;
@@ -101,6 +108,16 @@ const PERSON_INSTALLED = 'a person step needs --installed-app';
 const INSTALLED_HIDE =
   'Hide the keyboard needs the debugger connection, which installed-app mode on Android never opens';
 const ABSENCE_ANCHOR = 'an absence check needs the intended screen named before it in its block';
+const APP_LINE_FORM =
+  'the requires app line must be plain text with a quoted version, a quoted build or both';
+const APP_LINE_PLACE =
+  'the requires app line is outside the ## QA section, so it would not be checked';
+const APP_LINE_LATE =
+  'the requires app line must come before the first step and any starts on: line';
+const APP_LINE_TWICE = 'the plan already has a requires app line';
+const APP_LINE_INSTALLED_ONLY = 'the requires app line works only with --installed-app';
+const APP_LINE_UNCOMPARED =
+  'this version of the qaren command does not compare the installed app with the requires app line';
 const HORIZONTAL_NEEDS_UNTIL = 'horizontal scroll needs an until target';
 const KEYBOARD_REPAIR = 'keyboard action needs one explicit Enter or Done';
 const LINK_TARGET =
@@ -168,6 +185,14 @@ const PLAN_REPAIRS: Record<string, string> = {
     'run with --installed-app, or let QaReN act itself: write Tap "<control>" and then Wait for "<text>"',
   [ABSENCE_ANCHOR]:
     'add Wait for "<testID or text of the intended screen>", starts on: or a ✓ "<text>" check before the absence check in the same block',
+  [APP_LINE_FORM]:
+    'write requires app version "7.42.0" build "1234" on a line of its own with no number or heading mark; version or build may stand alone',
+  [APP_LINE_PLACE]: 'move the line to the top of the ## QA section, or remove or reword it',
+  [APP_LINE_LATE]: 'move the line to the top of the ## QA section, or of the plan when it has none',
+  [APP_LINE_TWICE]: 'keep one requires app line; it can name both the version and the build',
+  [APP_LINE_INSTALLED_ONLY]:
+    'run qaren check --installed-app to test the release build already installed, or remove the line',
+  [APP_LINE_UNCOMPARED]: 'update qaren, or remove the line',
   [HORIZONTAL_NEEDS_UNTIL]: 'use Scroll right until "target" or Swipe left until "target"',
   [REQUEST_FAULT_FORM]: REQUEST_FAULT_REPAIR,
   [REQUEST_FAULT_COUNT]: 'use a count from 1 to 20, or every request',
@@ -530,6 +555,97 @@ const NUMBERED = /^(\d+)[.)]\s+(.+)$/;
 const HEADING = /^###\s+(.+)$/;
 const STARTS_ON = /^starts?\s+on:\s*(.+)$/i;
 
+// Read loosely, with any list mark, emphasis or code mark before it, so a misspelt line is refused, not skipped.
+const REQUIRES_APP = /^(?:[-+*_>`\s]|\d+[.)])*requires\s+app\b[\s:]*(?:(?:version|build)\b|$)/i;
+const REQUIRED_VALUE = String.raw`(?:"([^"]+)"|“([^”]+)”)`;
+const REQUIRED_APP = new RegExp(
+  String.raw`^requires\s+app(?:\s+version\s+${REQUIRED_VALUE})?(?:\s+build\s+${REQUIRED_VALUE})?$`,
+  'i',
+);
+
+function parseRequiredApp(text: string): RequiredApp | undefined {
+  const match = REQUIRED_APP.exec(text);
+  const version = match?.[1] ?? match?.[2];
+  const build = match?.[3] ?? match?.[4];
+  const named = [version, build].filter((value) => value !== undefined);
+  // An app never reports a version with outer spaces, so such a value could match no build.
+  if (named.length === 0 || named.some((value) => value !== value.trim())) return undefined;
+  return {
+    ...(version !== undefined ? { version } : {}),
+    ...(build !== undefined ? { build } : {}),
+    raw: text,
+  };
+}
+
+// The exact line written as a heading, which the plan would otherwise read as a title and never compare.
+const isHeadedAppLine = (text: string): boolean =>
+  text.startsWith('#') && parseRequiredApp(text.replace(/^#+\s*/, '')) !== undefined;
+
+// Reads every visible line, not only the ## QA section: a line the section skips would let a wrong build pass.
+// Outside the section only the exact line counts; planAppLineFaults adds near misses for a run that compares.
+function scanRequiredApp(visible: string[]): {
+  requiredApp?: RequiredApp;
+  refused: RefusedLine[];
+} {
+  const { start, end } = qaSection(visible);
+  const refused: RefusedLine[] = [];
+  let requiredApp: RequiredApp | undefined;
+  let seen = false;
+  let stepSeen = false;
+  visible.forEach((text, index) => {
+    const inside = index >= start && index < end;
+    if (!text) return;
+    const parsed = parseRequiredApp(text);
+    const isAppLine = isHeadedAppLine(text) || (inside ? REQUIRES_APP.test(text) : parsed);
+    if (!isAppLine) {
+      stepSeen ||= inside && !text.startsWith('#');
+      return;
+    }
+    const reason = !inside
+      ? APP_LINE_PLACE
+      : stepSeen
+        ? APP_LINE_LATE
+        : seen
+          ? APP_LINE_TWICE
+          : parsed === undefined
+            ? APP_LINE_FORM
+            : undefined;
+    seen ||= inside;
+    if (reason) refused.push({ line: index + 1, text, reason });
+    else requiredApp = parsed;
+  });
+  return { ...(requiredApp ? { requiredApp } : {}), refused };
+}
+
+export const planRequiredApp = (markdown: string): RequiredApp | undefined =>
+  scanRequiredApp(visibleLines(markdown.split(/\r?\n/))).requiredApp;
+
+// The requires app faults that depend on the run: a line it would not compare, and in an installed-app run text
+// outside ## QA that only resembles the line, since a misspelt one skipped there would let a wrong build pass.
+export function planAppLineFaults(
+  markdown: string,
+  run: { installedApp: boolean; compares: boolean },
+): RefusedLine[] {
+  const visible = visibleLines(markdown.split(/\r?\n/));
+  if (run.installedApp && run.compares) {
+    const { start, end } = qaSection(visible);
+    return visible.flatMap((text, index) =>
+      (index < start || index >= end) && REQUIRES_APP.test(text)
+        ? [{ line: index + 1, text, reason: APP_LINE_PLACE }]
+        : [],
+    );
+  }
+  const { requiredApp } = scanRequiredApp(visible);
+  if (!requiredApp) return [];
+  return [
+    {
+      line: visible.indexOf(requiredApp.raw) + 1,
+      text: requiredApp.raw,
+      reason: run.installedApp ? APP_LINE_UNCOMPARED : APP_LINE_INSTALLED_ONLY,
+    },
+  ];
+}
+
 function startsOnTarget(value: string): Target {
   const trimmed = value.trim();
   const quoted = /^(?:"([^"]+)"|“([^”]+)”)$/.exec(trimmed);
@@ -576,6 +692,15 @@ function visibleLines(lines: string[]): string[] {
 }
 
 const isSectionHeading = (text: string): boolean => /^##\s+/.test(text) && !text.startsWith('###');
+
+// The lines a run reads: the ## QA section when the plan has one, else the whole file.
+function qaSection(visible: string[]): { start: number; end: number } {
+  const qa = visible.findIndex((text) => /^##\s+QA\s*$/i.test(text));
+  if (qa < 0) return { start: 0, end: visible.length };
+  const start = qa + 1;
+  const next = visible.findIndex((text, i) => i >= start && isSectionHeading(text));
+  return { start, end: next >= 0 ? next : visible.length };
+}
 
 const titleOf = (visible: string[]): string | undefined =>
   visible
@@ -701,18 +826,11 @@ function scanPlan(
   inventory = false,
 ): ParsedPlan {
   const visible = visibleLines(markdown.split(/\r?\n/));
-  let start = 0;
-  let end = visible.length;
-  const qa = visible.findIndex((text) => /^##\s+QA\s*$/i.test(text));
-  if (qa >= 0) {
-    start = qa + 1;
-    const next = visible.findIndex((text, i) => i >= start && isSectionHeading(text));
-    end = next >= 0 ? next : visible.length;
-  }
+  const { start, end } = qaSection(visible);
   const title = titleOf(visible) ?? 'plan';
 
   const blocks: Block[] = [];
-  const refused: RefusedLine[] = [];
+  const refused: RefusedLine[] = [...scanRequiredApp(visible).refused];
   let current: Block | null = null;
   let declaredAt: number | null = null;
   const fullSlugs = new Set<string>();
@@ -751,6 +869,7 @@ function scanPlan(
     const line = i + 1;
     const text = visible[i];
     if (!text) continue;
+    if (isHeadedAppLine(text)) continue;
     const heading = HEADING.exec(text);
     if (heading) {
       closeDeclared();
@@ -761,7 +880,7 @@ function scanPlan(
       declaredAt = line;
       continue;
     }
-    if (text.startsWith('#')) continue;
+    if (text.startsWith('#') || REQUIRES_APP.test(text)) continue;
     const startsOn = STARTS_ON.exec(text);
     if (startsOn) {
       const block = current ?? open(title, line, text);
