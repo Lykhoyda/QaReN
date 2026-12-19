@@ -101,12 +101,13 @@ fn script_plan_requiring(
     required: &[&str],
     non_secret: &[&str],
 ) {
-    script_plan_replies(mock, repo, required, non_secret, None);
+    script_plan_replies(mock, repo, required, non_secret, None, None);
 }
 
-// The plan replies of an installed-app run, the only run that asks for the plan's requires app line.
+// The plan replies of an installed-app run under the default settings: only such a run asks for the plan's requires
+// app line and has a core repeat what it keeps of the screen.
 fn script_installed_plan(mock: &mut MockRunner, repo: &Path, required_app: serde_json::Value) {
-    script_plan_replies(mock, repo, &[], &[], Some(required_app));
+    script_plan_replies(mock, repo, &[], &[], Some(required_app), Some("hide-text"));
 }
 
 fn script_plan_replies(
@@ -115,6 +116,8 @@ fn script_plan_replies(
     required: &[&str],
     non_secret: &[&str],
     required_app: Option<serde_json::Value>,
+    // What the core repeats of the run's screen setting; an older core repeats nothing.
+    screen_content: Option<&str>,
 ) {
     mock.environment
         .insert("TYPESAFE_API_KEY".into(), TEST_KEY.into());
@@ -137,6 +140,9 @@ fn script_plan_replies(
     let inventory = inventory.to_string();
     mock.expect_run("walk.js --preflight-stdin", CmdOutput::success(&inventory));
     let mut output = private_preflight(output);
+    if let Some(policy) = screen_content {
+        output["screenContent"] = policy.into();
+    }
     output["requiredInputs"] = serde_json::json!(required);
     if let Some(required_app) = required_app {
         output["requiredApp"] = required_app;
@@ -1530,7 +1536,7 @@ fn a_misplaced_attach_limit_fails_before_the_node_check_and_the_receipt_states_t
         assert_eq!(receipt.result, ReceiptResult::Failed);
         assert_eq!(receipt.phase, "config");
         assert_eq!(receipt.run_id, "none");
-        let fix = "in the config file, correct what the detail identifies; this qaren reads, at the top level: appId, video, packageManager, registryAuthEnv, metroPort, ios, android, nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, depsCache, build, deadlines; under `ios:`: deviceType, runtime, build, device; under `ios:` then `build:`: workspace, scheme; under `ios:` then `device:`: team; under `android:`: avd, playProtectAutoDecline; under `loginMarker:`: id, text; under `build:`: jobs, priority, arch; under `deadlines:`: install_deps_seconds, build_seconds, device_boot_seconds, manifest_warmup_seconds, attach_seconds; then run the same command again";
+        let fix = "in the config file, correct what the detail identifies; this qaren reads, at the top level: appId, video, packageManager, registryAuthEnv, metroPort, ios, android, installedApp, nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, depsCache, build, deadlines; under `ios:`: deviceType, runtime, build, device; under `ios:` then `build:`: workspace, scheme; under `ios:` then `device:`: team; under `android:`: avd, playProtectAutoDecline; under `installedApp:`: screenContent; under `loginMarker:`: id, text; under `build:`: jobs, priority, arch; under `deadlines:`: install_deps_seconds, build_seconds, device_boot_seconds, manifest_warmup_seconds, attach_seconds; then run the same command again";
         assert_eq!(receipt.next_action, fix);
         let failure = receipt.failure.clone().unwrap();
         assert_eq!(failure.code, FailureCode::ScenarioInvalid);

@@ -45,6 +45,7 @@ import {
   detectIosExternalRunner,
   foreignRunnerNotice,
 } from '../runners/external-runner-detect.js';
+import { foregroundTimeoutMessage } from '../runners/runner-text.js';
 import { ensureSingleRunner } from '../runners/ensure-single-runner.js';
 import { foreignGateEnabled } from '../lifecycle/foreign-flow-gate.js';
 import { suppressIOSAutocorrect } from '../runners/suppress-ios-autocorrect.js';
@@ -559,8 +560,7 @@ export function createDeviceSnapshotHandler(
                 'NATIVE_CAPTURE_UNAVAILABLE',
                 'SYSTEM_DIALOG_INTERRUPTED',
               ].includes(readCode ?? '') ||
-              (readCode === 'RUNNER_ERROR' &&
-                envelope.error === `Package ${appId} did not foreground within 10000ms`);
+              (readCode === 'RUNNER_ERROR' && envelope.error === foregroundTimeoutMessage(appId));
             throw new Error(
               `${envelope.code ?? 'ANDROID_UI_NOT_READY'}: ${envelope.error ?? 'the app did not expose its UI through accessibility after launch'}`,
             );

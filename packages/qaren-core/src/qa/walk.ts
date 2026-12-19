@@ -859,6 +859,9 @@ export async function openSession(
   const { target, platform, appId, continued } = request;
   const installed = request.appSource === 'installed';
   if (request.privateHistory) privacy.inheritHistory();
+  const screenContent = installed ? (request.screenContent ?? 'hide-text') : 'show';
+  if (screenContent !== 'show')
+    privacy.withholdScreens({ cause: 'run-policy', pictures: screenContent === 'hide-all' });
   // The wire admits a phone only for an installed iOS app; nothing below runs simctl for it.
   const physical = installed && platform === 'ios' ? target.iosPhysical : undefined;
   // Run-relative ms on a monotonic clock, anchored once to the CLI's t0.

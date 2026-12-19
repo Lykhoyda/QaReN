@@ -21,6 +21,7 @@ import {
 import { systemModalDiagnostic } from '../domain/system-modal-diagnostic.js';
 import { SETTLE_DEFAULT_BUDGET_MS } from '../lifecycle/settle.js';
 import { currentInputs } from '../qa/inputs.js';
+import { runnerMessage } from './runner-text.js';
 import {
   diagnosticField,
   diagnosticKind,
@@ -390,7 +391,8 @@ function appendRunnerOutput(stream: 'stdout' | 'stderr', chunk: string): void {
       string,
     ][])
       if (line.includes(marker)) runnerMarkers[key] += 1;
-  if (currentInputs()?.hasInputs) {
+  const inputs = currentInputs();
+  if (inputs?.hasInputs || inputs?.withholdsScreenText) {
     runnerOutputTail = '[private output withheld]';
     return;
   }
@@ -3531,21 +3533,22 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
   if (!resp.ok) {
     const message = resp.error?.message ?? 'runner returned !ok with no error';
     const code = resp.error?.code;
+    const shown = runnerMessage(message, code, args);
     if (presenceRequested && resp.error?.reason !== 'app-not-running') {
       if (
         !advisorySnapshot &&
         (code === 'RUNNER_TIMEOUT' || message.includes('main thread execution timed out'))
       ) {
-        await containRunnerTimeout(args.command, message, commandAuthorityBefore);
-        return presenceCaptureUnavailable(message, 'RN_FAST_RUNNER_DOWN', true, true);
+        await containRunnerTimeout(args.command, shown, commandAuthorityBefore);
+        return presenceCaptureUnavailable(shown, 'RN_FAST_RUNNER_DOWN', true, true);
       }
-      return presenceCaptureUnavailable(message, 'RN_FAST_RUNNER_DOWN', true);
+      return presenceCaptureUnavailable(shown, 'RN_FAST_RUNNER_DOWN', true);
     }
     if (code === 'RUNNER_TIMEOUT') {
-      if (advisorySnapshot) return failResult(message, 'RUNNER_TIMEOUT');
+      if (advisorySnapshot) return failResult(shown, 'RUNNER_TIMEOUT');
       const result = await (args.command === 'type'
         ? containTypeTimeout(args, commandAuthorityBefore)
-        : containRunnerTimeout(args.command, message, commandAuthorityBefore));
+        : containRunnerTimeout(args.command, shown, commandAuthorityBefore));
       diagnoseRefusal(
         'native-response',
         () => args.qaContext?.refuse('ACTION_OUTCOME_UNCERTAIN', 'dispatch-unconfirmed'),
@@ -3575,14 +3578,12 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
     };
     if (code) {
       return failResult(
-        message,
+        shown,
         code as Parameters<typeof failResult>[1],
         Object.keys(failExtras).length > 0 ? failExtras : undefined,
       );
     }
-    return Object.keys(failExtras).length > 0
-      ? failResult(message, failExtras)
-      : failResult(message);
+    return Object.keys(failExtras).length > 0 ? failResult(shown, failExtras) : failResult(shown);
   }
 
   // Snapshot post-processing: feed the ref map so future press/fill calls

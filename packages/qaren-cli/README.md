@@ -742,6 +742,7 @@ refuses a file that carries one with the general refusal of that release:
 | `deadlines.manifest_warmup_seconds` | 2.0.6 |
 | `depsCache` | 2.1.2 |
 | `build` (`jobs`, `priority`, `arch`) | 2.2.1 |
+| `installedApp.screenContent` | 2.7.0 |
 
 For optional preparation budgets, see the
 [deadline defaults and validation](src/scenario.rs).
@@ -1389,6 +1390,7 @@ simulator or emulator target and `--boot-device`, `--restart-device` or
 | The Android app is installed as split APKs | `INSTALLED_APP_UNSUPPORTED` | Install the universal APK. |
 | `--fresh-install` | `INSTALLED_APP_UNSUPPORTED` | Omit `--fresh-install` to keep the installed app, or omit `--installed-app`. |
 | `--record` | `INSTALLED_APP_UNSUPPORTED` | Omit `--record`. |
+| The core in use is older than the command and cannot hide the screen text | `CORE_REFUSED` before any device work | Reinstall this QaReN release so the command and its core match. |
 | A missing `devClientScheme`, `package.json` or `pnpm-lock.yaml` | Standard configuration or checkout refusal | Supply the required configuration and checkout files. |
 | A plan line starts with `Ask the person` in another form, or states a limit below 5 s or above 120 s | `PLAN_UNPARSEABLE`, with an entry for that line before device access | Follow `next_action`; see [Ask a person to act](#ask-a-person-to-act). |
 | A plan line needs model interpretation or does not match the grammar | `PLAN_UNPARSEABLE`, with an entry per invalid line before device access | Quote each target and `✓` literal, use supported plan syntax, or omit `--installed-app`. |
@@ -1442,9 +1444,9 @@ Installed-app mode always uses strict media rules and records
 an override notice on stderr. There is no recording and no model call. A plan
 with protected inputs takes no screenshots, and typed values are redacted from
 run text. Without protected inputs, screenshots stop when a secure field or
-input value is observed. App-displayed text, such as a name or balance, can
-still appear in local report text and earlier screenshots. Protected values
-travel locally over the private input channel and in the runner's typing and
+input value is observed. Text the app displays, such as a name or balance, is
+[kept out of the run's output](#screen-text-of-an-installed-app) by default, but
+screenshots still show it. Protected values travel locally over the private input channel and in the runner's typing and
 verification commands. The simulator's or emulator's system log can contain typed
 and displayed field text. For runs with inputs, see `platform_log` for clearing guidance.
 When QaReN taps a system dialog button, its label is written to the run log.
@@ -1491,6 +1493,51 @@ deadline, apart from time QaReN spends restarting its own runner, and a
   work, because QaReN can act itself there. For the same reason a saved block that holds a
   person step is not used as a login block.
 - A person step does not prove an unverified [Sign or Draw](#draw-and-sign) before it.
+
+#### Screen text of an installed app
+
+A run with `--installed-app` keeps the app's screen text, labels and testIDs out
+of everything it prints or writes: stderr, the receipt, `report.md`,
+`ledger.json` and the diagnostics. This is the default on a physical iPhone, an
+iOS simulator and an Android emulator, because QaReN cannot tell a production
+build from a staging one. A failed step still names its plan line, its failure
+code, the words your plan quotes and fixed system words such as `Allow`; where the screen's text would stand it says
+`[screen text withheld: this run does not keep text from the app's screen]`.
+
+Choose another rule in `.qaren/config.yaml`:
+
+```yaml
+installedApp:
+  screenContent: hide-all
+```
+
+| Value | Text, labels and testIDs | Screenshots |
+| --- | --- | --- |
+| `hide-text` (default) | Withheld | Taken on a simulator or emulator, and they show the app |
+| `hide-all` | Withheld | None |
+| `show` | Reported as in a development run | Taken on a simulator or emulator |
+
+There is no command-line flag for it, so the choice stays in a reviewed file.
+Another value refuses as `SCENARIO_INVALID`. The receipt records the rule as
+`screen_content_policy`, and the config file or `installed-app default` as
+`screen_content_policy_source`. Other runs ignore the key.
+
+What the rule changes besides the text:
+
+- With `hide-text`, screenshots still show whatever the app shows. Use
+  `hide-all` when those must not be kept either. A physical iPhone run takes
+  none under any value.
+- With `hide-all`, a Tap has no before-and-after picture comparison, and a
+  drawing passes only as `UNVERIFIED_DRAW`, which the next step must prove.
+- A message from QaReN's device runner that could quote the screen is replaced
+  by a fixed sentence. Failure codes and QaReN's own explanations stay.
+- An installed-app run saves no plan blocks under any value, because it reads no
+  React tree, so it finds each line afresh. Blocks that other runs saved still
+  replay, and they keep their testIDs in `.qaren/actions`; review or delete them
+  if those testIDs hold customer data.
+
+QaReN's command and its core must come from the same release. When the core does
+not confirm the rule, the run refuses with `CORE_REFUSED` before any device work.
 
 #### On a physical iPhone
 
@@ -3454,7 +3501,9 @@ action followed by a fixed sentence naming the mode's native-screen-only limits;
 a repeat notice below wraps that `next_action` rather than replacing it. Labels follow the
 [input value masking contract](#input-value-masking), including its fixed-control-word
 exception when screen text is withheld; testIDs remain unless they hold a
-protected value, in which case they are masked whole. `suggestion` is one plan edit
+protected value, in which case they are masked whole. An installed-app run masks
+every testID unless its config says `show`; see
+[Screen text of an installed app](#screen-text-of-an-installed-app). `suggestion` is one plan edit
 for the miss reason; target-miss suggestions carry no app text and point to
 `failure.screen`. The suggestion supplies
 the walk's `next_action`, subject to the [cleanup precedence](#ios-admission-and-cleanup).
@@ -4178,6 +4227,7 @@ the first screenshot cause and line. Line 0 means privacy latched before the wal
 | `concealed-fill` | A filled field could not be read back. | For a clean media window, the field must be seen and then leave the screen before login completes; strict screenshots require a new run. |
 | `code-row` | One-character boxes showed a typed value. | Expected for code-entry screens. |
 | `continued-private` | The check this run continues saw private text this run cannot mask. | Expected for `--continue-from` after a run that typed or saw private text; see [Continue a check on the kept app](#continue-a-check-on-the-kept-app). |
+| `run-policy` | The config says `installedApp.screenContent: hide-all`. | Expected for that setting; see [Screen text of an installed app](#screen-text-of-an-installed-app). |
 
 In strict mode, the first screenshot cause remains sticky for the run,
 even after the field leaves the screen. Start a new run on a screen without private
@@ -4530,10 +4580,14 @@ Existing secure-screen replacements take precedence. These failure-text
 replacements reach all outputs described in
 [App-derived failure text](#app-derived-failure-text). The step, its plan target,
 failure reason and geometry remain, subject to known-value masking. Runs without
-SECRET runtime inputs keep their screen-text context under the other masking rules below
-and the secure-field rule above.
+SECRET runtime inputs keep their screen-text context under the other masking rules below,
+the secure-field rule above and the installed-app rule that follows.
 
-When either rule withholds screen text, target-miss diagnostic candidate labels
+**Installed-app runs.** Unless the config says `show`, a run with `--installed-app`
+withholds screen text and app-derived identities from its first screen on; see
+[Screen text of an installed app](#screen-text-of-an-installed-app).
+
+When any of these rules withholds screen text, target-miss diagnostic candidate labels
 become `•••`. For an Android literal check, or an Android quoted Wait with a stable
 miss that does not quote a testID, the event also sets `labelsWithheld: true` and
 masks candidate identifiers as `•••`; the check's `failure.seen` or the Wait's

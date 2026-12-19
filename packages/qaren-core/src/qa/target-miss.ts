@@ -136,7 +136,7 @@ export function targetMissDiagnostic(
     }
     candidates.push({
       ...(identifier
-        ? { identifier: maskNotice || privacy.inheritedHistory ? MASK : display(identifier) }
+        ? { identifier: maskNotice || privacy.screensWithheld ? MASK : display(identifier) }
         : {}),
       ...(label ? { label: withheld ? MASK : shown(privacy.redactElementLabel(element)) } : {}),
       match: direct ? 'exact' : contained ? 'inside-label' : 'near',

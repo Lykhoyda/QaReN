@@ -155,6 +155,10 @@ export class RunInputs {
   get hasStrictInputs(): boolean {
     return this.#strict.size > 0;
   }
+  // The run's setting keeps the app's screen text inside this process, errors included.
+  get withholdsScreenText(): boolean {
+    return this.#privacy.policyWithheld;
+  }
   get terminal(): InputPrivacyRefusal | undefined {
     return this.#terminal;
   }

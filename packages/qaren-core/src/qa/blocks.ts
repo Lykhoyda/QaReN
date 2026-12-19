@@ -222,6 +222,8 @@ export function serializeBlock(
   rows: readonly Pick<LedgerRow, 'block' | 'line' | 'outcome' | 'selector' | 'reactCoverage'>[],
   meta: { appId: string; platform: BlockPlatform },
   privateSet: PrivateSet = { values: [] },
+  // The run's setting withholds testIDs and labels, so a step without a selector may have had one.
+  screenWithheld = false,
 ): { yaml: string } | { unsavable: string } {
   const gap = rows.find((row) => row.reactCoverage !== undefined);
   if (gap) return { unsavable: `line ${gap.line}: React coverage ${gap.reactCoverage}` };
@@ -258,8 +260,8 @@ export function serializeBlock(
           unsavable:
             // A quoted Wait: true for a visible and a hidden-in-place pass alike, and value-free (it decides on no
             // row text). A phrase Wait keeps today's text: its visible target has no testID or label.
-            item.kind === 'wait' && item.target.quoted !== undefined
-              ? `line ${item.line}: this Wait stored no selector: its target has no testID or label, or privacy withholds it as a protected value`
+            screenWithheld || (item.kind === 'wait' && item.target.quoted !== undefined)
+              ? `line ${item.line}: this ${item.kind === 'wait' ? 'Wait' : 'step'} stored no selector: its target has no testID or label, or privacy withholds it as a protected value`
               : item.kind === 'wait' || item.kind === 'scroll'
                 ? `line ${item.line}: the visible target has no testID or label to store`
                 : `line ${item.line}: element has no testID or label`,

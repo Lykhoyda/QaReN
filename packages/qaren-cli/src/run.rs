@@ -7,7 +7,7 @@ use crate::commands::cleanup::{
     unclean_legs, Outcome,
 };
 use crate::commands::prepare::{self, finish_receipt, Ctx, FailureCodeStr};
-use crate::config::CheckConfig;
+use crate::config::{CheckConfig, ScreenContent};
 use crate::core::{self, Budgets, CoreRequest, CoreTarget, Verdict};
 use crate::events::{self, StageState};
 use crate::exec::{CmdSpec, Runner};
@@ -458,6 +458,12 @@ fn run_inner(
             ),
         };
     let mut login_block_dropped = false;
+    let screen_content = req
+        .installed_app
+        .then(|| match config.installed_app.screen_content {
+            Some(declared) => (declared, video_policy_source.clone()),
+            None => (ScreenContent::HideText, "installed-app default".to_string()),
+        });
     if req.installed_app {
         if config.video == record::VideoPolicy::NonStrict {
             eprintln!("▸ installed-app mode: strict video rules apply; `video: non-strict` in the config is not used");
@@ -640,6 +646,7 @@ fn run_inner(
         preflight_jev,
         req.installed_app,
         physical_udid.is_some(),
+        screen_content.as_ref().map(|(policy, _)| *policy),
     )?;
     // The parser read the file by path; the walk must use the bytes that passed.
     if read_plan(&req.plan_file)? != plan {
@@ -1048,6 +1055,12 @@ fn run_inner(
             ("video_policy_source".into(), video_policy_source.clone()),
         ]
         .into_iter()
+        .chain(screen_content.iter().flat_map(|(policy, source)| {
+            [
+                ("screen_content_policy".into(), policy.as_str().into()),
+                ("screen_content_policy_source".into(), source.clone()),
+            ]
+        }))
         .chain(login_block_dropped.then(|| {
             (
                 "login_block".to_string(),
@@ -1617,6 +1630,7 @@ fn run_inner(
             video_policy: config.video.rules(),
             login_marker: config.login_marker.clone(),
             app_source: req.installed_app.then_some("installed"),
+            screen_content: screen_content.as_ref().map(|(policy, _)| *policy),
             play_protect_auto_decline,
             continued: ctx
                 .record
@@ -5466,6 +5480,7 @@ fn preflight_inputs(
     accounting: &mut Option<core::JevRollup>,
     quoted_only: bool,
     physical_iphone: bool,
+    screen_content: Option<ScreenContent>,
 ) -> Result<(Value, Option<RequiredApp>), Failure> {
     let unavailable = || {
         Failure::new(
@@ -5487,6 +5502,11 @@ fn preflight_inputs(
     if physical_iphone {
         request["physicalIphone"] = Value::Bool(true);
     }
+    // A core that does not know the setting ignores it and would report the screen it was told to hide.
+    let hidden = screen_content.filter(|policy| *policy != ScreenContent::Show);
+    if let Some(policy) = hidden {
+        request["screenContent"] = policy.as_str().into();
+    }
     let mut bytes = Vec::new();
     inputs
         .write_private(&mut bytes, &request, None)
@@ -5506,6 +5526,16 @@ fn preflight_inputs(
         && !output.timed_out()
         && value.get("ok").and_then(Value::as_bool) == Some(true)
     {
+        if hidden.is_some_and(|policy| {
+            value.get("screenContent").and_then(Value::as_str) != Some(policy.as_str())
+        }) {
+            return Err(Failure::new(
+                "preflight",
+                FailureCode::CoreRefused,
+                "the QaReN core this command runs is older than the command and cannot hide the app's screen text; nothing was sent to the device",
+                "reinstall this QaReN release so the command and its core match, then re-run",
+            ));
+        }
         if value.get("inputProtocol").and_then(Value::as_u64) != Some(1)
             || inventory_names(&value)? != inputs.names()
             || non_secret_names(&value, inputs.names())?
@@ -5523,6 +5553,7 @@ fn preflight_inputs(
                     ]
                     .contains(&key.as_str())
                         && !(quoted_only && key == "requiredApp")
+                        && !(hidden.is_some() && key == "screenContent")
                 })
             })
         {

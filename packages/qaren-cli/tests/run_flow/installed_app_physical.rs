@@ -1313,3 +1313,39 @@ fn a_phone_plan_that_acts_is_refused_by_the_plan_preflight_before_any_phone_read
     assert_eq!(failure.code, FailureCode::JevUnreachable);
     assert!(!receipt.to_json().contains("Email"));
 }
+
+// Source: the report that a failed check of an installed production app put on-screen text in the terminal, the
+// receipt and the run folder. An older core ignores the setting, so it must not reach the phone.
+#[test]
+fn a_core_that_does_not_repeat_the_screen_setting_is_refused_before_any_phone_read() {
+    for repeated in [None, Some("show"), Some("hide-all")] {
+        let (repo, app) = app_repo();
+        let mut mock = MockRunner::new();
+        mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
+        script_plan_replies(
+            &mut mock,
+            &repo,
+            &[],
+            &[],
+            Some(serde_json::Value::Null),
+            repeated,
+        );
+
+        let receipt = run(&mut mock, &physical_request(&repo, &app, HARDWARE));
+
+        assert_eq!(receipt.result, ReceiptResult::Refused, "{repeated:?}");
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(failure.phase, "preflight");
+        assert_eq!(failure.code, FailureCode::CoreRefused);
+        assert_eq!(
+            failure.detail.as_str(),
+            "the QaReN core this command runs is older than the command and cannot hide the app's screen text; nothing was sent to the device"
+        );
+        assert_eq!(
+            failure.next_action.as_str(),
+            "reinstall this QaReN release so the command and its core match, then re-run"
+        );
+        assert_eq!(mock.remaining(), 0);
+        assert_eq!(mock.calls.len(), 3, "{repeated:?}: {:?}", labels(&mock));
+    }
+}

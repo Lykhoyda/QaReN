@@ -304,7 +304,6 @@ import {
   type MediaLatch,
   concealsScreen,
   INPUT_SCREEN_TEXT_WITHHELD,
-  CONTINUED_SCREEN_TEXT_WITHHELD,
   isPrivateInput,
   privateInputCause,
   MASK,
@@ -3198,7 +3197,7 @@ async function walkBlockScoped(
   };
   const redact = (text: string): string => privacy.redact(text);
   // A stored selector is written to the action file, so it must not carry a protected value.
-  const literals = privacy.inheritedHistory
+  const literals = privacy.screensWithheld
     ? new Set([...planLiterals([block]), ...storedIdentities(block)])
     : undefined;
   const stored = (selector: Selector | undefined): { selector?: Selector } => {
@@ -3258,7 +3257,7 @@ async function walkBlockScoped(
         label !== undefined &&
         facts.missing.includes('acknowledgement') &&
         !currentInputs()?.hasInputs &&
-        !privacy.inheritedHistory
+        !privacy.screensWithheld
           ? `Tap the alert's button by its label: Tap "${redact(label)}".`
           : 'Tap the alert button you intend by its quoted label.';
     }
@@ -3556,7 +3555,7 @@ async function walkBlockScoped(
         ];
         const label = privacy.redactElementLabel(decline);
         lastScreen.suggestion =
-          label === decline.label && !privacy.inheritedHistory
+          label === decline.label && !privacy.screensWithheld
             ? redact(`Add a step after line ${sequence.plannedPress.line}: Tap "${label}".`)
             : `Add a step after line ${sequence.plannedPress.line} that taps the decline control.`;
       }
@@ -4988,7 +4987,7 @@ async function walkBlockScoped(
         const after = sequence.plannedPress?.line;
         const where = after !== undefined ? `after line ${after}` : `before line ${item.line}`;
         // A continued check cannot mask a label the earlier check learned, so it names the control by role.
-        outcome.failure.suggestion = privacy.inheritedHistory
+        outcome.failure.suggestion = privacy.screensWithheld
           ? `Add a step ${where} that taps the decline control.`
           : redact(`Add a step ${where}: Tap "${decline}".`);
       }
@@ -10437,7 +10436,7 @@ export async function runPlan(
     const literals = planLiterals(deps.login?.block ? [...blocks, deps.login.block] : blocks);
     const unprotected = (value: string): boolean =>
       !matchPrivate(value, privacy.privateSet('persisted'), 'persisted').hit &&
-      (!privacy.inheritedHistory || literals.has(value));
+      (!privacy.screensWithheld || literals.has(value));
     const render = (reason: Reason): string => {
       // Late observations cannot rewrite closed Press explanations. Apply the declared input mask
       // when the run has a runtime input namespace, as the wire and receipt do.
@@ -10446,11 +10445,8 @@ export async function runPlan(
       return renderReason(
         reason,
         (text) => privacy.redact(text),
-        privacy.inheritedHistory
-          ? CONTINUED_SCREEN_TEXT_WITHHELD
-          : currentInputs()?.hasStrictInputs
-            ? INPUT_SCREEN_TEXT_WITHHELD
-            : undefined,
+        privacy.runTextWithheld() ??
+          (currentInputs()?.hasStrictInputs ? INPUT_SCREEN_TEXT_WITHHELD : undefined),
       );
     };
     const finish = (outcome?: WalkOutcome): WalkResult => {
@@ -10586,7 +10582,13 @@ export async function runPlan(
       if (result.saved === false) return result;
       if (steps.some((row) => row.reactCoverage === 'lost'))
         return { ...result, saved: false, unsavable: 'React coverage was lost during the walk' };
-      const serialized = serializeBlock(block, rows, store, privacy.privateSet('persisted'));
+      const serialized = serializeBlock(
+        block,
+        rows,
+        store,
+        privacy.privateSet('persisted'),
+        privacy.policyWithheld,
+      );
       if ('unsavable' in serialized)
         return { ...result, saved: false, unsavable: serialized.unsavable };
       try {

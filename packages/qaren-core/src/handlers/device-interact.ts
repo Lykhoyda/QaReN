@@ -10,6 +10,7 @@ import {
   type ScrollBand as Band,
 } from '../domain/scroll-gesture.js';
 import { randomUUID } from 'node:crypto';
+import { currentInputs } from '../qa/inputs.js';
 import { measureDispatchPhase, measureTiming, type TimingContext } from '../qa/timing.js';
 import type { EntryMismatch } from '../qa/ledger.js';
 import { QaDispatchContext, QaDispatchError, type BindingLost } from '../domain/qa-dispatch.js';
@@ -859,7 +860,9 @@ export function bindExactFillTarget(
         return {
           ok: false,
           ambiguous: true,
-          detail: `wrapper "${id}" maps to ${named.length} elements with testID "${base}" — ambiguous`,
+          detail: currentInputs()?.withholdsScreenText
+            ? `a wrapper maps to ${named.length} elements with the same testID — ambiguous`
+            : `wrapper "${id}" maps to ${named.length} elements with testID "${base}" — ambiguous`,
         };
       const inputs = named.filter((n) => isRecognizedInputType(n.type));
       if (inputs.length === 1) {
@@ -878,7 +881,9 @@ export function bindExactFillTarget(
       return {
         ok: false,
         unobservable: true,
-        detail: `wrapper "${id}" has no recognized input with testID "${base}" in the current snapshot`,
+        detail: currentInputs()?.withholdsScreenText
+          ? 'a wrapper has no recognized input with its testID in the current snapshot'
+          : `wrapper "${id}" has no recognized input with testID "${base}" in the current snapshot`,
       };
     }
   }
@@ -1526,7 +1531,7 @@ async function exactFill(
     else if (!bind.unobservable) args.qaContext?.invalidate();
     const focusedHint =
       getActiveSession()?.platform !== 'android' &&
-      (bind.detail.startsWith('wrapper "') ||
+      (/^(?:a )?wrapper /.test(bind.detail) ||
         bind.detail.includes('is not a recognized text input'))
         ? ' If you already tapped this field and the software keyboard is up, retry with focused: true.'
         : '';
