@@ -14116,6 +14116,7 @@ fn a_playable_encode_reclaims_the_runs_raw_capture_and_reports_the_bytes() {
         (true, None, None, 2_850, 559, "malformed"),
         (true, None, None, 2_850, 559, "missing"),
         (true, None, None, 2_850, 559, "late-failed"),
+        // PR #1613 review: after a silent first recorder start, the copy still starts at admission.
         (true, None, None, 2_850, 559, "retried-recorder"),
     ] {
         let stall = !matches!(diagnostic, "off" | "trim-failed" | "retried-recorder");
