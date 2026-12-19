@@ -343,7 +343,7 @@ fn non_development_notice(runner: &mut dyn Runner, udid: &str, app_id: &str) -> 
     prepare::embedded_js_bundle(&bundle).map(|_| format!("a non-development build of {app_id} was installed when this run started. A default run replaces the installed app with QaReN's development build; --fresh-install removes it first. To test an installed build as it is: qaren check --installed-app"))
 }
 
-// Raised before the build lock, prebuild, install and the continuation decision, so nothing on the device has changed.
+// Raised before the build lock, prebuild, install and the continuation decision, so the app on the device is unchanged.
 fn native_build_required(plan: &BuildPlan) -> Failure {
     let mut failure = Failure::new(
         "build_decision",

@@ -1098,7 +1098,7 @@ fn a_check_dry_run_needs_installed_app_and_rejects_flags_it_cannot_honor() {
     }
 }
 
-// B-G4 (QARE-945 part B): each pairing that cannot honour --no-build is a usage error before any run starts.
+// Each pairing that cannot honour --no-build is a usage error before any run starts.
 #[test]
 fn no_build_pairings_are_usage_errors_before_any_run() {
     for (args, says) in [

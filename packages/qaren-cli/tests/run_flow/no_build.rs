@@ -1,4 +1,4 @@
-// `qaren check --no-build`: the run refuses instead of building (QARE-945 part B, rows B-R1, B-R2, B-G1, B-G2, B-G3).
+// `qaren check --no-build`: the run refuses instead of building.
 use super::*;
 use qaren::buildplan::{self, BuildDecision};
 
@@ -21,7 +21,7 @@ fn refusal(receipt: &Receipt) -> &qaren::failure::Failure {
     failure
 }
 
-// B-R1 and B-G3: with no stored build, an Android check refuses before any build, install or app stop, and releases the lease.
+// With no stored build, an Android check refuses before any build, install or app stop, and releases the lease.
 #[test]
 fn an_android_check_with_no_stored_build_refuses_before_building() {
     let (repo, app) = app_repo();
@@ -57,7 +57,7 @@ fn an_android_check_with_no_stored_build_refuses_before_building() {
     assert!(!req.lock_root.join("native-build-android").exists());
 }
 
-// B-R2: the same on iOS, with no `expo run:ios`, and the next step still names running without the flag.
+// The same on iOS, with no `expo run:ios`, and the next step still names running without the flag.
 #[test]
 fn an_ios_check_with_no_stored_build_refuses_and_says_to_run_once_without_the_flag() {
     let (repo, app) = app_repo();
@@ -89,7 +89,7 @@ fn an_ios_check_with_no_stored_build_refuses_and_says_to_run_once_without_the_fl
     assert!(!req.lock_root.join("native-build-ios").exists());
 }
 
-// B-G1: a matching stored build runs as it would without the flag.
+// A matching stored build runs as it would without the flag.
 #[test]
 fn an_android_check_with_a_matching_stored_build_passes_with_the_flag() {
     let (repo, app) = app_repo();
@@ -120,9 +120,7 @@ fn an_android_check_with_a_matching_stored_build_passes_with_the_flag() {
     assert_eq!(mock.remaining(), 0);
 }
 
-// B-G2: a stored build this run may not use is refused with the decision's own reason and evidence.
-// `build.strategy: clean` is a `prepare` scenario setting that `check` cannot set, so the plan's row
-// uses a build stored for another worktree, the case of a copied checkout.
+// A stored build this run may not use, here one from a copied checkout, is refused with the decision's own reason and evidence.
 #[test]
 fn a_build_stored_for_another_worktree_is_refused_with_its_reason_and_evidence() {
     let (repo, app) = app_repo();
