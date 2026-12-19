@@ -929,12 +929,15 @@ impl CapFailure {
 
 // Read from the tail of the failed attempt's Gradle log; any other failure is the app's and is not retried.
 pub fn cap_failure(log_tail: &str) -> Option<CapFailure> {
-    let names_script = log_tail.lines().any(|line| {
-        line.trim()
-            .strip_prefix("Initialization script '")
-            .and_then(|rest| rest.split_once('\''))
-            // Gradle may print a canonical path, so only the file name is compared.
-            .is_some_and(|(path, _)| path.ends_with(NATIVE_CAP_FILE))
+    // Only the location under Gradle's failure heading: a deprecation warning names the script in the same form.
+    let lines: Vec<&str> = log_tail.lines().map(str::trim).collect();
+    let names_script = lines.windows(2).any(|pair| {
+        pair[0] == "* Where:"
+            && pair[1]
+                .strip_prefix("Initialization script '")
+                .and_then(|rest| rest.split_once('\''))
+                // Gradle may print a canonical path, so only the file name is compared.
+                .is_some_and(|(path, _)| path.ends_with(NATIVE_CAP_FILE))
     });
     if names_script {
         return Some(CapFailure::Script);
