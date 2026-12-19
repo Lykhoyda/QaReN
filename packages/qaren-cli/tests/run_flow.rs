@@ -13,6 +13,8 @@ mod host_numbers;
 mod installed_app;
 #[path = "run_flow/installed_app_physical.rs"]
 mod installed_app_physical;
+#[path = "run_flow/no_build.rs"]
+mod no_build;
 #[path = "run_flow/non_development_notice.rs"]
 mod non_development_notice;
 #[path = "run_flow/own_runner_host.rs"]
@@ -269,6 +271,7 @@ fn request(repo: &Path, app: &Path, step_seconds: u64) -> RunRequest {
         continuation: None,
         team: None,
         dry_run: false,
+        no_build: false,
     }
 }
 
