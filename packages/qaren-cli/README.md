@@ -1286,6 +1286,38 @@ stroke is the area still settling, never proof: QaReN takes the area's state
 and picture again, up to twice, and an area that keeps changing refuses
 `DRAW_PROOF_UNAVAILABLE` before any stroke.
 
+### Refuse instead of building
+
+```sh
+qaren check --no-build --plan-file plan.md --json
+qaren check --platform android --no-build --plan-file plan.md --json
+```
+
+`--no-build` makes `check` refuse rather than start a native build. The run
+selects and leases the device, installs dependencies and makes the usual
+[build decision](#native-fingerprint-build-selection). The dependency install
+still runs, because the native fingerprint reads `node_modules`. When the
+decision is `reuse`, the run goes on exactly as without the flag. When it is
+`incremental` or `clean`, the run stops with `NATIVE_BUILD_REQUIRED` (result
+`refused`, exit 4) before the build lock, `expo prebuild`, the native build, the
+install and the [continuation](#continue-a-check-on-the-kept-app) decision; the
+app on the device is left as it was and the device lease is released.
+
+`failure.detail` names the decision and its reason, and `failure.evidence`
+carries the decision's evidence, such as the recorded and current worktree.
+`next_action` says to run the same check once without `--no-build`: that run
+builds and stores the app, and later runs with `--no-build` reuse it. On iOS the
+next action starts with the run's `qaren cleanup` command.
+
+The flag never runs a plan against a build QaReN cannot prove matches the source;
+it only refuses. These are usage errors (exit 2) before any device command:
+
+| With | Why |
+|---|---|
+| `qaren pr` | Its Android build lives in a worktree removed after the run, so no stored build is ever reused |
+| `--installed-app` | Installed-app mode never builds |
+| `--fresh-install` | It removes the app before the build decision, so a refusal would leave the device without the app |
+
 ### Test an installed release build
 
 ```sh

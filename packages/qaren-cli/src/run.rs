@@ -1,5 +1,5 @@
 use crate::adapters::{android, ios};
-use crate::buildplan::BuildDecision;
+use crate::buildplan::{BuildDecision, BuildPlan};
 use crate::cancel::ensure_running;
 use crate::candidate::{self, sha256_hex};
 use crate::commands::cleanup::{
@@ -83,6 +83,8 @@ pub struct RunRequest {
     pub team: Option<String>,
     // qaren check --installed-app --dry-run: stop before the first device read.
     pub dry_run: bool,
+    // qaren check --no-build: refuse NATIVE_BUILD_REQUIRED when the build decision is not Reuse.
+    pub no_build: bool,
 }
 
 const HOLD_REASON: &str = "retained for inspection";
@@ -339,6 +341,25 @@ fn pr_failure(detail: String) -> Failure {
 fn non_development_notice(runner: &mut dyn Runner, udid: &str, app_id: &str) -> Option<String> {
     let bundle = prepare::installed_bundle_path(runner, udid, app_id)?;
     prepare::embedded_js_bundle(&bundle).map(|_| format!("a non-development build of {app_id} was installed when this run started. A default run replaces the installed app with QaReN's development build; --fresh-install removes it first. To test an installed build as it is: qaren check --installed-app"))
+}
+
+// Raised before the build lock, prebuild, install and the continuation decision, so nothing on the device has changed.
+fn native_build_required(plan: &BuildPlan) -> Failure {
+    let mut failure = Failure::new(
+        "build_decision",
+        FailureCode::NativeBuildRequired,
+        format!(
+            "--no-build: this run needs {} native build: {}",
+            match plan.decision {
+                BuildDecision::Clean => "a clean",
+                _ => "an incremental",
+            },
+            plan.reason
+        ),
+        "run the same check once without --no-build; QaReN then builds and stores the app, and later runs with --no-build reuse it",
+    );
+    failure.evidence = plan.evidence.clone();
+    failure
 }
 
 fn installed_app_unsupported(detail: &str, next: &str) -> Failure {
@@ -1363,6 +1384,9 @@ fn run_inner(
                 Err(f) => return finish_failed(ctx, f),
             };
             ctx.record.build = Some(plan_decision.clone());
+            if req.no_build && plan_decision.decision != BuildDecision::Reuse {
+                return finish_failed(ctx, native_build_required(&plan_decision));
+            }
             if plan_decision.decision != BuildDecision::Reuse {
                 // A native build installs a new bundle, which ends the kept process: decide before building.
                 if let Err(f) = prepare::decide_continuation(&mut ctx, &plan_decision, None) {

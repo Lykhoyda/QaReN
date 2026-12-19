@@ -58,6 +58,7 @@ startup, lock checks, builds and cleanup, follow the authoritative
 | `--device <id>`                 | A simulator UUID on iOS, an emulator or USB phone serial on Android.                            |
 | `--config <path>`               | Another configuration file. Defaults to `.qaren/config.yaml`.                      |
 | `--fresh-install`               | See the [fresh-install contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#fresh-install). |
+| `--no-build`                    | Refuses with `NATIVE_BUILD_REQUIRED` instead of starting a native build; a matching stored build runs as usual and the dependency install still runs. See [Refuse instead of building](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#refuse-instead-of-building). |
 | `--hold`, `--no-hold`            | Check-only inspection controls; see the [iOS admission and cleanup contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#ios-admission-and-cleanup). |
 | `--boot-device`, `--restart-device`, `--shutdown-device-on-exit` | See the [iOS simulator lifecycle contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#ios-simulator-lifecycle). |
 | `--record`                      | Records the walk locally; nothing is uploaded. See [Record a check](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#record-a-check). |

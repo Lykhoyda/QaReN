@@ -175,6 +175,7 @@ impl<'a> Ctx<'a> {
                     | FailureCode::InstalledAppNotStandalone
                     | FailureCode::InstalledAppVersionMismatch
                     | FailureCode::ContinuationUnproven
+                    | FailureCode::NativeBuildRequired
             ) || failure.subreason.as_deref() == Some(android::DEVICE_GONE)
             {
                 format!("{cleanup}; then {}", failure.next_action)

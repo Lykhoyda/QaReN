@@ -1097,3 +1097,38 @@ fn a_check_dry_run_needs_installed_app_and_rejects_flags_it_cannot_honor() {
         assert!(stderr.starts_with(says), "{args:?}: {stderr}");
     }
 }
+
+// B-G4 (QARE-945 part B): each pairing that cannot honour --no-build is a usage error before any run starts.
+#[test]
+fn no_build_pairings_are_usage_errors_before_any_run() {
+    for (args, says) in [
+        (
+            &["pr", "12", "--plan-file", "p.md", "--no-build"][..],
+            "--no-build is not available for qaren pr",
+        ),
+        (
+            &["check", "--plan-file", "p.md", "--installed-app", "--no-build"][..],
+            "--no-build cannot be combined with --installed-app",
+        ),
+        (
+            &["check", "--plan-file", "p.md", "--fresh-install", "--no-build"][..],
+            "--no-build cannot be combined with --fresh-install",
+        ),
+        (
+            &["prepare", "scenario.yaml", "--no-build"][..],
+            "--no-build is only valid for check",
+        ),
+    ] {
+        let home = common::temp_repo();
+        let output = Command::new(env!("CARGO_BIN_EXE_qaren"))
+            .env("QAREN_HOME", home.join("home"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(says), "{args:?}: {stderr}");
+        assert!(!home.join("home").join("runs").exists(), "{args:?}");
+    }
+}
