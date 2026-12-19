@@ -9121,10 +9121,105 @@ cleanup. The `build_policy:expo-prebuild` outcome shows
 `build.priority: normal` is set.
 The dry-run command list shows the bare build commands. Nothing new is
 refused: a busy machine still builds, slower. `nice` does not bound memory,
-`-jobs` bounds build operations rather than compiler processes one for one,
-and whether the Gradle cap also bounds CMake and Ninja compile jobs is not
-established. The reduction in concurrent compilers and the slowdown on a quiet
-machine have not yet been measured.
+and `-jobs` bounds build operations rather than compiler processes one for one.
+`org.gradle.workers.max` does not reach the NDK compile: Gradle runs two CMake
+builds at once, and each `ninja` starts cores + 2 compilers.
+
+**Native compile cap (Android).** On the direct Gradle route (a borrowed
+emulator or phone) QaReN caps the NDK compile at the same job number. It writes
+a Groovy init script into `.qaren-gradle/` in the run directory and adds
+`--init-script <script>` and `-Dqaren.nativeCap.marker=<marker>` to the Gradle
+command. The script:
+
+- registers one Gradle shared build service that admits one task at a time, and
+  binds every per-ABI `configureCMake…[…]` and `buildCMake…[…]` task to it, so
+  one CMake configure or build runs at a time (configure tasks are bound because
+  CMake's compiler checks start NDK `clang` too);
+- gives every CMake module a ninja job pool of N for compiling and linking,
+  through `-DCMAKE_JOB_POOLS=qaren_native=<N>`, `-DCMAKE_JOB_POOL_COMPILE` and
+  `-DCMAKE_JOB_POOL_LINK` appended to the variant's `externalNativeBuild`
+  arguments;
+- writes one marker line per decision, and catches every error in its own hooks,
+  so a script error leaves the build uncapped rather than failing it.
+
+Only both levers together give N: the slot alone still lets one ninja run
+cores + 2 jobs, and the pool alone multiplies N by the CMake builds running at
+once. `build.jobs` is the one number for Gradle workers and the native compile.
+Measured on the public Test App: an 18-core, 24 GiB Mac ran at most 8 compilers
+instead of 40, with about 2.0 GiB of compiler memory instead of 5.1 to 5.8 GiB;
+a 10-core, 16 GiB Mac ran 4 instead of 24, and its cold Gradle build took 176 s
+instead of 130 s.
+
+The receipt claims the cap only from the marker: `build_policy:gradle-assemble`
+ends with `; native compile ` and, for example,
+`at most 8 CMake jobs at once (6 modules)` when every native task was bound and
+every CMake module pooled, `none (no CMake build)` for an app without native
+code, or `uncapped (<reason>)`: no machine size, a script that could not be
+written or did not run, an unreadable marker, or an `unbound <task>` or
+`error <where> <exception>` line. ndk-build modules are left untouched (GNU Make
+rejects `-D` arguments) and counted apart:
+`; ndk-build modules uncapped: <count>`. `expo run:android` takes no init
+script, so that route says
+`native compile uncapped (expo run:android takes no init script)`.
+
+A capped build that fails gets one retry, within the same build budget, only
+when the cap broke it, never after a cancel, the deadline or the no-progress
+limit, and never for the app's own build errors. When Gradle names the
+script as the failure's location, the retry runs without it
+(`uncapped (the cap script failed the build; retried once without it)`). When
+ninja reports `unknown pool name 'qaren_native'`, as it does for an app whose
+CMake declares its own `JOB_POOLS` or a module pinned to CMake older than 3.11,
+the retry keeps the one-task slot without the pool
+(`one CMake module at a time, jobs uncapped (ninja did not accept QaReN's job pool; retried once without the pool)`).
+Such an app pays one failed attempt on every QaReN build that compiles native
+code. The receipt keeps the notes of both attempts and
+`gradle_native_cap_retry` names the cause. QaReN removes `.qaren-gradle` after
+every attempt and records a removal failure as `gradle_native_cap`.
+
+The pool arguments are part of the hash AGP gives each native build folder, so
+QaReN's capped builds keep their own `.cxx/Debug/<hash>` and
+`build/intermediates/cxx/Debug/<hash>` folders beside yours. A fresh clone, a
+pull request worktree or CI holds one set, as before. In a checkout you also
+build yourself, the first capped build per job number compiles native code
+once and adds one more set, and so does the first one after an upgrade that
+changes the native configuration. For the Test App a set is about 1.2 GiB with
+the Gradle home on the checkout's disk (0.9 GiB on Linux) and 2.3 GiB with it
+on another disk (both measured on a Mac), and more for apps with more native
+modules. Old sets stay until deleted.
+
+Under 5 GiB free on the checkout's volume, a module that has a native folder of
+your own (a `.cxx/Debug/<hash>/hash_key.txt` without `qaren_native`) keeps it:
+QaReN adds no pool argument and writes no capped set there, modules still build
+one at a time, and the module compiles with uncapped jobs when your folder is
+stale. The receipt says
+`one CMake module at a time, jobs uncapped (under 5 GiB free: <count> modules keep this checkout's own native build folders)`,
+or names both counts when some modules are capped. A module that moves its
+`.cxx` folder (`buildStagingDirectory`), sets its own `CMAKE_BUILD_TYPE`, or
+was built by an AGP that writes no `hash_key.txt` counts as having none and is
+capped as usual.
+
+To delete QaReN's sets: each `.cxx/Debug/<hash>/hash_key.txt` that contains
+`qaren_native=` names a hash whose folders under `.cxx/Debug/` and
+`build/intermediates/cxx/Debug/` are QaReN's. From the app's folder (the one
+holding `android/` and `node_modules/`; in a monorepo with hoisted packages,
+also from the workspace root that holds the hoisted `node_modules/`):
+
+```bash
+find android node_modules -path '*/.cxx/*' -name hash_key.txt -exec grep -l 'qaren_native=' {} + |
+while read -r key; do
+  set=$(dirname "$key"); rm -rf "$set" "${set%/.cxx/*}/build/intermediates/cxx/Debug/$(basename "$set")"
+done
+```
+
+Your own folders stay, so your next build stays warm. Limits: the marker lines
+are written while Gradle configures, so a later plugin that replaces the
+`arguments` list drops the pool while the receipt still claims it; a nested
+build inside one ninja job (CMake `ExternalProject`, or Exec tasks that run
+their own CMake, as when an app builds React Native or Hermes from source) is
+one pool job and is not bounded by N. The script path and marker differ per
+run, so an app with the Gradle configuration cache on reconfigures on every
+QaReN Android build and stores one cache entry per run under its
+`android/.gradle`, which Gradle removes on its own schedule.
 
 On iOS the platform lock covers only the
 build: `prepare`, `check` and `pr` claim it after the device is allocated and
