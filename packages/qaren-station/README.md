@@ -21,6 +21,9 @@ It is not part of the released `qaren` package. Run it from a checkout.
    request drops a job that has not started.
 3. The plan is `plans/<number>.md` in the state folder when it exists, otherwise the
    default plan.
+   Every run starts from a [fresh install](../qaren-cli/README.md#fresh-install), so
+   a plan begins at the app's first launch and nothing an earlier pull request left
+   behind changes its verdict.
 4. A walked run is published, pass or fail. A run that ended before the walk, or that
    was interrupted twice, ends in one short note with the refusal code, and the label
    is removed. The note never repeats text from a receipt.

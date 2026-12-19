@@ -14,7 +14,7 @@ test('a labelled pull request gets one report from the planned command, and lose
   const [job] = mac.jobs(12);
   const plan = join(mac.root, 'state/jobs', job!.id, 'attempt-1/plan.md');
   assert.deepEqual(mac.events('qaren '), [
-    `qaren pr 12 --plan-file ${plan} --config ${join(mac.root, 'app.yaml')} --device 00000000-0000-4000-8000-000000000001 --boot-device --json`,
+    `qaren pr 12 --plan-file ${plan} --config ${join(mac.root, 'app.yaml')} --device 00000000-0000-4000-8000-000000000001 --fresh-install --boot-device --json`,
   ]);
   assert.equal(readFileSync(plan, 'utf8'), '# Default plan\n\n- See "Home"\n');
   assert.deepEqual(mac.comments(12), ['<!-- qaren-run: check-20261219T000001Z report=0 -->']);

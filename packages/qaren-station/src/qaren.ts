@@ -54,6 +54,8 @@ export class Qaren {
         qarenConfig,
         '--device',
         device,
+        // What the previous pull request's run left in the app must not decide this one's verdict.
+        '--fresh-install',
         '--boot-device',
         '--json',
       ],
