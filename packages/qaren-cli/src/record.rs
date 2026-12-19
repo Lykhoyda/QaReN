@@ -375,22 +375,27 @@ pub enum RecordTarget<'a> {
 }
 
 // ⑧: persisted before the spawn; any failure leaves the run going without video.
+// Ok is the wall-clock ms read before the attempt whose capture is kept, so a trim offset measured from it can
+// only land later than the true admission frame. A retry replaces raw.mov, so the first attempt's origin
+// would seek past the walk's start by however long that attempt took.
 pub fn start(
     runner: &mut dyn Runner,
     record: &mut RunRecord,
     runs_root: &Path,
     target: RecordTarget<'_>,
-) -> Result<(), VideoStatus> {
+) -> Result<u64, VideoStatus> {
     let udid = match target {
         RecordTarget::Ios(udid) => udid,
         RecordTarget::Android { adb, port, serial } => {
-            return start_android(runner, record, runs_root, adb, port, serial)
+            let from = runner.now_epoch_ms();
+            return start_android(runner, record, runs_root, adb, port, serial).map(|()| from);
         }
     };
     let mut attempt = 1;
     loop {
+        let from = runner.now_epoch_ms();
         let (cause, outcome) = match start_ios(runner, record, runs_root, udid, attempt) {
-            Ok(()) => return Ok(()),
+            Ok(()) => return Ok(from),
             Err(IosStart::Failed(status)) => return Err(status),
             Err(IosStart::NotStarted(cause, outcome)) => (cause, outcome),
         };

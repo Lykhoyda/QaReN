@@ -12470,6 +12470,25 @@ fn script_recorder_start(mock: &mut MockRunner) {
     mock.expect_run("ps", CmdOutput::success("xcrun simctl io\n"));
 }
 
+// A first recorder that never reports recording: interrupted at its start deadline, then proven gone.
+fn script_silent_recorder_attempt(mock: &mut MockRunner) {
+    mock.expect_spawn_with_log(
+        "recordVideo",
+        Spawned {
+            pid: 7099,
+            pgid: 7099,
+        },
+        "booting\n",
+    );
+    mock.expect_run("ps", CmdOutput::success(&format!("{LSTART}\n")));
+    mock.expect_run("ps", CmdOutput::success("xcrun simctl io\n"));
+    mock.expect_run("ps -p 7099", CmdOutput::success(&format!("{LSTART}\n")));
+    mock.expect_run("ps -p 7099", CmdOutput::success("S\n"));
+    mock.expect_run("/bin/kill -INT 7099", CmdOutput::success(""));
+    mock.expect_run("ps -p 7099", CmdOutput::failed(1, ""));
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+}
+
 fn script_recorder_stop(mock: &mut MockRunner) {
     mock.expect_run("ps -p 7100", CmdOutput::success(&format!("{LSTART}\n")));
     mock.expect_run("ps -p 7100", CmdOutput::success("S\n"));
@@ -14097,8 +14116,9 @@ fn a_playable_encode_reclaims_the_runs_raw_capture_and_reports_the_bytes() {
         (true, None, None, 2_850, 559, "malformed"),
         (true, None, None, 2_850, 559, "missing"),
         (true, None, None, 2_850, 559, "late-failed"),
+        (true, None, None, 2_850, 559, "retried-recorder"),
     ] {
-        let stall = !matches!(diagnostic, "off" | "trim-failed");
+        let stall = !matches!(diagnostic, "off" | "trim-failed" | "retried-recorder");
 
         let (repo, app) = app_repo();
         // The cases without a stall pinned strict rules through the absent key, which is now dev mode.
@@ -14122,12 +14142,19 @@ fn a_playable_encode_reclaims_the_runs_raw_capture_and_reports_the_bytes() {
             stall,
         );
         let mock = &mut runner.0.inner;
-        let admitted = mock.now_epoch_ms() + 4_100;
+        // A silent first recorder holds the start for its spawn delay plus the 10 s start wait, so the kept
+        // recorder spawns that much later and admission keeps its distance from that spawn.
+        let retried = diagnostic == "retried-recorder";
+        let first_recorder_span = if retried { recorder_delay + 10_000 } else { 0 };
+        let admitted = mock.now_epoch_ms() + 4_100 + first_recorder_span;
         let login = login_offset.map(|offset| admitted + offset);
         script_pr_preflight(mock, &repo, &wt);
         script_pr_provision(mock);
         script_pr_provenance_recheck(mock);
         script_drift_status(mock);
+        if retried {
+            script_silent_recorder_attempt(mock);
+        }
         script_recorder_start(mock);
         script_host_probe(mock, UDID, hosts_absent());
         let stdout = pr_pass_stdout()
@@ -14292,6 +14319,14 @@ fn a_playable_encode_reclaims_the_runs_raw_capture_and_reports_the_bytes() {
 
         assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
         assert_eq!(runner.0.inner.remaining(), 0);
+        let recorder_spawns = runner
+            .0
+            .inner
+            .calls
+            .iter()
+            .filter(|c| c.label == "simctl-record-video")
+            .count();
+        assert_eq!(recorder_spawns, if retried { 2 } else { 1 });
         let pr: qaren::publish::PrRunRecord = serde_json::from_slice(
             &std::fs::read(repo.join("runs").join(run_id()).join("pr.json")).unwrap(),
         )

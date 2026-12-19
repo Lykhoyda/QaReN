@@ -1885,7 +1885,8 @@ The receipt's `outcomes` gains these keys:
   On iOS the recorder counts as started once it prints its start line, which the
   log drain notes even when the run's runtime inputs withhold `logs/recorder.log`.
   A recorder that exits first, or stays silent for 10 s, is stopped and started
-  once more; when that fails too, the status names the cause, for example
+  once more, and the trimmed copy is then measured from that second start; when
+  that fails too, the status names the cause, for example
   `unavailable(recording did not start after 2 attempts: the recorder exited before it reported recording (stop: removed))`.
 - `video_file`: `media/video-published.mp4`, only when the status is `available`
   and that file exists.
