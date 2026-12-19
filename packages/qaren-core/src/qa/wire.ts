@@ -84,6 +84,8 @@ export interface WireRequest {
   loginSnapshot?: { slug: string; content: string | null };
   // The app already installed on the device: no debugger, no bundle proof, no model.
   appSource?: 'installed';
+  // Navigation-only mode: the closed set of inputs, and the testIDs a Tap may name.
+  interaction?: { policy: 'navigation-only'; targets: string[] };
   // check --continue-from: the CLI proved this iOS process is the one an earlier run left on screen and did
   // not launch it again; the walk must start and stay on it.
   continued?: { pid: number };
@@ -113,10 +115,21 @@ export interface Refusal extends Partial<Omit<Ledger, 'verdict'>> {
   admission?: AdmissionFacts;
 }
 
-export type ResultPayload = Ledger | Refusal;
+// interaction: the walk's confirmation that it ran under the mode the CLI asked for.
+export type ResultPayload = (Ledger | Refusal) & { interaction?: 'navigation-only' };
 
 export function resultForWalk(result: WalkResult, lease: string): ResultPayload {
   return result.verdict === 'REFUSED' ? { ...result, lease } : result;
+}
+
+function validInteraction(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    Object.keys(value).sort().join(',') === 'policy,targets' &&
+    value.policy === 'navigation-only' &&
+    Array.isArray(value.targets) &&
+    value.targets.every((target) => typeof target === 'string' && target.trim() !== '')
+  );
 }
 
 export class WireError extends Error {}
@@ -291,6 +304,8 @@ export function parsePublicRequest(line: string): WireRequest {
       !['strict', 'non-strict', 'undeclared'].includes(p.videoPolicy)) ||
     (p.playProtectAutoDecline !== undefined && typeof p.playProtectAutoDecline !== 'boolean') ||
     (p.appSource !== undefined && p.appSource !== 'installed') ||
+    (p.interaction !== undefined &&
+      (p.appSource !== 'installed' || !validInteraction(p.interaction))) ||
     (p.continued !== undefined &&
       (p.platform !== 'ios' ||
         p.appSource !== undefined ||
@@ -304,6 +319,9 @@ export function parsePublicRequest(line: string): WireRequest {
     (target.iosPhysical !== undefined &&
       (p.platform !== 'ios' ||
         p.appSource !== 'installed' ||
+        // The walk derives these from the request's interaction; the target never brings its own.
+        (target.iosPhysical as Partial<IosPhysicalTarget> | null)?.navigationTargets !==
+          undefined ||
         parseIosPhysicalTarget(target.iosPhysical)?.hardwareUdid !== target.deviceId));
   if (bad) throw new WireError('the request payload is missing required fields');
   if (p.runId !== envelope.runId) throw new WireError('the request payload names another run');
@@ -333,6 +351,7 @@ export function parsePublicRequest(line: string): WireRequest {
     'loginMarker',
     'loginSnapshot',
     'appSource',
+    'interaction',
     'continued',
     'privateHistory',
     'screenContent',

@@ -235,7 +235,7 @@ extension QarenIosRunnerTests {
       // XCTest aborts a call when the owner-prompt monitor claims a system prompt; report the prompt,
       // not the read or bind failure the abort looks like.
       if RunnerEnv.isPhysical(), exceptionMessage != nil || swiftError != nil || response?.ok != true,
-         let refusal = physicalCommandRefusal(command) {
+         let refusal = physicalCommandRefusal(command, attempted: true) {
         return refusal
       }
 
@@ -489,7 +489,8 @@ extension QarenIosRunnerTests {
           tapX: x,
           tapY: y,
           command: command,
-          enabled: command.guardKeyboard != false
+          // Hiding the keyboard is a gesture of its own, which a phone's run may not send.
+          enabled: command.guardKeyboard != false && !RunnerEnv.isPhysical()
         )
         let keyboardGuardMs = currentUptimeMs() - keyboardGuardStartMs
         let keyboardGuardStatus: String
@@ -548,8 +549,9 @@ extension QarenIosRunnerTests {
         case .proceed(let status):
           keyboardGuardStatus = status
         }
+        let checkSeconds = DispatchGuard.tapCheckSeconds(requireLiveHit: command.requireLiveHit == true)
         let liveCheck = measureLiveCheck {
-          liveTargetCheck(app: activeApp, command: command, deadline: ProcessInfo.processInfo.systemUptime + 0.3)
+          liveTargetCheck(app: activeApp, command: command, deadline: ProcessInfo.processInfo.systemUptime + checkSeconds)
         }
         if command.requireLiveHit == true,
            let reason = DispatchGuard.strictRefusal(liveCheck, unavailableReason: lastLiveCheckUnavailable) {

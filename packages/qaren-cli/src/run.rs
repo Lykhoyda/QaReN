@@ -16,6 +16,7 @@ use crate::failure::{
     DOUBLE_TAP_ANDROID_REFUSAL,
 };
 use crate::github::{self, PrInfo};
+use crate::interaction::{self, InteractionPolicy, Resolved};
 use crate::ios_target::IosTarget;
 use crate::lease;
 use crate::publish::PrRunRecord;
@@ -64,6 +65,8 @@ pub struct RunRequest {
     pub fresh_install: bool,
     // qaren check --installed-app: walk the app already installed on the simulator; never build, install or remove it.
     pub installed_app: bool,
+    // --navigation-only: tightens an installed-app walk to listed taps, scrolls and Go back.
+    pub navigation_only: bool,
     pub runtime_dir: PathBuf,
     pub node: Option<PathBuf>,
     pub lock_root: PathBuf,
@@ -270,6 +273,8 @@ fn run_scoped(runner: &mut dyn Runner, req: &RunRequest) -> Receipt {
     let mut unowned_worktree = None;
     // The port of an adb server this run started; every receipt says so, refusals included.
     let mut adb_server_started = None;
+    // Known once the config is read; every later receipt states it, refusals included.
+    let mut interaction = None;
     let mut receipt = match run_inner(
         runner,
         req,
@@ -278,6 +283,7 @@ fn run_scoped(runner: &mut dyn Runner, req: &RunRequest) -> Receipt {
         &mut preflight_play_protect,
         &mut unowned_worktree,
         &mut adb_server_started,
+        &mut interaction,
     ) {
         Ok(receipt) => receipt,
         Err(failure) => {
@@ -313,6 +319,9 @@ fn run_scoped(runner: &mut dyn Runner, req: &RunRequest) -> Receipt {
     }
     if let Some(port) = adb_server_started {
         let (name, note) = adb_server_note(port);
+        receipt.outcomes.entry(name).or_insert(note);
+    }
+    for (name, note) in interaction.iter().flat_map(Resolved::outcomes) {
         receipt.outcomes.entry(name).or_insert(note);
     }
     receipt.preflight_jev = preflight_jev;
@@ -425,6 +434,7 @@ fn run_inner(
     preflight_play_protect: &mut Option<PlayProtectSummary>,
     unowned_worktree: &mut Option<(PathBuf, PathBuf)>,
     adb_server_started: &mut Option<u16>,
+    interaction: &mut Option<Resolved>,
 ) -> Result<Receipt, Failure> {
     events::stage("preflight", StageState::Running, None, None);
     let physical_udid = req
@@ -486,13 +496,34 @@ fn run_inner(
             None => (ScreenContent::HideText, "installed-app default".to_string()),
         });
     if req.installed_app {
+        *interaction = Some(interaction::resolve(
+            req.navigation_only,
+            config.declared_interaction(),
+            InteractionPolicy::Full,
+            &video_policy_source,
+        ));
+    }
+    let navigation_only = interaction
+        .as_ref()
+        .is_some_and(|resolved| resolved.policy == InteractionPolicy::NavigationOnly);
+    if let Some(resolved) = interaction.as_ref().filter(|_| navigation_only) {
+        eprintln!("▸ navigation-only mode: QaReN sends only taps on listed navigation targets, scrolls and Go back, and on a simulator may close an open keyboard ({})", resolved.source);
+    }
+    if req.installed_app {
         if config.video == record::VideoPolicy::NonStrict {
             eprintln!("▸ installed-app mode: strict video rules apply; `video: non-strict` in the config is not used");
         }
         config.video = record::VideoPolicy::Strict;
         video_policy_source = "installed-app mode".to_string();
         if config.login_block.is_some() {
-            eprintln!("▸ installed-app mode: the login block is not replayed; write the login steps in the plan");
+            eprintln!(
+                "▸ installed-app mode: the login block is not replayed; {}",
+                if navigation_only {
+                    "sign in on the device by hand"
+                } else {
+                    "write the login steps in the plan"
+                }
+            );
             config.login_block = None;
             config.login_marker = None;
             login_block_dropped = true;
@@ -546,6 +577,15 @@ fn run_inner(
         &login_source,
     )?;
     let names = inventory_names(&inventory)?;
+    // Before any secret is asked for: the mode types nothing, so no input can be used.
+    if navigation_only && !names.is_empty() {
+        return Err(Failure::new(
+            "preflight",
+            FailureCode::PlanNotNavigationOnly,
+            "the plan declares inputs; navigation-only mode types nothing",
+            "remove the lines that use an input",
+        ));
+    }
     // A pull request's login block may only use inputs the owner's plan or login block declares.
     if req.pr.is_some() && config.login_block.is_some() {
         let owned = serde_json::json!({ "kind": "owned", "appRoot": app_root_for(&req.config_path, &req.project_root)? });
@@ -668,6 +708,7 @@ fn run_inner(
         req.installed_app,
         physical_udid.is_some(),
         screen_content.as_ref().map(|(policy, _)| *policy),
+        navigation_only.then(|| config.navigation_targets()),
     )?;
     // The parser read the file by path; the walk must use the bytes that passed.
     if read_plan(&req.plan_file)? != plan {
@@ -1089,6 +1130,7 @@ fn run_inner(
             )
         }))
         .chain(adb_server_started.map(adb_server_note))
+        .chain(interaction.iter().flat_map(Resolved::outcomes))
         .chain(
             device
                 .lock_note
@@ -1655,6 +1697,10 @@ fn run_inner(
             login_marker: config.login_marker.clone(),
             app_source: req.installed_app.then_some("installed"),
             screen_content: screen_content.as_ref().map(|(policy, _)| *policy),
+            interaction: navigation_only.then(|| core::CoreInteraction {
+                policy: InteractionPolicy::NavigationOnly.as_str(),
+                targets: config.navigation_targets().to_vec(),
+            }),
             play_protect_auto_decline,
             continued: ctx
                 .record
@@ -1806,6 +1852,18 @@ fn run_inner(
                 }
             })
         };
+        if navigation_only
+            && outcome.failure.is_none()
+            && !matches!(outcome.verdict, Verdict::Refused { .. })
+            && outcome.interaction.as_deref() != Some(InteractionPolicy::NavigationOnly.as_str())
+        {
+            let message = "the core did not confirm navigation-only mode for this walk";
+            outcome.ledger.verdict = "REFUSED".to_string();
+            outcome.verdict = Verdict::Refused {
+                code: "CORE_REFUSED".to_string(),
+                message: message.to_string(),
+            };
+        }
         // Only a PASS or FAIL ledger the core wrote reports whether it promoted an input to secret: core::wait sets
         // failure on a ledger it synthesized, and a refusal can end the walk before its ledger. Read before later
         // checks replace the failure or verdict.
@@ -2170,7 +2228,11 @@ fn run_inner(
                 outcome.ledger.failure.as_ref(),
                 &ctx.runs_root,
                 &ctx.record,
-                req.installed_app,
+                match (req.installed_app, navigation_only) {
+                    (_, true) => Some(NAVIGATION_ONLY_STEP),
+                    (true, false) => Some(INSTALLED_APP_STEP),
+                    (false, false) => None,
+                },
             )
         };
         let (mut result, mut failure) = match &outcome.verdict {
@@ -2375,9 +2437,14 @@ fn run_inner(
         let installed_app = note("installed_app_version").zip(note("installed_app_build"));
         let report_input = ReportInput {
             video: published_video.as_ref(),
-            installed_app: installed_app.as_ref().map(|(version, build)| {
-                (version.as_str(), build.as_str(), final_verification.matched)
-            }),
+            installed_app: installed_app.as_ref().zip(interaction.as_ref()).map(
+                |((version, build), interaction)| report::InstalledAppReport {
+                    version,
+                    build,
+                    unchanged: final_verification.matched,
+                    interaction,
+                },
+            ),
             run_id: &run_id,
             platform: platform_str(req.platform),
             app_id: &config.app_id,
@@ -3071,6 +3138,9 @@ fn refusal_code(code: &str) -> FailureCode {
         "CONTINUATION_UNPROVEN" => FailureCode::ContinuationUnproven,
         "IOS_RUNNER_SIGNING_FAILED" => FailureCode::IosRunnerSigningFailed,
         "IOS_OWNER_PROMPT_PRESENT" => FailureCode::IosOwnerPromptPresent,
+        "PLAN_NOT_NAVIGATION_ONLY" => FailureCode::PlanNotNavigationOnly,
+        "NAVIGATION_ONLY_DIALOG" => FailureCode::NavigationOnlyDialog,
+        "INTERACTION_POLICY_VIOLATION" => FailureCode::InteractionPolicyViolation,
         "RUNNER_INSTALL_BLOCKED"
         | "ANDROID_RUNNER_ARTIFACT_UNAVAILABLE"
         | "ANDROID_PLAY_PROTECT_PROMPT"
@@ -3382,6 +3452,7 @@ mod block_start_tests {
                 admitted: true,
                 first_step_start_ms: None,
                 announcements_complete: true,
+                interaction: None,
             };
             assert_eq!(
                 springboard_scan_wait_seconds(&outcome),
@@ -4824,7 +4895,7 @@ fn walk_failure(
     ledger: Option<&core::LedgerFailure>,
     runs_root: &Path,
     record: &RunRecord,
-    installed_app: bool,
+    mode_note: Option<&str>,
 ) -> Failure {
     // A CLI-owned cause (deadline, cancellation, candidate drift) supersedes the walk and keeps its own guidance.
     let (mut failure, ledger) = match cli {
@@ -4868,18 +4939,16 @@ fn walk_failure(
             OutputText::from_output(&format!("{words}; {}", failure.next_action.as_str()));
     }
     // Before the repeat note, which wraps the next action rather than replacing it.
-    if installed_app
-        && failure.code == FailureCode::PlanStepFailed
-        && !previous_press
-        && uncertain.is_none()
-    {
+    if let Some(note) = mode_note.filter(|_| {
+        failure.code == FailureCode::PlanStepFailed && !previous_press && uncertain.is_none()
+    }) {
         let base = failure.next_action.as_str().trim_end();
         let stop = if base.ends_with(['.', '!', '?']) {
             ""
         } else {
             "."
         };
-        let text = OutputText::from_output(&format!("{base}{stop} {INSTALLED_APP_STEP}"));
+        let text = OutputText::from_output(&format!("{base}{stop} {note}"));
         failure.next_action = text.clone();
         failure.suggestion = Some(text);
     }
@@ -5054,6 +5123,8 @@ fn settle_uncertain(receipt: &mut Receipt, owed: &Owed) {
 const PREVIOUS_PLAN_PRESS: &str = "previous-plan-press";
 
 const INSTALLED_APP_STEP: &str = "This run used --installed-app: QaReN read the native screen only. A target must carry an accessibility identifier (testID) or an exact visible label; a control known only to React is not found, a name shared by a labelled container of unproven role and a control inside it is ambiguous, and an unplanned app screen or login wall is not handled (add those steps to the plan). Quote the control's own testID, or run without --installed-app.";
+
+const NAVIGATION_ONLY_STEP: &str = "This run used navigation-only mode: QaReN typed nothing and answered no prompt. If a prompt or another screen is in front, answer or close it on the device by hand, then re-run.";
 
 const REPEAT_SCAN: usize = 20;
 
@@ -5267,7 +5338,7 @@ fn non_secret_names(value: &Value, required: &[String]) -> Result<Vec<String>, F
     Ok(names)
 }
 
-fn plan_unparseable(value: &Value, plan_file: &Path) -> Option<Failure> {
+fn plan_lines_refused(code: FailureCode, value: &Value, plan_file: &Path) -> Option<Failure> {
     let entries = value.get("refused")?.as_array()?;
     if entries.is_empty() {
         return None;
@@ -5289,7 +5360,7 @@ fn plan_unparseable(value: &Value, plan_file: &Path) -> Option<Failure> {
     }
     Some(Failure::new(
         "preflight",
-        FailureCode::PlanUnparseable,
+        code,
         problems.join("; "),
         format!("{}; then re-run", repairs.join("; ")),
     ))
@@ -5320,7 +5391,10 @@ fn input_inventory(
     if output.exit_code() == Some(4)
         && value.get("code").and_then(Value::as_str) == Some("PLAN_UNPARSEABLE")
     {
-        return Err(plan_unparseable(&value, plan_file).unwrap_or_else(input_refused));
+        return Err(
+            plan_lines_refused(FailureCode::PlanUnparseable, &value, plan_file)
+                .unwrap_or_else(input_refused),
+        );
     }
     if output.exit_code() != Some(0) {
         return Err(input_refused());
@@ -5477,7 +5551,7 @@ fn physical_plan_refusal(value: &Value) -> Option<Failure> {
     }
     Some(installed_app_unsupported(
         message,
-        "on a physical iPhone keep only quoted checks, waits and person steps in the plan, then re-run",
+        "on a physical iPhone keep only quoted checks, waits and person steps in the plan, or run it with --navigation-only once the app's owner lists its navigation testIDs in installedApp.navigationTargets, then re-run",
     ))
 }
 
@@ -5489,6 +5563,10 @@ fn core_without_required_app() -> Failure {
         "run qaren update so the command and its core match; with QAREN_RUNTIME set, build that core again; then re-run",
     )
 }
+
+// The core's fixed reply, matched exactly.
+const NAVIGATION_ONLY_ANDROID: &str =
+    "navigation-only mode is not available on Android in this version";
 
 #[allow(clippy::too_many_arguments)]
 fn preflight_inputs(
@@ -5505,6 +5583,7 @@ fn preflight_inputs(
     quoted_only: bool,
     physical_iphone: bool,
     screen_content: Option<ScreenContent>,
+    navigation_targets: Option<&[String]>,
 ) -> Result<(Value, Option<RequiredApp>), Failure> {
     let unavailable = || {
         Failure::new(
@@ -5521,6 +5600,9 @@ fn preflight_inputs(
     if quoted_only {
         request["quotedOnly"] = Value::Bool(true);
         request["requiredApp"] = Value::Bool(true);
+    }
+    if let Some(targets) = navigation_targets {
+        request["navigationOnly"] = serde_json::json!({ "targets": targets });
     }
     // The core refuses a phone plan that acts here, before admission reads the phone.
     if physical_iphone {
@@ -5560,6 +5642,15 @@ fn preflight_inputs(
                 "reinstall this QaReN release so the command and its core match, then re-run",
             ));
         }
+        // A runtime that predates the mode ignores the request and would walk the plan unrestricted.
+        if navigation_targets.is_some() && value.get("navigationOnly") != Some(&Value::Bool(true)) {
+            return Err(Failure::new(
+                "preflight",
+                FailureCode::CoreRefused,
+                "this QaReN runtime did not confirm navigation-only mode",
+                "use the runtime that ships with this qaren; unset QAREN_RUNTIME if it points elsewhere",
+            ));
+        }
         if value.get("inputProtocol").and_then(Value::as_u64) != Some(1)
             || inventory_names(&value)? != inputs.names()
             || non_secret_names(&value, inputs.names())?
@@ -5578,6 +5669,7 @@ fn preflight_inputs(
                     .contains(&key.as_str())
                         && !(quoted_only && key == "requiredApp")
                         && !(hidden.is_some() && key == "screenContent")
+                        && !(key == "navigationOnly" && navigation_targets.is_some())
                 })
             })
         {
@@ -5612,7 +5704,28 @@ fn preflight_inputs(
         value.get("code").and_then(Value::as_str),
     ) {
         (Some(4), Some("PLAN_UNPARSEABLE")) if !output.timed_out() => {
-            Err(plan_unparseable(&value, plan_file).unwrap_or_else(input_refused))
+            Err(
+                plan_lines_refused(FailureCode::PlanUnparseable, &value, plan_file)
+                    .unwrap_or_else(input_refused),
+            )
+        }
+        (Some(4), Some("PLAN_NOT_NAVIGATION_ONLY"))
+            if navigation_targets.is_some() && !output.timed_out() =>
+        {
+            Err(
+                plan_lines_refused(FailureCode::PlanNotNavigationOnly, &value, plan_file)
+                    .unwrap_or_else(input_refused),
+            )
+        }
+        (Some(4), Some("CORE_REFUSED"))
+            if value.get("message").and_then(Value::as_str) == Some(NAVIGATION_ONLY_ANDROID) =>
+        {
+            Err(Failure::new(
+                "preflight",
+                FailureCode::CoreRefused,
+                NAVIGATION_ONLY_ANDROID,
+                "run this plan on iOS; navigation-only mode is not proven on Android yet",
+            ))
         }
         (Some(4), Some("CORE_REFUSED")) => Err(
             if value.get("message").and_then(Value::as_str) == Some("runtime input privacy refused")
@@ -5696,7 +5809,7 @@ mod last_screen_tests {
             Some(seen),
             Path::new("/nonexistent-qaren-runs"),
             &record,
-            false,
+            None,
         )
     }
 
@@ -5916,7 +6029,7 @@ mod last_screen_tests {
             Some(&render_error),
             &root,
             &record("check-20261030T082000Z", "abc"),
-            false,
+            None,
         );
         assert_eq!(failure.code, FailureCode::PlanStepFailed);
         assert_eq!(failure.step, Some(2));
@@ -5940,7 +6053,7 @@ mod last_screen_tests {
         .unwrap();
         let current = record("check-20261030T082000Z", "abc");
         let resolve = || plan_step_failure(Some(&seen));
-        let fail = walk_failure(None, &resolve, Some(&seen), &root, &current, false);
+        let fail = walk_failure(None, &resolve, Some(&seen), &root, &current, None);
         assert_eq!(fail.code, FailureCode::PlanStepFailed);
         assert_eq!(fail.step, Some(2));
         assert_eq!(fail.subreason.as_deref(), Some("duplicate-id"));
@@ -5978,7 +6091,7 @@ mod last_screen_tests {
         assert_eq!(durable["subreason"], "duplicate-id");
         assert_eq!(durable["recovery"]["reason"], "duplicate_wait_target");
         let cli = Failure::new("verify", FailureCode::CandidateDrifted, "drifted", "re-run");
-        let fail = walk_failure(Some(cli), &resolve, Some(&seen), &root, &current, false);
+        let fail = walk_failure(Some(cli), &resolve, Some(&seen), &root, &current, None);
         assert_eq!(fail.code, FailureCode::CandidateDrifted);
         assert!(fail.recovery.is_none());
         assert_eq!(fail.next_action.as_str(), "re-run");
@@ -6045,7 +6158,7 @@ mod last_screen_tests {
             Some(&seen),
             &root,
             &current,
-            false,
+            None,
         );
         let mut receipt = Receipt::new(
             "check",
@@ -6082,7 +6195,7 @@ mod last_screen_tests {
             Some(&seen),
             &root,
             &first,
-            false,
+            None,
         );
         assert_eq!(failure.code, FailureCode::PlanStepFailed);
         assert!(failure.screen.is_some());
@@ -6103,7 +6216,7 @@ mod last_screen_tests {
             Some(&seen),
             &root,
             &record("check-20261030T082000Z", "abc"),
-            false,
+            None,
         );
         assert!(again.repeat.is_some());
         assert_eq!(again.next_action.as_str(), "inspect_last_observed_screen");
@@ -6118,7 +6231,7 @@ mod last_screen_tests {
             Some(&seen),
             &root,
             &record("check-20261030T083000Z", "abc"),
-            false,
+            None,
         );
         assert!(kept.recovery.is_none());
         assert_eq!(kept.next_action.as_str(), "re-run");
@@ -6138,7 +6251,7 @@ mod last_screen_tests {
             Some(&seen),
             &root,
             &record("check-20261030T081500Z", "abc"),
-            false,
+            None,
         );
         assert_eq!(failure.code, FailureCode::PlanStepFailed);
         assert_eq!(failure.suggestion, Some(suggestion));
@@ -6206,7 +6319,7 @@ mod last_screen_tests {
             )
         };
         let mut first = record("check-20261030T081500Z", "abc");
-        let failure = walk_failure(None, &refusal, Some(&seen), &root, &first, false);
+        let failure = walk_failure(None, &refusal, Some(&seen), &root, &first, None);
         assert_eq!(failure.code, FailureCode::BlockStartMissing);
         assert_eq!(failure.subreason.as_deref(), Some("absent"));
         assert!(failure.screen.is_some());
@@ -6220,7 +6333,7 @@ mod last_screen_tests {
             Some(&seen),
             &root,
             &record("check-20261030T082000Z", "abc"),
-            false,
+            None,
         );
         assert_eq!(again.code, FailureCode::BlockStartMissing);
         assert_eq!(
@@ -6247,7 +6360,7 @@ mod last_screen_tests {
             Some(&ledger_failure(screen())),
             Path::new("/nonexistent-qaren-runs"),
             &record("check-20261030T090000Z", "abc"),
-            false,
+            None,
         );
         assert_eq!(failure.code, FailureCode::CandidateDrifted);
         assert_eq!(
@@ -6283,7 +6396,7 @@ mod last_screen_tests {
             Some(&seen),
             &root,
             &current,
-            false,
+            None,
         );
         assert_eq!(failure.step, Some(3));
         assert_eq!(
@@ -6395,7 +6508,7 @@ mod last_screen_tests {
             Some(seen),
             root,
             &record(run_id, "abc"),
-            true,
+            Some(INSTALLED_APP_STEP),
         )
     }
 
@@ -6567,7 +6680,7 @@ mod last_screen_tests {
                 Some(&ledger_failure(screen())),
                 Path::new("/nonexistent-qaren-runs"),
                 &record("check-20261030T090000Z", "abc"),
-                true,
+                Some(INSTALLED_APP_STEP),
             );
             assert_eq!(kept.next_action.as_str(), own);
             assert!(kept.suggestion.is_none());
@@ -6625,7 +6738,7 @@ mod uncertain_reason_tests {
             Some(seen),
             root,
             record,
-            installed,
+            installed.then_some(INSTALLED_APP_STEP),
         )
     }
 
@@ -6671,7 +6784,7 @@ mod uncertain_reason_tests {
             Some(&seen("unknown")),
             none,
             &record("check-1", "ios"),
-            false,
+            None,
         );
         assert_eq!(refused.next_action.as_str(), "follow the refusal");
     }
@@ -7088,7 +7201,7 @@ mod uncertain_ladder_tests {
             Some(&seen),
             Path::new("/nonexistent-qaren-runs"),
             &record(),
-            false,
+            None,
         )
     }
 
@@ -7285,7 +7398,7 @@ mod uncertain_ladder_tests {
             ] {
                 let root = runs_root(reason);
                 let record = final_record(&root, kept);
-                let failure = walk_failure(None, &|| plan_step_failure(Some(&seen)), Some(&seen), &root, &record, false);
+                let failure = walk_failure(None, &|| plan_step_failure(Some(&seen)), Some(&seen), &root, &record, None);
                 let receipt = settled(failure, &record, kept.clean);
                 let printed: Value = serde_json::from_str(&receipt.to_json()).unwrap();
                 assert_eq!(printed["result"], "fail");
@@ -7562,7 +7675,7 @@ mod uncertain_ladder_tests {
             Some(&seen("absent")),
             Path::new("/nonexistent-qaren-runs"),
             &record(),
-            false,
+            None,
         );
         let mut refused = Failure::new("walk", FailureCode::CoreRefused, "refused", "follow the refusal");
         refused.subreason = Some("unknown".into());

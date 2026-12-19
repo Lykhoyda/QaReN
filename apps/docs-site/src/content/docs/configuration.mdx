@@ -92,14 +92,29 @@ For `check` and `pr` device selection, follow the
 
 ## `installedApp`
 
+Only `check --installed-app` reads this block.
+
 | Key             | Type                             | Default     | Meaning                                                  |
 | --------------- | -------------------------------- | ----------- | -------------------------------------------------------- |
-| `screenContent` | `show`, `hide-text` or `hide-all` | `hide-text` | What a `check --installed-app` run keeps of the app's screen. |
+| `screenContent` | `show`, `hide-text` or `hide-all` | `hide-text` | What the run keeps of the app's screen. |
+| `interaction` | `navigation-only` or `full` | `full` | `navigation-only` limits QaReN to taps on the listed testIDs, scrolls and `Go back`; on a simulator it may also close an open keyboard. |
+| `navigationTargets` | list of strings | `[]` | The exact testIDs navigation-only mode may tap. The app's owner decides what belongs here. |
 
 `hide-text` keeps the app's screen text, labels and testIDs out of the run's output, and
 screenshots stay. `hide-all` withholds screenshots too. `show` reports both. See
 [screen text of an installed app](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#screen-text-of-an-installed-app)
 for the side effects.
+
+```yaml
+installedApp:
+  interaction: navigation-only
+  navigationTargets:
+    - tab-home
+    - tab-profile
+```
+
+See the [navigation-only contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#navigation-only-mode)
+for its limits and the staging example.
 
 ## build
 

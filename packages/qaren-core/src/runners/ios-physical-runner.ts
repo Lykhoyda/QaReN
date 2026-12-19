@@ -109,12 +109,15 @@ export function physicalRunnerLaunchArgs(
 
 /** The phone runner's launch values; each also goes with TEST_RUNNER_, which xcodebuild strips for XCTest. */
 export function buildRunnerPhysicalEnv(
-  physical: Pick<IosPhysicalTarget, 'tunnelAddress' | 'appPid'>,
+  physical: Pick<IosPhysicalTarget, 'tunnelAddress' | 'appPid' | 'navigationTargets'>,
 ): Record<string, string> {
   const values: Record<string, string> = {
     RN_FAST_RUNNER_BIND_ADDRESS: physical.tunnelAddress,
     RN_RUNNER_APP_PID: String(physical.appPid),
     RN_RUNNER_PHYSICAL: '1',
+    ...(physical.navigationTargets?.length
+      ? { RN_RUNNER_NAVIGATION_TARGETS: JSON.stringify(physical.navigationTargets) }
+      : {}),
   };
   return Object.fromEntries(
     Object.entries(values).flatMap(([key, value]) => [

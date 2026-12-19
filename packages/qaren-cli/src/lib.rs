@@ -19,6 +19,7 @@ pub mod fingerprint;
 pub mod github;
 pub mod handoff;
 pub mod host_capacity;
+pub mod interaction;
 pub mod ios_target;
 pub mod ios_toolchain;
 pub mod lease;

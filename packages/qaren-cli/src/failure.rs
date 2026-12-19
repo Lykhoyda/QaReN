@@ -108,6 +108,9 @@ pub enum FailureCode {
     IosRunnerSigningFailed,
     IosAppProcessUnproven,
     IosOwnerPromptPresent,
+    PlanNotNavigationOnly,
+    NavigationOnlyDialog,
+    InteractionPolicyViolation,
 }
 
 // An Android plan's Double tap line: the core's fixed reply, matched exactly, and its advice.
@@ -198,6 +201,9 @@ impl FailureCode {
                 | FailureCode::IosRunnerSigningFailed
                 | FailureCode::IosAppProcessUnproven
                 | FailureCode::IosOwnerPromptPresent
+                | FailureCode::PlanNotNavigationOnly
+                | FailureCode::NavigationOnlyDialog
+                | FailureCode::InteractionPolicyViolation
         )
     }
 }
@@ -1018,6 +1024,12 @@ impl Failure {
                 "check that Xcode is signed in to an account in the team passed with --team or ios.device.team, and that the team may provision this iPhone, then re-run",
             "IOS_OWNER_PROMPT_PRESENT" =>
                 "a system prompt is open on the iPhone and QaReN never answers one; answer it on the phone yourself, then re-run",
+            "PLAN_NOT_NAVIGATION_ONLY" =>
+                "remove the plan lines navigation-only mode does not run, then re-run",
+            "NAVIGATION_ONLY_DIALOG" =>
+                "answer the dialog on the device by hand, then re-run",
+            "INTERACTION_POLICY_VIOLATION" =>
+                "report the code and run ID; this is a QaReN defect",
             "NATIVE_SNAPSHOT_INCOMPLETE" =>
                 "QaReN could not prove it read the whole screen. Report the run id with the available snapshot detail.",
             // Authored Hide the keyboard: each refusal is decided before anything was sent.

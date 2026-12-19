@@ -20,6 +20,12 @@ enum DispatchGuard {
     }
   }
 
+  // Seconds a Tap's live check may take. An ordinary tap is sent even without an answer, so it waits little;
+  // a strict one is refused without an answer, and a physical phone can need over 0.3 s to give one.
+  static func tapCheckSeconds(requireLiveHit: Bool) -> Double {
+    requireLiveHit ? 1.0 : 0.3
+  }
+
   static func hitTest<T>(
     deadline: Double,
     now: () -> Double,

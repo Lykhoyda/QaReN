@@ -2913,6 +2913,10 @@ export function createDeviceScrollHandler(): (args: ScrollArgs) => Promise<ToolR
             { probes: () => buildIosProbes(bundleId, args.qaContext) },
           );
         }
+        // A phone's runner names the prompt itself; the walk stops on that name.
+        const refused = resp.error as { code?: unknown; message?: unknown } | string | undefined;
+        if (typeof refused === 'object' && refused.code === 'IOS_OWNER_PROMPT_PRESENT')
+          return failResult(String(refused.message), refused.code);
         args.qaContext?.refuse('ACTION_OUTCOME_UNCERTAIN', 'dispatch-unconfirmed');
       } catch {
         args.qaContext?.refuse('ACTION_OUTCOME_UNCERTAIN', 'dispatch-unconfirmed');

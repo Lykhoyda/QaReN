@@ -742,7 +742,7 @@ refuses a file that carries one with the general refusal of that release:
 | `deadlines.manifest_warmup_seconds` | 2.0.6 |
 | `depsCache` | 2.1.2 |
 | `build` (`jobs`, `priority`, `arch`) | 2.2.1 |
-| `installedApp.screenContent` | 2.7.0 |
+| `installedApp` (`screenContent`, `interaction`, `navigationTargets`) | 2.7.0 |
 
 For optional preparation budgets, see the
 [deadline defaults and validation](src/scenario.rs).
@@ -1346,9 +1346,9 @@ and starts it from its launcher. A physical Android phone is not supported in
 this mode.
 
 QaReN taps and types as the plan directs, so a run can change the app's data,
-including data on its servers. QaReN cannot make the run read-only. Use an account
-and environment where those changes are acceptable. Strict media rules always
-apply in this mode.
+including data on its servers. Use an account and environment where those changes
+are acceptable, or run in [navigation-only mode](#navigation-only-mode), which
+limits what QaReN sends to the app. Strict media rules always apply in this mode.
 
 Use quoted action targets and quoted `✓` literals; an [absence check](#absence-checks)
 reads only the native tree in this mode. Targets must be readable in
@@ -1464,7 +1464,12 @@ simulator or emulator target and `--boot-device`, `--restart-device` or
 | The app's process cannot be found running from the installed app | `IOS_APP_PROCESS_UNPROVEN` | Open the app on the iPhone by hand, check that it stays open, then rerun. |
 | Xcode cannot sign QaReN's runner for the team | `IOS_RUNNER_SIGNING_FAILED`, before the app is launched | Follow `next_action`: it names the missing account, the unregistered iPhone or the profile problem. |
 | QaReN's runner build for the iPhone does not finish within `deadlines.build_seconds`, or fails for a reason other than signing | `BUILD_FAILED`, before the app is launched | Raise `deadlines.build_seconds`, or check that Xcode can build for iOS devices, then rerun. |
-| The plan taps, types, scrolls or goes back on a physical iPhone | `INSTALLED_APP_UNSUPPORTED` before any device work | Keep only quoted checks, waits and person steps in the plan. |
+| The plan taps, types, scrolls or goes back on a physical iPhone, outside navigation-only mode or with no listed testID | `INSTALLED_APP_UNSUPPORTED` before any device work | Keep only quoted checks, waits and person steps in the plan, or use [navigation-only mode](#navigation-only-mode) with the testIDs the app's owner lists. |
+| `--navigation-only` without `--installed-app` | Usage error (exit 2) | Add `--installed-app`, or omit `--navigation-only`. |
+| In navigation-only mode, a plan line types, asks a person to act, answers a dialog, uses the keyboard, double-taps or taps a target that is not listed, or the plan declares an input | `PLAN_NOT_NAVIGATION_ONLY` before any device work, with an entry per refused line; a declared input is refused first, without naming a line | Remove the line, or every line that uses an input. Only the app's owner adds a testID to `installedApp.navigationTargets`. |
+| Navigation-only mode with `--platform android`, or a runtime that does not confirm the mode | `CORE_REFUSED` | Run on iOS, with the runtime that ships with this `qaren`. |
+| In navigation-only mode, a system dialog is in front of the app on a simulator | `NAVIGATION_ONLY_DIALOG` | Answer the dialog by hand, then rerun. |
+| In navigation-only mode, a step tried to send an input the mode does not allow | `INTERACTION_POLICY_VIOLATION`; nothing was sent | Report the code and run ID; this is a QaReN defect. |
 | A system prompt is in front of the app on the iPhone | `IOS_OWNER_PROMPT_PRESENT` | Answer the prompt on the iPhone yourself, then rerun. |
 | The app on the iPhone is replaced, updated or removed during the run | `CANDIDATE_DRIFTED` | Rerun against an unchanged install. |
 | The app on the iPhone cannot be read after the walk | `CANDIDATE_UNAVAILABLE` | Keep the iPhone connected and unlocked, then rerun. |
@@ -1528,6 +1533,7 @@ deadline, apart from time QaReN spends restarting its own runner, and a
 - Without `--installed-app` the plan is refused with `PLAN_UNPARSEABLE` before any device
   work, because QaReN can act itself there. For the same reason a saved block that holds a
   person step is not used as a login block.
+- [Navigation-only mode](#navigation-only-mode) refuses a person step.
 - A person step does not prove an unverified [Sign or Draw](#draw-and-sign) before it.
 
 #### Screen text of an installed app
@@ -1575,6 +1581,83 @@ What the rule changes besides the text:
 QaReN's command and its core must come from the same release. When the core does
 not confirm the rule, the run refuses with `CORE_REFUSED` before any device work.
 
+#### Navigation-only mode
+
+```sh
+qaren check --installed-app --navigation-only --plan-file <plan.md>
+```
+
+Use this mode for a TestFlight or production build, where a tap could buy
+something or change a customer's data. QaReN then sends three kinds of input:
+
+- a single tap on a control whose `testID` the app's owner listed;
+- a scroll;
+- `Go back`, as a tap on the one back button in the iOS navigation bar.
+
+On a simulator, QaReN may also close an open keyboard that covers a listed
+control. Before each tap QaReN checks that iOS reports the listed control as
+hittable. When that check fails or gives no answer within a second, QaReN sends
+no tap and the step fails with the reason. It types nothing, answers no dialog
+and double-taps nothing.
+Quoted `✓` checks and waits work as usual.
+
+A plan with a [person step](#ask-a-person-to-act) is refused with
+`PLAN_NOT_NAVIGATION_ONLY` before any device work, because QaReN cannot limit what
+the person taps. Have the person act before the run instead.
+
+The app's owner lists the controls in `.qaren/config.yaml`:
+
+```yaml
+installedApp:
+  interaction: navigation-only
+  navigationTargets:
+    - tab-home
+    - tab-profile
+```
+
+Each entry is an exact `testID`, up to 200 of them. A control that only carries
+the same word as its visible label is not tapped. `--navigation-only` turns the
+mode on for one run, and no flag turns a declared `navigation-only` off. Without
+the flag or the key, the mode is `full`.
+
+To test every control on a staging build, keep a second file and pass it with
+`--config`:
+
+```yaml
+installedApp:
+  interaction: full
+```
+
+The receipt states the mode in `outcomes.interaction_policy` and what chose it in
+`outcomes.interaction_policy_source`; the report repeats both.
+
+Know the limits before you run it on a real account:
+
+- The mode limits what QaReN sends. It cannot prove that the app writes nothing
+  when a screen opens.
+- A listed `testID` is tapped on every screen that has it. List only controls that
+  navigate, and never reuse such a `testID` for a control that buys, sends or
+  confirms.
+- A button inside a listed card or row can receive the tap, because the check does
+  not prove which view takes the touch. List the control that navigates, never a
+  container that holds another control.
+- Sign in by hand before the run, and answer system prompts by hand. The sentence
+  above about handling system dialogs does not apply in this mode.
+- A scroll is a real drag and is not hit-checked. It can refresh a list, move a
+  picker or leave the screen.
+- A tap can be sent twice when QaReN cannot tell whether the first one arrived.
+- The launch ends a copy of the app that is already running on a simulator. There,
+  QaReN also turns off keyboard autocorrection and prediction.
+- Saved blocks are neither used nor saved.
+- Whether QaReN can see an Apple purchase or Apple Pay sheet, or notices one
+  covering a control, is not proven. No purchase control is tapped unless the
+  owner lists it.
+- A prompt raised by the plan's last tap stays open and does not change the
+  verdict.
+- A system prompt that appears between QaReN's read and its gesture may, rarely,
+  be dismissed by Apple's test framework.
+- Android is not supported yet.
+
 #### On a physical iPhone
 
 ```sh
@@ -1619,8 +1702,12 @@ No screenshots or recordings are taken on a physical iPhone.
 
 On a physical iPhone QaReN only reads the screen: a plan may hold quoted `✓`
 checks, waits and [person steps](#ask-a-person-to-act), and a line that taps, types, scrolls or goes back is refused
-before any device work. QaReN never answers a system prompt on the phone; a
-prompt in front of the app ends the run with `IOS_OWNER_PROMPT_PRESENT`.
+before any device work. `interaction: full` does not change that. The one opening
+is [navigation-only mode](#navigation-only-mode) with at least one listed testID:
+it adds single taps on those testIDs, scrolls and `Go back`. QaReN's runner on the
+phone holds its own copy of the list and refuses any other input. QaReN never
+types on the phone and never answers a system prompt there; a prompt in front of
+the app ends the run with `IOS_OWNER_PROMPT_PRESENT`.
 
 A default iOS `check` or `pr` still replaces the installed app with QaReN's
 development build. After simulator admission and boot, before any
@@ -2579,7 +2666,8 @@ failure says which check stopped the action: `moved`, `missing` (not found as th
 only match), `covered`, `front blocked` (another window was in front or over the
 touched area),
 `not hittable`, or `unproven` when the check itself could not be completed.
-Resolution, frame comparison and hit testing share one 300 ms deadline.
+Resolution, frame comparison and hit testing share one 300 ms deadline, or one
+second for a strict Tap, which is refused when its check gives no answer.
 Missing retained identity, a generation mismatch, zero or ambiguous live
 matches, and failed or over-budget checks leave the check unavailable and
 permit ordinary dispatch as before; the [strict overlay path](#covered-target-recovery)
@@ -7407,7 +7495,7 @@ and does not refuse, delay or change the press. The runner's tap reply carries
 `liveCheckReason`, one of `expired` (the captured target belongs to an older
 snapshot), `no-identity` (the target has neither identifier nor label),
 `absent` (no live match), `ambiguous` (more than one live match), `exception`
-(the live search threw), `deadline` (the 300 ms deadline passed) or
+(the live search threw), `deadline` (the check's deadline passed) or
 `read-failed` (the frame or hittability read threw). The core records
 `unreported` when a reply says the check was unavailable without a listed word,
 for example from a runner without this field. The strict path keeps its

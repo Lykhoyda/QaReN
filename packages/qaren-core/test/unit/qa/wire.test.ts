@@ -324,6 +324,44 @@ test('the request may name the installed app as its source, and only that source
     assert.throws(() => parsePublicRequest(line(bad)), /missing required fields/);
 });
 
+// Intent: the navigation-only mode reaches the walk whole or the request is refused.
+test('the request carries the navigation-only mode for an installed app only', () => {
+  const line = (
+    interaction: unknown,
+    extra: Record<string, unknown> = { appSource: 'installed' },
+  ) =>
+    JSON.stringify({
+      v: 1,
+      runId: 'check-1',
+      seq: 1,
+      type: 'request',
+      payload: { ...request, interaction, ...extra },
+    });
+  const mode = { policy: 'navigation-only', targets: ['tab-home'] };
+  assert.deepEqual(parsePublicRequest(line(mode)).interaction, mode);
+  assert.deepEqual(parsePublicRequest(line({ ...mode, targets: [] })).interaction, {
+    policy: 'navigation-only',
+    targets: [],
+  });
+  assert.equal(parsePublicRequest(line(undefined)).interaction, undefined);
+  for (const bad of [
+    null,
+    'navigation-only',
+    { policy: 'full', targets: [] },
+    { policy: 'navigation-only' },
+    { policy: 'navigation-only', targets: 'tab-home' },
+    { policy: 'navigation-only', targets: [''] },
+    { policy: 'navigation-only', targets: [1] },
+    { ...mode, source: 'flag' },
+  ])
+    assert.throws(
+      () => parsePublicRequest(line(bad)),
+      /missing required fields/,
+      JSON.stringify(bad),
+    );
+  assert.throws(() => parsePublicRequest(line(mode, {})), /missing required fields/);
+});
+
 test('a continued request names the kept iOS process by pid, and nothing else', () => {
   const line = (continued: unknown, extra = {}) =>
     JSON.stringify({
@@ -393,6 +431,8 @@ test('a physical iPhone target refuses any missing, extra or malformed field', (
     'physical',
     [],
     { ...iosPhysical, extra: true },
+    // The phone's tap list comes only from the request's interaction.
+    { ...iosPhysical, navigationTargets: ['buy-now'] },
     withoutPid,
     { ...iosPhysical, hardwareUdid: '00000000-0000-0000-0000-000000000000' },
     { ...iosPhysical, coredeviceId: 'not-a-uuid' },

@@ -74,7 +74,8 @@ export type LoginReplay =
   | { refuse: { code: string; message: string } };
 
 export interface RecoverDeps {
-  // A physical iPhone: recovery only reads, and the walk stops at a system prompt the owner must answer.
+  // A physical iPhone, or navigation-only mode on a simulator: recovery only reads, and a system prompt
+  // is left for a person to answer.
   readOnly?: boolean;
   dialog(): Promise<ActResult>;
   hideDevMenu(): Promise<ActResult>;

@@ -51,6 +51,9 @@ pub struct CoreRequest {
     // What an installed app's run keeps of its screen; the core hides the text when this is missing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub screen_content: Option<crate::config::ScreenContent>,
+    // Absent for full interaction; only an installed-app walk may carry it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interaction: Option<CoreInteraction>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub play_protect_auto_decline: Option<bool>,
     // check --continue-from: the kept iOS process the walk must start and stay on.
@@ -60,6 +63,12 @@ pub struct CoreRequest {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub private_history: bool,
     pub target: CoreTarget,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CoreInteraction {
+    pub policy: &'static str,
+    pub targets: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1912,6 +1921,8 @@ pub struct CoreOutcome {
     // The CLI read a result line and no wire contract violation, so it received every runner driver announcement
     // the core wrote before its result.
     pub announcements_complete: bool,
+    // The interaction policy the child's result line says it enforced; None when it named none.
+    pub interaction: Option<String>,
 }
 
 pub fn spawn_spec(
@@ -3414,6 +3425,12 @@ pub fn wait(
     let admitted = inbox.admitted;
     let first_step_start_ms = inbox.first_step_start_ms;
     let announcements_complete = inbox.violation.is_none() && inbox.result.is_some();
+    let interaction = inbox
+        .result
+        .as_ref()
+        .and_then(|result| result.get("interaction"))
+        .and_then(Value::as_str)
+        .map(String::from);
     let (ledger, verdict, failure) = interpret(inbox, exit, deadline_failure, killed_after_result);
     if let Some(record) = watchdog {
         // A missing or unreadable clock record invalidates fixture evidence, not the app verdict.
@@ -3429,6 +3446,7 @@ pub fn wait(
         admitted,
         first_step_start_ms,
         announcements_complete,
+        interaction,
     }
 }
 

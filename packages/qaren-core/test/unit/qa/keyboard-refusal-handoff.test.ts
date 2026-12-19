@@ -196,9 +196,9 @@ function pressAdapter(press: ReturnType<typeof createDevicePressHandler>): Walke
   const to = source.indexOf('// Attach over CDP', from);
   const start = source.indexOf('press: (ref, qaContext, options) =>');
   const end = source.indexOf('fill: (ref, text,', start);
-  // The adapters send through `send`, which is `act` off a physical iPhone.
+  // The press sends through `navigate`, which is `act` off a physical iPhone.
   return runInNewContext(
-    `${source.slice(from, to)}; const send = act; ({ ${source.slice(start, end)} }).press`,
+    `${source.slice(from, to)}; const navigate = act; ({ ${source.slice(start, end)} }).press`,
     {
       press,
       stop: createStop(),

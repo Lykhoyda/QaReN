@@ -1,4 +1,5 @@
 use crate::failure::{Failure, FailureCode};
+use crate::interaction::InteractionPolicy;
 use crate::scenario::{
     require_launch_scheme, BuildArch, BuildOwner, BuildPriority, Deadlines, IosWorkspaceBuild,
     Platform,
@@ -78,6 +79,9 @@ pub struct CheckConfig {
     pub deadlines: Deadlines,
 }
 
+pub const MAX_NAVIGATION_TARGETS: usize = 200;
+pub const MAX_NAVIGATION_TARGET_BYTES: usize = 256;
+
 // Overrides for how hard a native build may use the machine.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -147,6 +151,10 @@ pub struct IosDeviceConfig {
 pub struct InstalledAppConfig {
     #[serde(default, deserialize_with = "declared_screen_content")]
     pub screen_content: Option<ScreenContent>,
+    #[serde(default)]
+    pub interaction: Option<String>,
+    #[serde(default)]
+    pub navigation_targets: Vec<String>,
 }
 
 // What a run keeps of the app's screen: everything, pictures only, or neither text nor pictures.
@@ -211,6 +219,17 @@ fn d_metro_port() -> u16 {
 }
 
 impl CheckConfig {
+    pub fn declared_interaction(&self) -> Option<InteractionPolicy> {
+        self.installed_app
+            .interaction
+            .as_deref()
+            .and_then(InteractionPolicy::parse)
+    }
+
+    pub fn navigation_targets(&self) -> &[String] {
+        &self.installed_app.navigation_targets
+    }
+
     pub fn play_protect_auto_decline(&self) -> bool {
         self.android
             .as_ref()
@@ -261,7 +280,7 @@ impl CheckConfig {
                 ),
                 None => (
                     format!("{} does not parse as check configuration", path.display()),
-                    "fix the config file (video must be strict or non-strict; installedApp.screenContent must be show, hide-text or hide-all; keys: video, appId, packageManager, metroPort, ios, android, installedApp, nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, depsCache, registryAuthEnv, build (jobs: a positive number, priority: low or normal, arch: all), deadlines)".to_string(),
+                    "fix the config file (video must be strict or non-strict; installedApp.screenContent must be show, hide-text or hide-all; keys: video, appId, packageManager, metroPort, ios, android, installedApp (screenContent, interaction: navigation-only or full, navigationTargets: a list of testIDs), nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, depsCache, registryAuthEnv, build (jobs: a positive number, priority: low or normal, arch: all), deadlines)".to_string(),
                 ),
             };
             ConfigRefusal {
@@ -338,6 +357,33 @@ impl CheckConfig {
                     "set `nodePath` to the absolute path of a Node 24 or newer binary, or remove the key",
                 ));
             }
+        }
+        if self
+            .installed_app
+            .interaction
+            .as_deref()
+            .is_some_and(|declared| InteractionPolicy::parse(declared).is_none())
+        {
+            return Err(invalid(
+                "`interaction` under `installedApp:` is not navigation-only or full",
+                "set `interaction` under `installedApp:` to navigation-only or full, or remove the key",
+            ));
+        }
+        let targets = &self.installed_app.navigation_targets;
+        if targets.len() > MAX_NAVIGATION_TARGETS
+            || targets.iter().any(|target| {
+                target.trim().is_empty() || target.len() > MAX_NAVIGATION_TARGET_BYTES
+            })
+            || targets
+                .iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+                != targets.len()
+        {
+            return Err(invalid(
+                "`navigationTargets` under `installedApp:` is not a list of at most 200 different, non-empty testIDs of at most 256 bytes",
+                "list each navigation control's testID once under `navigationTargets`, at most 200 of them and at most 256 bytes each",
+            ));
         }
         if self.login_block.is_some() != self.login_marker.is_some() {
             return Err(invalid(

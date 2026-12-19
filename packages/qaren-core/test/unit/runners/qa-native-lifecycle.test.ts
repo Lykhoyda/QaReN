@@ -118,8 +118,10 @@ class Harness {
   func systemAlertTap(label: String?) -> Response { alertTaps += 1; return Response(ok: true) }
   var refusalAfter: Int? = nil
   var refusalChecks = 0
-  func physicalCommandRefusal(_ command: Command) -> Response? {
+  var attemptedChecks = 0
+  func physicalCommandRefusal(_ command: Command, attempted: Bool = false) -> Response? {
     refusalChecks += 1
+    if attempted { attemptedChecks += 1 }
     guard let after = refusalAfter, refusalChecks > after else { return nil }
     return Response(ok: false, error: ErrorPayload(code: "IOS_OWNER_PROMPT_PRESENT", message: "a system prompt is open"))
   }
@@ -205,6 +207,7 @@ for failure in ["exception", "swift", "response"] {
     let result = try h.run(command("snapshot", qa: qa))
     precondition(!result.ok && result.error?.code == "IOS_OWNER_PROMPT_PRESENT", "prompt hidden by \\(failure) qa=\\(qa)")
     precondition(h.sleeps == 0 && h.reads <= 1, "prompt retried after \\(failure) qa=\\(qa)")
+    precondition(h.refusalChecks == 2 && h.attemptedChecks == 1, "only the check after the attempt says so")
   }
 }
 let latched = Harness(); latched.refusalAfter = 0

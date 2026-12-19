@@ -1,6 +1,7 @@
 use crate::commands::prepare::FailureCodeStr;
 use crate::core::{Ledger, Row};
 use crate::failure::{Failure, FailureCode, ScreenNow};
+use crate::interaction::{InteractionPolicy, Resolved};
 use crate::record::{VideoPublication, VideoReason, VideoStatus};
 use crate::redact::{redact_machine, redact_secrets, MachineIdentity};
 use serde::{Deserialize, Serialize};
@@ -399,8 +400,17 @@ pub struct ReportInput<'a> {
     pub device: &'a str,
     pub ledger: &'a Ledger,
     pub video: Option<&'a VideoStatus>,
-    // Version and build at launch, and whether the post-walk check matched.
-    pub installed_app: Option<(&'a str, &'a str, bool)>,
+    pub installed_app: Option<InstalledAppReport<'a>>,
+}
+
+#[derive(Clone, Copy)]
+pub struct InstalledAppReport<'a> {
+    // As read at launch.
+    pub version: &'a str,
+    pub build: &'a str,
+    // Whether the post-walk read found the same build.
+    pub unchanged: bool,
+    pub interaction: &'a Resolved,
 }
 
 // Dynamic prose comes from the child and the app under test: redacted, one line, no Markdown syntax.
@@ -715,10 +725,10 @@ fn render_final(input: &ReportInput<'_>, final_failure: Option<&Failure>) -> Str
         prose(input.app_id),
         prose(input.device)
     ));
-    if let Some((version, build, unchanged)) = input.installed_app {
-        let version = prose(version);
-        let build = prose(build);
-        let line = if unchanged {
+    if let Some(installed) = input.installed_app {
+        let version = prose(installed.version);
+        let build = prose(installed.build);
+        let line = if installed.unchanged {
             format!(
                 "Tested the installed app (version {version}, build {build}): no React evidence, no model, strict media rules, no recording.\n\n"
             )
@@ -728,6 +738,16 @@ fn render_final(input: &ReportInput<'_>, final_failure: Option<&Failure>) -> Str
             )
         };
         out.push_str(&line);
+        out.push_str(&format!(
+            "Interaction policy: {} (source: {}).{}\n\n",
+            installed.interaction.policy.as_str(),
+            prose(&installed.interaction.source),
+            match installed.interaction.policy {
+                InteractionPolicy::NavigationOnly =>
+                    " QaReN typed nothing, and saved blocks were neither used nor saved.",
+                InteractionPolicy::Full => "",
+            }
+        ));
     }
     out.push_str("## What was walked\n\n");
     for row in walked(input) {
@@ -3037,6 +3057,53 @@ mod tests {
         assert!(section.contains(" on connection-ios · "), "{section}");
     }
 
+    // Intent: whoever reads the report must see which rule limited the run and who chose it.
+    #[test]
+    fn an_installed_app_report_states_the_interaction_policy_and_its_source() {
+        let ledger: Ledger = serde_json::from_value(serde_json::json!({
+            "verdict": "PASS", "path": "walk", "blocks": [], "steps": [],
+            "jev": { "calls": 0, "medianMs": 0 },
+            "llmTurns": 0, "escapes": 0, "recoveries": 0,
+        }))
+        .unwrap();
+        for (policy, source, line) in [
+            (
+                InteractionPolicy::NavigationOnly,
+                "--navigation-only",
+                "Interaction policy: navigation-only (source: --navigation-only). QaReN typed nothing, and saved blocks were neither used nor saved.",
+            ),
+            (
+                InteractionPolicy::Full,
+                "default",
+                "Interaction policy: full (source: default).",
+            ),
+        ] {
+            let interaction = Resolved {
+                policy,
+                source: source.to_string(),
+            };
+            let report = render(&ReportInput {
+                video: None,
+                run_id: "check-test",
+                platform: "ios",
+                app_id: "com.example",
+                device: "test-device",
+                ledger: &ledger,
+                installed_app: Some(InstalledAppReport {
+                    version: "9.8.7",
+                    build: "654",
+                    unchanged: true,
+                    interaction: &interaction,
+                }),
+            });
+            assert_eq!(
+                report.lines().filter(|text| *text == line).count(),
+                1,
+                "{report}"
+            );
+        }
+    }
+
     #[test]
     fn an_installed_app_run_names_the_tested_build_once_under_the_header() {
         let ledger: Ledger = serde_json::from_value(serde_json::json!({
@@ -3045,6 +3112,18 @@ mod tests {
             "llmTurns": 0, "escapes": 0, "recoveries": 0,
         }))
         .unwrap();
+        let full = Resolved {
+            policy: InteractionPolicy::Full,
+            source: "default".to_string(),
+        };
+        let build = |unchanged| {
+            Some(InstalledAppReport {
+                version: "9.8.7",
+                build: "654",
+                unchanged,
+                interaction: &full,
+            })
+        };
         let input = |installed_app| ReportInput {
             video: None,
             run_id: "check-test",
@@ -3055,14 +3134,14 @@ mod tests {
             installed_app,
         };
         let line = "Tested the installed app (version 9.8.7, build 654): no React evidence, no model, strict media rules, no recording.";
-        let report = render(&input(Some(("9.8.7", "654", true))));
+        let report = render(&input(build(true)));
         assert_eq!(report.matches(line).count(), 1, "{report}");
         assert!(
             report.find(line).unwrap() < report.find("## What was walked").unwrap(),
             "{report}"
         );
         let line = "Started on the installed app (version 9.8.7, build 654); it changed or could not be read before the run ended, so this result does not describe that build.";
-        let report = render(&input(Some(("9.8.7", "654", false))));
+        let report = render(&input(build(false)));
         assert_eq!(
             report.lines().filter(|text| *text == line).count(),
             1,

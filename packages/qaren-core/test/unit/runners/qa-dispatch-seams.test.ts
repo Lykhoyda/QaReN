@@ -1511,3 +1511,30 @@ test('AI-796 A1 actual Android handler will not substitute coordinates for an ex
   assert.equal(sends.filter((send) => send !== 'snapshot').length, 1);
   assert.ok(sends.includes('tap'));
 });
+
+// Intent: on a phone a system prompt stops the run by name and QaReN sends nothing after it.
+for (const gesture of ['tap', 'drag'] as const)
+  test(`a phone prompt that answers a ${gesture} keeps its own code`, async () => {
+    session();
+    const sends = runner(() => ({
+      ok: false,
+      error: {
+        code: 'IOS_OWNER_PROMPT_PRESENT',
+        message: 'IOS_OWNER_PROMPT_PRESENT: a system prompt is open on the device.',
+        mutation: 'none',
+      },
+    }));
+    const qaContext = new QaDispatchContext(10, () => 1);
+    const result =
+      gesture === 'tap'
+        ? await createDevicePressHandler(() => ({ isConnected: () => false }))({
+            x: 10,
+            y: 20,
+            qaContext,
+          })
+        : await createDeviceScrollHandler()({ direction: 'up', qaContext });
+    const envelope = JSON.parse(result.content[0].text);
+    assert.equal(envelope.code, 'IOS_OWNER_PROMPT_PRESENT');
+    assert.match(envelope.error, /^IOS_OWNER_PROMPT_PRESENT: /);
+    assert.deepEqual(sends, [gesture]);
+  });

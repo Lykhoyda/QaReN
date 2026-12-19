@@ -19,6 +19,20 @@ import { planHasKeyboardHide } from './keyboard-hide-session.js';
 import { HIDE_MESSAGES, KEYBOARD_PLATFORM_UNSUPPORTED } from '../domain/keyboard-hide.js';
 import { DOUBLE_TAP_ANDROID_REFUSAL, DOUBLE_TAP_UNSUPPORTED } from '../domain/double-tap.js';
 import { physicalPlanRefusal } from './physical-read-only.js';
+import { NAVIGATION_ONLY_ANDROID, navigationOnly } from './interaction-policy.js';
+
+function navigationTargets(value: unknown, quotedOnly: boolean): string[] | 'invalid' | undefined {
+  if (value === undefined) return undefined;
+  if (
+    !quotedOnly ||
+    !isRecord(value) ||
+    Object.keys(value).join(',') !== 'targets' ||
+    !Array.isArray(value.targets) ||
+    !value.targets.every((target) => typeof target === 'string' && target.trim() !== '')
+  )
+    return 'invalid';
+  return value.targets;
+}
 
 export interface LoginSnapshot {
   slug: string;
@@ -198,6 +212,10 @@ async function inputPreflight(value: unknown, judge: Judge): Promise<object> {
     privacy,
     inventory.nonSecretInputs,
   );
+  const targets = navigationTargets(value.navigationOnly, value.quotedOnly === true);
+  if (targets === 'invalid') throw invalid();
+  if (targets && platform === 'android')
+    return { ok: false, code: 'CORE_REFUSED', message: NAVIGATION_ONLY_ANDROID };
   return withInputs(inputs, async () => {
     assertLoginPolicy(loginSnapshot, inputs);
     inputs.assertHashSafe(value.appId as string);
@@ -205,11 +223,12 @@ async function inputPreflight(value: unknown, judge: Judge): Promise<object> {
     const result = await preflightPlan(value.plan as string, judge, {
       quotedOnly: value.quotedOnly === true,
       comparesRequiredApp: value.requiredApp === true,
+      ...(targets ? { navigationOnly: { targets } } : {}),
     });
     // Decided here, before admission reads the phone, so a plan that acts never reaches the device.
     const physical =
       result.ok && value.physicalIphone === true
-        ? physicalPlanRefusal(result.prepared.blocks)
+        ? physicalPlanRefusal(result.prepared.blocks, targets ? navigationOnly(targets) : undefined)
         : undefined;
     if (physical) return { ok: false, ...physical, jev: result.jev };
     if (result.ok && planHasKeyboardEnter(result.prepared.blocks))
@@ -265,6 +284,7 @@ async function inputPreflight(value: unknown, judge: Judge): Promise<object> {
       ...(result.ok && value.screenContent !== undefined
         ? { screenContent: value.screenContent }
         : {}),
+      ...(targets ? { navigationOnly: true } : {}),
     };
   });
 }
