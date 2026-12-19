@@ -3085,7 +3085,8 @@ mod native_cap {
                 "uncapped (unreadable cap marker)",
             ),
             (
-                Some(format!("agp :app\n{}", "x".repeat(70 * 1024))),
+                // Each line is valid and short, and fewer than 2,000: only the 64 KiB limit refuses it.
+                Some(format!("agp :{}\n", "a".repeat(400)).repeat(200)),
                 "uncapped (unreadable cap marker)",
             ),
         ] {
@@ -3122,7 +3123,7 @@ mod native_cap {
         }
     }
 
-    // R10, R11: under 5 GiB free, modules with the developer's folders keep them (the captain's folders answer).
+    // R10, R11: under 5 GiB free, modules with the developer's folders keep them.
     #[test]
     fn low_disk_modules_keep_the_developers_folders() {
         assert_eq!(
@@ -3248,5 +3249,11 @@ mod native_cap {
             Some(android::CapFailure::PoolRejected)
         );
         assert_eq!(android::cap_failure(&fixture("compile-error.txt")), None);
+        // Under --warning-mode all, Gradle names the script in a deprecation's location too.
+        let warned = format!(
+            "Initialization script '<RUN_DIR>/.qaren-gradle/qaren-native-cap.gradle': line 12\n{}",
+            fixture("compile-error.txt")
+        );
+        assert_eq!(android::cap_failure(&warned), None);
     }
 }

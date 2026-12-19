@@ -9172,7 +9172,9 @@ CMake declares its own `JOB_POOLS` or a module pinned to CMake older than 3.11,
 the retry keeps the one-task slot without the pool
 (`one CMake module at a time, jobs uncapped (ninja did not accept QaReN's job pool; retried once without the pool)`).
 Such an app pays one failed attempt on every QaReN build that compiles native
-code. The receipt keeps the notes of both attempts and
+code. The retry gets what the failed attempt left of the same build limit. The
+receipt keeps the failed attempt's notes as `gradle-assemble (first attempt)` and
+`build_host_peak:gradle-assemble (first attempt)` beside the retry's, and
 `gradle_native_cap_retry` names the cause. QaReN removes `.qaren-gradle` after
 every attempt and records a removal failure as `gradle_native_cap`.
 

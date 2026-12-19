@@ -6242,13 +6242,18 @@ fn run_capped_gradle(
     let run_dir = RunRecord::run_dir(&ctx.runs_root, &ctx.record.run_id);
     let cap_dir = run_dir.join(android::NATIVE_CAP_DIR);
     let mut retry = None;
+    // Both attempts share the first attempt's limit: without an iOS window, build_work_seconds_left never shrinks.
+    let budget = build_work_seconds_left(ctx);
+    let started = ctx.runner.monotonic_ms();
+    let seconds_left = |ctx: &Ctx| {
+        let spent = ctx.runner.monotonic_ms().saturating_sub(started).div_ceil(1000);
+        budget
+            .saturating_sub(spent)
+            .min(build_work_seconds_left(ctx))
+    };
     loop {
-        let mut gradle = android::gradle_assemble_spec(
-            project_root,
-            abi,
-            build_work_seconds_left(ctx),
-            gradle_opts,
-        );
+        let mut gradle =
+            android::gradle_assemble_spec(project_root, abi, seconds_left(ctx), gradle_opts);
         let capped = match (jobs, retry) {
             (None, _) => Err("uncapped (machine size unknown)".to_string()),
             (Some(jobs), Some(android::CapFailure::Script)) => {
@@ -6271,7 +6276,7 @@ fn run_capped_gradle(
             && own_exit
             && capped.is_ok()
             && retry.is_none()
-            && build_work_seconds_left(ctx) > 0)
+            && seconds_left(ctx) > 0)
             .then(|| {
                 let log = run_dir.join("logs").join(format!("{}.log", gradle.label));
                 android::cap_failure(&gradle_log_tail(&log))
@@ -6287,6 +6292,13 @@ fn run_capped_gradle(
             }
         }
         if let Some(cause) = cause {
+            // The receipt keys notes by name, so the retry's would replace the failed attempt's.
+            let peak = format!("{}{}", crate::host_capacity::BUILD_HOST_PEAK_PREFIX, gradle.label);
+            for (name, _) in ctx.notes.iter_mut() {
+                if *name == gradle.label || *name == peak {
+                    name.push_str(" (first attempt)");
+                }
+            }
             ctx.notes
                 .push(("gradle_native_cap_retry".into(), cause.as_str().into()));
             retry = Some(cause);

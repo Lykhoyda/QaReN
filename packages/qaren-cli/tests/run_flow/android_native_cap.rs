@@ -31,9 +31,12 @@ fn script_until_gradle(mock: &mut MockRunner, repo: &Path) {
     script_android_finite_build(mock, PREBUILD, 5000, 0);
 }
 
+// Apart from the passing build's 5001, so a test can advance the clock during the failed attempt only.
+const FAILED_PID: i32 = 5002;
+
 // A Gradle attempt that writes `log` to its build log and exits 1, its process group gone.
 fn script_failed_gradle(mock: &mut MockRunner, log: &str) {
-    mock.expect_spawn_piped_logging(GRADLE, 5001, log, 1);
+    mock.expect_spawn_piped_logging(GRADLE, FAILED_PID, log, 1);
     mock.expect_run("ps", CmdOutput::success("Wed Aug 12 16:00:00 2026"));
     mock.expect_run("ps", CmdOutput::success("qaren-build"));
     mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
@@ -109,6 +112,14 @@ fn a_rejected_pool_is_retried_once_with_the_slot_only() {
     script_failed_gradle(&mut mock, &native_cap_log("P3-pool-rejected.txt"));
     script_android_gradle_build(&mut mock, GRADLE);
     script_android_launch_walk_teardown(&mut mock);
+    mock.advance_on = Some((format!("-p {FAILED_PID}"), 300_000));
+    let reading = HostReading {
+        load_1m: Some(2.0),
+        cores: Some(8),
+        pressure: Some(Pressure::Normal),
+        swap_used_bytes: Some(0),
+    };
+    mock.scripted_host_readings = std::iter::repeat_n(Some(reading), 12).collect();
 
     let receipt = run(&mut mock, &req);
 
@@ -116,6 +127,24 @@ fn a_rejected_pool_is_retried_once_with_the_slot_only() {
     assert_eq!(mock.remaining(), 0);
     let calls = gradle_calls(&mock);
     assert_eq!(calls.len(), 2);
+    // The retry gets what the failed attempt left of one build limit, never a fresh one.
+    let spent = mock
+        .calls
+        .iter()
+        .filter(|c| c.rendered().contains(&format!("-p {FAILED_PID}")))
+        .count() as u64
+        * 300;
+    assert!(spent > 0);
+    assert_eq!(calls[1].timeout_seconds, calls[0].timeout_seconds - spent);
+    // Both attempts' exit and host peak stay readable.
+    assert!(receipt.outcomes["gradle-assemble (first attempt)"].starts_with("exit=Some(1)"));
+    assert!(receipt.outcomes["gradle-assemble"].starts_with("exit=Some(0)"));
+    assert!(receipt
+        .outcomes
+        .contains_key("build_host_peak:gradle-assemble (first attempt)"));
+    assert!(receipt
+        .outcomes
+        .contains_key("build_host_peak:gradle-assemble"));
     let dir = cap_dir(&req, &receipt);
     for call in &calls {
         let at = call.args.iter().position(|a| a == "--init-script").unwrap();
