@@ -6285,8 +6285,23 @@ The iOS runner's XCTest result bundles under `Logs/Test` in both its local
 DerivedData and current-version prebuilt cache are removed after successful
 runner stop or reap and before a new runner launch, because XCTest's own
 activity log records the text of fields it queries, including typed values.
-`Build/Products` is preserved for warm launches. If the core is hard-killed,
-bundles can remain on disk until the next runner launch performs this cleanup.
+`Build/Products` is preserved for warm launches. If the core is hard-killed on a
+simulator run, bundles can remain on disk until the next runner launch performs
+this cleanup.
+
+After a [physical iPhone run](#on-a-physical-iphone), normal teardown and
+`qaren cleanup <run-id>` also check the team's `Logs/Test` folder, once the
+run's core is proven gone and no `xcodebuild` on this Mac drives that iPhone.
+After a killed run, the next check on that iPhone is refused with `DEVICE_BUSY`
+and names the `qaren cleanup` command that deletes the log. The receipt's `iphone_runner_log` cleanup leg says what
+happened. `removed` means a leftover log was deleted, `absent` that none was
+left, and `unresolved` that it may still be there, with the reason. QaReN
+deletes only that folder in its own runner folder, and refuses when the folder
+or one above it, up to the runner folder, is a symlink. An unresolved log keeps
+the device lease; fix the named cause, then `qaren cleanup <run-id>` retries.
+The folder is shared by all runs signed by the same team.
+Cleanup looks in the runner folder the check used, including one set with
+`QAREN_NATIVE_RUNNER_ROOT` or `QAREN_ROOT`, whatever the cleaning shell has set.
 
 Apple's test automation logs the value of a field it reads or types into,
 including a private `Fill` value, and the simulator's own system log records it
