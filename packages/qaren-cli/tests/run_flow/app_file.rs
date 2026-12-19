@@ -647,3 +647,59 @@ fn a_symlinked_apk_path_is_read_through_the_link() {
     assert_eq!(std::fs::read(&target).unwrap(), APK_BYTES);
     assert_eq!(mock.remaining(), 0);
 }
+
+// An APK without a native module the JavaScript needs shows an error screen at startup, so the attach ends
+// with no debugger target; that refusal names the supplied APK. A dev client that never asks Metro for the
+// bundle points at the device's reach to Metro, not at the APK. Facts as an emulator run recorded them.
+#[test]
+fn an_attach_refusal_names_the_supplied_apk_only_when_the_app_can_cause_it() {
+    let words =
+        "an APK built from older or other native code than this JavaScript can cause this failure";
+    for (liveness, bundle_request, cause, named) in [
+        ("not_probed", "received", "no_attachable_target", true),
+        ("dead", "received", "app_process_dead", true),
+        ("alive", "not_received", "bundle_not_requested", false),
+    ] {
+        let (repo, app) = app_repo();
+        let apk = supplied_apk(&repo);
+        let req = app_request(&repo, &app, &apk);
+        let mut mock = android_mock();
+        script_admitted(&mut mock, &repo);
+        script_android_reuse_launch(&mut mock, 0);
+        script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
+        let facts = serde_json::json!({
+            "attempt": 40, "lastStarted": "attach", "lastCompleted": "retry_wait",
+            "inner": "target_readiness_timeout", "liveness": liveness,
+            "bundleRequest": bundle_request, "bundleBuilt": "completed",
+            "relaunches": 0, "relaunchFailed": false,
+            "elapsedMs": 1198641, "remainingMs": 0, "budgetMs": 1198641
+        });
+        let refusal = serde_json::json!({
+            "verdict": "REFUSED", "code": "CDP_NOT_CONNECTED",
+            "message": "cannot attach to the dev client through Metro 8791: CDP attach deadline exceeded",
+            "admission": facts
+        });
+        let stdout = envelope(2, "result", &refusal.to_string()) + "\n";
+        script_supplied_walk_exit(&mut mock, &stdout, 4);
+
+        let receipt = run(&mut mock, &req);
+
+        assert_eq!(receipt.result, ReceiptResult::Refused, "{cause}");
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(failure.code, FailureCode::CoreRefused, "{cause}");
+        assert_eq!(failure.phase, "attach", "{cause}");
+        let serialized = serde_json::to_value(&receipt).unwrap();
+        assert_eq!(serialized["failure"]["recovery"]["cause"], cause);
+        assert_eq!(
+            receipt.next_action.contains(words),
+            named,
+            "{cause}: {}",
+            receipt.next_action
+        );
+        let report =
+            std::fs::read_to_string(req.runs_root.join(&receipt.run_id).join("report.md")).unwrap();
+        assert!(report.contains(APK_SHA), "{cause}: {report}");
+        assert_eq!(report.contains(words), named, "{cause}: {report}");
+        assert_eq!(mock.remaining(), 0, "{cause}");
+    }
+}

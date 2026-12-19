@@ -6,7 +6,7 @@
 
 use crate::buildplan::{ArtifactKind, BuildDecision, BuildPlan, BuildSource, CachedArtifact};
 use crate::exec::{CmdSpec, Runner};
-use crate::failure::{Failure, FailureCode};
+use crate::failure::{Failure, FailureCode, FailureRecovery};
 use crate::receipt::ReceiptResult;
 use crate::redact::OutputText;
 use crate::runrecord::BorrowedAndroid;
@@ -349,9 +349,11 @@ pub fn build_plan(apk: &SuppliedApk, copy: CachedArtifact) -> BuildPlan {
     }
 }
 
-// Whether the app itself could have caused this ending: a walk verdict, or a refusal the app's own
-// code raises at launch or during the walk. A cancellation, a lost device, another owner or a Jev
-// outage is not the app's doing, so a supplied APK is not named as its possible cause.
+// Whether the app itself could have caused this ending: a walk verdict, a refusal the app's own code
+// raises at launch or during the walk, or an attach that ended because the app crashed, never showed
+// its first views or never proved development mode, as an APK missing a native module does. A
+// cancellation, a lost device, another owner, Metro or a Jev outage is not the app's doing, so a
+// supplied APK is not named as its possible cause.
 fn app_can_cause(result: ReceiptResult, failure: Option<&Failure>) -> bool {
     match result {
         ReceiptResult::Fail => true,
@@ -367,9 +369,26 @@ fn app_can_cause(result: ReceiptResult, failure: Option<&Failure>) -> bool {
                     | FailureCode::WalkDeadlineExceeded
                     | FailureCode::PressNotRegistered
             ) || (f.code == FailureCode::CoreRefused && core_target_refusal(f))
+                || app_side_admission(f)
         }),
         _ => false,
     }
+}
+
+fn app_side_admission(failure: &Failure) -> bool {
+    use crate::failure::AdmissionCause as C;
+    matches!(
+        failure.recovery.as_deref(),
+        Some(FailureRecovery::Admission(recovery)) if matches!(
+            recovery.cause,
+            C::AppProcessDead
+                | C::AppProcessDeadAfterRestart
+                | C::NoAttachableTarget
+                | C::ReactReadinessTimeout
+                | C::DevRuntimeUnproven
+                | C::NoDevTargetUnknown
+        )
+    )
 }
 
 // A core refusal keeps the core's own code at the front of its detail, "CODE: message".

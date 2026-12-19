@@ -1363,14 +1363,16 @@ The receipt's `build` has `decision: reuse`, `source: supplied`,
 to match this checkout`. The stage event and the report say `supplied`, and the
 report's Supplied APK section names the file and its hash. A run that installed
 the file and then fails, or refuses for a cause the app's own code can raise
-(the app exits at launch or never gets ready, its bundle does not load, a dev
-error overlay, a missing dev target, a step target the app does not show or a
-press it does not register (the `TARGET_*` and `PRESS_NOT_REGISTERED` refusals), a failed
-step or walk deadline), adds to its next action and report that an APK built
-from older or other native code than this JavaScript can cause the failure. A
-cancellation, a lost or busy device and a Jev outage do not name the APK. When
-the package manager rejects the file itself, `ARTIFACT_INSTALL_FAILED` names the
-file you supplied; nothing is withdrawn from the native cache.
+(the app exits at launch or never gets ready, the attach ends because the app
+crashed, never showed its first views or never proved development mode, its
+bundle does not load, a dev error overlay, a missing dev target, a step target
+the app does not show or a press it does not register (the `TARGET_*` and
+`PRESS_NOT_REGISTERED` refusals), a failed step or walk deadline), adds to its
+next action and report that an APK built from older or other native code than
+this JavaScript can cause the failure. A cancellation, a lost or busy device and
+a Jev outage do not name the APK. When the package manager rejects the file
+itself, `ARTIFACT_INSTALL_FAILED` names the file you supplied; nothing is
+withdrawn from the native cache.
 
 `--no-build` is accepted beside `--app` and changes nothing, because the run
 never builds. These are usage errors (exit 2) before any device command:
