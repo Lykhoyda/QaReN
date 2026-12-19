@@ -176,6 +176,7 @@ impl<'a> Ctx<'a> {
                     | FailureCode::InstalledAppVersionMismatch
                     | FailureCode::ContinuationUnproven
                     | FailureCode::NativeBuildRequired
+                    | FailureCode::AppFileUnsuitable
             ) || failure.subreason.as_deref() == Some(android::DEVICE_GONE)
             {
                 format!("{cleanup}; then {}", failure.next_action)
@@ -274,6 +275,18 @@ pub(crate) fn finish_receipt(ctx: Ctx, result: ReceiptResult, failure: Option<Fa
         ),
         (_, Some(f)) => f.next_action.to_string(),
         _ => String::new(),
+    };
+    // Once a supplied APK is on the device, its native code is a possible cause of what the app does.
+    let next_action = match ctx
+        .record
+        .build
+        .as_ref()
+        .and_then(|plan| crate::app_file::older_apk_words(plan, result, failure.as_ref()))
+    {
+        Some(words) if ctx.record.resources.app_install.is_some() => {
+            format!("{next_action}; {words}")
+        }
+        _ => next_action,
     };
     let mut receipt = Receipt::new(
         ctx.verb,
@@ -5253,9 +5266,10 @@ fn install_cached_android_apk(
 }
 
 // The APK to install is the one the native cache names, not Gradle's own output.
+// A supplied APK (`--app`) is never in the native cache, so nothing withdraws or reuses it from there.
 pub(crate) fn apk_is_stored(ctx: &Ctx) -> bool {
     ctx.record.build.as_ref().is_some_and(|plan| {
-        plan.decision == BuildDecision::Reuse
+        !plan.is_supplied() && plan.decision == BuildDecision::Reuse
             || plan.artifact.as_ref().is_some_and(|apk| {
                 apk.path
                     .starts_with(buildplan::cache_dir(&ctx.record.candidate.repo_root))
@@ -5265,7 +5279,9 @@ pub(crate) fn apk_is_stored(ctx: &Ctx) -> bool {
 
 // buildplan::decide reuses only a complete fingerprint, and a pull request's cache goes with the run's worktree.
 fn next_run_words(ctx: &Ctx) -> &'static str {
-    if ctx.verb == "check"
+    if supplied_apk(ctx).is_some() {
+        "the next run with --app installs the named file again"
+    } else if ctx.verb == "check"
         && apk_is_stored(ctx)
         && ctx.plan_fingerprint.as_ref().is_some_and(|fp| fp.complete)
     {
@@ -5284,10 +5300,19 @@ fn apk_install_failure(
     if ctx.record.resources.borrowed_android().is_none() {
         return artifact_install_failure(&ctx.record.run_id, artifact, summary, cause);
     }
-    let client = if apk_is_stored(ctx) {
+    let client = if supplied_apk(ctx).is_some() {
+        "supplied"
+    } else if apk_is_stored(ctx) {
         "cached"
     } else {
         "built"
+    };
+    let summary = match supplied_apk(ctx) {
+        Some(named) => format!(
+            "{summary}; this is QaReN's verified copy of {}, the file named with --app, which QaReN left in place",
+            named.display()
+        ),
+        None => summary,
     };
     let next_run = format!("{};", next_run_words(ctx));
     install_failure(
@@ -5298,6 +5323,15 @@ fn apk_install_failure(
         summary,
         cause,
     )
+}
+
+// The file named with `--app` when this run installs a copy of it.
+fn supplied_apk<'a>(ctx: &'a Ctx) -> Option<&'a Path> {
+    ctx.record
+        .build
+        .as_ref()
+        .filter(|plan| plan.is_supplied())
+        .and_then(|plan| plan.supplied_path.as_deref())
 }
 
 fn device_gone(ctx: &Ctx, device: &crate::runrecord::BorrowedAndroid) -> Failure {
@@ -8632,6 +8666,9 @@ mod launch_tests {
                     evidence: Vec::new(),
                     artifact: None,
                     regenerate_native_dir: false,
+                    source: None,
+                    supplied_path: None,
+                    native_source_proof: None,
                 }),
                 handoff: None,
                 resources: Default::default(),

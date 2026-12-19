@@ -4,6 +4,8 @@ mod android_cache_state;
 mod android_dynamic_config;
 #[path = "run_flow/android_kept_build.rs"]
 mod android_kept_build;
+#[path = "run_flow/app_file.rs"]
+mod app_file;
 mod common;
 #[path = "run_flow/host_memory_wait.rs"]
 mod host_memory_wait;
@@ -273,6 +275,7 @@ fn request(repo: &Path, app: &Path, step_seconds: u64) -> RunRequest {
         team: None,
         dry_run: false,
         no_build: false,
+        app_file: None,
     }
 }
 

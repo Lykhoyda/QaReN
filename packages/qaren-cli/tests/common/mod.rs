@@ -292,6 +292,9 @@ pub fn base_record(
                 evidence: Vec::new(),
                 artifact: None,
                 regenerate_native_dir: false,
+                source: None,
+                supplied_path: None,
+                native_source_proof: None,
             }
         }),
         handoff: None,

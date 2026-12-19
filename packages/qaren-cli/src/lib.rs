@@ -1,5 +1,6 @@
 pub mod actions;
 pub mod adapters;
+pub mod app_file;
 pub mod build_timings;
 pub mod buildplan;
 pub mod cancel;

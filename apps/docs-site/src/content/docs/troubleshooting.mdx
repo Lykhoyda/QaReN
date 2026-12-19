@@ -26,6 +26,7 @@ Refusals exit `4` and mean the run could not start or could not decide; failures
 | `GITHUB_AUTH_UNAVAILABLE` | PR lookup could not use GitHub authentication | Follow the [GitHub authentication contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#test-a-pull-request) |
 | `DISK_BUDGET_EXCEEDED`     | Under 1 GiB free for the run storage root or the app, or under about 10 GiB for a clean iOS build | Free space on the volume `failure.detail` names, then re-run                                |
 | `NATIVE_BUILD_REQUIRED`    | `--no-build` was given and no stored build matches this worktree's native inputs | Run the same check once without `--no-build`; later runs with the flag reuse that build |
+| `APP_FILE_UNSUITABLE`      | The APK named with `--app` cannot run this check: `failure.subreason` says whether aapt2 is missing, the file is unreadable, of another package, not a development build, without native code for the device's ABI, or changed during the run | Follow `next_action`; see [Run a development APK you name](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#run-a-development-apk-you-name) |
 | `HOST_UNDER_PRESSURE`      | Native build refused by [host memory admission](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#waiting-for-memory-before-a-native-build) | Re-run once memory pressure clears; see `failure.detail` |
 
 ## Development target admission
