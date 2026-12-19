@@ -13,6 +13,8 @@ export interface Request {
   labeledAt: string;
 }
 
+export type NoticedBy = 'webhook' | 'poll';
+
 export type Stage =
   | 'queued'
   | 'planning'
@@ -50,6 +52,7 @@ export interface Job {
   head: string;
   eventId: string;
   labeledAt: string;
+  noticedBy: NoticedBy;
   // Order in the queue: the label's time, or the time a newer head replaced a finished one.
   queuedAt: string;
   stage: Stage;
@@ -91,7 +94,7 @@ export function enter(job: Job, stage: Stage, now: string): void {
 export const jobId = (request: Pick<Request, 'pr' | 'head' | 'eventId'>): string =>
   `${request.pr}-${request.head.slice(0, 12)}-${request.eventId.replace(/[^A-Za-z0-9]/g, '').slice(-16)}`;
 
-function newJob(request: Request, queuedAt: string, now: string): Job {
+function newJob(request: Request, queuedAt: string, now: string, noticedBy: NoticedBy): Job {
   return {
     id: jobId(request),
     pr: request.pr,
@@ -99,6 +102,7 @@ function newJob(request: Request, queuedAt: string, now: string): Job {
     head: request.head,
     eventId: request.eventId,
     labeledAt: request.labeledAt,
+    noticedBy,
     queuedAt,
     stage: 'queued',
     stageSince: now,
@@ -118,7 +122,12 @@ function newJob(request: Request, queuedAt: string, now: string): Job {
 // Folds one complete poll into the jobs. A pull request has at most one job that has not ended:
 // a run in progress answers for its pull request until it ends, and the next poll then compares
 // the head it tested with the current one.
-export function reconcile(jobs: Job[], requests: Request[], now: string): void {
+export function reconcile(
+  jobs: Job[],
+  requests: Request[],
+  now: string,
+  noticedBy: NoticedBy,
+): void {
   for (const job of jobs) {
     if (job.stage !== 'queued') continue;
     const request = requests.find((r) => r.pr === job.pr);
@@ -137,7 +146,7 @@ export function reconcile(jobs: Job[], requests: Request[], now: string): void {
     const ended = own.filter((job) => job.eventId === request.eventId && job.stage !== 'dropped');
     if (ended.some((job) => job.head === request.head)) continue;
     // A newer head joins at the back, so one busy pull request cannot hold the station.
-    const job = newJob(request, ended.length > 0 ? now : request.labeledAt, now);
+    const job = newJob(request, ended.length > 0 ? now : request.labeledAt, now, noticedBy);
     // A dropped request can come back with the same event; its job folder must not be reused.
     const again = jobs.filter((other) => other.id.startsWith(job.id)).length;
     if (again > 0) job.id = `${job.id}-${again + 1}`;

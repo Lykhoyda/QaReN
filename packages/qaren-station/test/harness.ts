@@ -24,7 +24,7 @@ export class Mac {
   constructor(t: TestContext, overrides: Record<string, unknown> = {}) {
     this.root = mkdtempSync(join(tmpdir(), 'qaren-station-'));
     t.after(async () => {
-      await this.kill();
+      await this.#end();
       rmSync(this.root, { recursive: true, force: true });
     });
     for (const folder of ['bin', 'app', 'home', 'state/plans']) {
@@ -47,6 +47,7 @@ export class Mac {
       behaviors: {},
       publishRefusals: [],
       uploadMs: 0,
+      lookMs: 0,
       runs: 0,
     });
     this.config = join(this.root, 'station.json');
@@ -74,6 +75,9 @@ export class Mac {
     const station = spawn(process.execPath, [MAIN, 'run', '--config', this.config], {
       env: {
         ...process.env,
+        // As for a service that launchd starts.
+        LANG: undefined,
+        LC_ALL: undefined,
         PATH: `${join(this.root, 'bin')}:${process.env.PATH}`,
         STATION_TEST_WORLD: this.root,
         UNRELATED_TOKEN: 'private',
@@ -95,19 +99,30 @@ export class Mac {
     await gone;
   }
 
+  // Ends the station and every tool below it, and waits for them: one that still writes would
+  // meet the removal of its folder.
+  async #end(): Promise<void> {
+    const station = this.#station;
+    if (!station || station.exitCode !== null || station.signalCode !== null) return;
+    station.kill('SIGSTOP');
+    const tools: number[] = [];
+    for (let level = [station.pid!]; level.length > 0; ) {
+      level = (await Promise.all(level.map(childrenOf))).flat();
+      tools.push(...level);
+    }
+    for (const pid of tools) signal(pid, 'SIGKILL');
+    await this.kill();
+    while (tools.some((pid) => signal(pid, 0))) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
+
   // Kills the station together with the `qaren` it started. Frozen first, so that neither can
   // react to the other's death.
   async killBoth(): Promise<void> {
     const station = this.#station!;
     station.kill('SIGSTOP');
-    for (const pid of await childrenOf(station.pid!)) {
-      try {
-        process.kill(pid, 'SIGKILL');
-      } catch (error) {
-        // A short helper such as ps can end between the listing and the kill.
-        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
-      }
-    }
+    for (const pid of await childrenOf(station.pid!)) signal(pid, 'SIGKILL');
     await this.kill();
   }
 
@@ -188,6 +203,16 @@ export class Mac {
   async settled(): Promise<void> {
     const seen = new Set<string | null | undefined>();
     await this.until('five more polls', () => seen.add(this.state()?.lastPollAt).size > 5);
+  }
+}
+
+// False when the process is gone: a short helper such as ps can end between listing and signal.
+function signal(pid: number, name: NodeJS.Signals | 0): boolean {
+  try {
+    return process.kill(pid, name);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false;
+    throw error;
   }
 }
 

@@ -114,6 +114,15 @@ test('a commit without the sign-in block is still tested and reported', async (t
   assert.match(mac.comments(12)[0]!, /^<!-- qaren-run: /);
 });
 
+// CocoaPods stopped a hand-run baseline with an encoding error where no locale was set.
+test('a station without a locale of its own gives its tools a UTF-8 one', async (t) => {
+  const mac = new Mac(t);
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.untilStage(12, 'done');
+  assert.deepEqual(mac.events('locale '), ['locale en_US.UTF-8']);
+});
+
 test('tools started by the station see none of its other environment', async (t) => {
   const mac = new Mac(t);
   mac.label(12, head('a'));

@@ -53,6 +53,7 @@ async function gh(): Promise<number> {
       },
     });
     if (!fields.has('pr')) {
+      note(root, 'look');
       const open = read(root).pullRequests.filter((pr) => pr.open && pr.label);
       const nodes = open.map((pr) => ({
         number: pr.number,
@@ -61,6 +62,8 @@ async function gh(): Promise<number> {
         ...labelled(pr),
       }));
       const pullRequests = { pageInfo: { hasNextPage: false, endCursor: null }, nodes };
+      // An answer is as old as its travel time.
+      await new Promise((resolve) => setTimeout(resolve, read(root).lookMs));
       console.log(JSON.stringify({ data: { repository: { pullRequests } } }));
       return 0;
     }
@@ -260,6 +263,7 @@ async function qaren(): Promise<number> {
     }
     case 'pr':
       note(root, `environment ${Object.keys(process.env).sort().join(',')}`);
+      note(root, `locale ${process.env.LC_ALL ?? process.env.LANG}`);
       note(root, `qaren ${args.join(' ')}`);
       return pr();
     case 'publish':

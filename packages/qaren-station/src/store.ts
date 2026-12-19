@@ -19,6 +19,8 @@ export interface State {
   repository: string;
   lastPollAt: string | null;
   lastPollError: string | null;
+  // Null when the config has no webhook.
+  webhook: { listening: boolean; lastCallAt: string | null; error: string | null } | null;
   pause: Pause | null;
   jobs: Job[];
 }
@@ -35,6 +37,7 @@ export class Store {
       repository,
       lastPollAt: null,
       lastPollError: null,
+      webhook: null,
       pause: null,
       jobs: [],
     };

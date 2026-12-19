@@ -1,4 +1,4 @@
-import type { Request } from './domain.ts';
+import type { NoticedBy, Request } from './domain.ts';
 import type { GitHub } from './github.ts';
 
 // How the station learns that a pull request carries the label. A source hands over every request
@@ -6,16 +6,20 @@ import type { GitHub } from './github.ts';
 // It starts nothing and posts nothing, so another way of noticing a label replaces only this.
 export interface RequestSource {
   watch(receive: Receive, signal: AbortSignal): Promise<void>;
+  // Something says there is news: look now instead of at the next interval.
+  hint(): void;
 }
 
 export interface Receive {
-  requests(all: Request[]): void;
+  requests(all: Request[], noticedBy: NoticedBy): void;
   failed(error: unknown): void;
 }
 
 export class Polling implements RequestSource {
   readonly #github: GitHub;
   readonly #seconds: number;
+  #hinted = false;
+  #wake = new AbortController();
 
   constructor(github: GitHub, seconds: number) {
     this.#github = github;
@@ -24,15 +28,24 @@ export class Polling implements RequestSource {
 
   async watch(receive: Receive, signal: AbortSignal): Promise<void> {
     while (!signal.aborted) {
+      const noticedBy = this.#hinted ? 'webhook' : 'poll';
+      // Set anew before the look: a hint that comes during it needs another one.
+      this.#hinted = false;
+      this.#wake = new AbortController();
       let all: Request[] | null = null;
       try {
         all = await this.#github.labelled();
       } catch (error) {
         receive.failed(error);
       }
-      if (all) receive.requests(all);
-      await pause(this.#seconds * 1000, signal);
+      if (all) receive.requests(all, noticedBy);
+      await pause(this.#seconds * 1000, AbortSignal.any([signal, this.#wake.signal]));
     }
+  }
+
+  hint(): void {
+    this.#hinted = true;
+    this.#wake.abort();
   }
 }
 

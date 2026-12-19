@@ -29,6 +29,16 @@ const mistakes: [string, Record<string, unknown>, RegExp][] = [
   ['a repository address', { repository: 'https://github.com/owner/app' }, /owner\/name/],
   ['a zero interval', { pollSeconds: 0 }, /pollSeconds must be a positive number/],
   ['an unknown sign-in', { signIn: { kind: 'token' } }, /signIn.kind must be gh/],
+  [
+    'a webhook on every path',
+    { webhook: { port: 8787, path: '/', secretFile: '/station/secret' } },
+    /webhook.path must/,
+  ],
+  [
+    'a webhook secret in the config itself',
+    { webhook: { port: 8787, path: '/github', secret: 'x' } },
+    /unknown key webhook.secret/,
+  ],
   ['a value among the variable names', { passEnvironment: ['A=b'] }, /variable names/],
 ];
 for (const [name, change, message] of mistakes) {

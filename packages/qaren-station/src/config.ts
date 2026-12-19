@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
+import type { WebhookConfig } from './webhook.ts';
 
 export interface Config {
   repository: string;
@@ -11,6 +12,7 @@ export interface Config {
   state: string;
   defaultPlan: string;
   signIn: { kind: 'gh' };
+  webhook: WebhookConfig | null;
   pollSeconds: number;
   minimumFreeGiB: number;
   lastResortSeconds: number;
@@ -24,6 +26,7 @@ export class ConfigError extends Error {}
 const PATHS = ['app', 'qarenConfig', 'qaren', 'qarenHome', 'state', 'defaultPlan'] as const;
 const DEFAULTS = {
   signIn: { kind: 'gh' },
+  webhook: null,
   pollSeconds: 30,
   minimumFreeGiB: 20,
   // Above the sum of the CLI's own default deadlines (about 1 h 35 min) with room for a build queue.
@@ -88,5 +91,18 @@ export function parseConfig(input: unknown): Config {
   }
   const signIn = raw.signIn as { kind?: unknown } | null;
   if (signIn?.kind !== 'gh') fail('signIn.kind must be gh');
+  if (raw.webhook !== null) {
+    const { port, path, secretFile, ...rest } = Object(raw.webhook) as Record<string, unknown>;
+    for (const key of Object.keys(rest)) fail(`unknown key webhook.${key}`);
+    if (!Number.isInteger(port) || (port as number) < 1024 || (port as number) > 65_535) {
+      fail('webhook.port must be a port from 1024 to 65535');
+    }
+    if (typeof path !== 'string' || !/^(\/[A-Za-z0-9_-]+)+$/.test(path)) {
+      fail('webhook.path must be a path such as /github');
+    }
+    if (typeof secretFile !== 'string' || !isAbsolute(secretFile)) {
+      fail('webhook.secretFile must be an absolute path');
+    }
+  }
   return raw as unknown as Config;
 }

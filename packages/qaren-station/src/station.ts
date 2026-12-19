@@ -16,6 +16,7 @@ import {
   reconcile,
   type Attempt,
   type Job,
+  type NoticedBy,
   type PauseCause,
   type Request,
 } from './domain.ts';
@@ -24,6 +25,7 @@ import { commandLines, run } from './processes.ts';
 import { Qaren } from './qaren.ts';
 import { pause, Polling, type RequestSource } from './requests.ts';
 import { Store } from './store.ts';
+import { readSecret, Webhook, type Receiver } from './webhook.ts';
 
 const ENVIRONMENT = [
   'HOME',
@@ -38,6 +40,7 @@ const ENVIRONMENT = [
 ];
 const RUN_ID_POLL_MS = 500;
 const GONE_POLL_MS = 500;
+const REFUSAL_LOG_MS = 60_000;
 
 // `again`: there may be more to do now. `idle`: nothing until a request arrives or the next look.
 // `later`: something was refused, so wait a full interval even if a request arrives.
@@ -70,14 +73,67 @@ export class Station {
 
   async run(): Promise<void> {
     const receive = {
-      requests: (all: Request[]) => this.#receive(all),
+      requests: (all: Request[], by: NoticedBy) => this.#receive(all, by),
       failed: (error: unknown) => {
         this.#store.state.lastPollError = messageOf(error);
         this.#store.save();
         this.#log(`reading requests failed: ${messageOf(error)}`);
       },
     };
-    await Promise.all([this.#source.watch(receive, this.#stop.signal), this.#workLoop()]);
+    await Promise.all([
+      this.#source.watch(receive, this.#stop.signal),
+      this.#listen(),
+      this.#workLoop(),
+    ]);
+  }
+
+  // Calls only bring the next look forward, so nothing here can stop the station from polling.
+  async #listen(): Promise<void> {
+    const { webhook, repository, pollSeconds } = this.#config;
+    const { state } = this.#store;
+    state.webhook = webhook && {
+      listening: false,
+      lastCallAt: state.webhook?.lastCallAt ?? null,
+      error: null,
+    };
+    this.#store.save();
+    const status = state.webhook;
+    if (!webhook || !status) return;
+    let refusalLoggedAt = 0;
+    const receiver: Receiver = {
+      listening: () => {
+        Object.assign(status, { listening: true, error: null });
+        this.#store.save();
+        this.#log(`webhook: listening on 127.0.0.1:${webhook.port}`);
+      },
+      called: (labelled) => {
+        status.lastCallAt = now();
+        this.#store.save();
+        if (labelled) this.#source.hint();
+      },
+      failed: (error) => {
+        if (status.error !== messageOf(error)) this.#log(`webhook is down: ${messageOf(error)}`);
+        Object.assign(status, { listening: false, error: messageOf(error) });
+        this.#store.save();
+      },
+      refused: (code) => {
+        // Strangers will call a public address all day; their calls must not fill the log.
+        if (Date.now() - refusalLoggedAt < REFUSAL_LOG_MS) return;
+        refusalLoggedAt = Date.now();
+        this.#log(`webhook: refused a call with ${code}`);
+      },
+    };
+    await new Webhook(webhook, repository).serve(receiver, this.#stop.signal, pollSeconds);
+  }
+
+  // Why GitHub's calls cannot be received, or null. It holds no job back.
+  webhookProblem(): string | null {
+    try {
+      if (this.#config.webhook) readSecret(this.#config.webhook.secretFile);
+      return null;
+    } catch (error) {
+      return messageOf(error);
+    }
   }
 
   // Cancels a run in progress, which tears itself down, and lets a report being posted finish.
@@ -113,7 +169,8 @@ export class Station {
   }
 
   async #environment(): Promise<NodeJS.ProcessEnv> {
-    const env: NodeJS.ProcessEnv = {};
+    // A service started at login has no locale, and CocoaPods fails without a UTF-8 one.
+    const env: NodeJS.ProcessEnv = { LANG: 'en_US.UTF-8' };
     for (const name of [...ENVIRONMENT, ...this.#config.passEnvironment]) {
       if (process.env[name] !== undefined) env[name] = process.env[name];
     }
@@ -126,16 +183,17 @@ export class Station {
 
   // --- Requests ---
 
-  #receive(requests: Request[]): void {
+  #receive(requests: Request[], noticedBy: NoticedBy): void {
     const { state } = this.#store;
     const known = new Set(state.jobs);
-    reconcile(state.jobs, requests, now());
+    reconcile(state.jobs, requests, now(), noticedBy);
     this.#store.forgetOld(requests, Date.now());
     state.lastPollAt = now();
     state.lastPollError = null;
     this.#store.save();
     this.#heard = true;
-    for (const job of state.jobs) if (!known.has(job)) this.#say(job, 'queued');
+    for (const job of state.jobs)
+      if (!known.has(job)) this.#say(job, `queued, noticed by ${noticedBy}`);
     this.#wake.abort();
   }
 

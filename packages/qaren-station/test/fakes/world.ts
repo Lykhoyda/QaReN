@@ -33,6 +33,7 @@ export interface FakeWorld {
   behaviors: Record<string, Behavior[]>;
   publishRefusals: NonNullable<Behavior['publishRefusal']>[];
   uploadMs: number;
+  lookMs: number;
   runs: number;
 }
 

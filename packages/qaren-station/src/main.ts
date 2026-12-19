@@ -43,7 +43,8 @@ async function main(): Promise<number> {
       return 0;
     }
     case 'check': {
-      const problem = await new Station(config, ghAccount, log).preflight();
+      const station = new Station(config, ghAccount, log);
+      const problem = (await station.preflight()) ?? station.webhookProblem();
       console.log(problem ?? 'ready');
       return problem ? 1 : 0;
     }

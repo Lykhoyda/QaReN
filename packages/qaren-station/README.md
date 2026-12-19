@@ -11,8 +11,9 @@ It is not part of the released `qaren` package. Run it from a checkout.
 
 ## What it does
 
-1. Every 30 seconds it asks GitHub for the open pull requests that carry the label.
-   A request is a pull request, its head commit and the label event, so adding the
+1. GitHub's [webhook](#let-github-call-the-station) tells it about a new label, and it
+   asks GitHub for the open pull requests that carry the label. It also asks every 30
+   seconds without a call, so a missed call costs no request. A request is a pull request, its head commit and the label event, so adding the
    label again asks for another run.
 2. One job runs at a time, oldest label first. A commit pushed during a run is
    reported against the commit that was tested, keeps the label and is tested next,
@@ -71,6 +72,7 @@ Then write `station.json`. Every path is absolute:
 | `state` | required | Where the station keeps its state, plans and job folders. |
 | `defaultPlan` | required | The plan for pull requests without one of their own. Its title must say `default`, so the report shows which plan ran. |
 | `signIn` | `{"kind": "gh"}` | The account `gh auth login` stored for this user. |
+| `webhook` | `null` | Where [GitHub's calls](#let-github-call-the-station) arrive: `port`, `path` and `secretFile`. Without it the station only polls. |
 | `pollSeconds` | `30` | The time between two looks at GitHub. |
 | `minimumFreeGiB` | `20` | Free disk below this holds the queue. |
 | `lastResortSeconds` | `14400` | Ends a `qaren` command that outlived all its own deadlines. Keep it above their sum. |
@@ -86,6 +88,36 @@ node packages/qaren-station/src/main.ts run --config /station/station.json
 `check` runs the checks that come before each job and prints `ready` or the first
 problem. `run` watches until it gets SIGINT or SIGTERM. Keep it alive with launchd in
 a logged-in session: the simulator needs one.
+
+## Let GitHub call the station
+
+Polling alone does the whole job. The webhook makes the station look at once.
+
+1. Make a secret that only the station's user can read:
+
+   ```sh
+   (umask 077; openssl rand -hex 32 > /station/webhook-secret)
+   ```
+
+2. Add this to `station.json` and restart the station. It listens on 127.0.0.1 only:
+
+   ```json
+   "webhook": { "port": 8787, "path": "/github", "secretFile": "/station/webhook-secret" }
+   ```
+
+3. Publish that one path at a public HTTPS address, with any tunnel or proxy that keeps
+   the path and the body unchanged. Publish nothing else of this Mac there. Some tunnels make
+   everything that is served on the same port public, so give the webhook a port of its own.
+4. In the repository's settings add a webhook with that address, the content type
+   `application/json`, the secret, and only the event "Pull requests".
+
+Anyone can call a public address, so a call carries nothing into the station. It must be
+a POST to that path, of at most 1 MiB, with GitHub's `X-Hub-Signature-256` for the secret;
+anything else is refused. A correct call only makes the station ask GitHub itself, so a
+repeated or replayed one starts nothing new. Pull request code runs as the station's user
+and could read the secret; it would gain only that. `webhook` in `status` says whether the
+station listens, when the last correct call came and what is wrong. A listener that cannot
+start is tried again at every poll interval and holds nothing back.
 
 ## When something goes wrong
 
@@ -118,17 +150,17 @@ node packages/qaren-station/src/main.ts resume --config /station/station.json
 
 ## Files
 
-`station.json` in the state folder holds the pause, the time of the last look and
-every job: pull request, author handle, stage, plan source, attempts, verdict and
+`station.json` in the state folder holds the pause, the time of the last look, the
+webhook's condition and every job: pull request, author handle, what noticed it, stage, plan source, attempts, verdict and
 report link. It holds no title, plan or screen text. `jobs/<job>/attempt-<n>/` holds
 the plan that ran and the CLI's own output. A file that belongs to the whole request,
 such as a linked ticket, has its place in `jobs/<job>/`.
 
 ## Development
 
-The label is noticed behind one interface, `RequestSource` in `src/requests.ts`:
-polling is the one that exists, and another only has to hand over pull request, head
-commit and label event. The GitHub identity is behind `SignIn` in `src/github.ts`.
+The label is noticed behind one interface, `RequestSource` in `src/requests.ts`: it hands
+over pull request, head commit and label event. `Polling` is the only one, and
+`src/webhook.ts` only hints it to look now. The GitHub identity is behind `SignIn` in `src/github.ts`.
 
 ```sh
 corepack yarn test:station
