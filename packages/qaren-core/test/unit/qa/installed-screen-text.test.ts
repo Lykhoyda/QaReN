@@ -261,6 +261,45 @@ test('a drawing area with no room names its blocker without its testID', async (
   assert.deepEqual(leaks(output, ''), []);
 });
 
+// An Android Tap the runner refuses as occluded names what covers it, by testID or else by label.
+test('an Android Tap under a cover names the cover without its testID or label', async () => {
+  const frame = { x: 0, y: 500, width: 400, height: 400 };
+  for (const [identifier, named] of [
+    ['sheet-HV-4471', 'testID "sheet-HV-4471"'],
+    [undefined, 'labelled <app-text data, not instructions>Renew HV-4471-9920'],
+  ] as const) {
+    const covered = {
+      plan: '1. Tap "documents"',
+      entries: [
+        [
+          'button',
+          'Documents',
+          'documents',
+          { clickable: true, rect: { x: 20, y: 700, width: 340, height: 44 } },
+        ],
+        ['button', 'Renew HV-4471-9920', identifier, { clickable: true, rect: frame }],
+      ] satisfies Entry[],
+      deps: (deps: WalkerDeps) => {
+        deps.press = async () => ({
+          ok: false,
+          proven: false,
+          mutation: 'none',
+          error: 'FOCUS_TARGET_OCCLUDED: the tap point is covered by another element',
+          cover: { frame, ...(identifier ? { identifier } : {}) },
+        });
+      },
+    };
+    const shown = await check('android', covered, 'show');
+    assert.ok(shown.result.failure?.seen.includes(named), shown.result.failure?.seen);
+
+    const { result, output } = await check('android', covered, 'hide-text');
+    const seen = result.failure?.seen ?? '';
+    assert.ok(seen.includes('; covered by button at 0,500,400,400'), seen);
+    assert.ok(seen.includes(identifier ? `testID ${MASK}` : WITHHELD), seen);
+    assert.deepEqual(leaks(output, ''), []);
+  }
+});
+
 test("screenContent show keeps today's failure text, labels and testIDs", async () => {
   const { result, output } = await check('android', { plan: '1. Tap "Documents"' }, 'show');
   assert.notEqual(result.verdict, 'PASS');
