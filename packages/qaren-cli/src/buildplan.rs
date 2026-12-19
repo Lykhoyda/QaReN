@@ -1172,6 +1172,25 @@ pub struct BuildPlan {
     // is never deleted.
     #[serde(default)]
     pub regenerate_native_dir: bool,
+    // Set only when the person named the APK with `--app`: QaReN neither built nor stored it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<BuildSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supplied_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_source_proof: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BuildSource {
+    Supplied,
+}
+
+impl BuildPlan {
+    pub fn is_supplied(&self) -> bool {
+        self.source == Some(BuildSource::Supplied)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1223,6 +1242,9 @@ pub fn decide(
             .collect(),
         artifact: None,
         regenerate_native_dir: regenerate,
+        source: None,
+        supplied_path: None,
+        native_source_proof: None,
     };
     if inputs.force_clean {
         return clean(
@@ -1285,6 +1307,9 @@ pub fn decide(
                     .collect(),
                 artifact: Some(record.artifact.clone()),
                 regenerate_native_dir: false,
+                source: None,
+                supplied_path: None,
+                native_source_proof: None,
             };
         }
     }
@@ -1417,6 +1442,9 @@ pub fn decide(
                 .collect(),
             artifact: None,
             regenerate_native_dir: false,
+            source: None,
+            supplied_path: None,
+            native_source_proof: None,
         }
     };
     // The candidate SHA binds evidence; the fingerprint proves native
@@ -1473,6 +1501,9 @@ pub fn decide(
                     .collect(),
                     artifact: Some(record.artifact),
                     regenerate_native_dir: false,
+                    source: None,
+                    supplied_path: None,
+                    native_source_proof: None,
                 },
                 None => incremental(
                     "fingerprint matches but candidate.dev_client_scheme is not configured, so a cached dev client cannot be launched; using a keyed incremental build"

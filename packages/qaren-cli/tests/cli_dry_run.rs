@@ -1165,3 +1165,114 @@ fn navigation_only_needs_installed_app() {
         );
     }
 }
+
+// `--app` names an Android development APK for check; each pairing that cannot use it is a usage error before any run.
+#[test]
+fn app_pairings_are_usage_errors_before_any_run() {
+    for (args, says) in [
+        (
+            &[
+                "pr",
+                "12",
+                "--plan-file",
+                "p.md",
+                "--platform",
+                "android",
+                "--app",
+                "a.apk",
+            ][..],
+            "--app is not available for qaren pr",
+        ),
+        (
+            &["check", "--plan-file", "p.md", "--app", "a.apk"][..],
+            "--app takes an Android APK and needs --platform android",
+        ),
+        (
+            &[
+                "check",
+                "--plan-file",
+                "p.md",
+                "--platform",
+                "ios",
+                "--app",
+                "a.apk",
+            ][..],
+            "--app takes an Android APK and needs --platform android",
+        ),
+        (
+            &[
+                "check",
+                "--plan-file",
+                "p.md",
+                "--platform",
+                "android",
+                "--installed-app",
+                "--app",
+                "a.apk",
+            ][..],
+            "--app cannot be combined with --installed-app",
+        ),
+        (
+            &[
+                "check",
+                "--plan-file",
+                "p.md",
+                "--platform",
+                "android",
+                "--continue-from",
+                "check-20260101T000000Z",
+                "--app",
+                "a.apk",
+            ][..],
+            "--app cannot be combined with --continue-from",
+        ),
+        (
+            &[
+                "check",
+                "--plan-file",
+                "p.md",
+                "--platform",
+                "android",
+                "--app",
+            ][..],
+            "--app",
+        ),
+    ] {
+        let home = common::temp_repo();
+        let output = Command::new(env!("CARGO_BIN_EXE_qaren"))
+            .env("QAREN_HOME", home.join("home"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(says), "{args:?}: {stderr}");
+        assert!(!home.join("home").join("runs").exists(), "{args:?}");
+    }
+}
+
+// --no-build beside --app is no usage error: the run goes on to read its config.
+#[test]
+fn app_with_no_build_is_accepted() {
+    let home = common::temp_repo();
+    let output = Command::new(env!("CARGO_BIN_EXE_qaren"))
+        .env("QAREN_HOME", home.join("home"))
+        .current_dir(&*home)
+        .args([
+            "check",
+            "--plan-file",
+            "p.md",
+            "--platform",
+            "android",
+            "--app",
+            "a.apk",
+            "--no-build",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{stdout}");
+    assert!(stdout.contains("SCENARIO_UNREADABLE"), "{stdout}");
+}

@@ -88,6 +88,8 @@ pub struct RunRequest {
     pub dry_run: bool,
     // qaren check --no-build: refuse NATIVE_BUILD_REQUIRED when the build decision is not Reuse.
     pub no_build: bool,
+    // qaren check --app <path.apk>: install a verified copy of this development APK instead of building one.
+    pub app_file: Option<PathBuf>,
 }
 
 const HOLD_REASON: &str = "retained for inspection";
@@ -740,6 +742,15 @@ fn run_inner(
     if req.dry_run {
         return Ok(dry_run_receipt(runner, req, physical_udid.is_some()));
     }
+    // Read before any device is borrowed, so a file aapt2 cannot read never costs a lease.
+    let supplied_apk = match &req.app_file {
+        Some(path) => Some(crate::app_file::read(
+            runner,
+            req.android_home.as_deref(),
+            path,
+        )?),
+        None => None,
+    };
     // A continued check runs on the source run's simulator unless --device names another, which decides as other_device.
     let source_device = continued_from
         .as_ref()
@@ -796,6 +807,14 @@ fn run_inner(
                 "install the release APK on an emulator running Android 9 or later and pass its serial with --device; or drop --installed-app",
             ));
         }
+    }
+    if let (Some(apk), Some(android)) = (&supplied_apk, device.android.as_ref()) {
+        crate::app_file::check_suitable(
+            apk,
+            &config.app_id,
+            config.dev_client_scheme.as_deref().unwrap_or_default(),
+            android,
+        )?;
     }
     let android_env = device.android.as_ref().map(|borrowed| core::AndroidEnv {
         serial: borrowed.serial.clone(),
@@ -1149,6 +1168,9 @@ fn run_inner(
         host_wait_ms: 0,
         continuation,
     };
+    let supplied_copy_path = supplied_apk
+        .as_ref()
+        .map(|_| run_dir.join(crate::app_file::COPY_NAME));
     // resolved_inputs borrows the scope, so the move closure takes a reference, never the scope itself.
     let input_values: &crate::redact::InputValues = &input_owner;
     // Returning a receipt prevents ? from escaping this resource-owning scope.
@@ -1184,6 +1206,14 @@ fn run_inner(
             };
             ctx.notes.push(("device_lease".to_string(), note));
         }
+        // Copied before anything else in the run can take time, so the file is read once more as soon as possible.
+        let supplied_copy = match &supplied_apk {
+            Some(apk) => match crate::app_file::copy_into(apk, &run_dir) {
+                Ok(copy) => Some(copy),
+                Err(f) => return finish_failed(ctx, f),
+            },
+            None => None,
+        };
         // The `usb-<serial>` claim `prepare android_usb` and handoff take, so the two routes exclude each other.
         if let Some(phone) = device.android.as_ref().filter(|a| a.physical) {
             if let Err(f) = prepare::claim_usb_device(&mut ctx, &req.lock_root, &phone.serial) {
@@ -1421,9 +1451,17 @@ fn run_inner(
             }
             events::stage("build_decision", StageState::Running, None, None);
 
-            let plan_decision = match prepare::plan_build(&mut ctx) {
-                Ok(plan) => plan,
-                Err(f) => return finish_failed(ctx, f),
+            // A supplied APK is the build: no fingerprint, cache read or build decision of QaReN's own.
+            let plan_decision = match (&supplied_apk, &supplied_copy) {
+                (Some(apk), Some(copy)) => {
+                    ctx.record.runtime_version =
+                        Some(crate::expo_updates::RuntimeVersion::android());
+                    crate::app_file::build_plan(apk, copy.clone())
+                }
+                _ => match prepare::plan_build(&mut ctx) {
+                    Ok(plan) => plan,
+                    Err(f) => return finish_failed(ctx, f),
+                },
             };
             ctx.record.build = Some(plan_decision.clone());
             if req.no_build && plan_decision.decision != BuildDecision::Reuse {
@@ -1466,7 +1504,11 @@ fn run_inner(
                 return finish_failed(ctx, f);
             }
             let t = ctx.mark("plan", t);
-            let decision = plan_decision.decision.as_str();
+            let decision = if plan_decision.is_supplied() {
+                "supplied"
+            } else {
+                plan_decision.decision.as_str()
+            };
             events::stage("build_decision", StageState::Passed, Some(decision), None);
 
             if plan_decision.decision == BuildDecision::Reuse {
@@ -1508,11 +1550,17 @@ fn run_inner(
             }
             let t = ctx.mark("build_and_ready", t);
             events::stage("verify", StageState::Running, None, None);
-            let fp = match prepare::recheck_fingerprint(&mut ctx, &plan_decision, "verify") {
-                Ok(fp) => fp,
-                Err(f) => return finish_failed(ctx, f),
+            // A supplied APK has no fingerprint of this checkout to recheck.
+            let fp = match plan_decision.is_supplied() {
+                true => None,
+                false => match prepare::recheck_fingerprint(&mut ctx, &plan_decision, "verify") {
+                    Ok(fp) => Some(fp),
+                    Err(f) => return finish_failed(ctx, f),
+                },
             };
-            if plan_decision.decision != BuildDecision::Reuse && !ios_build {
+            if let Some(fp) =
+                fp.filter(|_| plan_decision.decision != BuildDecision::Reuse && !ios_build)
+            {
                 if !prepare::apk_is_stored(&ctx) {
                     if let Err(f) = prepare::record_build_result(&mut ctx, &fp) {
                         return finish_failed(ctx, f);
@@ -2525,6 +2573,9 @@ fn run_inner(
                 &report_input,
                 failure.as_ref(),
                 ctx.record.resources.ios_physical.as_ref(),
+                ctx.record.build.as_ref().and_then(|plan| {
+                    report::render_supplied_apk(plan, result != ReceiptResult::Pass)
+                }),
             );
         }
         let pr_bytes = if let (Some(pr), Some(video)) = (&pr_state, &published_video) {
@@ -2618,6 +2669,9 @@ fn run_inner(
                         &report_input,
                         failure.as_ref(),
                         ctx.record.resources.ios_physical.as_ref(),
+                        ctx.record.build.as_ref().and_then(|plan| {
+                            report::render_supplied_apk(plan, result != ReceiptResult::Pass)
+                        }),
                     );
                     report_path = path.or(report_path);
                     report_error = error;
@@ -2727,7 +2781,20 @@ fn run_inner(
         settle_uncertain(&mut receipt, &owed);
         receipt
     };
-    Ok(held(ctx))
+    let mut receipt = held(ctx);
+    // The copy is as large as the APK and the receipt keeps its digest, so a finished run does not keep it.
+    if let Some(copy) = supplied_copy_path {
+        match std::fs::remove_file(&copy) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                receipt.outcomes.insert(
+                    "supplied_apk_copy".to_string(),
+                    format!("{} was not removed: {e}", copy.display()),
+                );
+            }
+            _ => {}
+        }
+    }
+    Ok(receipt)
 }
 
 // A report lands up to 45 s after the crash; finding one is lane health and never changes the result.
@@ -3110,10 +3177,15 @@ fn write_final_report(
     input: &ReportInput<'_>,
     failure: Option<&Failure>,
     phone: Option<&crate::runrecord::IosPhysicalResource>,
+    supplied: Option<String>,
 ) -> (Option<PathBuf>, Option<Failure>) {
     match report::write_final(run_dir, input, failure) {
         Ok(path) => {
-            let error = phone.and_then(|phone| report::write_physical_iphone(&path, phone).err());
+            let error = phone
+                .and_then(|phone| report::write_physical_iphone(&path, phone).err())
+                .or_else(|| {
+                    supplied.and_then(|section| report::append_section(&path, &section).err())
+                });
             (Some(path), error)
         }
         Err(error) => (None, Some(error)),

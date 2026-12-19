@@ -1322,6 +1322,61 @@ it only refuses. These are usage errors (exit 2) before any device command:
 | `--installed-app` | Installed-app mode never builds |
 | `--fresh-install` | It removes the app before the build decision, so a refusal would leave the device without the app |
 
+### Run a development APK you name
+
+```sh
+qaren check --platform android --app ./app-debug.apk --plan-file plan.md --json
+```
+
+`--app <path.apk>` runs an Android check on a development build you already
+have, such as one built on another machine or by CI, instead of building one.
+QaReN makes no build decision: it computes no native fingerprint, runs no
+`expo prebuild` or Gradle, and never reads or writes `.qaren/native-cache`. The
+JavaScript still comes from this checkout through QaReN's Metro.
+
+Before it borrows a device, QaReN hashes the file and reads its package,
+debuggable flag, native ABIs and the link schemes of its activities with `aapt2`
+from the newest Android SDK build-tools under `ANDROID_HOME`. Once the device is
+selected, and before anything on it changes (`--fresh-install`'s removal
+included), the run refuses with `APP_FILE_UNSUITABLE` (result `refused`, exit 4)
+when the file:
+
+| `failure.subreason` | Cause |
+|---|---|
+| `aapt2-missing` | `ANDROID_HOME` has no build-tools with `aapt2`; install the build-tools package |
+| `unreadable` | The path is not a readable file, or `aapt2` cannot read it as an APK |
+| `package` | It is an APK of another package than the config's `appId` |
+| `not-development` | It is not debuggable, or no activity takes the config's `devClientScheme`; on an emulator with API 28 or later the next step also names `--installed-app` for testing a release build as it is |
+| `abi` | It carries native code, but none for the device's primary ABI |
+| `changed` | The file changed while QaReN read or copied it |
+
+QaReN then copies the file into the run folder, checks the copy's SHA-256
+against the one it read, and installs only that copy, so a file replaced during
+the run never reaches the device. The named file is never changed, moved or
+deleted, and the copy is removed when the run ends. When the same APK is already
+installed, byte for byte, QaReN does not install it again; this is how a
+development build that is already on the device is used.
+
+The receipt's `build` has `decision: reuse`, `source: supplied`,
+`fingerprint: supplied:<sha256>`, `supplied_path` and
+`native_source_proof: none: you supplied this APK; its native code is not proven
+to match this checkout`. The stage event and the report say `supplied`, and the
+report's Supplied APK section names the file and its hash. A run that installed
+the file and then fails or refuses adds to its next action that an APK built
+from older or other native code than this JavaScript can cause the failure. When
+the package manager rejects the file itself, `ARTIFACT_INSTALL_FAILED` names the
+file you supplied; nothing is withdrawn from the native cache.
+
+`--no-build` is accepted beside `--app` and changes nothing, because the run
+never builds. These are usage errors (exit 2) before any device command:
+
+| With | Why |
+|---|---|
+| `qaren pr` | It tests the build of the pull request head |
+| iOS, or no `--platform android` | `--app` takes an Android APK |
+| `--installed-app` | Installed-app mode tests the app on the device without installing anything |
+| `--continue-from` | A continued check never installs |
+
 ### Test an installed release build
 
 ```sh

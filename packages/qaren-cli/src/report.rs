@@ -1007,15 +1007,37 @@ pub(crate) fn render_physical_iphone(phone: &crate::runrecord::IosPhysicalResour
     )
 }
 
+// A run that installed an APK named with `--app`: which file, and that its native code is unproven.
+pub(crate) fn render_supplied_apk(
+    plan: &crate::buildplan::BuildPlan,
+    failed: bool,
+) -> Option<String> {
+    let path = plan.supplied_path.as_ref().filter(|_| plan.is_supplied())?;
+    let mut out = format!(
+        "\n## Supplied APK\n\n- file: {}\n- sha256: {}\n- native source proof: {}\n",
+        prose(&path.display().to_string()),
+        prose(plan.artifact.as_ref().map_or("", |a| a.sha256.as_str())),
+        prose(plan.native_source_proof.as_deref().unwrap_or_default()),
+    );
+    if let Some(words) = crate::app_file::older_apk_words(plan).filter(|_| failed) {
+        out.push_str(&format!("- Next step: {}\n", prose(&words)));
+    }
+    Some(out)
+}
+
 pub(crate) fn write_physical_iphone(
     report: &Path,
     phone: &crate::runrecord::IosPhysicalResource,
 ) -> Result<(), Failure> {
+    append_section(report, &render_physical_iphone(phone))
+}
+
+pub(crate) fn append_section(report: &Path, section: &str) -> Result<(), Failure> {
     use std::io::Write;
     std::fs::OpenOptions::new()
         .append(true)
         .open(report)
-        .and_then(|mut file| file.write_all(render_physical_iphone(phone).as_bytes()))
+        .and_then(|mut file| file.write_all(section.as_bytes()))
         .map_err(|e| {
             Failure::new(
                 "report",

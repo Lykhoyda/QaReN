@@ -97,6 +97,7 @@ pub enum FailureCode {
     InstalledAppVersionMismatch,
     ContinuationUnproven,
     NativeBuildRequired,
+    AppFileUnsuitable,
     ContinuationInputsMissing,
     ContinuationInputsChanged,
     IosDeviceNotFound,
@@ -190,6 +191,7 @@ impl FailureCode {
                 | FailureCode::InstalledAppVersionMismatch
                 | FailureCode::ContinuationUnproven
                 | FailureCode::NativeBuildRequired
+                | FailureCode::AppFileUnsuitable
                 | FailureCode::ContinuationInputsMissing
                 | FailureCode::ContinuationInputsChanged
                 | FailureCode::IosDeviceNotFound
