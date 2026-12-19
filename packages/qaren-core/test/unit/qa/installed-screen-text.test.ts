@@ -6,6 +6,7 @@ import { mkdtempSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join as joinPath } from 'node:path';
 import { test } from 'node:test';
+import { navigationOnly } from '../../../dist/qa/interaction-policy.js';
 import { parsePlan } from '../../../dist/qa/plan.js';
 import { MASK, ObservedPrivacy } from '../../../dist/qa/privacy.js';
 import { applyNativePrivateInputs } from '../../../dist/qa/private-input.js';
@@ -231,6 +232,44 @@ for (const platform of ['android', 'ios'] as const)
       assert.deepEqual(leaks(output, shape.plan), []);
     });
   }
+
+// Navigation-only mode writes its own failure sentences; each still names what stopped the step.
+for (const { plan, seen, press } of [
+  {
+    plan: '1. Tap "Claims"',
+    seen: 'the control found carries this name as its label, not as its testID',
+  },
+  { plan: '1. Go back', seen: 'no single back control is on screen' },
+  {
+    plan: '1. Tap "tab-policy"',
+    seen: 'the live hit read did not prove "tab-policy" hittable (not-hittable)',
+    press: 'LIVE_HIT_UNPROVEN: not-hittable; no tap was performed.',
+  },
+])
+  test(`navigation-only mode: ${plan} fails with its reason and no screen text`, async () => {
+    const shape: Omit<Shape, 'name'> = {
+      plan,
+      entries: [...HOME, ['button', 'All of Erika Mustermann', 'tab-policy']],
+      deps: (deps) => {
+        deps.interaction = navigationOnly(['Claims', 'tab-policy']);
+        if (press)
+          deps.press = async () => ({
+            ok: false,
+            proven: false,
+            executed: false,
+            mutation: 'none',
+            error: press,
+          });
+      },
+    };
+    const shown = await check('ios', shape, 'show');
+    assert.ok(leaks(shown.output, plan).includes('Mustermann'), shown.output);
+
+    const { result, output } = await check('ios', shape, 'hide-text');
+    assert.equal(result.verdict, 'FAIL');
+    assert.ok(result.failure?.seen.includes(seen), result.failure?.seen);
+    assert.deepEqual(leaks(output, plan), []);
+  });
 
 test('the withheld sentence stands where the screen text was', async () => {
   const { result } = await check('android', { plan: '✓ "Documents"' }, 'hide-text');
