@@ -22,15 +22,23 @@ export function run(command: string, args: string[], options: RunOptions): Promi
       cwd: options.cwd,
       env: options.env,
       stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: (options.seconds ?? HELPER_SECONDS) * 1000,
-      killSignal: 'SIGKILL',
     });
+    // Not spawn's own `timeout`: for a command that cannot start, its timer stays and keeps this
+    // process alive until it ends.
+    const limit = setTimeout(
+      () => child.kill('SIGKILL'),
+      (options.seconds ?? HELPER_SECONDS) * 1000,
+    );
+    const end = (result: Result) => {
+      clearTimeout(limit);
+      resolve(result);
+    };
     let stdout = '';
     let stderr = '';
     child.stdout.setEncoding('utf8').on('data', (text) => (stdout += text));
     child.stderr.setEncoding('utf8').on('data', (text) => (stderr += text));
-    child.on('error', (error) => resolve({ code: null, stdout, stderr: String(error) }));
-    child.on('close', (code) => resolve({ code, stdout, stderr }));
+    child.on('error', (error) => end({ code: null, stdout, stderr: String(error) }));
+    child.on('close', (code) => end({ code, stdout, stderr }));
   });
 }
 

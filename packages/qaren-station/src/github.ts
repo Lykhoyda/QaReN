@@ -14,11 +14,11 @@ export interface SignIn {
 export const ghAccount: SignIn = {
   environment: async () => ({}),
   problem: async (env) => {
-    const status = await run('gh', ['auth', 'status', '--active', '--hostname', 'github.com'], {
-      env,
-    });
+    // The same question the CLI asks before it answers GITHUB_AUTH_UNAVAILABLE. With another one,
+    // a run could be refused and repeated for ever while this check passes.
+    const status = await run('gh', ['auth', 'status'], { env });
     if (status.code === null) return 'gh did not run; is it on the PATH the station started with?';
-    return status.code === 0 ? null : 'gh is not signed in to github.com';
+    return status.code === 0 ? null : 'gh auth status reports an account that is not signed in';
   },
 };
 

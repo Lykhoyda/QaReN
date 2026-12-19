@@ -42,6 +42,7 @@ const ENVIRONMENT = [
   'TMPDIR',
   'DEVELOPER_DIR',
 ];
+const SIGNED_OUT = 'GITHUB_AUTH_UNAVAILABLE';
 const RUN_ID_POLL_MS = 500;
 const GONE_POLL_MS = 500;
 const REFUSAL_LOG_MS = 60_000;
@@ -402,6 +403,9 @@ export class Station {
     else if (timedOut) attempt.outcome = 'refused';
     else if (interrupted) attempt.outcome = 'interrupted';
     else if (receipt.failure?.code === 'DEVICE_BUSY') attempt.outcome = 'busy';
+    else if (receipt.failure?.code === SIGNED_OUT) attempt.outcome = 'signed-out';
+    // Lost a moment later, it fails the fetch of the pull request under another code.
+    else if (!runId && (await this.#signedOut())) attempt.outcome = 'signed-out';
     else attempt.outcome = 'refused';
     job.head = facts?.tested ?? job.head;
     job.verdict = facts?.walked ? facts.verdict : null;
@@ -439,6 +443,7 @@ export class Station {
       if (!(await this.#gone(['publish', runId])) || !(await this.#commentsGone(job))) {
         return 'later';
       }
+      if (await this.#signedOut()) return 'later';
       const { timedOut } = await this.#qaren.publish(runId, folder, () => {});
       const receipt = this.#qaren.receipt(folder, 'publish');
       if (receipt?.result === 'published') {
@@ -453,6 +458,9 @@ export class Station {
       // Saved, because waiting for what the ended publish left running can leave this loop.
       if (timedOut) attempt.publishTimeouts += 1;
       this.#store.save();
+      // The CLI says so only once the comment is posted; before that it is any failed publish.
+      // Publishing the run again posts what is missing and nothing twice.
+      if ((await this.#signedOut()) || code === SIGNED_OUT) return 'later';
       const spent = attempt.publishTimeouts >= MAX_ATTEMPTS;
       if (wait === null || spent || publishIsFinal(receipt?.result ?? 'failed', code)) {
         attempt.outcome = 'refused';
@@ -548,6 +556,14 @@ export class Station {
     rmSync(asked, { force: true });
     this.#unpause(pause.cause);
     return true;
+  }
+
+  // Pauses while the sign-in is gone, and ends that pause when it is back.
+  async #signedOut(): Promise<boolean> {
+    const problem = await this.#signIn.problem(await this.#environment());
+    if (problem) this.#pause('preflight', problem, null);
+    else this.#unpause('preflight');
+    return problem !== null;
   }
 
   #pause(cause: PauseCause, detail: string, runId: string | null): void {

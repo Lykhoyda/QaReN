@@ -85,51 +85,29 @@ for (const [code, result] of Object.entries(spoiled)) {
   });
 }
 
-// A publish that answers with a refusal although its comment is on the pull request.
-function postedThenRefused(mac: Mac, result: 'failed' | 'refused', code: string): void {
-  mac.change((world) => world.publishRefusals.push({ result, code }));
+test('RUN_RECORD_INVALID after the report was posted brings no second report', async (t) => {
+  const mac = new Mac(t);
+  const refusal = { result: 'failed', code: 'RUN_RECORD_INVALID' } as const;
+  mac.change((world) => world.publishRefusals.push(refusal));
   mac.label(12, head('a'));
   const body = '<!-- qaren-run: check-20261219T000001Z report=0 -->';
   mac.change(({ pullRequests }) =>
     pullRequests[0]!.comments.push({ viewerDidAuthor: true, url: 'report', body }),
   );
-}
-for (const [code, result] of Object.entries({
-  GITHUB_AUTH_UNAVAILABLE: 'refused',
-  RUN_RECORD_INVALID: 'failed',
-} as const)) {
-  test(`${code} after the report was posted brings no second report`, async (t) => {
-    const mac = new Mac(t);
-    postedThenRefused(mac, result, code);
-    mac.start();
-    await mac.untilStage(12, 'done');
-    await mac.settled();
-    assert.equal(mac.events('start 12').length, 1);
-    assert.equal(mac.comments(12).length, 1);
-    assert.equal(mac.jobs(12)[0]!.reportUrl, 'report');
-    assert.equal(mac.pr(12).label, false);
-  });
-}
-
-test('GITHUB_AUTH_UNAVAILABLE before the report was posted ends in one note without another run', async (t) => {
-  const mac = new Mac(t);
-  const refusal = { result: 'refused', code: 'GITHUB_AUTH_UNAVAILABLE' } as const;
-  mac.change((world) => world.publishRefusals.push(refusal));
-  mac.label(12, head('a'));
   mac.start();
-  await mac.untilStage(12, 'noted');
+  await mac.untilStage(12, 'done');
   await mac.settled();
   assert.equal(mac.events('start 12').length, 1);
   assert.equal(mac.comments(12).length, 1);
-  assert.match(mac.pr(12).comments[0]!.body, /`GITHUB_AUTH_UNAVAILABLE`/);
+  assert.equal(mac.jobs(12)[0]!.reportUrl, 'report');
+  assert.equal(mac.pr(12).label, false);
 });
 
-test('a refused report keeps the label for a commit pushed during the run', async (t) => {
+test('a report that cannot be posted keeps the label for a commit pushed during the run', async (t) => {
   const mac = new Mac(t);
   mac.behave(12, { push: head('b') });
-  mac.change((world) =>
-    world.publishRefusals.push({ result: 'refused', code: 'GITHUB_AUTH_UNAVAILABLE' }),
-  );
+  const failed = { result: 'failed', code: 'PUBLISH_FAILED' } as const;
+  mac.change((world) => world.publishRefusals.push(failed, failed, failed, failed));
   mac.label(12, head('a'));
   mac.start();
   await mac.untilStage(12, 'done');

@@ -66,6 +66,88 @@ test('a run with unproven ownership is repeated only after cleanup says cleaned'
   assert.match(mac.comments(12).at(-1)!, /^<!-- qaren-run: /);
 });
 
+const signInPause = (mac: Mac) => () => /gh auth status/.test(mac.state()?.pause?.detail ?? '');
+
+for (const [moment, when] of [
+  ['before-view', 'before the CLI looked at the pull request'],
+  ['before-fetch', 'before the CLI fetched the pull request'],
+] as const) {
+  test(`a sign-in lost ${when} pauses, keeps the label and uses no attempt`, async (t) => {
+    const mac = new Mac(t);
+    mac.flag(`lose-sign-in-${moment}`);
+    const refuse = { code: 'CORE_SPAWN_FAILED', phase: 'core' };
+    // Both attempts are still there afterwards.
+    mac.behave(12, { refuse, appStarted: true }, {});
+    mac.label(12, head('a'));
+    mac.start();
+    await mac.until('the pause', signInPause(mac));
+    await mac.untilEvent('gh api without sign-in', 5);
+    assert.equal(mac.state()!.pause!.cause, 'preflight');
+    assert.equal(mac.jobs(12)[0]!.stage, 'queued');
+    assert.equal(mac.events('signed out 12').length, 1);
+    assert.equal(mac.pr(12).label, true);
+    assert.deepEqual(mac.comments(12), []);
+
+    mac.flag('sign-in-lost', false);
+    await mac.untilStage(12, 'done');
+    assert.equal(mac.events('start 12').length, 2);
+    assert.match(mac.comments(12).join(), /^<!-- qaren-run: [^,]*$/);
+    assert.equal(mac.state()!.pause, null);
+  });
+}
+
+// Before the comment, it goes on the last try that a failed publish has.
+for (const [moment, posted, failures] of [
+  ['before-comment', 0, 3],
+  ['after-comment', 1, 0],
+] as const) {
+  test(`a sign-in lost ${moment.replace('-', ' the ')} of a walked run pauses, then publishes the same run`, async (t) => {
+    const mac = new Mac(t);
+    mac.flag(`lose-sign-in-${moment}`);
+    const failed = { result: 'failed', code: 'PUBLISH_FAILED' } as const;
+    mac.change((world) => world.publishRefusals.push(...Array(failures).fill(failed)));
+    mac.label(12, head('a'));
+    mac.start();
+    await mac.until('the pause', signInPause(mac));
+    await mac.kill();
+    mac.start();
+    const seen = mac.events('gh api without sign-in').length;
+    await mac.untilEvent('gh api without sign-in', seen + 5);
+    assert.equal(mac.state()!.pause!.cause, 'preflight');
+    assert.equal(mac.jobs(12)[0]!.stage, 'reporting');
+    assert.equal(mac.events('publish 12').length, failures + 1);
+    assert.equal(mac.pr(12).label, true);
+    assert.equal(mac.comments(12).length, posted);
+
+    mac.flag('sign-in-lost', false);
+    await mac.untilStage(12, 'done');
+    await mac.settled();
+    assert.equal(mac.events('start 12').length, 1);
+    assert.equal(mac.events('publish 12').length, failures + 2);
+    assert.match(mac.comments(12).join(), /^<!-- qaren-run: [^,]*$/);
+    assert.equal(mac.jobs(12)[0]!.verdict, 'PASS');
+    assert.equal(mac.pr(12).label, false);
+    assert.equal(mac.state()!.pause, null);
+  });
+}
+
+test('a sign-in that is back at once costs neither an attempt nor a second run', async (t) => {
+  const mac = new Mac(t);
+  const code = 'GITHUB_AUTH_UNAVAILABLE';
+  const late = { refuse: { code: 'CORE_SPAWN_FAILED', phase: 'core' }, appStarted: true };
+  mac.behave(12, { refuse: { code, phase: 'pr' } }, late, {});
+  mac.change((world) => world.publishRefusals.push({ result: 'refused', code }));
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.untilStage(12, 'done');
+  assert.deepEqual(
+    mac.jobs(12)[0]!.attempts.map((attempt) => attempt.outcome),
+    ['signed-out', 'refused', 'walked'],
+  );
+  assert.equal(mac.events('publish 12').length, 2);
+  assert.equal(mac.comments(12).length, 1);
+});
+
 test('killed after the pause note was sent, it is not sent again', async (t) => {
   const mac = new Mac(t);
   const refuse = { code: 'BUILD_FAILED', phase: 'build' };
@@ -114,7 +196,7 @@ test('a device that is busy for a moment costs no attempt', async (t) => {
 
 const preflights: [string, RegExp, (mac: Mac, broken: boolean) => void][] = [
   ['a failed doctor check', /^qaren doctor: xcode$/, (mac, on) => mac.flag('doctor-fails', on)],
-  ['a lost sign-in', /not signed in/, (mac, on) => mac.flag('signed-out', on)],
+  ['an account that is signed out', /not signed in/, (mac, on) => mac.flag('signed-out', on)],
   [
     'a config that would push saved blocks',
     /keepBlocksLocal: true/,
@@ -203,6 +285,8 @@ test('a gh that cannot be found is not called signed out', (t) => {
   const check = spawnSync(process.execPath, [MAIN, 'check', '--config', mac.config], {
     env: { PATH: join(mac.root, 'bin'), HOME: mac.root, STATION_TEST_WORLD: mac.root },
     encoding: 'utf8',
+    // The answer is there at once, and the command must end with it.
+    timeout: 20_000,
   });
   assert.match(check.stdout, /gh did not run; is it on the PATH/);
   assert.equal(check.status, 1);

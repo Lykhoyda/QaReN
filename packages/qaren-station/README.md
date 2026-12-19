@@ -183,8 +183,10 @@ disk before it starts it, and a restart continues there:
   request again, so nothing is posted twice.
 - A publish that failed in transport is tried three more times, and one that ran into
   `lastResortSeconds` once more. After that the job ends in a note, and the app is not
-  tested again. The same holds at once for a publish that the CLI refused, such as
-  `GITHUB_AUTH_UNAVAILABLE`. A report that is already posted counts as the result.
+  tested again. A report that is already posted counts as the result.
+- A GitHub sign-in that is lost in the middle of a job pauses the station. The job keeps
+  its label and uses no attempt. With the sign-in back, a run that had not started starts,
+  and a finished one is published without testing the app again.
 - Some publish refusals are about the finished run itself, so publishing it again cannot
   help: `CANDIDATE_DRIFTED`, `CANDIDATE_UNAVAILABLE`, `OWNERSHIP_UNPROVEN`,
   `RUN_RECORD_INVALID` and `RUN_RECORD_UNAVAILABLE`. The app is tested once more when the
@@ -195,7 +197,7 @@ It pauses, and takes no new job, when the Mac is not safe to use:
 
 | Cause in `status` | What lifts it |
 |---|---|
-| `preflight` | Nothing to do: checked again at every poll. The detail names the failed check. |
+| `preflight` | Fix what the detail names, such as a lost GitHub sign-in: checked again at every poll. `gh auth status` must pass for every account of this user. |
 | `cleanup-unproven` | Run `qaren cleanup <run-id>` with the station's `QAREN_HOME` until it says `cleaned`, or `resume`, which tries it once. |
 | `device-busy` | Find what holds the simulator, then `resume`. Reached after ten polls. |
 | `process-still-running` | Nothing to do: lifts when the earlier process ends. |

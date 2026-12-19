@@ -41,7 +41,7 @@ export interface Attempt {
   number: number;
   startedAt: string;
   runId: string | null;
-  outcome: 'running' | 'walked' | 'interrupted' | 'stopped' | 'busy' | 'refused';
+  outcome: 'running' | 'walked' | 'interrupted' | 'stopped' | 'busy' | 'signed-out' | 'refused';
   refusal: Refusal | null;
   cleanup: 'unknown' | 'cleaned' | 'unproven';
   // The app was up and the walk began. Kept here too, because the CLI's record can get lost.
@@ -169,9 +169,11 @@ export function nextQueued(jobs: Job[]): Job | undefined {
 }
 
 // `qaren pr` refuses a held device before it changes anything, so that is a wait, not an attempt.
-// Stopping the station on purpose says nothing about the pull request either.
+// Stopping the station on purpose or losing its sign-in says nothing about the pull request either.
+const FREE: readonly Attempt['outcome'][] = ['busy', 'stopped', 'signed-out'];
+
 export const hasAttemptLeft = (job: Job): boolean =>
-  job.attempts.filter((a) => a.outcome !== 'busy' && a.outcome !== 'stopped').length < MAX_ATTEMPTS;
+  job.attempts.filter((attempt) => !FREE.includes(attempt.outcome)).length < MAX_ATTEMPTS;
 
 export type Next = 'report' | 'retry' | 'wait' | 'pause' | 'note';
 
@@ -181,6 +183,8 @@ export function afterAttempt(job: Job, attempt: Attempt): Next {
       return 'report';
     case 'busy':
       return job.busyPolls >= MAX_BUSY_POLLS ? 'pause' : 'wait';
+    case 'signed-out':
+      return 'wait';
     case 'stopped':
       return 'retry';
     case 'interrupted':

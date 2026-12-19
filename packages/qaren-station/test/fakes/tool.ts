@@ -38,8 +38,23 @@ function pullRequest(number: string | undefined): FakePullRequest {
   return found;
 }
 
+// The sign-in goes away at the moment the test chose with a flag.
+function loseSignIn(moment: string): void {
+  if (!existsSync(at(`lose-sign-in-${moment}`))) return;
+  rmSync(at(`lose-sign-in-${moment}`));
+  writeFileSync(at('sign-in-lost'), '');
+}
+
 async function gh(): Promise<number> {
-  if (args[0] === 'auth') return existsSync(at('signed-out')) ? 1 : 0;
+  const lost = existsSync(at('sign-in-lost'));
+  // An old account beside the active one fails only the question about all of them.
+  const stale = existsSync(at('signed-out')) && !args.includes('--active');
+  if (args[0] === 'auth') return lost || stale ? 1 : 0;
+  if (lost) {
+    note(root, `gh ${args[0]} without sign-in`);
+    console.error('To get started with GitHub CLI, please run:  gh auth login');
+    return 4;
+  }
   if (args[0] === 'api') {
     if (existsSync(at('github-down'))) {
       console.error('error connecting to api.github.com');
@@ -153,6 +168,18 @@ async function pr(): Promise<number> {
     receipt('pr', 'none', 'refused', { code: 'DEVICE_BUSY', phase: 'lease' });
     return 4;
   }
+  loseSignIn('before-view');
+  if (existsSync(at('sign-in-lost'))) {
+    note(root, `signed out ${number}`);
+    receipt('pr', 'none', 'refused', { code: 'GITHUB_AUTH_UNAVAILABLE', phase: 'pr' });
+    return 4;
+  }
+  loseSignIn('before-fetch');
+  if (existsSync(at('sign-in-lost'))) {
+    note(root, `signed out ${number}`);
+    receipt('pr', 'none', 'failed', { code: 'PR_UNAVAILABLE', phase: 'pr' });
+    return 1;
+  }
   let behavior: Behavior = {};
   let count = 0;
   change(root, (world) => {
@@ -245,6 +272,7 @@ async function publish(): Promise<number> {
   }
   const mark = `<!-- qaren-run: ${runId} report=0 -->`;
   const own = () => pullRequest(String(number)).comments.find((c) => c.body.startsWith(mark));
+  loseSignIn('before-comment');
   if (!own()) {
     if (existsSync(at('hold-before-comment'))) {
       note(root, `publishing ${number}`);
@@ -266,6 +294,16 @@ async function publish(): Promise<number> {
       { cwd: folder, detached: true, stdio: 'ignore' },
     );
     await new Promise((resolve) => upload.on('exit', resolve));
+    if (!own()) {
+      receipt('publish', runId, 'failed', { code: 'PUBLISH_FAILED', phase: 'publish' });
+      return 1;
+    }
+  }
+  loseSignIn('after-comment');
+  // The real CLI looks at the pull request only now, to take the label off.
+  if (existsSync(at('sign-in-lost'))) {
+    receipt('publish', runId, 'refused', { code: 'GITHUB_AUTH_UNAVAILABLE', phase: 'publish' });
+    return 4;
   }
   change(root, (world) => {
     const found = world.pullRequests.find((p) => p.number === number)!;
