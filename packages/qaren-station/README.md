@@ -17,7 +17,8 @@ It is not part of the released `qaren` package. Run it from a checkout.
    label again asks for another run.
 2. One job runs at a time, oldest label first. A commit pushed during a run is
    reported against the commit that was tested, keeps the label and is tested next,
-   behind the requests that already wait. Removing the label or closing the pull
+   behind the requests that already wait. Adding the label again while that commit is
+   being tested adds no second run. Removing the label or closing the pull
    request drops a job that has not started.
 3. The plan is the one [prepared for this pull request](#prepare-a-plan-for-one-pull-request),
    otherwise the default plan.
@@ -74,7 +75,7 @@ Then write `station.json`. Every path is absolute:
 | `qaren`, `qarenHome` | required | The CLI, and a [`QAREN_HOME`](../qaren-cli/README.md#release-and-source-builds-side-by-side) that only the station uses. Its parent folder must exist. |
 | `device` | required | The UUID of the station's own simulator. |
 | `state` | required | Where the station keeps its state, plans and job folders. |
-| `defaultPlan` | required | The plan for pull requests without one of their own. Its title must say `default`, so the report shows which plan ran. |
+| `defaultPlan` | required | The plan for pull requests without one of their own. Its title, the first `# ` heading, must say `default`, or the station does not start: the report prints the title, so people see that no plan was prepared. |
 | `signIn` | `{"kind": "gh"}` | The account `gh auth login` stored for this user. |
 | `webhook` | `null` | Where [GitHub's calls](#let-github-call-the-station) arrive: `port`, `path` and `secretFile`. Without it the station only polls. |
 | `pollSeconds` | `25` | The time from the start of one look at GitHub to the next. With the look itself, a label is noticed within 30 seconds. |
@@ -128,6 +129,8 @@ restart is needed.
 
 - The file is copied when a run starts. Save it before the label goes on; a later change
   counts for the next run.
+- The report names the plan by its title, its first `# ` heading. Everyone who can read the
+  pull request can read it, so keep private values out of it.
 - Without such a file the default plan runs. Its title in the report says so, and
   `planSource` in the state file is `default` instead of `staged`.
 - The station never writes a plan itself. A plan with only quoted targets and quoted
@@ -186,7 +189,7 @@ disk before it starts it, and a restart continues there:
   tested again. A report that is already posted counts as the result.
 - A GitHub sign-in that is lost in the middle of a job pauses the station. The job keeps
   its label and uses no attempt. With the sign-in back, a run that had not started starts,
-  and a finished one is published without testing the app again.
+  and a finished one is published once more without testing the app again.
 - Some publish refusals are about the finished run itself, so publishing it again cannot
   help: `CANDIDATE_DRIFTED`, `CANDIDATE_UNAVAILABLE`, `OWNERSHIP_UNPROVEN`,
   `RUN_RECORD_INVALID` and `RUN_RECORD_UNAVAILABLE`. The app is tested once more when the
@@ -198,16 +201,16 @@ It pauses, and takes no new job, when the Mac is not safe to use:
 | Cause in `status` | What lifts it |
 |---|---|
 | `preflight` | Fix what the detail names, such as a lost GitHub sign-in: checked again at every poll. `gh auth status` must pass for every account of this user. |
-| `cleanup-unproven` | Run `qaren cleanup <run-id>` with the station's `QAREN_HOME` until it says `cleaned`, or `resume`, which tries it once. |
-| `device-busy` | Find what holds the simulator, then `resume`. Reached after ten polls. |
+| `cleanup-unproven` | `qaren cleanup <run-id>` says `cleaned`. The station tries it at every poll; what keeps it from finishing is in `qaren status <run-id>`, with the station's `QAREN_HOME`. |
+| `device-busy` | Nothing to do here: the waiting job is tried at every poll and runs once the simulator is free. Reached after ten polls. |
 | `process-still-running` | Nothing to do: lifts when the earlier process ends. |
 
-Each waiting request gets one comment saying that the station is paused and why. For
-`preflight` it comes once the pause has lasted five minutes. The station never deletes a lock and never signals a process it did not start.
+Each waiting request gets one comment per pause, saying that the station is paused and why.
+For `preflight` it comes once the pause has lasted five minutes. When GitHub cannot be
+reached during such a pause, the comment comes when the pause is over. The station never deletes a lock and never signals a process it did not start.
 
 ```sh
 node packages/qaren-station/src/main.ts status --config /station/station.json
-node packages/qaren-station/src/main.ts resume --config /station/station.json
 ```
 
 ## Files

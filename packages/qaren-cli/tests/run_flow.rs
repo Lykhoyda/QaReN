@@ -12901,6 +12901,8 @@ fn a_pr_record_keeps_divergent_ordinary_value_verdicts_and_no_config_path() {
         if let Some(policy) = policy {
             let yaml = std::fs::read_to_string(&req.config_path).unwrap();
             std::fs::write(&req.config_path, format!("{yaml}video: {policy}\nkeepBlocksLocal: true\n")).unwrap();
+            let plan = std::fs::read_to_string(&req.plan_file).unwrap();
+            std::fs::write(&req.plan_file, format!("# Default plan: tasks\n\n{plan}")).unwrap();
         }
         req.runs_root = repo.join(".qaren/runs");
         let wt = req.runs_root.join(run_id()).join("wt");
@@ -12944,6 +12946,10 @@ fn a_pr_record_keeps_divergent_ordinary_value_verdicts_and_no_config_path() {
         assert!(pr.get("videoPolicySource").is_none(), "{pr}");
         assert_eq!(pr["videoPolicy"], policy.unwrap_or("default-non-strict"));
         assert_eq!(pr["keepBlocksLocal"], policy.is_some());
+        assert_eq!(
+            pr.get("planTitle").and_then(|title| title.as_str()),
+            policy.map(|_| "Default plan: tasks"),
+        );
         assert_eq!(pr["videoPublication"], "withheld-privacy");
         assert_eq!(pr["nonStrictPublication"], "eligible");
         assert_eq!(
@@ -14415,6 +14421,7 @@ fn a_playable_encode_reclaims_the_runs_raw_capture_and_reports_the_bytes() {
                     video_continuity: &[],
                     screenshot: None,
                     plan_sha256: &pr.plan_sha256,
+                    plan_title: None,
                     video_publication: &pr.video_publication,
                 },
                 &qaren::redact::MachineIdentity::default(),
@@ -17541,6 +17548,7 @@ fn video_declaration_reaches_the_child_and_durable_run_outputs() {
                     video_continuity: &[],
                     screenshot: None,
                     plan_sha256: "0",
+                    plan_title: None,
                     video_publication: &qaren::record::VideoPublication::WithheldPrivacy,
                 },
                 &qaren::redact::MachineIdentity::default(),
@@ -19136,6 +19144,7 @@ fn publish_runner_refusal(
         app_id: "com.rndevagent.testapp".into(),
         device: "qaren-check".into(),
         plan_sha256: "e".repeat(64),
+        plan_title: None,
         video: qaren::record::VideoStatus::Available,
         video_reason: None,
         video_interruption: None,

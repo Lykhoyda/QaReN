@@ -170,6 +170,50 @@ test('the label added again on the same commit is a new request', async (t) => {
   assert.equal(mac.events(`start 12 ${head('a')}`).length, 2);
 });
 
+for (const [ending, stage, behavior] of [
+  ['report', 'done', {}],
+  ['note', 'noted', { refuse: { code: 'BUILD_FAILED', phase: 'build' } }],
+] as const) {
+  test(`the label added again during the run is answered by its ${ending}`, async (t) => {
+    const mac = new Mac(t);
+    mac.behave(12, behavior);
+    mac.flag('hold-planning');
+    mac.label(12, head('a'));
+    mac.start();
+    await mac.untilEvent('planning 12');
+    // A killed station that comes back is still at the same job.
+    await mac.killBoth();
+    mac.flag('hold-planning', false);
+    mac.label(12, head('a'));
+    mac.start();
+    await mac.untilStage(12, stage);
+    await mac.settled();
+    assert.equal(mac.jobs(12).length, 1);
+    assert.equal(mac.events('start 12').length, 1);
+    assert.equal(mac.comments(12).length, 1);
+    assert.equal(mac.pr(12).label, false);
+  });
+}
+
+test('the label added again after a note is a new request, also across a restart', async (t) => {
+  const mac = new Mac(t);
+  mac.behave(12, { refuse: { code: 'BUILD_FAILED', phase: 'build' } });
+  mac.flag('hold-after-comment-12');
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.untilEvent('gh comment 12 posted');
+  await mac.killBoth();
+  mac.flag('hold-after-comment-12', false);
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.untilStage(12, 'done');
+  assert.deepEqual(
+    mac.jobs(12).map((job) => job.stage),
+    ['noted', 'done'],
+  );
+  assert.equal(mac.events('start 12').length, 2);
+});
+
 test('a request whose label or pull request goes away while it waits never runs', async (t) => {
   const mac = new Mac(t);
   mac.behave(10, { hold: 'walk' });

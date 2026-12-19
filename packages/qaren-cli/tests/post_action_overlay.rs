@@ -95,6 +95,7 @@ fn every_report_verdict_discloses_development_overlay_warnings() {
         video_continuity: &[],
         screenshot: None,
         plan_sha256: "plan-hash",
+        plan_title: None,
         video_publication: &VideoPublication::Eligible,
     };
     let machine = MachineIdentity::default();

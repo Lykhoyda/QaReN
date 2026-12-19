@@ -133,6 +133,7 @@ fn run_dir(cross_repository: bool) -> (common::TempRepo, PathBuf, PathBuf) {
         app_id: "com.rndevagent.testapp".into(),
         device: "qaren-check".into(),
         plan_sha256: "e".repeat(64),
+        plan_title: None,
         video: VideoStatus::Available,
         video_reason: None,
         video_interruption: None,

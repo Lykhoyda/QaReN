@@ -108,6 +108,7 @@ async function gh(): Promise<number> {
   if (args[1] === 'comment') {
     const body = readFileSync(option('--body-file'), 'utf8');
     if (existsSync(at(`comments-refused-${args[2]}`))) {
+      note(root, `gh comment ${args[2]} refused`);
       console.error('GraphQL: Unable to create comment because issue is locked');
       return 1;
     }

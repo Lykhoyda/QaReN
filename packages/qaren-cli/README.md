@@ -8176,10 +8176,13 @@ and recorder retirement. Cleanup recovers the raw media; it does not encode a
 video or upgrade the original publication verdict.
 
 `qaren publish` posts one comment: the structured PASS/FAIL/REFUSED verdict and refusal code, the
-tested commit, an eligible available video, the plan with ✓/✗ per walked line,
-an available failing screenshot and collapsed run details. The failing-step
+tested commit, an eligible available video, the plan's title and its walked lines
+with ✓/✗, an available failing screenshot and collapsed run details. The failing-step
 detail uses a fixed summary or an omission notice. Plan lines come only
 from the walk's own rows, never from the raw plan file, so typed values stay out.
+The title is the plan's first `# ` heading, read when `qaren pr` runs. It is cleaned
+like the other text, but QaReN cannot tell a typed value in it: keep private values out
+of the title. A plan without that heading shows no title.
 The hostname, home directory, user name, absolute paths, device UUIDs, the run's
 device ids, serials and ports (recorded privately in `pr.json` as
 `identityValues`) and private network addresses are removed from the comment.

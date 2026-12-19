@@ -27,6 +27,8 @@ pub struct PrRunRecord {
     pub app_id: String,
     pub device: String,
     pub plan_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_title: Option<String>,
     pub video: VideoStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_reason: Option<record::VideoReason>,
@@ -949,6 +951,7 @@ fn describe(
             video_continuity: &pr.video_continuity,
             screenshot: None,
             plan_sha256: &pr.plan_sha256,
+            plan_title: pr.plan_title.as_deref(),
             video_publication: &pr.video_publication,
         },
         machine,
@@ -1096,6 +1099,7 @@ fn publish_inner(
                         video_continuity: &pr.video_continuity,
                         screenshot: screenshot.as_deref(),
                         plan_sha256: &pr.plan_sha256,
+                        plan_title: pr.plan_title.as_deref(),
                         video_publication: &pr.video_publication,
                     },
                     machine,

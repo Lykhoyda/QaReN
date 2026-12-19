@@ -1,18 +1,16 @@
 #!/usr/bin/env node
-import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { ConfigError, loadConfig } from './config.ts';
 import { ghAccount } from './github.ts';
-import { Station } from './station.ts';
+import { defaultPlanProblem, Station } from './station.ts';
 import { lockFolder, readState } from './store.ts';
 
-const USAGE = `usage: qaren-station <run|check|status|resume> --config <station.json>
+const USAGE = `usage: qaren-station <run|check|status> --config <station.json>
 
 run     watch the repository and test each labelled pull request, until stopped
 check   run the checks that come before each job, once
-status  print the station's state file
-resume  after a pause that needs a person: try the owed cleanup again and go on`;
+status  print the station's state file`;
 
 const log = (line: string): void => console.log(`${new Date().toISOString()} ${line}`);
 
@@ -33,6 +31,8 @@ async function main(): Promise<number> {
   const config = loadConfig(values.config);
   switch (command) {
     case 'run': {
+      const problem = defaultPlanProblem(config);
+      if (problem) throw new ConfigError(problem);
       const unlock = lockFolder(config.state);
       const station = new Station(config, ghAccount, log);
       const stop = () => {
@@ -57,11 +57,6 @@ async function main(): Promise<number> {
       console.log(JSON.stringify(state, null, 2));
       return state ? 0 : 1;
     }
-    case 'resume':
-      mkdirSync(config.state, { recursive: true, mode: 0o700 });
-      writeFileSync(join(config.state, 'resume'), '');
-      console.log('the station goes on at its next poll if the cause is gone');
-      return 0;
     default:
       console.error(USAGE);
       return 2;

@@ -46,8 +46,11 @@ export interface Attempt {
   cleanup: 'unknown' | 'cleaned' | 'unproven';
   // The app was up and the walk began. Kept here too, because the CLI's record can get lost.
   appStarted: boolean;
-  // `qaren publish` calls for this run that the station's time limit ended.
+  // `qaren publish` calls for this run, and those that the station's time limit ended.
+  publishes: number;
   publishTimeouts: number;
+  // A sign-in lost while publishing has already given this run its one more publish.
+  publishSignedOut: boolean;
 }
 
 export interface Job {
@@ -73,9 +76,11 @@ export interface Job {
   verdict: string | null;
   reportUrl: string | null;
   noteUrl: string | null;
-  // A pause is explained once per request, or given up on when GitHub keeps refusing the comment.
-  pauseNoted: boolean;
+  // The start of the last pause this request was told about, or whose note GitHub kept refusing.
+  pauseNoted: string | null;
   pauseTries: number;
+  // A pause that ended before its note could be posted.
+  pauseOwed: Pause | null;
 }
 
 export type PauseCause = 'preflight' | 'cleanup-unproven' | 'device-busy' | 'process-still-running';
@@ -122,8 +127,9 @@ function newJob(request: Request, queuedAt: string, now: string, noticedBy: Noti
     verdict: null,
     reportUrl: null,
     noteUrl: null,
-    pauseNoted: false,
+    pauseNoted: null,
     pauseTries: 0,
+    pauseOwed: null,
   };
 }
 
@@ -141,7 +147,7 @@ export function reconcile(
     const request = requests.find((r) => r.pr === job.pr);
     if (!request) {
       enter(job, 'dropped', now);
-    } else if (request.eventId !== job.eventId && job.attempts.length === 0) {
+    } else if (request.eventId !== job.eventId && attemptsUsed(job) === 0) {
       // Removed and added again between two polls: a new request, with its own place in the order.
       enter(job, 'dropped', now);
     } else {
@@ -172,8 +178,10 @@ export function nextQueued(jobs: Job[]): Job | undefined {
 // Stopping the station on purpose or losing its sign-in says nothing about the pull request either.
 const FREE: readonly Attempt['outcome'][] = ['busy', 'stopped', 'signed-out'];
 
-export const hasAttemptLeft = (job: Job): boolean =>
-  job.attempts.filter((attempt) => !FREE.includes(attempt.outcome)).length < MAX_ATTEMPTS;
+const attemptsUsed = (job: Job): number =>
+  job.attempts.filter((attempt) => !FREE.includes(attempt.outcome)).length;
+
+export const hasAttemptLeft = (job: Job): boolean => attemptsUsed(job) < MAX_ATTEMPTS;
 
 export type Next = 'report' | 'retry' | 'wait' | 'pause' | 'note';
 
@@ -257,8 +265,8 @@ export function noteBody(job: Job, refusal: Refusal, headMoved: boolean): string
   ].join('\n');
 }
 
-export const pauseMarker = (job: Job): string =>
-  `<!-- qaren-station: pause pr=${job.pr} event=${job.eventId} -->`;
+export const pauseMarker = (job: Job, pause: Pause): string =>
+  `<!-- qaren-station: pause pr=${job.pr} event=${job.eventId} since=${pause.since} -->`;
 
 const PAUSES: Record<PauseCause, string> = {
   preflight: 'The Mac that runs QA did not pass its own check.',
@@ -267,16 +275,24 @@ const PAUSES: Record<PauseCause, string> = {
   'process-still-running': 'An earlier run on the Mac that runs QA has not ended.',
 };
 
-export const pauseBody = (job: Job, pause: Pause): string =>
+export const pauseBody = (job: Job, pause: Pause, ended: boolean): string =>
   [
-    pauseMarker(job),
-    '**QaReN is paused.**',
+    pauseMarker(job, pause),
+    ended ? '**QaReN was paused.**' : '**QaReN is paused.**',
     '',
     PAUSES[pause.cause],
     '',
-    `This request keeps its place: leave \`${LABEL}\` on and it runs once the station is working again.`,
+    ended
+      ? 'It is working again. This request kept its place and runs without a new label.'
+      : `This request keeps its place: leave \`${LABEL}\` on and it runs once the station is working again.`,
     '',
   ].join('\n');
+
+export function told(job: Job, pause: Pause): void {
+  job.pauseNoted = pause.since;
+  job.pauseTries = 0;
+  job.pauseOwed = null;
+}
 
 // Each waiting request is told, once the pause has outlived a problem that passes by itself.
 export const pauseIsAnnounced = (pause: Pause, now: number, pollMs: number): boolean =>

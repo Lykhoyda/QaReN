@@ -17,6 +17,7 @@ import {
   publishIsFinal,
   runIsSpoiled,
   reconcile,
+  told,
   type Attempt,
   type Job,
   type NoticedBy,
@@ -150,16 +151,15 @@ export class Station {
 
   // Why no run can start now, or null. Cheapest first.
   async preflight(): Promise<string | null> {
-    const { app, qarenConfig, defaultPlan, qarenHome, minimumFreeGiB } = this.#config;
+    const { app, qarenConfig, qarenHome, minimumFreeGiB } = this.#config;
     const settings = textOf(qarenConfig);
     if (settings === null) return 'the app config cannot be read';
     // Without it `qaren publish` could push saved blocks to a pull request's branch.
     if (!/^keepBlocksLocal:\s*true\s*(#.*)?$/m.test(settings)) {
       return 'the app config must set keepBlocksLocal: true';
     }
-    const plan = textOf(defaultPlan);
-    if (plan === null) return 'the default plan cannot be read';
-    if (!/^#\s.*\bdefault\b/im.test(plan)) return 'the default plan must say default in its title';
+    const plan = defaultPlanProblem(this.#config);
+    if (plan) return plan;
     const disk = statfsSync(existsSync(qarenHome) ? qarenHome : dirname(qarenHome));
     const free = (disk.bavail * disk.bsize) / 2 ** 30;
     if (free < minimumFreeGiB) return `${free.toFixed(0)} GiB free, below ${minimumFreeGiB} GiB`;
@@ -182,6 +182,10 @@ export class Station {
     return { ...env, ...(await this.#signIn.environment()) };
   }
 
+  get #pollMs(): number {
+    return this.#config.pollSeconds * 1000;
+  }
+
   get #stopping(): boolean {
     return this.#stop.signal.aborted;
   }
@@ -202,16 +206,25 @@ export class Station {
     this.#wake.abort();
   }
 
-  async #announcePause(): Promise<void> {
+  // One pass tells each waiting request about one pause: one that ended untold goes first.
+  async #explainPauses(): Promise<void> {
     const { state } = this.#store;
-    const pause = state.pause;
-    if (!pause || !pauseIsAnnounced(pause, Date.now(), this.#config.pollSeconds * 1000)) return;
-    for (const job of state.jobs.filter((j) => j.stage === 'queued' && !j.pauseNoted)) {
+    const untold = (job: Job): Pause | null => {
+      if (job.stage !== 'queued') return null;
+      if (job.pauseOwed) return job.pauseOwed;
+      const { pause } = state;
+      if (!pause || job.pauseNoted === pause.since) return null;
+      return pauseIsAnnounced(pause, Date.now(), this.#pollMs) ? pause : null;
+    };
+    for (const job of state.jobs) {
+      const pause = untold(job);
+      if (!pause) continue;
       try {
         const found = await this.#github.read(job.pr);
-        const posted = found.ownComments.some((c) => c.body.startsWith(pauseMarker(job)));
-        if (!posted && (found.eventId === null || state.pause !== pause)) continue;
-        if (posted) job.pauseNoted = true;
+        const marker = pauseMarker(job, pause);
+        const posted = found.ownComments.some((c) => c.body.startsWith(marker));
+        if (!posted && (found.eventId === null || untold(job) !== pause)) continue;
+        if (posted) told(job, pause);
         else await this.#postPauseNote(job, pause);
       } catch (error) {
         // One pull request that cannot be read must not keep the others from hearing.
@@ -226,12 +239,12 @@ export class Station {
   async #postPauseNote(job: Job, pause: Pause): Promise<void> {
     const file = join(this.#folder(job), 'pause.md');
     try {
-      await this.#github.comment(job.pr, file, pauseBody(job, pause));
-      job.pauseNoted = true;
+      await this.#github.comment(job.pr, file, pauseBody(job, pause, job.pauseOwed === pause));
+      told(job, pause);
       this.#say(job, 'pause note posted');
     } catch (error) {
       job.pauseTries += 1;
-      job.pauseNoted = job.pauseTries > this.#config.publishRetrySeconds.length;
+      if (job.pauseTries > this.#config.publishRetrySeconds.length) told(job, pause);
       this.#say(job, `pause note refused: ${messageOf(error)}`);
     }
   }
@@ -244,11 +257,11 @@ export class Station {
       let next: Step = 'later';
       try {
         next = await this.#step();
-        if (next !== 'again') await this.#announcePause();
+        if (next !== 'again') await this.#explainPauses();
       } catch (error) {
         this.#log(`trying again: ${messageOf(error)}`);
       }
-      const wait = this.#config.pollSeconds * 1000;
+      const wait = this.#pollMs;
       if (next === 'idle') await pause(wait, this.#wake.signal);
       if (next === 'later') await this.#sleep(wait);
     }
@@ -262,14 +275,22 @@ export class Station {
     if (active) return this.#resume(active);
     if (!(await this.#lift())) return 'idle';
     const job = this.#heard ? nextQueued(state.jobs) : undefined;
-    if (!job) return 'idle';
+    if (!job) {
+      // Only a waiting request finds out whether the simulator is still busy.
+      if (this.#heard) this.#unpause('device-busy');
+      // A fault that passed must not stand until the next request and count as a long one.
+      if (state.pause?.cause !== 'preflight') return 'idle';
+    }
     const problem = await this.preflight();
     if (problem) {
       this.#pause('preflight', problem, null);
       return 'later';
     }
     this.#unpause('preflight');
-    // Its label may have gone during the check.
+    if (!job) return 'idle';
+    // What could not be told during the pause comes before the run, not after it.
+    await this.#explainPauses();
+    // Its label may have gone in the meantime.
     if (job.stage !== 'queued' || this.#stopping) return 'again';
     return this.#start(job);
   }
@@ -294,6 +315,10 @@ export class Station {
 
   async #start(job: Job): Promise<Step> {
     this.#enter(job, 'planning');
+    if (job.attempts.at(-1)?.outcome === 'busy') {
+      // A busy simulator is tried at every poll, perhaps all night: those tries share one folder.
+      rmSync(this.#attemptFolder(job, job.attempts.pop()!), { recursive: true, force: true });
+    }
     const attempt: Attempt = {
       number: job.attempts.length + 1,
       startedAt: now(),
@@ -302,7 +327,9 @@ export class Station {
       refusal: null,
       cleanup: 'unknown',
       appStarted: false,
+      publishes: 0,
       publishTimeouts: 0,
+      publishSignedOut: false,
     };
     const folder = this.#attemptFolder(job, attempt);
     mkdirSync(folder, { recursive: true, mode: 0o700 });
@@ -331,6 +358,7 @@ export class Station {
         named = true;
         this.#saveIfPossible();
         if (!attempt.appStarted) return;
+        this.#unpause('device-busy');
       } catch (error) {
         // Both are looked up again when the run ends.
         this.#say(job, `the run cannot be read yet: ${messageOf(error)}`);
@@ -368,7 +396,8 @@ export class Station {
     return 'missing';
   }
 
-  // Decides what an ended `qaren pr` means. Safe to repeat: it saves nothing until it has decided.
+  // Decides what an ended `qaren pr` means. Safe to repeat: a save that lands halfway still says
+  // `running`, and the next try reads the same receipt and run again.
   async #settle(job: Job, attempt: Attempt, timedOut: boolean): Promise<Step> {
     const folder = this.#attemptFolder(job, attempt);
     const receipt = this.#qaren.receipt(folder, 'pr');
@@ -411,6 +440,8 @@ export class Station {
     job.verdict = facts?.walked ? facts.verdict : null;
     this.#say(job, `attempt ${attempt.number} ${attempt.outcome}, cleanup ${attempt.cleanup}`);
 
+    // A run gets its record only once it holds the simulator, which another driver can still refuse.
+    if (runId && attempt.outcome !== 'busy') this.#unpause('device-busy');
     if (!cleaned) {
       this.#pause('cleanup-unproven', `qaren cleanup could not finish run ${runId}`, runId);
     }
@@ -438,12 +469,26 @@ export class Station {
     const attempt = job.attempts.at(-1)!;
     const runId = attempt.runId!;
     const folder = this.#attemptFolder(job, attempt);
-    for (const wait of [...this.#config.publishRetrySeconds, null]) {
+    const waits = this.#config.publishRetrySeconds;
+    // One more when the sign-in is back, even if this was the last try. Only once for a run.
+    const oneMore = () => {
+      if (attempt.publishes === 0 || attempt.publishSignedOut) return;
+      attempt.publishSignedOut = true;
+      attempt.publishes = waits.length;
+    };
+    while (!this.#stopping) {
       // A publisher that died can leave its upload running; posting beside it would post twice.
       if (!(await this.#gone(['publish', runId])) || !(await this.#commentsGone(job))) {
         return 'later';
       }
-      if (await this.#signedOut()) return 'later';
+      if (await this.#signedOut(oneMore)) return 'later';
+      if (attempt.publishes > waits.length) {
+        return this.#unpublished(job, attempt, 'PUBLISH_INTERRUPTED');
+      }
+      this.#coverLabel(job, await this.#github.read(job.pr));
+      // Counted before it starts: a station that is killed meanwhile gets no fresh set of tries.
+      attempt.publishes += 1;
+      this.#store.save();
       const { timedOut } = await this.#qaren.publish(runId, folder, () => {});
       const receipt = this.#qaren.receipt(folder, 'publish');
       if (receipt?.result === 'published') {
@@ -455,26 +500,34 @@ export class Station {
         ? 'STATION_TIME_LIMIT'
         : (receipt?.failure?.code ?? 'PUBLISH_INTERRUPTED');
       this.#say(job, `publish ${receipt?.result ?? 'gave no answer'}: ${code}`);
-      // Saved, because waiting for what the ended publish left running can leave this loop.
       if (timedOut) attempt.publishTimeouts += 1;
       this.#store.save();
       // The CLI says so only once the comment is posted; before that it is any failed publish.
       // Publishing the run again posts what is missing and nothing twice.
-      if ((await this.#signedOut()) || code === SIGNED_OUT) return 'later';
+      const hadOneMore = attempt.publishSignedOut;
+      if (!(await this.#signedOut(oneMore)) && code === SIGNED_OUT) oneMore();
+      if (attempt.publishSignedOut && !hadOneMore) {
+        this.#store.save();
+        return 'later';
+      }
+      const wait = waits[attempt.publishes - 1];
       const spent = attempt.publishTimeouts >= MAX_ATTEMPTS;
-      if (wait === null || spent || publishIsFinal(receipt?.result ?? 'failed', code)) {
-        attempt.outcome = 'refused';
-        attempt.refusal = { code, phase: 'publish' };
-        job.refusal = attempt.refusal;
-        job.verdict = null;
-        if (runIsSpoiled(code) && hasAttemptLeft(job)) return this.#runAgain(job, runId, code);
-        this.#enter(job, 'noting');
-        return this.#note(job);
+      if (wait === undefined || spent || publishIsFinal(receipt?.result ?? 'failed', code)) {
+        return this.#unpublished(job, attempt, code);
       }
       await this.#sleep(wait * 1000);
-      if (this.#stopping) break;
     }
     return 'later';
+  }
+
+  async #unpublished(job: Job, attempt: Attempt, code: string): Promise<Step> {
+    attempt.outcome = 'refused';
+    attempt.refusal = { code, phase: 'publish' };
+    job.refusal = attempt.refusal;
+    job.verdict = null;
+    if (runIsSpoiled(code) && hasAttemptLeft(job)) return this.#runAgain(job, attempt.runId!, code);
+    this.#enter(job, 'noting');
+    return this.#note(job);
   }
 
   // For a run that can never be published. The app is tested once more.
@@ -492,6 +545,14 @@ export class Station {
     return 'again';
   }
 
+  // A label added again while its commit was being tested is answered by that test. Saved before
+  // anything is posted, so a restart can tell it from one that was added in reply.
+  #coverLabel(job: Job, found: PullRequest): void {
+    if (!found.eventId || found.eventId === job.eventId || found.head !== job.head) return;
+    job.eventId = found.eventId;
+    this.#store.save();
+  }
+
   // Ends a job that has no report. A failed read is retried at every poll, because GitHub being
   // away says nothing about this job; a refused write is retried a few times, then given up.
   async #note(job: Job): Promise<Step> {
@@ -500,6 +561,8 @@ export class Station {
     const report = reportIn(before, job);
     const marker = noteMarker(job);
     const note = before.ownComments.find((c) => c.body.startsWith(marker));
+    // After the note, a new label asks for another run.
+    if (!note) this.#coverLabel(job, before);
     try {
       if (report) job.reportUrl = report.url;
       else if (note) job.noteUrl = note.url;
@@ -526,41 +589,29 @@ export class Station {
 
   // --- Pauses ---
 
-  // True when a job may start. A pause for an unproven cleanup or a busy device outlives restarts.
+  // True when a job may be tried. A pause outlives restarts.
   async #lift(): Promise<boolean> {
     const pause = this.#store.state.pause;
-    const asked = join(this.#config.state, 'resume');
-    const resumed = existsSync(asked);
-    if (!pause) {
-      // Asked for too early: it must not lift a later pause unseen.
-      rmSync(asked, { force: true });
-      return true;
-    }
-    switch (pause.cause) {
-      case 'cleanup-unproven': {
-        const runId = pause.runId!;
-        if (!resumed && !(await this.#qaren.isCleaned(runId))) return false;
-        rmSync(asked, { force: true });
-        // `status` repeats the saved phase, which a later cleanup that failed leaves at `cleaned`.
-        if (!(await this.#qaren.cleanup(runId))) return false;
+    switch (pause?.cause) {
+      case 'cleanup-unproven':
+        // Not `status`: it repeats the saved phase, which a later cleanup that failed leaves at
+        // `cleaned`.
+        if (!(await this.#qaren.cleanup(pause.runId!))) return false;
+        this.#unpause(pause.cause);
         break;
-      }
-      case 'device-busy':
-        if (!resumed) return false;
-        for (const job of this.#store.state.jobs) job.busyPolls = 0;
+      case 'process-still-running':
+        this.#unpause(pause.cause);
         break;
-      case 'preflight':
-        // The caller runs the check again, and the pause keeps its start until that passes.
-        return true;
     }
-    rmSync(asked, { force: true });
-    this.#unpause(pause.cause);
+    // Any other pause keeps its start until what failed is tried again and works.
     return true;
   }
 
   // Pauses while the sign-in is gone, and ends that pause when it is back.
-  async #signedOut(): Promise<boolean> {
+  // What the loss changes is saved together with the pause, for a kill right after it.
+  async #signedOut(lost?: () => void): Promise<boolean> {
     const problem = await this.#signIn.problem(await this.#environment());
+    if (problem) lost?.();
     if (problem) this.#pause('preflight', problem, null);
     else this.#unpause('preflight');
     return problem !== null;
@@ -572,16 +623,28 @@ export class Station {
     if (state.pause?.cause === 'cleanup-unproven' && cause !== 'cleanup-unproven') return;
     if (state.pause?.cause === cause && state.pause.detail === detail) return;
     const since = state.pause?.cause === cause ? state.pause.since : now();
+    if (state.pause && state.pause.cause !== cause) this.#oweNotes(state.pause);
     state.pause = { cause, detail, since, runId };
     this.#store.save();
     this.#log(`paused, ${cause}: ${detail}`);
   }
 
   #unpause(cause: PauseCause): void {
-    if (this.#store.state.pause?.cause !== cause) return;
-    this.#store.state.pause = null;
+    const { state } = this.#store;
+    if (state.pause?.cause !== cause) return;
+    this.#oweNotes(state.pause);
+    if (cause === 'device-busy') for (const job of state.jobs) job.busyPolls = 0;
+    state.pause = null;
     this.#store.save();
     this.#log(`resumed after ${cause}`);
+  }
+
+  // A lost sign-in or network keeps the note from being posted for as long as the pause lasts.
+  #oweNotes(pause: Pause): void {
+    if (pause.cause !== 'preflight' || !pauseIsAnnounced(pause, Date.now(), this.#pollMs)) return;
+    for (const job of this.#store.state.jobs) {
+      if (job.stage === 'queued' && job.pauseNoted !== pause.since) job.pauseOwed = pause;
+    }
   }
 
   // --- Waiting ---
@@ -645,6 +708,15 @@ export class Station {
   #say(job: Job, what: string): void {
     this.#log(`#${job.pr} ${job.head.slice(0, 7)}: ${what}`);
   }
+}
+
+// Why the default plan cannot stand in for a missing one, or null.
+export function defaultPlanProblem({ defaultPlan }: Config): string | null {
+  const plan = textOf(defaultPlan);
+  if (plan === null) return 'the default plan cannot be read';
+  // The heading `qaren publish` prints in the report.
+  const title = /^\s*#\s+(.*)$/m.exec(plan.replace(/<!--[^]*?(-->|$)/g, ''))?.[1] ?? '';
+  return /\bdefault\b/i.test(title) ? null : 'the default plan must say default in its title';
 }
 
 const now = (): string => new Date().toISOString();

@@ -2594,6 +2594,7 @@ fn run_inner(
                 app_id: config.app_id.clone(),
                 device: device.name.clone(),
                 plan_sha256: sha256_hex(plan.as_bytes()),
+                plan_title: recipes::title(&plan),
                 video_reason: video.reason(),
                 video_interruption: crate::publish::VideoInterruption::from_ledger(
                     video,

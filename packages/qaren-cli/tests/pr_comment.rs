@@ -60,6 +60,7 @@ fn render(
             video_continuity: &[],
             screenshot: qaren::report::failing_screenshot(ledger).as_deref(),
             plan_sha256: &"e".repeat(64),
+            plan_title: None,
             video_publication,
         },
         &machine(),
@@ -171,6 +172,7 @@ fn the_verdict_is_structured() {
             video_continuity: &[],
             screenshot: None,
             plan_sha256: "0",
+            plan_title: None,
             video_publication: &VideoPublication::Eligible,
         },
         &machine(),
@@ -339,6 +341,7 @@ fn a_suspected_video_stall_is_noted_only_beside_an_available_eligible_video() {
             video_continuity: &stalls,
             screenshot: None,
             plan_sha256: "0",
+            plan_title: None,
             video_publication: &eligibility,
         };
         let body = render_pr_comment(&input, None, &pr, &machine());
@@ -399,6 +402,7 @@ fn comment(ledger: &Ledger, refusal: Option<&Failure>) -> String {
             video_continuity: &[],
             screenshot: None,
             plan_sha256: &"e".repeat(64),
+            plan_title: None,
             video_publication: &VideoPublication::Eligible,
         },
         &machine(),
@@ -667,4 +671,49 @@ fn the_publishing_process_masks_its_own_input_in_the_press_guard_lines() {
 
     let (_, body) = publish_in_two_scopes(Some("ambiguous"), None);
     assert!(body.contains("(ambiguous 1)"), "{body}");
+}
+
+// Without a title the reader cannot tell which plan gave the verdict.
+#[test]
+fn the_comment_names_the_plan_and_cleans_its_title() {
+    let ledger = failing_ledger();
+    let comment = |plan_title| {
+        render_pr_comment(
+            &ReportInput {
+                installed_app: None,
+                video: None,
+                run_id: "check-20261002T101500Z",
+                platform: "ios",
+                app_id: "com.rndevagent.testapp",
+                device: "qaren-check",
+                ledger: &ledger,
+            },
+            None,
+            &PrRun {
+                tested_sha: "a1b2c3d",
+                tested_older_commit: false,
+                video: &VideoStatus::Available,
+                video_continuity: &[],
+                screenshot: None,
+                plan_sha256: "0",
+                plan_title,
+                video_publication: &VideoPublication::Eligible,
+            },
+            &machine(),
+        )
+    };
+    let body = comment(Some("Default plan: *open* settings"));
+    assert!(
+        body.contains("\n**Plan:** Default plan: \\*open\\* settings\n\n- ✓ line 1"),
+        "{body}"
+    );
+    let token = format!("ghp_{}", "a".repeat(36));
+    let title = format!("Sign in on qa-mac-mini from /Users/qa/plans at 192.168.1.20 with {token}");
+    let body = comment(Some(&title));
+    let line = body.lines().find(|line| line.starts_with("**Plan:** Sign in on ")).unwrap();
+    for leak in ["qa-mac-mini", "/Users", "192.168", "ghp_"] {
+        assert!(!line.contains(leak), "{leak} leaked: {line}");
+    }
+    let untitled = comment(None);
+    assert!(untitled.contains("\n**Plan**\n\n- ✓ line 1"), "{untitled}");
 }
