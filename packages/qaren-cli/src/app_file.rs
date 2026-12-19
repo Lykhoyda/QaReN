@@ -7,6 +7,7 @@
 use crate::buildplan::{ArtifactKind, BuildDecision, BuildPlan, BuildSource, CachedArtifact};
 use crate::exec::{CmdSpec, Runner};
 use crate::failure::{Failure, FailureCode};
+use crate::receipt::ReceiptResult;
 use crate::redact::OutputText;
 use crate::runrecord::BorrowedAndroid;
 use std::path::{Path, PathBuf};
@@ -81,14 +82,17 @@ fn hash(path: &Path) -> Result<String, Failure> {
             "name an APK file with --app",
         ));
     }
-    crate::buildplan::hash_artifact(path).map_err(|e| {
+    // Reads through a symlink on purpose: the run installs a hash-verified copy, so a link's
+    // target changing later cannot reach the device.
+    let bytes = std::fs::read(path).map_err(|e| {
         unsuitable(
             "preflight",
             UNREADABLE,
-            e,
+            format!("{} cannot be read: {e}", path.display()),
             "name an APK file that this user can read with --app",
         )
-    })
+    })?;
+    Ok(crate::candidate::sha256_hex(&bytes))
 }
 
 fn changed(path: &Path) -> Failure {
@@ -345,8 +349,38 @@ pub fn build_plan(apk: &SuppliedApk, copy: CachedArtifact) -> BuildPlan {
     }
 }
 
-// Added to the next step of a run that installed a supplied APK and did not pass.
-pub fn older_apk_words(plan: &BuildPlan) -> Option<String> {
+// Whether the app itself could have caused this ending: a walk verdict, or a refusal the app's own
+// code raises at launch or during the walk. A cancellation, a lost device, another owner or a Jev
+// outage is not the app's doing, so a supplied APK is not named as its possible cause.
+fn app_can_cause(result: ReceiptResult, failure: Option<&Failure>) -> bool {
+    match result {
+        ReceiptResult::Fail => true,
+        ReceiptResult::Failed | ReceiptResult::Refused => failure.is_some_and(|f| {
+            matches!(
+                f.code,
+                FailureCode::AppExitedAtLaunch
+                    | FailureCode::ReadyDeadlineExceeded
+                    | FailureCode::DevTargetMissing
+                    | FailureCode::BundleLoadFailed
+                    | FailureCode::DevRedbox
+                    | FailureCode::PlanStepFailed
+                    | FailureCode::WalkDeadlineExceeded
+                    | FailureCode::PressNotRegistered
+            )
+        }),
+        _ => false,
+    }
+}
+
+// Added to the next step of a run that installed a supplied APK and ended in a way the app can cause.
+pub fn older_apk_words(
+    plan: &BuildPlan,
+    result: ReceiptResult,
+    failure: Option<&Failure>,
+) -> Option<String> {
+    if !app_can_cause(result, failure) {
+        return None;
+    }
     let path = plan.supplied_path.as_ref().filter(|_| plan.is_supplied())?;
     let sha256 = plan.artifact.as_ref().map(|a| a.sha256.as_str())?;
     Some(format!(

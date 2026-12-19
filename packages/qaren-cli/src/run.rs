@@ -2574,7 +2574,7 @@ fn run_inner(
                 failure.as_ref(),
                 ctx.record.resources.ios_physical.as_ref(),
                 ctx.record.build.as_ref().and_then(|plan| {
-                    report::render_supplied_apk(plan, result != ReceiptResult::Pass)
+                    report::render_supplied_apk(plan, result, failure.as_ref())
                 }),
             );
         }
@@ -2670,7 +2670,7 @@ fn run_inner(
                         failure.as_ref(),
                         ctx.record.resources.ios_physical.as_ref(),
                         ctx.record.build.as_ref().and_then(|plan| {
-                            report::render_supplied_apk(plan, result != ReceiptResult::Pass)
+                            report::render_supplied_apk(plan, result, failure.as_ref())
                         }),
                     );
                     report_path = path.or(report_path);

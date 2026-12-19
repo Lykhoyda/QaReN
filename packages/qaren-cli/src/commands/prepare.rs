@@ -276,19 +276,14 @@ pub(crate) fn finish_receipt(ctx: Ctx, result: ReceiptResult, failure: Option<Fa
         (_, Some(f)) => f.next_action.to_string(),
         _ => String::new(),
     };
-    // Once a supplied APK is on the device, its native code is a cause of any failure that follows.
+    // Once a supplied APK is on the device, its native code is a possible cause of what the app does.
     let next_action = match ctx
         .record
         .build
         .as_ref()
-        .and_then(crate::app_file::older_apk_words)
+        .and_then(|plan| crate::app_file::older_apk_words(plan, result, failure.as_ref()))
     {
-        Some(words)
-            if matches!(
-                result,
-                ReceiptResult::Fail | ReceiptResult::Failed | ReceiptResult::Refused
-            ) && ctx.record.resources.app_install.is_some() =>
-        {
+        Some(words) if ctx.record.resources.app_install.is_some() => {
             format!("{next_action}; {words}")
         }
         _ => next_action,

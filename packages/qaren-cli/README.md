@@ -1362,8 +1362,12 @@ The receipt's `build` has `decision: reuse`, `source: supplied`,
 `native_source_proof: none: you supplied this APK; its native code is not proven
 to match this checkout`. The stage event and the report say `supplied`, and the
 report's Supplied APK section names the file and its hash. A run that installed
-the file and then fails or refuses adds to its next action that an APK built
-from older or other native code than this JavaScript can cause the failure. When
+the file and then fails, or refuses for a cause the app's own code can raise
+(the app exits at launch or never gets ready, its bundle does not load, a dev
+error overlay, a missing dev target, a press the app does not register, a failed
+step or walk deadline), adds to its next action and report that an APK built
+from older or other native code than this JavaScript can cause the failure. A
+cancellation, a lost or busy device and a Jev outage do not name the APK. When
 the package manager rejects the file itself, `ARTIFACT_INSTALL_FAILED` names the
 file you supplied; nothing is withdrawn from the native cache.
 

@@ -564,3 +564,81 @@ fn a_failed_walk_on_a_supplied_apk_names_the_apk_as_a_possible_cause() {
     );
     assert_eq!(mock.remaining(), 0);
 }
+
+// Review finding older-apk-scope: the older-APK sentence names the APK only where the app's own code can
+// end the run; a Jev outage or a cancellation is not the app's doing.
+#[test]
+fn only_an_app_side_walk_refusal_names_the_supplied_apk() {
+    let words =
+        "an APK built from older or other native code than this JavaScript can cause this failure";
+    for (code, expected, named) in [
+        (
+            "PRESS_NOT_REGISTERED",
+            FailureCode::PressNotRegistered,
+            true,
+        ),
+        ("JEV_UNREACHABLE", FailureCode::JevUnreachable, false),
+        ("RUN_CANCELLED", FailureCode::RunCancelled, false),
+    ] {
+        let (repo, app) = app_repo();
+        let apk = supplied_apk(&repo);
+        let req = app_request(&repo, &app, &apk);
+        let mut mock = android_mock();
+        script_admitted(&mut mock, &repo);
+        script_android_reuse_launch(&mut mock, 0);
+        script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
+        let refusal = serde_json::json!({
+            "verdict": "REFUSED", "code": code, "message": "walk refused"
+        });
+        let stdout = format!(
+            "{}\n{}\n",
+            envelope(2, "admitted", "{}"),
+            envelope(3, "result", &refusal.to_string())
+        );
+        script_supplied_walk_exit(&mut mock, &stdout, 4);
+
+        let receipt = run(&mut mock, &req);
+
+        assert_eq!(receipt.result, ReceiptResult::Refused, "{code}");
+        assert_eq!(receipt.failure.as_ref().unwrap().code, expected, "{code}");
+        assert_eq!(
+            receipt.next_action.contains(words),
+            named,
+            "{code}: {}",
+            receipt.next_action
+        );
+        let report =
+            std::fs::read_to_string(req.runs_root.join(&receipt.run_id).join("report.md")).unwrap();
+        assert!(report.contains(APK_SHA), "{code}: {report}");
+        assert_eq!(report.contains(words), named, "{code}: {report}");
+        assert_eq!(mock.remaining(), 0, "{code}");
+    }
+}
+
+// Review finding app-file-symlink: a link to a real APK is read through, and the run installs a copy of its target.
+#[cfg(unix)]
+#[test]
+fn a_symlinked_apk_path_is_read_through_the_link() {
+    let (repo, app) = app_repo();
+    let target = supplied_apk(&repo);
+    let link = repo.join("downloads").join("latest.apk");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let req = app_request(&repo, &app, &link);
+    let mut mock = android_mock();
+    script_admitted(&mut mock, &repo);
+    script_supplied_launch_walk(&mut mock);
+
+    let receipt = run(&mut mock, &req);
+
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{}", receipt.to_json());
+    let build = receipt.build.as_ref().unwrap();
+    assert_eq!(build.artifact.as_ref().unwrap().sha256, APK_SHA);
+    assert_eq!(build.supplied_path.as_deref(), Some(link.as_path()));
+    assert_eq!(installs(&mock).len(), 1);
+    assert!(std::fs::symlink_metadata(&link)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(std::fs::read(&target).unwrap(), APK_BYTES);
+    assert_eq!(mock.remaining(), 0);
+}

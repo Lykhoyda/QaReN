@@ -1010,7 +1010,8 @@ pub(crate) fn render_physical_iphone(phone: &crate::runrecord::IosPhysicalResour
 // A run that installed an APK named with `--app`: which file, and that its native code is unproven.
 pub(crate) fn render_supplied_apk(
     plan: &crate::buildplan::BuildPlan,
-    failed: bool,
+    result: crate::receipt::ReceiptResult,
+    failure: Option<&crate::failure::Failure>,
 ) -> Option<String> {
     let path = plan.supplied_path.as_ref().filter(|_| plan.is_supplied())?;
     let mut out = format!(
@@ -1019,7 +1020,7 @@ pub(crate) fn render_supplied_apk(
         prose(plan.artifact.as_ref().map_or("", |a| a.sha256.as_str())),
         prose(plan.native_source_proof.as_deref().unwrap_or_default()),
     );
-    if let Some(words) = crate::app_file::older_apk_words(plan).filter(|_| failed) {
+    if let Some(words) = crate::app_file::older_apk_words(plan, result, failure) {
         out.push_str(&format!("- Next step: {}\n", prose(&words)));
     }
     Some(out)
