@@ -1586,8 +1586,8 @@ fn run_inner(
         }
         // ⑧: the recording starts before the walk so it shows the first step.
         let mut video = None;
-        // Taken before the spawn, so the trim offset can only cut later than the true admission frame.
-        let recording_from = ctx.runner.now_epoch_ms();
+        // Used as is only when no recorder starts; record::start returns the kept attempt's own origin.
+        let mut recording_from = ctx.runner.now_epoch_ms();
         let recording_requested = pr_state.is_some() || req.record;
         if inherited_history {
             // A recording cannot mask private text the source run learned; no capture is made to keep locally. The
@@ -1626,10 +1626,12 @@ fn run_inner(
                 },
                 None => record::RecordTarget::Ios(&device.id),
             };
-            if let Err(status) = record::start(ctx.runner, &mut ctx.record, &ctx.runs_root, target)
-            {
-                events::stage("recording", StageState::Failed, None, None);
-                video = Some(status);
+            match record::start(ctx.runner, &mut ctx.record, &ctx.runs_root, target) {
+                Ok(from) => recording_from = from,
+                Err(status) => {
+                    events::stage("recording", StageState::Failed, None, None);
+                    video = Some(status);
+                }
             }
         }
         // Any exit after this point carries the check's video statement; the normal path replaces it.
