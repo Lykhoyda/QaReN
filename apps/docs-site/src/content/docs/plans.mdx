@@ -95,6 +95,10 @@ verification and the `(any method)` and `(always retype)` labels, see the author
 A dialog step needs exactly one unconditional
 action: `Accept the dialog if it appears` and `Do not dismiss the alert` refuse.
 
+QaReN has no optional steps. `Tap "Not now" if it appears`, `if visible` and
+`Tap "Not now" (optional)` refuse before the run; write a step only when its control
+shows on every run.
+
 `Hide the keyboard` passes only when two independent reads of the app prove the keyboard is
 gone, and it sends at most one action. For its refusals, iOS behavior and runner
 requirements, see the

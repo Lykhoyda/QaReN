@@ -92,6 +92,13 @@
     "nextAction": "use Accept the dialog or Dismiss the dialog without conditions or negation"
   },
   {
+    "name": "conditional tap",
+    "plan": "1. Tap \"Not now\" if it appears",
+    "line": 1,
+    "reason": "QaReN has no optional or conditional steps; every plan line runs",
+    "nextAction": "remove the condition; if the control shows on every run, keep the step as a plain line, otherwise leave it out or start the app in a state where it never shows"
+  },
+  {
     "name": "empty plan",
     "plan": "# Empty\n",
     "line": 1,

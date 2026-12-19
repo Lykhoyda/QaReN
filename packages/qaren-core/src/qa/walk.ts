@@ -159,6 +159,7 @@ import {
   logAdmissionRefusal,
   metroDevicePin,
 } from './admission.js';
+import { type TapCover } from './resolve.js';
 import { type ActResult, type WalkerDeps, WAIT_BUDGET_MS, loginBlock, runPlan } from './walker.js';
 import type { AppAlertCounts } from './app-alert.js';
 import { loadBlock, readBlock } from './blocks.js';
@@ -655,6 +656,7 @@ function act(
             : {}),
           ...entryMismatchFrom(error),
           ...bindingLostFrom(error),
+          ...tapCoverFrom(error),
         };
       }
     },
@@ -687,9 +689,23 @@ function act(
           : {}),
         ...entryMismatchFrom(error),
         ...bindingLostFrom(error),
+        ...tapCoverFrom(error),
       };
     },
   );
+}
+
+function tapCoverFrom(error: unknown): Pick<ActResult, 'cover'> {
+  const cover = error instanceof HandlerError ? error.meta?.cover : undefined;
+  if (!isRecord(cover)) return {};
+  const { x, y, width, height, identifier } = cover;
+  if (![x, y, width, height].every((edge) => Number.isFinite(edge))) return {};
+  return {
+    cover: {
+      frame: { x, y, width, height } as TapCover['frame'],
+      ...(typeof identifier === 'string' && identifier ? { identifier } : {}),
+    },
+  };
 }
 
 // A missing, unreadable or foreign login block is configured but cannot replay.

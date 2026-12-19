@@ -55,7 +55,9 @@ class NoTextInputTargetException(message: String) :
 class TextTargetFocusFailedException(message: String) :
     TypedRunnerException("TEXT_TARGET_FOCUS_FAILED", message, MutationDisposition.NONE)
 
-class FocusTargetOccludedException(message: String) :
+// cover: the clickable node drawn above the target, in the snapshot's frame and identifier terms; absent when
+// a higher window covers the point.
+class FocusTargetOccludedException(message: String, val cover: JSONObject? = null) :
     TypedRunnerException("FOCUS_TARGET_OCCLUDED", message, MutationDisposition.NONE)
 
 // Story 10 (#391): distinct from "no target" so the bridge descends to its
@@ -1571,6 +1573,7 @@ class CommandDispatcher(
         var visited = 0
         var sameWindow = ExactPressSafety.OcclusionVerdict.CLEAR
         val bounds = Rect()
+        var cover: JSONObject? = null
         while (stack.isNotEmpty() && visited++ < 20_000) {
             val candidate = stack.removeLast()
             for (index in 0 until candidate.childCount) {
@@ -1585,6 +1588,7 @@ class CommandDispatcher(
                     ExactPressSafety.sameWindowOcclusion(targetPath, it)
                 } ?: ExactPressSafety.OcclusionVerdict.UNKNOWN
             }
+            if (sameWindow == ExactPressSafety.OcclusionVerdict.OCCLUDED) cover = coverOf(candidate, bounds)
             candidate.recycle()
             if (sameWindow != ExactPressSafety.OcclusionVerdict.CLEAR) break
         }
@@ -1597,7 +1601,7 @@ class CommandDispatcher(
             requested.y,
         )
         when (ExactPressSafety.occlusionOutcome(sameWindow, otherWindows)) {
-            ExactPressSafety.Outcome.OCCLUDED -> throw FocusTargetOccludedException(OCCLUDED_MESSAGE)
+            ExactPressSafety.Outcome.OCCLUDED -> throw FocusTargetOccludedException(OCCLUDED_MESSAGE, cover)
             ExactPressSafety.Outcome.UNRESOLVED -> throw exactTargetZOrderUnresolved()
             ExactPressSafety.Outcome.CLEAR -> Unit
         }
@@ -1609,6 +1613,14 @@ class CommandDispatcher(
                 "Exact Android occlusion traversal exhausted its budget; refusing partial evidence.",
             )
         }
+    }
+
+    // Only the resource id names it: a content description is app text.
+    private fun coverOf(node: AccessibilityNodeInfo, bounds: Rect): JSONObject {
+        val cover = JSONObject().put("x", bounds.left).put("y", bounds.top)
+            .put("width", bounds.width()).put("height", bounds.height())
+        val identifier = normalizeIdentifier(node.viewIdResourceName.orEmpty())
+        return if (identifier.isBlank()) cover else cover.put("identifier", identifier)
     }
 
     // The exact focus tap binds the input's own accessibility node, then runs the

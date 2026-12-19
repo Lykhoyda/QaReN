@@ -506,6 +506,33 @@ test('named fixture grammar is finite and literal fill shapes remain unchanged',
   }
 });
 
+// QaReN has no optional steps: a condition it silently dropped would run the step unconditionally.
+test('a condition or an (optional) note on a step refuses before the walk', () => {
+  for (const line of [
+    'Tap "Not now" if it appears',
+    'Tap "Not now" if visible',
+    'Tap “Not now” if it is visible',
+    'Tap "Not now" (optional)',
+    'Tap the campaign banner if it appears',
+    'Wait for "Spring campaign" if it appears',
+    'Type "a" into "Notes" (optional)',
+    'Scroll down until "Offers" if visible',
+    'If visible, tap "Not now"',
+  ]) {
+    const { refused } = parsePlan(`1. ${line}`);
+    assert.match(refused?.[0]?.reason ?? '', /no optional or conditional steps/, line);
+    assert.equal(planNeedsJev(`1. ${line}`), false, line);
+  }
+});
+
+test('the same words inside a quoted target stay an ordinary step', () => {
+  for (const label of ['Show if visible', 'Notes (optional)', 'Alert me if it appears'])
+    assert.deepEqual(parseStep(`Tap "${label}"`), {
+      kind: 'press',
+      target: { quoted: label, phrase: label },
+    });
+});
+
 test('broken markers are comments: a flagged plan parses to the same blocks', () => {
   const plan = '# Login\n\n## QA\n\n### Login\n1. Tap "Sign in"\n✓ "Welcome"\n';
   const shape = (markdown: string) =>

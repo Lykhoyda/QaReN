@@ -5,6 +5,7 @@ import {
   HORIZONTAL_EDGE_INSET,
   MIN_SCROLL_BAND_HEIGHT,
 } from '../domain/scroll-gesture.js';
+import { pointInside } from '../domain/stroke-path.js';
 import type { OverlayHits } from './live-hit.js';
 import { fillText } from './inputs.js';
 import type { Check, Step, Target } from './plan.js';
@@ -1056,6 +1057,36 @@ export function coverOwner(
   return ownerFrame ? { owner, frame: ownerFrame } : { gap: 'owner-without-frame' };
 }
 
+// The control the Android runner refused a tap for. Only the runner reads draw order: a capture has none, and
+// Android lists siblings by position, so a control at the tap point proves nothing without this.
+export interface TapCover {
+  frame: Rect;
+  identifier?: string;
+}
+
+// That control in a later capture, by testID where it has one, since an opening sheet still changes frame.
+export function tapCoverOf(cover: TapCover, screen: Screen): Element | undefined {
+  const clickable = screen.elements.filter((e) => nativeClickability(e) === true);
+  const named = clickable.filter((e) => e.testID === cover.identifier);
+  if (cover.identifier !== undefined && named.length === 1) return named[0];
+  const placed = (cover.identifier !== undefined ? named : clickable).filter((e) =>
+    sameRect(elementFrame(e), cover.frame),
+  );
+  return placed.length === 1 ? placed[0] : undefined;
+}
+
+// Whether that control is still over the target there: a closed sheet can stay listed, off screen or moved away.
+export function stillCovers(owner: Element, target: Element): boolean {
+  const over = elementFrame(owner);
+  const frame = elementFrame(target);
+  return (
+    !owner.offscreen &&
+    over !== undefined &&
+    frame !== undefined &&
+    pointInside(frame.x + frame.width / 2, frame.y + frame.height / 2, over)
+  );
+}
+
 // The runner's live hit read finds a node by its unique testID, or else by its unique label and kind.
 export function probeIdentifiable(element: Element, screen: Screen): boolean {
   if (element.ref.startsWith('react:') || (!element.testID && !element.label)) return false;
@@ -1173,7 +1204,7 @@ export function keyboardClearance(element: Element, screen: Screen): number | un
   return distance > 0 && (centre < band.y || centre >= band.y + band.height) ? distance : undefined;
 }
 
-const sameRect = (a: NativeNode['rect'], b: NativeNode['rect']): boolean =>
+export const sameRect = (a: NativeNode['rect'], b: NativeNode['rect']): boolean =>
   !!a && !!b && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 
 // shortcut: 48 clears the ~17 pt measured on iOS between the keyboard's visible top and its reported frame, so a drag never starts on the keyboard; read the keyboard window frame from the runner if a cut band still misses.

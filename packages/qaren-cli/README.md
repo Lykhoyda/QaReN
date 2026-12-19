@@ -2452,7 +2452,11 @@ or an Android `exact-target-*` reason) and attests mutation `none`, the step
 fails as `TARGET_MOVED_BEFORE_DISPATCH` without retry or fallback; an iOS Fill
 refused that way fails the same way, as above. Apart from the
 [quoted iOS Tap keyboard-refusal handoff](#occluded-taps-and-focus), any other
-refusal after a send stays `ACTION_OUTCOME_UNCERTAIN`.
+refusal after a send stays `ACTION_OUTCOME_UNCERTAIN`. Outside an iOS Fill, the
+failure says which check stopped the action: `moved`, `missing` (not found as the
+only match), `covered`, `front blocked` (another window was in front or over the
+touched area),
+`not hittable`, or `unproven` when the check itself could not be completed.
 Resolution, frame comparison and hit testing share one 300 ms deadline.
 Missing retained identity, a generation mismatch, zero or ambiguous live
 matches, and failed or over-budget checks leave the check unavailable and
@@ -2925,6 +2929,18 @@ drag band must avoid both the named cover and every captured hittable non-text
 view outside that container's ancestry and content, regardless of capture order.
 Even a background view overlapping the band withholds the drag. Direction moves
 the target toward the admitted band's centre.
+
+After an Android Tap returns `FOCUS_TARGET_OCCLUDED` with mutation `none`, the
+walker reads the screen again before it does anything else. The cover is the
+clickable control the runner found drawn above the target; the runner sends its
+frame and testID with the refusal, because a screen read carries no draw order. A
+target that is gone from the fresh read, or that still has its cover over it and
+no scroll area of its own, ends the step with nothing scrolled. Otherwise the
+target gets the one clearance scroll, placed on the fresh read, and a second Tap.
+The failure reports the occlusion with the cover's kind, frame and testID or
+label. When the runner names no control, the failure says so and that another
+window may have covered the point. A scroll or Tap stopped before it
+was sent, or a step that runs out of time, keeps that refusal instead of `TARGET_MOVED_BEFORE_DISPATCH`.
 
 <a id="free-ground-proof"></a>
 
@@ -3526,6 +3542,9 @@ Dialog steps require one unconditional accept or dismiss action, such as
 `Accept the permission dialog` or `Dismiss the alert`. Conditions, negation and
 multiple actions, such as `Accept the dialog if it appears` or
 `Do not dismiss the alert`, refuse before allocation; Jev cannot override this restriction.
+There are no optional steps: a numbered step with a condition outside quotes, such as
+`Tap "Not now" if it appears` or `if visible`, or with `(optional)` beside a quoted
+target, refuses the same way. The same words inside a quoted label are part of the label.
 On Android, a dialog step or dialog recovery has the runner tap exactly one
 enabled button whose text equals the chosen label (recovery always chooses a dismiss
 label), in the front window above the

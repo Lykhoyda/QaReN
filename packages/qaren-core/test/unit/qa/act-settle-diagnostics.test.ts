@@ -959,6 +959,30 @@ for (const origin of ['moved', 'no-input-at-edge', 'bind-lost'] as const) {
   });
 }
 
+// An Android Tap's failure names the control the runner refused it for.
+test('act carries the cover of an occluded Tap, and drops one without a whole frame', async () => {
+  const refused = async (cover: unknown) => {
+    const act = await fixture().act(
+      async () =>
+        failResult('FOCUS_TARGET_OCCLUDED: covered', 'FOCUS_TARGET_OCCLUDED', {
+          mutation: 'none',
+          cover,
+        }),
+      false,
+    );
+    // The fixture runs walk.js in its own realm, so its objects have another prototype.
+    return act.cover && JSON.parse(JSON.stringify(act.cover));
+  };
+  const frame = { x: 0, y: 1298, width: 1080, height: 1102 };
+  assert.deepEqual(await refused({ ...frame, identifier: 'campaign-sheet' }), {
+    frame,
+    identifier: 'campaign-sheet',
+  });
+  assert.deepEqual(await refused(frame), { frame });
+  for (const broken of [undefined, 'sheet', { ...frame, width: 'PRIVATE-label' }])
+    assert.equal(await refused(broken), undefined);
+});
+
 test('act carries no lost binding for a refusal that names none or an unknown one', async () => {
   for (const meta of [{ mutation: 'none' }, { mutation: 'none', bindingLost: 'PRIVATE-label' }]) {
     const refused = await fixture().act(
