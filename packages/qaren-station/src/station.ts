@@ -5,6 +5,7 @@ import type { Config } from './config.ts';
 import {
   afterAttempt,
   enter,
+  hasAttemptLeft,
   MAX_ATTEMPTS,
   isActive,
   nextQueued,
@@ -14,6 +15,7 @@ import {
   pauseIsAnnounced,
   pauseMarker,
   publishIsFinal,
+  runIsSpoiled,
   reconcile,
   type Attempt,
   type Job,
@@ -22,7 +24,7 @@ import {
   type PauseCause,
   type Request,
 } from './domain.ts';
-import { GitHub, type SignIn } from './github.ts';
+import { GitHub, type Comment, type PullRequest, type SignIn } from './github.ts';
 import { commandLines, run } from './processes.ts';
 import { Qaren } from './qaren.ts';
 import { pause, Polling, type RequestSource } from './requests.ts';
@@ -105,18 +107,18 @@ export class Station {
     const receiver: Receiver = {
       listening: () => {
         Object.assign(status, { listening: true, error: null });
-        this.#store.save();
+        this.#saveIfPossible();
         this.#log(`webhook: listening on 127.0.0.1:${webhook.port}`);
       },
       called: (labelled) => {
         status.lastCallAt = now();
-        this.#store.save();
+        this.#saveIfPossible();
         if (labelled) this.#source.hint();
       },
       failed: (error) => {
         if (status.error !== messageOf(error)) this.#log(`webhook is down: ${messageOf(error)}`);
         Object.assign(status, { listening: false, error: messageOf(error) });
-        this.#store.save();
+        this.#saveIfPossible();
       },
       refused: (code) => {
         // Strangers will call a public address all day; their calls must not fill the log.
@@ -298,6 +300,7 @@ export class Station {
       outcome: 'running',
       refusal: null,
       cleanup: 'unknown',
+      appStarted: false,
       publishTimeouts: 0,
     };
     const folder = this.#attemptFolder(job, attempt);
@@ -316,15 +319,20 @@ export class Station {
     job.attempts.push(attempt);
     this.#enter(job, 'running');
 
+    let named = false;
     const watch = setInterval(() => {
       try {
         attempt.runId ??= this.#qaren.findRun(folder, attempt.startedAt);
         if (!attempt.runId) return;
-        this.#say(job, `run ${attempt.runId}`);
-        this.#store.save();
+        attempt.appStarted = this.#qaren.facts(attempt.runId).appStarted;
+        if (named && !attempt.appStarted) return;
+        if (!named) this.#say(job, `run ${attempt.runId}`);
+        named = true;
+        this.#saveIfPossible();
+        if (!attempt.appStarted) return;
       } catch (error) {
-        // Only `status` misses it: the run is looked up again when it ends.
-        this.#say(job, `run id not recorded yet: ${messageOf(error)}`);
+        // Both are looked up again when the run ends.
+        this.#say(job, `the run cannot be read yet: ${messageOf(error)}`);
       }
       clearInterval(watch);
     }, RUN_ID_POLL_MS);
@@ -379,6 +387,7 @@ export class Station {
 
     attempt.runId = runId;
     attempt.cleanup = cleaned ? 'cleaned' : 'unproven';
+    attempt.appStarted ||= facts?.appStarted ?? false;
     attempt.refusal = timedOut
       ? { code: 'STATION_TIME_LIMIT', phase: 'time_limit' }
       : !receipt
@@ -388,7 +397,10 @@ export class Station {
             phase: receipt.failure!.phase,
           };
     if (facts?.walked) attempt.outcome = 'walked';
-    else if (interrupted) attempt.outcome = this.#stopping ? 'stopped' : 'interrupted';
+    else if (interrupted && this.#stopping) attempt.outcome = 'stopped';
+    // The time limit is a failure of the run. Only a cut that the run did not cause is always repeated.
+    else if (timedOut) attempt.outcome = 'refused';
+    else if (interrupted) attempt.outcome = 'interrupted';
     else if (receipt.failure?.code === 'DEVICE_BUSY') attempt.outcome = 'busy';
     else attempt.outcome = 'refused';
     job.head = facts?.tested ?? job.head;
@@ -447,6 +459,7 @@ export class Station {
         attempt.refusal = { code, phase: 'publish' };
         job.refusal = attempt.refusal;
         job.verdict = null;
+        if (runIsSpoiled(code) && hasAttemptLeft(job)) return this.#runAgain(job, runId, code);
         this.#enter(job, 'noting');
         return this.#note(job);
       }
@@ -456,13 +469,27 @@ export class Station {
     return 'later';
   }
 
+  // For a run that can never be published. The app is tested once more.
+  async #runAgain(job: Job, runId: string, code: string): Promise<Step> {
+    // An earlier publish of this run may have posted before its record was spoiled.
+    if (reportIn(await this.#github.read(job.pr), job)) {
+      this.#enter(job, 'noting');
+      return this.#note(job);
+    }
+    if (code === 'OWNERSHIP_UNPROVEN' && !(await this.#qaren.cleanup(runId))) {
+      job.attempts.at(-1)!.cleanup = 'unproven';
+      this.#pause('cleanup-unproven', `qaren cleanup could not finish run ${runId}`, runId);
+    }
+    this.#enter(job, 'queued');
+    return 'again';
+  }
+
   // Ends a job that has no report. A failed read is retried at every poll, because GitHub being
   // away says nothing about this job; a refused write is retried a few times, then given up.
   async #note(job: Job): Promise<Step> {
     if (!(await this.#commentsGone(job))) return 'later';
     const before = await this.#github.read(job.pr);
-    const reports = job.attempts.map((attempt) => `<!-- qaren-run: ${attempt.runId} `);
-    const report = before.ownComments.find((c) => reports.some((mark) => c.body.startsWith(mark)));
+    const report = reportIn(before, job);
     const marker = noteMarker(job);
     const note = before.ownComments.find((c) => c.body.startsWith(marker));
     try {
@@ -504,11 +531,10 @@ export class Station {
     switch (pause.cause) {
       case 'cleanup-unproven': {
         const runId = pause.runId!;
-        if (!(await this.#qaren.isCleaned(runId))) {
-          if (!resumed) return false;
-          rmSync(asked, { force: true });
-          if (!(await this.#qaren.cleanup(runId))) return false;
-        }
+        if (!resumed && !(await this.#qaren.isCleaned(runId))) return false;
+        rmSync(asked, { force: true });
+        // `status` repeats the saved phase, which a later cleanup that failed leaves at `cleaned`.
+        if (!(await this.#qaren.cleanup(runId))) return false;
         break;
       }
       case 'device-busy':
@@ -606,6 +632,11 @@ export class Station {
 }
 
 const now = (): string => new Date().toISOString();
+
+const reportIn = (pull: PullRequest, job: Job): Comment | undefined => {
+  const marks = job.attempts.map((attempt) => `<!-- qaren-run: ${attempt.runId} `);
+  return pull.ownComments.find(({ body }) => marks.some((mark) => body.startsWith(mark)));
+};
 
 const messageOf = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);

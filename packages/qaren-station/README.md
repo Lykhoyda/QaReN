@@ -19,15 +19,15 @@ It is not part of the released `qaren` package. Run it from a checkout.
    reported against the commit that was tested, keeps the label and is tested next,
    behind the requests that already wait. Removing the label or closing the pull
    request drops a job that has not started.
-3. The plan is `plans/<number>.md` in the state folder when it exists, otherwise the
-   default plan.
+3. The plan is the one [prepared for this pull request](#prepare-a-plan-for-one-pull-request),
+   otherwise the default plan.
    Every run starts from a [fresh install](../qaren-cli/README.md#fresh-install), so
    app data that an earlier pull request's run left is gone and a plan begins at the
    app's first launch. The simulator's keychain is not cleared: an app that keeps its
    sign-in there can start signed in.
-4. A walked run is published, pass or fail. A run that ended before the walk, or that
-   was interrupted twice, ends in one short note with the refusal code, and the label
-   is removed. The note never repeats text from a receipt.
+4. A walked run is published, pass or fail. A run that failed before the app started,
+   or a job that used up its two attempts, ends in one short note with the refusal
+   code, and the label is removed. The note never repeats text from a receipt.
 
 A commit without the app's sign-in block is still tested and reported. The state
 file says `"signInBlock": "missing"`; the CLI then decides about the video by its
@@ -120,6 +120,22 @@ session. Two launchd defaults do not fit the station, so set both keys:
 
 Run `check` with that same `PATH` first.
 
+## Prepare a plan for one pull request
+
+Save a [plan](../qaren-cli/README.md#check-a-plan) as `plans/<number>.md` in the state
+folder, for example `/station/state/plans/42.md` for pull request 42. No code, setting or
+restart is needed.
+
+- The file is copied when a run starts. Save it before the label goes on; a later change
+  counts for the next run.
+- Without such a file the default plan runs. Its title in the report says so, and
+  `planSource` in the state file is `default` instead of `staged`.
+- The station never writes a plan itself. A plan with only quoted targets and quoted
+  checks needs no API key. Any other plan needs `TYPESAFE_API_KEY` in
+  `passEnvironment`; without it the job ends in a note with the CLI's refusal code.
+- The file stays until someone removes it, so a later label on the same pull request
+  runs it again.
+
 ## Let GitHub call the station
 
 Polling alone does the whole job. The webhook makes the station look at once.
@@ -156,12 +172,24 @@ The station can be killed at any moment and started again. It writes each stage 
 disk before it starts it, and a restart continues there:
 
 - A run that was cut off is cleaned up (the station's simulator is shut down, then
-  `qaren cleanup <run-id>`) and tried once more. Two attempts are the limit.
+  `qaren cleanup <run-id>`) and tried once more, whatever it was doing.
+- A run that failed is tried once more only when the app had started. Before that,
+  in preparing, building or installing, it ends in a note at once. The same holds
+  for a run that `lastResortSeconds` ended. Two attempts are the limit. The station
+  saves that the app started in its own state file, as `appStarted`, when it sees it in
+  the run's `run.json`. That still counts when `run.json` is lost or damaged later; with
+  no sign of a start, the run counts as failed before it.
 - Before it posts, it waits for uploads of its predecessor to end and reads the pull
   request again, so nothing is posted twice.
 - A publish that failed in transport is tried three more times, and one that ran into
-  `lastResortSeconds` once more. One that the CLI refused is not tried again. Each ends
-  in a note when its tries are used up; the app is not tested again.
+  `lastResortSeconds` once more. After that the job ends in a note, and the app is not
+  tested again. The same holds at once for a publish that the CLI refused, such as
+  `GITHUB_AUTH_UNAVAILABLE`. A report that is already posted counts as the result.
+- Some publish refusals are about the finished run itself, so publishing it again cannot
+  help: `CANDIDATE_DRIFTED`, `CANDIDATE_UNAVAILABLE`, `OWNERSHIP_UNPROVEN`,
+  `RUN_RECORD_INVALID` and `RUN_RECORD_UNAVAILABLE`. The app is tested once more when the
+  job has an attempt left, for `OWNERSHIP_UNPROVEN` only after `qaren cleanup` says
+  `cleaned`.
 
 It pauses, and takes no new job, when the Mac is not safe to use:
 

@@ -166,6 +166,9 @@ async function pr(): Promise<number> {
   const record = { ...fixture('run.json'), run_id: runId, phase: 'building', terminal: undefined };
   record.candidate.git_sha = tested;
   record.prepare = { ...record.prepare, pid: process.pid, command: commandLine };
+  if (behavior.appStarted || !(behavior.refuse || behavior.hold === 'build')) {
+    record.history = [{ at: '2026-12-19T17:29:11Z', phase: 'walking', note: 'walking' }];
+  }
   saveRun(runId, record);
 
   let cancelling = false;
@@ -175,9 +178,12 @@ async function pr(): Promise<number> {
     // Teardown takes the real CLI seconds, and the run owns its simulator until it is over.
     await new Promise((resolve) => setTimeout(resolve, 1500));
     rmSync(at('driver'), { force: true });
-    saveRun(runId, { ...record, phase: 'cleaned' });
+    const walked = behavior.hold === 'finalize';
+    const terminal = walked ? { ...fixture('run.json').terminal, cancelled: true } : undefined;
+    saveRun(runId, { ...record, phase: 'cleaned', terminal });
     note(root, `end ${number}`);
-    receipt('pr', runId, 'failed', { code: 'RUN_CANCELLED', phase: 'build' });
+    const phase = walked ? 'finalize' : 'build';
+    receipt('pr', runId, 'failed', { code: 'RUN_CANCELLED', phase });
     process.exit(1);
   };
   process.once('SIGTERM', cancelled);
@@ -185,13 +191,14 @@ async function pr(): Promise<number> {
   const parent = process.ppid;
   setInterval(() => process.ppid !== parent && cancelled(), 50).unref();
 
-  if (behavior.hold) {
+  if (behavior.hold && behavior.hold !== 'saved') {
     if (behavior.hold === 'walk') writeFileSync(at('driver'), runId);
     note(root, `${behavior.hold} ${number}`);
     await hold();
   }
   if (behavior.refuse) {
     saveRun(runId, { ...record, phase: behavior.cleanupStuck ? 'failed' : 'cleaned' });
+    if (behavior.damaged) writeFileSync(join(runs(), runId, 'run.json'), '{"run_id":');
     if (behavior.cleanupStuck) writeFileSync(at(`stuck-${runId}`), '');
     note(root, `end ${number}`);
     receipt('pr', runId, 'failed', behavior.refuse);
@@ -206,6 +213,18 @@ async function pr(): Promise<number> {
   const terminal = { ...fixture('run.json').terminal, verdict };
   saveRun(runId, { ...record, phase: 'cleaned', terminal });
   writeFileSync(join(runs(), runId, 'pr.json'), JSON.stringify({ number: Number(number) }));
+  if (behavior.hold === 'saved') {
+    // The real CLI samples cancellation for the last time before it writes pr.json.
+    process.removeListener('SIGTERM', cancelled);
+    note(root, `saved ${number}`);
+    await new Promise<void>((resolve) => {
+      const wait = setInterval(() => existsSync(root) || process.exit(1), 50);
+      process.once('SIGTERM', () => {
+        clearInterval(wait);
+        resolve();
+      });
+    });
+  }
   note(root, `end ${number}`);
   receipt('pr', runId, verdict === 'PASS' ? 'pass' : 'fail');
   return verdict === 'PASS' ? 0 : 1;
@@ -279,16 +298,24 @@ async function qaren(): Promise<number> {
     case 'status':
     case 'cleanup': {
       const path = join(runs(), runId, 'run.json');
-      const record = JSON.parse(readFileSync(path, 'utf8'));
+      if (args[0] === 'cleanup') note(root, `cleanup ${runId}`);
+      let record;
+      try {
+        record = JSON.parse(readFileSync(path, 'utf8'));
+      } catch {
+        const result = args[0] === 'cleanup' ? 'refused' : 'unknown';
+        receipt(args[0], runId, result, { code: 'RUN_RECORD_INVALID', phase: 'load' });
+        return 4;
+      }
+      let cleaned = record.phase === 'cleaned';
       if (args[0] === 'cleanup') {
-        note(root, `cleanup ${runId}`);
         const held = existsSync(at(`stuck-${runId}`)) || existsSync(at('driver'));
-        if (!held) {
+        cleaned = !held;
+        if (cleaned) {
           record.phase = 'cleaned';
           saveRun(runId, record);
         }
       }
-      const cleaned = record.phase === 'cleaned';
       receipt(args[0], runId, cleaned ? 'cleaned' : 'failed', {
         code: cleaned ? 'NONE' : 'CLEANUP_INCOMPLETE',
         phase: 'cleanup',

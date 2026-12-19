@@ -16,11 +16,13 @@ interface RunRecord {
   candidate?: { git_sha: string };
   prepare?: { command: string };
   terminal?: { verdict: string; cancelled: boolean };
+  history?: { note: string }[];
 }
 
 export interface RunFacts {
   // `qaren publish` has something to report.
   walked: boolean;
+  appStarted: boolean;
   tested: string | null;
   verdict: string | null;
 }
@@ -123,6 +125,8 @@ export class Qaren {
     const reportable = readOrNull(join(this.#config.qarenHome, 'runs', runId, 'pr.json')) !== null;
     return {
       walked: Boolean(ended) && reportable,
+      // Not `phase`, which cleanup overwrites. The CLI adds this once the app is launched and ready.
+      appStarted: Boolean(record?.history?.some((entry) => entry.note === 'walking')),
       tested: record?.candidate?.git_sha ?? null,
       verdict: record?.terminal?.verdict ?? null,
     };

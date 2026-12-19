@@ -1,6 +1,8 @@
 // Intent: a request that cannot end in a report ends in one note that names the refusal code and
 // nothing private, and its label never stays on without a reason.
 import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { head, Mac } from './harness.ts';
 
@@ -44,31 +46,89 @@ test('a code that is not code-shaped never reaches the pull request', async (t) 
   assert.doesNotMatch(body, /someone/);
 });
 
-for (const code of ['CANDIDATE_DRIFTED', 'CANDIDATE_UNAVAILABLE', 'OWNERSHIP_UNPROVEN']) {
-  test(`a walked run that publish refuses with ${code} ends in one note`, async (t) => {
+// What the CLI answers for a finished run that can never be published.
+const spoiled = {
+  CANDIDATE_DRIFTED: 'failed',
+  CANDIDATE_UNAVAILABLE: 'refused',
+  OWNERSHIP_UNPROVEN: 'refused',
+  RUN_RECORD_INVALID: 'failed',
+  RUN_RECORD_UNAVAILABLE: 'failed',
+} as const;
+for (const [code, result] of Object.entries(spoiled)) {
+  test(`a run that publish turns down with ${code} is repeated once, which can end in the report`, async (t) => {
     const mac = new Mac(t);
-    // The CLI answers `failed` for a drifted candidate and `refused` for the other two.
-    const result = code === 'CANDIDATE_DRIFTED' ? 'failed' : 'refused';
     mac.change((world) => world.publishRefusals.push({ result, code }));
     mac.label(12, head('a'));
     mac.start();
-    await mac.untilStage(12, 'noted');
+    await mac.untilStage(12, 'done');
     await mac.settled();
-    assert.equal(mac.events('publish 12').length, 1);
-    assert.equal(mac.events('start 12').length, 1);
-    assert.equal(mac.comments(12).length, 1);
-    assert.match(mac.pr(12).comments[0]!.body, new RegExp(`\`${code}\``));
+    assert.equal(mac.events('start 12').length, 2);
+    assert.equal(mac.events('publish 12').length, 2);
+    assert.match(mac.comments(12).join(), /^<!-- qaren-run: check-20261219T000002Z [^,]*$/);
     assert.equal(mac.pr(12).label, false);
     const attempt = mac.jobs(12)[0]!.attempts[0]!;
     assert.deepEqual([attempt.outcome, attempt.refusal!.code], ['refused', code]);
   });
+
+  test(`a second run that publish turns down with ${code} ends in one note`, async (t) => {
+    const mac = new Mac(t);
+    mac.change((world) => world.publishRefusals.push({ result, code }, { result, code }));
+    mac.label(12, head('a'));
+    mac.start();
+    await mac.untilStage(12, 'noted');
+    await mac.settled();
+    assert.equal(mac.events('start 12').length, 2);
+    assert.equal(mac.events('publish 12').length, 2);
+    assert.equal(mac.comments(12).length, 1);
+    assert.match(mac.pr(12).comments[0]!.body, new RegExp(`\`${code}\``));
+    assert.equal(mac.pr(12).label, false);
+  });
 }
+
+// A publish that answers with a refusal although its comment is on the pull request.
+function postedThenRefused(mac: Mac, result: 'failed' | 'refused', code: string): void {
+  mac.change((world) => world.publishRefusals.push({ result, code }));
+  mac.label(12, head('a'));
+  const body = '<!-- qaren-run: check-20261219T000001Z report=0 -->';
+  mac.change(({ pullRequests }) =>
+    pullRequests[0]!.comments.push({ viewerDidAuthor: true, url: 'report', body }),
+  );
+}
+for (const [code, result] of Object.entries({
+  GITHUB_AUTH_UNAVAILABLE: 'refused',
+  RUN_RECORD_INVALID: 'failed',
+} as const)) {
+  test(`${code} after the report was posted brings no second report`, async (t) => {
+    const mac = new Mac(t);
+    postedThenRefused(mac, result, code);
+    mac.start();
+    await mac.untilStage(12, 'done');
+    await mac.settled();
+    assert.equal(mac.events('start 12').length, 1);
+    assert.equal(mac.comments(12).length, 1);
+    assert.equal(mac.jobs(12)[0]!.reportUrl, 'report');
+    assert.equal(mac.pr(12).label, false);
+  });
+}
+
+test('GITHUB_AUTH_UNAVAILABLE before the report was posted ends in one note without another run', async (t) => {
+  const mac = new Mac(t);
+  const refusal = { result: 'refused', code: 'GITHUB_AUTH_UNAVAILABLE' } as const;
+  mac.change((world) => world.publishRefusals.push(refusal));
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.untilStage(12, 'noted');
+  await mac.settled();
+  assert.equal(mac.events('start 12').length, 1);
+  assert.equal(mac.comments(12).length, 1);
+  assert.match(mac.pr(12).comments[0]!.body, /`GITHUB_AUTH_UNAVAILABLE`/);
+});
 
 test('a refused report keeps the label for a commit pushed during the run', async (t) => {
   const mac = new Mac(t);
   mac.behave(12, { push: head('b') });
   mac.change((world) =>
-    world.publishRefusals.push({ result: 'failed', code: 'CANDIDATE_DRIFTED' }),
+    world.publishRefusals.push({ result: 'refused', code: 'GITHUB_AUTH_UNAVAILABLE' }),
   );
   mac.label(12, head('a'));
   mac.start();
@@ -147,14 +207,127 @@ test('a pull request that refuses comments does not hold up the next request', a
   await mac.untilStage(20, 'done');
 });
 
-test('a run past the station time limit is stopped and counts as an attempt', async (t) => {
+test('a run past the station time limit before the app started ends in one note at once', async (t) => {
   const mac = new Mac(t, { lastResortSeconds: 1.5, stopGraceSeconds: 5 });
-  mac.behave(12, { hold: 'build' }, { hold: 'build' });
+  mac.behave(12, { hold: 'build' });
   mac.label(12, head('a'));
   mac.start();
   await mac.untilStage(12, 'noted');
-  assert.equal(mac.events('start 12').length, 2);
+  await mac.settled();
+  assert.equal(mac.events('build 12').length, 1);
+  assert.equal(mac.events('start 12').length, 1);
+  assert.equal(mac.comments(12).length, 1);
   assert.match(mac.pr(12).comments[0]!.body, /`STATION_TIME_LIMIT`/);
+  assert.equal(mac.pr(12).label, false);
+});
+
+const lateFailure = { refuse: { code: 'CORE_SPAWN_FAILED', phase: 'core' }, appStarted: true };
+
+test('a failure after the app started gets a second attempt, which can end in the report', async (t) => {
+  const mac = new Mac(t);
+  mac.behave(12, lateFailure, {});
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.untilStage(12, 'done');
+  await mac.settled();
+  assert.equal(mac.events('start 12').length, 2);
+  assert.equal(mac.comments(12).length, 1);
+  assert.match(mac.pr(12).comments[0]!.body, /qaren-run/);
+});
+
+test('a second failure after the app started ends in one note', async (t) => {
+  const mac = new Mac(t);
+  mac.behave(12, lateFailure, lateFailure);
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.untilStage(12, 'noted');
+  await mac.settled();
+  assert.equal(mac.events('start 12').length, 2);
+  assert.equal(mac.comments(12).length, 1);
+  assert.match(mac.pr(12).comments[0]!.body, /`CORE_SPAWN_FAILED`/);
+  assert.equal(mac.pr(12).label, false);
+});
+
+test('a run whose own record is lost counts as started when the station saw it start', async (t) => {
+  const mac = new Mac(t);
+  const runJson = join(mac.root, 'home/runs/check-20261219T000001Z/run.json');
+  mac.behave(12, { ...lateFailure, appStarted: false, hold: 'build', damaged: true }, {});
+  mac.label(12, head('a'));
+  mac.start();
+  // The app starts minutes after the run got its id.
+  await mac.until('the run id', () => Boolean(mac.jobs(12)[0]?.attempts[0]?.runId));
+  const record = JSON.parse(readFileSync(runJson, 'utf8'));
+  record.history = [{ at: '2026-12-19T17:29:11Z', phase: 'walking', note: 'walking' }];
+  writeFileSync(runJson, JSON.stringify(record));
+  await mac.until('the start', () => mac.jobs(12)[0]?.attempts[0]?.appStarted === true);
+  mac.flag('release');
+  await mac.until('the pause', () => mac.state()?.pause?.cause === 'cleanup-unproven');
+  await mac.settled();
+  assert.throws(() => JSON.parse(readFileSync(runJson, 'utf8')));
+  assert.equal(mac.jobs(12)[0]!.stage, 'queued');
+  assert.equal(mac.events('start 12').length, 1);
+
+  writeFileSync(runJson, JSON.stringify({ phase: 'cleaned' }));
+  await mac.untilStage(12, 'done');
+  assert.equal(mac.events('start 12').length, 2);
+  assert.match(mac.comments(12).at(-1)!, /^<!-- qaren-run: /);
+});
+
+test('a run whose own record is lost ends in one note when nothing shows that the app started', async (t) => {
+  const mac = new Mac(t);
+  mac.behave(12, { refuse: { code: 'BUILD_FAILED', phase: 'build' }, damaged: true });
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.untilStage(12, 'noted');
+  await mac.settled();
+  assert.equal(mac.state()!.pause!.cause, 'cleanup-unproven');
+  assert.equal(mac.events('start 12').length, 1);
+  assert.equal(mac.comments(12).length, 1);
+  assert.match(mac.pr(12).comments[0]!.body, /`BUILD_FAILED`/);
+});
+
+test('a plan that fails on the app is reported and not repeated', async (t) => {
+  const mac = new Mac(t);
+  mac.behave(12, { verdict: 'FAIL' });
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.untilStage(12, 'done');
+  await mac.settled();
+  assert.equal(mac.jobs(12)[0]!.verdict, 'FAIL');
+  assert.equal(mac.events('start 12').length, 1);
+  assert.equal(mac.comments(12).length, 1);
+  assert.match(mac.pr(12).comments[0]!.body, /qaren-run/);
+});
+
+test('a run whose result was saved before the station time limit is reported, not repeated', async (t) => {
+  const mac = new Mac(t, { lastResortSeconds: 3, stopGraceSeconds: 5 });
+  mac.behave(12, { hold: 'saved' });
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.untilStage(12, 'done');
+  await mac.settled();
+  assert.equal(mac.events('saved 12').length, 1);
+  assert.equal(mac.jobs(12)[0]!.attempts[0]!.refusal!.code, 'STATION_TIME_LIMIT');
+  assert.equal(mac.events('start 12').length, 1);
+  assert.equal(mac.events('publish 12').length, 1);
+  assert.equal(mac.comments(12).length, 1);
+  assert.match(mac.pr(12).comments[0]!.body, /qaren-run/);
+  assert.equal(mac.pr(12).label, false);
+});
+
+test('a run stopped after its walk but before its result was final is repeated, then noted', async (t) => {
+  const mac = new Mac(t, { lastResortSeconds: 1.5, stopGraceSeconds: 5 });
+  mac.behave(12, { hold: 'finalize' }, { hold: 'finalize' });
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.untilStage(12, 'noted');
+  await mac.settled();
+  assert.equal(mac.events('finalize 12').length, 2);
+  assert.equal(mac.events('start 12').length, 2);
+  assert.deepEqual(mac.events('publish 12'), []);
+  assert.equal(mac.comments(12).length, 1);
+  assert.match(mac.pr(12).comments[0]!.body, /`STATION_TIME_LIMIT`/);
+  assert.equal(mac.pr(12).label, false);
 });
 
 test('a publish past the station time limit is tried once more, then ends in one note', async (t) => {

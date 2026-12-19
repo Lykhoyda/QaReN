@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { once } from 'node:events';
-import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
@@ -114,6 +114,19 @@ test('a call that arrives while the station is looking brings another look', asy
   mac.label(13, head('b'));
   await call(port, labelCall(mac, 13));
   await mac.untilStage(13, 'done');
+});
+
+test('a call is answered while the state file cannot be written', async (t) => {
+  const { mac, port } = await macWithWebhook(t, { pollSeconds: 0.2 });
+  await listening(mac);
+  // The station writes this name first, so a folder there refuses every save like a full disk.
+  const blocked = join(mac.root, 'state/station.json.next');
+  mkdirSync(blocked);
+  mac.label(12, head('a'));
+  assert.equal(await call(port, labelCall(mac, 12)), 202);
+  rmSync(blocked, { recursive: true });
+  await mac.untilStage(12, 'done');
+  assert.equal(mac.comments(12).length, 1);
 });
 
 test('a missed call is picked up by the next poll', async (t) => {

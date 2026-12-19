@@ -44,6 +44,8 @@ export interface Attempt {
   outcome: 'running' | 'walked' | 'interrupted' | 'stopped' | 'busy' | 'refused';
   refusal: Refusal | null;
   cleanup: 'unknown' | 'cleaned' | 'unproven';
+  // The app was up and the walk began. Kept here too, because the CLI's record can get lost.
+  appStarted: boolean;
   // `qaren publish` calls for this run that the station's time limit ended.
   publishTimeouts: number;
 }
@@ -168,8 +170,8 @@ export function nextQueued(jobs: Job[]): Job | undefined {
 
 // `qaren pr` refuses a held device before it changes anything, so that is a wait, not an attempt.
 // Stopping the station on purpose says nothing about the pull request either.
-const spent = (job: Job): number =>
-  job.attempts.filter((a) => a.outcome !== 'busy' && a.outcome !== 'stopped').length;
+export const hasAttemptLeft = (job: Job): boolean =>
+  job.attempts.filter((a) => a.outcome !== 'busy' && a.outcome !== 'stopped').length < MAX_ATTEMPTS;
 
 export type Next = 'report' | 'retry' | 'wait' | 'pause' | 'note';
 
@@ -182,18 +184,26 @@ export function afterAttempt(job: Job, attempt: Attempt): Next {
     case 'stopped':
       return 'retry';
     case 'interrupted':
-      return spent(job) < MAX_ATTEMPTS ? 'retry' : 'note';
+      return hasAttemptLeft(job) ? 'retry' : 'note';
     default:
-      return 'note';
+      return attempt.appStarted && hasAttemptLeft(job) ? 'retry' : 'note';
   }
 }
 
-// `failed` is a transport failure that a retry can heal, except for these two, which read the same
-// finished record every time. A `refused` publication is final.
-const FINAL_PUBLISH_CODES = ['RUN_RECORD_INVALID', 'CANDIDATE_DRIFTED'];
+// What is wrong is in the finished run itself: publishing it again never helps, a new run can.
+const SPOILED_RUN_CODES = [
+  'CANDIDATE_DRIFTED',
+  'CANDIDATE_UNAVAILABLE',
+  'OWNERSHIP_UNPROVEN',
+  'RUN_RECORD_INVALID',
+  'RUN_RECORD_UNAVAILABLE',
+];
 
+export const runIsSpoiled = (code: string): boolean => SPOILED_RUN_CODES.includes(code);
+
+// Any other `failed` is a transport failure that a retry can heal. A `refused` publication is final.
 export const publishIsFinal = (result: string, code: string): boolean =>
-  result === 'refused' || FINAL_PUBLISH_CODES.includes(code);
+  result === 'refused' || runIsSpoiled(code);
 
 // Only a code-shaped value from a receipt ever reaches a pull request.
 export const publicCode = (code: string): string =>

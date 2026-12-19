@@ -46,6 +46,26 @@ test('an unproven cleanup pauses the station and each waiting request hears it o
   assert.equal(mac.state()!.pause, null);
 });
 
+test('a run with unproven ownership is repeated only after cleanup says cleaned', async (t) => {
+  const mac = new Mac(t);
+  const refusal = { result: 'refused', code: 'OWNERSHIP_UNPROVEN' } as const;
+  mac.change((world) => world.publishRefusals.push(refusal));
+  // `qaren status` calls this run cleaned all along.
+  mac.flag('stuck-check-20261219T000001Z');
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.until('the pause', () => mac.state()?.pause?.cause === 'cleanup-unproven');
+  await mac.settled();
+  assert.equal(mac.state()!.pause?.runId, 'check-20261219T000001Z');
+  assert.equal(mac.events('start 12').length, 1);
+  assert.deepEqual(mac.comments(12).map(isPauseNote), [true]);
+
+  mac.flag('stuck-check-20261219T000001Z', false);
+  await mac.untilStage(12, 'done');
+  assert.equal(mac.events('start 12').length, 2);
+  assert.match(mac.comments(12).at(-1)!, /^<!-- qaren-run: /);
+});
+
 test('killed after the pause note was sent, it is not sent again', async (t) => {
   const mac = new Mac(t);
   const refuse = { code: 'BUILD_FAILED', phase: 'build' };
