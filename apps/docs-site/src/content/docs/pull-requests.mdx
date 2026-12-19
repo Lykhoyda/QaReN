@@ -87,6 +87,9 @@ trailer, using your own git identity and a push lease on the tested commit. When
 moved, the pull request comes from a fork, or the push destination cannot be verified, a
 second comment carries the blocks' YAML instead.
 
+Set `keepBlocksLocal: true` in the app config to keep saved blocks in the run folder, so
+`qaren publish` never writes them to the pull request.
+
 Only one publisher runs per run at a time. Retrying `qaren publish` reuses a comment it
 already posted rather than posting a duplicate.
 

@@ -743,6 +743,7 @@ refuses a file that carries one with the general refusal of that release:
 | `depsCache` | 2.1.2 |
 | `build` (`jobs`, `priority`, `arch`) | 2.2.1 |
 | `installedApp` (`screenContent`, `interaction`, `navigationTargets`) | 2.7.0 |
+| `keepBlocksLocal` | 2.7.0 |
 
 For optional preparation budgets, see the
 [deadline defaults and validation](src/scenario.rs).
@@ -8220,6 +8221,12 @@ unproved destinations prevent a push. When the branch moved, the pull request
 comes from a fork, or destination verification fails, a second comment carries
 the admitted blocks' YAML instead. Writeback refuses an ambiguous slug or a
 destination with the other extension rather than creating a second sibling.
+
+With `keepBlocksLocal: true` in the app config when `qaren pr` runs (persisted in
+`pr.json`), `qaren publish` never writes saved blocks to the pull request: it
+makes no commit, no push and no blocks comment. The blocks stay in the run's
+`blocks/` directory and `publication.json` records `kept in the run folder`. The
+QA comment and the label are unchanged.
 
 Before retrying an unpushed block commit, publication verifies that its sole
 parent is the tested commit, its changes affect only currently admitted block

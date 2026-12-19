@@ -2619,6 +2619,7 @@ fn run_inner(
                 blocks,
                 identity_values: identity_values(&device, config.metro_port, &ctx.record.resources),
                 proof_in_description: config.proof_in_description == Some(true),
+                keep_blocks_local: config.keep_blocks_local == Some(true),
             };
             Some(serde_json::to_vec_pretty(&pr_record).unwrap_or_default())
         } else {

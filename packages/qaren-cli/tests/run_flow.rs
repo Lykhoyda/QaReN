@@ -1543,7 +1543,7 @@ fn a_misplaced_attach_limit_fails_before_the_node_check_and_the_receipt_states_t
         assert_eq!(receipt.result, ReceiptResult::Failed);
         assert_eq!(receipt.phase, "config");
         assert_eq!(receipt.run_id, "none");
-        let fix = "in the config file, correct what the detail identifies; this qaren reads, at the top level: appId, video, packageManager, registryAuthEnv, metroPort, ios, android, installedApp, nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, depsCache, build, deadlines; under `ios:`: deviceType, runtime, build, device; under `ios:` then `build:`: workspace, scheme; under `ios:` then `device:`: team; under `android:`: avd, playProtectAutoDecline; under `installedApp:`: screenContent, interaction, navigationTargets; under `loginMarker:`: id, text; under `build:`: jobs, priority, arch; under `deadlines:`: install_deps_seconds, build_seconds, device_boot_seconds, manifest_warmup_seconds, attach_seconds; then run the same command again";
+        let fix = "in the config file, correct what the detail identifies; this qaren reads, at the top level: appId, video, packageManager, registryAuthEnv, metroPort, ios, android, installedApp, nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, keepBlocksLocal, depsCache, build, deadlines; under `ios:`: deviceType, runtime, build, device; under `ios:` then `build:`: workspace, scheme; under `ios:` then `device:`: team; under `android:`: avd, playProtectAutoDecline; under `installedApp:`: screenContent, interaction, navigationTargets; under `loginMarker:`: id, text; under `build:`: jobs, priority, arch; under `deadlines:`: install_deps_seconds, build_seconds, device_boot_seconds, manifest_warmup_seconds, attach_seconds; then run the same command again";
         assert_eq!(receipt.next_action, fix);
         let failure = receipt.failure.clone().unwrap();
         assert_eq!(failure.code, FailureCode::ScenarioInvalid);
@@ -12900,7 +12900,7 @@ fn a_pr_record_keeps_divergent_ordinary_value_verdicts_and_no_config_path() {
         req.config_path = external;
         if let Some(policy) = policy {
             let yaml = std::fs::read_to_string(&req.config_path).unwrap();
-            std::fs::write(&req.config_path, format!("{yaml}video: {policy}\n")).unwrap();
+            std::fs::write(&req.config_path, format!("{yaml}video: {policy}\nkeepBlocksLocal: true\n")).unwrap();
         }
         req.runs_root = repo.join(".qaren/runs");
         let wt = req.runs_root.join(run_id()).join("wt");
@@ -12943,6 +12943,7 @@ fn a_pr_record_keeps_divergent_ordinary_value_verdicts_and_no_config_path() {
         let pr: serde_json::Value = serde_json::from_str(&raw).unwrap();
         assert!(pr.get("videoPolicySource").is_none(), "{pr}");
         assert_eq!(pr["videoPolicy"], policy.unwrap_or("default-non-strict"));
+        assert_eq!(pr["keepBlocksLocal"], policy.is_some());
         assert_eq!(pr["videoPublication"], "withheld-privacy");
         assert_eq!(pr["nonStrictPublication"], "eligible");
         assert_eq!(
@@ -19145,6 +19146,7 @@ fn publish_runner_refusal(
         blocks: Vec::new(),
         identity_values: Vec::new(),
         proof_in_description: false,
+        keep_blocks_local: false,
     };
     std::fs::write(dir.join("pr.json"), serde_json::to_vec(&pr).unwrap()).unwrap();
     let mut publisher = qaren::exec::MockRunner::new();

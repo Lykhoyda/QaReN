@@ -57,6 +57,8 @@ pub struct PrRunRecord {
     pub identity_values: Vec<String>,
     #[serde(default)]
     pub proof_in_description: bool,
+    #[serde(default)]
+    pub keep_blocks_local: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1149,6 +1151,8 @@ fn publish_inner(
             } else {
                 withheld_note.clone()
             });
+        } else if pr.keep_blocks_local {
+            publication.writeback = Some("kept in the run folder".to_string());
         } else if pr.is_cross_repository || !origin_is_pr_repo(runner, &pr) {
             needs_comment = true;
         } else {
