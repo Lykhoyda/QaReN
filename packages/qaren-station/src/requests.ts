@@ -1,0 +1,51 @@
+import type { Request } from './domain.ts';
+import type { GitHub } from './github.ts';
+
+// How the station learns that a pull request carries the label. A source hands over every request
+// that stands now, as pull request, head commit and label event; the queue decides what is new.
+// It starts nothing and posts nothing, so another way of noticing a label replaces only this.
+export interface RequestSource {
+  watch(receive: Receive, signal: AbortSignal): Promise<void>;
+}
+
+export interface Receive {
+  requests(all: Request[]): void;
+  failed(error: unknown): void;
+}
+
+export class Polling implements RequestSource {
+  readonly #github: GitHub;
+  readonly #seconds: number;
+
+  constructor(github: GitHub, seconds: number) {
+    this.#github = github;
+    this.#seconds = seconds;
+  }
+
+  async watch(receive: Receive, signal: AbortSignal): Promise<void> {
+    while (!signal.aborted) {
+      let all: Request[] | null = null;
+      try {
+        all = await this.#github.labelled();
+      } catch (error) {
+        receive.failed(error);
+      }
+      if (all) receive.requests(all);
+      await pause(this.#seconds * 1000, signal);
+    }
+  }
+}
+
+// Ends early, without an error, when the signal aborts.
+export function pause(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const end = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', end);
+      resolve();
+    };
+    const timer = setTimeout(end, ms);
+    signal.addEventListener('abort', end);
+  });
+}

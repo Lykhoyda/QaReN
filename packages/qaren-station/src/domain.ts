@@ -1,0 +1,254 @@
+// The station's language and rules. Nothing here reads a clock, a file or a process.
+
+export const LABEL = 'needs-qa';
+export const MAX_ATTEMPTS = 2;
+export const MAX_BUSY_POLLS = 10;
+
+// An open pull request that carries the label, as one poll saw it.
+export interface Request {
+  pr: number;
+  head: string;
+  author: string | null;
+  eventId: string;
+  labeledAt: string;
+}
+
+export type Stage =
+  | 'queued'
+  | 'planning'
+  | 'running'
+  | 'reporting'
+  | 'noting'
+  // `qaren publish` posted the report.
+  | 'done'
+  // The station's own note ended the job.
+  | 'noted'
+  // The label was removed or the pull request closed before the job started.
+  | 'dropped'
+  // GitHub kept refusing the note; nothing more is tried for this request.
+  | 'abandoned';
+
+export interface Refusal {
+  code: string;
+  phase: string;
+}
+
+export interface Attempt {
+  number: number;
+  startedAt: string;
+  runId: string | null;
+  outcome: 'running' | 'walked' | 'interrupted' | 'stopped' | 'busy' | 'refused';
+  refusal: Refusal | null;
+  cleanup: 'unknown' | 'cleaned' | 'unproven';
+}
+
+export interface Job {
+  id: string;
+  pr: number;
+  author: string | null;
+  // The requested head until a run starts, then the head that run tested.
+  head: string;
+  eventId: string;
+  labeledAt: string;
+  // Order in the queue: the label's time, or the time a newer head replaced a finished one.
+  queuedAt: string;
+  stage: Stage;
+  stageSince: string;
+  planSource: 'staged' | 'default' | null;
+  // Whether the requested commit carries the app's sign-in block.
+  signInBlock: 'present' | 'missing' | 'not-configured' | 'unknown' | null;
+  attempts: Attempt[];
+  busyPolls: number;
+  refusal: Refusal | null;
+  noteTries: number;
+  verdict: string | null;
+  reportUrl: string | null;
+  noteUrl: string | null;
+  // A pause is explained once per request.
+  pauseNoted: boolean;
+}
+
+export type PauseCause = 'preflight' | 'cleanup-unproven' | 'device-busy' | 'process-still-running';
+
+export interface Pause {
+  cause: PauseCause;
+  detail: string;
+  since: string;
+  runId: string | null;
+}
+
+export const ACTIVE: readonly Stage[] = ['planning', 'running', 'reporting', 'noting'];
+const ENDED: readonly Stage[] = ['done', 'noted', 'dropped', 'abandoned'];
+
+export const isActive = (job: Job): boolean => ACTIVE.includes(job.stage);
+export const isEnded = (job: Job): boolean => ENDED.includes(job.stage);
+
+export function enter(job: Job, stage: Stage, now: string): void {
+  job.stage = stage;
+  job.stageSince = now;
+}
+
+export const jobId = (request: Pick<Request, 'pr' | 'head' | 'eventId'>): string =>
+  `${request.pr}-${request.head.slice(0, 12)}-${request.eventId.replace(/[^A-Za-z0-9]/g, '').slice(-16)}`;
+
+function newJob(request: Request, queuedAt: string, now: string): Job {
+  return {
+    id: jobId(request),
+    pr: request.pr,
+    author: request.author,
+    head: request.head,
+    eventId: request.eventId,
+    labeledAt: request.labeledAt,
+    queuedAt,
+    stage: 'queued',
+    stageSince: now,
+    planSource: null,
+    signInBlock: null,
+    attempts: [],
+    busyPolls: 0,
+    refusal: null,
+    noteTries: 0,
+    verdict: null,
+    reportUrl: null,
+    noteUrl: null,
+    pauseNoted: false,
+  };
+}
+
+// Folds one complete poll into the jobs. A pull request has at most one job that has not ended:
+// a run in progress answers for its pull request until it ends, and the next poll then compares
+// the head it tested with the current one.
+export function reconcile(jobs: Job[], requests: Request[], now: string): void {
+  for (const job of jobs) {
+    if (job.stage !== 'queued') continue;
+    const request = requests.find((r) => r.pr === job.pr);
+    if (!request) {
+      enter(job, 'dropped', now);
+    } else if (request.eventId !== job.eventId && job.attempts.length === 0) {
+      // Removed and added again between two polls: a new request, with its own place in the order.
+      enter(job, 'dropped', now);
+    } else {
+      job.head = request.head;
+    }
+  }
+  for (const request of requests) {
+    const own = jobs.filter((job) => job.pr === request.pr);
+    if (own.some((job) => !isEnded(job))) continue;
+    const ended = own.filter((job) => job.eventId === request.eventId && job.stage !== 'dropped');
+    if (ended.some((job) => job.head === request.head)) continue;
+    // A newer head joins at the back, so one busy pull request cannot hold the station.
+    const job = newJob(request, ended.length > 0 ? now : request.labeledAt, now);
+    // A dropped request can come back with the same event; its job folder must not be reused.
+    const again = jobs.filter((other) => other.id.startsWith(job.id)).length;
+    if (again > 0) job.id = `${job.id}-${again + 1}`;
+    jobs.push(job);
+  }
+}
+
+export function nextQueued(jobs: Job[]): Job | undefined {
+  return jobs
+    .filter((job) => job.stage === 'queued')
+    .sort((a, b) => Date.parse(a.queuedAt) - Date.parse(b.queuedAt) || a.pr - b.pr)[0];
+}
+
+// `qaren pr` refuses a held device before it changes anything, so that is a wait, not an attempt.
+// Stopping the station on purpose says nothing about the pull request either.
+const spent = (job: Job): number =>
+  job.attempts.filter((a) => a.outcome !== 'busy' && a.outcome !== 'stopped').length;
+
+export type Next = 'report' | 'retry' | 'wait' | 'pause' | 'note';
+
+export function afterAttempt(job: Job, attempt: Attempt): Next {
+  switch (attempt.outcome) {
+    case 'walked':
+      return 'report';
+    case 'busy':
+      return job.busyPolls >= MAX_BUSY_POLLS ? 'pause' : 'wait';
+    case 'stopped':
+      return 'retry';
+    case 'interrupted':
+      return spent(job) < MAX_ATTEMPTS ? 'retry' : 'note';
+    default:
+      return 'note';
+  }
+}
+
+// `failed` is a transport failure that a retry can heal, except for these two, which read the same
+// finished record every time. A `refused` publication is final.
+const FINAL_PUBLISH_CODES = ['RUN_RECORD_INVALID', 'CANDIDATE_DRIFTED'];
+
+export const publishIsFinal = (result: string, code: string): boolean =>
+  result === 'refused' || FINAL_PUBLISH_CODES.includes(code);
+
+// Only a code-shaped value from a receipt ever reaches a pull request.
+export const publicCode = (code: string): string =>
+  /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? code : 'UNKNOWN';
+
+const PHASES: Record<string, string> = {
+  config: 'while reading the app configuration',
+  validate: 'while reading the app configuration',
+  preflight: 'while checking the Mac, before the app was built',
+  prereqs: 'while checking the Mac, before the app was built',
+  plan: 'while preparing the test plan',
+  pr: 'while checking out the pull request',
+  deps: 'while installing dependencies',
+  build: 'while building the app',
+  build_decision: 'while building the app',
+  fresh_install: 'while installing the app',
+  boot_device: 'while starting the simulator',
+  device: 'while starting the simulator',
+  lease: 'while reserving the simulator',
+  attach: 'while connecting to the app',
+  prove: 'while connecting to the app',
+  core: 'while connecting to the app',
+  walk: 'while walking the plan',
+  verify: 'while checking that the tested commit did not change',
+  publish: 'while posting the report',
+  interrupted: 'because the run was interrupted',
+  time_limit: 'because the run passed the station time limit',
+};
+
+export const noteMarker = (job: Job): string =>
+  `<!-- qaren-station: note pr=${job.pr} head=${job.head} event=${job.eventId} -->`;
+
+export function noteBody(job: Job, refusal: Refusal, headMoved: boolean): string {
+  const where = PHASES[refusal.phase] ?? 'before it reached a result';
+  return [
+    noteMarker(job),
+    '**QaReN could not report on this pull request.**',
+    '',
+    `The QA run of commit \`${job.head.slice(0, 7)}\` ended ${where}.`,
+    '',
+    `Refusal code: \`${publicCode(refusal.code)}\``,
+    '',
+    headMoved
+      ? `A newer commit was pushed, so \`${LABEL}\` stays and that commit is tested next.`
+      : `Add the \`${LABEL}\` label again to ask for another run.`,
+    '',
+  ].join('\n');
+}
+
+export const pauseMarker = (job: Job): string =>
+  `<!-- qaren-station: pause pr=${job.pr} event=${job.eventId} -->`;
+
+const PAUSES: Record<PauseCause, string> = {
+  preflight: 'The Mac that runs QA did not pass its own check.',
+  'cleanup-unproven': 'The Mac that runs QA could not prove that an earlier run was cleaned up.',
+  'device-busy': 'The simulator that runs QA is in use by something else.',
+  'process-still-running': 'An earlier run on the Mac that runs QA has not ended.',
+};
+
+export const pauseBody = (job: Job, pause: Pause): string =>
+  [
+    pauseMarker(job),
+    '**QaReN is paused.**',
+    '',
+    PAUSES[pause.cause],
+    '',
+    `This request keeps its place: leave \`${LABEL}\` on and it runs once the station is working again.`,
+    '',
+  ].join('\n');
+
+// These need a person at the station, so each waiting request is told. A failed preflight is checked
+// again at every poll and lifts by itself.
+export const pauseIsAnnounced = (pause: Pause): boolean => pause.cause !== 'preflight';

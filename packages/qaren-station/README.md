@@ -1,0 +1,139 @@
+# QaReN station
+
+The station is a service for a Mac that nobody sits at. When someone adds the
+`needs-qa` label to a pull request, it runs [`qaren pr`](../qaren-cli/README.md#test-a-pull-request)
+on that pull request and then `qaren publish`, which posts the report with its
+video. It calls the CLI and `gh` as a client and owns only requests, jobs, their
+attempts and their order; the CLI keeps the run, the simulator, Metro, the
+recording and the report.
+
+It is not part of the released `qaren` package. Run it from a checkout.
+
+## What it does
+
+1. Every 30 seconds it asks GitHub for the open pull requests that carry the label.
+   A request is a pull request, its head commit and the label event, so adding the
+   label again asks for another run.
+2. One job runs at a time, oldest label first. A commit pushed during a run is
+   reported against the commit that was tested, keeps the label and is tested next,
+   behind the requests that already wait. Removing the label or closing the pull
+   request drops a job that has not started.
+3. The plan is `plans/<number>.md` in the state folder when it exists, otherwise the
+   default plan.
+4. A walked run is published, pass or fail. A run that ended before the walk, or that
+   was interrupted twice, ends in one short note with the refusal code, and the label
+   is removed. The note never repeats text from a receipt.
+
+A commit without the app's sign-in block is still tested and reported. The state
+file says `"signInBlock": "missing"`; the CLI then decides about the video by its
+[video publication rules](../qaren-cli/README.md#video-publication).
+
+## Set it up
+
+Requirements: what [`qaren pr` needs](../qaren-cli/README.md#test-a-pull-request),
+Node 24 or newer, a checkout of the app's repository, a `gh` sign-in that can comment
+and edit labels there, and one simulator that nothing else uses. The station shuts
+that simulator down after an interrupted run.
+
+> Testing a pull request installs and builds its code as the macOS user the station
+> runs as. Use a separate standard user that holds no other sign-ins, and a GitHub
+> identity that reaches only this repository.
+
+Give the app config for the station these keys beside the app's own. Keep the file
+outside the checkout:
+
+```yaml
+keepBlocksLocal: true   # required: publish never pushes to a pull request's branch
+```
+
+Then write `station.json`. Every path is absolute:
+
+```json
+{
+  "repository": "owner/app",
+  "app": "/station/app-checkout",
+  "qarenConfig": "/station/app.yaml",
+  "qaren": "/station/home/runtime/2.7.0/bin/qaren",
+  "qarenHome": "/station/home",
+  "device": "00000000-0000-4000-8000-000000000001",
+  "state": "/station/state",
+  "defaultPlan": "/station/default-plan.md"
+}
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `repository` | required | `owner/name` on github.com. |
+| `app` | required | The app's folder in a checkout whose `origin` is that repository. |
+| `qarenConfig` | required | The app config passed to `qaren`. |
+| `qaren`, `qarenHome` | required | The CLI, and a [`QAREN_HOME`](../qaren-cli/README.md#release-and-source-builds-side-by-side) that only the station uses. Its parent folder must exist. |
+| `device` | required | The UUID of the station's own simulator. |
+| `state` | required | Where the station keeps its state, plans and job folders. |
+| `defaultPlan` | required | The plan for pull requests without one of their own. Its title must say `default`, so the report shows which plan ran. |
+| `signIn` | `{"kind": "gh"}` | The account `gh auth login` stored for this user. |
+| `pollSeconds` | `30` | The time between two looks at GitHub. |
+| `minimumFreeGiB` | `20` | Free disk below this holds the queue. |
+| `lastResortSeconds` | `14400` | Ends a `qaren` command that outlived all its own deadlines. Keep it above their sum. |
+| `stopGraceSeconds` | `900` | How long a run may take to tear itself down. |
+| `publishRetrySeconds` | `[30, 120, 300]` | The waits between tries of a publish that failed in transport. |
+| `passEnvironment` | `[]` | Names of environment variables its tools may see, such as `SSH_AUTH_SOCK` or a private registry's token. Everything else is withheld. |
+
+```sh
+node packages/qaren-station/src/main.ts check --config /station/station.json
+node packages/qaren-station/src/main.ts run --config /station/station.json
+```
+
+`check` runs the checks that come before each job and prints `ready` or the first
+problem. `run` watches until it gets SIGINT or SIGTERM. Keep it alive with launchd in
+a logged-in session: the simulator needs one.
+
+## When something goes wrong
+
+The station can be killed at any moment and started again. It writes each stage to
+disk before it starts it, and a restart continues there:
+
+- A run that was cut off is cleaned up (the station's simulator is shut down, then
+  `qaren cleanup <run-id>`) and tried once more. Two attempts are the limit.
+- Before it posts, it waits for uploads of its predecessor to end and reads the pull
+  request again, so nothing is posted twice.
+- A publish that failed in transport is tried three more times. One that the CLI
+  refused is not tried again and ends in a note.
+
+It pauses, and takes no new job, when the Mac is not safe to use:
+
+| Cause in `status` | What lifts it |
+|---|---|
+| `preflight` | Nothing to do: checked again at every poll. The detail names the failed check. |
+| `cleanup-unproven` | Run `qaren cleanup <run-id>` with the station's `QAREN_HOME` until it says `cleaned`, or `resume`, which tries it once. |
+| `device-busy` | Find what holds the simulator, then `resume`. Reached after ten polls. |
+| `process-still-running` | Nothing to do: lifts when the earlier process ends. |
+
+Except for `preflight`, each waiting request gets one comment saying that the station is
+paused. The station never deletes a lock and never signals a process it did not start.
+
+```sh
+node packages/qaren-station/src/main.ts status --config /station/station.json
+node packages/qaren-station/src/main.ts resume --config /station/station.json
+```
+
+## Files
+
+`station.json` in the state folder holds the pause, the time of the last look and
+every job: pull request, author handle, stage, plan source, attempts, verdict and
+report link. It holds no title, plan or screen text. `jobs/<job>/attempt-<n>/` holds
+the plan that ran and the CLI's own output. A file that belongs to the whole request,
+such as a linked ticket, has its place in `jobs/<job>/`.
+
+## Development
+
+The label is noticed behind one interface, `RequestSource` in `src/requests.ts`:
+polling is the one that exists, and another only has to hand over pull request, head
+commit and label event. The GitHub identity is behind `SignIn` in `src/github.ts`.
+
+```sh
+corepack yarn test:station
+```
+
+The tests start the real station process against scripted `gh`, `qaren`, `git` and
+`xcrun` programs and kill it for real. See `test/fixtures/README.md` for what was
+recorded.

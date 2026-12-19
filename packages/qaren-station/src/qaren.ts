@@ -1,0 +1,195 @@
+import type { ChildProcess } from 'node:child_process';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import type { Config } from './config.ts';
+import { run, runToFiles } from './processes.ts';
+
+export interface Receipt {
+  run_id: string;
+  result: string;
+  failure?: { code: string; phase: string };
+}
+
+// What the station reads from the CLI's run folder. The CLI writes it; the station never does.
+interface RunRecord {
+  run_id: string;
+  candidate?: { git_sha: string };
+  prepare?: { command: string };
+  terminal?: { verdict: string; cancelled: boolean };
+}
+
+export interface RunFacts {
+  // `qaren publish` has something to report.
+  walked: boolean;
+  tested: string | null;
+  verdict: string | null;
+}
+
+export class Qaren {
+  readonly #config: Config;
+  readonly #environment: () => Promise<NodeJS.ProcessEnv>;
+
+  constructor(config: Config, environment: () => Promise<NodeJS.ProcessEnv>) {
+    this.#config = config;
+    this.#environment = async () => {
+      const env = await environment();
+      // The CLI's own check compares the `qaren` on PATH with the one that runs.
+      return {
+        ...env,
+        PATH: `${dirname(config.qaren)}:${env.PATH}`,
+        QAREN_HOME: config.qarenHome,
+      };
+    };
+  }
+
+  async pr(pr: number, folder: string, onSpawn: (child: ChildProcess) => void) {
+    const { app, qarenConfig, device } = this.#config;
+    return this.#long(
+      [
+        'pr',
+        String(pr),
+        '--plan-file',
+        join(folder, 'plan.md'),
+        '--config',
+        qarenConfig,
+        '--device',
+        device,
+        '--boot-device',
+        '--json',
+      ],
+      app,
+      folder,
+      'pr',
+      onSpawn,
+    );
+  }
+
+  async publish(runId: string, folder: string, onSpawn: (child: ChildProcess) => void) {
+    const args = ['publish', runId, '--json'];
+    return this.#long(args, this.#config.app, folder, 'publish', onSpawn);
+  }
+
+  receipt(folder: string, verb: 'pr' | 'publish'): Receipt | null {
+    return parseOrNull<Receipt>(readOrNull(join(folder, `${verb}.json`)));
+  }
+
+  // Why the Mac cannot start a run now, or null.
+  async doctor(): Promise<string | null> {
+    const { qaren, app, qarenConfig, device } = this.#config;
+    const answer = await run(
+      qaren,
+      ['doctor', '--json', '--config', qarenConfig, '--device', device],
+      { cwd: app, env: await this.#environment(), seconds: 300 },
+    );
+    let checks: { id: string; status: string }[];
+    try {
+      checks = (JSON.parse(answer.stdout) as { checks: typeof checks }).checks;
+    } catch {
+      return 'qaren doctor gave no answer';
+    }
+    // `--boot-device` pins the simulator's locale and keyboard itself at the start of the run.
+    const failed = checks.filter((check) => check.status === 'fail' && check.id !== 'ios-lane');
+    return failed.length > 0 ? `qaren doctor: ${failed.map((c) => c.id).join(', ')}` : null;
+  }
+
+  async isCleaned(runId: string): Promise<boolean> {
+    return (await this.#short(['status', runId, '--json']))?.result === 'cleaned';
+  }
+
+  async cleanup(runId: string): Promise<boolean> {
+    return (await this.#short(['cleanup', runId, '--json'], 1800))?.result === 'cleaned';
+  }
+
+  // The run that was started with this plan. The plan's path is unique to one attempt, and the CLI
+  // records its own command line, so this also finds the run of a station that died.
+  findRun(folder: string, startedAt: string): string | null {
+    const runs = join(this.#config.qarenHome, 'runs');
+    const plan = join(folder, 'plan.md');
+    for (const name of listOrEmpty(runs)) {
+      const path = join(runs, name);
+      // A second of slack: file times can be coarser than the clock.
+      if ((statOrNull(path)?.mtimeMs ?? 0) < Date.parse(startedAt) - 1000) continue;
+      const record = this.#record(name);
+      if (record?.prepare?.command.includes(plan)) return record.run_id;
+    }
+    return null;
+  }
+
+  facts(runId: string): RunFacts {
+    const record = this.#record(runId);
+    const ended = record?.terminal && !record.terminal.cancelled;
+    const reportable = readOrNull(join(this.#config.qarenHome, 'runs', runId, 'pr.json')) !== null;
+    return {
+      walked: Boolean(ended) && reportable,
+      tested: record?.candidate?.git_sha ?? null,
+      verdict: record?.terminal?.verdict ?? null,
+    };
+  }
+
+  reportUrl(runId: string): string | null {
+    const path = join(this.#config.qarenHome, 'runs', runId, 'publication.json');
+    return parseOrNull<{ commentUrl?: string }>(readOrNull(path))?.commentUrl ?? null;
+  }
+
+  #record(runId: string): RunRecord | null {
+    return parseOrNull<RunRecord>(
+      readOrNull(join(this.#config.qarenHome, 'runs', runId, 'run.json')),
+    );
+  }
+
+  async #long(
+    args: string[],
+    cwd: string,
+    folder: string,
+    verb: 'pr' | 'publish',
+    onSpawn: (child: ChildProcess) => void,
+  ) {
+    return runToFiles(this.#config.qaren, args, {
+      cwd,
+      env: await this.#environment(),
+      stdout: join(folder, `${verb}.json`),
+      stderr: join(folder, `${verb}.log`),
+      limitSeconds: this.#config.lastResortSeconds,
+      graceSeconds: this.#config.stopGraceSeconds,
+      onSpawn,
+    });
+  }
+
+  async #short(args: string[], seconds = 120): Promise<Receipt | null> {
+    const env = await this.#environment();
+    const answer = await run(this.#config.qaren, args, { cwd: this.#config.app, env, seconds });
+    return parseOrNull<Receipt>(answer.stdout);
+  }
+}
+
+// A killed CLI leaves an empty or cut file, which says as much as none.
+function parseOrNull<T>(text: string | null): T | null {
+  if (!text) return null;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    return null;
+  }
+}
+
+function readOrNull(path: string): string | null {
+  try {
+    return readFileSync(path, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+function listOrEmpty(path: string): string[] {
+  try {
+    return readdirSync(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
+function statOrNull(path: string) {
+  return statSync(path, { throwIfNoEntry: false });
+}

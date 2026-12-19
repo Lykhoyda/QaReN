@@ -1,0 +1,70 @@
+import {
+  appendFileSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmdirSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
+
+export interface FakePullRequest {
+  number: number;
+  head: string;
+  open: boolean;
+  label: boolean;
+  events: { id: string; createdAt: string }[];
+  comments: { viewerDidAuthor: boolean; url: string; body: string }[];
+}
+
+// What one `qaren pr` run does. Without any field it passes.
+export interface Behavior {
+  hold?: 'build' | 'walk';
+  refuse?: { code: string; phase: string; detail?: string };
+  cleanupStuck?: boolean;
+  verdict?: 'PASS' | 'FAIL';
+  push?: string;
+  publishRefusal?: { result: 'refused' | 'failed'; code: string };
+}
+
+export interface FakeWorld {
+  repository: string;
+  pullRequests: FakePullRequest[];
+  behaviors: Record<string, Behavior[]>;
+  publishRefusals: NonNullable<Behavior['publishRefusal']>[];
+  uploadMs: number;
+  runs: number;
+}
+
+export const read = (root: string): FakeWorld =>
+  JSON.parse(readFileSync(join(root, 'world.json'), 'utf8'));
+
+export function write(root: string, world: FakeWorld): void {
+  const next = join(root, `world.${process.pid}`);
+  writeFileSync(next, JSON.stringify(world));
+  renameSync(next, join(root, 'world.json'));
+}
+
+// Several processes change the world at once, and some of them are killed: the lock is held only
+// for the few synchronous calls in here.
+export function change(root: string, edit: (world: FakeWorld) => void): void {
+  const lock = join(root, 'world.lock');
+  for (;;) {
+    try {
+      mkdirSync(lock);
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+  }
+  try {
+    const world = read(root);
+    edit(world);
+    write(root, world);
+  } finally {
+    rmdirSync(lock);
+  }
+}
+
+export const note = (root: string, line: string): void =>
+  appendFileSync(join(root, 'events.log'), `${line}\n`);

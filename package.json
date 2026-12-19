@@ -17,6 +17,7 @@
     "test": "yarn workspace qaren-core test",
     "test:coverage": "yarn workspace qaren-core test:coverage",
     "test:integration": "yarn workspace qaren-core test:integration",
+    "test:station": "yarn workspace qaren-station test",
     "test:native:android": "yarn workspace qaren-android-runner test",
     "test:native:ios": "yarn workspace qaren-ios-runner test",
     "gate:qaren-check": "bash scripts/gate-qaren-check.sh",

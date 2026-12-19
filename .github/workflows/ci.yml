@@ -131,6 +131,9 @@ jobs:
       - name: Design package typecheck, render tests, contrast floors and mirror check
         run: corepack yarn workspace @qaren/design test
 
+      - name: Station typecheck and process tests
+        run: corepack yarn test:station
+
       - name: Docs app build
         run: corepack yarn build:docs
 

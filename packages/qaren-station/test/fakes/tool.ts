@@ -1,0 +1,292 @@
+// Stands in for gh, qaren, git and xcrun as separate processes, over one shared folder that plays
+// GitHub, the Mac and its simulator. Each behavior copies what the real tool does at the point the
+// station depends on; `world.ts` sets it up and reads it back.
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { change, note, read, type Behavior, type FakePullRequest } from './world.ts';
+
+const root = process.env.STATION_TEST_WORLD!;
+const [tool, ...args] = process.argv.slice(2) as [string, ...string[]];
+const at = (name: string) => join(root, name);
+const fixture = (name: string) =>
+  JSON.parse(readFileSync(new URL(`../fixtures/${name}`, import.meta.url), 'utf8'));
+const option = (name: string) => args[args.indexOf(name) + 1]!;
+const runs = () => join(process.env.QAREN_HOME!, 'runs');
+// Never answers, and ends with its test: the folder goes when the test does.
+const hold = () =>
+  new Promise<never>(() => setInterval(() => existsSync(root) || process.exit(1), 200));
+
+function receipt(verb: string, runId: string, result: string, failure?: Behavior['refuse']): void {
+  const answer = { ...fixture('receipt.json'), verb, run_id: runId, result };
+  if (failure) answer.failure = { ...answer.failure, ...failure };
+  else delete answer.failure;
+  console.log(JSON.stringify(answer, null, 2));
+}
+
+function pullRequest(number: string | undefined): FakePullRequest {
+  const found = read(root).pullRequests.find((pr) => pr.number === Number(number));
+  if (!found) throw new Error(`no pull request ${number}`);
+  return found;
+}
+
+async function gh(): Promise<number> {
+  if (args[0] === 'auth') return existsSync(at('signed-out')) ? 1 : 0;
+  if (args[0] === 'api') {
+    if (existsSync(at('github-down'))) {
+      console.error('error connecting to api.github.com');
+      return 1;
+    }
+    const fields = new Map(
+      args.flatMap((arg) => (/^\w+=/.test(arg) ? [arg.split(/=(.*)/s).slice(0, 2)] : [])) as [
+        string,
+        string,
+      ][],
+    );
+    const labelled = (pr: FakePullRequest) => ({
+      labels: { nodes: pr.label ? [{ name: 'needs-qa' }] : [] },
+      timelineItems: {
+        nodes: [
+          { id: 'LE_other', createdAt: '2026-12-01T00:00:00Z', label: { name: 'bug' } },
+          ...pr.events.map((e) => ({ ...e, label: { name: 'needs-qa' } })),
+        ],
+      },
+    });
+    if (!fields.has('pr')) {
+      const open = read(root).pullRequests.filter((pr) => pr.open && pr.label);
+      const nodes = open.map((pr) => ({
+        number: pr.number,
+        headRefOid: pr.head,
+        author: { login: 'colleague' },
+        ...labelled(pr),
+      }));
+      const pullRequests = { pageInfo: { hasNextPage: false, endCursor: null }, nodes };
+      console.log(JSON.stringify({ data: { repository: { pullRequests } } }));
+      return 0;
+    }
+    const pr = pullRequest(fields.get('pr'));
+    const end = Number(fields.get('before') ?? pr.comments.length);
+    const start = Math.max(0, end - 100);
+    const answer = {
+      state: pr.open ? 'OPEN' : 'CLOSED',
+      headRefOid: pr.head,
+      ...labelled(pr),
+      comments: {
+        pageInfo: { hasPreviousPage: start > 0, startCursor: String(start) },
+        nodes: pr.comments.slice(start, end),
+      },
+    };
+    console.log(JSON.stringify({ data: { repository: { pullRequest: answer } } }));
+    return 0;
+  }
+  if (args[1] === 'comment') {
+    const body = readFileSync(option('--body-file'), 'utf8');
+    if (existsSync(at('comments-refused'))) {
+      console.error('GraphQL: Unable to create comment because issue is locked');
+      return 1;
+    }
+    note(root, `gh comment ${args[2]} sending`);
+    // An upload that is still on its way when its station dies.
+    for (const until = Date.now() + read(root).uploadMs; Date.now() < until; ) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    const url = `https://github.com/owner/app/pull/${args[2]}#issuecomment-${process.pid}`;
+    change(root, (world) => {
+      const pr = world.pullRequests.find((p) => p.number === Number(args[2]))!;
+      pr.comments.push({ viewerDidAuthor: true, url, body });
+    });
+    if (existsSync(at(`hold-after-comment-${args[2]}`))) {
+      note(root, `gh comment ${args[2]} posted`);
+      await hold();
+    }
+    console.log(url);
+    return 0;
+  }
+  if (args[1] === 'edit') {
+    change(root, (world) => {
+      world.pullRequests.find((p) => p.number === Number(args[2]))!.label = false;
+    });
+    return 0;
+  }
+  throw new Error(`gh ${args.join(' ')}`);
+}
+
+async function git(): Promise<number> {
+  const pull = args.find((arg) => arg.startsWith('refs/pull/'));
+  if (pull) {
+    const number = pull.split('/')[2];
+    if (existsSync(at('hold-planning'))) {
+      note(root, `planning ${number}`);
+      await hold();
+    }
+  }
+  if (args.includes('cat-file')) return existsSync(at('no-sign-in-block')) ? 1 : 0;
+  return 0;
+}
+
+function xcrun(): number {
+  note(root, `xcrun ${args.join(' ')}`);
+  // Its processes die with the simulator, the driver a killed walk left behind included.
+  rmSync(at('driver'), { force: true });
+  return 0;
+}
+
+const saveRun = (runId: string, record: unknown) =>
+  writeFileSync(join(runs(), runId, 'run.json'), JSON.stringify(record));
+
+async function pr(): Promise<number> {
+  const number = args[1]!;
+  const commandLine = ['qaren', ...args].join(' ');
+  if (existsSync(at('driver')) || existsSync(at('device-held'))) {
+    note(root, `busy ${number}`);
+    receipt('pr', 'none', 'refused', { code: 'DEVICE_BUSY', phase: 'lease' });
+    return 4;
+  }
+  let behavior: Behavior = {};
+  let count = 0;
+  change(root, (world) => {
+    behavior = world.behaviors[number]?.shift() ?? {};
+    count = world.runs += 1;
+  });
+  const runId = `check-20261219T0000${String(count).padStart(2, '0')}Z`;
+  const tested = pullRequest(number).head;
+  note(root, `start ${number} ${tested}`);
+  mkdirSync(join(runs(), runId), { recursive: true });
+  const record = { ...fixture('run.json'), run_id: runId, phase: 'building', terminal: undefined };
+  record.candidate.git_sha = tested;
+  record.prepare = { ...record.prepare, pid: process.pid, command: commandLine };
+  saveRun(runId, record);
+
+  let cancelling = false;
+  const cancelled = async () => {
+    if (cancelling) return;
+    cancelling = true;
+    // Teardown takes the real CLI seconds, and the run owns its simulator until it is over.
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    rmSync(at('driver'), { force: true });
+    saveRun(runId, { ...record, phase: 'cleaned' });
+    note(root, `end ${number}`);
+    receipt('pr', runId, 'failed', { code: 'RUN_CANCELLED', phase: 'build' });
+    process.exit(1);
+  };
+  process.once('SIGTERM', cancelled);
+  // The real CLI cancels its own run when its caller is gone.
+  const parent = process.ppid;
+  setInterval(() => process.ppid !== parent && cancelled(), 50).unref();
+
+  if (behavior.hold) {
+    if (behavior.hold === 'walk') writeFileSync(at('driver'), runId);
+    note(root, `${behavior.hold} ${number}`);
+    await hold();
+  }
+  if (behavior.refuse) {
+    saveRun(runId, { ...record, phase: behavior.cleanupStuck ? 'failed' : 'cleaned' });
+    if (behavior.cleanupStuck) writeFileSync(at(`stuck-${runId}`), '');
+    note(root, `end ${number}`);
+    receipt('pr', runId, 'failed', behavior.refuse);
+    return 1;
+  }
+  if (behavior.push) {
+    change(root, (world) => {
+      world.pullRequests.find((p) => p.number === Number(number))!.head = behavior.push!;
+    });
+  }
+  const verdict = behavior.verdict ?? 'PASS';
+  const terminal = { ...fixture('run.json').terminal, verdict };
+  saveRun(runId, { ...record, phase: 'cleaned', terminal });
+  writeFileSync(join(runs(), runId, 'pr.json'), JSON.stringify({ number: Number(number) }));
+  note(root, `end ${number}`);
+  receipt('pr', runId, verdict === 'PASS' ? 'pass' : 'fail');
+  return verdict === 'PASS' ? 0 : 1;
+}
+
+async function publish(): Promise<number> {
+  const runId = args[1]!;
+  const folder = join(runs(), runId);
+  const { number } = JSON.parse(readFileSync(join(folder, 'pr.json'), 'utf8'));
+  const tested = JSON.parse(readFileSync(join(folder, 'run.json'), 'utf8')).candidate.git_sha;
+  note(root, `publish ${number}`);
+  let refusal: Behavior['publishRefusal'];
+  change(root, (world) => (refusal = world.publishRefusals.shift()));
+  if (refusal) {
+    const { result, code } = refusal;
+    receipt('publish', runId, result, { code, phase: 'publish' });
+    return result === 'refused' ? 4 : 1;
+  }
+  const mark = `<!-- qaren-run: ${runId} report=0 -->`;
+  const own = () => pullRequest(String(number)).comments.find((c) => c.body.startsWith(mark));
+  if (!own()) {
+    if (existsSync(at('hold-before-comment'))) {
+      note(root, `publishing ${number}`);
+      await hold();
+    }
+    writeFileSync(join(folder, 'comment.md'), `${mark}\n## PASS`);
+    // Like the CLI, the upload runs in its own process group and outlives a killed publisher.
+    const upload = spawn(
+      'gh',
+      [
+        'pr',
+        'comment',
+        String(number),
+        '-R',
+        `github.com/${read(root).repository}`,
+        '--body-file',
+        'comment.md',
+      ],
+      { cwd: folder, detached: true, stdio: 'ignore' },
+    );
+    await new Promise((resolve) => upload.on('exit', resolve));
+  }
+  change(root, (world) => {
+    const found = world.pullRequests.find((p) => p.number === number)!;
+    if (found.head === tested) found.label = false;
+  });
+  writeFileSync(join(folder, 'publication.json'), JSON.stringify({ commentUrl: own()!.url }));
+  receipt('publish', runId, 'published');
+  return 0;
+}
+
+async function qaren(): Promise<number> {
+  const runId = args[1]!;
+  switch (args[0]) {
+    case 'doctor': {
+      const status = existsSync(at('doctor-fails')) ? 'fail' : 'pass';
+      const checks = [
+        { id: 'xcode', status },
+        { id: 'ios-lane', status: 'fail' },
+      ];
+      console.log(JSON.stringify({ checks }));
+      return 1;
+    }
+    case 'pr':
+      note(root, `environment ${Object.keys(process.env).sort().join(',')}`);
+      note(root, `qaren ${args.join(' ')}`);
+      return pr();
+    case 'publish':
+      return publish();
+    case 'status':
+    case 'cleanup': {
+      const path = join(runs(), runId, 'run.json');
+      const record = JSON.parse(readFileSync(path, 'utf8'));
+      if (args[0] === 'cleanup') {
+        note(root, `cleanup ${runId}`);
+        const held = existsSync(at(`stuck-${runId}`)) || existsSync(at('driver'));
+        if (!held) {
+          record.phase = 'cleaned';
+          saveRun(runId, record);
+        }
+      }
+      const cleaned = record.phase === 'cleaned';
+      receipt(args[0], runId, cleaned ? 'cleaned' : 'failed', {
+        code: cleaned ? 'NONE' : 'CLEANUP_INCOMPLETE',
+        phase: 'cleanup',
+      });
+      return cleaned ? 0 : 1;
+    }
+    default:
+      throw new Error(`qaren ${args.join(' ')}`);
+  }
+}
+
+const tools: Record<string, () => number | Promise<number>> = { gh, git, xcrun, qaren };
+process.exit(await tools[tool]!());

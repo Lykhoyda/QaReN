@@ -20,6 +20,7 @@ The package cut, literal `qaren check`, Jev seam, Phase 4 blocks, and PR run/pub
   with `cargo` directly.
 - `packages/qaren-cli/`: Rust CLI, library and binary `qaren`, `publish = false`. `src/run.rs` orchestrates `check`; the prototype debug verbs remain. Device lease root selection follows the [lock-root contract](packages/qaren-cli/README.md#ios-admission-and-cleanup). Run evidence follows the [run storage contract](packages/qaren-cli/README.md#ios-admission-and-cleanup). `check` reclaims a lease whose holder is proven dead by running that run's own cleanup (`commands/cleanup.rs`), except where the [iOS cleanup contract](packages/qaren-cli/README.md#ios-admission-and-cleanup) says otherwise; a live or unprovable holder still refuses `DEVICE_BUSY`. For runner-host ownership and lease retention, follow the [iOS cleanup contract](packages/qaren-cli/README.md#ios-admission-and-cleanup). An external `qaren cleanup` refuses run-owned cleanup without signaling its processes or saving its records while the run's core is recorded and its recorded qaren owner is proven alive. A signal or a vanished caller ends the run as `RUN_CANCELLED` after normal teardown (`src/cancel.rs`). `src/exec/log.rs` owns redaction before durable subprocess logging, including detached debug runs. `observe/` is the Observe SPA (Vite); `target/` and `observe/dist/` are ignored.
 - `packages/qaren-core/`: TypeScript screen child, entered through `src/qa/walk.ts`. The `qa/` module owns parsing, judgments, screen projections, walking and the ledger, using the kept handlers, CDP helpers, native runners and learned-action domain. `corepack yarn build:core` generates uncommitted `dist/`; entries run as `node packages/qaren-core/dist/<entry>.js`. The package is private; `scripts/build-qaren-tarball.ts` bundles its spawned entries into the CLI tarball.
+- `packages/qaren-station/`: private TypeScript service, run by Node without a build, that turns the `needs-qa` label into `qaren pr` and `qaren publish` on an unattended Mac. It is a client of the CLI and owns only requests, jobs, attempts and order; see its [README](packages/qaren-station/README.md). Not part of the released package.
 - `packages/qaren-plugin/`: the multi-host plugin package. Claude, Cursor and Codex
   manifests (`.claude-plugin/`, `.cursor-plugin/`, `.codex-plugin/`), a
   SessionStart-only `hooks/hooks.json`, and `skills/`. `setup` (`/qaren:setup`),
@@ -157,6 +158,7 @@ bash scripts/sync-versions.sh
 corepack yarn build && corepack yarn test
 corepack yarn test:integration
 corepack yarn workspace qaren-core test:contract
+corepack yarn test:station
 node scripts/test-tmp-guard.mts -- cargo test --manifest-path packages/qaren-cli/Cargo.toml --locked
 bash scripts/check-public-runner-assets.sh
 for t in scripts/test/*.test.sh; do bash "$t"; done
@@ -195,7 +197,7 @@ Suite records and redacted logs live in `native-suites/<run-id>` under the [QaRe
   (`scripts/require-changeset.sh` watches `packages/qaren-core/src`,
   `packages/qaren-cli/src`, `packages/qaren-plugin/{commands,skills,hooks,scripts}`
   and `plugins/qaren-directory/skills`).
-  The frontmatter key is `qaren`; `qaren-core` and both runners
+  The frontmatter key is `qaren`; `qaren-core`, `qaren-station` and both runners
   are ignored in `.changeset/config.json`.
 - `packages/qaren-plugin/package.json` is the version source.
   `corepack yarn version-packages` runs `changeset version`,
