@@ -135,6 +135,11 @@ pub const DOUBLE_TAP_APP_ALERT_REFUSAL: &str =
 pub const DOUBLE_TAP_APP_ALERT_NEXT: &str =
     "Nothing was tapped. An app alert's button can close the alert on the first tap, so a second tap would land on whatever it uncovers. Write Tap with the button's label instead, then re-run.";
 
+// A core refusal about the step's target on screen: the app showed something other than the plan expects.
+pub fn target_class_refusal(core_code: &str) -> bool {
+    core_code.starts_with("TARGET_") || core_code == "PRESS_NOT_REGISTERED"
+}
+
 impl FailureCode {
     // Refusals exit 4 rather than claiming an app failure.
     pub fn is_refusal(&self) -> bool {

@@ -565,7 +565,7 @@ fn a_failed_walk_on_a_supplied_apk_names_the_apk_as_a_possible_cause() {
     assert_eq!(mock.remaining(), 0);
 }
 
-// Review finding older-apk-scope: the older-APK sentence names the APK only where the app's own code can
+// The older-APK sentence names the APK only where the app's own code can
 // end the run; a Jev outage or a cancellation is not the app's doing.
 #[test]
 fn only_an_app_side_walk_refusal_names_the_supplied_apk() {
@@ -575,6 +575,11 @@ fn only_an_app_side_walk_refusal_names_the_supplied_apk() {
         (
             "PRESS_NOT_REGISTERED",
             FailureCode::PressNotRegistered,
+            true,
+        ),
+        (
+            "TARGET_NOT_FOUND_AFTER_LAUNCH",
+            FailureCode::CoreRefused,
             true,
         ),
         ("JEV_UNREACHABLE", FailureCode::JevUnreachable, false),
@@ -615,7 +620,7 @@ fn only_an_app_side_walk_refusal_names_the_supplied_apk() {
     }
 }
 
-// Review finding app-file-symlink: a link to a real APK is read through, and the run installs a copy of its target.
+// A link to a real APK is read through, and the run installs a copy of its target.
 #[cfg(unix)]
 #[test]
 fn a_symlinked_apk_path_is_read_through_the_link() {

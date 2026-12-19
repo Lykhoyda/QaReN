@@ -366,10 +366,19 @@ fn app_can_cause(result: ReceiptResult, failure: Option<&Failure>) -> bool {
                     | FailureCode::PlanStepFailed
                     | FailureCode::WalkDeadlineExceeded
                     | FailureCode::PressNotRegistered
-            )
+            ) || (f.code == FailureCode::CoreRefused && core_target_refusal(f))
         }),
         _ => false,
     }
+}
+
+// A core refusal keeps the core's own code at the front of its detail, "CODE: message".
+fn core_target_refusal(failure: &Failure) -> bool {
+    failure
+        .detail
+        .as_str()
+        .split_once(':')
+        .is_some_and(|(code, _)| crate::failure::target_class_refusal(code))
 }
 
 // Added to the next step of a run that installed a supplied APK and ended in a way the app can cause.

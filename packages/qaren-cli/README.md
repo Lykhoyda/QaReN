@@ -1364,7 +1364,8 @@ to match this checkout`. The stage event and the report say `supplied`, and the
 report's Supplied APK section names the file and its hash. A run that installed
 the file and then fails, or refuses for a cause the app's own code can raise
 (the app exits at launch or never gets ready, its bundle does not load, a dev
-error overlay, a missing dev target, a press the app does not register, a failed
+error overlay, a missing dev target, a step target the app does not show or a
+press it does not register (the `TARGET_*` and `PRESS_NOT_REGISTERED` refusals), a failed
 step or walk deadline), adds to its next action and report that an APK built
 from older or other native code than this JavaScript can cause the failure. A
 cancellation, a lost or busy device and a Jev outage do not name the APK. When
