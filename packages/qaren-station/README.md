@@ -201,7 +201,7 @@ It pauses, and takes no new job, when the Mac is not safe to use:
 | Cause in `status` | What lifts it |
 |---|---|
 | `preflight` | Fix what the detail names, such as a lost GitHub sign-in: checked again at every poll. `gh auth status` must pass for every account of this user. |
-| `cleanup-unproven` | `qaren cleanup <run-id>` says `cleaned`. The station tries it at every poll; what keeps it from finishing is in `qaren status <run-id>`, with the station's `QAREN_HOME`. |
+| `cleanup-unproven` | `qaren cleanup <run-id>` says `cleaned`. The station tries it at every poll; to see what is left, run `qaren cleanup <run-id> --json` with the station's `QAREN_HOME`. |
 | `device-busy` | Nothing to do here: the waiting job is tried at every poll and runs once the simulator is free. Reached after ten polls. |
 | `process-still-running` | Nothing to do: lifts when the earlier process ends. |
 
