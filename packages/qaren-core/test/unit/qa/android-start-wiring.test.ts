@@ -11,6 +11,7 @@ import { test, type TestContext } from 'node:test';
 import { WebSocketServer } from 'ws';
 import { parsePlan, preparePlan } from '../../../dist/qa/plan.js';
 import type { WireRequest } from '../../../dist/qa/wire.js';
+import { nodeStandIn } from '../../helpers/node-stand-in.ts';
 
 const root = fileURLToPath(new URL('../../../../../', import.meta.url));
 type Kind = 'W2' | 'W1a' | 'W1b' | 'W1c' | 'W1d' | 'W1e' | 'W3' | 'W4' | 'T2' | 'W5' | 'T3';
@@ -146,7 +147,7 @@ async function run(t: TestContext, kind: Kind) {
     const shim = join(fixtureBin, 'adb');
     await writeFile(
       shim,
-      `#!${process.execPath}\nconst fs = require('node:fs');\nconst args = process.argv.slice(2);\n${body}`,
+      nodeStandIn(`const fs = require('node:fs');\nconst args = process.argv.slice(2);\n${body}`),
     );
     await chmod(shim, 0o700);
   };
