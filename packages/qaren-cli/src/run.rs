@@ -208,6 +208,21 @@ fn platform_str(platform: Platform) -> &'static str {
     }
 }
 
+/// iOS checks drive Xcode's simulator and device tools, which exist only on macOS. A check on any
+/// other host is refused before it reads the config or borrows a device; `--dry-run` reads no
+/// device and still checks the plan.
+pub fn refuse_ios_off_macos(host_os: &str, platform: Platform) -> Result<(), Failure> {
+    if platform != Platform::Ios || host_os == "macos" {
+        return Ok(());
+    }
+    Err(Failure::new(
+        "preflight",
+        FailureCode::PlatformUnsupported,
+        format!("iOS checks need Xcode on a Mac; this host runs {host_os}"),
+        "run iOS checks on a Mac, or pass --platform android",
+    ))
+}
+
 pub fn validate_boot_device(
     platform: Platform,
     device: Option<&str>,

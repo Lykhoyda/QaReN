@@ -66,14 +66,43 @@ if [ "${QAREN_TEST_MODE:-}" = 1 ] && [ -n "${QAREN_MAX_UNPACKED_BYTES:-}" ]; the
   MAX_UNPACKED_BYTES="$QAREN_MAX_UNPACKED_BYTES"
 fi
 
-# Prints the expected asset as four lines: version, name, sha256, bytes.
+SOURCE_INSTALL="git clone https://github.com/Lykhoyda/QaReN.git && bash QaReN/scripts/install-qaren-from-source.sh --link"
+
+# Prints the qaren platform this host runs, or a reason on stderr: 1 for a system with no build,
+# 3 for supported systems on unsupported hardware or C library.
+host_platform() {
+  local glibc=""
+  case "$(uname -s)" in
+    Darwin)
+      [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null || true)" = 1 ] || { echo "qaren 2.0 supports Apple silicon Macs only" >&2; return 3; }
+      echo darwin-arm64
+      ;;
+    Linux)
+      case "$(uname -m)" in
+        x86_64) ;;
+        aarch64 | arm64) echo "qaren supports x86_64 Linux only; arm64 Linux has no build" >&2; return 3 ;;
+        *) echo "qaren supports x86_64 Linux only; this host is $(uname -m)" >&2; return 3 ;;
+      esac
+      # musl and other C libraries answer nothing here.
+      command -v getconf >/dev/null 2>&1 && glibc=$(getconf GNU_LIBC_VERSION 2>/dev/null || true)
+      [[ "$glibc" =~ ^glibc\ ([0-9]+)\.([0-9]+) ]] \
+        || { echo "qaren on Linux needs glibc 2.35 or newer; this host has no glibc (musl is not supported)" >&2; return 3; }
+      [ "${BASH_REMATCH[1]}" -gt 2 ] || { [ "${BASH_REMATCH[1]}" = 2 ] && [ "${BASH_REMATCH[2]}" -ge 35 ]; } \
+        || { echo "qaren on Linux needs glibc 2.35 or newer; this host has glibc ${BASH_REMATCH[1]}.${BASH_REMATCH[2]}" >&2; return 3; }
+      echo linux-x64-gnu
+      ;;
+    *) echo "qaren runs on Apple silicon Macs and x86_64 Linux; this host is $(uname -s)" >&2; return 1 ;;
+  esac
+}
+
+# Prints the platform, then the expected asset as four lines: version, name, sha256, bytes.
 # Fails (with a reason on stderr) when this plugin carries no tarball for the host.
 read_asset() {
-  local platform=darwin-arm64
-  [ "$(uname -s)" = Darwin ] || { echo "qaren ships a macOS runtime only; this host is $(uname -s)" >&2; return 1; }
-  [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null || true)" = 1 ] || { echo "qaren 2.0 supports Apple silicon Macs only" >&2; return 3; }
+  local platform
+  platform=$(host_platform) || return $?
   [ -f "$MANIFEST" ] || { echo "this plugin carries no runner-manifest.json" >&2; return 1; }
   command -v node >/dev/null 2>&1 || { echo "qaren needs Node 24 or newer on PATH" >&2; return 1; }
+  echo "$platform"
   exec node -e '
     const major = Number(process.versions.node.split(".")[0]);
     if (major < 24) {
@@ -86,16 +115,20 @@ read_asset() {
   ' "$MANIFEST" "$platform"
 }
 
+# Prints the version, name, sha256, bytes and platform lines of a checked asset.
 validate_asset() {
   local out="$1" version name sha bytes platform
-  platform=darwin-arm64
-  { read -r version; read -r name; read -r sha; read -r bytes; } <<< "$out"
+  { read -r platform; read -r version; read -r name; read -r sha; read -r bytes; } <<< "$out"
   [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "runner-manifest.json has no release version" >&2; return 1; }
+  if [ -z "$name" ] && [ "$platform" = linux-x64-gnu ]; then
+    echo "qaren v$version has no Linux build in this release; install from source: $SOURCE_INSTALL" >&2
+    return 1
+  fi
   [ -n "$name" ] || { echo "qaren v$version has no $platform tarball in runner-manifest.json" >&2; return 1; }
   [ "$name" = "qaren-$version-$platform.tar.gz" ] || { echo "unexpected qaren asset name: $name" >&2; return 1; }
   [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || { echo "qaren asset $name has no sha256" >&2; return 1; }
   [[ "$bytes" =~ ^[1-9][0-9]*$ ]] || { echo "qaren asset $name has no byte length" >&2; return 1; }
-  printf '%s\n%s\n%s\n%s\n' "$version" "$name" "$sha" "$bytes"
+  printf '%s\n%s\n%s\n%s\n%s\n' "$version" "$name" "$sha" "$bytes" "$platform"
 }
 
 expected_asset() {
@@ -300,9 +333,9 @@ heal() {
 }
 
 install() {
-  local asset version name sha bytes dest
+  local asset version name sha bytes platform dest
   asset=$(expected_asset) || exit 1
-  { read -r version; read -r name; read -r sha; read -r bytes; } <<< "$asset"
+  { read -r version; read -r name; read -r sha; read -r bytes; read -r platform; } <<< "$asset"
   [[ "${HOME:-}" == /?* ]] || refuse "HOME is not an absolute path"
   [ -z "$ROOT_ERROR" ] || refuse "$ROOT_ERROR"
   local root_rc=0
@@ -333,7 +366,7 @@ install() {
     say "v$version is already installed and verified at $dest"
     return 0
   fi
-  say "installing v$version (darwin-arm64) into $dest"
+  say "installing v$version ($platform) into $dest"
 
   STAGING=""
   DEST="$dest"

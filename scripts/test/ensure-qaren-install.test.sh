@@ -47,13 +47,15 @@ if [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then
 fi
 # Substitute only the hardware adapter in the test copy for Intel/Rosetta cases.
 TEST_SYSCTL="$tmp/stubs/sysctl" perl -pi -e 's{/usr/sbin/sysctl}{$ENV{TEST_SYSCTL}}g' "$tmp/plugin/scripts/ensure-qaren.sh"
-printf '#!/bin/sh\ncase "$1" in -s) echo Darwin ;; -m) echo "${FAKE_ARCH:-arm64}" ;; *) echo Darwin ;; esac\n' > "$tmp/stubs/uname"
+printf '#!/bin/sh\ncase "$1" in -s) echo "${FAKE_OS:-Darwin}" ;; -m) echo "${FAKE_ARCH:-arm64}" ;; *) echo "${FAKE_OS:-Darwin}" ;; esac\n' > "$tmp/stubs/uname"
+# getconf answers as glibc FAKE_GLIBC; none answers nothing, as on musl.
+printf '#!/bin/sh\n[ "$1" = GNU_LIBC_VERSION ] || exit 1\n[ "${FAKE_GLIBC:-2.39}" = none ] && exit 1\necho "glibc ${FAKE_GLIBC:-2.39}"\n' > "$tmp/stubs/getconf"
 printf '#!/bin/sh\n[ "${FAKE_ARM64:-1}" = absent ] && exit 1\necho "${FAKE_ARM64:-1}"\n' > "$tmp/stubs/sysctl"
 printf '#!/bin/sh\necho touched >> "%s/network"\nexit 7\n' "$tmp" > "$tmp/stubs/curl"
 chmod +x "$tmp/stubs/sysctl" "$tmp/stubs/curl"
 # sleep records its pid so the parked children of killed installers can be cleaned up.
 printf '#!/bin/sh\necho $$ >> "%s/sleep-pids"\nexec "%s" "$@"\n' "$tmp" "$(command -v sleep)" > "$tmp/stubs/sleep"
-chmod +x "$tmp/stubs/uname" "$tmp/stubs/sleep"
+chmod +x "$tmp/stubs/uname" "$tmp/stubs/sleep" "$tmp/stubs/getconf"
 # All PATH entries belong to the fixture; no install can reach a real qaren link.
 export PATH="$tmp/stubs:$tmp/home/bin:$tmp/tools"
 mkdir -p "$tmp/home/bin"
@@ -80,7 +82,8 @@ with tarfile.open(out, "w:gz", format=tarfile.USTAR_FORMAT, compresslevel=1) as 
     add(tar, f"{top}/runtime/qa/walk.js", b"// walk\n" * 4096)
     # A qaren build names its version in VERSION, as scripts/build-qaren-tarball.ts writes it.
     if kind != "noversion":
-        add(tar, f"{top}/VERSION", (top[len("qaren-"):-len("-darwin-arm64")] + "\n").encode())
+        platform = "-linux-x64-gnu" if top.endswith("-linux-x64-gnu") else "-darwin-arm64"
+        add(tar, f"{top}/VERSION", (top[len("qaren-"):-len(platform)] + "\n").encode())
     if kind == "dotdot":
         add(tar, f"{top}/../escaped", b"x")
     elif kind == "absolute":
@@ -983,6 +986,64 @@ check "source help: exits before building or installing" 0 "$rc"
 check "source help: describes HOME-only linking" yes "$(grep -Fq '$HOME/.local/bin/qaren' <<< "$out" && echo yes || echo no)"
 
 rm -f "$tmp/app-bin/qaren"
+
+# Ask: run QaReN on hosted x86_64 Linux CI. A Linux host installs its own row and names what it cannot run.
+LINUX_NAME="qaren-$RELEASE-linux-x64-gnu.tar.gz"
+NAME="$LINUX_NAME" TOP="qaren-$RELEASE-linux-x64-gnu" make_tarball "$tmp/linux.tgz" good
+LINUX_SHA=$(shasum -a 256 "$tmp/linux.tgz" | cut -d' ' -f1)
+LINUX_BYTES=$(wc -c < "$tmp/linux.tgz" | tr -d ' ')
+DARWIN_ROW=$(printf '"darwin-arm64":{"name":"%s","sha256":"%s","bytes":%s}' "qaren-$RELEASE-darwin-arm64.tar.gz" "$GOOD_SHA" "$(wc -c < "$tmp/good.tgz" | tr -d ' ')")
+LINUX_ROW=$(printf '"linux-x64-gnu":{"name":"%s","sha256":"%s","bytes":%s}' "$LINUX_NAME" "$LINUX_SHA" "$LINUX_BYTES")
+linux_manifest() { printf '{"version":"%s","assets":{"ios":[],"android":[],"qaren":{%s}}}\n' "$RELEASE" "$1" > "$tmp/plugin/runner-manifest.json"; }
+linux() { FAKE_OS=Linux FAKE_ARCH="${ARCH:-x86_64}" FAKE_GLIBC="${GLIBC:-2.35}" HOME="$tmp/home" PATH="$tmp/stubs:$tmp/tools" bash "$tmp/plugin/scripts/ensure-qaren.sh" "$@" 2>"$tmp/stderr"; }
+reset_home
+linux_manifest "$DARWIN_ROW,$LINUX_ROW"
+out=$(linux --install --from-file "$tmp/linux.tgz"); rc=$?
+check "linux: glibc 2.35 x86_64 installs its own row" "0 $REAL_DEST/bin/qaren" "$rc $out"
+check "linux: names the Linux build" yes "$(grep -Fq "qaren: installing v$RELEASE (linux-x64-gnu)" "$tmp/stderr" && echo yes || echo "no: $(cat "$tmp/stderr")")"
+check "linux: the Linux digest is recorded" "$LINUX_SHA" "$(cat "$DEST/.tarball-sha256")"
+check "linux: the hook finds the installed runtime" "$REAL_DEST/bin/qaren" "$(linux --print-bin)"
+out=$(linux --install --from-file "$tmp/good.tgz"); rc=$?
+check "linux: an installed Linux runtime is not replaced by the Apple silicon file" "0 $LINUX_SHA" "$rc $(cat "$DEST/.tarball-sha256")"
+reset_home
+out=$(linux --install --from-file "$tmp/good.tgz"); rc=$?
+check "linux: the Apple silicon file is refused against the Linux row" "1 no" "$rc $([ -e "$DEST" ] && echo yes || echo no)"
+check "linux: the refusal names the digest" yes "$(grep -q 'nothing installed' "$tmp/stderr" && echo yes || echo "no: $(cat "$tmp/stderr")")"
+SOURCE_HINT="install from source: git clone https://github.com/Lykhoyda/QaReN.git && bash QaReN/scripts/install-qaren-from-source.sh --link"
+linux_manifest "$DARWIN_ROW"
+out=$(linux --install --from-file "$tmp/linux.tgz"); rc=$?
+check "linux: a release without a Linux row is refused" "1 no" "$rc $([ -e "$DEST" ] && echo yes || echo no)"
+check "linux: names the source install" "qaren v$RELEASE has no Linux build in this release; $SOURCE_HINT" "$(cat "$tmp/stderr")"
+out=$(linux --print-bin); rc=$?
+check "linux: the hook names the source install without failing" "0  qaren: qaren v$RELEASE has no Linux build in this release; $SOURCE_HINT" "$rc $out $(cat "$tmp/stderr")"
+linux_manifest "$DARWIN_ROW,$LINUX_ROW"
+for refusal in "aarch64|2.39|qaren supports x86_64 Linux only; arm64 Linux has no build" \
+  "x86_64|none|qaren on Linux needs glibc 2.35 or newer; this host has no glibc (musl is not supported)" \
+  "x86_64|2.34|qaren on Linux needs glibc 2.35 or newer; this host has glibc 2.34"; do
+  IFS='|' read -r arch glibc message <<< "$refusal"
+  out=$(ARCH="$arch" GLIBC="$glibc" linux --install --from-file "$tmp/linux.tgz"); rc=$?
+  check "linux $arch glibc $glibc: install refuses by name" "1 $message no" "$rc $(cat "$tmp/stderr") $([ -e "$DEST" ] && echo yes || echo no)"
+  out=$(ARCH="$arch" GLIBC="$glibc" linux --print-bin); rc=$?
+  check "linux $arch glibc $glibc: hook names it and exits 0" "0  qaren: $message" "$rc $out $(cat "$tmp/stderr")"
+done
+out=$(GLIBC=3.0 linux --install --from-file "$tmp/linux.tgz"); rc=$?
+check "linux: a newer glibc major installs" "0 $REAL_DEST/bin/qaren" "$rc $out"
+# A refused Linux file leaves a working link on another build exactly where it was.
+reset_home
+OTHER="$tmp/home/.qaren/runtime/$RELEASE-dev.aaaaaaaaaaaa/bin/qaren"
+mkdir -p "$(dirname "$OTHER")" "$(dirname "$LINK")"
+printf '#!/bin/sh\necho dev\n' > "$OTHER"; chmod 755 "$OTHER"
+ln -s "$OTHER" "$LINK"
+NAME="$LINUX_NAME" TOP="qaren-$RELEASE-linux-x64-gnu" make_tarball "$tmp/linux-other.tgz" manyfiles
+for wrong in "$tmp/linux-other.tgz" "$tmp/good.tgz"; do
+  out=$(linux --install --from-file "$wrong" --link); rc=$?
+  check "linux: a wrong file ($(basename "$wrong")) is refused" "1 no" "$rc $([ -e "$DEST" ] && echo yes || echo no)"
+  check "linux: a wrong file ($(basename "$wrong")) keeps the link" "$OTHER" "$(readlink "$LINK")"
+done
+out=$(linux --install --from-file "$tmp/linux.tgz" --link); rc=$?
+check "linux: the right file moves the link" "0 $REAL_DEST/bin/qaren" "$rc $(readlink "$LINK")"
+rm -f "$tmp/linux-other.tgz"
+check "linux never downloads" no "$([ -e "$tmp/network" ] && echo yes || echo no)"
 
 chmod 755 "$tmp/read-only-tools"
 [ -f "$tmp/sleep-pids" ] && kill $(cat "$tmp/sleep-pids") 2>/dev/null

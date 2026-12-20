@@ -1,0 +1,377 @@
+# Android verdicts on hosted Linux: builds the Linux archive of this exact commit, installs it from
+# a manifest generated here, and checks the Expo compat fixture on a job-owned emulator three ways:
+# a plan that passes, the same plan with one wrong text, and a walk whose emulator is stopped.
+# Not a required check; a manual run can repeat the emulator job up to ten times at one commit.
+name: Linux Android
+
+on:
+  push:
+    branches: [develop]
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - packages/qaren-cli/src/**
+      - packages/qaren-cli/Cargo.*
+      - packages/qaren-cli/tests/fixtures/compat-apps/**
+      - packages/qaren-core/src/**
+      - packages/qaren-core/native/**
+      - packages/qaren-android-runner/**
+      - packages/qaren-plugin/scripts/**
+      - scripts/build-qaren-tarball.ts
+      - scripts/build-linux-qaren-tarball.sh
+      - scripts/build-runner-manifest.mts
+      - scripts/check-linux-qaren-tarball.sh
+      - scripts/linux-android-check.mts
+      - .github/workflows/linux-android.yml
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: Emulator jobs at this commit (1-10)
+        type: number
+        default: 1
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-android-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  QAREN_PROGRESS: plain
+  EMULATOR_SERIAL: emulator-5554
+  # Machine-wide claims under /run/lock, with no per-home fallback.
+  QAREN_MACHINE_LOCKS: '1'
+  SYSTEM_IMAGE: system-images;android-35;google_apis;x86_64
+  # The fixture's React Native 0.85.3 (compileSdk 36, build tools 36.0.0, NDK 27.1.12297006),
+  # Expo's native modules (CMake 3.22.1) and the QaReN Android runner (compileSdk 35).
+  SDK_PACKAGES: >-
+    platform-tools emulator platforms;android-35 platforms;android-36
+    build-tools;34.0.0 build-tools;35.0.0 build-tools;36.0.0
+    ndk;27.1.12297006 cmake;3.22.1
+
+jobs:
+  archive:
+    name: Linux archive of this commit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash --noprofile --norc -euo pipefail {0}
+    outputs:
+      version: ${{ steps.build.outputs.version }}
+      runs: ${{ steps.runs.outputs.list }}
+    steps:
+      - name: Emulator jobs to start
+        id: runs
+        env:
+          ASKED: ${{ inputs.runs || 1 }}
+        run: |
+          [[ "$ASKED" =~ ^([1-9]|10)$ ]] || { echo "::error::runs must be 1 to 10, not $ASKED" >&2; exit 1; }
+          echo "list=$(seq -s, 1 "$ASKED" | sed 's/^/[/; s/$/]/')" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e  # v6.4.0
+        with:
+          node-version: 24
+      - run: corepack enable
+      - name: Build in the pinned ubuntu:22.04 container
+        id: build
+        run: |
+          test "$(id -u)" != 0
+          RELEASE=$(jq -r '.version' packages/qaren-plugin/.claude-plugin/plugin.json)
+          V="$RELEASE-dev.$(git rev-parse --short=12 HEAD)"
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          bash scripts/build-linux-qaren-tarball.sh --version "$V" --out-dir "$RUNNER_TEMP/archive"
+          bash scripts/check-linux-qaren-tarball.sh "$RUNNER_TEMP/archive/qaren-$V-linux-x64-gnu.tar.gz"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: qaren-linux-x64-gnu-${{ github.sha }}
+          path: ${{ runner.temp }}/archive/qaren-${{ steps.build.outputs.version }}-linux-x64-gnu.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  emulator:
+    name: Android check on a job-owned emulator (${{ matrix.run }})
+    needs: archive
+    runs-on: ubuntu-24.04
+    # One work deadline, 46 minutes after the first step, bounds every step before teardown; the
+    # rest covers a cancelled check's own teardown, emulator shutdown and the upload.
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        run: ${{ fromJSON(needs.archive.outputs.runs) }}
+    env:
+      V: ${{ needs.archive.outputs.version }}
+    defaults:
+      run:
+        shell: bash --noprofile --norc -euo pipefail {0}
+    steps:
+      # A cancelled job can leave the emulator, Metro or Gradle running; only a single-use hosted
+      # runner ends them, so the job refuses any other runner before it starts anything.
+      - name: Hosted runner only
+        if: ${{ runner.environment != 'github-hosted' }}
+        run: |
+          echo "::error::this job starts an emulator and needs a disposable GitHub-hosted runner" >&2
+          exit 1
+
+      - name: Set the work deadline
+        run: |
+          echo "WORK_DEADLINE=$(( $(date +%s) + 46 * 60 ))" >> "$GITHUB_ENV"
+          # left: seconds before the work deadline; a step with under a minute left stops at once.
+          cat > "$RUNNER_TEMP/left.sh" <<'SH'
+          left() { local n=$(( WORK_DEADLINE - $(date +%s) )); [ "$n" -ge 60 ] || { echo "work deadline reached" >&2; return 1; }; echo "$n"; }
+          SH
+
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        timeout-minutes: 3
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e  # v6.4.0
+        timeout-minutes: 3
+        with:
+          node-version: 24
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880  # v6.3.0
+        timeout-minutes: 3
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        timeout-minutes: 3
+        with:
+          name: qaren-linux-x64-gnu-${{ github.sha }}
+          path: ${{ runner.temp }}/archive
+
+      - name: Work disk, pnpm through Corepack, KVM and lsof
+        timeout-minutes: 5
+        run: |
+          test "$(id -u)" != 0
+          # The runner's second disk holds the SDK, Gradle home and emulator.
+          sudo mkdir -p /mnt/qaren
+          sudo chown "$(id -u):$(id -g)" /mnt/qaren
+          echo "WORK=/mnt/qaren" >> "$GITHUB_ENV"
+          corepack enable
+          echo COREPACK_ENABLE_DOWNLOAD_PROMPT=0 >> "$GITHUB_ENV"
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -r /dev/kvm && test -w /dev/kvm
+          test -w /run/lock
+          command -v lsof || sudo apt-get install -y lsof
+          mkdir -p "$RUNNER_TEMP/evidence" "$RUNNER_TEMP/raw"
+
+      - name: Install qaren from this commit's archive and a manifest made here
+        timeout-minutes: 3
+        run: |
+          umask 022
+          TARBALL="$RUNNER_TEMP/archive/qaren-$V-linux-x64-gnu.tar.gz"
+          PLUGIN="$RUNNER_TEMP/plugin"
+          cp -R packages/qaren-plugin "$PLUGIN"
+          node scripts/build-runner-manifest.mts --version "$V" --qaren-linux-x64-gnu "$TARBALL" --out "$PLUGIN/runner-manifest.json"
+          export HOME="$WORK/home"
+          mkdir -p "$HOME"
+          BIN=$(bash "$PLUGIN/scripts/ensure-qaren.sh" --install --from-file "$TARBALL")
+          [ "$(env -u QAREN_RUNTIME "$BIN" --version)" = "qaren $V" ]
+          echo "QAREN=$BIN" >> "$GITHUB_ENV"
+          echo "QAREN_HOME=$WORK/home/.qaren" >> "$GITHUB_ENV"
+          {
+            echo "qaren=$V"
+            echo "image=$ImageOS $ImageVersion"
+            ldd --version | head -1
+            echo "node=$(node --version) java=$(java -version 2>&1 | head -1)"
+          } | tee "$RUNNER_TEMP/evidence/host.txt"
+
+      - name: Job-owned Android SDK and Gradle home
+        timeout-minutes: 15
+        run: |
+          . "$RUNNER_TEMP/left.sh"
+          sdk="$WORK/android-sdk"; mkdir -p "$sdk"
+          # Only terms the hosted image has already accepted; an unaccepted one makes sdkmanager stop.
+          cp -R "$ANDROID_HOME/licenses" "$sdk/licenses"
+          sm="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          # shellcheck disable=SC2086
+          timeout "$(left)" "$sm" --sdk_root="$sdk" --install "cmdline-tools;latest" $SDK_PACKAGES "$SYSTEM_IMAGE" < /dev/null > "$RUNNER_TEMP/raw/sdk-install.txt"
+          gradle_home="$WORK/gradle-home"; mkdir -p "$gradle_home"
+          printf 'android.builder.sdkDownload=false\n' > "$gradle_home/gradle.properties"
+          {
+            echo "ANDROID_HOME=$sdk"
+            echo "ANDROID_SDK_ROOT=$sdk"
+            echo "ANDROID_AVD_HOME=$WORK/avd"
+            echo "GRADLE_USER_HOME=$gradle_home"
+          } >> "$GITHUB_ENV"
+          echo "$sdk/platform-tools" >> "$GITHUB_PATH"
+          echo "$sdk/emulator" >> "$GITHUB_PATH"
+
+      - name: Boot a job-owned emulator
+        timeout-minutes: 8
+        run: |
+          . "$RUNNER_TEMP/left.sh"
+          test "$(command -v adb)" = "$ANDROID_HOME/platform-tools/adb"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n qaren-ci -k "$SYSTEM_IMAGE" -d pixel_6 --force
+          start=$(date +%s)
+          nohup emulator -avd qaren-ci -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 -cores 2 > "$RUNNER_TEMP/raw/emulator.log" 2>&1 &
+          echo "EMULATOR_PID=$!" >> "$GITHUB_ENV"
+          limit=$(left); [ "$limit" -le 300 ] || limit=300
+          timeout "$limit" adb -s "$EMULATOR_SERIAL" wait-for-device
+          booted=""
+          for _ in $(seq 1 60); do
+            booted=$(timeout 10 adb -s "$EMULATOR_SERIAL" shell getprop sys.boot_completed | tr -d '\r') || booted=""
+            [ "$booted" = 1 ] && break
+            sleep 2
+          done
+          [ "$booted" = 1 ]
+          echo "boot_seconds=$(( $(date +%s) - start ))" | tee -a "$RUNNER_TEMP/evidence/host.txt"
+
+      - name: The fixture as a clean Git copy, and its two plans
+        timeout-minutes: 2
+        run: |
+          app="$RUNNER_TEMP/app"
+          cp -R packages/qaren-cli/tests/fixtures/compat-apps/expo "$app"
+          mv "$app/plan.md" "$RUNNER_TEMP/plan-pass.md"
+          sed 's/^✓ "End of list"$/✓ "End of the list"/' "$RUNNER_TEMP/plan-pass.md" > "$RUNNER_TEMP/plan-fail.md"
+          # Exactly one line differs, and it is the final assertion.
+          delta=$(diff "$RUNNER_TEMP/plan-pass.md" "$RUNNER_TEMP/plan-fail.md" || true)
+          [ "$(printf '%s\n' "$delta" | grep -c '^[<>]')" = 2 ]
+          changed=$(printf '%s\n' "$delta" | grep -E '^[0-9]+c[0-9]+$')
+          line=${changed%%c*}
+          [ -n "$line" ] && [ "$line" = "${changed##*c}" ]
+          { echo "FAIL_LINE=$line"; echo "WRONG_TEXT=End of the list"; } >> "$GITHUB_ENV"
+          git -C "$app" init -q -b main
+          git -C "$app" -c user.name=ci -c user.email=ci@example.invalid add -A
+          git -C "$app" -c user.name=ci -c user.email=ci@example.invalid commit -q -m fixture
+          git -C "$app" check-ignore -q android/
+
+      - name: Checks (PASS, FAIL, then emulator lost mid-walk), each followed by resource proof
+        timeout-minutes: 40
+        run: |
+          . "$RUNNER_TEMP/left.sh"
+          ev="$RUNNER_TEMP/evidence"; raw="$RUNNER_TEMP/raw"; app="$RUNNER_TEMP/app"
+          judge="$GITHUB_WORKSPACE/scripts/linux-android-check.mts"
+          mkdir -p "$QAREN_HOME/runs"
+          device_claim="/run/lock/device-android-$EMULATOR_SERIAL-$(printf '%s' "$EMULATOR_SERIAL" | sha256sum | cut -c1-8)"
+          allowed="$ev/allowed-paths.txt"; : > "$allowed"
+          # Each probe tells an empty answer from a failed read; a failed read fails the proof.
+          prove_released() {
+            local name=$1 verdict=$2 bad=0 out rc pid pgid members listeners ours reverse forward runner changes entry path
+            out="$ev/$name-resources.txt"
+            {
+              echo "== machine claims"
+              for claim in "$device_claim" /run/lock/native-build-android /run/lock/native-build-slot; do
+                if [ -e "$claim" ]; then echo "present: $claim"; bad=1; else echo "absent: $claim"; fi
+              done
+              echo "== the run's Metro process, Metro group and core group"
+              pid=$(sed -n 's/^metro_pid=//p' "$verdict")
+              if [ -z "$pid" ]; then echo "no live Metro pid was captured"; bad=1
+              elif kill -0 "$pid" 2>/dev/null; then echo "Metro pid $pid alive"; bad=1; else echo "Metro pid $pid gone"; fi
+              for group in metro_pgid core_pgid; do
+                pgid=$(sed -n "s/^$group=//p" "$verdict")
+                if [ -z "$pgid" ]; then echo "no $group"; bad=1; continue; fi
+                rc=0; members=$(pgrep -g "$pgid") || rc=$?
+                case "$rc" in 0) echo "$group $pgid has $members"; bad=1 ;; 1) echo "$group $pgid empty" ;; *) echo "pgrep failed ($rc)"; bad=1 ;; esac
+              done
+              echo "== listeners"
+              listeners=$(ss -ltnpH) || { echo "ss failed"; bad=1; }
+              ours=$(printf '%s\n' "$listeners" | awk '$4 ~ /:(8081|879[0-9])$/') || true
+              echo "${ours:-none}"; [ -z "$ours" ] || bad=1
+              if [ "$name" = lost ]; then
+                echo "== the stopped emulator stays stopped"
+                if kill -0 "$EMULATOR_PID" 2>/dev/null; then echo "emulator process $EMULATOR_PID alive"; bad=1; else echo "emulator process gone"; fi
+              else
+                echo "== adb reverse and forward"
+                reverse=$(timeout 10 adb -s "$EMULATOR_SERIAL" reverse --list) || { echo "reverse read failed"; bad=1; }
+                forward=$(timeout 10 adb forward --list) || { echo "forward read failed"; bad=1; }
+                forward=$(printf '%s\n' "$forward" | grep "^$EMULATOR_SERIAL " || true)
+                echo "reverse: ${reverse:-none}"; echo "forward: ${forward:-none}"
+                [ -z "$reverse" ] && [ -z "$forward" ] || bad=1
+                echo "== runner on the emulator"
+                runner=$(timeout 10 adb -s "$EMULATOR_SERIAL" shell 'pidof dev.lykhoyda.qaren.androidrunner dev.lykhoyda.qaren.androidrunner.test; echo rc=$?' | tr -d '\r') || { echo "runner read failed"; bad=1; }
+                echo "$runner"
+                printf '%s\n' "$runner" | grep -qx 'rc=1' || bad=1
+                echo "== the job-owned emulator is still the same live device"
+                kill -0 "$EMULATOR_PID" || { echo "emulator process $EMULATOR_PID gone"; bad=1; }
+                [ "$(timeout 10 adb -s "$EMULATOR_SERIAL" shell getprop sys.boot_completed | tr -d '\r')" = 1 ] || { echo "emulator not booted"; bad=1; }
+              fi
+              echo "== app worktree: only this run's saved plan and blocks"
+              sed -n 's/^allow=//p' "$verdict" >> "$allowed"
+              changes=$(git -C "$app" status --porcelain=v1 -uall) || { echo "git status failed"; bad=1; }
+              echo "${changes:-clean}"
+              while IFS= read -r entry; do
+                [ -n "$entry" ] || continue
+                path=${entry:3}
+                if [ "${entry:0:2}" = '??' ] && grep -qxF -- "$path" "$allowed"; then echo "expected: $path"; else echo "unexpected: $entry"; bad=1; fi
+              done <<< "$changes"
+            } > "$out" 2>&1
+            cat "$out"
+            return "$bad"
+          }
+          run_one() {
+            local name=$1 plan=$2 start code=0 judged=0 status_ok=0 released=0 run_id limit check_pid captured=1 stopped=0
+            start=$(date +%s)
+            limit=$(left)
+            ls -1 "$QAREN_HOME/runs" > "$RUNNER_TEMP/runs-before.txt"
+            ( cd "$app" && exec timeout --kill-after=120 "$limit" "$QAREN" check --platform android --device "$EMULATOR_SERIAL" --fresh-install --no-hold --plan-file "$plan" --json ) > "$raw/$name.json" 2> "$raw/$name.stderr" &
+            check_pid=$!
+            # Metro leaves the run record at a clean teardown, so read it while the check runs.
+            while kill -0 "$check_pid" 2>/dev/null; do
+              if [ "$captured" != 0 ]; then
+                captured=0; node "$judge" live-metro "$QAREN_HOME/runs" "$RUNNER_TEMP/runs-before.txt" "$ev/$name-live-metro.json" || captured=$?
+              fi
+              # The lost check stops the emulator once the walk has tapped (plan line 11).
+              if [ "$name" = lost ] && [ "$stopped" = 0 ] && grep -qE '^✓ +11 ' "$raw/$name.stderr"; then
+                timeout 20 adb -s "$EMULATOR_SERIAL" emu kill || kill "$EMULATOR_PID" || true
+                stopped=1; echo "lost emulator_stopped_after_line=11" | tee -a "$ev/summary.txt"
+              fi
+              sleep 1
+            done
+            wait "$check_pid" || code=$?
+            echo "$name live_metro_capture=$captured" | tee -a "$ev/summary.txt"
+            echo "$name exit=$code seconds=$(( $(date +%s) - start ))" | tee -a "$ev/summary.txt"
+            node "$judge" judge "$name" "$raw/$name.json" "$code" "$app" "$ev/$name-live-metro.json" "$FAIL_LINE" "$WRONG_TEXT" > "$ev/$name-verdict.txt" || judged=$?
+            tee -a "$ev/summary.txt" < "$ev/$name-verdict.txt"
+            if [ "$name" = lost ] && [ "$stopped" = 0 ]; then echo "lost: the walk never reached line 11" | tee -a "$ev/summary.txt"; judged=1; fi
+            if [ "$name" = lost ]; then
+              for _ in $(seq 1 30); do kill -0 "$EMULATOR_PID" 2>/dev/null || break; sleep 2; done
+            fi
+            run_id=$(sed -n 's/^run_id=//p' "$ev/$name-verdict.txt")
+            if [ "$run_id" != none ]; then
+              # status writes JSON to stdout and a summary line to stderr.
+              "$QAREN" status "$run_id" --json > "$raw/$name-status.json" 2> "$raw/$name-status.stderr" || status_ok=$?
+              node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log("status run="+s.run_id+" result="+s.result);process.exit(s.run_id===process.argv[2]&&s.result==="cleaned"?0:1)' "$raw/$name-status.json" "$run_id" >> "$ev/summary.txt" || status_ok=1
+            else
+              status_ok=1
+            fi
+            prove_released "$name" "$ev/$name-verdict.txt" || released=1
+            echo "$name judged=$judged status=$status_ok released=$released" | tee -a "$ev/summary.txt"
+            [ "$judged" = 0 ] && [ "$status_ok" = 0 ] && [ "$released" = 0 ]
+          }
+          result=0
+          run_one pass "$RUNNER_TEMP/plan-pass.md" || result=1
+          run_one fail "$RUNNER_TEMP/plan-fail.md" || result=1
+          run_one lost "$RUNNER_TEMP/plan-pass.md" || result=1
+          cat "$ev/summary.txt"
+          exit "$result"
+
+      - name: Stop the job-owned emulator
+        if: always()
+        timeout-minutes: 2
+        run: |
+          [ -n "${EMULATOR_PID:-}" ] || { echo "no emulator was started"; exit 0; }
+          kill -0 "$EMULATOR_PID" 2>/dev/null && { timeout 20 adb -s "$EMULATOR_SERIAL" emu kill || true; }
+          for _ in $(seq 1 30); do kill -0 "$EMULATOR_PID" 2>/dev/null || break; sleep 2; done
+          if kill -0 "$EMULATOR_PID" 2>/dev/null; then echo "owned emulator $EMULATOR_PID still running"; exit 1; fi
+          echo "owned emulator $EMULATOR_PID stopped" | tee -a "$RUNNER_TEMP/evidence/host.txt"
+
+      # Only the judged facts leave the runner; receipts, logs and the emulator log stay in raw/.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        if: always()
+        timeout-minutes: 3
+        with:
+          name: linux-android-evidence-${{ matrix.run }}
+          path: ${{ runner.temp }}/evidence
+          retention-days: 7

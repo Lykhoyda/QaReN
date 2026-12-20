@@ -745,8 +745,13 @@ fn main_inner(args: Vec<String>) -> ExitCode {
             runner.watch_caller();
             qaren::progress::enable();
             qaren::events::init();
-            match build_roots() {
-                Ok((lock_root, runs_root, native_cache_root)) => {
+            let host = match dry_run {
+                true => Ok(()),
+                false => run::refuse_ios_off_macos(std::env::consts::OS, platform),
+            };
+            match build_roots().map(|roots| (roots, host)) {
+                Ok((_, Err(failure))) => failed_receipt(&verb, failure, &runner),
+                Ok(((lock_root, runs_root, native_cache_root), Ok(()))) => {
                     let project_root =
                         std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
                     let app_file = app_file.as_deref().map(|path| project_root.join(path));
