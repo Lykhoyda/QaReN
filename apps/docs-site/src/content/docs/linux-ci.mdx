@@ -41,9 +41,9 @@ so doctor exits non-zero even on a ready Linux host: read the Linux and Android 
 Releases carry no Linux build yet. Build one from a QaReN commit you choose on the `develop` branch:
 
 ```sh
+umask 022
 git clone --branch develop https://github.com/Lykhoyda/QaReN.git
 git -C QaReN checkout <commit>
-umask 022
 bash QaReN/scripts/install-qaren-from-source.sh --link
 ```
 
@@ -119,6 +119,7 @@ jobs:
       - name: Start a fresh emulator and wait until QaReN admits it
         timeout-minutes: 8
         run: |
+          umask 022
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n ci -k "$SYSTEM_IMAGE" -d pixel_6 --force
           test "$(command -v adb)" = "$ANDROID_HOME/platform-tools/adb"
           timeout 30 adb start-server
@@ -155,7 +156,10 @@ Replace `<commit>` with the full QaReN commit you tested. The exit code is the v
 
 - Run the emulator only on a disposable hosted runner. A cancelled job can leave it running on a
   machine you keep.
-- `--fresh-install` builds the app with Gradle on the runner, which takes several minutes the first time.
+- `--fresh-install` removes the app and its data from the selected emulator before the check, so
+  every run starts from a clean install. It does not force a new build: a cached APK for the same
+  native fingerprint is reused. The first run on a runner still builds the app with Gradle, which
+  takes several minutes.
 - If the emulator stops during a check, QaReN refuses with exit 4, keeps its claim on the device
   and names `qaren cleanup <run id>` as the next step; start the same emulator again before that cleanup.
 - The [plan readiness contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#check-a-plan)

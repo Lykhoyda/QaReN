@@ -8,8 +8,12 @@
 //   node scripts/linux-android-check.mts live-metro <runs-dir> <names-before> <out.json>
 //     While a check runs: copy Metro's pid and group from the one new run record that names them.
 //     Exits 0 once captured and 2 while nothing is recorded yet.
-//   node scripts/linux-android-check.mts walking <progress.log> <line>
-//     Exits 0 while progress shows <line> passed and no later plan line has a row yet.
+//   node scripts/linux-android-check.mts new-run <runs-dir> <names-before>
+//     Prints the one new run whose record names it, even one that ended before Metro started;
+//     exits 1 when there is none or more than one.
+//   node scripts/linux-android-check.mts status <status.json> <run-id> <exit> cleaned|interrupted
+//     `qaren status --json` for this run: cleaned with exit 0, or, for a run whose emulator was
+//     stopped, the walking record its unclean teardown left: failed, exit 1, INTERRUPTED.
 //   node scripts/linux-android-check.mts live-core <runs-dir> <run-id>
 //     Prints the screen child's process group from that run's live record; exits 1 without one.
 //   node scripts/linux-android-check.mts judge pass|fail <receipt.json> <exit> <app-root> \
@@ -68,12 +72,45 @@ function planRows(path: string): { glyph: string; line: number }[] {
     .map((match) => ({ glyph: match[1], line: Number(match[2]) }));
 }
 
-function walking(progressFile: string, lineText: string): number {
-  const line = Number(lineText);
-  const rows = planRows(progressFile);
-  const passed = rows.some((row) => row.glyph === '✓' && row.line === line);
-  const later = rows.some((row) => row.line > line);
-  return passed && !later ? 0 : 1;
+function newRun(runsDir: string, beforeFile: string): number {
+  const before = new Set(readFileSync(beforeFile, 'utf8').split('\n').filter(Boolean));
+  let entries: string[];
+  try {
+    entries = readdirSync(runsDir).filter((entry) => !before.has(entry));
+  } catch {
+    return 1;
+  }
+  const runs = entries.filter(
+    (entry) => RUN_ID.test(entry) && readJson(join(runsDir, entry, 'run.json'))?.run_id === entry,
+  );
+  if (runs.length !== 1) return 1;
+  console.log(runs[0]);
+  return 0;
+}
+
+function status(argv: string[]): number {
+  const [file, runId, exitText, want] = argv;
+  const problems: string[] = [];
+  const receipt = readJson(file) ?? {};
+  const code = record(receipt.failure).code;
+  console.log(
+    `status result=${kind(receipt.result)} phase=${kind(receipt.phase)} exit=${/^[0-9]+$/.test(exitText) ? exitText : 'none'} code=${typeof code === 'string' && /^[A-Z_]+$/.test(code) ? code : ''}`,
+  );
+  if (!RUN_ID.test(runId) || receipt.run_id !== runId)
+    problems.push('the status is not this run’s');
+  if (want === 'cleaned') {
+    if (receipt.result !== 'cleaned' || exitText !== '0') problems.push('the run is not cleaned');
+  } else if (want === 'interrupted') {
+    if (
+      receipt.result !== 'failed' ||
+      exitText !== '1' ||
+      receipt.phase !== 'walking' ||
+      code !== 'INTERRUPTED'
+    ) {
+      problems.push('the run is not an interrupted walk');
+    }
+  } else problems.push('unknown status');
+  return finish(problems);
 }
 
 function liveCore(runsDir: string, runId: string): number {
@@ -336,7 +373,7 @@ function project(mode: string, inFile: string, outFile: string): number {
   if (mode === 'status') {
     writeFileSync(
       outFile,
-      `${JSON.stringify(pick(input, ['run_id', 'verb', 'phase', 'result']))}\n`,
+      `${JSON.stringify({ ...pick(input, ['run_id', 'verb', 'phase', 'result']), failure: pick(input.failure, ['code']) })}\n`,
     );
     return 0;
   }
@@ -373,8 +410,9 @@ function project(mode: string, inFile: string, outFile: string): number {
 }
 
 const [command, ...rest] = process.argv.slice(2);
-if (command === 'walking' && rest.length === 2) process.exit(walking(rest[0], rest[1]));
 if (command === 'live-core' && rest.length === 2) process.exit(liveCore(rest[0], rest[1]));
+if (command === 'new-run' && rest.length === 2) process.exit(newRun(rest[0], rest[1]));
+if (command === 'status' && rest.length === 4) process.exit(status(rest));
 if (command === 'live-metro' && rest.length === 3)
   process.exit(liveMetro(rest[0], rest[1], rest[2]));
 if (command === 'judge' && (rest.length === 7 || (rest[0] === 'lost' && rest.length === 8)))
@@ -382,6 +420,6 @@ if (command === 'judge' && (rest.length === 7 || (rest[0] === 'lost' && rest.len
 if (command === 'cleaned' && rest.length === 3) process.exit(cleaned(rest));
 if (command === 'project' && rest.length === 3) process.exit(project(rest[0], rest[1], rest[2]));
 console.error(
-  'usage: linux-android-check.mts live-metro <runs> <before> <out> | walking <progress> <line> | live-core <runs> <run-id> | judge pass|fail <receipt> <exit> <app> <live-metro> <line> <text> | judge lost <receipt> <exit> <app> <live-metro> <line> - <progress> | cleaned <cleanup.json> <run-id> <lost-receipt> | project receipt|status|progress <in> <out>',
+  'usage: linux-android-check.mts live-metro <runs> <before> <out> | new-run <runs> <before> | status <status.json> <run-id> <exit> cleaned|interrupted | live-core <runs> <run-id> | judge pass|fail <receipt> <exit> <app> <live-metro> <line> <text> | judge lost <receipt> <exit> <app> <live-metro> <line> - <progress> | cleaned <cleanup.json> <run-id> <lost-receipt> | project receipt|status|progress <in> <out>',
 );
 process.exit(2);

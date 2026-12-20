@@ -317,12 +317,13 @@ jobs:
           # Every probe tells an empty answer from a failed read; a failed read fails the proof.
           # claim: absent once the run released it, kept (held by this run) while a lost run keeps it.
           prove_resources() {
-            local name=$1 verdict=$2 claim=$3 run_id=$4 bad=0 pid pgid rc members listeners ours reverse forward runner changes entry path holder unexpected=0 expected=0
+            local name=$1 verdict=$2 claim=$3 run_id=$4 bad=0 pid pgid rc members listeners metro_l runner_l runner_ports reverse forward runner changes entry path holder unexpected=0 expected=0
             local out="$ev/$name-resources.txt" rawout="$raw/$name-resources.txt"
             : > "$out"; : > "$rawout"
             say() { echo "$*" >> "$out"; }
             if [ "$claim" = present ]; then
-              if [ -e "$device_claim" ]; then
+              if [ -z "$run_id" ]; then say "device claim owner unknown: no run id"; bad=1
+              elif [ -e "$device_claim" ]; then
                 rc=0; holder=$(node -e 'const h=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(h.run_id))' "$device_claim/holder.json" 2>> "$rawout") || rc=$?
                 if [ "$rc" != 0 ]; then say "device claim kept, holder unreadable"; bad=1
                 elif [ "$holder" = "$run_id" ]; then say "device claim kept by this run"
@@ -347,11 +348,28 @@ jobs:
                 *) say "$group read failed rc=$rc"; bad=1 ;;
               esac
             done
+            # The runner's host side is an adb forward from 22089 or another free port to the
+            # device; nothing may listen on its ports once the run is cleaned.
+            rc=0; forward=$(timeout 10 adb forward --list 2>> "$rawout") || rc=$?
+            forward=$(printf '%s\n' "$forward" | grep "^$EMULATOR_SERIAL " || true)
+            echo "forward: $forward" >> "$rawout"
+            runner_ports=22089
+            for port in $(printf '%s\n' "$forward" | sed -n 's/^[^ ]* tcp:\([0-9]*\) .*/\1/p'); do runner_ports="$runner_ports|$port"; done
+            if [ "$rc" != 0 ]; then say "forward read failed rc=$rc"; bad=1
+            elif [ "$claim" = present ]; then
+              # The lost run's runner leg is still owed to the recovery, which must remove it.
+              say "runner forwards before restart=$(printf '%s' "$forward" | grep -c .)"
+            else say "runner forwards=$(printf '%s' "$forward" | grep -c .)"; [ -z "$forward" ] || bad=1; fi
             rc=0; listeners=$(ss -ltnpH 2>> "$rawout") || rc=$?
-            ours=$(printf '%s\n' "$listeners" | awk '$4 ~ /:(8081|879[0-9])$/') || true
-            echo "listeners: $ours" >> "$rawout"
+            metro_l=$(printf '%s\n' "$listeners" | awk '$4 ~ /:(8081|879[0-9])$/') || true
+            runner_l=$(printf '%s\n' "$listeners" | awk -v p=":($runner_ports)$" '$4 ~ p') || true
+            echo "listeners: $metro_l $runner_l" >> "$rawout"
             if [ "$rc" != 0 ]; then say "listener read failed rc=$rc"; bad=1
-            else say "metro and runner listeners=$(printf '%s' "$ours" | grep -c .)"; [ -z "$ours" ] || bad=1; fi
+            else
+              say "metro listeners=$(printf '%s' "$metro_l" | grep -c .)"; [ -z "$metro_l" ] || bad=1
+              if [ "$claim" = present ]; then say "runner listeners before restart=$(printf '%s' "$runner_l" | grep -c .)"
+              else say "runner listeners=$(printf '%s' "$runner_l" | grep -c .)"; [ -z "$runner_l" ] || bad=1; fi
+            fi
             if [ "$claim" = present ]; then
               if kill -0 "$EMULATOR_PID" 2>/dev/null; then say "stopped emulator alive"; bad=1; else say "stopped emulator gone"; fi
             else
@@ -359,11 +377,6 @@ jobs:
               echo "reverse: $reverse" >> "$rawout"
               if [ "$rc" != 0 ]; then say "reverse read failed rc=$rc"; bad=1
               else say "reverse mappings=$(printf '%s' "$reverse" | grep -c .)"; [ -z "$reverse" ] || bad=1; fi
-              rc=0; forward=$(timeout 10 adb forward --list 2>> "$rawout") || rc=$?
-              forward=$(printf '%s\n' "$forward" | grep "^$EMULATOR_SERIAL " || true)
-              echo "forward: $forward" >> "$rawout"
-              if [ "$rc" != 0 ]; then say "forward read failed rc=$rc"; bad=1
-              else say "forward mappings=$(printf '%s' "$forward" | grep -c .)"; [ -z "$forward" ] || bad=1; fi
               rc=0; runner=$(timeout 10 adb -s "$EMULATOR_SERIAL" shell 'pidof dev.lykhoyda.qaren.androidrunner dev.lykhoyda.qaren.androidrunner.test; echo rc=$?' 2>> "$rawout" | tr -d '\r') || rc=$?
               echo "runner: $runner" >> "$rawout"
               if [ "$rc" != 0 ]; then say "runner read failed rc=$rc"; bad=1
@@ -389,58 +402,78 @@ jobs:
             cat "$out"
             return "$bad"
           }
-          # status: a readable status receipt for this run, cleaned or, for a lost run, refused (4).
+          # status: this run's status receipt, cleaned (exit 0), or for the lost run the walking
+          # record its unclean teardown left: failed, exit 1, INTERRUPTED.
           prove_status() {
             local name=$1 run_id=$2 want=$3 rc=0
             "$QAREN" status "$run_id" --json > "$raw/$name-status.json" 2> "$raw/$name-status.stderr" || rc=$?
             node "$judge" project status "$raw/$name-status.json" "$ev/$name-status.json" || return 1
-            # shellcheck disable=SC2016  # the node program's ${} is JavaScript
-            node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const[,,id,want,rc]=process.argv;const exit={cleaned:"0",refused:"4"}[want];console.log(`status result=${/^[a-z]+$/.test(s.result)?s.result:"malformed"} exit=${rc}`);process.exit(s.run_id===id&&s.result===want&&rc===exit?0:1)' \
-              "$raw/$name-status.json" "$run_id" "$want" "$rc" | tee -a "$ev/summary.txt"
+            node "$judge" status "$raw/$name-status.json" "$run_id" "$rc" "$want" | tee -a "$ev/summary.txt"
           }
-          # The run a check started: the receipt's, or the live capture's when there is no receipt.
+          # The run a check started: the receipt's, the live capture's, or the one new run record,
+          # which also finds a run that ended before Metro started.
           run_of() {
             local id
             id=$(sed -n 's/^run_id=//p' "$ev/$1-verdict.txt" 2>/dev/null)
             [ -n "$id" ] && [ "$id" != none ] || id=$(node -e 'try{const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(/^[A-Za-z0-9._-]+$/.test(r.run_id))process.stdout.write(r.run_id)}catch{}' "$ev/$1-live-metro.json")
+            [ -n "$id" ] || id=$(node "$judge" new-run "$QAREN_HOME/runs" "$RUNNER_TEMP/runs-before.txt") || id=""
             printf '%s' "$id"
+          }
+          # stop_on_line_11: run in the background beside the lost check. It reads each progress
+          # row as it is written. The screen child's group is read from the run record on earlier
+          # rows, so on the row that shows line 11 passed only cheap reads stand between it and the
+          # stop: no later line has a row yet, and that group is alive.
+          stop_on_line_11() {
+            local row core_pgid="" state=missed tail_pid
+            exec 3< <(tail -n +1 -F --sleep-interval=0.1 "$raw/lost.stderr" 2> /dev/null)
+            tail_pid=$!
+            # shellcheck disable=SC2064  # the pid is fixed now
+            trap "kill $tail_pid 2>/dev/null" EXIT
+            while IFS= read -r row <&3; do
+              [ -n "$core_pgid" ] || core_pgid=$(node "$judge" live-core "$QAREN_HOME/runs" "$(run_of lost)") || core_pgid=""
+              printf '%s\n' "$row" | grep -qE "^ *✓ +$STOP_AFTER_LINE +\(" || continue
+              if awk -v n="$STOP_AFTER_LINE" '$1 ~ /^(✓|✗|·|↻)$/ && $2 ~ /^[0-9]+$/ && $2 + 0 > n {found = 1} END {exit !found}' "$raw/lost.stderr"; then state=late; break; fi
+              if [ -z "$core_pgid" ] || ! pgrep -g "$core_pgid" > /dev/null; then state=no-core; break; fi
+              timeout 20 adb -s "$EMULATOR_SERIAL" emu kill > /dev/null 2>&1 || kill "$EMULATOR_PID" || true
+              for _ in $(seq 1 30); do kill -0 "$EMULATOR_PID" 2>/dev/null || break; sleep 1; done
+              if kill -0 "$EMULATOR_PID" 2>/dev/null; then state=not-stopped
+              elif pgrep -g "$core_pgid" > /dev/null; then state=stopped
+              else state=walk-ended; fi
+              break
+            done
+            echo "$state" > "$raw/lost-stop.txt"
           }
           # One check; collects all of its proof, then returns non-zero if any of it failed.
           run_one() {
-            local name=$1 plan=$2 start limit check_pid code=0 captured=1 stopped=0 run_id core_pgid
+            local name=$1 plan=$2 start limit check_pid watch_pid code=0 captured=1 stopped=none run_id holder
             CHECK=$name; FIRST=""
             start=$(date +%s)
             limit=$(left) || return 1
             ls -1 "$QAREN_HOME/runs" > "$RUNNER_TEMP/runs-before.txt" || return 1
-            ( cd "$app" && exec timeout --kill-after=120 "$limit" "$QAREN" check --platform android --device "$EMULATOR_SERIAL" --fresh-install --no-hold --plan-file "$plan" --json ) > "$raw/$name.json" 2> "$raw/$name.stderr" &
+            : > "$raw/$name.stderr"
+            ( cd "$app" && exec timeout --kill-after=120 "$limit" "$QAREN" check --platform android --device "$EMULATOR_SERIAL" --fresh-install --no-hold --plan-file "$plan" --json ) > "$raw/$name.json" 2>> "$raw/$name.stderr" &
             check_pid=$!
+            if [ "$name" = lost ]; then stop_on_line_11 & watch_pid=$!; fi
             # Metro leaves the run record at a clean teardown, so read it while the check runs.
             while kill -0 "$check_pid" 2>/dev/null; do
               if [ "$captured" != 0 ]; then
                 captured=0; node "$judge" live-metro "$QAREN_HOME/runs" "$RUNNER_TEMP/runs-before.txt" "$ev/$name-live-metro.json" || captured=$?
               fi
-              # The lost check stops the emulator once line 11 has passed and no later line has a
-              # row, while this run's screen child is still alive: the walk is still running.
-              if [ "$name" = lost ] && [ "$stopped" = 0 ] && [ "$captured" = 0 ] \
-                && node "$judge" walking "$raw/$name.stderr" "$STOP_AFTER_LINE"; then
-                core_pgid=$(node "$judge" live-core "$QAREN_HOME/runs" "$(run_of lost)") || core_pgid=""
-                if [ -n "$core_pgid" ] && pgrep -g "$core_pgid" > /dev/null; then
-                  echo "core_pgid=$core_pgid" >> "$raw/lost-live-core.txt"
-                  timeout 20 adb -s "$EMULATOR_SERIAL" emu kill > /dev/null 2>&1 || kill "$EMULATOR_PID" || true
-                  for _ in $(seq 1 30); do kill -0 "$EMULATOR_PID" 2>/dev/null || break; sleep 1; done
-                  if kill -0 "$EMULATOR_PID" 2>/dev/null; then note "lost: the emulator did not stop"; stopped=2
-                  elif pgrep -g "$core_pgid" > /dev/null; then note "lost emulator_stopped_after_line=$STOP_AFTER_LINE core_alive=1"; stopped=1
-                  else note "lost: the walk ended before the emulator stopped"; stopped=2
-                  fi
-                fi
-              fi
               sleep 1
             done
             wait "$check_pid" || code=$?
+            if [ "$name" = lost ]; then
+              # A stop under way may still be waiting for the emulator to exit; a watcher still
+              # reading after that has missed line 11.
+              for _ in $(seq 1 45); do [ -e "$raw/lost-stop.txt" ] && break; sleep 1; done
+              kill "$watch_pid" 2>/dev/null || true; wait "$watch_pid" 2>/dev/null || true
+              stopped=$(cat "$raw/lost-stop.txt" 2>/dev/null || echo missed)
+              note "lost emulator_stop=$stopped after_line=$STOP_AFTER_LINE"
+            fi
             note "$name live_metro_capture=$captured exit=$code seconds=$(( $(date +%s) - start ))"
             node "$judge" project progress "$raw/$name.stderr" "$ev/$name-progress.json" || reject "no progress"
             node "$judge" project receipt "$raw/$name.json" "$ev/$name-receipt.json" || reject "no receipt"
-            if [ "$name" = lost ] && [ "$stopped" != 1 ]; then reject "the emulator was not stopped during the walk"; fi
+            if [ "$name" = lost ] && [ "$stopped" != stopped ]; then reject "the emulator was not stopped during the walk"; fi
             if [ "$name" = lost ]; then
               node "$judge" judge lost "$raw/$name.json" "$code" "$app" "$ev/$name-live-metro.json" "$STOP_AFTER_LINE" - "$raw/$name.stderr" > "$ev/$name-verdict.txt" || reject "verdict"
             else
@@ -448,18 +481,25 @@ jobs:
             fi
             tee -a "$ev/summary.txt" < "$ev/$name-verdict.txt"
             run_id=$(run_of "$name")
-            if [ -z "$run_id" ]; then reject "no run id"; return 1; fi
+            [ -n "$run_id" ] || reject "no run id"
             if [ "$name" != lost ]; then
-              prove_status "$name" "$run_id" cleaned || reject "status"
+              [ -z "$run_id" ] || prove_status "$name" "$run_id" cleaned || reject "status"
               prove_resources "$name" "$ev/$name-verdict.txt" absent "$run_id" || reject "resources"
               [ -z "$FIRST" ] || return 1
               note "$name accepted"
               return 0
             fi
             # The lost run cleaned the host side and kept the device claim for its own cleanup.
-            prove_status lost "$run_id" refused || reject "status"
+            [ -z "$run_id" ] || prove_status lost "$run_id" interrupted || reject "status"
             prove_resources lost "$ev/lost-verdict.txt" present "$run_id" || reject "resources"
-            [ -z "$FIRST" ] || return 1
+            # Recovery runs, even after a rejection, once this job stopped its own emulator and the
+            # retained device claim names this run: the claim is this run's to release.
+            holder=$(node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).run_id))' "$device_claim/holder.json" 2>/dev/null) || holder=""
+            if [ "$stopped" != stopped ] || [ -z "$run_id" ] || [ "$holder" != "$run_id" ]; then
+              note "recovery not attempted: the stop or the claim's owner is not proven"
+              return 1
+            fi
+            local lost_failure=$FIRST
             # Start the same AVD again, run the cleanup the receipt named, and prove it complete.
             CHECK=recovered
             boot_emulator || { reject "the same AVD did not start again"; return 1; }
@@ -472,6 +512,8 @@ jobs:
             [ "$code" = 0 ] || reject "cleanup exit $code"
             prove_status recovered "$run_id" cleaned || reject "status"
             prove_resources recovered "$ev/lost-verdict.txt" absent "$run_id" || reject "resources"
+            # The lost check's own rejection stands even when the recovery passed.
+            [ -z "$lost_failure" ] || { note "lost rejected: $lost_failure"; return 1; }
             [ -z "$FIRST" ] || return 1
             note "lost accepted"
           }
