@@ -24,6 +24,10 @@ pub struct CmdSpec {
     // even while it withholds the log itself.
     #[serde(skip)]
     pub(crate) recording_started: Option<PathBuf>,
+    // A descriptor the child inherits and holds until it exits, so a lock on it outlives this
+    // process while the child runs. Only run and run_private honour it.
+    #[serde(skip)]
+    pub(crate) keep_open: Option<std::os::fd::RawFd>,
     pub label: String,
     pub program: String,
     pub args: Vec<String>,
@@ -44,6 +48,7 @@ impl CmdSpec {
             core_log: false,
             count_lines: false,
             recording_started: None,
+            keep_open: None,
             label: label.to_string(),
             program: program.to_string(),
             args: args.iter().map(|s| s.to_string()).collect(),
@@ -62,6 +67,13 @@ impl CmdSpec {
 
     pub fn recording_started_marker(mut self, path: &Path) -> Self {
         self.recording_started = Some(path.to_path_buf());
+        self
+    }
+
+    // The caller keeps `fd` open until the run returns.
+    pub(crate) fn keep_open(mut self, fd: std::os::fd::BorrowedFd<'_>) -> Self {
+        use std::os::fd::AsRawFd;
+        self.keep_open = Some(fd.as_raw_fd());
         self
     }
 
@@ -971,6 +983,18 @@ pub(crate) fn run_captured(
     }
     for k in &spec.unset {
         cmd.env_remove(k);
+    }
+    if let Some(fd) = spec.keep_open {
+        // SAFETY: only async-signal-safe fcntl runs between fork and exec. It clears close-on-exec
+        // in the child's copy alone.
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
     }
     if let Some(reason) = cancellation() {
         return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, reason));

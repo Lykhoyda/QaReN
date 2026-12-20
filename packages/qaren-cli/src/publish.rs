@@ -135,6 +135,7 @@ pub struct Publication {
 
 const PUBLICATION: &str = "publication.json";
 const LOCK: &str = "publish.lock";
+const UPLOAD_LOCK: &str = "upload.lock";
 const COMMENT_BODY: &str = "comment.md";
 const BLOCKS_BODY: &str = "blocks-comment.md";
 const DESCRIPTION_BODY: &str = "description.md";
@@ -330,6 +331,8 @@ fn post_once(
     render_body: &mut dyn FnMut() -> Result<String, Failure>,
     mark_attempted: &mut dyn FnMut() -> Result<(), Failure>,
 ) -> Result<String, Failure> {
+    // Before any read: a comment list taken while an earlier upload still runs misses what it posts.
+    let upload = UploadLock::wait(runner, run_dir, pr)?;
     let rendered = render_body()?;
     let (marker, content) = rendered
         .split_once('\n')
@@ -370,7 +373,14 @@ fn post_once(
         )
     })?;
     mark_attempted()?;
-    github::comment_create(runner, pr, Path::new(body_file), attachments, run_dir)
+    github::comment_create(
+        runner,
+        pr,
+        Path::new(body_file),
+        attachments,
+        run_dir,
+        Some(upload.fd()),
+    )
 }
 
 use crate::worktree::git;
@@ -796,6 +806,77 @@ impl Drop for PublishLock {
     }
 }
 
+// `<run_dir>/upload.lock`, held while a comment is posted: by the publisher and, through an inherited
+// descriptor, by its gh child. gh runs in its own process group, so a publisher stopped mid-upload
+// leaves gh running, and the lock stays held until gh ends.
+struct UploadLock {
+    file: std::fs::File,
+}
+
+impl UploadLock {
+    fn wait(runner: &mut dyn Runner, run_dir: &Path, pr: &PrInfo) -> Result<Self, Failure> {
+        use std::os::fd::AsRawFd;
+        let path = run_dir.join(UPLOAD_LOCK);
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(|e| {
+                failure(
+                    format!("cannot lock {}: {e}", path.display()),
+                    "re-run qaren publish",
+                )
+            })?;
+        // The upload got this long from its publisher, which is gone: past it, the upload has
+        // outlived its own limit.
+        let minutes = github::COMMENT_SECONDS / 60;
+        let deadline = runner.monotonic_ms() + github::COMMENT_SECONDS * 1000;
+        let mut told = false;
+        loop {
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+                return Ok(Self { file });
+            }
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() != Some(libc::EWOULDBLOCK) {
+                return Err(failure(
+                    format!("cannot lock {}: {error}", path.display()),
+                    "re-run qaren publish",
+                ));
+            }
+            if runner.monotonic_ms() >= deadline {
+                return Err(failure(
+                    format!(
+                        "the gh pr comment an earlier qaren publish of this run started for pull request #{} is still running after the {minutes}-minute upload limit, and it may still post the report",
+                        pr.number
+                    ),
+                    "stop that gh pr comment process, then re-run qaren publish",
+                ));
+            }
+            if !told {
+                eprintln!(
+                    "qaren publish: an earlier qaren publish of this run stopped while its gh pr comment was still running; waiting up to {minutes} minutes for it to end, so the report is posted once"
+                );
+                told = true;
+            }
+            runner.sleep(std::time::Duration::from_millis(250));
+        }
+    }
+
+    fn fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        use std::os::fd::AsFd;
+        self.file.as_fd()
+    }
+}
+
+impl Drop for UploadLock {
+    fn drop(&mut self) {
+        use std::os::fd::AsRawFd;
+        // A killed gh not yet reaped, or a concurrent fork before its exec, may share this description.
+        unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) };
+    }
+}
+
 pub fn publish(
     runner: &mut dyn Runner,
     runs_root: &Path,
@@ -1069,7 +1150,6 @@ fn publish_inner(
                 screenshot = Some(shot);
             }
         }
-        // ponytail: a publisher killed mid-upload can leave gh running; a rerun inside that window may repost.
         let attempted = publication.comment_attempted;
         let url = post_once(
             runner,

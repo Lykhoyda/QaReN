@@ -121,13 +121,17 @@ impl PrInfo {
     }
 }
 
-// Returns the comment URL gh prints.
+// How long one gh pr comment, its uploads included, may run before it is killed.
+pub const COMMENT_SECONDS: u64 = 600;
+
+// Returns the comment URL gh prints. gh inherits `held` and keeps it open until it exits.
 pub fn comment_create(
     runner: &mut dyn Runner,
     pr: &PrInfo,
     body_file: &Path,
     attachments: &[(PathBuf, Option<String>)],
     cwd: &Path,
+    held: Option<std::os::fd::BorrowedFd<'_>>,
 ) -> Result<String, Failure> {
     let mut args = vec![
         "pr".to_string(),
@@ -147,7 +151,11 @@ pub fn comment_create(
         });
     }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let output = runner.run(&CmdSpec::new("gh-pr-comment", "gh", &args, 600).cwd(cwd));
+    let mut spec = CmdSpec::new("gh-pr-comment", "gh", &args, COMMENT_SECONDS).cwd(cwd);
+    if let Some(fd) = held {
+        spec = spec.keep_open(fd);
+    }
+    let output = runner.run(&spec);
     let stdout = crate::redact::redact_github_tokens(&output.stdout);
     let url = stdout
         .lines()
@@ -391,6 +399,7 @@ mod tests {
                 ),
             ],
             Path::new("/run"),
+            None,
         )
         .unwrap();
         assert_eq!(url, "https://github.com/o/r/pull/12#issuecomment-9");

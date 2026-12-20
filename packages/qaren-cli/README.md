@@ -8278,9 +8278,15 @@ already-posted comment retains its original wording.
 Cached bodies are not reused. Already-posted comments are neither edited nor deleted.
 
 Publication holds an exclusive file-descriptor lock on `publish.lock`; a
-concurrent publisher fails until the holder exits. The file remains after release;
-its existence does not mean publication is active. Do not delete it to bypass
-contention.
+concurrent publisher fails until the holder exits. While a comment is posted, the
+publisher and its `gh pr comment` process both hold `upload.lock`. `gh` runs in its
+own process group, so stopping `qaren publish` with Ctrl+C or a kill can leave its
+upload running. Before a retry reads or posts a comment, it waits up to 10 minutes
+for such an upload to end, then adopts the comment that upload posted instead of
+posting a second one. If the upload is still running after that, the retry fails
+and asks you to stop that `gh pr comment` process. Both files remain after
+release; their existence does not mean publication is active. Do not delete
+either to bypass contention.
 
 ### Video publication
 
