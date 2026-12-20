@@ -84,6 +84,34 @@ test('the command gets a private, empty temp folder inside the caller’s', (t) 
   assert.deepEqual(readdirSync(outer), []);
 });
 
+for (const [tool, command, mask, expected] of [
+  ['cargo', 'test', '002', '022'],
+  ['cargo', 'test', '007', '027'],
+  ['cargo', 'test', '022', '022'],
+  ['cargo', 'test', '077', '077'],
+  ['cargo', 'build', '002', '002'],
+  ['other', 'test', '002', '002'],
+] as const) {
+  test(`${tool} ${command} under umask ${mask} inherits ${expected}`, (t) => {
+    const outer = outerTmp(t);
+    const executable = resolve(outerTmp(t), tool);
+    writeFileSync(executable, '#!/bin/sh\numask\n', { mode: 0o700 });
+    // Set the starting mask in the guard process, never in the test runner.
+    const preload = `data:text/javascript,process.umask(0o${mask})`;
+    const result = spawnSync(
+      process.execPath,
+      ['--import', preload, guard, '--', executable, command],
+      {
+        encoding: 'utf8',
+        env: environment(outer),
+      },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(Number.parseInt(result.stdout.trim(), 8), Number.parseInt(expected, 8));
+    assert.deepEqual(readdirSync(outer), []);
+  });
+}
+
 test('a passing command that leaves entries fails with TEST_TMP_LEFTOVER and they are removed', (t) => {
   const outer = outerTmp(t);
   const result = run(
