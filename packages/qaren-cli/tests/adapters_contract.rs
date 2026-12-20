@@ -2518,10 +2518,8 @@ fn adb_server_shell_reads_a_device_property_through_the_host_protocol() {
     let started = std::time::Instant::now();
     assert!(shell(stalled).unwrap_err().contains("within 3 s"));
     assert!(started.elapsed() < std::time::Duration::from_secs(5));
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = closed.local_addr().unwrap().port();
-    drop(closed);
-    assert!(shell(port).unwrap_err().contains("cannot connect"));
+    let error = common::with_refused_port(shell).unwrap_err();
+    assert!(error.contains("cannot connect"), "{error}");
 }
 
 #[test]
@@ -3045,14 +3043,10 @@ fn phone_model_is_record_safe_and_lock_commands_never_sleep_or_lock() {
 #[test]
 fn server_absent_is_only_a_refused_connect() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    assert!(!android::server_absent(addr.port()));
+    let port = listener.local_addr().unwrap().port();
+    assert!(!android::server_absent(port));
     drop(listener.accept().unwrap());
-
-    // A concurrent child can inherit the listener until exec. A live client holds its
-    // own port without listening, so the refusal doesn't depend on closing the listener.
-    let client = std::net::TcpStream::connect(addr).unwrap();
-    assert!(android::server_absent(client.local_addr().unwrap().port()));
+    assert!(common::with_refused_port(android::server_absent));
 }
 
 // AI-583 F1/F4: the Android native compile cap's marker, receipt words and retry causes. Marker and log fixtures

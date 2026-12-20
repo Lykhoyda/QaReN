@@ -527,6 +527,45 @@ pub fn packager_running() -> CmdOutput {
     CmdOutput::success("packager-status:running\n200")
 }
 
+// A child spawned by another test can keep a dropped listener alive until exec.
+// Bind without listening: the probe can neither reach a server nor take its own
+// destination as a source port, which is possible with a connect-assigned port.
+pub fn with_refused_port<T>(probe: impl FnOnce(u16) -> T) -> T {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    #[cfg(target_os = "linux")]
+    let kind = libc::SOCK_STREAM | libc::SOCK_CLOEXEC;
+    #[cfg(not(target_os = "linux"))]
+    let kind = libc::SOCK_STREAM;
+    let raw = unsafe { libc::socket(libc::AF_INET, kind, 0) };
+    assert!(raw >= 0, "socket: {}", std::io::Error::last_os_error());
+    // A successful socket call returns a fresh descriptor with no other owner.
+    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    #[cfg(not(target_os = "linux"))]
+    assert_eq!(
+        unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) },
+        0,
+        "fcntl: {}",
+        std::io::Error::last_os_error()
+    );
+    let len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
+    let addr = libc::sockaddr_in {
+        #[cfg(target_os = "macos")]
+        sin_len: len as u8,
+        sin_family: libc::AF_INET as libc::sa_family_t,
+        sin_port: 0,
+        sin_addr: libc::in_addr {
+            s_addr: libc::INADDR_LOOPBACK.to_be(),
+        },
+        sin_zero: [0; 8],
+    };
+    // The address and length describe the same live IPv4 structure.
+    let result = unsafe { libc::bind(fd.as_raw_fd(), std::ptr::from_ref(&addr).cast(), len) };
+    assert_eq!(result, 0, "bind: {}", std::io::Error::last_os_error());
+    let socket = std::net::TcpStream::from(fd);
+    probe(socket.local_addr().unwrap().port())
+}
+
 pub fn connection_refused() -> CmdOutput {
     CmdOutput {
         stdout: "\n000".into(),
