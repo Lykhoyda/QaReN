@@ -100,9 +100,11 @@ jobs:
       - name: Refuse anything but a full candidate SHA
         env:
           REF: ${{ inputs.ref }}
+        # The hex digits are spelled out because macOS's bash 3.2 matches a range by the locale's
+        # collation order, so under a UTF-8 locale a-f also matches A-E.
         run: |
           case "$REF" in
-            *[!0-9a-f]* | '') echo "::error::candidate ref must be a full commit SHA, got '$REF'" >&2; exit 1 ;;
+            *[!0123456789abcdef]* | '') echo "::error::candidate ref must be a full commit SHA, got '$REF'" >&2; exit 1 ;;
           esac
           [ "${#REF}" = 40 ] || { echo "::error::candidate ref must be a full commit SHA, got '$REF'" >&2; exit 1; }
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2 — SHA pin
@@ -161,13 +163,15 @@ jobs:
           CANDIDATE_RUN: ${{ inputs.android-candidate-run-id }}
           CANDIDATE_ARTIFACT: ${{ inputs.android-candidate-artifact-id }}
           CANDIDATE_COMMIT: ${{ inputs.android-candidate-commit }}
+        # The hex digits are spelled out because macOS's bash 3.2 matches a range by the locale's
+        # collation order, so under a UTF-8 locale a-f also matches A-E.
         run: |
           case "$REF" in
-            *[!0-9a-f]* | '') echo "::error::candidate ref must be a full commit SHA, got '$REF'" >&2; exit 1 ;;
+            *[!0123456789abcdef]* | '') echo "::error::candidate ref must be a full commit SHA, got '$REF'" >&2; exit 1 ;;
           esac
           [ "${#REF}" = 40 ] || { echo "::error::candidate ref must be a full commit SHA, got '$REF'" >&2; exit 1; }
           case "$CANDIDATE_RUN$CANDIDATE_ARTIFACT" in *[!0-9]*) echo "::error::candidate run and artifact IDs must be numeric" >&2; exit 1 ;; esac
-          case "$CANDIDATE_COMMIT" in *[!0-9a-f]*) echo "::error::the candidate commit must be a full commit SHA" >&2; exit 1 ;; esac
+          case "$CANDIDATE_COMMIT" in *[!0123456789abcdef]*) echo "::error::the candidate commit must be a full commit SHA" >&2; exit 1 ;; esac
           if [ -n "$CANDIDATE_RUN$CANDIDATE_ARTIFACT$CANDIDATE_COMMIT" ] &&
             { [ -z "$CANDIDATE_RUN" ] || [ -z "$CANDIDATE_ARTIFACT" ] || [ "${#CANDIDATE_COMMIT}" != 40 ]; }; then
             echo "::error::a candidate pair is named by its run ID, its artifact ID and the run's full head commit" >&2; exit 1
@@ -327,9 +331,11 @@ jobs:
       - name: Refuse anything but a full candidate SHA
         env:
           REF: ${{ inputs.ref }}
+        # The hex digits are spelled out because macOS's bash 3.2 matches a range by the locale's
+        # collation order, so under a UTF-8 locale a-f also matches A-E.
         run: |
           case "$REF" in
-            *[!0-9a-f]* | '') echo "::error::candidate ref must be a full commit SHA, got '$REF'" >&2; exit 1 ;;
+            *[!0123456789abcdef]* | '') echo "::error::candidate ref must be a full commit SHA, got '$REF'" >&2; exit 1 ;;
           esac
           [ "${#REF}" = 40 ] || { echo "::error::candidate ref must be a full commit SHA, got '$REF'" >&2; exit 1; }
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2 — SHA pin

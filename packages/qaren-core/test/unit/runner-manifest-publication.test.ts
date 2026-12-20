@@ -2431,58 +2431,67 @@ test('the sweep fails on divergent public bytes instead of rebuilding or replaci
 
 // --- the producer ---
 
-test('the producer refuses anything but a full candidate SHA before checking out', () => {
-  for (const jobId of ['build-ios', 'build-android', 'build-qaren']) {
-    for (const [ref, ok] of [
-      [SHA_A, true],
-      ['main', false],
-      ['', false],
-      [SHA_A.slice(0, 12), false],
-      ['refs/heads/main', false],
+// macOS's bash 3.2 matches a range by the locale's collation order, so in a UTF-8 locale
+// a-f also matches A-E; every row runs in C and in en_US.UTF-8, whatever the caller's locale.
+test('the producer refuses anything but a full lowercase candidate SHA before checking out, in C and UTF-8 locales', () => {
+  for (const locale of ['C', 'en_US.UTF-8']) {
+    for (const jobId of ['build-ios', 'build-android', 'build-qaren']) {
+      for (const [ref, ok] of [
+        [SHA_A, true],
+        ['main', false],
+        ['', false],
+        [SHA_A.slice(0, 12), false],
+        ['refs/heads/main', false],
+        [SHA_A.toUpperCase(), false],
+      ] as const) {
+        const run = runJobSteps({
+          workflow: artifacts,
+          jobId,
+          cwd: repoRoot,
+          ctx: {
+            'inputs.ref': ref,
+            'inputs.android-candidate-run-id': '',
+            'inputs.android-candidate-artifact-id': '',
+            'inputs.android-candidate-commit': '',
+          },
+          env: { LC_ALL: locale },
+          only: ['Refuse anything but a full candidate SHA'],
+        });
+        assert.equal(run.ok, ok, `${locale} ${jobId} ref='${ref}'`);
+      }
+    }
+    for (const [run, artifact, commit, ok] of [
+      ['', '', '', true],
+      ['123', '456', SHA_B, true],
+      ['123', '', SHA_B, false],
+      ['', '456', SHA_B, false],
+      ['123', '456', '', false],
+      ['', '', SHA_B, false],
+      ['123', '456', SHA_B.slice(0, 12), false],
+      ['123', '456', 'develop', false],
+      ['123', '456', SHA_B.toUpperCase(), false],
+      ['latest', '456', SHA_B, false],
+      ['123', '45 6', SHA_B, false],
     ] as const) {
-      const run = runJobSteps({
+      const result = runJobSteps({
         workflow: artifacts,
-        jobId,
+        jobId: 'build-android',
         cwd: repoRoot,
         ctx: {
-          'inputs.ref': ref,
-          'inputs.android-candidate-run-id': '',
-          'inputs.android-candidate-artifact-id': '',
-          'inputs.android-candidate-commit': '',
+          'inputs.ref': SHA_A,
+          'inputs.android-candidate-run-id': run,
+          'inputs.android-candidate-artifact-id': artifact,
+          'inputs.android-candidate-commit': commit,
         },
-        env: {},
+        env: { LC_ALL: locale },
         only: ['Refuse anything but a full candidate SHA'],
       });
-      assert.equal(run.ok, ok, `${jobId} ref='${ref}'`);
+      assert.equal(
+        result.ok,
+        ok,
+        `${locale} candidate run='${run}' artifact='${artifact}' commit='${commit}'`,
+      );
     }
-  }
-  for (const [run, artifact, commit, ok] of [
-    ['', '', '', true],
-    ['123', '456', SHA_B, true],
-    ['123', '', SHA_B, false],
-    ['', '456', SHA_B, false],
-    ['123', '456', '', false],
-    ['', '', SHA_B, false],
-    ['123', '456', SHA_B.slice(0, 12), false],
-    ['123', '456', 'develop', false],
-    ['123', '456', SHA_B.toUpperCase(), false],
-    ['latest', '456', SHA_B, false],
-    ['123', '45 6', SHA_B, false],
-  ] as const) {
-    const result = runJobSteps({
-      workflow: artifacts,
-      jobId: 'build-android',
-      cwd: repoRoot,
-      ctx: {
-        'inputs.ref': SHA_A,
-        'inputs.android-candidate-run-id': run,
-        'inputs.android-candidate-artifact-id': artifact,
-        'inputs.android-candidate-commit': commit,
-      },
-      env: {},
-      only: ['Refuse anything but a full candidate SHA'],
-    });
-    assert.equal(result.ok, ok, `candidate run='${run}' artifact='${artifact}' commit='${commit}'`);
   }
 });
 
