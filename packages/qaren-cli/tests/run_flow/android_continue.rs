@@ -718,7 +718,29 @@ fn a_continued_android_check_with_private_history_sends_no_plan_line_to_jev() {
                 failure.detail.as_str().starts_with("JEV_WITHHELD: "),
                 "{failure:?}"
             );
-            assert!(failure.detail.as_str().contains("line 1"), "{failure:?}");
+            assert!(
+                failure.detail.as_str().contains(
+                    "line 1: this line needs the model, and no line is sent to it after the check this one continues saw private text"
+                ),
+                "{failure:?}"
+            );
+            // A continued check never runs with --installed-app, so advice naming it would not help.
+            assert!(
+                failure
+                    .next_action
+                    .as_str()
+                    .contains("or start a new check without --continue-from"),
+                "{failure:?}"
+            );
+            assert!(
+                !format!(
+                    "{} {}",
+                    failure.detail.as_str(),
+                    failure.next_action.as_str()
+                )
+                .contains("installed-app"),
+                "{failure:?}"
+            );
             assert_eq!(mock.remaining(), 0);
         } else {
             assert_eq!(

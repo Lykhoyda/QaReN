@@ -99,6 +99,8 @@ export interface PlanDiagnostic {
 }
 
 const NEEDS_MODEL = 'this line needs the model, and installed-app mode runs quoted lines only';
+const WITHHELD_FROM_MODEL =
+  'this line needs the model, and no line is sent to it after the check this one continues saw private text';
 const WAIT_LIMIT_FORM = 'a Wait time limit must be written as Wait for <target> within N s';
 const WAIT_LIMIT_RANGE = 'a Wait time limit must lie between 1 s and the default allowance';
 const WAIT_LIMIT_MIN_MS = 1_000;
@@ -204,6 +206,8 @@ const PLAN_REPAIRS: Record<string, string> = {
   [REQUEST_FAULT_DELAY]: 'use a delay from 1 ms to 60 seconds',
   [NEEDS_MODEL]:
     'quote the target (its testID or exact label) or make the ✓ line a quoted literal; or run without --installed-app',
+  [WITHHELD_FROM_MODEL]:
+    'quote the target (its testID or exact label) or make the ✓ line a quoted literal; or start a new check without --continue-from',
   [INSTALLED_HIDE]:
     'tap a control in the app that closes the keyboard instead; or run without --installed-app',
   ...NAVIGATION_ONLY_REPAIRS,
@@ -750,6 +754,9 @@ export function collectInputInventory(markdown: string): {
 }
 
 // Every line the model would have to read: lines the grammar does not know, unquoted targets, non-literal checks.
+export const planWithheldLines = (markdown: string): RefusedLine[] =>
+  planJevLines(markdown).map((line) => ({ ...line, reason: WITHHELD_FROM_MODEL }));
+
 export function planJevLines(markdown: string): RefusedLine[] {
   const pending: RefusedLine[] = [];
   const items: Item[] = [];

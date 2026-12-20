@@ -14,6 +14,7 @@ import {
   parsePlan,
   parsePlanWithJev,
   planJevLines,
+  planWithheldLines,
   planNeedsJev,
   planAppLineFaults,
   planPersonLines,
@@ -77,7 +78,7 @@ export async function preflightPlan(
   // The walk would refuse these lines at their first question, so a plan with any of them never reaches a device,
   // and neither the probe nor the plan's classification is sent.
   if (options.withheld) {
-    const lines = planJevLines(markdown);
+    const lines = planWithheldLines(markdown);
     if (lines.length > 0)
       return {
         ok: false,
