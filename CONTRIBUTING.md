@@ -81,6 +81,10 @@ step run through it. For `cargo test` only, the guard masks group and other writ
 fixtures meet the lock and cache permission checks. A umask of `002` becomes `022` for the
 test run; `077` stays `077`. The shell's umask is unchanged.
 
+A core test that writes a stand-in executable in JavaScript, such as a fake `adb` or `ps`, builds
+its text with `nodeStandIn` from `packages/qaren-core/test/helpers/node-stand-in.ts`. A first
+line of `#!` followed by the Node path fails when that path holds a space.
+
 If your change affects what happens on a device, say in the
 pull request whether you tried it on a simulator, and how.
 
