@@ -25,8 +25,14 @@ const hold = () =>
     }, 50);
   });
 
-function receipt(verb: string, runId: string, result: string, failure?: Behavior['refuse']): void {
-  const answer = { ...fixture('receipt.json'), verb, run_id: runId, result };
+function receipt(
+  verb: string,
+  runId: string,
+  result: string,
+  failure?: Behavior['refuse'],
+  outcomes?: Record<string, string>,
+): void {
+  const answer = { ...fixture('receipt.json'), verb, run_id: runId, result, outcomes };
   if (failure) answer.failure = { ...answer.failure, ...failure };
   else delete answer.failure;
   console.log(JSON.stringify(answer, null, 2));
@@ -326,12 +332,15 @@ async function publish(): Promise<number> {
     receipt('publish', runId, 'refused', { code: 'GITHUB_AUTH_UNAVAILABLE', phase: 'publish' });
     return 4;
   }
+  let label = 'retained-head-changed';
   change(root, (world) => {
     const found = world.pullRequests.find((p) => p.number === number)!;
-    if (found.head === tested) found.label = false;
+    if (found.head !== tested) return;
+    label = found.label ? 'removed' : 'absent';
+    found.label = false;
   });
-  writeFileSync(join(folder, 'publication.json'), JSON.stringify({ commentUrl: own()!.url }));
-  receipt('publish', runId, 'published');
+  if (existsSync(at('github-lost-after-publish'))) writeFileSync(at('github-down'), '');
+  receipt('publish', runId, 'published', undefined, { comment: own()!.url, label });
   return 0;
 }
 
@@ -339,6 +348,10 @@ async function qaren(): Promise<number> {
   const runId = args[1]!;
   switch (args[0]) {
     case 'doctor': {
+      if (existsSync(at('hold-doctor'))) {
+        note(root, 'doctor');
+        await hold();
+      }
       const status = existsSync(at('doctor-fails')) ? 'fail' : 'pass';
       const checks = [
         { id: 'xcode', status },

@@ -20,6 +20,7 @@ import {
   publishIsFinal,
   runIsSpoiled,
   reconcile,
+  refresh,
   told,
   type Attempt,
   type Job,
@@ -300,11 +301,13 @@ export class Station {
     if (!job) return 'idle';
     // What could not be told during the pause comes before the run, not after it.
     await this.#explainPauses();
-    if (!(await this.#github.stoodAt(job.pr, job.head, job.labeledAt))) {
-      job.moved = true;
-      this.#store.save();
+    const { open, head, branch, eventId } = await this.#github.read(job.pr);
+    refresh(job, open && eventId ? { head, eventId } : undefined, now());
+    if (job.stage === 'queued' && !job.moved) {
+      job.moved = !(await this.#github.stoodAt(branch, job.head, job.labeledAt));
     }
-    // Its label may have gone in the meantime.
+    this.#store.save();
+    // A withdrawn request is dropped, and a commit that came too late only gets its answer.
     if (nextQueued(state.jobs) !== job || this.#stopping) return 'again';
     return this.#start(job);
   }
@@ -313,7 +316,10 @@ export class Station {
     this.#say(job, `resuming at ${job.stage}`);
     switch (job.stage) {
       case 'planning':
-        return this.#start(job);
+        // Nothing ran yet, and the label or the commit may have changed since. Only the queue leads
+        // to a run, through the checks before it.
+        this.#enter(job, 'queued');
+        return 'again';
       case 'running': {
         const attempt = job.attempts.at(-1)!;
         // The CLI ends itself when its station dies; its teardown must finish first.
@@ -510,10 +516,12 @@ export class Station {
       const { timedOut } = await this.#qaren.publish(runId, folder, () => {});
       const receipt = this.#qaren.receipt(folder, 'publish');
       if (receipt?.result === 'published') {
-        job.reportUrl = this.#qaren.reportUrl(runId);
+        job.reportUrl = receipt.outcomes?.comment ?? null;
         // The CLI leaves the label on when a newer commit came. It does not count for that one.
-        this.#enter(job, 'noting');
-        return this.#note(job);
+        const label = receipt.outcomes?.label;
+        const finished = job.reportUrl !== null && (label === 'removed' || label === 'absent');
+        this.#enter(job, finished ? 'done' : 'noting');
+        return finished ? 'again' : this.#note(job);
       }
       const code = timedOut
         ? 'STATION_TIME_LIMIT'
@@ -574,8 +582,9 @@ export class Station {
     this.#store.save();
   }
 
-  // Ends a job that has no report. A failed read is retried at every poll, because GitHub being
-  // away says nothing about this job; a refused write is retried a few times, then given up.
+  // Ends a job that still owes a comment or the removal of its label; a report that is already
+  // posted is its comment. A failed first read is retried at every poll, because GitHub being away
+  // says nothing about this job; what fails after it is retried a few times, then given up.
   async #note(job: Job): Promise<Step> {
     if (!(await this.#commentsGone(job))) return 'later';
     const before = await this.#github.read(job.pr);
@@ -603,8 +612,9 @@ export class Station {
     } catch (error) {
       job.noteTries += 1;
       this.#say(job, `note failed: ${messageOf(error)}`);
-      if (job.noteTries > this.#config.publishRetrySeconds.length) this.#enter(job, 'abandoned');
-      else this.#store.save();
+      if (job.noteTries > this.#config.publishRetrySeconds.length) {
+        this.#enter(job, report ? 'done' : 'abandoned');
+      } else this.#store.save();
       return 'later';
     }
     return 'again';

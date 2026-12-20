@@ -1,5 +1,6 @@
 mod common;
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
@@ -161,8 +162,10 @@ fn hold_flags_are_check_only() {
 #[test]
 fn commit_takes_a_full_id_and_only_for_pr() {
     let full = "a".repeat(40);
+    let capitals = "A".repeat(40);
     for args in [
         ["pr", "12", "--plan-file", "missing", "--commit", "abc1234"].as_slice(),
+        ["pr", "12", "--plan-file", "missing", "--commit", &capitals].as_slice(),
         ["check", "--plan-file", "missing", "--commit", &full].as_slice(),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_qaren"))
@@ -174,6 +177,71 @@ fn commit_takes_a_full_id_and_only_for_pr() {
         assert!(String::from_utf8_lossy(&output.stderr)
             .contains("--commit is only valid for pr and takes a full lowercase commit id"));
     }
+}
+
+// Intent: the commit named on the command line is the one the run compares with GitHub's answer.
+#[test]
+fn pr_compares_the_named_commit_with_the_head_before_any_fetch() {
+    let repo = common::temp_repo();
+    let git = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&*repo)
+        .status();
+    assert!(git.unwrap().success());
+    let tools = repo.join("tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    let head = "b".repeat(40);
+    let view = serde_json::json!({
+        "number": 12, "url": "https://github.com/o/r/pull/12", "headRefOid": head,
+        "headRefName": "feature", "isCrossRepository": false, "labels": []
+    });
+    let calls = repo.join("calls");
+    for (name, then) in [
+        ("gh", format!("printf '%s' '{view}'")),
+        ("git", "PATH=\"$REAL_PATH\" exec git \"$@\"".to_string()),
+    ] {
+        let path = tools.join(name);
+        let script = format!("#!/bin/sh\nprintf '{name} %s\\n' \"$*\" >> \"$CALLS\"\n{then}\n");
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    std::fs::write(
+        repo.join("app.yaml"),
+        "appId: com.rndevagent.testapp\ndevClientScheme: testapp\n",
+    )
+    .unwrap();
+    std::fs::write(repo.join("plan.md"), "# Home\n\n- See \"Home\"\n").unwrap();
+    let real_path = std::env::var("PATH").unwrap();
+    let run = |commit: &str| {
+        let _ = std::fs::remove_file(&calls);
+        let output = Command::new(env!("CARGO_BIN_EXE_qaren"))
+            .args(["pr", "12", "--plan-file", "plan.md", "--config", "app.yaml"])
+            .args(["--commit", commit, "--json"])
+            .current_dir(&*repo)
+            .env("QAREN_HOME", repo.join("home"))
+            .env("PATH", format!("{}:{real_path}", tools.display()))
+            .env("REAL_PATH", &real_path)
+            .env("CALLS", &calls)
+            .output()
+            .unwrap();
+        let receipt: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&output.stderr)));
+        let calls = std::fs::read_to_string(&calls)
+            .unwrap_or_else(|e| panic!("no tool was called ({e}): {receipt}"));
+        (output.status.code(), receipt, calls)
+    };
+
+    let (code, receipt, calls) = run(&"a".repeat(40));
+    assert_eq!(code, Some(4), "{receipt}");
+    assert_eq!(receipt["failure"]["code"], "PR_HEAD_MOVED");
+    assert!(calls.contains("gh pr view 12"), "{calls}");
+    assert!(!calls.contains(" fetch "), "{calls}");
+
+    // The head itself goes on to its fetch, which this repository without an origin cannot answer.
+    let (code, receipt, calls) = run(&head);
+    assert_eq!(code, Some(1), "{receipt}");
+    assert_eq!(receipt["failure"]["code"], "PR_WORKTREE_FAILED");
+    assert!(calls.contains("fetch origin pull/12/head"), "{calls}");
 }
 
 #[test]

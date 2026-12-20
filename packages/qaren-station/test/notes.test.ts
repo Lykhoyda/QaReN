@@ -118,6 +118,37 @@ test('a report that cannot be posted ends in a note that takes the label off a n
   assert.equal(mac.events('start 12').length, 1);
 });
 
+// Intent: a posted report ends its request. What GitHub does afterwards cannot reopen or rename it.
+for (const label of ['removed', 'absent'] as const) {
+  test(`a report whose label is ${label} is done while GitHub cannot be read`, async (t) => {
+    const mac = new Mac(t);
+    mac.flag('github-lost-after-publish');
+    mac.behave(12, { hold: 'build' });
+    mac.label(12, head('a'));
+    mac.start();
+    await mac.untilEvent('build 12');
+    if (label === 'absent') mac.change(({ pullRequests }) => (pullRequests[0]!.label = false));
+    mac.flag('release');
+    await mac.until('the report', () => mac.comments(12).length === 1);
+    await mac.untilStage(12, 'done');
+    assert.equal(mac.jobs(12)[0]!.reportUrl, mac.pr(12).comments[0]!.url);
+    assert.equal(mac.pr(12).label, false);
+  });
+}
+
+test('a report beside a label that GitHub keeps is done, not given up', async (t) => {
+  const mac = new Mac(t);
+  mac.flag('labels-refused-12');
+  mac.behave(12, { push: head('b') });
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.untilStage(12, 'done');
+  await mac.settled();
+  assert.equal(mac.jobs(12)[0]!.reportUrl, mac.pr(12).comments[0]!.url);
+  assert.equal(mac.comments(12).length, 1);
+  assert.equal(mac.events('start 12').length, 1);
+});
+
 test('a publish that fails in transport is tried again', async (t) => {
   const mac = new Mac(t);
   const failed = { result: 'failed', code: 'PUBLISH_FAILED' } as const;

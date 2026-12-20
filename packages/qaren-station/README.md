@@ -38,9 +38,10 @@ request gets one comment that says why, and the label is removed:
   that the record does not clearly place before the label, such as one from the same second,
   counts as later.
 
-`qaren pr` gets the commit as `--commit` and refuses any other one before it fetches it. A push
-during a run does not stop the run: its commit was asked for and is reported, and the label is
-removed. Add the label again to have the newer commit tested.
+`qaren pr` gets the commit as `--commit` and runs no other one. It refuses a newer one that GitHub
+already names before it fetches anything; one pushed right after that lookup can be fetched, but
+is never checked out. A push during a run does not stop the run: its commit was asked for and is
+reported, and the label is removed. Add the label again to have the newer commit tested.
 
 The label cannot tell which commit a person was looking at: a push just before they add it
 counts as asked for.

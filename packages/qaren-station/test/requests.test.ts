@@ -241,6 +241,25 @@ test('a commit pushed between two attempts is not the one the second attempt tes
   assert.equal(mac.pr(12).label, false);
 });
 
+// The state file as an earlier version of the station left it: it took over a commit that was pushed
+// while the request waited, and said nothing about it.
+test('a job saved while planning is checked again before it runs', async (t) => {
+  const mac = new Mac(t);
+  mac.flag('hold-planning');
+  mac.label(12, head('a'), '2026-12-19T10:00:00Z');
+  mac.start();
+  await mac.untilEvent('planning 12');
+  await mac.killBoth();
+  mac.flag('hold-planning', false);
+  mac.push(12, head('b'), '2026-12-19T10:00:01Z');
+  const state = mac.state()!;
+  const { moved: _, ...job } = { ...state.jobs[0]!, head: head('b') };
+  const saved = JSON.stringify({ ...state, jobs: [job] });
+  writeFileSync(join(mac.root, 'state/station.json'), saved);
+  mac.start();
+  await onlyTold(mac);
+});
+
 test('a commit pushed during the run needs a label of its own', async (t) => {
   const mac = new Mac(t);
   mac.behave(12, { push: head('b') });
@@ -302,16 +321,12 @@ for (const [ending, stage, behavior] of [
 ] as const) {
   test(`the label added again during the run is answered by its ${ending}`, async (t) => {
     const mac = new Mac(t);
-    mac.behave(12, behavior);
-    mac.flag('hold-planning');
+    mac.behave(12, { ...behavior, hold: 'build' });
     mac.label(12, head('a'));
     mac.start();
-    await mac.untilEvent('planning 12');
-    // A killed station that comes back is still at the same job.
-    await mac.killBoth();
-    mac.flag('hold-planning', false);
+    await mac.untilEvent('build 12');
     mac.label(12, head('a'));
-    mac.start();
+    mac.flag('release');
     await mac.untilStage(12, stage);
     await mac.settled();
     assert.equal(mac.jobs(12).length, 1);
@@ -355,6 +370,41 @@ test('a request whose label or pull request goes away while it waits never runs'
   await mac.untilStage(20, 'dropped');
   await mac.untilStage(30, 'dropped');
   assert.deepEqual(mac.events('start '), [`start 10 ${head('a')}`]);
+});
+
+for (const [what, withdraw] of [
+  ['label', { label: false }],
+  ['pull request', { open: false }],
+] as const) {
+  test(`a request whose ${what} goes away after the last poll is dropped without a note`, async (t) => {
+    // No second poll comes to notice it.
+    const mac = new Mac(t, { pollSeconds: 60 });
+    mac.flag('hold-doctor');
+    mac.label(12, head('a'));
+    mac.start();
+    await mac.untilEvent('doctor');
+    mac.change(({ pullRequests }) => Object.assign(pullRequests[0]!, withdraw));
+    // A newer commit does not turn the withdrawal into an answer.
+    mac.push(12, head('b'));
+    mac.flag('release');
+    await mac.untilStage(12, 'dropped');
+    assert.equal(mac.events('look').length, 1);
+    assert.deepEqual(mac.events('start 12'), []);
+    assert.deepEqual(mac.comments(12), []);
+  });
+}
+
+test('a newer commit that is labelled after the last poll is tested without a note', async (t) => {
+  const mac = new Mac(t, { pollSeconds: 2 });
+  mac.flag('hold-doctor');
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.untilEvent('doctor');
+  mac.label(12, head('b'));
+  mac.flag('release');
+  await mac.untilStage(12, 'done');
+  assert.deepEqual(mac.events('start 12'), [`start 12 ${head('b')}`]);
+  assert.equal(mac.comments(12).length, 1);
 });
 
 test('a commit without the sign-in block is still tested and reported', async (t) => {

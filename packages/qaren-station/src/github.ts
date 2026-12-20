@@ -153,18 +153,16 @@ export class GitHub {
     }
   }
 
-  // Whether `head` is still the branch's newest commit and got there before the label. A commit's own
+  // Whether `head` is the branch's newest commit and got there before the label. A commit's own
   // dates come from whoever made it, so only GitHub's record of pushes counts.
-  async stoodAt(pr: number, head: string, labeledAt: string): Promise<boolean> {
-    const found = await this.read(pr);
-    if (found.head !== head) return false;
+  async stoodAt(branch: string, head: string, labeledAt: string): Promise<boolean> {
     const answer = await this.#gh([
       'api',
       '--method',
       'GET',
       `repos/${this.repository}/activity`,
       '-f',
-      `ref=refs/heads/${found.branch}`,
+      `ref=refs/heads/${branch}`,
       '-F',
       'per_page=1',
     ]);

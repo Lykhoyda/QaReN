@@ -8141,9 +8141,10 @@ worktree is removed. If the pull
 request moved during the run, the receipt names the tested commit in
 `tested_older_commit`.
 
-`--commit <sha>` names the only commit the run may test, by its full id. When the pull
-request's head is another one, `qaren pr` refuses with `PR_HEAD_MOVED` and exit 4 before it
-fetches or runs anything of it. Without the option it tests the current head.
+`--commit <sha>` names the only commit the run may test, by its full id. When GitHub
+already names another head, `qaren pr` refuses with `PR_HEAD_MOVED` and exit 4 before it fetches
+anything. A push right after that lookup can still be fetched, but ends in `PR_WORKTREE_FAILED`
+before it is checked out. Without the option it tests the current head.
 
 Normal teardown and dead-owner recovery remove the PR worktree only after
 cleanup proves the recorded build, core, Metro, recorder and runner-host

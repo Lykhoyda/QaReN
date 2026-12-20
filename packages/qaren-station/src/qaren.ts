@@ -8,6 +8,8 @@ export interface Receipt {
   run_id: string;
   result: string;
   failure?: { code: string; phase: string };
+  // Of a publish: the report's address, and `removed`, `absent` or `retained-head-changed`.
+  outcomes?: { comment?: string; label?: string };
 }
 
 // What the station reads from the CLI's run folder. The CLI writes it; the station never does.
@@ -130,11 +132,6 @@ export class Qaren {
       appStarted: Boolean(record?.history?.some((entry) => entry.note === 'walking')),
       verdict: record?.terminal?.verdict ?? null,
     };
-  }
-
-  reportUrl(runId: string): string | null {
-    const path = join(this.#config.qarenHome, 'runs', runId, 'publication.json');
-    return parseOrNull<{ commentUrl?: string }>(readOrNull(path))?.commentUrl ?? null;
   }
 
   #record(runId: string): RunRecord | null {

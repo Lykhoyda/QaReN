@@ -137,6 +137,20 @@ function newJob(request: Request, now: string, noticedBy: NoticedBy): Job {
   };
 }
 
+// What GitHub shows now about a job that waits. Without a request the label is off or the pull
+// request closed: that is a withdrawal, which gets no answer.
+export function refresh(
+  job: Job,
+  request: Pick<Request, 'head' | 'eventId'> | undefined,
+  now: string,
+): void {
+  if (job.stage !== 'queued') return;
+  // Removed and added again since the last look: a new request, with its own place in the order.
+  const replaced = request?.eventId !== job.eventId && attemptsUsed(job) === 0;
+  if (!request || replaced) enter(job, 'dropped', now);
+  else job.moved ||= request.head !== job.head;
+}
+
 // Folds one complete poll into the jobs. One label event is one request for one commit, and a pull
 // request has at most one job that has not ended: a run in progress answers for its pull request
 // until it ends.
@@ -147,17 +161,9 @@ export function reconcile(
   noticedBy: NoticedBy,
 ): void {
   for (const job of jobs) {
-    if (job.stage !== 'queued') continue;
     const request = requests.find((r) => r.pr === job.pr);
-    if (!request) {
-      enter(job, 'dropped', now);
-    } else if (request.eventId !== job.eventId && attemptsUsed(job) === 0) {
-      // Removed and added again between two polls: a new request, with its own place in the order.
-      enter(job, 'dropped', now);
-    } else {
-      job.moved ||= request.head !== job.head;
-      job.fork = request.fork;
-    }
+    refresh(job, request, now);
+    if (request && job.stage === 'queued') job.fork = request.fork;
   }
   for (const request of requests) {
     const own = jobs.filter((job) => job.pr === request.pr);
