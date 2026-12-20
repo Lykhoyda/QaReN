@@ -15,6 +15,9 @@
 #                                                 progress (download, verification, install) goes to stderr as qaren: lines;
 #                                                 with QAREN_INSTALL_REPORT naming an existing regular file you own, the
 #                                                 install also overwrites it with one JSON object (see write_report)
+#   ensure-qaren.sh --check-host                  prints the qaren platform this host runs, or exits non-zero
+#                                                 with the reason on stderr; scripts/install-qaren-from-source.sh
+#                                                 asks it before building anything
 set -euo pipefail
 
 MODE=""
@@ -22,7 +25,7 @@ FROM_FILE=""
 LINK=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    --print-bin | --install) MODE="$1" ;;
+    --print-bin | --install | --check-host) MODE="$1" ;;
     --link) LINK=1 ;;
     --from-file)
       [ $# -ge 2 ] || { echo "ensure-qaren: --from-file needs a path" >&2; exit 2; }
@@ -33,7 +36,7 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-USAGE="usage: ensure-qaren.sh --print-bin | --install [--from-file <tarball>] [--link]"
+USAGE="usage: ensure-qaren.sh --print-bin | --check-host | --install [--from-file <tarball>] [--link]"
 [ -n "$MODE" ] || { echo "$USAGE" >&2; exit 2; }
 [ "$LINK" = 0 ] || [ "$MODE" = --install ] || { echo "$USAGE" >&2; exit 2; }
 
@@ -66,7 +69,8 @@ if [ "${QAREN_TEST_MODE:-}" = 1 ] && [ -n "${QAREN_MAX_UNPACKED_BYTES:-}" ]; the
   MAX_UNPACKED_BYTES="$QAREN_MAX_UNPACKED_BYTES"
 fi
 
-SOURCE_INSTALL="git clone https://github.com/Lykhoyda/QaReN.git && bash QaReN/scripts/install-qaren-from-source.sh --link"
+# Releases carry no Linux build yet, and only develop's source installer builds one.
+SOURCE_INSTALL="git clone --branch develop https://github.com/Lykhoyda/QaReN.git && bash QaReN/scripts/install-qaren-from-source.sh --link"
 
 # Prints the qaren platform this host runs, or a reason on stderr: 1 for a system with no build,
 # 3 for supported systems on unsupported hardware or C library.
@@ -78,6 +82,10 @@ host_platform() {
       echo darwin-arm64
       ;;
     Linux)
+      # Root would own the runtime and its machine-wide device claims; QAREN_TEST_EUID stands in for tests.
+      local euid=$EUID
+      [ "${QAREN_TEST_MODE:-}" = 1 ] && [ -n "${QAREN_TEST_EUID:-}" ] && euid=$QAREN_TEST_EUID
+      [ "$euid" != 0 ] || { echo "qaren on Linux runs as a regular user, not root" >&2; return 3; }
       case "$(uname -m)" in
         x86_64) ;;
         aarch64 | arm64) echo "qaren supports x86_64 Linux only; arm64 Linux has no build" >&2; return 3 ;;
@@ -615,6 +623,7 @@ write_report() {
 
 case "$MODE" in
   --print-bin) print_bin || true ;;
+  --check-host) host_platform ;;
   --install)
     install
     link_on_path "$INSTALLED_BIN"

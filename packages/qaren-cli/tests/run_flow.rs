@@ -276,6 +276,7 @@ fn request(repo: &Path, app: &Path, step_seconds: u64) -> RunRequest {
         continuation: None,
         team: None,
         dry_run: false,
+        host_os: "macos",
         no_build: false,
         app_file: None,
     }

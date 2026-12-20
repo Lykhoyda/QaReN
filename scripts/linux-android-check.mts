@@ -2,6 +2,8 @@
 // Judges one qaren check of the Expo compat fixture in the Linux Android workflow
 // (.github/workflows/linux-android.yml). Reads only files the check wrote; prints key=value facts
 // the workflow reads back, then verdict=accepted or verdict=rejected, and exits 0 or 1 to match.
+// Output is public: it carries numbers, fixed words and short tokens, never screen text, paths or
+// free-form details.
 //
 //   node scripts/linux-android-check.mts live-metro <runs-dir> <names-before> <out.json>
 //     While a check runs: copy Metro's pid and group from the one new run record that names them.
@@ -9,13 +11,36 @@
 //   node scripts/linux-android-check.mts judge pass|fail|lost <receipt.json> <exit> <app-root> \
 //     <live-metro.json> [<fail-line> <wrong-text>]
 //     pass: PASS, exit 0. fail: FAIL, exit 1, a definite step failure at <fail-line> for the wrong
-//     text. lost: the emulator was stopped during the walk; a typed refusal, exit 4.
+//     text. lost: the emulator was stopped during the walk; a refusal, exit 4, that cleans the host
+//     side, keeps the device claim and names `qaren cleanup <run>` as the next step.
+//   node scripts/linux-android-check.mts cleaned <cleanup.json> <run-id>
+//     The `qaren cleanup --json` receipt after the stopped emulator is started again: every leg
+//     removed, absent or kept, the device claim among them.
+//   node scripts/linux-android-check.mts project receipt|status|progress <in> <out.json>
+//     An allowlisted projection for the uploaded evidence; exits 1 when the input is missing.
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, relative } from 'node:path';
 
 type Json = Record<string, unknown>;
 const record = (value: unknown): Json =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Json) : {};
+const readJson = (path: string): Json | undefined => {
+  try {
+    return record(JSON.parse(readFileSync(path, 'utf8')));
+  } catch {
+    return undefined;
+  }
+};
+// A cleanup outcome's kind: removed, absent, kept, held, refused or unresolved.
+const kind = (value: unknown): string =>
+  typeof value === 'string' ? (value.match(/^[a-z]+/)?.[0] ?? 'malformed') : 'missing';
+const proven = (value: unknown): boolean =>
+  typeof value === 'string' && /^(removed( \(reclaimed [0-9]+ bytes\))?|absent)$/.test(value);
+const RUN_ID = /^[A-Za-z0-9._-]+$/;
+// What a run reports when its emulator disappears during the walk: the device is unavailable,
+// or the screen child refuses or never answers because its runner is gone.
+const LOSS_CODES = ['DEVICE_UNAVAILABLE', 'CORE_REFUSED', 'CORE_RESULT_MISSING'];
+const DEVICE_SIDE = ['adb_reverse', 'android_runner'];
 
 function liveMetro(runsDir: string, beforeFile: string, outFile: string): number {
   const before = new Set(readFileSync(beforeFile, 'utf8').split('\n').filter(Boolean));
@@ -28,19 +53,15 @@ function liveMetro(runsDir: string, beforeFile: string, outFile: string): number
   // The runs directory also holds shared caches; only a folder whose record names it is a run.
   const captures: { run_id: string; pid: number; pgid: number }[] = [];
   for (const entry of entries) {
-    let run: Json;
-    try {
-      run = record(JSON.parse(readFileSync(join(runsDir, entry, 'run.json'), 'utf8')));
-    } catch {
-      continue;
-    }
+    const run = readJson(join(runsDir, entry, 'run.json'));
+    if (!run) continue;
     const spawned = record(record(record(run.resources).metro).spawned);
     if (run.run_id === entry && Number.isInteger(spawned.pid) && Number.isInteger(spawned.pgid)) {
       captures.push({ run_id: entry, pid: spawned.pid as number, pgid: spawned.pgid as number });
     }
   }
   if (captures.length > 1) {
-    console.error(`more than one new run with Metro: ${captures.map((c) => c.run_id).join(' ')}`);
+    console.error(`more than one new run with Metro: ${captures.length}`);
     return 1;
   }
   if (captures.length === 0) return 2;
@@ -48,55 +69,66 @@ function liveMetro(runsDir: string, beforeFile: string, outFile: string): number
   return 0;
 }
 
+function finish(problems: string[]): number {
+  for (const problem of problems) console.log(`problem=${problem}`);
+  console.log(problems.length === 0 ? 'verdict=accepted' : 'verdict=rejected');
+  return problems.length === 0 ? 0 : 1;
+}
+
 function judge(argv: string[]): number {
   const [name, receiptFile, exitText, appRoot, liveMetroFile, failLine, wrongText] = argv;
   const problems: string[] = [];
-  const readJson = (path: string): Json => {
-    try {
-      return record(JSON.parse(readFileSync(path, 'utf8')));
-    } catch (error) {
-      problems.push(`${path} is missing or not JSON: ${String(error)}`);
-      return {};
-    }
-  };
-
-  const receipt = readJson(receiptFile);
+  const receipt = readJson(receiptFile) ?? {};
+  if (Object.keys(receipt).length === 0) problems.push('the receipt is missing or not JSON');
   const runId = typeof receipt.run_id === 'string' ? receipt.run_id : '';
-  if (!/^[A-Za-z0-9._-]+$/.test(runId) || runId === 'none') problems.push('receipt has no run id');
-  console.log(`run_id=${runId || 'none'}`);
+  const runIdOk = RUN_ID.test(runId) && runId !== 'none';
+  if (!runIdOk) problems.push('receipt has no run id');
+  console.log(`run_id=${runIdOk ? runId : 'none'}`);
   const failure = receipt.failure ? record(receipt.failure) : undefined;
-  console.log(
-    `result=${String(receipt.result)} exit=${exitText} code=${String(failure?.code ?? '')} step=${String(failure?.step ?? '')}`,
-  );
+  const code =
+    typeof failure?.code === 'string' && /^[A-Z_]+$/.test(failure.code) ? failure.code : '';
+  const step = Number.isInteger(failure?.step) ? String(failure?.step) : '';
+  console.log(`result=${kind(receipt.result)} exit=${exitText} code=${code} step=${step}`);
 
-  // Every Android run reports these legs removed or proven absent. With the emulator gone the
-  // device-side legs cannot be read back, so a lost run shows them without requiring them.
   const cleanup = record(receipt.cleanup);
-  const proven = /^(removed( \(reclaimed [0-9]+ bytes\))?|absent)$/;
-  const deviceSide = ['adb_reverse', 'android_runner'];
-  const required = ['core', 'metro', 'device_lease', ...(name === 'lost' ? [] : deviceSide)];
-  for (const leg of required) {
-    if (!proven.test(String(cleanup[leg] ?? ''))) {
-      problems.push(`cleanup leg ${leg} is ${String(cleanup[leg] ?? 'missing')}`);
-    }
-  }
   for (const [leg, outcome] of Object.entries(cleanup)) {
-    console.log(`cleanup ${leg}=${String(outcome)}`);
-    const shownOnly = name === 'lost' && deviceSide.includes(leg);
-    if (
-      !required.includes(leg) &&
-      !shownOnly &&
-      !proven.test(String(outcome)) &&
-      outcome !== 'kept'
-    ) {
-      problems.push(`cleanup leg ${leg} is ${String(outcome)}`);
+    if (/^[a-z_]+$/.test(leg)) console.log(`cleanup ${leg}=${kind(outcome)}`);
+  }
+  if (name === 'lost') {
+    // The host side is cleaned; the device side cannot be reached, so the run keeps the device
+    // claim and names its own cleanup as the next step.
+    for (const leg of ['core', 'metro']) {
+      if (!proven(cleanup[leg])) problems.push(`cleanup leg ${leg} is not proven gone`);
+    }
+    const lease = cleanup.device_lease;
+    if (typeof lease !== 'string' || !lease.startsWith('unresolved: retained:')) {
+      problems.push('the device claim was not retained');
+    }
+    if (!DEVICE_SIDE.some((leg) => ['unresolved', 'refused'].includes(kind(cleanup[leg])))) {
+      problems.push('no device-side leg is left unresolved');
+    }
+    for (const [leg, outcome] of Object.entries(cleanup)) {
+      if (['core', 'metro', 'device_lease', ...DEVICE_SIDE].includes(leg)) continue;
+      if (!proven(outcome) && outcome !== 'kept') problems.push(`cleanup leg ${leg} is not clean`);
+    }
+    const next = typeof failure?.next_action === 'string' ? failure.next_action : '';
+    if (!runIdOk || !next.includes(`qaren cleanup ${runId}`)) {
+      problems.push('the next step is not this run’s cleanup');
+    } else console.log('next_action=qaren-cleanup');
+  } else {
+    // Every leg of an Android run that keeps its emulator is removed or proven absent.
+    for (const leg of ['core', 'metro', 'device_lease', ...DEVICE_SIDE]) {
+      if (!proven(cleanup[leg])) problems.push(`cleanup leg ${leg} is not proven gone`);
+    }
+    for (const [leg, outcome] of Object.entries(cleanup)) {
+      if (!proven(outcome) && outcome !== 'kept') problems.push(`cleanup leg ${leg} is not clean`);
     }
   }
 
   // A clean teardown drops Metro from the run record before the receipt, so the workflow
   // captured it from the live record; it must belong to this receipt's run.
-  const live = readJson(liveMetroFile);
-  if (live.run_id !== runId) problems.push('the live Metro capture belongs to another run');
+  const live = readJson(liveMetroFile) ?? {};
+  if (!runIdOk || live.run_id !== runId) problems.push('the live Metro capture is not this run’s');
   for (const key of ['pid', 'pgid']) {
     const value = live[key];
     if (Number.isInteger(value) && (value as number) > 1)
@@ -104,7 +136,12 @@ function judge(argv: string[]): number {
     else problems.push(`the live Metro capture has no ${key}`);
   }
   const core = record(receipt.core_cleanup);
-  if (core.run_id !== runId || !Number.isInteger(core.pgid) || (core.pgid as number) <= 1) {
+  if (
+    !runIdOk ||
+    core.run_id !== runId ||
+    !Number.isInteger(core.pgid) ||
+    (core.pgid as number) <= 1
+  ) {
     problems.push('the receipt has no core process group for this run');
   } else console.log(`core_pgid=${String(core.pgid)}`);
 
@@ -112,8 +149,9 @@ function judge(argv: string[]): number {
   const recipe = record(receipt.recipe);
   if (recipe.outcome === 'saved' && typeof recipe.path === 'string') {
     const path = isAbsolute(recipe.path) ? relative(appRoot, recipe.path) : recipe.path;
-    if (path.startsWith('..')) problems.push(`saved plan ${recipe.path} is outside the app`);
-    else console.log(`allow=${path}`);
+    if (path.startsWith('..') || !/^[A-Za-z0-9._/-]+$/.test(path)) {
+      problems.push('the saved plan is outside the app or has an unexpected name');
+    } else console.log(`allow=${path}`);
   }
   for (const slug of Array.isArray(receipt.blocks_written) ? receipt.blocks_written : []) {
     if (typeof slug === 'string' && /^[A-Za-z0-9._-]+$/.test(slug)) {
@@ -128,21 +166,20 @@ function judge(argv: string[]): number {
   } else if (name === 'fail') {
     if (exitText !== '1' || receipt.result !== 'fail')
       problems.push('the changed plan did not FAIL with exit 1');
-    if (failure?.code !== 'PLAN_STEP_FAILED') problems.push('the failure is not PLAN_STEP_FAILED');
-    if (String(failure?.step ?? '') !== failLine)
-      problems.push(`the receipt step is not line ${failLine}`);
+    if (code !== 'PLAN_STEP_FAILED') problems.push('the failure is not PLAN_STEP_FAILED');
+    if (step !== failLine) problems.push('the receipt step is not the changed line');
     // The ledger tells a definite step failure from an obstructed or uncertain check.
     const ledgerPath = record(receipt.artifacts).ledger;
-    const ledger = typeof ledgerPath === 'string' ? readJson(ledgerPath) : {};
+    const ledger = (typeof ledgerPath === 'string' && readJson(ledgerPath)) || {};
     if (typeof ledgerPath !== 'string') problems.push('the receipt names no ledger');
     const seen = record(ledger.failure);
     const seenText = typeof seen.seen === 'string' ? seen.seen : '';
+    const seenStep = Number.isInteger(seen.step) ? String(seen.step) : '';
     console.log(
-      `ledger verdict=${String(ledger.verdict)} step=${String(seen.step)} kind=${String(seen.kind)}`,
+      `ledger verdict=${ledger.verdict === 'FAIL' ? 'FAIL' : 'other'} step=${seenStep} kind=${kind(seen.kind)}`,
     );
     if (ledger.verdict !== 'FAIL') problems.push('the ledger verdict is not FAIL');
-    if (String(seen.step) !== failLine)
-      problems.push(`the ledger failure is not at line ${failLine}`);
+    if (seenStep !== failLine) problems.push('the ledger failure is not at the changed line');
     if (seen.kind !== 'step') problems.push('the ledger does not mark a definite step failure');
     if (!seenText.startsWith(`"${wrongText}" is not satisfied on screen`)) {
       problems.push('the ledger failure is not the wrong text missing from the screen');
@@ -154,22 +191,119 @@ function judge(argv: string[]): number {
     if (exitText !== '4' || receipt.result !== 'refused') {
       problems.push('the run without its emulator did not end as a refusal with exit 4');
     }
-    if (typeof failure?.code !== 'string' || failure.code === '')
-      problems.push('the refusal has no code');
+    if (!LOSS_CODES.includes(code)) problems.push('the refusal code is not a device-loss code');
   } else {
-    problems.push(`unknown check ${name}`);
+    problems.push('unknown check');
   }
+  return finish(problems);
+}
 
-  for (const problem of problems) console.log(`problem=${problem}`);
-  console.log(problems.length === 0 ? 'verdict=accepted' : 'verdict=rejected');
-  return problems.length === 0 ? 0 : 1;
+function cleaned(argv: string[]): number {
+  const [file, runId] = argv;
+  const problems: string[] = [];
+  const receipt = readJson(file) ?? {};
+  if (receipt.run_id !== runId) problems.push('the cleanup receipt is not this run’s');
+  console.log(`cleanup_result=${kind(receipt.result)}`);
+  const legs = Object.entries(record(receipt.cleanup));
+  if (legs.length === 0) problems.push('the cleanup receipt has no legs');
+  for (const [leg, outcome] of legs) {
+    if (/^[a-z_]+$/.test(leg)) console.log(`cleanup ${leg}=${kind(outcome)}`);
+    if (!proven(outcome) && outcome !== 'kept') problems.push(`cleanup leg ${leg} is not clean`);
+  }
+  if (!proven(record(receipt.cleanup).device_lease))
+    problems.push('the device claim was not released');
+  return finish(problems);
+}
+
+// Only numbers, booleans and short tokens pass; screen text, details and paths stay on the runner.
+const token = (value: unknown): string | number | boolean | null => {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'string' && /^[A-Za-z0-9._:+-]{1,128}$/.test(value)) return value;
+  return null;
+};
+const tokens = (value: unknown): Json =>
+  Object.fromEntries(
+    Object.entries(record(value))
+      .map(([key, field]) => [key, token(field)])
+      .filter(([, field]) => field !== null),
+  );
+const pick = (value: unknown, keys: string[]): Json => {
+  const all = tokens(value);
+  return Object.fromEntries(keys.filter((key) => key in all).map((key) => [key, all[key]]));
+};
+
+function project(mode: string, inFile: string, outFile: string): number {
+  let text: string;
+  try {
+    text = readFileSync(inFile, 'utf8');
+  } catch {
+    console.error(`no ${mode} to keep`);
+    return 1;
+  }
+  if (mode === 'progress') {
+    // Plan rows (`  ✓  11  (exact)`) keep their glyph, line and resolver; phase rows their name.
+    const rows = text
+      .split('\n')
+      .map((line) => line.match(/^\s*([✓✗·↻▸])\s+([0-9]+|[A-Za-z_-]+)\b(?:\s+\(([a-z_-]+)\))?/u))
+      .filter((match) => match !== null)
+      .map((match) => [match[1], match[2], match[3] ?? ''].join(' ').trim());
+    writeFileSync(outFile, `${JSON.stringify({ rows, last: rows.at(-1) ?? null })}\n`);
+    return 0;
+  }
+  let input: Json;
+  try {
+    input = record(JSON.parse(text));
+  } catch {
+    console.error(`the ${mode} is not JSON`);
+    return 1;
+  }
+  if (mode === 'status') {
+    writeFileSync(
+      outFile,
+      `${JSON.stringify(pick(input, ['run_id', 'verb', 'phase', 'result']))}\n`,
+    );
+    return 0;
+  }
+  if (mode !== 'receipt') {
+    console.error('unknown projection');
+    return 1;
+  }
+  const failure = input.failure ? record(input.failure) : undefined;
+  const projection = {
+    ...pick(input, ['schema', 'verb', 'run_id', 'result', 'phase', 'commands_executed']),
+    candidate: pick(input.candidate, ['app_id', 'git_sha', 'git_dirty', 'lockfile_sha256']),
+    device: tokens(input.device),
+    scenario: pick(input.scenario, ['name', 'platform', 'sha256']),
+    build: {
+      ...pick(input.build, ['decision', 'fingerprint', 'regenerate_native_dir']),
+      artifact: pick(record(input.build).artifact, ['kind', 'sha256']),
+    },
+    timings_ms: tokens(input.timings_ms),
+    ledger: tokens(input.ledger),
+    fresh_install: pick(input.fresh_install, ['status']),
+    failure: failure
+      ? {
+          ...pick(failure, ['code', 'phase', 'step', 'subreason']),
+          recovery: pick(record(failure.recovery), ['action', 'automatic', 'cause']),
+        }
+      : null,
+    cleanup: Object.fromEntries(
+      Object.entries(record(input.cleanup)).map(([leg, value]) => [leg, kind(value)]),
+    ),
+    core_cleanup: pick(input.core_cleanup, ['run_id', 'pgid']),
+  };
+  writeFileSync(outFile, `${JSON.stringify(projection, null, 1)}\n`);
+  return 0;
 }
 
 const [command, ...rest] = process.argv.slice(2);
 if (command === 'live-metro' && rest.length === 3)
   process.exit(liveMetro(rest[0], rest[1], rest[2]));
 if (command === 'judge' && rest.length >= 5) process.exit(judge(rest));
+if (command === 'cleaned' && rest.length === 2) process.exit(cleaned(rest));
+if (command === 'project' && rest.length === 3) process.exit(project(rest[0], rest[1], rest[2]));
 console.error(
-  'usage: linux-android-check.mts live-metro <runs> <before> <out> | judge <name> <receipt> <exit> <app> <live-metro> [<line> <text>]',
+  'usage: linux-android-check.mts live-metro <runs> <before> <out> | judge <name> <receipt> <exit> <app> <live-metro> [<line> <text>] | cleaned <cleanup.json> <run-id> | project receipt|status|progress <in> <out>',
 );
 process.exit(2);

@@ -86,6 +86,8 @@ pub struct RunRequest {
     pub team: Option<String>,
     // qaren check --installed-app --dry-run: stop before the first device read.
     pub dry_run: bool,
+    // The system this check runs on (std::env::consts::OS); iOS checks need macOS.
+    pub host_os: &'static str,
     // qaren check --no-build: refuse NATIVE_BUILD_REQUIRED when the build decision is not Reuse.
     pub no_build: bool,
     // qaren check --app <path.apk>: install a verified copy of this development APK instead of building one.
@@ -209,8 +211,8 @@ fn platform_str(platform: Platform) -> &'static str {
 }
 
 /// iOS checks drive Xcode's simulator and device tools, which exist only on macOS. A check on any
-/// other host is refused before it reads the config or borrows a device; `--dry-run` reads no
-/// device and still checks the plan.
+/// other host is refused after the plan checks a dry run also makes and before it borrows a
+/// device, so a config or plan error still reads as itself.
 pub fn refuse_ios_off_macos(host_os: &str, platform: Platform) -> Result<(), Failure> {
     if platform != Platform::Ios || host_os == "macos" {
         return Ok(());
@@ -770,6 +772,7 @@ fn run_inner(
     if req.dry_run {
         return Ok(dry_run_receipt(runner, req, physical_udid.is_some()));
     }
+    refuse_ios_off_macos(req.host_os, req.platform)?;
     // Read before any device is borrowed, so a file aapt2 cannot read never costs a lease.
     let supplied_apk = match &req.app_file {
         Some(path) => Some(crate::app_file::read(

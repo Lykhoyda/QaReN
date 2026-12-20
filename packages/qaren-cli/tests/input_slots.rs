@@ -188,6 +188,7 @@ fn missing_check_and_pr_inputs_refuse_before_device_run_claim_or_worktree_alloca
             continuation: None,
             team: None,
             dry_run: false,
+            host_os: "macos",
             no_build: false,
             app_file: None,
         };
@@ -325,6 +326,7 @@ fn continuation_refuses_missing_or_changed_inputs_and_unknown_sources_before_dev
             }),
             team: None,
             dry_run: false,
+            host_os: "macos",
             no_build: false,
             app_file: None,
         };
@@ -572,6 +574,7 @@ fn a_pr_head_login_block_cannot_request_inputs_the_owner_never_declared() {
             continuation: None,
             team: None,
             dry_run: false,
+            host_os: "macos",
             no_build: false,
             app_file: None,
         };
@@ -676,6 +679,7 @@ fn privacy_preflight_refusal_is_distinct_from_invalid_inputs() {
             continuation: None,
             team: None,
             dry_run: false,
+            host_os: "macos",
             no_build: false,
             app_file: None,
         };
@@ -787,6 +791,7 @@ fn fixture_inventory_metadata_and_preflight_must_agree_before_device_selection()
             continuation: None,
             team: None,
             dry_run: false,
+            host_os: "macos",
             no_build: false,
             app_file: None,
         };

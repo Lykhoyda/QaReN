@@ -307,6 +307,7 @@ test('CI exposes five non-cancelling unit-test batches behind Build & Test', () 
     'unit-tests',
     'cargo-test',
     'qaren-tarball',
+    'qaren-tarball-linux',
     'metro-bind',
   ]);
   assert.equal(aggregate.if, '${{ always() }}');

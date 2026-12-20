@@ -26,12 +26,9 @@ esac
 cd "$(dirname "$0")/.."
 
 need() { echo "install-qaren-from-source: $*" >&2; exit 1; }
-# ensure-qaren.sh then checks the rest this host must have, such as glibc 2.35 on Linux.
-case "$(uname -s) $(uname -m)" in
-  "Darwin arm64") PLATFORM=darwin-arm64 ;;
-  "Linux x86_64") PLATFORM=linux-x64-gnu ;;
-  *) need "qaren builds on Apple silicon Macs and x86_64 Linux only; this host is $(uname -s) $(uname -m)" ;;
-esac
+# The installer's own host checks (Apple silicon, or x86_64 Linux with glibc 2.35 as a regular
+# user) run before anything is built; it prints the reason when the host has no build.
+PLATFORM=$(bash packages/qaren-plugin/scripts/ensure-qaren.sh --check-host) || need "this host cannot run qaren"
 command -v node >/dev/null 2>&1 || need "Node 24 or newer is required: install it from https://nodejs.org"
 [ "$(node -p 'process.versions.node.split(".")[0]')" -ge 24 ] || need "Node 24 or newer is required; found $(node --version)"
 command -v corepack >/dev/null 2>&1 || need "corepack is required; it ships with Node 24"

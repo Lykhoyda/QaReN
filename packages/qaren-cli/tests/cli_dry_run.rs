@@ -1125,8 +1125,9 @@ fn a_check_that_prints_notices_answers_when_stderr_has_no_reader() {
     assert_eq!(output.status.code(), Some(0));
 }
 
-// Ask: run QaReN on hosted Linux CI. An iOS check there is refused as unsupported before any
-// device tool, lease or run folder; the dry run above still checks an iOS plan on Linux.
+// Ask: run QaReN on hosted Linux CI. An iOS check there runs only what its dry run runs, the
+// host readings and the plan checks, then refuses as unsupported before any device tool, lease
+// or run folder.
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn an_ios_check_off_macos_is_refused_before_any_device_command() {
@@ -1162,7 +1163,20 @@ fn an_ios_check_off_macos_is_refused_before_any_device_command() {
                 std::env::consts::OS
             )
         );
-        assert_eq!(app.commands(), Vec::<String>::new(), "{target:?}");
+        assert_eq!(
+            app.commands(),
+            [
+                "cat /proc/meminfo",
+                "cat /proc/loadavg /proc/stat",
+                "ps -axww -o pid=,ppid=,uid=,pcpu=,stat=,lstart=,ucomm=,args=",
+                "node --version",
+                "node <core>/qa/walk.js --preflight-stdin",
+                "node <core>/qa/walk.js --preflight-stdin",
+                "cat /proc/meminfo",
+                "cat /proc/loadavg /proc/stat",
+            ],
+            "{target:?}"
+        );
         assert_eq!(app.files(), before, "{target:?}");
     }
 }

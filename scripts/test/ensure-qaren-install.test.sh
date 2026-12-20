@@ -1009,7 +1009,7 @@ reset_home
 out=$(linux --install --from-file "$tmp/good.tgz"); rc=$?
 check "linux: the Apple silicon file is refused against the Linux row" "1 no" "$rc $([ -e "$DEST" ] && echo yes || echo no)"
 check "linux: the refusal names the digest" yes "$(grep -q 'nothing installed' "$tmp/stderr" && echo yes || echo "no: $(cat "$tmp/stderr")")"
-SOURCE_HINT="install from source: git clone https://github.com/Lykhoyda/QaReN.git && bash QaReN/scripts/install-qaren-from-source.sh --link"
+SOURCE_HINT="install from source: git clone --branch develop https://github.com/Lykhoyda/QaReN.git && bash QaReN/scripts/install-qaren-from-source.sh --link"
 linux_manifest "$DARWIN_ROW"
 out=$(linux --install --from-file "$tmp/linux.tgz"); rc=$?
 check "linux: a release without a Linux row is refused" "1 no" "$rc $([ -e "$DEST" ] && echo yes || echo no)"
@@ -1017,32 +1017,68 @@ check "linux: names the source install" "qaren v$RELEASE has no Linux build in t
 out=$(linux --print-bin); rc=$?
 check "linux: the hook names the source install without failing" "0  qaren: qaren v$RELEASE has no Linux build in this release; $SOURCE_HINT" "$rc $out $(cat "$tmp/stderr")"
 linux_manifest "$DARWIN_ROW,$LINUX_ROW"
-for refusal in "aarch64|2.39|qaren supports x86_64 Linux only; arm64 Linux has no build" \
-  "x86_64|none|qaren on Linux needs glibc 2.35 or newer; this host has no glibc (musl is not supported)" \
-  "x86_64|2.34|qaren on Linux needs glibc 2.35 or newer; this host has glibc 2.34"; do
-  IFS='|' read -r arch glibc message <<< "$refusal"
-  out=$(ARCH="$arch" GLIBC="$glibc" linux --install --from-file "$tmp/linux.tgz"); rc=$?
-  check "linux $arch glibc $glibc: install refuses by name" "1 $message no" "$rc $(cat "$tmp/stderr") $([ -e "$DEST" ] && echo yes || echo no)"
-  out=$(ARCH="$arch" GLIBC="$glibc" linux --print-bin); rc=$?
-  check "linux $arch glibc $glibc: hook names it and exits 0" "0  qaren: $message" "$rc $out $(cat "$tmp/stderr")"
+out=$(linux --check-host); rc=$?
+check "linux: the host check names the Linux build" "0 linux-x64-gnu" "$rc $out"
+# The approved environment table: arm64, musl, glibc below 2.35 and root are refused by name,
+# by the installer, the hook and the source build, before anything is built or installed.
+cat > "$tmp/stubs/corepack" <<SH
+#!/bin/sh
+echo built >> "$tmp/source-built"
+exit 9
+SH
+chmod +x "$tmp/stubs/corepack"
+for refusal in "aarch64|2.39|1000|qaren supports x86_64 Linux only; arm64 Linux has no build" \
+  "x86_64|none|1000|qaren on Linux needs glibc 2.35 or newer; this host has no glibc (musl is not supported)" \
+  "x86_64|2.34|1000|qaren on Linux needs glibc 2.35 or newer; this host has glibc 2.34" \
+  "x86_64|2.39|0|qaren on Linux runs as a regular user, not root"; do
+  IFS='|' read -r arch glibc euid message <<< "$refusal"
+  case_name="linux $arch glibc $glibc uid $euid"
+  out=$(QAREN_TEST_MODE=1 QAREN_TEST_EUID="$euid" ARCH="$arch" GLIBC="$glibc" linux --install --from-file "$tmp/linux.tgz"); rc=$?
+  check "$case_name: install refuses by name" "1 $message no" "$rc $(cat "$tmp/stderr") $([ -e "$DEST" ] && echo yes || echo no)"
+  out=$(QAREN_TEST_MODE=1 QAREN_TEST_EUID="$euid" ARCH="$arch" GLIBC="$glibc" linux --print-bin); rc=$?
+  check "$case_name: hook names it and exits 0" "0  qaren: $message" "$rc $out $(cat "$tmp/stderr")"
+  out=$(QAREN_TEST_MODE=1 QAREN_TEST_EUID="$euid" ARCH="$arch" GLIBC="$glibc" linux --check-host); rc=$?
+  check "$case_name: host check refuses by name" "3  $message" "$rc $out $(cat "$tmp/stderr")"
+  out=$(QAREN_TEST_MODE=1 QAREN_TEST_EUID="$euid" FAKE_OS=Linux FAKE_ARCH="$arch" FAKE_GLIBC="$glibc" HOME="$tmp/home" PATH="$tmp/stubs:$tmp/tools" \
+    bash "$ROOT/scripts/install-qaren-from-source.sh" --link 2>"$tmp/stderr"); rc=$?
+  check "$case_name: source build refuses before building" "1 $message
+install-qaren-from-source: this host cannot run qaren no" "$rc $(cat "$tmp/stderr") $([ -e "$tmp/source-built" ] && echo yes || echo no)"
 done
+rm -f "$tmp/stubs/corepack"
 out=$(GLIBC=3.0 linux --install --from-file "$tmp/linux.tgz"); rc=$?
 check "linux: a newer glibc major installs" "0 $REAL_DEST/bin/qaren" "$rc $out"
-# A refused Linux file leaves a working link on another build exactly where it was.
+# A refused Linux file leaves a working link on another build exactly where it was: the Linux
+# file with one byte changed (same length, so only the digest can refuse it), the Apple silicon
+# file, and a malformed archive whose digest and length the manifest vouches for.
 reset_home
 OTHER="$tmp/home/.qaren/runtime/$RELEASE-dev.aaaaaaaaaaaa/bin/qaren"
 mkdir -p "$(dirname "$OTHER")" "$(dirname "$LINK")"
 printf '#!/bin/sh\necho dev\n' > "$OTHER"; chmod 755 "$OTHER"
 ln -s "$OTHER" "$LINK"
-NAME="$LINUX_NAME" TOP="qaren-$RELEASE-linux-x64-gnu" make_tarball "$tmp/linux-other.tgz" manyfiles
-for wrong in "$tmp/linux-other.tgz" "$tmp/good.tgz"; do
-  out=$(linux --install --from-file "$wrong" --link); rc=$?
-  check "linux: a wrong file ($(basename "$wrong")) is refused" "1 no" "$rc $([ -e "$DEST" ] && echo yes || echo no)"
-  check "linux: a wrong file ($(basename "$wrong")) keeps the link" "$OTHER" "$(readlink "$LINK")"
+cp "$tmp/linux.tgz" "$tmp/linux-flipped.tgz"
+perl -e 'open my $f, "+<", $ARGV[0] or die; seek $f, 100, 0; read $f, my $b, 1; seek $f, 100, 0; print $f chr(ord($b) ^ 1)' "$tmp/linux-flipped.tgz"
+FLIPPED_SHA=$(shasum -a 256 "$tmp/linux-flipped.tgz" | cut -d' ' -f1)
+check "linux: the changed file keeps its length and changes its digest" "$LINUX_BYTES yes" \
+  "$(wc -c < "$tmp/linux-flipped.tgz" | tr -d ' ') $([ "$FLIPPED_SHA" != "$LINUX_SHA" ] && echo yes || echo no)"
+NAME="$LINUX_NAME" TOP="qaren-$RELEASE-linux-x64-gnu" make_tarball "$tmp/linux-malformed.tgz" noversion
+MALFORMED_ROW=$(printf '"linux-x64-gnu":{"name":"%s","sha256":"%s","bytes":%s}' "$LINUX_NAME" \
+  "$(shasum -a 256 "$tmp/linux-malformed.tgz" | cut -d' ' -f1)" "$(wc -c < "$tmp/linux-malformed.tgz" | tr -d ' ')")
+GOOD_BYTES=$(wc -c < "$tmp/good.tgz" | tr -d ' ')
+for wrong in "flipped|$DARWIN_ROW,$LINUX_ROW|$LINUX_NAME sha256 $FLIPPED_SHA does not match the manifest $LINUX_SHA; nothing installed" \
+  "good|$DARWIN_ROW,$LINUX_ROW|$LINUX_NAME is $GOOD_BYTES bytes, the manifest vouches for $LINUX_BYTES; nothing installed" \
+  "malformed|$DARWIN_ROW,$MALFORMED_ROW|$LINUX_NAME carries no VERSION naming v$RELEASE or no runtime/qa/walk.js; nothing installed"; do
+  IFS='|' read -r file row message <<< "$wrong"
+  linux_manifest "$row"
+  src="$tmp/linux-$file.tgz"; [ "$file" = good ] && src="$tmp/good.tgz"
+  out=$(linux --install --from-file "$src" --link); rc=$?
+  check "linux: the $file file is refused by name" "1 yes no" \
+    "$rc $(grep -qxF "ensure-qaren: $message" "$tmp/stderr" && echo yes || echo "no: $(cat "$tmp/stderr")") $([ -e "$DEST" ] && echo yes || echo no)"
+  check "linux: the $file file keeps the link" "$OTHER" "$(readlink "$LINK")"
 done
+linux_manifest "$DARWIN_ROW,$LINUX_ROW"
 out=$(linux --install --from-file "$tmp/linux.tgz" --link); rc=$?
 check "linux: the right file moves the link" "0 $REAL_DEST/bin/qaren" "$rc $(readlink "$LINK")"
-rm -f "$tmp/linux-other.tgz"
+rm -f "$tmp/linux-flipped.tgz" "$tmp/linux-malformed.tgz"
 check "linux never downloads" no "$([ -e "$tmp/network" ] && echo yes || echo no)"
 
 chmod 755 "$tmp/read-only-tools"

@@ -494,12 +494,13 @@ began (`build-failed`, `no-build-record`, `install-incomplete`) or the update wa
 The plugin's [runtime installer](../qaren-plugin/scripts/ensure-qaren.sh)
 supports Apple silicon Macs and x86_64 Linux with glibc 2.35 or newer, each with
 Node 24 or newer on PATH. It picks the manifest row for the host (`darwin-arm64`
-or `linux-x64-gnu`) and refuses arm64 Linux, musl and older glibc by name. Releases
-carry no Linux row yet, so on Linux it names the source install
-(`bash scripts/install-qaren-from-source.sh --link`) instead; see
+or `linux-x64-gnu`) and refuses arm64 Linux, musl, older glibc and root by name;
+`ensure-qaren.sh --check-host` runs the same checks, and the source install asks it before
+building. Releases carry no Linux row yet, so on Linux it names the source install from the
+`develop` branch (`bash scripts/install-qaren-from-source.sh --link`) instead; see
 [Run QaReN in Linux CI](https://github.com/Lykhoyda/QaReN/blob/develop/apps/docs-site/src/content/docs/linux-ci.mdx).
 `check --platform ios` on Linux refuses with `PLATFORM_UNSUPPORTED` (exit 4)
-before it reads the config or takes a device lease; `--dry-run` still checks the plan.
+after the plan checks a dry run makes and before it reads the app or takes a device lease.
 Once the matching release asset is available, run it from the installed plugin directory:
 
 ```sh
