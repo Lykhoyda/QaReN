@@ -5,8 +5,39 @@ use qaren::exec::CmdOutput;
 use std::num::NonZeroU32;
 use std::path::Path;
 
+const OWN_PROCESS_TEST: &str = "QAREN_TEST_ADAPTERS_OWN_PROCESS";
+
+// A test that writes an executable and then execs it runs in a test process of its own.
+// A sibling test's spawn copies this process's descriptors, and they close only when that
+// copy execs: a write handle open at the copy keeps the file busy (ETXTBSY) until then,
+// and no close, chmod or rename by the writer retires it. The parent's spawns cannot hold
+// a file that only the child process creates.
+// Returns true in the parent once the child passed exactly this test; false in the child.
+fn ran_in_own_test_process(name: &str) -> bool {
+    if std::env::var_os(OWN_PROCESS_TEST).is_some_and(|test| test == name) {
+        return false;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--test-threads=1"])
+        .env(OWN_PROCESS_TEST, name)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("test result: ok. 1 passed"),
+        "{name}: {stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    true
+}
+
 #[test]
 fn swift_probe_is_bounded_and_preserves_the_selected_build_environment() {
+    if ran_in_own_test_process(
+        "swift_probe_is_bounded_and_preserves_the_selected_build_environment",
+    ) {
+        return;
+    }
     use qaren::exec::{RealRunner, Runner};
     use std::os::unix::fs::PermissionsExt;
     let fixture = common::temp_repo();
@@ -575,6 +606,10 @@ fn fake_xcodebuild(root: &Path) -> std::path::PathBuf {
 // U2 and U4: the wrapper caps build invocations once, passes the rest through, keeps its process id and marks only real caps.
 #[test]
 fn xcodebuild_wrapper_caps_only_build_invocations_in_its_own_process() {
+    if ran_in_own_test_process("xcodebuild_wrapper_caps_only_build_invocations_in_its_own_process")
+    {
+        return;
+    }
     let root = common::temp_repo();
     let bin = fake_xcodebuild(&root);
     let build_dir = root.join("ios-build");
@@ -646,6 +681,11 @@ fn xcodebuild_wrapper_caps_only_build_invocations_in_its_own_process() {
 
 #[test]
 fn expo_ios_build_gets_the_wrapper_only_with_a_cap_and_a_resolvable_xcodebuild() {
+    if ran_in_own_test_process(
+        "expo_ios_build_gets_the_wrapper_only_with_a_cap_and_a_resolvable_xcodebuild",
+    ) {
+        return;
+    }
     let root = common::temp_repo();
     let bin = fake_xcodebuild(&root);
     let path = format!("relative/dir:{}", bin.display());
