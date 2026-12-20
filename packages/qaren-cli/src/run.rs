@@ -168,6 +168,8 @@ pub fn resolve_node_for_record(record: &RunRecord) -> PathBuf {
 
 pub struct PrTarget {
     pub target: String,
+    // The only head commit this run may test.
+    pub commit: Option<String>,
 }
 
 struct PrState {
@@ -552,6 +554,17 @@ fn run_inner(
     let login_source = if let Some(target) = &req.pr {
         let (repo_root, app_rel) = locate_worktree(runner, &req.project_root)?;
         let info = github::pr_view(runner, &target.target, &repo_root)?;
+        if let Some(asked) = target.commit.as_ref().filter(|c| **c != info.head_ref_oid) {
+            return Err(Failure::new(
+                "pr",
+                FailureCode::PrHeadMoved,
+                format!(
+                    "the pull request's head is {}, not the requested commit {asked}; nothing of it was fetched or run",
+                    info.head_ref_oid
+                ),
+                "name the commit to test with --commit, then re-run",
+            ));
+        }
         worktree::fetch_head(runner, &repo_root, &info)?;
         let content = match config.login_block.as_deref() {
             Some(slug) => {

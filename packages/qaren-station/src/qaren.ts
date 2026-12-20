@@ -13,7 +13,6 @@ export interface Receipt {
 // What the station reads from the CLI's run folder. The CLI writes it; the station never does.
 interface RunRecord {
   run_id: string;
-  candidate?: { git_sha: string };
   prepare?: { command: string };
   terminal?: { verdict: string; cancelled: boolean };
   history?: { note: string }[];
@@ -23,7 +22,6 @@ export interface RunFacts {
   // `qaren publish` has something to report.
   walked: boolean;
   appStarted: boolean;
-  tested: string | null;
   verdict: string | null;
 }
 
@@ -44,12 +42,15 @@ export class Qaren {
     };
   }
 
-  async pr(pr: number, folder: string, onSpawn: (child: ChildProcess) => void) {
+  async pr(pr: number, commit: string, folder: string, onSpawn: (child: ChildProcess) => void) {
     const { app, qarenConfig, device } = this.#config;
     return this.#long(
       [
         'pr',
         String(pr),
+        // Looked up again by the CLI: a push since the station's own look must not be run.
+        '--commit',
+        commit,
         '--plan-file',
         join(folder, 'plan.md'),
         '--config',
@@ -127,7 +128,6 @@ export class Qaren {
       walked: Boolean(ended) && reportable,
       // Not `phase`, which cleanup overwrites. The CLI adds this once the app is launched and ready.
       appStarted: Boolean(record?.history?.some((entry) => entry.note === 'walking')),
-      tested: record?.candidate?.git_sha ?? null,
       verdict: record?.terminal?.verdict ?? null,
     };
   }

@@ -60,13 +60,13 @@ export interface Job {
   pr: number;
   author: string | null;
   fork: boolean;
-  // The requested head until a run starts, then the head that run tested.
+  // The commit the label asked for. No other one runs or is reported for this job.
   head: string;
+  // A commit was pushed after the label, or GitHub does not clearly say that none was.
+  moved: boolean;
   eventId: string;
   labeledAt: string;
   noticedBy: NoticedBy;
-  // Order in the queue: the label's time, or the time a newer head replaced a finished one.
-  queuedAt: string;
   stage: Stage;
   stageSince: string;
   planSource: 'staged' | 'default' | null;
@@ -109,17 +109,17 @@ export function enter(job: Job, stage: Stage, now: string): void {
 export const jobId = (request: Pick<Request, 'pr' | 'head' | 'eventId'>): string =>
   `${request.pr}-${request.head.slice(0, 12)}-${request.eventId.replace(/[^A-Za-z0-9]/g, '').slice(-16)}`;
 
-function newJob(request: Request, queuedAt: string, now: string, noticedBy: NoticedBy): Job {
+function newJob(request: Request, now: string, noticedBy: NoticedBy): Job {
   return {
     id: jobId(request),
     pr: request.pr,
     author: request.author,
     fork: request.fork,
     head: request.head,
+    moved: false,
     eventId: request.eventId,
     labeledAt: request.labeledAt,
     noticedBy,
-    queuedAt,
     stage: 'queued',
     stageSince: now,
     planSource: null,
@@ -137,9 +137,9 @@ function newJob(request: Request, queuedAt: string, now: string, noticedBy: Noti
   };
 }
 
-// Folds one complete poll into the jobs. A pull request has at most one job that has not ended:
-// a run in progress answers for its pull request until it ends, and the next poll then compares
-// the head it tested with the current one.
+// Folds one complete poll into the jobs. One label event is one request for one commit, and a pull
+// request has at most one job that has not ended: a run in progress answers for its pull request
+// until it ends.
 export function reconcile(
   jobs: Job[],
   requests: Request[],
@@ -155,18 +155,15 @@ export function reconcile(
       // Removed and added again between two polls: a new request, with its own place in the order.
       enter(job, 'dropped', now);
     } else {
-      job.head = request.head;
+      job.moved ||= request.head !== job.head;
       job.fork = request.fork;
     }
   }
   for (const request of requests) {
     const own = jobs.filter((job) => job.pr === request.pr);
     if (own.some((job) => !isEnded(job))) continue;
-    const ended = own.filter((job) => job.eventId === request.eventId && job.stage !== 'dropped');
-    // A fork's answer does not depend on the commit, so one label gets it once.
-    if (ended.some((job) => job.fork || job.head === request.head)) continue;
-    // A newer head joins at the back, so one busy pull request cannot hold the station.
-    const job = newJob(request, ended.length > 0 ? now : request.labeledAt, now, noticedBy);
+    if (own.some((job) => job.eventId === request.eventId && job.stage !== 'dropped')) continue;
+    const job = newJob(request, now, noticedBy);
     // A dropped request can come back with the same event; its job folder must not be reused.
     const again = jobs.filter((other) => other.id.startsWith(job.id)).length;
     if (again > 0) job.id = `${job.id}-${again + 1}`;
@@ -174,12 +171,15 @@ export function reconcile(
   }
 }
 
-// The next request that may run. Forks are left out here, where every run comes from: one can arrive
-// at any moment, also while the station waits for something else.
+// A request that only gets its answer, because its code must not run here.
+export const isBarred = (job: Job): boolean => job.fork || job.moved;
+
+// The next request that may run. Barred ones are left out here, where every run comes from: one can
+// arrive at any moment, also while the station waits for something else.
 export function nextQueued(jobs: Job[]): Job | undefined {
   return jobs
-    .filter((job) => job.stage === 'queued' && !job.fork)
-    .sort((a, b) => Date.parse(a.queuedAt) - Date.parse(b.queuedAt) || a.pr - b.pr)[0];
+    .filter((job) => job.stage === 'queued' && !isBarred(job))
+    .sort((a, b) => Date.parse(a.labeledAt) - Date.parse(b.labeledAt) || a.pr - b.pr)[0];
 }
 
 // `qaren pr` refuses a held device before it changes anything, so that is a wait, not an attempt.
@@ -256,7 +256,7 @@ const PHASES: Record<string, string> = {
 export const noteMarker = (job: Job): string =>
   `<!-- qaren-station: note pr=${job.pr} head=${job.head} event=${job.eventId} -->`;
 
-export function noteBody(job: Job, refusal: Refusal, headMoved: boolean): string {
+export function noteBody(job: Job, refusal: Refusal): string {
   const where = PHASES[refusal.phase] ?? 'before it reached a result';
   return [
     noteMarker(job),
@@ -266,15 +266,13 @@ export function noteBody(job: Job, refusal: Refusal, headMoved: boolean): string
     '',
     `Refusal code: \`${publicCode(refusal.code)}\``,
     '',
-    headMoved
-      ? `A newer commit was pushed, so \`${LABEL}\` stays and that commit is tested next.`
-      : `Add the \`${LABEL}\` label again to ask for another run.`,
+    `Add the \`${LABEL}\` label again to ask for another run.`,
     '',
   ].join('\n');
 }
 
-// The label asks for every later commit too, and a run executes that commit's code on this Mac. So
-// only people who may push to the repository can have code run here.
+// A run executes the pull request's code on this Mac. So only a branch that takes write access to
+// push to is tested, and only the commit that somebody put the label on.
 export const forkBody = (job: Job): string =>
   [
     noteMarker(job),
@@ -283,6 +281,17 @@ export const forkBody = (job: Job): string =>
     'A test run executes the code of the pull request, so it needs a branch in this repository.',
     '',
     `Push the branch to this repository, open a pull request from it and add \`${LABEL}\` there.`,
+    '',
+  ].join('\n');
+
+export const movedBody = (job: Job): string =>
+  [
+    noteMarker(job),
+    '**QaReN did not test the newest commit.**',
+    '',
+    `The newest commit came after \`${LABEL}\` was added, or GitHub does not show which came first. The label counts only for the commit it was put on.`,
+    '',
+    `Add \`${LABEL}\` again to have the newest commit tested.`,
     '',
   ].join('\n');
 

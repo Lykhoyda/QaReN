@@ -453,6 +453,7 @@ fn refusals_before_any_phone_command_name_their_code() {
             Box::new(|req: &mut RunRequest, _: &Path| {
                 req.pr = Some(qaren::run::PrTarget {
                     target: "12".into(),
+                    commit: None,
                 })
             }) as Edit,
             FailureCode::InstalledAppUnsupported,

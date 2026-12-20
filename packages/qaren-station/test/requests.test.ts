@@ -14,7 +14,7 @@ test('a labelled pull request gets one report from the planned command, and lose
   const [job] = mac.jobs(12);
   const plan = join(mac.root, 'state/jobs', job!.id, 'attempt-1/plan.md');
   assert.deepEqual(mac.events('qaren '), [
-    `qaren pr 12 --plan-file ${plan} --config ${join(mac.root, 'app.yaml')} --device 00000000-0000-4000-8000-000000000001 --fresh-install --boot-device --json`,
+    `qaren pr 12 --commit ${head('a')} --plan-file ${plan} --config ${join(mac.root, 'app.yaml')} --device 00000000-0000-4000-8000-000000000001 --fresh-install --boot-device --json`,
   ]);
   assert.equal(readFileSync(plan, 'utf8'), '# Default plan\n\n- See "Home"\n');
   assert.deepEqual(mac.comments(12), ['<!-- qaren-run: check-20261219T000001Z report=0 -->']);
@@ -85,26 +85,6 @@ test('a request that arrives while another job runs waits for it and then runs',
   );
 });
 
-test('a commit pushed between the look and the run is the one tested and reported', async (t) => {
-  const mac = new Mac(t);
-  // The answer that names the first commit is still on its way when the second is pushed.
-  mac.change((world) => (world.lookMs = 600));
-  mac.label(12, head('a'));
-  mac.start();
-  await mac.untilEvent('look');
-  mac.change(({ pullRequests }) => (pullRequests[0]!.head = head('b')));
-  await mac.untilStage(12, 'done');
-  await mac.settled();
-  assert.match(mac.output, /#12 aaaaaaa: queued/);
-  assert.deepEqual(mac.events('start 12'), [`start 12 ${head('b')}`]);
-  assert.deepEqual(
-    mac.jobs(12).map((job) => job.head),
-    [head('b')],
-  );
-  assert.equal(mac.comments(12).length, 1);
-  assert.equal(mac.pr(12).label, false);
-});
-
 // A label must be noticed within 30 seconds, however long GitHub takes to answer.
 test('a slow answer from GitHub does not delay the next look', async (t) => {
   const mac = new Mac(t, { pollSeconds: 1 });
@@ -149,11 +129,157 @@ test('a file that Finder left between the run folders does not stop the station'
   await mac.untilStage(12, 'done');
 });
 
-test('a commit pushed during the run keeps the label and is tested next', async (t) => {
+// Intent: one label asks for one commit. Code that nobody asked for never runs on the station's Mac.
+const NOT_ASKED = /The newest commit came after `needs-qa` was added[^]*Add `needs-qa` again/;
+
+async function onlyTold(mac: Mac): Promise<void> {
+  await mac.untilStage(12, 'noted');
+  await mac.settled();
+  assert.deepEqual(mac.events('start 12'), []);
+  assert.equal(mac.jobs(12).length, 1);
+  assert.equal(mac.comments(12).length, 1);
+  assert.match(mac.pr(12).comments[0]!.body, NOT_ASKED);
+  assert.equal(mac.pr(12).label, false);
+}
+
+test('a commit pushed while the request waits is not tested until it gets a label', async (t) => {
   const mac = new Mac(t);
-  mac.behave(12, { push: head('b') }, {});
+  mac.behave(10, { hold: 'build' });
+  mac.label(10, head('c'), '2026-12-19T10:00:00Z');
   mac.label(12, head('a'));
   mac.start();
+  await mac.untilEvent('build 10');
+  await mac.untilStage(12, 'queued');
+  mac.push(12, head('b'));
+  await mac.settled();
+  mac.flag('release');
+  await onlyTold(mac);
+
+  mac.label(12, head('b'));
+  await mac.untilStage(12, 'done');
+  assert.deepEqual(mac.events('start 12'), [`start 12 ${head('b')}`]);
+});
+
+test('a commit pushed during a pause is answered at once, not when the pause is over', async (t) => {
+  const mac = new Mac(t);
+  mac.flag('doctor-fails');
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.until('the pause', () => mac.state()?.pause?.cause === 'preflight');
+  mac.push(12, head('b'));
+  await onlyTold(mac);
+  assert.equal(mac.state()!.pause?.cause, 'preflight');
+});
+
+test('a commit pushed after the label while the station was down never runs', async (t) => {
+  const mac = new Mac(t);
+  mac.label(12, head('a'), '2026-12-19T10:00:00Z');
+  mac.push(12, head('b'), '2026-12-19T10:00:01Z');
+  mac.start();
+  await onlyTold(mac);
+});
+
+// GitHub gives whole seconds, so this order is not known.
+test('a commit pushed in the same second as the label never runs', async (t) => {
+  const mac = new Mac(t);
+  mac.label(12, head('a'), '2026-12-19T10:00:00Z');
+  mac.push(12, head('b'), '2026-12-19T10:00:00Z');
+  mac.start();
+  await onlyTold(mac);
+});
+
+test('a commit whose push GitHub does not show never runs', async (t) => {
+  const mac = new Mac(t);
+  mac.label(12, head('a'));
+  mac.change(({ pullRequests }) => (pullRequests[0]!.pushes = []));
+  mac.start();
+  await onlyTold(mac);
+});
+
+test('a label added again before the note about the first one is posted still counts', async (t) => {
+  const mac = new Mac(t, { publishRetrySeconds: Array(50).fill(0.05) });
+  mac.flag('comments-refused-12');
+  mac.label(12, head('a'), '2026-12-19T10:00:00Z');
+  mac.push(12, head('b'), '2026-12-19T10:00:01Z');
+  mac.start();
+  await mac.untilEvent('gh comment 12 refused');
+  mac.label(12, head('b'));
+  mac.flag('comments-refused-12', false);
+  await mac.untilStage(12, 'done');
+  assert.deepEqual(
+    mac.jobs(12).map((job) => job.stage),
+    ['noted', 'done'],
+  );
+  assert.deepEqual(mac.events('start 12'), [`start 12 ${head('b')}`]);
+});
+
+test('a commit pushed between the last look and the checkout never runs', async (t) => {
+  const mac = new Mac(t);
+  mac.behave(12, { hold: 'preflight' });
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.untilEvent('preflight 12');
+  mac.push(12, head('b'));
+  mac.flag('release');
+  await onlyTold(mac);
+  assert.equal(mac.events('other commit 12').length, 1);
+});
+
+test('a commit pushed between two attempts is not the one the second attempt tests', async (t) => {
+  const mac = new Mac(t);
+  mac.behave(12, { hold: 'build' });
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.untilEvent('build 12');
+  await mac.killBoth();
+  mac.push(12, head('b'));
+  mac.start();
+  await mac.untilStage(12, 'noted');
+  await mac.settled();
+  assert.deepEqual(mac.events('start 12'), [`start 12 ${head('a')}`]);
+  assert.match(mac.pr(12).comments[0]!.body, NOT_ASKED);
+  assert.equal(mac.pr(12).label, false);
+});
+
+test('a commit pushed during the run needs a label of its own', async (t) => {
+  const mac = new Mac(t);
+  mac.behave(12, { push: head('b') });
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.untilStage(12, 'done');
+  await mac.settled();
+  assert.deepEqual(mac.events('start 12'), [`start 12 ${head('a')}`]);
+  assert.equal(mac.comments(12).length, 1);
+  assert.equal(mac.pr(12).label, false);
+
+  mac.label(12, head('b'));
+  await mac.untilStage(12, 'done', 2);
+  assert.deepEqual(mac.events('start 12'), [`start 12 ${head('a')}`, `start 12 ${head('b')}`]);
+});
+
+test('a label that cannot be removed does not count for a later commit', async (t) => {
+  const mac = new Mac(t);
+  mac.behave(12, { refuse: { code: 'BUILD_FAILED', phase: 'build' } });
+  mac.flag('labels-refused-12');
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.untilStage(12, 'abandoned');
+  mac.push(12, head('b'));
+  await mac.settled();
+  assert.equal(mac.pr(12).label, true);
+  assert.equal(mac.jobs(12).length, 1);
+  assert.equal(mac.comments(12).length, 1);
+  assert.equal(mac.events('start 12').length, 1);
+});
+
+test('a label put on a commit that was pushed during the run is a request of its own', async (t) => {
+  const mac = new Mac(t);
+  mac.behave(12, { hold: 'build' });
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.untilEvent('build 12');
+  mac.label(12, head('b'));
+  mac.flag('release');
   await mac.untilStage(12, 'done', 2);
   assert.deepEqual(mac.events('start 12'), [`start 12 ${head('a')}`, `start 12 ${head('b')}`]);
   assert.equal(mac.comments(12).length, 2);
@@ -272,8 +398,8 @@ test('a pull request from a fork gets one note and never runs', async (t) => {
   });
   mac.start();
   await mac.untilEvent('gh comment 12 sending');
-  // A commit pushed now would keep the label of a branch in the repository.
-  mac.change((world) => (world.pullRequests[0]!.head = head('b')));
+  // Its answer does not depend on the commit, so a newer one changes nothing.
+  mac.push(12, head('b'));
   await mac.untilStage(12, 'noted');
   await mac.settled();
 
@@ -293,7 +419,7 @@ test('a fork is answered during a pause, and the others still wait for its end',
   mac.change((world) => {
     const events = [{ id: 'LE_12_1', createdAt: new Date().toISOString() }];
     const fork = { number: 12, head: head('b'), fork: true, open: true, label: true };
-    world.pullRequests.push({ ...fork, events, comments: [] });
+    world.pullRequests.push({ ...fork, events, pushes: [], comments: [] });
   });
   await mac.untilStage(12, 'noted');
   assert.equal(mac.jobs(11)[0]!.stage, 'queued');
@@ -336,7 +462,7 @@ test('a fork whose label cannot be removed is not told again for a newer commit'
   mac.change((world) => (world.pullRequests[0]!.fork = true));
   mac.start();
   await mac.untilStage(12, 'abandoned');
-  mac.change((world) => (world.pullRequests[0]!.head = head('b')));
+  mac.push(12, head('b'));
   await mac.settled();
 
   assert.equal(mac.pr(12).label, true);

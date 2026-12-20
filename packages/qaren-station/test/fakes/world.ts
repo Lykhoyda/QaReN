@@ -16,6 +16,8 @@ export interface FakePullRequest {
   open: boolean;
   label: boolean;
   events: { id: string; createdAt: string }[];
+  // GitHub's own record of the branch, newest last.
+  pushes: { after: string; timestamp: string }[];
   comments: { viewerDidAuthor: boolean; url: string; body: string }[];
 }
 
@@ -30,6 +32,7 @@ export interface Behavior {
   // The run leaves a cut `run.json` behind.
   damaged?: boolean;
   verdict?: 'PASS' | 'FAIL';
+  // A commit pushed while the run goes on.
   push?: string;
   publishRefusal?: { result: 'refused' | 'failed'; code: string };
 }
@@ -73,6 +76,11 @@ export function change(root: string, edit: (world: FakeWorld) => void): void {
   } finally {
     rmdirSync(lock);
   }
+}
+
+export function push(pr: FakePullRequest, commit: string, at = new Date().toISOString()): void {
+  pr.head = commit;
+  pr.pushes.push({ after: commit, timestamp: at });
 }
 
 export const note = (root: string, line: string): void =>

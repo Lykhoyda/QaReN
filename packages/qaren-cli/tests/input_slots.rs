@@ -181,6 +181,7 @@ fn missing_check_and_pr_inputs_refuse_before_device_run_claim_or_worktree_alloca
             },
             pr: pr.then(|| PrTarget {
                 target: "12".into(),
+                commit: None,
             }),
             hold: None,
             record: false,
@@ -564,6 +565,7 @@ fn a_pr_head_login_block_cannot_request_inputs_the_owner_never_declared() {
             },
             pr: Some(PrTarget {
                 target: "12".into(),
+                commit: None,
             }),
             hold: None,
             record: false,

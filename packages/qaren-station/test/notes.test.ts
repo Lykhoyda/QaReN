@@ -103,19 +103,19 @@ test('RUN_RECORD_INVALID after the report was posted brings no second report', a
   assert.equal(mac.pr(12).label, false);
 });
 
-test('a report that cannot be posted keeps the label for a commit pushed during the run', async (t) => {
+test('a report that cannot be posted ends in a note that takes the label off a newer commit too', async (t) => {
   const mac = new Mac(t);
   mac.behave(12, { push: head('b') });
   const failed = { result: 'failed', code: 'PUBLISH_FAILED' } as const;
   mac.change((world) => world.publishRefusals.push(failed, failed, failed, failed));
   mac.label(12, head('a'));
   mac.start();
-  await mac.untilStage(12, 'done');
-  const bodies = mac.pr(12).comments.map((comment) => comment.body);
-  assert.equal(bodies.length, 2);
-  assert.match(bodies[0]!, /`aaaaaaa`[^]*A newer commit was pushed, so `needs-qa` stays/);
-  assert.match(bodies[1]!, /^<!-- qaren-run: /);
-  assert.equal(mac.jobs(12)[1]!.head, head('b'));
+  await mac.untilStage(12, 'noted');
+  await mac.settled();
+  assert.equal(mac.comments(12).length, 1);
+  assert.match(mac.pr(12).comments[0]!.body, /`aaaaaaa`[^]*Add the `needs-qa` label again/);
+  assert.equal(mac.pr(12).label, false);
+  assert.equal(mac.events('start 12').length, 1);
 });
 
 test('a publish that fails in transport is tried again', async (t) => {

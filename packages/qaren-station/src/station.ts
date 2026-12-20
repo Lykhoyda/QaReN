@@ -7,8 +7,10 @@ import {
   enter,
   forkBody,
   hasAttemptLeft,
+  isBarred,
   MAX_ATTEMPTS,
   isActive,
+  movedBody,
   nextQueued,
   noteBody,
   noteMarker,
@@ -45,6 +47,7 @@ const ENVIRONMENT = [
   'DEVELOPER_DIR',
 ];
 const SIGNED_OUT = 'GITHUB_AUTH_UNAVAILABLE';
+const HEAD_MOVED = 'PR_HEAD_MOVED';
 const RUN_ID_POLL_MS = 500;
 const GONE_POLL_MS = 500;
 const REFUSAL_LOG_MS = 60_000;
@@ -211,7 +214,7 @@ export class Station {
   async #explainPauses(): Promise<void> {
     const { state } = this.#store;
     const untold = (job: Job): Pause | null => {
-      if (job.stage !== 'queued' || job.fork) return null;
+      if (job.stage !== 'queued' || isBarred(job)) return null;
       if (job.pauseOwed) return job.pauseOwed;
       const { pause } = state;
       if (!pause || job.pauseNoted === pause.since) return null;
@@ -275,10 +278,10 @@ export class Station {
     const active = state.jobs.find(isActive);
     if (active) return this.#resume(active);
     // Answered without the simulator, so only a job in progress holds it back.
-    const fork = this.#heard && state.jobs.find((job) => job.stage === 'queued' && job.fork);
-    if (fork) {
-      this.#enter(fork, 'noting');
-      return this.#note(fork);
+    const barred = this.#heard && state.jobs.find((job) => job.stage === 'queued' && isBarred(job));
+    if (barred) {
+      this.#enter(barred, 'noting');
+      return this.#note(barred);
     }
     if (!(await this.#lift())) return 'idle';
     const job = this.#heard ? nextQueued(state.jobs) : undefined;
@@ -297,8 +300,12 @@ export class Station {
     if (!job) return 'idle';
     // What could not be told during the pause comes before the run, not after it.
     await this.#explainPauses();
+    if (!(await this.#github.stoodAt(job.pr, job.head, job.labeledAt))) {
+      job.moved = true;
+      this.#store.save();
+    }
     // Its label may have gone in the meantime.
-    if (job.stage !== 'queued' || this.#stopping) return 'again';
+    if (nextQueued(state.jobs) !== job || this.#stopping) return 'again';
     return this.#start(job);
   }
 
@@ -373,7 +380,7 @@ export class Station {
       clearInterval(watch);
     }, RUN_ID_POLL_MS);
     try {
-      const { timedOut } = await this.#qaren.pr(job.pr, folder, (child) => {
+      const { timedOut } = await this.#qaren.pr(job.pr, job.head, folder, (child) => {
         this.#walk = child;
         // A stop that came after the check above found no child to end.
         if (this.#stopping) child.kill('SIGTERM');
@@ -447,7 +454,6 @@ export class Station {
     // Lost a moment later, it fails the fetch of the pull request under another code.
     else if (!runId && (await this.#signedOut())) attempt.outcome = 'signed-out';
     else attempt.outcome = 'refused';
-    job.head = facts?.tested ?? job.head;
     job.verdict = facts?.walked ? facts.verdict : null;
     this.#say(job, `attempt ${attempt.number} ${attempt.outcome}, cleanup ${attempt.cleanup}`);
 
@@ -464,6 +470,7 @@ export class Station {
         return this.#report(job);
       case 'note':
         job.refusal = attempt.refusal ?? { code: 'UNKNOWN', phase: 'unknown' };
+        job.moved = job.refusal.code === HEAD_MOVED;
         this.#enter(job, 'noting');
         return this.#note(job);
       case 'pause':
@@ -504,8 +511,9 @@ export class Station {
       const receipt = this.#qaren.receipt(folder, 'publish');
       if (receipt?.result === 'published') {
         job.reportUrl = this.#qaren.reportUrl(runId);
-        this.#enter(job, 'done');
-        return 'again';
+        // The CLI leaves the label on when a newer commit came. It does not count for that one.
+        this.#enter(job, 'noting');
+        return this.#note(job);
       }
       const code = timedOut
         ? 'STATION_TIME_LIMIT'
@@ -559,6 +567,8 @@ export class Station {
   // A label added again while its commit was being tested is answered by that test. Saved before
   // anything is posted, so a restart can tell it from one that was added in reply.
   #coverLabel(job: Job, found: PullRequest): void {
+    // Added again for a commit that came too late for the first label, it asks for that commit.
+    if (job.moved) return;
     if (!found.eventId || found.eventId === job.eventId || found.head !== job.head) return;
     job.eventId = found.eventId;
     this.#store.save();
@@ -569,27 +579,26 @@ export class Station {
   async #note(job: Job): Promise<Step> {
     if (!(await this.#commentsGone(job))) return 'later';
     const before = await this.#github.read(job.pr);
-    const report = reportIn(before, job);
+    const report = job.reportUrl ?? reportIn(before, job)?.url;
     const marker = noteMarker(job);
     const note = before.ownComments.find((c) => c.body.startsWith(marker));
-    // After the note, a new label asks for another run.
-    if (!note) this.#coverLabel(job, before);
+    // After the report or the note, a new label asks for another run.
+    if (!report && !note) this.#coverLabel(job, before);
     try {
-      if (report) job.reportUrl = report.url;
+      if (report) job.reportUrl = report;
       else if (note) job.noteUrl = note.url;
       else {
         const body = job.fork
           ? forkBody(job)
-          : noteBody(job, job.refusal!, before.head !== job.head);
+          : job.moved
+            ? movedBody(job)
+            : noteBody(job, job.refusal!);
         job.noteUrl = await this.#github.comment(job.pr, join(this.#folder(job), 'note.md'), body);
       }
       this.#store.save();
       const after = await this.#github.read(job.pr);
-      // A newer head or a newer label event is a request of its own and keeps the label. A fork's
-      // newer head is not.
-      if ((job.fork || after.head === job.head) && after.eventId === job.eventId) {
-        await this.#github.removeLabel(job.pr);
-      }
+      // A newer label event is a request of its own and keeps the label.
+      if (after.eventId === job.eventId) await this.#github.removeLabel(job.pr);
       this.#enter(job, report ? 'done' : 'noted');
     } catch (error) {
       job.noteTries += 1;

@@ -30,6 +30,8 @@ pull request's head in the run directory's `wt/` instead of your working tree; s
   clean at that commit, both before the lease and again before the walk.
 - When the pull request moves during the run, the receipt names the tested commit in
   `tested_older_commit`.
+- `--commit <sha>` names the only commit the run may test, by its full id. When the head is
+  another one, the run refuses with `PR_HEAD_MOVED` before it fetches anything of it.
 - Blocks the walk saved are copied to the run's `blocks/` directory before the worktree is
   removed.
 - Teardown removes the worktree only after the run's build, core, Metro, recorder and runner

@@ -4,7 +4,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { change, note, read, type Behavior, type FakePullRequest } from './world.ts';
+import { change, note, push, read, type Behavior, type FakePullRequest } from './world.ts';
 
 const root = process.env.STATION_TEST_WORLD!;
 const [tool, ...args] = process.argv.slice(2) as [string, ...string[]];
@@ -66,6 +66,11 @@ async function gh(): Promise<number> {
         string,
       ][],
     );
+    if (args.some((arg) => arg.endsWith('/activity'))) {
+      const pr = pullRequest(fields.get('ref')!.replace('refs/heads/branch-', ''));
+      console.log(JSON.stringify(pr.pushes.slice(-1)));
+      return 0;
+    }
     const labelled = (pr: FakePullRequest) => ({
       labels: { nodes: pr.label ? [{ name: 'needs-qa' }] : [] },
       timelineItems: {
@@ -97,6 +102,7 @@ async function gh(): Promise<number> {
     const answer = {
       state: pr.open ? 'OPEN' : 'CLOSED',
       headRefOid: pr.head,
+      headRefName: `branch-${pr.number}`,
       ...labelled(pr),
       comments: {
         pageInfo: { hasPreviousPage: start > 0, startCursor: String(start) },
@@ -196,8 +202,13 @@ async function pr(): Promise<number> {
     note(root, `preflight ${number}`);
     await hold();
   }
-  const runId = `check-20261219T0000${String(count).padStart(2, '0')}Z`;
   const tested = pullRequest(number).head;
+  if (option('--commit') !== tested) {
+    note(root, `other commit ${number}`);
+    receipt('pr', 'none', 'refused', { code: 'PR_HEAD_MOVED', phase: 'pr' });
+    return 4;
+  }
+  const runId = `check-20261219T0000${String(count).padStart(2, '0')}Z`;
   note(root, `start ${number} ${tested}`);
   mkdirSync(join(runs(), runId), { recursive: true });
   const record = { ...fixture('run.json'), run_id: runId, phase: 'building', terminal: undefined };
@@ -243,7 +254,7 @@ async function pr(): Promise<number> {
   }
   if (behavior.push) {
     change(root, (world) => {
-      world.pullRequests.find((p) => p.number === Number(number))!.head = behavior.push!;
+      push(world.pullRequests.find((p) => p.number === Number(number))!, behavior.push!);
     });
   }
   const verdict = behavior.verdict ?? 'PASS';

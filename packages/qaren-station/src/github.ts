@@ -30,6 +30,7 @@ export interface Comment {
 export interface PullRequest {
   open: boolean;
   head: string;
+  branch: string;
   // The label event that stands now, or null when the label is off.
   eventId: string | null;
   ownComments: Comment[];
@@ -52,7 +53,7 @@ const POLL = `query($owner: String!, $name: String!, $label: String!, $after: St
 const READ = `query($owner: String!, $name: String!, $pr: Int!, $before: String) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $pr) {
-      state headRefOid ${LABELED}
+      state headRefOid headRefName ${LABELED}
       comments(last: 100, before: $before) {
         pageInfo { hasPreviousPage startCursor }
         nodes { viewerDidAuthor url body }
@@ -126,6 +127,7 @@ export class GitHub {
         pullRequest: LabelState & {
           state: string;
           headRefOid: string;
+          headRefName: string;
           comments: {
             pageInfo: { hasPreviousPage: boolean; startCursor: string | null };
             nodes: { viewerDidAuthor: boolean; url: string; body: string }[];
@@ -144,10 +146,32 @@ export class GitHub {
       return {
         open: found.state === 'OPEN',
         head: found.headRefOid,
+        branch: found.headRefName,
         eventId: labelEvent(found)?.id ?? null,
         ownComments,
       };
     }
+  }
+
+  // Whether `head` is still the branch's newest commit and got there before the label. A commit's own
+  // dates come from whoever made it, so only GitHub's record of pushes counts.
+  async stoodAt(pr: number, head: string, labeledAt: string): Promise<boolean> {
+    const found = await this.read(pr);
+    if (found.head !== head) return false;
+    const answer = await this.#gh([
+      'api',
+      '--method',
+      'GET',
+      `repos/${this.repository}/activity`,
+      '-f',
+      `ref=refs/heads/${found.branch}`,
+      '-F',
+      'per_page=1',
+    ]);
+    if (answer.code !== 0) throw new GitHubError(`gh api activity failed: ${firstLine(answer)}`);
+    const [newest] = JSON.parse(answer.stdout) as { after: string; timestamp: string }[];
+    // Both times are whole seconds, so the same second does not say which came first.
+    return newest?.after === head && Date.parse(newest.timestamp) < Date.parse(labeledAt);
   }
 
   // The file is kept beside the job, so what was posted can be read later.

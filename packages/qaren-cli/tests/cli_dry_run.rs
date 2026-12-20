@@ -157,6 +157,25 @@ fn hold_flags_are_check_only() {
     }
 }
 
+// Intent: the one commit a caller allows is never misread as no limit.
+#[test]
+fn commit_takes_a_full_id_and_only_for_pr() {
+    let full = "a".repeat(40);
+    for args in [
+        ["pr", "12", "--plan-file", "missing", "--commit", "abc1234"].as_slice(),
+        ["check", "--plan-file", "missing", "--commit", &full].as_slice(),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_qaren"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr)
+            .contains("--commit is only valid for pr and takes a full lowercase commit id"));
+    }
+}
+
 #[test]
 fn fresh_install_is_check_only_and_opt_in() {
     for verb in ["prepare", "prewarm", "status", "cleanup", "complete"] {

@@ -1532,7 +1532,7 @@ fn a_misplaced_attach_limit_fails_before_the_node_check_and_the_receipt_states_t
         req.platform = platform;
         req.device = Some(device.into());
         if pr {
-            req.pr = Some(qaren::run::PrTarget { target: "1".into() });
+            req.pr = Some(qaren::run::PrTarget { target: "1".into(), commit: None });
         }
         if !plan {
             req.plan_file = app.join("no-such-plan.md");
@@ -12541,6 +12541,7 @@ fn pr_request(repo: &Path, app: &Path) -> RunRequest {
     }
     req.pr = Some(qaren::run::PrTarget {
         target: "12".into(),
+        commit: None,
     });
     req
 }
@@ -12722,6 +12723,29 @@ fn pr_without_github_auth_refuses_before_device_or_worktree_admission() {
     );
     assert_eq!(mock.remaining(), 0);
     assert_eq!(mock.calls.len(), 4);
+    assert!(!repo.join("runs").exists());
+}
+
+// Intent: a caller that was asked to test one commit never runs the code of another one. The QA
+// station passes the commit that the label was put on.
+#[test]
+fn pr_refuses_a_head_other_than_the_named_commit_before_it_fetches_it() {
+    let (repo, app) = app_repo();
+    let mut mock = MockRunner::new();
+    mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
+    mock.expect_run("git", CmdOutput::success(&format!("{}\n", repo.display())));
+    mock.expect_run("gh pr view", pr_view_json(PR_HEAD));
+    let mut req = pr_request(&repo, &app);
+    let asked = "a".repeat(40);
+    req.pr.as_mut().unwrap().commit = Some(asked.clone());
+    let receipt = run(&mut mock, &req);
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    assert_eq!(receipt.run_id, "none");
+    let failure = receipt.failure.unwrap();
+    assert_eq!(failure.code, FailureCode::PrHeadMoved);
+    assert!(failure.detail.to_string().contains(&asked));
+    assert_eq!(mock.remaining(), 0);
+    assert_eq!(mock.calls.len(), 3);
     assert!(!repo.join("runs").exists());
 }
 

@@ -13,13 +13,11 @@ It is not part of the released `qaren` package. Run it from a checkout.
 
 1. GitHub's [webhook](#let-github-call-the-station) tells it about a new label, and it
    asks GitHub for the open pull requests that carry the label. It also asks every 25
-   seconds without a call, so a missed call costs no request. A request is a pull request, its head commit and the label event, so adding the
-   label again asks for another run.
-2. One job runs at a time, oldest label first. A commit pushed during a run is
-   reported against the commit that was tested, keeps the label and is tested next,
-   behind the requests that already wait. Adding the label again while that commit is
-   being tested adds no second run. Removing the label or closing the pull
-   request drops a job that has not started.
+   seconds without a call, so a missed call costs no request. A request is a pull request, its
+   head commit and the label event, so adding the label again asks for another run.
+2. One job runs at a time, oldest label first. Adding the label again while its commit is
+   being tested adds no second run. Removing the label or closing the pull request drops a
+   job that has not started.
 3. The plan is the one [prepared for this pull request](#prepare-a-plan-for-one-pull-request),
    otherwise the default plan.
    Every run starts from a [fresh install](../qaren-cli/README.md#fresh-install), so
@@ -30,10 +28,22 @@ It is not part of the released `qaren` package. Run it from a checkout.
    or a job that used up its two attempts, ends in one short note with the refusal
    code, and the label is removed. The note never repeats text from a receipt.
 
-A pull request from a fork is not tested: it gets one comment that says so, and the
-label is removed. The label also covers commits that are pushed after it, and a run
-executes their code on this Mac. So only people who may push to the repository can
-have code run here.
+A run executes the pull request's code on this Mac, so two kinds of code are not run. The pull
+request gets one comment that says why, and the label is removed:
+
+- **A pull request from a fork.** Only people who may push to the repository can have code run.
+- **A commit that came after the label.** The label counts for the commit it was put on, and
+  every later commit needs a new one. The station compares the label with GitHub's own record
+  of pushes to the branch, so this also holds for a push while the station was down. A commit
+  that the record does not clearly place before the label, such as one from the same second,
+  counts as later.
+
+`qaren pr` gets the commit as `--commit` and refuses any other one before it fetches it. A push
+during a run does not stop the run: its commit was asked for and is reported, and the label is
+removed. Add the label again to have the newer commit tested.
+
+The label cannot tell which commit a person was looking at: a push just before they add it
+counts as asked for.
 
 A commit without the app's sign-in block is still tested and reported. The state
 file says `"signInBlock": "missing"`; the CLI then decides about the video by its
@@ -221,7 +231,8 @@ node packages/qaren-station/src/main.ts status --config /station/station.json
 ## Files
 
 `station.json` in the state folder holds the pause, the time of the last look, the
-webhook's condition and every job: pull request, author handle, whether it comes from a fork, what noticed it, stage, plan source, attempts, verdict and
+webhook's condition and every job: pull request, author handle, whether it comes from a fork,
+or its newest commit came after the label (`moved`), what noticed it, stage, plan source, attempts, verdict and
 report link. It holds no title, plan or screen text. `jobs/<job>/attempt-<n>/` holds
 the plan that ran and the CLI's own output. A file that belongs to the whole request,
 such as a linked ticket, has its place in `jobs/<job>/`.

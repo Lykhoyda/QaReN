@@ -6,7 +6,7 @@ import type { TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import type { Job } from '../src/domain.ts';
 import type { State } from '../src/store.ts';
-import { change, read, write, type Behavior, type FakeWorld } from './fakes/world.ts';
+import { change, push, read, write, type Behavior, type FakeWorld } from './fakes/world.ts';
 
 const MAIN = fileURLToPath(new URL('../src/main.ts', import.meta.url));
 const TOOL = fileURLToPath(new URL('./fakes/tool.ts', import.meta.url));
@@ -128,17 +128,26 @@ export class Mac {
     await this.kill();
   }
 
+  // Someone adds the label to a commit that was pushed a minute before.
   label(number: number, commit: string, createdAt = new Date().toISOString()): void {
     change(this.root, ({ pullRequests }) => {
       let pr = pullRequests.find((p) => p.number === number);
       if (!pr) {
-        pr = { number, head: commit, open: true, label: true, events: [], comments: [] };
+        pr = { number, head: '', open: true, label: true, events: [], pushes: [], comments: [] };
         pullRequests.push(pr);
       }
-      pr.head = commit;
+      if (pr.head !== commit) {
+        push(pr, commit, new Date(Date.parse(createdAt) - 60_000).toISOString());
+      }
       pr.label = true;
       pr.events.push({ id: `LE_${number}_${pr.events.length + 1}`, createdAt });
     });
+  }
+
+  push(number: number, commit: string, at?: string): void {
+    change(this.root, ({ pullRequests }) =>
+      push(pullRequests.find((pr) => pr.number === number)!, commit, at),
+    );
   }
 
   behave(number: number, ...behaviors: Behavior[]): void {
