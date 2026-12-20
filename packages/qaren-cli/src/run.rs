@@ -2431,6 +2431,26 @@ fn run_inner(
                 })),
             ),
         };
+        // Android admission can refuse before the core compares the kept pid, as when the app it attaches to is
+        // gone; the identity read above then proves the loss, which outranks the attach refusal. A cancelled run
+        // reads no identity, so its RUN_CANCELLED stands.
+        let gone_before_walk = (req.platform == Platform::Android
+            && !outcome.admitted
+            && late_reload.is_none()
+            && matches!(outcome.verdict, Verdict::Refused { .. }))
+        .then(|| {
+            let kept = ctx.continuation.as_ref().and_then(|pending| pending.kept());
+            match ctx.record.app_process.as_ref().map(|record| &record.identity) {
+                Some(crate::continuation::AppIdentity::NotRunning) => {
+                    Some(crate::continuation::Reason::AppNotRunning)
+                }
+                Some(now) if now.is_known() && Some(now) != kept => {
+                    Some(crate::continuation::Reason::AppProcessChanged)
+                }
+                _ => None,
+            }
+        })
+        .flatten();
         // A continued walk that left the kept process says at which line, whatever its verdict: a field or press
         // step reports the change as an ordinary failure, and a later refusal can supersede it. One that never
         // started on the kept process is unproven.
@@ -2468,12 +2488,16 @@ fn run_inner(
                     let mut refused = pending.lost_after_continue("prove", *reason);
                     refused.evidence.extend(walked.clone());
                     failure = Some(refused);
-                } else if never_on_it {
+                } else if let Some(reason) = never_on_it
                     // The core names the reason in a closed field: its sentence is masked under strict inputs.
-                    let reason = outcome
-                        .ledger
-                        .continuation
-                        .unwrap_or(crate::continuation::Reason::AppProcessChanged);
+                    .then(|| {
+                        outcome
+                            .ledger
+                            .continuation
+                            .unwrap_or(crate::continuation::Reason::AppProcessChanged)
+                    })
+                    .or(gone_before_walk)
+                {
                     decided.lose_for(reason, false, None);
                     if let Some(failure) = failure.as_mut() {
                         let seen = failure.detail.clone();
@@ -2489,7 +2513,9 @@ fn run_inner(
             // Only an admission-caused refusal takes the admission overlay; a CLI-owned verification refusal keeps its own phase and next step.
             let cause = if matches!(
                 failure.code,
-                FailureCode::CandidateUnavailable | FailureCode::BundleLoadFailed
+                FailureCode::CandidateUnavailable
+                    | FailureCode::BundleLoadFailed
+                    | FailureCode::ContinuationUnproven
             ) {
                 None
             } else if code == "RUN_CANCELLED"
@@ -5815,7 +5841,12 @@ fn preflight_inputs(
         .write_private(&mut bytes, &request, None)
         .map_err(|_| input_refused())?;
     // The core decides whether the plan needs Jev; a missing key fails its probe before any device.
-    let output = runner.run_private(&core::private_preflight_spec(node, runtime), &bytes);
+    let mut spec = core::private_preflight_spec(node, runtime);
+    // Without the key no core, however old, can probe Jev or judge a plan line after private text.
+    if private_history {
+        spec = spec.env_remove("TYPESAFE_API_KEY");
+    }
+    let output = runner.run_private(&spec, &bytes);
     if output.stdout().len() > PRIVATE_REPLY_MAX {
         return Err(input_refused());
     }
@@ -5883,15 +5914,6 @@ fn preflight_inputs(
             .filter(|p| p.get("blocks").is_some_and(Value::is_array));
         // An absent or non-boolean jevRequired counts as required, so an older core cannot skip the probe.
         let jev_required = value.get("jevRequired").and_then(Value::as_bool) != Some(false);
-        // A core that ignored privateHistory may have sent the plan to Jev; only a model-free plan may continue.
-        if private_history && jev_required {
-            return Err(Failure::new(
-                "preflight",
-                FailureCode::CoreRefused,
-                "the QaReN core this command runs is older than the command and may have sent this plan to Jev after a check that saw private text; nothing was sent to the device",
-                "reinstall this QaReN release so the command and its core match, then re-run",
-            ));
-        }
         if let (Some(prepared), Some(jev)) = (prepared, accounting.as_ref()) {
             if prepared.get("hash").and_then(Value::as_str) == Some(&sha256_hex(plan.as_bytes()))
                 && (!jev_required

@@ -354,6 +354,92 @@ fn a_continued_android_walk_that_left_the_kept_process_records_it_lost_at_that_l
     assert!(summary.contains("replaced at line 3"), "{summary}");
 }
 
+// The core's attach refuses before it compares the kept pid. When the identity read after the walk proves the kept
+// app died, the continuation ends lost with that reason; while the kept app still runs, the attach refusal stands
+// and the continuation is not called lost.
+#[test]
+fn a_continued_android_check_whose_kept_app_died_before_the_walk_records_it_lost() {
+    for dead in [true, false] {
+        let continued = continue_from_first_check(false);
+        let mut mock = continued.until_decision();
+        metro_counts(&mut mock, &continued.req.runs_root, NO_BUNDLE);
+        continued.kept(&mut mock);
+        script_lock_read(&mut mock, POWER, WINDOW_POLICY);
+        script_android_reverse_and_metro(
+            &mut mock,
+            Some(CmdOutput::success("")),
+            AndroidMetro::default(),
+        );
+        mock.expect_run(
+            "monkey --pct-syskeys 0 -p com.rndevagent.testapp",
+            CmdOutput::success(""),
+        );
+        continued.kept(&mut mock);
+        script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
+        continued.kept(&mut mock);
+        let attach = format!(
+            "{}\n",
+            envelope(
+                3,
+                "result",
+                &serde_json::json!({
+                    "verdict":"REFUSED","code":"CDP_NOT_CONNECTED",
+                    "message":"the app's JavaScript inspector did not answer"
+                })
+                .to_string()
+            )
+        );
+        mock.expect_run("ls-files", CmdOutput::success(""));
+        script_drift_status(&mut mock);
+        mock.expect_spawn_piped("walk.js", 9000, &attach, Some(4));
+        script_core_identity(&mut mock);
+        script_drift_status(&mut mock);
+        mock.expect_run("git", CmdOutput::success(&format!("{}\n", "b".repeat(40))));
+        mock.expect_run(
+            "git",
+            CmdOutput::success("?? test-app/.qaren/config.yaml\0?? test-app/plan.md\0"),
+        );
+        if dead {
+            killed(&mut mock);
+        } else {
+            continued.kept(&mut mock);
+        }
+        mock.expect_run("ps -A", CmdOutput::success("1 1 S\n6000 6000 S\n"));
+        script_metro_teardown(&mut mock, EMULATOR, None);
+        script_borrowed_release(&mut mock, false);
+
+        let receipt = run(&mut mock, &continued.req);
+
+        assert_eq!(mock.remaining(), 0, "dead {dead}: {:?}", labels(&mock));
+        let continuation = receipt.continuation.as_ref().unwrap();
+        assert_eq!(
+            continued.record().continuation.as_ref(),
+            Some(continuation),
+            "dead {dead}"
+        );
+        if dead {
+            refused(&receipt, Reason::AppNotRunning);
+            assert_eq!(continuation.state, State::Lost);
+            assert_eq!(continuation.reason, Some(Reason::AppNotRunning));
+            assert!(!continuation.lost_in_walk);
+        } else {
+            assert_eq!(receipt.result, ReceiptResult::Refused);
+            assert!(
+                receipt
+                    .failure
+                    .as_ref()
+                    .unwrap()
+                    .detail
+                    .as_str()
+                    .starts_with("CDP_NOT_CONNECTED"),
+                "{}",
+                receipt.to_json()
+            );
+            assert_ne!(continuation.state, State::Lost);
+        }
+    }
+}
+
 // D-R11: the kept app asked this run's new Metro for a bundle, so its JavaScript reloaded in the same process and the
 // state it kept is gone; an unreadable count proves nothing either way. Before step 1 the core refuses, naming the
 // reason in a closed field because a run with secret inputs masks its sentence; during the walk the CLI reads the
@@ -516,22 +602,28 @@ fn a_continued_phone_check_whose_kept_app_reloaded_during_the_walk_removes_the_r
     assert_eq!(record.terminal.as_ref().unwrap().verdict, "REFUSED");
 }
 
-// The built core's preflight, given the bytes this CLI sent. Every fetch is answered by a stub that names itself on
-// stderr, so no request leaves the test and a model call shows as a line there.
-fn real_core_preflight(bytes: &[u8]) -> (Option<i32>, serde_json::Value, String) {
+// The built core's preflight, given the bytes and environment this CLI sent: the key reaches it unless the spec
+// removes it. Every fetch is answered by a stub that names itself on stderr, so no request leaves the test and a
+// model call shows as a line there.
+fn real_core_preflight(spec: &CmdSpec, bytes: &[u8]) -> (Option<i32>, serde_json::Value, String) {
     let walk = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
         .join("qaren-core/dist/qa/walk.js");
     let stub = "data:text/javascript,globalThis.fetch=async()=>{process.stderr.write('FETCH\\n');throw new Error('offline')}";
-    let mut child = std::process::Command::new("node")
-        .args([
-            "--import",
-            stub,
-            walk.to_str().unwrap(),
-            "--preflight-stdin",
-        ])
-        .env("TYPESAFE_API_KEY", "synthetic-key-0000")
+    let mut command = std::process::Command::new("node");
+    command.args([
+        "--import",
+        stub,
+        walk.to_str().unwrap(),
+        "--preflight-stdin",
+    ]);
+    if spec.unset.iter().any(|name| name == "TYPESAFE_API_KEY") {
+        command.env_remove("TYPESAFE_API_KEY");
+    } else {
+        command.env("TYPESAFE_API_KEY", "synthetic-key-0000");
+    }
+    let mut child = command
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -550,9 +642,9 @@ fn real_core_preflight(bytes: &[u8]) -> (Option<i32>, serde_json::Value, String)
     )
 }
 
-// D-R9: a continued Android check whose earlier check saw private text sends no plan line to Jev. A line only the
-// model can read refuses before any device with JEV_WITHHELD and no probe or classification call; a literal plan
-// still passes preflight with no call.
+// D-R9: a continued Android check whose earlier check saw private text sends no plan line to Jev. Its preflight child
+// starts without the model key. A line only the model can read refuses before any device with JEV_WITHHELD and no
+// probe or classification call; a literal plan still passes preflight with no call.
 #[test]
 fn a_continued_android_check_with_private_history_sends_no_plan_line_to_jev() {
     const INVENTORY: &str = r#"{"ok":true,"inputProtocol":1,"requiredInputs":[]}"#;
@@ -581,9 +673,28 @@ fn a_continued_android_check_with_private_history_sends_no_plan_line_to_jev() {
         let request: serde_json::Value =
             serde_json::from_slice(sent.split(|b| *b == b'\n').next().unwrap()).unwrap();
         assert_eq!(request["privateHistory"], true, "{case}");
-        let (exit, reply, stderr) = real_core_preflight(&sent);
+        let spec = mock
+            .calls
+            .iter()
+            .filter(|call| call.rendered().contains("--preflight-stdin"))
+            .nth(1)
+            .unwrap()
+            .clone();
+        assert!(
+            spec.unset.iter().any(|name| name == "TYPESAFE_API_KEY"),
+            "{case}: {spec:?}"
+        );
+        let (exit, reply, stderr) = real_core_preflight(&spec, &sent);
         assert!(!stderr.contains("FETCH"), "{case}: {stderr}");
         assert_eq!(reply["jev"]["calls"], 0, "{case}: {reply}");
+        // An older core ignores privateHistory; started the same way, it still has no key to reach Jev with.
+        let mut older = request.clone();
+        older.as_object_mut().unwrap().remove("privateHistory");
+        let mut older_bytes = serde_json::to_vec(&older).unwrap();
+        older_bytes.push(b'\n');
+        older_bytes.extend(sent.splitn(2, |b| *b == b'\n').nth(1).unwrap());
+        let (_, older_reply, older_stderr) = real_core_preflight(&spec, &older_bytes);
+        assert!(!older_stderr.contains("FETCH"), "{case}: {older_stderr}");
 
         let mut output = CmdOutput::success(&reply.to_string());
         output.exit_code = exit;
@@ -627,49 +738,4 @@ fn a_continued_android_check_with_private_history_sends_no_plan_line_to_jev() {
         }
         assert_eq!(mock.private_inputs[1], sent, "{case}");
     }
-}
-
-// A core that ignores privateHistory may have judged the plan with Jev; the CLI goes no further.
-#[test]
-fn a_continued_android_check_with_private_history_refuses_a_core_that_judged_the_plan() {
-    let continued = continue_from_first_check(false);
-    let mut source = RunRecord::load(&continued.req.runs_root, "check-source").unwrap();
-    source.app_process.as_mut().unwrap().private_history = true;
-    source.save(&continued.req.runs_root).unwrap();
-    let plan = "1. Tap the tasks tab\n";
-    std::fs::write(&continued.req.plan_file, plan).unwrap();
-    let mut mock = android_mock();
-    mock.environment
-        .insert("TYPESAFE_API_KEY".into(), "synthetic-key-0000".into());
-    mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
-    mock.expect_run(
-        "walk.js --preflight-stdin",
-        CmdOutput::success(r#"{"ok":true,"inputProtocol":1,"requiredInputs":[]}"#),
-    );
-    let judged = private_preflight(serde_json::json!({"ok":true,"prepared":{
-        "hash":qaren::candidate::sha256_hex(plan.as_bytes()),"blocks":[]
-    },"jev":probe_json(),"jevRequired":true}));
-    mock.expect_run(
-        "walk.js --preflight-stdin",
-        CmdOutput::success(&judged.to_string()),
-    );
-
-    let receipt = run(&mut mock, &continued.req);
-
-    assert_eq!(
-        receipt.result,
-        ReceiptResult::Refused,
-        "{}",
-        receipt.to_json()
-    );
-    let failure = receipt.failure.as_ref().unwrap();
-    assert_eq!(
-        (failure.phase.as_str(), failure.code),
-        ("preflight", FailureCode::CoreRefused)
-    );
-    assert!(
-        failure.detail.as_str().contains("older than the command"),
-        "{failure:?}"
-    );
-    assert_eq!(mock.remaining(), 0);
 }

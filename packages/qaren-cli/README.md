@@ -1801,6 +1801,10 @@ lookup gives no notice. `--installed-app` and `qaren prepare` skip the lookup.
 ```sh
 qaren check --plan-file <first.md>
 qaren check --continue-from <run-id> --plan-file <second.md>
+
+# On Android, both checks name the platform; the second inherits only the device.
+qaren check --platform android --plan-file <first.md>
+qaren check --platform android --continue-from <run-id> --plan-file <second.md>
 ```
 
 A plain `qaren check` relaunches the app, which ends any state held only in
@@ -1930,8 +1934,8 @@ label, records no video with or without `--record`
 and passes the flag on to a check continuing from it. Literal steps (Tap, Type, Wait for and quoted-text checks) still run; a step
 that needs a judgment refuses with `CORE_REFUSED` naming `JEV_WITHHELD`. On
 Android that refusal comes in preflight, before any device is borrowed, and
-names each such plan line; neither the Jev probe nor the plan's classification
-is sent.
+names each such plan line. That preflight starts without the Jev key, so
+neither the Jev probe nor the plan's classification is sent.
 
 The receipt and `run.json` carry `continuation`, which `qaren status` shows:
 `from_run`, `state` (`continued`, `lost` or `relaunched`), and, when one
