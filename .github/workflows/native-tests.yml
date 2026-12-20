@@ -60,6 +60,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e  # v6.4.0 — Phase 134.5 SHA pin
         with:
           node-version: 24
@@ -70,6 +72,81 @@ jobs:
           git diff --exit-code -- \
             packages/qaren-core/native/darwin-process-birth \
             packages/qaren-core/native/darwin-process-birth.json
+      - name: Select the text reader revision
+        id: text-reader-revision
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          revision=$GITHUB_SHA
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            changed=$(git diff --name-only HEAD^1 HEAD -- \
+              scripts/build-darwin-text-reader-helper.ts \
+              packages/qaren-core/native/darwin-text-reader \
+              packages/qaren-core/native/darwin-text-reader.json \
+              packages/qaren-core/src/qa/text-reader.ts)
+            # Unrelated branches can predate the reader; the merge checkout carries it from the base.
+            if [[ -n "$changed" ]]; then
+              revision=$PR_HEAD_SHA
+            fi
+          fi
+          test -n "$revision"
+          echo "sha=$revision" >> "$GITHUB_OUTPUT"
+      - name: Check out the selected text reader source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.text-reader-revision.outputs.sha }}
+          fetch-depth: 0
+          path: text-reader-source
+          persist-credentials: false
+      - name: Check the text reader revision and tracked files
+        working-directory: text-reader-source
+        env:
+          READER_SHA: ${{ steps.text-reader-revision.outputs.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          DRAFT: ${{ github.event.pull_request.draft == true }}
+        run: |
+          set -euo pipefail
+          head=$(git rev-parse HEAD)
+          echo "Text reader checkout: $head"
+          test "$head" = "$READER_SHA"
+          helper=packages/qaren-core/native/darwin-text-reader
+          if git ls-files --error-unmatch -- "$helper" "$helper.json" >/dev/null 2>&1; then
+            exit 0
+          fi
+          # Once packaged, a rebuild must not hide a deletion by recreating an untracked file.
+          if [[ "$DRAFT" == true && -n "$BASE_SHA" && -z "$(git ls-files -- "$helper" "$helper.json")" &&
+            ! -e "$helper" && ! -L "$helper" && ! -e "$helper.json" && ! -L "$helper.json" ]]; then
+            changed=$(git diff --name-only "$BASE_SHA"...HEAD)
+            packaged=$(git log -1 --format=%H "$BASE_SHA"..HEAD -- "$helper" "$helper.json")
+            if [[ "$changed" == $'.github/workflows/native-tests.yml\nscripts/build-darwin-text-reader-helper.ts' && -z "$packaged" ]]; then
+              exit 0
+            fi
+          fi
+          echo 'Text reader provenance needs both files tracked or the two-file bootstrap draft.' >&2
+          exit 1
+      - name: Build and verify Darwin text reader provenance
+        id: build-text-reader
+        working-directory: text-reader-source
+        run: |
+          set -euo pipefail
+          helper=packages/qaren-core/native/darwin-text-reader
+          node scripts/build-darwin-text-reader-helper.ts --force-rebuild
+          artifacts=$(mktemp -d "$RUNNER_TEMP/darwin-text-reader.XXXXXXXX")
+          cp "$helper" "$helper.json" "$artifacts/"
+          echo "artifacts=$artifacts" >> "$GITHUB_OUTPUT"
+          node scripts/build-darwin-text-reader-helper.ts --verify-only
+          git diff --exit-code -- "$helper" "$helper.json"
+          "$helper" --warm
+          shasum -a 256 "$helper" "$helper.json"
+      - name: Upload Darwin text reader provenance
+        if: ${{ always() && steps.build-text-reader.outputs.artifacts != '' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: darwin-text-reader-provenance-${{ github.run_attempt }}
+          path: ${{ steps.build-text-reader.outputs.artifacts }}
+          if-no-files-found: error
+          retention-days: 7
 
   android-unit:
     name: Android unit (JVM)
