@@ -94,12 +94,17 @@ for (const [tool, command, mask, expected] of [
 ] as const) {
   test(`${tool} ${command} under umask ${mask} inherits ${expected}`, (t) => {
     const outer = outerTmp(t);
-    const bin = outerTmp(t);
-    writeFileSync(join(bin, tool), '#!/bin/sh\numask\n', { mode: 0o700 });
+    const executable = resolve(outerTmp(t), tool);
+    writeFileSync(executable, '#!/bin/sh\numask\n', { mode: 0o700 });
+    // Set the starting mask in the guard process, never in the test runner.
+    const preload = `data:text/javascript,process.umask(0o${mask})`;
     const result = spawnSync(
-      'sh',
-      ['-c', `umask ${mask}; exec "$@"`, 'sh', process.execPath, guard, '--', tool, command],
-      { encoding: 'utf8', env: environment(outer, { PATH: `${bin}:${process.env.PATH}` }) },
+      process.execPath,
+      ['--import', preload, guard, '--', executable, command],
+      {
+        encoding: 'utf8',
+        env: environment(outer),
+      },
     );
     assert.equal(result.status, 0, result.stderr);
     assert.equal(Number.parseInt(result.stdout.trim(), 8), Number.parseInt(expected, 8));
