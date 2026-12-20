@@ -131,6 +131,10 @@ async function gh(): Promise<number> {
     return 0;
   }
   if (args[1] === 'edit') {
+    if (existsSync(at(`labels-refused-${args[2]}`))) {
+      console.error('GraphQL: Resource not accessible (removeLabelsFromLabelable)');
+      return 1;
+    }
     change(root, (world) => {
       world.pullRequests.find((p) => p.number === Number(args[2]))!.label = false;
     });
@@ -342,7 +346,10 @@ async function qaren(): Promise<number> {
     case 'status':
     case 'cleanup': {
       const path = join(runs(), runId, 'run.json');
-      if (args[0] === 'cleanup') note(root, `cleanup ${runId}`);
+      if (args[0] === 'cleanup') {
+        note(root, `cleanup ${runId}`);
+        await new Promise((resolve) => setTimeout(resolve, read(root).cleanupMs));
+      }
       let record;
       try {
         record = JSON.parse(readFileSync(path, 'utf8'));

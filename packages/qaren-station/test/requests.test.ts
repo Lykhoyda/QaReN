@@ -303,3 +303,43 @@ test('a fork is answered during a pause, and the others still wait for its end',
   assert.equal(mac.comments(12).length, 1);
   assert.equal(mac.events('start').length, 1);
 });
+
+test('a fork that is labelled while a cleanup is still tried never runs', async (t) => {
+  const mac = new Mac(t);
+  mac.behave(11, { refuse: { code: 'BUILD_FAILED', phase: 'build' }, cleanupStuck: true });
+  mac.label(11, head('a'));
+  mac.start();
+  await mac.untilStage(11, 'noted');
+  await mac.until('the pause', () => mac.state()?.pause?.cause === 'cleanup-unproven');
+  await mac.kill();
+
+  // After the restart the first look answers while the cleanup still runs.
+  mac.label(12, head('b'));
+  mac.change((world) => {
+    world.pullRequests[1]!.fork = true;
+    world.cleanupMs = 1000;
+  });
+  mac.flag('stuck-check-20261219T000001Z', false);
+  mac.start();
+  await mac.untilStage(12, 'noted');
+  await mac.settled();
+
+  assert.equal(mac.state()!.pause, null);
+  assert.equal(mac.comments(12).length, 1);
+  assert.deepEqual(mac.events('start 12'), []);
+});
+
+test('a fork whose label cannot be removed is not told again for a newer commit', async (t) => {
+  const mac = new Mac(t);
+  mac.flag('labels-refused-12');
+  mac.label(12, head('a'));
+  mac.change((world) => (world.pullRequests[0]!.fork = true));
+  mac.start();
+  await mac.untilStage(12, 'abandoned');
+  mac.change((world) => (world.pullRequests[0]!.head = head('b')));
+  await mac.settled();
+
+  assert.equal(mac.pr(12).label, true);
+  assert.equal(mac.comments(12).length, 1);
+  assert.equal(mac.jobs(12).length, 1);
+});

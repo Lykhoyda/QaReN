@@ -48,6 +48,7 @@ export class Mac {
       publishRefusals: [],
       uploadMs: 0,
       lookMs: 0,
+      cleanupMs: 0,
       runs: 0,
     });
     this.config = join(this.root, 'station.json');

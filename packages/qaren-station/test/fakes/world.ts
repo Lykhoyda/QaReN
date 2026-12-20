@@ -40,6 +40,7 @@ export interface FakeWorld {
   publishRefusals: NonNullable<Behavior['publishRefusal']>[];
   uploadMs: number;
   lookMs: number;
+  cleanupMs: number;
   runs: number;
 }
 

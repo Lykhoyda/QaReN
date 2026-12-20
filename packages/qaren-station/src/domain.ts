@@ -163,7 +163,8 @@ export function reconcile(
     const own = jobs.filter((job) => job.pr === request.pr);
     if (own.some((job) => !isEnded(job))) continue;
     const ended = own.filter((job) => job.eventId === request.eventId && job.stage !== 'dropped');
-    if (ended.some((job) => job.head === request.head)) continue;
+    // A fork's answer does not depend on the commit, so one label gets it once.
+    if (ended.some((job) => job.fork || job.head === request.head)) continue;
     // A newer head joins at the back, so one busy pull request cannot hold the station.
     const job = newJob(request, ended.length > 0 ? now : request.labeledAt, now, noticedBy);
     // A dropped request can come back with the same event; its job folder must not be reused.
@@ -173,9 +174,11 @@ export function reconcile(
   }
 }
 
+// The next request that may run. Forks are left out here, where every run comes from: one can arrive
+// at any moment, also while the station waits for something else.
 export function nextQueued(jobs: Job[]): Job | undefined {
   return jobs
-    .filter((job) => job.stage === 'queued')
+    .filter((job) => job.stage === 'queued' && !job.fork)
     .sort((a, b) => Date.parse(a.queuedAt) - Date.parse(b.queuedAt) || a.pr - b.pr)[0];
 }
 
