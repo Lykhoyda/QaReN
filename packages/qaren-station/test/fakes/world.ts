@@ -20,7 +20,7 @@ export interface FakePullRequest {
 // What one `qaren pr` run does. Without any field it passes.
 export interface Behavior {
   // `finalize` is after the walk and before the result is final, `saved` after the last file.
-  hold?: 'build' | 'walk' | 'finalize' | 'saved';
+  hold?: 'preflight' | 'build' | 'walk' | 'finalize' | 'saved';
   refuse?: { code: string; phase: string; detail?: string };
   // The failure comes after the app was launched; otherwise before.
   appStarted?: boolean;

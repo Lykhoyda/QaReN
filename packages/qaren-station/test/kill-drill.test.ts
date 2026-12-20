@@ -56,6 +56,21 @@ for (const phase of ['build', 'walk'] as const) {
   });
 }
 
+test('killed before its run held the simulator, which is left alone', async (t) => {
+  const mac = new Mac(t);
+  mac.behave(12, { hold: 'preflight' });
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.untilEvent('preflight 12');
+  await mac.killBoth();
+  await oneReportAfterRestart(mac);
+  assert.deepEqual(
+    mac.jobs(12)[0]!.attempts.map((attempt) => attempt.outcome),
+    ['interrupted', 'walked'],
+  );
+  assert.deepEqual(mac.events('xcrun'), []);
+});
+
 test('killed before the run id was saved', async (t) => {
   const mac = new Mac(t);
   mac.behave(12, { hold: 'build' });
@@ -76,6 +91,8 @@ test('killed alone, while its run ends itself', async (t) => {
   await mac.kill();
   await oneReportAfterRestart(mac);
   assert.equal(mac.jobs(12)[0]!.attempts[0]!.refusal!.code, 'RUN_CANCELLED');
+  // That run gave the simulator back itself.
+  assert.deepEqual(mac.events('xcrun'), []);
 });
 
 test('killed before the report was sent', async (t) => {

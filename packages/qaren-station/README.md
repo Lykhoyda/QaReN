@@ -39,7 +39,7 @@ file says `"signInBlock": "missing"`; the CLI then decides about the video by it
 Requirements: what [`qaren pr` needs](../qaren-cli/README.md#test-a-pull-request),
 Node 24 or newer, a checkout of the app's repository, a `gh` sign-in that can comment
 and edit labels there, and one simulator that nothing else uses. The station shuts
-that simulator down after an interrupted run.
+that simulator down after a run that held it was cut off.
 
 > Testing a pull request installs and builds its code as the macOS user the station
 > runs as. Use a separate standard user that holds no other sign-ins, and a GitHub
@@ -174,8 +174,8 @@ start is tried again at every poll interval and holds nothing back.
 The station can be killed at any moment and started again. It writes each stage to
 disk before it starts it, and a restart continues there:
 
-- A run that was cut off is cleaned up (the station's simulator is shut down, then
-  `qaren cleanup <run-id>`) and tried once more, whatever it was doing.
+- A run that was cut off is cleaned up (the station's simulator is shut down if that
+  run still held it, then `qaren cleanup <run-id>`) and tried once more, whatever it was doing.
 - A run that failed is tried once more only when the app had started. Before that,
   in preparing, building or installing, it ends in a note at once. The same holds
   for a run that `lastResortSeconds` ended. Two attempts are the limit. The station

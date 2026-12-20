@@ -187,6 +187,10 @@ async function pr(): Promise<number> {
     behavior = world.behaviors[number]?.shift() ?? {};
     count = world.runs += 1;
   });
+  if (behavior.hold === 'preflight') {
+    note(root, `preflight ${number}`);
+    await hold();
+  }
   const runId = `check-20261219T0000${String(count).padStart(2, '0')}Z`;
   const tested = pullRequest(number).head;
   note(root, `start ${number} ${tested}`);

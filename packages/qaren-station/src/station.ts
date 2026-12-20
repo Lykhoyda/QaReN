@@ -404,15 +404,19 @@ export class Station {
     const named = receipt && receipt.run_id !== 'none' ? receipt.run_id : null;
     const runId = named ?? attempt.runId ?? this.#qaren.findRun(folder, attempt.startedAt);
     const interrupted = timedOut || !receipt || receipt.failure?.code === 'RUN_CANCELLED';
-    if (interrupted) {
+    let cleaned = true;
+    if (runId && !(await this.#qaren.isCleaned(runId))) {
       // A run killed in its walk leaves its driver in the simulator, and cleanup then refuses the
       // device as busy until the simulator is down. It answers an error when it already is.
-      await run('xcrun', ['simctl', 'shutdown', this.#config.device], {
-        env: await this.#environment(),
-      });
+      // Only for a run that is not cleaned: the CLI records a run once it has the simulator's lease
+      // and keeps the lease until then. Without one, the simulator may be in somebody else's use.
+      if (interrupted) {
+        await run('xcrun', ['simctl', 'shutdown', this.#config.device], {
+          env: await this.#environment(),
+        });
+      }
+      cleaned = await this.#qaren.cleanup(runId);
     }
-    const cleaned =
-      !runId || (await this.#qaren.isCleaned(runId)) || (await this.#qaren.cleanup(runId));
     const facts = runId ? this.#qaren.facts(runId) : null;
 
     attempt.runId = runId;
