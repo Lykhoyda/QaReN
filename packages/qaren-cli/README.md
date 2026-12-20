@@ -1810,8 +1810,10 @@ check walks on the app process the first check left running. It starts on that
 app's current screen, and the app keeps running the JavaScript it loaded in the
 first check.
 
-Every `qaren check` on an iOS simulator or an Android device records the app
-process it walked on in its `run.json` before teardown. That record holds the
+A development `qaren check` on an iOS simulator, an Android emulator or a USB
+Android device records the app process it walked on in its `run.json` before
+teardown. A `qaren pr` run, an `--installed-app` check and a check on a physical
+iPhone record none, so no check continues from them. That record holds the
 device, app id, Metro port, app folder and source commit, the process id with
 its start time, and the names of any runtime inputs. On Android it also holds
 the device's boot id, because a process id and its start time in clock ticks
@@ -1926,7 +1928,10 @@ control's button by its role in `failure.suggestion` instead of quoting its
 label, records no video with or without `--record`
 (`videoReason` `private-history-withheld`, also when the walk is interrupted),
 and passes the flag on to a check continuing from it. Literal steps (Tap, Type, Wait for and quoted-text checks) still run; a step
-that needs a judgment refuses with `CORE_REFUSED` naming `JEV_WITHHELD`.
+that needs a judgment refuses with `CORE_REFUSED` naming `JEV_WITHHELD`. On
+Android that refusal comes in preflight, before any device is borrowed, and
+names each such plan line; neither the Jev probe nor the plan's classification
+is sent.
 
 The receipt and `run.json` carry `continuation`, which `qaren status` shows:
 `from_run`, `state` (`continued`, `lost` or `relaunched`), and, when one
