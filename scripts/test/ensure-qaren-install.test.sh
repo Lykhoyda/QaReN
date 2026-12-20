@@ -1008,7 +1008,9 @@ check "linux: an installed Linux runtime is not replaced by the Apple silicon fi
 reset_home
 out=$(linux --install --from-file "$tmp/good.tgz"); rc=$?
 check "linux: the Apple silicon file is refused against the Linux row" "1 no" "$rc $([ -e "$DEST" ] && echo yes || echo no)"
-check "linux: the refusal names the digest" yes "$(grep -q 'nothing installed' "$tmp/stderr" && echo yes || echo "no: $(cat "$tmp/stderr")")"
+# The Apple silicon file differs in length, so the size check refuses it before any digest; the
+# equal-length changed file below is the digest's own case.
+check "linux: the refusal names the size mismatch" yes "$(grep -qxF "ensure-qaren: $LINUX_NAME is $(wc -c < "$tmp/good.tgz" | tr -d ' ') bytes, the manifest vouches for $LINUX_BYTES; nothing installed" "$tmp/stderr" && echo yes || echo "no: $(cat "$tmp/stderr")")"
 SOURCE_HINT="install from source: git clone --branch develop https://github.com/Lykhoyda/QaReN.git && bash QaReN/scripts/install-qaren-from-source.sh --link"
 linux_manifest "$DARWIN_ROW"
 out=$(linux --install --from-file "$tmp/linux.tgz"); rc=$?
