@@ -1810,14 +1810,16 @@ check walks on the app process the first check left running. It starts on that
 app's current screen, and the app keeps running the JavaScript it loaded in the
 first check.
 
-Every iOS `qaren check` records the app process it walked on in its `run.json`
-before teardown. That record holds the simulator, app id, Metro port, app
-folder and source commit, the process id with its start time, and the names of
-any runtime inputs. It never holds input values. A cancelled check records
+Every `qaren check` on an iOS simulator or an Android device records the app
+process it walked on in its `run.json` before teardown. That record holds the
+device, app id, Metro port, app folder and source commit, the process id with
+its start time, and the names of any runtime inputs. On Android it also holds
+the device's boot id, because a process id and its start time in clock ticks
+repeat across boots, and the path and SHA-256 of the installed APK. It never holds input values. A cancelled check records
 nothing, even when the cancellation arrives after its report, and no check
 continues from it.
 
-Before it changes anything on the simulator, a continued check proves the
+Before it changes anything on the device, a continued check proves the
 recorded process is still the one running. If the proof fails, the check refuses
 with `CONTINUATION_UNPROVEN` (exit 4), and `failure.detail` names the reason:
 
@@ -1829,8 +1831,10 @@ with `CONTINUATION_UNPROVEN` (exit 4), and `failure.detail` names the reason:
 | `other_device`, `other_app`, `other_metro_port`, `other_app_root` | This check targets something else than the source run. |
 | `source_changed` | The commit, lockfile or working tree differs from the source run. |
 | `app_not_running` | The app is not running. |
-| `app_process_changed` | Another process runs the app, for example after a crash or relaunch. |
+| `app_process_changed` | Another process runs the app, for example after a crash or relaunch. On Android also after a reboot, or when another APK was installed. |
 | `build_changed` | The installed app differs from this check's build, or a native build is needed. |
+| `app_reloaded` | Android only: the kept app asked this check's Metro for a JavaScript bundle, which reloads its JavaScript in the same process. |
+| `app_reload_unknown` | Android only: QaReN could not read whether the kept app asked Metro for a bundle. |
 
 When the proof holds, QaReN skips the install, keeps the dev-menu settings, and
 starts Metro on the recorded port. It brings the running app to the front
@@ -1848,9 +1852,23 @@ the app left the kept process, whatever the verdict. The walk refuses with
 `APP_PROCESS_CHANGED`, a field or press step reports the change as an ordinary
 failure, or another refusal ends the walk first.
 
+On Android, QaReN brings the kept app to the front with the launcher intent,
+never the development client's link, and gives the walk no launch URL, since
+either would load a new bundle into the kept process. It leaves Fast Refresh as
+the first check set it, because turning it off again reloads the JavaScript.
+The new Metro counts the bundle requests it serves. Any request from the kept
+app, before step 1 or during the walk, means its JavaScript reloaded in the same
+process, so its in-memory state is gone: the check refuses with
+`CONTINUATION_UNPROVEN` (`app_reloaded`), or (`app_reload_unknown`) when QaReN
+cannot read the count, records the continuation as lost and keeps the walk's
+own failure, if any, as evidence. An Android capture names no process, so
+QaReN reads the app's process id with `adb shell pidof` beside each capture and
+stops at the first change, as on iOS.
+
 `--relaunch-if-unproven` covers only the proof before launch. With it, a failed
 proof launches the app as a plain check would, and the walk's verdict stands.
-It never covers a process change found after QaReN chose to continue.
+It never covers a process change or a reload found after QaReN chose to
+continue.
 
 Values the first check typed can still be on screen. Export every runtime input
 the source run declared, as `QAREN_INPUT_<NAME>` with the same value, even when
@@ -1871,8 +1889,8 @@ deadline, counts its inputs as `secret`, since it cannot show none was promoted.
 
 The second check cannot mask other private text the source run learned, such as
 a typed literal, a secure field's value or a value an editable field showed,
-because it never saw those values. Runtime input values, the bullets iOS
-reports for a secure field, and text a field reads equal to its own placeholder
+because it never saw those values. Runtime input values, the bullets iOS or
+Android reports for a secure field, and text a field reads equal to its own placeholder
 while the field is shown to be empty do not count; the first check still masks
 them. iOS reads an empty field's placeholder as its value, or as a secure
 field's label, exactly as it reads typed text equal to the placeholder, so the
@@ -1920,10 +1938,10 @@ one line saying whether it kept the app.
 
 | Case | Result |
 | --- | --- |
-| `--continue-from` on a verb other than `check`, or with `--platform android`, `--fresh-install`, `--restart-device` or `--installed-app` | Usage error (exit 2) |
+| `--continue-from` on a verb other than `check`, or with `--fresh-install`, `--restart-device`, `--installed-app` or `--app` | Usage error (exit 2) |
 | `--relaunch-if-unproven` without `--continue-from` | Usage error (exit 2) |
-| `--device` names another simulator than the source run's | `CONTINUATION_UNPROVEN` (`other_device`) |
-| No `--device` | The source run's simulator |
+| `--device` names another device than the source run's | `CONTINUATION_UNPROVEN` (`other_device`) |
+| No `--device` | The source run's device |
 
 ### Record a check
 
@@ -5588,7 +5606,10 @@ from triggering the dev client's `Refreshing...` banner during recording. This
 attempt is best-effort: an unavailable or throwing API does not itself refuse
 the walk, and native overlay clearance does not prove Fast Refresh is disabled.
 On Android that setting reloads the JS bundle, so the walk must mark the running
-runtime before attempting it; failure to mark refuses before step 1. When the
+runtime before attempting it; failure to mark refuses before step 1. A check
+continuing on a kept Android app skips the setting, which the first check
+already set, so its JavaScript state is not reloaded; see
+[Continue a check on the kept app](#continue-a-check-on-the-kept-app). When the
 setting reports that it executed, step 1 waits until the marked runtime is gone,
 React is ready again within the shared overlay-clearance deadline below, the walk
 helpers are injected into the new runtime and the reloaded bundle passes the origin proof;

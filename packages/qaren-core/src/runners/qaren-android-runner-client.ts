@@ -14,7 +14,6 @@ import {
   unavailableProvenance,
   type ProvenanceReporter,
 } from '../qa/label-provenance.js';
-import { currentInputs } from '../qa/inputs.js';
 import { runnerMessage, runnerStartOutput } from './runner-text.js';
 /*
  * Copyright (c) 2026 Anton Lykhoyda

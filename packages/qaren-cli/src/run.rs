@@ -764,7 +764,7 @@ fn run_inner(
         )?),
         None => None,
     };
-    // A continued check runs on the source run's simulator unless --device names another, which decides as other_device.
+    // A continued check runs on the source run's device unless --device names another, which decides as other_device.
     let source_device = continued_from
         .as_ref()
         .and_then(|source| source.as_ref().ok())

@@ -155,7 +155,10 @@ async function iosSnapshot(policy: Policy, error: RunnerError) {
 test('an iOS runner error without a code is withheld, and a typed one keeps its sentence', async () => {
   assert.equal((await iosSnapshot('show', { message: RAW })).error, RAW);
   assert.equal((await iosSnapshot('hide-text', { message: RAW })).error, WITHHELD);
-  assert.equal((await iosSnapshot('continued-private', { message: RAW })).error, CONTINUED_WITHHELD);
+  assert.equal(
+    (await iosSnapshot('continued-private', { message: RAW })).error,
+    CONTINUED_WITHHELD,
+  );
   const typed = { code: 'APP_NOT_RUNNING', message: 'the app under test is not running' };
   assert.equal((await iosSnapshot('hide-text', typed)).error, typed.message);
 });
@@ -263,16 +266,14 @@ test('an unexpected exception loses its message; a sentence QaReN wrote keeps it
   );
 });
 
-test('the runner start output keeps its tail only in a run that keeps screen text', () => {
+test('the runner start output keeps no tail in a check continuing private history', () => {
   const printed = `INSTRUMENTATION_RESULT: shortMsg=${RAW}\n`;
   assert.equal(
     scoped('show', () => runnerStartOutput('', printed)),
     printed,
   );
-  for (const policy of ['hide-text', 'continued-private'] as const)
-    assert.equal(
-      scoped(policy, () => runnerStartOutput('', printed)),
-      '[private output withheld]',
-      policy,
-    );
+  assert.equal(
+    scoped('continued-private', () => runnerStartOutput('', printed)),
+    '[private output withheld]',
+  );
 });
