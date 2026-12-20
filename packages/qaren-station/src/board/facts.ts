@@ -1,43 +1,50 @@
 import { run } from '../processes.ts';
 import type { Qaren } from '../qaren.ts';
-import { countSteps, qarenVersion, type Facts, type Simulator, type StepCount } from './view.ts';
+import {
+  countSteps,
+  qarenVersion,
+  type Facts,
+  type ShownRun,
+  type Simulator,
+  type StepCount,
+} from './view.ts';
 
-// A run in progress is read again this often. With the page's own interval the board stays within
-// the five seconds people may wait for a change.
-const LIVE_MS = 2000;
+// A request for the board waits at most this long for fresh readings, then is answered with what
+// is known. With the page's pause between reads, a step reaches the page within five seconds.
+const WAIT_MS = 2000;
+const LIVE_MS = 1000;
 const SIMULATOR_MS = 10_000;
 const VERSION_MS = 60_000;
+// Watch reads that run at once. Each is one `qaren` process.
+const WATCHES = 2;
 
-// One reading that is taken again in the background once it is older than its interval. Nothing is
-// read while nobody looks at the board, and at most one reading of each kind runs at a time.
 class Reading<T> {
   value: T;
   #at = 0;
-  #busy = false;
   #final = false;
 
   constructor(initial: T) {
     this.value = initial;
   }
 
-  get(intervalMs: number, read: () => Promise<{ value: T; final?: boolean }>): T {
-    if (!this.#final && !this.#busy && Date.now() - this.#at >= intervalMs) {
-      this.#busy = true;
-      void read()
-        .then(({ value, final }) => {
-          this.value = value;
-          this.#final = Boolean(final);
-        })
-        .catch(() => undefined)
-        .finally(() => {
-          this.#at = Date.now();
-          this.#busy = false;
-        });
+  due(intervalMs: number): boolean {
+    return !this.#final && Date.now() - this.#at >= intervalMs;
+  }
+
+  async take(read: () => Promise<{ value: T; final?: boolean }>): Promise<void> {
+    try {
+      const { value, final } = await read();
+      this.value = value;
+      this.#final = Boolean(final);
+    } catch {
+      // A failed reading keeps the last value and is taken again at its next interval.
+    } finally {
+      this.#at = Date.now();
     }
-    return this.value;
   }
 }
 
+// Readings are taken only while someone reads the board, in one round at a time.
 export class StationFacts implements Facts {
   readonly #qaren: Qaren;
   readonly #device: string;
@@ -45,6 +52,7 @@ export class StationFacts implements Facts {
   readonly #steps = new Map<string, Reading<StepCount | null>>();
   readonly #simulator = new Reading<Simulator>('unknown');
   readonly #version = new Reading<string | null>(null);
+  #round: Promise<void> | null = null;
 
   constructor(qaren: Qaren, device: string, environment: () => Promise<NodeJS.ProcessEnv>) {
     this.#qaren = qaren;
@@ -52,21 +60,49 @@ export class StationFacts implements Facts {
     this.#environment = environment;
   }
 
-  steps(runId: string): StepCount | null {
-    let reading = this.#steps.get(runId);
-    if (!reading) this.#steps.set(runId, (reading = new Reading<StepCount | null>(null)));
-    return reading.get(LIVE_MS, async () => {
+  // Readings of runs the board no longer shows are forgotten. A request joins a round already
+  // running rather than starting another, so the processes stay bounded however many people look.
+  async refresh(runs: ShownRun[], waitMs = WAIT_MS): Promise<void> {
+    const shown = new Set(runs.map(({ runId }) => runId));
+    for (const runId of this.#steps.keys()) if (!shown.has(runId)) this.#steps.delete(runId);
+    for (const runId of shown) {
+      if (!this.#steps.has(runId)) this.#steps.set(runId, new Reading<StepCount | null>(null));
+    }
+    this.#round ??= this.#take(runs).finally(() => (this.#round = null));
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      this.#round,
+      new Promise((resolve) => (timer = setTimeout(resolve, waitMs))),
+    ]);
+    clearTimeout(timer);
+  }
+
+  async #take(runs: ShownRun[]): Promise<void> {
+    const queue = runs
+      .filter(({ runId }) => this.#steps.get(runId)?.due(LIVE_MS))
+      .sort((a, b) => Number(b.active) - Number(a.active));
+    const watch = async () => {
+      for (let next = queue.shift(); next; next = queue.shift()) await this.#watch(next);
+    };
+    await Promise.all([
+      this.#simulator.due(SIMULATOR_MS) ? this.#readSimulator() : undefined,
+      this.#version.due(VERSION_MS) ? this.#readVersion() : undefined,
+      ...Array.from({ length: WATCHES }, watch),
+    ]);
+  }
+
+  #watch({ runId, active }: ShownRun): Promise<void> {
+    return this.#steps.get(runId)!.take(async () => {
       const snapshot = (await this.#qaren.watch(runId)) as { state?: unknown } | null;
-      // A run that ended does not change again, so it is read once.
-      return {
-        value: countSteps(snapshot),
-        final: snapshot?.state === 'finished' || snapshot?.state === 'incomplete',
-      };
+      // A run that ended does not change again. Nor does a missing one whose job has ended, so
+      // neither is read twice.
+      const ended = snapshot?.state === 'finished' || snapshot?.state === 'incomplete';
+      return { value: countSteps(snapshot), final: ended || (!active && snapshot === null) };
     });
   }
 
-  simulator(): Simulator {
-    return this.#simulator.get(SIMULATOR_MS, async () => {
+  #readSimulator(): Promise<void> {
+    return this.#simulator.take(async () => {
       const answer = await run('xcrun', ['simctl', 'list', 'devices', '--json'], {
         env: await this.#environment(),
         seconds: 30,
@@ -75,10 +111,20 @@ export class StationFacts implements Facts {
     });
   }
 
+  #readVersion(): Promise<void> {
+    return this.#version.take(async () => ({ value: qarenVersion(await this.#qaren.version()) }));
+  }
+
+  steps(runId: string): StepCount | null {
+    return this.#steps.get(runId)?.value ?? null;
+  }
+
+  simulator(): Simulator {
+    return this.#simulator.value;
+  }
+
   qaren(): string | null {
-    return this.#version.get(VERSION_MS, async () => ({
-      value: qarenVersion(await this.#qaren.version()),
-    }));
+    return this.#version.value;
   }
 }
 

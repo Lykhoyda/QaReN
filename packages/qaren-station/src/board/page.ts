@@ -1,7 +1,10 @@
 // Runs in the browser. It only reads /board.json and draws it with text nodes, never as markup.
 import type { Board, CliStage, Health, Lane, Row } from './view.ts';
 
-const READ_MS = 2000;
+// The page reads again this long after the last answer, and gives up on one after READ_TIMEOUT_MS.
+// The station answers within about two seconds, so a step reaches the page within five.
+const PAUSE_MS = 1000;
+const READ_TIMEOUT_MS = 4000;
 
 const LANES: [Lane, string][] = [
   ['waiting', 'Waiting'],
@@ -15,6 +18,8 @@ const CLI_STAGE: Record<CliStage, string> = {
   preflight: 'checking the Mac',
   deps: 'installing',
   build_decision: 'building',
+  host_wait: 'waiting for memory',
+  build_lock_wait: 'waiting for a build slot',
   prebuild: 'building',
   native_build: 'building',
   install_launch_ready: 'launching the app',
@@ -44,6 +49,7 @@ let skew = 0;
 let board: Board | null = null;
 let readAt = 0;
 let failing = false;
+let healthShown = '';
 
 function element(tag: string, className = '', text = ''): HTMLElement {
   const node = document.createElement(tag);
@@ -75,7 +81,8 @@ function stageText(row: Row): string {
     return cli ? CLI_STAGE[cli] : 'running';
   }
   if (row.stage === 'reporting') return 'posting the report';
-  if (row.stage === 'noting') return 'posting a note';
+  // A job whose report is posted is noting only to take its label off.
+  if (row.stage === 'noting') return row.reported ? 'removing the label' : 'posting a note';
   return row.endedAt ? `ended ${clock(row.endedAt)}` : '';
 }
 
@@ -85,10 +92,17 @@ function outcomeBadge(row: Row): HTMLElement | null {
       return element('span', 'badge pass', 'PASS');
     case 'FAIL':
       return element('span', 'badge fail', 'FAIL');
+    case 'REFUSED':
+      return element('span', 'badge noted', 'REFUSED');
+    case 'reported':
+      return element('span', 'badge idle', 'Reported');
     case 'noted':
       return element('span', 'badge noted', 'Note');
     case 'abandoned':
-      return element('span', 'badge abandoned', 'No note');
+      // GitHub kept refusing the station: either its note or taking the label off.
+      return row.link
+        ? element('span', 'badge abandoned', 'Label kept')
+        : element('span', 'badge abandoned', 'No note');
     case 'withdrawn':
       return element('span', 'badge idle', 'Withdrawn');
     default:
@@ -133,11 +147,7 @@ function jobCard(row: Row): HTMLElement {
     );
   }
   if (row.link) {
-    const link = element(
-      'a',
-      '',
-      row.outcome === 'PASS' || row.outcome === 'FAIL' ? 'Report' : 'Comment',
-    );
+    const link = element('a', '', row.reported ? 'Report' : 'Note');
     link.setAttribute('href', row.link);
     link.setAttribute('rel', 'noreferrer noopener');
     link.setAttribute('target', '_blank');
@@ -148,22 +158,21 @@ function jobCard(row: Row): HTMLElement {
 }
 
 function drawHealth(health: Health): void {
-  const line = document.getElementById('health')!;
   const parts: HTMLElement[] = [];
   if (health.pause) {
     const cause = PAUSE[health.pause.cause] ?? health.pause.cause;
     parts.push(element('span', 'paused', `Paused since ${clock(health.pause.since)}: ${cause}`));
   }
-  const poll = health.lastPollAt
-    ? `Last look at GitHub ${clock(health.lastPollAt)}`
-    : 'Not looked at GitHub yet';
   parts.push(
     element(
       'span',
-      health.lastPollFailed ? 'bad' : '',
-      health.lastPollFailed ? `${poll}, failed` : poll,
+      '',
+      health.lastPollAt
+        ? `Last successful look at GitHub ${clock(health.lastPollAt)}`
+        : 'No successful look at GitHub yet',
     ),
   );
+  if (health.lastPollFailed) parts.push(element('span', 'bad', 'The latest look failed'));
   const simulator = SIMULATOR[health.simulator] ?? health.simulator;
   parts.push(
     element('span', health.simulator === 'missing' ? 'bad' : '', `Simulator ${simulator}`),
@@ -171,12 +180,25 @@ function drawHealth(health: Health): void {
   const version = element('span', '', 'QaReN ');
   version.append(element('span', 'mono', health.qaren ?? 'unknown'));
   parts.push(version);
-  line.replaceChildren(...parts);
+  // The line is read aloud when it changes, so it is replaced only then.
+  const shown = parts.map((part) => `${part.className}:${part.textContent}`).join('\n');
+  if (shown === healthShown) return;
+  healthShown = shown;
+  document.getElementById('health')!.replaceChildren(...parts);
+}
+
+// The link that had focus, found again by its job after the lanes are drawn anew.
+function focusedJob(): string | null {
+  const active = document.activeElement;
+  return active instanceof HTMLAnchorElement
+    ? (active.closest<HTMLElement>('li.job')?.dataset.pr ?? null)
+    : null;
 }
 
 function draw(): void {
   if (!board) return;
   drawHealth(board.health);
+  const focused = focusedJob();
   const lanes = document.getElementById('lanes')!;
   lanes.replaceChildren(
     ...LANES.map(([lane, name]) => {
@@ -190,12 +212,16 @@ function draw(): void {
       heading.append(element('span', '', name), element('span', 'mono', String(rows.length)));
       section.append(heading);
       if (rows.length === 0) section.append(element('p', 'empty', 'None'));
-      else section.append(Object.assign(element('ol'), {}) as HTMLElement);
-      section.querySelector('ol')?.append(...rows.map(jobCard));
+      else {
+        const list = element('ol');
+        list.append(...rows.map(jobCard));
+        section.append(list);
+      }
       return section;
     }),
   );
   lanes.removeAttribute('aria-busy');
+  if (focused) lanes.querySelector<HTMLElement>(`li.job[data-pr="${focused}"] a`)?.focus();
 }
 
 function tick(): void {
@@ -203,16 +229,27 @@ function tick(): void {
     node.textContent = duration(stationNow() - Date.parse(node.dataset.since!));
   }
   const updated = document.getElementById('updated')!;
-  if (readAt === 0) return;
+  if (readAt === 0) {
+    if (failing) {
+      updated.className = 'stale';
+      updated.textContent = 'The station is not answering yet. The page keeps trying.';
+    }
+    return;
+  }
   updated.className = failing ? 'stale' : '';
   updated.textContent = failing
     ? `The station is not answering. Last read ${new Date(readAt).toLocaleTimeString()}`
     : `Updated ${new Date(readAt).toLocaleTimeString()}`;
 }
 
+// One read at a time: the next starts only after this one answered or gave up, so an older
+// answer never draws over a newer one.
 async function read(): Promise<void> {
   try {
-    const response = await fetch('/board.json', { cache: 'no-store' });
+    const response = await fetch('/board.json', {
+      cache: 'no-store',
+      signal: AbortSignal.timeout(READ_TIMEOUT_MS),
+    });
     if (!response.ok) throw new Error(String(response.status));
     board = (await response.json()) as Board;
     readAt = Date.now();
@@ -223,8 +260,8 @@ async function read(): Promise<void> {
     failing = true;
   }
   tick();
+  setTimeout(() => void read(), PAUSE_MS);
 }
 
 void read();
-setInterval(() => void read(), READ_MS);
 setInterval(tick, 1000);

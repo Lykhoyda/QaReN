@@ -192,11 +192,11 @@ The board is a read-only page that shows what the station is doing. It lists the
 waiting, planning, running, reporting and finished today, each with its pull request number,
 author handle, stage, step count, elapsed time, verdict, plan source and a link to the report or
 note. One line above it shows the last look at GitHub, the simulator's state, the QaReN version
-and, while the station is paused, why. The page reads the station again every two seconds.
+and, while the station is paused, why. The page reads the station again a second after each answer.
 
 It shows no pull request title, plan text, screen or step text, screenshot or video, and it has
 no control: GET and HEAD are answered, every other method gets 405. Step counts come from
-`qaren watch <run-id> --json`, of which only the numbers are kept.
+`qaren watch <run-id> --json`, of which only the counts and the stage name are kept.
 
 1. Add the port to `station.json` and restart the station. It listens on 127.0.0.1 only:
 
@@ -219,7 +219,13 @@ no control: GET and HEAD are answered, every other method gets 405. Step counts 
 Never publish the board with Funnel, and never on the HTTPS port that Funnel uses for the
 webhook: Funnel makes everything served on that port public. `tailscale funnel status` lists what
 is public. The station refuses a board port equal to the webhook port, and the webhook's
-listener answers no board path. `tailscale serve reset` removes the board from the tailnet.
+listener answers no board path. To take the board off the tailnet and leave other routes as
+they are, remove its port alone and check what is left:
+
+```sh
+tailscale serve --bg --https=9443 off
+tailscale serve status
+```
 
 ## When something goes wrong
 

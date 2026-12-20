@@ -75,7 +75,7 @@ h1 {
 }
 
 .health span {
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .health .bad {
@@ -153,6 +153,7 @@ h1 {
   border-radius: 8px;
   padding: 8px 10px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
   min-width: 0;
 }
@@ -170,6 +171,7 @@ h1 {
 }
 
 .job .who {
+  max-width: 100%;
   color: var(--fg-2);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -241,4 +243,9 @@ footer .stale {
 
 .offline {
   color: var(--danger);
+}
+
+.job .facts span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }

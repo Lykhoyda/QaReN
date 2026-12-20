@@ -1,8 +1,9 @@
-// Intent: the approved station plan's board lists finished-today jobs and the two ways a note can
-// end, "noted" and "abandoned"; it links only to the repository's own pages.
+// Intent: the approved station plan's board lists finished-today jobs, each ending as what
+// happened: the published verdict, PASS, FAIL or REFUSED, a note, or GitHub refusing the station;
+// a link is drawn only when it is an address on github.com.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { boardOf, type Facts } from '../src/board/view.ts';
+import { boardOf, countSteps, type Facts } from '../src/board/view.ts';
 import type { Job } from '../src/domain.ts';
 import type { State } from '../src/store.ts';
 
@@ -70,4 +71,40 @@ test('only today is finished, and each ending reads as what happened', () => {
       [2, 'abandoned', null],
     ],
   );
+});
+
+test('a published REFUSED, a report without its verdict and a note GitHub kept read apart', () => {
+  const report = 'https://github.com/owner/app/pull/5#issuecomment-1';
+  const note = 'https://github.com/owner/app/pull/7#issuecomment-2';
+  const board = boardOf(
+    state([
+      job(5, 'done', '2026-12-20T08:10:00.000Z', { verdict: 'REFUSED', reportUrl: report }),
+      job(6, 'done', '2026-12-20T08:20:00.000Z', { reportUrl: report }),
+      job(7, 'abandoned', '2026-12-20T08:30:00.000Z', { noteUrl: note }),
+      job(8, 'abandoned', '2026-12-20T08:40:00.000Z', { reportUrl: report, noteUrl: note }),
+    ]),
+    facts,
+    Date.parse('2026-12-20T09:00:00.000Z'),
+    Date.parse('2026-12-20T00:00:00.000Z'),
+  );
+  assert.deepEqual(
+    board.lanes.finished.map((row) => [row.pr, row.outcome, row.link, row.reported]),
+    [
+      [8, 'abandoned', report, true],
+      [7, 'abandoned', note, false],
+      [6, 'reported', report, true],
+      [5, 'REFUSED', report, true],
+    ],
+  );
+});
+
+// Intent: a run waiting for memory or a build slot shows that wait, not the stage it waits inside.
+test('a wait for memory or a build slot is the stage shown', () => {
+  const stages = (wait: string) => [
+    { name: 'build_decision', state: 'running', ms: null },
+    { name: wait, state: 'running', ms: null },
+  ];
+  for (const wait of ['host_wait', 'build_lock_wait']) {
+    assert.equal(countSteps({ steps: [], stages: stages(wait) })?.stage, wait);
+  }
 });

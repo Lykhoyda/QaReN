@@ -23,17 +23,21 @@ const HEADERS = {
   'x-content-type-options': 'nosniff',
 };
 
-// Read-only: it answers GET and HEAD for its three paths and nothing else. It listens on
+// Read-only: it answers GET and HEAD for its four paths and nothing else. It listens on
 // 127.0.0.1 only; `tailscale serve` is what brings it to the tailnet.
 export class BoardServer {
   readonly #config: BoardConfig;
-  readonly #read: () => unknown;
-  readonly #files: Record<string, { type: string; body: string }>;
+  readonly #read: () => Promise<unknown>;
 
-  constructor(config: BoardConfig, read: () => unknown) {
+  constructor(config: BoardConfig, read: () => Promise<unknown>) {
     this.#config = config;
     this.#read = read;
-    this.#files = {
+  }
+
+  // The page's files are read on each start, inside the retry, so a missing file only keeps the
+  // board down.
+  #files(): Record<string, { type: string; body: string }> {
+    return {
       '/': { type: 'text/html; charset=utf-8', body: asset('page.html') },
       '/board.css': { type: 'text/css; charset=utf-8', body: asset('page.css') },
       // The page's script is TypeScript like the rest; the browser gets it with its types erased.
@@ -56,6 +60,7 @@ export class BoardServer {
   }
 
   #listen(receiver: BoardReceiver, signal: AbortSignal): Promise<void> {
+    const files = this.#files();
     const server = createServer(
       { headersTimeout: 5000, requestTimeout: 10_000, connectionsCheckingInterval: 1000 },
       (request, response) => {
@@ -65,13 +70,19 @@ export class BoardServer {
           return end(response, 405, { allow: 'GET, HEAD' });
         }
         const path = (request.url ?? '').split('?')[0]!;
-        const file =
-          path === '/board.json'
-            ? { type: 'application/json; charset=utf-8', body: JSON.stringify(this.#read()) }
-            : this.#files[path];
+        if (path === '/board.json') {
+          return void this.#read().then(
+            (board) =>
+              send(request.method === 'HEAD', response, {
+                type: 'application/json; charset=utf-8',
+                body: JSON.stringify(board),
+              }),
+            () => end(response, 500),
+          );
+        }
+        const file = files[path];
         if (!file) return end(response, 404);
-        response.writeHead(200, { ...HEADERS, 'content-type': file.type });
-        response.end(request.method === 'HEAD' ? undefined : file.body);
+        send(request.method === 'HEAD', response, file);
       },
     );
     server.maxConnections = 50;
@@ -89,6 +100,11 @@ export class BoardServer {
       signal.addEventListener('abort', close, { once: true });
     });
   }
+}
+
+function send(head: boolean, response: ServerResponse, file: { type: string; body: string }) {
+  response.writeHead(200, { ...HEADERS, 'content-type': file.type });
+  response.end(head ? undefined : file.body);
 }
 
 function end(response: ServerResponse, status: number, headers: Record<string, string> = {}) {

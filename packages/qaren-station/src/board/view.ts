@@ -18,6 +18,8 @@ export const CLI_STAGES = [
   'preflight',
   'deps',
   'build_decision',
+  'host_wait',
+  'build_lock_wait',
   'prebuild',
   'native_build',
   'install_launch_ready',
@@ -29,7 +31,16 @@ export const CLI_STAGES = [
 ] as const;
 export type CliStage = (typeof CLI_STAGES)[number];
 
-export type Outcome = 'PASS' | 'FAIL' | 'noted' | 'abandoned' | 'withdrawn' | null;
+// `reported`: a report is posted, but its verdict was not kept, as after a recovered publish.
+export type Outcome =
+  | 'PASS'
+  | 'FAIL'
+  | 'REFUSED'
+  | 'reported'
+  | 'noted'
+  | 'abandoned'
+  | 'withdrawn'
+  | null;
 
 export interface Row {
   pr: number;
@@ -44,11 +55,14 @@ export interface Row {
   refusalCode: string | null;
   planSource: Job['planSource'];
   link: string | null;
+  // The link is the report, not the station's note.
+  reported: boolean;
 }
 
 export type Simulator = 'booted' | 'shutdown' | 'missing' | 'unknown';
 
 export interface Health {
+  // The last look at GitHub that worked, and whether the latest one failed.
   lastPollAt: string | null;
   lastPollFailed: boolean;
   simulator: Simulator;
@@ -61,6 +75,12 @@ export interface Board {
   now: string;
   lanes: Record<Lane, Row[]>;
   health: Health;
+}
+
+// The run whose steps a row shows. `active`: its job goes on, so the run can still change.
+export interface ShownRun {
+  runId: string;
+  active: boolean;
 }
 
 export interface Facts {
@@ -87,7 +107,9 @@ const OUTCOME: Partial<Record<Job['stage'], Outcome>> = {
   dropped: 'withdrawn',
 };
 
-// Only a link to the repository's own pages is drawn; a receipt holds no other kind.
+const VERDICTS: readonly string[] = ['PASS', 'FAIL', 'REFUSED'];
+
+// Only an address on github.com is drawn as a link.
 const githubLink = (url: string | null): string | null =>
   url && /^https:\/\/github\.com\/[A-Za-z0-9._/#-]+$/.test(url) ? url : null;
 
@@ -100,9 +122,9 @@ function row(job: Job, facts: Facts): Row {
   // A job reported on its second run keeps the first run's refusal: the report is its answer.
   const outcome =
     job.stage === 'done'
-      ? job.verdict === 'PASS' || job.verdict === 'FAIL'
-        ? job.verdict
-        : null
+      ? job.verdict && VERDICTS.includes(job.verdict)
+        ? (job.verdict as Outcome)
+        : 'reported'
       : (OUTCOME[job.stage] ?? null);
   return {
     pr: job.pr,
@@ -115,8 +137,19 @@ function row(job: Job, facts: Facts): Row {
     outcome,
     refusalCode: job.stage === 'noted' && job.refusal ? publicCode(job.refusal.code) : null,
     planSource: job.planSource,
-    link: githubLink(job.stage === 'done' ? job.reportUrl : (job.noteUrl ?? job.reportUrl)),
+    link: githubLink(job.reportUrl ?? job.noteUrl),
+    reported: job.reportUrl !== null,
   };
+}
+
+const shown = (state: State, dayStart: number): Job[] =>
+  state.jobs.filter((job) => !isEnded(job) || Date.parse(job.stageSince) >= dayStart);
+
+export function shownRuns(state: State, dayStart: number): ShownRun[] {
+  return shown(state, dayStart).flatMap((job) => {
+    const runId = job.attempts.at(-1)?.runId;
+    return runId ? [{ runId, active: !isEnded(job) }] : [];
+  });
 }
 
 // `dayStart`: the start of today on the station's clock. Ended jobs from before it are left out.
@@ -128,10 +161,7 @@ export function boardOf(state: State, facts: Facts, now: number, dayStart: numbe
     reporting: [],
     finished: [],
   };
-  for (const job of state.jobs) {
-    if (isEnded(job) && Date.parse(job.stageSince) < dayStart) continue;
-    lanes[LANE[job.stage]].push(row(job, facts));
-  }
+  for (const job of shown(state, dayStart)) lanes[LANE[job.stage]].push(row(job, facts));
   lanes.waiting.sort((a, b) => Date.parse(a.since) - Date.parse(b.since) || a.pr - b.pr);
   lanes.finished.sort((a, b) => Date.parse(b.endedAt!) - Date.parse(a.endedAt!));
   const { pause } = state;
@@ -154,9 +184,12 @@ export function countSteps(snapshot: unknown): StepCount | null {
   const { steps, stages } = (snapshot ?? {}) as { steps?: unknown; stages?: unknown };
   if (!Array.isArray(steps) || !Array.isArray(stages)) return null;
   const outcomes = steps.map((step) => (step as { outcome?: unknown })?.outcome);
-  const current = stages.find((stage) => (stage as { state?: unknown })?.state === 'running') as
-    | { name?: unknown }
-    | undefined;
+  const running = stages.filter((stage) => (stage as { state?: unknown })?.state === 'running') as {
+    name?: unknown;
+  }[];
+  // A wait for memory or a build slot runs beside its parent stage and says more about the delay.
+  const current =
+    running.find(({ name }) => name === 'host_wait' || name === 'build_lock_wait') ?? running[0];
   return {
     passed: outcomes.filter((outcome) => outcome === 'pass').length,
     failed: outcomes.filter((outcome) => outcome === 'fail').length,

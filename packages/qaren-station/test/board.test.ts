@@ -47,8 +47,14 @@ test('the board puts each job in its lane with its numbers, and no text from the
   mac.label(13, head('b'), '2026-12-19T10:01:00Z');
   mac.start();
 
-  const live = await boardWhen(mac, port, 'a running job with its steps', (b) =>
-    Boolean(b.lanes.running[0]?.steps),
+  const live = await boardWhen(
+    mac,
+    port,
+    'a running job with its steps, and the health facts',
+    (b) =>
+      Boolean(b.lanes.running[0]?.steps) &&
+      b.health.simulator !== 'unknown' &&
+      b.health.qaren !== null,
   );
   const running = live.lanes.running[0]!;
   assert.equal(running.pr, 12);
@@ -70,7 +76,9 @@ test('the board puts each job in its lane with its numbers, and no text from the
     mac,
     port,
     'both reported, with all their steps',
-    (b) => b.lanes.finished.length === 2 && b.lanes.finished.every((row) => !row.steps?.running),
+    (b) =>
+      b.lanes.finished.length === 2 &&
+      b.lanes.finished.every((row) => row.steps !== null && row.steps.running === 0),
   );
   for (const row of after.lanes.finished) {
     assert.equal(row.outcome, 'PASS');
