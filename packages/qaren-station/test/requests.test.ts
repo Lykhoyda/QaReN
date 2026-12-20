@@ -355,6 +355,36 @@ test('the label added again after a note is a new request, also across a restart
   assert.equal(mac.events('start 12').length, 2);
 });
 
+// Intent: adding the label again asks for another run (README). A posted report has answered its
+// request, so a label added after it is not part of it, whatever the station still has to finish.
+for (const [when, moment, event] of [
+  ['before its label is taken off', 'hold-before-unlabel', 'posted 12'],
+  ['after its label was taken off', 'hold-after-unlabel', 'unlabelled 12'],
+] as const) {
+  test(`the label added again beside a report is a new request, killed ${when}`, async (t) => {
+    const mac = new Mac(t);
+    mac.flag(moment);
+    mac.label(12, head('a'));
+    mac.start();
+    await mac.untilEvent(event);
+    await mac.killBoth();
+    mac.flag(moment, false);
+    mac.label(12, head('a'));
+    mac.start();
+    await mac.untilStage(12, 'done', 2);
+    await mac.settled();
+    const [first, second] = mac.jobs(12);
+    assert.deepEqual([first!.eventId, second!.eventId], ['LE_12_1', 'LE_12_2']);
+    assert.deepEqual(
+      mac.jobs(12).map((job) => job.reportUrl),
+      mac.pr(12).comments.map((comment) => comment.url),
+    );
+    assert.equal(mac.jobs(12).length, 2);
+    assert.equal(mac.events('start 12').length, 2);
+    assert.equal(mac.pr(12).label, false);
+  });
+}
+
 test('a request whose label or pull request goes away while it waits never runs', async (t) => {
   const mac = new Mac(t);
   mac.behave(10, { hold: 'walk' });

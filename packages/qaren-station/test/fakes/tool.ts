@@ -332,13 +332,27 @@ async function publish(): Promise<number> {
     receipt('publish', runId, 'refused', { code: 'GITHUB_AUTH_UNAVAILABLE', phase: 'publish' });
     return 4;
   }
-  let label = 'retained-head-changed';
-  change(root, (world) => {
-    const found = world.pullRequests.find((p) => p.number === number)!;
-    if (found.head !== tested) return;
-    label = found.label ? 'removed' : 'absent';
-    found.label = false;
-  });
+  if (existsSync(at('hold-before-unlabel'))) {
+    note(root, `posted ${number}`);
+    await hold();
+  }
+  // Decided once for a run: a repeated publish says the same again and leaves GitHub alone.
+  const decided = join(folder, 'publication.json');
+  if (!existsSync(decided)) {
+    let label = 'retained-head-changed';
+    change(root, (world) => {
+      const found = world.pullRequests.find((p) => p.number === number)!;
+      if (found.head !== tested) return;
+      label = found.label ? 'removed' : 'absent';
+      found.label = false;
+    });
+    writeFileSync(decided, JSON.stringify({ label }));
+  }
+  const { label } = JSON.parse(readFileSync(decided, 'utf8'));
+  if (existsSync(at('hold-after-unlabel'))) {
+    note(root, `unlabelled ${number}`);
+    await hold();
+  }
   if (existsSync(at('github-lost-after-publish'))) writeFileSync(at('github-down'), '');
   receipt('publish', runId, 'published', undefined, { comment: own()!.url, label });
   return 0;

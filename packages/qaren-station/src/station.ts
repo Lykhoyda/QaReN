@@ -509,7 +509,13 @@ export class Station {
       if (attempt.publishes > waits.length) {
         return this.#unpublished(job, attempt, 'PUBLISH_INTERRUPTED');
       }
-      this.#coverLabel(job, await this.#github.read(job.pr));
+      const found = await this.#github.read(job.pr);
+      // After the report, a new label asks for another run. Publishing again could take it off.
+      if (found.eventId && found.eventId !== job.eventId && reportIn(found, job)) {
+        this.#enter(job, 'noting');
+        return this.#note(job);
+      }
+      this.#coverLabel(job, found);
       // Counted before it starts: a station that is killed meanwhile gets no fresh set of tries.
       attempt.publishes += 1;
       this.#store.save();

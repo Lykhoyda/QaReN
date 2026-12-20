@@ -202,7 +202,8 @@ disk before it starts it, and a restart continues there:
   request again, so nothing is posted twice.
 - A publish that failed in transport is tried three more times, and one that ran into
   `lastResortSeconds` once more. After that the job ends in a note, and the app is not
-  tested again. A report that is already posted counts as the result.
+  tested again. A report that is already posted counts as the result, and a label added
+  after it is a new request.
 - A GitHub sign-in that is lost in the middle of a job pauses the station. The job keeps
   its label and uses no attempt. With the sign-in back, a run that had not started starts,
   and a finished one is published once more without testing the app again.
