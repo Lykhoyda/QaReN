@@ -482,6 +482,59 @@ test('without the guard (Android) captures need no process identifier', async ()
   assert.equal(result.verdict, 'PASS');
 });
 
+// A continued Android walk knows the kept pid from the CLI and reads the app's pid beside each capture, since an
+// Android capture names no process.
+test('the Android process guard reads the pid beside each capture and stops at the first change', async () => {
+  const later = (pid: number | undefined) => (read: number) => (read === 0 ? 4242 : pid);
+  for (const [label, pidAt, expected] of [
+    ['kept', later(4242), 'PASS'],
+    ['relaunched', later(5120), 'FAIL'],
+    ['gone', later(undefined), 'FAIL'],
+  ] as const) {
+    const dir = root();
+    const fake = app();
+    let shots = 0;
+    fake.deps.screenshot = async (name) => {
+      shots += 1;
+      return name;
+    };
+    let reads = 0;
+    fake.deps.appProcess = { expected: 4242, read: async () => pidAt(reads++) };
+    const result = ledger(
+      await runPlan(blocks(literal), fake.deps, [], { ...store(dir), platform: 'android' }),
+    );
+    assert.equal(result.verdict, expected, label);
+    assert.ok(reads > 0, label);
+    if (expected === 'PASS') continue;
+    assert.match(
+      renderReason(result.failure?.seen ?? '', (text) => text),
+      /APP_PROCESS_CHANGED/,
+      label,
+    );
+    assert.equal(reads, 2, label);
+    assert.equal(shots, 0, label);
+    assert.deepEqual(result.blocksWritten, [], label);
+  }
+});
+
+test('the Android process guard refuses when the pid cannot be read', async () => {
+  const fake = app();
+  fake.deps.appProcess = {
+    expected: 4242,
+    read: async () => {
+      throw new Error('adb: device offline');
+    },
+  };
+  const result = await runPlan(blocks(literal), fake.deps, [], {
+    ...store(root()),
+    platform: 'android',
+  });
+  assert.equal(result.verdict, 'REFUSED');
+  assert.equal((result as { code?: string }).code, 'APP_PROCESS_UNKNOWN');
+  assert.equal(fake.actions.length, 0);
+  assert.doesNotMatch(JSON.stringify(result), /device offline/);
+});
+
 test('a capture that finds the app process gone fails APP_PROCESS_CHANGED and writes nothing', async () => {
   const dir = root();
   const fake = app();

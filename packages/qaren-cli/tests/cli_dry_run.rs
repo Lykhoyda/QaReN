@@ -143,6 +143,75 @@ fn team_is_only_valid_for_check_on_a_physical_iphone() {
     }
 }
 
+// An Android check continues under the iOS rules: pr, --installed-app and --app still end the kept app, so each is a
+// usage error before any run, and --continue-from alone on Android is not.
+#[test]
+fn android_continuation_keeps_the_ios_usage_rules() {
+    let continuing = [
+        "--platform",
+        "android",
+        "--continue-from",
+        "check-20260101T000000Z",
+    ];
+    for (verb, extra, says) in [
+        (
+            &["pr", "12"][..],
+            &[][..],
+            "--continue-from is only valid for check",
+        ),
+        (
+            &["check"][..],
+            &["--installed-app"][..],
+            "--continue-from keeps the running app; it cannot be combined with --installed-app",
+        ),
+        (
+            &["check"][..],
+            &["--app", "a.apk"][..],
+            "--app cannot be combined with --continue-from",
+        ),
+        (
+            &["check"][..],
+            &["--fresh-install"][..],
+            "--continue-from keeps the running app; it cannot be combined with --fresh-install",
+        ),
+    ] {
+        let home = common::temp_repo();
+        let mut args: Vec<&str> = verb.to_vec();
+        args.extend(["--plan-file", "p.md"]);
+        args.extend(continuing);
+        args.extend(extra);
+        let output = Command::new(env!("CARGO_BIN_EXE_qaren"))
+            .env("QAREN_HOME", home.join("home"))
+            .args(&args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(says), "{args:?}: {stderr}");
+    }
+    let home = common::temp_repo();
+    let mut args = vec![
+        "check",
+        "--plan-file",
+        "p.md",
+        "--config",
+        "/nonexistent/qaren-config",
+    ];
+    args.extend(continuing);
+    let output = Command::new(env!("CARGO_BIN_EXE_qaren"))
+        .env("QAREN_HOME", home.join("home"))
+        .args(&args)
+        .output()
+        .unwrap();
+    assert_ne!(
+        output.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 #[test]
 fn hold_flags_are_check_only() {
     for flag in ["--hold", "--no-hold"] {

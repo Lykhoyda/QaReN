@@ -1,5 +1,7 @@
 #[path = "run_flow/android_cache_state.rs"]
 mod android_cache_state;
+#[path = "run_flow/android_continue.rs"]
+mod android_continue;
 #[path = "run_flow/android_dynamic_config.rs"]
 mod android_dynamic_config;
 #[path = "run_flow/android_kept_build.rs"]
@@ -7035,6 +7037,20 @@ fn script_android_after_install_metro(
     dev_button: impl FnOnce(&mut MockRunner),
     metro: AndroidMetro,
 ) {
+    script_android_reverse_and_metro(mock, probe, metro);
+    dev_button(mock);
+    mock.expect_run("am start", CmdOutput::success("Starting: Intent"));
+    for _ in 0..no_pid_ticks {
+        script_android_app_tick(mock, CmdOutput::failed(1, ""));
+    }
+}
+
+// The Metro reverse, Metro's start and readiness, through the manifest warm-up.
+fn script_android_reverse_and_metro(
+    mock: &mut MockRunner,
+    probe: Option<CmdOutput>,
+    metro: AndroidMetro,
+) {
     mock.expect_run(
         "reverse --no-rebind tcp:8791 tcp:8791",
         CmdOutput::success("8791\n"),
@@ -7065,11 +7081,6 @@ fn script_android_after_install_metro(
         mock.expect_run("qaren-request-probe", probe);
     }
     mock.expect_run("expo-platform", CmdOutput::success(""));
-    dev_button(mock);
-    mock.expect_run("am start", CmdOutput::success("Starting: Intent"));
-    for _ in 0..no_pid_ticks {
-        script_android_app_tick(mock, CmdOutput::failed(1, ""));
-    }
 }
 
 fn script_android_app_tick(mock: &mut MockRunner, pidof: CmdOutput) {
@@ -7110,8 +7121,63 @@ fn script_android_walk_exit(mock: &mut MockRunner, stdout: &str, exit: Option<i3
         "git",
         CmdOutput::success("?? test-app/.qaren/config.yaml\0?? test-app/plan.md\0"),
     );
+    script_android_app_identity(mock, 4242, &hex_sha256(b"built apk"));
     mock.expect_run("ps -A", CmdOutput::success("1 1 S\n6000 6000 S\n"));
     script_metro_teardown(mock, EMULATOR, None);
+}
+
+// Read from an API 30 emulator running the Test App, with the pid put in its place.
+const BOOT_ID: &str = "c3ddc3f6-1eaf-4363-9222-c8aa37183ff0";
+const INSTALLED_APK: &str = "/data/app/~~x/com.rndevagent.testapp/base.apk";
+
+fn app_stat(pid: i32, start_ticks: u64) -> String {
+    format!("{pid} (evagent.testapp) S 300 300 0 0 -1 1077936448 894290 285 119845 1 11072 1285 0 0 10 -10 38 0 {start_ticks} 20204216320 204354 18446744073709551615 1 1 0 0 0 0 4612 1 1073775864 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n")
+}
+
+fn hex_sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+// The six reads that name the app's Android process: boot id, pid, start ticks, base APK, its hash, pid again.
+fn script_android_app_identity(mock: &mut MockRunner, pid: i32, apk_sha256: &str) {
+    script_android_app_identity_on(mock, pid, 56366, BOOT_ID, apk_sha256);
+}
+
+fn script_android_app_identity_on(
+    mock: &mut MockRunner,
+    pid: i32,
+    start_ticks: u64,
+    boot_id: &str,
+    apk_sha256: &str,
+) {
+    mock.expect_run(
+        "random/boot_id",
+        CmdOutput::success(&format!("{boot_id}\n")),
+    );
+    mock.expect_run(
+        "pidof com.rndevagent.testapp",
+        CmdOutput::success(&format!("{pid}\n")),
+    );
+    mock.expect_run(
+        &format!("/proc/{pid}/stat"),
+        CmdOutput::success(&app_stat(pid, start_ticks)),
+    );
+    mock.expect_run(
+        "pm path com.rndevagent.testapp",
+        CmdOutput::success(&format!("package:{INSTALLED_APK}\n")),
+    );
+    mock.expect_run(
+        "sha256sum",
+        CmdOutput::success(&format!("{apk_sha256}  {INSTALLED_APK}\n")),
+    );
+    mock.expect_run(
+        "pidof com.rndevagent.testapp",
+        CmdOutput::success(&format!("{pid}\n")),
+    );
 }
 
 // `dumpsys activity processes <runner>` on an API 37 emulator, runner instrumenting and stopped.
@@ -19207,6 +19273,7 @@ fn a_recorded_android_check_records_on_api_34_and_says_why_not_below() {
             mock.expect_run("pull", CmdOutput::success(""));
             mock.expect_run("shell rm -f", CmdOutput::success(""));
         }
+        script_android_app_identity(mock, 4242, &hex_sha256(b"built apk"));
         mock.expect_run("ps -A", CmdOutput::success("1 1 S\n6000 6000 S\n"));
         script_metro_teardown(mock, EMULATOR, None);
         script_borrowed_release(mock, false);
@@ -20042,6 +20109,7 @@ fn android_refused_target_list_with_metro_gone_keeps_the_metro_exit_cause() {
         "git",
         CmdOutput::success("?? test-app/.qaren/config.yaml\0?? test-app/plan.md\0"),
     );
+    script_android_app_identity(&mut mock, 4242, &hex_sha256(b"built apk"));
     mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
     // The launcher exited but is not collected yet: its row is a zombie with the recorded birth.
     mock.expect_run("ps -p 6000 -o lstart=", CmdOutput::success(LSTART));

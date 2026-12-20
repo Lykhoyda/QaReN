@@ -72,8 +72,12 @@ pub struct CoreInteraction {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ContinuedApp {
     pub pid: i32,
+    // Android: this run's Metro bundle-request count, which must stay 0 while the walk runs on the kept app.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bundle_requests: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -168,8 +168,10 @@ import {
   launchBundleRequests,
   createBundleReload,
   devClientLaunchUrl,
+  keptAppReload,
   logAdmissionRefusal,
   metroDevicePin,
+  type AdmissionRefusalFacts,
 } from './admission.js';
 import { type TapCover } from './resolve.js';
 import { type ActResult, type WalkerDeps, WAIT_BUDGET_MS, loginBlock, runPlan } from './walker.js';
@@ -361,6 +363,20 @@ const QAREN_RUNNER_APP_IDS: readonly string[] = [
 ];
 
 type AppProcessRead = (bundleId: string, deviceId: string) => Promise<number | undefined>;
+
+// A continued Android run's admission refusal names the kept process, which QaReN never relaunches.
+function keptAppNote<T extends { refusalNote(facts?: AdmissionRefusalFacts): string }>(
+  steps: T,
+  continued: { pid: number } | undefined,
+  metroPort: number,
+): T {
+  if (!continued) return steps;
+  return {
+    ...steps,
+    refusalNote: (facts?: AdmissionRefusalFacts) =>
+      `${steps.refusalNote(facts)}; the app is the process an earlier run left running (pid ${continued.pid}), and QaReN does not relaunch it: its inspector did not reach Metro on port ${metroPort}`,
+  };
+}
 
 function platformAppProcessRead(platform: string): AppProcessRead {
   return platform === 'android'
@@ -1095,16 +1111,21 @@ export async function openSession(
             },
             pages: () => pages,
             ...(platform === 'android'
-              ? androidStartSteps({
-                  appId,
-                  serial: target.deviceId,
-                  metroPort: target.metroPort,
-                  launchUrl: target.androidLaunchUrl,
-                  bundleRequests,
-                  gate,
-                  log,
-                  at: now,
-                })
+              ? keptAppNote(
+                  androidStartSteps({
+                    appId,
+                    serial: target.deviceId,
+                    metroPort: target.metroPort,
+                    // The launch URL loads a new bundle, which a continued run's kept app must never get.
+                    launchUrl: continued ? undefined : target.androidLaunchUrl,
+                    bundleRequests,
+                    gate,
+                    log,
+                    at: now,
+                  }),
+                  continued,
+                  target.metroPort,
+                )
               : {}),
             attach: async (deadline) => {
               attachStage = 'connect_exact';
@@ -1299,6 +1320,7 @@ export async function openSession(
         }),
         observeDevOverlay,
         log,
+        ...(platform === 'android' && continued ? { keptRuntime: true as const } : {}),
         ...(reload
           ? {
               fastRefreshReload: {
@@ -1323,6 +1345,14 @@ export async function openSession(
     } catch (error) {
       await close();
       throw error;
+    }
+  }
+  // After the overlays, which are the last calls that could reload it: step 1 reads the kept JavaScript state or none.
+  if (platform === 'android' && continued) {
+    const reload = keptAppReload(continued.bundleRequests);
+    if (reload) {
+      await close();
+      throw new HandlerError('CONTINUATION_UNPROVEN', reload);
     }
   }
   const admittedAtMs = Date.now();
@@ -1606,6 +1636,15 @@ export async function openSession(
             appProcess: androidAppProcessId,
             track: (operation) => stop.track(operation),
           }),
+        }
+      : {}),
+    // Android's capture carries no process: a continued walk reads it beside each capture, for this guard only.
+    ...(platform === 'android' && !installed && continued
+      ? {
+          appProcess: {
+            expected: continued.pid,
+            read: () => stop.track(() => androidAppProcessId(appId, target.deviceId)),
+          },
         }
       : {}),
     ...(platform === 'android' && !installed && resolveKeyboardGuard(process.env)

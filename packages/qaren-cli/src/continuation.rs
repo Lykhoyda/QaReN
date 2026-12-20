@@ -1,5 +1,5 @@
 // Kept-app continuation: a `check --continue-from <run-id>` whose walk starts on the app process an
-// earlier iOS check left running. This module owns what a check records about that process, whether a
+// earlier check left running on a simulator or emulator. This module owns what a check records about that process, whether a
 // later check may continue on it, and the reasons it may not. Adapters only gather the observations.
 
 use crate::failure::{Failure, FailureCode};
@@ -25,7 +25,6 @@ pub struct Request {
 pub struct Flags {
     pub continue_from: bool,
     pub relaunch_if_unproven: bool,
-    pub android: bool,
     pub fresh_install: bool,
     pub restart_device: bool,
     pub installed_app: bool,
@@ -43,11 +42,6 @@ pub fn usage_conflict(verb: &str, flags: Flags) -> Option<String> {
     }
     if verb != "check" {
         return Some(format!("{CONTINUE_FROM_FLAG} is only valid for check"));
-    }
-    if flags.android {
-        return Some(format!(
-            "{CONTINUE_FROM_FLAG} continues an iOS app only; Android checks always launch the app"
-        ));
     }
     // Each of these replaces, restarts or bypasses the kept app before the walk.
     let ending = [
@@ -69,13 +63,41 @@ pub struct ProcessIdentity {
     pub executable: String,
 }
 
+// An Android app process: a pid is reused across boots and start ticks count from boot, so the boot id joins them;
+// the base APK says which install the process runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AndroidProcessIdentity {
+    pub pid: i32,
+    // Field 22 of /proc/<pid>/stat: clock ticks since boot when the process started.
+    pub start_ticks: u64,
+    pub boot_id: String,
+    pub apk_path: String,
+    pub apk_sha256: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum AppIdentity {
+    // An iOS app process; the tag is the one 2.6.0 wrote, so its records still load.
     Known(ProcessIdentity),
-    // The app was running but its pid, birth or executable could not be read consistently.
+    KnownAndroid(AndroidProcessIdentity),
+    // The app was running but its identity could not be read consistently.
     Unknown,
     NotRunning,
+}
+
+impl AppIdentity {
+    pub fn pid(&self) -> Option<i32> {
+        match self {
+            AppIdentity::Known(identity) => Some(identity.pid),
+            AppIdentity::KnownAndroid(identity) => Some(identity.pid),
+            AppIdentity::Unknown | AppIdentity::NotRunning => None,
+        }
+    }
+
+    pub fn is_known(&self) -> bool {
+        self.pid().is_some()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -216,7 +238,7 @@ impl InputRecord {
     }
 }
 
-// What an iOS check leaves in run.json about the app process its walk ended on.
+// What a check leaves in run.json about the app process its walk ended on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppProcessRecord {
     pub device: String,
@@ -247,6 +269,10 @@ pub enum Reason {
     AppNotRunning,
     AppProcessChanged,
     BuildChanged,
+    // Android: the kept app asked this check's Metro for a bundle, which resets its JavaScript in the same process.
+    AppReloaded,
+    // Android: this check's Metro request count could not be read, so a reload cannot be ruled out.
+    AppReloadUnknown,
 }
 
 impl Reason {
@@ -263,15 +289,17 @@ impl Reason {
             Reason::AppNotRunning => "app_not_running",
             Reason::AppProcessChanged => "app_process_changed",
             Reason::BuildChanged => "build_changed",
+            Reason::AppReloaded => "app_reloaded",
+            Reason::AppReloadUnknown => "app_reload_unknown",
         }
     }
 
     fn explanation(self) -> &'static str {
         match self {
-            Reason::NoAppRecord => "the source run recorded no iOS app process to continue",
+            Reason::NoAppRecord => "the source run recorded no app process to continue",
             Reason::SourceNotFinished => "the source run is still running",
-            Reason::AppIdentityUnknown => "the app process could not be identified by pid, start time and executable",
-            Reason::OtherDevice => "this check runs on another simulator than the source run",
+            Reason::AppIdentityUnknown => "the app process could not be identified by pid, start time and installed app",
+            Reason::OtherDevice => "this check runs on another device than the source run",
             Reason::OtherApp => "this check's app id differs from the source run's",
             Reason::OtherMetroPort => "this check's Metro port differs from the one the kept app loaded from",
             Reason::OtherAppRoot => "this check runs from another app folder than the source run",
@@ -279,6 +307,8 @@ impl Reason {
             Reason::AppNotRunning => "the app the source run left is no longer running",
             Reason::AppProcessChanged => "the running app is a different process than the one the source run left",
             Reason::BuildChanged => "the installed app differs from the build this check selected",
+            Reason::AppReloaded => "the kept app asked this check's Metro for a new bundle, which resets its JavaScript state",
+            Reason::AppReloadUnknown => "QaReN could not read whether the kept app asked this check's Metro for a new bundle",
         }
     }
 }
@@ -327,18 +357,16 @@ pub fn decide(recorded: &AppProcessRecord, now: &Observed) -> Decision {
     if &recorded.source != now.source {
         return unproven(Reason::SourceChanged);
     }
-    let kept = match &recorded.identity {
-        AppIdentity::Known(identity) => identity,
+    match &recorded.identity {
         AppIdentity::Unknown => return unproven(Reason::AppIdentityUnknown),
         AppIdentity::NotRunning => return unproven(Reason::AppNotRunning),
-    };
+        AppIdentity::Known(_) | AppIdentity::KnownAndroid(_) => {}
+    }
     match now.running {
         AppIdentity::NotRunning => return unproven(Reason::AppNotRunning),
         AppIdentity::Unknown => return unproven(Reason::AppIdentityUnknown),
-        AppIdentity::Known(running) if running != kept => {
-            return unproven(Reason::AppProcessChanged)
-        }
-        AppIdentity::Known(_) => {}
+        running if running != &recorded.identity => return unproven(Reason::AppProcessChanged),
+        _ => {}
     }
     if !now.bundle_matches {
         return unproven(Reason::BuildChanged);
@@ -353,14 +381,18 @@ pub fn unproven_failure(
     relaunch_offered: bool,
 ) -> Failure {
     let fix = match reason {
-        Reason::NoAppRecord | Reason::AppNotRunning | Reason::AppProcessChanged => {
+        Reason::NoAppRecord
+        | Reason::AppNotRunning
+        | Reason::AppProcessChanged
+        | Reason::AppReloaded
+        | Reason::AppReloadUnknown => {
             "re-run the plan that reaches this screen without --continue-from, then continue from that run"
         }
         Reason::SourceNotFinished => "wait for the source run to finish, then re-run",
         Reason::AppIdentityUnknown => {
-            "re-run from an unsandboxed shell that can read process start times, or re-run the journey without --continue-from"
+            "re-run from an unsandboxed shell that can read the app's process start time, or re-run the journey without --continue-from"
         }
-        Reason::OtherDevice => "drop --device, or pass the source run's simulator",
+        Reason::OtherDevice => "drop --device, or pass the source run's device",
         Reason::OtherApp | Reason::OtherAppRoot | Reason::OtherMetroPort => {
             "run from the same app folder and config as the source run"
         }
@@ -554,15 +586,16 @@ impl Pending {
     }
 
     pub fn changed_after_continue(&self, phase: &str) -> Failure {
-        unproven_failure(phase, &self.from_run, Reason::AppProcessChanged, false)
+        self.lost_after_continue(phase, Reason::AppProcessChanged)
     }
 
-    pub fn kept(&self) -> Option<&ProcessIdentity> {
+    pub fn lost_after_continue(&self, phase: &str, reason: Reason) -> Failure {
+        unproven_failure(phase, &self.from_run, reason, false)
+    }
+
+    pub fn kept(&self) -> Option<&AppIdentity> {
         match &self.source {
-            Ok(AppProcessRecord {
-                identity: AppIdentity::Known(identity),
-                ..
-            }) => Some(identity),
+            Ok(AppProcessRecord { identity, .. }) if identity.is_known() => Some(identity),
             _ => None,
         }
     }
@@ -597,8 +630,12 @@ impl Continuation {
     // A process change after QaReN chose the kept app: before the walk ran on it, or during the walk at the
     // line when one was recorded.
     pub fn lose(&mut self, in_walk: bool, lost_at_line: Option<u64>) {
+        self.lose_for(Reason::AppProcessChanged, in_walk, lost_at_line);
+    }
+
+    pub fn lose_for(&mut self, reason: Reason, in_walk: bool, lost_at_line: Option<u64>) {
         self.state = State::Lost;
-        self.reason = Some(Reason::AppProcessChanged);
+        self.reason = Some(reason);
         self.lost_at_line = lost_at_line;
         self.lost_in_walk = in_walk && lost_at_line.is_none();
     }
@@ -606,7 +643,24 @@ impl Continuation {
     // The one line a person reads after the verdict.
     pub fn summary(&self) -> String {
         let from = &self.from_run;
+        let reload = match self.reason {
+            Some(Reason::AppReloaded) => Some(
+                "the kept app loaded a new bundle from this check's Metro, so its JavaScript state was reset",
+            ),
+            Some(Reason::AppReloadUnknown) => Some(
+                "QaReN could not read whether the kept app loaded a new bundle from this check's Metro",
+            ),
+            _ => None,
+        };
         match (self.state, self.reason, self.lost_at_line) {
+            (State::Lost, _, _) if reload.is_some() && self.lost_in_walk => format!(
+                "continued from {from}, but {} during the walk: the walk is not proven to have stayed on the kept app's state",
+                reload.unwrap_or_default()
+            ),
+            (State::Lost, _, _) if reload.is_some() => format!(
+                "not continued from {from}: {} before the walk ran on it",
+                reload.unwrap_or_default()
+            ),
             (State::Continued, _, _) => format!(
                 "continued from {from}: QaReN kept that run's app process and its current screen, with no fresh launch; the app runs the JavaScript it loaded in that run"
             ),
@@ -783,6 +837,88 @@ mod tests {
         }
     }
 
+    fn android(pid: i32, start_ticks: u64, boot_id: &str, apk_sha256: &str) -> AppIdentity {
+        AppIdentity::KnownAndroid(AndroidProcessIdentity {
+            pid,
+            start_ticks,
+            boot_id: boot_id.into(),
+            apk_path: "/data/app/~~A==/com.example.app-B==/base.apk".into(),
+            apk_sha256: apk_sha256.into(),
+        })
+    }
+
+    // An Android pid is reused after a reboot and its start ticks count from boot: the boot id tells them apart, and
+    // the installed APK tells a replaced install apart even where pid and ticks repeat.
+    #[test]
+    fn an_android_process_is_the_kept_one_only_on_the_same_boot_and_install() {
+        const BOOT: &str = "c3ddc3f6-1eaf-4363-9222-c8aa37183ff0";
+        let mut record = recorded();
+        record.device = "emulator-5554".into();
+        record.identity = android(6926, 56366, BOOT, "aa");
+        let on = |running: AppIdentity, bundle_matches: bool| {
+            let mut now = Now::same();
+            now.device = "emulator-5554";
+            now.running = running;
+            now.bundle_matches = bundle_matches;
+            now.decide(&record)
+        };
+        assert_eq!(
+            on(android(6926, 56366, BOOT, "aa"), true),
+            Decision::Continue
+        );
+        let changed = Decision::Unproven(Reason::AppProcessChanged);
+        assert_eq!(
+            on(android(7012, 61000, BOOT, "aa"), true),
+            changed,
+            "relaunched"
+        );
+        let rebooted = "0b9e2d41-7c55-4a36-9e41-5b2f0c7d8e11";
+        assert_eq!(
+            on(android(6926, 56366, rebooted, "aa"), true),
+            changed,
+            "rebooted"
+        );
+        assert_eq!(
+            on(android(6926, 56366, BOOT, "bb"), false),
+            changed,
+            "APK replaced"
+        );
+        assert_eq!(
+            on(android(6926, 56366, BOOT, "aa"), false),
+            Decision::Unproven(Reason::BuildChanged),
+            "this check selected another build"
+        );
+        assert_eq!(
+            on(AppIdentity::NotRunning, false),
+            Decision::Unproven(Reason::AppNotRunning)
+        );
+    }
+
+    // A run.json that QaReN 2.6.0 wrote after an iOS check, cut to its app_process block.
+    #[test]
+    fn an_ios_record_written_by_2_6_0_still_loads() {
+        let written = serde_json::json!({
+            "device": "8A3F7E21-5C44-4B9E-9D0A-2F6B1C7E9A30",
+            "app_id": "com.rndevagent.testapp",
+            "identity": {
+                "state": "known",
+                "pid": 48213,
+                "birth_seconds": 1781900000,
+                "birth_micros": 412233,
+                "executable": "/Users/qa/Library/Developer/CoreSimulator/Devices/8A3F7E21-5C44-4B9E-9D0A-2F6B1C7E9A30/data/Containers/Bundle/Application/1D2C/TestApp.app/TestApp"
+            },
+            "metro_port": 8791,
+            "app_root": "/Users/qa/src/test-app",
+            "source": {"git_sha": "e29046a0f1c2b3d4e5f60718293a4b5c6d7e8f90"},
+            "inputs": {"names": [], "strict": false}
+        });
+        let record: AppProcessRecord = serde_json::from_value(written.clone()).unwrap();
+        assert_eq!(record.identity.pid(), Some(48213));
+        assert!(matches!(record.identity, AppIdentity::Known(_)));
+        let again = serde_json::to_value(&record).unwrap();
+        assert_eq!(again["identity"], written["identity"]);
+    }
+
     #[test]
     fn a_reinstall_reads_as_a_new_process_not_a_build_change() {
         let mut now = Now::same();
@@ -795,7 +931,7 @@ mod tests {
     }
 
     #[test]
-    fn usage_rules_keep_continuation_to_an_ios_check_that_keeps_the_app() {
+    fn usage_rules_keep_continuation_to_a_check_that_keeps_the_app() {
         let on = Flags {
             continue_from: true,
             ..Flags::default()
@@ -805,15 +941,6 @@ mod tests {
         assert!(usage_conflict("pr", on)
             .unwrap()
             .contains("only valid for check"));
-        assert!(usage_conflict(
-            "check",
-            Flags {
-                android: true,
-                ..on
-            }
-        )
-        .unwrap()
-        .contains("iOS app only"));
         for (flags, named) in [
             (
                 Flags {
@@ -1105,7 +1232,10 @@ mod tests {
 
     #[test]
     fn only_a_known_recorded_process_is_kept() {
-        assert_eq!(pending(false).kept(), Some(&identity(41, 1000)));
+        assert_eq!(
+            pending(false).kept(),
+            Some(&AppIdentity::Known(identity(41, 1000)))
+        );
         let mut unknown = pending(false);
         unknown.source.as_mut().unwrap().identity = AppIdentity::Unknown;
         assert_eq!(unknown.kept(), None);
@@ -1133,5 +1263,29 @@ mod tests {
         assert!(
             with(State::Relaunched, Some(Reason::BuildChanged), None).contains("(build_changed)")
         );
+        let reloaded = |in_walk| {
+            let mut lost = Continuation {
+                from_run: "check-1".into(),
+                state: State::Continued,
+                reason: None,
+                lost_at_line: None,
+                lost_in_walk: false,
+            };
+            lost.lose_for(Reason::AppReloaded, in_walk, None);
+            lost.summary()
+        };
+        assert!(reloaded(false).starts_with("not continued from check-1"));
+        assert!(reloaded(false).contains("new bundle"));
+        assert!(reloaded(true).contains("during the walk"));
+    }
+
+    #[test]
+    fn a_reload_ends_the_continuation_without_offering_a_relaunch() {
+        for reason in [Reason::AppReloaded, Reason::AppReloadUnknown] {
+            let refused = pending(true).lost_after_continue("prove", reason);
+            assert_eq!(refused.code, FailureCode::ContinuationUnproven);
+            assert!(refused.detail.as_str().contains(&format!("({reason})")));
+            assert!(!refused.next_action.contains(RELAUNCH_FLAG));
+        }
     }
 }

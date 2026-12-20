@@ -15,7 +15,7 @@ import {
   type ProvenanceReporter,
 } from '../qa/label-provenance.js';
 import { currentInputs } from '../qa/inputs.js';
-import { runnerMessage } from './runner-text.js';
+import { runnerMessage, runnerStartOutput } from './runner-text.js';
 /*
  * Copyright (c) 2026 Anton Lykhoyda
  * SPDX-License-Identifier: MIT
@@ -2002,9 +2002,7 @@ async function startAndroidRunnerAttempt(
     // its ~64KB buffer and wedge the child.
     let diag = '';
     const capture = (chunk: Buffer) => {
-      diag = currentInputs()?.hasInputs
-        ? '[private output withheld]'
-        : (diag + chunk.toString('utf-8')).slice(-4_000);
+      diag = runnerStartOutput(diag, chunk.toString('utf-8'));
     };
     child.stdout?.on('data', capture);
     child.stderr?.on('data', capture);

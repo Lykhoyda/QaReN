@@ -2,6 +2,8 @@ import { currentInputs } from '../qa/inputs.js';
 
 export const RUNNER_TEXT_WITHHELD =
   "[runner message withheld: this run does not keep text from the app's screen]";
+export const CONTINUED_RUNNER_TEXT_WITHHELD =
+  '[runner message withheld: the check this run continues saw private text]';
 
 export const foregroundTimeoutMessage = (appId: string): string =>
   `Package ${appId} did not foreground within 10000ms`;
@@ -17,5 +19,15 @@ export function runnerMessage(
   if (code !== undefined && code !== 'RUNNER_ERROR') return message;
   // The open compares this one whole, and it names only the app under test.
   if (command.bundleId && message === foregroundTimeoutMessage(command.bundleId)) return message;
-  return RUNNER_TEXT_WITHHELD;
+  return currentInputs()?.screenTextWithheldFor === 'continued-private'
+    ? CONTINUED_RUNNER_TEXT_WITHHELD
+    : RUNNER_TEXT_WITHHELD;
+}
+
+// The last 4,000 characters of the runner's start output, kept for its refusal. The instrumentation may print a typed
+// value or text from the screen, so a run with inputs or withheld screens keeps a placeholder instead.
+export function runnerStartOutput(tail: string, chunk: string): string {
+  const inputs = currentInputs();
+  if (inputs?.hasInputs || inputs?.withholdsScreenText) return '[private output withheld]';
+  return (tail + chunk).slice(-4_000);
 }

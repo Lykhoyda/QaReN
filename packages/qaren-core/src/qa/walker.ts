@@ -601,8 +601,9 @@ export interface WalkerDeps {
   timing?: TimingObserver;
   rowTiming?(t: number): RowTiming;
   rowSettle?: TimingObserver;
-  // iOS only: the app process every capture must still belong to, set by the first capture.
-  appProcess?: { expected?: number };
+  // The app process every capture must still belong to, set by the first capture unless known. iOS reads it from
+  // the capture; Android, whose capture has none, with read beside each capture, never onto the screen.
+  appProcess?: { expected?: number; read?(): Promise<number | undefined> };
   hideDevMenu?(): Promise<ActResult>;
   // A configured login wall; an absent block means it was missing or unreadable.
   login?: { marker: LoginMarker; block?: Block };
@@ -1618,7 +1619,12 @@ async function walkBlockScoped(
       const privacyStarted = deps.timing ? deps.now() : 0;
       privacy.observe(latest);
       recordMediaLatch(privacy, sequence, deps, line);
-      guardAppProcess(deps.appProcess, latest.appProcessIdentifier);
+      guardAppProcess(
+        deps.appProcess,
+        deps.appProcess?.read
+          ? await readAppProcess(deps.appProcess.read)
+          : latest.appProcessIdentifier,
+      );
       // A natively identified overlay gets its bounded dismissal; React's error flag alone still fails.
       if (latest.renderError && latest.front !== 'dev-redbox') throw new RenderError();
       // The overlay is never read as the app: recovery dismisses it, or the step refuses.
@@ -10207,6 +10213,20 @@ const processUnknown = (): ResolutionError =>
     reason:
       'the iOS runner does not report the app process; rebuild it from this checkout (RN_RUNNER_BUILD=local)',
   });
+
+async function readAppProcess(
+  read: () => Promise<number | undefined>,
+): Promise<number | undefined> {
+  try {
+    return await read();
+  } catch (error) {
+    if (isAbort(error)) throw error;
+    throw new ResolutionError({
+      refuse: 'APP_PROCESS_UNKNOWN',
+      reason: "QaReN could not read the app's single process on the device",
+    });
+  }
+}
 
 function guardAppProcess(guard: WalkerDeps['appProcess'], observed: number | undefined): void {
   if (!guard) return;

@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { inspect } from 'node:util';
-import { matchPrivate, ObservedPrivacy, SHORT } from './privacy.js';
+import { matchPrivate, ObservedPrivacy, SHORT, type ScreenWithholdCause } from './privacy.js';
 
 export const validInputName = (name: unknown): name is string =>
   typeof name === 'string' && /^[A-Z][A-Z0-9_]{0,31}$/.test(name);
@@ -155,9 +155,13 @@ export class RunInputs {
   get hasStrictInputs(): boolean {
     return this.#strict.size > 0;
   }
-  // The run's setting keeps the app's screen text inside this process, errors included.
+  // The run's setting, or a continued check's inherited private history, keeps the app's screen text inside this
+  // process, errors included.
   get withholdsScreenText(): boolean {
-    return this.#privacy.policyWithheld;
+    return this.#privacy.screensWithheld;
+  }
+  get screenTextWithheldFor(): ScreenWithholdCause | undefined {
+    return this.#privacy.screenWithholdCause;
   }
   get terminal(): InputPrivacyRefusal | undefined {
     return this.#terminal;

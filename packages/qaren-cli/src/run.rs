@@ -1776,7 +1776,14 @@ fn run_inner(
                 .as_ref()
                 .filter(|decided| decided.state == crate::continuation::State::Continued)
                 .and_then(|_| ctx.continuation.as_ref()?.kept())
-                .map(|kept| core::ContinuedApp { pid: kept.pid }),
+                .and_then(|kept| kept.pid())
+                .map(|pid| core::ContinuedApp {
+                    pid,
+                    bundle_requests: (req.platform == Platform::Android)
+                        .then(|| ctx.record.resources.metro.as_ref())
+                        .flatten()
+                        .map(|metro| crate::exec::log::bundle_requests_path(&metro.log)),
+                }),
             private_history: inherited_history,
             target: CoreTarget {
                 device_id: device.id.clone(),
@@ -2200,15 +2207,43 @@ fn run_inner(
             }
         }
 
+        // Teardown stops Metro and drops its record, so a continued Android walk's bundle-request count is read here.
+        let kept_bundle_requests = (req.platform == Platform::Android
+            && ctx
+                .record
+                .continuation
+                .as_ref()
+                .is_some_and(|decided| decided.state == crate::continuation::State::Continued))
+        .then(|| {
+            ctx.record
+                .resources
+                .metro
+                .as_ref()
+                .and_then(|metro| crate::exec::log::read_bundle_requests(&metro.log))
+        });
         // Read before teardown stops the runner hosts, so a later check --continue-from can prove it walks on this
         // same process. A cancelled run ends as RUN_CANCELLED and is never continued from.
-        if req.platform == Platform::Ios
+        if physical.is_none()
             && pr_state.is_none()
             && !req.installed_app
             && ctx.runner.cancellation().is_none()
         {
             let source = crate::continuation::SourceFingerprint::of(&ctx.record.candidate);
-            let identity = ios::observe_app_process(ctx.runner, &device.id, &config.app_id);
+            let identity = match (req.platform, ctx.record.resources.adb_endpoint()) {
+                (Platform::Ios, _) => {
+                    ios::observe_app_process(ctx.runner, &device.id, &config.app_id)
+                }
+                (Platform::Android, Some((adb, serial, server_port))) => {
+                    crate::adapters::android::observe_app_process(
+                        ctx.runner,
+                        &adb,
+                        server_port,
+                        &serial,
+                        &config.app_id,
+                    )
+                }
+                (Platform::Android, None) => crate::continuation::AppIdentity::Unknown,
+            };
             let mut inputs = input_record.clone();
             // The declarations miss a test-pii input the core promoted to secret at a private fill target; where the
             // result cannot rule one out, the secret tier is recorded.
@@ -2389,14 +2424,44 @@ fn run_inner(
                 });
             if decided.state == crate::continuation::State::Continued {
                 if never_on_it {
-                    decided.lose(false, None);
+                    use crate::continuation::Reason;
+                    let message = match &outcome.verdict {
+                        Verdict::Refused { message, .. } => message.as_str(),
+                        _ => "",
+                    };
+                    let reason = [Reason::AppReloaded, Reason::AppReloadUnknown]
+                        .into_iter()
+                        .find(|reason| message.contains(&format!("({reason})")))
+                        .unwrap_or(Reason::AppProcessChanged);
+                    decided.lose_for(reason, false, None);
                     if let Some(failure) = failure.as_mut() {
                         let seen = failure.detail.clone();
-                        *failure = pending.changed_after_continue("attach");
+                        *failure = pending.lost_after_continue("attach", reason);
                         failure.evidence.push(seen);
                     }
                 } else if process_left {
                     decided.lose(true, left_at);
+                }
+            }
+            // The kept Android app reloads its JavaScript in the same process when it asks Metro for a bundle, and this
+            // run's Metro is new, so any request at all, before step 1 or during the walk, reset the state it kept.
+            if let (Some(requests), crate::continuation::State::Continued) =
+                (kept_bundle_requests, decided.state)
+            {
+                use crate::continuation::Reason;
+                let reason = match requests {
+                    Some(0) => None,
+                    Some(_) => Some(Reason::AppReloaded),
+                    None => Some(Reason::AppReloadUnknown),
+                };
+                if let Some(reason) = reason {
+                    decided.lose_for(reason, true, None);
+                    let mut refused = pending.lost_after_continue("prove", reason);
+                    if let Some(seen) = failure.take() {
+                        refused.evidence.push(seen.detail);
+                    }
+                    failure = Some(refused);
+                    result = ReceiptResult::Refused;
                 }
             }
         }
