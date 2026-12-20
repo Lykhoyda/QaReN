@@ -169,6 +169,7 @@ import {
   createBundleReload,
   devClientLaunchUrl,
   keptAppReload,
+  type ContinuationReason,
   logAdmissionRefusal,
   metroDevicePin,
   type AdmissionRefusalFacts,
@@ -363,6 +364,17 @@ const QAREN_RUNNER_APP_IDS: readonly string[] = [
 ];
 
 type AppProcessRead = (bundleId: string, deviceId: string) => Promise<number | undefined>;
+
+// The closed reason a continued run's refusal carries beside its sentence, which strict inputs mask.
+function continuationOf(code: string, meta: unknown): { continuation?: ContinuationReason } {
+  const reason = (meta as { continuation?: unknown } | undefined)?.continuation;
+  return code === 'CONTINUATION_UNPROVEN' &&
+    (reason === 'app_process_changed' ||
+      reason === 'app_reloaded' ||
+      reason === 'app_reload_unknown')
+    ? { continuation: reason }
+    : {};
+}
 
 // A continued Android run's admission refusal names the kept process, which QaReN never relaunches.
 function keptAppNote<T extends { refusalNote(facts?: AdmissionRefusalFacts): string }>(
@@ -1042,6 +1054,7 @@ export async function openSession(
       throw new HandlerError(
         'CONTINUATION_UNPROVEN',
         `the app process is not the one the earlier run left running (app_process_changed): expected pid ${pid}, found ${running ?? 'none'}`,
+        { continuation: 'app_process_changed' },
       );
     }
     const rebuilt = await cdp
@@ -1312,9 +1325,15 @@ export async function openSession(
     : {
         platform,
         devSettings: createDevSettingsHandler(getClient, {
+          // An ordinary Android snapshot starts the app's launcher activity when the app is not in front, which
+          // a continued run's kept app must never get.
           probeForegroundSurface: async () =>
             foregroundSurfaceFromSnapshot(
-              await admittedSnapshots.snapshot({ action: 'snapshot' }),
+              await admittedSnapshots.snapshot(
+                platform === 'android' && continued
+                  ? { action: 'snapshot', qaReadOnly: true }
+                  : { action: 'snapshot' },
+              ),
               appId,
             ),
         }),
@@ -1352,7 +1371,9 @@ export async function openSession(
     const reload = keptAppReload(continued.bundleRequests);
     if (reload) {
       await close();
-      throw new HandlerError('CONTINUATION_UNPROVEN', reload);
+      throw new HandlerError('CONTINUATION_UNPROVEN', reload.message, {
+        continuation: reload.reason,
+      });
     }
   }
   const admittedAtMs = Date.now();
@@ -1938,6 +1959,7 @@ export async function mainRequest(
         lease: request.lease,
         videoPublication: 'unknown',
         ...(admission === undefined ? {} : { admission: cleanAdmissionFacts(admission) }),
+        ...continuationOf(code, admission),
         jev: summarizeJev(request.preflightCalls ?? []),
       },
       close,

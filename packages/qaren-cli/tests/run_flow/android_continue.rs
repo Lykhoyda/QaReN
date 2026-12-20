@@ -176,6 +176,58 @@ fn a_continued_android_check_walks_on_the_kept_app_without_installing_or_relaunc
     assert!(record.resources.app_install.is_none());
 }
 
+// D-R1 across the process boundary: the request this CLI sends for a continued Android check is the one the
+// shipped core parser admits, so the second walk can start on the kept app.
+#[test]
+fn the_core_admits_the_continued_android_request_this_cli_sends() {
+    let continued = continue_from_first_check(false);
+    let mut mock = continued.until_decision();
+    metro_counts(&mut mock, &continued.req.runs_root, NO_BUNDLE);
+    let (mock, receipt) = continued.walked(mock, &pass_stdout(), 0);
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{}", receipt.to_json());
+    let line = mock.piped_stdin_text(mock.piped_stdin.len() - 1);
+    let wire = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("qaren-core/dist/qa/wire.js");
+    let script = r#"
+        const {parsePrivateRequest} = await import(process.argv[1]);
+        let line = '';
+        for await (const chunk of process.stdin) line += chunk;
+        const {request} = parsePrivateRequest(line.trim());
+        process.stdout.write(JSON.stringify({platform: request.platform, continued: request.continued}));
+    "#;
+    let mut child = std::process::Command::new("node")
+        .args(["--input-type=module", "-e", script, wire.to_str().unwrap()])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write;
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(line.as_bytes())
+            .unwrap();
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(parsed["platform"], "android");
+    assert_eq!(parsed["continued"]["pid"], KEPT_PID);
+    assert!(parsed["continued"]["bundleRequests"]
+        .as_str()
+        .unwrap()
+        .ends_with("/logs/metro.bundle-requests"));
+}
+
 // D-R2, D-R3, D-R4 and D-R5: each change found before the walk refuses with exit 4 before anything on the device
 // changes.
 #[test]
@@ -303,14 +355,17 @@ fn a_continued_android_walk_that_left_the_kept_process_records_it_lost_at_that_l
 }
 
 // D-R11: the kept app asked this run's new Metro for a bundle, so its JavaScript reloaded in the same process and the
-// state it kept is gone; an unreadable count proves nothing either way. Before step 1 the core refuses; during the
-// walk the CLI reads the count before teardown. Either way the check refuses and offers no relaunch.
+// state it kept is gone; an unreadable count proves nothing either way. Before step 1 the core refuses, naming the
+// reason in a closed field because a run with secret inputs masks its sentence; during the walk the CLI reads the
+// count. Either way the check refuses everywhere it records a verdict and offers no relaunch.
 #[test]
 fn a_continued_android_check_whose_kept_app_reloaded_is_refused_as_unproven() {
-    let before_walk = serde_json::json!({
-        "verdict":"REFUSED","code":"CONTINUATION_UNPROVEN",
-        "message":"the kept app asked this run's Metro for a bundle, so its JavaScript reloaded (app_reloaded)"
-    });
+    let masked = |reason: &str| {
+        walk_stdout(serde_json::json!({
+            "verdict":"REFUSED","code":"CONTINUATION_UNPROVEN",
+            "message":"[private output withheld]","continuation":reason
+        }))
+    };
     let cases: [(
         &str,
         Option<&'static [(&'static str, &'static str)]>,
@@ -318,13 +373,21 @@ fn a_continued_android_check_whose_kept_app_reloaded_is_refused_as_unproven() {
         i32,
         Reason,
         bool,
-    ); 3] = [
+    ); 4] = [
         (
             "before step 1",
             Some(NO_BUNDLE),
-            walk_stdout(before_walk),
+            masked("app_reloaded"),
             4,
             Reason::AppReloaded,
+            false,
+        ),
+        (
+            "before step 1, count unreadable",
+            Some(NO_BUNDLE),
+            masked("app_reload_unknown"),
+            4,
+            Reason::AppReloadUnknown,
             false,
         ),
         (
@@ -364,10 +427,249 @@ fn a_continued_android_check_whose_kept_app_reloaded_is_refused_as_unproven() {
         assert_eq!(continuation.reason, Some(reason), "{case}");
         assert_eq!(continuation.lost_in_walk, in_walk, "{case}");
         assert_eq!(continuation.lost_at_line, None, "{case}");
+        let record = continued.record();
+        assert_eq!(record.continuation.as_ref(), Some(continuation), "{case}");
+        // Every verdict the run keeps says refused, and the walk's own rows stay as its evidence.
         assert_eq!(
-            continued.record().continuation.as_ref(),
-            Some(continuation),
+            record.terminal.as_ref().unwrap().verdict,
+            "REFUSED",
             "{case}"
         );
+        assert_eq!(
+            receipt.ledger.as_ref().unwrap().verdict,
+            "REFUSED",
+            "{case}"
+        );
+        let ledger: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(continued.req.runs_root.join(run_id()).join("ledger.json"))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ledger["verdict"], "REFUSED", "{case}");
+        assert_eq!(ledger["continuation"], reason.to_string(), "{case}");
+        if in_walk {
+            assert_eq!(ledger["steps"].as_array().map(Vec::len), Some(2), "{case}");
+        }
     }
+}
+
+// D-R11 on a USB phone: a reload found only after the walk still decides the verdict before teardown, so the
+// nonpassing check removes the runner pair a passing phone check keeps.
+#[test]
+fn a_continued_phone_check_whose_kept_app_reloaded_during_the_walk_removes_the_runner_pair() {
+    let (repo, app) = app_repo();
+    let mut first = android_request(&repo, &app);
+    first.runs_root = repo.join("runs-first");
+    let mut mock = phone_check_until_walk(&repo, &app);
+    script_android_walk_release(&mut mock, false);
+    the_runner_pair_is_listed(&mut mock, true);
+    let receipt = run(&mut mock, &first);
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{}", receipt.to_json());
+    assert_eq!(receipt.cleanup["android_runner_packages"], "kept");
+    let mut source = RunRecord::load(&first.runs_root, &run_id()).unwrap();
+    let mut req = android_request(&repo, &app);
+    req.runs_root = repo.join("runs-continue");
+    source.run_id = "check-source".into();
+    source.save(&req.runs_root).unwrap();
+    req.continuation = Some(qaren::continuation::Request {
+        from_run: "check-source".into(),
+        relaunch_if_unproven: false,
+    });
+    let apk_sha256 = hex_sha256(b"built apk");
+
+    let mut mock = android_mock();
+    android_until_borrow(&repo, &mut mock);
+    script_phone_borrow(&mut mock, PHONE_BESIDE_OFFLINE_EMULATOR);
+    script_android_after_borrow(&mut mock, &repo);
+    mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
+    mock.expect_run("ls-files", CmdOutput::success(""));
+    metro_counts(
+        &mut mock,
+        &req.runs_root,
+        &[("metro-manifest", "0\n"), ("core-walk", "1\n")],
+    );
+    script_android_app_identity(&mut mock, KEPT_PID, &apk_sha256);
+    script_lock_read(&mut mock, POWER, &secure_hidden());
+    script_android_reverse_and_metro(
+        &mut mock,
+        Some(CmdOutput::success("")),
+        AndroidMetro::default(),
+    );
+    mock.expect_run(
+        "monkey --pct-syskeys 0 -p com.rndevagent.testapp",
+        CmdOutput::success(""),
+    );
+    script_android_app_identity(&mut mock, KEPT_PID, &apk_sha256);
+    script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
+    script_android_app_identity(&mut mock, KEPT_PID, &apk_sha256);
+    script_android_walk_exit(&mut mock, &pass_stdout(), Some(0));
+    script_borrowed_release(&mut mock, false);
+    the_two_runner_packages_are_removed(&mut mock);
+
+    let receipt = run(&mut mock, &req);
+
+    refused(&receipt, Reason::AppReloaded);
+    assert_eq!(mock.remaining(), 0, "{:?}", labels(&mock));
+    assert_eq!(receipt.cleanup["android_runner_packages"], "removed");
+    let record = RunRecord::load(&req.runs_root, &run_id()).unwrap();
+    assert!(!record.resources.android_runner_packages_kept);
+    assert_eq!(record.terminal.as_ref().unwrap().verdict, "REFUSED");
+}
+
+// The built core's preflight, given the bytes this CLI sent. Every fetch is answered by a stub that names itself on
+// stderr, so no request leaves the test and a model call shows as a line there.
+fn real_core_preflight(bytes: &[u8]) -> (Option<i32>, serde_json::Value, String) {
+    let walk = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("qaren-core/dist/qa/walk.js");
+    let stub = "data:text/javascript,globalThis.fetch=async()=>{process.stderr.write('FETCH\\n');throw new Error('offline')}";
+    let mut child = std::process::Command::new("node")
+        .args([
+            "--import",
+            stub,
+            walk.to_str().unwrap(),
+            "--preflight-stdin",
+        ])
+        .env("TYPESAFE_API_KEY", "synthetic-key-0000")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write;
+        child.stdin.take().unwrap().write_all(bytes).unwrap();
+    }
+    let output = child.wait_with_output().unwrap();
+    let reply = serde_json::from_slice(&output.stdout).unwrap_or(serde_json::Value::Null);
+    (
+        output.status.code(),
+        reply,
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+// D-R9: a continued Android check whose earlier check saw private text sends no plan line to Jev. A line only the
+// model can read refuses before any device with JEV_WITHHELD and no probe or classification call; a literal plan
+// still passes preflight with no call.
+#[test]
+fn a_continued_android_check_with_private_history_sends_no_plan_line_to_jev() {
+    const INVENTORY: &str = r#"{"ok":true,"inputProtocol":1,"requiredInputs":[]}"#;
+    for (case, plan, refuses) in [
+        ("phrase", "1. Tap the tasks tab\n✓ \"Tasks\"\n", true),
+        ("literal", "1. Tap \"Tasks\"\n✓ \"Tasks\"\n", false),
+    ] {
+        let continued = continue_from_first_check(false);
+        let mut source = RunRecord::load(&continued.req.runs_root, "check-source").unwrap();
+        source.app_process.as_mut().unwrap().private_history = true;
+        source.save(&continued.req.runs_root).unwrap();
+        std::fs::write(&continued.req.plan_file, plan).unwrap();
+        let until_preflight = |reply: CmdOutput| {
+            let mut mock = android_mock();
+            mock.environment
+                .insert("TYPESAFE_API_KEY".into(), "synthetic-key-0000".into());
+            mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
+            mock.expect_run("walk.js --preflight-stdin", CmdOutput::success(INVENTORY));
+            mock.expect_run("walk.js --preflight-stdin", reply);
+            mock
+        };
+        // The bytes the CLI sends, then the built core's reply to exactly those bytes.
+        let mut mock = until_preflight(CmdOutput::failed(4, "{}"));
+        run(&mut mock, &continued.req);
+        let sent = mock.private_inputs[1].clone();
+        let request: serde_json::Value =
+            serde_json::from_slice(sent.split(|b| *b == b'\n').next().unwrap()).unwrap();
+        assert_eq!(request["privateHistory"], true, "{case}");
+        let (exit, reply, stderr) = real_core_preflight(&sent);
+        assert!(!stderr.contains("FETCH"), "{case}: {stderr}");
+        assert_eq!(reply["jev"]["calls"], 0, "{case}: {reply}");
+
+        let mut output = CmdOutput::success(&reply.to_string());
+        output.exit_code = exit;
+        let mut mock = until_preflight(output);
+        if refuses {
+            assert_eq!(
+                (exit, &reply["code"]),
+                (Some(4), &"JEV_WITHHELD".into()),
+                "{reply}"
+            );
+            let receipt = run(&mut mock, &continued.req);
+            assert_eq!(
+                receipt.result,
+                ReceiptResult::Refused,
+                "{}",
+                receipt.to_json()
+            );
+            let failure = receipt.failure.as_ref().unwrap();
+            assert_eq!(failure.phase, "preflight");
+            assert!(
+                failure.detail.as_str().starts_with("JEV_WITHHELD: "),
+                "{failure:?}"
+            );
+            assert!(failure.detail.as_str().contains("line 1"), "{failure:?}");
+            assert_eq!(mock.remaining(), 0);
+        } else {
+            assert_eq!(
+                (exit, &reply["jevRequired"]),
+                (Some(0), &false.into()),
+                "{reply}"
+            );
+            // Past preflight the check borrows its device; this one finds none.
+            mock.expect_run("adb version", CmdOutput::failed(1, "no adb"));
+            let receipt = run(&mut mock, &continued.req);
+            assert_ne!(
+                receipt.failure.as_ref().unwrap().phase,
+                "preflight",
+                "{}",
+                receipt.to_json()
+            );
+        }
+        assert_eq!(mock.private_inputs[1], sent, "{case}");
+    }
+}
+
+// A core that ignores privateHistory may have judged the plan with Jev; the CLI goes no further.
+#[test]
+fn a_continued_android_check_with_private_history_refuses_a_core_that_judged_the_plan() {
+    let continued = continue_from_first_check(false);
+    let mut source = RunRecord::load(&continued.req.runs_root, "check-source").unwrap();
+    source.app_process.as_mut().unwrap().private_history = true;
+    source.save(&continued.req.runs_root).unwrap();
+    let plan = "1. Tap the tasks tab\n";
+    std::fs::write(&continued.req.plan_file, plan).unwrap();
+    let mut mock = android_mock();
+    mock.environment
+        .insert("TYPESAFE_API_KEY".into(), "synthetic-key-0000".into());
+    mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
+    mock.expect_run(
+        "walk.js --preflight-stdin",
+        CmdOutput::success(r#"{"ok":true,"inputProtocol":1,"requiredInputs":[]}"#),
+    );
+    let judged = private_preflight(serde_json::json!({"ok":true,"prepared":{
+        "hash":qaren::candidate::sha256_hex(plan.as_bytes()),"blocks":[]
+    },"jev":probe_json(),"jevRequired":true}));
+    mock.expect_run(
+        "walk.js --preflight-stdin",
+        CmdOutput::success(&judged.to_string()),
+    );
+
+    let receipt = run(&mut mock, &continued.req);
+
+    assert_eq!(
+        receipt.result,
+        ReceiptResult::Refused,
+        "{}",
+        receipt.to_json()
+    );
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(
+        (failure.phase.as_str(), failure.code),
+        ("preflight", FailureCode::CoreRefused)
+    );
+    assert!(
+        failure.detail.as_str().contains("older than the command"),
+        "{failure:?}"
+    );
+    assert_eq!(mock.remaining(), 0);
 }

@@ -212,6 +212,12 @@ async function inputPreflight(value: unknown, judge: Judge): Promise<object> {
     privacy,
     inventory.nonSecretInputs,
   );
+  // Sent only for a continued Android check whose earlier run saw private text.
+  if (
+    value.privateHistory !== undefined &&
+    (value.privateHistory !== true || platform !== 'android')
+  )
+    throw invalid();
   const targets = navigationTargets(value.navigationOnly, value.quotedOnly === true);
   if (targets === 'invalid') throw invalid();
   if (targets && platform === 'android')
@@ -223,6 +229,7 @@ async function inputPreflight(value: unknown, judge: Judge): Promise<object> {
     const result = await preflightPlan(value.plan as string, judge, {
       quotedOnly: value.quotedOnly === true,
       comparesRequiredApp: value.requiredApp === true,
+      withheld: value.privateHistory === true,
       ...(targets ? { navigationOnly: { targets } } : {}),
     });
     // Decided here, before admission reads the phone, so a plan that acts never reaches the device.

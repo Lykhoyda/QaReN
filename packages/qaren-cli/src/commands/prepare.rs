@@ -4411,7 +4411,7 @@ pub(crate) fn decide_continuation(
     Ok(continuing)
 }
 
-// The app process on the leased simulator or emulator, as the continuation compares it.
+// The app process on the leased simulator, emulator or USB Android device, as the continuation compares it.
 fn observe_kept_app(ctx: &mut Ctx) -> crate::continuation::AppIdentity {
     let app_id = ctx.record.candidate.app_id.clone();
     match ctx.record.scenario.platform {

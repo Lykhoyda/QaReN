@@ -384,6 +384,11 @@ test('a continued request names the kept process by pid, and on Android where it
       bundleRequests: counted,
     },
   );
+  // The CLI's JSON writer orders keys alphabetically, so bundleRequests arrives before pid.
+  assert.deepEqual(
+    parsePublicRequest(line({ bundleRequests: counted, pid: 41 }, android)).continued,
+    { pid: 41, bundleRequests: counted },
+  );
   assert.deepEqual(parsePublicRequest(line({ pid: 41 }, android)).continued, {
     pid: 41,
   });

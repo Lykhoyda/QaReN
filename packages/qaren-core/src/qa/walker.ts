@@ -1607,6 +1607,16 @@ async function walkBlockScoped(
       } catch (error) {
         if (isAbort(error)) throw error;
         if (error instanceof AppProcessGoneError) throw processChanged();
+        // The runner refuses to read an app that is no longer in front, so a kept app that died fails the capture
+        // before the guard below reads its pid; an unchanged or unreadable pid leaves the capture's own error.
+        const kept = deps.appProcess;
+        if (kept?.read && kept.expected !== undefined) {
+          const observed = await kept.read().catch((readError: unknown) => {
+            if (isAbort(readError)) throw readError;
+            return kept.expected;
+          });
+          if (observed !== kept.expected) throw processChanged();
+        }
         throw error;
       }
       if (
@@ -5843,8 +5853,7 @@ async function walkBlockScoped(
         if (error instanceof ResolutionError) {
           if (error.code === 'APP_PROCESS_CHANGED' || error.code === 'APP_PROCESS_UNKNOWN') {
             report('process-ended');
-            const ended =
-              error.code === 'APP_PROCESS_CHANGED' ? processChanged() : processUnknown();
+            const ended = error.code === 'APP_PROCESS_CHANGED' ? processChanged() : error;
             const result = finishPress(item, attempt, ended.message);
             return ended.code === 'APP_PROCESS_UNKNOWN'
               ? { ...result, refusal: refuseItem(item, ended) }
@@ -6194,7 +6203,7 @@ async function walkBlockScoped(
               if (error.code === 'APP_PROCESS_CHANGED')
                 return fieldFailed(processChanged().message);
               if (error.code === 'APP_PROCESS_UNKNOWN') {
-                const ended = processUnknown();
+                const ended = error;
                 return {
                   ...fieldFailed(ended.message),
                   refusal: refuseItem(item, { code: ended.code, message: ended.message }),

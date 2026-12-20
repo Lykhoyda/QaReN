@@ -1,6 +1,7 @@
-// Kept-app continuation: a `check --continue-from <run-id>` whose walk starts on the app process an
-// earlier check left running on a simulator or emulator. This module owns what a check records about that process, whether a
-// later check may continue on it, and the reasons it may not. Adapters only gather the observations.
+// Kept-app continuation: a `check --continue-from <run-id>` whose walk starts on the app process an earlier check
+// left running on an iOS simulator, an Android emulator or a USB Android device. This module owns what a check
+// records about that process, whether a later check may continue on it, and the reasons it may not. Adapters only
+// gather the observations.
 
 use crate::failure::{Failure, FailureCode};
 use crate::redact::OutputText;

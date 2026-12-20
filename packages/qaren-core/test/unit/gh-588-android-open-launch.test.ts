@@ -165,6 +165,53 @@ test('GH-588 final Android validation: attach-only does not accept an unrelated 
   }
 });
 
+// Source: continuing a check on the app an earlier check left running. A runner snapshot that is not read-only
+// starts the app's launcher activity when the app is not in front, so an attach-only open may only read it.
+test('an attach-only Android open reads the running app read-only and never starts it', async () => {
+  for (const inFront of [true, false]) {
+    const calls: string[] = [];
+    const handler = createDeviceSnapshotHandler({
+      isAppRunning: async () => true,
+      startAndroidRunner: async () => {
+        calls.push('runner');
+      },
+      launchAndroidApp: async () => {
+        calls.push('launch');
+      },
+      probeAndroidUi: async (_deviceId, _appId, readOnly) => {
+        calls.push(readOnly ? 'ui:read-only' : 'ui:may-start');
+        return inFront
+          ? okResult({ nodes: [] })
+          : failResult('QA read requires the unchanged foreground target; no recovery attempted', {
+              code: 'ACTION_CONTEXT_CHANGED',
+            });
+      },
+      probeReactNativeUi: async () => true,
+      reapAndroidRunner: async () => {
+        calls.push('reap');
+      },
+    });
+    try {
+      const body = envelope(
+        await handler({
+          action: 'open',
+          platform: 'android',
+          deviceId: SERIAL,
+          appId: APP_ID,
+          attachOnly: true,
+        }),
+      );
+      assert.equal(body.ok, inFront, JSON.stringify(body));
+      assert.deepEqual(
+        calls,
+        inFront ? ['runner', 'ui:read-only'] : ['runner', 'ui:read-only', 'reap'],
+      );
+    } finally {
+      cleanup();
+    }
+  }
+});
+
 test('GH-588 final Android validation: launcher failure is not masked as runner-down', async () => {
   const calls: string[] = [];
   const handler = createDeviceSnapshotHandler({

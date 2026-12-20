@@ -578,17 +578,29 @@ function bundleRequestCount(path: string, read: ReadCount): number | undefined {
   return Number.isSafeInteger(count) ? count : undefined;
 }
 
+// Why a continued run did not walk on the kept app: a closed word the CLI reads beside the refusal, since the
+// refusal's sentence is masked when the run holds strict inputs.
+export type ContinuationReason = 'app_process_changed' | 'app_reloaded' | 'app_reload_unknown';
+
 // A continued Android run's Metro is its own, so the kept app asked it for nothing before step 1 unless it reloaded:
-// a bundle request reloads its JavaScript in the same process. The refusal sentence, or undefined when none came.
+// a bundle request reloads its JavaScript in the same process. The refusal, or undefined when none came.
 export function keptAppReload(
   path: string | undefined,
   read: ReadCount = readCountFile,
-): string | undefined {
+): { reason: ContinuationReason; message: string } | undefined {
   const count = path === undefined ? undefined : bundleRequestCount(path, read);
   if (count === undefined)
-    return "QaReN could not read whether the kept app asked this run's Metro for a new bundle, so its JavaScript state is not proven kept (app_reload_unknown)";
+    return {
+      reason: 'app_reload_unknown',
+      message:
+        "QaReN could not read whether the kept app asked this run's Metro for a new bundle, so its JavaScript state is not proven kept (app_reload_unknown)",
+    };
   if (count > 0)
-    return "the kept app asked this run's Metro for a new bundle before step 1, which resets its JavaScript state (app_reloaded)";
+    return {
+      reason: 'app_reloaded',
+      message:
+        "the kept app asked this run's Metro for a new bundle before step 1, which resets its JavaScript state (app_reloaded)",
+    };
   return undefined;
 }
 

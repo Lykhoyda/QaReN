@@ -27,7 +27,7 @@ import {
 } from '../../../dist/qa/walker.js';
 import type { Ledger, LedgerRow, WalkResult } from '../../../dist/qa/ledger.js';
 import { element, screen, scriptedJudge, walker } from './judgment-fixtures.ts';
-import { AppProcessGoneError } from '../../../dist/qa/capture.js';
+import { AppProcessGoneError, NativeCaptureError } from '../../../dist/qa/capture.js';
 import { PHRASE_WAIT_BUDGET_MS } from '../../../dist/qa/timing.js';
 import { captureInputPrivacy, isPrivateInput } from '../../../dist/qa/privacy.js';
 import { readBlock, serializeBlock, writeBlock } from '../../../dist/qa/blocks.js';
@@ -515,6 +515,121 @@ test('the Android process guard reads the pid beside each capture and stops at t
     assert.equal(shots, 0, label);
     assert.deepEqual(result.blocksWritten, [], label);
   }
+});
+
+// The runner refuses to read an app that is no longer in front, so the capture after a press fails before the
+// guard reads the pid. The walker still reads it, and only a changed pid makes the failure a process change.
+test('a failed Android capture after the kept app left is a process change at that line', async () => {
+  for (const [label, after, changed] of [
+    ['gone', undefined, true],
+    ['relaunched', 5120, true],
+    ['kept', 4242, false],
+  ] as const) {
+    const fake = app();
+    let captures = 0;
+    const capture = fake.deps.captureScreen;
+    fake.deps.captureScreen = async (options) => {
+      if (captures++ > 0) throw new NativeCaptureError();
+      return capture(options);
+    };
+    let reads = 0;
+    fake.deps.appProcess = { expected: 4242, read: async () => (reads++ === 0 ? 4242 : after) };
+    const result = await runPlan(blocks(literal), fake.deps, [], {
+      ...store(root()),
+      platform: 'android',
+    });
+    const seen = JSON.stringify(result);
+    const line = blocks(literal)[0].items[0].line;
+    const left = (result.continuityEvents ?? []).filter(
+      (event) => event.signal === 'app-process-changed',
+    );
+    if (!changed) {
+      assert.doesNotMatch(seen, /APP_PROCESS_CHANGED/, label);
+      assert.deepEqual(left, [], label);
+      continue;
+    }
+    assert.equal(result.verdict, 'FAIL', label);
+    assert.equal((result as Ledger).failure?.step, line, label);
+    assert.match(
+      renderReason((result as Ledger).failure?.seen ?? '', (text) => text),
+      /APP_PROCESS_CHANGED: the app restarted or crashed/,
+      label,
+    );
+    assert.deepEqual(
+      left.map((event) => [event.signal, event.line, event.counted]),
+      [['app-process-changed', line, true]],
+      label,
+    );
+  }
+});
+
+// D-R6: the kept app stops while a named wait is still looking for its text. The wait ends at its own line as a
+// process change instead of waiting out its allowance, and nothing more is sent to the app.
+test('a kept Android app that stops during a named wait is lost at that line', async () => {
+  for (const [label, failedRead] of [
+    ['read refused', true],
+    ['read answered', false],
+  ] as const) {
+    const plan = blocks('### Ready\n1. Wait for "Ready"');
+    const line = plan[0].items[0].line;
+    const fake = walker(
+      [],
+      scriptedJudge(() => assert.fail('a literal wait must not ask Jev')),
+    );
+    let alive = true;
+    let captures = 0;
+    fake.deps.captureScreen = async () => {
+      if (++captures === 3) alive = false;
+      if (!alive && failedRead) throw new NativeCaptureError();
+      return screen([element('@title', 'Loading', { kind: 'text' })]);
+    };
+    fake.deps.appProcess = { expected: 4242, read: async () => (alive ? 4242 : undefined) };
+    const result = await runPlan(plan, fake.deps, [], { ...store(root()), platform: 'android' });
+    assert.equal(result.verdict, 'FAIL', label);
+    assert.equal((result as Ledger).failure?.step, line, label);
+    assert.match(
+      renderReason((result as Ledger).failure?.seen ?? '', (text) => text),
+      /APP_PROCESS_CHANGED/,
+      label,
+    );
+    assert.deepEqual(
+      (result.continuityEvents ?? [])
+        .filter((event) => event.signal === 'app-process-changed')
+        .map((event) => [event.line, event.counted]),
+      [[line, true]],
+      label,
+    );
+    assert.equal(captures, 3, label);
+    assert.ok(fake.deps.now() < 15_000, label);
+    assert.deepEqual(fake.actions, [], label);
+  }
+});
+
+// The iOS runner's rebuild advice is for an iOS runner that names no process; an unreadable Android pid keeps its
+// own cause while the walker watches for a press's late effect.
+test('an unreadable Android pid while a press is observed keeps the Android cause', async () => {
+  const fake = app();
+  const capture = fake.deps.captureScreen;
+  let first: Awaited<ReturnType<typeof capture>> | undefined;
+  fake.deps.captureScreen = async (options) => (first ??= await capture(options));
+  let reads = 0;
+  fake.deps.appProcess = {
+    expected: 4242,
+    read: async () => {
+      if (reads++ < 2) return 4242;
+      throw new Error('adb: device offline');
+    },
+  };
+  const result = await runPlan(blocks(literal), fake.deps, [], {
+    ...store(root()),
+    platform: 'android',
+  });
+  const seen = JSON.stringify(result);
+  assert.ok(reads > 2);
+  assert.match(seen, /APP_PROCESS_UNKNOWN/);
+  assert.match(seen, /could not read the app's single process on the device/);
+  assert.doesNotMatch(seen, /RN_RUNNER_BUILD|iOS runner/);
+  assert.doesNotMatch(seen, /device offline/);
 });
 
 test('the Android process guard refuses when the pid cannot be read', async () => {

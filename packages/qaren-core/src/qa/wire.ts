@@ -114,6 +114,8 @@ export interface Refusal extends Partial<Omit<Ledger, 'verdict'>> {
   message: string;
   lease: string;
   admission?: AdmissionFacts;
+  // CONTINUATION_UNPROVEN only: the closed reason, which survives the masking of the message.
+  continuation?: 'app_process_changed' | 'app_reloaded' | 'app_reload_unknown';
 }
 
 // interaction: the walk's confirmation that it ran under the mode the CLI asked for.
@@ -312,9 +314,9 @@ export function parsePublicRequest(line: string): WireRequest {
         p.appSource !== undefined ||
         !isRecord(p.continued) ||
         !(
-          Object.keys(p.continued).join(',') === 'pid' ||
+          Object.keys(p.continued).sort().join(',') === 'pid' ||
           (p.platform === 'android' &&
-            Object.keys(p.continued).join(',') === 'pid,bundleRequests' &&
+            Object.keys(p.continued).sort().join(',') === 'bundleRequests,pid' &&
             typeof p.continued.bundleRequests === 'string' &&
             isAbsolute(p.continued.bundleRequests))
         ) ||

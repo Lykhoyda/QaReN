@@ -289,7 +289,7 @@ class AndroidAppLaunchError extends Error {
 }
 
 interface DeviceSnapshotDependencies {
-  probeAndroidUi?: (deviceId: string, appId: string) => Promise<ToolResult>;
+  probeAndroidUi?: (deviceId: string, appId: string, readOnly: boolean) => Promise<ToolResult>;
   probeReactNativeUi?: (
     platform: 'ios' | 'android',
     deviceId: string,
@@ -330,8 +330,14 @@ export function createDeviceSnapshotHandler(
 ): (args: SnapshotArgs) => Promise<ToolResult> {
   const probeAndroidUi =
     deps.probeAndroidUi ??
-    ((deviceId: string, appId: string) =>
-      runAndroid({ command: 'snapshot', deviceId, bundleId: appId, interactiveOnly: false }));
+    ((deviceId: string, appId: string, readOnly: boolean) =>
+      runAndroid({
+        command: 'snapshot',
+        deviceId,
+        bundleId: appId,
+        interactiveOnly: false,
+        ...(readOnly ? { qaReadOnly: true } : {}),
+      }));
   const isAppRunningFn =
     deps.isAppRunning ??
     ((platform: string, appId: string, deviceId: string) =>
@@ -545,7 +551,11 @@ export function createDeviceSnapshotHandler(
             launch = 'sent';
           }
           if (walkOpen) openNote(`launch=${launch}`);
-          const readiness = await interruptible(() => probeAndroidUi(deviceId, appId));
+          // An ordinary runner snapshot starts the app's launcher activity when the app is not in front; an
+          // attach-only open must read the app it found, never start it.
+          const readiness = await interruptible(() =>
+            probeAndroidUi(deviceId, appId, args.attachOnly === true),
+          );
           if (readiness.isError) {
             const envelope = JSON.parse(readiness.content[0]?.text ?? '{}') as {
               error?: string;
