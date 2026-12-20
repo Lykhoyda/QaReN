@@ -81,7 +81,7 @@ async function gh(): Promise<number> {
       const nodes = open.map((pr) => ({
         number: pr.number,
         headRefOid: pr.head,
-        isCrossRepository: pr.fork ?? false,
+        isCrossRepository: pr.fork === null ? undefined : (pr.fork ?? false),
         author: { login: 'colleague' },
         ...labelled(pr),
       }));

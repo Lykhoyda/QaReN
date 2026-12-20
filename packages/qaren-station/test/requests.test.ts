@@ -343,3 +343,14 @@ test('a fork whose label cannot be removed is not told again for a newer commit'
   assert.equal(mac.comments(12).length, 1);
   assert.equal(mac.jobs(12).length, 1);
 });
+
+test('a pull request that GitHub does not clearly place in the repository never runs', async (t) => {
+  const mac = new Mac(t);
+  mac.label(12, head('a'));
+  mac.change((world) => (world.pullRequests[0]!.fork = null));
+  mac.start();
+  await mac.untilStage(12, 'noted');
+
+  assert.match(mac.pr(12).comments[0]!.body, /does not test pull requests from forks/);
+  assert.deepEqual(mac.events('qaren pr'), []);
+});

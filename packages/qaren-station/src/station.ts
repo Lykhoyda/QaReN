@@ -274,7 +274,7 @@ export class Station {
     // Found here only after a restart or a failed step: every stage picks up where it was.
     const active = state.jobs.find(isActive);
     if (active) return this.#resume(active);
-    // Answered without the simulator, so no pause holds it back.
+    // Answered without the simulator, so only a job in progress holds it back.
     const fork = this.#heard && state.jobs.find((job) => job.stage === 'queued' && job.fork);
     if (fork) {
       this.#enter(fork, 'noting');
