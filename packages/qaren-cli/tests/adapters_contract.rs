@@ -3045,11 +3045,14 @@ fn phone_model_is_record_safe_and_lock_commands_never_sleep_or_lock() {
 #[test]
 fn server_absent_is_only_a_refused_connect() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    assert!(!android::server_absent(port));
+    let addr = listener.local_addr().unwrap();
+    assert!(!android::server_absent(addr.port()));
     drop(listener.accept().unwrap());
-    drop(listener);
-    assert!(android::server_absent(port));
+
+    // A concurrent child can inherit the listener until exec. A live client holds its
+    // own port without listening, so the refusal doesn't depend on closing the listener.
+    let client = std::net::TcpStream::connect(addr).unwrap();
+    assert!(android::server_absent(client.local_addr().unwrap().port()));
 }
 
 // AI-583 F1/F4: the Android native compile cap's marker, receipt words and retry causes. Marker and log fixtures
