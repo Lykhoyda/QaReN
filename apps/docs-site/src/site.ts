@@ -147,6 +147,14 @@ export const groups: Group[] = [
     label: 'Project',
     pages: [
       {
+        slug: 'privacy',
+        file: 'privacy.mdx',
+        label: 'Privacy',
+        title: 'Privacy',
+        description:
+          'How QaReN handles data on your Mac, when it contacts TypeSafe or GitHub, and what the installer downloads.',
+      },
+      {
         slug: 'changelog',
         file: 'changelog.md',
         label: 'Changelog',

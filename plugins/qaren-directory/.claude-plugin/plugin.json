@@ -1,14 +1,18 @@
 {
   "name": "qaren",
+  "displayName": "QaReN",
   "version": "2.6.0",
-  "description": "A QA engineer for your coding agent. It runs literal React Native QA plans on an iOS simulator, an Android emulator, or a USB-connected Android phone and reports PASS or FAIL with step evidence.",
+  "description": "A QA engineer for your coding agent. Desktop only. It runs literal React Native QA plans on an iOS simulator, an Android emulator, or a USB-connected Android phone and reports PASS or FAIL with step evidence. QaReN sends screen evidence and plan phrases to api.typesafe.ai only if you set your own key.",
   "author": {
     "name": "Anton Lykhoyda",
     "url": "https://github.com/Lykhoyda"
   },
   "homepage": "https://github.com/Lykhoyda/QaReN",
   "repository": "https://github.com/Lykhoyda/QaReN",
-  "supportUrl": "https://github.com/Lykhoyda/QaReN/blob/main/README.md",
+  "documentationUrl": "https://qaren-agent.vercel.app/",
+  "supportUrl": "https://github.com/Lykhoyda/QaReN/issues",
+  "privacyPolicyUrl": "https://qaren-agent.vercel.app/privacy/",
+  "termsOfServiceUrl": "https://github.com/Lykhoyda/QaReN/blob/main/LICENSE",
   "license": "MIT",
   "keywords": [
     "react-native",

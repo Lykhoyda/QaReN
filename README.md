@@ -106,13 +106,15 @@ What the clip runs:
 
 Android runs also need `ANDROID_HOME` with the Android SDK platform-tools (`adb`), plus a JDK on `PATH`. See the [Android run contract](packages/qaren-cli/README.md#check-a-plan).
 
-QaReN does not work with projects that use only `yarn` or only `npm`, bare React Native apps or physical iPhones.
+QaReN does not work with projects that use only `yarn` or only `npm`, or with bare React Native apps.
+
+Full testing runs on an iOS simulator, an Android emulator, and one USB Android phone. On a physical iPhone, QaReN can run read-only checks of an already-installed app with `qaren check --installed-app --device <UDID> --team <TEAMID>` and `qaren doctor --device <UDID>`. It never installs or terminates the app under test there, and signing needs an Apple team.
 
 ## Set up QaReN
 
 Choose an installation option. Guided setup prepares an iOS simulator only.
 
-To run `qaren check` on an Android emulator or one Android phone connected by USB, follow the [Android run contract](packages/qaren-cli/README.md#check-a-plan).
+To run `qaren check` on an Android emulator or one Android phone connected by USB, follow the [Android run contract](packages/qaren-cli/README.md#check-a-plan). For a physical iPhone, follow [On a physical iPhone](packages/qaren-cli/README.md#on-a-physical-iphone).
 
 ### Ask your agent to install (recommended)
 

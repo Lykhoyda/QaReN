@@ -17,5 +17,6 @@ export const content: Record<string, Loader> = {
   'watch.mdx': () => import('./content/docs/watch.mdx'),
   'troubleshooting.mdx': () => import('./content/docs/troubleshooting.mdx'),
   'actions/rn-flow-1.md': () => import('./content/docs/actions/rn-flow-1.md'),
+  'privacy.mdx': () => import('./content/docs/privacy.mdx'),
   'changelog.md': () => import('./content/docs/changelog.md'),
 };

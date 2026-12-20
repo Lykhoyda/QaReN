@@ -1,0 +1,26 @@
+---
+title: Privacy
+description: How QaReN handles data on your Mac, when it contacts TypeSafe or GitHub, and what the installer downloads.
+---
+
+## Local by default
+
+QaReN runs on your Mac. It has no account, no cloud service and no backend of its own.
+
+A plan that uses only quoted targets and literal checks can run without a key.
+
+## Phrase steps
+
+For phrase steps, QaReN sends screen evidence and plan phrases to api.typesafe.ai, using your own TYPESAFE_API_KEY. If you set the key, step recovery may also contact it. QaReN masks the secret and test values it knows about first. Other text on your screen can still be sent.
+
+## GitHub
+
+When you ask QaReN to publish a pull request run, it uses your GitHub login to post a comment with the verdict, plan lines and video. When you report a bug, it files an issue only after you approve the full draft.
+
+## Installer
+
+The installer downloads the runner from GitHub Releases and checks its SHA-256 checksum.
+
+## Your agent host
+
+Your agent host (Claude Code, Codex or Cursor) sends data to its own vendor under that vendor's terms.
