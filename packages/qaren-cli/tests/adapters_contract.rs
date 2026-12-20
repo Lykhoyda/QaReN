@@ -3051,3 +3051,249 @@ fn server_absent_is_only_a_refused_connect() {
     drop(listener);
     assert!(android::server_absent(port));
 }
+
+// AI-583 F1/F4: the Android native compile cap's marker, receipt words and retry causes. Marker and log fixtures
+// are real Test App builds (P1 capped, L6 low disk) or a hand edit of one (R11), with machine paths replaced.
+mod native_cap {
+    use super::*;
+
+    const KEEP: &str = "keep this checkout's own native build folders";
+
+    fn fixture(name: &str) -> String {
+        std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/native-cap")
+                .join(name),
+        )
+        .unwrap()
+    }
+
+    fn without_slots(marker: &str) -> String {
+        marker
+            .lines()
+            .filter(|line| !line.starts_with("slot "))
+            .map(|line| format!("{line}\n"))
+            .collect()
+    }
+
+    // The words a run folder whose marker holds `marker` gives at `jobs`.
+    fn words(marker: Option<&str>, jobs: u32, retry: Option<android::CapFailure>) -> String {
+        let run_dir = common::temp_repo();
+        if let Some(marker) = marker {
+            let dir = run_dir.join(android::NATIVE_CAP_DIR);
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(dir.join("marker"), marker).unwrap();
+        }
+        android::native_cap_applied(&run_dir, NonZeroU32::new(jobs).unwrap(), retry)
+    }
+
+    // R2: six pooled modules and their twelve bound tasks claim the cap.
+    #[test]
+    fn a_complete_marker_claims_the_cap() {
+        assert_eq!(
+            words(Some(&fixture("P1-marker.txt")), 4, None),
+            "at most 4 CMake jobs at once (6 modules)"
+        );
+    }
+
+    // R3: an unbound task or a failed hook, a missing marker and an unreadable one claim nothing.
+    #[test]
+    fn a_marker_that_proves_less_claims_nothing() {
+        for (marker, want) in [
+            (
+                Some(
+                    "agp :app\npool :app:debug\nunbound :app:buildCMakeDebug[arm64-v8a]\n"
+                        .to_string(),
+                ),
+                "uncapped (unbound :app:buildCMakeDebug[arm64-v8a])",
+            ),
+            (
+                Some("agp :app\nerror pool :app java.lang.IllegalStateException\n".to_string()),
+                "uncapped (error pool :app java.lang.IllegalStateException)",
+            ),
+            (None, "uncapped (the Gradle cap script did not run)"),
+            (
+                Some("agp :app\nhello there\n".to_string()),
+                "uncapped (unreadable cap marker)",
+            ),
+            (
+                Some("agp :app\n".repeat(2001)),
+                "uncapped (unreadable cap marker)",
+            ),
+            (
+                Some(format!("agp :{}\n", "a".repeat(600))),
+                "uncapped (unreadable cap marker)",
+            ),
+            (
+                // Each line is valid and short, and fewer than 2,000: only the 64 KiB limit refuses it.
+                Some(format!("agp :{}\n", "a".repeat(400)).repeat(200)),
+                "uncapped (unreadable cap marker)",
+            ),
+        ] {
+            assert_eq!(words(marker.as_deref(), 4, None), want);
+        }
+    }
+
+    // R4, R4b, R4c: no CMake module, and ndk-build modules counted apart.
+    #[test]
+    fn ndk_build_modules_are_named_apart() {
+        assert_eq!(words(Some("agp :app\n"), 4, None), "none (no CMake build)");
+        assert_eq!(
+            words(
+                Some("agp :app\npool :app:debug\nslot :app:buildCMakeDebug[arm64-v8a]\nagp :lib\nndkbuild :lib:debug\n"),
+                4,
+                None
+            ),
+            "at most 4 CMake jobs at once (1 modules); ndk-build modules uncapped: 1"
+        );
+        assert_eq!(
+            words(Some("agp :lib\nndkbuild :lib:debug\n"), 4, None),
+            "none (no CMake build); ndk-build modules uncapped: 1"
+        );
+    }
+
+    // R12: modules were decided but no native task was bound.
+    #[test]
+    fn no_bound_task_claims_no_cap() {
+        for name in ["P1-marker.txt", "L6-marker.txt"] {
+            assert_eq!(
+                words(Some(&without_slots(&fixture(name))), 4, None),
+                "none (no CMake task ran)"
+            );
+        }
+    }
+
+    // R10, R11: under 5 GiB free, modules with the developer's folders keep them.
+    #[test]
+    fn low_disk_modules_keep_the_developers_folders() {
+        assert_eq!(
+            words(Some(&fixture("L6-marker.txt")), 4, None),
+            format!(
+                "one CMake module at a time, jobs uncapped (under 5 GiB free: 6 modules {KEEP})"
+            )
+        );
+        assert_eq!(
+            words(Some(&fixture("R11-mixed-marker.txt")), 4, None),
+            format!(
+                "at most 4 CMake jobs at once in 1 modules; 5 modules {KEEP}, jobs uncapped (under 5 GiB free)"
+            )
+        );
+    }
+
+    // S2's words: which retry ran is the caller's knowledge, the rest is the retry's own marker.
+    #[test]
+    fn retry_words_name_what_was_dropped() {
+        let script = Some(android::CapFailure::Script);
+        let pool = Some(android::CapFailure::PoolRejected);
+        assert_eq!(
+            words(None, 4, script),
+            "uncapped (the cap script failed the build; retried once without it)"
+        );
+        assert_eq!(
+            words(Some("agp :app\nslot :app:buildCMakeDebug[arm64-v8a]\n"), 4, pool),
+            "one CMake module at a time, jobs uncapped (ninja did not accept QaReN's job pool; retried once without the pool)"
+        );
+        assert_eq!(
+            words(Some("agp :app\n"), 4, pool),
+            "uncapped (ninja did not accept QaReN's job pool; the retry bound no native task)"
+        );
+    }
+
+    // R5: N and the floor are the only values filled in; the run's paths arrive as properties.
+    #[test]
+    fn the_script_carries_both_levers_and_no_run_path() {
+        let text = android::native_cap_script(NonZeroU32::new(3).unwrap());
+        for needle in [
+            "'-DCMAKE_JOB_POOLS=qaren_native=3'",
+            "'-DCMAKE_JOB_POOL_COMPILE=qaren_native'",
+            "'-DCMAKE_JOB_POOL_LINK=qaren_native'",
+            ">= 5368709120L",
+            "hash_key.txt",
+            "externalNativeBuild.cmake.path == null",
+            "maxParallelUsages.set(1)",
+            "n.startsWith('buildCMake') || n.startsWith('configureCMake')",
+            "note(\"unbound ${t.path}\")",
+            "System.getProperty('qaren.nativeCap.pool') != 'off'",
+            "System.getProperty('qaren.nativeCap.marker')",
+        ] {
+            assert!(text.contains(needle), "missing {needle}");
+        }
+        // The low-disk test reads the developer's folders only; QaReN's own pool string appears once.
+        assert_eq!(text.matches("-DCMAKE_JOB_POOLS=").count(), 1);
+        assert!(!text.contains('@'), "a placeholder is left");
+        assert_eq!(
+            text.matches("try {").count(),
+            text.matches("catch (Throwable").count()
+        );
+        assert!(!text.contains(".qaren-gradle") && !text.contains("/tmp"));
+    }
+
+    // R1's adapter half and R9: the arguments name the run's script and marker, and a failed write changes nothing.
+    #[test]
+    fn the_cap_reaches_the_gradle_command_or_leaves_it_unchanged() {
+        let run_dir = common::temp_repo();
+        let jobs = NonZeroU32::new(4).unwrap();
+        let mut spec = android::gradle_assemble_spec(&run_dir, "arm64-v8a", 60, None);
+        let before = spec.args.clone();
+        android::cap_native_compile(&mut spec, &run_dir, jobs, true).unwrap();
+        let dir = run_dir.join(android::NATIVE_CAP_DIR);
+        let script = dir.join("qaren-native-cap.gradle");
+        assert_eq!(
+            spec.args[before.len()..],
+            [
+                "--init-script".to_string(),
+                script.display().to_string(),
+                format!("-Dqaren.nativeCap.marker={}", dir.join("marker").display()),
+            ]
+        );
+        assert_eq!(
+            std::fs::read_to_string(&script).unwrap(),
+            android::native_cap_script(jobs)
+        );
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+            assert_eq!(
+                std::fs::metadata(&script).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        let mut slot_only = android::gradle_assemble_spec(&run_dir, "arm64-v8a", 60, None);
+        android::cap_native_compile(&mut slot_only, &run_dir, jobs, false).unwrap();
+        assert_eq!(slot_only.args.last().unwrap(), "-Dqaren.nativeCap.pool=off");
+
+        let blocked = common::temp_repo();
+        std::fs::write(blocked.join(android::NATIVE_CAP_DIR), "not ours").unwrap();
+        let mut unchanged = android::gradle_assemble_spec(&blocked, "arm64-v8a", 60, None);
+        assert!(android::cap_native_compile(&mut unchanged, &blocked, jobs, true).is_err());
+        assert_eq!(unchanged.args, before);
+        assert_eq!(
+            std::fs::read_to_string(blocked.join(android::NATIVE_CAP_DIR)).unwrap(),
+            "not ours"
+        );
+    }
+
+    // R6, R8: only Gradle blaming the script, or ninja refusing the pool, is the cap's failure.
+    #[test]
+    fn only_the_caps_own_failures_get_a_retry() {
+        assert_eq!(
+            android::cap_failure(&fixture("P4-script-throws.txt")),
+            Some(android::CapFailure::Script)
+        );
+        assert_eq!(
+            android::cap_failure(&fixture("P3-pool-rejected.txt")),
+            Some(android::CapFailure::PoolRejected)
+        );
+        assert_eq!(android::cap_failure(&fixture("compile-error.txt")), None);
+        // Under --warning-mode all, Gradle names the script in a deprecation's location too.
+        let warned = format!(
+            "Initialization script '<RUN_DIR>/.qaren-gradle/qaren-native-cap.gradle': line 12\n{}",
+            fixture("compile-error.txt")
+        );
+        assert_eq!(android::cap_failure(&warned), None);
+    }
+}

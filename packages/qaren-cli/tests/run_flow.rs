@@ -4,6 +4,8 @@ mod android_cache_state;
 mod android_dynamic_config;
 #[path = "run_flow/android_kept_build.rs"]
 mod android_kept_build;
+#[path = "run_flow/android_native_cap.rs"]
+mod android_native_cap;
 #[path = "run_flow/app_file.rs"]
 mod app_file;
 mod common;
@@ -7266,9 +7268,20 @@ fn android_check_prebuilds_an_absent_android_dir_before_gradle() {
         "GRADLE_OPTS".to_string(),
         "-Xmx2g -Dorg.gradle.workers.max=32 -Dorg.gradle.workers.max=3".to_string()
     )));
+    // R1: the run's own cap script and marker; the scripted Gradle writes no marker, so nothing is claimed.
+    let cap = RunRecord::run_dir(&req.runs_root, &receipt.run_id)
+        .join(qaren::adapters::android::NATIVE_CAP_DIR);
+    let script = cap.join("qaren-native-cap.gradle");
+    let marker = format!("-Dqaren.nativeCap.marker={}", cap.join("marker").display());
+    assert_eq!(
+        gradle.args[gradle.args.len() - 3..],
+        ["--init-script", script.to_str().unwrap(), marker.as_str()]
+    );
+    // G2: removed after the build.
+    assert!(!cap.exists());
     assert_eq!(
         receipt.outcomes["build_policy:gradle-assemble"],
-        "priority nice 10; jobs 3 (build.jobs), set as org.gradle.workers.max over any value in the user's GRADLE_OPTS"
+        "priority nice 10; jobs 3 (build.jobs), set as org.gradle.workers.max over any value in the user's GRADLE_OPTS; native compile uncapped (the Gradle cap script did not run)"
     );
     assert!(!mock
         .calls

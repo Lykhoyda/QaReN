@@ -50,7 +50,9 @@ The package cut, literal `qaren check`, Jev seam, Phase 4 blocks, and PR run/pub
   grandfathered `.js`/`.mjs` files are listed in
   `scripts/js-migration-baseline.txt`; do not grow that baseline casually.
   Native runner code under `packages/qaren-ios-runner` (Swift) and
-  `packages/qaren-android-runner` (Kotlin) is outside this rule.
+  `packages/qaren-android-runner` (Kotlin) is outside this rule, and so is
+  the one Gradle init script `packages/qaren-cli/src/adapters/native_cap.gradle.in`,
+  because Gradle reads init scripts only in Groovy or Kotlin.
 - In `packages/qaren-core` the names are final and have no alias: `QAREN_*`
   for every new environment variable, `.qaren/` in the app repository (`.qaren/actions` is
   the action corpus, a real directory or a Git-proven direct link to the same
