@@ -260,3 +260,46 @@ test('tools started by the station see none of its other environment', async (t)
   assert.match(line!, /QAREN_HOME/);
   assert.doesNotMatch(line!, /UNRELATED_TOKEN/);
 });
+
+// Intent: only people who may push to the repository can have code run on the station's Mac, and a
+// colleague who labels a pull request from a fork learns why it is not tested.
+test('a pull request from a fork gets one note and never runs', async (t) => {
+  const mac = new Mac(t);
+  mac.label(12, head('a'));
+  mac.change((world) => {
+    world.pullRequests[0]!.fork = true;
+    world.uploadMs = 1000;
+  });
+  mac.start();
+  await mac.untilEvent('gh comment 12 sending');
+  // A commit pushed now would keep the label of a branch in the repository.
+  mac.change((world) => (world.pullRequests[0]!.head = head('b')));
+  await mac.untilStage(12, 'noted');
+  await mac.settled();
+
+  assert.match(mac.pr(12).comments[0]!.body, /does not test pull requests from forks/);
+  assert.equal(mac.comments(12).length, 1);
+  assert.equal(mac.pr(12).label, false);
+  assert.equal(mac.jobs(12).length, 1);
+  assert.deepEqual(mac.events('qaren pr'), []);
+});
+
+test('a fork is answered during a pause, and the others still wait for its end', async (t) => {
+  const mac = new Mac(t);
+  mac.flag('doctor-fails');
+  mac.label(11, head('a'));
+  mac.start();
+  await mac.until('the pause', () => mac.state()?.pause?.cause === 'preflight');
+  mac.change((world) => {
+    const events = [{ id: 'LE_12_1', createdAt: new Date().toISOString() }];
+    const fork = { number: 12, head: head('b'), fork: true, open: true, label: true };
+    world.pullRequests.push({ ...fork, events, comments: [] });
+  });
+  await mac.untilStage(12, 'noted');
+  assert.equal(mac.jobs(11)[0]!.stage, 'queued');
+
+  mac.flag('doctor-fails', false);
+  await mac.untilStage(11, 'done');
+  assert.equal(mac.comments(12).length, 1);
+  assert.equal(mac.events('start').length, 1);
+});

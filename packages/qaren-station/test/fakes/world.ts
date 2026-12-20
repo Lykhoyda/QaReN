@@ -11,6 +11,7 @@ import { join } from 'node:path';
 export interface FakePullRequest {
   number: number;
   head: string;
+  fork?: boolean;
   open: boolean;
   label: boolean;
   events: { id: string; createdAt: string }[];

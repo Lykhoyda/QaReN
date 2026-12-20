@@ -5,6 +5,7 @@ import type { Config } from './config.ts';
 import {
   afterAttempt,
   enter,
+  forkBody,
   hasAttemptLeft,
   MAX_ATTEMPTS,
   isActive,
@@ -210,7 +211,7 @@ export class Station {
   async #explainPauses(): Promise<void> {
     const { state } = this.#store;
     const untold = (job: Job): Pause | null => {
-      if (job.stage !== 'queued') return null;
+      if (job.stage !== 'queued' || job.fork) return null;
       if (job.pauseOwed) return job.pauseOwed;
       const { pause } = state;
       if (!pause || job.pauseNoted === pause.since) return null;
@@ -273,6 +274,12 @@ export class Station {
     // Found here only after a restart or a failed step: every stage picks up where it was.
     const active = state.jobs.find(isActive);
     if (active) return this.#resume(active);
+    // Answered without the simulator, so no pause holds it back.
+    const fork = this.#heard && state.jobs.find((job) => job.stage === 'queued' && job.fork);
+    if (fork) {
+      this.#enter(fork, 'noting');
+      return this.#note(fork);
+    }
     if (!(await this.#lift())) return 'idle';
     const job = this.#heard ? nextQueued(state.jobs) : undefined;
     if (!job) {
@@ -571,13 +578,16 @@ export class Station {
       if (report) job.reportUrl = report.url;
       else if (note) job.noteUrl = note.url;
       else {
-        const body = noteBody(job, job.refusal!, before.head !== job.head);
+        const body = job.fork
+          ? forkBody(job)
+          : noteBody(job, job.refusal!, before.head !== job.head);
         job.noteUrl = await this.#github.comment(job.pr, join(this.#folder(job), 'note.md'), body);
       }
       this.#store.save();
       const after = await this.#github.read(job.pr);
-      // A newer head or a newer label event is a request of its own and keeps the label.
-      if (after.head === job.head && after.eventId === job.eventId) {
+      // A newer head or a newer label event is a request of its own and keeps the label. A fork's
+      // newer head is not.
+      if ((job.fork || after.head === job.head) && after.eventId === job.eventId) {
         await this.#github.removeLabel(job.pr);
       }
       this.#enter(job, report ? 'done' : 'noted');

@@ -30,6 +30,11 @@ It is not part of the released `qaren` package. Run it from a checkout.
    or a job that used up its two attempts, ends in one short note with the refusal
    code, and the label is removed. The note never repeats text from a receipt.
 
+A pull request from a fork is not tested: it gets one comment that says so, and the
+label is removed. The label also covers commits that are pushed after it, and a run
+executes their code on this Mac. So only people who may push to the repository can
+have code run here.
+
 A commit without the app's sign-in block is still tested and reported. The state
 file says `"signInBlock": "missing"`; the CLI then decides about the video by its
 [video publication rules](../qaren-cli/README.md#video-publication).
@@ -216,7 +221,7 @@ node packages/qaren-station/src/main.ts status --config /station/station.json
 ## Files
 
 `station.json` in the state folder holds the pause, the time of the last look, the
-webhook's condition and every job: pull request, author handle, what noticed it, stage, plan source, attempts, verdict and
+webhook's condition and every job: pull request, author handle, whether it comes from a fork, what noticed it, stage, plan source, attempts, verdict and
 report link. It holds no title, plan or screen text. `jobs/<job>/attempt-<n>/` holds
 the plan that ran and the CLI's own output. A file that belongs to the whole request,
 such as a linked ticket, has its place in `jobs/<job>/`.

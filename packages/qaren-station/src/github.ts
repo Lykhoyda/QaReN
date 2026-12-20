@@ -44,7 +44,7 @@ const POLL = `query($owner: String!, $name: String!, $label: String!, $after: St
   repository(owner: $owner, name: $name) {
     pullRequests(states: OPEN, labels: [$label], first: 50, after: $after) {
       pageInfo { hasNextPage endCursor }
-      nodes { number headRefOid author { login } ${LABELED} }
+      nodes { number headRefOid isCrossRepository author { login } ${LABELED} }
     }
   }
 }`;
@@ -94,6 +94,7 @@ export class GitHub {
           nodes: (LabelState & {
             number: number;
             headRefOid: string;
+            isCrossRepository: boolean;
             author: { login: string } | null;
           })[];
         };
@@ -104,6 +105,8 @@ export class GitHub {
         requests.push({
           pr: node.number,
           head: node.headRefOid,
+          // Anything but a clear no counts as a fork.
+          fork: node.isCrossRepository !== false,
           author: node.author?.login ?? null,
           eventId: event.id,
           labeledAt: event.createdAt,

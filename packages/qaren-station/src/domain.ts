@@ -10,6 +10,8 @@ const PREFLIGHT_NOTE_MS = 5 * 60 * 1000;
 export interface Request {
   pr: number;
   head: string;
+  // Its branch is in another repository, where a push needs no write access to this one.
+  fork: boolean;
   author: string | null;
   eventId: string;
   labeledAt: string;
@@ -57,6 +59,7 @@ export interface Job {
   id: string;
   pr: number;
   author: string | null;
+  fork: boolean;
   // The requested head until a run starts, then the head that run tested.
   head: string;
   eventId: string;
@@ -111,6 +114,7 @@ function newJob(request: Request, queuedAt: string, now: string, noticedBy: Noti
     id: jobId(request),
     pr: request.pr,
     author: request.author,
+    fork: request.fork,
     head: request.head,
     eventId: request.eventId,
     labeledAt: request.labeledAt,
@@ -152,6 +156,7 @@ export function reconcile(
       enter(job, 'dropped', now);
     } else {
       job.head = request.head;
+      job.fork = request.fork;
     }
   }
   for (const request of requests) {
@@ -264,6 +269,19 @@ export function noteBody(job: Job, refusal: Refusal, headMoved: boolean): string
     '',
   ].join('\n');
 }
+
+// The label asks for every later commit too, and a run executes that commit's code on this Mac. So
+// only people who may push to the repository can have code run here.
+export const forkBody = (job: Job): string =>
+  [
+    noteMarker(job),
+    '**QaReN does not test pull requests from forks.**',
+    '',
+    'A test run executes the code of the pull request, so it needs a branch in this repository.',
+    '',
+    `Push the branch to this repository, open a pull request from it and add \`${LABEL}\` there.`,
+    '',
+  ].join('\n');
 
 export const pauseMarker = (job: Job, pause: Pause): string =>
   `<!-- qaren-station: pause pr=${job.pr} event=${job.eventId} since=${pause.since} -->`;
