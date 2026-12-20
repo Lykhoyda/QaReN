@@ -180,6 +180,14 @@ fn heading<'a>(line: &'a str, hashes: &str) -> Option<&'a str> {
     rest.starts_with(char::is_whitespace).then(|| rest.trim())
 }
 
+// The plan's first `# ` heading, the one the plan parser calls its title.
+pub(crate) fn title(plan: &str) -> Option<String> {
+    visible_lines(plan)
+        .iter()
+        .find_map(|line| heading(line, "#"))
+        .map(str::to_string)
+}
+
 // A numbered step or a check: the lines that open the parser's unnamed block before any `###`.
 fn step_line(line: &str) -> bool {
     let digits = line.trim_start_matches(|c: char| c.is_ascii_digit());
@@ -534,6 +542,17 @@ mod tests {
         let path = app.join(".qaren/plans").join(name);
         std::fs::write(&path, text).unwrap();
         path
+    }
+
+    #[test]
+    fn the_title_is_the_first_visible_top_heading() {
+        for (plan, expected) in [
+            (PLAN, Some("Add a task")),
+            ("<!-- # Hidden\n# Hidden too -->\n## QA\n#  Shown  \n# Second\n", Some("Shown")),
+            ("## QA\n\n### Add one\n#nospace\n", None),
+        ] {
+            assert_eq!(title(plan).as_deref(), expected, "{plan}");
+        }
     }
 
     #[test]

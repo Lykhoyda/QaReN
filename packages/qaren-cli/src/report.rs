@@ -1107,6 +1107,7 @@ pub struct PrRun<'a> {
     pub video_continuity: &'a [crate::record::VideoStall],
     pub screenshot: Option<&'a str>,
     pub plan_sha256: &'a str,
+    pub plan_title: Option<&'a str>,
     pub video_publication: &'a VideoPublication,
 }
 
@@ -1484,7 +1485,10 @@ pub fn render_pr_comment(
     out.push_str("\n\n");
     out.push_str(&format!("{}\n\n", clean(&video_policy_text(input.ledger, Some(PUBLIC_CONFIG)))));
     out.push_str(&video_lines(input, pr, &clean));
-    out.push_str("**Plan**\n\n");
+    match pr.plan_title {
+        Some(title) => out.push_str(&format!("**Plan:** {}\n\n", clean(title))),
+        None => out.push_str("**Plan**\n\n"),
+    }
     for row in walked(input) {
         let mut shown = row.clone();
         shown.reason = row
@@ -1649,6 +1653,7 @@ mod tests {
                     video_continuity: &[],
                     screenshot: None,
                     plan_sha256: "plan-hash",
+                    plan_title: None,
                     video_publication: &VideoPublication::Eligible,
                 },
                 &MachineIdentity::default(),
@@ -1698,6 +1703,7 @@ mod tests {
                     video_continuity: &[],
                     screenshot: None,
                     plan_sha256: "plan-hash",
+                    plan_title: None,
                     video_publication: &strict,
                 },
                 &MachineIdentity::default(),
@@ -1995,6 +2001,7 @@ mod tests {
             video_continuity: &[],
             screenshot: None,
             plan_sha256: "plan-hash",
+            plan_title: None,
             video_publication: &VideoPublication::Eligible,
         };
         let comment = render_pr_comment(&input, None, &pr, &MachineIdentity::default());
@@ -2086,6 +2093,7 @@ mod tests {
                     video_continuity: &[],
                     screenshot: None,
                     plan_sha256: "plan-hash",
+                    plan_title: None,
                     video_publication: &VideoPublication::Eligible,
                 },
                 &MachineIdentity::default(),
@@ -2490,6 +2498,7 @@ mod tests {
                 video_continuity: &[],
                 screenshot: None,
                 plan_sha256: "plan-hash",
+                plan_title: None,
                 video_publication: &VideoPublication::Eligible,
             },
             &MachineIdentity::default(),
@@ -3012,6 +3021,7 @@ mod tests {
                     video_continuity: &[],
                     screenshot: None,
                     plan_sha256: "plan-hash",
+                    plan_title: None,
                     video_publication: publication,
                 },
                 &MachineIdentity::default(),
@@ -3221,6 +3231,7 @@ mod tests {
                 video_continuity: &[],
                 screenshot: None,
                 plan_sha256: "plan-hash",
+                plan_title: None,
                 video_publication: &VideoPublication::Eligible,
             },
             &MachineIdentity::default(),

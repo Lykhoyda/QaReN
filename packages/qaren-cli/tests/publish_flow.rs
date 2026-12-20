@@ -133,6 +133,7 @@ fn run_dir(cross_repository: bool) -> (common::TempRepo, PathBuf, PathBuf) {
         app_id: "com.rndevagent.testapp".into(),
         device: "qaren-check".into(),
         plan_sha256: "e".repeat(64),
+        plan_title: None,
         video: VideoStatus::Available,
         video_reason: None,
         video_interruption: None,
@@ -143,6 +144,7 @@ fn run_dir(cross_repository: bool) -> (common::TempRepo, PathBuf, PathBuf) {
         blocks: vec!["tasks".into()],
         identity_values: Vec::new(),
         proof_in_description: false,
+        keep_blocks_local: false,
     };
     std::fs::write(dir.join("pr.json"), serde_json::to_vec(&pr).unwrap()).unwrap();
     std::fs::write(
@@ -1196,13 +1198,50 @@ fn a_resumed_publication_only_describes() {
     assert_eq!(proof_section(&description(&dir)).1, ASSET);
 }
 
+// Intent: an unattended publisher must be able to report without ever writing to the pull request's branch.
+#[test]
+fn kept_local_blocks_are_neither_pushed_nor_posted() {
+    for cross_repository in [false, true] {
+        let (_repo, runs, dir) = run_dir(cross_repository);
+        let path = dir.join("pr.json");
+        let mut pr: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        pr["keepBlocksLocal"] = true.into();
+        std::fs::write(&path, pr.to_string()).unwrap();
+        let mut runner = Git(MockRunner::new());
+        script_comment_and_label(&mut runner.0);
+
+        let receipt = publish(&mut runner, &runs, RUN, &machine());
+
+        assert_eq!(
+            receipt.result,
+            ReceiptResult::Published,
+            "{:?}",
+            receipt.failure
+        );
+        assert_eq!(runner.0.remaining(), 0);
+        let labels: Vec<_> = runner.0.calls.iter().map(|c| c.label.as_str()).collect();
+        assert!(!labels.contains(&"git-push-blocks") && !labels.contains(&"git-commit-blocks"));
+        assert_eq!(labels.iter().filter(|l| **l == "gh-pr-comment").count(), 1);
+        assert_eq!(
+            publication(&dir).writeback.as_deref(),
+            Some("kept in the run folder")
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("blocks/tasks.yaml")).unwrap(),
+            "steps: []\n"
+        );
+    }
+}
+
 #[test]
 fn without_the_key_nothing_changes() {
     let (_repo, runs, dir) = run_dir(false);
-    // A pr.json written before the key existed.
+    // A pr.json written before either key existed.
     let path = dir.join("pr.json");
     let mut pr: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     pr.as_object_mut().unwrap().remove("proofInDescription");
+    pr.as_object_mut().unwrap().remove("keepBlocksLocal");
     std::fs::write(&path, pr.to_string()).unwrap();
     let mut runner = Git(MockRunner::new());
     script_comment_and_label(&mut runner.0);

@@ -385,6 +385,21 @@ fn proof_in_description_is_an_optional_boolean() {
 }
 
 #[test]
+fn keep_blocks_local_is_an_optional_boolean() {
+    assert_eq!(
+        load("appId: com.test.app\n").unwrap().keep_blocks_local,
+        None
+    );
+    assert_eq!(
+        load("appId: com.test.app\nkeepBlocksLocal: true\n")
+            .unwrap()
+            .keep_blocks_local,
+        Some(true)
+    );
+    assert!(load("appId: com.test.app\nkeepBlocksLocal: maybe\n").is_err());
+}
+
+#[test]
 fn video_policy_is_explicit_and_invalid_values_refuse_without_echoing_them() {
     use qaren::record::VideoPolicy;
     let repo = common::temp_repo();
@@ -502,7 +517,7 @@ fn manifest_deadline_defaults_to_420_seconds_and_validates_overrides() {
 const AGAIN: &str = "; then run the same command again";
 
 // The one next step for every stated parse fault: no edit of its own, and where each key is read.
-const KEY_FAULT_NEXT: &str = "in the config file, correct what the detail identifies; this qaren reads, at the top level: appId, video, packageManager, registryAuthEnv, metroPort, ios, android, installedApp, nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, depsCache, build, deadlines; under `ios:`: deviceType, runtime, build, device; under `ios:` then `build:`: workspace, scheme; under `ios:` then `device:`: team; under `android:`: avd, playProtectAutoDecline; under `installedApp:`: screenContent, interaction, navigationTargets; under `loginMarker:`: id, text; under `build:`: jobs, priority, arch; under `deadlines:`: install_deps_seconds, build_seconds, device_boot_seconds, manifest_warmup_seconds, attach_seconds; then run the same command again";
+const KEY_FAULT_NEXT: &str = "in the config file, correct what the detail identifies; this qaren reads, at the top level: appId, video, packageManager, registryAuthEnv, metroPort, ios, android, installedApp, nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, keepBlocksLocal, depsCache, build, deadlines; under `ios:`: deviceType, runtime, build, device; under `ios:` then `build:`: workspace, scheme; under `ios:` then `device:`: team; under `android:`: avd, playProtectAutoDecline; under `installedApp:`: screenContent, interaction, navigationTargets; under `loginMarker:`: id, text; under `build:`: jobs, priority, arch; under `deadlines:`: install_deps_seconds, build_seconds, device_boot_seconds, manifest_warmup_seconds, attach_seconds; then run the same command again";
 
 #[test]
 fn the_documented_attach_limit_shape_loads_as_every_2_x_release_read_it() {

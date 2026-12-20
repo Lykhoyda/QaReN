@@ -743,6 +743,7 @@ refuses a file that carries one with the general refusal of that release:
 | `depsCache` | 2.1.2 |
 | `build` (`jobs`, `priority`, `arch`) | 2.2.1 |
 | `installedApp` (`screenContent`, `interaction`, `navigationTargets`) | 2.7.0 |
+| `keepBlocksLocal` | 2.7.0 |
 
 For optional preparation budgets, see the
 [deadline defaults and validation](src/scenario.rs).
@@ -8155,6 +8156,11 @@ worktree is removed. If the pull
 request moved during the run, the receipt names the tested commit in
 `tested_older_commit`.
 
+`--commit <sha>` names the only commit the run may test, by its full id. When GitHub
+already names another head, `qaren pr` refuses with `PR_HEAD_MOVED` and exit 4 before it fetches
+anything. A push right after that lookup can still be fetched, but ends in `PR_WORKTREE_FAILED`
+before it is checked out. Without the option it tests the current head.
+
 Normal teardown and dead-owner recovery remove the PR worktree only after
 cleanup proves the recorded build, core, Metro, recorder and runner-host
 outcomes removed or absent.
@@ -8190,10 +8196,13 @@ and recorder retirement. Cleanup recovers the raw media; it does not encode a
 video or upgrade the original publication verdict.
 
 `qaren publish` posts one comment: the structured PASS/FAIL/REFUSED verdict and refusal code, the
-tested commit, an eligible available video, the plan with ✓/✗ per walked line,
-an available failing screenshot and collapsed run details. The failing-step
+tested commit, an eligible available video, the plan's title and its walked lines
+with ✓/✗, an available failing screenshot and collapsed run details. The failing-step
 detail uses a fixed summary or an omission notice. Plan lines come only
 from the walk's own rows, never from the raw plan file, so typed values stay out.
+The title is the plan's first `# ` heading, read when `qaren pr` runs. It is cleaned
+like the other text, but QaReN cannot tell a typed value in it: keep private values out
+of the title. A plan without that heading shows no title.
 The hostname, home directory, user name, absolute paths, device UUIDs, the run's
 device ids, serials and ports (recorded privately in `pr.json` as
 `identityValues`) and private network addresses are removed from the comment.
@@ -8235,6 +8244,12 @@ unproved destinations prevent a push. When the branch moved, the pull request
 comes from a fork, or destination verification fails, a second comment carries
 the admitted blocks' YAML instead. Writeback refuses an ambiguous slug or a
 destination with the other extension rather than creating a second sibling.
+
+With `keepBlocksLocal: true` in the app config when `qaren pr` runs (persisted in
+`pr.json`), `qaren publish` never writes saved blocks to the pull request: it
+makes no commit, no push and no blocks comment. The blocks stay in the run's
+`blocks/` directory and `publication.json` records `kept in the run folder`. The
+QA comment and the label are unchanged.
 
 Before retrying an unpushed block commit, publication verifies that its sole
 parent is the tested commit, its changes affect only currently admitted block

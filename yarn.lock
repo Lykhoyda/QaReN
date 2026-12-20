@@ -1794,6 +1794,15 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"qaren-station@workspace:packages/qaren-station":
+  version: 0.0.0-use.local
+  resolution: "qaren-station@workspace:packages/qaren-station"
+  dependencies:
+    "@types/node": "npm:^24.19.2"
+    typescript7: "npm:typescript@^7.1.2"
+  languageName: unknown
+  linkType: soft
+
 "qaren-workspace@workspace:.":
   version: 0.0.0-use.local
   resolution: "qaren-workspace@workspace:."

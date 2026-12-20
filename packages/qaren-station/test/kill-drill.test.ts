@@ -1,0 +1,205 @@
+// Intent: a station and its run killed at any moment end in exactly one report or note after a
+// restart, with nobody touching the Mac.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { head, Mac } from './harness.ts';
+
+async function oneReportAfterRestart(mac: Mac): Promise<void> {
+  mac.start();
+  await mac.untilStage(12, 'done');
+  await mac.settled();
+  assert.equal(mac.comments(12).length, 1);
+  assert.match(mac.comments(12)[0]!, /^<!-- qaren-run: /);
+  assert.equal(mac.pr(12).label, false);
+  assert.equal(mac.jobs(12).length, 1);
+}
+
+test('killed while planning', async (t) => {
+  const mac = new Mac(t);
+  mac.flag('hold-planning');
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.untilEvent('planning 12');
+  assert.equal(mac.jobs(12)[0]!.stage, 'planning');
+  await mac.killBoth();
+  mac.flag('hold-planning', false);
+  await oneReportAfterRestart(mac);
+  assert.equal(mac.events('start 12').length, 1);
+});
+
+for (const phase of ['build', 'walk'] as const) {
+  test(`killed during the ${phase}`, async (t) => {
+    const mac = new Mac(t);
+    mac.behave(12, { hold: phase });
+    mac.label(12, head('a'));
+    mac.start();
+    await mac.untilEvent(`${phase} 12`);
+    await mac.until('the run id on disk', () => Boolean(mac.jobs(12)[0]?.attempts[0]?.runId));
+    await mac.killBoth();
+    await oneReportAfterRestart(mac);
+
+    const [job] = mac.jobs(12);
+    assert.deepEqual(
+      job!.attempts.map((attempt) => [attempt.outcome, attempt.cleanup]),
+      [
+        ['interrupted', 'cleaned'],
+        ['walked', 'cleaned'],
+      ],
+    );
+    const recovery = mac.events().filter((line) => /^(xcrun|cleanup|start)/.test(line));
+    assert.deepEqual(recovery, [
+      `start 12 ${head('a')}`,
+      'xcrun simctl shutdown 00000000-0000-4000-8000-000000000001',
+      'cleanup check-20261219T000001Z',
+      `start 12 ${head('a')}`,
+    ]);
+  });
+}
+
+test('killed before its run held the simulator, which is left alone', async (t) => {
+  const mac = new Mac(t);
+  mac.behave(12, { hold: 'preflight' });
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.untilEvent('preflight 12');
+  await mac.killBoth();
+  await oneReportAfterRestart(mac);
+  assert.deepEqual(
+    mac.jobs(12)[0]!.attempts.map((attempt) => attempt.outcome),
+    ['interrupted', 'walked'],
+  );
+  assert.deepEqual(mac.events('xcrun'), []);
+});
+
+test('killed before the run id was saved', async (t) => {
+  const mac = new Mac(t);
+  mac.behave(12, { hold: 'build' });
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.untilEvent('start 12');
+  await mac.killBoth();
+  await oneReportAfterRestart(mac);
+  assert.equal(mac.jobs(12)[0]!.attempts[0]!.runId, 'check-20261219T000001Z');
+});
+
+test('killed alone, while its run ends itself', async (t) => {
+  const mac = new Mac(t);
+  mac.behave(12, { hold: 'walk' });
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.untilEvent('walk 12');
+  await mac.kill();
+  await oneReportAfterRestart(mac);
+  assert.equal(mac.jobs(12)[0]!.attempts[0]!.refusal!.code, 'RUN_CANCELLED');
+  // That run gave the simulator back itself.
+  assert.deepEqual(mac.events('xcrun'), []);
+});
+
+test('killed before the report was sent', async (t) => {
+  const mac = new Mac(t);
+  mac.flag('hold-before-comment');
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.untilEvent('publishing 12');
+  await mac.killBoth();
+  mac.flag('hold-before-comment', false);
+  await oneReportAfterRestart(mac);
+  assert.equal(mac.events('start 12').length, 1);
+});
+
+test('killed while the report is still uploading', async (t) => {
+  const mac = new Mac(t);
+  // Long enough for the restarted station to reach its own publish while this upload runs.
+  mac.change((world) => (world.uploadMs = 3000));
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.untilEvent('gh comment 12 sending');
+  await mac.killBoth();
+  await oneReportAfterRestart(mac);
+  assert.equal(mac.events('gh comment 12 sending').length, 1);
+});
+
+test('an upload that outlives the grace pauses the station until it is over', async (t) => {
+  const mac = new Mac(t, { stopGraceSeconds: 0.3 });
+  mac.change((world) => (world.uploadMs = 3000));
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.untilEvent('gh comment 12 sending');
+  await mac.killBoth();
+  mac.start();
+  await mac.until('the pause', () => mac.state()?.pause?.cause === 'process-still-running');
+  await mac.untilStage(12, 'done');
+  assert.equal(mac.state()!.pause, null);
+  assert.equal(mac.comments(12).length, 1);
+});
+
+test('killed right after a note was posted', async (t) => {
+  const mac = new Mac(t);
+  mac.behave(12, { refuse: { code: 'BUILD_FAILED', phase: 'build' } });
+  mac.flag('hold-after-comment-12');
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.untilEvent('gh comment 12 posted');
+  await mac.killBoth();
+  mac.flag('hold-after-comment-12', false);
+  mac.start();
+  await mac.untilStage(12, 'noted');
+  assert.equal(mac.comments(12).length, 1);
+  assert.equal(mac.pr(12).label, false);
+});
+
+test('killed twice: the second attempt is the last, and one note says so', async (t) => {
+  const mac = new Mac(t);
+  mac.behave(12, { hold: 'build' }, { hold: 'walk' });
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.untilEvent('build 12');
+  await mac.killBoth();
+  mac.start();
+  await mac.untilEvent('walk 12');
+  await mac.killBoth();
+  mac.start();
+  await mac.untilStage(12, 'noted');
+  await mac.settled();
+  assert.equal(mac.events('start 12').length, 2);
+  assert.equal(mac.comments(12).length, 1);
+  assert.match(mac.pr(12).comments[0]!.body, /`RUN_INTERRUPTED`/);
+  assert.equal(mac.pr(12).label, false);
+});
+
+test('stopped on purpose: the run ends itself and the stop uses up no attempt', async (t) => {
+  const mac = new Mac(t);
+  mac.behave(12, { hold: 'walk' }, { hold: 'walk' }, {});
+  mac.label(12, head('a'));
+  for (const round of [1, 2]) {
+    mac.start();
+    await mac.untilEvent('walk 12', round);
+    await mac.kill('SIGTERM');
+    assert.equal(mac.jobs(12)[0]!.stage, 'queued');
+  }
+  await oneReportAfterRestart(mac);
+});
+
+test('a second station on the same state folder is refused', async (t) => {
+  const mac = new Mac(t);
+  mac.start();
+  await mac.until('the first station', () => mac.state()?.lastPollAt != null);
+  const second = new Mac(t, { state: `${mac.root}/state` });
+  second.start();
+  await second.until('the refusal', () => second.output.includes('another station is running'));
+});
+
+test('stopped while planning, it starts no run and uses no attempt', async (t) => {
+  const mac = new Mac(t);
+  mac.flag('hold-planning');
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.untilEvent('planning 12');
+  const stopped = mac.kill('SIGTERM');
+  await mac.until('the stop', () => mac.output.includes('stopping'));
+  mac.flag('release');
+  await stopped;
+  assert.deepEqual(mac.events('start '), []);
+  assert.deepEqual([mac.jobs(12)[0]!.stage, mac.jobs(12)[0]!.attempts.length], ['queued', 0]);
+  await oneReportAfterRestart(mac);
+});

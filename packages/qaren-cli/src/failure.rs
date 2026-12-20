@@ -89,6 +89,7 @@ pub enum FailureCode {
     JevRequestInvalid,
     PrUnavailable,
     GithubAuthUnavailable,
+    PrHeadMoved,
     PrWorktreeFailed,
     PublishFailed,
     InstalledAppUnsupported,
@@ -190,6 +191,7 @@ impl FailureCode {
                 | FailureCode::JevAuthFailed
                 | FailureCode::JevRequestInvalid
                 | FailureCode::GithubAuthUnavailable
+                | FailureCode::PrHeadMoved
                 | FailureCode::InstalledAppUnsupported
                 | FailureCode::InstalledAppMissing
                 | FailureCode::InstalledAppNotStandalone
