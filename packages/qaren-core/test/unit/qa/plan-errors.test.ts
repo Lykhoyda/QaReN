@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { parseInputPreflight } from '../../../dist/qa/input-preflight.js';
 import { parsePlan } from '../../../dist/qa/plan.js';
 import { choice, scriptedJudge } from './judgment-fixtures.ts';
@@ -144,7 +145,7 @@ starts on: "myapp://home?x=1"
 test('private stdin returns safe plan diagnostics without literal values or source text', () => {
   const result = spawnSync(
     process.execPath,
-    [new URL('../../../dist/qa/walk.js', import.meta.url).pathname, '--preflight-stdin'],
+    [fileURLToPath(new URL('../../../dist/qa/walk.js', import.meta.url)), '--preflight-stdin'],
     {
       input:
         JSON.stringify({
