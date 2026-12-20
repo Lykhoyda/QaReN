@@ -75,19 +75,23 @@ class QaHierarchyInstrumentedTest {
         fail("Timed out waiting for $description")
     }
 
-    // A focused fixture can still be sliding into place. A saved leaf would keep that
-    // transient screen position even after its otherwise identical replacement settles.
+    // Android can report the final bounds before the launch slide even starts. Require
+    // a quiet interval and restart it on transitions between polls, not just visible drift.
     private fun awaitFixtureWindow() {
-        var previous: Int? = null
+        var previous: Pair<Int, Long>? = null
+        var alignedSince = 0L
         awaitState("the full-screen fixture to settle") {
-            val current = settledWindowId()
-            val stable = current != null && current == previous
-            previous = current
-            stable
+            val current = alignedWindow()
+            val now = SystemClock.uptimeMillis()
+            if (current != previous) {
+                previous = current
+                alignedSince = now
+            }
+            current != null && now - alignedSince >= 500
         }
     }
 
-    private fun settledWindowId(): Int? {
+    private fun alignedWindow(): Pair<Int, Long>? {
         val automation = instrumentation.uiAutomation
         if (Build.VERSION.SDK_INT >= 34) automation.clearCache()
         val window = automation.windows.firstOrNull {
@@ -96,11 +100,11 @@ class QaHierarchyInstrumentedTest {
         val root = window.root ?: return null
         try {
             if (root.packageName?.toString() != testPackage) return null
-            if (Build.VERSION.SDK_INT >= 34) {
-                if (!root.refresh()) return null
-                if (Rect().also(root::getBoundsInScreen) != Rect().also(root::getBoundsInWindow)) return null
-            }
-            return window.id
+            if (Build.VERSION.SDK_INT < 34) return window.id to 0L
+            if (!root.refresh()) return null
+            val local = Rect().also(root::getBoundsInWindow)
+            if (Rect().also(window::getBoundsInScreen) != local || Rect().also(root::getBoundsInScreen) != local) return null
+            return window.id to window.transitionTimeMillis
         } finally {
             root.release()
         }
@@ -167,8 +171,7 @@ class QaHierarchyInstrumentedTest {
         // Cold IME startup can exceed the tap budget. Start it outside the measurement,
         // then use a fresh, unfocused input so only the exact tap can reopen it.
         val field = QaHierarchyFixtureActivity.KEYBOARD_INPUT_IDENTIFIER
-        UiDevice.getInstance(instrumentation).findObject(By.desc(field)).click()
-        awaitState("the soft keyboard to start", ::keyboardWindowListed)
+        startKeyboard(field)
         leaveFixture()
         launchFixture()
         val before = qaSnapshot()
@@ -205,6 +208,23 @@ class QaHierarchyInstrumentedTest {
         ).getJSONObject("data")
         assertTrue(unbounded.toString(), unbounded.getBoolean("tapped"))
         assertFalse(unbounded.toString(), unbounded.has("keyboardShown"))
+    }
+
+    // A synthesized touch can be lost during cold startup without requesting the IME.
+    private fun startKeyboard(field: String) {
+        val root = checkNotNull(instrumentation.uiAutomation.rootInActiveWindow)
+        val matches = try {
+            root.findAccessibilityNodeInfosByText(field)
+        } finally {
+            root.release()
+        }
+        try {
+            val editor = matches.single { it.contentDescription == field }
+            assertTrue("fixture must accept the keyboard click", editor.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        } finally {
+            matches.forEach { it.release() }
+        }
+        awaitState("the soft keyboard to start", ::keyboardWindowListed)
     }
 
     private fun keyboardWindowListed(): Boolean = instrumentation.uiAutomation.windows.any {
