@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { readBlock, serializeBlock, storedFits, storedMatches } from '../../../dist/qa/blocks.js';
 import { eligibleLogin, parseInputPreflight } from '../../../dist/qa/input-preflight.js';
 import {
@@ -314,15 +315,11 @@ test('plan preflight: malformed, strict-input and model-only refusals keep their
 
 test('stock private preflight exits 4 with the typed refusal and no prepared plan', () => {
   for (const platform of ['android', 'ios'] as const) {
-    const child = spawnSync(
-      process.execPath,
-      [new URL('../../../dist/qa/walk.js', import.meta.url).pathname, '--preflight-stdin'],
-      {
-        input: `${JSON.stringify(planPreflight('1. Go back\n2. Keyboard Done', platform))}\n`,
-        encoding: 'utf8',
-        env: { PATH: process.env.PATH },
-      },
-    );
+    const child = spawnSync(process.execPath, [fileURLToPath(walkUrl), '--preflight-stdin'], {
+      input: `${JSON.stringify(planPreflight('1. Go back\n2. Keyboard Done', platform))}\n`,
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH },
+    });
     assert.equal(child.status, 4, child.stderr);
     const value = JSON.parse(child.stdout);
     assert.equal(value.code, refusals[platform]);
@@ -433,15 +430,11 @@ test('plan preflight keeps the Jev accounting of a refused iOS Hide plan that ne
 
 test('stock private preflight exits 4 for an iOS Hide plan and passes the Android plan', () => {
   for (const platform of ['android', 'ios'] as const) {
-    const child = spawnSync(
-      process.execPath,
-      [new URL('../../../dist/qa/walk.js', import.meta.url).pathname, '--preflight-stdin'],
-      {
-        input: `${JSON.stringify(planPreflight('1. Tap "Name"\n2. Hide the keyboard', platform))}\n`,
-        encoding: 'utf8',
-        env: { PATH: process.env.PATH },
-      },
-    );
+    const child = spawnSync(process.execPath, [fileURLToPath(walkUrl), '--preflight-stdin'], {
+      input: `${JSON.stringify(planPreflight('1. Tap "Name"\n2. Hide the keyboard', platform))}\n`,
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH },
+    });
     const value = JSON.parse(child.stdout);
     if (platform === 'ios') {
       assert.equal(child.status, 4, child.stderr);
