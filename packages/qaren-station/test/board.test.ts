@@ -60,7 +60,13 @@ test('the board puts each job in its lane with its numbers, and no text from the
   assert.equal(running.pr, 12);
   assert.equal(running.author, 'colleague');
   assert.equal(running.planSource, 'default');
-  assert.deepEqual(running.steps, { passed: 2, failed: 0, running: 1, stage: 'steps' });
+  assert.deepEqual(running.steps, {
+    total: 3,
+    passed: 2,
+    failed: 0,
+    running: 1,
+    stage: 'steps',
+  });
   assert.equal(running.endedAt, null);
   assert.deepEqual(
     live.lanes.waiting.map((row) => [row.pr, row.since]),
@@ -82,7 +88,13 @@ test('the board puts each job in its lane with its numbers, and no text from the
   );
   for (const row of after.lanes.finished) {
     assert.equal(row.outcome, 'PASS');
-    assert.deepEqual(row.steps, { passed: 8, failed: 0, running: 0, stage: null });
+    assert.deepEqual(row.steps, {
+      total: 8,
+      passed: 8,
+      failed: 0,
+      running: 0,
+      stage: null,
+    });
     assert.equal(row.link, mac.jobs(row.pr)[0]!.reportUrl);
     assert.ok(Date.parse(row.endedAt!) >= Date.parse(row.since));
   }

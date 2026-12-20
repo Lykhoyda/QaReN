@@ -173,9 +173,7 @@ h1 {
 .job .who {
   max-width: 100%;
   color: var(--fg-2);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
   min-width: 0;
 }
 

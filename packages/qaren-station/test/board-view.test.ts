@@ -2,6 +2,7 @@
 // happened: the published verdict, PASS, FAIL or REFUSED, a note, or GitHub refusing the station;
 // a link is drawn only when it is an address on github.com.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { boardOf, countSteps, type Facts } from '../src/board/view.ts';
 import type { Job } from '../src/domain.ts';
@@ -107,4 +108,22 @@ test('a wait for memory or a build slot is the stage shown', () => {
   for (const wait of ['host_wait', 'build_lock_wait']) {
     assert.equal(countSteps({ steps: [], stages: stages(wait) })?.stage, wait);
   }
+});
+
+// Intent: the board's step count matches the CLI's own, which counts every step but a declaration,
+// so a retried or cut-off step neither vanishes nor counts as passed or failed.
+test('the step total counts retried and unfinished steps, and no declaration', () => {
+  const watched = JSON.parse(
+    readFileSync(new URL('./fixtures/watch.json', import.meta.url), 'utf8'),
+  ) as { steps: { outcome: string }[]; stages: unknown[] };
+  watched.steps[5]!.outcome = 'retry';
+  watched.steps[6]!.outcome = 'unfinished';
+  watched.steps[7]!.outcome = 'declared';
+  assert.deepEqual(countSteps(watched), {
+    total: 7,
+    passed: 5,
+    failed: 0,
+    running: 0,
+    stage: null,
+  });
 });

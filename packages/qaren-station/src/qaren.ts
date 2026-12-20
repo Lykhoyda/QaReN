@@ -99,15 +99,19 @@ export class Qaren {
     return failed.length > 0 ? `qaren doctor: ${failed.map((c) => c.id).join(', ')}` : null;
   }
 
-  // The CLI's own live projection of one run, or null when it has none.
-  async watch(runId: string): Promise<unknown> {
+  // The CLI's own live projection of one run. `missing` when the CLI says it has none (exit 1:
+  // no such run, 2: not a run id, 3: no events); null when the answer could not be read, which a
+  // later read may still get.
+  async watch(runId: string): Promise<{ snapshot: unknown } | 'missing' | null> {
     const env = await this.#environment();
     const answer = await run(this.#config.qaren, ['watch', runId, '--json'], {
       cwd: this.#config.app,
       env,
       seconds: 30,
     });
-    return parseOrNull<unknown>(answer.code === 0 ? answer.stdout : null);
+    if (answer.code === 1 || answer.code === 2 || answer.code === 3) return 'missing';
+    const snapshot = parseOrNull<unknown>(answer.code === 0 ? answer.stdout : null);
+    return snapshot === null ? null : { snapshot };
   }
 
   async version(): Promise<string> {

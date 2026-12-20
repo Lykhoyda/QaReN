@@ -81,8 +81,8 @@ function stageText(row: Row): string {
     return cli ? CLI_STAGE[cli] : 'running';
   }
   if (row.stage === 'reporting') return 'posting the report';
-  // A job whose report is posted is noting only to take its label off.
-  if (row.stage === 'noting') return row.reported ? 'removing the label' : 'posting a note';
+  // A job whose report or note is saved is noting only to take its label off.
+  if (row.stage === 'noting') return row.posted ? 'removing the label' : 'posting a note';
   return row.endedAt ? `ended ${clock(row.endedAt)}` : '';
 }
 
@@ -99,10 +99,9 @@ function outcomeBadge(row: Row): HTMLElement | null {
     case 'noted':
       return element('span', 'badge noted', 'Note');
     case 'abandoned':
-      // GitHub kept refusing the station: either its note or taking the label off.
-      return row.link
-        ? element('span', 'badge abandoned', 'Label kept')
-        : element('span', 'badge abandoned', 'No note');
+      // GitHub kept failing the station's note or its label removal, or the reads that would show
+      // which, so only that is said; a saved report or note still shows as its link.
+      return element('span', 'badge abandoned', 'GitHub failed');
     case 'withdrawn':
       return element('span', 'badge idle', 'Withdrawn');
     default:
@@ -132,8 +131,7 @@ function jobCard(row: Row): HTMLElement {
   if (!row.endedAt) elapsed.dataset.live = '';
   facts.append(elapsed);
   if (row.steps) {
-    const { passed, failed, running } = row.steps;
-    const total = passed + failed + running;
+    const { total, passed, failed } = row.steps;
     if (total > 0) {
       const steps = `${total} step${total === 1 ? '' : 's'}: ${passed} passed${failed ? `, ${failed} failed` : ''}`;
       facts.append(element('span', '', steps));
@@ -187,18 +185,17 @@ function drawHealth(health: Health): void {
   document.getElementById('health')!.replaceChildren(...parts);
 }
 
-// The link that had focus, found again by its job after the lanes are drawn anew.
-function focusedJob(): string | null {
+// The link that had focus, found again by its address after the lanes are drawn anew. A pull
+// request labelled twice has a report for each, so its number alone is not enough.
+function focusedLink(): string | null {
   const active = document.activeElement;
-  return active instanceof HTMLAnchorElement
-    ? (active.closest<HTMLElement>('li.job')?.dataset.pr ?? null)
-    : null;
+  return active instanceof HTMLAnchorElement ? active.getAttribute('href') : null;
 }
 
 function draw(): void {
   if (!board) return;
   drawHealth(board.health);
-  const focused = focusedJob();
+  const focused = focusedLink();
   const lanes = document.getElementById('lanes')!;
   lanes.replaceChildren(
     ...LANES.map(([lane, name]) => {
@@ -221,7 +218,10 @@ function draw(): void {
     }),
   );
   lanes.removeAttribute('aria-busy');
-  if (focused) lanes.querySelector<HTMLElement>(`li.job[data-pr="${focused}"] a`)?.focus();
+  if (focused) {
+    const again = [...lanes.querySelectorAll('a')].find((a) => a.getAttribute('href') === focused);
+    again?.focus({ preventScroll: true });
+  }
 }
 
 function tick(): void {

@@ -107,7 +107,12 @@ export class Station {
   async #showBoard(): Promise<void> {
     const { board, device, pollSeconds } = this.#config;
     if (!board) return;
-    const facts = new StationFacts(this.#qaren, device, () => this.#environment());
+    const facts = new StationFacts(
+      this.#qaren,
+      device,
+      () => this.#environment(),
+      this.#stop.signal,
+    );
     const read = async () => {
       const day = new Date();
       day.setHours(0, 0, 0, 0);

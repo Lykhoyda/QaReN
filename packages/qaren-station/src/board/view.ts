@@ -5,8 +5,11 @@ import type { State } from '../store.ts';
 
 export type Lane = 'waiting' | 'planning' | 'running' | 'reporting' | 'finished';
 
-// Counted from the CLI's own live projection of a run. `stage` is the CLI stage in progress.
+// Counted from the CLI's own live projection of a run. `total` is every step but a declaration, as
+// the CLI counts them, so it never shrinks when a step is retried or cut off. `stage` is the CLI
+// stage in progress.
 export interface StepCount {
+  total: number;
   passed: number;
   failed: number;
   running: number;
@@ -57,6 +60,8 @@ export interface Row {
   link: string | null;
   // The link is the report, not the station's note.
   reported: boolean;
+  // The station saved a report or a note for this job.
+  posted: boolean;
 }
 
 export type Simulator = 'booted' | 'shutdown' | 'missing' | 'unknown';
@@ -139,6 +144,7 @@ function row(job: Job, facts: Facts): Row {
     planSource: job.planSource,
     link: githubLink(job.reportUrl ?? job.noteUrl),
     reported: job.reportUrl !== null,
+    posted: job.reportUrl !== null || job.noteUrl !== null,
   };
 }
 
@@ -191,6 +197,7 @@ export function countSteps(snapshot: unknown): StepCount | null {
   const current =
     running.find(({ name }) => name === 'host_wait' || name === 'build_lock_wait') ?? running[0];
   return {
+    total: outcomes.filter((outcome) => outcome !== 'declared').length,
     passed: outcomes.filter((outcome) => outcome === 'pass').length,
     failed: outcomes.filter((outcome) => outcome === 'fail').length,
     running: outcomes.filter((outcome) => outcome === 'running').length,
