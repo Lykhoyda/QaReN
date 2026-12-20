@@ -32,8 +32,11 @@ the code.
 
 You need:
 
-- Node 24 or newer, with Corepack. The repository pins its Yarn version in
-  `package.json`; run Yarn through `corepack yarn` rather than a global install.
+- Node 24.22.0 or newer, with Corepack. Earlier Node 24 releases have a V8 bug
+  ([nodejs/node#62393](https://github.com/nodejs/node/issues/62393)) that ends a test
+  process at random with a segmentation fault, which `node --test` reports only as
+  `test failed`. The repository pins its Yarn version in `package.json`; run Yarn
+  through `corepack yarn` rather than a global install.
 - Rust and Cargo, for the `qaren` CLI.
 - An Apple silicon Mac with Xcode, only for work that runs on an iOS simulator.
 
