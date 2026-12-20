@@ -528,8 +528,8 @@ pub fn packager_running() -> CmdOutput {
 }
 
 // A child spawned by another test can keep a dropped listener alive until exec.
-// Bind without listening: the probe can neither reach a server nor take its own
-// destination as a source port, which is possible with a connect-assigned port.
+// Bind the client explicitly so Linux cannot reuse its port for a self-connect.
+// Connect it so macOS refuses a new connection instead of silently dropping it.
 pub fn with_refused_port<T>(probe: impl FnOnce(u16) -> T) -> T {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
@@ -549,7 +549,7 @@ pub fn with_refused_port<T>(probe: impl FnOnce(u16) -> T) -> T {
         std::io::Error::last_os_error()
     );
     let len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
-    let addr = libc::sockaddr_in {
+    let mut addr = libc::sockaddr_in {
         #[cfg(target_os = "macos")]
         sin_len: len as u8,
         sin_family: libc::AF_INET as libc::sa_family_t,
@@ -562,6 +562,11 @@ pub fn with_refused_port<T>(probe: impl FnOnce(u16) -> T) -> T {
     // The address and length describe the same live IPv4 structure.
     let result = unsafe { libc::bind(fd.as_raw_fd(), std::ptr::from_ref(&addr).cast(), len) };
     assert_eq!(result, 0, "bind: {}", std::io::Error::last_os_error());
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    addr.sin_port = listener.local_addr().unwrap().port().to_be();
+    let result = unsafe { libc::connect(fd.as_raw_fd(), std::ptr::from_ref(&addr).cast(), len) };
+    assert_eq!(result, 0, "connect: {}", std::io::Error::last_os_error());
     let socket = std::net::TcpStream::from(fd);
     probe(socket.local_addr().unwrap().port())
 }
