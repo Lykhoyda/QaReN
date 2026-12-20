@@ -127,3 +127,19 @@ test('the step total counts retried and unfinished steps, and no declaration', (
     stage: null,
   });
 });
+
+// Intent: the approved board shows each job's author handle, including a GitHub managed account's
+// login such as `mona-cat_octo`, and nothing that is not a login.
+test('a managed login is shown as its handle, and free text is not', () => {
+  const authors = ['mona-cat_octo', 'dependabot[bot]', 'Drop table; see <b>', 'a'.repeat(40)];
+  const board = boardOf(
+    state(authors.map((author, i) => job(i + 1, 'queued', '2026-12-20T08:00:00.000Z', { author }))),
+    facts,
+    Date.parse('2026-12-20T09:00:00.000Z'),
+    Date.parse('2026-12-20T00:00:00.000Z'),
+  );
+  assert.deepEqual(
+    board.lanes.waiting.map((row) => row.author),
+    ['mona-cat_octo', 'dependabot[bot]', null, null],
+  );
+});

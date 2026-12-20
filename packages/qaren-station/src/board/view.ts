@@ -118,8 +118,14 @@ const VERDICTS: readonly string[] = ['PASS', 'FAIL', 'REFUSED'];
 const githubLink = (url: string | null): string | null =>
   url && /^https:\/\/github\.com\/[A-Za-z0-9._/#-]+$/.test(url) ? url : null;
 
+// A GitHub login of at most 39 characters; a managed account's ends in `_` and its enterprise's
+// shortcode, within that limit.
 const handle = (author: string | null): string | null =>
-  author && /^[A-Za-z0-9-]{1,39}(\[bot\])?$/.test(author) ? author : null;
+  author &&
+  /^[A-Za-z0-9-]+(_[A-Za-z0-9]+)?(\[bot\])?$/.test(author) &&
+  author.replace(/\[bot\]$/, '').length <= 39
+    ? author
+    : null;
 
 function row(job: Job, facts: Facts): Row {
   const last = job.attempts.at(-1);
