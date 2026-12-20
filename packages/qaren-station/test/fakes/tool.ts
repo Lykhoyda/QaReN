@@ -173,6 +173,11 @@ async function git(): Promise<number> {
 }
 
 function xcrun(): number {
+  // A look at the simulators, which changes nothing.
+  if (args[0] === 'simctl' && args[1] === 'list') {
+    console.log(JSON.stringify(fixture('simctl-list.json')));
+    return 0;
+  }
   note(root, `xcrun ${args.join(' ')}`);
   // Its processes die with the simulator, the driver a killed walk left behind included.
   rmSync(at('driver'), { force: true });
@@ -386,6 +391,27 @@ async function qaren(): Promise<number> {
       return pr();
     case 'publish':
       return publish();
+    case '--version':
+      console.log('qaren 2.7.0-dev.0123456789ab');
+      return 0;
+    case 'watch': {
+      // The recorded snapshot of a finished run, or its first steps while the run goes on.
+      const record = JSON.parse(readFileSync(join(runs(), runId, 'run.json'), 'utf8'));
+      const snapshot = { ...fixture('watch.json'), runId };
+      if (!record.terminal) {
+        snapshot.state = 'live';
+        snapshot.end = null;
+        snapshot.steps = snapshot.steps.slice(0, 3);
+        snapshot.steps[2].outcome = 'running';
+        for (const stage of snapshot.stages) {
+          if (stage.name === 'steps') stage.state = 'running';
+          if (['steps', 'recording', 'cleanup'].includes(stage.name)) delete stage.ms;
+          if (['recording', 'cleanup'].includes(stage.name)) stage.state = 'unobserved';
+        }
+      }
+      console.log(JSON.stringify(snapshot));
+      return 0;
+    }
     case 'status':
     case 'cleanup': {
       const path = join(runs(), runId, 'run.json');

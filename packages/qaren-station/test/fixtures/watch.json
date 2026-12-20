@@ -1,0 +1,307 @@
+{
+  "end": {
+    "cleanup": {
+      "core": "absent",
+      "device_lease": "removed",
+      "metro": "removed",
+      "runner_driver": "absent",
+      "runner_host": "absent",
+      "simulator": "removed",
+      "simulator_log": "removed"
+    },
+    "droppedEvents": 0,
+    "expectedExit": 0,
+    "phase": "cleaned",
+    "result": "pass",
+    "timingsMs": {
+      "app_launch": 1120,
+      "build_and_ready": 8382,
+      "deps": 4619,
+      "install_cached": 2906,
+      "manifest_warmup_elapsed": 68,
+      "metro-manifest_attempt_1": 9,
+      "metro-manifest_attempt_2": 9,
+      "metro-request-probe_attempt_1": 24,
+      "metro_ready": 2326,
+      "plan": 4020,
+      "plan_fp_expo": 2593,
+      "plan_fp_hash": 18,
+      "plan_fp_list": 78,
+      "plan_fp_toolchain": 651,
+      "plan_fp_total": 3340,
+      "preflight": 1582,
+      "ready_probes": 2030,
+      "simctl-devmenu-defaults_attempt_1": 254,
+      "simctl-devmenu-defaults_attempt_2": 235,
+      "simctl-devmenu-defaults_attempt_3": 235,
+      "simctl-install_attempt_1": 984,
+      "simctl-launch_attempt_1": 130,
+      "springboard_scan": 25,
+      "teardown": 4221,
+      "total": 60023,
+      "verify": 3836,
+      "verify_fp_expo": 3041,
+      "verify_fp_hash": 19,
+      "verify_fp_list": 103,
+      "verify_fp_toolchain": 673,
+      "verify_fp_total": 3836,
+      "walk": 33323
+    }
+  },
+  "platform": "ios",
+  "runId": "check-20261218T180845Z",
+  "stages": [
+    {
+      "ms": 1497,
+      "name": "preflight",
+      "state": "passed"
+    },
+    {
+      "ms": 4619,
+      "name": "deps",
+      "state": "passed"
+    },
+    {
+      "code": "reuse",
+      "ms": 4019,
+      "name": "build_decision",
+      "state": "passed"
+    },
+    {
+      "name": "prebuild",
+      "state": "skipped"
+    },
+    {
+      "name": "native_build",
+      "state": "skipped"
+    },
+    {
+      "ms": 8382,
+      "name": "install_launch_ready",
+      "state": "passed"
+    },
+    {
+      "ms": 3836,
+      "name": "verify",
+      "state": "passed"
+    },
+    {
+      "ms": 15833,
+      "name": "attach",
+      "state": "passed"
+    },
+    {
+      "ms": 16736,
+      "name": "steps",
+      "state": "passed"
+    },
+    {
+      "name": "recording",
+      "state": "skipped"
+    },
+    {
+      "ms": 3779,
+      "name": "cleanup",
+      "state": "passed"
+    }
+  ],
+  "state": "finished",
+  "steps": [
+    {
+      "attempt": 1,
+      "kind": "step",
+      "line": 6,
+      "operationId": 1,
+      "outcome": "pass",
+      "resolvedBy": "exact",
+      "t": 17228,
+      "text": "1. Wait for \"COVERAGE\\_SECTIONS\" to appear",
+      "timing": {
+        "actMs": 0,
+        "captureMs": 481,
+        "jevMs": 0,
+        "nativeMs": 430,
+        "otherMs": 366,
+        "postCaptureMs": 0,
+        "reactMs": 43,
+        "resolveMs": 1,
+        "total": 848
+      }
+    },
+    {
+      "attempt": 1,
+      "kind": "step",
+      "line": 7,
+      "operationId": 2,
+      "outcome": "pass",
+      "resolvedBy": "exact",
+      "t": 20867,
+      "text": "2. Tap \"profile\\_button\"",
+      "timing": {
+        "actMs": 2564,
+        "captureMs": 497,
+        "jevMs": 0,
+        "nativeMs": 848,
+        "otherMs": 118,
+        "postCaptureMs": 460,
+        "reactMs": 101,
+        "resolveMs": 0,
+        "send": {
+          "gestureMs": 431.50704169273376,
+          "keyboardGuardMs": 43.793333292007446,
+          "liveCheckMs": 110.24437499046326,
+          "runnerMs": 927.0678333044052,
+          "settleProbes": 3
+        },
+        "settleMethod": "snapshot-eq",
+        "settleMs": 1629,
+        "total": 3639
+      }
+    },
+    {
+      "attempt": 1,
+      "kind": "step",
+      "line": 8,
+      "operationId": 3,
+      "outcome": "pass",
+      "resolvedBy": "exact",
+      "t": 21399,
+      "text": "3. Wait for \"PROFILE\\_HOME\" to appear",
+      "timing": {
+        "actMs": 0,
+        "captureMs": 414,
+        "jevMs": 0,
+        "nativeMs": 345,
+        "otherMs": 118,
+        "postCaptureMs": 0,
+        "reactMs": 60,
+        "resolveMs": 0,
+        "total": 532
+      }
+    },
+    {
+      "attempt": 1,
+      "kind": "step",
+      "line": 9,
+      "operationId": 4,
+      "outcome": "pass",
+      "resolvedBy": "exact",
+      "t": 21920,
+      "text": "4. Scroll down until \"log\\_out\" is visible",
+      "timing": {
+        "actMs": 0,
+        "captureMs": 405,
+        "jevMs": 0,
+        "nativeMs": 342,
+        "otherMs": 116,
+        "postCaptureMs": 0,
+        "reactMs": 59,
+        "resolveMs": 0,
+        "total": 521
+      }
+    },
+    {
+      "attempt": 1,
+      "kind": "step",
+      "line": 10,
+      "operationId": 5,
+      "outcome": "pass",
+      "resolvedBy": "exact",
+      "t": 25256,
+      "text": "5. Tap \"log\\_out\"",
+      "timing": {
+        "actMs": 1716,
+        "captureMs": 832,
+        "jevMs": 0,
+        "nativeMs": 1118,
+        "otherMs": 287,
+        "postCaptureMs": 501,
+        "reactMs": 207,
+        "resolveMs": 0,
+        "send": {
+          "gestureMs": 412.2170834541321,
+          "keyboardGuardMs": 38.11420834064483,
+          "liveCheckMs": 87.21833324432373,
+          "runnerMs": 763.9414583444595,
+          "settleProbes": 2
+        },
+        "settleMethod": "snapshot-eq",
+        "settleMs": 947,
+        "total": 3336
+      }
+    },
+    {
+      "attempt": 1,
+      "kind": "step",
+      "line": 11,
+      "operationId": 6,
+      "outcome": "pass",
+      "resolvedBy": "exact",
+      "t": 25848,
+      "text": "6. Wait for \"Are you sure you want to log out?\" to appear",
+      "timing": {
+        "actMs": 0,
+        "captureMs": 463,
+        "jevMs": 0,
+        "nativeMs": 397,
+        "otherMs": 129,
+        "postCaptureMs": 0,
+        "reactMs": 64,
+        "resolveMs": 0,
+        "total": 592
+      }
+    },
+    {
+      "attempt": 1,
+      "kind": "step",
+      "line": 12,
+      "operationId": 7,
+      "outcome": "pass",
+      "resolvedBy": "exact",
+      "t": 29036,
+      "text": "7. Tap \"Log out\" \u2014 UNVERIFIED\\_PRESS: nothing behind the alert or sheet was captured while it was open; any of its buttons closes it, so the press was not verified",
+      "timing": {
+        "actMs": 1922,
+        "captureMs": 459,
+        "jevMs": 0,
+        "nativeMs": 835,
+        "otherMs": 339,
+        "postCaptureMs": 468,
+        "reactMs": 89,
+        "resolveMs": 0,
+        "send": {
+          "gestureMs": 439.1203751564026,
+          "keyboardGuardMs": 47.736249923706055,
+          "liveCheckMs": 138.13508331775665,
+          "runnerMs": 930.8743333816528,
+          "settleProbes": 2
+        },
+        "settleMethod": "snapshot-eq",
+        "settleMs": 987,
+        "total": 3188
+      }
+    },
+    {
+      "attempt": 1,
+      "kind": "step",
+      "line": 13,
+      "operationId": 8,
+      "outcome": "pass",
+      "resolvedBy": "exact",
+      "t": 31755,
+      "text": "8. Wait for \"direct\\_login\\_button\" to appear",
+      "timing": {
+        "actMs": 0,
+        "captureMs": 1471,
+        "jevMs": 0,
+        "nativeMs": 1406,
+        "otherMs": 1248,
+        "postCaptureMs": 0,
+        "reactMs": 62,
+        "resolveMs": 0,
+        "total": 2719
+      }
+    }
+  ],
+  "verb": "check"
+}

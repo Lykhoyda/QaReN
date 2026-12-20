@@ -99,6 +99,23 @@ export class Qaren {
     return failed.length > 0 ? `qaren doctor: ${failed.map((c) => c.id).join(', ')}` : null;
   }
 
+  // The CLI's own live projection of one run, or null when it has none.
+  async watch(runId: string): Promise<unknown> {
+    const env = await this.#environment();
+    const answer = await run(this.#config.qaren, ['watch', runId, '--json'], {
+      cwd: this.#config.app,
+      env,
+      seconds: 30,
+    });
+    return parseOrNull<unknown>(answer.code === 0 ? answer.stdout : null);
+  }
+
+  async version(): Promise<string> {
+    const env = await this.#environment();
+    const answer = await run(this.#config.qaren, ['--version'], { env, seconds: 30 });
+    return answer.stdout;
+  }
+
   async isCleaned(runId: string): Promise<boolean> {
     return (await this.#short(['status', runId, '--json']))?.result === 'cleaned';
   }

@@ -1,0 +1,16 @@
+{
+  "devices": {
+    "com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4": [
+      {
+        "dataPath": "/private/sim/data",
+        "dataPathSize": 16408576,
+        "logPath": "/private/sim/logs",
+        "udid": "00000000-0000-4000-8000-000000000001",
+        "isAvailable": true,
+        "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo",
+        "state": "Booted",
+        "name": "iPhone 17"
+      }
+    ]
+  }
+}

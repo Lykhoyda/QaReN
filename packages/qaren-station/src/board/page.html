@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="referrer" content="no-referrer" />
+    <title>QaReN station</title>
+    <link rel="stylesheet" href="/board.css" />
+    <script type="module" src="/board.js"></script>
+  </head>
+  <body>
+    <header>
+      <h1>QaReN station</h1>
+      <p id="health" class="health" aria-live="polite">Reading the station…</p>
+    </header>
+    <main id="lanes" class="lanes" aria-busy="true"></main>
+    <footer>
+      <span id="updated">Not read yet</span>
+      <span>Read-only. Labels on pull requests decide what runs.</span>
+    </footer>
+    <noscript><p class="offline">The board needs JavaScript to read the station.</p></noscript>
+  </body>
+</html>

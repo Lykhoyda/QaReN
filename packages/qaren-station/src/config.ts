@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
+import type { BoardConfig } from './board/server.ts';
 import type { WebhookConfig } from './webhook.ts';
 
 export interface Config {
@@ -13,6 +14,7 @@ export interface Config {
   defaultPlan: string;
   signIn: { kind: 'gh' };
   webhook: WebhookConfig | null;
+  board: BoardConfig | null;
   pollSeconds: number;
   minimumFreeGiB: number;
   lastResortSeconds: number;
@@ -27,6 +29,7 @@ const PATHS = ['app', 'qarenConfig', 'qaren', 'qarenHome', 'state', 'defaultPlan
 const DEFAULTS = {
   signIn: { kind: 'gh' },
   webhook: null,
+  board: null,
   // A label is noticed within 30 seconds: this, plus the time the look itself takes.
   pollSeconds: 25,
   minimumFreeGiB: 20,
@@ -103,6 +106,17 @@ export function parseConfig(input: unknown): Config {
     }
     if (typeof secretFile !== 'string' || !isAbsolute(secretFile)) {
       fail('webhook.secretFile must be an absolute path');
+    }
+  }
+  if (raw.board !== null) {
+    const { port, ...rest } = Object(raw.board) as Record<string, unknown>;
+    for (const key of Object.keys(rest)) fail(`unknown key board.${key}`);
+    if (!Number.isInteger(port) || (port as number) < 1024 || (port as number) > 65_535) {
+      fail('board.port must be a port from 1024 to 65535');
+    }
+    // A tunnel that makes the webhook public can make everything on its port public.
+    if (port === (raw.webhook as { port?: unknown } | null)?.port) {
+      fail('board.port must differ from webhook.port: the webhook port may be public');
     }
   }
   return raw as unknown as Config;

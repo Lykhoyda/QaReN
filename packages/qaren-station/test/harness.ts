@@ -1,5 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import type { TestContext } from 'node:test';
@@ -13,6 +15,15 @@ const TOOL = fileURLToPath(new URL('./fakes/tool.ts', import.meta.url));
 const PATIENCE_MS = 30_000;
 
 export const head = (letter: string): string => letter.repeat(40);
+
+export async function freePort(): Promise<number> {
+  const probe = createServer().listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const { port } = probe.address() as { port: number };
+  probe.close();
+  await once(probe, 'close');
+  return port;
+}
 
 // A Mac with a station on it: the real station process, with scripted tools on its PATH.
 export class Mac {
