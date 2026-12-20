@@ -370,14 +370,15 @@ fn exists(pid: i32) -> bool {
         .is_ok_and(|status| status.success())
 }
 
-// RR2. The real runner's port answer, on a port chosen by the system: accepted while something listens,
-// refused once nothing does.
+// RR2. Only a refused connection proves that nothing listens on Metro's port.
 #[test]
 fn the_real_runner_reads_a_refused_loopback_port() {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
     let runner = RealRunner::with_log_executable(env!("CARGO_BIN_EXE_qaren").into());
     assert!(!runner.loopback_refuses(port), "a listener accepts");
-    drop(listener);
-    assert!(runner.loopback_refuses(port), "nothing listens");
+    assert!(
+        common::with_refused_port(|port| runner.loopback_refuses(port)),
+        "nothing listens"
+    );
 }

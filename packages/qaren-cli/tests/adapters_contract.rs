@@ -2518,10 +2518,8 @@ fn adb_server_shell_reads_a_device_property_through_the_host_protocol() {
     let started = std::time::Instant::now();
     assert!(shell(stalled).unwrap_err().contains("within 3 s"));
     assert!(started.elapsed() < std::time::Duration::from_secs(5));
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = closed.local_addr().unwrap().port();
-    drop(closed);
-    assert!(shell(port).unwrap_err().contains("cannot connect"));
+    let error = common::with_refused_port(shell).unwrap_err();
+    assert!(error.contains("cannot connect"), "{error}");
 }
 
 #[test]
@@ -3048,8 +3046,7 @@ fn server_absent_is_only_a_refused_connect() {
     let port = listener.local_addr().unwrap().port();
     assert!(!android::server_absent(port));
     drop(listener.accept().unwrap());
-    drop(listener);
-    assert!(android::server_absent(port));
+    assert!(common::with_refused_port(android::server_absent));
 }
 
 // AI-583 F1/F4: the Android native compile cap's marker, receipt words and retry causes. Marker and log fixtures
