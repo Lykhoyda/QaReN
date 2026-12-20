@@ -133,7 +133,7 @@ fn pnpm_workspace_node_options_preserve_the_runtime_pin() {
     }
     write(
         &fx.app.join("pnpm-workspace.yaml"),
-        "nodeOptions: --max-old-space-size=${HEAP}\nverifyDepsBeforeRun: never\n",
+        "nodeOptions: --max-old-space-size=${HEAP}\nverifyDepsBeforeRun: false\n",
     );
     let configured = Command::new("pnpm")
         .args(["config", "get", "node-options"])
