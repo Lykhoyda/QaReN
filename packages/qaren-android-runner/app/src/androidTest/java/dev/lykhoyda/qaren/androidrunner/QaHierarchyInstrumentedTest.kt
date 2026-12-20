@@ -56,16 +56,54 @@ class QaHierarchyInstrumentedTest {
                 10_000,
             ),
         )
-        // QA reads gate on the accessibility window list, which can trail the view found above.
-        val deadline = System.currentTimeMillis() + 10_000
-        while (!fixtureWindowListed() && System.currentTimeMillis() < deadline) Thread.sleep(100)
-        assertTrue(fixtureWindowListed())
+        awaitFixtureWindow()
     }
 
     // A fill leaves the keyboard up; relaunching over it can leave the window list without the fixture.
     @After
     fun leaveFixture() {
         UiDevice.getInstance(instrumentation).pressHome()
+        awaitState("fixture and keyboard to leave the screen") { !fixtureWindowListed() && !keyboardWindowListed() }
+    }
+
+    private fun awaitState(description: String, ready: () -> Boolean) {
+        val deadline = SystemClock.uptimeMillis() + 15_000
+        do {
+            if (ready()) return
+            SystemClock.sleep(50)
+        } while (SystemClock.uptimeMillis() < deadline)
+        fail("Timed out waiting for $description")
+    }
+
+    // A focused fixture can still be sliding into place. A saved leaf would keep that
+    // transient screen position even after its otherwise identical replacement settles.
+    private fun awaitFixtureWindow() {
+        var previous: Int? = null
+        awaitState("the full-screen fixture to settle") {
+            val current = settledWindowId()
+            val stable = current != null && current == previous
+            previous = current
+            stable
+        }
+    }
+
+    private fun settledWindowId(): Int? {
+        val automation = instrumentation.uiAutomation
+        if (Build.VERSION.SDK_INT >= 34) automation.clearCache()
+        val window = automation.windows.firstOrNull {
+            it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isActive && it.isFocused
+        } ?: return null
+        val root = window.root ?: return null
+        try {
+            if (root.packageName?.toString() != testPackage) return null
+            if (Build.VERSION.SDK_INT >= 34) {
+                if (!root.refresh()) return null
+                if (Rect().also(root::getBoundsInScreen) != Rect().also(root::getBoundsInWindow)) return null
+            }
+            return window.id
+        } finally {
+            root.release()
+        }
     }
 
     private fun fixtureWindowListed(): Boolean = ForegroundGate.hasForegroundWindow(
@@ -126,10 +164,19 @@ class QaHierarchyInstrumentedTest {
     // The keyboard a tap opens is that tap's visible effect: the read after the tap must see it.
     @Test
     fun anExactTapThatOpensTheKeyboardReturnsOnceTheKeyboardIsShown() {
-        assertFalse(qaSnapshot().getBoolean("keyboardVisible"))
-        val input = node(qaSnapshot(), QaHierarchyFixtureActivity.KEYBOARD_INPUT_IDENTIFIER)
+        // Cold IME startup can exceed the tap budget. Start it outside the measurement,
+        // then use a fresh, unfocused input so only the exact tap can reopen it.
+        val field = QaHierarchyFixtureActivity.KEYBOARD_INPUT_IDENTIFIER
+        UiDevice.getInstance(instrumentation).findObject(By.desc(field)).click()
+        awaitState("the soft keyboard to start", ::keyboardWindowListed)
+        leaveFixture()
+        launchFixture()
+        val before = qaSnapshot()
+        assertFalse(before.getBoolean("keyboardVisible"))
+        val input = node(before, field)
+        assertFalse(input.optBoolean("focused"))
         val tapped = dispatcher.dispatch(
-            press(QaHierarchyFixtureActivity.KEYBOARD_INPUT_IDENTIFIER, input, EditText::class.java.name)
+            press(field, input, EditText::class.java.name)
                 .put("keyboardWaitMs", CORE_SETTLE_BUDGET_MS),
         )
         val data = tapped.getJSONObject("data")
@@ -501,9 +548,7 @@ class QaHierarchyInstrumentedTest {
                 ready.recycle()
             }
             assertTrue(UiDevice.getInstance(instrumentation).wait(Until.hasObject(By.res(counterResource)), 5_000))
-            val deadline = SystemClock.uptimeMillis() + 5_000
-            while (!fixtureWindowListed() && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(50)
-            assertTrue(fixtureWindowListed())
+            awaitFixtureWindow()
         }
 
         fun exchange(command: Int, expectedCount: Int) {
