@@ -9,7 +9,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -675,6 +675,7 @@ fn the_log_helper_withholds_a_mention_split_across_writes_or_oversized_lines() {
 
 #[test]
 fn a_checkpoint_completes_while_four_writers_keep_the_helper_busy() {
+    const WRITERS: usize = 4;
     let deadline = Instant::now() + Duration::from_secs(30);
     let (input, output) = UnixStream::pair().unwrap();
     let (mut control, helper_control) = UnixStream::pair().unwrap();
@@ -696,28 +697,35 @@ fn a_checkpoint_completes_while_four_writers_keep_the_helper_busy() {
             .unwrap(),
     );
     let stop = Arc::new(AtomicBool::new(false));
-    let written: Vec<_> = (0..4).map(|_| Arc::new(AtomicU64::new(0))).collect();
-    let writers: Vec<_> = written
-        .iter()
-        .map(|written| {
-            let written = Arc::clone(written);
+    let warmed = Arc::new(AtomicUsize::new(0));
+    let streaming = Arc::new(AtomicUsize::new(0));
+    let writers: Vec<_> = (0..WRITERS)
+        .map(|_| {
+            let warmed = Arc::clone(&warmed);
+            let streaming = Arc::clone(&streaming);
             let stop = Arc::clone(&stop);
             let mut output = output.try_clone().unwrap();
             std::thread::spawn(move || {
-                let mut bytes = [b'x'; 64 * 1024];
-                for byte in bytes.iter_mut().skip(1).step_by(2) {
-                    *byte = b' ';
+                // One unterminated line keeps the helper scanning every byte without
+                // timing the redaction of thousands of short lines in a debug build.
+                let bytes = [b'x'; 64 * 1024];
+                // A shared socket need not wake writers fairly. Cap each at 256 KiB until
+                // all four have written, then keep the input full until the reply.
+                for _ in 0..4 {
+                    output.write_all(&bytes)?;
                 }
-                for line in bytes.chunks_mut(128) {
-                    line[127] = b'\n';
+                warmed.fetch_add(1, Ordering::Relaxed);
+                while warmed.load(Ordering::Relaxed) < WRITERS {
+                    if stop.load(Ordering::Relaxed) || Instant::now() >= deadline {
+                        return Ok(());
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
                 }
+                streaming.fetch_add(1, Ordering::Relaxed);
                 while !stop.load(Ordering::Relaxed) && Instant::now() < deadline {
-                    match output.write(&bytes) {
-                        Ok(n) => {
-                            written.fetch_add(n as u64, Ordering::Relaxed);
-                        }
+                    match output.write_all(&bytes) {
+                        Ok(()) => {}
                         Err(_) if stop.load(Ordering::Relaxed) => break,
-                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
                         Err(error) => return Err(error),
                     }
                 }
@@ -725,18 +733,11 @@ fn a_checkpoint_completes_while_four_writers_keep_the_helper_busy() {
             })
         })
         .collect();
-    // A loaded host only lengthens warm-up; every writer must still push 256 KiB first.
     let warmup = Instant::now() + Duration::from_secs(15);
-    while written
-        .iter()
-        .any(|bytes| bytes.load(Ordering::Relaxed) < 256 * 1024)
-        && Instant::now() < warmup
-    {
+    while streaming.load(Ordering::Relaxed) < WRITERS && Instant::now() < warmup {
         std::thread::sleep(Duration::from_millis(1));
     }
-    let active = written
-        .iter()
-        .all(|bytes| bytes.load(Ordering::Relaxed) >= 256 * 1024);
+    let active = streaming.load(Ordering::Relaxed) == WRITERS;
     let mut ack = [0];
     let checkpoint = control
         .write_all(&[1])
