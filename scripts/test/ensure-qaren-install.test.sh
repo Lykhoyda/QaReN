@@ -611,14 +611,20 @@ sparse_tarball() {
   local tree="$tmp/sparse-tree"
   rm -rf "$tree"
   mkdir -p "$tree"
-  tar -xzf "$tmp/good.tgz" -C "$tree"
-  python3 -c 'import sys; f = open(sys.argv[1], "wb"); f.seek(int(sys.argv[2])); f.write(b"x"); f.close()' \
-    "$tree/$TOP/runtime/hole" "$2"
-  if command -v bsdtar >/dev/null 2>&1; then
-    COPYFILE_DISABLE=1 bsdtar --format pax --read-sparse --no-mac-metadata --no-xattrs -czf "$1" -C "$tree" "$TOP"
-  else
-    tar --sparse --format=pax -czf "$1" -C "$tree" "$TOP"
-  fi
+  # The installer accepts only the 0755 and 0644 modes a qaren build writes. Under umask 022 the
+  # directories tar creates for runtime/ and the hole file get exactly those, whatever the caller's
+  # umask, so these archives are refused for their sparse entry and not for a group-writable mode.
+  (
+    umask 022
+    tar -xzf "$tmp/good.tgz" -C "$tree"
+    python3 -c 'import sys; f = open(sys.argv[1], "wb"); f.seek(int(sys.argv[2])); f.write(b"x"); f.close()' \
+      "$tree/$TOP/runtime/hole" "$2"
+    if command -v bsdtar >/dev/null 2>&1; then
+      COPYFILE_DISABLE=1 bsdtar --format pax --read-sparse --no-mac-metadata --no-xattrs -czf "$1" -C "$tree" "$TOP"
+    else
+      tar --sparse --format=pax -czf "$1" -C "$tree" "$TOP"
+    fi
+  )
   rm -rf "$tree"
   check "fixture $(basename "$1") really is sparse" yes \
     "$(gzip -dc "$1" | LC_ALL=C grep -a -q 'GNU.sparse' && echo yes || echo no)"
