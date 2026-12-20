@@ -77,7 +77,9 @@ returned owner bound until the test ends; in `packages/qaren-core` a test file t
 under `os.tmpdir()` imports `test/helpers/private-tmp.ts` first. `scripts/test-tmp-guard.mts`
 runs a command in an empty temp folder and fails a passing run that leaves an entry there
 (`TEST_TMP_LEFTOVER`; two tool caches are exempt); the core test scripts and CI's `cargo test`
-step run through it.
+step run through it. For `cargo test` only, the guard masks group and other writes so new
+fixtures meet the lock and cache permission checks. A umask of `002` becomes `022` for the
+test run; `077` stays `077`. The shell's umask is unchanged.
 
 If your change affects what happens on a device, say in the
 pull request whether you tried it on a simulator, and how.
