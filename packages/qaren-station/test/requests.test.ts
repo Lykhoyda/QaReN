@@ -370,7 +370,12 @@ for (const [when, moment, event] of [
     await mac.killBoth();
     mac.flag(moment, false);
     mac.label(12, head('a'));
+    // One look shows the report and the new label; the job needs no other answer to end.
+    mac.flag('github-lost-after-read');
     mac.start();
+    await mac.untilStage(12, 'done');
+    assert.equal(mac.jobs(12)[0]!.reportUrl, mac.pr(12).comments[0]!.url);
+    mac.flag('github-down', false);
     await mac.untilStage(12, 'done', 2);
     await mac.settled();
     const [first, second] = mac.jobs(12);

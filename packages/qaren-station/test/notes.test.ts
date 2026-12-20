@@ -87,7 +87,7 @@ for (const [code, result] of Object.entries(spoiled)) {
 
 test('RUN_RECORD_INVALID after the report was posted brings no second report', async (t) => {
   const mac = new Mac(t);
-  const refusal = { result: 'failed', code: 'RUN_RECORD_INVALID' } as const;
+  const refusal = { result: 'failed', code: 'RUN_RECORD_INVALID', lastRead: true } as const;
   mac.change((world) => world.publishRefusals.push(refusal));
   mac.label(12, head('a'));
   const body = '<!-- qaren-run: check-20261219T000001Z report=0 -->';
@@ -95,6 +95,10 @@ test('RUN_RECORD_INVALID after the report was posted brings no second report', a
     pullRequests[0]!.comments.push({ viewerDidAuthor: true, url: 'report', body }),
   );
   mac.start();
+  // One look is enough to keep the report, whatever happens to it or to GitHub afterwards.
+  await mac.untilStage(12, 'noting');
+  assert.equal(mac.jobs(12)[0]!.reportUrl, 'report');
+  mac.flag('github-down', false);
   await mac.untilStage(12, 'done');
   await mac.settled();
   assert.equal(mac.events('start 12').length, 1);

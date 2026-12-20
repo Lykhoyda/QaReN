@@ -34,7 +34,8 @@ export interface Behavior {
   verdict?: 'PASS' | 'FAIL';
   // A commit pushed while the run goes on.
   push?: string;
-  publishRefusal?: { result: 'refused' | 'failed'; code: string };
+  // `lastRead`: GitHub answers one more question about the pull request, then no more.
+  publishRefusal?: { result: 'refused' | 'failed'; code: string; lastRead?: boolean };
 }
 
 export interface FakeWorld {

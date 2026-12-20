@@ -510,10 +510,12 @@ export class Station {
         return this.#unpublished(job, attempt, 'PUBLISH_INTERRUPTED');
       }
       const found = await this.#github.read(job.pr);
+      const posted = reportIn(found, job);
       // After the report, a new label asks for another run. Publishing again could take it off.
-      if (found.eventId && found.eventId !== job.eventId && reportIn(found, job)) {
-        this.#enter(job, 'noting');
-        return this.#note(job);
+      if (posted && found.eventId && found.eventId !== job.eventId) {
+        job.reportUrl = posted.url;
+        this.#enter(job, 'done');
+        return 'again';
       }
       this.#coverLabel(job, found);
       // Counted before it starts: a station that is killed meanwhile gets no fresh set of tries.
@@ -566,7 +568,9 @@ export class Station {
   // For a run that can never be published. The app is tested once more.
   async #runAgain(job: Job, runId: string, code: string): Promise<Step> {
     // An earlier publish of this run may have posted before its record was spoiled.
-    if (reportIn(await this.#github.read(job.pr), job)) {
+    const posted = reportIn(await this.#github.read(job.pr), job);
+    if (posted) {
+      job.reportUrl = posted.url;
       this.#enter(job, 'noting');
       return this.#note(job);
     }

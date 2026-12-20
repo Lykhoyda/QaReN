@@ -116,6 +116,10 @@ async function gh(): Promise<number> {
       },
     };
     console.log(JSON.stringify({ data: { repository: { pullRequest: answer } } }));
+    if (existsSync(at('github-lost-after-read'))) {
+      rmSync(at('github-lost-after-read'));
+      writeFileSync(at('github-down'), '');
+    }
     return 0;
   }
   if (args[1] === 'comment') {
@@ -293,7 +297,8 @@ async function publish(): Promise<number> {
   let refusal: Behavior['publishRefusal'];
   change(root, (world) => (refusal = world.publishRefusals.shift()));
   if (refusal) {
-    const { result, code } = refusal;
+    const { result, code, lastRead } = refusal;
+    if (lastRead) writeFileSync(at('github-lost-after-read'), '');
     receipt('publish', runId, result, { code, phase: 'publish' });
     return result === 'refused' ? 4 : 1;
   }
