@@ -225,7 +225,19 @@ export function Home() {
                   <th scope="row">Mac</th>
                   <td>
                     For iOS, you need an Apple silicon Mac with full Xcode. Guided setup prepares an
-                    iOS simulator. QaReN cannot test your app on a physical iPhone.
+                    iOS simulator. Full testing runs on an iOS simulator, an Android emulator, and
+                    one USB Android phone.
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">Physical iPhone</th>
+                  <td>
+                    Read-only checks of an already-installed app with{' '}
+                    <code className="docs-ic">
+                      qaren check --installed-app --device &lt;UDID&gt; --team &lt;TEAMID&gt;
+                    </code>{' '}
+                    and <code className="docs-ic">qaren doctor --device &lt;UDID&gt;</code>. QaReN
+                    never installs or terminates the app under test. Signing needs an Apple team.
                   </td>
                 </tr>
                 <tr>

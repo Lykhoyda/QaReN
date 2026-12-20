@@ -38,13 +38,17 @@ function listAllFiles(dir: string): string[] {
 
 interface DirectoryPluginManifest {
   name?: string;
+  displayName?: string;
   description?: string;
   license?: string;
   keywords?: string[];
   hooks?: unknown;
   mcpServers?: unknown;
   userConfig?: unknown;
+  documentationUrl?: string;
   supportUrl?: string;
+  privacyPolicyUrl?: string;
+  termsOfServiceUrl?: string;
 }
 
 // Intent: plugins/qaren-directory is a slim, skills-only literal-local Claude
@@ -57,6 +61,7 @@ test('directory plugin manifest declares literal-only metadata with no hooks, MC
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as DirectoryPluginManifest;
 
   assert.equal(manifest.name, 'qaren');
+  assert.equal(manifest.displayName, 'QaReN');
   assert.equal(manifest.license, 'MIT');
   assert.equal(manifest.hooks, undefined);
   assert.equal(manifest.mcpServers, undefined);
@@ -65,8 +70,13 @@ test('directory plugin manifest declares literal-only metadata with no hooks, MC
     manifest.description ?? '',
     /iOS simulator, an Android emulator, or a USB-connected Android phone/,
   );
+  assert.match(manifest.description ?? '', /Desktop only/);
+  assert.match(manifest.description ?? '', /api\.typesafe\.ai/);
   assert.doesNotMatch(manifest.description ?? '', /iPhone/);
-  assert.equal(manifest.supportUrl, 'https://github.com/Lykhoyda/QaReN/blob/main/README.md');
+  assert.equal(manifest.documentationUrl, 'https://qaren-agent.vercel.app/');
+  assert.equal(manifest.supportUrl, 'https://github.com/Lykhoyda/QaReN/issues');
+  assert.equal(manifest.privacyPolicyUrl, 'https://qaren-agent.vercel.app/privacy/');
+  assert.equal(manifest.termsOfServiceUrl, 'https://github.com/Lykhoyda/QaReN/blob/main/LICENSE');
 
   const keywords = manifest.keywords ?? [];
   assert.ok(keywords.length > 0, 'manifest must declare keywords');

@@ -73,7 +73,8 @@ ledger.blocks: replayed · patched · discovered
 
 - **Coding agent:** Claude Code, Codex or Cursor, through the QaReN plugin.
 - **App:** an Expo React Native app that uses `expo-dev-client` and pnpm.
-- **Mac:** For iOS, you need an Apple silicon Mac with full Xcode. Guided setup prepares an iOS simulator. QaReN cannot test your app on a physical iPhone.
+- **Mac:** For iOS, you need an Apple silicon Mac with full Xcode. Guided setup prepares an iOS simulator. Full testing runs on an iOS simulator, an Android emulator, and one USB Android phone.
+- **Physical iPhone:** Read-only checks of an already-installed app with `qaren check --installed-app --device <UDID> --team <TEAMID>` and `qaren doctor --device <UDID>`. QaReN never installs or terminates the app under test. Signing needs an Apple team.
 - **Android:** `qaren check --platform android` runs your plan on a booted Android emulator or one Android phone connected by USB. The phone must be unlocked. A locked phone is refused. Guided setup prepares the iOS simulator. The [Android run contract](https://github.com/Lykhoyda/QaReN/blob/main/packages/qaren-cli/README.md#check-a-plan) lists the prerequisites.
 
 ## Get started
