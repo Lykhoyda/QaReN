@@ -100,9 +100,11 @@ Follow [release and source builds side by side](https://github.com/Lykhoyda/QaRe
 Setup runs six steps from the app's root directory. When a step stops, it gives the one
 reason and the fix.
 Before the first step it checks that `.qaren` and `.qaren/plans`, when they exist, are real
-directories. When one is something else, such as a symbolic link, setup stops and tells
-you which path it is and what it is instead, without printing where a link leads. Setup
-writes inside these folders, and a link there can send what it writes outside your app.
+directories, and that `.qaren/config.yaml`, when it exists, is a regular file. When one is
+something else, such as a symbolic link, setup stops and tells you which path it is and
+what it is instead, without printing where a link leads. `qaren doctor` and setup read the
+config, and a link there can show your agent a file from outside your app. Setup writes
+inside these folders, and a link there can send what it writes outside your app.
 
 1. **CLI.** It verifies or installs the plugin's matching `qaren` runtime; follow the
    [installation contract](https://github.com/Lykhoyda/QaReN/blob/main/packages/qaren-cli/README.md#plugin-runtime-installation)
