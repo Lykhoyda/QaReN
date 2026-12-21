@@ -737,7 +737,7 @@ test('installed-app start logs each stage and its process proof', async (t) => {
   }
 });
 
-// Only iOS builds or downloads its runner inside the open; Android built it before this clock.
+// The first-build hint is iOS's: Android's prepare normally builds the runner before this clock.
 for (const platform of ['ios', 'android'] as const)
   test(`installed-app start logs while open is pending and stops after admission (${platform})`, async (t) => {
     t.mock.method(performance, 'now', () => 20_000.2);

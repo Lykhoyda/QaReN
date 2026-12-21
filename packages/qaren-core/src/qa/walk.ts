@@ -434,7 +434,8 @@ async function openInstalled({
     const stageStarted = performance.now();
     const elapsed = () => performance.now() - stageStarted;
     const heartbeat = setInterval(() => {
-      // Android builds its runner in prepare, before this clock; only iOS builds it inside the open.
+      // Android omits the first-build hint: prepare normally builds its runner before this clock,
+      // and a rebuild inside the open is the exception, not the first start.
       const note =
         name === 'session-open' && !prepare
           ? '; a first start on a device builds or downloads the runner'

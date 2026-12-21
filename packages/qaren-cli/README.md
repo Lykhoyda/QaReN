@@ -2102,14 +2102,17 @@ Gradle build), the bound, the time spent and the last Gradle task seen; both are
 timeout refuses, QaReN stops its own Gradle processes. It then releases the
 outputs lock once they are proven gone, or keeps its hold marked as retained
 when they are not (the outputs lock below says when a later run may take it); a
-wait on another run's lock leaves that run's hold untouched. The run's `core.log` records one line,
-`android-runner-build status=<built|embedded|deferred> seconds=<s>
-ended_at_ms=<run-relative ms>`; `qaren check` progress lines do not show it.
+wait on another run's lock leaves that run's hold untouched. Once preparation
+returns, and only when the run's private-output rules let it log, `core.log`
+records one line, `android-runner-build status=<built|embedded|deferred>
+seconds=<s> ended_at_ms=<run-relative ms>`; a refusal records none, and
+`qaren check` progress lines do not show it.
 The session open then installs the pair it built without running Gradle again
 (`android-open gradle=skipped` in `core.log`) only while both APKs still hold
 the exact bytes that build hashed; otherwise it runs Gradle inside the attach
-deadline as before, and so does a rebuild of a stale runner. A packaged runtime
-builds nothing and starts no timer.
+deadline as before, and so does a rebuild of a stale runner. A runtime that
+embeds verified runner APKs builds nothing and starts no timer; a packed local
+build without them still runs Gradle.
 
 Either way, provisioning then compares the APKs' SHA-256 hashes with both
 installed packages. It reuses only a matching pair; a mismatch or unreadable

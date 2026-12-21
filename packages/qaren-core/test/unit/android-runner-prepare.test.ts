@@ -1,5 +1,6 @@
 // A source runtime builds QaReN's own Android runner before the app's attach clock starts,
 // under its own bound, and open reuses that build only while its exact bytes are still the outputs.
+import '../helpers/private-tmp.ts';
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
