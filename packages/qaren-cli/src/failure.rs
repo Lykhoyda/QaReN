@@ -133,6 +133,12 @@ pub const REQUEST_FAULT_OPTIONS_NEXT: &str =
 // An iOS Double tap aimed at an app alert's button: the core's fixed reply, matched exactly, and its advice.
 pub const DOUBLE_TAP_APP_ALERT_REFUSAL: &str =
     "an app alert's buttons take a single press; nothing was sent.";
+// An Android installed-app start that timed out after QaReN prepared its runner before the start
+// clock: the core's phrase, and advice that does not blame a runner build the open no longer runs.
+pub const INSTALLED_APP_ANDROID_RUNNER_PREPARED: &str =
+    "QaReN's Android runner was prepared before this start";
+pub const INSTALLED_APP_ANDROID_OPEN_TIMEOUT_NEXT: &str =
+    "re-run once: QaReN prepared its Android runner before this start, so a runner build did not take this time; if it repeats, report the code with the run id";
 pub const DOUBLE_TAP_APP_ALERT_NEXT: &str =
     "Nothing was tapped. An app alert's button can close the alert on the first tap, so a second tap would land on whatever it uncovers. Write Tap with the button's label instead, then re-run.";
 
@@ -1029,7 +1035,7 @@ impl Failure {
             "RN_FAST_RUNNER_START_TIMEOUT" =>
                 "QaReN's own iOS runner did not finish starting in this run, after one restart when the attach budget had room for it; the app and the plan are not the cause. Next rungs, in order: re-run once (the new run starts the runner fresh; if the interrupted start is still exiting, the new run finishes this run's cleanup first or reports DEVICE_BUSY until it has exited); if it repeats on a busy machine, raise deadlines.attach_seconds in .qaren/config.yaml (the user's setting) so a slow start keeps more time; if it repeats on an idle machine or after that, restart the simulator (this ends the app's session and any unsaved app state, so ask the user first); rebuilding the app does not help a slow runner start; then run qaren cleanup with this run's id and a fresh qaren prepare (this also restarts the app; ask the user first)",
             "INSTALLED_APP_OPEN_TIMEOUT" =>
-                "re-run once: on iOS, a first start on a device builds or downloads QaReN's runner, and a later start is faster; if it repeats, report the code with the run id",
+                "re-run once: a first start on a device builds or downloads QaReN's runner, and a later start is faster; if it repeats, report the code with the run id",
             "INSTALLED_APP_PROCESS_UNPROVEN" =>
                 "start the app by hand on the device and check that it stays open, then re-run: installed-app mode needs the launched app to keep running",
             "INSTALLED_APP_BIND_FAILED" | "INSTALLED_APP_READ_FAILED" =>
@@ -1123,6 +1129,11 @@ impl Failure {
         }
         if code == "REQUEST_FAULT_FETCH_UNKNOWN" && message.contains(REQUEST_FAULT_OPTIONS_REASON) {
             return REQUEST_FAULT_OPTIONS_NEXT;
+        }
+        if code == "INSTALLED_APP_OPEN_TIMEOUT"
+            && message.ends_with(INSTALLED_APP_ANDROID_RUNNER_PREPARED)
+        {
+            return INSTALLED_APP_ANDROID_OPEN_TIMEOUT_NEXT;
         }
         if code == "DOUBLE_TAP_UNSUPPORTED" && message == DOUBLE_TAP_ANDROID_REFUSAL {
             return DOUBLE_TAP_ANDROID_NEXT;
@@ -1715,5 +1726,24 @@ mod request_fault_next_action_tests {
             ),
             wrapper
         );
+    }
+}
+
+#[cfg(test)]
+mod installed_open_timeout_next_action_tests {
+    use super::*;
+
+    #[test]
+    fn only_an_android_installed_open_timeout_gets_the_prepared_runner_advice() {
+        let android = Failure::core_refusal_next_action_for(
+            "INSTALLED_APP_OPEN_TIMEOUT",
+            "the installed-app start did not finish within 120 s; it stopped in stage session-open; QaReN's Android runner was prepared before this start",
+        );
+        assert_eq!(android, INSTALLED_APP_ANDROID_OPEN_TIMEOUT_NEXT);
+        let ios = Failure::core_refusal_next_action_for(
+            "INSTALLED_APP_OPEN_TIMEOUT",
+            "the installed-app start did not finish within 120 s; it stopped in stage session-open",
+        );
+        assert_eq!(ios, "re-run once: a first start on a device builds or downloads QaReN's runner, and a later start is faster; if it repeats, report the code with the run id");
     }
 }

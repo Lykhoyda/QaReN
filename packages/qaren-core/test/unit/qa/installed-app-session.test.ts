@@ -692,6 +692,41 @@ test('installed-app start refuses an open that outruns its timer', { timeout: 50
   assert.deepEqual(calls, ['open', 'close']);
 });
 
+// Android prepares its runner before the start clock, so only its timeout says so; the CLI keys its
+// next step on that phrase.
+for (const platform of ['ios', 'android'] as const)
+  test(
+    `installed-app open timeout names a runner prepared before the start only on Android (${platform})`,
+    { timeout: 5000 },
+    async () => {
+      await assert.rejects(
+        start(
+          async ({ action }) => {
+            if (action === 'open') {
+              const until = performance.now() + 500;
+              while (performance.now() < until) {
+                /* Keep the timer from firing before open resolves. */
+              }
+            }
+            return completeTree(41);
+          },
+          async () => 41,
+          { attachBudgetMs: 400, platform },
+        ),
+        (error: Error & { code?: string }) => {
+          assert.equal(error.code, 'INSTALLED_APP_OPEN_TIMEOUT');
+          assert.equal(
+            error.message,
+            platform === 'android'
+              ? "the installed-app start did not finish within 1 s; it stopped in stage session-open; QaReN's Android runner was prepared before this start"
+              : 'the installed-app start did not finish within 1 s; it stopped in stage session-open',
+          );
+          return true;
+        },
+      );
+    },
+  );
+
 function captureStartLog(t: TestContext): string[] {
   const lines: string[] = [];
   const write = process.stderr.write;

@@ -370,6 +370,9 @@ function platformAppProcessRead(platform: string): AppProcessRead {
 
 type InstalledStartStage = 'driver-check' | 'process-read' | 'session-open' | 'bind' | 'proof-read';
 
+// The CLI matches this phrase to give Android its own next step: the open no longer builds the runner.
+const INSTALLED_ANDROID_RUNNER_PREPARED = "QaReN's Android runner was prepared before this start";
+
 async function openInstalled({
   appId,
   attachBudgetMs,
@@ -560,7 +563,7 @@ async function openInstalled({
     if (error === startTimeout)
       throw new HandlerError(
         'INSTALLED_APP_OPEN_TIMEOUT',
-        `the installed-app start did not finish within ${budgetSeconds} s; it stopped in stage ${stage}`,
+        `the installed-app start did not finish within ${budgetSeconds} s; it stopped in stage ${stage}${prepare ? `; ${INSTALLED_ANDROID_RUNNER_PREPARED}` : ''}`,
       );
     throw error;
   }

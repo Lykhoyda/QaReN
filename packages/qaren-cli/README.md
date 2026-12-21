@@ -1506,7 +1506,7 @@ simulator or emulator target and `--boot-device`, `--restart-device` or
 | The Android app shows no process within 10 seconds of its launcher start | `CORE_REFUSED` | Start the app by hand on the emulator and check that it stays open, then rerun. |
 | The runner cannot bind or read the app | `CORE_REFUSED` with `INSTALLED_APP_BIND_FAILED` or `INSTALLED_APP_READ_FAILED` | Rerun once. If it repeats, report the code and run ID. |
 | QaReN's own iOS runner does not finish starting within the start deadline | `CORE_REFUSED` with `RN_FAST_RUNNER_START_TIMEOUT` | Follow `next_action`; see [iOS admission and cleanup](#ios-admission-and-cleanup). |
-| Startup exhausts the attach budget (120 seconds by default) or the remaining walk budget | `CORE_REFUSED` with `INSTALLED_APP_OPEN_TIMEOUT` | Rerun once. On iOS, a first start may build or download the runner. If it repeats, report the code and run ID. |
+| Startup exhausts the attach budget (120 seconds by default) or the remaining walk budget | `CORE_REFUSED` with `INSTALLED_APP_OPEN_TIMEOUT` | Rerun once. A first start may build or download the runner. If it repeats, report the code and run ID. |
 | An Android plan holds `Hide the keyboard` | `PLAN_UNPARSEABLE`, with an entry for that line before device access | Tap a control in the app that closes the keyboard, or omit `--installed-app`. |
 | A quoted target is visible only to React | `PLAN_STEP_FAILED` | Give the control a `testID` or exact visible label. |
 | An unplanned app screen or login wall covers the target | `PLAN_STEP_FAILED` | Add the missing steps to the plan. |

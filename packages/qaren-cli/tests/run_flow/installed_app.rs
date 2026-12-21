@@ -319,7 +319,7 @@ fn installed_app_step_failure_leads_the_receipt_with_the_mode_next_step() {
 
 #[test]
 fn installed_app_receipt_keeps_start_refusal_guidance_with_private_output_withheld() {
-    let timeout_next = "re-run once: on iOS, a first start on a device builds or downloads QaReN's runner, and a later start is faster; if it repeats, report the code with the run id";
+    let timeout_next = "re-run once: a first start on a device builds or downloads QaReN's runner, and a later start is faster; if it repeats, report the code with the run id";
     let read_next = "re-run once; if it repeats, report the code with the run id: QaReN's runner could not read the installed app";
     for (code, expected_next, driver) in [
         ("INSTALLED_APP_OPEN_TIMEOUT", timeout_next, false),
