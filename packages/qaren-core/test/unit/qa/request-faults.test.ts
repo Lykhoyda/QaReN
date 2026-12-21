@@ -5815,7 +5815,7 @@ test('an XMLHttpRequest reused after an abort keeps its new request untouched by
   arm(app, lateRule(LATE_500));
   save(app, XHR);
   await app.pass(3_000);
-  app.network.latency = 6_500;
+  app.network.latency = 7_200;
   app.run(`__stop.abort(); __stop.open('POST', '${SAVE}?again'); __stop.send('y');`);
   await app.renewing(7_500);
   assert.deepEqual(seen(app), ['abort', 'loadend', '200']);

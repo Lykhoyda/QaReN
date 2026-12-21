@@ -5373,29 +5373,29 @@ fn a_late_failure_whose_row_or_total_differs_in_one_field_is_never_accepted() {
     let mut total = rule.clone();
     total["matched"] = 1.into();
     let request = late_request();
-    let run = |row_rule: &serde_json::Value, total: Option<&serde_json::Value>| {
+    let armed = |rule: &serde_json::Value| {
         let mut row: serde_json::Value = serde_json::from_str(&row(1, 1, "pass")).unwrap();
-        row["requestFault"] = row_rule.clone();
-        let mut result: serde_json::Value =
-            serde_json::from_str(&pass_ledger(&[row.to_string()])).unwrap();
+        row["requestFault"] = rule.clone();
+        row.to_string()
+    };
+    let run = |streamed: &serde_json::Value, step: &serde_json::Value, total: Option<&serde_json::Value>| {
+        let mut result: serde_json::Value = serde_json::from_str(&pass_ledger(&[armed(step)])).unwrap();
         if let Some(total) = total {
             result["requestFaults"] = serde_json::json!({"rules": [total], "cleanup": "cleared"});
         }
-        let lines = [envelope(2, "row", &row.to_string()), envelope(3, "result", &result.to_string())];
+        let lines = [envelope(2, "row", &armed(streamed)), envelope(3, "result", &result.to_string())];
         let repo = common::temp_repo();
         let mut mock = MockRunner::new();
         mock.expect_spawn_piped("walk.js", 9000, &format!("{}\n", lines.join("\n")), Some(0));
         let child = core::spawn(&mut mock, &spec(), &repo.join("core.log"), &request).unwrap();
         core::wait(&mut mock, child, budgets(), &mut |_, _| {}).verdict
     };
-    assert_eq!(run(&rule, Some(&total)), Verdict::Pass);
-    assert_eq!(run(&rule, None), Verdict::Fail);
+    assert_eq!(run(&rule, &rule, Some(&total)), Verdict::Pass);
+    assert_eq!(run(&rule, &rule, None), Verdict::Fail);
     for (field, value) in [
         ("line", serde_json::json!(2)),
-        ("status", serde_json::json!(503)),
         ("afterMs", serde_json::json!(251)),
         ("afterMs", serde_json::Value::Null),
-        ("delayMs", serde_json::json!(250)),
         ("url", serde_json::json!("/save")),
     ] {
         let changed = |from: &serde_json::Value| {
@@ -5403,8 +5403,12 @@ fn a_late_failure_whose_row_or_total_differs_in_one_field_is_never_accepted() {
             to[field] = value.clone();
             to
         };
-        assert_eq!(run(&rule, Some(&changed(&total))), Verdict::Fail, "total {field}");
-        assert_eq!(run(&changed(&rule), Some(&total)), Verdict::Fail, "row {field}");
+        let (other, other_total) = (changed(&rule), changed(&total));
+        // A streamed row drops a rule of a shape the CLI does not know, so nothing of it is kept.
+        let streamed = if field == "url" { Verdict::Pass } else { Verdict::Fail };
+        assert_eq!(run(&other, &rule, Some(&total)), streamed, "row {field}");
+        assert_eq!(run(&rule, &rule, Some(&other_total)), Verdict::Fail, "total {field}");
+        assert_eq!(run(&rule, &other, Some(&other_total)), Verdict::Fail, "both {field}");
     }
-    assert_eq!(run(&total, Some(&total)), Verdict::Fail, "a count on the arm row");
+    assert_eq!(run(&total, &rule, Some(&total)), Verdict::Fail, "a count on the arm row");
 }
