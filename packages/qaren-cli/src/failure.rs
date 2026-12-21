@@ -133,12 +133,11 @@ pub const REQUEST_FAULT_OPTIONS_NEXT: &str =
 // An iOS Double tap aimed at an app alert's button: the core's fixed reply, matched exactly, and its advice.
 pub const DOUBLE_TAP_APP_ALERT_REFUSAL: &str =
     "an app alert's buttons take a single press; nothing was sent.";
-// An Android installed-app start that timed out after QaReN prepared its runner before the start
-// clock: the core's phrase, and advice that does not blame a runner build the open no longer runs.
-pub const INSTALLED_APP_ANDROID_RUNNER_PREPARED: &str =
-    "QaReN's Android runner was prepared before this start";
+// Android's installed-app open-timeout advice: the iOS advice names a runner build or download, which
+// an Android open does not normally run, and the core's message may be withheld, so the run's platform
+// selects it.
 pub const INSTALLED_APP_ANDROID_OPEN_TIMEOUT_NEXT: &str =
-    "re-run once: QaReN prepared its Android runner before this start, so a runner build did not take this time; if it repeats, report the code with the run id";
+    "re-run once; if it repeats, report the code with the run id";
 pub const DOUBLE_TAP_APP_ALERT_NEXT: &str =
     "Nothing was tapped. An app alert's button can close the alert on the first tap, so a second tap would land on whatever it uncovers. Write Tap with the button's label instead, then re-run.";
 
@@ -1112,6 +1111,11 @@ impl Failure {
         }
     }
 
+    pub fn android_installed_open_next_action(code: &str, android: bool) -> Option<&'static str> {
+        (android && code == "INSTALLED_APP_OPEN_TIMEOUT")
+            .then_some(INSTALLED_APP_ANDROID_OPEN_TIMEOUT_NEXT)
+    }
+
     pub fn play_protect_opt_out_next_action(code: &str) -> Option<&'static str> {
         match code {
             "ANDROID_PLAY_PROTECT_PROMPT" => Some("Auto-decline is disabled. Resolve the Google Play Protect prompt on the device, then run qaren check again."),
@@ -1129,11 +1133,6 @@ impl Failure {
         }
         if code == "REQUEST_FAULT_FETCH_UNKNOWN" && message.contains(REQUEST_FAULT_OPTIONS_REASON) {
             return REQUEST_FAULT_OPTIONS_NEXT;
-        }
-        if code == "INSTALLED_APP_OPEN_TIMEOUT"
-            && message.ends_with(INSTALLED_APP_ANDROID_RUNNER_PREPARED)
-        {
-            return INSTALLED_APP_ANDROID_OPEN_TIMEOUT_NEXT;
         }
         if code == "DOUBLE_TAP_UNSUPPORTED" && message == DOUBLE_TAP_ANDROID_REFUSAL {
             return DOUBLE_TAP_ANDROID_NEXT;
@@ -1733,17 +1732,29 @@ mod request_fault_next_action_tests {
 mod installed_open_timeout_next_action_tests {
     use super::*;
 
+    const IOS_OPEN_TIMEOUT_NEXT: &str = "re-run once: a first start on a device builds or downloads QaReN's runner, and a later start is faster; if it repeats, report the code with the run id";
+
     #[test]
-    fn only_an_android_installed_open_timeout_gets_the_prepared_runner_advice() {
-        let android = Failure::core_refusal_next_action_for(
-            "INSTALLED_APP_OPEN_TIMEOUT",
-            "the installed-app start did not finish within 120 s; it stopped in stage session-open; QaReN's Android runner was prepared before this start",
+    fn only_an_android_installed_open_timeout_gets_the_android_advice() {
+        assert_eq!(
+            Failure::android_installed_open_next_action("INSTALLED_APP_OPEN_TIMEOUT", true),
+            Some(INSTALLED_APP_ANDROID_OPEN_TIMEOUT_NEXT)
         );
-        assert_eq!(android, INSTALLED_APP_ANDROID_OPEN_TIMEOUT_NEXT);
-        let ios = Failure::core_refusal_next_action_for(
-            "INSTALLED_APP_OPEN_TIMEOUT",
-            "the installed-app start did not finish within 120 s; it stopped in stage session-open",
+        assert_eq!(
+            Failure::android_installed_open_next_action("INSTALLED_APP_OPEN_TIMEOUT", false),
+            None
         );
-        assert_eq!(ios, "re-run once: a first start on a device builds or downloads QaReN's runner, and a later start is faster; if it repeats, report the code with the run id");
+        assert_eq!(
+            Failure::android_installed_open_next_action("INSTALLED_APP_BIND_FAILED", true),
+            None
+        );
+        // An iOS run keeps the advice its receipt has always given.
+        assert_eq!(
+            Failure::core_refusal_next_action_for(
+                "INSTALLED_APP_OPEN_TIMEOUT",
+                "the installed-app start did not finish within 120 s; it stopped in stage session-open",
+            ),
+            IOS_OPEN_TIMEOUT_NEXT
+        );
     }
 }

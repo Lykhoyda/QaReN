@@ -72,7 +72,7 @@ const hangsAfter =
 
 // The subprocess boundary: gradlew runs the given Gradle; adb is a device with nothing installed.
 function fakeSubprocesses(t: TestContext, gradle: Gradle = writeOutputs) {
-  const effects = { builds: 0, installs: 0, adb: 0 };
+  const effects = { builds: 0, installs: 0, adb: 0, killSignals: [] as (string | undefined)[] };
   const installed = new Map<string, Buffer>();
   const originalExecFile = childProcess.execFile;
   const originalLease = process.env.QAREN_DEVICE_LEASE;
@@ -83,9 +83,14 @@ function fakeSubprocesses(t: TestContext, gradle: Gradle = writeOutputs) {
   }) as typeof childProcess.execFile;
   Object.defineProperty(execute, promisify.custom, {
     configurable: true,
-    value: async (file: string, args: string[], options?: { signal?: AbortSignal }) => {
+    value: async (
+      file: string,
+      args: string[],
+      options?: { signal?: AbortSignal; killSignal?: string },
+    ) => {
       if (file === gradlew) {
         effects.builds++;
+        effects.killSignals.push(options?.killSignal);
         return gradle(options?.signal);
       }
       assert.equal(file, 'adb');
@@ -186,6 +191,8 @@ test('B2b open builds again when the APK bytes changed after prepare', async (t)
   await open();
   assert.equal(effects.builds, 2);
   assert.ok(!stderr.some((line) => line.includes('gradle=skipped')), stderr.join(''));
+  // Only the build before the attach clock stops Gradle with SIGKILL; open keeps Node's default.
+  assert.deepEqual(effects.killSignals, ['SIGKILL', undefined]);
 });
 
 test('B2c prepare covers one open only, and invalidation drops it', async (t) => {
@@ -345,7 +352,7 @@ test('B3f a build that ends past the bound before its timer fires refuses and le
   assert.ok('error' in result);
   assert.match(
     (result.error as Error).message,
-    /^ANDROID_RUNNER_BUILD_TIMEOUT: QaReN's own Android runner build stopped in gradle build after 1\.0 s at the 600 s build ceiling/,
+    /^ANDROID_RUNNER_BUILD_TIMEOUT: QaReN's own Android runner build stopped in gradle build after 1\.0 s at the 600 s build ceiling; last Gradle step seen: > Task :app:assembleDebug; the app was not attached yet$/,
   );
   assert.equal(fenceOwner(), undefined);
   await open();

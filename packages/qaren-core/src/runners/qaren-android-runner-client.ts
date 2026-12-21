@@ -685,20 +685,25 @@ async function runRunnerGradleBuild({
   signal,
   timeoutMs,
   progress,
+  killSignal,
 }: {
   signal?: AbortSignal;
   timeoutMs?: number;
   progress?: GradleProgress;
+  killSignal?: NodeJS.Signals;
 }): Promise<void> {
   try {
     // An abort of this explicit signal (not the ambient one) rejects through Node with the stdout
     // printed so far, which names the last Gradle task.
-    await execFileAsync(GRADLEW, buildGradleAssembleArgs(), {
+    const result = await execFileAsync(GRADLEW, buildGradleAssembleArgs(), {
       cwd: RN_ANDROID_RUNNER_DIR,
       maxBuffer: 10 * 1024 * 1024,
       signal,
       ...(timeoutMs === undefined ? {} : { timeout: timeoutMs }),
+      ...(killSignal ? { killSignal } : {}),
     });
+    // A build that returns after its bound still names the task it last ran.
+    if (progress) progress.lastTask = lastGradleTask(result) ?? progress.lastTask;
   } catch (err) {
     if (progress) progress.lastTask = lastGradleTask(err) ?? progress.lastTask;
     throwIfCancelled(signal);
@@ -776,7 +781,8 @@ export async function prepareAndroidRunnerBuild({
       async () => {
         phase = 'gradle build';
         checkBound();
-        await runRunnerGradleBuild({ signal, progress });
+        // The fence stops the provisioning group afterwards; this signal is only the direct abort.
+        await runRunnerGradleBuild({ signal, progress, killSignal: 'SIGKILL' });
         const built = {
           appSha256: apkSha256(artifacts.appApk),
           testSha256: apkSha256(artifacts.testApk),

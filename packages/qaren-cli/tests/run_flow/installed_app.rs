@@ -903,8 +903,17 @@ fn script_android_installed_launch(mock: &mut MockRunner) {
 
 // The walk, the post-walk read of the APK, then teardown up to the borrowed-emulator release.
 fn script_android_installed_walk(mock: &mut MockRunner, after_sha: &str) {
+    script_android_installed_walk_result(mock, &pass_stdout(), 0, after_sha);
+}
+
+fn script_android_installed_walk_result(
+    mock: &mut MockRunner,
+    stdout: &str,
+    exit: i32,
+    after_sha: &str,
+) {
     script_drift_status(mock);
-    mock.expect_spawn_piped("walk.js", 9000, &pass_stdout(), Some(0));
+    mock.expect_spawn_piped("walk.js", 9000, stdout, Some(exit));
     script_core_identity(mock);
     script_drift_status(mock);
     mock.expect_run("pm path com.rndevagent.testapp", pm_path_single());
@@ -988,6 +997,34 @@ fn android_installed_app_walks_the_installed_release_apk_and_leaves_it_in_place(
         report.contains("Tested the installed app (version 19.9.0, build 1990)"),
         "{report}"
     );
+}
+
+#[test]
+fn android_installed_app_open_timeout_gets_android_advice_with_private_output_withheld() {
+    // The iOS advice names a runner build or download; an Android open does not normally run one.
+    let (repo, app) = app_repo();
+    let mut mock = android_mock();
+    script_android_installed_preflight(&mut mock, &repo);
+    script_android_installed_launch(&mut mock);
+    let result = serde_json::json!({
+        "verdict": "REFUSED",
+        "code": "INSTALLED_APP_OPEN_TIMEOUT",
+        "message": "[private output withheld]",
+    });
+    let stdout = format!("{}\n", envelope(3, "result", &result.to_string()));
+    script_android_installed_walk_result(&mut mock, &stdout, 4, ANDROID_APK_SHA);
+
+    let receipt = run(&mut mock, &android_installed_request(&repo, &app));
+
+    assert_eq!(receipt.result, ReceiptResult::Refused, "{:?}", receipt.failure);
+    assert_eq!(mock.remaining(), 0);
+    let failure = receipt.failure.unwrap();
+    assert_eq!(failure.code, FailureCode::CoreRefused);
+    assert_eq!(
+        failure.next_action,
+        "re-run once; if it repeats, report the code with the run id"
+    );
+    assert_eq!(receipt.cleanup["device_lease"], "removed");
 }
 
 #[test]
