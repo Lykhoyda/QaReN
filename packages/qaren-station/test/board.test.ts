@@ -69,6 +69,7 @@ test('the board puts each job in its lane with its numbers, and no text from the
     stage: 'steps',
   });
   assert.equal(running.endedAt, null);
+  assert.equal(running.since, mac.jobs(12)[0]!.attempts[0]!.startedAt);
   assert.deepEqual(
     live.lanes.waiting.map((row) => [row.pr, row.since]),
     [[13, '2026-12-19T10:01:00Z']],
@@ -119,7 +120,8 @@ test('a job keeps the time it entered planning once it runs', async (t) => {
     'the planning row',
     (b) => b.lanes.planning.length > 0,
   );
-  const since = planning.lanes.planning[0]!.since;
+  const entered = mac.jobs(14)[0]!.stageSince;
+  assert.equal(planning.lanes.planning[0]!.since, entered);
   mac.flag('release');
   const finished = await boardWhen(
     mac,
@@ -127,7 +129,7 @@ test('a job keeps the time it entered planning once it runs', async (t) => {
     'the finished row',
     (b) => b.lanes.finished.length > 0,
   );
-  assert.equal(finished.lanes.finished[0]!.since, since);
+  assert.equal(finished.lanes.finished[0]!.since, entered);
 });
 
 test('a note, a report after a refused first run and a paused station read as they are', async (t) => {
