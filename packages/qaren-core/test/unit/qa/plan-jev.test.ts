@@ -164,6 +164,16 @@ test('safe fallback arguments are copied deterministically and values never go t
   }
 });
 
+test('a scroll line the model classified still refuses words its quoted target would drop', async () => {
+  const judge = scriptedJudge((questions) =>
+    Object.fromEntries(Object.entries(questions).map(([id, q]) => [id, choice(q, 'scroll')])),
+  );
+  const refused = await parsePlanWithJev('1. Please scroll down until "End" and tap it', judge);
+  assert.match(refused.refused?.[0].reason ?? '', /would ignore the other words in this line/);
+  const read = await parsePlanWithJev('1. Please scroll down until the "End" row', judge);
+  assert.equal(read.blocks?.[0].items[0].kind, 'scroll');
+});
+
 const throwingJudge = () =>
   scriptedJudge(() => {
     throw new Error('a literal plan must not call Jev');

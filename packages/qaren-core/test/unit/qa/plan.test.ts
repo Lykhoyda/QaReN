@@ -47,6 +47,38 @@ test('long headings keep full-slug duplicate detection and distinguish equal pre
   assert.match(duplicate.refused?.[0].reason ?? '', /another block is already named/);
 });
 
+// Block IDs keep only a-z and 0-9, so headings in another script used to share the one name "plan".
+test('headings in a non-Latin script get their own names, and only a repeat is refused', () => {
+  const slugs = (first: string, second: string) =>
+    parsePlan(`### ${first}\n1. Tap "A"\n### ${second}\n1. Tap "B"\n`);
+  for (const [first, second] of [
+    ['Вхід', 'Оплата'],
+    ['ログイン', '設定'],
+    ['Вхід checkout', 'Оплата checkout'],
+    ['Крок 1', 'Крок 2'],
+    ['हिंदी', 'हिंदू'],
+  ]) {
+    const { blocks, refused } = slugs(first, second);
+    assert.ok(blocks, JSON.stringify(refused));
+    assert.notEqual(blocks[0].slug, blocks[1].slug);
+    for (const { slug } of blocks) assert.ok(isValidActionId(slug), slug);
+  }
+  for (const [first, second] of [
+    ['Оплата', 'ОПЛАТА!'],
+    ['Мій профіль', 'Мій профіль'.normalize('NFD')],
+  ])
+    assert.match(slugs(first, second).refused?.[0].reason ?? '', /another block is already named/);
+});
+
+test('Latin headings keep the names their saved blocks already have', () => {
+  for (const [title, expected] of [
+    ['Café Menü', 'caf-men'],
+    ['10 µm² area', '10-m-area'],
+    ['🎉 Party ２', 'party'],
+  ])
+    assert.equal(slugify(title), expected);
+});
+
 test('bounded-ID collisions refuse the whole plan in either order and with a headingless block', () => {
   const long = 'a'.repeat(65);
   const bounded = slugify(long);
@@ -590,6 +622,88 @@ test('a condition or an (optional) note on a step refuses before the walk', () =
     assert.match(refused?.[0]?.reason ?? '', /no optional or conditional steps/, line);
     assert.equal(planNeedsJev(`1. ${line}`), false, line);
   }
+});
+
+// A quoted target is looked up by its quoted text alone. QaReN refuses a line whose other words it would drop,
+// because the step would then wait for, tap or type something the plan did not ask for.
+test('a line whose words beyond the quoted target would be ignored refuses before the walk', () => {
+  const gone = /never for it to go away/;
+  const fill = /misread or ignore the other words in this Fill/;
+  const other = /would ignore the other words in this line/;
+  for (const [line, reason] of [
+    ['Wait for "Loading" to disappear', gone],
+    ['Wait until "Loading" disappears', gone],
+    ['Wait until "Loading" is gone', gone],
+    ['Wait until "Spinner" is not visible', gone],
+    ['Wait for "Saving" to go away within 10 s', gone],
+    ['Wait for "A" or "B"', other],
+    ['Wait until "Submit" is enabled', other],
+    ['Tap "Next" 3 times', other],
+    ['Tap "Next" twice', other],
+    ['Tap "Settings" then "Profile"', other],
+    ['Tap "Email" and type "me@example.com"', other],
+    ['Tap "Save", then wait for "Saved"', other],
+    ['Tap "Delete" and accept the dialog', other],
+    ['Press and hold "Row"', other],
+    ['Tap anything except "Delete"', other],
+    ['Tap the second "Save" button', other],
+    ['Select "Red" from "Colors"', other],
+    ['Toggle "Dark mode" off', other],
+    ['Double tap "Like" and wait', other],
+    ['Scroll down until "End" and tap it', other],
+    ['Swipe left until "chip-e" or "chip-f"', other],
+    ['Fill "Email" with "me@example.com".', fill],
+    ['Fill "Email" with "me@example.com" and submit', fill],
+    ['Fill the email field with "me@example.com".', fill],
+    ['Fill "Email" and "Name" with "x"', fill],
+    ['Fill "Email" and "Name" with input EMAIL', fill],
+    ['Type "abc" into "Email" and press "Go"', fill],
+    ['Enter "123" and press "Submit"', fill],
+    ['Type "" into "Email"', fill],
+  ] as const) {
+    const { refused } = parsePlan(`1. ${line}`);
+    assert.equal(refused?.length, 1, line);
+    assert.match(refused[0].reason, reason, line);
+    assert.equal(planNeedsJev(`1. ${line}`), false, line);
+  }
+  for (const start of ['the "Profile" tab', '"Home" or "Login"'])
+    assert.match(
+      parsePlan(`starts on: ${start}\n1. Tap "A"`).refused?.[0].reason ?? '',
+      other,
+      start,
+    );
+});
+
+test('words that only describe the quoted target or its appearing keep the line runnable', () => {
+  for (const [line, kind, quoted] of [
+    ['Tap "Save".', 'press', 'Save'],
+    ['Tap "Save" once', 'press', 'Save'],
+    ['Tap the "Save" button on this screen', 'press', 'Save'],
+    ['Tap the button labeled "Save"', 'press', 'Save'],
+    ['Tap the element with testID "save-btn"', 'press', 'save-btn'],
+    ['Wait for the "Welcome" screen to appear', 'wait', 'Welcome'],
+    ['Wait until you see "Welcome"', 'wait', 'Welcome'],
+    ['Wait until "Welcome" is shown on screen within 8 s', 'wait', 'Welcome'],
+    ['Wait for "Welcome" to be visible.', 'wait', 'Welcome'],
+    ['Fill in the "Email" field with "x"', 'fill', 'Email'],
+    ['Fill the "Email" field with input EMAIL (non-secret)', 'fill', 'Email'],
+    ['Type the code "1234" into the "otp" field.', 'fill', 'otp'],
+  ] as const) {
+    const step = parseStep(line);
+    assert.ok(step && 'target' in step, `${line}: ${JSON.stringify(step)}`);
+    assert.deepEqual([step.kind, step.target.quoted], [kind, quoted], line);
+  }
+  const scroll = parseStep('Scroll down until the "Footer" section is visible');
+  assert.ok(scroll && 'until' in scroll);
+  assert.equal(scroll.until?.quoted, 'Footer');
+});
+
+test('a refused Fill keeps its typed value out of every refusal', () => {
+  const { refused } = parsePlan(
+    '1. Type "hunter2" into "Password" and press "Go"\n2. Frobnicate hunter2',
+  );
+  assert.equal(refused?.length, 2);
+  assert.equal(JSON.stringify(refused).includes('hunter2'), false);
 });
 
 test('the same words inside a quoted target stay an ordinary step', () => {

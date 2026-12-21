@@ -124,6 +124,10 @@ const KEYBOARD_REPAIR = 'keyboard action needs one explicit Enter or Done';
 const LINK_TARGET =
   'QaReN has no step that opens a link yet; a Tap or Wait on a quoted link only looks for that text on screen';
 const OPTIONAL_STEP = 'QaReN has no optional or conditional steps; every plan line runs';
+const WAIT_FOR_ABSENCE = 'a Wait waits for its target to appear, never for it to go away';
+const FILL_WORDS = 'QaReN would misread or ignore the other words in this Fill';
+const IGNORED_WORDS =
+  'QaReN acts on one quoted target and would ignore the other words in this line';
 // "if it appears", "if visible" and the like, wherever they stand outside quotes.
 const CONDITION =
   /\bif\s+(?:(?:it|they|this|that)(?:'s|’s|\s+is|\s+are)?\s+|(?:is|are)\s+)?(?:appears?|visible|present|shown|shows)\b/i;
@@ -139,6 +143,12 @@ const PLAN_REPAIRS: Record<string, string> = {
     'remove the link line and reach that screen with the taps a user makes in the app; to tap a control that shows the link, quote its testID',
   [OPTIONAL_STEP]:
     'remove the condition; if the control shows on every run, keep the step as a plain line, otherwise leave it out or start the app in a state where it never shows',
+  [WAIT_FOR_ABSENCE]:
+    'use the check ✓ "text" is not on screen, which waits up to 15 s for the text to go, after a line in the same block that names the screen, such as Wait for "Orders"',
+  [FILL_WORDS]:
+    'write only Fill "field" with "text" or Type "text" into "field", with nothing after the last quote; put any other action on its own numbered line',
+  [IGNORED_WORDS]:
+    'quote the one control or text, as in Tap "Save", Wait for "Welcome" to appear or starts on: "Home", and remove the other words; put each further or repeated action on its own numbered line',
   [KEYBOARD_REPAIR]: 'use Keyboard Enter or Keyboard Done',
   'another block is already named': 'give each block a distinct heading',
   'distinct block titles produce the same action ID':
@@ -230,6 +240,9 @@ export function firstQuoted(text: string): string | undefined {
   const match = QUOTED.exec(text);
   return match ? (match[1] ?? match[2]) : undefined;
 }
+
+const quotedValues = (text: string): string[] =>
+  [...text.matchAll(/"([^"]+)"|“([^”]+)”/g)].map((span) => span[1] ?? span[2]);
 
 export function targetFrom(text: string): Target {
   return {
@@ -436,15 +449,80 @@ function conditional(rest: string, step: Step | null): boolean {
   return target?.quoted !== undefined;
 }
 
+// Stands for a quoted span, so words inside quotes never count as words of the line.
+const SPAN = '\uFFFC';
+const maskSpans = (text: string): string => text.replace(/"[^"]+"|“[^”]+”/g, SPAN);
+
+// Words that only say what kind of thing the quoted target is. Which one, how often, where and what
+// next are left out on purpose: they change what the line asks for, and a quoted target drops them.
+const KIND = String.raw`(?:accessibility|action|alert|area|arrow|avatar|badge|banner|bar|box|button|calendar|caption|card|cell|checkbox|chip|combobox|component|content|control|cta|dialog|drawer|dropdown|element|entry|field|footer|form|header|heading|icon|id|image|indicator|input|item|key|label|link|list|loader|logo|menu|message|modal|navigation|notice|notification|option|page|panel|photo|picker|placeholder|popover|popup|prompt|radio|row|screen|section|segment|sheet|slider|snackbar|spinner|stepper|subtitle|switch|tab|test|testid|text|textbox|textfield|thumbnail|tile|title|toast|toggle|view|widget|window)`;
+const ARTICLE = String.raw`(?:(?:the|an?|this|that|your|my)\s+)?`;
+const NAMING = String.raw`(?:(?:labell?ed|named|called|titled|with\s+(?:the\s+)?(?:accessibility\s+)?(?:label|name|text|title|test\s*id|id))\s+)?`;
+const NAMED = String.raw`${ARTICLE}(?:${KIND}[\s-]+)*${NAMING}${SPAN}(?:[\s-]+${KIND})*`;
+const ON_SCREEN = String.raw`(?:\s+on\s+(?:(?:the|this)\s+)?(?:screen|page))?`;
+const LINE_END = String.raw`\s*[.!,;]?\s*$`;
+const SEEN = String.raw`(?:(?:you|we|i)\s+(?:can\s+)?(?:see|reach|find)\s+|(?:see|reach|find)\s+|(?:the\s+)?(?:screen|page)\s+(?:shows|displays|with)\s+)?`;
+const APPEARS = String.raw`(?:\s+(?:(?:to\s+)?(?:appears?|shows?(?:\s+up)?|loads?|renders?|exists?)|(?:to\s+be|is|are|becomes?|has|have)\s+(?:visible|shown|displayed|present|loaded|rendered|appeared)|is|are|to\s+be))?`;
+const ONE_TARGET = new RegExp(`^${NAMED}${ON_SCREEN}${LINE_END}`, 'i');
+const PRESS_TARGET = new RegExp(
+  String.raw`^${NAMED}${ON_SCREEN}(?:\s+once)?(?:\s+\((?:any\s+method|always\s+retype)\))?${LINE_END}`,
+  'i',
+);
+const SEEN_TARGET = new RegExp(`^${SEEN}${NAMED}${APPEARS}${ON_SCREEN}${LINE_END}`, 'i');
+const GONE =
+  /\b(?:not|no\s+longer|never|gone|goes|go|away|disappears?|vanish(?:es)?|hides?|hidden|invisible|closes?|closed|dismissed|removed|leaves?|finish(?:es|ed)?|stops?)\b|n['’]t\b/i;
+const FILL_FIELD = new RegExp(String.raw`^(?:(?:out|into|in)\s+)?${NAMED}$`, 'i');
+// Up to four words naming the kind of text, as in: Type the code "1234" into "otp". The text is typed
+// exactly as quoted, so they lose nothing, unless one of them turns the line into something else.
+const TYPED = new RegExp(
+  String.raw`^(?!.*\b(?:with|and|or|then|not|never|no|nothing|anything|everything|except|but|if|unless|without|instead|only|into|in|on|to)\b)(?:[\p{L}\p{N}'’-]+\s*[:,]?\s*){0,4}$`,
+  'iu',
+);
+
+const readsWhole = (part: string, form: RegExp): boolean => form.test(maskSpans(part));
+
+function fillReadsWhole(rest: string, target: Target): boolean {
+  const body = fillLabels(rest).body;
+  const field = /^(.*?)\s+with\s+input\b[^"“”]*$/i.exec(body) ?? FILL_WITH.exec(body);
+  if (field) return target.quoted === undefined || readsWhole(field[1], FILL_FIELD);
+  const at = QUOTED.exec(body)!;
+  const after = body
+    .slice(at.index + at[0].length)
+    .replace(/^\s*(?:(?:into|in|to|on|inside|for)\s+)?/i, '');
+  if (!TYPED.test(body.slice(0, at.index))) return false;
+  return target.quoted === undefined ? /[\p{L}\p{N}]/u.test(after) : readsWhole(after, ONE_TARGET);
+}
+
+// A quoted target is looked up by its quoted text alone, so any other instruction in the line would be
+// dropped in silence. A target without quotes goes to the model in full and drops nothing.
+function ignoredWords(rest: string, step: Step): string | undefined {
+  if (step.kind === 'fill')
+    return fillReadsWhole(FILL.exec(rest)![1], step.target) ? undefined : FILL_WORDS;
+  if (step.kind === 'press') {
+    if (step.target.quoted === undefined) return undefined;
+    const part = (DOUBLE_TAP.exec(rest) ?? PRESS.exec(rest))![1];
+    return readsWhole(part, PRESS_TARGET) ? undefined : IGNORED_WORDS;
+  }
+  if (step.kind === 'scroll') {
+    if (step.until?.quoted === undefined) return undefined;
+    const until = (SCROLL.exec(rest) ?? SWIPE.exec(rest))![2];
+    return readsWhole(until, SEEN_TARGET) ? undefined : IGNORED_WORDS;
+  }
+  if (step.kind !== 'wait' || step.person !== undefined || step.target.quoted === undefined)
+    return undefined;
+  const part = WAIT.exec(withoutWaitLimit(rest))![1];
+  if (readsWhole(part, SEEN_TARGET)) return undefined;
+  return GONE.test(maskSpans(part)) ? WAIT_FOR_ABSENCE : IGNORED_WORDS;
+}
+
 export function parseStep(rest: string): Grammar {
   const step = parseStepDeclaration(rest);
   if ((!step || 'kind' in step) && conditional(rest, step)) return { refuse: OPTIONAL_STEP };
-  return step &&
-    'kind' in step &&
-    (step.kind === 'press' || step.kind === 'wait') &&
-    isLinkTarget(step.target.quoted)
-    ? { refuse: LINK_TARGET }
-    : step;
+  if (!step || 'refuse' in step) return step;
+  if ((step.kind === 'press' || step.kind === 'wait') && isLinkTarget(step.target.quoted))
+    return { refuse: LINK_TARGET };
+  const ignored = ignoredWords(rest, step);
+  return ignored ? { refuse: ignored } : step;
 }
 
 // Stored selectors still need their original gesture and timeout, even for labels a new plan refuses.
@@ -496,13 +574,27 @@ export function parseStepDeclaration(rest: string): Grammar {
   return null;
 }
 
+const asciiSlug = (title: string): string =>
+  title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '') || 'plan';
+
+// Script extensions, so that signs shared with Latin text, such as ² or µ, do not count.
+const OTHER_SCRIPT = /(?!\p{scx=Latin}|\p{scx=Common}|\p{scx=Inherited})[\p{L}\p{N}]/u;
+
+// Block IDs hold only a-z, 0-9 and hyphens. A title with letters of another script would lose them there
+// and share its name with other titles, so it adds a hash of its words. Names of Latin titles are in use
+// as saved block files and stay as they are, accents dropped.
 export function normalizedSlug(title: string): string {
-  return (
-    title
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '') || 'plan'
-  );
+  if (!OTHER_SCRIPT.test(title)) return asciiSlug(title);
+  const composed = title.normalize('NFC');
+  const words = composed
+    .toLowerCase()
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, '-')
+    .replace(/^-+|-+$/g, '');
+  const hash = createHash('sha256').update(words).digest('hex').slice(0, 16);
+  return `${asciiSlug(composed)}-${hash}`;
 }
 
 export function slugify(title: string): string {
@@ -833,6 +925,7 @@ function scanPlan(
 
   const blocks: Block[] = [];
   const refused: RefusedLine[] = [...scanRequiredApp(visible).refused];
+  const refusedFillValues: string[] = [];
   let current: Block | null = null;
   let declaredAt: number | null = null;
   const fullSlugs = new Set<string>();
@@ -895,6 +988,13 @@ function scanPlan(
         refused.push({ line, text, reason: LINK_TARGET });
         continue;
       }
+      if (
+        /["“”]/.test(startsOn[1]) &&
+        (target.quoted !== firstQuoted(startsOn[1]) || !readsWhole(startsOn[1], ONE_TARGET))
+      ) {
+        refused.push({ line, text, reason: IGNORED_WORDS });
+        continue;
+      }
       block.items.push({
         kind: 'wait',
         target,
@@ -952,6 +1052,12 @@ function scanPlan(
           'no verb the grammar knows (tap, type, scroll, wait, back, accept or dismiss the dialog)',
       });
     } else if ('refuse' in step) {
+      // The line named a value to type, so refusals and model questions mask it as they do for a Fill that runs.
+      if (step.refuse === FILL_WORDS) {
+        const values = quotedValues(text);
+        refusedFillValues.push(...values);
+        fillValues?.push(...values);
+      }
       refused.push({ line, text, reason: step.refuse });
     } else {
       if (step.kind === 'fill' && step.text !== undefined) fillValues?.push(step.text);
@@ -960,9 +1066,12 @@ function scanPlan(
   }
   closeDeclared();
   const items = blocks.flatMap((block) => block.items);
-  const typed = items.flatMap((item) =>
-    item.kind === 'fill' && item.text !== undefined ? [item.text] : [],
-  );
+  const typed = [
+    ...items.flatMap((item) =>
+      item.kind === 'fill' && item.text !== undefined ? [item.text] : [],
+    ),
+    ...refusedFillValues,
+  ];
   // The request is shown live and kept in the event stream, so it never repeats a value the plan types.
   for (const item of items)
     if (item.kind === 'wait' && item.person !== undefined)
@@ -1086,6 +1195,8 @@ function fallbackItem(text: string, kind: string): Step | Check | { refuse: stri
         return { refuse: 'scroll fallback needs an explicit until target or a bare direction' };
       const gesture = match[2].toLowerCase();
       const opposite = { up: 'down', down: 'up', left: 'right', right: 'left' } as const;
+      if (match[3] && firstQuoted(match[3]) !== undefined && !readsWhole(match[3], SEEN_TARGET))
+        return { refuse: IGNORED_WORDS };
       const direction =
         match[1].toLowerCase() === 'swipe'
           ? opposite[gesture as keyof typeof opposite]
@@ -1107,11 +1218,8 @@ export async function parsePlanWithJev(markdown: string, judge: Judge): Promise<
   const fillValues: string[] = [];
   const parsed = scanPlan(markdown, new Map(), pending, fillValues);
   if (!pending.length) return parsed;
-  const quotedValues = pending.flatMap(({ text }) =>
-    [...text.matchAll(/"([^"]+)"|“([^”]+)”/g)].map((span) => span[1] ?? span[2]),
-  );
   const mask = modelMask(
-    [...fillValues, ...quotedValues],
+    [...fillValues, ...pending.flatMap(({ text }) => quotedValues(text))],
     pending.map(({ text }) => text),
   );
   const questions: Questions = Object.fromEntries(

@@ -658,7 +658,9 @@ text and user-supplied block names.
 
 Even saved plans now refuse a Tap (including `Open`), Double tap or Wait on a whole
 quoted `scheme://` link, or a `starts on:` link with or without quotes; use in-app taps
-or quote the control's testID instead of its displayed link.
+or quote the control's testID instead of its displayed link. Saved plans also refuse a line
+whose words beyond the quoted target QaReN would ignore; see
+[one quoted target per line](#one-quoted-target-per-line).
 
 From the app's directory, supply `.qaren/config.yaml` and a Markdown plan:
 
@@ -3735,6 +3737,25 @@ need no key; recognised back, dialog and fixed-scroll steps also stay model-free
 When a key is available, [app-interruption recovery](#step-recovery) may ask Jev
 for a safety veto even in a plan with only quoted targets.
 
+#### One quoted target per line
+
+A Tap, Double tap, Wait, Scroll, Fill or `starts on:` line acts on its quoted text or
+testID alone. When the line also says something that lookup would drop, the plan refuses
+`PLAN_UNPARSEABLE` before device access and names the edit:
+
+| Line | Write instead |
+|---|---|
+| `Wait for "Loading" to disappear`, `Wait until "Loading" is gone` | `✓ "Loading" is not on screen`, after a line that names the screen ([absence checks](#absence-checks)) |
+| `Tap "Settings" then "Profile"`, `Tap "Next" 3 times` | one numbered line for each action |
+| `Press and hold "Row"`, `Tap anything except "Delete"`, `Toggle "Dark mode" off`, `Tap the second "Save"` | a line that quotes only the one control to tap; QaReN has no step for the rest |
+| `Wait for "A" or "B"` | a Wait for one of them |
+| `Fill "Email" with "me@example.com".` or `… and submit` | `Fill "Email" with "me@example.com"`, with nothing after the last quote |
+
+Words that only say what the target is or that it appears stay allowed, such as
+`Tap the "Save" button`, `Tap the button labeled "Save"`, `Wait until "Welcome" is shown on screen`
+and a final full stop on any line except `Fill … with "…"`. A line whose target is not in
+quotes goes to Jev with all its words.
+
 #### Absence checks
 
 `✓ "Promo card" is not on screen` (or `… is not visible`) passes only when the
@@ -6352,7 +6373,11 @@ Previously saved blocks with this declaration walk once and save the leading wai
 Block IDs come from their `###` titles; a headingless block uses the plan's `#`
 title, or `plan` when absent. The [parser's `slugify`](../qaren-core/src/qa/plan.ts)
 lowercases the title, replaces runs outside `a-z` and `0-9` with hyphens, trims
-edge hyphens and uses `plan` if empty. Slugs within the
+edge hyphens and uses `plan` if empty. A title with letters of a non-Latin script adds a
+hyphen and the first 16 hexadecimal characters of the SHA-256 of its lowercased words, so
+`Вхід` and `Оплата` name different blocks. Blocks saved from such titles under the earlier
+name are not read again: the block walks once and saves under its new name, and the old
+file can be deleted. Slugs within the
 [action-store length limit](../qaren-core/src/domain/path-safety.ts) stay unchanged.
 Longer slugs use a prefix followed by a hyphen and the first 16 hexadecimal
 characters of the full normalized slug's SHA-256, fitting that same limit.

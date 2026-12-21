@@ -47,7 +47,8 @@ line alone does not count as a block's steps. For start waits, refusals and repl
 see the authoritative [saved-block contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#saved-blocks).
 
 The block ID is the heading in lowercase, with every run of characters outside `a-z` and
-`0-9` replaced by a hyphen. It names the [saved block](../saved-blocks/) file.
+`0-9` replaced by a hyphen. A heading with letters of a non-Latin script also ends in a short
+hash, so two such headings never share an ID. It names the [saved block](../saved-blocks/) file.
 
 Linked Git worktrees can share saved steps through a `.qaren/actions` link to the main
 copy; see the [saved-block contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#saved-blocks).
@@ -103,6 +104,12 @@ action: `Accept the dialog if it appears` and `Do not dismiss the alert` refuse.
 QaReN has no optional steps. `Tap "Not now" if it appears`, `if visible` and
 `Tap "Not now" (optional)` refuse before the run; write a step only when its control
 shows on every run.
+
+QaReN acts on one quoted target per line and refuses a line with other words it would ignore, such
+as `Wait for "Loading" to disappear`, `Tap "Next" 3 times` or `Tap "Settings" then "Profile"`.
+The refusal names the edit: one action per numbered line, and `✓ "Loading" is not on screen` to
+wait up to 15 s for text to go. `Tap the "Save" button` is fine. See
+[one quoted target per line](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#one-quoted-target-per-line).
 
 `Hide the keyboard` passes only when two independent reads of the app prove the keyboard is
 gone, and it sends at most one action. For its refusals, iOS behavior and runner
