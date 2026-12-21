@@ -672,6 +672,15 @@ test('a line whose words beyond the quoted target would be ignored refuses befor
     ['Wait for the "Orders" list to finish loading and tap it', other],
     ['Wait until you don\'t see "Loading"', gone],
     ['Wait for the "Loading" spinner to finish', gone],
+    ['Wait until the "Loading" clears', gone],
+    ['Wait until the "Loading" vanished', gone],
+    ['Wait until the "Upload" completes', other],
+    ['Wait until there is no "Loading"', gone],
+    ['Wait until "Loading" is gone and "Welcome" appears', gone],
+    ['Tap the "Edit" under Settings', other],
+    ['Tap the second button "Save"', other],
+    ['Tap the other button "Save"', other],
+    ['Fill "Name" in the form with the name "John"', fill],
   ] as const) {
     const { refused } = parsePlan(`1. ${line}`);
     assert.equal(refused?.length, 1, line);
@@ -699,10 +708,14 @@ test('words that only describe the quoted target or its appearing keep the line 
     ['Tap the "Buy milk" task', 'press', 'Buy milk'],
     ['Select the "Monthly" subscription', 'press', 'Monthly'],
     ['Tap into the "Email" field', 'press', 'Email'],
+    ['Tap the login button "login-btn"', 'press', 'login-btn'],
+    ['Tap the sign in button "sign-in"', 'press', 'sign-in'],
     ['Wait for the "Welcome" screen to appear', 'wait', 'Welcome'],
     ['Wait for the "Filters" sheet to open', 'wait', 'Filters'],
     ['Wait for the "Orders" list to finish loading', 'wait', 'Orders'],
     ['Wait until "Orders" has finished loading', 'wait', 'Orders'],
+    ['Wait until the "Orders" overview appears', 'wait', 'Orders'],
+    ['Wait until you see the "Orders" overview', 'wait', 'Orders'],
     ['Wait for the close button "icon-x" to appear', 'wait', 'icon-x'],
     ['Wait until you see "Welcome"', 'wait', 'Welcome'],
     ['Wait until "Welcome" is shown on screen within 8 s', 'wait', 'Welcome'],
@@ -711,6 +724,10 @@ test('words that only describe the quoted target or its appearing keep the line 
     ['Fill the "Email" field with input EMAIL (non-secret)', 'fill', 'Email'],
     ['Type the code "1234" into the "otp" field.', 'fill', 'otp'],
     ['Type "x" into the field with testID "email"', 'fill', 'email'],
+    ['Type "x" into the email field "login_email"', 'fill', 'login_email'],
+    ['Type "x" in the field with the text "Email"', 'fill', 'Email'],
+    ['Fill "x" in the field with testID "email"', 'fill', 'email'],
+    ['Fill the first name field "first-name" with "x"', 'fill', 'first-name'],
     ['Enter "Buy milk" as the title in "Title"', 'fill', 'Title'],
   ] as const) {
     const step = parseStep(line);
