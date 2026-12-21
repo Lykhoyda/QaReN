@@ -486,7 +486,8 @@ const SEEN_TARGET = new RegExp(
   'i',
 );
 // After "until" unlisted words can hold a verb, as in: until the "Loading" clears, or until the app removes
-// row "Milk". They count as names only when the line also says that the target appears.
+// row "Milk". One word after the quote, or two before a kind, count as names only when the line also says that
+// the target appears. One word before a kind is safe alone, because a subject and its verb take two.
 const UNTIL_TARGET = new RegExp(
   `^(?:${SEEN}${NAMED}|${NAMED}${ON_SCREEN}${APPEARS}|${named('{1}')})${ON_SCREEN}${APPEARS}?${ON_SCREEN}${LINE_END}`,
   'i',

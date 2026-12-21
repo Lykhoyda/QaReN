@@ -3755,7 +3755,10 @@ testID alone. When the line also says something that lookup would drop, the plan
 
 Words that only say what the target is or that it appears stay allowed, such as
 `Tap the "Save" button`, `Tap the "Buy milk" task`, `Tap the button labeled "Save"`, `Wait until "Welcome" is shown on screen`
-and a final full stop on any line except `Fill … with "…"`. A line whose target is not in
+and a final full stop on any line except `Fill … with "…"`. A describing word QaReN does not know
+goes after the quote, or before a kind such as button or field, as in
+`Tap the "Monthly" subscription` or `Tap the login button "login-btn"`; directly before the
+quote, as in `Tap the subscription "Monthly"`, it refuses. A line whose target is not in
 quotes goes to Jev with all its words.
 
 #### Absence checks
