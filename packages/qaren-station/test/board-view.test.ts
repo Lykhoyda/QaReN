@@ -143,3 +143,18 @@ test('a managed login is shown as its handle, and free text is not', () => {
     ['mona-cat_octo', 'dependabot[bot]', null, null],
   );
 });
+
+// Intent: QA of the board found a job's time jumping back from Planning to Running; the elapsed
+// time counts from when work on the job began, through planning and running alike.
+test('a job counts its time from entering planning, and running keeps that count', () => {
+  const dayStart = Date.parse('2026-12-20T00:00:00.000Z');
+  const planningAt = '2026-12-20T08:40:00.000Z';
+  const planning = job(5, 'planning', planningAt);
+  const running = job(5, 'running', '2026-12-20T08:40:02.000Z', {
+    attempts: [{ number: 1, startedAt: planningAt, runId: null } as Job['attempts'][number]],
+  });
+  const since = (one: Job) =>
+    boardOf(state([one]), facts, Date.parse('2026-12-20T09:00:00.000Z'), dayStart).lanes;
+  assert.equal(since(planning).planning[0]?.since, planningAt);
+  assert.equal(since(running).running[0]?.since, planningAt);
+});

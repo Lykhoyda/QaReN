@@ -23,6 +23,10 @@ const HEADERS = {
   'x-content-type-options': 'nosniff',
 };
 
+// The names a browser may use for the board. Any other name means a page elsewhere pointed its own
+// name at 127.0.0.1 (DNS rebinding) to read the board; only Tailscale hands out `.ts.net` names.
+const HOST = /^(127\.0\.0\.1|localhost|([a-z0-9-]+\.)+ts\.net)(:\d{1,5})?$/;
+
 // Read-only: it answers GET and HEAD for its four paths and nothing else. It listens on
 // 127.0.0.1 only; `tailscale serve` is what brings it to the tailnet.
 export class BoardServer {
@@ -66,6 +70,7 @@ export class BoardServer {
       (request, response) => {
         // What is left of a body is never read.
         response.on('finish', () => request.destroy());
+        if (!HOST.test((request.headers.host ?? '').toLowerCase())) return end(response, 421);
         if (request.method !== 'GET' && request.method !== 'HEAD') {
           return end(response, 405, { allow: 'GET, HEAD' });
         }
@@ -80,6 +85,8 @@ export class BoardServer {
             () => end(response, 500),
           );
         }
+        // Browsers ask for it on their own; the board has none.
+        if (path === '/favicon.ico') return end(response, 204);
         const file = files[path];
         if (!file) return end(response, 404);
         send(request.method === 'HEAD', response, file);
@@ -103,7 +110,7 @@ export class BoardServer {
 }
 
 function send(head: boolean, response: ServerResponse, file: { type: string; body: string }) {
-  response.writeHead(200, { ...HEADERS, 'content-type': file.type });
+  response.writeHead(200, { ...HEADERS, 'content-type': file.type, connection: 'close' });
   response.end(head ? undefined : file.body);
 }
 

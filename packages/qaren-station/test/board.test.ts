@@ -5,6 +5,7 @@
 // plan, screen or step text. It never shares the webhook's port, which a tunnel may make public.
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
+import { get } from 'node:http';
 import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -173,6 +174,36 @@ test('the board changes nothing and answers on 127.0.0.1 only', async (t) => {
   for (const address of outside) {
     await assert.rejects(fetch(`http://${address!.address}:${port}/board.json`), address!.address);
   }
+});
+
+// Intent: QA of the board found it answered any Host header, so a page that points its own name
+// at 127.0.0.1 could read it; the board answers only its loopback and Tailscale names.
+test('the board answers only 127.0.0.1, localhost and Tailscale names', async (t) => {
+  const { mac, port } = await macWithBoard(t);
+  mac.start();
+  await boardWhen(mac, port, 'the board', () => true);
+  const ask = (host: string, path = '/board.json') =>
+    new Promise<{ status: number; body: string; connection: string | undefined }>((done, fail) => {
+      const request = get({ host: '127.0.0.1', port, path, headers: { host } }, (response) => {
+        let body = '';
+        response.on('data', (chunk) => (body += chunk));
+        response.on('end', () =>
+          done({ status: response.statusCode!, body, connection: response.headers.connection }),
+        );
+      });
+      request.on('error', fail);
+    });
+  for (const host of [`127.0.0.1:${port}`, `localhost:${port}`, 'station.tail1234.ts.net:9443']) {
+    const answer = await ask(host);
+    assert.equal(answer.status, 200, host);
+    assert.equal(JSON.parse(answer.body).schema, 'qaren-station-board/1', host);
+    assert.equal(answer.connection, 'close', host);
+  }
+  for (const host of ['evil.example', 'station.ts.net.evil.example', 'ts.net']) {
+    const answer = await ask(host);
+    assert.deepEqual([answer.status, answer.body], [421, ''], host);
+  }
+  assert.deepEqual([(await ask(`127.0.0.1:${port}`, '/favicon.ico')).status], [204]);
 });
 
 test("the webhook's port answers no board path", async (t) => {

@@ -127,6 +127,13 @@ const handle = (author: string | null): string | null =>
     ? author
     : null;
 
+// A waiting job counts from its label; one at work counts from its first run, which starts only
+// once its plan is ready, so a planning job counts from entering planning.
+const since = (job: Job): string =>
+  job.stage === 'queued'
+    ? job.labeledAt
+    : (job.attempts[0]?.startedAt ?? (job.stage === 'planning' ? job.stageSince : job.labeledAt));
+
 function row(job: Job, facts: Facts): Row {
   const last = job.attempts.at(-1);
   const ended = isEnded(job);
@@ -143,7 +150,7 @@ function row(job: Job, facts: Facts): Row {
     stage: job.stage,
     attempt: job.attempts.length,
     steps: last?.runId ? facts.steps(last.runId) : null,
-    since: job.stage === 'queued' ? job.labeledAt : (job.attempts[0]?.startedAt ?? job.labeledAt),
+    since: since(job),
     endedAt: ended ? job.stageSince : null,
     outcome,
     refusalCode: job.stage === 'noted' && job.refusal ? publicCode(job.refusal.code) : null,
