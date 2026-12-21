@@ -841,19 +841,18 @@ fn s6_empty_listings_print_a_line() {
     }
 }
 
-// A pipe whose reader is already closed: every write to it fails.
-// Stdout is a pipe whose only reader is closed. The pipe is made inside the target child after fork, so no
-// other process, such as a child another test spawns meanwhile, can inherit a reader and keep it open.
-fn readerless_stdout(command: &mut Command) -> &mut Command {
-    command.stdout(Stdio::null());
+// Makes `fd` a pipe whose only reader is closed, so every write to it fails. The pipe is made inside the
+// target child after fork, so no other process, such as a child another test spawns meanwhile, can inherit a
+// reader and keep it open.
+fn readerless(command: &mut Command, fd: libc::c_int) -> &mut Command {
     unsafe {
-        command.pre_exec(|| {
+        command.pre_exec(move || {
             let mut fds = [0; 2];
             if libc::pipe(fds.as_mut_ptr()) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
             libc::close(fds[0]);
-            if libc::dup2(fds[1], 1) < 0 {
+            if libc::dup2(fds[1], fd) < 0 {
                 return Err(std::io::Error::last_os_error());
             }
             libc::close(fds[1]);
@@ -869,7 +868,7 @@ fn s7_watch_reports_an_output_it_cannot_write() {
     let run = home.runs().join("check-watch");
     std::fs::create_dir_all(run.join("logs")).unwrap();
     std::fs::write(run.join("logs/events.jsonl"), "").unwrap();
-    let out = readerless_stdout(home.qaren().args(["watch", "check-watch", "--json"]))
+    let out = readerless(home.qaren().args(["watch", "check-watch", "--json"]), libc::STDOUT_FILENO)
         .output()
         .unwrap();
     assert_eq!(
@@ -886,7 +885,7 @@ fn s8_actions_show_reports_an_output_it_cannot_write() {
     let app = home.root.join("app");
     std::fs::create_dir_all(app.join(".qaren/actions")).unwrap();
     std::fs::write(app.join(".qaren/actions/tap-go.yaml"), "# intent: x").unwrap();
-    let out = readerless_stdout(home.qaren().args(["actions", "show", "tap-go"]).current_dir(&app))
+    let out = readerless(home.qaren().args(["actions", "show", "tap-go"]).current_dir(&app), libc::STDOUT_FILENO)
         .output()
         .unwrap();
     assert_eq!(
@@ -946,13 +945,13 @@ fn s9_watch_stopped_by_a_signal_leaves_one_line() {
 #[test]
 fn s15_version_and_receipt_report_an_output_they_cannot_write() {
     let home = Home::new();
-    let out = readerless_stdout(home.qaren().arg("--version")).output().unwrap();
+    let out = readerless(home.qaren().arg("--version"), libc::STDOUT_FILENO).output().unwrap();
     assert_eq!(
         String::from_utf8_lossy(&out.stderr),
         "qaren --version: could not write its output; run it again with its output going somewhere writable\n"
     );
     assert_eq!(out.status.code(), Some(1));
-    let out = readerless_stdout(home.qaren().args(["status", "check-s15", "--json"]))
+    let out = readerless(home.qaren().args(["status", "check-s15", "--json"]), libc::STDOUT_FILENO)
         .output()
         .unwrap();
     assert_eq!(
@@ -960,4 +959,22 @@ fn s15_version_and_receipt_report_an_output_they_cannot_write() {
         "qaren status: could not write its receipt to stdout; if it started or changed a run, check that run with qaren status before running it again with its output going somewhere writable\n"
     );
     assert_eq!(out.status.code(), Some(1));
+}
+
+// The bug: the stderr summary after the receipt panicked once its reader had gone, so a script read exit 101
+// beside a success receipt.
+#[test]
+fn a_receipt_keeps_its_exit_code_when_stderr_has_no_reader() {
+    let home = Home::new();
+    for (args, result, code) in [
+        (["cleanup", "--deps-cache", "--json"], "cleaned", 0),
+        (["status", "check-missing", "--json"], "unknown", 3),
+    ] {
+        let out = readerless(home.qaren().args(args), libc::STDERR_FILENO)
+            .output()
+            .unwrap();
+        let receipt: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(receipt["result"], result, "{args:?}");
+        assert_eq!(out.status.code(), Some(code), "{args:?}");
+    }
 }
