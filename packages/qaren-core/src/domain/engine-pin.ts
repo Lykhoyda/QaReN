@@ -968,11 +968,10 @@ function isReusableStoredWdaBuild(keyDir: string): boolean {
   }
 }
 
-function seedRunnerSnapshotCacheFromStore(cacheRoot: string, fingerprint: string | null): number {
-  let seeded = 0;
+function seedRunnerSnapshotCacheFromStore(cacheRoot: string, fingerprint: string | null): void {
   try {
     const storeBuilds = persistentWdaStoreBuildsRoot(nodePlatformKey(), fingerprint);
-    if (!storeBuilds) return 0;
+    if (!storeBuilds) return;
     const target = join(cacheRoot, 'wda-builds');
     for (const entry of readdirSync(storeBuilds, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
@@ -983,7 +982,6 @@ function seedRunnerSnapshotCacheFromStore(cacheRoot: string, fingerprint: string
       try {
         if (copyReusableWdaBuild(sourceKey, stagedKey)) {
           renameSync(stagedKey, join(target, entry.name));
-          seeded += 1;
         } else {
           rmSync(stagedKey, { recursive: true, force: true });
         }
@@ -994,15 +992,13 @@ function seedRunnerSnapshotCacheFromStore(cacheRoot: string, fingerprint: string
       }
     }
   } catch {}
-  return seeded;
 }
 
-function publishRunnerSnapshotCacheToStore(cacheRoot: string, fingerprint: string | null): number {
-  let published = 0;
+function publishRunnerSnapshotCacheToStore(cacheRoot: string, fingerprint: string | null): void {
   try {
     const spawnBuilds = join(cacheRoot, 'wda-builds');
     const storeBuilds = persistentWdaStoreBuildsRoot(nodePlatformKey(), fingerprint);
-    if (!storeBuilds) return 0;
+    if (!storeBuilds) return;
     for (const entry of readdirSync(spawnBuilds, { withFileTypes: true })) {
       if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
       const sourceKey = join(spawnBuilds, entry.name);
@@ -1022,14 +1018,12 @@ function publishRunnerSnapshotCacheToStore(cacheRoot: string, fingerprint: strin
           // No-clobber claim: a concurrent publisher that recreated the key
           // wins (rename throws) and this spawn's copy is discarded with stage.
           renameSync(stagedKey, storeKey);
-          published += 1;
         }
       } finally {
         rmSync(stage, { recursive: true, force: true });
       }
     }
   } catch {}
-  return published;
 }
 
 export interface RunnerSnapshotTestHooks {
@@ -1129,15 +1123,9 @@ export async function withImmediatePinnedRunner<T>(
       throw new Error('RUNNER_PIN_CHANGED: execution binding changed before execution.');
     }
     if (platform === 'ios') {
-      try {
-        cacheRoot = provisionRunnerSnapshotCache(snapshotRoot, testHooks, (ownedCacheRoot) => {
-          cacheRoot = ownedCacheRoot;
-        });
-      } catch (error) {
-        throw error instanceof RunnerCacheUnavailableError
-          ? error
-          : new RunnerCacheUnavailableError('cache', cacheErrno(error));
-      }
+      cacheRoot = provisionRunnerSnapshotCache(snapshotRoot, testHooks, (ownedCacheRoot) => {
+        cacheRoot = ownedCacheRoot;
+      });
     }
     for (const entry of readdirSync(snapshotRoot, { recursive: true, withFileTypes: true })) {
       const entryPath = join(entry.parentPath, entry.name);

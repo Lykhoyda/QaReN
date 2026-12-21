@@ -422,14 +422,16 @@ test(
         /USE_PORT|8447|8558/,
       );
 
-      // A toolchain change after seeding refuses publication under the new fingerprint.
+      // A toolchain change after seeding refuses publication under either fingerprint.
       await runIos((cacheLink) => {
         assert.equal(isCompleteWdaBuild(join(cacheLink, 'wda-builds', WDA_KEY)), true);
+        writeCompleteWdaBuild(join(cacheLink, 'wda-builds', 'built-across-the-change'));
         _setWdaToolchainFingerprintForTest('xcode-27.0-99Z99z');
       });
       const changedDuringSpawnStore = persistentWdaStoreBuildsRoot();
       assert.ok(changedDuringSpawnStore);
       assert.equal(existsSync(join(changedDuringSpawnStore!, WDA_KEY)), false);
+      assert.deepEqual(readdirSync(storeBuilds!), [WDA_KEY]);
       _setWdaToolchainFingerprintForTest('xcode-26.5-23F81a');
 
       // The per-spawn caches are still removed; only the store persists.
