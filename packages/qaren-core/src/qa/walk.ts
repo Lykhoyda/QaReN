@@ -41,10 +41,12 @@ import { QaDispatchError } from '../domain/qa-dispatch.js';
 import type { ScrollDirection } from '../domain/scroll-gesture.js';
 import { ownedLogin, parseInputPreflight } from './input-preflight.js';
 import {
+  prepareAndroidRunnerBuild,
   readAndroidLabelProvenance,
   recoverDownAndroidRunner,
   withSingleNativeRead,
 } from '../runners/qaren-android-runner-client.js';
+import { ANDROID_RUNNER_BUILD_CEILING_MS } from '../domain/android-runner-build.js';
 import { ObservedPrivacy } from './privacy.js';
 import { InputPrivacyRefusal, withInputs, currentInputs, type RunInputs } from './inputs.js';
 import {
@@ -376,6 +378,7 @@ async function openInstalled({
   appProcessId,
   snapshotCarriesProcess,
   physical,
+  prepare,
   open,
   close,
   snapshots,
@@ -389,6 +392,8 @@ async function openInstalled({
   snapshotCarriesProcess: boolean;
   // On a phone the CLI checked for foreign drivers and proved the app's process before the core started.
   physical?: IosPhysicalTarget;
+  // Work that must finish before the start clock below begins, such as building QaReN's own runner.
+  prepare?: () => Promise<void>;
   open: (deadline: number) => Promise<void>;
   close: () => Promise<void>;
   snapshots: {
@@ -408,6 +413,7 @@ async function openInstalled({
       'CORE_REFUSED',
       "installed-app mode cannot test one of QaReN's own runner apps",
     );
+  if (prepare) await prepare();
 
   const started = performance.now();
   const startDeadline = devOverlayDeadline(started, attachBudgetMs, walkDeadline);
@@ -865,6 +871,7 @@ export async function openSession(
   appProcessId: AppProcessRead = platformAppProcessRead(request.platform),
   androidForeignDriver: (serial: string) => Promise<string | undefined> = (serial) =>
     androidForeignDriverMessage(serial),
+  prepareAndroidRunner: typeof prepareAndroidRunnerBuild = prepareAndroidRunnerBuild,
 ): Promise<Session> {
   const { target, platform, appId, continued } = request;
   const installed = request.appSource === 'installed';
@@ -958,6 +965,38 @@ export async function openSession(
       ? (foreign.warning?.message ?? 'another automation driver holds the device')
       : undefined;
   };
+  // A source runtime builds QaReN's own Android runner before the attach clock starts, under
+  // its own bound: the 600 s ceiling, or less so at least half the walk left (up to the attach budget)
+  // stays for attaching the app.
+  const prepareRunner = async (): Promise<void> => {
+    const start = performance.now();
+    const startedAt = now();
+    const reserveMs = Math.max(0, Math.min(request.attachBudgetMs, (walkDeadline - start) / 2));
+    const ceilingAt = start + ANDROID_RUNNER_BUILD_CEILING_MS;
+    const reserveAt = walkDeadline - reserveMs;
+    const prepared = await prepareAndroidRunner({
+      limitAt: Math.max(start, Math.min(ceilingAt, reserveAt)),
+      bound:
+        ceilingAt <= reserveAt
+          ? { kind: 'ceiling' }
+          : {
+              kind: 'walk-reserve',
+              reserveMs,
+              suggestedWalkSeconds:
+                Math.ceil(
+                  (startedAt + ANDROID_RUNNER_BUILD_CEILING_MS + request.attachBudgetMs) / 1000,
+                ) + 1,
+            },
+      // The raw probe: the walk's own driver check logs its marker once, inside admission.
+      beforeBuild: async () => {
+        const message = await interruptible(() => androidForeignDriver(target.deviceId));
+        if (message !== undefined) throw new HandlerError('BUSY_FOREIGN_FLOW', message);
+      },
+    });
+    log(
+      `android-runner-build status=${prepared.status} seconds=${(prepared.ms / 1000).toFixed(1)} ended_at_ms=${now()}`,
+    );
+  };
   // AI-523: the open's deadline; an iOS runner start is fitted inside it.
   const open = async (deadline: number): Promise<void> => {
     deviceOpen = true;
@@ -1009,11 +1048,13 @@ export async function openSession(
       appProcessId: () => appProcessId(appId, target.deviceId),
       snapshotCarriesProcess: platform === 'ios',
       ...(physical ? { physical } : {}),
+      ...(platform === 'android' ? { prepare: prepareRunner } : {}),
       open,
       close,
       snapshots: admittedSnapshots,
     });
   }
+  if (!installed && platform === 'android') await prepareRunner();
   const proof = installed
     ? undefined
     : await cdp.withAttachDeadline(performance.now() + remainingMs(), () =>

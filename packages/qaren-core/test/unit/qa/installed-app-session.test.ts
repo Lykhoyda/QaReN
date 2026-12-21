@@ -250,6 +250,7 @@ function start(
     checkDriver?: () => Promise<unknown>;
     platform?: 'ios' | 'android';
     appId?: string;
+    prepare?: () => void;
   } = {},
 ) {
   const plan = '1. Tap "Start"';
@@ -294,6 +295,11 @@ function start(
     async () => {
       await options.checkDriver?.();
       return undefined;
+    },
+    // QaReN's own runner build stands in as not built.
+    async () => {
+      options.prepare?.();
+      return { status: 'deferred', ms: 0 };
     },
   );
 }
@@ -576,10 +582,15 @@ test("Android installed-app start refuses QaReN's own runner app before any devi
         calls.push('process-read');
         return 41;
       },
-      { platform: 'android', appId: 'dev.lykhoyda.qaren.androidrunner' },
+      {
+        platform: 'android',
+        appId: 'dev.lykhoyda.qaren.androidrunner',
+        prepare: () => calls.push('prepare'),
+      },
     ),
     refusal('CORE_REFUSED', /QaReN's own runner apps/),
   );
+  // B1c: the own-runner refusal comes before QaReN builds its runner.
   assert.deepEqual(calls, []);
 });
 

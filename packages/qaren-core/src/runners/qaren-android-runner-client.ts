@@ -109,8 +109,12 @@ import {
 } from './transport-recovery.js';
 import { readProcessBirth } from '../lifecycle/process-birth.js';
 import { openAuthorityStore } from '../util/sqlite-store.js';
+import { execFile as deviceExecFile } from '../device-exec.js';
 import {
   ANDROID_RUNNER_ARTIFACT_UNAVAILABLE,
+  ANDROID_RUNNER_BUILD_CEILING_MS,
+  ANDROID_RUNNER_BUILD_FAILED,
+  ANDROID_RUNNER_BUILD_TIMEOUT,
   failureText,
   resolveAndroidInstallAction,
   runnerInstallBlock,
@@ -121,6 +125,8 @@ export { resolveAndroidInstallAction, runnerInstallBlock } from '../domain/andro
 export type { AndroidInstallAction, RunnerInstallBlock } from '../domain/android-runner-build.js';
 
 const execFileAsync = promisify(execFile);
+// Settles only when the child has exited, so a stopped build still reports the output it printed.
+const execFileUntilExit = promisify(deviceExecFile);
 
 const DEFAULT_PORT = 22089;
 const READY_TIMEOUT_MS = 30_000;
@@ -165,7 +171,7 @@ const ANDROID_REBUILD_COMPLETION_RETRY_MS = 1_000;
 const ANDROID_REBUILD_COMPLETION_ATTEMPTS = 5;
 const ANDROID_REBUILD_CLEANUP_TIMEOUT_MS = 30_000;
 const ADB_CLEANUP_TIMEOUT_MS = 5_000;
-const GRADLE_BUILD_TIMEOUT_MS = 600_000; // cold assembleDebug can take minutes on a fresh machine
+const GRADLE_BUILD_TIMEOUT_MS = ANDROID_RUNNER_BUILD_CEILING_MS;
 const ADB_INSTALL_TIMEOUT_MS = 120_000;
 // Android writes a process's exit record once both its death and the low-memory killer's report have
 // arrived, which can trail the instrumentation's own exit by a moment.
@@ -657,6 +663,152 @@ async function replaceBlockedRunnerApps(
   await step('the one reinstall failed too', installPair);
 }
 
+function apkSha256(path: string): string {
+  return createHash('sha256').update(readFileSync(path)).digest('hex');
+}
+
+/** Gradle exited unsuccessfully; its message is the one open has always shown. */
+export class RunnerGradleBuildError extends Error {}
+
+interface GradleProgress {
+  lastTask?: string;
+}
+
+function lastGradleTask(error: unknown): string | undefined {
+  const stdout = (error as { stdout?: unknown } | null)?.stdout;
+  if (typeof stdout !== 'string' && !Buffer.isBuffer(stdout)) return undefined;
+  return String(stdout)
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith('> Task'))
+    .at(-1);
+}
+
+async function runRunnerGradleBuild({
+  signal,
+  timeoutMs,
+  progress,
+  untilExit = false,
+}: {
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  progress?: GradleProgress;
+  // Wait for the stopped Gradle client to exit (SIGKILL), keeping the output it printed.
+  untilExit?: boolean;
+}): Promise<void> {
+  const options = {
+    cwd: RN_ANDROID_RUNNER_DIR,
+    maxBuffer: 10 * 1024 * 1024,
+    signal,
+    ...(timeoutMs === undefined ? {} : { timeout: timeoutMs }),
+    ...(untilExit ? { killSignal: 'SIGKILL' as const } : {}),
+  };
+  try {
+    await (untilExit ? execFileUntilExit : execFileAsync)(
+      GRADLEW,
+      buildGradleAssembleArgs(),
+      options,
+    );
+  } catch (err) {
+    if (progress) progress.lastTask = lastGradleTask(err) ?? progress.lastTask;
+    throwIfCancelled(signal);
+    if (isAbort(err)) throw err;
+    throw new RunnerGradleBuildError(
+      `qaren-android-runner source build failed (gradlew assembleDebug assembleDebugAndroidTest in ${RN_ANDROID_RUNNER_DIR}). ` +
+        `Ensure the Android SDK + a JDK are installed and on PATH. ${err instanceof Error ? err.message : String(err)}`,
+      { cause: err },
+    );
+  }
+}
+
+// One-shot: the pair prepare built in this process, taken and cleared by the next open.
+let preparedRunnerBuild: AndroidRunnerBuildIdentity | undefined;
+
+export type AndroidRunnerBuildBound =
+  | { kind: 'ceiling' }
+  | { kind: 'walk-reserve'; reserveMs: number; suggestedWalkSeconds: number };
+
+export type AndroidRunnerBuildStatus = 'built' | 'embedded' | 'deferred';
+
+/**
+ * Builds a source runtime's runner pair before the app's attach clock starts. Embedded runtimes and
+ * runner roots open cannot build return at once with no timer; open then keeps its own refusals.
+ */
+export async function prepareAndroidRunnerBuild({
+  limitAt,
+  bound,
+  beforeBuild,
+}: {
+  limitAt: number;
+  bound: AndroidRunnerBuildBound;
+  beforeBuild?: () => Promise<void>;
+}): Promise<{ status: AndroidRunnerBuildStatus; ms: number }> {
+  const started = performance.now();
+  const elapsed = () => performance.now() - started;
+  let artifacts: ReturnType<typeof resolveAndroidRunnerArtifacts>;
+  try {
+    artifacts = resolveAndroidRunnerArtifacts(
+      { appApk: APK_APP, testApk: APK_TEST },
+      runtimeModuleDirForTest,
+    );
+  } catch (error) {
+    if (isAbort(error)) throw error;
+    return { status: 'deferred', ms: elapsed() };
+  }
+  if (artifacts.provenance !== 'build-local') return { status: 'embedded', ms: elapsed() };
+  if (!existsSync(GRADLEW)) return { status: 'deferred', ms: elapsed() };
+
+  const ambient = cancellationSignal();
+  const timer = new AbortController();
+  const bounded = new Error('the Android runner build reached its bound');
+  const remaining = limitAt - performance.now();
+  if (remaining <= 0) timer.abort(bounded);
+  const handle = remaining > 0 ? setTimeout(() => timer.abort(bounded), remaining) : undefined;
+  let phase: 'fence wait' | 'gradle build' = 'fence wait';
+  let probed = false;
+  const progress: GradleProgress = {};
+  try {
+    await beforeBuild?.();
+    probed = true;
+    const signal = cancellationSignal(timer.signal);
+    // The fence's own path stops provisioning children and releases its row before it rejects.
+    await withAndroidRunnerApkLock(
+      ANDROID_APK_LOCK,
+      async () => {
+        phase = 'gradle build';
+        await runRunnerGradleBuild({ signal, progress, untilExit: true });
+        preparedRunnerBuild = {
+          appSha256: apkSha256(artifacts.appApk),
+          testSha256: apkSha256(artifacts.testApk),
+        };
+      },
+      { signal },
+    );
+    return { status: 'built', ms: elapsed() };
+  } catch (error) {
+    if (ambient?.aborted || !probed) throw error;
+    if (timer.signal.aborted) {
+      const at =
+        bound.kind === 'ceiling'
+          ? `the ${ANDROID_RUNNER_BUILD_CEILING_MS / 1000} s build ceiling`
+          : `its ${Math.ceil(bound.reserveMs / 1000)} s reserve of the walk budget for attaching the app`;
+      const suggestion =
+        bound.kind === 'walk-reserve'
+          ? `; suggested walk budget: at least ${bound.suggestedWalkSeconds} s`
+          : '';
+      throw new Error(
+        `${ANDROID_RUNNER_BUILD_TIMEOUT}: QaReN's own Android runner build stopped in ${phase} after ${(elapsed() / 1000).toFixed(1)} s at ${at}; last Gradle step seen: ${progress.lastTask ?? 'none'}; the app was not attached yet${suggestion}`,
+        { cause: error },
+      );
+    }
+    if (error instanceof RunnerGradleBuildError)
+      throw new Error(`${ANDROID_RUNNER_BUILD_FAILED}: ${error.message}`, { cause: error });
+    throw error;
+  } finally {
+    if (handle) clearTimeout(handle);
+  }
+}
+
 async function ensureAndroidRunnerInstalled(
   deviceId?: string,
   opts: { forceReinstall?: boolean; signal?: AbortSignal } = {},
@@ -718,28 +870,26 @@ async function ensureAndroidRunnerInstalled(
       // Gradle's incremental build establishes the expected bytes for the current
       // shipped source, even when APKs from an earlier checkout still exist.
       if (artifacts.provenance === 'build-local') {
-        try {
-          await execFileAsync(GRADLEW, buildGradleAssembleArgs(), {
-            cwd: RN_ANDROID_RUNNER_DIR,
-            timeout: GRADLE_BUILD_TIMEOUT_MS,
-            maxBuffer: 10 * 1024 * 1024,
-            signal: opts.signal,
-          });
-        } catch (err) {
-          throwIfCancelled(opts.signal);
-          if (isAbort(err)) throw err;
-          throw new Error(
-            `qaren-android-runner source build failed (gradlew assembleDebug assembleDebugAndroidTest in ${RN_ANDROID_RUNNER_DIR}). ` +
-              `Ensure the Android SDK + a JDK are installed and on PATH. ${err instanceof Error ? err.message : String(err)}`,
-            { cause: err },
-          );
+        // The prepared pair is used once, and only while its exact bytes are still the outputs.
+        const prepared = preparedRunnerBuild;
+        preparedRunnerBuild = undefined;
+        if (
+          prepared &&
+          existsSync(artifacts.appApk) &&
+          existsSync(artifacts.testApk) &&
+          apkSha256(artifacts.appApk) === prepared.appSha256 &&
+          apkSha256(artifacts.testApk) === prepared.testSha256
+        ) {
+          process.stderr.write('qaren-core: android-open gradle=skipped\n');
+        } else {
+          await runRunnerGradleBuild({ signal: opts.signal, timeoutMs: GRADLE_BUILD_TIMEOUT_MS });
         }
       }
 
       throwIfCancelled(opts.signal);
       const expectedBuild: AndroidRunnerBuildIdentity = {
-        appSha256: createHash('sha256').update(readFileSync(artifacts.appApk)).digest('hex'),
-        testSha256: createHash('sha256').update(readFileSync(artifacts.testApk)).digest('hex'),
+        appSha256: apkSha256(artifacts.appApk),
+        testSha256: apkSha256(artifacts.testApk),
       };
       if (
         artifacts.expectedBuild &&
@@ -1595,6 +1745,7 @@ export async function invalidateAndroidRunnerApks(
   rm: (path: string) => void = (p) => rmSync(p, { force: true }),
   signal?: AbortSignal,
 ): Promise<void> {
+  preparedRunnerBuild = undefined;
   await withAndroidRunnerApkLock(
     ANDROID_APK_LOCK,
     async () => {

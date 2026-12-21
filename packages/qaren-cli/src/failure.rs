@@ -1006,6 +1006,11 @@ impl Failure {
             // The packaged runner pair is the only one an installed runtime may install.
             "ANDROID_RUNNER_ARTIFACT_UNAVAILABLE" =>
                 "this QaReN runtime's packaged Android runner apps are missing or changed, and QaReN does not rebuild them; reinstall this QaReN release, or extract the verified tarball again into a new directory, then re-run. Do not edit or replace the APK files or their recorded hashes",
+            // A source build or checkout builds QaReN's own runner before the attach clock; the app is not involved.
+            "ANDROID_RUNNER_BUILD_FAILED" =>
+                "QaReN could not build its own Android runner from source; Gradle's reason is in the detail. Check that a JDK 17 is installed (JAVA_HOME or PATH) and that the Android SDK is found (ANDROID_HOME), then re-run. The app and plan are not the cause",
+            "ANDROID_RUNNER_BUILD_TIMEOUT" =>
+                "QaReN's own Android runner build stopped at its bound before the app was attached; the detail names the bound, the time spent and the last Gradle step. Re-run once: Gradle keeps what it downloaded and compiled, so the next build is shorter. If it stops again at the 600 s ceiling, report the code with the run id. If it stopped at the walk reserve, give the run the walk budget the detail suggests (QAREN_WALK_SECONDS), or lower deadlines.attach_seconds in .qaren/config.yaml. The app and plan are not the cause",
             // The device's own memory, never the host's: the emulator's size is the user's to change.
             "ANDROID_DEVICE_LOW_MEMORY" =>
                 "give the Android device more memory, then re-run: start the emulator with -memory 8192, or set hw.ramSize=8192 in its AVD's config.ini and cold boot it (a large development build can need 8 GB); on a phone, close other apps first. More memory on the machine running QaReN does not help",

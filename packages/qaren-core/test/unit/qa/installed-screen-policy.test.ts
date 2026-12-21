@@ -119,6 +119,8 @@ async function firstScreen(device: Device, extra: object = {}) {
     async () => ({ active: false, warning: null, fromCache: false, scanMs: 0 }),
     async () => iosPhysical.appPid,
     async () => undefined,
+    // QaReN's own runner build is not under test here; it stands in as not built.
+    async () => ({ status: 'deferred', ms: 0 }),
   );
   try {
     const screen = await session.deps.captureScreen();

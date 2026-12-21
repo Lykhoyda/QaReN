@@ -2088,6 +2088,24 @@ refreshes the main and test APKs, which needs the Android SDK and a JDK on PATH;
 unchanged source uses Gradle's incremental build. A release version cannot be
 packed that way.
 
+That build runs once per run, before launch admission, so the attach deadline
+(`deadlines.attach_seconds`) no longer includes it. It counts against the walk
+budget under its own bound: 600 s, or less when the walk is short, so that at
+least half of the walk left (up to the attach budget) stays for attaching the
+app. A device held by another automation driver refuses `BUSY_FOREIGN_FLOW`
+before the build starts. A failed Gradle run refuses `ANDROID_RUNNER_BUILD_FAILED`
+with Gradle's message, and a build that reaches its bound refuses
+`ANDROID_RUNNER_BUILD_TIMEOUT`, naming the phase (fence wait or Gradle build),
+the bound, the time spent and the last Gradle task seen; both are `CORE_REFUSED`
+refusals that end the run before the app is attached, and the timeout first stops
+Gradle and releases the outputs lock. The run's `core.log` records one line,
+`android-runner-build status=<built|embedded|deferred> seconds=<s>
+ended_at_ms=<run-relative ms>`; `qaren check` progress lines do not show it.
+The session open then installs the pair it built without running Gradle again
+(`android-open gradle=skipped` in `core.log`) only while both APKs still hold
+the exact bytes that build hashed. A packaged runtime builds nothing and starts
+no timer.
+
 Either way, provisioning then compares the APKs' SHA-256 hashes with both
 installed packages. It reuses only a matching pair; a mismatch or unreadable
 installed identity reinstalls both expected APKs. Package versions and the
@@ -2129,6 +2147,9 @@ and `dev.lykhoyda.qaren.androidrunner.test` (QaReN Android Runner Tests).
 
 An outputs lock in the resolved Android runner directory covers refresh, hash
 comparison and both installs; stale-retry APK invalidation takes the same lock.
+On a source build the refresh and its hashes are one hold of that lock before
+launch admission; the session open takes the lock again for the hash comparison
+and both installs.
 Retries acquire the existing
 rebuild-budget lock first, then the outputs lock, without changing the budget
 or its cleanup transitions. Instrumentation and the walk run after the outputs

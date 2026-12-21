@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,6 +8,12 @@ import { test } from 'node:test';
 
 const root = fileURLToPath(new URL('../../../../../', import.meta.url));
 const moduleUrl = (path: string) => new URL(`../../../dist/${path}.js`, import.meta.url).href;
+// A runner root without gradlew, so the runner build before admission is deferred.
+function runnerRootWithoutGradlew(scratch: string): string {
+  const runnerRoot = join(scratch, 'native-runners');
+  mkdirSync(join(runnerRoot, 'qaren-android-runner'), { recursive: true });
+  return runnerRoot;
+}
 
 test('Android admission logs an allowed opening after a failed driver read and separates a later refusal', (t) => {
   const scratch = mkdtempSync(join(tmpdir(), 'qaren-start-observation-'));
@@ -71,7 +77,12 @@ test('Android admission logs an allowed opening after a failed driver read and s
     ],
     {
       cwd: root,
-      env: { ...process.env, QAREN_SANDBOX_DIR: join(scratch, 'sandbox'), TYPESAFE_API_KEY: '' },
+      env: {
+        ...process.env,
+        QAREN_SANDBOX_DIR: join(scratch, 'sandbox'),
+        TYPESAFE_API_KEY: '',
+        QAREN_NATIVE_RUNNER_ROOT: runnerRootWithoutGradlew(scratch),
+      },
       encoding: 'utf8',
       timeout: 15_000,
     },
@@ -146,7 +157,12 @@ test('Android admission does not log an allowed opening when a foreign driver re
     ],
     {
       cwd: root,
-      env: { ...process.env, QAREN_SANDBOX_DIR: join(scratch, 'sandbox'), TYPESAFE_API_KEY: '' },
+      env: {
+        ...process.env,
+        QAREN_SANDBOX_DIR: join(scratch, 'sandbox'),
+        TYPESAFE_API_KEY: '',
+        QAREN_NATIVE_RUNNER_ROOT: runnerRootWithoutGradlew(scratch),
+      },
       encoding: 'utf8',
       timeout: 15_000,
     },

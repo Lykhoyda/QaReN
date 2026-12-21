@@ -13,8 +13,10 @@ type Pair = 'identity-only' | 'no-read-only' | 'matched' | 'cancelled';
 
 // The real mainRequest, openSession and admission run; the device session, Metro discovery,
 // bundle proof, driver probe, overlay phase and debugger socket are synthetic edges.
-function check(t: TestContext, pair: Pair, plan: string) {
+function check(t: TestContext, pair: Pair, plan: string, recordPrepare = false) {
   const scratch = mkdtempSync(join(tmpdir(), 'qaren-hide-open-'));
+  const runnerRoot = join(scratch, 'native-runners');
+  mkdirSync(join(runnerRoot, 'qaren-android-runner'), { recursive: true });
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
   const shimDir = join(scratch, 'adb-shim');
   const adbLog = join(scratch, 'adb-calls');
@@ -129,7 +131,12 @@ function check(t: TestContext, pair: Pair, plan: string) {
       event('first-views');
       return 'loaded';
     };
-    await mainRequest(decoded, new ObservedPrivacy(), process.ppid, undefined, (...args) => openSession(...args, firstViews));
+    const prepare = async () => {
+      event('prepare');
+      return {status: 'deferred', ms: 0};
+    };
+    await mainRequest(decoded, new ObservedPrivacy(), process.ppid, undefined, (...args) =>
+      ${recordPrepare ? 'openSession(...args, firstViews, undefined, undefined, undefined, undefined, prepare)' : 'openSession(...args, firstViews)'});
   `;
   const child = spawnSync(
     'bash',
@@ -148,6 +155,8 @@ function check(t: TestContext, pair: Pair, plan: string) {
         QAREN_SANDBOX_DIR: join(scratch, 'sandbox'),
         QAREN_HOME: join(scratch, 'home'),
         TYPESAFE_API_KEY: '',
+        // A runner root without gradlew, so the runner build before admission is deferred.
+        QAREN_NATIVE_RUNNER_ROOT: runnerRoot,
       },
       encoding: 'utf8',
       timeout: 20_000,
@@ -219,5 +228,13 @@ test('a run cancelled during the Hide feature admission closes the session once 
   assert.equal(run.result?.verdict, 'REFUSED', run.output);
   assert.equal(run.result?.code, 'RUN_CANCELLED', run.output);
   assert.deepEqual(run.events, ['first-views', 'open', 'prove', 'health', 'close'], run.output);
+  assert.equal(run.adbCalls, '');
+});
+
+test('B1b: the dev path builds the runner before its first admission step', (t) => {
+  const run = check(t, 'identity-only', '1. Tap "qa-key-input"\n', true);
+  assert.equal(run.result?.message, 'synthetic end after the opening', run.output);
+  assert.deepEqual(run.events.slice(0, 2), ['prepare', 'first-views'], run.output);
+  assert.equal(run.events.filter((name) => name === 'prepare').length, 1, run.output);
   assert.equal(run.adbCalls, '');
 });
