@@ -2535,11 +2535,12 @@ test('Android: occluded twice stays off screen after one scroll, never an uncert
 // A tab-bar button under a campaign sheet the runner refuses the Tap for. The
 // nodes carry the order and frames an Android 17 emulator reported: the sheet is listed before the tab bar it is
 // drawn over. Android can also drop the covered tab from the next read.
+// plain: the sheet's body takes touches but Android does not call it clickable.
 // row: a list row that scrolled under the tab bar, so it holds the tab's centre without covering it.
 function tabScreen(
   options: {
     tab?: boolean;
-    sheet?: boolean | 'moved' | 'off-screen';
+    sheet?: boolean | 'moved' | 'off-screen' | 'plain';
     list?: boolean;
     row?: boolean;
   } = {},
@@ -2581,6 +2582,7 @@ function tabScreen(
       identifier: 'campaign-sheet',
       rect: { x: 0, y: options.sheet === 'moved' ? 1000 : 1298, width: 1080, height: 1102 },
       visibleToUser: options.sheet !== 'off-screen',
+      clickable: options.sheet !== 'plain',
     });
     add(sheet, 3, {
       type: 'android.widget.Button',
@@ -2658,6 +2660,19 @@ test('Android: an occluded Tap names the sheet a fresh read shows over it and sc
     height: 1102,
   });
   assert.ok(outcome.failure?.screen?.controls.some((c) => c.id === 'campaign-dismiss'));
+});
+
+// QARE-967: the runner sees that a plain sheet hides the tab; the step still has to name it.
+test('Android: a sheet whose body is not clickable is named as the cover and nothing is scrolled', async () => {
+  const f = androidTap([tabScreen({ sheet: 'plain' })], [SHEET_OCCLUDED]);
+  const outcome = await walkBlock(block('1. Tap "tab-notifications"\n'), f.deps);
+  assert.equal(outcome.block.outcome, 'fail');
+  assert.deepEqual(gestures(f.calls), ['press @e5']);
+  assert.match(
+    seenOf(outcome),
+    /^FOCUS_TARGET_OCCLUDED: .*; covered by \w+ at 0,1298,1080,1102, testID "campaign-sheet"; nothing was scrolled/,
+  );
+  assert.equal(outcome.rows.at(-1)?.coveredBy?.ref, '@e3');
 });
 
 test('Android: a target still listed under its cover, outside any scroll area, is not scrolled', async () => {

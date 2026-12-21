@@ -8,6 +8,7 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Instrumentation
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Point
 import android.graphics.Rect
 import android.os.Build
@@ -120,6 +121,9 @@ class CommandDispatcher(
             Pattern.compile(".+\\.(\\w*EditText|\\w*AutoCompleteTextView)$")
 
         const val CLICKABLE_ANCESTOR_MAX_DEPTH = 16
+
+        // Past this many nodes the painted-cover read gives up, which leaves the tap to the other checks.
+        const val PAINT_MAX_NODES = 5_000
 
         const val OCCLUDED_MESSAGE =
             "FOCUS_TARGET_OCCLUDED: the tap point is covered by another element; no tap was performed"
@@ -1559,7 +1563,8 @@ class CommandDispatcher(
     }
 
     // DISPATCH_OCCLUSION_GUARD_V1: an enabled clickable node of the target's window
-    // drawn above it, or a window above it, at the point refuses the tap.
+    // drawn above it, a window above it at the point, or a view painted over the
+    // whole target refuses the tap.
     private fun requireUnoccluded(
         target: AccessibilityNodeInfo,
         requested: Point,
@@ -1588,7 +1593,7 @@ class CommandDispatcher(
                     ExactPressSafety.sameWindowOcclusion(targetPath, it)
                 } ?: ExactPressSafety.OcclusionVerdict.UNKNOWN
             }
-            if (sameWindow == ExactPressSafety.OcclusionVerdict.OCCLUDED) cover = coverOf(candidate, bounds)
+            if (sameWindow == ExactPressSafety.OcclusionVerdict.OCCLUDED) cover = coverOf(candidate.viewIdResourceName, bounds)
             candidate.recycle()
             if (sameWindow != ExactPressSafety.OcclusionVerdict.CLEAR) break
         }
@@ -1613,13 +1618,68 @@ class CommandDispatcher(
                 "Exact Android occlusion traversal exhausted its budget; refusing partial evidence.",
             )
         }
+        paintedCover(target, root)?.let { throw FocusTargetOccludedException(OCCLUDED_MESSAGE, it) }
     }
 
+    // The screenshot stays in memory and only answers whether the target is on screen.
+    private fun paintedCover(target: AccessibilityNodeInfo, root: AccessibilityNodeInfo): JSONObject? {
+        val nodes = mutableListOf<PaintedCover.Node>()
+        val identifiers = mutableListOf<String?>()
+        var targetIndex: Int? = null
+        val stack = ArrayDeque<Pair<AccessibilityNodeInfo, Int?>>()
+        stack.addLast(AccessibilityNodeInfo.obtain(root) to null)
+        val onScreen = Rect()
+        val full = Rect()
+        while (stack.isNotEmpty()) {
+            val (node, parent) = stack.removeLast()
+            val index = nodes.size
+            if (node == target) targetIndex = index
+            node.getBoundsInScreen(onScreen)
+            // The only size a node reports before its viewport clips it.
+            @Suppress("DEPRECATION")
+            node.getBoundsInParent(full)
+            nodes.add(
+                PaintedCover.Node(
+                    parent = parent,
+                    rect = boundsOf(onScreen),
+                    visible = node.isVisibleToUser,
+                    content = PaintedCover.contentOf(node.className?.toString(), node.text?.toString()),
+                    whole = onScreen.width() >= full.width() - 1 && onScreen.height() >= full.height() - 1,
+                ),
+            )
+            identifiers.add(node.viewIdResourceName)
+            for (child in node.childCount - 1 downTo 0) node.getChild(child)?.let { stack.addLast(it to index) }
+            node.recycle()
+            if (nodes.size >= PAINT_MAX_NODES) {
+                while (stack.isNotEmpty()) stack.removeLast().first.recycle()
+                return null
+            }
+        }
+        val bound = targetIndex ?: return null
+        val pixels = screenPixels() ?: return null
+        val cover = PaintedCover.coverOf(nodes, bound, pixels) ?: return null
+        val rect = nodes[cover].rect
+        return coverOf(identifiers[cover], Rect(rect.left, rect.top, rect.right, rect.bottom))
+    }
+
+    private fun screenPixels(): PaintedCover.Pixels? {
+        val shot = instrumentation.uiAutomation.takeScreenshot() ?: return null
+        // A hardware bitmap refuses getPixels.
+        val readable = shot.copy(Bitmap.Config.ARGB_8888, false)
+        shot.recycle()
+        if (readable == null) return null
+        val argb = IntArray(readable.width * readable.height)
+        readable.getPixels(argb, 0, readable.width, 0, 0, readable.width, readable.height)
+        return PaintedCover.Pixels(readable.width, readable.height, argb).also { readable.recycle() }
+    }
+
+    private fun boundsOf(rect: Rect) = QaHierarchy.Bounds(rect.left, rect.top, rect.right, rect.bottom)
+
     // Only the resource id names it: a content description is app text.
-    private fun coverOf(node: AccessibilityNodeInfo, bounds: Rect): JSONObject {
+    private fun coverOf(resourceName: String?, bounds: Rect): JSONObject {
         val cover = JSONObject().put("x", bounds.left).put("y", bounds.top)
             .put("width", bounds.width()).put("height", bounds.height())
-        val identifier = normalizeIdentifier(node.viewIdResourceName.orEmpty())
+        val identifier = normalizeIdentifier(resourceName.orEmpty())
         return if (identifier.isBlank()) cover else cover.put("identifier", identifier)
     }
 

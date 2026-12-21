@@ -415,7 +415,7 @@ export interface ActResult {
   entryMismatch?: EntryMismatch;
   // A no-mutation Fill that lost the input it bound before typing, and how.
   bindingLost?: BindingLost;
-  // The control drawn over the target, as the Android runner that refused the tap read it.
+  // The view over the target, as the Android runner that refused the tap read it.
   cover?: TapCover;
   // The system dialog button the runner proved it tapped, with its frame; value-free.
   dialog?: { label: string; rect: { x: number; y: number; width: number; height: number } };

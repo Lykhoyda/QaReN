@@ -2757,10 +2757,21 @@ or when a window above the target's window covers the point: the input method,
 a system window, another package's window, or an app window such as an RN
 `Modal`. An unresolvable draw order refuses `exact-target-unresolved`; a
 disabled, invisible or moved target stays `exact-target-not-hittable`. A
-non-clickable cover in the same window, or one hidden from accessibility, is
-not seen, and a target with neither resource id nor content description keeps
-the coordinate tap. Core requires the capability; an older runner takes the
-rebuild path.
+target with neither resource id nor content description keeps the coordinate tap.
+Core requires the capability; an older runner takes the rebuild path.
+
+Accessibility alone misses two covers in the target's own window: a sheet whose
+body is a plain view, which Android does not call clickable, and a sheet over a
+raised control, because Android reports draw order sorted by elevation while
+React Native paints siblings in child order. So when those checks find nothing,
+the runner takes one screenshot in memory and
+[refuses the same way](../qaren-android-runner/app/src/main/java/dev/lykhoyda/qaren/androidrunner/PaintedCover.kt)
+when a view holds the whole target, none of the target's text or drawn icons
+shows, and other text of that window does. The picture is never stored or sent.
+It cannot decide, and the tap goes on, when the target has no text or drawn icon,
+when a cover lets it show through or puts its own text or image right over it,
+when the target is only partly on screen, when the cover is hidden from
+accessibility, or in a window that blocks screenshots.
 
 An iOS coordinate tap whose point lies inside an open app alert is anchored on
 the frame-verified live target, or on the alert itself, so XCTest does not treat
@@ -3206,8 +3217,8 @@ the target toward the admitted band's centre.
 
 After an Android Tap returns `FOCUS_TARGET_OCCLUDED` with mutation `none`, the
 walker reads the screen again before it does anything else. The cover is the
-clickable control the runner found drawn above the target; the runner sends its
-frame and testID with the refusal, because a screen read carries no draw order. A
+view the runner found over the target; the runner sends its frame and testID
+with the refusal, because a screen read carries neither draw order nor pixels. A
 target that is gone from the fresh read, or that still has its cover over it and
 no scroll area of its own, ends the step with nothing scrolled. Otherwise the
 target gets the one clearance scroll, placed on the fresh read, and a second Tap.
