@@ -647,6 +647,7 @@ test('a line whose words beyond the quoted target would be ignored refuses befor
     ['Press and hold "Row"', other],
     ['Tap anything except "Delete"', other],
     ['Tap the second "Save" button', other],
+    ['Tap "Save" at the bottom', other],
     ['Select "Red" from "Colors"', other],
     ['Toggle "Dark mode" off', other],
     ['Double tap "Like" and wait', other],

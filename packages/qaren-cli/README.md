@@ -2247,8 +2247,9 @@ on-screen input reports `evidence-incomplete`, names that coverage class, and
 suggests targeting the field by test id. Quoted targets count distinct identities
 before kind, disabled, hittability or offscreen eligibility checks, subject to the
 identity and reach proofs below. Two or more remaining matches refuse with
-`TARGET_AMBIGUOUS`, without a Jev tie-break, even if the target adds positional words
-such as `Tap "Save" at the bottom`. For a press, nested-match collapse runs first; a
+`TARGET_AMBIGUOUS`, without a Jev tie-break. Positional words, as in
+`Tap "Save" at the bottom`, never pick one of them: that line refuses before the run
+([one quoted target per line](#one-quoted-target-per-line)). For a press, nested-match collapse runs first; a
 press or fill then narrows the count only on proof of what a user can reach.
 A press counts an outer match as the innermost same-label match inside it when
 the matches inside it form one chain by native ancestry, the innermost is a
