@@ -4,6 +4,7 @@ import { isAbsolute, join } from 'node:path';
 import {
   listVerifiedDirectory,
   readFileFromVerifiedDirectory,
+  WritableHelperError,
 } from '../lifecycle/process-birth.js';
 
 export interface VerifiedDirectoryIdentity {
@@ -367,6 +368,7 @@ export function listUnfollowedDirectory(
   try {
     return listVerifiedDirectory(directoryPath, identity);
   } catch (err) {
+    if (err instanceof WritableHelperError) throw err;
     throw new Error(
       `Refusing replaced learned-action corpus at ${directoryPath}: ${err instanceof Error ? err.message : String(err)}`,
     );

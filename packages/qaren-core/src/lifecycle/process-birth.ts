@@ -67,6 +67,16 @@ export interface VerifiedNativePublicationHelper {
   sha256: string;
 }
 
+// The fault is in QaReN's own files, so a caller reports it as is instead of blaming the app's.
+export class WritableHelperError extends Error {
+  constructor(path: string, mode: number) {
+    const quoted = `'${path.replaceAll("'", `'\\''`)}'`;
+    super(
+      `QaReN's file helper is writable by group or others (mode ${(mode & 0o777).toString(8)}), so QaReN does not run it. Run chmod go-w ${quoted} and check again.`,
+    );
+  }
+}
+
 const DARWIN_HELPER_MANIFEST = {
   sourceSha256: 'f97feaa1c0434cd2ee31c0dce56c9308eb17f893a6a771ac1333b62fcec8b702',
   recipeSha256: '9617fe093885ac5c1043b39aa467754db8427080b52ebafea6f780535c2b3685',
@@ -483,11 +493,11 @@ function verifiedLinuxPublicationHelper(architecture: 'x64' | 'arm64'): string {
     !before.isFile() ||
     before.isSymbolicLink() ||
     !new Set([0, ...(uid === undefined ? [] : [uid])]).has(before.uid) ||
-    (before.mode & 0o022) !== 0 ||
     (before.mode & 0o111) === 0
   ) {
     throw new Error('Linux conditional publication helper metadata is untrusted.');
   }
+  if ((before.mode & 0o022) !== 0) throw new WritableHelperError(helperPath, before.mode);
   const helperFd = openSync(helperPath, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     const opened = fstatSync(helperFd);
