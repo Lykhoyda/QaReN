@@ -303,6 +303,7 @@ test('CI exposes five non-cancelling unit-test batches behind Build & Test', () 
   assert.equal(aggregate.name, 'Build & Test');
   assert.deepEqual(aggregate.needs, [
     'core-tests',
+    'install-tests',
     'unit-tests',
     'cargo-test',
     'qaren-tarball',
