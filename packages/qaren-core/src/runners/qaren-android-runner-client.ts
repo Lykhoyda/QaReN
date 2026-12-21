@@ -109,7 +109,6 @@ import {
 } from './transport-recovery.js';
 import { readProcessBirth } from '../lifecycle/process-birth.js';
 import { openAuthorityStore } from '../util/sqlite-store.js';
-import { execFile as deviceExecFile } from '../device-exec.js';
 import {
   ANDROID_RUNNER_ARTIFACT_UNAVAILABLE,
   ANDROID_RUNNER_BUILD_CEILING_MS,
@@ -125,8 +124,6 @@ export { resolveAndroidInstallAction, runnerInstallBlock } from '../domain/andro
 export type { AndroidInstallAction, RunnerInstallBlock } from '../domain/android-runner-build.js';
 
 const execFileAsync = promisify(execFile);
-// Settles only when the child has exited, so a stopped build still reports the output it printed.
-const execFileUntilExit = promisify(deviceExecFile);
 
 const DEFAULT_PORT = 22089;
 const READY_TIMEOUT_MS = 30_000;
@@ -688,27 +685,20 @@ async function runRunnerGradleBuild({
   signal,
   timeoutMs,
   progress,
-  untilExit = false,
 }: {
   signal?: AbortSignal;
   timeoutMs?: number;
   progress?: GradleProgress;
-  // Wait for the stopped Gradle client to exit (SIGKILL), keeping the output it printed.
-  untilExit?: boolean;
 }): Promise<void> {
-  const options = {
-    cwd: RN_ANDROID_RUNNER_DIR,
-    maxBuffer: 10 * 1024 * 1024,
-    signal,
-    ...(timeoutMs === undefined ? {} : { timeout: timeoutMs }),
-    ...(untilExit ? { killSignal: 'SIGKILL' as const } : {}),
-  };
   try {
-    await (untilExit ? execFileUntilExit : execFileAsync)(
-      GRADLEW,
-      buildGradleAssembleArgs(),
-      options,
-    );
+    // An abort of this explicit signal (not the ambient one) rejects through Node with the stdout
+    // printed so far, which names the last Gradle task.
+    await execFileAsync(GRADLEW, buildGradleAssembleArgs(), {
+      cwd: RN_ANDROID_RUNNER_DIR,
+      maxBuffer: 10 * 1024 * 1024,
+      signal,
+      ...(timeoutMs === undefined ? {} : { timeout: timeoutMs }),
+    });
   } catch (err) {
     if (progress) progress.lastTask = lastGradleTask(err) ?? progress.lastTask;
     throwIfCancelled(signal);
@@ -764,29 +754,44 @@ export async function prepareAndroidRunnerBuild({
   const remaining = limitAt - performance.now();
   if (remaining <= 0) timer.abort(bounded);
   const handle = remaining > 0 ? setTimeout(() => timer.abort(bounded), remaining) : undefined;
-  let phase: 'fence wait' | 'gradle build' = 'fence wait';
+  // The timer can fire late behind synchronous lock and hash work; the monotonic clock is the bound.
+  const checkBound = () => {
+    if (!timer.signal.aborted && performance.now() >= limitAt) timer.abort(bounded);
+    timer.signal.throwIfAborted();
+  };
+  let phase: 'driver check' | 'fence wait' | 'gradle build' = 'driver check';
   let probed = false;
   const progress: GradleProgress = {};
   try {
-    await beforeBuild?.();
+    if (beforeBuild) await interruptible(beforeBuild, timer.signal);
     probed = true;
+    checkBound();
+    phase = 'fence wait';
     const signal = cancellationSignal(timer.signal);
-    // The fence's own path stops provisioning children and releases its row before it rejects.
+    // On abort the fence stops this process group's provisioning children before it rejects. It
+    // releases its row only once they are proven gone, otherwise keeps it marked retained, and
+    // never changes another owner's row.
     await withAndroidRunnerApkLock(
       ANDROID_APK_LOCK,
       async () => {
         phase = 'gradle build';
-        await runRunnerGradleBuild({ signal, progress, untilExit: true });
-        preparedRunnerBuild = {
+        checkBound();
+        await runRunnerGradleBuild({ signal, progress });
+        const built = {
           appSha256: apkSha256(artifacts.appApk),
           testSha256: apkSha256(artifacts.testApk),
         };
+        checkBound();
+        preparedRunnerBuild = built;
       },
       { signal },
     );
     return { status: 'built', ms: elapsed() };
   } catch (error) {
-    if (ambient?.aborted || !probed) throw error;
+    preparedRunnerBuild = undefined;
+    if (ambient?.aborted) throw error;
+    // A foreign driver's refusal wins over a bound reached while the probe was answering.
+    if (!probed && error !== bounded) throw error;
     if (timer.signal.aborted) {
       const at =
         bound.kind === 'ceiling'

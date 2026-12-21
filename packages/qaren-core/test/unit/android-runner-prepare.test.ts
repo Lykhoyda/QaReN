@@ -196,7 +196,9 @@ test('B2c prepare covers one open only, and invalidation drops it', async (t) =>
   await open();
   assert.equal(effects.builds, 2, 'a second open in the same process builds again');
   await client.prepareAndroidRunnerBuild({ limitAt: performance.now() + 60_000, bound: ceiling });
-  await client.invalidateAndroidRunnerApks();
+  // Removal is best effort, so the APKs can survive invalidation with the bytes prepare hashed.
+  await client.invalidateAndroidRunnerApks(() => undefined);
+  assert.equal(digest(readFileSync(appApk)), digest(builtApp));
   await open();
   assert.equal(effects.builds, 4, 'an open after invalidation builds again');
 });
@@ -292,6 +294,63 @@ test('B3c a stop during Gradle keeps its own reason, stops Gradle and releases t
   assert.equal(seen.aborted, true, 'the stop did not reach Gradle');
   assert.equal(probeProcessBirth(gradle).status, 'absent', 'a Gradle process of the build remains');
   assert.equal(fenceOwner(), undefined, 'the fence row outlived the stop');
+});
+
+test(
+  'B3e a driver check that outlasts the bound refuses in driver check, and a spent bound skips it',
+  { timeout: 10_000 },
+  async (t) => {
+    const { effects } = fakeSubprocesses(t);
+    let probes = 0;
+    const hanging = () => {
+      probes++;
+      return new Promise<void>(() => undefined);
+    };
+    await assert.rejects(
+      client.prepareAndroidRunnerBuild({
+        limitAt: performance.now() + 100,
+        bound: ceiling,
+        beforeBuild: hanging,
+      }),
+      /^Error: ANDROID_RUNNER_BUILD_TIMEOUT: QaReN's own Android runner build stopped in driver check after 0\.\d s at the 600 s build ceiling; last Gradle step seen: none; the app was not attached yet$/,
+    );
+    assert.equal(probes, 1);
+    await assert.rejects(
+      client.prepareAndroidRunnerBuild({
+        limitAt: performance.now() - 1,
+        bound: { kind: 'walk-reserve', reserveMs: 0, suggestedWalkSeconds: 611 },
+        beforeBuild: hanging,
+      }),
+      /^Error: ANDROID_RUNNER_BUILD_TIMEOUT: QaReN's own Android runner build stopped in driver check after 0\.0 s at its 0 s reserve/,
+    );
+    assert.equal(probes, 1, 'a spent bound ran the driver check');
+    assert.equal(effects.builds, 0);
+    assert.equal(fenceOwner(), undefined);
+  },
+);
+
+test('B3f a build that ends past the bound before its timer fires refuses and leaves no prepared pair', async (t) => {
+  const system = apkLockSystem(t);
+  const { effects } = fakeSubprocesses(t, async (signal) => {
+    const written = await writeOutputs(signal);
+    // Gradle returned after the bound; the clock moves without running the timer callback.
+    t.mock.timers.setTime(Date.now() + 1000);
+    return written;
+  });
+  const stderr = captureStderr(t);
+  const result = await settle(
+    system,
+    client.prepareAndroidRunnerBuild({ limitAt: performance.now() + 200, bound: ceiling }),
+  );
+  assert.ok('error' in result);
+  assert.match(
+    (result.error as Error).message,
+    /^ANDROID_RUNNER_BUILD_TIMEOUT: QaReN's own Android runner build stopped in gradle build after 1\.0 s at the 600 s build ceiling/,
+  );
+  assert.equal(fenceOwner(), undefined);
+  await open();
+  assert.equal(effects.builds, 2, 'open reused a pair built past the bound');
+  assert.ok(!stderr.some((line) => line.includes('gradle=skipped')), stderr.join(''));
 });
 
 test('B4a a failed Gradle run refuses with its own code and the message open shows', async (t) => {
@@ -410,10 +469,40 @@ test('B4e a retained fence with a live orphan group keeps its own refusal and bu
   assert.equal(fenceOwner(), owner);
 });
 
-test('B4f a foreign driver found before the build refuses with its own code and builds nothing', async (t) => {
+test('B4f a foreign driver found before the build refuses at once, even while another run holds the fence', async (t) => {
+  const system = apkLockSystem(t);
   const { effects } = fakeSubprocesses(t);
+  const stderr = captureStderr(t);
+  const other = process.pid + 50;
+  system.addProcess(other);
+  const observed = probeProcessBirth(other);
+  assert.ok(observed.status === 'present' && 'birth' in observed);
+  const owner = JSON.stringify({
+    nonce: 'other-check',
+    birth: observed.birth,
+    pgid: other,
+    retained: false,
+  });
+  const store = openAuthorityStore(fence);
+  try {
+    store.database.exec(
+      'CREATE TABLE IF NOT EXISTS android_apk_owner (slot INTEGER PRIMARY KEY CHECK(slot = 1), owner TEXT NOT NULL)',
+    );
+    store.database.prepare('INSERT INTO android_apk_owner VALUES (1, ?)').run(owner);
+  } finally {
+    store.close();
+  }
+  t.after(() => {
+    const store = openAuthorityStore(fence);
+    try {
+      store.database.prepare('DELETE FROM android_apk_owner WHERE owner = ?').run(owner);
+    } finally {
+      store.close();
+    }
+  });
   const busy = new HandlerError('BUSY_FOREIGN_FLOW', 'a UIAutomator driver holds the device');
-  await assert.rejects(
+  const result = await settle(
+    system,
     client.prepareAndroidRunnerBuild({
       limitAt: performance.now() + 60_000,
       bound: ceiling,
@@ -421,8 +510,13 @@ test('B4f a foreign driver found before the build refuses with its own code and 
         throw busy;
       },
     }),
-    (error) => error === busy,
+  );
+  assert.ok('error' in result);
+  assert.equal(result.error, busy);
+  assert.ok(
+    !stderr.some((line) => line.includes('Waiting for Android runner APK fence')),
+    stderr.join(''),
   );
   assert.equal(effects.builds, 0);
-  assert.equal(fenceOwner(), undefined, 'a fence row was written before the probe refused');
+  assert.equal(fenceOwner(), owner, "the other owner's fence row changed");
 });

@@ -234,7 +234,8 @@ test('B1a an Android installed open builds the runner first, then opens on a fre
   await session;
   assert.deepEqual(events, ['prepare', 'open']);
   assert.ok(opened[0]! > preparedAt, 'the open deadline starts after the runner build');
-  assert.ok(opened[0]! <= preparedAt + 2000 + 50, 'the open keeps its whole 2 s attach budget');
+  assert.ok(opened[0]! >= preparedAt + 2000 - 50, 'the open keeps its whole 2 s attach budget');
+  assert.ok(opened[0]! <= preparedAt + 2000 + 50, 'and no more than its 2 s attach budget');
 });
 
 test('B1d an iOS open never builds the Android runner', async (t) => {
@@ -299,12 +300,17 @@ test('B3d a short walk keeps half its remaining time for attaching the app', asy
     record('built'),
     [],
   );
-  await short.session.catch(() => undefined);
+  await short.session;
   const [first] = seen;
-  // The walk deadline is 1 s before the budget's end, so 9 s are left when the build starts.
-  assert.ok(first.limitAt - first.start >= 4500 - 50, String(first.limitAt - first.start));
-  assert.ok(first.limitAt - first.start <= 600_000);
+  // The walk deadline is 1 s before the budget's end, so 9 s are left when the build starts: half
+  // of them (4.5 s, under the 9.5 s attach budget) for the build and half kept for attaching.
+  const buildMs = first.limitAt - first.start;
+  assert.ok(buildMs >= 4500 - 50 && buildMs <= 4500 + 50, String(buildMs));
   assert.equal(first.bound.kind, 'walk-reserve');
+  assert.ok(
+    first.bound.kind === 'walk-reserve' && Math.abs(first.bound.reserveMs - 4500) <= 50,
+    JSON.stringify(first.bound),
+  );
   // Run-relative start (under 1 s) + the 600 s ceiling + the 9.5 s attach budget, rounded up, + 1 s.
   assert.ok(first.bound.kind === 'walk-reserve' && first.bound.suggestedWalkSeconds === 611);
 

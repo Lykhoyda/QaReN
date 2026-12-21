@@ -737,42 +737,46 @@ test('installed-app start logs each stage and its process proof', async (t) => {
   }
 });
 
-test('installed-app start logs while open is pending and stops after admission', async (t) => {
-  t.mock.method(performance, 'now', () => 20_000.2);
-  const lines = captureStartLog(t);
-  t.mock.timers.enable({ apis: ['setInterval'] });
-  const pending = Promise.withResolvers<void>();
-  const entered = Promise.withResolvers<void>();
-  const starting = start(
-    async ({ action }) => {
-      if (action === 'open') {
-        entered.resolve();
-        await pending.promise;
-      }
-      return completeTree(41);
-    },
-    async () => 41,
-    { attachBudgetMs: 120_000, walkBudgetMs: 125_000 },
-  );
-  await entered.promise;
-  t.mock.timers.tick(10_000);
-  t.mock.timers.tick(10_000);
-  pending.resolve();
-  const session = await starting;
-  try {
+// Only iOS builds or downloads its runner inside the open; Android built it before this clock.
+for (const platform of ['ios', 'android'] as const)
+  test(`installed-app start logs while open is pending and stops after admission (${platform})`, async (t) => {
+    t.mock.method(performance, 'now', () => 20_000.2);
+    const lines = captureStartLog(t);
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const pending = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    const starting = start(
+      async ({ action }) => {
+        if (action === 'open') {
+          entered.resolve();
+          await pending.promise;
+        }
+        return completeTree(41);
+      },
+      async () => 41,
+      { attachBudgetMs: 120_000, walkBudgetMs: 125_000, platform },
+    );
+    await entered.promise;
     t.mock.timers.tick(10_000);
-    const progress = lines.filter((line) => line.includes(' running for '));
-    assert.equal(progress.length, 2);
-    for (const line of progress) {
-      assert.match(
-        line,
-        /^session-open running for \d+ s of 120 s; a first start on a device builds or downloads the runner$/,
-      );
+    t.mock.timers.tick(10_000);
+    pending.resolve();
+    const session = await starting;
+    try {
+      t.mock.timers.tick(10_000);
+      const progress = lines.filter((line) => line.includes(' running for '));
+      assert.equal(progress.length, 2);
+      for (const line of progress) {
+        assert.match(
+          line,
+          platform === 'ios'
+            ? /^session-open running for \d+ s of 120 s; a first start on a device builds or downloads the runner$/
+            : /^session-open running for \d+ s of 120 s$/,
+        );
+      }
+    } finally {
+      await session.close();
     }
-  } finally {
-    await session.close();
-  }
-});
+  });
 
 const iosPhysical = {
   hardwareUdid: '00008130-0000000000000001',

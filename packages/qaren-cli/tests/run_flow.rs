@@ -4848,27 +4848,15 @@ fn an_unproven_packaged_runner_pair_is_a_device_refusal_that_asks_for_a_fresh_in
 #[test]
 fn android_runner_build_failed_refuses_with_its_own_next_step() {
     // QaReN's own runner build refuses before the attach clock with its own next step.
-    let (repo, app) = app_repo();
-    let mut mock = MockRunner::new();
-    script_preflight(&mut mock, &repo);
-    script_provision(&mut mock);
-    script_drift_status(&mut mock);
-    script_host_probe(&mut mock, UDID, hosts_absent());
+    let (req, mut mock, _repo) = android_reuse_check();
     let refusal = serde_json::json!({
         "verdict": "REFUSED",
         "code": "ANDROID_RUNNER_BUILD_FAILED",
         "message": "qaren-android-runner source build failed (gradlew assembleDebug assembleDebugAndroidTest in /checkout/packages/qaren-android-runner). Ensure the Android SDK + a JDK are installed and on PATH. Command failed: ./gradlew"
     });
-    mock.expect_spawn_piped(
-        "walk.js",
-        9000,
-        &format!("{}\n", envelope(2, "result", &refusal.to_string())),
-        Some(4),
-    );
-    script_core_identity(&mut mock);
-    script_teardown(&mut mock);
+    script_android_launch_refused(&mut mock, &refusal);
 
-    let receipt = run(&mut mock, &request(&repo, &app, 30));
+    let receipt = run(&mut mock, &req);
 
     assert_eq!(receipt.result, ReceiptResult::Refused);
     let failure = receipt.failure.as_ref().unwrap();
@@ -4886,27 +4874,15 @@ fn android_runner_build_failed_refuses_with_its_own_next_step() {
 #[test]
 fn android_runner_build_timeout_refuses_with_its_own_next_step() {
     // QaReN's own runner build refuses before the attach clock with its own next step.
-    let (repo, app) = app_repo();
-    let mut mock = MockRunner::new();
-    script_preflight(&mut mock, &repo);
-    script_provision(&mut mock);
-    script_drift_status(&mut mock);
-    script_host_probe(&mut mock, UDID, hosts_absent());
+    let (req, mut mock, _repo) = android_reuse_check();
     let refusal = serde_json::json!({
         "verdict": "REFUSED",
         "code": "ANDROID_RUNNER_BUILD_TIMEOUT",
         "message": "QaReN's own Android runner build stopped in gradle build after 600.0 s at the 600 s build ceiling; last Gradle step seen: > Task :app:compileDebugKotlin; the app was not attached yet"
     });
-    mock.expect_spawn_piped(
-        "walk.js",
-        9000,
-        &format!("{}\n", envelope(2, "result", &refusal.to_string())),
-        Some(4),
-    );
-    script_core_identity(&mut mock);
-    script_teardown(&mut mock);
+    script_android_launch_refused(&mut mock, &refusal);
 
-    let receipt = run(&mut mock, &request(&repo, &app, 30));
+    let receipt = run(&mut mock, &req);
 
     assert_eq!(receipt.result, ReceiptResult::Refused);
     let failure = receipt.failure.as_ref().unwrap();
