@@ -136,7 +136,9 @@ the walk and checks them again after it. A change in between fails the run with
 example because its volume dropped out, the run refuses `CANDIDATE_UNAVAILABLE` (exit 4)
 instead: nothing is known to have changed. A changed or untracked file over 256 MiB, such as
 a disk image left in the checkout, is compared by size and modification time instead of
-content; QaReN names it before device work so you can move it or add it to `.gitignore`. See the
+content; QaReN names it before device work so you can move it or add it to `.gitignore`. One
+among the native inputs, such as under the app's `assets/`, is still read in full when a run
+without `--installed-app` decides whether to build, which is slow. See the
 [candidate provenance contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#candidate-provenance)
 for excluded paths and untracked Watchman cookies.
 

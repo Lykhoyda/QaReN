@@ -297,7 +297,7 @@ fn same_status_dirty_and_untracked_content_changes_during_install_are_rejected()
 // at once, and must still notice when the file, or any ordinary file, changes.
 const LARGE_FILE_BYTES: u64 = 10 * 1024 * 1024 * 1024;
 
-fn checkout_with_large_untracked_file() -> common::TempRepo {
+fn checkout_with_large_untracked_file(path: &str) -> common::TempRepo {
     use std::os::unix::fs::PermissionsExt;
     let repo = common::temp_repo();
     git(&repo, &["init", "-q"]);
@@ -316,14 +316,13 @@ fn checkout_with_large_untracked_file() -> common::TempRepo {
             "baseline",
         ],
     );
-    let image = std::fs::File::create(repo.join("emulator.img")).unwrap();
-    image.set_len(LARGE_FILE_BYTES).unwrap();
-    image
-        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600))
+    std::fs::create_dir_all(repo.join(path).parent().unwrap()).unwrap();
+    let file = std::fs::File::create(repo.join(path)).unwrap();
+    file.set_len(LARGE_FILE_BYTES).unwrap();
+    file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600))
         .unwrap();
     // Write-only, so any attempt to read its content fails instead of taking minutes.
-    image
-        .set_permissions(std::fs::Permissions::from_mode(0o200))
+    file.set_permissions(std::fs::Permissions::from_mode(0o200))
         .unwrap();
     repo
 }
@@ -331,7 +330,7 @@ fn checkout_with_large_untracked_file() -> common::TempRepo {
 #[test]
 fn a_very_large_untracked_file_is_compared_without_reading_it() {
     use std::os::unix::fs::FileExt;
-    let repo = checkout_with_large_untracked_file();
+    let repo = checkout_with_large_untracked_file("emulator.img");
     let image = repo.join("emulator.img");
     let scenario = common::scenario_from(&common::ios_scenario_yaml(8793));
     let mut runner = RealRunner::new();
@@ -361,7 +360,7 @@ fn a_very_large_untracked_file_is_compared_without_reading_it() {
 
 #[test]
 fn an_ordinary_file_beside_a_very_large_one_is_still_compared_by_content() {
-    let repo = checkout_with_large_untracked_file();
+    let repo = checkout_with_large_untracked_file("emulator.img");
     let notes = repo.join("test-app/notes.ts");
     std::fs::write(&notes, "before").unwrap();
     let modified = std::fs::metadata(&notes).unwrap().modified().unwrap();
@@ -382,28 +381,36 @@ fn an_ordinary_file_beside_a_very_large_one_is_still_compared_by_content() {
     );
 }
 
+// The second file is a native input, which the build decision reads in full: the line must say that is slow.
 #[test]
 fn a_command_names_a_very_large_untracked_file_until_git_ignores_it() {
-    let repo = checkout_with_large_untracked_file();
-    let scenario = repo.join("scenario.yaml");
-    std::fs::write(&scenario, common::ios_scenario_yaml(8793)).unwrap();
-    // No pnpm on this PATH: prewarm stops right after it has recorded the checkout.
-    let stderr = || {
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_qaren"))
-            .arg("prewarm")
-            .arg(&scenario)
-            .env("QAREN_HOME", repo.join("test-app/node_modules/home"))
-            .env("PATH", "/usr/bin:/bin")
-            .output()
-            .unwrap();
-        String::from_utf8(output.stderr).unwrap()
-    };
-    let named = stderr();
-    assert!(named.contains(r#""emulator.img" (10.0 GiB)"#), "{named}");
-    assert!(named.contains(".gitignore"), "{named}");
-    std::fs::write(repo.join(".gitignore"), "emulator.img\n").unwrap();
-    let ignored = stderr();
-    assert!(!ignored.contains("emulator.img"), "{ignored}");
+    for path in ["emulator.img", "test-app/assets/intro.mov"] {
+        let repo = checkout_with_large_untracked_file(path);
+        let scenario = repo.join("scenario.yaml");
+        std::fs::write(&scenario, common::ios_scenario_yaml(8793)).unwrap();
+        // No pnpm on this PATH: prewarm stops right after it has recorded the checkout.
+        let stderr = || {
+            let output = std::process::Command::new(env!("CARGO_BIN_EXE_qaren"))
+                .arg("prewarm")
+                .arg(&scenario)
+                .env("QAREN_HOME", repo.join("test-app/node_modules/home"))
+                .env("PATH", "/usr/bin:/bin")
+                .output()
+                .unwrap();
+            String::from_utf8(output.stderr).unwrap()
+        };
+        let named = stderr();
+        for words in [
+            format!("{path:?} (10.0 GiB)").as_str(),
+            "under the app's assets/, in full: that is slow",
+            ".gitignore",
+        ] {
+            assert!(named.contains(words), "{path}: {words}: {named}");
+        }
+        std::fs::write(repo.join(".gitignore"), format!("{path}\n")).unwrap();
+        let ignored = stderr();
+        assert!(!ignored.contains(path), "{ignored}");
+    }
 }
 
 fn mock_baseline(status: &str) -> (common::TempRepo, qaren::candidate::Candidate) {

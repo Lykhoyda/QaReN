@@ -81,7 +81,8 @@ fn resolve_explicit_worktree(runner: &mut dyn Runner, worktree: &str) -> Result<
 // false drift fails the run.
 const CONTENT_LIMIT: u64 = 256 * 1024 * 1024;
 
-const UNREAD_ADVICE: &str = "move any the app does not use out of the checkout, or add untracked ones to .gitignore: a change during the run can fail it";
+const UNREAD_ADVICE: &str =
+    "move any the app does not use out of the checkout, or add untracked ones to .gitignore";
 
 fn is_over_content_limit(metadata: &std::fs::Metadata) -> bool {
     metadata.is_file() && metadata.len() > CONTENT_LIMIT
@@ -866,7 +867,7 @@ pub fn resolve(
         project_state
     };
     if let Some(files) = unread_files(&repo_root, &project_state) {
-        eprintln!("▸ very large changed or untracked files in this checkout: {files}. QaReN compares them by size and modification time, not content; {UNREAD_ADVICE}");
+        eprintln!("▸ very large changed or untracked files in this checkout: {files}. QaReN looks for changes in them by size and modification time, but a run without --installed-app still reads native inputs, such as files under the app's assets/, in full: that is slow at this size. A change to one during such a run can fail it. To avoid both, {UNREAD_ADVICE}");
     }
     let fingerprint = worktree_fingerprint(&repo_root, &project_state).map_err(|detail| {
         Failure::new(
