@@ -3,6 +3,7 @@
 // drains after its launcher exited on TERM; and the one line a stop signal or a failed write leaves.
 mod common;
 
+use common::readerless;
 use qaren::exec::RealRunner;
 use qaren::failure::FailureCode;
 use qaren::receipt::ReceiptResult;
@@ -841,26 +842,6 @@ fn s6_empty_listings_print_a_line() {
     }
 }
 
-// Makes `fd` a pipe whose only reader is closed, so every write to it fails. The pipe is made inside the
-// target child after fork, so no other process, such as a child another test spawns meanwhile, can inherit a
-// reader and keep it open.
-fn readerless(command: &mut Command, fd: libc::c_int) -> &mut Command {
-    unsafe {
-        command.pre_exec(move || {
-            let mut fds = [0; 2];
-            if libc::pipe(fds.as_mut_ptr()) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            libc::close(fds[0]);
-            if libc::dup2(fds[1], fd) < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            libc::close(fds[1]);
-            Ok(())
-        })
-    }
-}
-
 // S-7: watch says so when it cannot write its output.
 #[test]
 fn s7_watch_reports_an_output_it_cannot_write() {
@@ -961,8 +942,6 @@ fn s15_version_and_receipt_report_an_output_they_cannot_write() {
     assert_eq!(out.status.code(), Some(1));
 }
 
-// The bug: the stderr summary after the receipt panicked once its reader had gone, so a script read exit 101
-// beside a success receipt.
 #[test]
 fn a_receipt_keeps_its_exit_code_when_stderr_has_no_reader() {
     let home = Home::new();

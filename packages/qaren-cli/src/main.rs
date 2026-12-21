@@ -160,6 +160,7 @@ fn deliver(verb: &str, text: &str, code: ExitCode) -> ExitCode {
 }
 
 fn run_update(options: update::domain::UpdateOptions) -> ExitCode {
+    use std::io::Write;
     use update::present;
     // A stop signal is caught, so the update can stop and reap the git or installer group it owns
     // and remove its own files before it exits; a repeated signal cannot cut that teardown short.
@@ -200,12 +201,12 @@ fn run_update(options: update::domain::UpdateOptions) -> ExitCode {
         return deliver("update", &present::json(&report), code);
     }
     if let Some(error) = &report.error {
-        std::eprint!("{}", qaren::redact::redact_inputs(&present::error_block(error)));
+        let _ = write!(std::io::stderr(), "{}", qaren::redact::redact_inputs(&present::error_block(error)));
         return code;
     }
     let delivered = deliver("update", &present::summary(&report), code);
     if report.outcome == update::domain::UpdateOutcome::Guidance && !quiet {
-        std::eprint!("{}", present::guidance_note());
+        let _ = write!(std::io::stderr(), "{}", present::guidance_note());
     }
     delivered
 }
