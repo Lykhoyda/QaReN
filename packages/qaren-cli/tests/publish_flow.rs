@@ -1598,6 +1598,39 @@ fn a_lost_comment_from_an_earlier_rendering_is_adopted_not_posted_again() {
     assert_eq!(second.0.remaining(), 0);
 }
 
+// An earlier upload left running past its own limit is not waited for without end, and nothing is
+// posted beside it.
+#[test]
+fn an_earlier_upload_still_running_past_its_limit_refuses_the_rerun() {
+    use std::os::fd::AsRawFd;
+    let (_repo, runs, dir) = run_dir(false);
+    assert_eq!(time_out_first_post(&runs), ReceiptResult::Failed);
+    let before = std::fs::read(dir.join("publication.json")).unwrap();
+    let upload = std::fs::File::create(dir.join("upload.lock")).unwrap();
+    assert_eq!(
+        unsafe { libc::flock(upload.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+        0
+    );
+    let mut rerun = Git(MockRunner::new());
+    let started = rerun.0.now_epoch_ms();
+    let receipt = publish(&mut rerun, &runs, RUN, &machine());
+    assert_eq!(receipt.result, ReceiptResult::Failed);
+    let failure = receipt.failure.unwrap();
+    assert!(
+        failure.detail.contains("still running"),
+        "{}",
+        failure.detail
+    );
+    assert!(
+        failure.next_action.contains("gh pr comment"),
+        "{}",
+        failure.next_action
+    );
+    assert!(rerun.0.calls.is_empty(), "{:?}", rerun.0.calls);
+    assert_eq!(rerun.0.now_epoch_ms() - started, 10 * 60 * 1000);
+    assert_eq!(std::fs::read(dir.join("publication.json")).unwrap(), before);
+}
+
 // AI-725: an earlier QA body naming another run, or whose digest does not match, is never adopted.
 #[test]
 fn an_earlier_body_with_another_run_or_a_bad_digest_is_never_adopted() {
@@ -3994,4 +4027,142 @@ fn a_lost_video_upload_response_reconciles_its_report_after_the_local_copy_vanis
     assert_eq!(publication(&dir).video_reason, None);
     assert_eq!(calls_named(&retry.0, "gh-pr-comment"), 0);
     assert_eq!(retry.0.remaining(), 0);
+}
+
+// Plays GitHub for real `qaren publish` processes. A `pr comment` keeps uploading until the test
+// creates `release`, then posts what the test staged in `staged.json`. Every call is logged in order.
+const SLOW_UPLOAD_GH: &str = r#"#!/bin/sh
+state="$FAKE_GH_STATE"
+case "$1 $2" in
+"api user") echo user >> "$state/calls"; echo publisher ;;
+"pr comment")
+  echo comment >> "$state/calls"
+  while [ "$#" -gt 0 ]; do
+    if [ "$1" = --body-file ]; then cp "$2" "$state/body"; fi
+    shift
+  done
+  : > "$state/started"
+  tries=0
+  while [ ! -e "$state/release" ]; do
+    tries=$((tries + 1))
+    if [ "$tries" -gt 1200 ]; then exit 1; fi
+    sleep 0.05
+  done
+  if [ -e "$state/staged.json" ]; then mv "$state/staged.json" "$state/comments.json"; fi
+  echo posted >> "$state/calls"
+  echo "https://github.com/o/r/pull/12#issuecomment-1" ;;
+"pr view")
+  case "$*" in
+  *"--json comments"*)
+    echo list >> "$state/calls"
+    if [ -e "$state/comments.json" ]; then cat "$state/comments.json"; else echo '{"comments":[]}'; fi ;;
+  *)
+    echo view >> "$state/calls"
+    echo '{"number":12,"url":"https://github.com/o/r/pull/12","headRefOid":"c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00","headRefName":"feat/tasks","isCrossRepository":false,"labels":[{"name":"needs-qa"}]}' ;;
+  esac ;;
+"pr edit") echo unlabel >> "$state/calls" ;;
+*) echo "unexpected $*" >> "$state/calls"; exit 97 ;;
+esac
+"#;
+
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !done() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+// gh runs in its own process group, so Ctrl+C or a kill ends `qaren publish` but not its upload. A
+// publish of the same run started meanwhile must not post the report beside that upload.
+#[test]
+fn a_rerun_beside_a_killed_publishers_upload_posts_the_report_once() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    for signal in [libc::SIGKILL, libc::SIGINT] {
+        let (_repo, runs, dir) = run_dir(false);
+        edit_pr(&dir, |pr| pr["blocks"] = serde_json::json!([]));
+        let home = runs.parent().unwrap();
+        let state = home.join("gh-state");
+        let bin = home.join("bin");
+        std::fs::create_dir(&state).unwrap();
+        std::fs::create_dir(&bin).unwrap();
+        std::fs::write(bin.join("gh"), SLOW_UPLOAD_GH).unwrap();
+        std::fs::set_permissions(bin.join("gh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:/usr/bin:/bin", bin.display());
+        let publish_command = || {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_qaren"));
+            command
+                .args(["publish", RUN, "--json"])
+                .env("QAREN_HOME", home)
+                .env("PATH", &path)
+                .env("FAKE_GH_STATE", &state)
+                .stdout(Stdio::piped());
+            command
+        };
+        let calls = || std::fs::read_to_string(state.join("calls")).unwrap_or_default();
+        let count = |call: &str| calls().lines().filter(|line| *line == call).count();
+
+        let mut first = publish_command();
+        first.stderr(Stdio::null());
+        // A test run started as a background job inherits an ignored SIGINT; the first publish must not.
+        unsafe {
+            first.pre_exec(|| {
+                libc::signal(libc::SIGINT, libc::SIG_DFL);
+                Ok(())
+            });
+        }
+        let mut first = first.spawn().unwrap();
+        wait_until("the first upload", || state.join("started").exists());
+        assert_eq!(unsafe { libc::kill(first.id() as libc::pid_t, signal) }, 0);
+        assert!(!first.wait().unwrap().success());
+
+        let second_err = home.join("second.err");
+        let mut second = publish_command()
+            .stderr(std::fs::File::create(&second_err).unwrap())
+            .spawn()
+            .unwrap();
+        // Either the second publish posts beside the running upload, or it says on stderr that it waits.
+        wait_until("the second publish to post or wait", || {
+            count("comment") > 1
+                || second.try_wait().unwrap().is_some()
+                || std::fs::metadata(&second_err).unwrap().len() > 0
+        });
+        let posted = std::fs::read_to_string(state.join("body")).unwrap();
+        std::fs::write(
+            state.join("staged.json"),
+            serde_json::json!({"comments": [{
+                "body": posted,
+                "author": {"login": "publisher"},
+                "url": "https://github.com/o/r/pull/12#issuecomment-1"
+            }]})
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(state.join("release"), "").unwrap();
+        wait_until("the second publish to end", || {
+            second.try_wait().unwrap().is_some()
+        });
+        let output = second.wait_with_output().unwrap();
+        let receipt: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+
+        assert_eq!(count("comment"), 1, "signal {signal}: {}", calls());
+        assert_eq!(receipt["result"], "published", "signal {signal}: {receipt}");
+        assert_eq!(
+            receipt["outcomes"]["comment"],
+            "https://github.com/o/r/pull/12#issuecomment-1"
+        );
+        assert_eq!(receipt["outcomes"]["label"], "removed");
+        let order = calls();
+        let posted_at = order.find("posted").unwrap();
+        assert!(
+            order.find("list").is_some_and(|list| list > posted_at),
+            "the second publish read the comments before the upload ended: {order}"
+        );
+        assert_eq!(count("posted"), 1);
+    }
 }
