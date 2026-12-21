@@ -462,35 +462,40 @@ const NAMING = String.raw`(?:(?:labell?ed|named|called|titled|with\s+(?:the\s+)?
 // An unlisted word beside a listed kind or after the quote, as in the login button "x" or the "Monthly"
 // subscription, also names the target. The words shut out here do not: they change what the step does, to
 // which control, how often, where or when.
-const NOUN = String.raw`(?!(?:the|an?|this|that|your|my|on|off|up|down|left|right|top|bottom|upper|lower|middle|above|below|under|beneath|near|beside|behind|between|within|around|by|here|there|inside|outside|in|into|at|to|from|of|for|with|without|and|or|then|but|nor|not|no|never|if|unless|until|till|when|while|before|after|again|now|later|first|second|third|last|next|previous|other|same|each|every|any|all|once|twice|thrice|times?|more|less|too|also|only|except|instead|together|both|open|long|longer|hard|fast|quickly|slowly|briefly|repeatedly|immediately|loading|missing|absent|absence|removal|disappearance|gone|away|is|are|has|have|goes|hides|clears|ends|fades|completes|closes|finish(?:es)?|stops?|vanish(?:es)?|disappears?|leaves|[a-z]+[^e\W]ed)\b)[a-z][a-z'-]*`;
+const NOUN = String.raw`(?!(?:the|an?|this|that|your|my|on|off|up|down|left|right|top|bottom|upper|lower|middle|above|below|under|beneath|near|beside|behind|between|within|around|by|here|there|inside|outside|in|into|at|to|from|of|for|with|without|and|or|then|but|nor|not|no|never|if|unless|until|till|when|while|before|after|again|now|later|first|second|third|last|next|previous|other|same|each|every|any|all|once|twice|thrice|times?|more|less|too|also|only|except|instead|together|both|open|long|longer|hard|fast|quickly|slowly|briefly|repeatedly|immediately|loading|missing|absent|absence|removal|completion|dismissal|disappearance|gone|away|is|are|has|have|goes|hides|removes|deletes|dismisses|clears|ends|fades|completes|closes|finish(?:es)?|stops?|vanish(?:es)?|disappears?|leaves|[a-z]+[^e\W]ed)\b)[a-z][a-z'-]*`;
 // Names that hold a shut-out word.
-const FIXED_NAME = String.raw`(?:(?:sign|log)[\s-]+(?:in|up|out|on|off)|(?:first|middle|last)\s+name|next(?=\s+button)|(?:top|bottom)(?=\s+(?:bar|sheet|tab))|loading(?=\s+(?:bar|indicator|screen|spinner|text)))`;
+const FIXED_NAME = String.raw`(?:(?:sign|log)[\s-]+(?:in|up|out|on|off)|(?:first|middle|last)\s+name|(?:next|previous|more|open)(?=\s+(?:button|icon|arrow))|(?:up|down|left|right)(?=\s+(?:arrow|button|icon))|(?:top|bottom)(?=\s+(?:bar|sheet|tab))|loading(?=\s+(?:bar|indicator|screen|spinner|text)))`;
 const THE = String.raw`(?:the|an?|this|that|your|my)\s+`;
 const KINDS_BEFORE = String.raw`(?:${KIND}(?:\s*[=:]\s*|[\s-]+))*${NAMING}`;
-const NAMED_BEFORE = String.raw`(?:${ARTICLE}${KINDS_BEFORE}|${THE}(?:(?:${FIXED_NAME}|${NOUN})\s+){1,2}(?=${KIND}\b)${KINDS_BEFORE})`;
-const LISTED = String.raw`${NAMED_BEFORE}${SPAN}(?:[\s-]+${KIND})*(?:\s+\(${KIND}(?:\s+${KIND})*\))?`;
+const named = (unlisted: string): string =>
+  String.raw`(?:${ARTICLE}${KINDS_BEFORE}|${THE}(?:(?:${FIXED_NAME}|${NOUN})\s+)${unlisted}(?=${KIND}\b)${KINDS_BEFORE})${SPAN}(?:[\s-]+${KIND})*(?:\s+\(${KIND}(?:\s+${KIND})*\))?`;
+const LISTED = named('{1,2}');
 const UNLISTED = String.raw`${THE}${KINDS_BEFORE}${SPAN}\s+${NOUN}(?:[\s-]+${KIND})*`;
 const NAMED = String.raw`(?:${UNLISTED}|${LISTED})`;
 const ON_SCREEN = String.raw`(?:\s+on\s+(?:(?:the|this)\s+)?(?:screen|page))?`;
 const LINE_END = String.raw`\s*[.!,;]?\s*$`;
-const SEEN = String.raw`(?:(?:you|we|i)\s+(?:can\s+)?(?:see|reach|find)\s+|(?:see|reach|find)\s+|(?:the\s+)?(?:screen|page)\s+(?:shows|displays|with)\s+)`;
+const SEEN = String.raw`(?:(?:you|we|i)\s+(?:can\s+)?(?:see|reach|find)\s+|(?:see|reach|find)\s+|(?:the\s+)?(?:screen|page|app)\s+(?:shows|displays|with)\s+)`;
 const APPEARS = String.raw`(?:\s+(?:(?:to\s+)?(?:appears?|shows?(?:\s+up)?|loads?|renders?|exists?|opens?|comes?\s+(?:up|into\s+view)|finish(?:es)?\s+loading)|(?:to\s+be|is|are|becomes?|has|have)\s+(?:visible|shown|displayed|present|loaded|rendered|appeared|open|opened|in\s+view|finished\s+loading)|is|are|to\s+be))`;
 const ONE_TARGET = new RegExp(`^${NAMED}${ON_SCREEN}${LINE_END}`, 'i');
 const PRESS_TARGET = new RegExp(
   String.raw`^(?:(?:into|in|inside)\s+)?${NAMED}${ON_SCREEN}(?:\s+once)?(?:\s+\((?:any\s+method|always\s+retype)\))?${LINE_END}`,
   'i',
 );
-const SEEN_TARGET = new RegExp(`^${SEEN}?${NAMED}${APPEARS}?${ON_SCREEN}${LINE_END}`, 'i');
-// After "until" a lone unlisted word can be a verb, as in: until the "Loading" clears. It counts as a noun
-// only when the line also says that the target appears.
+const SEEN_TARGET = new RegExp(
+  `^${SEEN}?${NAMED}${ON_SCREEN}${APPEARS}?${ON_SCREEN}${LINE_END}`,
+  'i',
+);
+// After "until" unlisted words can hold a verb, as in: until the "Loading" clears, or until the app removes
+// row "Milk". They count as names only when the line also says that the target appears.
 const UNTIL_TARGET = new RegExp(
-  `^(?:${SEEN}${NAMED}${APPEARS}?|${UNLISTED}${APPEARS}|${LISTED}${APPEARS}?)${ON_SCREEN}${LINE_END}`,
+  `^(?:${SEEN}${NAMED}|${NAMED}${ON_SCREEN}${APPEARS}|${named('{1}')})${ON_SCREEN}${APPEARS}?${ON_SCREEN}${LINE_END}`,
   'i',
 );
 // Read after the first quote only: before it, "close" or "finish" names the target, as in the close button "x".
 const GONE =
   /\b(?:not|no\s+longer|never|gone|away|to\s+(?:go|clear|end|fade|disappear|vanish|hide|close|leave|stop|finish(?!\s+loading))|goes|clear(?:s|ed)|end(?:s|ed)|fade[sd]|disappear(?:s|ed)?|vanish(?:es|ed)?|hides|hidden|invisible|closes|closed|dismissed|removed|leaves|finish(?:es|ed)(?!\s+loading)|stops|stopped)\b|n['’]t\b/i;
-const NOT_SEEN = /\b(?:not|no|nothing|never|absence|disappearance|removal)\b|n['’]t\b/i;
+const NOT_SEEN =
+  /\b(?:not|no|nothing|never|absence|disappearance|removal|dismissal|hides|removes|deletes|clears|closes|dismisses|stops|to\s+(?:hide|remove|delete|clear|close|dismiss|stop))\b|n['’]t\b/i;
 const FILL_FIELD = new RegExp(String.raw`^(?:(?:out|into|in)\s+)?${NAMED}$`, 'i');
 // Up to four words naming the kind of text, as in: Type the code "1234" into "otp". The text is typed
 // exactly as quoted, so they lose nothing, unless one of them turns the line into something else.
