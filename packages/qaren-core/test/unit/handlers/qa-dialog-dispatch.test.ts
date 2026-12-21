@@ -8,20 +8,14 @@ import {
   _resetFetchSnapshotNodesForTest,
   _setTapSystemAlertForTest,
   _resetTapSystemAlertForTest,
-  _setRunMaestroInlineForTest,
-  _resetRunMaestroInlineForTest,
   _setDialogRunnerForTest,
   _resetDialogRunnerForTest,
 } from '../../../dist/handlers/device-system-dialog.js';
-import { runMaestroInline } from '../../../dist/maestro-invoke.js';
-import { spawnManagedProcessGroup } from '../../../dist/lifecycle/managed-automation.js';
-import { buildReplayEngineStatus, MAESTRO_RUNNER_PIN } from '../../../dist/domain/engine-pin.js';
 import { failResult, okResult } from '../../../dist/utils.js';
 
 afterEach(() => {
   _resetFetchSnapshotNodesForTest();
   _resetTapSystemAlertForTest();
-  _resetRunMaestroInlineForTest();
   _resetDialogRunnerForTest();
 });
 
@@ -38,9 +32,6 @@ function dialog() {
       ],
       provenance: { source: 'fresh', originAuthority: 'not-proven' },
     };
-  });
-  _setRunMaestroInlineForTest(async () => {
-    assert.fail('inline fallback must not run');
   });
 }
 
@@ -85,7 +76,24 @@ test('QA dialog notices a guard swallowed into a successful result', async () =>
   assert.equal(context.authorizations, 0);
 });
 
-test('QA dialog cannot use unknown snapshot as inline fallback authority', async () => {
+test('an expired QA dialog step is refused before the screen is read', async () => {
+  dialog();
+  let reads = 0;
+  _setFetchSnapshotNodesForTest(async () => {
+    reads++;
+    return { ok: false, reason: 'fetch-failed' };
+  });
+  await assert.rejects(
+    createDeviceAcceptSystemDialogHandler()({
+      platform: 'ios',
+      qaContext: new QaDispatchContext(10, () => 10),
+    }),
+    /EVIDENCE_EXPIRED/,
+  );
+  assert.equal(reads, 0);
+});
+
+test('QA dialog cannot use unknown snapshot as authority to press', async () => {
   dialog();
   _setFetchSnapshotNodesForTest(async () => ({ ok: false, reason: 'fetch-failed' }));
   _setTapSystemAlertForTest(async () => {
@@ -99,78 +107,6 @@ test('QA dialog cannot use unknown snapshot as inline fallback authority', async
   assert.equal(context.authorizations, 0);
 });
 
-test('actual inline spawn guard survives expiry after managed execution entry', async () => {
-  let now = 1;
-  let pins = 0;
-  let spawns = 0;
-  const context = new QaDispatchContext(10, () => now);
-  const result = await runMaestroInline(
-    '- tapOn: Continue',
-    {
-      platform: 'ios',
-      appId: 'qa.app',
-      qaContext: context,
-    },
-    {
-      chooseDispatch: () => ({
-        runner: 'maestro',
-        binPath: '/fake/maestro',
-        buildArgs: () => [],
-      }),
-      resolveEngineStatus: async () => {
-        pins++;
-        return buildReplayEngineStatus('pinned-ok', MAESTRO_RUNNER_PIN.version, false);
-      },
-      spawnManaged: (bin, args, options) => {
-        now = 10;
-        return spawnManagedProcessGroup(bin, args, options, {
-          spawn: () => {
-            spawns++;
-            throw new Error('unexpected spawn');
-          },
-        });
-      },
-    },
-  );
-  assert.equal(pins, 2);
-  assert.equal(spawns, 0);
-  assert.equal(result.passed, false);
-  assert.equal(context.authorizations, 0);
-  assert.throws(() => context.assertComplete(), /EVIDENCE_EXPIRED/);
-});
-
-test('actual inline spawn consumes authorization even if spawn throws', async () => {
-  let spawns = 0;
-  const context = new QaDispatchContext(10, () => 1);
-  const result = await runMaestroInline(
-    '- tapOn: Continue',
-    {
-      platform: 'ios',
-      appId: 'qa.app',
-      qaContext: context,
-    },
-    {
-      chooseDispatch: () => ({
-        runner: 'maestro',
-        binPath: '/fake/maestro',
-        buildArgs: () => [],
-      }),
-      resolveEngineStatus: async () =>
-        buildReplayEngineStatus('pinned-ok', MAESTRO_RUNNER_PIN.version, false),
-      spawnManaged: (bin, args, options) =>
-        spawnManagedProcessGroup(bin, args, options, {
-          spawn: () => {
-            spawns++;
-            throw new Error('spawn outcome unknown');
-          },
-        }),
-    },
-  );
-  assert.equal(spawns, 1);
-  assert.equal(result.passed, false);
-  assert.equal(context.authorizations, 1);
-});
-
 function permissionPrompt() {
   _setDialogRunnerForTest('ios');
   _setFetchSnapshotNodesForTest(async () => ({
@@ -182,9 +118,6 @@ function permissionPrompt() {
     ],
     provenance: { source: 'fresh', originAuthority: 'not-proven' },
   }));
-  _setRunMaestroInlineForTest(async () => {
-    assert.fail('a SpringBoard alert never falls back to a text tap');
-  });
 }
 
 const RECT = { x: 57, y: 494, width: 140, height: 48 };
@@ -392,7 +325,7 @@ test('a non-alert root records the local stage while leaving its existing null r
 });
 
 // Android: the runner taps one labelled button in a system dialog window above the app.
-function androidPermissionPrompt(dismissLabel: string, maestro: string[]) {
+function androidPermissionPrompt(dismissLabel: string) {
   _setDialogRunnerForTest('android');
   _setFetchSnapshotNodesForTest(async () => ({
     ok: true,
@@ -408,16 +341,11 @@ function androidPermissionPrompt(dismissLabel: string, maestro: string[]) {
     ],
     provenance: { source: 'fresh', originAuthority: 'not-proven' },
   }));
-  _setRunMaestroInlineForTest(async () => {
-    maestro.push('tapOn');
-    return { passed: true, output: '', flowFile: '' };
-  });
 }
 
 for (const alertClosed of [true, false]) {
   test(`an Android QA session's dialog step passes only with alertClosed (${alertClosed})`, async () => {
-    const maestro: string[] = [];
-    androidPermissionPrompt('Don’t allow', maestro);
+    androidPermissionPrompt('Don’t allow');
     const tapped: string[] = [];
     _setTapSystemAlertForTest(async (label, context) => {
       context!.authorize();
@@ -429,7 +357,6 @@ for (const alertClosed of [true, false]) {
       qaContext: new QaDispatchContext(10, () => 1),
     });
     const env = JSON.parse(result.content[0].text);
-    assert.deepEqual(maestro, [], 'an Android QA dialog step never falls back to Maestro');
     assert.deepEqual(tapped, ['Don’t allow']);
     if (alertClosed) {
       assert.equal(env.ok, true, JSON.stringify(env));
@@ -446,8 +373,7 @@ for (const alertClosed of [true, false]) {
 }
 
 test('the Android dismiss labels include the ASCII apostrophe spelling', async () => {
-  const maestro: string[] = [];
-  androidPermissionPrompt("Don't allow", maestro);
+  androidPermissionPrompt("Don't allow");
   const tapped: string[] = [];
   _setTapSystemAlertForTest(async (label, context) => {
     context!.authorize();
@@ -460,11 +386,9 @@ test('the Android dismiss labels include the ASCII apostrophe spelling', async (
   });
   assert.equal(JSON.parse(result.content[0].text).ok, true);
   assert.deepEqual(tapped, ["Don't allow"]);
-  assert.deepEqual(maestro, []);
 });
 
-test('an Android QA dialog step with no system dialog in front taps nothing and never runs Maestro', async () => {
-  const maestro: string[] = [];
+test('an Android QA dialog step with no system dialog in front taps nothing', async () => {
   _setDialogRunnerForTest('android');
   _setFetchSnapshotNodesForTest(async () => ({
     ok: true,
@@ -474,10 +398,6 @@ test('an Android QA dialog step with no system dialog in front taps nothing and 
     ],
     provenance: { source: 'fresh', originAuthority: 'not-proven' },
   }));
-  _setRunMaestroInlineForTest(async () => {
-    maestro.push('tapOn');
-    return { passed: true, output: '', flowFile: '' };
-  });
   _setTapSystemAlertForTest(async () => assert.fail('no system dialog, no tap'));
   const context = new QaDispatchContext(10, () => 1);
   const result = await createDeviceAcceptSystemDialogHandler()({
@@ -488,12 +408,10 @@ test('an Android QA dialog step with no system dialog in front taps nothing and 
   assert.equal(env.ok, false);
   assert.equal(env.code, 'NO_SYSTEM_DIALOG');
   assert.equal(env.meta?.mutation, 'none');
-  assert.deepEqual(maestro, []);
   assert.equal(context.authorizations, 0);
 });
 
-test('an iOS QA dialog step with an app alert but no system dialog taps nothing and never runs Maestro', async () => {
-  const maestro: string[] = [];
+test('an iOS QA dialog step with an app alert but no system dialog taps nothing', async () => {
   _setDialogRunnerForTest('ios');
   _setFetchSnapshotNodesForTest(async () => ({
     ok: true,
@@ -505,10 +423,6 @@ test('an iOS QA dialog step with an app alert but no system dialog taps nothing 
     ],
     provenance: { source: 'fresh', originAuthority: 'not-proven' },
   }));
-  _setRunMaestroInlineForTest(async () => {
-    maestro.push('tapOn');
-    return { passed: true, output: '', flowFile: '' };
-  });
   _setTapSystemAlertForTest(async () => assert.fail('no system dialog, no tap'));
   const context = new QaDispatchContext(10, () => 1);
   const result = await createDeviceDismissSystemDialogHandler()({
@@ -519,49 +433,5 @@ test('an iOS QA dialog step with an app alert but no system dialog taps nothing 
   assert.equal(env.ok, false);
   assert.equal(env.code, 'NO_SYSTEM_DIALOG');
   assert.equal(env.meta?.mutation, 'none');
-  assert.deepEqual(maestro, []);
   assert.equal(context.authorizations, 0);
-});
-
-test('an Android plugin call outside a session keeps the Maestro dialog path', async () => {
-  const maestro: string[] = [];
-  _setDialogRunnerForTest(null);
-  _setFetchSnapshotNodesForTest(async () => assert.fail('no session, no runner snapshot'));
-  _setTapSystemAlertForTest(async () => assert.fail('no session, no runner tap'));
-  _setRunMaestroInlineForTest(async () => {
-    maestro.push('tapOn');
-    return { passed: true, output: '', flowFile: '' };
-  });
-  const result = await createDeviceDismissSystemDialogHandler()({ platform: 'android' });
-  const env = JSON.parse(result.content[0].text);
-  assert.equal(env.ok, true);
-  assert.equal(env.data.tapped, true);
-  assert.deepEqual(maestro, ['tapOn']);
-  assert.match(env.data.selector, /Don't allow/);
-});
-
-test('S7 a Maestro run whose managed spawn rejects is dispatch-unconfirmed', async () => {
-  const context = new QaDispatchContext(10, () => 1);
-  await assert.rejects(
-    runMaestroInline(
-      '- tapOn: Continue',
-      { platform: 'ios', appId: 'qa.app', qaContext: context },
-      {
-        chooseDispatch: () => ({
-          runner: 'maestro',
-          binPath: '/fake/maestro',
-          buildArgs: () => [],
-        }),
-        resolveEngineStatus: async () =>
-          buildReplayEngineStatus('pinned-ok', MAESTRO_RUNNER_PIN.version, false),
-        spawnManaged: (_bin, _args, options) => {
-          options.beforeSpawn?.();
-          throw new Error('PRIVATE-spawn');
-        },
-      },
-    ),
-    /ACTION_OUTCOME_UNCERTAIN/,
-  );
-  assert.equal(context.authorizations, 1);
-  assert.equal(reasonOf(context), 'dispatch-unconfirmed');
 });

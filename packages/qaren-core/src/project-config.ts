@@ -45,25 +45,6 @@ export function resolveBundleId(platform: string): string | null {
   return readAppId(projectRoot, platform);
 }
 
-/**
- * Read the Expo slug from app.json (used for Maestro app ID resolution).
- */
-export function readExpoSlug(): string | null {
-  const projectRoot = findProjectRoot();
-  if (!projectRoot) return null;
-  for (const filename of ['app.json', 'app.config.json']) {
-    const p = join(projectRoot, filename);
-    if (!existsSync(p)) continue;
-    try {
-      const raw = JSON.parse(readFileSync(p, 'utf-8')) as AppConfig;
-      return raw.expo?.slug ?? null;
-    } catch {
-      continue;
-    }
-  }
-  return null;
-}
-
 export interface RnAgentConfig {
   cdp?: { autoConnect?: boolean };
 }

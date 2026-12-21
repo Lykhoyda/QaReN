@@ -6,16 +6,13 @@ packages/qaren-core/test/helpers/mock-cdp-client.js
 packages/qaren-core/test/helpers/mock-hermes.js
 packages/qaren-core/test/helpers/result-helpers.js
 packages/qaren-core/test/integration/cdp-client-lifecycle.test.js
-packages/qaren-core/test/integration/maestro-grammar.test.js
 packages/qaren-core/test/unit/action-store-splityaml.test.js
 packages/qaren-core/test/unit/android-runner-ports.test.js
 packages/qaren-core/test/unit/android-shortcircuit-ensure.test.js
 packages/qaren-core/test/unit/audit-b2-device-dispatch.test.js
-packages/qaren-core/test/unit/audit-clearstate-standalone.test.js
 packages/qaren-core/test/unit/audit-h2-h3-m7-scroll-swipe-coords.test.js
 packages/qaren-core/test/unit/audit-h4-android-runner-deviceid.test.js
 packages/qaren-core/test/unit/audit-l6-action-id-dot.test.js
-packages/qaren-core/test/unit/audit-m5-shared-appfile-resolution.test.js
 packages/qaren-core/test/unit/auto-connect-config.test.js
 packages/qaren-core/test/unit/b130-recovery-refmap-clear.test.js
 packages/qaren-core/test/unit/build-run-android-args.test.js
@@ -49,8 +46,6 @@ packages/qaren-core/test/unit/gh-184-picker-blocking-probe.test.js
 packages/qaren-core/test/unit/gh-186-foreign-flow-gate.test.js
 packages/qaren-core/test/unit/gh-186-reacquire-tier.test.js
 packages/qaren-core/test/unit/gh-186-runflow-validator.test.js
-packages/qaren-core/test/unit/gh-201-maestro-app-file-args.test.js
-packages/qaren-core/test/unit/gh-201-resolve-ios-app-file.test.js
 packages/qaren-core/test/unit/gh-202-detect-ios-external-runner.test.js
 packages/qaren-core/test/unit/gh-202-ensure-single-runner.test.js
 packages/qaren-core/test/unit/gh-202-foreign-runner-notice.test.js
@@ -65,7 +60,6 @@ packages/qaren-core/test/unit/gh-214-network-double-capture.test.js
 packages/qaren-core/test/unit/gh-237-release-android-slot.test.js
 packages/qaren-core/test/unit/gh-243-android-runner-health.test.js
 packages/qaren-core/test/unit/gh-244-close-session-gone.test.js
-packages/qaren-core/test/unit/gh-249-maestro-failed-token.test.js
 packages/qaren-core/test/unit/gh-250-interact-handler-throw.test.js
 packages/qaren-core/test/unit/gh-262-app-installed-probe.test.js
 packages/qaren-core/test/unit/gh-262-recover-not-installed.test.js
@@ -113,8 +107,6 @@ packages/qaren-core/test/unit/injected-typetext-verify.test.js
 packages/qaren-core/test/unit/ios-resolver-multisim.test.js
 packages/qaren-core/test/unit/is-app-running.test.js
 packages/qaren-core/test/unit/live-sim-cached-find.test.js
-packages/qaren-core/test/unit/maestro-args.test.js
-packages/qaren-core/test/unit/maestro-dispatch.test.js
 packages/qaren-core/test/unit/metro-cwd.test.js
 packages/qaren-core/test/unit/network-buffer-singleton.test.js
 packages/qaren-core/test/unit/no-agent-device-gate.test.js

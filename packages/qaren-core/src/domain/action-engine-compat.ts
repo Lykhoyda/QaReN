@@ -3,11 +3,9 @@ import { dirname, join } from 'node:path';
 import {
   ACTION_ENGINE_PIN,
   MAESTRO_RUNNER_PIN,
-  exactPinRefusal,
   findRegexTextSelectors,
   meetsMaestroRunnerFloor,
   parseActionEnginePinVersion,
-  type ReplayEngineStatus,
 } from './engine-pin.js';
 import { parseAndValidateFlow, MaestroValidationError } from './maestro-validator.js';
 import { parseM7Header } from './reusable-action.js';
@@ -20,13 +18,6 @@ import {
   joinYaml,
   resolveActionPath,
 } from './action-store.js';
-
-export type ReplayCompatibilityRefusalClass = 'runtimePin' | 'enginePin' | 'regexSelector';
-
-export interface ReplayCompatibilityRefusal {
-  message: string;
-  refusalClass: ReplayCompatibilityRefusalClass;
-}
 
 export type LearnedActionRefusalClass = 'enginePin' | 'regexSelector' | 'unreadable';
 
@@ -69,37 +60,6 @@ export function regexSelectorCapabilityRefusal(commands: readonly unknown[]): st
     `maestro-runner ${MAESTRO_RUNNER_PIN.version} capability (GH #750 CONTAINS mistranslation). ` +
     `Rewrite as id or literal text selectors before replay. No UI mutation will run.`
   );
-}
-
-export function replayCompatibilityPreflight(opts: {
-  enginePin?: string;
-  commands: readonly unknown[];
-  engineStatus: ReplayEngineStatus | null;
-  requireEnginePin: boolean;
-  requireRuntimePin?: boolean;
-}): string | null {
-  return replayCompatibilityRefusal(opts)?.message ?? null;
-}
-
-export function replayCompatibilityRefusal(opts: {
-  enginePin?: string;
-  commands: readonly unknown[];
-  engineStatus: ReplayEngineStatus | null;
-  requireEnginePin: boolean;
-  requireRuntimePin?: boolean;
-}): ReplayCompatibilityRefusal | null {
-  if (opts.requireRuntimePin !== false) {
-    const pin = exactPinRefusal(opts.engineStatus);
-    if (pin) return { message: pin, refusalClass: 'runtimePin' };
-  }
-  // Migration cannot repair regex selectors, so report their terminal refusal first.
-  const selectors = regexSelectorCapabilityRefusal(opts.commands);
-  if (selectors) return { message: selectors, refusalClass: 'regexSelector' };
-  if (opts.requireEnginePin) {
-    const format = actionEnginePinRefusal(opts.enginePin);
-    if (format) return { message: format, refusalClass: 'enginePin' };
-  }
-  return null;
 }
 
 const ENGINE_PIN_LINE = new RegExp(`^#\\s*enginePin\\s*:\\s*.+$`);

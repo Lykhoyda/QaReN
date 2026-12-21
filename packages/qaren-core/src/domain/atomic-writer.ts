@@ -79,16 +79,16 @@ export const FUTURE_MTIME_BUFFER_MS = 1_000;
 /**
  * GH #111: orphan .tmp files older than this threshold are eligible for
  * cleanup. Any process that's been alive for 5 minutes hasn't crashed
- * mid-pairWrite — the orphan must be from a prior crashed run. Concurrent
- * pairWrite calls don't collide because each call uses a unique stamp,
+ * mid-write — the orphan must be from a prior crashed run. Concurrent
+ * pair writes don't collide because each call uses a unique stamp,
  * but a stale orphan from a crashed process would otherwise stick around
  * forever. 5 minutes is conservative (allows long fsync queues / CI
  * antivirus stalls).
  */
 export const ORPHAN_MAX_AGE_MS = 5 * 60 * 1_000;
 
-/** Generate a unique tmp-file stamp per pairWrite call. Crash-resistant
- *  and concurrent-safe — two pairWrites for the same action path won't
+/** Generate a unique tmp-file stamp per pair write. Crash-resistant
+ *  and concurrent-safe — two pair writes for the same action path won't
  *  collide because each owns its own tmp namespace. */
 function generateTmpStamp(): string {
   const rand = Math.random().toString(36).slice(2, 10);
@@ -281,7 +281,7 @@ function pairWriteImpl(
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return null;
   }
 
-  // GH #111: unique stamp per call so two concurrent pairWrites against
+  // GH #111: unique stamp per call so two concurrent pair writes against
   // the same action id never share a tmp namespace. Without this, B's
   // cleanupOrphans could unlink A's in-flight .tmp file and produce an
   // opaque ENOENT during A's rename.
@@ -400,7 +400,7 @@ function ensureDir(filePath: string): void {
  * Only removes `.tmp.<stamp>` files matching the target path's prefix
  * AND older than ORPHAN_MAX_AGE_MS — concurrent writers' fresh tmp files
  * are untouched. A crashed process's stale tmp file becomes eligible
- * after 5 minutes, well past any plausible pairWrite duration.
+ * after 5 minutes, well past any plausible pair-write duration.
  *
  * Routes through `atomicWriter._readdir` / `_statMtimeMs` / `_unlink`
  * so tests can mock cleanup behavior deterministically.

@@ -68,7 +68,6 @@ test('mirrorToDb derives projectRoot + actionId from a .qaren/actions/<id>.yaml 
   let probe;
   try {
     const s0 = freshRuntimeState(() => new Date(), 0);
-    // No projectRoot passed — it must be derived from the YAML path.
     mirrorToDb({
       yamlFilePath: yaml,
       state: { ...s0, revision: 3 },

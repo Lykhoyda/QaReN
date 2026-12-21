@@ -14,24 +14,11 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import type { TestContext } from 'node:test';
-import {
-  ACTION_ENGINE_PIN,
-  MAESTRO_RUNNER_PIN,
-  buildReplayEngineStatus,
-} from '../../dist/domain/engine-pin.js';
-import {
-  diagnoseLearnedActions,
-  replayCompatibilityRefusal,
-} from '../../dist/domain/action-engine-compat.js';
+import { ACTION_ENGINE_PIN } from '../../dist/domain/engine-pin.js';
+import { diagnoseLearnedActions } from '../../dist/domain/action-engine-compat.js';
 import { loadBlock } from '../../dist/qa/blocks.js';
 
 const PIN_CLI = join(dirname(fileURLToPath(import.meta.url)), '../../dist/maestro-runner-pin.js');
-
-const PINNED = () =>
-  buildReplayEngineStatus('pinned-ok', MAESTRO_RUNNER_PIN.version, false, {
-    selectedPath: '/pin-cache/maestro-runner/1.1.28/bin/maestro-runner',
-    provenance: 'pin-cache',
-  });
 
 function actionYaml(id: string, extraHeader = '', body = '- tapOn:\n    id: "fab-create-task"\n') {
   return [
@@ -143,34 +130,4 @@ test('diagnose-actions --json prints counts and refusal classes only', (t) => {
   assert.equal(result.stdout.includes(before), false);
   assert.equal(result.stdout.includes('tapOn'), false);
   assert.equal(readFileSync(join(dir, 'login.yaml'), 'utf8'), before);
-});
-
-test('replayCompatibilityRefusal labels unmigrated pin vs regex vs missing binary', () => {
-  assert.equal(
-    replayCompatibilityRefusal({
-      requireEnginePin: true,
-      enginePin: undefined,
-      commands: [{ tapOn: { id: 'x' } }],
-      engineStatus: PINNED(),
-    })?.refusalClass,
-    'enginePin',
-  );
-  assert.equal(
-    replayCompatibilityRefusal({
-      requireEnginePin: true,
-      enginePin: ACTION_ENGINE_PIN,
-      commands: [{ tapOn: '.*Server.*' }],
-      engineStatus: PINNED(),
-    })?.refusalClass,
-    'regexSelector',
-  );
-  assert.equal(
-    replayCompatibilityRefusal({
-      requireEnginePin: true,
-      enginePin: ACTION_ENGINE_PIN,
-      commands: [{ tapOn: { id: 'x' } }],
-      engineStatus: buildReplayEngineStatus('not-installed', null, false),
-    })?.refusalClass,
-    'runtimePin',
-  );
 });

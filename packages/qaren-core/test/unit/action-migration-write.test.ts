@@ -1,6 +1,6 @@
-// The maintenance command rewrites saved actions in place. Removing the unused writers rewrote the
-// lines that refuse, restore and clean up, so these tests state what must hold when that write is
-// interrupted: someone else's edit survives, the prior sidecar comes back, and no temp file stays.
+// The maintenance command rewrites saved actions in place. A migration refused because the action
+// changed keeps that change and the prior sidecar; one whose YAML write fails keeps the YAML. Neither
+// leaves a temp file.
 import '../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
 import {
@@ -120,6 +120,8 @@ test('a file swapped in while the migration writes is not overwritten, even with
     /Action changed during migration/,
   );
   assert.equal(readFileSync(action.yaml, 'utf8'), BEFORE);
+  assert.equal(readFileSync(action.sidecar, 'utf8'), SIDECAR);
+  assert.deepEqual(action.leftovers(), []);
 });
 
 test('a failed YAML write surfaces its error, keeps the YAML and leaves no temp file', (t) => {
