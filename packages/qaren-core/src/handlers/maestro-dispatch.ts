@@ -27,29 +27,9 @@ export interface MaestroDispatchInputs {
   maestroRunnerPath?: () => string | null;
 }
 
-export function _resetMaestroDispatchCache(): void {
-  warnedFallbackReasons.clear();
-}
-
-const warnedFallbackReasons = new Set<string>();
-
-export function shouldWarnFallback(reason: string): boolean {
-  if (warnedFallbackReasons.has(reason)) return false;
-  warnedFallbackReasons.add(reason);
-  return true;
-}
-
 export interface MaestroDispatchError {
   error: string;
   hint: string;
-}
-
-export function flowContainsHideKeyboard(commands: readonly unknown[]): boolean {
-  return commands.some(
-    (c) =>
-      c === 'hideKeyboard' ||
-      (typeof c === 'object' && c !== null && 'hideKeyboard' in (c as Record<string, unknown>)),
-  );
 }
 
 export function chooseMaestroDispatch(

@@ -6,23 +6,12 @@ import { afterEach, test } from 'node:test';
 import {
   AuthorityStoreUnavailableError,
   openAuthorityStore,
-  probeAuthorityStore,
 } from '../../../dist/util/sqlite-store.js';
 
 const roots = [];
 
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { force: true, recursive: true });
-});
-
-test('authority store reports an explicit unavailable diagnostic without fallback', () => {
-  const diagnostic = probeAuthorityStore({ sqliteCtor: null });
-
-  assert.deepEqual(diagnostic, {
-    available: false,
-    code: 'AUTHORITY_STORE_UNAVAILABLE',
-    reason: 'node:sqlite could not be loaded by this Node runtime',
-  });
 });
 
 test('authority store refuses to open when SQLite is unavailable', () => {
@@ -33,7 +22,8 @@ test('authority store refuses to open when SQLite is unavailable', () => {
     () => openAuthorityStore(join(root, 'registry.sqlite3'), { sqliteCtor: null }),
     (error) =>
       error instanceof AuthorityStoreUnavailableError &&
-      error.code === 'AUTHORITY_STORE_UNAVAILABLE',
+      error.code === 'AUTHORITY_STORE_UNAVAILABLE' &&
+      /node:sqlite could not be loaded by this Node runtime/.test(error.message),
   );
 });
 
@@ -97,7 +87,6 @@ test('authority store opens a transactional registry with private permissions', 
   const store = openAuthorityStore(path);
 
   try {
-    assert.deepEqual(probeAuthorityStore(), { available: true });
     assert.equal(
       store.database.prepare('SELECT value FROM authority_meta WHERE key = ?').get('schema_version')
         .value,

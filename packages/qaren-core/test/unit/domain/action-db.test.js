@@ -8,12 +8,7 @@ import { mkdtempSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openActionDb, loadSqlite } from '../../../dist/domain/action-db.js';
-import {
-  freshRuntimeState,
-  appendRunRecord,
-  appendRepairRecord,
-  HISTORY_LIMITS,
-} from '../../../dist/domain/reusable-action.js';
+import { freshRuntimeState } from '../../../dist/domain/reusable-action.js';
 
 // ─── CI-loud assertion: loadSqlite() MUST be non-null on Node 24 ─────────────
 test('loadSqlite() returns a non-null ctor on Node 24 (ESM loader smoke test)', () => {
@@ -100,13 +95,17 @@ test('upsertIndex + insertRunRecord + loadState round-trips run history and stat
   const handle = openActionDb(root);
   assert.ok(handle, 'expected handle');
 
-  let state = freshRuntimeState(() => new Date('2026-06-19T00:00:00Z'), 111);
-  state = appendRunRecord(state, {
+  const run = {
     timestamp: '2026-06-19T00:01:00Z',
     durationMs: 4200,
     status: 'pass',
     trigger: 'agent',
-  });
+  };
+  const state = {
+    ...freshRuntimeState(() => new Date('2026-06-19T00:00:00Z'), 111),
+    runHistory: [run],
+    stats: { totalRuns: 1, successCount: 1, failureCount: 0, avgDurationMs: 4200 },
+  };
 
   // Persist index row with stats; then insert the single run record.
   handle.upsertIndex('login', {
@@ -160,8 +159,8 @@ test('loadState stats come from stats_json, not recomputed from capped history (
     updatedAt: '2026-06-19T01:00:00Z',
   });
 
-  // Insert exactly RUN_HISTORY_MAX rows (50 — the cap, not 70)
-  for (let i = 0; i < HISTORY_LIMITS.RUN_HISTORY_MAX; i++) {
+  // Insert exactly 50 rows (the cap, not 70)
+  for (let i = 0; i < 50; i++) {
     handle.insertRunRecord('nav-flow', {
       timestamp: `2026-06-19T00:${String(i).padStart(2, '0')}:00Z`,
       durationMs: 1000,
@@ -172,7 +171,7 @@ test('loadState stats come from stats_json, not recomputed from capped history (
 
   const loaded = handle.loadState('nav-flow');
   assert.ok(loaded);
-  assert.equal(loaded.runHistory.length, HISTORY_LIMITS.RUN_HISTORY_MAX, 'history rows preserved');
+  assert.equal(loaded.runHistory.length, 50, 'history rows preserved');
   assert.equal(
     loaded.stats.totalRuns,
     70,
@@ -197,7 +196,7 @@ test('insertRunRecord trims oldest rows when exceeding RUN_HISTORY_MAX', () => {
   });
 
   // Insert RUN_HISTORY_MAX + 5 rows — first 5 should be dropped
-  const total = HISTORY_LIMITS.RUN_HISTORY_MAX + 5;
+  const total = 50 + 5;
   for (let i = 0; i < total; i++) {
     handle.insertRunRecord('trim-test', {
       timestamp: `2026-06-${String(19 + Math.floor(i / 60)).padStart(2, '0')}T00:${String(i % 60).padStart(2, '0')}:00Z`,
@@ -210,11 +209,7 @@ test('insertRunRecord trims oldest rows when exceeding RUN_HISTORY_MAX', () => {
   const rows = handle.db
     .prepare('SELECT COUNT(*) as cnt FROM run_records WHERE action_id = ?')
     .get('trim-test');
-  assert.equal(
-    rows.cnt,
-    HISTORY_LIMITS.RUN_HISTORY_MAX,
-    `run_records must be capped at ${HISTORY_LIMITS.RUN_HISTORY_MAX}`,
-  );
+  assert.equal(rows.cnt, 50, 'run_records must be capped at 50');
 
   // Oldest row (durationMs=0) should be gone; newest (durationMs=(total-1)*10) present
   const oldest = handle.db
@@ -242,7 +237,7 @@ test('insertRepairRecord trims oldest rows when exceeding REPAIR_HISTORY_MAX', (
     mtimeBaseline: 0,
   });
 
-  const total = HISTORY_LIMITS.REPAIR_HISTORY_MAX + 3;
+  const total = 25 + 3;
   for (let i = 0; i < total; i++) {
     handle.insertRepairRecord('repair-trim', {
       timestamp: `2026-06-19T00:${String(i).padStart(2, '0')}:00Z`,
@@ -256,11 +251,7 @@ test('insertRepairRecord trims oldest rows when exceeding REPAIR_HISTORY_MAX', (
   const rows = handle.db
     .prepare('SELECT COUNT(*) as cnt FROM repair_records WHERE action_id = ?')
     .get('repair-trim');
-  assert.equal(
-    rows.cnt,
-    HISTORY_LIMITS.REPAIR_HISTORY_MAX,
-    `repair_records capped at ${HISTORY_LIMITS.REPAIR_HISTORY_MAX}`,
-  );
+  assert.equal(rows.cnt, 25, 'repair_records capped at 25');
 
   handle.close();
 });
@@ -316,14 +307,17 @@ test('loadState reconstructs repair history with diff and agentReasoning', () =>
   const handle = openActionDb(root);
   assert.ok(handle);
 
-  let state = freshRuntimeState(() => new Date('2026-06-19T00:00:00Z'), 0);
-  state = appendRepairRecord(state, {
+  const repair = {
     timestamp: '2026-06-19T00:05:00Z',
     failureCode: 'SELECTOR_NOT_FOUND',
     diff: { selector: { from: 'btn-old', to: 'btn-new', score: 0.85 } },
     durationMs: 800,
     agentReasoning: 'testID was renamed in refactor',
-  });
+  };
+  const state = {
+    ...freshRuntimeState(() => new Date('2026-06-19T00:00:00Z'), 0),
+    repairHistory: [repair],
+  };
 
   handle.upsertIndex('repair-roundtrip', {
     status: 'experimental',

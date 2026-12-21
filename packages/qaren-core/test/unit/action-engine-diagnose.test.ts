@@ -20,10 +20,10 @@ import {
   buildReplayEngineStatus,
 } from '../../dist/domain/engine-pin.js';
 import {
-  actionReplayRefusal,
   diagnoseLearnedActions,
+  replayCompatibilityRefusal,
 } from '../../dist/domain/action-engine-compat.js';
-import { loadAction } from '../../dist/domain/action-store.js';
+import { loadBlock } from '../../dist/qa/blocks.js';
 
 const PIN_CLI = join(dirname(fileURLToPath(import.meta.url)), '../../dist/maestro-runner-pin.js');
 
@@ -109,7 +109,7 @@ test('diagnoseLearnedActions agrees with replay on invalid action ids without mu
   }
   const before = readdirSync(dir).map((name) => [name, readFileSync(join(dir, name), 'utf8')]);
   for (const id of invalidIds) {
-    assert.throws(() => loadAction(root, id), /Invalid action ID/);
+    assert.throws(() => loadBlock(root, id), /Invalid action ID/);
   }
 
   assert.deepEqual(diagnoseLearnedActions(root), {
@@ -145,9 +145,10 @@ test('diagnose-actions --json prints counts and refusal classes only', (t) => {
   assert.equal(readFileSync(join(dir, 'login.yaml'), 'utf8'), before);
 });
 
-test('actionReplayRefusal labels unmigrated pin vs regex vs missing binary', () => {
+test('replayCompatibilityRefusal labels unmigrated pin vs regex vs missing binary', () => {
   assert.equal(
-    actionReplayRefusal({
+    replayCompatibilityRefusal({
+      requireEnginePin: true,
       enginePin: undefined,
       commands: [{ tapOn: { id: 'x' } }],
       engineStatus: PINNED(),
@@ -155,7 +156,8 @@ test('actionReplayRefusal labels unmigrated pin vs regex vs missing binary', () 
     'enginePin',
   );
   assert.equal(
-    actionReplayRefusal({
+    replayCompatibilityRefusal({
+      requireEnginePin: true,
       enginePin: ACTION_ENGINE_PIN,
       commands: [{ tapOn: '.*Server.*' }],
       engineStatus: PINNED(),
@@ -163,7 +165,8 @@ test('actionReplayRefusal labels unmigrated pin vs regex vs missing binary', () 
     'regexSelector',
   );
   assert.equal(
-    actionReplayRefusal({
+    replayCompatibilityRefusal({
+      requireEnginePin: true,
       enginePin: ACTION_ENGINE_PIN,
       commands: [{ tapOn: { id: 'x' } }],
       engineStatus: buildReplayEngineStatus('not-installed', null, false),

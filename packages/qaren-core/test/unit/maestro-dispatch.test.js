@@ -3,13 +3,7 @@
 // are never selected.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  chooseMaestroDispatch,
-  _resetMaestroDispatchCache,
-  flowContainsHideKeyboard,
-} from '../../dist/handlers/maestro-dispatch.js';
-
-test.beforeEach(() => _resetMaestroDispatchCache());
+import { chooseMaestroDispatch } from '../../dist/handlers/maestro-dispatch.js';
 
 test('pin-cache present: ios without adb still uses maestro-runner', () => {
   const d = chooseMaestroDispatch({
@@ -86,18 +80,4 @@ test('pin-cache missing: android also refuses CLI substitution', () => {
   assert.ok('error' in d);
   assert.doesNotMatch(d.error, /brew install maestro/);
   assert.match(d.error, /never used/);
-});
-
-test('flowContainsHideKeyboard still detects the command for preflight callers', () => {
-  assert.equal(
-    flowContainsHideKeyboard(['launchApp', 'hideKeyboard', { tapOn: { id: 'x' } }]),
-    true,
-  );
-  assert.equal(flowContainsHideKeyboard([{ hideKeyboard: true }]), true);
-  assert.equal(flowContainsHideKeyboard(['launchApp', { tapOn: { id: 'x' } }]), false);
-});
-
-test('_resetMaestroDispatchCache exists for hermetic suites', () => {
-  assert.equal(typeof _resetMaestroDispatchCache, 'function');
-  _resetMaestroDispatchCache();
 });

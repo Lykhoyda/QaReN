@@ -1,14 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  chooseMaestroDispatch,
-  _resetMaestroDispatchCache,
-} from '../../dist/handlers/maestro-dispatch.js';
+import { chooseMaestroDispatch } from '../../dist/handlers/maestro-dispatch.js';
 
 // Force the maestro-runner tier: pretend the binary exists and adb is present
 // so runnerViable is true on both platforms.
 function runnerDispatch(platform) {
-  _resetMaestroDispatchCache();
   return chooseMaestroDispatch({
     platform,
     whichAdb: () => '/usr/bin/adb',

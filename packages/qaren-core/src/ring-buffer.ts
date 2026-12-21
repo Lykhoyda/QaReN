@@ -75,8 +75,6 @@ export class RingBuffer<T, K = unknown> {
   }
 }
 
-export const NO_DEVICE_KEY = 'noport-notarget';
-
 /**
  * Build a stable device key from (metroPort, targetId) for `DeviceBufferManager`.
  * Falls back to a sentinel string when either is null, so events captured before

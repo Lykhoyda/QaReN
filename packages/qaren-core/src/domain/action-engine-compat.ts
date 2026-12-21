@@ -1,5 +1,5 @@
-import { existsSync, lstatSync, readdirSync, realpathSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { lstatSync, readdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import {
   ACTION_ENGINE_PIN,
   MAESTRO_RUNNER_PIN,
@@ -14,7 +14,6 @@ import { parseM7Header } from './reusable-action.js';
 import {
   commitMigratedActionText,
   loadActionMigrationBaseline,
-  captureActionFromPath,
   captureActionFromContext,
   openReadableActionLoadContext,
   splitYaml,
@@ -72,28 +71,6 @@ export function regexSelectorCapabilityRefusal(commands: readonly unknown[]): st
   );
 }
 
-export function actionReplayPreflight(opts: {
-  enginePin?: string;
-  commands: readonly unknown[];
-  engineStatus: ReplayEngineStatus | null;
-  requireRuntimePin?: boolean;
-}): string | null {
-  return actionReplayRefusal(opts)?.message ?? null;
-}
-
-export function actionReplayRefusal(opts: {
-  enginePin?: string;
-  commands: readonly unknown[];
-  engineStatus: ReplayEngineStatus | null;
-  requireRuntimePin?: boolean;
-}): ReplayCompatibilityRefusal | null {
-  return replayCompatibilityRefusal({
-    ...opts,
-    requireEnginePin: true,
-    requireRuntimePin: opts.requireRuntimePin,
-  });
-}
-
 export function replayCompatibilityPreflight(opts: {
   enginePin?: string;
   commands: readonly unknown[];
@@ -121,67 +98,6 @@ export function replayCompatibilityRefusal(opts: {
   if (opts.requireEnginePin) {
     const format = actionEnginePinRefusal(opts.enginePin);
     if (format) return { message: format, refusalClass: 'enginePin' };
-  }
-  return null;
-}
-
-export function isLearnedActionPath(path: string): boolean {
-  return classifyLearnedActionPath(path) === 'action';
-}
-
-export function classifyLearnedActionPath(path: string): 'outside' | 'action' | 'descendant' {
-  const lexical = classifyResolvedLearnedActionPath(resolve(path));
-  try {
-    const canonical = classifyResolvedLearnedActionPath(canonicalizeExistingPath(path));
-    if (lexical === canonical) return lexical;
-    if (lexical === 'outside') return canonical;
-    return 'descendant';
-  } catch {
-    return lexical;
-  }
-}
-
-function classifyResolvedLearnedActionPath(path: string): 'outside' | 'action' | 'descendant' {
-  let parent = dirname(path);
-  let direct = true;
-  while (true) {
-    if (basename(parent) === 'actions' && basename(dirname(parent)) === '.qaren') {
-      return direct ? 'action' : 'descendant';
-    }
-    const next = dirname(parent);
-    if (next === parent) return 'outside';
-    parent = next;
-    direct = false;
-  }
-}
-
-function canonicalizeExistingPath(path: string): string {
-  let cursor = resolve(path);
-  const suffix: string[] = [];
-  while (!existsSync(cursor)) {
-    const parent = dirname(cursor);
-    if (parent === cursor) return cursor;
-    suffix.unshift(basename(cursor));
-    cursor = parent;
-  }
-  return resolve(realpathSync(cursor), ...suffix);
-}
-
-export function standaloneLearnedActionPathRefusal(path: string): string | null {
-  const classification = classifyLearnedActionPath(path);
-  if (classification === 'outside') return null;
-  if (classification === 'descendant') {
-    return `Refusing to execute learned-action descendant ${path} as a standalone flow.`;
-  }
-  const actionId = basename(path).replace(/\.ya?ml$/i, '');
-  try {
-    const action = captureActionFromPath(path);
-    if (!action) {
-      return `Action ${actionId} does not resolve uniquely to ${path}.`;
-    }
-    if (!action.replay.ok) return action.replay.error;
-  } catch (err) {
-    return err instanceof Error ? err.message : String(err);
   }
   return null;
 }

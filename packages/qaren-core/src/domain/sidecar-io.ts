@@ -1,9 +1,9 @@
-// D1206 Tier 2 Sprint C / Phase 127 — Sidecar JSON I/O for ReusableAction.
+// D1206 Tier 2 Sprint C / Phase 127 — Sidecar JSON reads for ReusableAction.
 //
-// Read/write per-action state under the fenced session runtime root, or under
+// Read per-action state under the fenced session runtime root, or under
 // project-local .qaren/state only for an unfenced compatibility process.
 
-import { existsSync, readFileSync, writeFileSync, mkdirSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { type ActionRuntimeState, freshRuntimeState } from './reusable-action.js';
 import { sessionStateDirectory } from '../util/runtime-paths.js';
@@ -56,10 +56,8 @@ export function loadOrInitSidecar(
         Array.isArray(parsed.repairHistory) &&
         typeof parsed.stats === 'object'
       ) {
-        // A sidecar missing lastSeenMtimeMs (e.g. written before the field
-        // existed) would silently disable the human-edit guard, since
-        // yamlEditedSinceLastSeen compares against undefined. Re-seed just that
-        // field from the YAML's mtime — preserves run/repair history.
+        // A sidecar written before lastSeenMtimeMs existed gets just that field
+        // from the YAML's mtime, which preserves its run and repair history.
         if (typeof parsed.lastSeenMtimeMs !== 'number') {
           try {
             parsed.lastSeenMtimeMs = statSync(yamlFilePath).mtimeMs;
@@ -83,35 +81,4 @@ export function loadOrInitSidecar(
     /* ignore */
   }
   return freshRuntimeState(now, mtimeMs);
-}
-
-/**
- * Persist a sidecar to the current runtime state directory, creating it when
- * missing. The YAML supplies the action id; callers cannot override the path.
- */
-export function saveSidecar(yamlFilePath: string, state: ActionRuntimeState): { path: string } {
-  const path = sidecarPathFor(yamlFilePath);
-  const parentDir = dirname(path);
-  if (!existsSync(parentDir)) mkdirSync(parentDir, { recursive: true });
-  writeFileSync(path, JSON.stringify(state, null, 2) + '\n', 'utf8');
-  return { path };
-}
-
-/**
- * Detect whether the YAML has been edited since the sidecar's
- * `lastSeenMtimeMs`. Used by self-repair to abort before clobbering
- * a human edit.
- */
-export function yamlEditedSinceLastSeen(yamlFilePath: string, state: ActionRuntimeState): boolean {
-  try {
-    const current = statSync(yamlFilePath).mtimeMs;
-    return current > state.lastSeenMtimeMs;
-  } catch {
-    return false; // Can't stat — treat as unchanged; downstream errors will surface elsewhere.
-  }
-}
-
-/** Update the sidecar's lastSeenMtimeMs after a successful read or write. */
-export function markSeen(state: ActionRuntimeState, mtimeMs: number): ActionRuntimeState {
-  return { ...state, lastSeenMtimeMs: mtimeMs };
 }

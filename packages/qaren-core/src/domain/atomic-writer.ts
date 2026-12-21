@@ -4,9 +4,8 @@
 // mtime" has a silent failure mode: if the YAML write succeeds and the
 // sidecar write fails (disk full, permission denied, ENOSPC, …), the
 // on-disk YAML mtime advances but the sidecar still records the OLD
-// mtime as `lastSeenMtimeMs`. Next call to `yamlEditedSinceLastSeen`
-// reports a human edit that didn't happen, and self-repair refuses to
-// operate.
+// mtime as `lastSeenMtimeMs`, which reads as a human edit that didn't
+// happen.
 //
 // This module fixes that with **sidecar-first ordering plus a future
 // mtime buffer**:
@@ -25,10 +24,9 @@
 //
 //   - Crash before step 2 → no on-disk change. Safe.
 //   - Crash between 2 and 4 → sidecar has future mtime, YAML still old.
-//     `yamlEditedSinceLastSeen` returns false (current_mtime <
-//     lastSeenMtimeMs). No false-positive alarm. Safe.
+//     current_mtime < lastSeenMtimeMs, so no human edit is reported. Safe.
 //   - Crash between 4 and 5 → YAML new, sidecar has future mtime ≥
-//     YAML's actual mtime. `yamlEditedSinceLastSeen` returns false. Safe.
+//     YAML's actual mtime, so no human edit is reported. Safe.
 //   - Crash during 5 → as previous case (sidecar's lastSeenMtimeMs is
 //     slightly imprecise but still ≥ actual YAML mtime). Safe.
 //

@@ -20,23 +20,6 @@ interface SurfaceRect {
   height: number;
 }
 
-interface ForegroundSurfaceProbeSession {
-  platform?: string;
-  deviceId?: string;
-  appId?: string;
-}
-
-interface ForegroundSurfaceProbeAuthority {
-  available: boolean;
-  bindings?: Record<string, unknown>;
-}
-
-interface ForegroundSurfaceProbeDependencies {
-  getAuthorityStatus: () => ForegroundSurfaceProbeAuthority;
-  getActiveSession: () => ForegroundSurfaceProbeSession | null;
-  runNative: (args: string[], options: { platform: 'ios' | 'android' }) => Promise<ToolResult>;
-}
-
 export const RESOLVE_EXPO_DEV_MENU = `(function () {
   try { var e = globalThis.expo; if (e && e.modules && e.modules.ExpoDevMenu) return e.modules.ExpoDevMenu; } catch (e0) {}
   try { var nm = require("react-native").NativeModules; if (nm && nm.ExpoDevMenu) return nm.ExpoDevMenu; } catch (e1) {}
@@ -228,31 +211,6 @@ export function foregroundSurfaceFromSnapshot(
   } catch {
     return 'unknown';
   }
-}
-
-export function createForegroundSurfaceProbe(
-  dependencies: ForegroundSurfaceProbeDependencies,
-): () => Promise<ForegroundSurface> {
-  return async () => {
-    const status = dependencies.getAuthorityStatus();
-    const session = dependencies.getActiveSession();
-    const runner = status.bindings?.runner;
-    if (!status.available || !runner || !session) return 'unknown';
-    const device = status.bindings?.device as Record<string, unknown> | undefined;
-    const platform = device?.platform;
-    if (
-      (platform !== 'ios' && platform !== 'android') ||
-      session.platform !== platform ||
-      session.deviceId !== device?.deviceId ||
-      session.appId !== device?.appId
-    ) {
-      return 'unknown';
-    }
-    return foregroundSurfaceFromSnapshot(
-      await dependencies.runNative(['snapshot'], { platform }),
-      session.appId,
-    );
-  };
 }
 
 function parseSentinel(value: unknown, attempts: number): HideDevMenuCallOutcome {

@@ -79,20 +79,6 @@ export class ForeignFlowGate {
 
 export const foreignFlowGate = new ForeignFlowGate();
 
-/** udid provider, registered from index.ts — a direct getActiveSession import
- * here would create a device-session ↔ arbiter module cycle. Returns the
- * active iOS session's udid, or null when there is no iOS session (the gate
- * is iOS-only; unscoped detection false-positives on idle maestro-mcp). */
-let udidProvider: () => string | null = () => null;
-
-export function setForeignGateUdidProvider(fn: () => string | null): void {
-  udidProvider = fn;
-}
-
-export function foreignGateUdid(): string | null {
-  return udidProvider();
-}
-
 export function foreignGateEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.RN_IOS_FOREIGN_GUARD !== '0';
 }

@@ -1,9 +1,8 @@
 import { execFileSync } from '../device-exec.js';
-import { existsSync, cpSync, rmSync, mkdirSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, cpSync, rmSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, basename } from 'node:path';
 import yaml from 'yaml';
-import type { SnapshotHint } from '../cdp/app-installed-probe.js';
 import { containsClearState } from '../domain/maestro-validator.js';
 
 /**
@@ -122,110 +121,6 @@ function defaultGetAppContainer(bundleId: string, deviceId?: string): string | n
       timeout: 5_000,
     }).trim();
     return out || null;
-  } catch {
-    return null;
-  }
-}
-
-/** GH #262: injectable deps for the snapshot-hint lookup. */
-export interface FindSnapshotDeps {
-  /** Absolute paths of candidate .app dirs in the snapshot dir. */
-  listSnapshots?: () => string[];
-  /** CFBundleIdentifier of a candidate (within timeoutMs), or null if unreadable. */
-  readBundleId?: (appPath: string, timeoutMs: number) => string | null;
-  /** mtime (ms) of a candidate, or null. */
-  mtimeMs?: (appPath: string) => number | null;
-  now?: () => number;
-}
-
-// Insurance caps: the lookup rides on an already-failed recovery path and
-// must stay bounded — per-read timeouts are clamped to the remaining
-// deadline so one slow plutil cannot blow the total budget.
-const SNAPSHOT_SCAN_CAP = 10;
-const SNAPSHOT_SCAN_BUDGET_MS = 3000;
-const PLUTIL_TIMEOUT_MS = 2000;
-
-function defaultListSnapshots(): string[] {
-  const dir = join(tmpdir(), 'rn-appfile-snapshots');
-  try {
-    return readdirSync(dir)
-      .filter((name) => name.endsWith('.app'))
-      .map((name) => join(dir, name));
-  } catch {
-    return [];
-  }
-}
-
-function defaultReadBundleId(appPath: string, timeoutMs: number): string | null {
-  try {
-    const out = execFileSync(
-      'plutil',
-      ['-extract', 'CFBundleIdentifier', 'raw', join(appPath, 'Info.plist')],
-      { timeout: timeoutMs, encoding: 'utf8' },
-    );
-    return out.trim() || null;
-  } catch {
-    return null;
-  }
-}
-
-function defaultMtimeMs(appPath: string): number | null {
-  try {
-    return statSync(appPath).mtimeMs;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * GH #262: find a reinstallable .app snapshot for a bundle id in the GH #201
- * snapshot dir. Stat pass → newest-first sort → cap (readdir order is
- * arbitrary; capping first could drop the newest match), so plutil only runs
- * on the newest candidates and the first match is the newest. Bounded and
- * best-effort: any error or budget overrun returns null — the hint never
- * fails the report it rides on.
- */
-export function findSnapshotForBundleId(
-  bundleId: string,
-  deps: FindSnapshotDeps = {},
-): { path: string; mtimeMs: number } | null {
-  const listSnapshots = deps.listSnapshots ?? defaultListSnapshots;
-  const readBundleId = deps.readBundleId ?? defaultReadBundleId;
-  const mtimeMs = deps.mtimeMs ?? defaultMtimeMs;
-  const now = deps.now ?? Date.now;
-  try {
-    const deadline = now() + SNAPSHOT_SCAN_BUDGET_MS;
-    const candidates = listSnapshots()
-      .map((path) => ({ path, m: mtimeMs(path) }))
-      .filter((c): c is { path: string; m: number } => c.m !== null)
-      .sort((a, b) => b.m - a.m)
-      .slice(0, SNAPSHOT_SCAN_CAP);
-    for (const { path, m } of candidates) {
-      const remaining = deadline - now();
-      if (remaining <= 0) return null;
-      if (readBundleId(path, Math.min(PLUTIL_TIMEOUT_MS, remaining)) === bundleId) {
-        return { path, mtimeMs: m };
-      }
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-/** GH #262: `findSnapshotForBundleId` formatted as advice input. */
-export function snapshotHintForBundleId(
-  bundleId: string,
-  deps: FindSnapshotDeps = {},
-): SnapshotHint | null {
-  try {
-    const now = deps.now ?? Date.now;
-    const snap = findSnapshotForBundleId(bundleId, deps);
-    if (!snap) return null;
-    return {
-      path: snap.path,
-      ageMinutes: Math.max(0, Math.round((now() - snap.mtimeMs) / 60_000)),
-    };
   } catch {
     return null;
   }

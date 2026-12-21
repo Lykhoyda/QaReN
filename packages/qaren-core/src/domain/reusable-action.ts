@@ -250,10 +250,29 @@ export interface AutoRepairOutcome {
   nextFailedSelector?: string;
 }
 
+export interface TrailingVerificationQualifier {
+  trailingVerificationOnly: true;
+  mutationEvidence: 'proven';
+  provenMutations: number;
+  failedVerifications: number;
+  notRunOperations: number;
+  attempt: { attemptId: string; ordinal: number } & (
+    | { kind: 'initial'; parentAttemptId?: never }
+    | { kind: 'repaired'; parentAttemptId: string }
+  );
+  stageTerminations: {
+    exitCode: number | null;
+    signal: string | null;
+    timedOut: boolean;
+    outputTruncated: boolean;
+    bootstrapFailure: boolean;
+    transportFailure: boolean;
+    artifactFinalized: boolean;
+  }[];
+}
+
 /** A single replay attempt's outcome. Append-only; oldest dropped at limit. */
 export interface RunRecord {
-  /** Bounded closed-vocabulary projection of runner failures; text, images, and terminal output are withheld. */
-  runnerFailureEvidence?: import('./runner-failure-evidence.js').RunnerFailureEvidence;
   /** Unique replay identity, used to prove that a prologue produced a fresh record. */
   runId?: string;
   timestamp: string; // ISO
@@ -273,7 +292,7 @@ export interface RunRecord {
    * ledger proved every authored mutation and only trailing verification
    * failed. The run stays status 'fail'; this block preserves the distinction.
    */
-  trailingVerification?: import('./maestro-run-ledger.js').TrailingVerificationQualifier;
+  trailingVerification?: TrailingVerificationQualifier;
   /** React-tree transport passes never promote an action to Maestro-certified active. */
   transport?: 'cdp-js';
   proofDomain?: 'react-tree' | 'xctest-native' | 'partitioned';
@@ -357,24 +376,6 @@ export interface ReusableAction {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Bounded constants (single source for repair budgets, history limits)
-// ─────────────────────────────────────────────────────────────────────────────
-
-export const REPAIR_BUDGET = {
-  /** Max successful self-repairs allowed in a rolling 24h window. */
-  ATTEMPTS_PER_24H: 3,
-  /** Max repair attempts per run before escalating to user. */
-  ATTEMPTS_PER_RUN: 1,
-} as const;
-
-export const HISTORY_LIMITS = {
-  /** Cap runHistory at this many records; oldest dropped on append. */
-  RUN_HISTORY_MAX: 50,
-  /** Cap repairHistory at this many records; oldest dropped on append. */
-  REPAIR_HISTORY_MAX: 25,
-} as const;
-
-// ─────────────────────────────────────────────────────────────────────────────
 // Pure constructors + transitions
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -401,104 +402,6 @@ export function freshRuntimeState(
       avgDurationMs: 0,
     },
   };
-}
-
-/**
- * Append a RunRecord and recompute stats. Bounded by HISTORY_LIMITS.
- * Pure function — caller persists the returned state.
- */
-export function appendRunRecord(state: ActionRuntimeState, record: RunRecord): ActionRuntimeState {
-  const newHistory = [...state.runHistory, record];
-  while (newHistory.length > HISTORY_LIMITS.RUN_HISTORY_MAX) newHistory.shift();
-
-  const totalRuns = state.stats.totalRuns + 1;
-  const successCount = state.stats.successCount + (record.status === 'pass' ? 1 : 0);
-  const failureCount = state.stats.failureCount + (record.status === 'fail' ? 1 : 0);
-
-  // Recompute avg over successful records only.
-  const successDurations = newHistory.filter((r) => r.status === 'pass').map((r) => r.durationMs);
-  const avgDurationMs = successDurations.length
-    ? Math.round(successDurations.reduce((s, n) => s + n, 0) / successDurations.length)
-    : state.stats.avgDurationMs;
-
-  return {
-    ...state,
-    updatedAt: record.timestamp,
-    runHistory: newHistory,
-    stats: {
-      totalRuns,
-      successCount,
-      failureCount,
-      avgDurationMs,
-      lastSuccessAt: record.status === 'pass' ? record.timestamp : state.stats.lastSuccessAt,
-      lastFailureAt: record.status === 'fail' ? record.timestamp : state.stats.lastFailureAt,
-    },
-  };
-}
-
-/**
- * Append a RepairRecord, bump revision. Bounded by HISTORY_LIMITS.
- * Caller is responsible for actually patching the YAML body separately
- * — this only updates the runtime state.
- */
-export function appendRepairRecord(
-  state: ActionRuntimeState,
-  record: RepairRecord,
-): ActionRuntimeState {
-  const newHistory = [...state.repairHistory, record];
-  while (newHistory.length > HISTORY_LIMITS.REPAIR_HISTORY_MAX) newHistory.shift();
-  return {
-    ...state,
-    updatedAt: record.timestamp,
-    revision: state.revision + 1,
-    repairHistory: newHistory,
-  };
-}
-
-/**
- * Check whether a self-repair attempt is within the rolling-24h budget.
- * Pure function — `now` is injectable for tests.
- */
-export function recentRepairCount(
-  state: ActionRuntimeState,
-  now: () => Date = () => new Date(),
-): number {
-  const cutoff = now().getTime() - 24 * 60 * 60 * 1000;
-  return state.repairHistory.filter((r) => new Date(r.timestamp).getTime() >= cutoff).length;
-}
-
-export function repairBudgetAvailable(
-  state: ActionRuntimeState,
-  now: () => Date = () => new Date(),
-): boolean {
-  return recentRepairCount(state, now) < REPAIR_BUDGET.ATTEMPTS_PER_24H;
-}
-
-/**
- * Promote `experimental → active` after a clean replay.
- * Used by /run-action when an experimental flow passes; also used after
- * a self-repair's verification replay succeeds.
- */
-export function shouldAutoPromoteToActive(
-  metadata: M7Metadata,
-  lastRun: RunRecord | undefined,
-): boolean {
-  if (
-    lastRun?.transport === 'cdp-js' ||
-    lastRun?.proofDomain === 'react-tree' ||
-    lastRun?.proofDomain === 'partitioned'
-  )
-    return false;
-  return metadata.status === 'experimental' && lastRun?.status === 'pass';
-}
-
-/**
- * Demote `active → experimental` after a self-repair patches the body.
- * Forces a re-validation pass before treating the flow as production-quality
- * again.
- */
-export function shouldDemoteAfterRepair(metadata: M7Metadata): boolean {
-  return metadata.status === 'active';
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

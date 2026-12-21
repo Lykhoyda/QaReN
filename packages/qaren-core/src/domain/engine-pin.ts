@@ -25,14 +25,12 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
-  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { qarenHome } from '../util/secure-state-file.js';
 import { verifiedNativePublicationHelper } from '../lifecycle/process-birth.js';
-import { recordRunnerDiagnostic } from './runner-diagnostics.js';
 import pinManifest from './maestro-runner-pin.json' with { type: 'json' };
 
 interface MaestroRunnerPinManifest {
@@ -67,15 +65,9 @@ export function parseActionEnginePinVersion(enginePin: string): string | null {
   return match?.[1] ?? null;
 }
 
-const QAREN_RUNTIME_ROOT =
-  '${QAREN_RUNTIME_ROOT:?set it to the installed qaren runtime root, then re-run}';
-
 // No qaren command installs the pinned engine, so this text must not name one.
 export const PINNED_RUNNER_INSTALL_HINT =
   'No qaren command installs maestro-runner, so the Maestro engine is unavailable.' as const;
-
-export const PINNED_RUNNER_DIAGNOSE_HINT =
-  `node ${QAREN_RUNTIME_ROOT}/maestro-runner-pin.js diagnose` as const;
 
 // GH #741: the pinned engine's bundled appium-uiautomator2-server APK declares
 // minSdk 26, so pre-O devices reject it with INSTALL_FAILED_OLDER_SDK.
@@ -91,16 +83,6 @@ export type ReplayEngineTier = 'maestro-runner' | 'maestro' | 'maestro-cli';
 
 function engineLabel(_runner: ReplayEngineTier): string {
   return `the pinned maestro-runner ${MAESTRO_RUNNER_PIN.version}`;
-}
-
-export function preOAndroidApiRefusal(apiLevel: number): string | null {
-  if (apiLevel >= MAESTRO_RUNNER_MIN_ANDROID_API) return null;
-  return (
-    `maestro_run refused: Android API ${apiLevel} is below API ${MAESTRO_RUNNER_MIN_ANDROID_API}, ` +
-    `the minimum the pinned maestro-runner ${MAESTRO_RUNNER_PIN.version} can drive — its bundled ` +
-    `UiAutomator2 server APK declares minSdk ${MAESTRO_RUNNER_MIN_ANDROID_API}, so the install ` +
-    `fails with INSTALL_FAILED_OLDER_SDK. ${PRE_O_REMEDY}`
-  );
 }
 
 const OLDER_SDK_TOKEN = /INSTALL_FAILED_OLDER_SDK/g;
@@ -137,12 +119,6 @@ export type EnginePinClassification =
   | 'unknown-version'
   | 'not-installed';
 
-export interface EngineDetection {
-  installed: boolean;
-  version: string | null;
-  sha256: string | null;
-}
-
 export function compareVersions(a: string, b: string): -1 | 0 | 1 {
   const pa = a.split('.').map(Number);
   const pb = b.split('.').map(Number);
@@ -159,19 +135,6 @@ export function meetsMaestroRunnerFloor(version: string): boolean {
   return (
     /^\d+(?:\.\d+)*$/.test(version) && compareVersions(version, MAESTRO_RUNNER_PIN.version) >= 0
   );
-}
-
-export function classifyEnginePin(
-  detected: EngineDetection,
-  platformKey: string,
-): EnginePinClassification {
-  if (!detected.installed) return 'not-installed';
-  if (!detected.version || !/^\d+(\.\d+)*$/.test(detected.version)) return 'unknown-version';
-  if (compareVersions(detected.version, MAESTRO_RUNNER_PIN.version) < 0) return 'drift-older';
-  const expected = MAESTRO_RUNNER_PIN.sha256[platformKey];
-  if (!expected || !detected.sha256) return 'unverified';
-  if (detected.sha256 !== expected) return 'checksum-mismatch';
-  return 'pinned-ok';
 }
 
 export type RunnerProvenance = 'pin-cache' | 'none';
@@ -395,17 +358,6 @@ export function buildReplayEngineStatus(
   };
 }
 
-export function enginePinCaveat(status: ReplayEngineStatus): string | null {
-  const cls = status.pin.status;
-  if (cls === 'drift-newer' || cls === 'drift-older') {
-    return `maestro-runner ${status.version} differs from the tested pin ${status.pin.pinned} (untested drift — B223-class behavior changes arrive silently; see the upgrade ritual in engine-pin.ts)`;
-  }
-  if (cls === 'checksum-mismatch') {
-    return `maestro-runner pin-cache binary checksum does not match the ${status.pin.pinned} manifest — possible corruption or tampering`;
-  }
-  return null;
-}
-
 // GH #750 (B223-class): maestro-runner text selectors are regex. Any unescaped
 // metacharacter — including the wildcard `.` in forms like `Log.n` — is
 // unsupported here and must be rewritten as id or literal text before replay.
@@ -500,34 +452,6 @@ export function findRegexTextSelectors(commands: readonly unknown[]): string[] {
   return found;
 }
 
-export function driftedRegexSelectorRefusal(
-  status: ReplayEngineStatus | null,
-  commands: readonly unknown[],
-): string | null {
-  const cls = status?.pin.status;
-  if (cls !== 'drift-newer' && cls !== 'drift-older') return null;
-  const selectors = findRegexTextSelectors(commands);
-  if (selectors.length === 0) return null;
-  return (
-    `maestro_run refused: maestro-runner ${status!.version ?? 'unknown'} drifted from the tested pin ` +
-    `${status!.pin.pinned} and the flow uses regex text selectors (${selectors[0]}). Drifted runners ` +
-    `translate Maestro regex into a literal WDA CONTAINS predicate that can never match (B223-class, ` +
-    `GH #750). Rewrite the selectors as literal ` +
-    `text or id selectors.`
-  );
-}
-
-export function strictPinRefusal(
-  status: ReplayEngineStatus | null,
-  envValue: string | undefined,
-): string | null {
-  const strict = envValue === '1' || envValue === 'true';
-  if (!strict || !status) return null;
-  const cls = status.pin.status;
-  if (cls !== 'drift-newer' && cls !== 'drift-older' && cls !== 'checksum-mismatch') return null;
-  return `maestro_run refused: RN_ENGINE_PIN_STRICT is set and the engine pin status is ${cls} (installed ${status.version ?? 'unknown'}, pinned ${status.pin.pinned}). Unset RN_ENGINE_PIN_STRICT.`;
-}
-
 export function pinCorrection(status: ReplayEngineStatus, platformKey = nodePlatformKey()): string {
   const cls = status.pin.status;
   const pinned = status.pin.pinned;
@@ -595,40 +519,6 @@ export async function immediateRunnerPinRefusal(
     return 'RUNNER_PIN_CHANGED: verified runner path changed before execution.';
   }
   return null;
-}
-
-export async function withBoundExecutable<T>(
-  executablePath: string,
-  expectedSha256: string,
-  execute: (boundPath: string) => Promise<T>,
-): Promise<T> {
-  const boundPath = join(
-    dirname(executablePath),
-    `.maestro-runner.spawn.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}`,
-  );
-  const original = lstatSync(executablePath);
-  if (!original.isFile() || original.isSymbolicLink()) {
-    throw new Error('RUNNER_PIN_CHANGED: executable identity changed before execution.');
-  }
-  copyFileSync(executablePath, boundPath, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
-  chmodSync(boundPath, original.mode & 0o777);
-  try {
-    const bound = lstatSync(boundPath);
-    if (!bound.isFile() || bound.isSymbolicLink()) {
-      throw new Error('RUNNER_PIN_CHANGED: executable identity changed before execution.');
-    }
-    const sha256 = createHash('sha256').update(readFileSync(boundPath)).digest('hex');
-    if (sha256 !== expectedSha256) {
-      throw new Error('RUNNER_PIN_CHANGED: executable content changed before execution.');
-    }
-    const execution = execute(boundPath);
-    unlinkSync(boundPath);
-    return await execution;
-  } finally {
-    try {
-      unlinkSync(boundPath);
-    } catch {}
-  }
 }
 
 function copyPayloadTree(source: string, destination: string): void {
@@ -1198,10 +1088,6 @@ function removeRunnerSnapshotAndCache(snapshotRoot: string, cacheRoot: string | 
       cleanupError ??= error;
     }
   }
-  recordRunnerDiagnostic('cleanup', {
-    snapshotRemoved: !existsSync(snapshotRoot),
-    cacheRemoved: cacheRoot === null || !existsSync(cacheRoot),
-  });
   if (cleanupError) throw cleanupError;
 }
 
@@ -1223,10 +1109,6 @@ export async function withImmediatePinnedRunner<T>(
     join(runnerCacheVersionsRoot(), `.spawn-${MAESTRO_RUNNER_PIN.version}-`),
   );
   let cacheRoot: string | null = null;
-  recordRunnerDiagnostic('spawn-begin', {
-    snapshotId: basename(snapshotRoot),
-    runnerPinVersion: MAESTRO_RUNNER_PIN.version,
-  });
   try {
     copyPayloadTree(pinCacheRoot(), snapshotRoot);
     const snapshotRunner = join(snapshotRoot, 'bin', 'maestro-runner');
@@ -1237,15 +1119,8 @@ export async function withImmediatePinnedRunner<T>(
       !installedPayloadMatchesPin(nodePlatformKey(), snapshotRoot) ||
       createHash('sha256').update(readFileSync(snapshotRunner)).digest('hex') !== expectedSha256
     ) {
-      recordRunnerDiagnostic('payload-verify', { result: 'failed' });
       throw new Error('RUNNER_PIN_CHANGED: payload content changed before execution.');
     }
-    recordRunnerDiagnostic('payload-verify', {
-      result: 'passed',
-      runnerPinVersion: MAESTRO_RUNNER_PIN.version,
-      provenance: 'pin-cache',
-      payloadShaPrefix: expectedSha256.slice(0, 12),
-    });
     const helper = verifiedNativePublicationHelper();
     const snapshotHelper = join(snapshotRoot, '.runner-exec');
     copyFileSync(helper.path, snapshotHelper, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
@@ -1258,28 +1133,10 @@ export async function withImmediatePinnedRunner<T>(
         cacheRoot = provisionRunnerSnapshotCache(snapshotRoot, testHooks, (ownedCacheRoot) => {
           cacheRoot = ownedCacheRoot;
         });
-        recordRunnerDiagnostic('cache-provision', {
-          result: 'passed',
-          variant: 'symlink',
-          resolvedPath: '../' + basename(cacheRoot),
-        });
       } catch (error) {
-        const failure =
-          error instanceof RunnerCacheUnavailableError
-            ? error
-            : new RunnerCacheUnavailableError('cache', cacheErrno(error));
-        recordRunnerDiagnostic('cache-provision', {
-          result: 'failed',
-          variant: 'symlink',
-          resolvedPath: 'cache',
-          errno: failure.errno,
-        });
-        recordRunnerDiagnostic('typed-failure', {
-          code: failure.code,
-          errno: failure.errno,
-          path: failure.relativePath,
-        });
-        throw failure;
+        throw error instanceof RunnerCacheUnavailableError
+          ? error
+          : new RunnerCacheUnavailableError('cache', cacheErrno(error));
       }
     }
     for (const entry of readdirSync(snapshotRoot, { recursive: true, withFileTypes: true })) {
@@ -1300,15 +1157,9 @@ export async function withImmediatePinnedRunner<T>(
       // Seed strictly after sealing: the recursive seal walk descends through
       // the cache symlink, and sealed seed content breaks the runner's own
       // xctestrun port rewrite on the warm path.
-      recordRunnerDiagnostic('cache-seed', {
-        seededBuilds: seedRunnerSnapshotCacheFromStore(cacheRoot, wdaStoreFingerprint),
-      });
+      seedRunnerSnapshotCacheFromStore(cacheRoot, wdaStoreFingerprint);
     }
     const openedRunner = lstatSync(snapshotRunner);
-    recordRunnerDiagnostic('runner-exec-begin', { runnerPinVersion: MAESTRO_RUNNER_PIN.version });
-    if (platform === 'ios') {
-      recordRunnerDiagnostic('wda-bootstrap-begin', { cachePath: 'cache' });
-    }
     return await execute(snapshotHelper, [
       '--exec-file',
       snapshotRunner,
@@ -1319,12 +1170,9 @@ export async function withImmediatePinnedRunner<T>(
   } finally {
     if (cacheRoot) {
       const currentWdaFingerprint = platform === 'ios' ? wdaToolchainFingerprint() : null;
-      recordRunnerDiagnostic('cache-publish', {
-        publishedBuilds:
-          wdaStoreFingerprint !== null && currentWdaFingerprint === wdaStoreFingerprint
-            ? publishRunnerSnapshotCacheToStore(cacheRoot, wdaStoreFingerprint)
-            : 0,
-      });
+      if (wdaStoreFingerprint !== null && currentWdaFingerprint === wdaStoreFingerprint) {
+        publishRunnerSnapshotCacheToStore(cacheRoot, wdaStoreFingerprint);
+      }
     }
     try {
       chmodSync(snapshotRoot, 0o700);

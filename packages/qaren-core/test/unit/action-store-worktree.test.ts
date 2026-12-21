@@ -19,16 +19,12 @@ import {
   assertOwnedActionCorpus,
   assertReadableActionOperationUnchanged,
   captureOwnedActionPathIdentity,
-  createActionTextExclusive,
-  loadAction,
   openReadableActionLoadContext,
   ownedActionPathIdentityMatches,
   resolveReadableActionCorpus,
-  writeRecordedActionTransaction,
 } from '../../dist/domain/action-store.js';
 import { atomicWriter } from '../../dist/domain/atomic-writer.js';
-import { freshRuntimeState } from '../../dist/domain/reusable-action.js';
-import { writeBlock } from '../../dist/qa/blocks.js';
+import { loadBlock, writeBlock } from '../../dist/qa/blocks.js';
 
 function repository(t: TestContext, bare = false) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'qaren-action-worktree-')));
@@ -77,46 +73,10 @@ for (const scenario of ['accepted', 'other-clone', 'bare'] as const) {
       resolveReadableActionCorpus(linkedApp).status,
       scenario === 'accepted' ? 'owned-directory' : 'refused',
     );
-    if (scenario === 'accepted')
-      assert.equal(loadAction(linkedApp, 'welcome').metadata.id, 'welcome');
-    else assert.throws(() => loadAction(linkedApp, 'welcome'), /Refusing/);
+    if (scenario === 'accepted') assert.equal(loadBlock(linkedApp, 'welcome'), yaml);
+    else assert.throws(() => loadBlock(linkedApp, 'welcome'), /Refusing/);
   });
 }
-
-test('creating an action refuses a main-copy link replaced during lock acquisition', (t) => {
-  const { mainApp, linkedApp } = repository(t);
-  const mainActions = join(mainApp, '.qaren', 'actions');
-  const link = join(linkedApp, '.qaren', 'actions');
-  symlinkSync(mainActions, link);
-  const withLock = atomicWriter.withLock;
-  t.mock.method(atomicWriter, 'withLock', (path: string, operation: () => unknown) => {
-    unlinkSync(link);
-    mkdirSync(link);
-    return withLock(path, operation);
-  });
-  assert.throws(() => createActionTextExclusive(linkedApp, 'welcome', yaml), /changed/);
-  assert.equal(existsSync(join(mainActions, 'welcome.yaml')), false);
-  assert.equal(existsSync(join(link, 'welcome.yaml')), false);
-});
-
-test('recording an action refuses a main-copy link replaced during lock acquisition', (t) => {
-  const { mainApp, linkedApp } = repository(t);
-  const mainActions = join(mainApp, '.qaren', 'actions');
-  const link = join(linkedApp, '.qaren', 'actions');
-  symlinkSync(mainActions, link);
-  const withLock = atomicWriter.withLock;
-  t.mock.method(atomicWriter, 'withLock', (path: string, operation: () => unknown) => {
-    unlinkSync(link);
-    mkdirSync(link);
-    return withLock(path, operation);
-  });
-  assert.throws(
-    () => writeRecordedActionTransaction(linkedApp, 'welcome', yaml, freshRuntimeState(), false),
-    /changed/,
-  );
-  assert.equal(existsSync(join(mainActions, 'welcome.yaml')), false);
-  assert.equal(existsSync(join(link, 'welcome.yaml')), false);
-});
 
 test('saving a block refuses a main-copy link replaced during lock acquisition', (t) => {
   const { mainApp, linkedApp } = repository(t);
@@ -135,7 +95,7 @@ test('saving a block refuses a main-copy link replaced during lock acquisition',
 });
 
 for (const aliased of [false, true]) {
-  test(`a linked worktree reads and creates actions in its repository main app copy (aliased=${aliased})`, (t) => {
+  test(`a linked worktree reads and writes blocks in its repository main app copy (aliased=${aliased})`, (t) => {
     const { root, mainApp, linkedApp } = repository(t);
     const mainActions = join(mainApp, '.qaren', 'actions');
     let target = mainActions;
@@ -147,15 +107,10 @@ for (const aliased of [false, true]) {
     symlinkSync(target, join(linkedApp, '.qaren', 'actions'));
     assert.equal(resolveReadableActionCorpus(linkedApp).status, 'owned-directory');
     assert.doesNotThrow(() => assertOwnedActionCorpus(linkedApp));
-    const path = createActionTextExclusive(linkedApp, 'welcome', yaml);
-    assert.equal(path, join(mainActions, 'welcome.yaml'));
-    assert.equal(readFileSync(path, 'utf8'), yaml);
-    assert.equal(loadAction(linkedApp, 'welcome').metadata.id, 'welcome');
-    assert.equal(
-      writeBlock(linkedApp, 'saved', yaml.replace('# id: welcome', '# id: saved')),
-      'written',
-    );
-    assert.equal(loadAction(mainApp, 'saved').metadata.id, 'saved');
+    assert.equal(writeBlock(linkedApp, 'welcome', yaml), 'written');
+    assert.equal(readFileSync(join(mainActions, 'welcome.yaml'), 'utf8'), yaml);
+    assert.equal(loadBlock(linkedApp, 'welcome'), yaml);
+    assert.equal(loadBlock(mainApp, 'welcome'), yaml);
   });
 }
 
@@ -163,33 +118,16 @@ test('ordinary real action directories remain readable and writable without Git'
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'qaren-real-actions-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, '.qaren', 'actions'), { recursive: true });
-  assert.equal(
-    createActionTextExclusive(root, 'welcome', yaml),
-    join(root, '.qaren', 'actions', 'welcome.yaml'),
-  );
-  assert.equal(loadAction(root, 'welcome').metadata.id, 'welcome');
+  assert.equal(writeBlock(root, 'welcome', yaml), 'written');
+  assert.equal(readFileSync(join(root, '.qaren', 'actions', 'welcome.yaml'), 'utf8'), yaml);
+  assert.equal(loadBlock(root, 'welcome'), yaml);
 });
 
-test('action creation, recording and blocks initialize an absent real corpus', (t) => {
+test('saving a block initializes an absent real corpus', (t) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'qaren-new-actions-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  assert.equal(
-    createActionTextExclusive(root, 'welcome', yaml),
-    join(root, '.qaren', 'actions', 'welcome.yaml'),
-  );
-  assert.equal(
-    writeRecordedActionTransaction(
-      root,
-      'recorded',
-      yaml.replace('# id: welcome', '# id: recorded'),
-      freshRuntimeState(),
-      false,
-    ).ok,
-    true,
-  );
-  assert.equal(writeBlock(root, 'saved', yaml.replace('# id: welcome', '# id: saved')), 'written');
-  for (const id of ['welcome', 'recorded', 'saved'])
-    assert.equal(loadAction(root, id)?.metadata.id, id);
+  assert.equal(writeBlock(root, 'welcome', yaml), 'written');
+  assert.equal(loadBlock(root, 'welcome'), yaml);
 });
 
 for (const scenario of [
@@ -234,8 +172,8 @@ for (const scenario of [
     if (scenario === 'dangling' || scenario === 'dangling-alias')
       assert.match(corpus.reason, /main copy has no actions directory yet/);
     assert.throws(() => assertOwnedActionCorpus(linkedApp), { message: corpus.reason });
-    assert.throws(() => loadAction(linkedApp, 'welcome'), { message: corpus.reason });
-    assert.throws(() => createActionTextExclusive(linkedApp, 'welcome', yaml), {
+    assert.throws(() => loadBlock(linkedApp, 'welcome'), { message: corpus.reason });
+    assert.throws(() => writeBlock(linkedApp, 'welcome', yaml), {
       message: corpus.reason,
     });
   });
@@ -248,8 +186,8 @@ test('per-file symlinks stay refused inside an accepted main-copy corpus', (t) =
   const foreignFile = join(root, 'foreign.yaml');
   writeFileSync(foreignFile, yaml);
   symlinkSync(foreignFile, join(mainActions, 'welcome.yaml'));
-  assert.throws(() => loadAction(linkedApp, 'welcome'), /Refusing/);
-  assert.throws(() => createActionTextExclusive(linkedApp, 'welcome', yaml), /Refusing/);
+  assert.throws(() => loadBlock(linkedApp, 'welcome'), /Refusing/);
+  assert.throws(() => writeBlock(linkedApp, 'welcome', yaml), /Refusing/);
   assert.equal(readFileSync(foreignFile, 'utf8'), yaml);
 });
 
@@ -257,7 +195,7 @@ test('read and write snapshots refuse a replaced accepted actions link', (t) => 
   const { root, mainApp, linkedApp } = repository(t);
   const link = join(linkedApp, '.qaren', 'actions');
   symlinkSync(join(mainApp, '.qaren', 'actions'), link);
-  createActionTextExclusive(linkedApp, 'welcome', yaml);
+  writeBlock(linkedApp, 'welcome', yaml);
   const context = openReadableActionLoadContext(linkedApp);
   assert.ok(context);
   const identity = captureOwnedActionPathIdentity(linkedApp);
@@ -278,5 +216,5 @@ test('a direct main-copy link refuses a target that escapes the main copy throug
   symlinkSync(elsewhere, mainApp);
   assert.equal(resolveReadableActionCorpus(linkedApp).status, 'refused');
   assert.throws(() => assertOwnedActionCorpus(linkedApp), /symlink/);
-  assert.throws(() => createActionTextExclusive(linkedApp, 'welcome', yaml), /symlink/);
+  assert.throws(() => writeBlock(linkedApp, 'welcome', yaml), /symlink/);
 });

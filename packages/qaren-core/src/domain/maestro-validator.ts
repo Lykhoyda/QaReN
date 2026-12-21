@@ -150,8 +150,6 @@ export interface MaestroFlowOptions {
   appId?: string;
 }
 
-export type MaestroCommand = Record<string, unknown>;
-
 export function buildMaestroFlow(opts: MaestroFlowOptions, commands: unknown[]): string {
   if (opts.appId !== undefined) {
     assertValidBundleId(opts.appId, 'appId header');

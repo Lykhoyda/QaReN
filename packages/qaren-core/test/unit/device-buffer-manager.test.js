@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DeviceBufferManager, makeDeviceKey, NO_DEVICE_KEY } from '../../dist/ring-buffer.js';
+import { DeviceBufferManager, makeDeviceKey } from '../../dist/ring-buffer.js';
 
 // ── Key helper ──
 
@@ -9,14 +9,10 @@ test('makeDeviceKey: combines port and targetId', () => {
 });
 
 test('makeDeviceKey: uses sentinels for null/undefined', () => {
-  assert.equal(makeDeviceKey(null, null), NO_DEVICE_KEY);
-  assert.equal(makeDeviceKey(undefined, undefined), NO_DEVICE_KEY);
+  assert.equal(makeDeviceKey(null, null), 'noport-notarget');
+  assert.equal(makeDeviceKey(undefined, undefined), 'noport-notarget');
   assert.equal(makeDeviceKey(8081, null), '8081-notarget');
   assert.equal(makeDeviceKey(null, 'page1'), 'noport-page1');
-});
-
-test('NO_DEVICE_KEY matches the double-null form', () => {
-  assert.equal(NO_DEVICE_KEY, makeDeviceKey(null, null));
 });
 
 // ── Basic push + getLast ──
