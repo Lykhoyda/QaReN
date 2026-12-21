@@ -451,14 +451,15 @@ function conditional(rest: string, step: Step | null): boolean {
 
 // Stands for a quoted span, so words inside quotes never count as words of the line.
 const SPAN = '\uFFFC';
-const maskSpans = (text: string): string => text.replace(/"[^"]+"|“[^”]+”/g, SPAN);
+// Markdown marks around a quote, as in **"Save"**, are not words either.
+const maskSpans = (text: string): string => text.replace(/[*_`]*(?:"[^"]+"|“[^”]+”)[*_`]*/g, SPAN);
 
 // Words that only say what kind of thing the quoted target is. Which one, how often, where and what
 // next are left out on purpose: they change what the line asks for, and a quoted target drops them.
 const KIND = String.raw`(?:accessibility|action|alert|area|arrow|avatar|badge|banner|bar|box|button|calendar|caption|card|cell|checkbox|chip|combobox|component|content|control|cta|dialog|drawer|dropdown|element|entry|field|footer|form|header|heading|icon|id|image|indicator|input|item|key|label|link|list|loader|logo|menu|message|modal|navigation|notice|notification|option|page|panel|photo|picker|placeholder|popover|popup|prompt|radio|row|screen|section|segment|sheet|slider|snackbar|spinner|stepper|subtitle|switch|tab|test|testid|text|textbox|textfield|thumbnail|tile|title|toast|toggle|view|widget|window)`;
 const ARTICLE = String.raw`(?:(?:the|an?|this|that|your|my)\s+)?`;
 const NAMING = String.raw`(?:(?:labell?ed|named|called|titled|with\s+(?:the\s+)?(?:accessibility\s+)?(?:label|name|text|title|test\s*id|id))\s+)?`;
-const NAMED = String.raw`${ARTICLE}(?:${KIND}[\s-]+)*${NAMING}${SPAN}(?:[\s-]+${KIND})*`;
+const NAMED = String.raw`${ARTICLE}(?:${KIND}(?:\s*[=:]\s*|[\s-]+))*${NAMING}${SPAN}(?:[\s-]+${KIND})*(?:\s+\(${KIND}(?:\s+${KIND})*\))?`;
 const ON_SCREEN = String.raw`(?:\s+on\s+(?:(?:the|this)\s+)?(?:screen|page))?`;
 const LINE_END = String.raw`\s*[.!,;]?\s*$`;
 const SEEN = String.raw`(?:(?:you|we|i)\s+(?:can\s+)?(?:see|reach|find)\s+|(?:see|reach|find)\s+|(?:the\s+)?(?:screen|page)\s+(?:shows|displays|with)\s+)?`;
