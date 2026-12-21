@@ -131,6 +131,22 @@ pub const REQUEST_FAULT_OPTIONS_REASON: &str =
     "through a getter or another field that is not plain data";
 pub const REQUEST_FAULT_OPTIONS_NEXT: &str =
     "a request that a request fault rule matched, or may have matched, gave React Native's fetch its URL, method or abort signal as a field that is not plain data, such as a getter, went out without its fault and may have taken effect (a save may have been stored); check the app's data for such a change before you re-run, then give that request its URL, method and signal as plain values in the development build, send it with XMLHttpRequest, or remove the step; QaReN cannot read such a field without running the app's code and stops rather than shape the request by a guess";
+// The causes of a late failure the app could not carry out: the part of the core's reason that names each
+// (request-faults.ts), and its advice. They share REQUEST_FAULT_UNAVAILABLE with a build that has no debugger.
+pub const REQUEST_FAULT_LATE_NEXT: [(&str, &str); 3] = [
+    (
+        "request hooks cannot hold the late failure",
+        "reload the development app, then run the plan again; request hooks from an earlier QaReN run, or a change the app made to its own, are still in place, and a reload clears them",
+    ),
+    (
+        "still waiting",
+        "add a step after the failure that waits for what the app then shows, such as Wait for \"Could not save\" to appear, so the walk does not end first; if the plan already waits, keep the app's debugger connection open until the walk ends, then re-run",
+    ),
+    (
+        "could not be given the late failure",
+        "the request was not sent, but the app got an error of QaReN's instead of the one in the plan; send that request with the app's standard fetch or XMLHttpRequest in the development build, or remove the step, then re-run",
+    ),
+];
 // An iOS Double tap aimed at an app alert's button: the core's fixed reply, matched exactly, and its advice.
 pub const DOUBLE_TAP_APP_ALERT_REFUSAL: &str =
     "an app alert's buttons take a single press; nothing was sent.";
@@ -1121,6 +1137,12 @@ impl Failure {
         if code == "REQUEST_FAULT_FETCH_UNKNOWN" && message.contains(REQUEST_FAULT_OPTIONS_REASON) {
             return REQUEST_FAULT_OPTIONS_NEXT;
         }
+        if code == "REQUEST_FAULT_UNAVAILABLE" {
+            let late = |(reason, _): &&(&str, &str)| message.contains(reason);
+            if let Some((_, next)) = REQUEST_FAULT_LATE_NEXT.iter().find(late) {
+                return next;
+            }
+        }
         if code == "DOUBLE_TAP_UNSUPPORTED" && message == DOUBLE_TAP_ANDROID_REFUSAL {
             return DOUBLE_TAP_ANDROID_NEXT;
         }
@@ -1692,6 +1714,21 @@ mod request_fault_next_action_tests {
         assert_ne!(next, Failure::core_refusal_next_action("REQUEST_FAULT_LAPSED"));
         assert_eq!(Failure::core_refusal_next_action_for(code, "any detail"), next);
         assert!(next.contains("wrapper"));
+    }
+
+    // Intent: a refused late failure says what to change, not that the build lacks a debugger.
+    #[test]
+    fn a_late_failure_the_app_could_not_carry_out_names_its_own_next_action() {
+        let code = "REQUEST_FAULT_UNAVAILABLE";
+        for (reason, advice) in [
+            ("the app's current request hooks cannot hold the late failure from line 3; reload the development app before a new run", "reload the development app"),
+            ("the walk ended while the late failure from line 3 was still waiting, so the app never got it", "Wait for"),
+            ("a request could not be given the late failure from line 3: its answer could not be made", "standard fetch"),
+            ("the app did not accept the rule", "--installed-app"),
+        ] {
+            let next = Failure::core_refusal_next_action_for(code, reason);
+            assert!(next.contains(advice), "{reason}: {next}");
+        }
     }
 
     #[test]

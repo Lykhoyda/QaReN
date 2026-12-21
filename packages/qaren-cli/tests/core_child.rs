@@ -5283,3 +5283,128 @@ fn request_fault_accounting_survives_a_result_received_during_cancellation() {
         summary
     );
 }
+
+// Intent of the two tests below: the receipt names a late failure exactly as its plan line, its arm row and the
+// final count agree on it, and a run whose late failure is unaccounted for is never a pass.
+const LATE_PLAN: &str =
+    "1. Fail the next POST request to \"/save\" with status 500 after 250 ms\n";
+
+fn late_request() -> CoreRequest {
+    let module = Path::new(env!("CARGO_MANIFEST_DIR")).join("../qaren-core/dist/qa/plan.js");
+    let script = "const {parsePlan, preparePlan} = await import('file://' + process.argv[1]); \
+         const plan = process.argv[2]; console.log(JSON.stringify(preparePlan(plan, parsePlan(plan).blocks)));";
+    let output = std::process::Command::new("node")
+        .args(["--input-type=module", "-e", script])
+        .args([module.to_str().unwrap(), LATE_PLAN])
+        .output()
+        .unwrap();
+    CoreRequest {
+        plan: LATE_PLAN.into(),
+        prepared: serde_json::from_slice(&output.stdout).unwrap(),
+        ..request()
+    }
+}
+
+#[test]
+fn a_late_failure_crosses_the_real_core_pipe_and_ends_as_a_pass_only_once_the_app_got_it() {
+    use qaren::exec::RealRunner;
+    let core = Path::new(env!("CARGO_MANIFEST_DIR")).join("../qaren-core");
+    // The app is a scripted JavaScript realm that saves right after the rule is armed; the entry, walker, session,
+    // in-app hook, writer and this pipe are real.
+    let script = r#"
+        const [core, wait] = process.argv.slice(1);
+        const load = (path) => import('file://' + core + path);
+        const vm = await import('node:vm');
+        const { mainRequest } = await load('/dist/qa/walk.js');
+        const { ObservedPrivacy } = await load('/dist/qa/privacy.js');
+        const { RequestFaultSession } = await load('/dist/qa/request-faults.js');
+        const { walker, screen, element, scriptedJudge } = await load('/test/unit/qa/judgment-fixtures.ts');
+        const app = vm.createContext({ setTimeout, clearTimeout });
+        vm.runInContext('function fetch() { throw 1; } fetch.polyfill = true; function Response() {}', app);
+        const reader = (await import('node:readline')).createInterface({ input: process.stdin });
+        reader.once('line', async (line) => {
+            const request = JSON.parse(line).payload;
+            process.env.QAREN_DEVICE_LEASE = request.lease;
+            const session = new RequestFaultSession(async (expression) => {
+                if (expression.includes('S.finish(')) await new Promise((r) => setTimeout(r, Number(wait)));
+                const value = JSON.parse(JSON.stringify(vm.runInContext(expression, app)));
+                if (expression.includes('S.add(')) vm.runInContext("fetch('/save', { method: 'POST' }).catch(() => {})", app);
+                return { value };
+            });
+            const privacy = new ObservedPrivacy();
+            const { deps } = walker([], scriptedJudge(() => ({})));
+            deps.captureScreen = async () => screen([element('@save', 'Save')]);
+            await mainRequest(request, privacy, process.ppid, undefined, async (_request, row) => {
+                Object.assign(deps, { privacy, row, requestFaults: session });
+                return { deps, requestFaults: session, admittedAtMs: request.t0, close: async () => {} };
+            });
+        });
+    "#;
+    for (wait, passes) in [("400", true), ("0", false)] {
+        let repo = common::temp_repo();
+        let args = ["--input-type=module", "-e", script, core.to_str().unwrap(), wait];
+        let spec = CmdSpec::new("core fixture", "node", &args, 20);
+        let mut runner = RealRunner::with_log_executable(env!("CARGO_BIN_EXE_qaren").into());
+        let log = repo.join("core.log");
+        let child =
+            core::spawn_private(&mut runner, &spec, &log, &late_request(), None, None).unwrap();
+        let outcome = core::wait(&mut runner, child, budgets(), &mut |_, _| {});
+        match &outcome.verdict {
+            Verdict::Pass => assert!(passes),
+            Verdict::Refused { code, message } => {
+                assert!(!passes, "{message}");
+                assert_eq!(code, "REQUEST_FAULT_UNAVAILABLE");
+                assert!(message.contains("line 1 was still waiting"), "{message}");
+            }
+            Verdict::Fail => panic!("{:?}", outcome.failure),
+        }
+        let faults = qaren::report::summarize(&outcome.ledger).request_faults.unwrap();
+        assert_eq!(
+            faults.summary_line(),
+            "line 1: 1 of 1 POST request held to fail with 500 after 250 ms; rules cleared in the app"
+        );
+        std::fs::remove_dir_all(repo).unwrap();
+    }
+}
+
+#[test]
+fn a_late_failure_whose_row_or_total_differs_in_one_field_is_never_accepted() {
+    let rule = serde_json::json!({"line": 1, "action": "status", "status": 500, "afterMs": 250, "method": "POST", "scope": "next", "count": 1});
+    let mut total = rule.clone();
+    total["matched"] = 1.into();
+    let request = late_request();
+    let run = |row_rule: &serde_json::Value, total: Option<&serde_json::Value>| {
+        let mut row: serde_json::Value = serde_json::from_str(&row(1, 1, "pass")).unwrap();
+        row["requestFault"] = row_rule.clone();
+        let mut result: serde_json::Value =
+            serde_json::from_str(&pass_ledger(&[row.to_string()])).unwrap();
+        if let Some(total) = total {
+            result["requestFaults"] = serde_json::json!({"rules": [total], "cleanup": "cleared"});
+        }
+        let lines = [envelope(2, "row", &row.to_string()), envelope(3, "result", &result.to_string())];
+        let repo = common::temp_repo();
+        let mut mock = MockRunner::new();
+        mock.expect_spawn_piped("walk.js", 9000, &format!("{}\n", lines.join("\n")), Some(0));
+        let child = core::spawn(&mut mock, &spec(), &repo.join("core.log"), &request).unwrap();
+        core::wait(&mut mock, child, budgets(), &mut |_, _| {}).verdict
+    };
+    assert_eq!(run(&rule, Some(&total)), Verdict::Pass);
+    assert_eq!(run(&rule, None), Verdict::Fail);
+    for (field, value) in [
+        ("line", serde_json::json!(2)),
+        ("status", serde_json::json!(503)),
+        ("afterMs", serde_json::json!(251)),
+        ("afterMs", serde_json::Value::Null),
+        ("delayMs", serde_json::json!(250)),
+        ("url", serde_json::json!("/save")),
+    ] {
+        let changed = |from: &serde_json::Value| {
+            let mut to = from.clone();
+            to[field] = value.clone();
+            to
+        };
+        assert_eq!(run(&rule, Some(&changed(&total))), Verdict::Fail, "total {field}");
+        assert_eq!(run(&changed(&rule), Some(&total)), Verdict::Fail, "row {field}");
+    }
+    assert_eq!(run(&total, Some(&total)), Verdict::Fail, "a count on the arm row");
+}

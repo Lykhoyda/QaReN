@@ -10,14 +10,16 @@
 // its own once the lease runs out.
 export const REQUEST_FAULT_GLOBAL = '__QAREN_REQUEST_FAULTS__';
 
-const INSTALL = `function (owner) {
+const INSTALL = `function (owner, needs) {
   var G = globalThis;
   var S = G.${REQUEST_FAULT_GLOBAL};
   // True when this runtime held none of this owner's rules: a first install, a restarted runtime or a
   // takeover. The session then sets its unspent rules again, or stops the walk when one was a "next" rule.
   var fresh = false;
+  // Decided before anything changes, so a refused install leaves an earlier run its hooks and held requests.
+  if (S && S.v === 1 && !needs.every(function (need) { return able(need, false); })) return { state: 'unsupported' };
   if (!S || S.v !== 1) {
-    S = { v: 1, owner: null, rules: [], leaseUntil: 0, lapsed: false, unknownFetch: null, unknownWhy: null, pending: [], depth: 0, seq: 0, orig: {}, wrap: {} };
+    S = { v: 1, owner: null, rules: [], leaseUntil: 0, lapsed: false, unknownFetch: null, unknownWhy: null, unavailable: null, pending: [], depth: 0, seq: 0, orig: {}, wrap: {}, caps: {} };
     G.${REQUEST_FAULT_GLOBAL} = S;
     fresh = true;
   }
@@ -28,7 +30,54 @@ const INSTALL = `function (owner) {
       try { pending[i].release(); } catch (e) {}
     }
   }
+  // Whether the hooks now in place can do what a rule needs. A hook an earlier QaReN left in the app stays there
+  // and would fail a late request at once, so only the hook itself, marked where it was made, counts. all: a
+  // transport without a hook of ours fails too; before an install it does not, as the install then hooks it.
+  function able(need, all) {
+    var X = G.XMLHttpRequest;
+    var hooks = { fetch: G.fetch, send: X && X.prototype && X.prototype.send };
+    for (var name in hooks) {
+      var hook = hooks[name];
+      if (typeof hook !== 'function' || (!all && hook !== S.wrap[name])) continue;
+      var cap = S.caps && S.caps[name];
+      if (!cap || cap.hook !== hook || cap[need] !== true) return false;
+    }
+    return true;
+  }
+  // Records the first rule the app could not carry out, until finish; the run stops on it.
+  function unavailable(key, reason) {
+    if (!S.unavailable) S.unavailable = { key: key, reason: reason };
+  }
+  // Holds a late failure until ms after since, then delivers it. It never sends the request: a finish, a takeover
+  // or a lease that ran out ends it as an abort instead. The timer wakes no later than the lease can end.
+  function hold(key, since, ms, current, deliver, cancel) {
+    var owner = S.owner;
+    var entry = { key: key, current: current, release: function () { drop(entry); cancel(); } };
+    function wait() {
+      var left = Math.min(ms - (elapsedNow() - since), S.leaseUntil - Date.now());
+      entry.timer = setTimeout(wake, Math.max(0, Math.ceil(left)));
+    }
+    function wake() {
+      if (S.owner !== owner || !current()) return entry.release();
+      if (!(Date.now() < S.leaseUntil)) {
+        lapsed();
+        return entry.release();
+      }
+      if (elapsedNow() - since < ms) return wait();
+      drop(entry);
+      deliver();
+    }
+    S.pending.push(entry);
+    wait();
+    return entry;
+  }
+  // The first late failure still waiting for a request the app has not ended itself.
+  function waiting() {
+    for (var i = 0; i < S.pending.length; i++) if (S.pending[i].current && S.pending[i].current()) return S.pending[i];
+    return null;
+  }
   function drop(entry) {
+    clearTimeout(entry.timer);
     for (var i = 0; i < S.pending.length; i++) {
       if (S.pending[i] === entry) { S.pending.splice(i, 1); return; }
     }
@@ -40,6 +89,7 @@ const INSTALL = `function (owner) {
   // request went through a fetch that cannot be identified, nothing more is shaped or spent, as the run stops;
   // a rule a later request matches is recorded beside it, since that request too went out without its fault.
   function pick(method, url) {
+    if (S.unavailable) return null;
     if (!S.unknownFetch) return candidate(method, url);
     var missed = candidate(method, url);
     if (missed) unknownFetch([missed]);
@@ -507,6 +557,7 @@ const INSTALL = `function (owner) {
       var key = String(method).toUpperCase();
       var rule = pick(key, url);
       if (!rule) return passOn(self, unshaped);
+      var since = elapsedNow();
       // An aborted call ends with the fetch's own error, and sends nothing: React Native's rejects it with an
       // AbortError, and Expo's, given only a signal that has aborted, with its own error.
       function endAborted() {
@@ -580,17 +631,21 @@ const INSTALL = `function (owner) {
         // The caller may since have replaced the signal on a reused init object, so an abort ends here and
         // never reaches the app's fetch, which could send the request under the new signal.
         function aborted() { settle(function () { resolve(endAborted()); }); }
+        function fail() {
+          settle(function () {
+            if (action.kind === 'network-error') return reject(new TypeError('Network request failed'));
+            try { resolve(new G.Response('{}', { status: action.status, headers: { 'Content-Type': 'application/json' } })); }
+            catch (e) {
+              if (action.afterMs) unavailable(rule.key, 'response-failed');
+              throw e;
+            }
+          });
+        }
         var entry = { release: pass };
-        if (action.kind === 'status') {
-          timer = setTimeout(function () {
-            settle(function () {
-              resolve(new G.Response('{}', { status: action.status, headers: { 'Content-Type': 'application/json' } }));
-            });
-          }, 0);
-        } else if (action.kind === 'network-error') {
-          timer = setTimeout(function () {
-            settle(function () { reject(new TypeError('Network request failed')); });
-          }, 0);
+        if (action.afterMs) {
+          entry = hold(rule.key, since, action.afterMs, function () { return !(signal && signal.aborted); }, fail, aborted);
+        } else if (action.kind !== 'delay') {
+          timer = setTimeout(fail, 0);
         } else {
           S.pending.push(entry);
           timer = setTimeout(pass, action.ms);
@@ -601,6 +656,8 @@ const INSTALL = `function (owner) {
     S.orig.fetch = inner;
     S.wrap.fetch = wrapper;
     G.fetch = wrapper;
+    S.caps = S.caps || {};
+    S.caps.fetch = { hook: wrapper, lateFailure: true };
   }
   function wrapXhr() {
     var X = G.XMLHttpRequest;
@@ -675,6 +732,25 @@ const INSTALL = `function (owner) {
       var held = null;
       var ends = null;
       var responds = null;
+      // The hooks run app code, which may abort or reopen the request between two of them.
+      var ours = function () { return xhr.__qarenFaultOpened === opened && !xhr._aborted; };
+      var complete = function (error, timedOut) {
+        var id = 'qaren-request-fault-' + (++S.seq);
+        xhr.__didCreateRequest(id);
+        if (!error) {
+          if (ours()) xhr.__didReceiveResponse(id, action.status, { 'Content-Type': 'application/json' }, target);
+          var type = ours() && xhr.responseType;
+          if (ours() && (!type || type === 'text' || type === 'json')) xhr.__didReceiveData(id, '{}');
+        }
+        if (ours()) xhr.__didCompleteResponse(id, error, timedOut);
+      };
+      var timeOut = function () { complete('The request timed out.', true); };
+      // Ends a request that lacks a hook its late failure needs, as an abort when it lacks the completion ones.
+      var endUnfit = function (canEnd) {
+        if (!current()) return;
+        if (canEnd) complete('Network request failed', false);
+        else xhr.abort();
+      };
       // As for fetch: the hooks a shaped request needs and the body copy a hold makes can run app code, which
       // may abort or reopen this request, or send another that spends this rule. A request no longer current
       // is left alone, as the app's new request; otherwise the rule is picked again and only the rule picked
@@ -705,6 +781,12 @@ const INSTALL = `function (owner) {
         }
         if (!current()) return;
         var now = pick(key, address);
+        // A late failure this request has no hooks for ends it here, unspent, rather than let it be sent.
+        if (now === rule && !ready && rule.action.afterMs) {
+          unavailable(rule.key, 'missing-hook');
+          setTimeout(function () { endUnfit(ends); }, 0);
+          return;
+        }
         if (!now || (now === rule && !ready)) {
           xhr._sent = false;
           return through(xhr, send, held || args);
@@ -724,11 +806,6 @@ const INSTALL = `function (owner) {
           drop(entry);
           // An abort or a new open during the delay leaves nothing to send.
           return current();
-        };
-        var timeOut = function () {
-          var id = 'qaren-request-fault-' + (++S.seq);
-          xhr.__didCreateRequest(id);
-          xhr.__didCompleteResponse(id, 'The request timed out.', true);
         };
         // A late delay timer, or a release at walk end before the deadline timer runs, can come after the
         // deadline: the request then times out here and is never sent.
@@ -754,19 +831,28 @@ const INSTALL = `function (owner) {
         timer = limit && limit <= action.ms ? setTimeout(expire, Math.max(0, limit - spent)) : setTimeout(go, Math.max(0, action.ms - spent));
         return;
       }
-      var id = 'qaren-request-fault-' + (++S.seq);
-      setTimeout(function () {
-        if (!current()) return;
-        xhr.__didCreateRequest(id);
-        if (action.kind === 'status') {
-          xhr.__didReceiveResponse(id, action.status, { 'Content-Type': 'application/json' }, target);
-          var type = xhr.responseType;
-          if (!type || type === 'text' || type === 'json') xhr.__didReceiveData(id, '{}');
-          xhr.__didCompleteResponse(id, '', false);
-        } else {
-          xhr.__didCompleteResponse(id, 'Network request failed', false);
+      var fail = function () { complete(action.kind === 'status' ? '' : 'Network request failed', false); };
+      if (!action.afterMs) {
+        setTimeout(function () { if (current()) fail(); }, 0);
+        return;
+      }
+      hold(rule.key, since, limit ? Math.min(limit, action.afterMs) : action.afterMs, current, function () {
+        // The request's own timeout wins a tie and a late timer, as it would on the wire.
+        var expired = limit && elapsedNow() - since >= limit;
+        var canEnd = hasHooks(xhr, END_HOOKS);
+        if (!canEnd || (!expired && action.kind === 'status' && !hasHooks(xhr, RESPONSE_HOOKS))) {
+          unavailable(rule.key, 'missing-hook');
+          return endUnfit(canEnd);
         }
-      }, 0);
+        if (!current()) return;
+        try {
+          if (expired) timeOut();
+          else fail();
+        } catch (e) {
+          unavailable(rule.key, 'response-failed');
+          if (ours()) xhr.abort();
+        }
+      }, function () { if (current()) xhr.abort(); });
     };
     S.orig.open = open;
     S.orig.send = send;
@@ -774,12 +860,15 @@ const INSTALL = `function (owner) {
     S.wrap.send = sendWrapper;
     P.open = openWrapper;
     P.send = sendWrapper;
+    S.caps = S.caps || {};
+    S.caps.send = { hook: sendWrapper, lateFailure: true };
   }
   if (S.owner !== owner) {
     S.rules = [];
     S.lapsed = false;
     S.unknownFetch = null;
     S.unknownWhy = null;
+    S.unavailable = null;
     S.done = null;
     releaseAll();
     S.owner = owner;
@@ -791,8 +880,11 @@ const INSTALL = `function (owner) {
   // without its fault. Every owner call checks first; once lapsed, the rules stay as they were and the lease
   // stays out, so nothing is shaped or recounted after the run must stop, and the mark stays until finish, so
   // an answer the session never got cannot hide it from the next one.
+  // A late failure still waiting then is lost too. After a rule could not be carried out, the session stops
+  // renewing and nothing more is shaped, so the lease that ends then is no lapse.
   function lapsed() {
-    if (!(Date.now() < S.leaseUntil)) {
+    if (!S.unavailable && !(Date.now() < S.leaseUntil)) {
+      if (waiting()) S.lapsed = true;
       for (var i = 0; i < S.rules.length; i++) {
         if (S.rules[i].remaining !== 0) S.lapsed = true;
       }
@@ -809,15 +901,27 @@ const INSTALL = `function (owner) {
   function answer(out) {
     if (S.unknownFetch) out.unknownFetch = S.unknownFetch.slice();
     if (S.unknownFetch && S.unknownWhy === 'options') out.unknownWhy = 'options';
+    if (S.unavailable) out.unavailable = S.unavailable;
     return out;
   }
   function appRule(rule) {
     return { key: rule.key, scope: rule.scope, method: rule.method || null, match: rule.match,
       action: rule.action, matched: rule.matched, remaining: rule.remaining };
   }
+  // True, with the rule named in every later answer, when a given late rule has a hook that cannot hold it: the
+  // app may have replaced one since the install checked them.
+  function unfit(rules) {
+    for (var i = 0; i < rules.length; i++) {
+      if (!rules[i].action.afterMs || able('lateFailure', true)) continue;
+      unavailable(rules[i].key, 'unsupported-wrapper');
+      return true;
+    }
+    return false;
+  }
   S.add = function (who, rule, leaseMs) {
     if (who !== S.owner) return { state: 'foreign' };
     if (lapsed()) return lapse();
+    if (unfit([rule])) return answer({ state: 'ok', counts: counts() });
     var kept = [];
     for (var i = 0; i < S.rules.length; i++) {
       if (S.rules[i].key !== rule.key) kept.push(S.rules[i]);
@@ -834,6 +938,7 @@ const INSTALL = `function (owner) {
   S.restore = function (who, rules, leaseMs) {
     if (who !== S.owner) return { state: 'foreign' };
     if (lapsed()) return lapse();
+    if (unfit(rules)) return answer({ state: 'ok', counts: counts() });
     var held = {};
     for (var i = 0; i < S.rules.length; i++) held[S.rules[i].key] = S.rules[i];
     for (var m = 0; m < rules.length; m++) {
@@ -865,11 +970,15 @@ const INSTALL = `function (owner) {
   // restored, only that answer stays behind under the global, as an inert record a later install replaces.
   S.finish = function (who) {
     if (who !== S.owner) return { state: 'foreign' };
-    var out = lapsed() ? lapse() : answer({ state: 'ok', counts: counts() });
+    var expired = lapsed();
+    var unfinished = waiting();
+    if (unfinished) unavailable(unfinished.key, 'pending-at-finish');
+    var out = expired ? lapse() : answer({ state: 'ok', counts: counts() });
     S.rules = [];
     S.lapsed = false;
     S.unknownFetch = null;
     S.unknownWhy = null;
+    S.unavailable = null;
     S.leaseUntil = 0;
     releaseAll();
     if (S.wrap.fetch && G.fetch === S.wrap.fetch) G.fetch = S.orig.fetch;
@@ -895,8 +1004,9 @@ const literal = (value: unknown): string =>
     .replace(/\u2028/g, '\\u2028')
     .replace(/\u2029/g, '\\u2029');
 
-export function installExpression(owner: string): string {
-  return `(${INSTALL})(${literal(owner)})`;
+// needs: what the run's rules require of the app's hooks, such as lateFailure.
+export function installExpression(owner: string, needs: readonly string[] = []): string {
+  return `(${INSTALL})(${literal(owner)}, ${literal(needs)})`;
 }
 
 export function addExpression(owner: string, rule: unknown, leaseMs: number): string {

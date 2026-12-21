@@ -1057,13 +1057,15 @@ the app starts after the step:
 3. ✓ "Something went wrong. Try again"
 4. Delay the next PUT request to "/save" by 4 seconds
 5. Fail every request matching "/cards" with a network error
+6. Fail the next PATCH request to "/address" with status 500 after 10 seconds
 ```
 
 The form is `Fail` or `Delay`, then `the next` (one request), `the next N`
 (N from 1 to 20) or `every`, an optional method (`GET`, `POST`, `PUT`,
 `PATCH`, `DELETE`, `HEAD` or `OPTIONS`), `request` or `requests`, then `to`,
 `for` or `matching` and the quoted URL text (1 to 200 characters). `Fail`
-ends `with status N` (400 to 599) or `with a network error`; `Delay` ends
+ends `with status N` (400 to 599) or `with a network error`, and either can add
+`after N ms` or `after N seconds` (up to 60 seconds); `Delay` ends
 `by N ms` or `by N seconds` (up to 60 seconds). The line is matched exactly;
 no [Jev](#check-a-plan) reading becomes this step, and a line outside these
 bounds refuses the plan with `PLAN_UNPARSEABLE` and the bound it broke.
@@ -1122,6 +1124,33 @@ of each rule that call or a later request matched. Because the unshaped request 
 check the app's data, then turn that function off in the development build,
 send the request with `XMLHttpRequest`, or remove the step.
 
+A `Fail` line with `after` holds the request in the app, never sends it, and
+fails it once that time has passed. Use it to leave a screen while a write is
+pending and see what a failed answer does: `Delay` would send the write, and a
+`Fail` without `after` fails it before the next step. The time starts when the app
+makes the request, and each request has its own, so two held requests can end in
+another order than they started. The rule counts a request when it takes it, not
+when it fails, so a count does not show the order of what the app did; check that
+on screen. A request the app aborts ends as aborted, and an `XMLHttpRequest`
+whose own `timeout` runs out first times out; both still count.
+
+Put the line before the step that sends the request, and end the plan with a
+step that waits for what the app shows after the failure:
+
+```markdown
+1. Fail the next PATCH request to "/address" with status 500 after 10 seconds
+2. Tap "Save"
+3. Go back
+4. Wait for "Could not save your address" to appear
+```
+
+The walk refuses `REQUEST_FAULT_UNAVAILABLE` rather than pass when such a request
+is still held at its end, or when the last read of the rules gets no answer it can
+trust. A step that already failed keeps its verdict. The same refusal stops the walk
+when an earlier QaReN run left request hooks in the app that cannot hold a request
+this way (reload the app), or when the app's `XMLHttpRequest` cannot take the
+answer; the app then gets a network error and the request is still not sent.
+
 React Native's own `fetch` reads a call's URL, method and abort signal itself,
 so QaReN reads them only where they are plain data fields, never through a
 getter, and a call no rule shapes reaches it exactly as the app made it. When
@@ -1145,7 +1174,8 @@ holding the step is never saved; the plan itself is.
 
 The receipt's `ledger.request_faults`, the report's Request faults section
 and a `request faults:` line on stderr name each rule by its plan line, never
-its URL text, with how many requests it shaped and how shaping ended:
+its URL text, with what it did (`held to fail with 500 after 10000 ms` for a late
+failure), how many requests it shaped and how shaping ended:
 `cleared` in the app, `lapsed` when the end got no answer it could trust (any
 rules still in the app stop within 8 seconds), or `reloaded` when the app's
 JavaScript had restarted and held no rules. A rule whose count is unknown has
