@@ -1,5 +1,5 @@
 // Task 1: action-db — ESM loader + open + schema + PRAGMA + graceful degradation
-// Task 2: action-db — append-and-trim writes, upsertIndex (COALESCE), loadState, recentRepairCount
+// Task 2: action-db — append-and-trim writes, upsertIndex (COALESCE), loadState
 // Task 3: action-db — migrateSidecars() one-time import of legacy JSON sidecars
 import '../../helpers/private-tmp.ts';
 import { test } from 'node:test';
@@ -340,48 +340,57 @@ test('loadState reconstructs repair history with diff and agentReasoning', () =>
   handle.close();
 });
 
-test('recentRepairCount returns count within window and 0 outside', () => {
+// An import that throws midway leaves history rows without an index row, so the
+// next open imports the same sidecar again: every record must still land once.
+test('migrateSidecars retried after a half-finished import stores each record once', () => {
   if (!loadSqlite()) return;
-  const root = mkdtempSync(join(tmpdir(), 'rn-actiondb-t2g-'));
-  const handle = openActionDb(root);
-  assert.ok(handle);
-
-  handle.upsertIndex('repair-count', {
-    status: 'active',
-    revision: 1,
-    statsJson: '{}',
-    mtimeBaseline: 0,
-  });
-
-  // Two recent repairs
-  handle.insertRepairRecord('repair-count', {
+  const root = mkdtempSync(join(tmpdir(), 'rn-actiondb-retry-'));
+  const stateDir = join(root, '.qaren', 'state');
+  mkdirSync(stateDir, { recursive: true });
+  const run = {
     timestamp: '2026-06-19T10:00:00Z',
-    failureCode: 'SELECTOR_NOT_FOUND',
-    diff: {},
     durationMs: 100,
-  });
-  handle.insertRepairRecord('repair-count', {
+    status: 'pass',
+    trigger: 'agent',
+  };
+  const repair = {
     timestamp: '2026-06-19T11:00:00Z',
     failureCode: 'SELECTOR_NOT_FOUND',
     diff: {},
     durationMs: 200,
-  });
-  // One old repair (before the cutoff)
-  handle.insertRepairRecord('repair-count', {
-    timestamp: '2026-06-18T00:00:00Z',
-    failureCode: 'SELECTOR_NOT_FOUND',
-    diff: {},
-    durationMs: 300,
-  });
-
-  // Count since 2026-06-19T09:00:00Z — only 2 qualify
-  assert.equal(handle.recentRepairCount('repair-count', '2026-06-19T09:00:00Z'), 2);
-  // Count since far future — 0
-  assert.equal(handle.recentRepairCount('repair-count', '2026-06-20T00:00:00Z'), 0);
-  // Count since epoch — all 3
-  assert.equal(handle.recentRepairCount('repair-count', '2000-01-01T00:00:00Z'), 3);
-
-  handle.close();
+  };
+  const writeSidecar = (repairHistory) =>
+    writeFileSync(
+      join(stateDir, 'retry.state.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        revision: 1,
+        updatedAt: '2026-06-19T11:00:00Z',
+        lastSeenMtimeMs: 0,
+        runHistory: [run],
+        repairHistory,
+        stats: { totalRuns: 1, successCount: 1, failureCount: 0, avgDurationMs: 100 },
+      }),
+    );
+  const handle = openActionDb(root);
+  assert.ok(handle);
+  try {
+    writeSidecar([repair, null]);
+    assert.equal(handle.migrateSidecars().migrated, 0);
+    writeSidecar([repair]);
+    assert.equal(handle.migrateSidecars().migrated, 1);
+    const loaded = handle.loadState('retry');
+    assert.deepEqual(
+      loaded.runHistory.map((r) => r.timestamp),
+      ['2026-06-19T10:00:00Z'],
+    );
+    assert.deepEqual(
+      loaded.repairHistory.map((r) => r.timestamp),
+      ['2026-06-19T11:00:00Z'],
+    );
+  } finally {
+    handle.close();
+  }
 });
 
 // T2: a failing RunRecord with BOTH failureCode AND failureDetail round-trips.

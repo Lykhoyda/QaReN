@@ -32,7 +32,6 @@ export function getNetworkBufferManager(): DeviceBufferManager<NetworkEntry, str
       capacityPerDevice: 100,
       maxDevices: 10,
       indexKey: (e) => e.id,
-      timestampOf: (e) => new Date(e.timestamp).getTime(),
     });
   }
   return manager;

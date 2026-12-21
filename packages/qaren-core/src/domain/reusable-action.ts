@@ -1,8 +1,9 @@
 // D1206 Tier 2 Sprint C / Phase 127 — ReusableAction domain entity.
 //
 // Single source of truth for L3 reusable actions: the immutable contract
-// (M7 metadata header in the YAML), the mutable runtime state (sidecar
-// JSON), and the lifecycle transitions between them.
+// (M7 metadata header in the YAML) and the runtime state (sidecar JSON).
+// Nothing here appends to that state's run and repair history: the records
+// describe what earlier versions wrote, which the action mirror still imports.
 //
 // YAML stays in <project>/.qaren/actions; mutable state follows the current
 // session state directory, with .qaren/state as the unfenced fallback.
@@ -15,16 +16,13 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * Action lifecycle. Transitions:
- *   experimental → active        when first replay passes clean
- *   active → experimental         when self-repair patches the YAML
- *                                 (re-validation needed before re-promotion)
- *   * → deprecated                manual archival; do NOT auto-route or replay
+ * Action lifecycle, as the YAML header states it. `deprecated` is manual
+ * archival; do NOT auto-route or replay.
  */
 export type ActionLifecycle = 'experimental' | 'active' | 'deprecated';
 
 /**
- * Failure codes returned by /run-action. Drives the recovery path:
+ * Failure codes kept in the run and repair history:
  *   SELECTOR_NOT_FOUND   → repair-eligible (UI drift, L3→L2 self-repair)
  *   STATE_MISMATCH       → real regression (escalate to user / debug session)
  *   MUTATE_PRECONDITION  → state setup needed (e.g. user not logged in)
@@ -196,14 +194,14 @@ export type AutoRepairRefusedReason =
 export interface AutoRepairPhases {
   /** Time from orchestration start until first maestro_run returned. */
   firstAttemptMs: number;
-  /** Time from first-attempt fail until repair handler returned (snapshot + match + saveAction). */
+  /** Time from first-attempt fail until repair handler returned (snapshot + match + save). */
   repairMs?: number;
   /** Time from repair-patched until retry maestro_run returned. */
   retryMs?: number;
 }
 
 /**
- * Outcome of an auto-repair attempt orchestrated by `cdp_run_action`.
+ * Outcome of an auto-repair attempt.
  * Embedded in RunRecord so MTTR analysis (#105) can classify cleanly.
  */
 export interface AutoRepairOutcome {
@@ -216,7 +214,6 @@ export interface AutoRepairOutcome {
   /**
    * Populated when outcome === 'passed' or 'failed' — what got patched.
    * Issue #120 extension: optional `score` from the fuzzy-match engine.
-   * (cdp_repair_action already returns this; we now pipe it through.)
    */
   diff?: {
     selector: {
@@ -282,9 +279,7 @@ export interface RunRecord {
   failureDetail?: string; // raw stderr summary, max ~500 chars
   trigger: 'agent' | 'ci' | 'human';
   /**
-   * Populated by `cdp_run_action` when auto-repair was either attempted
-   * or considered. Absent on plain `maestro_run` calls outside the
-   * run-action orchestrator.
+   * Present when auto-repair was either attempted or considered.
    */
   autoRepair?: AutoRepairOutcome;
   /**
@@ -365,8 +360,7 @@ export interface ActionRuntimeState {
  *
  * Consumers should treat `metadata` and `body` as immutable for the
  * lifetime of an in-memory copy; mutating means rewriting the YAML.
- * `state` is the only mutable field — all updates go through the
- * helpers below to ensure schema invariants.
+ * `state` is the only mutable field.
  */
 export interface ReusableAction {
   metadata: M7Metadata;

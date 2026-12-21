@@ -1,10 +1,5 @@
-// D1206 Tier 2 Sprint D / Phase 129 — ReusableAction load/save.
-//
-// Combines the YAML header + body (immutable contract) with the sidecar
-// JSON (mutable runtime state) into a single ReusableAction in-memory
-// composite. Underpins /run-action, self-repair, and auto-emission —
-// they all read/write through this single chokepoint so schema
-// invariants stay enforced.
+// Reads the action corpus under `.qaren/actions` and publishes migrated action
+// text together with its sidecar.
 
 import {
   constants,
@@ -591,8 +586,8 @@ export function resolveActionPath(projectRoot: string, actionId: string): string
 
 /**
  * Split a YAML file into (top-section before `---`, header comments
- * sitting above the first non-`#` content, body that follows). The body
- * is what self-repair patches; the header is what M7 metadata lives in.
+ * sitting above the first non-`#` content, body that follows). The header
+ * is what M7 metadata lives in.
  *
  * Format assumption (mirrors workspace test-app convention):
  *   appId: com.foo.app
@@ -695,11 +690,6 @@ export function joinYaml(parts: {
   return out.join('\n');
 }
 
-/**
- * Load a ReusableAction from disk by id, under the given project root.
- * Returns null if the YAML doesn't exist OR if M7 metadata is missing
- * (no id/intent — required fields).
- */
 export type ActionReplaySnapshot =
   | {
       ok: true;
@@ -721,7 +711,7 @@ export function captureActionFromContext(
   context: ReadableActionLoadContext,
   actionId: string,
 ): CapturedActionReplay | null {
-  assertValidActionId(actionId, 'loadAction');
+  assertValidActionId(actionId, 'captureActionFromContext');
   assertReadableActionLoadContextStable(context);
   const fileName = resolveActionFileNameFromContext(actionId, context);
   if (!fileName) return null;

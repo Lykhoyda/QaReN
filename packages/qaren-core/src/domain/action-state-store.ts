@@ -6,7 +6,7 @@
 
 import { basename, dirname, sep } from 'node:path';
 import { logger } from '../logger.js';
-import type { ActionRuntimeState, RunRecord, RepairRecord } from './reusable-action.js';
+import type { ActionRuntimeState } from './reusable-action.js';
 import { openActionDb, type ActionDb } from './action-db.js';
 
 const TAG = 'action-state-store';
@@ -67,30 +67,17 @@ const idOf = (yamlFilePath: string): string => basename(yamlFilePath).replace(/\
  * sidecar in its own atomic pair-write, so writing it here would break that
  * atomicity.
  *
- * `projectRoot` is derived from `yamlFilePath` when not supplied: the
- * `.qaren/actions/<id>.yaml` convention means the project root is the
- * `.qaren` directory's parent.
- *
- * The index row is upserted (COALESCE semantics — omitted meta preserves
- * priors); a supplied run/repair record is APPENDED idempotently. The append
- * is a no-op when a row for `(action_id, ts)` already exists — this absorbs the
- * migration-boundary overlap: `dbFor()` lazily runs `migrateSidecars()` on the
- * first open, importing the authoritative sidecar history (which already
- * contains the record this mirror is about
- * to append), so a naive append would double-count the newest record.
+ * Upserts the index row only (COALESCE semantics — omitted meta preserves
+ * priors). History rows come from `migrateSidecars()`.
  */
 export function mirrorToDb(opts: {
   yamlFilePath: string;
   state: ActionRuntimeState;
-  newRunRecord?: RunRecord;
-  newRepairRecord?: RepairRecord;
-  meta?: { appId?: string; path?: string; contentHash?: string; status?: string };
-  /** Optional pre-resolved root; derived from `yamlFilePath` when absent. */
-  projectRoot?: string;
+  meta?: { appId?: string; path?: string; status?: string };
 }): void {
-  const { yamlFilePath, state, newRunRecord, newRepairRecord, meta } = opts;
+  const { yamlFilePath, state, meta } = opts;
   try {
-    const projectRoot = opts.projectRoot ?? projectRootFromYaml(yamlFilePath);
+    const projectRoot = projectRootFromYaml(yamlFilePath);
     if (!projectRoot) return;
 
     const handle = dbFor(projectRoot);
@@ -100,16 +87,12 @@ export function mirrorToDb(opts: {
     handle.upsertIndex(actionId, {
       appId: meta?.appId,
       path: meta?.path,
-      contentHash: meta?.contentHash,
       status: meta?.status,
       revision: state.revision,
       statsJson: JSON.stringify(state.stats),
       mtimeBaseline: state.lastSeenMtimeMs,
       updatedAt: state.updatedAt,
     });
-
-    if (newRunRecord) handle.insertRunRecord(actionId, newRunRecord);
-    if (newRepairRecord) handle.insertRepairRecord(actionId, newRepairRecord);
   } catch (err) {
     logger.debug(
       TAG,

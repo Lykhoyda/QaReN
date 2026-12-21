@@ -85,7 +85,6 @@ export class CDPMultiplexer {
   private routingTable = new Map<number, RoutingEntry>();
   private hermesBuffer: string[] = [];
   private state: 'stopped' | 'starting' | 'running' | 'stopping' = 'stopped';
-  private boundPort: number | null = null;
   /**
    * Phase 134.4: per-instance capability token. Required in the
    * WebSocket upgrade path. Never logged. Exposed via `token` getter
@@ -108,28 +107,6 @@ export class CDPMultiplexer {
       hermesBufferMaxSize: opts.hermesBufferMaxSize ?? HERMES_BUFFER_MAX_DEFAULT,
       routingTimeoutMs: opts.routingTimeoutMs ?? ROUTING_TIMEOUT_MS_DEFAULT,
     };
-  }
-
-  get port(): number | null {
-    return this.boundPort;
-  }
-
-  get isRunning(): boolean {
-    return this.state === 'running';
-  }
-
-  get consumerCount(): number {
-    return this.consumers.size;
-  }
-
-  /** Test-only: current size of the routing table (how many pending upstream requests). */
-  get routingTableSize(): number {
-    return this.routingTable.size;
-  }
-
-  /** Test-only: current size of the CONNECTING-window buffer. */
-  get hermesBufferSize(): number {
-    return this.hermesBuffer.length;
   }
 
   async start(): Promise<number> {
@@ -198,7 +175,6 @@ export class CDPMultiplexer {
           reject(new Error('httpServer.address() returned null after listen'));
           return;
         }
-        this.boundPort = addr.port;
         resolve(addr.port);
       });
     });
@@ -436,6 +412,5 @@ export class CDPMultiplexer {
       });
       this.httpServer = null;
     }
-    this.boundPort = null;
   }
 }

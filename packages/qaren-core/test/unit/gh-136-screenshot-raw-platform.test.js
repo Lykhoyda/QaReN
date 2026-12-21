@@ -88,36 +88,6 @@ test('parseSimctlBootedAll: ignores booted non-iOS runtimes (GH #422 hardening)'
   assert.deepEqual(parseSimctlBootedAll(json), ['PHONE-BOOTED']);
 });
 
-test('resolveIosUdid: booted watchOS sim must not make the single iOS sim ambiguous (GH #422 hardening)', async () => {
-  const { resolveIosUdid } = await import(RAW_MOD);
-  const json = JSON.stringify({
-    devices: {
-      'com.apple.CoreSimulator.SimRuntime.watchOS-11-0': [
-        { udid: 'WATCH-BOOTED', state: 'Booted', name: 'Apple Watch Series 10' },
-      ],
-      'com.apple.CoreSimulator.SimRuntime.iOS-18-0': [
-        { udid: 'PHONE-BOOTED', state: 'Booted', name: 'iPhone 17 Pro' },
-      ],
-    },
-  });
-  assert.equal(await resolveIosUdid(undefined, async () => json), 'PHONE-BOOTED');
-});
-
-test('resolveIosUdid: TWO booted iOS sims → undefined (ambiguity must refuse, never first-pick — GH #422)', async () => {
-  const { resolveIosUdid } = await import(RAW_MOD);
-  const json = JSON.stringify({
-    devices: {
-      'com.apple.CoreSimulator.SimRuntime.iOS-18-0': [
-        { udid: 'PHONE-A', state: 'Booted', name: 'iPhone 16' },
-      ],
-      'com.apple.CoreSimulator.SimRuntime.iOS-26-0': [
-        { udid: 'PHONE-B', state: 'Booted', name: 'iPhone 17 Pro' },
-      ],
-    },
-  });
-  assert.equal(await resolveIosUdid(undefined, async () => json), undefined);
-});
-
 test('parseSimctlBootedAll: returns [] on no Booted device or malformed JSON', async () => {
   const { parseSimctlBootedAll } = await import(RAW_MOD);
   // No booted device

@@ -31,7 +31,7 @@
 //     slightly imprecise but still ≥ actual YAML mtime). Safe.
 //
 // Test seam: the public API is on a single exported object so tests can
-// `mock.method(atomicWriter, '_writeFile', ...)` to inject failures.
+// `mock.method(atomicWriter, '_writeFileWithMode', ...)` to inject failures.
 
 import {
   writeFileSync,
@@ -52,11 +52,7 @@ import {
 } from 'node:fs';
 import { dirname, basename } from 'node:path';
 import type { ActionRuntimeState } from './reusable-action.js';
-import {
-  linkFileIntoVerifiedDirectory,
-  probeProcessBirth,
-  publishFileIfUnchangedDarwin,
-} from '../lifecycle/process-birth.js';
+import { probeProcessBirth, publishFileIfUnchangedDarwin } from '../lifecycle/process-birth.js';
 
 // Multi-LLM review of PR #109 findings 1+2: `finalMtimeMs = _stat(yaml)`
 // breaks the safety invariant in two scenarios — (a) slow writes where
@@ -100,12 +96,8 @@ function generateTmpStamp(): string {
 }
 
 export interface PairWriteResult {
-  yamlPath: string;
-  sidecarPath: string;
-  /** Actual YAML mtime after both writes succeed. */
+  /** The `lastSeenMtimeMs` the sidecar now records. */
   finalMtimeMs: number;
-  /** True iff the optimistic step-5 sidecar refresh ran. */
-  refreshedSidecar: boolean;
 }
 
 const ACTION_WRITE_LOCK_TIMEOUT_MS = 5_000;
@@ -230,8 +222,9 @@ function withPairWriteLock<T>(
 
 /**
  * Atomic write of a (YAML, sidecar) pair using sidecar-first ordering.
- * Returns the resolved paths plus the final on-disk mtime. Throws if any
- * intermediate step fails — caller decides whether to surface the error
+ * Returns null, without changing the YAML, when either file is not the regular
+ * file the caller read or a precondition no longer holds. Throws if
+ * any intermediate step fails — caller decides whether to surface the error
  * or recover.
  *
  * Side effects: creates parent directories for both paths, writes/renames
@@ -244,38 +237,34 @@ function withPairWriteLock<T>(
  * @param state  ActionRuntimeState to persist; `lastSeenMtimeMs` is
  *               overridden by the writer (caller's value is ignored —
  *               the writer owns this field's timing-correctness).
+ * @param expectedYamlContent  YAML text the caller read; anything else on disk refuses.
  */
 function pairWriteImpl(
   yamlPath: string,
   yamlContent: string,
   sidecarPath: string,
   state: ActionRuntimeState,
-  publicationPrecondition?: () => boolean,
-  yamlPublicationPrecondition?: () => boolean,
-  expectedYamlContent?: string,
-  createExclusive = false,
+  publicationPrecondition: () => boolean,
+  yamlPublicationPrecondition: () => boolean,
+  expectedYamlContent: string,
 ): PairWriteResult | null {
-  if (publicationPrecondition && !publicationPrecondition()) return null;
+  if (!publicationPrecondition()) return null;
   ensureDir(yamlPath);
   ensureDir(sidecarPath);
 
-  let yamlMode: number | undefined;
-  if (expectedYamlContent !== undefined) {
-    let targetFd: number;
-    try {
-      targetFd = openSync(yamlPath, constants.O_RDONLY | constants.O_NOFOLLOW);
-    } catch {
-      return null;
-    }
-    try {
-      const target = fstatSync(targetFd);
-      if (!target.isFile() || readFileSync(targetFd, 'utf8') !== expectedYamlContent) return null;
-      yamlMode = target.mode & 0o7777;
-    } finally {
-      closeSync(targetFd);
-    }
-  } else if (createExclusive) {
-    yamlMode = 0o600;
+  let yamlMode: number;
+  let targetFd: number;
+  try {
+    targetFd = openSync(yamlPath, constants.O_RDONLY | constants.O_NOFOLLOW);
+  } catch {
+    return null;
+  }
+  try {
+    const target = fstatSync(targetFd);
+    if (!target.isFile() || readFileSync(targetFd, 'utf8') !== expectedYamlContent) return null;
+    yamlMode = target.mode & 0o7777;
+  } finally {
+    closeSync(targetFd);
   }
 
   let sidecarMode = 0o600;
@@ -306,19 +295,18 @@ function pairWriteImpl(
     ...state,
     lastSeenMtimeMs: projectedMtimeMs,
   };
-  if (publicationPrecondition && !publicationPrecondition()) return null;
+  if (!publicationPrecondition()) return null;
   atomicWriter._writeFileWithMode(
     sidecarTmp,
     JSON.stringify(projectedState, null, 2) + '\n',
     sidecarMode,
   );
-  if (publicationPrecondition && !publicationPrecondition()) {
+  if (!publicationPrecondition()) {
     atomicWriter._unlink(sidecarTmp);
     return null;
   }
 
-  const priorSidecarExisted = publicationPrecondition ? atomicWriter._exists(sidecarPath) : false;
-  const priorSidecar = priorSidecarExisted ? readFileSync(sidecarPath, 'utf8') : null;
+  const priorSidecar = atomicWriter._exists(sidecarPath) ? readFileSync(sidecarPath, 'utf8') : null;
 
   function restorePriorSidecar(): void {
     if (priorSidecar === null) {
@@ -329,84 +317,40 @@ function pairWriteImpl(
     }
   }
 
-  function writeYamlTmp(): void {
-    if (yamlMode === undefined) atomicWriter._writeFile(yamlTmp, yamlContent);
-    else atomicWriter._writeFileWithMode(yamlTmp, yamlContent, yamlMode);
+  if (!publicationPrecondition()) {
+    atomicWriter._unlink(sidecarTmp);
+    return null;
   }
-
-  if (createExclusive) {
-    // New files must not publish a sidecar without a YAML. Write YAML first.
+  atomicWriter._rename(sidecarTmp, sidecarPath);
+  try {
+    atomicWriter._writeFileWithMode(yamlTmp, yamlContent, yamlMode);
+  } catch (error) {
     try {
-      writeYamlTmp();
-    } catch (error) {
-      try {
-        atomicWriter._unlink(sidecarTmp);
-      } catch {
-        /* tmp may already be gone */
-      }
-      try {
-        atomicWriter._unlink(yamlTmp);
-      } catch {
-        /* tmp may not exist yet */
-      }
-      throw error;
-    }
-    if (publicationPrecondition && !publicationPrecondition()) {
-      atomicWriter._unlink(sidecarTmp);
       atomicWriter._unlink(yamlTmp);
-      return null;
+    } catch {
+      /* tmp may not exist yet */
     }
-    const yamlPublished =
-      (!publicationPrecondition || publicationPrecondition()) &&
-      atomicWriter._linkIfAbsent(yamlTmp, yamlPath, publicationPrecondition);
-    if (!yamlPublished) {
-      atomicWriter._unlink(sidecarTmp);
-      atomicWriter._unlink(yamlTmp);
-      return null;
+    throw error;
+  }
+  const yamlPublished = atomicWriter._publishIfUnchanged(
+    yamlTmp,
+    yamlPath,
+    expectedYamlContent,
+    stamp,
+    yamlPublicationPrecondition,
+  );
+  if (!yamlPublished) {
+    if (!yamlPublicationPrecondition()) {
+      try {
+        const candidate = lstatSync(yamlTmp);
+        if (!candidate.isFile() || candidate.isSymbolicLink()) return null;
+      } catch {
+        return null;
+      }
     }
-    atomicWriter._rename(sidecarTmp, sidecarPath);
+    restorePriorSidecar();
     atomicWriter._unlink(yamlTmp);
-  } else {
-    // Existing files: sidecar-first so a YAML write failure cannot look like a human edit.
-    if (publicationPrecondition && !publicationPrecondition()) {
-      atomicWriter._unlink(sidecarTmp);
-      return null;
-    }
-    atomicWriter._rename(sidecarTmp, sidecarPath);
-    try {
-      writeYamlTmp();
-    } catch (error) {
-      try {
-        atomicWriter._unlink(yamlTmp);
-      } catch {
-        /* tmp may not exist yet */
-      }
-      throw error;
-    }
-    const yamlPublished =
-      expectedYamlContent === undefined
-        ? !yamlPublicationPrecondition || yamlPublicationPrecondition()
-        : atomicWriter._publishIfUnchanged(
-            yamlTmp,
-            yamlPath,
-            expectedYamlContent,
-            stamp,
-            yamlPublicationPrecondition,
-          );
-    if (!yamlPublished) {
-      if (yamlPublicationPrecondition && !yamlPublicationPrecondition()) {
-        try {
-          const candidate = lstatSync(yamlTmp);
-          if (!candidate.isFile() || candidate.isSymbolicLink()) return null;
-        } catch {
-          return null;
-        }
-      }
-      restorePriorSidecar();
-      atomicWriter._unlink(yamlTmp);
-      return null;
-    }
-    if (expectedYamlContent === undefined) atomicWriter._rename(yamlTmp, yamlPath);
+    return null;
   }
 
   // Step 5 (mandatory after PR #109 review): resync sidecar to the
@@ -440,7 +384,7 @@ function pairWriteImpl(
   );
   atomicWriter._rename(sidecarTmp, sidecarPath);
 
-  return { yamlPath, sidecarPath, finalMtimeMs, refreshedSidecar: true };
+  return { finalMtimeMs };
 }
 
 function ensureDir(filePath: string): void {
@@ -450,7 +394,7 @@ function ensureDir(filePath: string): void {
 
 /**
  * Best-effort cleanup of orphaned `.tmp.<stamp>` files left by a crashed
- * previous call (GH #111). Called by `pairWrite` before each operation.
+ * previous call (GH #111). Called by `pairWriteConditional` before each operation.
  * Idempotent.
  *
  * Only removes `.tmp.<stamp>` files matching the target path's prefix
@@ -491,10 +435,6 @@ function cleanupOrphans(yamlPath: string, sidecarPath: string): void {
  * filesystem failures for atomicity assertions.
  */
 export const atomicWriter = {
-  /** Underlying `fs.writeFileSync(path, content, 'utf8')`. */
-  _writeFile(path: string, content: string): void {
-    writeFileSync(path, content, 'utf8');
-  },
   _writeFileWithMode(path: string, content: string, mode: number): void {
     const fd = openSync(path, 'wx', mode);
     try {
@@ -530,46 +470,12 @@ export const atomicWriter = {
     return readdirSync(path);
   },
 
-  _linkIfAbsent(
-    candidatePath: string,
-    targetPath: string,
-    publicationPrecondition?: () => boolean,
-  ): boolean {
-    if (publicationPrecondition && !publicationPrecondition()) return false;
-    let directoryFd: number;
-    try {
-      directoryFd = openSync(
-        dirname(targetPath),
-        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY,
-      );
-    } catch {
-      return false;
-    }
-    try {
-      const directory = fstatSync(directoryFd);
-      if (!directory.isDirectory() || (publicationPrecondition && !publicationPrecondition())) {
-        return false;
-      }
-      return atomicWriter._linkIntoVerifiedDirectory(directoryFd, candidatePath, targetPath);
-    } finally {
-      closeSync(directoryFd);
-    }
-  },
-
-  _linkIntoVerifiedDirectory(
-    directoryFd: number,
-    candidatePath: string,
-    targetPath: string,
-  ): boolean {
-    return linkFileIntoVerifiedDirectory(directoryFd, candidatePath, targetPath);
-  },
-
   _publishIfUnchanged(
     candidatePath: string,
     targetPath: string,
     expectedContent: string,
     stamp: string,
-    publicationPrecondition?: () => boolean,
+    publicationPrecondition: () => boolean,
   ): boolean {
     let targetFd: number;
     try {
@@ -586,7 +492,7 @@ export const atomicWriter = {
         current.dev !== opened.dev ||
         current.ino !== opened.ino ||
         readFileSync(targetFd, 'utf8') !== expectedContent ||
-        (publicationPrecondition && !publicationPrecondition())
+        !publicationPrecondition()
       ) {
         return false;
       }
@@ -609,95 +515,17 @@ export const atomicWriter = {
     return withPairWriteLock(yamlPath, operation);
   },
 
-  writeTextCreateExclusive(
-    yamlPath: string,
-    content: string,
-    precondition: () => boolean,
-  ): boolean {
-    try {
-      return withPairWriteLock(
-        yamlPath,
-        () => {
-          if (!precondition()) return false;
-          const candidatePath = `${dirname(yamlPath)}/.rn-action-create.${generateTmpStamp()}`;
-          atomicWriter._writeFileWithMode(candidatePath, content, 0o600);
-          try {
-            return atomicWriter._linkIfAbsent(candidatePath, yamlPath, precondition);
-          } finally {
-            try {
-              atomicWriter._unlink(candidatePath);
-            } catch {
-              /* candidate may vanish if the actions dir was swapped */
-            }
-          }
-        },
-        precondition,
-      );
-    } catch (error) {
-      if (error === ACTION_WRITE_PRECONDITION) return false;
-      throw error;
-    }
-  },
-
   /**
-   * Atomic pair-write. Cleans up any orphaned `.tmp` files before
-   * starting. Throws on the first failed step — caller decides whether
-   * to surface or recover.
+   * Atomic pair-write. Cleans up any orphaned `.tmp` files before starting.
    */
-  pairWrite(
-    yamlPath: string,
-    yamlContent: string,
-    sidecarPath: string,
-    state: ActionRuntimeState,
-  ): PairWriteResult {
-    return withPairWriteLock(yamlPath, () => {
-      cleanupOrphans(yamlPath, sidecarPath);
-      const result = pairWriteImpl(yamlPath, yamlContent, sidecarPath, state);
-      if (!result) throw new Error(`Unconditional pair write refused for ${yamlPath}.`);
-      return result;
-    });
-  },
-
-  pairWriteCreateExclusive(
-    yamlPath: string,
-    yamlContent: string,
-    sidecarPath: string,
-    state: ActionRuntimeState,
-    precondition?: () => boolean,
-  ): PairWriteResult | null {
-    try {
-      return withPairWriteLock(
-        yamlPath,
-        () => {
-          if (precondition && !precondition()) return null;
-          cleanupOrphans(yamlPath, sidecarPath);
-          return pairWriteImpl(
-            yamlPath,
-            yamlContent,
-            sidecarPath,
-            state,
-            precondition,
-            precondition,
-            undefined,
-            true,
-          );
-        },
-        precondition,
-      );
-    } catch (error) {
-      if (error === ACTION_WRITE_PRECONDITION) return null;
-      throw error;
-    }
-  },
-
   pairWriteConditional(
     yamlPath: string,
     yamlContent: string,
     sidecarPath: string,
     state: ActionRuntimeState,
     precondition: () => boolean,
-    yamlPublicationPrecondition?: () => boolean,
-    expectedYamlContent?: string,
+    yamlPublicationPrecondition: () => boolean,
+    expectedYamlContent: string,
   ): PairWriteResult | null {
     try {
       return withPairWriteLock(
